@@ -501,8 +501,11 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const reviewVersion = useLiveReview ? liveState?.version?.id : undefined;
   const pendingSignOff = receivedPlan.outbox?.some(item => item.tail === "/sign-offs" &&
     item.state === "waiting" && item.body.rev === reviewVersion);
-  const teammate = receivedTeammate && useLiveReview ? { ...receivedTeammate, signedOff: !!pendingSignOff ||
-    (!!receivedTeammate.me && !!liveState?.version?.signOffs.includes(receivedTeammate.me)) } : receivedTeammate;
+  const requestedChanges = plan.gate?.reviewers?.some(row => row.sub === receivedTeammate?.me && row.status === "changes_requested");
+  const signedOff = useLiveReview
+    ? !!receivedTeammate?.me && !!liveState?.version?.signOffs.includes(receivedTeammate.me)
+    : receivedTeammate?.signedOff;
+  const teammate = receivedTeammate && { ...receivedTeammate, signedOff: !!pendingSignOff || (!!signedOff && !requestedChanges) };
   const reviewBlocked = useLiveReview && reviewVersion === undefined;
   const visual = author?.visual;
   const canComment = !teammate || teammate.rights.comment;
@@ -852,7 +855,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     if (!text.trim()) return;
     const on = anchorOf(draft);
     const start = on.kind === "text" ? toPoints(bodyOf(on.section), on.start) : 0;
-    if (await write(() => source.comment(plan.rev, on.kind === "text" ? { ...on, start } : on, text, draft.kind === "ask"))) clearDraft();
+    const writeNote = draft.kind === "comment" && draft.rail ? reviewWrite : write;
+    if (await writeNote(() => source.comment(plan.rev, on.kind === "text" ? { ...on, start } : on, text, draft.kind === "ask"))) clearDraft();
   };
 
   // A section's box, saved: only what changed between the text it was opened on and the box is
@@ -1176,7 +1180,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       text={drafting?.text ?? ""} onText={setDraftReason} onSend={text => void sendDraft(text)} onCancel={() => setDrafting(null)} />;
   const requestChanges = teammate && canComment && open && !railDraft &&
     <button type="button" className={button} disabled={busy || !!historical || !!draft}
-      onClick={() => begin({ kind: "comment", rail: true, where: partName(LEDE), anchor: { kind: "section", section: LEDE } })}>Request changes</button>;
+      onClick={() => begin({ kind: "comment", rail: true, where: plan.title, anchor: { kind: "section", section: LEDE } })}>Request changes</button>;
 
   // The first share happens in the panel too: adding a person or a team shares the plan.
   const canShare = !!gate || (!!sharing && !!sharePeople && plan.state !== "approved" && scopes.some((s) => s.kind !== "user" && s.can_share !== false));

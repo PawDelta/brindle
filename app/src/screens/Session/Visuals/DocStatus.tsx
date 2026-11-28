@@ -22,7 +22,7 @@ export function DocStatus({ stage, tone, line, byline, reference, brief, briefOp
   presentation?: string;
 }) {
   return (
-    <div className="min-w-0 [overflow-wrap:anywhere] font-sans text-[12.5px] text-ink-2" data-testid={testid} data-state={state} data-held={held} data-presentation={presentation}>
+    <div className="min-w-0 [overflow-wrap:anywhere] font-sans text-[12.5px] text-ink-2" data-testid={testid} data-stage={stage.toLowerCase().replaceAll(" ", "-")} data-state={state} data-held={held} data-presentation={presentation}>
       <span className={`${pill} whitespace-nowrap ${tone === "pass" ? "text-pass" : tone === "branch" ? "text-branch" : "text-sap"}`}>{stage}</span>{" "}
       {line && <><span className="border-r border-line-strong px-2">{line}</span>{" "}</>}
       <span className="text-ink-3">{byline}</span>

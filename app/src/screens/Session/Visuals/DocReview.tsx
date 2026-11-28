@@ -205,7 +205,7 @@ export function DraftCard({ draft, number, stale, busy, text, onText, onSend, on
   change?: { before: string; after: string } | null;
 }) {
   const words = draft.kind === "comment" && draft.rail
-    ? { name: "Requested changes", placeholder: "What needs to change?", send: "Request changes" }
+    ? { name: "What needs to change?", placeholder: "What needs to change?", send: "Request changes" }
     : draftWords[draft.kind];
   const hasChange = !!change && (!!change.before || !!change.after);
   const asComment = draft.kind === "suggest" && !hasChange && !!text.trim();

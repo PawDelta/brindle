@@ -146,8 +146,7 @@ export function ModeMenu({ modes, current, allowed, onPick, markdown }: { modes:
   );
 }
 
-/* "On this page": the numbered sections, each decision under its section with a dot while it
-   waits for the person's pick and a tick once picked. */
+/* The numbered section links follow the current scroll position. */
 export function Outline({ parts, scrollPane }: {
   parts: SpinePart[]; scrollPane: RefObject<HTMLDivElement | null>;
 }) {
