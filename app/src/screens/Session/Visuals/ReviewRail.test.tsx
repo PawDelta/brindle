@@ -1,9 +1,10 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { toBase64, type Plan, type TrackerLink, type VisualDTO } from "../../../api/client";
+import { toBase64, type Plan, type SharedDesign, type TrackerLink, type VisualDTO } from "../../../api/client";
 import { FakeDaemon } from "../../../test/fakeDaemon";
 import { PlanReader } from "./PlanReader";
 import { SharedDesignReader } from "./SharedDesignReader";
+import { LibraryDesign } from "./LibraryDesign";
 import type { Work } from "./WorkPanel";
 
 afterEach(cleanup);
@@ -41,11 +42,66 @@ it("shows the author's gate and groups its signers by their effect on approval",
 it("gives a reviewer the sign-off action in their rail", async () => {
   read({ gate }, true);
   const rail = within(await screen.findByTestId("review-rail"));
-  fireEvent.click(rail.getByRole("button", { name: "Comment" }));
-  expect(within(rail.getByTestId("thread-draft")).getByRole("textbox")).toBeTruthy();
   await waitFor(() => expect(rail.getByTestId("plan-sign-off")).toHaveProperty("disabled", false));
   fireEvent.click(rail.getByTestId("plan-sign-off"));
   await waitFor(() => expect(rail.getByTestId("signoff-alice").dataset.state).toBe("signed"));
+});
+
+it.each([
+  ["author", "Revise", "plan-changes-menu"],
+  ["reviewer", "Request changes", "thread-draft"],
+])("limits the %s footer to two buttons, including while revising", async (role, secondary, panel) => {
+  read({ gate }, role === "reviewer");
+  const footer = within(await screen.findByTestId("plan-verdict"));
+  expect(footer.getAllByRole("button")).toHaveLength(2);
+  fireEvent.click(footer.getByRole("button", { name: secondary }));
+  expect(screen.getByTestId(panel)).toBeTruthy();
+  expect(footer.getAllByRole("button")).toHaveLength(2);
+  if (role === "reviewer") fireEvent.click(footer.getByRole("button", { name: "Cancel" }));
+});
+
+it("records a required change note against the whole plan on a frozen revision", async () => {
+  const daemon = new FakeDaemon();
+  const live = daemon.client();
+  const doc = daemon.seedLive(visual.id, { lede: "Summary" });
+  daemon.setLiveState(visual.id, { lock: "sign_off", version: { id: 1, snapshot: toBase64(doc.export({ mode: "snapshot" })), writers: [], signOffs: ["alice"] } });
+  let plan: SharedDesign = { ...visual, state: "open", markdown: "", lede: "Summary", decisions: [], sections: [{ id: "context", title: "Context", markdown: "Notes" }], split: [], queued: 0,
+    gate, me: "alice", author: "sam", can_comment: true, can_sign_off: true, signed_off: true };
+  const client = { visualLive: live.visualLive.bind(live), libraryPeople: async () => ({ people: [] }), sharedDesign: async () => plan,
+    writeSharedDesign: async (_id: string, tail: string, body: Record<string, unknown>) => {
+      const anchor = body.anchor as { kind?: string; section?: string } | undefined;
+      if (tail !== "comments" || body.parent || typeof body.text !== "string" || anchor?.kind !== "section" || !anchor.section) {
+        throw new Error("Expected a plan-level review comment");
+      }
+      plan = { ...plan, threads: [{ id: 1, at: 2, rev: plan.rev, author: plan.me, kind: "comment", status: "open",
+        question: !!body.question, text: body.text, anchor: { kind: anchor.kind, section: anchor.section } }], gate: { ...gate!, state: "changes_requested", reviewers: gate!.reviewers!.map(r =>
+        r.sub === plan.me ? { ...r, status: "changes_requested" } : r) } };
+      return plan;
+    } };
+  render(<SharedDesignReader client={client} docId={plan.id} onBack={() => {}} />);
+  const footer = within(await screen.findByTestId("plan-verdict"));
+  await waitFor(() => expect(screen.getByTestId("signoff-alice").dataset.state).toBe("signed"));
+  fireEvent.click(footer.getByRole("button", { name: "Request changes" }));
+  const submit = footer.getByRole("button", { name: "Request changes" });
+  expect(submit).toHaveProperty("disabled", true);
+  fireEvent.change(footer.getByRole("textbox"), { target: { value: "Cover rollback." } });
+  await act(async () => fireEvent.click(submit));
+  expect(plan.threads).toMatchObject([{ status: "open", kind: "comment", question: false, anchor: { kind: "section", section: "lede" } }]);
+  expect(within(screen.getByTestId("thread-1")).getByText("Cover rollback.")).toBeTruthy();
+  expect(screen.getByTestId("signoff-alice").dataset.state).toBe("changes");
+  expect(footer.getByTestId("plan-sign-off")).toHaveProperty("disabled", false);
+});
+
+it("opens the Inbox reviewer in the full-width reader and returns through its back target", async () => {
+  const daemon = new FakeDaemon();
+  const plan: Plan = { ...visual, state: "open", markdown: "", lede: "", queued: 0, decisions: [], split: [], sections: [], threads: [] };
+  daemon.seedLive(plan.id, {}, { plan, author: "sam", me: "alice" });
+  const onBack = vi.fn();
+  render(<LibraryDesign client={daemon.client()} docId={plan.id} backLabel="Inbox" hideSidebar onBack={onBack} />);
+  const reader = await screen.findByTestId("shared-design-reader");
+  expect(reader.classList.contains("w-full")).toBe(true);
+  fireEvent.click(within(reader).getByRole("button", { name: /Inbox/ }));
+  expect(onBack).toHaveBeenCalledOnce();
 });
 
 it("groups queued rail items under a single delivery status", async () => {
@@ -83,16 +139,14 @@ it("shows the linked item's title beside its tracker chip", async () => {
   expect(title.parentElement?.querySelector("[data-work-item]")?.getAttribute("data-work-item")).toBe(epic.key);
 });
 
-it("fills the sign-off track from the left when the second reviewer signs first", async () => {
+it("shows the signature on the reviewer's row without a separate steps track", async () => {
   read({ gate: { ...gate!, required: 2, signed: 1, reviewers: [
     { sub: "alice", required: true, status: "waiting" },
     { sub: "bob", required: true, status: "signed_off" },
   ] } });
   const rail = await screen.findByTestId("review-rail");
   await waitFor(() => expect(within(rail).getByTestId("signoff-bob").dataset.state).toBe("signed"));
-  const segments = rail.querySelectorAll(":scope > div > span:nth-child(2) > span[aria-hidden] > i");
-  expect(Array.from(segments, segment => segment.classList.contains("bg-pass"))).toEqual([true, false]);
-  expect(segments[0].parentElement?.parentElement?.getAttribute("aria-current")).toBe("step");
+  expect(rail.querySelector('[aria-current="step"]')).toBeNull();
   expect(within(rail).getByTestId("plan-build")).toHaveProperty("disabled", true);
 });
 
@@ -102,11 +156,34 @@ it("withdraws approval and keeps the current revision waiting for its signer", a
   read({ rev, gate: heldGate });
   const rail = within(await screen.findByTestId("review-rail"));
   const approve = rail.getByTestId("plan-build");
-  await waitFor(() => expect(approve.dataset.state).toBe("pressed"));
-  fireEvent.click(rail.getByRole("button", { name: "Withdraw" }));
+  await waitFor(() => expect(approve.dataset.state).toBe("queued"));
+  expect(within(screen.getByTestId("plan-verdict")).getAllByRole("button")).toHaveLength(2);
+  fireEvent.click(rail.getByRole("link", { name: "Withdraw" }));
   await waitFor(() => expect(approve.dataset.state).toBe("ready"));
   expect(approve.dataset.gate).toBe("waiting");
-  expect(rail.queryByRole("button", { name: "Withdraw" })).toBeNull();
+  expect(rail.queryByRole("link", { name: "Withdraw" })).toBeNull();
+});
+
+it("keeps the same stage for both readers when Build is queued", async () => {
+  const pending = { ...decision, confirmed: undefined };
+  const stage = async () => (await screen.findByTestId("plan-status")).querySelector<HTMLElement>("[data-stage]")?.dataset.stage;
+  for (const reviewer of [false, true]) {
+    const reader = read({ gate, decisions: [pending] }, reviewer);
+    expect(await stage()).toBe("deciding");
+    reader.unmount();
+  }
+  const resolved = { ...decision, votes: { http: ["sam"] } };
+  for (const reviewer of [false, true]) {
+    const reader = read({ gate, decisions: [resolved] }, reviewer);
+    expect(await stage()).toBe("waiting-for-approvals");
+    reader.unmount();
+  }
+  read({ gate: { ...gate!, can_hold_approval: true }, decisions: [resolved] });
+  const build = await screen.findByTestId("plan-build");
+  await waitFor(() => expect(build).toHaveProperty("disabled", false));
+  await act(async () => fireEvent.click(build));
+  expect(build.dataset.state).toBe("queued");
+  expect(await stage()).toBe("waiting-for-approvals");
 });
 
 it("keeps the approval label when the verdict is in flight", async () => {

@@ -1496,7 +1496,7 @@ describe("visuals", () => {
     // brindle's own rendering: the agent's raw HTML stays text, and there's no frame.
     expect(screen.getByText(/onerror=alert/)).toBeTruthy();
     expect(document.querySelector("img, iframe")).toBeNull();
-    const redirect = screen.getByRole("button", { name: "Request changes" }) as HTMLButtonElement;
+    const redirect = screen.getByRole("button", { name: "Revise" }) as HTMLButtonElement;
     expect(redirect.disabled).toBe(true);
     fireEvent.click(screen.getByRole("radio", { name: "A file in each repo" }));
     fireEvent.change(screen.getByLabelText("Note for the supervisor"), { target: { value: "Repo file first." } });
@@ -1507,7 +1507,7 @@ describe("visuals", () => {
     await act(async () => replies[0](redirected));
     await act(async () => reads[1](plan));
     expect(screen.getByTestId("plan-decided").textContent).toContain("Repo file first.");
-    expect(screen.queryByRole("button", { name: "Request changes" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Revise" })).toBeNull();
     // The other order: a newer revision is read while an older verdict's reply is still out.
     // (Every verdict is followed by one more read, so the read to answer is the latest one.)
     const settled = (rev: number): Plan => ({ ...plan, rev, decisions: plan.decisions.map((d) => ({ ...d, confirmed: "org" })) });
@@ -1581,7 +1581,7 @@ describe("visuals", () => {
     expect(screen.getByTestId("split-overlaps").textContent).toContain("spawn.py is in w1 and w2");
     expect(screen.getByTestId("plan-verdict").textContent).toContain("1 file is in more than one worker");
     // The comment hasn't reached the supervisor: Request changes carries it, with the other pick.
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Request changes" })));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Revise" })));
     expect(sent).toEqual([{ rev: 1, approved: false, picks: { where: "hosted" }, comments: [], note: "" }]);
   });
 });

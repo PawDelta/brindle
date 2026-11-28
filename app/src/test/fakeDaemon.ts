@@ -2704,6 +2704,11 @@ export class FakeDaemon {
       const version = live.state.version;
       if (!version || body.version !== version.id || body.rev !== review.plan.rev || live.state.lock !== "sign_off") return error("stale", "This live version is no longer in review", 409);
       if (route[3] === "decide") {
+        if (body.approved && review.gate?.can_hold_approval && review.plan.gate?.state === "waiting") {
+          review.gate = { ...review.gate, approval_held: { rev: review.plan.rev, waiting_on: review.plan.gate.waiting_on ?? [] } };
+          this.setLiveState(route[2], {});
+          return json(result());
+        }
         if (body.approved && review.plan.gate?.state !== "ready") return error("gate_closed", "The live version still needs sign-offs", 409);
         review.plan = { ...review.plan, state: body.approved ? "approved" : "redirected" };
       } else {

@@ -40,7 +40,7 @@ it.each(["view access", "share link"])("shows an open decision without selecting
   const first = open(doc);
   let decision = await screen.findByTestId("plan-decision");
   expect(decision.dataset.state).toBe("open");
-  expect(screen.getByTestId("outline-count").dataset.decided).toBe("0");
+  expect(screen.queryByTestId("outline-count")).toBeNull();
   expect(within(decision).getByTestId("plan-recommended")).toBeTruthy();
   expect(radios(decision)).toEqual([[false, true], [false, true]]);
 
@@ -50,7 +50,7 @@ it.each(["view access", "share link"])("shows an open decision without selecting
   expect(decision.dataset.state).toBe("open");
   expect(radios(decision)).toEqual([[false, true], [false, true]]);
   expect(within(decision).getByTestId("plan-decision-status").dataset.state).toBe("waiting-on-author");
-  expect(screen.getByTestId("outline-decision-marker").dataset.state).toBe("waiting-on-author");
+  expect(screen.queryByTestId("outline-decision-marker")).toBeNull();
   expect(within(decision).getAllByTestId("plan-option")[0].querySelector("[data-votes]")).toBeTruthy();
 
   teammateVote.unmount();
@@ -80,7 +80,7 @@ it.each(["comment", "reply", "own answer", "request changes"] as const)("restore
     comment: () => within(decision).getByRole("button", { name: "Comment" }),
     reply: () => within(screen.getByTestId("thread-1")).getByRole("button", { name: "Reply" }),
     "own answer": () => screen.getByTestId("plan-add-answer"),
-    "request changes": () => screen.getByRole("button", { name: "Request changes" }),
+    "request changes": () => screen.getByRole("button", { name: "Revise" }),
   } as const;
   const box = {
     comment: () => within(screen.getByTestId("thread-draft")).getByRole("textbox") as HTMLTextAreaElement,
