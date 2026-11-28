@@ -65,15 +65,16 @@ it("records a required change note against the whole plan on a frozen revision",
   const live = daemon.client();
   const doc = daemon.seedLive(visual.id, { lede: "Summary" });
   daemon.setLiveState(visual.id, { lock: "sign_off", version: { id: 1, snapshot: toBase64(doc.export({ mode: "snapshot" })), writers: [], signOffs: ["alice"] } });
-  let plan: SharedDesign = { ...visual, state: "open", markdown: "", lede: "Summary", decisions: [], sections: [], split: [], queued: 0,
+  let plan: SharedDesign = { ...visual, state: "open", markdown: "", lede: "Summary", decisions: [], sections: [{ id: "context", title: "Context", markdown: "Notes" }], split: [], queued: 0,
     gate, me: "alice", author: "sam", can_comment: true, can_sign_off: true, signed_off: true };
   const client = { visualLive: live.visualLive.bind(live), libraryPeople: async () => ({ people: [] }), sharedDesign: async () => plan,
     writeSharedDesign: async (_id: string, tail: string, body: Record<string, unknown>) => {
       const anchor = body.anchor as { kind?: string; section?: string } | undefined;
-      if (tail !== "comments" || body.question || body.parent || !body.text || anchor?.kind !== "section" || anchor.section !== "lede") {
+      if (tail !== "comments" || body.parent || typeof body.text !== "string" || anchor?.kind !== "section" || !anchor.section) {
         throw new Error("Expected a plan-level review comment");
       }
-      plan = { ...plan, gate: { ...gate!, state: "changes_requested", reviewers: gate!.reviewers!.map(r =>
+      plan = { ...plan, threads: [{ id: 1, at: 2, rev: plan.rev, author: plan.me, kind: "comment", status: "open",
+        question: !!body.question, text: body.text, anchor: { kind: anchor.kind, section: anchor.section } }], gate: { ...gate!, state: "changes_requested", reviewers: gate!.reviewers!.map(r =>
         r.sub === plan.me ? { ...r, status: "changes_requested" } : r) } };
       return plan;
     } };
@@ -85,6 +86,8 @@ it("records a required change note against the whole plan on a frozen revision",
   expect(submit).toHaveProperty("disabled", true);
   fireEvent.change(footer.getByRole("textbox"), { target: { value: "Cover rollback." } });
   await act(async () => fireEvent.click(submit));
+  expect(plan.threads).toMatchObject([{ status: "open", kind: "comment", question: false, anchor: { kind: "section", section: "lede" } }]);
+  expect(within(screen.getByTestId("thread-1")).getByText("Cover rollback.")).toBeTruthy();
   expect(screen.getByTestId("signoff-alice").dataset.state).toBe("changes");
   expect(footer.getByTestId("plan-sign-off")).toHaveProperty("disabled", false);
 });
@@ -163,7 +166,7 @@ it("withdraws approval and keeps the current revision waiting for its signer", a
 
 it("keeps the same stage for both readers when Build is queued", async () => {
   const pending = { ...decision, confirmed: undefined };
-  const stage = async () => (await screen.findByTestId("plan-status")).dataset.stage;
+  const stage = async () => (await screen.findByTestId("plan-status")).querySelector<HTMLElement>("[data-stage]")?.dataset.stage;
   for (const reviewer of [false, true]) {
     const reader = read({ gate, decisions: [pending] }, reviewer);
     expect(await stage()).toBe("deciding");
@@ -175,7 +178,11 @@ it("keeps the same stage for both readers when Build is queued", async () => {
     expect(await stage()).toBe("waiting-for-approvals");
     reader.unmount();
   }
-  read({ gate: { ...gate!, approval_held: { rev: 1, waiting_on: ["alice"] } }, decisions: [resolved] });
+  read({ gate: { ...gate!, can_hold_approval: true }, decisions: [resolved] });
+  const build = await screen.findByTestId("plan-build");
+  await waitFor(() => expect(build).toHaveProperty("disabled", false));
+  await act(async () => fireEvent.click(build));
+  expect(build.dataset.state).toBe("queued");
   expect(await stage()).toBe("waiting-for-approvals");
 });
 
