@@ -135,12 +135,6 @@ export function landing(repos: { repo_root: string }[], sessions: Record<string,
 /* Agents' "Connect …" links and the Inbox's rule links: each press asks Settings to scroll (and open the rule) again. */
 let providerAsks = 0;
 
-/* A route kept for links made before it moved: it goes on to where it lives now. */
-function OpenInLibrary({ navigate, to }: { navigate(route: Route): void; to: Route }) {
-  useEffect(() => navigate(to), []); // eslint-disable-line react-hooks/exhaustive-deps -- once, on arrival
-  return null;
-}
-
 function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickFolder, installCli, appUpdater, appUpdates, releaseBuildUpdater, readAbout, onLibraryCounts, onLibraryReading }: {
   onLibraryReading?(reading: boolean): void;
   /* The Library's screen says what it holds, for its sidebar's counts. */
@@ -191,8 +185,7 @@ function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickF
         />
       );
     case "shared-design":
-      // A shared design opens in the Library's reader, with the Library around it.
-      return <OpenInLibrary navigate={navigate} to={{ screen: "knowledge", view: "docs", doc: route.doc, design: true, designRepo: route.repo }} />;
+      return <LibraryDesign key={route.doc} client={client} docId={route.doc} title={route.title} repo={route.repo} onBack={() => navigate({ screen: "inbox" })} backLabel="Inbox" hideSidebar />;
     case "plan-link":
       // A plan's brindle:// link (lib/deeplink.ts): read through the link, in the doc reader.
       // A design also shared with this account opens as the Library opens it, with its own rights.
@@ -404,11 +397,11 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
   // fills it, a sheet lies over it), the Inbox too (its queue scrolls, a
   // sheet lies over it); the pages scroll.
   const shown = route ?? HOME;
+  // A session visual or a plan opened from the Inbox takes the whole window.
+  // The sidebar stays mounted so Back restores its folds, scroll and split.
+  const reading = shown.screen === "shared-design" || (shown.screen === "session" && shown.sheet?.kind === "visual");
   // The Library's designs fill it too: their table header and results line stay put while the rows scroll.
-  const fills = shown.screen === "session" || shown.screen === "new" || shown.screen === "inbox" || shown.screen === "plan-link" || (shown.screen === "knowledge" && libraryView(shown) === "docs") || (shown.screen === "knowledge" && libraryReading);
-  // A visual open in the session takes the whole window (design/visualizer-build-plan-amendments.md
-  // item 1): the sidebar hides, still mounted, so Back finds it as it was (folds, scroll, split).
-  const reading = shown.screen === "session" && shown.sheet?.kind === "visual";
+  const fills = reading || shown.screen === "session" || shown.screen === "new" || shown.screen === "inbox" || shown.screen === "plan-link" || (shown.screen === "knowledge" && libraryView(shown) === "docs") || (shown.screen === "knowledge" && libraryReading);
   // Where a shell of the person's own starts: the open session's worktree, else the repo's root.
   const workspaces = useAppState((s) => s.workspaces);
   const here = useMemo(() => shellPlace(shown, repos ?? [], workspaces, shown.screen === "session" ? sessions[shown.repo]?.find((s) => s.id === shown.root) : null), [shown, repos, workspaces, sessions]);
