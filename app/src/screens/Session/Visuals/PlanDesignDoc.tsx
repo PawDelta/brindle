@@ -146,8 +146,8 @@ export function ModeMenu({ modes, current, allowed, onPick, markdown }: { modes:
 
 /* "On this page": the numbered sections, each decision under its section with a dot while it
    waits for the person's pick and a tick once picked. */
-export function Outline({ parts, placed, isOpen, canPick, decided, total, scrollPane }: {
-  parts: SpinePart[]; placed: Map<string, PlanDecisionDTO[]>; isOpen(d: PlanDecisionDTO): boolean; canPick: boolean; decided: number; total: number; scrollPane: RefObject<HTMLDivElement | null>;
+export function Outline({ parts, scrollPane }: {
+  parts: SpinePart[]; scrollPane: RefObject<HTMLDivElement | null>;
 }) {
   const [current, setCurrent] = useState<string | null>(null);
   useEffect(() => {
@@ -169,24 +169,10 @@ export function Outline({ parts, placed, isOpen, canPick, decided, total, scroll
     e.preventDefault();
     show(document.getElementById(id));
   };
-  const decisionRow = (d: PlanDecisionDTO) => {
-    const open = isOpen(d);
-    return (
-      <a key={d.id} href={`#plan-decision-${d.id}`} onClick={go(`plan-decision-${d.id}`)} data-testid="outline-decision" data-decision={d.id} data-state={open ? "open" : "decided"}
-        className={`${row} pl-[26px] ${open ? "text-ink" : "text-ink-3"}`}>
-        <span aria-hidden className="w-2.5 flex-none text-center font-mono text-[10px] leading-none text-pass">
-          {open ? <span data-testid="outline-decision-marker" data-state={canPick ? "needs-your-pick" : "waiting-on-author"}
-            className={`inline-block size-1.5 -translate-y-px rounded-full ${canPick ? "bg-sap" : "border border-ink-3"}`} /> : "✓"}
-        </span>
-        {d.title}
-      </a>
-    );
-  };
   return (
     <nav aria-label="On this page" data-testid="plan-outline" className="w-[224px] shrink-0 overflow-auto pb-6 pl-3.5 pr-2.5 pt-[30px] font-sans max-[900px]:hidden">
       <div className="flex justify-between gap-2 px-2 pb-1.5 text-[10.5px] font-semibold uppercase leading-[1.4] tracking-[0.08em] text-ink-3">
         <span>On this page</span>
-        {total > 0 && <span className="font-normal normal-case tracking-[0.02em]" data-testid="outline-count" data-decided={decided} data-total={total}>{`${decided} of ${total} decided`}</span>}
       </div>
       <div className="grid">
         {parts.map((p) => (
@@ -196,10 +182,8 @@ export function Outline({ parts, placed, isOpen, canPick, decided, total, scroll
               <span className="w-2.5 flex-none font-mono text-[10.5px] text-ink-3">{p.n}</span>
               {p.section.title}
             </a>
-            {[p.section, ...p.subs].flatMap((s) => placed.get(s.id) ?? []).map(decisionRow)}
           </div>
         ))}
-        {(placed.get("") ?? []).map(decisionRow)}
       </div>
     </nav>
   );

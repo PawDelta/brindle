@@ -714,12 +714,14 @@ it("keeps the Build label when a build request is held and withdrawn", async () 
   render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
   const approve = await screen.findByTestId("plan-build");
   const label = approve.textContent;
+  const stage = screen.getByTestId("plan-status").firstElementChild!.textContent;
   await act(async () => fireEvent.click(approve));
   expect(approve.textContent).toBe(label);
-  expect(approve.getAttribute("aria-pressed")).toBe("true");
+  expect(approve.dataset.state).toBe("queued");
+  expect(screen.getByTestId("plan-status").firstElementChild!.textContent).toBe(stage);
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Withdraw" })));
   expect(approve.textContent).toBe(label);
-  expect(approve.getAttribute("aria-pressed")).toBe("false");
+  expect(approve.dataset.state).toBe("ready");
 });
 
 it("the author's plan opened in its session offers its Library link by plan id, and none when it isn't in the Library", async () => {

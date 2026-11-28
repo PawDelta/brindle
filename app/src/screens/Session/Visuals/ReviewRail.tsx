@@ -1,7 +1,6 @@
 import { useContext, useId, useLayoutEffect, useState, type ReactNode } from "react";
 import type { Plan, TrackerLink } from "../../../api/client";
 import { ago } from "../../../components/ProviderConnect";
-import type { SignOffRow } from "./DocReview";
 import { PendingNote, PlanDelivery } from "./PlanDelivery";
 import { WorkItemChip } from "./WorkPanel";
 
@@ -63,28 +62,21 @@ export function ReviewRevisions({ plan, compact = false }: { plan: Plan; compact
   </section>;
 }
 
-export function ReviewRail({ children, sheet, plan, settled, chosen, jump, alongside, workItem, folded, rows, held, signOffsCurrent }: {
+export function ReviewRail({ children, sheet, plan, settled, chosen, jump, alongside, workItem, folded }: {
   children: ReactNode; sheet: ReactNode; plan: Plan; settled(d: Plan["decisions"][number]): boolean;
-  jump(id: string): void; alongside?: ReactNode; folded: boolean; rows: SignOffRow[];
+  jump(id: string): void; alongside?: ReactNode; folded: boolean;
   workItem?: Pick<TrackerLink, "display" | "title" | "state" | "done" | "stale"> | null;
-  chosen(d: Plan["decisions"][number]): string | null; held: boolean; signOffsCurrent: boolean;
+  chosen(d: Plan["decisions"][number]): string | null;
 }) {
   const picks = plan.decisions.map(settled);
-  const signatures = rows.filter(r => r.required).map(r => r.state === "signed" || r.state === "waived");
-  const current = plan.state !== "open" ? null : picks.some(done => !done) ? "Decide"
-    : signOffsCurrent ? "Approvals" : "Build";
-  const steps = [
-    { name: "Decide", segments: picks }, { name: "Approvals", segments: signatures },
-    { name: "Build", segments: [held || plan.state === "approved"] },
-  ];
   const workTitle = workItem?.title?.trim();
   return <aside aria-label="Review" data-testid="review-rail" data-folded={folded}
     className={folded ? "flex shrink-0 flex-col border-t border-line" : "flex w-[304px] min-h-0 shrink-0 flex-col border-l border-line"}>
     {!folded && <div className="grid min-h-0 flex-1 content-start gap-[22px] overflow-auto px-4 pb-5 pt-[30px] text-[12.5px] text-ink-2">
-      {sheet}
       <section className="grid gap-2"><h3 className={heading}>Decisions <small className="font-normal normal-case">{picks.filter(Boolean).length} of {picks.length} decided</small></h3>{plan.decisions.map(d =>
         <button key={d.id} type="button" className="grid grid-cols-[14px_1fr] gap-x-1 text-left hover:underline" onClick={() => jump(d.id)}><span aria-hidden className={settled(d) ? "text-pass" : "text-ink-3"}>{settled(d) ? "✓" : "○"}</span> {d.title}
           {settled(d) && <small className="col-start-2 text-ink-3">{d.options.find(o => o.id === chosen(d))?.label}</small>}</button>)}</section>
+      {sheet}
       {alongside}
       <ReviewRevisions plan={plan} />
       {workItem && <section className="grid gap-1">
@@ -97,17 +89,6 @@ export function ReviewRail({ children, sheet, plan, settled, chosen, jump, along
       <QueuedItems plan={plan} />
     </div>}
     {folded && <div className="max-h-24 overflow-auto px-4"><QueuedItems plan={plan} /></div>}
-    <div className="grid grid-cols-3 gap-3 border-t border-line bg-canvas-2 px-4 pt-3 text-xs text-ink-2">
-      {steps.map(({ name, segments }) => {
-        const total = segments.length || 1;
-        const completed = segments.length ? segments.filter(Boolean).length : 1;
-        return <span key={name} aria-current={name === current ? "step" : undefined} className={name === current ? "font-semibold text-ink" : undefined}>
-          {name}<span aria-hidden className="mt-1.5 flex gap-0.5">
-            {Array.from({ length: total }, (_, i) => <i key={i} className={`h-1 flex-1 rounded-sm ${i < completed ? "bg-pass" : "bg-line-strong"}`} />)}
-          </span>
-        </span>;
-      })}
-    </div>
     {children}
   </aside>;
 }

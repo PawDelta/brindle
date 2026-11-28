@@ -68,7 +68,7 @@ const writes = (plan: Plan): PlanDocClient => ({
   acceptPlanSuggestion: async () => plan, rejectPlanSuggestion: async () => plan, editPlan: async () => plan, confirmPlan: async () => plan,
 });
 
-it("reads a spine plan as the planning doc: the outline marks open decisions, each decision sits in its section, and Approve waits for every pick", async () => {
+it("reads a spine plan as the planning doc: the outline navigates the sections, each decision sits in its section, and Approve waits for every pick", async () => {
   const plan = spine();
   const verdicts: unknown[] = [];
   const client: PlansClient & PlanDocClient & VisualsClient = { ...visuals, ...writes(plan), plan: async () => plan, decidePlan: async (_id, verdict) => { verdicts.push(verdict); return plan; } };
@@ -77,8 +77,7 @@ it("reads a spine plan as the planning doc: the outline marks open decisions, ea
 
   // Numbered spine sections only (Architecture is inside Proposed design), each decision under its section.
   expect(within(outline).getAllByTestId("outline-section").map((a) => a.dataset.section)).toEqual(["context", "goals", "proposed-design", "alternatives", "risks", "rollout", "open-questions"]);
-  const rows = () => within(outline).getAllByTestId("outline-decision");
-  expect(rows().map((a) => [a.dataset.decision, a.dataset.state])).toEqual([["store", "open"], ["loud", "open"], ["reach", "open"]]);
+  expect(within(outline).queryByTestId("outline-decision")).toBeNull();
 
   // Inline at its anchored section, a sub-section's inside that sub-section, an unanchored one in Open questions.
   const doc = screen.getByTestId("plan-doc");
@@ -97,7 +96,7 @@ it("reads a spine plan as the planning doc: the outline marks open decisions, ea
   await act(async () => fireEvent.click(within(card("store")).getAllByRole("radio")[1]));
   await act(async () => fireEvent.click(within(card("loud")).getAllByRole("radio")[0]));
   expect(card("store").dataset.state).toBe("decided");
-  expect(rows().map((a) => a.dataset.state)).toEqual(["decided", "decided", "open"]);
+  expect(card("loud").dataset.state).toBe("decided");
   expect(approve().disabled).toBe(true);
   // Each pick is saved as it is made: Approve waits for the last save to come back.
   await act(async () => fireEvent.click(within(card("reach")).getAllByRole("radio")[0]));
@@ -272,9 +271,8 @@ it.each([
   }],
 ])("reads a shared spine plan, as %s, in the planning doc's layout", async (_who, open) => {
   const finish = await open();
-  const outline = await screen.findByTestId("plan-outline");
-  expect(within(outline).getAllByTestId("outline-decision").map((a) => a.dataset.state)).toEqual(["open", "open", "open"]);
-  const doc = screen.getByTestId("plan-doc");
+  const doc = await screen.findByTestId("plan-doc");
+  expect(within(doc).getAllByTestId("plan-decision").map(card => card.dataset.state)).toEqual(["open", "open", "open"]);
   expect([...within(doc).getByRole("region", { name: "Open questions" }).querySelectorAll<HTMLElement>("[data-testid=plan-decision]")].map((d) => d.dataset.decision)).toEqual(["reach"]);
   // Not the older reader: no review column, collapsed or open.
   expect(screen.queryByTestId("plan-review")).toBeNull();
@@ -282,7 +280,7 @@ it.each([
   for (const id of ["store", "loud", "reach"]) {
     await act(async () => fireEvent.click(within(doc.querySelector<HTMLElement>(`[data-testid=plan-decision][data-decision=${id}]`)!).getAllByRole("radio")[0]));
   }
-  expect(within(outline).getAllByTestId("outline-decision").map((a) => a.dataset.state)).toEqual(["decided", "decided", "decided"]);
+  expect(within(doc).getAllByTestId("plan-decision").map((a) => a.dataset.state)).toEqual(["decided", "decided", "decided"]);
   await finish();
 });
 

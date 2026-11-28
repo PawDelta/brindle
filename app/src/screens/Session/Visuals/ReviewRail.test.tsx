@@ -83,16 +83,14 @@ it("shows the linked item's title beside its tracker chip", async () => {
   expect(title.parentElement?.querySelector("[data-work-item]")?.getAttribute("data-work-item")).toBe(epic.key);
 });
 
-it("fills the sign-off track from the left when the second reviewer signs first", async () => {
+it("shows the signature on the reviewer's row without a separate steps track", async () => {
   read({ gate: { ...gate!, required: 2, signed: 1, reviewers: [
     { sub: "alice", required: true, status: "waiting" },
     { sub: "bob", required: true, status: "signed_off" },
   ] } });
   const rail = await screen.findByTestId("review-rail");
   await waitFor(() => expect(within(rail).getByTestId("signoff-bob").dataset.state).toBe("signed"));
-  const segments = rail.querySelectorAll(":scope > div > span:nth-child(2) > span[aria-hidden] > i");
-  expect(Array.from(segments, segment => segment.classList.contains("bg-pass"))).toEqual([true, false]);
-  expect(segments[0].parentElement?.parentElement?.getAttribute("aria-current")).toBe("step");
+  expect(rail.querySelector('[aria-current="step"]')).toBeNull();
   expect(within(rail).getByTestId("plan-build")).toHaveProperty("disabled", true);
 });
 
@@ -102,11 +100,22 @@ it("withdraws approval and keeps the current revision waiting for its signer", a
   read({ rev, gate: heldGate });
   const rail = within(await screen.findByTestId("review-rail"));
   const approve = rail.getByTestId("plan-build");
-  await waitFor(() => expect(approve.dataset.state).toBe("pressed"));
+  await waitFor(() => expect(approve.dataset.state).toBe("queued"));
   fireEvent.click(rail.getByRole("button", { name: "Withdraw" }));
   await waitFor(() => expect(approve.dataset.state).toBe("ready"));
   expect(approve.dataset.gate).toBe("waiting");
   expect(rail.queryByRole("button", { name: "Withdraw" })).toBeNull();
+});
+
+it("keeps the same stage for both readers when Build is queued", async () => {
+  const reviewer = read({ gate }, true);
+  const stage = (await screen.findByTestId("plan-status")).firstElementChild!.textContent;
+  reviewer.unmount();
+  const author = read({ gate });
+  expect((await screen.findByTestId("plan-status")).firstElementChild!.textContent).toBe(stage);
+  author.unmount();
+  read({ gate: { ...gate!, approval_held: { rev: 1, waiting_on: ["alice"] } } });
+  expect((await screen.findByTestId("plan-status")).firstElementChild!.textContent).toBe(stage);
 });
 
 it("keeps the approval label when the verdict is in flight", async () => {
