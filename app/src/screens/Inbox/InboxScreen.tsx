@@ -120,9 +120,9 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
     if (where && onOpen) onOpen(where.root, where.repo, item.agent_id ?? undefined, ...(sheet ? [sheet] : []));
   };
 
-  const repoRoot = (item: InboxItemDTO) => {
+  const repoRoot = (item: InboxItemDTO, scope?: "session") => {
     const root = rootFor(item);
-    return (root ? repoOf(root) : null) ?? repos?.[0]?.repo_root ?? null;
+    return (root ? repoOf(root) : null) ?? (scope === "session" ? null : repos?.[0]?.repo_root ?? null);
   };
   const working = agents.filter((a) => a.status === "processing");
   const ctx: QueueContext = {

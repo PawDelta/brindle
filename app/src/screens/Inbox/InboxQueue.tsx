@@ -39,7 +39,7 @@ export interface QueueContext {
   branch(item: InboxItemDTO): string | null;
   sessionTitle(item: InboxItemDTO): string | null;
   /* The repo root a sign-in or a shared design is read in, and the repo's name for a row. */
-  repo(item: InboxItemDTO): string | null;
+  repo(item: InboxItemDTO, scope?: "session"): string | null;
   repoName(item: InboxItemDTO): string | null;
   /* The item's agent in its session (a visual decision: its reader); none until its session has loaded. */
   goTo(item: InboxItemDTO): (() => void) | undefined;
@@ -644,13 +644,13 @@ function goOf({ row, ctx, actions, settle, markRead, onToggle, refresh, client }
     case "review_requested":
       return many ? btn(`Show ${row.items.length}`, onToggle) : btn("Review", item.doc == null || !nav ? undefined : () => {
         markRead();
-        nav({ screen: "shared-design", doc: String(item.doc), title: item.detail ?? undefined, repo: ctx.repo(item) ?? undefined });
+        nav({ screen: "shared-design", doc: String(item.doc), title: item.detail ?? undefined, repo: ctx.repo(item, "session") ?? undefined });
       });
     case "signoff_progress":
     case "shared_with_you":
       return btn("Open plan", item.doc == null || !nav ? undefined : () => {
         markRead();
-        nav({ screen: "shared-design", doc: String(item.doc), title: item.detail ?? undefined, repo: ctx.repo(item) ?? undefined });
+        nav({ screen: "shared-design", doc: String(item.doc), title: item.detail ?? undefined, repo: ctx.repo(item, "session") ?? undefined });
       });
     case "access_requested":
       return <GrantAccess item={item} client={client} actions={actions} refresh={refresh} />;
@@ -719,7 +719,7 @@ function RowBody(props: RowProps & { title: string }) {
   if (row.kind === "review_requested") {
     const open = (i: InboxItemDTO) => () => {
       markRead();
-      nav?.({ screen: "shared-design", doc: String(i.doc), title: i.detail ?? undefined, repo: ctx.repo(i) ?? undefined });
+      nav?.({ screen: "shared-design", doc: String(i.doc), title: i.detail ?? undefined, repo: ctx.repo(i, "session") ?? undefined });
     };
     return (
       <div className="iq-body" data-testid="row-body">
@@ -746,7 +746,7 @@ function RowBody(props: RowProps & { title: string }) {
         {s && <p>The build waits for all required approvals.</p>}
         <div className="iq-acts">
           <button type="button" className="btn btn-primary text-xs" data-primary disabled={item.doc == null || !nav}
-            onClick={() => nav?.({ screen: "shared-design", doc: String(item.doc), title: item.detail ?? undefined, repo: ctx.repo(item) ?? undefined })}>Open plan <Kbd k="⏎" /></button>
+            onClick={() => nav?.({ screen: "shared-design", doc: String(item.doc), title: item.detail ?? undefined, repo: ctx.repo(item, "session") ?? undefined })}>Open plan <Kbd k="⏎" /></button>
           {triage}
         </div>
       </div>
@@ -859,7 +859,7 @@ function Threads({ row, ctx, client, settle, markRead, triage }: RowProps & { tr
   // The way to the doc and triage share the last thread's row of actions, beside its Reply.
   const rest = (
     <>
-      {nav && <button type="button" className="btn btn-quiet text-xs" onClick={() => nav({ screen: "shared-design", doc, title: item.detail ?? undefined, repo })}>Open in the plan ↗</button>}
+      {nav && <button type="button" className="btn btn-quiet text-xs" onClick={() => nav({ screen: "shared-design", doc, title: item.detail ?? undefined, repo: ctx.repo(item, "session") ?? undefined })}>Open in the plan ↗</button>}
       {triage}
     </>
   );
