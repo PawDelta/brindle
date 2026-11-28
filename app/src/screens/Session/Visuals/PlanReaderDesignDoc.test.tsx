@@ -92,15 +92,18 @@ it("reads a spine plan as the planning doc: the outline navigates the sections, 
   const approve = () => screen.getByTestId("plan-build") as HTMLButtonElement;
   const card = (id: string) => doc.querySelector<HTMLElement>(`[data-testid=plan-decision][data-decision=${id}]`)!;
   expect(approve().disabled).toBe(true);
+  expect(screen.getByTestId("footer-feedback").dataset.count).toBe("4"); // Two comments and two suggestions.
   expect(screen.getByTestId("plan-next").dataset.left).toBe("3");
   await act(async () => fireEvent.click(within(card("store")).getAllByRole("radio")[1]));
   await act(async () => fireEvent.click(within(card("loud")).getAllByRole("radio")[0]));
   expect(card("store").dataset.state).toBe("decided");
   expect(card("loud").dataset.state).toBe("decided");
+  expect(screen.getByTestId("footer-feedback").dataset.count).toBe("5"); // The matching pick adds nothing.
   expect(approve().disabled).toBe(true);
   // Each pick is saved as it is made: Approve waits for the last save to come back.
   await act(async () => fireEvent.click(within(card("reach")).getAllByRole("radio")[0]));
   expect(screen.getByTestId("plan-next").dataset.state).toBe("ready");
+  expect(screen.getByTestId("footer-feedback").dataset.count).toBe("6"); // A pick with no recommendation also counts.
   expect(approve().disabled).toBe(false);
   await act(async () => fireEvent.click(approve()));
   expect(verdicts).toEqual([expect.objectContaining({ approved: true, picks: { store: "b", loud: "a", reach: "a" } })]);

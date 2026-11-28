@@ -1473,7 +1473,7 @@ describe("visuals", () => {
     expect(openingB.at(-1)?.current).toBe(true);
   });
 
-  it("renders a plan itself, sends the note and picks on Request changes, and drops a read older than the verdict", async () => {
+  it("counts unsent picks, sends them back, and drops a read older than the verdict", async () => {
     const plan: Plan = {
       id: "v_p1", session: "sup1", title: "Org presets", rev: 1, state: "open", markdown: "…", created_at: now, queued: 2,
       lede: "One page. <img src=x onerror=alert(1)>", split: [{ id: "w1", title: "Schema", after: [] }],
@@ -1483,10 +1483,11 @@ describe("visuals", () => {
     const reads: ((p: Plan) => void)[] = [];
     const replies: ((p: Plan) => void)[] = [];
     const sent: PlanVerdict[] = [];
-    const fake: VisualsClient & PlansClient = {
+    const fake: VisualsClient & PlansClient & Pick<PlanDocClient, "confirmPlan"> = {
       visuals: async () => [], answerVisual: async () => visual, dismissVisual: async () => visual, keepVisual: async () => visual, unkeepVisual: async () => visual, markVisualRead: async () => ({}),
       plan: () => new Promise<Plan>((ok) => { reads.push(ok); }),
       decidePlan: (_id, verdict) => { sent.push(verdict); return new Promise<Plan>((ok) => { replies.push(ok); }); },
+      confirmPlan: async (_id, rev, decision, option) => ({ ...plan, rev, decisions: plan.decisions.map((d) => d.id === decision ? { ...d, confirmed: option } : d) }),
     };
     const redirected: Plan = { ...plan, state: "redirected", verdict: { approved: false, picks: { d1: "repo" }, comments: [{ section: "s1", text: "Repo file first." }], at: now, rev: 1 } };
     const row: VisualDTO = { ...visual, id: plan.id, kind: "plan", title: plan.title, rev: 1, question: undefined, options: undefined, unread: false };
@@ -1496,25 +1497,27 @@ describe("visuals", () => {
     // brindle's own rendering: the agent's raw HTML stays text, and there's no frame.
     expect(screen.getByText(/onerror=alert/)).toBeTruthy();
     expect(document.querySelector("img, iframe")).toBeNull();
-    const redirect = screen.getByRole("button", { name: "Revise" }) as HTMLButtonElement;
+    const footer = within(screen.getByTestId("plan-verdict"));
+    const redirect = footer.getAllByRole<HTMLButtonElement>("button").find((control) => control !== footer.getByTestId("plan-build"))!;
     expect(redirect.disabled).toBe(true);
-    fireEvent.click(screen.getByRole("radio", { name: "A file in each repo" }));
-    fireEvent.change(screen.getByLabelText("Note for the supervisor"), { target: { value: "Repo file first." } });
+    expect(footer.queryByTestId("footer-feedback")).toBeNull();
+    await act(async () => fireEvent.click(screen.getByRole("radio", { name: "A file in each repo" })));
+    expect(footer.getByTestId("footer-feedback").dataset.count).toBe("1");
     // Another change to the row starts a read that is still out when the verdict lands.
     view.rerender(reader({ ...row, answer: { option: "x", note: "", at: now } }));
+    const stale = reads.at(-1)!;
     await act(async () => fireEvent.click(redirect));
-    expect(sent).toEqual([{ rev: 1, approved: false, picks: { d1: "repo" }, comments: [], note: "Repo file first." }]);
+    expect(sent).toEqual([{ rev: 1, approved: false, picks: { d1: "repo" }, comments: [], note: "" }]);
     await act(async () => replies[0](redirected));
-    await act(async () => reads[1](plan));
+    await act(async () => stale(plan));
     expect(screen.getByTestId("plan-decided").textContent).toContain("Repo file first.");
-    expect(screen.queryByRole("button", { name: "Revise" })).toBeNull();
+    expect(screen.queryByTestId("plan-send-back")).toBeNull();
     // The other order: a newer revision is read while an older verdict's reply is still out.
     // (Every verdict is followed by one more read, so the read to answer is the latest one.)
     const settled = (rev: number): Plan => ({ ...plan, rev, decisions: plan.decisions.map((d) => ({ ...d, confirmed: "org" })) });
     const latest = (p: Plan) => act(async () => reads[reads.length - 1](p));
     view.rerender(reader({ ...row, rev: 2 }));
     await latest(settled(2));
-    fireEvent.click(screen.getByRole("radio", { name: "Org policy" }));
     await act(async () => fireEvent.click(screen.getByTestId("plan-build")));
     view.rerender(reader({ ...row, rev: 3 }));
     await latest(settled(3));
@@ -1546,10 +1549,12 @@ describe("visuals", () => {
     const sent: PlanVerdict[] = [];
     const anchors: unknown[] = [];
     let current = plan;
-    const fake: VisualsClient & PlansClient & Pick<PlanDocClient, "commentPlan"> = {
+    const fake: VisualsClient & PlansClient & Pick<PlanDocClient, "commentPlan" | "confirmPlan"> = {
       visuals: async () => [], answerVisual: async () => visual, dismissVisual: async () => visual, keepVisual: async () => visual, unkeepVisual: async () => visual, markVisualRead: async () => ({}),
       plan: async () => current,
       decidePlan: async (_id, verdict) => { sent.push(verdict); return { ...current, state: "redirected" }; },
+      confirmPlan: async (_id, _rev, decision, option) => (current = { ...current,
+        decisions: current.decisions.map((d) => d.id === decision ? { ...d, confirmed: option } : d) }),
       commentPlan: async (_id, rev, anchor, text) => {
         anchors.push(anchor);
         return (current = { ...current, threads: [{ id: 1, kind: "comment", rev, author: "person", text, status: "open", at: now, anchor: { ...anchor, state: "current" } }] });
@@ -1572,7 +1577,7 @@ describe("visuals", () => {
     expect(own.querySelectorAll("[data-tradeoff='pro']").length).toBe(1);
     expect(own.querySelectorAll("[data-tradeoff='con']").length).toBe(1);
     expect(within(own).getByText("tmux.py")).toBeTruthy();
-    fireEvent.click(screen.getByRole("radio", { name: "PawDelta-hosted" }));
+    await act(async () => fireEvent.click(screen.getByRole("radio", { name: "PawDelta-hosted" })));
     // The split as task cards in the Tasks tab: a file two workers change is flagged before approval.
     fireEvent.click(screen.getByRole("tab", { name: "Tasks" }));
     const w1 = screen.getByTestId("task-w1");
@@ -1580,8 +1585,9 @@ describe("visuals", () => {
     expect(within(w1).getByText(/spawn\.py/).getAttribute("data-overlap")).toBe("true");
     expect(screen.getByTestId("split-overlaps").textContent).toContain("spawn.py is in w1 and w2");
     expect(screen.getByTestId("plan-verdict").textContent).toContain("1 file is in more than one worker");
-    // The comment hasn't reached the supervisor: Request changes carries it, with the other pick.
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Revise" })));
+    // The comment and changed pick are both waiting to go back to the supervisor.
+    expect(screen.getByTestId("footer-feedback").dataset.count).toBe("2");
+    await act(async () => fireEvent.click(screen.getByTestId("plan-send-back")));
     expect(sent).toEqual([{ rev: 1, approved: false, picks: { where: "hosted" }, comments: [], note: "" }]);
   });
 });

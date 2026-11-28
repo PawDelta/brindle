@@ -258,13 +258,8 @@ it.each(["summary", "context"])("asks immediately in the %s thread without turni
   await act(async () => store.dispatch({ type: "stream", message: { type: "event", id: 1, ts: 2, kind: "visual.plan_changed", root_id: "boss", repo_root: null, agent_id: null, workspace_id: null, task_id: null, payload: {} } }));
   expect(thread.querySelector('[data-from-supervisor="true"]')).toBeTruthy();
   expect(thread.querySelector('[data-state="supervisor-replying"]')).toBeNull();
-  const request = screen.getByRole<HTMLButtonElement>("button", { name: "Revise" });
-  if (section === "context") {
-    fireEvent.click(request);
-    expect(screen.getByTestId<HTMLButtonElement>("plan-send-back").disabled).toBe(true);
-  } else {
-    expect(request.disabled).toBe(true);
-  }
+  expect(screen.getByTestId<HTMLButtonElement>("plan-send-back").disabled).toBe(true);
+  expect(screen.queryByTestId("footer-feedback")).toBeNull();
   expect((screen.getByTestId("plan-build") as HTMLButtonElement).disabled).toBe(false);
 });
 
@@ -458,7 +453,7 @@ it("design doc writes go one at a time, a read sent before one came back can't u
   const view = render(reader(visual));
   await act(async () => reads[0](base));
   const bar = () => within(screen.getByTestId("plan-verdict"));
-  expect((bar().getByRole("button", { name: "Revise" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(bar().getByTestId<HTMLButtonElement>("plan-send-back").disabled).toBe(true);
   // A read goes out (the session's row changed), then the person's reply.
   view.rerender(reader({ ...visual, answer: { option: "x", note: "", at: 5 } }));
   fireEvent.click(within(screen.getByTestId("thread-1")).getByRole("button", { name: "Reply" }));
@@ -476,7 +471,8 @@ it("design doc writes go one at a time, a read sent before one came back can't u
   const supervisorReplying = () => screen.getByTestId("thread-1").querySelector('[data-state="supervisor-replying"]');
   expect(supervisorReplying()).toBeNull();
   // The reply alone is something to send back to the supervisor.
-  await act(async () => fireEvent.click(bar().getByRole("button", { name: "Revise" })));
+  expect(bar().getByTestId("footer-feedback").dataset.count).toBe("1");
+  await act(async () => fireEvent.click(bar().getByTestId("plan-send-back")));
   expect(sent).toEqual([false]);
   expect(supervisorReplying()).toBeTruthy();
   // That verdict delivered the reply. One more, written while the supervisor revises, is not
@@ -495,7 +491,7 @@ it("design doc writes go one at a time, a read sent before one came back can't u
   expect(supervisorReplying()).toBeNull();
   reopened.rerender(reader({ ...visual, rev: 2, answer: { option: "x", note: "", at: 20 } }));
   await act(async () => reads[reads.length - 1](second));
-  await act(async () => fireEvent.click(bar().getByRole("button", { name: "Revise" })));
+  await act(async () => fireEvent.click(bar().getByTestId("plan-send-back")));
   expect(sent).toEqual([false, false]);
   // The reader is closed before that verdict's answer arrives. The verdict still delivered the
   // reply, which the engine now reports as sent: opened again on revision 3, nothing is left to send.
@@ -504,17 +500,18 @@ it("design doc writes go one at a time, a read sent before one came back can't u
   const third = render(reader({ ...visual, rev: 3 }));
   const revised: Plan = { ...delivered(second), rev: 3, revisions: [...second.revisions!, { rev: 3, author: "supervisor" as const, source: "proposal", at: 30 }] };
   await act(async () => reads[reads.length - 1](revised));
-  expect((bar().getByRole("button", { name: "Revise" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(bar().getByTestId<HTMLButtonElement>("plan-send-back").disabled).toBe(true);
   // Another device wrote a reply this one never saw, older than the supervisor's latest revision:
   // still feedback to send here, until a delivery from elsewhere marks it sent.
   third.unmount();
   const elsewhere = (sent: boolean): Plan => ({ ...revised, threads: [{ ...revised.threads![0], replies: [{ id: 9, author: "person", text: "From my laptop.", at: 5, sent }] }] });
   const fresh = render(reader({ ...visual, rev: 3 }));
   await act(async () => reads[reads.length - 1](elsewhere(false)));
-  expect((bar().getByRole("button", { name: "Revise" }) as HTMLButtonElement).disabled).toBe(false);
+  expect(bar().getByTestId<HTMLButtonElement>("plan-send-back").disabled).toBe(false);
   fresh.rerender(reader({ ...visual, rev: 3, answer: { option: "x", note: "", at: 6 } }));
   await act(async () => reads[reads.length - 1](elsewhere(true)));
-  expect((bar().getByRole("button", { name: "Revise" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(bar().getByTestId<HTMLButtonElement>("plan-send-back").disabled).toBe(true);
+  expect(bar().queryByTestId("footer-feedback")).toBeNull();
 });
 
 it("a design doc Request changes the engine refuses as nothing to send shows the refusal, stops counting the reply it was delivered elsewhere, and keeps a newer one", async () => {
@@ -533,7 +530,7 @@ it("a design doc Request changes the engine refuses as nothing to send shows the
     replyPlan: async () => (plan = at([{ id: 2, at: 12, sent: true }, { id: 3, at: 25, sent: false }])),
   };
   render(<PlanReader client={client} visual={{ ...visual, rev: 2 }} onBack={() => {}} onChanged={() => {}} />);
-  const request = async () => (await screen.findByRole("button", { name: "Revise" })) as HTMLButtonElement;
+  const request = () => screen.findByTestId<HTMLButtonElement>("plan-send-back");
   expect((await request()).disabled).toBe(false);
   await act(async () => fireEvent.click(await request()));
   // The refusal is shown, and the read that follows reports reply 2 delivered: nothing left to send.
@@ -576,12 +573,12 @@ it("a design doc's build button follows the gate: reviewers listed, disabled wit
   expect(decided).toEqual([true]);
 });
 
-/* A reader whose first verdict fails offline; `landed`: that verdict reached the Library anyway;
-   `design`: a design doc, whose Request changes is confirmed in a menu. Reads wait while `hold` is on. */
+/* A reader whose first verdict fails offline; `landed`: that verdict reached the Library anyway.
+   Reads wait while `hold` is on. */
 const offlineVerdict = (landed: boolean, design = false) => {
   let plan = doc(1, "Workers run on your machine.", design ? {
     sections: [{ id: "context", title: "Context", markdown: "Workers run on your machine." }],
-    threads: [{ id: 1, kind: "comment", rev: 1, author: "supervisor", text: "Keep the API small.", status: "open", at: 1,
+    threads: [{ id: 1, kind: "comment", rev: 1, author: "person", text: "Keep the API small.", status: "open", at: 1,
       anchor: { kind: "text", section: "context", start: 0, end: 7, quote: "Workers", state: "current" } }],
   } : {});
   const sent: { rev: number; approved: boolean; note: string }[] = [];
@@ -596,22 +593,19 @@ const offlineVerdict = (landed: boolean, design = false) => {
         if (landed) plan = { ...plan, state: "approved" };
         throw new DaemonError("library_offline", "Couldn't reach brindle Pro.", 503);
       }
-      return plan;   // still open: the drafted note is the action's own to clear
+      return plan;
     } };
   return { sent, client, held, reads };
 };
 
-it("an approval the network stopped keeps the draft, and Try again sends it through Approve once the plan is read back", async () => {
+it("an approval the network stopped can be sent again through Build once the plan is read back", async () => {
   const { sent, client, held, reads } = offlineVerdict(false);
   render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
   const build = await screen.findByTestId("plan-build");
-  const box = () => screen.getByRole("textbox", { name: "Note for the supervisor" }) as HTMLInputElement;
-  fireEvent.change(box(), { target: { value: "Keep the queue." } });
   reads.hold = true;
   await act(async () => fireEvent.click(build));
   const note = screen.getByTestId("library-network");
   expect(note.dataset.state).toBe("offline");
-  expect(box().value).toBe("Keep the queue.");     // the failed verdict keeps what was drafted
   // It may have landed: nothing is offered until the plan has been read back.
   expect(within(note).queryByRole("button")).toBeNull();
   // The read back fails too: Try again only reads the plan again, and sends nothing.
@@ -625,9 +619,8 @@ it("an approval the network stopped keeps the draft, and Try again sends it thro
   await act(async () => { for (const settle of held.splice(0)) settle(true); });
   expect(sent).toHaveLength(1);
   await act(async () => fireEvent.click(within(screen.getByTestId("library-network")).getByRole("button", { name: "Try again" })));
-  expect(sent).toEqual([{ rev: 1, approved: true, note: "Keep the queue." }, { rev: 1, approved: true, note: "Keep the queue." }]);
+  expect(sent).toEqual([{ rev: 1, approved: true, note: "" }, { rev: 1, approved: true, note: "" }]);
   expect(screen.queryByTestId("library-network")).toBeNull();
-  expect(box().value).toBe("");                    // it went with the verdict
 });
 
 it("offers no Try again once the plan read back shows the stopped approval landed", async () => {
@@ -641,32 +634,17 @@ it("offers no Try again once the plan read back shows the stopped approval lande
   expect(sent).toHaveLength(1);
 });
 
-it("Try again for a Request changes confirmed in a menu opens that menu, where the person confirms it", async () => {
+it("sends design doc feedback in one press without a popover and can send again after a failed write", async () => {
   const { sent, client } = offlineVerdict(false, true);
   render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
-  const trigger = await screen.findByRole("button", { name: "Revise" });
-  fireEvent.click(trigger);
-  const passage = screen.getByTestId("plan-doc").querySelector('[data-section="context"]')!.parentElement!;
-  const measure = vi.spyOn(passage, "getBoundingClientRect");
-  try {
-    const note = screen.getByRole("textbox", { name: "Note for the supervisor" });
-    const text = "Split the API.";
-    for (let i = 1; i <= text.length; i++) {
-      await act(async () => fireEvent.change(note, { target: { value: text.slice(0, i) } }));
-    }
-    expect(measure).not.toHaveBeenCalled();
-  } finally {
-    measure.mockRestore();
-  }
-  await act(async () => fireEvent.click(screen.getByTestId("plan-send-back")));
+  const footer = within(await screen.findByTestId("plan-verdict"));
+  const secondary = footer.getAllByRole("button").find((control) => control !== footer.getByTestId("plan-build"))!;
+  await act(async () => fireEvent.click(secondary));
+  expect(sent).toEqual([{ rev: 1, approved: false, note: "" }]);
+  expect(screen.queryByRole("textbox", { name: "Note for the supervisor" })).toBeNull();
   const again = await within(screen.getByTestId("library-network")).findByRole("button", { name: "Try again" });
-  // A real press: the mousedown outside the menu closes it before the click lands.
-  await act(async () => { fireEvent.mouseDown(again); });
-  expect(screen.queryByTestId("plan-send-back")).toBeNull();
   await act(async () => fireEvent.click(again));
-  expect(sent).toHaveLength(1);                    // opening the menu sends nothing by itself
-  await act(async () => fireEvent.click(screen.getByTestId("plan-send-back")));
-  expect(sent).toEqual([{ rev: 1, approved: false, note: "Split the API." }, { rev: 1, approved: false, note: "Split the API." }]);
+  expect(sent).toEqual([{ rev: 1, approved: false, note: "" }, { rev: 1, approved: false, note: "" }]);
 });
 
 it("a plan being written offers no sign-off, the same plan can be signed once proposed, and superseded or ended plans stay closed", async () => {
