@@ -47,17 +47,21 @@ it("gives a reviewer the sign-off action in their rail", async () => {
   await waitFor(() => expect(rail.getByTestId("signoff-alice").dataset.state).toBe("signed"));
 });
 
-it.each([
-  ["author", "Revise", "plan-changes-menu"],
-  ["reviewer", "Request changes", "thread-draft"],
-])("limits the %s footer to two buttons, including while revising", async (role, secondary, panel) => {
-  read({ gate }, role === "reviewer");
+it("limits the author footer to two buttons", async () => {
+  read({ gate });
   const footer = within(await screen.findByTestId("plan-verdict"));
   expect(footer.getAllByRole("button")).toHaveLength(2);
-  fireEvent.click(footer.getByRole("button", { name: secondary }));
-  expect(screen.getByTestId(panel)).toBeTruthy();
+  expect(footer.getByTestId("plan-send-back")).toHaveProperty("disabled", true);
+});
+
+it("limits the reviewer footer to two buttons, including while requesting changes", async () => {
+  read({ gate }, true);
+  const footer = within(await screen.findByTestId("plan-verdict"));
   expect(footer.getAllByRole("button")).toHaveLength(2);
-  if (role === "reviewer") fireEvent.click(footer.getByRole("button", { name: "Cancel" }));
+  fireEvent.click(footer.getByRole("button", { name: "Request changes" }));
+  expect(screen.getByTestId("thread-draft")).toBeTruthy();
+  expect(footer.getAllByRole("button")).toHaveLength(2);
+  fireEvent.click(footer.getByRole("button", { name: "Cancel" }));
 });
 
 it("records a required change note against the whole plan on a frozen revision", async () => {

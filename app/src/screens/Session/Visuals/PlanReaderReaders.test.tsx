@@ -70,7 +70,7 @@ it("renders the author's approval for a teammate and omits session guidance", as
   expect(screen.queryByTestId("plan-rollout-session")).toBeNull();
 });
 
-it.each(["comment", "reply", "own answer", "request changes"] as const)("restores an unsent %s after leaving and reopening the plan", async (kind) => {
+it.each(["comment", "reply", "own answer"] as const)("restores an unsent %s after leaving and reopening the plan", async (kind) => {
   let reader: ReturnType<typeof render>;
   const store = createAppStore();
   const open = (entry = visual, app = store) => render(inTestStore(<PlanReader client={readerClient} visual={entry} onBack={() => reader.unmount()} onChanged={() => {}} />, app));
@@ -80,26 +80,20 @@ it.each(["comment", "reply", "own answer", "request changes"] as const)("restore
     comment: () => within(decision).getByRole("button", { name: "Comment" }),
     reply: () => within(screen.getByTestId("thread-1")).getByRole("button", { name: "Reply" }),
     "own answer": () => screen.getByTestId("plan-add-answer"),
-    "request changes": () => screen.getByRole("button", { name: "Revise" }),
   } as const;
   const box = {
     comment: () => within(screen.getByTestId("thread-draft")).getByRole("textbox") as HTMLTextAreaElement,
     reply: () => within(screen.getByTestId("thread-1")).getByRole<HTMLInputElement>("textbox"),
     "own answer": () => within(screen.getByTestId("plan-answer-field")).getByRole<HTMLInputElement>("textbox"),
-    "request changes": () => screen.getByRole("textbox", { name: "Note for the supervisor" }) as HTMLTextAreaElement,
   } as const;
   fireEvent.click(start[kind]());
   const input = box[kind]();
   const text = `Unsent ${kind}`;
   fireEvent.change(input, { target: { value: text } });
-  if (kind === "request changes") {
-    fireEvent.click(screen.getByTestId("visual-back"));
-  } else {
-    fireEvent.keyDown(input, { key: "Escape" });
-    expect(screen.getByTestId("plan-reader")).toBeTruthy();
-    expect(document.activeElement).not.toBe(input);
-    fireEvent.keyDown(document.body, { key: "Escape" });
-  }
+  fireEvent.keyDown(input, { key: "Escape" });
+  expect(screen.getByTestId("plan-reader")).toBeTruthy();
+  expect(document.activeElement).not.toBe(input);
+  fireEvent.keyDown(document.body, { key: "Escape" });
   expect(screen.queryByTestId("plan-reader")).toBeNull();
 
   if (kind === "comment") {

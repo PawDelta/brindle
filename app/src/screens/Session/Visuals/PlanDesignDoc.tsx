@@ -6,7 +6,7 @@
    - each decision as a card inline at the end of its section: "Decision N of M", its options as
      rows with their pros and cons and a Recommended tag, and the case against at the bottom;
    - comments and suggestions in the margin beside the text they are on;
-   - the footer's Revise menu and the toolbar's mode, history and More menus.
+   - the toolbar's mode, history and More menus.
    No worker split or file lists: brindle handles the split once the plan is approved. */
 
 import { createContext, memo, useContext, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
@@ -124,7 +124,6 @@ export function Menu({ label, buttonClass, place, panelClass = "", open, onOpenC
 }
 export const menuTitle = "m-0 text-[13px] font-semibold leading-[1.3] text-ink";
 export const menuRow = "flex items-center justify-between gap-2";
-export const menuNote = "min-h-[76px] w-full resize-y rounded-md border border-line-strong bg-field px-2.5 py-2 text-[13px] leading-normal text-ink placeholder:text-ink-3 focus:border-branch focus:outline-none";
 
 /* The toolbar's mode: one word ("Viewing ▾") until the person wants another. */
 export function ModeMenu({ modes, current, allowed, onPick, markdown }: { modes: typeof MODES; current: Mode; allowed(mode: Mode): boolean; onPick(mode: Mode): void; markdown?: { pressed: boolean; toggle(): void } }) {
