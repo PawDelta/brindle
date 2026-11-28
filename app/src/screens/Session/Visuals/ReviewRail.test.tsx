@@ -4,6 +4,7 @@ import { toBase64, type Plan, type TrackerLink, type VisualDTO } from "../../../
 import { FakeDaemon } from "../../../test/fakeDaemon";
 import { PlanReader } from "./PlanReader";
 import { SharedDesignReader } from "./SharedDesignReader";
+import { LibraryDesign } from "./LibraryDesign";
 import type { Work } from "./WorkPanel";
 
 afterEach(cleanup);
@@ -53,6 +54,18 @@ it("gives a reviewer the sign-off action in their rail", async () => {
   await waitFor(() => expect(rail.getByTestId("plan-sign-off")).toHaveProperty("disabled", false));
   fireEvent.click(rail.getByTestId("plan-sign-off"));
   await waitFor(() => expect(rail.getByTestId("signoff-alice").dataset.state).toBe("signed"));
+});
+
+it("opens the Inbox reviewer in the full-width reader and returns through its back target", async () => {
+  const daemon = new FakeDaemon();
+  const plan: Plan = { ...visual, state: "open", markdown: "", lede: "", queued: 0, decisions: [], split: [], sections: [], threads: [] };
+  daemon.seedLive(plan.id, {}, { plan, author: "sam", me: "alice" });
+  const onBack = vi.fn();
+  render(<LibraryDesign client={daemon.client()} docId={plan.id} backLabel="Inbox" hideSidebar onBack={onBack} />);
+  const reader = await screen.findByTestId("shared-design-reader");
+  expect(reader.classList.contains("w-full")).toBe(true);
+  fireEvent.click(within(reader).getByRole("button", { name: /Inbox/ }));
+  expect(onBack).toHaveBeenCalledOnce();
 });
 
 it("groups queued rail items under a single delivery status", async () => {

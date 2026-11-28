@@ -68,7 +68,7 @@ function named(doc: SharedDesign, directory: LibraryPerson[]): SharedDesign {
   };
 }
 
-export function SharedDesignReader({ client, docId, title, repo, onBack, backLabel, work }: {
+export function SharedDesignReader({ client, docId, title, repo, onBack, backLabel, hideSidebar = false, work }: {
   client: SharedDesignClient & Partial<LiveClient> & Partial<ShareLinkClient>;
   /* The design's work items, when it was opened from the Library. */
   work?: Work;
@@ -79,6 +79,8 @@ export function SharedDesignReader({ client, docId, title, repo, onBack, backLab
   onBack(): void;
   /* Where Back goes, in words ("Library"). */
   backLabel?: string;
+  /* Use the full page width when the route hides the app sidebar. */
+  hideSidebar?: boolean;
 }) {
   useEscBack(onBack);
   const account = useRef<string | undefined>(undefined);
@@ -130,7 +132,7 @@ export function SharedDesignReader({ client, docId, title, repo, onBack, backLab
     </>
   );
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="shared-design-reader">
+    <div className={`flex min-h-0 min-w-0 flex-1 flex-col ${hideSidebar ? "w-full" : ""}`} data-testid="shared-design-reader">
       {doc && shown && teammate ? (
         <PlanDeliveryProvider key={shown.id} rev={shown.rev} items={shown.outbox ?? []}><DesignDoc source={source} teammate={teammate} plan={shown} mode={current} writes={writes} work={work}
           shareLink={shown.can_edit ? designLinkTarget(client, docId, repo) : undefined}

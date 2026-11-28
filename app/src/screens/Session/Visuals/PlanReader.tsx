@@ -257,7 +257,7 @@ export function ModePicker({ modes, current, allowed, onPick }: { modes: typeof 
   );
 }
 
-export function PlanReader({ client, visual, repo, onBack, asking, onChanged, backLabel, work }: {
+export function PlanReader({ client, visual, repo, onBack, asking, onChanged, backLabel, hideSidebar = false, work }: {
   client: Client;
   /* The design's work items, when it was opened from the Library. */
   work?: Work;
@@ -267,6 +267,8 @@ export function PlanReader({ client, visual, repo, onBack, asking, onChanged, ba
   asking?: boolean;
   /* Where Back goes, in words ("Library"). */
   backLabel?: string;
+  /* Use the full page width when the route hides the app sidebar. */
+  hideSidebar?: boolean;
   /* The engine's row after a Keep, ahead of the bus. */
   onChanged(visual: VisualDTO): void;
 }) {
@@ -344,7 +346,7 @@ export function PlanReader({ client, visual, repo, onBack, asking, onChanged, ba
     </div>
   );
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="plan-reader">
+    <div className={`flex min-h-0 min-w-0 flex-1 flex-col ${hideSidebar ? "w-full" : ""}`} data-testid="plan-reader">
       {shown ? (
         <PlanDeliveryProvider key={shown.id} rev={shown.rev} items={shown.outbox ?? []}><DesignDoc source={source} author={{ client, visual }} plan={shown} mode={current} writes={writes} work={work}
           shareLink={planLinkTarget(client, shown.id, repo)}
