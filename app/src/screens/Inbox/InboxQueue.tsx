@@ -38,8 +38,9 @@ export interface QueueContext {
   who(item: InboxItemDTO): string | null;
   branch(item: InboxItemDTO): string | null;
   sessionTitle(item: InboxItemDTO): string | null;
-  /* The repo root a sign-in or a shared design is read in, and the repo's name for a row. */
-  repo(item: InboxItemDTO, scope?: "session"): string | null;
+  /* The repo for an inline action, and the linked session for a plan opened from the queue. */
+  repo(item: InboxItemDTO): string | null;
+  sessionRoot(item: InboxItemDTO): string | null;
   repoName(item: InboxItemDTO): string | null;
   /* The item's agent in its session (a visual decision: its reader); none until its session has loaded. */
   goTo(item: InboxItemDTO): (() => void) | undefined;
@@ -90,6 +91,10 @@ const initial = (name: string) => (name.trim()[0] ?? "?").toUpperCase();
 const people = (row: Row) => [...new Map(row.items.filter((i) => i.from_person).map((i) => [i.from_person!.sub, personName(i.from_person)])).values()];
 const joined = (parts: ReactNode[]) => parts.filter((p) => p !== null && p !== undefined && p !== false && p !== "").map((p, i) => <span key={i}>{i > 0 && <span className="iq-sep" />}{p}</span>);
 const names = (list: string[]) => list.length <= 1 ? list.join("") : `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}`;
+
+function sharedDesignRoute(item: InboxItemDTO, ctx: QueueContext): Route {
+  return { screen: "shared-design", doc: String(item.doc ?? ""), title: item.detail ?? undefined, sessionRoot: ctx.sessionRoot(item) ?? undefined };
+}
 
 function titleOf(row: Row): string {
   const item = row.items[0];
@@ -644,13 +649,13 @@ function goOf({ row, ctx, actions, settle, markRead, onToggle, refresh, client }
     case "review_requested":
       return many ? btn(`Show ${row.items.length}`, onToggle) : btn("Review", item.doc == null || !nav ? undefined : () => {
         markRead();
-        nav({ screen: "shared-design", doc: String(item.doc), title: item.detail ?? undefined, repo: ctx.repo(item, "session") ?? undefined });
+        nav(sharedDesignRoute(item, ctx));
       });
     case "signoff_progress":
     case "shared_with_you":
       return btn("Open plan", item.doc == null || !nav ? undefined : () => {
         markRead();
-        nav({ screen: "shared-design", doc: String(item.doc), title: item.detail ?? undefined, repo: ctx.repo(item, "session") ?? undefined });
+        nav(sharedDesignRoute(item, ctx));
       });
     case "access_requested":
       return <GrantAccess item={item} client={client} actions={actions} refresh={refresh} />;
@@ -719,7 +724,7 @@ function RowBody(props: RowProps & { title: string }) {
   if (row.kind === "review_requested") {
     const open = (i: InboxItemDTO) => () => {
       markRead();
-      nav?.({ screen: "shared-design", doc: String(i.doc), title: i.detail ?? undefined, repo: ctx.repo(i, "session") ?? undefined });
+      nav?.(sharedDesignRoute(i, ctx));
     };
     return (
       <div className="iq-body" data-testid="row-body">
@@ -746,7 +751,7 @@ function RowBody(props: RowProps & { title: string }) {
         {s && <p>The build waits for all required approvals.</p>}
         <div className="iq-acts">
           <button type="button" className="btn btn-primary text-xs" data-primary disabled={item.doc == null || !nav}
-            onClick={() => nav?.({ screen: "shared-design", doc: String(item.doc), title: item.detail ?? undefined, repo: ctx.repo(item, "session") ?? undefined })}>Open plan <Kbd k="⏎" /></button>
+            onClick={() => nav?.(sharedDesignRoute(item, ctx))}>Open plan <Kbd k="⏎" /></button>
           {triage}
         </div>
       </div>
@@ -859,7 +864,7 @@ function Threads({ row, ctx, client, settle, markRead, triage }: RowProps & { tr
   // The way to the doc and triage share the last thread's row of actions, beside its Reply.
   const rest = (
     <>
-      {nav && <button type="button" className="btn btn-quiet text-xs" onClick={() => nav({ screen: "shared-design", doc, title: item.detail ?? undefined, repo: ctx.repo(item, "session") ?? undefined })}>Open in the plan ↗</button>}
+      {nav && <button type="button" className="btn btn-quiet text-xs" onClick={() => nav(sharedDesignRoute(item, ctx))}>Open in the plan ↗</button>}
       {triage}
     </>
   );

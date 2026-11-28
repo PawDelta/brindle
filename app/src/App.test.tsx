@@ -57,19 +57,21 @@ describe("App", () => {
   /* The reader reads and asks in the plan's project from either entry point. */
   const OTHER = "/home/me/other";
   it.each([
-    { entry: "Inbox before repos load", route: { screen: "inbox" }, holdRepos: true },
-    { entry: "Inbox after repos load", route: { screen: "inbox" }, holdRepos: false },
-    { entry: "Library", route: { screen: "knowledge", view: "docs", repo: OTHER, doc: "lib-1", design: true }, holdRepos: false },
-  ] as const)("opens a shared plan from $entry and keeps questions in its project", async ({ route, holdRepos }) => {
+    { entry: "Inbox before repos load", route: { screen: "inbox" }, holdRepos: true, sessionLinked: false },
+    { entry: "Inbox with an unfiled session plan before repos load", route: { screen: "inbox" }, holdRepos: true, sessionLinked: true },
+    { entry: "Inbox after repos load", route: { screen: "inbox" }, holdRepos: false, sessionLinked: false },
+    { entry: "Library", route: { screen: "knowledge", view: "docs", repo: OTHER, doc: "lib-1", design: true }, holdRepos: false, sessionLinked: false },
+  ] as const)("opens a shared plan from $entry and keeps questions in its project", async ({ route, holdRepos, sessionLinked }) => {
     const fromInbox = route.screen === "inbox";
     const primary = { repo_root: REPO, name: "proj" };
     const other = { repo_root: OTHER, name: "other" };
     const scope = { kind: "user", id: "bo" };
     const daemon = new FakeDaemon({
       repos: [primary, other],
-      sessions: [session], workspaces: [root],
-      inbox: fromInbox ? [{ kind: "review_requested", reason: "Review requested", detail: "Workers", doc: "lib-1", request_id: "p1" }] : [],
-      libraryDocs: [{ doc_id: "lib-1", title: "Workers", kind: "design", design: { folder: { scope, id: "other-plans" } } }],
+      sessions: [sessionLinked ? { ...session, workspace_id: "other" } : session],
+      workspaces: [sessionLinked ? { ...root, id: "other", name: "other", path: OTHER } : root],
+      inbox: fromInbox ? [{ kind: "review_requested", reason: "Review requested", detail: "Workers", doc: "lib-1", request_id: "p1", root_id: sessionLinked ? session.id : undefined }] : [],
+      libraryDocs: [{ doc_id: "lib-1", title: "Workers", kind: "design", design: sessionLinked ? undefined : { folder: { scope, id: "other-plans" } } }],
     });
     const plan = { id: "lib-1", session: "", title: "Workers", rev: 1, state: "open" as const, markdown: "", lede: "Workers run here.", sections: [], decisions: [], split: [], queued: 0, created_at: 1 };
     daemon.seedLive("lib-1", { lede: "Workers run here." }, { plan, me: "Bo", author: "Ann" });
@@ -91,10 +93,11 @@ describe("App", () => {
       const card = await screen.findByTestId("inbox-row");
       if (!holdRepos) await waitFor(() => expect(treeSession("sup1")).toBeTruthy());
       if (!card.dataset.open) fireEvent.click(within(card).getByTestId("row-summary"));
-      fireEvent.click(card.querySelector<HTMLButtonElement>("button[data-primary]")!);
+      await act(async () => fireEvent.click(card.querySelector<HTMLButtonElement>("button[data-primary]")!));
     }
+    if (sessionLinked) await act(async () => releaseRepos());
     const words = (await screen.findByText("Workers run here.")).firstChild!;
-    await act(async () => releaseRepos());
+    if (!sessionLinked) await act(async () => releaseRepos());
     const reader = screen.getByTestId("shared-design-reader");
     if (fromInbox) {
       expect(reader.classList.contains("w-full")).toBe(true);
