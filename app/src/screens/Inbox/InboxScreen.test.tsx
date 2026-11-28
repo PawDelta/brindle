@@ -285,7 +285,7 @@ describe("inbox", () => {
     await opened("review_requested");
     expect(card("changes_requested")).toBeTruthy();
     fireEvent.click(within(card("review_requested")).getByRole("button", { name: /^Review/ }));
-    expect(onNavigate).toHaveBeenLastCalledWith({ screen: "shared-design", doc: "lib-1", title: "Org presets", repo: REPO });
+    expect(onNavigate).toHaveBeenLastCalledWith({ screen: "shared-design", doc: "lib-1", title: "Org presets" });
     fireEvent.click(within(card("changes_requested")).getByTestId("row-go"));
     expect(onNavigate).toHaveBeenLastCalledWith({ screen: "knowledge", view: "docs", doc: "lib-2" });
     sync.stop();

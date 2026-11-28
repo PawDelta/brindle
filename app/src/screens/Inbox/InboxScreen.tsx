@@ -134,6 +134,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
       return s ? s.name || s.goal || root : null;
     },
     repo: repoRoot,
+    sessionRoot: rootFor,
     repoName: (item) => {
       const root = rootFor(item);
       const repo = root ? repoOf(root) : null;

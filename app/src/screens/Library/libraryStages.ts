@@ -216,7 +216,7 @@ export function placedFolders(groups: FolderGroup[]): PlacedFolder[] {
 }
 
 /* The folder a design is in (its key), or null. */
-export const folderOf = (record?: DesignRecord | null): string | null => {
+export const folderOf = (record?: Pick<DesignRecord, "design"> | null): string | null => {
   const f = record?.design?.folder;
   return f && f.scope && f.id ? folderKey(f.scope, f.id) : null;
 };
