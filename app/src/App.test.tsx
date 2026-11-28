@@ -114,6 +114,20 @@ describe("App", () => {
     fireEvent.mouseUp(screen.getByTestId("plan-doc"));
     fireEvent.click(within(screen.getByRole("toolbar", { name: "For the highlighted text" })).getByRole("button", { name: /^Ask/ }));
     fireEvent.change(within(screen.getByTestId("thread-draft")).getByRole("textbox"), { target: { value: "Which machine?" } });
+    if (sessionLinked) {
+      await waitFor(() => expect(daemon.open.length).toBeGreaterThan(0));
+      const sessionReads = () => daemon.requests.filter((r) => r.path === "/sessions" && r.query.repo === OTHER).length;
+      const readsBeforeClose = sessionReads();
+      await act(async () => {
+        await client.closeSession(session.id);
+        daemon.publish("agent.closed", { repo_root: OTHER, root_id: session.id, agent_id: session.id });
+        await sync.idle();
+      });
+      await waitFor(() => expect(sessionReads()).toBeGreaterThan(readsBeforeClose));
+      expect(screen.getByTestId("shared-design-reader")).toBe(reader);
+      expect(within(screen.getByTestId("thread-draft")).getByRole("textbox")).toHaveProperty("value", "Which machine?");
+      expect(daemon.requests.filter((r) => r.path === "/shared-designs/lib-1").every((r) => r.query.repo === OTHER)).toBe(true);
+    }
     await act(async () => fireEvent.submit(screen.getByTestId("thread-draft")));
     const asked = daemon.requests.find((r) => r.method === "POST" && r.path === "/shared-designs/lib-1/comments");
     expect(asked?.body).toMatchObject({ question: true, repo: OTHER });
