@@ -33,6 +33,10 @@ const pick: NonNullable<Plan["outbox"]>[number] = { client_id: "pick", tail: "/v
 it("shows the author's gate and groups its signers by their effect on approval", async () => {
   read({ gate, decisions: [decision] });
   const rail = await screen.findByTestId("review-rail");
+  expect(within(screen.getByTestId("plan-verdict")).getAllByRole("button")).toHaveLength(2);
+  fireEvent.click(within(rail).getByRole("button", { name: "Revise" }));
+  expect(screen.getByTestId("plan-changes-menu")).toBeTruthy();
+  expect(within(screen.getByTestId("plan-verdict")).getAllByRole("button")).toHaveLength(2);
   expect(within(rail).getByTestId("plan-build")).toHaveProperty("disabled", true);
   expect(within(rail).getByTestId("signoff-alice").closest("[data-group]")?.getAttribute("data-group")).toBe("required");
   expect(within(rail).getByTestId("signoff-bob").closest("[data-group]")?.getAttribute("data-group")).toBe("optional");
@@ -41,8 +45,11 @@ it("shows the author's gate and groups its signers by their effect on approval",
 it("gives a reviewer the sign-off action in their rail", async () => {
   read({ gate }, true);
   const rail = within(await screen.findByTestId("review-rail"));
-  fireEvent.click(rail.getByRole("button", { name: "Comment" }));
+  expect(within(screen.getByTestId("plan-verdict")).getAllByRole("button")).toHaveLength(2);
+  fireEvent.click(rail.getByRole("button", { name: "Request changes" }));
   expect(within(rail.getByTestId("thread-draft")).getByRole("textbox")).toBeTruthy();
+  expect(within(screen.getByTestId("plan-verdict")).getAllByRole("button").length).toBeLessThanOrEqual(2);
+  fireEvent.click(within(rail.getByTestId("thread-draft")).getByRole("button", { name: "Cancel" }));
   await waitFor(() => expect(rail.getByTestId("plan-sign-off")).toHaveProperty("disabled", false));
   fireEvent.click(rail.getByTestId("plan-sign-off"));
   await waitFor(() => expect(rail.getByTestId("signoff-alice").dataset.state).toBe("signed"));
@@ -101,10 +108,11 @@ it("withdraws approval and keeps the current revision waiting for its signer", a
   const rail = within(await screen.findByTestId("review-rail"));
   const approve = rail.getByTestId("plan-build");
   await waitFor(() => expect(approve.dataset.state).toBe("queued"));
-  fireEvent.click(rail.getByRole("button", { name: "Withdraw" }));
+  expect(within(screen.getByTestId("plan-verdict")).getAllByRole("button")).toHaveLength(2);
+  fireEvent.click(rail.getByRole("link", { name: "Withdraw" }));
   await waitFor(() => expect(approve.dataset.state).toBe("ready"));
   expect(approve.dataset.gate).toBe("waiting");
-  expect(rail.queryByRole("button", { name: "Withdraw" })).toBeNull();
+  expect(rail.queryByRole("link", { name: "Withdraw" })).toBeNull();
 });
 
 it("keeps the same stage for both readers when Build is queued", async () => {

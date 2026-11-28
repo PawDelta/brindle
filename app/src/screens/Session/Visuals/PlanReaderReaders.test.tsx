@@ -80,7 +80,7 @@ it.each(["comment", "reply", "own answer", "request changes"] as const)("restore
     comment: () => within(decision).getByRole("button", { name: "Comment" }),
     reply: () => within(screen.getByTestId("thread-1")).getByRole("button", { name: "Reply" }),
     "own answer": () => screen.getByTestId("plan-add-answer"),
-    "request changes": () => screen.getByRole("button", { name: "Request changes" }),
+    "request changes": () => screen.getByRole("button", { name: "Revise" }),
   } as const;
   const box = {
     comment: () => within(screen.getByTestId("thread-draft")).getByRole("textbox") as HTMLTextAreaElement,

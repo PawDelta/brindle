@@ -204,7 +204,9 @@ export function DraftCard({ draft, number, stale, busy, text, onText, onSend, on
   /* A suggestion's change as it is typed on the page (null: nothing changed yet). */
   change?: { before: string; after: string } | null;
 }) {
-  const words = draftWords[draft.kind];
+  const words = draft.kind === "comment" && draft.rail
+    ? { name: "Requested changes", placeholder: "What needs to change?", send: "Request changes" }
+    : draftWords[draft.kind];
   const hasChange = !!change && (!!change.before || !!change.after);
   const asComment = draft.kind === "suggest" && !hasChange && !!text.trim();
   const ready = !stale && (draft.kind === "suggest" ? hasChange || asComment : !!text.trim());

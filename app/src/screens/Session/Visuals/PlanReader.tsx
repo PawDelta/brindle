@@ -549,7 +549,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const railWidth = useRailWidth();
   const [historyOpen, setHistoryOpen] = useState(false);
   const pendingNotes = usePendingNotes();
-  const [cancelOpen, setCancelOpen] = useState(false);
+  const [more, setMore] = useState<"menu" | "confirm" | null>(null);
+  const [verdictPanel, setVerdictPanel] = useState<HTMLDivElement | null>(null);
   const [changesOpen, setChangesOpen] = useState(() => !!readPlanDraft<string>(draftScope, "verdict"));
   const doc = useRef<HTMLDivElement>(null);
   const picker = useRef<HTMLInputElement>(null);
@@ -950,7 +951,10 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     failedControl.current = "cancel";
     setSending("cancel");
     const now = await send(() => client.cancelPlan!(plan.id, plan.rev));
-    if (now) savePlanDraft(draftScope, "verdict", null);
+    if (now) {
+      savePlanDraft(draftScope, "verdict", null);
+      setMore(null);
+    }
     if (alive.current) setSending(null);
   };
   /* The plan becomes a personal doc, then the person's sign-off starts the build. */
@@ -1144,8 +1148,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const sheet = <SignOffSheet version={frozen ? `version ${frozen.id}` : `rev ${plan.rev}`} rows={sheetRows} count={gate} />;
   const alongside = <><Alongside rows={plan.alongside ?? []} onStop={chrome?.onStopAlongside} />{designDoc && plan.state === "approved" && top}</>;
   const gateHolds = !!gate && gate.state !== "ready" && !gate.can_hold_approval;
-  const withdraw = held && !teammate && client?.withdrawPlanApproval && <button type="button" className="cursor-pointer text-xs font-normal text-ink-2 underline disabled:opacity-50" disabled={busy || !!historical}
-    onClick={() => void send(() => client.withdrawPlanApproval!(plan.id, plan.rev))}>Withdraw</button>;
+  const withdraw = held && !teammate && client?.withdrawPlanApproval && <a href="#withdraw-build" className="text-xs font-normal text-ink-2 underline aria-disabled:opacity-50" aria-disabled={busy || !!historical}
+    onClick={e => { e.preventDefault(); if (!busy && !historical) void send(() => client.withdrawPlanApproval!(plan.id, plan.rev)); }}>Withdraw</a>;
   const waitingRows = sheetRows.filter(r => r.required && r.state === "waiting");
   const waitingNames = waitingRows.map(r => firstName(r.key));
   const signersLeft = held && gate?.approval_held?.waiting_on.length ? gate.approval_held.waiting_on.map(firstName) : waitingNames;
@@ -1168,9 +1172,9 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const reviewerDraft = teammate && canComment && open && railDraft &&
     <DraftCard draft={draft} number={Math.max(0, ...threads.map(t => t.id)) + 1} stale={draftStale} busy={busy || !!historical}
       text={drafting?.text ?? ""} onText={setDraftReason} onSend={text => void sendDraft(text)} onCancel={() => setDrafting(null)} />;
-  const reviewerComment = teammate && canComment && open && !railDraft &&
-    <button type="button" className={quiet} disabled={busy || !!historical || !!draft}
-      onClick={() => begin({ kind: "comment", rail: true, where: partName(LEDE), anchor: { kind: "section", section: LEDE } })}>Comment</button>;
+  const requestChanges = teammate && canComment && open && !railDraft &&
+    <button type="button" className={button} disabled={busy || !!historical || !!draft}
+      onClick={() => begin({ kind: "comment", rail: true, where: partName(LEDE), anchor: { kind: "section", section: LEDE } })}>Request changes</button>;
 
   // The first share happens in the panel too: adding a person or a team shares the plan.
   const canShare = !!gate || (!!sharing && !!sharePeople && plan.state !== "approved" && scopes.some((s) => s.kind !== "user" && s.can_share !== false));
@@ -1263,13 +1267,24 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       </div>
     </>
   );
+  const toolbarActions = <>
+    {chrome?.actions}
+    {client?.cancelPlan && (open || plan.state === "writing" || plan.state === "redirected") && (
+      <Menu label="More" buttonClass={quiet} place="down" open={more !== null} again="cancel" testid="plan-more-menu"
+        onOpenChange={show => setMore(show ? "menu" : null)}>
+        {more === "confirm" ? <>
+          <h4 className={menuTitle}>Close this plan before building?</h4>
+          <p className="m-0">Nothing is built. The tasks waiting on this plan go back to your supervisor, who asks you what to do with each.</p>
+          <div className={menuRow}>
+            <button type="button" className={quiet} onClick={() => setMore(null)}>Keep planning</button>
+            <LoadingButton className={danger} busy={sending === "cancel"} disabled={!!historical || busy || uploading > 0} data-testid="plan-cancel" onClick={() => void cancelPlanning()}>Cancel planning</LoadingButton>
+          </div>
+        </> : <button type="button" className={quiet} onClick={() => setMore("confirm")}>Cancel planning</button>}
+      </Menu>
+    )}
+  </>;
   const decidedBar = (
     <>
-      {(plan.state === "writing" || plan.state === "redirected") && client?.cancelPlan && (
-        <div className="col-span-full flex justify-end">
-          <LoadingButton className={quiet} busy={sending === "cancel"} disabled={!!historical || busy} data-testid="plan-cancel" data-again="cancel" onClick={() => void cancelPlanning()}>Cancel planning</LoadingButton>
-        </div>
-      )}
       <div role="status" className="col-span-full flex min-w-0 flex-col gap-0.5 text-sm" data-testid="plan-decided" data-state={plan.state}>
         {plan.state === "closed"
           ? <p data-testid="plan-closed">Closed: its session ended</p>
@@ -1345,7 +1360,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
         byline={byline} reference={plan.reference} state={plan.state} held={policyHeld ? "policy" : undefined} />
       {gateNotes}
     </div>;
-    const teammateBar = teammate && (
+    const teammateBar = reviewerDraft || (teammate && (
       <>
         <div role="status" className="grid gap-px" data-testid="plan-next" data-state={left.length ? "open" : teammate.signedOff ? "signed" : "ready"} data-left={left.length}>
           {left.length ? nextUp : <span className="text-[13px] text-ink">{
@@ -1354,17 +1369,15 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
               : reviewBlocked ? reviewPrompt : teammate.rights.signOff ? `${authorName} can build once you approve.` : accessLine
           }</span>}
         </div>
-        <SignOffDelivery rev={frozen?.id ?? plan.rev} />
-        {reviewerDraft}
         <div className="flex items-center gap-2">
-          {reviewerComment}
+          {requestChanges}
           {(teammate.rights.signOff || teammate.signedOff) && (
             <LoadingButton className={teammate.signedOff ? button : main} busy={sending === "approve"} disabled={teammate.signedOff || !!historical || busy || reviewBlocked || left.length > 0} data-testid="plan-sign-off"
               title={left.length ? "Pick an option in every decision first" : undefined} data-again="signoff" onClick={() => void signOff()}>Approve</LoadingButton>
           )}
         </div>
       </>
-    );
+    ));
     const versionMenu = source.history ? (
       <Menu label={<span data-testid="plan-rev">{`${versionLabel} · History`}</span>} buttonClass={`${quiet} px-[9px] text-xs !text-ink-3`} title="See earlier revisions and what changed"
         place="down" panelClass="w-[380px] max-w-[86vw] max-h-[60vh] overflow-auto" open={historyOpen} onOpenChange={setHistoryOpen} keepMounted testid="plan-history-menu">
@@ -1377,7 +1390,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     return (
       <>
         {chrome && (
-          <ReaderBar lead={chrome.lead} version={versionMenu} presence={presence} actions={chrome.actions} queue={<QueueCount items={plan.outbox} />}
+          <ReaderBar lead={chrome.lead} version={versionMenu} presence={presence} actions={toolbarActions} queue={<QueueCount items={plan.outbox} />}
             modes={{ current: mode, picker: <ModeMenu modes={chrome.modes} current={mode} allowed={(m) => (locked ? m === "viewing" : chrome.allowed(m))} onPick={chrome.onMode} markdown={{ pressed: raw, toggle: () => setRaw(!raw) }} /> }}
             share={!historical && shareMenu} />
         )}
@@ -1435,6 +1448,9 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
           </div>
           {sharePanel}
           <ReviewRail {...railProps}>
+        <div ref={setVerdictPanel} className="relative" />
+        {teammate && <SignOffDelivery rev={frozen?.id ?? plan.rev} />}
+        {footerNotes("px-4")}
         <footer className="grid shrink-0 gap-2 bg-canvas-2 px-4 py-2.5 font-sans" data-testid="plan-verdict" ref={verdict}>
           {draft?.kind === "suggest" ? suggestingBar : live && (editing || raw) ? editingBar : teammate ? teammateBar : open ? (
             <>
@@ -1443,7 +1459,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
               </div>
               <div className="flex flex-wrap items-center gap-2 [&>*]:flex-1 [&_button]:w-full">
                 <VerdictNote hasFeedback={hasFeedback}>{(note, setNote, canRequest) => (
-                <Menu label="Request changes" buttonClass={button} place="up" open={changesOpen} onOpenChange={setChangesOpen} testid="plan-changes-menu" again="changes">
+                <Menu label="Revise" buttonClass={button} place="up" portal={verdictPanel} open={changesOpen} onOpenChange={setChangesOpen} testid="plan-changes-menu" again="changes">
                   <h4 className={menuTitle}>What should change?</h4>
                   <textarea className={menuNote} aria-label="Note for the supervisor" placeholder="A note for the supervisor (optional if you have commented)" value={note} onChange={(e) => setNote(e.target.value)} />
                   {(attached.length > 0 || uploading > 0) && (
@@ -1477,16 +1493,6 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
                   Build
                 </LoadingButton>
               </div>
-              {client?.cancelPlan && (
-                <Menu label="Cancel planning" buttonClass={quiet} place="up" open={cancelOpen} onOpenChange={setCancelOpen} testid="plan-cancel-menu" again="cancel">
-                  <h4 className={menuTitle}>Close this plan before building?</h4>
-                  <p className="m-0">Nothing is built. The tasks waiting on this plan go back to your supervisor, who asks you what to do with each.</p>
-                  <div className={menuRow}>
-                    <button type="button" className={quiet} onClick={() => setCancelOpen(false)}>Keep planning</button>
-                    <LoadingButton className={danger} busy={sending === "cancel"} disabled={!!historical || busy || uploading > 0} data-testid="plan-cancel" onClick={() => void cancelPlanning()}>Cancel planning</LoadingButton>
-                  </div>
-                </Menu>
-              )}
             </>
           ) : plan.state === "approved" ? (
             <>
@@ -1496,7 +1502,6 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
               {chrome?.onBack && <button type="button" className={button} onClick={chrome.onBack}>Back to the session</button>}
             </>
           ) : <div className="grid w-full gap-2">{decidedBar}</div>}
-          {footerNotes("basis-full")}
           {error && !net && <p role="alert" className="m-0 basis-full text-xs text-sap">{error}</p>}
         </footer>
         </ReviewRail></div>
@@ -1524,7 +1529,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     <ShowPlanChanges.Provider value={() => { collapse(false); setTab("history"); }}>
       {earlierRefusals}
       {chrome && (
-        <ReaderBar lead={chrome.lead} badges={chrome.badges} actions={chrome.actions} queue={<QueueCount items={plan.outbox} />}
+        <ReaderBar lead={chrome.lead} badges={chrome.badges} actions={toolbarActions} queue={<QueueCount items={plan.outbox} />}
           version={<span className="whitespace-nowrap text-xs text-ink-3" title={`${plan.id} · rendered by brindle from the plan's own text${frozen ? ` · rev ${plan.rev}` : ""}`} data-testid="plan-rev">{versionLabel}</span>}
           presence={presence}
           markdown={{ pressed: raw, onToggle: () => setRaw((r) => !r) }}
@@ -1603,34 +1608,56 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
         </div>
         {sharePanel}
         <ReviewRail {...railProps}>
+      {open && !teammate && draft?.kind !== "suggest" && !(live && (editing || raw)) && (
+        <VerdictNote hasFeedback={hasFeedback}>{(note, setNote) => (
+          <div className="flex flex-wrap items-center gap-2.5 px-4 pt-2.5">
+            <input className={`${field} min-w-40 flex-1 text-[13px]`} aria-label="Note for the supervisor" placeholder="Note for the supervisor…" value={note} onChange={(e) => setNote(e.target.value)} />
+            {attached.map((path, i) => (
+              <span key={`${path}:${i}`} className="inline-flex items-center gap-1 whitespace-nowrap rounded-sm border border-line px-1.5 py-px font-mono text-[11px] text-ink-2">
+                {fileName(path)}
+                <button type="button" aria-label={`Remove ${fileName(path)}`} className="cursor-pointer text-ink-3 hover:text-ink" onClick={() => setAttached((list) => list.filter((_, j) => j !== i))}>×</button>
+              </span>
+            ))}
+            {uploading > 0 && <span className="text-xs text-ink-3">Attaching…</span>}
+            {canAttach && (
+              <>
+                <input ref={picker} type="file" multiple hidden data-testid="plan-attach-input" onChange={(e) => { const files = Array.from(e.target.files ?? []); e.target.value = ""; if (files.length) void upload(files); }} />
+                <button type="button" className={`${quiet} px-1`} aria-label="Attach a file" title="Attach a file" onClick={() => picker.current?.click()}>
+                  <PaperclipIcon size={14} />
+                </button>
+              </>
+            )}
+            <span className="max-w-[44ch] text-right text-[11.5px] text-ink-3">"Revise" sends it back to the supervisor for a new revision, with your notes.</span>
+          </div>
+        )}</VerdictNote>
+      )}
+      {teammate && <SignOffDelivery rev={frozen?.id ?? plan.rev} />}
+      {footerNotes("px-4")}
       <footer className="grid shrink-0 gap-2 bg-canvas-2 px-4 py-3 [&_.flex]:flex-wrap" data-testid="plan-verdict" ref={verdict}>
-        {draft?.kind === "suggest" ? suggestingBar : live && (editing || raw) ? editingBar : teammate ? (
+        {draft?.kind === "suggest" ? suggestingBar : live && (editing || raw) ? editingBar : reviewerDraft || (teammate ? (
           <>
             <div className="grid min-w-0 gap-0.5" data-testid="plan-next">
               {(teammate.rights.signOff || teammate.signedOff || next) && <span className="text-xs text-ink-3">{accessLine}</span>}
               <span className="flex items-center gap-2.5 text-sm font-semibold text-ink">
                 <span className={`${label} text-[11px]`}>Next</span>
-                <span className="truncate">{next ? next.title : teammate.signedOff ? (frozen ? `You approved version ${frozen.id}` : `You approved r${plan.rev}`) : teammate.rights.signOff ? reviewPrompt : accessLine}</span>
+                <span className="truncate">{next ? <a href={`#plan-decision-${next.id}`} onClick={e => { e.preventDefault(); jump(next.id); }}>{next.title} ↓</a> : teammate.signedOff ? (frozen ? `You approved version ${frozen.id}` : `You approved r${plan.rev}`) : teammate.rights.signOff ? reviewPrompt : accessLine}</span>
               </span>
               <span className="text-xs text-ink-3">{summary}</span>
             </div>
-            <SignOffDelivery rev={frozen?.id ?? plan.rev} />
-            {reviewerDraft}
             <div className="flex items-center gap-2">
-              {next && <button type="button" className={quiet} onClick={() => jump(next.id)}>Jump to it</button>}
-              {reviewerComment}
-              {!next && teammate.rights.signOff && !teammate.signedOff && (
-                <LoadingButton className={main} busy={sending === "approve"} disabled={!!historical || busy || reviewBlocked} data-testid="plan-sign-off" data-again="signoff" onClick={() => void signOff()}>Approve</LoadingButton>
+              {requestChanges}
+              {teammate.rights.signOff && !teammate.signedOff && (
+                <LoadingButton className={main} busy={sending === "approve"} disabled={!!next || !!historical || busy || reviewBlocked} data-testid="plan-sign-off" data-again="signoff" onClick={() => void signOff()}>Approve</LoadingButton>
               )}
             </div>
           </>
         ) : open ? (
-          <VerdictNote hasFeedback={hasFeedback}>{(note, setNote, canRequest) => (
+          <VerdictNote hasFeedback={hasFeedback}>{(_note, _setNote, canRequest) => (
           <>
             <div className="grid min-w-0 gap-0.5" data-testid="plan-next">
               {(next || buildSentence) && <span className="flex items-center gap-2.5 text-sm font-semibold text-ink">
                 <span className={`${label} text-[11px]`}>Next</span>
-                <span>{next && !held ? next.title : buildSentence}</span>
+                <span>{next && !held ? <a href={`#plan-decision-${next.id}`} onClick={e => { e.preventDefault(); jump(next.id); }}>{next.title} ↓</a> : buildSentence}</span>
               </span>}
               <span className="text-xs text-ink-3">
                 {summary}
@@ -1638,10 +1665,9 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
               </span>
             </div>
             <div className="flex items-center gap-2">
-              {next && <button type="button" className={quiet} onClick={() => jump(next.id)}>Choose a decision</button>}
               <LoadingButton className={button} busy={sending === "changes"} disabled={!!historical || busy || !canRequest || uploading > 0}
                 title={canRequest ? "Send it back to the supervisor for a new revision, with your notes" : "Comment, add a note or pick differently first"} data-again="changes" onClick={() => void decide(false)}>
-                Request changes
+                Revise
               </LoadingButton>
               {/* The person's selections and verdict travel together. */}
               {(
@@ -1652,30 +1678,10 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
                 </LoadingButton>
               )}
             </div>
-            {client?.cancelPlan && <LoadingButton className={quiet} wrapClassName="justify-self-start" busy={sending === "cancel"} disabled={!!historical || busy || uploading > 0} data-testid="plan-cancel" data-again="cancel" onClick={() => void cancelPlanning()}>Cancel planning</LoadingButton>}
-            <div className="col-span-full flex items-center gap-2.5 border-t border-line pt-2.5">
-              <input className={`${field} min-w-40 flex-1 text-[13px]`} aria-label="Note for the supervisor" placeholder="Note for the supervisor…" value={note} onChange={(e) => setNote(e.target.value)} />
-              {attached.map((path, i) => (
-                <span key={`${path}:${i}`} className="inline-flex items-center gap-1 whitespace-nowrap rounded-sm border border-line px-1.5 py-px font-mono text-[11px] text-ink-2">
-                  {fileName(path)}
-                  <button type="button" aria-label={`Remove ${fileName(path)}`} className="cursor-pointer text-ink-3 hover:text-ink" onClick={() => setAttached((list) => list.filter((_, j) => j !== i))}>×</button>
-                </span>
-              ))}
-              {uploading > 0 && <span className="text-xs text-ink-3">Attaching…</span>}
-              {canAttach && (
-                <>
-                  <input ref={picker} type="file" multiple hidden data-testid="plan-attach-input" onChange={(e) => { const files = Array.from(e.target.files ?? []); e.target.value = ""; if (files.length) void upload(files); }} />
-                  <button type="button" className={`${quiet} px-1`} aria-label="Attach a file" title="Attach a file" onClick={() => picker.current?.click()}>
-                    <PaperclipIcon size={14} />
-                  </button>
-                </>
-              )}
-              <span className="max-w-[44ch] text-right text-[11.5px] text-ink-3">"Request changes" sends it back to the supervisor for a new revision, with your notes.</span>
-            </div>
+
           </>
           )}</VerdictNote>
-        ) : decidedBar}
-        {footerNotes("col-span-full")}
+        ) : decidedBar)}
         {error && !net && error !== gate?.unconfirmed?.message && <p role="alert" className="col-span-full text-xs text-sap">{error}</p>}
       </footer>
       </ReviewRail></div>

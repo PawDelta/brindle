@@ -2,12 +2,11 @@
    design-doc spine (brindle/plan_docs.py SPINE), in every view of it: the author's own plan,
    the same plan shared for team review (live, or frozen for sign-off), and a teammate reading
    it. PlanReader.tsx keeps the state and the writes; this file is its parts:
-   - the outline on the left ("On this page"): each numbered spine section, with the decisions
-     anchored in it listed under it, a dot on the ones still open and a tick on the decided;
+   - the outline on the left ("On this page") links to each numbered spine section;
    - each decision as a card inline at the end of its section: "Decision N of M", its options as
      rows with their pros and cons and a Recommended tag, and the case against at the bottom;
    - comments and suggestions in the margin beside the text they are on;
-   - the bottom bar's menus (Cancel planning, Request changes) and the toolbar's (mode, history).
+   - the footer's Revise menu and the toolbar's mode, history and More menus.
    No worker split or file lists: brindle handles the split once the plan is approved. */
 
 import { createContext, memo, useContext, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
@@ -84,18 +83,20 @@ export function Tick({ children, className = "" }: { children: ReactNode; classN
 }
 
 /* A button with its panel under it (`down`) or over it (`up`). Escape or a click outside closes it. */
-export function Menu({ label, buttonClass, place, panelClass = "", open, onOpenChange, children, testid, title, keepMounted = false, again }: {
+export function Menu({ label, buttonClass, place, panelClass = "", open, onOpenChange, children, testid, title, keepMounted = false, again, portal }: {
   label: ReactNode; buttonClass: string; place: "down" | "up"; panelClass?: string; open: boolean; onOpenChange(open: boolean): void; children: ReactNode; testid?: string; title?: string;
   /* Names the action the menu confirms, so a Try again elsewhere can open this menu for it. */
   again?: string;
+  portal?: HTMLElement | null;
   /* The panel stays mounted while closed, only hidden: what it holds (the history's comparison) outlives closing it. */
   keepMounted?: boolean;
 }) {
   const box = useRef<HTMLDivElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
     const away = (e: MouseEvent) => {
-      if (box.current && !box.current.contains(e.target as Node)) onOpenChange(false);
+      if (box.current && !box.current.contains(e.target as Node) && !panel.current?.contains(e.target as Node)) onOpenChange(false);
     };
     const esc = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
@@ -109,14 +110,15 @@ export function Menu({ label, buttonClass, place, panelClass = "", open, onOpenC
       window.removeEventListener("keydown", esc, true);
     };
   }, [open, onOpenChange]);
+  const content = (open || keepMounted) && (
+    <div ref={panel} data-testid={testid} hidden={!open} className={`absolute right-0 z-30 grid gap-2.5 rounded-md border border-line-strong bg-canvas p-3.5 text-left font-sans text-[12.5px] font-normal leading-normal whitespace-normal text-ink-2 shadow-[0_18px_44px_-18px_rgba(0,0,0,0.75)] ${place === "down" ? "top-[calc(100%+6px)]" : "bottom-[calc(100%+12px)]"} ${panelClass || "w-[340px] max-w-[86vw]"} ${open ? "" : "!hidden"}`}>
+      {children}
+    </div>
+  );
   return (
     <div ref={box} className="relative">
       <button type="button" className={buttonClass} aria-expanded={open} title={title} data-again-menu={again} onClick={() => onOpenChange(!open)}>{label}</button>
-      {(open || keepMounted) && (
-        <div data-testid={testid} hidden={!open} className={`absolute right-0 z-30 grid gap-2.5 rounded-md border border-line-strong bg-canvas p-3.5 text-left font-sans text-[12.5px] font-normal leading-normal whitespace-normal text-ink-2 shadow-[0_18px_44px_-18px_rgba(0,0,0,0.75)] ${place === "down" ? "top-[calc(100%+6px)]" : "bottom-[calc(100%+12px)]"} ${panelClass || "w-[340px] max-w-[86vw]"} ${open ? "" : "!hidden"}`}>
-          {children}
-        </div>
-      )}
+      {portal ? createPortal(content, portal) : content}
     </div>
   );
 }
