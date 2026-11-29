@@ -80,7 +80,7 @@ function leaves(marks: Mark[]): Leaf {
         : anchor ? "cursor-pointer rounded-[1px] border-b-[1.5px] border-sap bg-sap-soft" : undefined;
       const Tag = del ? "del" : "span";
       insert(o);
-      out.push(<Tag key={`${key}.${from}`} data-o={o} data-thread={(del ?? anchor)?.thread} data-sel={sel || undefined} className={tone}>{text.slice(from, to)}</Tag>);
+      out.push(<Tag key={`${key}.${from}`} data-o={o} data-thread={(del ?? anchor)?.thread} data-lit={(del ?? anchor)?.lit || undefined} data-sel={sel || undefined} className={tone}>{text.slice(from, to)}</Tag>);
       insert(at[to - 1] + 1);
       from = to;
     }
@@ -296,7 +296,7 @@ export const DocText = memo(function DocText({ body, marks = [], layout, approve
       i++;
       const k = key();
       put((leaf) =>
-        <pre key={k} className="overflow-x-auto rounded-md bg-surface-2 px-3.5 py-3 font-mono text-[12.5px] leading-[1.6] text-ink-2">
+        <pre key={k} data-widens className="overflow-x-auto rounded-md bg-surface-2 px-3.5 py-3 font-mono text-[12.5px] leading-[1.6] text-ink-2">
           {code.map((j, n) => leaf({ text: text(j) + (n < code.length - 1 ? "\n" : ""), at: span(lines[j].at, text(j).length + 1) }, `${k}.${n}`))}
         </pre>,
       );
@@ -323,7 +323,7 @@ export const DocText = memo(function DocText({ body, marks = [], layout, approve
       for (i += 2; i < lines.length && text(i).includes("|") && text(i).trim(); i++) rows.push(cells(i));
       const k = key();
       put((leaf) =>
-        <div key={k} className="overflow-x-auto">
+        <div key={k} data-widens className="overflow-x-auto">
           <table className="w-full border-collapse font-sans text-[13px]">
             <thead>
               <tr>{head.map((c, j) => <th key={j} className={tableHead}>{inline(c, leaf, `${k}.h${j}`)}</th>)}</tr>

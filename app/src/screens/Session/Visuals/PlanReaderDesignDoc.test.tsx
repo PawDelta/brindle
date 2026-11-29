@@ -84,8 +84,6 @@ it("reads a spine plan as the planning doc: numbered sections, each decision in 
   expect([...inRegion("Proposed design")].map((d) => d.dataset.decision)).toEqual(["store", "loud"]);
   expect([...inRegion("Architecture")].map((d) => d.dataset.decision)).toEqual(["loud"]);
   expect([...inRegion("Open questions")].map((d) => d.dataset.decision)).toEqual(["reach"]);
-  // A comment sits in the margin of the section it is on.
-  expect(within(within(doc).getByRole("region", { name: "Proposed design" })).getByTestId("thread-1")).toBeTruthy();
 
   // The recommendation is not a pick: Approve stays off until every decision has the person's.
   const approve = () => screen.getByTestId("plan-build") as HTMLButtonElement;
@@ -332,6 +330,69 @@ it("lays out the spine sections as the design does, and their words stay anchora
   expect([...context.querySelectorAll('ins[data-thread="4"]')].map((el) => [el.previousElementSibling?.getAttribute("data-thread"), el.textContent])).toEqual([["4", "Admins"]]);
   // A comment on an alternative's words is drawn on them inside its row.
   expect(region("Alternatives considered").querySelector('[data-layout=rows] dd [data-thread="2"]')?.textContent).toBe("machine");
+});
+
+async function openSpine(plan: Plan) {
+  const client: PlansClient & PlanDocClient & VisualsClient = { ...visuals, ...writes(plan), plan: async () => plan, decidePlan: async () => plan };
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  await screen.findByTestId("plan-left");
+  return screen.getByTestId("plan-doc");
+}
+
+it("puts every open thread in the page's margin, level with its words, the next one under it where they would overlap", async () => {
+  // Comments 1 and 2 have their words on the same line; each note is 40 tall.
+  const rects = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    return new DOMRect(0, this.matches('[data-thread="1"], [data-thread="2"]') ? 300 : 0, 50, 20);
+  });
+  const tall = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) { return this.dataset.note ? 40 : 0; });
+  try {
+    await openSpine(spine());
+    const margin = screen.getByTestId("plan-margin");
+    for (const id of [1, 2, 3, 4]) {
+      expect(within(screen.getByTestId("plan-column")).queryByTestId(`thread-${id}`)).toBeNull();
+      expect(within(margin).getByTestId(`thread-${id}`)).toBeTruthy();
+    }
+    const note = (key: string) => margin.querySelector<HTMLElement>(`[data-note=${key}]`)!;
+    expect(note("t1").dataset.anchor).toBe('[data-thread="1"]');
+    expect([note("t1").style.top, note("t2").style.top]).toEqual(["300px", "356px"]);
+  } finally {
+    rects.mockRestore();
+    tall.mockRestore();
+  }
+});
+
+it("following a thread lights its words and ties its note to them", async () => {
+  const doc = await openSpine(spine());
+  const connector = () => screen.getByTestId("comment-connectors").querySelector('[data-for="t1"]');
+  expect(connector()).toBeNull();
+  fireEvent.click(screen.getByTestId("thread-1"));
+  expect(doc.querySelector<HTMLElement>('[data-thread="1"]')?.dataset.lit).toBe("true");
+  expect(connector()).toBeTruthy();
+});
+
+it.each([
+  ["no note beside it", [], true],
+  ["a note beside it", [{ id: 9, kind: "comment" as const, rev: 1, author: "person", text: "Why?", status: "open" as const, at: 1, anchor: { kind: "text" as const, section: "open-questions", start: 0, end: 4, quote: "None", state: "current" as const } }], false],
+])("a code block with %s runs into the margin only then", async (_beside, threads, wide) => {
+  const plan = spine({ decisions: [], threads, sections: spine().sections.map((s) => (s.id === "open-questions" ? { ...s, markdown: "None.\n\n```\nretry_after = min(header, 7200)\n```" } : s)) });
+  const doc = await openSpine(plan);
+  const block = within(doc).getByRole("region", { name: "Open questions" }).querySelector("pre")!;
+  expect(block.hasAttribute("data-widens")).toBe(true);
+  expect(block.hasAttribute("data-wide")).toBe(wide);
+});
+
+it("the plan's title in the toolbar goes to a section", async () => {
+  const scrolled: Element[] = [];
+  // jsdom has no scrollIntoView: the reader calls it where the browser has it.
+  Object.defineProperty(Element.prototype, "scrollIntoView", { configurable: true, value(this: Element) { scrolled.push(this); } });
+  try {
+    const doc = await openSpine(spine({ threads: [] }));
+    fireEvent.click(screen.getByRole("button", { name: visual.title }));
+    fireEvent.click(within(screen.getByTestId("plan-sections-menu")).getByRole("button", { name: /Risks/ }));
+    expect(scrolled).toContain(doc.querySelector("#plan-risks"));
+  } finally {
+    delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+  }
 });
 
 it("keeps a past revision on the page once the history menu closes, with Approve off until back at the latest", async () => {

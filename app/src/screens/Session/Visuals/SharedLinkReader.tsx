@@ -23,6 +23,7 @@ import { DesignDoc, MODES, useDoc, type Mode, type Teammate } from "./PlanReader
 /* How often a plan open here is read again, so losing access takes it off the screen. */
 const READ_EVERY_MS = 30_000;
 const VIEWING = MODES.filter((m) => m.id === "viewing");
+const SHARED_PLAN = "Shared plan";
 const NOT_A_LINK = "Couldn't open this link. It isn't a link to a brindle plan.";
 
 type First = { kind: "reading" } | { kind: "open"; id: string; title: string } | { kind: "signed-out" } | { kind: "failed"; error: string };
@@ -63,11 +64,10 @@ export function SharedLinkReader({ client, link, onBack, backLabel, member }: {
     );
     return () => { live = false; };
   }, [client, token, asked]);
-  const lead = (title?: string) => (
+  const lead = (
     <>
       <BackButton onBack={onBack} label={backLabel} />
       <span className="mx-1 h-5 w-px bg-line" aria-hidden />
-      <h2 className="min-w-0 truncate text-[13px] font-semibold">{title ?? "Shared plan"}</h2>
     </>
   );
   // A sign-in lost while the plan is open: ask for it again, keeping the link.
@@ -76,7 +76,7 @@ export function SharedLinkReader({ client, link, onBack, backLabel, member }: {
   if (token && first.kind === "open") return <LinkDoc client={client} token={token} id={first.id} lead={lead} signedOut={signedOut} />;
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="shared-link-reader">
-      <ReaderBar lead={lead()} />
+      <ReaderBar lead={lead} title={SHARED_PLAN} />
       <div className="p-s3 text-sm">
         {!token ? (
           <p className="text-ink-2" role="status" data-testid="deep-link-invalid">{NOT_A_LINK}</p>
@@ -118,7 +118,7 @@ function LinkDoc({ client, token, id, lead, signedOut }: {
   client: ShareLinkDesignClient;
   token: string;
   id: string;
-  lead(title?: string): ReactNode;
+  lead: ReactNode;
   signedOut(): void;
 }) {
   const source = useMemo(() => linkSource(client, token, id), [client, token, id]);
@@ -144,10 +144,10 @@ function LinkDoc({ client, token, id, lead, signedOut }: {
     <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="shared-link-reader">
       {doc && teammate ? (
         <DesignDoc key={doc.id} source={source} teammate={teammate} plan={doc} mode="viewing" writes={writes}
-          chrome={{ lead: lead(doc.title), modes: VIEWING, allowed: viewing, onMode: () => {} }} />
+          chrome={{ lead, title: doc.title, modes: VIEWING, allowed: viewing, onMode: () => {} }} />
       ) : (
         <>
-          <ReaderBar lead={lead()} />
+          <ReaderBar lead={lead} title={SHARED_PLAN} />
           <p className="p-s3 text-sm text-ink-3" role={error ? "status" : undefined}>{error ? `Couldn't open this link. ${error}` : "Loading…"}</p>
         </>
       )}

@@ -57,7 +57,7 @@ import { DocText, changeBetween, selectedRange, toPoints, toUnits, type Mark } f
 import { ExportButton } from "./ExportButton";
 import { ShareLinkSection, planLinkTarget, useShareLink, type ShareLinkTarget } from "./ShareLink";
 import { Alongside, Decision, Tasks, displayName, overlaps, passChip, personName, shortName, useAccount } from "./PlanCards";
-import { Annotated, DecisionCard, type OwnAnswers, MarginNote, Menu, ModeMenu, SectionText, decisionsInOrder, docLayout, menuRow, menuTitle, onSpine, placeDecisions, spineParts } from "./PlanDesignDoc";
+import { Annotated, DecisionCard, type MarginItem, MarginNote, MarginNotes, type OwnAnswers, Menu, ModeMenu, SectionText, ThreadHover, decisionsInOrder, docLayout, menuRow, menuTitle, onSpine, placeDecisions, spineParts } from "./PlanDesignDoc";
 import type { Work } from "./WorkPanel";
 import { planSource, type DocSource } from "./docSource";
 import { LibraryNetworkNote, SlowConnectionNote, libraryNetwork, useSlowPending, type LibraryNetwork } from "./LibraryNetwork";
@@ -130,8 +130,10 @@ function FormatTextarea({ value, onValue, ...rest }: Omit<TextareaHTMLAttributes
 
 /* What the reader's toolbar is given by whoever opened the doc. */
 export interface ReaderChrome {
-  /* Back and the title. */
+  /* Back and its separator. */
   lead: ReactNode;
+  /* The doc's title in the toolbar; on the planning doc, its menu of sections. */
+  title?: string;
   badges?: ReactNode;
   actions?: ReactNode;
   modes: typeof MODES;
@@ -327,7 +329,6 @@ export function PlanReader({ client, visual, repo, onBack, asking, onChanged, ba
     <>
       <BackButton onBack={onBack} asking={asking} label={backLabel} />
       <span className="mx-1 h-5 w-px bg-line" aria-hidden />
-      <h2 title={visual.title} className="min-w-0 truncate text-[13px] font-semibold">{visual.title}</h2>
     </>
   );
   const badges = shown?.state === "approved" && (
@@ -348,7 +349,7 @@ export function PlanReader({ client, visual, repo, onBack, asking, onChanged, ba
       {shown ? (
         <PlanDeliveryProvider key={shown.id} rev={shown.rev} items={shown.outbox ?? []}><DesignDoc source={source} author={{ client }} plan={shown} mode={current} writes={writes} work={work}
           shareLink={planLinkTarget(client, shown.id, repo)}
-          chrome={{ lead, badges, actions, modes: MODES, allowed, onMode: setMode, onBack, onStopAlongside: stopAlongside }}
+          chrome={{ lead, title: visual.title, badges, actions, modes: MODES, allowed, onMode: setMode, onBack, onStopAlongside: stopAlongside }}
           top={shown.state === "approved" ? (
             <section aria-label="Plan board" className="flex min-w-0 flex-col gap-3.5">
               <Tasks plan={shown} shared={overlaps(shown)} />
@@ -356,7 +357,7 @@ export function PlanReader({ client, visual, repo, onBack, asking, onChanged, ba
           ) : null} /></PlanDeliveryProvider>
       ) : (
         <>
-          <ReaderBar lead={lead} version={<span className="whitespace-nowrap text-xs text-ink-3" data-testid="plan-rev">{`rev ${visual.rev}`}</span>} actions={actions} />
+          <ReaderBar lead={lead} title={visual.title} version={<span className="whitespace-nowrap text-xs text-ink-3" data-testid="plan-rev">{`rev ${visual.rev}`}</span>} actions={actions} />
           <p className="p-s3 text-sm text-ink-3">{error ?? "Loading…"}</p>
         </>
       )}
@@ -543,6 +544,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const pendingNotes = usePendingNotes();
   const [more, setMore] = useState<"menu" | "confirm" | null>(null);
   const doc = useRef<HTMLDivElement>(null);
+  // The planning doc's reading column, whose words the margin's notes sit beside.
+  const page = useRef<HTMLDivElement>(null);
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -1316,30 +1319,41 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     const waiting = (d: PlanDecisionDTO) => open && !settled(d);
     const left = canPick ? ordered.filter(waiting) : [];
     const sectionIds = new Set(plan.sections.map((s) => s.id));
-    // Where a note sits: beside its words, its section, its decision's card, or the overview.
-    const home = (a: PlanAnchor | PlanThreadDTO["anchor"], thread?: number): { at: string; anchor: string | null } => {
+    // What a note sits beside in the page: its words, its decision's card, its section's title, or
+    // the plan's title (a note on the whole plan or the overview).
+    const quoted = (id: string) => `[id=${JSON.stringify(id)}]`;
+    const TITLE = "[data-plan-title]";
+    const home = (a: PlanAnchor | PlanThreadDTO["anchor"], thread?: number): { anchor: string; words?: boolean } => {
       const section = "section" in a ? a.section ?? "" : "";
-      if (a.kind === "decision") return { at: `decision:${a.decision}`, anchor: "[data-testid=plan-decision]" };
-      if (section.startsWith("decision:")) return { at: section, anchor: "[data-testid=plan-decision]" };
-      if (!sectionIds.has(section)) return { at: LEDE, anchor: null };
-      if (a.kind === "text" && !("state" in a && a.state === "detached")) return { at: section, anchor: thread === undefined ? "[data-sel]" : `[data-thread="${thread}"]` };
-      return { at: section, anchor: null };
+      if (a.kind === "decision") return { anchor: quoted(`plan-decision-${a.decision}`) };
+      if (section.startsWith("decision:")) return { anchor: quoted(`plan-decision-${section.slice(9)}`) };
+      if (!sectionIds.has(section)) return { anchor: TITLE };
+      if (a.kind === "text" && !("state" in a && a.state === "detached")) return { anchor: thread === undefined ? "[data-sel]" : `[data-thread="${thread}"]`, words: true };
+      return { anchor: quoted(`plan-title-${section}`) };
     };
-    const draftAt = draftStale ? { at: LEDE, anchor: null }
-      : draft ? (draft.kind === "suggest" ? { at: draft.section, anchor: null } : home(draft.anchor)) : null;
-    const notesFor = (at: string) => [
-      ...pendingNotes.filter(({ body }) => (body.anchor?.decision ? `decision:${body.anchor.decision}`
-        : body.section ?? body.anchor?.section ?? LEDE) === at).map(item => ({
-        key: item.client_id, anchor: null, node: <PendingNote item={item} />,
-      })),
-      ...openThreads.map((t) => ({ t, h: home(t.anchor, t.id) })).filter(({ h }) => h.at === at).map(({ t, h }) => ({
-        key: `t${t.id}`, anchor: h.anchor, offset: t.anchor.start,
+    const draftAt = draftStale ? { anchor: TITLE }
+      : draft ? (draft.kind === "suggest" ? { anchor: quoted(`plan-title-${draft.section}`) } : home(draft.anchor)) : null;
+    // No note sits in the reading column: every one is in the page's margin, level with what it is on.
+    const marginItems: MarginItem[] = raw ? [] : [
+      ...pendingNotes.map((item) => {
+        const { body } = item;
+        const section = body.section ?? body.anchor?.section ?? "";
+        return {
+          key: item.client_id, node: <PendingNote item={item} />,
+          anchor: body.anchor?.decision ? quoted(`plan-decision-${body.anchor.decision}`) : sectionIds.has(section) ? quoted(`plan-title-${section}`) : TITLE,
+        };
+      }),
+      ...openThreads.map((t) => ({
+        key: `t${t.id}`, thread: t.id, lit: followed?.thread === String(t.id), ...home(t.anchor, t.id),
         // A teammate's suggestions are the author's to judge, and a teammate resolves only their own comments.
-        node: <MarginNote thread={t} busy={busy} canJudge={!teammate && plan.state === "open"} canReply={canComment} canResolve={!teammate || (canComment && t.author === "person")} actions={actions} lit={followed?.thread === String(t.id)}
-          supervisorReplying={isSupervisorReplying(t, plan)} />,
+        node: <div onClick={() => setFollowed({ thread: String(t.id) })}>
+          <MarginNote thread={t} busy={busy} canJudge={!teammate && plan.state === "open"} canReply={canComment} canResolve={!teammate || (canComment && t.author === "person")} actions={actions} lit={followed?.thread === String(t.id)}
+            supervisorReplying={isSupervisorReplying(t, plan)} />
+        </div>,
       })),
-      ...(draft && !railDraft && draftAt?.at === at ? [{
-        key: "draft", anchor: draftAt.anchor,
+      // A comment being written opens in the margin at its words.
+      ...(draft && !railDraft && draftAt ? [{
+        key: "draft", lit: true, ...draftAt,
         node: <DraftCard key={`${draft.kind}:${draft.where}`} draft={draft} number={Math.max(0, ...threads.map((t) => t.id)) + 1} stale={draftStale} busy={busy}
           text={drafting?.text ?? ""} onText={setDraftReason} onSend={(text) => void sendDraft(text)} onCancel={() => setDrafting(null)} change={draftChange}
           className="grid gap-1.5 border-l border-branch pb-0.5 pl-[13px] pt-px font-sans text-[12.5px] leading-normal text-ink-2" />,
@@ -1347,11 +1361,9 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     ];
     const body = (s: PlanSectionDTO) => (s.kind === "mermaid" || s.kind === "svg" ? <Diagram section={s} figure={figures.get(s.id) ?? 1} /> : textBody(s.id, s.title));
     const cards = (at: string) => (placed.get(at) ?? []).map((d) => (
-      <Annotated key={d.id} notes={notesFor(`decision:${d.id}`)}>
-        <DecisionCard decision={d} n={ordered.indexOf(d) + 1} of={ordered.length} open={open} canPick={canPick} disabled={busy} picked={chosen(d)} approver={approver} nameOf={(who) => who === "person" ? "You" : nameOf(who)}
+        <DecisionCard key={d.id} decision={d} n={ordered.indexOf(d) + 1} of={ordered.length} open={open} canPick={canPick} disabled={busy} picked={chosen(d)} approver={approver} nameOf={(who) => who === "person" ? "You" : nameOf(who)}
           onPick={(o) => void pickOption(d.id, o)} onComment={canComment ? () => comment({ kind: "decision", decision: d.id }, decisionName(d.id)) : undefined}
           answers={canPick ? ownAnswers(d.id) : undefined} />
-      </Annotated>
     ));
     const titleAside = (s: PlanSectionDTO) => {
       const here = editing?.section === s.id;
@@ -1401,7 +1413,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     return (
       <>
         {chrome && (
-          <ReaderBar lead={chrome.lead} version={versionMenu} presence={presence} actions={toolbarActions} queue={<QueueCount items={plan.outbox} />}
+          <ReaderBar lead={chrome.lead} title={chrome.title} sections={parts.map((p) => p.section)} scrollPane={doc}
+            onJump={(id) => show(doc.current?.querySelector(quoted(`plan-${id}`)))} version={versionMenu} presence={presence} actions={toolbarActions} queue={<QueueCount items={plan.outbox} />}
             modes={{ current: mode, picker: <ModeMenu modes={chrome.modes} current={mode} allowed={(m) => (locked ? m === "viewing" : chrome.allowed(m))} onPick={chrome.onMode} markdown={{ pressed: raw, toggle: () => setRaw(!raw) }} /> }}
             share={!historical && shareMenu} />
         )}
@@ -1421,23 +1434,24 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
             onMouseUp={historical ? undefined : pick} onKeyUp={historical ? undefined : pick} onClick={historical ? undefined : followAnchor}>
             {historical ? <DocHistoryComparison key={historical.comparison.revision.rev} comparison={historical.comparison} onClose={historical.close} /> : (
               // The page ends one bar's height above the bar, so its end reads as the end.
-              <article className="px-[68px] pb-12 pt-12 @max-[660px]:pl-[46px] @max-[660px]:pr-[22px] max-[900px]:pl-[46px] max-[900px]:pr-[22px] max-[900px]:pt-8" data-testid="plan-page"
+              // The text column and its margin of notes, which narrows with the text in a narrow window.
+              <article className="px-14 pb-12 pt-12 @max-[900px]:pl-12 @max-[900px]:pr-5 max-[900px]:pt-8" data-testid="plan-page"
                 style={barHeight.height ? { paddingBottom: barHeight.height } : undefined}>
-                <div className="mx-auto w-[min(660px,100%)] font-serif text-[15.5px] leading-[1.68] text-ink-2">
-                  <h1 className="m-0 min-w-0 [overflow-wrap:anywhere] font-serif text-[31px] font-semibold leading-[1.16] tracking-[-0.012em] text-ink [text-wrap:balance]">{plan.title}</h1>
+                <ThreadHover>
+                <div className="mx-auto flex max-w-[948px] gap-7 @max-[900px]:gap-6">
+                {/* A code block or table with no note beside it (data-wide, set by MarginNotes) runs across the gap and the margin. */}
+                <div ref={page} data-testid="plan-column" className="min-w-0 flex-1 font-serif text-[15.5px] leading-[1.68] text-ink-2 [&_[data-wide]]:mr-[calc(-1*var(--margin-run,0px))]">
+                  <h1 data-plan-title className="m-0 min-w-0 [overflow-wrap:anywhere] font-serif text-[31px] font-semibold leading-[1.16] tracking-[-0.012em] text-ink [text-wrap:balance]">{plan.title}</h1>
                   {status}
                   {compactReview}
                   {raw ? <DocMarkdown plan={textPlan} state={markdownState} editorFor={(s, title) => live ? liveEditor(s, title, "source") : editing?.section === s ? editBox(title) : null} /> : <>
                   {plan.team_ended && <p className="m-0 mt-2 font-sans text-[12.5px] text-ink-2" data-testid="plan-team-ended">Your Team plan ended, so this is now a personal plan.</p>}
                   {textPlan.lede && (
-                    <Annotated notes={notesFor(LEDE)} content={bodyOf(LEDE)} className="mt-[26px]">
-                      <div id="plan-lede" className="grid gap-2.5 text-[18.5px] leading-[1.55] text-ink">
-                        {mode === "editing" && editing?.section !== LEDE && <span className={`${aside} justify-self-end`}>{editControl(LEDE, "the overview")}</span>}
-                        {textBody(LEDE, "the overview")}
-                      </div>
-                    </Annotated>
+                    <div id="plan-lede" className="mt-[26px] grid gap-2.5 text-[18.5px] leading-[1.55] text-ink">
+                      {mode === "editing" && editing?.section !== LEDE && <span className={`${aside} justify-self-end`}>{editControl(LEDE, "the overview")}</span>}
+                      {textBody(LEDE, "the overview")}
+                    </div>
                   )}
-                  {!textPlan.lede && notesFor(LEDE).length > 0 && <Annotated notes={notesFor(LEDE)} className="mt-[26px]"><span /></Annotated>}
                   {parts.map((p) => (
                     <section key={p.section.id} id={`plan-${p.section.id}`} data-spine={p.section.id} aria-labelledby={`plan-title-${p.section.id}`} className="mt-[46px] scroll-mt-14 border-t border-line pt-7">
                       <h2 className="relative m-0 mb-3.5 flex items-baseline justify-between font-serif text-[21.5px] font-semibold leading-[1.25] tracking-[-0.005em] text-ink">
@@ -1445,7 +1459,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
                         <span id={`plan-title-${p.section.id}`}>{p.section.title}</span>
                         {titleAside(p.section)}
                       </h2>
-                      <Annotated notes={notesFor(p.section.id)} content={p.section.markdown}>{body(p.section)}</Annotated>
+                      {body(p.section)}
                       {cards(p.section.id)}
                       {p.subs.map((s) => (
                         <div key={s.id} id={`plan-${s.id}`} role="region" aria-labelledby={`plan-title-${s.id}`}>
@@ -1453,7 +1467,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
                             <span id={`plan-title-${s.id}`}>{s.title}</span>
                             {titleAside(s)}
                           </h3>
-                          <Annotated notes={notesFor(s.id)} content={s.markdown}>{body(s)}</Annotated>
+                          {body(s)}
                           {cards(s.id)}
                         </div>
                       ))}
@@ -1462,6 +1476,9 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
                   {cards("")}
                   </>}
                 </div>
+                <MarginNotes page={page} items={marginItems} className="w-[clamp(140px,26cqw,260px)] shrink-0" />
+                </div>
+                </ThreadHover>
               </article>
             )}
             {highlightBar}
@@ -1521,7 +1538,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     <ShowPlanChanges.Provider value={() => { collapse(false); setTab("history"); }}>
       {earlierRefusals}
       {chrome && (
-        <ReaderBar lead={chrome.lead} badges={chrome.badges} actions={toolbarActions} queue={<QueueCount items={plan.outbox} />}
+        <ReaderBar lead={chrome.lead} title={chrome.title} badges={chrome.badges} actions={toolbarActions} queue={<QueueCount items={plan.outbox} />}
           version={<span className="whitespace-nowrap text-xs text-ink-3" title={`${plan.id} · rendered by brindle from the plan's own text${frozen ? ` · rev ${plan.rev}` : ""}`} data-testid="plan-rev">{versionLabel}</span>}
           presence={presence}
           markdown={{ pressed: raw, onToggle: () => setRaw((r) => !r) }}
