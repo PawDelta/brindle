@@ -259,6 +259,8 @@ describe("Sidebar", () => {
     await waitFor(() => expect(sessionRow("sup1")!.textContent).toContain("CLI polish"));
     expect(sessionRow("sup1")!.querySelector("[data-testid=session-title]")!.classList.contains("truncate")).toBe(true);
     expect(sessionRow("sup1")!.querySelector(".supervisor-tag")).toBeNull();
+    // Every session is run by brindle, so its row carries no brindle mark beside the status dot.
+    expect(sessionRow("sup1")!.querySelector("[data-avatar=brindle]")).toBeNull();
     fireEvent.click(sessionRow("sup1")!);
     expect(navigate).toHaveBeenLastCalledWith({ screen: "session", root: "sup1", repo: REPO, agent: "sup1" });
     await act(async () => fireEvent.dblClick(sessionRow("sup1")!));
