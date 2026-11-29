@@ -112,8 +112,8 @@ describe("App", () => {
     window.getSelection()!.removeAllRanges();
     window.getSelection()!.addRange(range);
     fireEvent.mouseUp(screen.getByTestId("plan-doc"));
-    fireEvent.click(within(screen.getByRole("toolbar", { name: "For the highlighted text" })).getByRole("button", { name: /^Ask/ }));
-    fireEvent.change(within(screen.getByTestId("thread-draft")).getByRole("textbox"), { target: { value: "Which machine?" } });
+    fireEvent.click(screen.getByRole("toolbar", { name: "For the highlighted text" }).querySelector<HTMLElement>('[data-action="comment"]')!);
+    fireEvent.change(within(screen.getByTestId("thread-draft")).getByRole("textbox"), { target: { value: "@brindle Which machine?" } });
     if (sessionLinked) {
       await waitFor(() => expect(daemon.open.length).toBeGreaterThan(0));
       const sessionReads = () => daemon.requests.filter((r) => r.path === "/sessions" && r.query.repo === OTHER).length;
@@ -125,7 +125,7 @@ describe("App", () => {
       });
       await waitFor(() => expect(sessionReads()).toBeGreaterThan(readsBeforeClose));
       expect(screen.getByTestId("shared-design-reader")).toBe(reader);
-      expect(within(screen.getByTestId("thread-draft")).getByRole("textbox")).toHaveProperty("value", "Which machine?");
+      expect(within(screen.getByTestId("thread-draft")).getByRole("textbox")).toHaveProperty("value", "@brindle Which machine?");
       expect(daemon.requests.filter((r) => r.path === "/shared-designs/lib-1").every((r) => r.query.repo === OTHER)).toBe(true);
     }
     await act(async () => fireEvent.submit(screen.getByTestId("thread-draft")));
