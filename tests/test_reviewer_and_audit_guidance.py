@@ -75,6 +75,8 @@ def test_request_review_prompt_carries_files_finish_line_restrictions_and_the_fu
                         Agent("rev1", ws_.id, profile, "claude", None, "review", "starting", "@0", None, 0.0))
     monkeypatch.setattr(agents, "workspace_worker", lambda db_, ws_: db.get_agent(worker.id))
     autopilot.record_accepted_decision(db, sup.id, "Legacy connector exclusion accepted")
+    db.set_milestones(sup.id, [("Exports respect the scope", "pytest tests/test_export_scope.py", None)])
+    db.set_agent_milestone(worker.id, "Exports respect the scope")
     other = add(db, ws, "other", mode="interactive")
     db.add_autopilot(other.id)
     autopilot.record_accepted_decision(db, other.id, "Unrelated goal exclusion")
@@ -108,6 +110,7 @@ def test_request_review_prompt_carries_files_finish_line_restrictions_and_the_fu
     assert "Supervisor messages and spec amendments supersede this original task text" in prompt
     assert "Declared files: src/auth.py, tests/test_auth.py" in prompt
     assert "finish line: pytest tests/test_auth.py passes" in prompt.lower()
+    assert "pytest tests/test_export_scope.py" in prompt   # the milestone it serves, with its check
     assert "Worker profile: restricted" in prompt
     assert "allowed_tools: Bash(git add:*)" in prompt and "permission_mode: acceptEdits" in prompt
     assert "SCOPE EXCEPTION: Do not refactor legacy database connector." in prompt   # past 2000 chars

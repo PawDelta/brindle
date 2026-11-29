@@ -1,0 +1,42 @@
+"""The desktop app's privacy notice and daily active ping."""
+
+from starlette.concurrency import run_in_threadpool
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Route
+
+
+def get_status(request: Request) -> JSONResponse:
+    from brindle import active_ping
+
+    return JSONResponse(active_ping.status())
+
+
+async def update(request: Request) -> JSONResponse:
+    from brindle import active_ping
+
+    try:
+        data = await request.json()
+    except ValueError:
+        data = None
+    if (not isinstance(data, dict) or set(data) - {"notice_seen", "enabled"}
+            or ("notice_seen" in data and data["notice_seen"] is not True)
+            or ("enabled" in data and not isinstance(data["enabled"], bool))):
+        return JSONResponse({"error": "Expected notice_seen: true and/or a boolean enabled"},
+                            status_code=400)
+    await run_in_threadpool(active_ping.update, **data)
+    return JSONResponse(active_ping.status())
+
+
+async def send(request: Request) -> JSONResponse:
+    from brindle import active_ping
+
+    active_ping.send_in_background()
+    return JSONResponse({"ok": True})
+
+
+ROUTES = [
+    Route("/v1/active-ping", get_status, methods=["GET"]),
+    Route("/v1/active-ping", update, methods=["POST"]),
+    Route("/v1/active-ping/send", send, methods=["POST"]),
+]

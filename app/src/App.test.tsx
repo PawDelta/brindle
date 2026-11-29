@@ -1188,7 +1188,7 @@ describe("App", () => {
     renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "inbox" }} />);
     const row = (kind: string) => document.querySelector<HTMLElement>(`[data-testid="inbox-row"][data-kind="${kind}"]`);
     await waitFor(() => expect(row("org_notice")).toBeTruthy());
-    const posts = () => daemon.requests.filter((r) => r.method === "POST").map((r) => r.path);
+    const posts = () => daemon.requests.filter((r) => r.method === "POST" && r.path.startsWith("/inbox/")).map((r) => r.path);
     // Mark read, on the notice's row: the request goes at once, no moment to undo, and the row is gone.
     fireEvent.click(within(row("org_notice")!).getByTestId("row-go"));
     await waitFor(() => expect(posts()).toEqual(["/inbox/n-18/read"]));
@@ -1397,7 +1397,7 @@ describe("App", () => {
     fireEvent.click(screen.getByRole("button", { name: "Upgrade the engine" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Upgrading…" })).toHaveProperty("disabled", true));
     await waitFor(() => expect(screen.getByTestId("upgrade-card").getAttribute("data-state")).toBe("running"));
-    expect(daemon.requests.filter((r) => r.method === "POST").map((r) => r.path)).toEqual(["/engine/upgrade"]);
+    expect(daemon.requests.filter((r) => r.method === "POST" && r.path.startsWith("/engine/")).map((r) => r.path)).toEqual(["/engine/upgrade"]);
     expect(screen.queryByTestId("terminal")).toBeNull();
     // uv fails: the banner offers the retry, the card shows what uv printed.
     daemon.completeUpgrade();
@@ -1643,7 +1643,7 @@ describe("closing a session", () => {
   const other: SessionDTO = { ...session, id: "sup2", workspace_id: "proj/other", goal: "Fix the cache" };
   const otherWs = { ...root, id: "proj/other", name: "other", branch: "other", path: `${REPO}/.brindle/worktrees/other`, agents: [{ ...root.agents![0], id: "sup2", window: windowOf("sup2") }] };
   const done: GoalDTO = { ...goal, state: "done", goal_phase: "done" };
-  const posts = (daemon: FakeDaemon) => daemon.requests.filter((r) => r.method === "POST").map((r) => r.path);
+  const closePosts = (daemon: FakeDaemon) => daemon.requests.filter((r) => r.method === "POST" && r.path.startsWith("/sessions/") && r.path.endsWith("/close")).map((r) => r.path);
   const sessionRow = (id: string) => within(nav()).queryByTestId(`tree-session-${id}`);
 
   it("Done → Close session: one click, the session leaves the sidebar at once and the view moves to the next session", async () => {
@@ -1666,7 +1666,7 @@ describe("closing a session", () => {
     expect(sessionRow("sup1")).toBeNull();
     expect(sessionRow("sup2")).toBeTruthy();
     await waitFor(() => expect(screen.getByTestId("terminal").textContent).toBe("sup2"));
-    await waitFor(() => expect(posts(daemon)).toEqual(["/sessions/sup1/close"]));
+    await waitFor(() => expect(closePosts(daemon)).toEqual(["/sessions/sup1/close"]));
     // The engine closed the whole session (its worker too) and keeps it out of the list; branches stay.
     expect(daemon.data.closed.map((a) => a.id)).toEqual(["sup1", "w1"]);
     expect(daemon.data.workspaces.map((w) => w.id)).toEqual(["proj", "proj/feat-ls", "proj/other"]);
@@ -1816,20 +1816,36 @@ describe("the sign-in gate", () => {
     localStorage.setItem(ONBOARDED_KEY, "1");
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }] });
     let failing = true;
-    start(daemon, (input, init) =>
-      failing && String(input).endsWith("/v1/account")
-        ? Promise.resolve(new Response(JSON.stringify({ error: { code: "not_found", message: "no such route" } }), { status: 404, headers: { "Content-Type": "application/json" } }))
-        : daemon.fetch(input, init),
-    );
+    let unavailablePings = 0;
+    let pings = 0;
+    start(daemon, async (input, init) => {
+      const { pathname } = new URL(String(input));
+      if (pathname === "/v1/account" && failing) return new Response(null, { status: 503 });
+      if (pathname === "/v1/active-ping") {
+        return Response.json({ notice_seen: true, enabled: true, policy_url: "https://example.com/privacy", policy_version: "v2" });
+      }
+      if (pathname === "/v1/active-ping/send" && init?.method === "POST") {
+        if (failing) {
+          unavailablePings++;
+          return new Response(null, { status: 503 });
+        }
+        pings++;
+        return new Response(null, { status: 204 });
+      }
+      return daemon.fetch(input, init);
+    });
     const failed = await screen.findByTestId("signin-gate-failed");
     expect(failed.textContent).toContain("Couldn't check your brindle account");
     onlySignIn();
     await flush();
     expect(sidebar()).toBeNull();
+    expect(unavailablePings).toBe(1);
     failing = false;
     fireEvent.click(within(failed).getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("form", { name: "Start a session" })).toBeTruthy();
     expect(screen.queryByTestId("signin-gate")).toBeNull();
+    await waitFor(() => expect(pings).toBe(1));
+    expect(screen.queryByRole("link", { name: "Read it" })).toBeNull();
   });
 
   it("a first launch: sign in, then New session with its demo offer, as before", async () => {

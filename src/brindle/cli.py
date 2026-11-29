@@ -948,6 +948,34 @@ def handover(
         _attach(h.workspace, h.agent.tmux_window)
 
 
+def _show_privacy_notice(notice: str) -> bool:
+    # The app probes --version with stderr connected to /dev/null. That
+    # invocation cannot acknowledge the notice on the person's behalf.
+    try:
+        if os.path.samestat(os.fstat(2), os.stat(os.devnull)):
+            return False
+    except OSError:
+        pass
+    typer.echo(notice, err=True)
+    return True
+
+
+def _launch_active_ping() -> None:
+    # A short CLI command can exit before a thread has a chance to send. The
+    # helper keeps this interpreter's flags (the packaged launcher's -I -B).
+    subprocess.Popen([sys.executable, *subprocess._args_from_interpreter_flags(), "-P", "-m", "brindle.active_ping"],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def _active_ping_command() -> None:
+    if os.environ.get("BRINDLE_NO_ACTIVE_PING") == "1":
+        return
+    from brindle.active_ping import cli_trigger
+
+    cli_trigger(_show_privacy_notice, _launch_active_ping)
+
+
 @app.callback(invoke_without_command=True)
 def default(
     ctx: typer.Context,
@@ -961,6 +989,9 @@ def default(
     provider_alias: Annotated[Optional[str], typer.Option("--provider", hidden=True)] = None,
 ) -> None:
     """Bare `brindle`: a fresh supervisor chat here (a scratch session outside git)."""
+    # MCP starts and reload probes belong to the agent's stdio connection.
+    if ctx.invoked_subcommand not in ("mcp", "daemon", "privacy"):
+        _active_ping_command()
     provider = provider or provider_alias
     global _group_supervisor
     _group_supervisor = provider if ctx.invoked_subcommand else None   # `-s codex start`
@@ -1418,6 +1449,22 @@ def cost_estimate_cmd(
     typer.echo(cost_estimate.describe(specs, reviewer or cfg.reviewer, repo_root=repo_root, db=db))
 
 
+@app.command()
+def privacy(action: Annotated[str, typer.Argument(metavar="{on|off|status}")]) -> None:
+    """Set install activity pings (on or off) or show their status."""
+    from brindle import active_ping
+
+    if action not in ("on", "off", "status"):
+        raise typer.BadParameter("expected on, off or status")
+    if action != "status":
+        active_ping.update(enabled=action == "on")
+    _active_ping_command()
+    status = active_ping.status()
+    typer.echo(f"Install activity ping is {'on' if status['enabled'] else 'off'}.")
+    typer.echo("The ping sends only a random install ID, up to once per calendar day.")
+    typer.echo(f"Privacy policy: {status['policy_url']}")
+
+
 # -- brindle daemon (the desktop app's local API; see brindle.daemon) ----------------------------
 
 daemon_app = typer.Typer(invoke_without_command=True,
@@ -1438,6 +1485,7 @@ def daemon_cmd(
              "inside WSL, daemon.json's \\\\wsl$ path for a Windows app), then exit."),
 ) -> None:
     if ctx.invoked_subcommand:
+        _active_ping_command()
         return
     from brindle.daemon import lifecycle
 
@@ -3734,7 +3782,9 @@ def session_sync_checks_cmd(workspace_id: str, old_sha: str) -> None:
 
 @app.command("_check-milestones", hidden=True)
 def check_milestones_cmd(root_id: str, workspace_id: str,
-                         position: Optional[int] = typer.Option(None, "--position")) -> None:
+                         position: Optional[int] = typer.Option(None, "--position"),
+                         claim: Annotated[Optional[float], typer.Option("--claim")] = None,
+                         merge_diff: Annotated[Optional[str], typer.Option("--merge-diff")] = None) -> None:
     """Run a session's milestone checks and deliver the result to its
     supervisor's inbox. Started detached from check_milestone."""
     from brindle import autopilot
@@ -3747,7 +3797,10 @@ def check_milestones_cmd(root_id: str, workspace_id: str,
         return
     before = {m.id: m.status for m in db.milestones(root_id)}
     try:
-        text = autopilot.check_milestones(db, root_id, ws, position)
+        if merge_diff is None:
+            text = autopilot.check_milestones(db, root_id, ws, position)
+        else:
+            text = autopilot.check_milestones(db, root_id, ws, merge=json.loads(merge_diff))
         record_milestone_changes(db, root_id, ws, before, root, position, text)
         head = autopilot.check_summary(db, root_id, position, text)
     except Exception as e:  # noqa: BLE001 - the supervisor must hear about it either way
@@ -3761,7 +3814,12 @@ def check_milestones_cmd(root_id: str, workspace_id: str,
                  "again, or ask the user whether to turn it off (\"goal_audit\": false in "
                  ".brindle/config.json).")
     finally:
-        autopilot.set_checking(db, root_id, False)
+        released = autopilot.release_check(db, root_id, claim)   # False: a newer check took the session over
+        try:   # a merge that completed a milestone while this ran queued its check
+            if released:
+                autopilot.run_queued_checks(db, root_id, ws)
+        except Exception as e:  # noqa: BLE001 - the result below must still be delivered
+            text += f"\n\nA queued milestone check couldn't start ({e}): call check_milestone."
     if db.get_agent(root_id) is None:
         return
     body = agents.condense(f"[brindle] {head}", text + "\n\n(The same progress, any time: get_progress.)")

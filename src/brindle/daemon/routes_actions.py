@@ -1064,10 +1064,10 @@ _SESSION_PR = "root_id = ? AND branch = ?"
 
 
 def _checked(db: DB, ws: Workspace, job: Job, passed: tuple[str, list[str]] | None = None,
-             checked: list[str] | None = None):
+             checked: list[str] | None = None, *, root_id: str):
     """The PR gate on the session checkout (gates.pr_checked), each check's start as the job's progress."""
     return gates.pr_checked(db, ws, lambda t: bus.publish(db, "job.progress", job=job.id, text=t),
-                            passed=passed, checked=checked)
+                            passed=passed, checked=checked, root_id=root_id)
 
 
 def _not_while_preparing(ws: Workspace, key: tuple[str, str]) -> None:
@@ -1114,7 +1114,7 @@ def open_session_pr(db: DB, params: dict, body: Body) -> Any:
         prep = db.conn.execute(f"SELECT sha, checks FROM session_pr_prep WHERE {_SESSION_PR} AND state = 'passed'",
                                key).fetchone()
         passed = (prep["sha"], json.loads(prep["checks"] or "[]")) if prep else None
-        with _checked(db, ws, job, passed=passed) as head, _refusal_said(ws):
+        with _checked(db, ws, job, passed=passed, root_id=root.id) as head, _refusal_said(ws):
             url = workspaces.open_pull_request(ws, title, draft, body=text, sha=head)
         if url is None:     # the person opens it from the compare page: no PR to record yet
             url = workspaces.compare_url(ws)
@@ -1150,7 +1150,7 @@ def push_session_pr(db: DB, params: dict, body: Body) -> Any:
 
     def work(db: DB, job: Job) -> Any:
         identity_lock.ensure(root)
-        with _checked(db, ws, job) as verified, _refusal_said(ws):
+        with _checked(db, ws, job, root_id=root.id) as verified, _refusal_said(ws):
             git.push(ws.path, ws.branch, sha=verified)
         db.conn.execute(f"UPDATE session_prs SET pushed_sha = ? WHERE {_SESSION_PR}", (verified, *key))
         bus.publish_agent(db, "session.pr_pushed", root.id, url=pr["url"], commit=verified)
@@ -1282,7 +1282,7 @@ def _prepare_pr(db: DB, root: Agent, ws: Workspace, key: tuple[str, str]) -> Job
         checked: list[str] = []
         try:
             identity_lock.ensure(root)
-            with _checked(db, ws, job, checked=checked) as sha:
+            with _checked(db, ws, job, checked=checked, root_id=root.id) as sha:
                 settle(db, "passed", sha, checks=checked)
         except gates.ChecksFailed as e:
             settle(db, "failed", head, e.cmd, str(e))
@@ -1389,7 +1389,9 @@ def _land_phase_now(db: DB, root_id: str, key: tuple[str, str], phase: str, sha:
             return {"landed": False, "refused": why}
         try:
             url = _land_phase(db, root, ws, key, phase, sha)
-        except (agents.AgentError, workspaces.WorkspaceError, git.GitError) as e:
+        except BlockingIOError as e:
+            return {"landed": False, "waiting": str(e)}
+        except (agents.AgentError, workspaces.WorkspaceError, git.GitError, gates.ChecksFailed) as e:
             _settle_phase_pr(db, root.id, phase, "failed", str(e).strip() or type(e).__name__)
             return {"landed": False, "error": str(e)}
     if url is None:
@@ -1398,6 +1400,14 @@ def _land_phase_now(db: DB, root_id: str, key: tuple[str, str], phase: str, sha:
     _PHASE_WAITING.pop(key, None)
     _settle_phase_pr(db, root.id, phase, "pushed")
     return {"landed": True, "url": url, "commit": sha}
+
+
+def _check_phase_publication(db: DB, root: Agent, ws: Workspace, phase: str, sha: str) -> None:
+    """A final landing must pass on the commit being published. Earlier phase pins carry their own checks."""
+    ms = db.milestones(root.id)
+    if ms and (ms[-1].phase_name == phase or
+               (all(m.status == "passed" for m in ms) and git.head(ws.path) == sha)):
+        autopilot.check_before_session_pr(db, root.id, ws, sha, pinned=True)
 
 
 def _land_phase(db: DB, root: Agent, ws: Workspace, key: tuple[str, str], phase: str, sha: str) -> str | None:
@@ -1435,6 +1445,7 @@ def _land_phase(db: DB, root: Agent, ws: Workspace, key: tuple[str, str], phase:
                 payload = workspaces.pull_request_checks(url, ws.repo_root)
                 if not payload or payload.get("state") != "OPEN":
                     return None
+                _check_phase_publication(db, root, ws, phase, sha)
                 git.push(ws.path, head, sha=sha, track=head == ws.branch)
                 db.conn.execute(f"UPDATE session_prs SET pushed_sha = ? WHERE {_SESSION_PR} AND url = ?",
                                 (sha, *key, url))
@@ -1452,6 +1463,7 @@ def _land_phase(db: DB, root: Agent, ws: Workspace, key: tuple[str, str], phase:
     body = "\n".join([f"Phase {phase!r} of the session's goal, at {sha[:12]}, the commit its checks passed on.",
                       "", *(f"- [x] {m.title}" for m in done)])
     title = f"{goal}: {phase}" if goal else f"Phase {phase}"
+    _check_phase_publication(db, root, ws, phase, sha)
     url = workspaces.open_pull_request(ws, title, body=body, sha=sha)
     if url is None:
         raise workspaces.WorkspaceError(f"pushed {sha[:12]}, but gh couldn't open the PR: {workspaces.compare_url(ws)}")
