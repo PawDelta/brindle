@@ -70,8 +70,10 @@ function leaves(marks: Mark[]): Leaf {
       while (to < text.length && at[to] === at[to - 1] + 1 && !cuts.has(at[to])) to++;
       const o = at[from];
       const here = marks.filter((m) => m.start <= o && o < m.end);
-      const del = here.find((m) => m.kind === "del");
-      const anchor = here.find((m) => m.kind === "anchor");
+      // Several threads can be on the same words: the lit one is drawn, and every one is listed.
+      const del = here.find((m) => m.kind === "del" && m.lit) ?? here.find((m) => m.kind === "del");
+      const anchor = here.find((m) => m.kind === "anchor" && m.lit) ?? here.find((m) => m.kind === "anchor");
+      const threads = here.flatMap((m) => ((m.kind === "anchor" || m.kind === "del") && m.thread !== undefined ? [m.thread] : []));
       const sel = here.some((m) => m.kind === "sel");
       const tone = del ? (del.quiet ? "text-fail line-through decoration-1" : "bg-fail-soft text-fail line-through")
         : sel ? "rounded-sm bg-branch/30 text-ink"
@@ -80,7 +82,7 @@ function leaves(marks: Mark[]): Leaf {
         : anchor ? "cursor-pointer rounded-[1px] border-b-[1.5px] border-sap bg-sap-soft" : undefined;
       const Tag = del ? "del" : "span";
       insert(o);
-      out.push(<Tag key={`${key}.${from}`} data-o={o} data-thread={(del ?? anchor)?.thread} data-lit={(del ?? anchor)?.lit || undefined} data-sel={sel || undefined} className={tone}>{text.slice(from, to)}</Tag>);
+      out.push(<Tag key={`${key}.${from}`} data-o={o} data-thread={(del ?? anchor)?.thread} data-threads={threads.length ? threads.join(" ") : undefined} data-lit={(del ?? anchor)?.lit || undefined} data-sel={sel || undefined} className={tone}>{text.slice(from, to)}</Tag>);
       insert(at[to - 1] + 1);
       from = to;
     }
@@ -169,7 +171,7 @@ function arrange(blocks: Block[], layout: DocLayout, leaf: Leaf, approver?: stri
       : null;
     if (!pairs) return null;
     return (
-      <dl key={b.key} className="m-0 grid" data-layout="rows">
+      <dl key={b.key} className="m-0 grid" data-layout="rows" data-widens={b.kind === "table" || undefined}>
         {pairs.map((p, j) => (
           <div key={j} className={`grid gap-4 border-b border-line ${j === 0 ? "border-t" : ""} ${stack ? "grid-cols-[96px_minmax(0,1fr)] py-1.5" : "grid-cols-[188px_minmax(0,1fr)] py-[9px]"} max-[900px]:grid-cols-1 max-[900px]:gap-0.5`}>
             <dt className={`pt-0.5 font-sans ${stack ? "text-[12.5px] text-ink-3" : "text-[13.5px] font-medium leading-[1.6] text-ink"}`}>{inline(p.name, leaf, `${b.key}.${j}.n`)}</dt>

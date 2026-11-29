@@ -862,7 +862,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     setFollowed({ thread: String(t.id) });
     const a = t.anchor;
     const root = doc.current;
-    show(root?.querySelector(`[data-thread="${t.id}"]`) ?? document.getElementById(a.kind === "decision" ? `plan-decision-${a.decision}` : `plan-${a.section?.replace(/^decision:/, "decision-") ?? "ask"}`), "center");
+    show(root?.querySelector(`[data-threads~="${t.id}"]`) ?? document.getElementById(a.kind === "decision" ? `plan-decision-${a.decision}` : `plan-${a.section?.replace(/^decision:/, "decision-") ?? "ask"}`), "center");
   };
   const followAnchor = (e: MouseEvent) => {
     const at = (e.target as HTMLElement).closest<HTMLElement>("[data-thread],[data-ref]");
@@ -1327,8 +1327,11 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       const section = "section" in a ? a.section ?? "" : "";
       if (a.kind === "decision") return { anchor: quoted(`plan-decision-${a.decision}`) };
       if (section.startsWith("decision:")) return { anchor: quoted(`plan-decision-${section.slice(9)}`) };
+      const onWords = a.kind === "text" && !("state" in a && a.state === "detached");
+      // A comment being written sits at the words it is on, the overview's included.
+      if (onWords && thread === undefined && (sectionIds.has(section) || section === LEDE)) return { anchor: "[data-sel]", words: true };
       if (!sectionIds.has(section)) return { anchor: TITLE };
-      if (a.kind === "text" && !("state" in a && a.state === "detached")) return { anchor: thread === undefined ? "[data-sel]" : `[data-thread="${thread}"]`, words: true };
+      if (onWords) return { anchor: `[data-threads~="${thread}"]`, words: true };
       return { anchor: quoted(`plan-title-${section}`) };
     };
     const draftAt = draftStale ? { anchor: TITLE }
@@ -1413,7 +1416,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     return (
       <>
         {chrome && (
-          <ReaderBar lead={chrome.lead} title={chrome.title} sections={parts.map((p) => p.section)} scrollPane={doc}
+          // The Markdown view and a past revision have no section anchors to go to: the title is plain there.
+          <ReaderBar lead={chrome.lead} title={chrome.title} sections={raw || historical ? undefined : parts.map((p) => p.section)} scrollPane={doc}
             onJump={(id) => show(doc.current?.querySelector(quoted(`plan-${id}`)))} version={versionMenu} presence={presence} actions={toolbarActions} queue={<QueueCount items={plan.outbox} />}
             modes={{ current: mode, picker: <ModeMenu modes={chrome.modes} current={mode} allowed={(m) => (locked ? m === "viewing" : chrome.allowed(m))} onPick={chrome.onMode} markdown={{ pressed: raw, toggle: () => setRaw(!raw) }} /> }}
             share={!historical && shareMenu} />
@@ -1526,7 +1530,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const inlineThreads = new Set(anchored.map(t => t.id));
   function freeFormNotes(sectionId: string, children: ReactNode) {
     const notes = anchored.filter(t => t.anchor.section === sectionId).map(t => ({
-      key: String(t.id), anchor: t.anchor.kind === "text" ? `[data-thread="${t.id}"]` : null,
+      key: String(t.id), anchor: t.anchor.kind === "text" ? `[data-threads~="${t.id}"]` : null,
       node: <Thread thread={t} where={where(t)} busy={busy} can={open} actions={actions} onShow={() => showThread(t)}
         limits={teammate ? { reply: canComment, resolve: thread => canComment && thread.author === "person" } : undefined}
         active={followed?.thread === String(t.id)} judge={teammate ? authorName : undefined} supervisorReplying={isSupervisorReplying(t, plan)} />,
