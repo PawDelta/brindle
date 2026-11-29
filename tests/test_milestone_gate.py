@@ -15,6 +15,7 @@ from typer.testing import CliRunner
 from conftest import sh
 from fast_repo import repo, repo_template  # noqa: F401
 from brindle import autopilot, cli, gates, git, pipeline, repos, tasks, workspaces
+from brindle.config import RepoConfig
 from brindle.db import Task
 from brindle.pro import license
 from test_merge_order import add, quiet_removal, worktree
@@ -299,6 +300,7 @@ def test_attached_milestone_with_a_matching_sha_is_revalidated_not_taken_as_curr
         db, repo, session, detached, tmp_path, monkeypatch):
     # Milestone 1 runs in the attached repo; a sha recorded there says nothing
     # about the session checkout, even when it happens to equal its new commit.
+    monkeypatch.setattr(autopilot, "workspace_config", lambda *a, **k: RepoConfig(recheck="merge"))
     goal, part, log = session
     attach_web(db, tmp_path, monkeypatch)
     goal(("Web part", "true", "web"), ("Greeting file exists", f"echo ran >> {log}; test -f greeting.txt"))
@@ -319,9 +321,10 @@ def test_attached_milestone_with_a_matching_sha_is_revalidated_not_taken_as_curr
 
 
 def test_final_milestone_after_one_passed_at_an_older_commit_has_its_goal_rechecked(
-        db, repo, session, detached):
+        db, repo, session, detached, monkeypatch):
     # Milestone 1 passed before this merge: whether it still does decides the
     # goal, so check_milestone's own run (which reuses 2's pass) settles it.
+    monkeypatch.setattr(autopilot, "workspace_config", lambda *a, **k: RepoConfig(recheck="merge"))
     goal, part, log = session
     goal(("First", f"echo first >> {log}"), ("Greeting file exists", f"echo ran >> {log}; test -f greeting.txt"))
     db.record_check(milestone(db, "First").id, True, "ok", git.out(["rev-parse", "HEAD"], repo))

@@ -646,7 +646,7 @@ class ChecksFailed(workspaces.WorkspaceError):
 
 @contextmanager
 def pr_checked(db: DB, ws: Workspace, progress=None, passed: tuple[str, list[str]] | None = None,
-               checked: list[str] | None = None):
+               checked: list[str] | None = None, *, root_id: str | None = None):
     """Hold ``ws``'s branch (the base and checkout locks a session edit or a
     merge into it also take) while it is checked for a PR, and yield the
     verified sha: the push inside the ``with`` must publish exactly that.
@@ -684,6 +684,14 @@ def pr_checked(db: DB, ws: Workspace, progress=None, passed: tuple[str, list[str
         if keeps_up and (behind := session_sync.pr_block(ws)):
             raise workspaces.WorkspaceError(f"not opening a PR: {behind}.")
         sha = head(ws)
+        if root_id is None:
+            roots = [root for root in session_sync.supervisors(db, ws) if root.workspace_id == ws.id]
+            root_id = roots[-1].id if roots else None
+        if root_id is not None:
+            try:
+                autopilot.check_before_session_pr(db, root_id, ws, sha)
+            except BlockingIOError as e:
+                raise workspaces.WorkspaceError(str(e)) from e
         env = workspaces.workspace_env(ws)
         diff = None if cfg.pre_pr_full else check_scope.pr_diff(ws)   # None: in full
         with queue_place(time.time()):

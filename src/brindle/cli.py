@@ -3705,7 +3705,8 @@ def session_sync_checks_cmd(workspace_id: str, old_sha: str) -> None:
 @app.command("_check-milestones", hidden=True)
 def check_milestones_cmd(root_id: str, workspace_id: str,
                          position: Optional[int] = typer.Option(None, "--position"),
-                         claim: Annotated[Optional[float], typer.Option("--claim")] = None) -> None:
+                         claim: Annotated[Optional[float], typer.Option("--claim")] = None,
+                         merge_diff: Annotated[Optional[str], typer.Option("--merge-diff")] = None) -> None:
     """Run a session's milestone checks and deliver the result to its
     supervisor's inbox. Started detached from check_milestone."""
     from brindle import autopilot
@@ -3718,7 +3719,10 @@ def check_milestones_cmd(root_id: str, workspace_id: str,
         return
     before = {m.id: m.status for m in db.milestones(root_id)}
     try:
-        text = autopilot.check_milestones(db, root_id, ws, position)
+        if merge_diff is None:
+            text = autopilot.check_milestones(db, root_id, ws, position)
+        else:
+            text = autopilot.check_milestones(db, root_id, ws, merge=json.loads(merge_diff))
         record_milestone_changes(db, root_id, ws, before, root, position, text)
         head = autopilot.check_summary(db, root_id, position, text)
     except Exception as e:  # noqa: BLE001 - the supervisor must hear about it either way
