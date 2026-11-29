@@ -1306,8 +1306,9 @@ def open_pull_request(ws: Workspace, title: str | None = None, draft: bool = Fal
     URL (or the one already open for the branch), or None when ``gh`` isn't
     there or can't open one. Refuse to push a head with no changes to land."""
     base = require_base(ws)
+    target = git.pr_base_ref(ws.path, base)
     head = sha or git.out(["rev-parse", "--verify", f"refs/heads/{ws.branch}"], ws.path)
-    if not git.has_pr_changes(ws.path, git.base_ref(ws.path, base), head):
+    if not git.has_pr_changes(ws.path, target, head):
         raise WorkspaceError(f"{ws.branch} has no changes to open a PR against {base}")
     git.push(ws.path, ws.branch, head)
     if shutil.which("gh"):
@@ -1319,7 +1320,7 @@ def open_pull_request(ws: Workspace, title: str | None = None, draft: bool = Fal
         else:
             # --fill picks the title; the body is what --fill would write
             # (the commit subjects) with the footer, since --body overrides it.
-            subjects = git.out(["log", "--reverse", "--format=- %s", f"{base}..{head}"], ws.path)
+            subjects = git.out(["log", "--reverse", "--format=- %s", f"{target}..{head}"], ws.path)
             body = subjects if len(subjects.splitlines()) > 1 else git.out(
                 ["log", "-1", "--format=%b", head], ws.path)
             args.append("--fill")

@@ -134,7 +134,7 @@ def reasons(db: DB, root: Agent, ws: Workspace) -> list[str]:
         out.append("the session isn't on a branch with a base to open a PR against")
     elif status_cache.tracked_dirty(ws.path):
         out.append("the session's checkout has uncommitted changes")
-    elif not git.ahead_behind(ws.path, git.base_ref(ws.path, ws.base_branch))[1]:
+    elif not git.ahead_behind(ws.path, git.pr_base_ref(ws.path, ws.base_branch))[1]:
         out.append(f"the session's branch has no commits ahead of {ws.base_branch}")
     elif (pr := current_pr(db, root.id, ws)) is not None and pr["merged_at"]:
         out.append(f"the session's PR merged and {ws.branch} has no new commits since")
@@ -158,7 +158,7 @@ def phase_reasons(db: DB, root: Agent, ws: Workspace, phase: str, sha: str) -> l
         out.append("the session's checkout has uncommitted changes")
     elif not git.is_ancestor(ws.path, sha, "HEAD"):
         out.append(f"{sha[:12]}, the commit phase {phase!r} passed on, isn't on {ws.branch} any more")
-    elif not int(git.out(["rev-list", "--count", f"{git.base_ref(ws.path, ws.base_branch)}..{sha}"], ws.path)):
+    elif not int(git.out(["rev-list", "--count", f"{git.pr_base_ref(ws.path, ws.base_branch)}..{sha}"], ws.path)):
         out.append(f"{sha[:12]} has no commits ahead of {ws.base_branch}")
     return out
 
@@ -197,7 +197,7 @@ def has_pr_target(ws: Workspace) -> bool:
     with a base and has commits ahead of it (unlike ``reasons``, whatever
     only temporarily blocks a PR doesn't count)."""
     return bool(ws.base_branch) and ws.branch not in ("", "HEAD") and bool(
-        git.ahead_behind(ws.path, git.base_ref(ws.path, ws.base_branch))[1])
+        git.ahead_behind(ws.path, git.pr_base_ref(ws.path, ws.base_branch))[1])
 
 
 def new_since_merge(db: DB, ws: Workspace, pushed_sha: str | None) -> bool:

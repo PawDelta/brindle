@@ -2387,16 +2387,32 @@ def test_phase_pr_does_not_open_for_squashed_work(db, repo, phase_pr_forge, sync
 
     forge = phase_pr_forge
     original = _commit(forge.sess, "api.py", "ready\n")
-    sh("git merge --squash sess && git commit -qm 'Squash the API'", repo)
+    sh("git merge --squash sess && git commit -qm 'Squash the API' && git push -q origin main", repo)
     if synced:
-        sh("git merge --no-edit main", forge.sess)
-    assert not git.is_ancestor(forge.sess, original, "main")
-    assert git.ok(["diff", "--quiet", "main...sess"], forge.sess) == synced
+        sh("git merge --no-edit origin/main", forge.sess)
+    assert not git.is_ancestor(forge.sess, original, "origin/main")
+    assert git.ok(["diff", "--quiet", "origin/main...sess"], forge.sess) == synced
 
     forge.land("api")
 
     assert not forge.opened and not forge.remote
     assert db.conn.execute("SELECT 1 FROM session_prs").fetchone() is None
+
+
+@pytest.mark.variant("work already on local main must still be published when origin/main lacks it")
+def test_phase_pr_opens_against_origin_when_local_base_is_ahead(repo, phase_pr_forge):
+    from brindle import git
+
+    forge = phase_pr_forge
+    head = _commit(forge.sess, "api.py", "ready\n")
+    sh("git merge --ff-only sess", repo)
+    assert git.ok(["diff", "--quiet", "main...sess"], forge.sess)
+    assert not git.ok(["diff", "--quiet", "origin/main...sess"], forge.sess)
+
+    forge.land("api")
+
+    assert forge.remote == {"sess": head}
+    assert forge.pr() == ("https://github.com/o/r/pull/1", head, None)
 
 
 @pytest.mark.parametrize("summary", [

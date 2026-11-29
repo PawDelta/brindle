@@ -1178,6 +1178,11 @@ def base_ref(path: str | Path, base: str) -> str:
     return f"origin/{base}" if local != origin and is_ancestor(path, local, origin) else base
 
 
+def pr_base_ref(path: str | Path, base: str) -> str:
+    """The forge's target as last fetched, falling back to a local base."""
+    return f"refs/remotes/origin/{base}" if remote_branch_exists(path, base) else base
+
+
 def has_pr_changes(path: str | Path, base: str, head: str) -> bool:
     """Whether a PR at the pinned head has a patch that still needs to land."""
     target = out(["rev-parse", "--verify", f"{base}^{{commit}}"], path)
