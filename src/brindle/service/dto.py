@@ -501,6 +501,7 @@ class PlanReplyDTO(_DTO):
     from_supervisor: bool = False
     # Asked of the supervisor (it said @brindle): sent at once, not with the next Send back.
     question: bool = False
+    failed_question_id: int | None = None
 
 
 class PlanThreadDTO(_DTO):

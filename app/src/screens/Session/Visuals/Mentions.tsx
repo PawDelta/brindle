@@ -41,13 +41,18 @@ export const brindleInThread = (t: PlanThreadDTO) =>
 
 export function brindleSeesReplies(t: PlanThreadDTO): boolean {
   if (brindleInThread(t)) return true;
-  let pending = t.author === "person" && t.question === true;
+  const pending = new Set<number>();
+  if (t.author === "person" && t.question) pending.add(t.id);
   for (const reply of t.replies ?? []) {
-    // The engine records an undelivered question as a system reply.
-    if (reply.author === "system") pending = false;
-    else if (reply.author === "person" && reply.question) pending = true;
+    if (reply.author === "system") {
+      // Older failure notes have no question ID. Use the earliest outstanding question for those.
+      const failed = reply.failed_question_id ?? pending.values().next().value;
+      if (failed !== undefined) pending.delete(failed);
+    } else if (reply.author === "person" && reply.question) {
+      pending.add(reply.id);
+    }
   }
-  return pending;
+  return pending.size > 0;
 }
 
 export function BrindleAvatar({ small = false }: { small?: boolean }) {

@@ -1315,6 +1315,7 @@ CREATE TABLE IF NOT EXISTS plan_threads (
     attachments TEXT NOT NULL,     -- JSON [{name, ref}]
     status TEXT NOT NULL,          -- open | resolved | accepted | rejected
     sent_rev INTEGER,              -- the verdict that carried it to the supervisor
+    failed_question_id INTEGER,    -- the question whose delivery this system reply reports
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL
 );
@@ -2131,6 +2132,8 @@ class DB:
         for flag in ("question", "from_supervisor"):
             if flag not in thread_cols:
                 self.conn.execute(f"ALTER TABLE plan_threads ADD COLUMN {flag} INTEGER NOT NULL DEFAULT 0")
+        if "failed_question_id" not in thread_cols:
+            self.conn.execute("ALTER TABLE plan_threads ADD COLUMN failed_question_id INTEGER")
         if "origin" not in thread_cols:
             # What made a thread, when that must be found again (an offline edit filed by
             # brindle.pro.live_docs): one thread per origin, written in the thread's own insert.

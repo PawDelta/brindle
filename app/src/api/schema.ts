@@ -1390,6 +1390,7 @@ export interface PlanReplyDTO {
   attachments?: string[];
   author: string;
   author_name?: string | null;
+  failed_question_id?: number | null;
   from_supervisor?: boolean;
   id: number;
   question?: boolean;

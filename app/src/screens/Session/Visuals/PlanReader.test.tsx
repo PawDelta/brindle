@@ -315,7 +315,15 @@ it.each(["summary", "context"])("asks brindle with @ in a %s comment at once, wi
   expect(thread.querySelector('[data-state="supervisor-replying"]')).toBeTruthy();
   expect.soft(seesReplies()).toBeTruthy();
   const failedDelivery = { author: "system", text: "The question could not be delivered." };
-  await receiveReply(failedDelivery);
+  await sendReply("@brindle what about shared machines?");
+  const firstQuestionId = plan.threads![0].id;
+  const secondQuestionId = plan.threads![0].replies!.at(-1)!.id;
+  // The first request's delivery fails after the second is already waiting.
+  await receiveReply({ ...failedDelivery, failed_question_id: firstQuestionId });
+  expect.soft(seesReplies()).toBeTruthy();
+  await receiveReply({ ...failedDelivery, failed_question_id: firstQuestionId });
+  expect.soft(seesReplies()).toBeTruthy();
+  await receiveReply({ ...failedDelivery, failed_question_id: secondQuestionId });
   expect.soft(seesReplies()).toBeNull();
   await sendReply("I meant local workers.");
   expect.soft(seesReplies()).toBeNull();
@@ -333,7 +341,7 @@ it.each(["summary", "context"])("asks brindle with @ in a %s comment at once, wi
   await sendReply("Does that include workers on a teammate's machine?");
   expect.soft(thread.querySelector('[data-state="supervisor-replying"]')).toBeTruthy();
   await sendReply("And new orgs, @Supervisor?");
-  expect(replies).toEqual([["I meant local workers.", false], ["@brindle where do local workers run?", true],
+  expect(replies).toEqual([["@brindle what about shared machines?", true], ["I meant local workers.", false], ["@brindle where do local workers run?", true],
     ["Does that include workers on a teammate's machine?", false], ["And new orgs, @Supervisor?", true]]);
   expect(screen.getByTestId("thread-1").querySelector('[data-state="supervisor-replying"]')).toBeTruthy();
   await receiveReply(failedDelivery);
