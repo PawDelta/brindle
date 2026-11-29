@@ -1336,6 +1336,19 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     };
     const draftAt = draftStale ? { anchor: TITLE }
       : draft ? (draft.kind === "suggest" ? { anchor: quoted(`plan-title-${draft.section}`) } : home(draft.anchor)) : null;
+    // Request changes posts a comment on the overview. The gate tells us who asked, and
+    // their newest open plan-level comment is the best match available on a fresh read.
+    const requesting = new Set((gate?.reviewers ?? []).flatMap(({ sub, status }) => {
+      if (!sub || status !== "changes_requested") return [];
+      return [teammate ? sub === teammate.me ? "person" : sub : `teammate:${sub}`];
+    }));
+    const requestNotes = new Map<string, PlanThreadDTO>();
+    for (const t of openThreads) {
+      if (!requesting.has(t.author) || t.kind !== "comment" || t.question ||
+          t.anchor.kind !== "section" || (t.anchor.section && t.anchor.section !== LEDE)) continue;
+      const previous = requestNotes.get(t.author);
+      if (!previous || t.at > previous.at || (t.at === previous.at && t.id > previous.id)) requestNotes.set(t.author, t);
+    }
     // No note sits in the reading column: every one is in the page's margin, level with what it is on.
     const marginItems: MarginItem[] = raw ? [] : [
       ...pendingNotes.map((item) => {
@@ -1351,7 +1364,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
         // A teammate's suggestions are the author's to judge, and a teammate resolves only their own comments.
         node: <div onClick={() => setFollowed({ thread: String(t.id) })}>
           <MarginNote thread={t} busy={busy} canJudge={!teammate && plan.state === "open"} canReply={canComment} canResolve={!teammate || (canComment && t.author === "person")} actions={actions} lit={followed?.thread === String(t.id)}
-            supervisorReplying={isSupervisorReplying(t, plan)} />
+            request={requestNotes.get(t.author) === t} supervisorReplying={isSupervisorReplying(t, plan)} />
         </div>,
       })),
       // A comment being written opens in the margin at its words.
@@ -1480,7 +1493,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
                   {cards("")}
                   </>}
                 </div>
-                <MarginNotes page={page} items={marginItems} className="w-[clamp(140px,26cqw,260px)] shrink-0" />
+                <MarginNotes page={page} items={marginItems} className="w-[clamp(140px,26cqw,260px)] shrink-0 @max-[900px]:w-[clamp(140px,26cqw,208px)]" />
                 </div>
                 </ThreadHover>
               </article>
