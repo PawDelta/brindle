@@ -10,6 +10,7 @@ const ICONS: Record<SettingsTab, string> = {
   permissions: "M12 3l7 3v5c0 5-3.5 8-7 10-3.5-2-7-5-7-10V6z",
   format: "M6 3h9l4 4v14H6zM9 10h7M9 14h7M9 18h4",
   storage: "M5 6c0-3 14-3 14 0s-14 3-14 0v12c0 3 14 3 14 0V6M5 12c0 3 14 3 14 0",
+  privacy: "M6 11h12v9H6zM9 11V7a3 3 0 0 1 6 0v4M12 15v1",
   project: "M4 7a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z",
   organization: "M4 21V4h10v17M14 10h6v11M2 21h20M8 8h2M8 12h2M8 16h2",
   about: "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16M12 11v5M12 8h.01",

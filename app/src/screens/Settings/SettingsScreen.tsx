@@ -92,6 +92,7 @@ import { About } from "./About";
 import { DocFormat } from "./DocFormat";
 import { DocSwitches } from "./DocSwitches";
 import { Storage } from "./Storage";
+import { Privacy } from "./Privacy";
 import { TeamDestination } from "./TeamDestination";
 import { Integrations } from "./Integrations";
 import { OrgApprovals } from "./OrgApprovals";
@@ -181,6 +182,7 @@ const LEDE: Record<SettingsTab, string> = {
   permissions: "How Claude's permission requests are handled, your rules, and your organization's limits.",
   format: "The templates plans start from, how they are named, and what an empty required section stops.",
   storage: "What brindle keeps on this machine.",
+  privacy: "Manage anonymous usage reporting.",
   project: "This repo's settings: what the team sets, what is just for you, and what follows your own.",
   organization: "What your organization sets for everyone. Only owners and admins can change it.",
   about: "The engine's version and health, and this app.",
@@ -1419,8 +1421,8 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
     <section className="flex min-h-0 flex-col gap-s3" aria-label="Settings">
       <PageHeader title="Settings" lede={LEDE[tab]} />
       <div className="flex min-h-0 flex-col gap-s3" data-tab={tab}>
-      {tab !== "account" && tab !== "usage" && tab !== "project" && noRepo}
-      {tab !== "account" && tab !== "usage" && tab !== "project" && loadError && (
+      {tab !== "account" && tab !== "usage" && tab !== "project" && tab !== "privacy" && noRepo}
+      {tab !== "account" && tab !== "usage" && tab !== "project" && tab !== "privacy" && loadError && (
         <div role="alert" className={`${alert} flex items-center justify-between gap-s2`}>
           <span>Could not load settings: {loadError}</span>
           <button type="button" className={button} onClick={() => void loadConfig()}>
@@ -1659,6 +1661,9 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
       </Pane>
       <Pane id="storage" {...panes}>
         <Storage client={client} />
+      </Pane>
+      <Pane id="privacy" {...panes}>
+        <Privacy client={client} />
       </Pane>
 
       <Pane id="about" {...panes}>
