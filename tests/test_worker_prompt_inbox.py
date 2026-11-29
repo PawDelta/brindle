@@ -167,18 +167,24 @@ def test_a_codex_approval_menu_is_its_supervisors_to_answer_with_answer_permissi
     assert db.get_agent("w1").status == "processing"
 
 
-@pytest.mark.parametrize("reason,pressable", [
+@pytest.mark.parametrize("before,command,reason,pressable", [
     # The model's Reason quotes a network heading: still the command's approval, not pypi.org's.
-    ('Earlier it said Do you want to approve network access to "pypi.org"?', True),
+    ("", "python -m pytest -q", 'Earlier it said Do you want to approve network access to "pypi.org"?', True),
     # A Reason line that starts like a heading: which request Enter approves isn't sure, so never pressed.
-    pytest.param('Install deps.\nDo you want to approve network access to "pypi.org"?', False,
-                 marks=pytest.mark.variant("a heading-shaped Reason line must not be taken for the prompt")),
+    pytest.param("", "python -m pytest -q", 'Install deps.\nDo you want to approve network access to "pypi.org"?',
+                 False, marks=pytest.mark.variant("a heading-shaped Reason line must not be taken for the prompt")),
+    # A heading echoed earlier in the transcript leaves the prompt below it answerable.
+    ('• It asked:\n  Do you want to approve network access to "pypi.org"?\n\n', "python -m pytest -q", "Run tests",
+     True),
+    # The "don't ask again" choice quotes the command's prefix: "this host" there isn't the network menu.
+    ("", 'echo "this host" ok', "Print it", True),
 ])
-def test_heading_words_in_a_codex_reason_never_change_what_an_allow_approves(reason, pressable):
+def test_heading_words_in_a_codex_reason_never_change_what_an_allow_approves(before, command, reason, pressable):
     from brindle import worker_prompts
 
-    command = "/Users/dev/Projects/web/.venv/bin/python -m pytest -q -n 6 tests"
-    prompt = worker_prompts.classify("codex", CodexPane(command, reason).render())
+    pane = CodexPane(command, reason)
+    pane.options[1] = f"Yes, and don't ask again for commands that start with `{command.split(' ok')[0]}` (p)"
+    prompt = worker_prompts.classify("codex", before + pane.render())
 
     assert prompt.kind == "permission" and prompt.keys is pressable
     if pressable:

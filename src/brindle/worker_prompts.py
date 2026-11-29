@@ -130,7 +130,8 @@ def _menu(lines: list[str]) -> tuple[int, tuple] | None:
 CODEX_ASK = re.compile(r"(?:Would you like to (?:run the following command|make the following edits"
                        r"|grant these permissions|send input to)|Do you want to approve network access to)")
 CODEX_HOST = re.compile(r"^Do you want to approve network access to \"([^\"]+)\"\?$")
-HOST_OPTION = re.compile(r"(?i)\bthis host\b")
+# The network menu's own choices, by their fixed start: never words a command prefix quotes later on.
+HOST_OPTION = re.compile(r"(?i)^(?:yes,\s*just this once|yes,\s*and allow this host\b|no,\s*and block this host\b)")
 
 
 def _codex(lines: list[str], provider: str) -> Prompt | None:
@@ -143,10 +144,11 @@ def _codex(lines: list[str], provider: str) -> Prompt | None:
     start, options = menu
     head, question = lines[at[-1] + 1:at[-1] + start], lines[at[-1]].strip()
     host = CODEX_HOST.match(question)
-    host_menu = any(HOST_OPTION.search(t) for _, t, _ in options)
-    if len(at) > 1 or bool(host) != host_menu:
-        # Two headings (one may be the model's own words in its Reason), or a heading whose menu
-        # isn't its own: which request an answer would approve isn't sure, so brindle never presses it.
+    host_menu = any(HOST_OPTION.match(t) for _, t, _ in options)
+    command = any(ln.strip().startswith("$ ") for ln in head)
+    if bool(host) != host_menu or (command and "run the following command" not in question):
+        # The last heading isn't the one this menu answers (the model's own words on a line of its
+        # Reason, say): which request an answer would approve isn't sure, so brindle never presses it.
         return Prompt("permission", provider, "Codex asks for approval", options=options)
     if host:
         reason = " ".join(ln.strip().removeprefix("Reason:").strip() for ln in head if ln.strip())
