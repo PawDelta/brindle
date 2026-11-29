@@ -49,13 +49,15 @@ MARK = "worker-prompt"
 PREFIX = "pane-"          # request ids of permissions read off a pane
 CAPTURE_LINES = 60
 MAX_MOVES = 6
+MAX_WRAPPED = 3           # lines one menu option may wrap onto
 DECIDING_EXPIRES = 120.0  # a claim this old whose decision never landed is the person's
 KINDS = ("permission", "trust", "menu", "question", "unknown")
 CHOICES = {"allow": "allow", "allow_once": "allow", "supervisor_allow": "allow",
            "deny": "deny", "supervisor_deny": "deny"}
-# The one option each answer may pick: never "don't ask again", "always" or "for this session".
-TARGET = {"allow": re.compile(r"(?i)^(?:yes|allow)(?:,?\s*(?:proceed|once))?\s*(?:\(\w+\))?$"),
-          "deny": re.compile(r"(?i)^(?:no|deny|reject)\b")}
+# The one option each answer may pick: never "don't ask again", "always", "for this session"
+# or "block this host in the future" (Codex's network approval): an answer is for this request only.
+TARGET = {"allow": re.compile(r"(?i)^(?:yes|allow)(?:,?\s*(?:proceed|(?:just\s+this\s+)?once))?\s*(?:\(\w+\))?$"),
+          "deny": re.compile(r"(?i)^(?:no|deny|reject)\b(?!.*\b(?:always|again|future|block)\b)")}
 BY = {"policy": "by brindle's permission rules", "supervisor": "by your supervisor", "person": "by the person"}
 LABEL = {"claude": "Claude", "codex": "Codex", "antigravity": "Antigravity", "opencode": "OpenCode",
          "native": "brindle"}
@@ -71,7 +73,7 @@ class Prompt:
     provider: str
     question: str = ""        # the prompt's own question, one line
     target: str = ""          # a permission's command, file or path, as shown
-    action: str = ""          # a permission's: "run", "edit" or "use"
+    action: str = ""          # a permission's: "run", "edit", "reach" (a network host) or "use"
     reason: str = ""          # the agent's stated reason (Codex): the model's words, never trusted
     exact: bool = False       # ``target`` reads exactly as it will run: the rules may decide it
     options: tuple = ()       # (number, text, selected) per menu line
@@ -99,24 +101,38 @@ def _lines(screen: str) -> list[str]:
 def _menu(lines: list[str]) -> tuple[int, tuple] | None:
     """The numbered menu ending ``lines``: where it starts and its options.
     Below it only a footer, a rule or an empty input box may follow, so a
-    menu answered long ago, with the transcript gone on past it, is none."""
+    menu answered long ago, with the transcript gone on past it, is none.
+    An option too long for the pane goes on in indented lines under it
+    (Codex's "don't ask again for commands that start with `…`"): those are
+    part of its text, not the end of the menu."""
     end = len(lines)
     while end and (TRAILER.search(lines[end - 1]) or FOOTER.search(lines[end - 1])):
         end -= 1
-    start, options = end, []
-    while start and OPTION.match(lines[start - 1]):
-        m = OPTION.match(lines[start - 1])
-        options.insert(0, (int(m[2]), m[3], bool(m[1])))
-        start -= 1
+    start, options, wrapped, at = end, [], [], end
+    while at:
+        line = lines[at - 1]
+        m = OPTION.match(line)
+        if m:
+            options.insert(0, (int(m[2]), " ".join((m[3], *wrapped)), bool(m[1])))
+            start, wrapped = at - 1, []
+        elif line.strip() and line[:1].isspace() and len(wrapped) < MAX_WRAPPED and not FOOTER.search(line):
+            wrapped.insert(0, line.strip())
+        else:
+            break
+        at -= 1
     numbers = [n for n, _, _ in options]
     if len(options) < 2 or numbers != list(range(numbers[0], numbers[0] + len(numbers))):
         return None
     return start, tuple(options)
 
 
+CODEX_ASK = re.compile(r"Would you like to (run the following command|make the following edits|grant these permissions"
+                       r"|send input to)|Do you want to approve network access to")
+CODEX_HOST = re.compile(r"network access to \"([^\"]+)\"")
+
+
 def _codex(lines: list[str], provider: str) -> Prompt | None:
-    at = [i for i, ln in enumerate(lines) if re.search(r"Would you like to (run the following command|make the following edits"
-                                                     r"|grant these permissions|send input to)", ln)]
+    at = [i for i, ln in enumerate(lines) if CODEX_ASK.search(ln)]
     if not at:
         return None
     menu = _menu(lines[at[-1]:])
@@ -124,6 +140,10 @@ def _codex(lines: list[str], provider: str) -> Prompt | None:
         return None
     start, options = menu
     head, question = lines[at[-1] + 1:at[-1] + start], lines[at[-1]].strip()
+    host = CODEX_HOST.search(question)
+    if host:
+        reason = " ".join(ln.strip().removeprefix("Reason:").strip() for ln in head if ln.strip())
+        return Prompt("permission", provider, question, host[1], "reach", reason, options=options, keys=True)
     if "run the following command" not in question:
         target = " ".join(ln.strip() for ln in head if ln.strip() and not ln.strip().startswith("Reason:"))
         return Prompt("permission", provider, question, target, "edit" if "edits" in question else "use",
@@ -292,7 +312,7 @@ def predicate(prompt: Prompt) -> str:
     if prompt.kind == "permission":
         if not prompt.target:
             return "is waiting on a permission prompt brindle can't read; open its terminal to see what it asks."
-        verb = {"run": "run", "edit": "edit"}.get(prompt.action, "use")
+        verb = {"run": "run", "edit": "edit", "reach": "reach"}.get(prompt.action, "use")
         where = " outside its sandbox" if prompt.sandbox else ""
         return f"wants to {verb} {_one_line(prompt.target)}{where}{because}."
     if prompt.kind == "trust":
