@@ -14,7 +14,6 @@ import time
 
 from brindle import agents, identity_lock, plan_docs, plans, spawn
 from brindle.db import Agent, DB, Workspace
-from brindle.redact import mask
 from brindle.pro import analysis_docs as ad
 from brindle.pro import shared_docs as sd
 from brindle.service.errors import ServiceError
@@ -238,33 +237,14 @@ def ask_plan(db: DB, plan_id: str, thread_id: int, *, reply_id: int | None = Non
     every sync), as it does the supervisor's answer."""
     p = plans.get(db, plan_id)
     root = db.get_agent(p["root_id"])
-    item = plan_docs._thread(db, p, reply_id if reply_id is not None else thread_id)
-    # A reply asked as a question was claimed for this send when it was saved (plan_docs._add).
-    # If it doesn't reach the supervisor it is given back, and the next Send back carries it.
-    asked = reply_id is not None and bool(item["question"])
     why = _unreachable(root)
     if why:
-        if asked:
-            plan_docs.release_question_reply(db, plan_id, reply_id)
         plan_docs.comment(db, plan_id, text=why, parent=thread_id, author="system")
     else:
-        body = (f"Your person asks on plan {plan_id}, thread #{thread_id}: {item['body']}\n"
-                "Answer now with reply_plan_thread. This is not a change request or permission to build.")
-        since = db.conn.execute("SELECT COALESCE(MAX(id), 0) FROM inbox").fetchone()[0]
-        try:
-            agents.send_message(db, root.id, body)
-        except BaseException:
-            if asked and not _kept(db, root.id, body, since):
-                plan_docs.release_question_reply(db, plan_id, reply_id)
-            raise
+        item = plan_docs._thread(db, p, reply_id if reply_id is not None else thread_id)
+        agents.send_message(db, root.id, f"Your person asks on plan {plan_id}, thread #{thread_id}: {item['body']}\n"
+                            "Answer now with reply_plan_thread. This is not a change request or permission to build.")
     sync_soon(db, plan_id)
-
-
-def _kept(db: DB, agent_id: str, body: str, since: int) -> bool:
-    """Whether a send that failed part way still left ``body`` waiting for the agent (a pull-mode
-    message is kept unread before its notice goes out): it will reach the agent, so it counts."""
-    return db.conn.execute("SELECT 1 FROM inbox WHERE agent_id=? AND id>? AND body=? AND delivered_at IS NULL LIMIT 1",
-                           (agent_id, since, mask(body))).fetchone() is not None
 
 
 def sync_soon(db: DB, plan_id: str) -> None:

@@ -130,101 +130,15 @@ def test_a_person_reply_reaches_the_supervisor_in_its_thread(db, session, superv
     # It went to the supervisor now: the next Send back doesn't hand it over again.
     assert not any(asked in line for line in plan_docs.pending(db, plans.get(db, pid))[0])
 
-    # One the supervisor couldn't take never reached it: Send back still carries it.
+    # As with a question thread, one the supervisor couldn't take gets a note to ask again, and
+    # Send back doesn't carry it.
     monkeypatch.setattr(agents, "is_alive", lambda agent: False)
     missed = "@brindle and this one?"
     with TestClient(build_app(TOKEN), headers=AUTH) as client:
         assert client.post(path, json={"parent": people_thread, "text": missed, "question": True}).status_code == 200
     replies = next(t for t in plans.to_dto(db, plans.get(db, pid))["threads"] if t["id"] == people_thread)["replies"]
     assert [r["author"] for r in replies[-2:]] == [plan_docs.PERSON, "system"]
-    assert any(missed in line for line in plan_docs.pending(db, plans.get(db, pid))[0])
-
-
-async def _post_then_cancel(app, path: str, body: dict) -> None:
-    """One POST whose response body write blocks (the client stopped reading) until the request
-    is cancelled, as a server does when the connection goes."""
-    blocked = asyncio.Event()
-
-    async def receive():
-        return {"type": "http.request", "body": json.dumps(body).encode(), "more_body": False}
-
-    async def send(message):
-        if message["type"] == "http.response.body":
-            blocked.set()
-            await asyncio.Event().wait()
-
-    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
-             "scheme": "http", "path": path, "raw_path": path.encode(), "query_string": b"", "root_path": "",
-             "headers": [(b"authorization", AUTH["Authorization"].encode()),
-                         (b"content-type", b"application/json")],
-             "client": ("127.0.0.1", 1), "server": ("127.0.0.1", 80)}
-    served = asyncio.ensure_future(app(scope, receive, send))
-    await blocked.wait()
-    served.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await served
-
-
-def test_an_asked_reply_reaches_the_supervisor_once(db, session, monkeypatch):
-    """A reply that says @brindle goes to the supervisor on its own, right after the response, or
-    with the next Send back if that send never happens: never both, never neither."""
-    from brindle.pro import doc_questions
-
-    boss, _ = session
-    visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = plans.propose(db, boss, PLAN)["id"]
-    path = f"/v1/plans/{pid}/comments"
-    thread = plan_docs.comment(db, pid, 1, {"kind": "section", "section": "lede"}, "A note between people.",
-                               author=plan_docs.TEAMMATE + "reviewer")
-    carried = lambda: plan_docs.pending(db, plans.get(db, pid))[2]  # noqa: E731
-    reply = lambda r: next(x for t in plans.to_dto(db, plans.get(db, pid))["threads"]  # noqa: E731
-                           for x in t["replies"] if x["id"] == r)
-    sends: list[str] = []      # each message handed to the supervisor, however it is stored
-    real_send = agents.send_message
-    monkeypatch.setattr(agents, "send_message", lambda _db, to, body, *a, **k: (sends.append(body), real_send(_db, to, body, *a, **k))[1])
-
-    # The response already says it is sent, before its send runs: the reader doesn't count it.
-    with TestClient(build_app(TOKEN), headers=AUTH) as client:
-        answer = client.post(path, json={"parent": thread, "text": "@brindle normal?", "question": True}).json()
-    normal = next(r for t in answer["threads"] if t["id"] == thread for r in t["replies"] if r["text"] == "@brindle normal?")
-    assert normal["sent"] and normal["question"]
-    assert sum("@brindle normal?" in s for s in sends) == 1
-    assert normal["id"] not in carried()
-
-    # The response is never written (blocked, then cancelled): the send doesn't start, so the
-    # next Send back carries it.
-    asyncio.run(_post_then_cancel(build_app(TOKEN), path, {"parent": thread, "text": "@brindle cancelled?", "question": True}))
-    cancelled = next(r for t in plans.to_dto(db, plans.get(db, pid))["threads"] if t["id"] == thread
-                     for r in t["replies"] if r["text"] == "@brindle cancelled?")
-    assert not any("@brindle cancelled?" in s for s in sends) and not cancelled["sent"]
-    assert cancelled["id"] in carried()
-
-    # The send fails after the question was kept unread for the supervisor (a pull-mode notice
-    # that didn't go out): it will still read it, so Send back doesn't carry it again.
-    def no_notice(*_args, **_kwargs):
-        raise RuntimeError("the notice didn't reach the pane")
-    kept = plan_docs.comment(db, pid, text="@brindle kept?", parent=thread, question=True)
-    with monkeypatch.context() as m:
-        m.setattr(agents, "pulls_messages", lambda _db, _agent: True)
-        m.setattr(agents, "_send_message", no_notice)
-        with pytest.raises(RuntimeError):
-            doc_questions.ask_plan(db, pid, thread, reply_id=kept)
-    assert db.conn.execute("SELECT 1 FROM inbox WHERE agent_id=? AND held=1 AND delivered_at IS NULL"
-                           " AND body LIKE '%@brindle kept?%'", (boss.id,)).fetchone()
-    assert reply(kept)["sent"] and kept not in carried()
-
-    # The send fails with nothing kept: the next Send back carries it, once.
-    def refused(*_args, **_kwargs):
-        raise RuntimeError("tmux went away")
-    failed = plan_docs.comment(db, pid, text="@brindle failed?", parent=thread, question=True)
-    with monkeypatch.context() as m:
-        m.setattr(agents, "send_message", refused)
-        with pytest.raises(RuntimeError):
-            doc_questions.ask_plan(db, pid, thread, reply_id=failed)
-    assert failed in carried() and not reply(failed)["sent"]
-    plans.decide(db, pid, 1, False, note="Please revise.", approval=PERSON_IN_APP)
-    verdict = [m for m in messages(db) if "Please revise." in m]
-    assert len(verdict) == 1 and "@brindle failed?" in verdict[0] and "@brindle kept?" not in verdict[0]
+    assert not any(missed in line for line in plan_docs.pending(db, plans.get(db, pid))[0])
 
 
 @pytest.mark.variant("regression: a revision must publish an event to the open plan reader; failed on base")

@@ -521,46 +521,10 @@ def plan_comment(db: DB, params: dict, body: dict) -> Any:
     if question or (parent is not None and plan_docs.supervisor_in_thread(db, plan_id, parent)):
         from brindle.pro import doc_questions
 
-        send = BackgroundTask(doc_questions.after_reply, plan_id=plan_id, thread_id=parent if parent is not None else tid,
-                              reply_id=tid if parent is not None else None)
-        if question and parent is not None:
-            return _ClaimedSend(_plan_now(db, plan_id), send, lambda: _release_reply(plan_id, tid))
-        return JSONResponse(_plan_now(db, plan_id), background=send)
+        return JSONResponse(_plan_now(db, plan_id), background=BackgroundTask(
+            doc_questions.after_reply, plan_id=plan_id, thread_id=parent if parent is not None else tid,
+            reply_id=tid if parent is not None else None))
     return _plan_now(db, plan_id)
-
-
-def _release_reply(plan_id: str, reply_id: int) -> None:
-    from brindle import plan_docs
-
-    db = DB()
-    try:
-        plan_docs.release_question_reply(db, plan_id, reply_id)
-    finally:
-        db.conn.close()
-
-
-class _ClaimedSend(JSONResponse):
-    """A reply asked as a question, claimed for its own send when it was saved: the send runs
-    once the response is written. If the response isn't (the client went away, the write was
-    cancelled) the send never starts, so the claim is given back for the next Send back. Once
-    the send has started, it settles the claim itself (doc_questions.ask_plan)."""
-
-    def __init__(self, content: Any, send: BackgroundTask, release: Callable[[], None]) -> None:
-        super().__init__(content)
-        self._send, self._release, self._started = send, release, False
-        self.background = BackgroundTask(self._run)
-
-    async def _run(self) -> None:
-        self._started = True
-        await self._send()
-
-    async def __call__(self, scope, receive, send) -> None:
-        try:
-            await super().__call__(scope, receive, send)
-        except BaseException:
-            if not self._started:
-                self._release()
-            raise
 
 
 def doc_question(db: DB, params: dict, body: dict) -> Any:

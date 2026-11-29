@@ -639,10 +639,6 @@ def _add(db: DB, p: dict, rev: int, kind: str, anchor: dict | None, author: str,
     with db.tx() as c:
         tid = file_thread(c, p["id"], rev, kind, anchor, author, text, attachments, parent=parent, after=after,
                           question=question, origin=origin)
-        if question and parent is not None:
-            # Claimed for its own send (doc_questions.ask_plan) as it is saved, so no verdict
-            # carries it too; release_question_reply gives it back if that send doesn't happen.
-            c.execute("UPDATE plan_threads SET sent_rev=? WHERE id=?", (rev, tid))
         if not question and parent is None:
             from brindle import plans
 
@@ -676,9 +672,9 @@ def comment(db: DB, plan_id: str, rev: Any = None, anchor: Any = None, text: Any
     text = visuals._text(text, "a comment", visuals.MAX_NOTE, required=True)
     visuals._refuse_secrets([("your comment", text)])
     if parent is not None:
-        # A reply that asks (it says @brindle) is a reply kept as a question: the route passes it
-        # on to the supervisor at once (which is in the thread from then on: supervisor_in_thread
-        # once it answers). It is claimed for that send as it is saved (_add).
+        # A reply that asks (it says @brindle) is a reply kept as a question: like a question
+        # thread, the route passes it on to the supervisor at once and no verdict carries it
+        # (pending). The supervisor is in the thread from then on (supervisor_in_thread).
         thread = _thread(db, p, parent)
         if thread["parent_id"] is not None:
             raise ServiceError("invalid", "reply to the thread, not to a reply", 400)
@@ -1050,11 +1046,10 @@ def pending(db: DB, p: dict) -> tuple[list[str], list[str], list[int]]:
     cur = revision(db, p["id"])
     message, record, ids = [], [], []
     rows = [dict(r) for r in db.conn.execute(
-        # A question thread is the supervisor's at once. So is a reply asked as a question, claimed
-        # for its own send as it is saved (sent_rev); if that send never happens it is released
-        # (release_question_reply) and the verdict carries it.
+        # A question, a thread or a reply, is the supervisor's at once: no verdict carries it. One
+        # it couldn't take gets a note in its thread to ask again (doc_questions.ask_plan).
         "SELECT * FROM plan_threads WHERE plan_id=? AND author!=? AND sent_rev IS NULL AND status='open'"
-        " AND (question=0 OR parent_id IS NOT NULL) AND (parent_id IS NULL OR parent_id NOT IN"
+        " AND question=0 AND (parent_id IS NULL OR parent_id NOT IN"
         " (SELECT id FROM plan_threads WHERE question=1))"
         " ORDER BY id", (p["id"], SUPERVISOR))]
     for t in rows:
@@ -1091,18 +1086,6 @@ def pending(db: DB, p: dict) -> tuple[list[str], list[str], list[int]]:
         message.append(line)
         record.append(line)
     return message, record, ids
-
-
-def release_question_reply(db: DB, plan_id: str, reply_id: int) -> None:
-    """A reply asked as a question (claimed for its own send when it was saved, see comment)
-    didn't reach the supervisor: its send never started (the response wasn't written) or failed
-    with nothing kept for the supervisor. The next verdict carries it instead."""
-    p = _plan(db, plan_id)
-    with db.tx() as c:
-        released = c.execute("UPDATE plan_threads SET sent_rev=NULL WHERE id=? AND plan_id=? AND parent_id IS NOT NULL"
-                             " AND question=1 AND sent_rev IS NOT NULL", (reply_id, plan_id)).rowcount
-    if released:
-        _changed(db, p, p["rev"])
 
 
 def mark_sent(c, ids: list[int], rev: int) -> None:
