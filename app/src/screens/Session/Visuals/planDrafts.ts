@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useSyncExternalStore } from "react";
+import { createContext, useContext, useRef, useState, useSyncExternalStore } from "react";
 import type { AppStore } from "../../../store/store";
 import { StoreContext } from "../../../store/useStore";
 
@@ -46,16 +46,20 @@ export function savePlanDraft(scope: Scope, field: string, value: unknown): void
 export function usePlanDraft<T>(field: string) {
   const scope = usePlanDraftScope();
   const [local, setLocal] = useState<T | null>(null);
+  // The local draft as last set, for a clear that runs before the next render.
+  const latest = useRef<T | null>(local);
   const saved = useSyncExternalStore(subscribe, () => readPlanDraft<T>(scope, field));
   const value = scope === null ? local : saved;
   const update = (next: T | null) => {
-    if (scope === null) setLocal(next);
+    if (scope === null) { latest.current = next; setLocal(next); }
     else savePlanDraft(scope, field, next);
   };
-  // A reply can arrive after Back and reopen. Clear only the version that was sent.
+  // A reply can arrive after Back and reopen. Clear only the version that was sent: true when it
+  // was still the draft (not edited or cancelled since), and so was cleared.
   const clear = () => {
-    if (scope === null) setLocal((current) => current === value ? null : current);
-    else if (readPlanDraft<T>(scope, field) === value) update(null);
+    if ((scope === null ? latest.current : readPlanDraft<T>(scope, field)) !== value) return false;
+    update(null);
+    return true;
   };
   return [value, update, clear] as const;
 }

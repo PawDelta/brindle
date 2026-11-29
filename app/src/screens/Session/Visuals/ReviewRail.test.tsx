@@ -32,6 +32,14 @@ const decision: Plan["decisions"][number] = { id: "transport", title: "Transport
 const pick: NonNullable<Plan["outbox"]>[number] = { client_id: "pick", tail: "/votes", state: "waiting", body: { rev: 1, decision: "transport", option: "http" } };
 
 it("puts the author's approvals at the foot of the left column, ending in who the build waits on, and Build in the bar", async () => {
+  // An org rule still outstanding counts: it has no person behind it.
+  const ruled = read({ gate: { state: "waiting", required: 2, signed: 1, waiting_on: ["security"], reviewers: [
+    { sub: "alice", required: true, status: "signed_off" }, { sub: null, name: "security", required: true, status: "waiting" },
+  ] } });
+  const ruledSummary = await screen.findByTestId("approvals-summary");
+  await waitFor(() => expect(within(screen.getByTestId("plan-left")).getByTestId("signoff-alice").dataset.state).toBe("signed"));
+  expect(ruledSummary.querySelector<HTMLElement>("[data-waiting]")?.dataset.waiting).toBe("1");
+  ruled.unmount();
   read({ gate, decisions: [decision] });
   const left = await screen.findByTestId("plan-left");
   expect(screen.queryByTestId("plan-outline")).toBeNull();
@@ -64,9 +72,11 @@ it("keeps Request changes pressable while a comment is open, sending the comment
   let plan: SharedDesign = { ...visual, id: "drafted", state: "open", markdown: "", lede: "Summary", decisions: [decision], sections: [{ id: "context", title: "Context", markdown: "Notes" }], split: [], queued: 0,
     gate, me: "alice", author: "sam", can_comment: true, can_sign_off: true, signed_off: false };
   const sent: string[] = [];
+  let hold: Promise<void> | null = null;
   const client = { libraryPeople: async () => ({ people: [] }), sharedDesign: async () => plan,
     writeSharedDesign: async (_id: string, tail: string, body: Record<string, unknown>) => {
       sent.push(`${tail}:${String(body.text)}`);
+      await hold;
       plan = { ...plan, threads: [...(plan.threads ?? []), { id: (plan.threads?.length ?? 0) + 1, at: 2, rev: plan.rev, author: plan.me, kind: "comment", status: "open",
         question: false, text: String(body.text), anchor: body.anchor as { kind: "decision"; decision: string } }] };
       return plan;
@@ -77,8 +87,17 @@ it("keeps Request changes pressable while a comment is open, sending the comment
   fireEvent.change(within(screen.getByTestId("thread-draft")).getByRole("textbox"), { target: { value: "Why HTTP?" } });
   const request = screen.getByTestId("plan-request-changes");
   expect(request).toHaveProperty("disabled", false);
+  // Edited while it is being sent: the newer text stays the draft, and no note opens over it.
+  let release!: () => void;
+  hold = new Promise<void>(resolve => { release = resolve; });
   await act(async () => fireEvent.click(request));
-  expect(sent).toEqual(["comments:Why HTTP?"]);
+  fireEvent.change(within(screen.getByTestId("thread-draft")).getByRole("textbox"), { target: { value: "Why HTTP, not gRPC?" } });
+  hold = null;
+  await act(async () => release());
+  expect(screen.queryByTestId("request-changes-panel")).toBeNull();
+  expect(within(screen.getByTestId("thread-draft")).getByRole("textbox")).toHaveProperty("value", "Why HTTP, not gRPC?");
+  await act(async () => fireEvent.click(request));
+  expect(sent).toEqual(["comments:Why HTTP?", "comments:Why HTTP, not gRPC?"]);
   const panel = within(await screen.findByTestId("request-changes-panel"));
   expect(screen.getAllByTestId("thread-draft")).toEqual([panel.getByTestId("thread-draft")]);
   fireEvent.click(panel.getByRole("button", { name: "Cancel" }));
@@ -243,9 +262,16 @@ it("keeps the approval label when the verdict is in flight", async () => {
 
 it("folds the rail into the document when its container narrows", async () => {
   let resize!: (width: number) => void;
+  let barGrew!: (height: number) => void;
   vi.stubGlobal("ResizeObserver", class {
     constructor(private callback: ResizeObserverCallback) {}
-    observe(el: HTMLElement) { if (el.dataset.testid === "plan-design-doc") resize = width => this.callback([{ contentRect: { width } } as ResizeObserverEntry], this as unknown as ResizeObserver); }
+    observe(el: HTMLElement) {
+      if (el.dataset.testid === "plan-design-doc") resize = width => this.callback([{ contentRect: { width } } as ResizeObserverEntry], this as unknown as ResizeObserver);
+      if (el.dataset.testid === "plan-bar") barGrew = height => {
+        Object.defineProperty(el, "offsetHeight", { configurable: true, value: height });
+        this.callback([], this as unknown as ResizeObserver);
+      };
+    }
     disconnect() {}
   });
   try {
@@ -258,6 +284,9 @@ it("folds the rail into the document when its container narrows", async () => {
     expect(screen.queryByTestId("plan-left")).toBeNull();
     expect(within(screen.getByTestId("plan-doc")).getByTestId("review-summary")).toBeTruthy();
     expect(within(bar).getByTestId("plan-build")).toBeTruthy();
+    // Its line wrapped: the page ends as far above the bar as the bar is now tall.
+    act(() => barGrew(96));
+    expect(screen.getByTestId("plan-page").style.paddingBottom).toBe("96px");
   } finally { vi.unstubAllGlobals(); }
 });
 

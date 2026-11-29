@@ -182,11 +182,29 @@ export function PlanLeft({ plan, settled, chosen, jump, rows, version, summary, 
   );
 }
 
+/* The bar's height as drawn (it grows when its line wraps or notes stack over it), so the page can
+   end that far above it. 0 until measured. */
+export function useBarHeight() {
+  const [bar, setBar] = useState<HTMLDivElement | null>(null);
+  const [height, setHeight] = useState(0);
+  useLayoutEffect(() => {
+    if (!bar) return;
+    setHeight(bar.offsetHeight);
+    if (typeof ResizeObserver === "undefined") return;
+    const watch = new ResizeObserver(() => setHeight(bar.offsetHeight));
+    watch.observe(bar);
+    return () => watch.disconnect();
+  }, [bar]);
+  return { setBar, height };
+}
+
 /* The planning doc's one bar: the next step in words and its buttons, from the left column's right
    edge to the window's, in the column's tone. `panel` (Request changes' note) opens over it. */
-export function PlanBar({ plan, folded, panel, children }: { plan: Plan; folded: boolean; panel?: ReactNode; children: ReactNode }) {
+export function PlanBar({ plan, folded, panel, barRef, children }: {
+  plan: Plan; folded: boolean; panel?: ReactNode; barRef?(el: HTMLDivElement | null): void; children: ReactNode;
+}) {
   return (
-    <div data-testid="plan-bar" data-folded={folded}
+    <div ref={barRef} data-testid="plan-bar" data-folded={folded}
       className={`relative flex min-w-0 shrink-0 flex-col border-t border-line bg-canvas-2 font-sans ${folded ? "" : "col-start-2 row-start-2"}`}>
       {panel && (
         <div role="dialog" aria-label="Request changes" data-testid="request-changes-panel"
