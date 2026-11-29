@@ -38,7 +38,7 @@ export function PrivacyNotice({ client, onOpenPolicy }: { client: DaemonClient; 
           }}
         >
           privacy policy
-        </a>.
+        </a>. By using brindle, you accept it.
       </span>
       <button
         type="button"
