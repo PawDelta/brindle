@@ -8,6 +8,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { DocHistoryEntry, DocRevisionComparison } from "../../../api/client";
+import { BrindleAvatar } from "../../../components/BrindleAvatar";
 import { label, quiet } from "../../../components/ui";
 
 export interface HistoryEvent {
@@ -15,6 +16,7 @@ export interface HistoryEvent {
   kind: "revision" | "freeze" | "reopen" | "sign_off" | "changes" | "share";
   /* "Dana Okafor signed version 2", with who in bold: `who` then `what`. */
   who: string;
+  brindle?: boolean;
   what: string;
   /* When, as the reader shows it ("Today 14:31"), and what else to say under it. */
   when: string;
@@ -42,7 +44,7 @@ export function DocHistory({ events, current, onPick }: { events: HistoryEvent[]
     return (
       <div className="grid gap-1.5 px-3.5 py-3 text-ink-3" data-testid="doc-history" data-state="pending">
         <span className={`${label} text-[11px]`}>History</span>
-        <p>Every revision, freeze, reopen and sign-off of this plan will be listed here in order, with who and when. Pick a revision to see what it changed in the plan.</p>
+        <p>Every revision, freeze, reopen and approval will be listed here in order, with who and when. Pick a revision to see what changed.</p>
       </div>
     );
   }
@@ -53,7 +55,7 @@ export function DocHistory({ events, current, onPick }: { events: HistoryEvent[]
         const on = e.kind === "revision" && e.rev != null && e.rev === current;
         const body = (
           <span className={`grid gap-0.5 rounded-md py-2.5 pr-2.5 ${on ? "-ml-2.5 bg-surface-2 pl-2.5 shadow-[inset_2px_0_0_var(--branch)]" : ""}`}>
-            <span><b className="font-medium text-ink">{e.who}</b>{` ${e.what}`}</span>
+            <span>{e.brindle && <span className="mr-1 inline-flex align-middle"><BrindleAvatar small /></span>}<b className="font-medium text-ink">{e.who}</b>{` ${e.what}`}</span>
             <span className="text-[11.5px] text-ink-3">{[e.when, e.detail].filter(Boolean).join(" · ")}</span>
           </span>
         );
@@ -77,11 +79,12 @@ export interface HistoryClient {
 
 export function historyEvents(entries: DocHistoryEntry[]): HistoryEvent[] {
   return [...entries].sort((a, b) => b.at - a.at || b.id.localeCompare(a.id)).map((e) => ({
-    id: e.id, kind: e.kind, who: e.actor === "person" ? "You" : e.actor.replace(/^teammate:/, ""),
+    id: e.id, kind: e.kind, who: e.actor === "person" ? "You" : e.actor === "supervisor" ? "brindle" : e.actor.replace(/^teammate:/, ""),
+    brindle: e.actor === "supervisor",
     what: e.kind === "revision" ? `made revision ${e.rev} · ${e.source ?? "edit"}`
-      : e.kind === "freeze" ? `froze version ${e.version} for sign-off`
-      : e.kind === "reopen" ? `reopened version ${e.version} · its sign-offs withdrawn`
-      : e.kind === "sign_off" ? `signed ${e.version == null ? `revision ${e.rev}` : `version ${e.version}`}`
+      : e.kind === "freeze" ? `froze version ${e.version} for approval`
+      : e.kind === "reopen" ? `reopened version ${e.version} · approvals withdrawn`
+      : e.kind === "sign_off" ? `approved ${e.version == null ? `revision ${e.rev}` : `version ${e.version}`}`
       : "requested changes",
     when: `${e.observed ? "Observed " : ""}${new Date(e.at * 1000).toLocaleString()}`, detail: e.changed?.join(", "),
     rev: e.kind === "revision" ? e.rev ?? undefined : undefined,
@@ -143,7 +146,7 @@ export function DocumentHistory({ client, planId, refresh, enabled = true, onCom
   const close = () => { request.current++; setLoading(false); setComparison(null); compareCallback.current?.(null, close); };
   return <div aria-busy={loading}>
     {error && <p role="alert" className="px-3.5 py-3 text-sap">History could not be loaded.</p>}
-    <DocHistory events={events?.map((e) => ({ ...e, who: e.who === "You" ? "You" : e.who === "supervisor" ? "Supervisor" : nameOf?.(e.who) ?? "A teammate" })) ?? null} current={comparison?.revision.rev} onPick={(rev) => { void pick(rev); }} />
+    <DocHistory events={events?.map((e) => ({ ...e, who: e.brindle || e.who === "You" ? e.who : nameOf?.(e.who) ?? "A teammate" })) ?? null} current={comparison?.revision.rev} onPick={(rev) => { void pick(rev); }} />
     {comparison && (onCompare
       ? <button type="button" className={quiet} onClick={close}>Back to the latest</button>
       : <DocHistoryComparison key={comparison.revision.rev} comparison={comparison} onClose={close} />)}

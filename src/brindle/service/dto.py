@@ -326,6 +326,7 @@ class InboxItemDTO(_DTO):
     action: InboxActionDTO | None = None
     choices: list[InboxChoiceDTO] | None = None   # a handover card's answers, each posted to ``action``
     visual_id: str | None = None   # a visual's open question: GET /v1/sessions/{root_id}/visuals
+    visual_kind: Literal["plan", "visual"] | None = None
     plan_offer: PlanOfferDTO | None = None
     url: str | None = None         # a pr_opened item's: the open PR on GitHub
     pr_head_sha: str | None = None  # a pr_failed item's: the head on GitHub
@@ -498,6 +499,9 @@ class PlanReplyDTO(_DTO):
     at: float
     sent: bool = False
     from_supervisor: bool = False
+    # Asked of the supervisor (it said @brindle): sent at once, not with the next Send back.
+    question: bool = False
+    failed_question_id: int | None = None
 
 
 class PlanThreadDTO(_DTO):
@@ -531,6 +535,7 @@ class PlanRevisionDTO(_DTO):
     source: Literal["proposal", "edit", "suggestion"]
     changed: list[str] = []
     at: float
+    title: str | None = None
 
 
 class PlanRevisionDetailDTO(PlanRevisionDTO):
@@ -628,6 +633,11 @@ class PlanUnconfirmedDTO(_DTO):
     can_edit_reviewers: bool = False
 
 
+class HeldApprovalDTO(_DTO):
+    rev: int
+    waiting_on: list[str]
+
+
 class PlanGateDTO(_DTO):
     """A shared plan's build gate (brindle.plans.gate). ``reason``: why it
     can't build now; ``signed`` of ``required`` sign-offs are in. ``policies``:
@@ -643,6 +653,8 @@ class PlanGateDTO(_DTO):
     policies: list[PlanGatePolicyDTO] = []
     unconfirmed: PlanUnconfirmedDTO | None = None
     approval_refused: str | None = None
+    can_hold_approval: bool = False
+    approval_held: HeldApprovalDTO | None = None
 
 
 class LibraryFolderDTO(_DTO):
@@ -661,6 +673,14 @@ class DesignTaskDTO(_DTO):
     id: str
     title: str
     state: str
+
+
+class PlanDeliveryItemDTO(_DTO):
+    client_id: str
+    tail: str
+    state: Literal["waiting", "sending", "refused", "unconfirmed", "sent"]
+    body: dict[str, Any]
+    code: str | None = None
 
 
 class PlanDTO(_DTO):
@@ -683,6 +703,7 @@ class PlanDTO(_DTO):
     lede: str
     sections: list[PlanSectionDTO]
     decisions: list[PlanDecisionDTO]
+    outbox: list[PlanDeliveryItemDTO] = []
     split: list[PlanWorkerDTO]
     verdict: PlanVerdictDTO | None = None
     queued: int

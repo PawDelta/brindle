@@ -4778,11 +4778,13 @@ def close(db: DB, agent_id: str, panes: dict[str, bool] | None = None) -> Agent:
         from brindle import procs
 
         procs.stop([agent.id])  # anything left running after its window went
-    db.update_agent(agent.id, dismissed_at=time.time())
     if agent.parent_id is None:
         from brindle import plans
 
-        plans.close_with_session(db, agent.id)
+        # One transaction: the dismissal (which reads its plan as closed) lands with the holds on its work.
+        plans.close_with_session(db, agent.id, dismissed_at=time.time())
+    else:
+        db.update_agent(agent.id, dismissed_at=time.time())
     bus.publish_agent(db, "agent.closed", agent.id)
     return agent
 
@@ -5690,6 +5692,26 @@ def review_dispatch_lock(workspace_id: str, *, timeout: float | None = None):
                                     timeout=timeout)
 
 
+def _milestone_context(db: DB, worker: Agent | None) -> str:
+    """The goal milestone the worker's branch serves, for its reviewer: the
+    requirement it must meet and the check that proves it ('' when none)."""
+    if worker is None:
+        return ""
+    from brindle import autopilot, tasks
+
+    ws = db.get_workspace(worker.workspace_id)
+    title = tasks.worker_milestone(db, worker.id, ws.repo_root) if ws else db.agent_milestone(worker.id)
+    if not title:
+        return ""
+
+    m = next((m for m in db.milestones(autopilot.root_of(db, worker.id)) if m.title == title), None)
+    if m is None:
+        return ""
+    check = f"\nIts check: `{m.check_cmd}`" if m.check_cmd else ""
+    return (f"\n\nThe goal milestone this branch serves: {m.title}{check}\n"
+            "Review the branch against that requirement, not only against the task text.")
+
+
 def request_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | None = None,
                    focus: str | None = None, cfg: RepoConfig | None = None,
                    check_summary: str | None = None, second: bool = False,
@@ -5887,6 +5909,7 @@ def _request_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | 
         task += f"\n\nDeclared files: {', '.join(worker_files)}"
     if worker_done_when:
         task += f"\n\nIts finish line: {worker_done_when.strip()}"
+    task += _milestone_context(db, worker)
     from brindle.pro import analysis_brief
 
     try:

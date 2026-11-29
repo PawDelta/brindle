@@ -3345,6 +3345,36 @@ def _helper_db() -> DB:
     return DB()
 
 
+@app.command("_prefetch-intent", hidden=True)
+def prefetch_intent_cmd(root: str, turn: int, kinds: str) -> None:
+    import logging
+    from concurrent.futures import wait
+
+    from brindle import intent, redact
+
+    db = _helper_db()
+    handler = None
+    try:
+        try:
+            handler = logging.FileHandler(Path(db.path).with_name("hooks.log"), encoding="utf-8")
+        except OSError as exc:
+            intent.log.warning("could not open the hook log: %s", type(exc).__name__)
+        if handler is not None:
+            handler.setFormatter(redact.MaskingFormatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+            intent.log.addHandler(handler)
+        try:
+            answers = intent.prefetch_turn(db, root, turn, kinds.split(","))
+        finally:
+            db.conn.close()
+        # Slot owners record their deadline failures themselves. Keep the helper alive until
+        # those writes and warnings finish, even if an unresponsive model thread is still running.
+        wait(answers)
+    finally:
+        if handler is not None:
+            intent.log.removeHandler(handler)
+            handler.close()
+
+
 @app.command("_after-launch", hidden=True)
 def after_launch_cmd(agent_id: str, token: Optional[str] = typer.Option(None)) -> None:
     from brindle.providers import get_provider
@@ -3704,7 +3734,9 @@ def session_sync_checks_cmd(workspace_id: str, old_sha: str) -> None:
 
 @app.command("_check-milestones", hidden=True)
 def check_milestones_cmd(root_id: str, workspace_id: str,
-                         position: Optional[int] = typer.Option(None, "--position")) -> None:
+                         position: Optional[int] = typer.Option(None, "--position"),
+                         claim: Annotated[Optional[float], typer.Option("--claim")] = None,
+                         merge_diff: Annotated[Optional[str], typer.Option("--merge-diff")] = None) -> None:
     """Run a session's milestone checks and deliver the result to its
     supervisor's inbox. Started detached from check_milestone."""
     from brindle import autopilot
@@ -3717,7 +3749,10 @@ def check_milestones_cmd(root_id: str, workspace_id: str,
         return
     before = {m.id: m.status for m in db.milestones(root_id)}
     try:
-        text = autopilot.check_milestones(db, root_id, ws, position)
+        if merge_diff is None:
+            text = autopilot.check_milestones(db, root_id, ws, position)
+        else:
+            text = autopilot.check_milestones(db, root_id, ws, merge=json.loads(merge_diff))
         record_milestone_changes(db, root_id, ws, before, root, position, text)
         head = autopilot.check_summary(db, root_id, position, text)
     except Exception as e:  # noqa: BLE001 - the supervisor must hear about it either way
@@ -3731,7 +3766,12 @@ def check_milestones_cmd(root_id: str, workspace_id: str,
                  "again, or ask the user whether to turn it off (\"goal_audit\": false in "
                  ".brindle/config.json).")
     finally:
-        autopilot.set_checking(db, root_id, False)
+        released = autopilot.release_check(db, root_id, claim)   # False: a newer check took the session over
+        try:   # a merge that completed a milestone while this ran queued its check
+            if released:
+                autopilot.run_queued_checks(db, root_id, ws)
+        except Exception as e:  # noqa: BLE001 - the result below must still be delivered
+            text += f"\n\nA queued milestone check couldn't start ({e}): call check_milestone."
     if db.get_agent(root_id) is None:
         return
     body = agents.condense(f"[brindle] {head}", text + "\n\n(The same progress, any time: get_progress.)")
