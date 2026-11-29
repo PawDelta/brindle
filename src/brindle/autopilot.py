@@ -1973,7 +1973,7 @@ def _start_queued(db: DB, root_id: str, ws: Workspace, detach, claim: float) -> 
 
 def check_milestones(db: DB, root_id: str, ws: Workspace, position: int | None = None,
                      cfg: RepoConfig | None = None, *, merge: list[str] | None = None,
-                     pre_pr_sha: str | None = None) -> str:
+                     pre_pr_sha: str | None = None, historical_pin: bool = False) -> str:
     """Record checks for a request, the milestones a merge touched, or the final PR."""
     from brindle import gates, git, repos, workspaces
 
@@ -2129,6 +2129,12 @@ def check_milestones(db: DB, root_id: str, ws: Workspace, position: int | None =
             raise workspaces.WorkspaceError("a milestone checkout changed during the PR checks")
         if [m.id for m in ms] != [m.id for m in db.milestones(root_id)]:
             raise workspaces.WorkspaceError("the goal changed during the PR checks")
+        if historical_pin:
+            # An older publication pin has its own outcome. Live results still describe the session.
+            for m, _checkout, _sha, ok, out, _state, _why, _completed in final_results:
+                if not ok:
+                    raise gates.ChecksFailed(m.check_cmd, out)
+            return progress(db, root_id, in_flight=False)
         for result in final_results:
             record(*result)
     deferred.difference_update(ran_ids)
@@ -2176,7 +2182,8 @@ def check_before_session_pr(db: DB, root_id: str, ws: Workspace, sha: str, *, pi
     try:
         checkout = workspaces.checkout_for_check(ws, sha, cfg) if pinned else nullcontext(ws)
         with checkout as verified:
-            check_milestones(db, root_id, verified, cfg=cfg, pre_pr_sha=sha)
+            check_milestones(db, root_id, verified, cfg=cfg, pre_pr_sha=sha,
+                             historical_pin=verified.path != ws.path)
     finally:
         if release_check(db, root_id, claim):
             try:

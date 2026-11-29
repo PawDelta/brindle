@@ -156,8 +156,8 @@ def affected_checks(ws: Workspace, base: str, files: list[str], commands: list[s
             return set(selectors)
         if not affected:
             return set(selectors)
-    # Named paths can include tests outside pytest's default collection roots.
-    named = affected | {f for f in files if is_test_file(f)}
+    # Explicit selectors can collect any named file.
+    named = affected | set(files)
     return {cmd for cmd, paths in selectors.items()
             if (bool(affected) if not paths else any(
                 p == "." or f == p or f.startswith(p + "/") for p in paths for f in named))}

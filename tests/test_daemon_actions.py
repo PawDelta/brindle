@@ -2410,15 +2410,28 @@ def test_final_phase_verifies_the_pin_when_the_session_tip_has_moved(db, phase_p
         db.record_check(milestone.id, True, "", old)
     db.conn.execute("INSERT INTO phase_prs (root_id, phase, sha) VALUES ('lead', 'ui', ?)", (sha,))
     tip = _commit(forge.sess, "next.py", "later work\n")
+    first = db.milestones("lead")[0]
+    db.record_check(first.id, False, "$ api\n(exit 1)", tip)
+    live = db.milestones("lead")
+    deferred = json.dumps([live[1].id])
+    db.set_mark("lead", autopilot.RECHECK_DEFERRED, deferred)
     worktrees = git.list_worktrees(forge.sess)
-    monkeypatch.setattr(gates, "run_checked", lambda db, ws, *a, **k: (git.head(ws.path) == sha, ""))
+    checked = []
+
+    def run(db, ws, cmd, *a, **k):
+        checked.append(cmd)
+        return git.head(ws.path) == sha, ""
+
+    monkeypatch.setattr(gates, "run_checked", run)
 
     routes_actions.land_phase_prs(db)
 
     assert forge.remote == {"sess": sha}
     assert git.head(forge.sess) == tip
     assert git.list_worktrees(forge.sess) == worktrees
-    assert {m.checked_sha for m in db.milestones("lead")} == {sha}
+    assert checked == [m.check_cmd for m in live]
+    assert db.milestones("lead") == live
+    assert db.mark("lead", autopilot.RECHECK_DEFERRED) == deferred
 
 
 @pytest.mark.parametrize("merged_by", ["brindle", "github"])

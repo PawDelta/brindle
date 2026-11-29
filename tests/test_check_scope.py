@@ -65,6 +65,8 @@ def test_imports_scope_the_check(repo, tmp_path, monkeypatch, changed, max_files
 @pytest.mark.parametrize("changed", [
     "integration/test_api.py",
     pytest.param("unmapped.py", marks=pytest.mark.variant("An unmapped source file requires the full commands")),
+    pytest.param("integration/api_cases.py", marks=pytest.mark.variant(
+        "A nonstandard explicitly selected file still matches when inference reaches a different test")),
 ])
 def test_merge_recheck_preserves_explicit_paths_and_unmapped_fallback(repo, changed):
     (repo / "pyproject.toml").write_text('[tool.pytest.ini_options]\ntestpaths = ["tests"]\n')
@@ -72,11 +74,21 @@ def test_merge_recheck_preserves_explicit_paths_and_unmapped_fallback(repo, chan
     path.parent.mkdir(exist_ok=True)
     path.write_text("def test_api():\n    pass\n")
     base = git.head(repo)
-    named = "pytest integration/test_api.py"
+    named = f"pytest {changed}" if changed.startswith("integration/") else "pytest integration/test_api.py"
     broad = "pytest"
+    commands = [named, broad]
+    expected = {named}
+    if changed == "integration/api_cases.py":
+        (path.parent / "__init__.py").write_text("")
+        (repo / "tests").mkdir()
+        (repo / "tests/test_shared.py").write_text(
+            "from integration import api_cases\n\ndef test_shared():\n    api_cases.test_api()\n")
+        commands.append("pytest tests/test_shared.py")
+        expected.update(commands)
+    elif changed == "unmapped.py":
+        expected.add(broad)
     ws = SimpleNamespace(path=str(repo), repo_root=str(repo), base_branch=None)
-    expected = {named, broad} if changed == "unmapped.py" else {named}
-    assert check_scope.affected_checks(ws, base, [changed], [named, broad]) == expected
+    assert check_scope.affected_checks(ws, base, [changed], commands) == expected
 
 
 def test_tests_pytest_would_not_collect_are_not_named(repo, monkeypatch):
