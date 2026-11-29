@@ -427,6 +427,21 @@ describe("inbox", () => {
     expect(onOpen).toHaveBeenLastCalledWith("sup1", REPO, "sup1", { kind: "visual", id: "plan_1" });
   });
 
+  it("opens an updated plan from its visual notice with the plan action", async () => {
+    const planUpdate: InboxItemDTO = {
+      kind: "visual", visual_kind: "plan", agent_id: "sup1", root_id: "sup1",
+      workspace_id: "proj", visual_id: "v_plan", reason: "plan is ready", detail: "Revised rollout",
+    };
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root], inbox: [planUpdate] });
+    const { onOpen } = mount(daemon);
+    await screen.findByText("Revised rollout");
+    const article = openRow("visual");
+    const button = within(article).getByRole("button", { name: "Open plan" }) as HTMLButtonElement;
+    await waitFor(() => expect(button.disabled).toBe(false));
+    fireEvent.click(button);
+    expect(onOpen).toHaveBeenLastCalledWith("sup1", REPO, "sup1", { kind: "visual", id: "v_plan" });
+  });
+
   it("a visual decision whose session hasn't loaded yet waits to open and never reads as answered", async () => {
     const visualItem: InboxItemDTO = { kind: "visual", agent_id: "sup1", root_id: "sup1", workspace_id: "proj", visual_id: "v_8f2c", reason: "asks you to choose" };
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [], workspaces: [], inbox: [visualItem] });

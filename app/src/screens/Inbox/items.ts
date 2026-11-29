@@ -70,7 +70,9 @@ export const FIXES: Record<string, { label: string; help: string; route: "setupC
 /* A setup item with a fix the app has a button for. */
 export const fixable = (item: InboxItemDTO): boolean => item.kind === "setup" && !!item.fix && item.fix in FIXES;
 
-export const kindLabel = (item: InboxItemDTO) => KIND_LABEL[item.kind] ?? item.kind;
+export const isPlan = (item: InboxItemDTO): boolean => item.kind === "plan" || (item.kind === "visual" && item.visual_kind === "plan");
+
+export const kindLabel = (item: InboxItemDTO) => isPlan(item) ? "plan" : (KIND_LABEL[item.kind] ?? item.kind);
 
 /* A short word for the kind, as a pill. */
 export const KIND_SHORT: Record<string, string> = {

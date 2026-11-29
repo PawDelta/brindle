@@ -3870,6 +3870,22 @@
           "default": null,
           "title": "Visual Id"
         },
+        "visual_kind": {
+          "anyOf": [
+            {
+              "enum": [
+                "plan",
+                "visual"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Visual Kind"
+        },
         "workspace_id": {
           "anyOf": [
             {
