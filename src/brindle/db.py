@@ -181,6 +181,10 @@ CREATE TABLE IF NOT EXISTS milestone_phases (
     milestone_id INTEGER PRIMARY KEY REFERENCES milestones(id) ON DELETE CASCADE,
     phase TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS milestone_kinds (   -- its own table: released brindle reads milestones
+    milestone_id INTEGER PRIMARY KEY REFERENCES milestones(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL             -- 'small_fix': a fast-path fix's row, done when its branch merges
+);
 CREATE TABLE IF NOT EXISTS phase_landings (
     root_id TEXT NOT NULL REFERENCES autopilot(root_id) ON DELETE CASCADE,
     phase TEXT NOT NULL,           -- empty for a goal without phases
@@ -1640,6 +1644,9 @@ class LoginState:
     account: str | None = None
 
 
+SMALL_FIX = "small_fix"   # Milestone.kind of a fast-path fix's row
+
+
 @dataclass
 class Milestone:
     id: int
@@ -1659,6 +1666,7 @@ class Milestone:
     state_why: str | None = None
     ever_passed: int | None = None   # 1 once any check passed, whatever sha it ran at
     phase_name: str | None = None    # the goal's phase this milestone sits in (goals.md `phase:`)
+    kind: str | None = None          # SMALL_FIX: a fast-path fix's row, never checked, done when its branch merges
 
 
 class GoalArchiveError(RuntimeError):
@@ -1683,7 +1691,7 @@ class GoalArchive:
 
 # The milestone fields a goal archive keeps (results included).
 _ARCHIVED_MILESTONE = ("title", "check_cmd", "detail", "status", "checked_at", "output", "checked_sha",
-                       "passed_sha", "profile", "repo", "state", "state_why", "ever_passed", "phase_name")
+                       "passed_sha", "profile", "repo", "state", "state_why", "ever_passed", "phase_name", "kind")
 
 
 _EXIT = re.compile(r"\(exit (-?\d+)\)\s*$")
@@ -3999,8 +4007,12 @@ class DB:
             c.execute("UPDATE autopilot SET progress=progress+1, nudges=0 WHERE root_id=?", (root_id,))
 
     def set_milestones(self, root_id: str, items: list[tuple]) -> None:
-        """Replace the session's milestones with ``(title, check_cmd, detail[, profile[, repo[, phase]]])`` items."""
+        """Replace the session's milestones with ``(title, check_cmd, detail[, profile[, repo[, phase]]])`` items.
+        A row that keeps its title keeps its kind (a small-fix row stays one)."""
         with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
+            kinds = {r["title"]: r["kind"] for r in c.execute(
+                "SELECT m.title, k.kind FROM milestones m JOIN milestone_kinds k ON k.milestone_id=m.id "
+                "WHERE m.root_id=?", (root_id,))}
             c.execute("DELETE FROM milestones WHERE root_id=?", (root_id,))
             for i, (title, check, detail, *rest) in enumerate(items, start=1):
                 cur = c.execute(
@@ -4012,6 +4024,24 @@ class DB:
                 if len(rest) > 2 and rest[2]:
                     c.execute("INSERT INTO milestone_phases (milestone_id, phase) VALUES (?,?)",
                               (cur.lastrowid, rest[2]))
+                if title in kinds:
+                    c.execute("INSERT INTO milestone_kinds (milestone_id, kind) VALUES (?,?)",
+                              (cur.lastrowid, kinds[title]))
+
+    def add_small_fix(self, root_id: str, title: str) -> str:
+        """Append a small-fix row (``SMALL_FIX``) to the session's goal and
+        return its title, made unique among the goal's milestones."""
+        with self.tx() as c:
+            taken = {r["title"] for r in c.execute("SELECT title FROM milestones WHERE root_id=?", (root_id,))}
+            unique, n = title, 2
+            while unique in taken:
+                unique, n = f"{title} ({n})", n + 1
+            pos = c.execute("SELECT COALESCE(MAX(position), 0) + 1 FROM milestones WHERE root_id=?",
+                            (root_id,)).fetchone()[0]
+            cur = c.execute("INSERT INTO milestones (root_id, position, title, detail) VALUES (?,?,?,?)",
+                            (root_id, pos, unique, "Small fix: done when its branch merges."))
+            c.execute("INSERT INTO milestone_kinds (milestone_id, kind) VALUES (?,?)", (cur.lastrowid, SMALL_FIX))
+        return unique
 
     # -- goal archives (autopilot.restore_archived_goal) ----------------------
 
@@ -4131,13 +4161,18 @@ class DB:
                     "state=?, state_why=?, ever_passed=? WHERE root_id=? AND position=?",
                     (m["status"], m["checked_at"], m["output"], m["checked_sha"], m["passed_sha"], m["state"],
                      m["state_why"], m["ever_passed"], root_id, position))
+                if m.get("kind"):   # archives from before kinds have none
+                    c.execute("INSERT OR REPLACE INTO milestone_kinds (milestone_id, kind) "
+                              "SELECT id, ? FROM milestones WHERE root_id=? AND position=?",
+                              (m["kind"], root_id, position))
             self.bump_progress(root_id)
         return True
 
     def milestones(self, root_id: str) -> list[Milestone]:
         rows = self.conn.execute(
-            "SELECT m.*, p.phase AS phase_name FROM milestones m "
-            "LEFT JOIN milestone_phases p ON p.milestone_id=m.id WHERE m.root_id=? ORDER BY m.position",
+            "SELECT m.*, p.phase AS phase_name, k.kind AS kind FROM milestones m "
+            "LEFT JOIN milestone_phases p ON p.milestone_id=m.id "
+            "LEFT JOIN milestone_kinds k ON k.milestone_id=m.id WHERE m.root_id=? ORDER BY m.position",
             (root_id,),
         )
         return [_load(Milestone, r) for r in rows]

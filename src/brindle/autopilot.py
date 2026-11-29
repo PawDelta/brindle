@@ -52,7 +52,7 @@ from pathlib import Path
 
 from brindle.config import CONFIG_DIR, WEIGHTS, RepoConfig, config_root, load_repo_config, workspace_config
 from brindle import bus, escapes, knowledge, spawn
-from brindle.db import DB, Agent, Autopilot, GoalArchive, Milestone, Workspace, check_state
+from brindle.db import SMALL_FIX, DB, Agent, Autopilot, GoalArchive, Milestone, Workspace, check_state
 from brindle.profiles import load_profile
 
 log = logging.getLogger(__name__)
@@ -79,7 +79,12 @@ to be asked each step.
   yourself needs no goal: do it directly, run the targeted tests, and report.
 - The goal: as soon as you delegate work (before your first `assign` or
   `handoff`), record a goal derived from the user's request with `set_goal`,
-  without asking: the request is the goal, its parts are 1-6 milestones.
+  without asking: the request is the goal, and each requirement the user
+  stated is a milestone, worded as the requirement itself ("view-only
+  recipients can sign off"), not as the task ("update the sign-off code").
+  Parts that depend on each other (server and app, a trigger and its
+  handler, several repos) get a stubs-first design task, then parallel
+  parts, plus one integration milestone whose check exercises them together.
   Include a `summary` of a few words for the sidebar's single-line session label. Ask
   the user what we're building only when there is no request at all. Each
   milestone has a `check` command brindle can run from the root of this
@@ -2308,7 +2313,7 @@ def audit_due(ap: Autopilot, cfg: RepoConfig, head: str | None) -> str | None:
 
 
 def audit_prompt(db: DB, ap: Autopilot, head: str) -> str:
-    ms = db.milestones(ap.root_id)
+    ms = [m for m in db.milestones(ap.root_id) if m.kind != SMALL_FIX]   # small fixes have nothing to audit
     lines = [f"{m.position}. {m.title} (check: `{m.check_cmd or 'none'}`)"
              + (f"\n   {m.detail}" if m.detail else "") for m in ms]
     history_text = (getattr(ap, "audit_history", None) or ap.note or "").strip()
@@ -2888,7 +2893,13 @@ def progress(db: DB, root_id: str, *, in_flight: bool = True) -> str:
         if positions:
             lines.append(f"Milestone rechecks deferred until before the session PR: {positions}.")
     w = work_state(db, root_id) if in_flight and any(m.status == "failed" for m in ms) else None
+    fixes = [m for m in ms if m.kind == SMALL_FIX]
+    if fixes:   # counted, not listed: the app lists them; the supervisor re-reads this every turn
+        merged = sum(m.status == "passed" for m in fixes)
+        lines.append(f"Small fixes: {merged} of {len(fixes)} merged (no checks; each finishes when its branch merges).")
     for m in ms:
+        if m.kind == SMALL_FIX:
+            continue
         where = f"@{m.repo}: " if m.repo else ""
         how = f"check: `{where}{m.check_cmd}`" if m.check_cmd else "NO CHECK: propose one with set_goal"
         when = f", last checked {time.strftime('%H:%M', time.localtime(m.checked_at))}" if m.checked_at else ""
@@ -3454,13 +3465,12 @@ def add_checks(repo_root: str, checks: list[str], allow: bool = False) -> str:
 FAST_PATH_GUIDE = """- Fast path (this repo's `fast_path` setting is on): a small request goes
   straight to one worker with `assign(fast_path=true, weight="light" or
   "medium", done_when=<the targeted tests>)`. Small means one area, no design
-  decisions, and roughly under 15 minutes of work. It still goes on the
-  session goal: add it as a milestone with `set_goal` (a check naming its
-  targeted tests) and pass that milestone on the `assign`, so the person
-  sees every piece of work in the goal. Only the review is lighter: brindle
-  gives the branch one light review and the repo's checks, then merges it.
-  Then run `check_milestone`; don't run the full suite yourself afterwards,
-  relay the merged result to the user in one line. The user's word overrides
+  decisions, and roughly under 15 minutes of work. `done_when` must name
+  the command that proves it. It needs no milestone of its own: brindle adds
+  a small-fix row to the session goal, which its merge finishes, so the
+  person still sees it. brindle gives the branch one light review and the
+  repo's checks, then merges it; don't run the full suite yourself
+  afterwards, relay the merged result to the user in one line. The user's word overrides
   your sizing: "fast path" sends a request this way, "full path" (or asking
   for a plan or milestones) sends it through the goal.
 """

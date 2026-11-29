@@ -536,9 +536,21 @@ def edit_analysis_doc(doc: str, files: list[dict], clashed_branch: str | None = 
 
 
 FAST_PATH_WEIGHTS = ("light", "medium")
+_RUNNERS = re.compile(r"`[^`]+`|\b(pytest|vitest|npm|npx|uv|cargo|make|go test|node|python3?|bash|sh)\b")
+
+
+def _names_command(done_when: str) -> bool:
+    """Whether a finish line names a command someone can run, not only prose."""
+    return bool(_RUNNERS.search(done_when))
+
+
+def _first_line(task: str, limit: int = 80) -> str:
+    """A small-fix row's title: the task's first line, cut at a word."""
+    line = next((l.strip() for l in task.splitlines() if l.strip()), "Small fix")
+    return line if len(line) <= limit else line[:limit].rsplit(" ", 1)[0] + "\u2026"
 FAST_PATH_NOTE = ("Fast path: brindle gives the branch one light review and the repo's checks, then "
-                  "merges it. The work still belongs on the session goal as a milestone; run "
-                  "check_milestone after the merge and relay the result to the user in one line.")
+                  "merges it. It shows on the session goal as a small-fix row its merge finishes; "
+                  "relay the result to the user in one line.")
 MAX_OUTSIDE_PLAN = 200   # characters of assign's outside_plan reason the plan's reader shows
 
 
@@ -1198,7 +1210,8 @@ async def assign(
     fast_path: a small, well-scoped request (repos with the `fast_path`
     setting on): one worker for a Light or Medium job (weight defaults to medium) with
     a required done_when, one light review and the repo's checks, then the
-    merge. It still goes on the session goal as a milestone (pass milestone).
+    merge. In an autopilot session it shows on the goal as a small-fix row its
+    merge finishes; done_when must name a command.
     Ignored when the setting is off.
 
     plan_worker: plan-id:split-id from propose_plan, linking this task to its live board card.
@@ -1292,6 +1305,9 @@ async def assign(
             if not (done_when or "").strip():
                 return ("Not started: a fast-path task needs done_when, the targeted tests that "
                         "prove it done.")
+            if not _names_command(done_when):
+                return ("Not started: a fast-path done_when must name the command that proves it done "
+                        "(e.g. `uv run pytest tests/test_x.py -q`), not only describe it.")
             # An agent has no model of its own: like no profile, it is routed by the weight.
             pinned = agent_profile.strip() if not autopilot.routed_agent(agent_profile.strip(), ws.repo_root) else ""
             tier = autopilot.profile_weight(pinned, None, ws.repo_root) if pinned else None
@@ -1326,6 +1342,9 @@ async def assign(
         refused = req.plan_scope(db, caller, plan_worker, ms_title, outside_plan)
         if refused:
             return refused
+        if fast and ms_title is None and caller and (ap := db.get_autopilot(autopilot.root_of(db, caller.id))) and ap.goal:
+            # A fast-path fix still shows on the goal, as a row its merge finishes.
+            ms_title = db.add_small_fix(autopilot.root_of(db, caller.id), _first_line(task))
         linked = req.link_plan(db, caller, plan_worker)
         if linked:
             return linked

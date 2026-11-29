@@ -5692,10 +5692,12 @@ def _milestone_context(db: DB, worker: Agent | None) -> str:
     requirement it must meet and the check that proves it ('' when none)."""
     if worker is None:
         return ""
-    title = db.agent_milestone(worker.id)
+    from brindle import autopilot, tasks
+
+    ws = db.get_workspace(worker.workspace_id)
+    title = tasks.worker_milestone(db, worker.id, ws.repo_root) if ws else db.agent_milestone(worker.id)
     if not title:
         return ""
-    from brindle import autopilot
 
     m = next((m for m in db.milestones(autopilot.root_of(db, worker.id)) if m.title == title), None)
     if m is None:
