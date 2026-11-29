@@ -2272,7 +2272,7 @@ def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
             return (f"Not merged: synced {ws.branch} with {ws.base_branch} "
                     f"(new commit {sync_result.new_sha[:8]}); request_review again, then merge.")
 
-    gate = None
+    gate = outcome = None
     # A worktree removed while the gates ran in it (remove_workspace doesn't
     # wait for this lock) fails them for no reason of the branch's: that is
     # "gone", not a failed check.
@@ -2287,10 +2287,13 @@ def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
         # Looked up again under the lock: an integration milestone's other
         # part may have merged while this one waited for it.
         gate = milestone_gate.for_branch(db, ws)
-        if gate is not None:
-            ok, out = milestone_gate.check(db, ws, cfg, gate, early)
-            if not ok:
-                return _settled(db, ws) or f"Not merged. {milestone_gate.failure(ws, gate, out)}"
+        if gate is not None and gate.here:
+            outcome = milestone_gate.check(db, ws, cfg, gate, early)
+            if not outcome.ok:
+                return _settled(db, ws) or f"Not merged. {milestone_gate.failure(ws, gate, outcome.out)}"
+            # A verdict recorded while the milestone ran counts too (#216).
+            if review and (problem := gates.review_problem(db, ws, report.sha)):
+                return _settled(db, ws) or f"Not merged. {problem}"
             report.passed.append(f"milestone {gate.milestone.position} `{gate.milestone.check_cmd}` passed")
         if gates.head(ws) != report.sha:
             return (f"Not merged: {ws.branch} got new commits while the gates ran. "
@@ -2303,13 +2306,13 @@ def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
     db.set_merged(ws.id, report.sha)
     _upload_deliverables(db, ws, deliverables)
     text = f"Merged {ws.branch} into {ws.base_branch} at {target} ({report.summary()})."
+    recorded = False
     if gate is not None:
         try:
-            sha = milestone_gate.record(db, gate, out, target)
-            text += (f" Milestone {gate.milestone.position} ({gate.milestone.title}) passed on the "
-                     f"merged code at {sha[:8]}.")
+            note, recorded = milestone_gate.after_merge(db, gate, outcome, target, cfg)
+            text += note
         except git.GitError:
-            gate = None   # merged all the same; check_milestone records it instead
+            pass   # merged all the same; check_milestone records it instead
     history.record_safely(
         db, ws.repo_root, "merge", agent=caller, with_usage=True, branch=ws.branch,
         task=f"merge {ws.branch} into {ws.base_branch}", result=text,
@@ -2322,6 +2325,6 @@ def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
         text += f" {doc_note}"
     if pilot:
         db.bump_progress(pilot.root_id)
-        if pilot.goal and gate is None:
+        if pilot.goal and not recorded:
             text += " Next: call check_milestone to verify progress."
     return text

@@ -785,6 +785,9 @@ def _review_problem(db: DB, ws: Workspace, sha: str) -> str | None:
     return None
 
 
+review_problem = _review_problem   # for a gate run after ``run`` (brindle.milestone_gate): a verdict meanwhile counts
+
+
 def _has_pre_commit(ws: Workspace) -> bool:
     from pathlib import Path
 
