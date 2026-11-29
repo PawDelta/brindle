@@ -613,6 +613,8 @@ it("a suggestion typed before opening a past revision isn't sent from that revis
   expect(send.disabled).toBe(true);
   await act(async () => fireEvent.click(send));
   expect(sent).toEqual([]);
+  // The draft is kept for this plan: discarded so it doesn't carry into the next doc opened.
+  fireEvent.click(within(screen.getByTestId("plan-verdict")).getByRole("button", { name: "Discard all" }));
 });
 
 it("keeps a thread and its reply beneath the paragraph it discusses", () => {
