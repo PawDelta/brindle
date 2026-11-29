@@ -499,6 +499,8 @@ class PlanReplyDTO(_DTO):
     at: float
     sent: bool = False
     from_supervisor: bool = False
+    # Asked of the supervisor (it said @brindle): sent at once, not with the next Send back.
+    question: bool = False
 
 
 class PlanThreadDTO(_DTO):

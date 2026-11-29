@@ -635,12 +635,10 @@ def supervisor_in_thread(db: DB, plan_id: str, thread_id: int) -> bool:
 
 def _add(db: DB, p: dict, rev: int, kind: str, anchor: dict | None, author: str, text: str,
          attachments: list[dict], parent: int | None = None, after: str | None = None, question: bool = False,
-         origin: str | None = None, sent: bool = False) -> int:
+         origin: str | None = None) -> int:
     with db.tx() as c:
         tid = file_thread(c, p["id"], rev, kind, anchor, author, text, attachments, parent=parent, after=after,
                           question=question, origin=origin)
-        if sent:    # it goes to the supervisor now, not with the next verdict (pending)
-            c.execute("UPDATE plan_threads SET sent_rev=? WHERE id=?", (rev, tid))
         if not question and parent is None:
             from brindle import plans
 
@@ -674,14 +672,14 @@ def comment(db: DB, plan_id: str, rev: Any = None, anchor: Any = None, text: Any
     text = visuals._text(text, "a comment", visuals.MAX_NOTE, required=True)
     visuals._refuse_secrets([("your comment", text)])
     if parent is not None:
-        # A reply that asks (it says @brindle) stays a reply: the route passes it on to the
-        # supervisor at once, which is in the thread from then on (supervisor_in_thread once it
-        # answers). It is marked sent, so the next Send back doesn't hand it over again.
+        # A reply that asks (it says @brindle) is a reply kept as a question: the route passes it
+        # on to the supervisor at once (which is in the thread from then on: supervisor_in_thread
+        # once it answers), and it counts as sent only once that delivery has happened (delivered).
         thread = _thread(db, p, parent)
         if thread["parent_id"] is not None:
             raise ServiceError("invalid", "reply to the thread, not to a reply", 400)
         return _add(db, p, p["rev"], "reply", None, author, text, _attachments(db, p, attachments),
-                    parent=thread["id"], origin=origin, sent=question)
+                    parent=thread["id"], question=question, origin=origin)
     _on_screen(p, rev)
     replica = draft(db, p)
     where = _with_cursor(replica, _anchor(p, current(db, p, replica), anchor))
@@ -1048,8 +1046,10 @@ def pending(db: DB, p: dict) -> tuple[list[str], list[str], list[int]]:
     cur = revision(db, p["id"])
     message, record, ids = [], [], []
     rows = [dict(r) for r in db.conn.execute(
+        # A question thread is the supervisor's at once. A reply asked as a question is too, once
+        # delivered (sent_rev, set by delivered); one that never reached it goes with the verdict.
         "SELECT * FROM plan_threads WHERE plan_id=? AND author!=? AND sent_rev IS NULL AND status='open'"
-        " AND question=0 AND (parent_id IS NULL OR parent_id NOT IN"
+        " AND (question=0 OR parent_id IS NOT NULL) AND (parent_id IS NULL OR parent_id NOT IN"
         " (SELECT id FROM plan_threads WHERE question=1))"
         " ORDER BY id", (p["id"], SUPERVISOR))]
     for t in rows:
@@ -1088,6 +1088,16 @@ def pending(db: DB, p: dict) -> tuple[list[str], list[str], list[int]]:
     return message, record, ids
 
 
+def delivered(db: DB, plan_id: str, reply_id: int) -> None:
+    """A reply asked as a question has reached the supervisor: the next verdict leaves it out."""
+    p = _plan(db, plan_id)
+    with db.tx() as c:
+        changed = c.execute("UPDATE plan_threads SET sent_rev=? WHERE id=? AND plan_id=? AND parent_id IS NOT NULL"
+                            " AND question=1 AND sent_rev IS NULL", (p["rev"], reply_id, plan_id)).rowcount
+    if changed:
+        _changed(db, p, p["rev"])
+
+
 def mark_sent(c, ids: list[int], rev: int) -> None:
     """In the verdict's transaction: these threads went to the supervisor with it."""
     if ids:
@@ -1108,6 +1118,7 @@ def _thread_dto(t: dict, cur: dict, replies: list[dict], replica=None) -> dict:
            "replies": [{"id": r["id"], "author": r["author"], "text": r["body"], "at": r["created_at"],
                         "author_name": r.get("author_name") or ("A teammate" if r["author"].startswith(TEAMMATE) else None),
                         "sent": r["sent_rev"] is not None, "from_supervisor": bool(r["from_supervisor"]),
+                        "question": bool(r["question"]),
                         "attachments": [f["name"] for f in json.loads(r["attachments"])]} for r in replies]}
     if t["kind"] == "suggestion":
         out.update(before=json.loads(t["anchor"])["quote"], after=t["after"])

@@ -44,7 +44,10 @@ def pull_flags(c, thread: dict, known: dict) -> None:
     for item in (thread, *(thread.get("replies") or [])):
         row = known.get(item.get("id")) if isinstance(item, dict) else None
         if row:
-            c.execute("UPDATE plan_threads SET question=?, from_supervisor=? WHERE id=?",
+            # A reply's question flag is this machine's own (asked of its supervisor): the Library
+            # has none for replies, so it is left as it is.
+            c.execute("UPDATE plan_threads SET question=CASE WHEN parent_id IS NULL THEN ? ELSE question END,"
+                      " from_supervisor=? WHERE id=?",
                       (item is thread and item.get("question") is True,
                        item is not thread and item.get("from_supervisor") is True, row["local_id"]))
 
@@ -241,6 +244,8 @@ def ask_plan(db: DB, plan_id: str, thread_id: int, *, reply_id: int | None = Non
         item = plan_docs._thread(db, p, reply_id if reply_id is not None else thread_id)
         agents.send_message(db, root.id, f"Your person asks on plan {plan_id}, thread #{thread_id}: {item['body']}\n"
                             "Answer now with reply_plan_thread. This is not a change request or permission to build.")
+        if reply_id is not None:
+            plan_docs.delivered(db, plan_id, reply_id)
     sync_soon(db, plan_id)
 
 
