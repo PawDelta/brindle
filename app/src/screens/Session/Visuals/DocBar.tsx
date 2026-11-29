@@ -43,7 +43,7 @@ export function useCommentsHidden(): [boolean, (hidden: boolean) => void] {
 /* The toolbar's comments button (design: comments-button): a bubble and the count of unresolved
    threads the person can see, rust while one of them is a reviewer's change request. Pressing it
    hides the margin or brings it back; the button looks the same either way, and its tip says which. */
-export function CommentsButton({ count, requests, hidden, onToggle }: { count: number; requests: { count: number; from: string }; hidden: boolean; onToggle(): void }) {
+export function CommentsButton({ count, requests, hidden, onToggle, planHeading }: { count: number; requests: { count: number; from: string }; hidden: boolean; onToggle(): void; planHeading?: RefObject<HTMLElement | null> }) {
   const request = requests.count > 0;
   const tipId = useId();
   const anchor = useRef<HTMLSpanElement>(null);
@@ -58,15 +58,24 @@ export function CommentsButton({ count, requests, hidden, onToggle }: { count: n
     if (!open || !buttonWrap || !panel) return;
     const place = () => {
       // With comments shown, keep the tip on the reading side of the margin.
-      const { left, right } = buttonWrap.getBoundingClientRect();
+      const { left, right, top, bottom } = buttonWrap.getBoundingClientRect();
       const preferred = hidden ? left : right - panel.offsetWidth;
       const x = Math.max(16, Math.min(preferred, window.innerWidth - panel.offsetWidth - 16));
       panel.style.left = `${x - left}px`;
+      const heading = planHeading?.current?.getBoundingClientRect();
+      const belowButton = bottom + 7;
+      const overlapsHeading = heading && x < heading.right && x + panel.offsetWidth > heading.left
+        && belowButton < heading.bottom && belowButton + panel.offsetHeight > heading.top;
+      panel.style.top = `${(overlapsHeading ? heading.bottom + 7 : belowButton) - top}px`;
     };
     place();
     window.addEventListener("resize", place);
-    return () => window.removeEventListener("resize", place);
-  }, [open, count, requests.count, requests.from, hidden]);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [open, count, requests.count, requests.from, hidden, planHeading]);
 
   return (
     <span ref={anchor} className="relative inline-flex">

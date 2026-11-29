@@ -554,6 +554,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const pendingNotes = usePendingNotes();
   const [more, setMore] = useState<"menu" | "confirm" | null>(null);
   const doc = useRef<HTMLDivElement>(null);
+  const planHeading = useRef<HTMLHeadingElement>(null);
   // The planning doc's reading column, whose words the margin's notes sit beside.
   const page = useRef<HTMLDivElement>(null);
   const alive = useRef(true);
@@ -1402,7 +1403,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     // included, and names whoever asked for changes in one of them.
     const requestAuthors = openThreads.filter((t) => requestNotes.get(t.author) === t).map((t) => t.author);
     const commentsButton = !raw && (
-      <CommentsButton count={openThreads.length + pendingNotes.length} hidden={commentsHidden} onToggle={() => setCommentsHidden(!commentsHidden)}
+      <CommentsButton count={openThreads.length + pendingNotes.length} hidden={commentsHidden} onToggle={() => setCommentsHidden(!commentsHidden)} planHeading={planHeading}
         requests={{ count: requestAuthors.length, from: names(requestAuthors.map(nameOf)) }} />
     );
     // No note sits in the reading column: every one is in the page's margin, level with what it is on.
@@ -1475,7 +1476,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     </span>;
     const versionMenu = source.history ? (
       <Menu label={<span data-testid="plan-rev">{`${versionLabel} · History`}</span>} buttonClass={`${quiet} px-[9px] text-xs !text-ink-3`} title="See earlier revisions and what changed"
-        place="down" panelClass="w-[380px] max-w-[86vw] max-h-[60vh] overflow-auto min-[900px]:left-full min-[900px]:right-auto" open={historyOpen} onOpenChange={setHistoryOpen} keepMounted testid="plan-history-menu">
+        place="down" avoid={planHeading} panelClass="w-[380px] max-w-[86vw] max-h-[60vh] overflow-auto" open={historyOpen} onOpenChange={setHistoryOpen} keepMounted testid="plan-history-menu">
         <DocumentHistory client={source.history} planId={plan.id} refresh={historyVersion} enabled={historyOpen} nameOf={nameOf}
           onCompare={(comparison, close) => { setHistorical(comparison ? { comparison, close } : null); if (comparison) setHistoryOpen(false); }} />
       </Menu>
@@ -1517,7 +1518,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
                 {/* A code block or table with no note beside it (data-wide, set by MarginNotes) runs across the gap and the margin. */}
                 <div ref={page} data-testid="plan-column" className={`min-w-0 flex-1 font-serif text-[15.5px] leading-[1.68] text-ink-2 ${marginHidden ? "" : "[&_[data-wide]]:mr-[calc(-1*var(--margin-run,0px))]"}`}
                   style={{ "--measure": marginHidden ? "86ch" : "78ch" } as CSSProperties}>
-                  <h1 data-plan-title className="m-0 min-w-0 [overflow-wrap:anywhere] font-serif text-[31px] font-semibold leading-[1.16] tracking-[-0.012em] text-ink [text-wrap:balance]">{plan.title}</h1>
+                  <h1 ref={planHeading} data-plan-title className="m-0 min-w-0 [overflow-wrap:anywhere] font-serif text-[31px] font-semibold leading-[1.16] tracking-[-0.012em] text-ink [text-wrap:balance]">{plan.title}</h1>
                   {status}
                   {compactReview}
                   {raw ? <DocMarkdown plan={textPlan} state={markdownState} editorFor={(s, title) => live ? liveEditor(s, title, "source") : editing?.section === s ? editBox(title) : null} /> : <>
