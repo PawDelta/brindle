@@ -26,7 +26,21 @@ const launches = new WeakMap<DaemonClient, Promise<void>>();
 export function sendActivePingOnOpen(client: DaemonClient): Promise<void> {
   const started = launches.get(client);
   if (started) return started;
-  const sent = client.activePing().send().then(() => undefined, () => undefined);
+  const sent = client.activePing().send().then(() => undefined, () => {
+    launches.delete(client);
+  });
   launches.set(client, sent);
   return sent;
+}
+
+export async function sendActivePingWhenReady(client: DaemonClient): Promise<void> {
+  // The account can answer while the original launch request is still in flight.
+  await launches.get(client);
+  await sendActivePingOnOpen(client);
+}
+
+export async function recordActivePingNotice(client: DaemonClient): Promise<void> {
+  // Let the daemon check the prior notice state for this launch's send.
+  await launches.get(client);
+  await client.activePing().update({ notice_seen: true });
 }

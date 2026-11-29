@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { sendActivePingOnOpen, type ActivePingStatus } from "../api/activePing";
+import { recordActivePingNotice, type ActivePingStatus } from "../api/activePing";
 import type { DaemonClient } from "../api/client";
 import { PrivacyPolicyLink } from "./PrivacyPolicyLink";
 
@@ -19,8 +19,7 @@ export function PrivacyNotice({ client }: { client: DaemonClient }) {
   useEffect(() => {
     if (!notice || notice.client !== client || displayed.current === notice) return;
     displayed.current = notice;
-    // Let the daemon check the prior notice state for this launch's send.
-    void sendActivePingOnOpen(client).then(() => client.activePing().update({ notice_seen: true })).catch(() => undefined);
+    void recordActivePingNotice(client).catch(() => undefined);
   }, [client, notice]);
 
   if (!notice || notice.client !== client) return null;
