@@ -83,8 +83,9 @@ export function Tick({ children, className = "" }: { children: ReactNode; classN
 }
 
 /* A button with its panel under it (`down`) or over it (`up`). Escape or a click outside closes it. */
-export function Menu({ label, buttonClass, place, panelClass = "", open, onOpenChange, children, testid, title, keepMounted = false, again, portal }: {
+export function Menu({ label, buttonClass, place, panelClass = "", open, onOpenChange, children, testid, title, keepMounted = false, again, portal, heading }: {
   label: ReactNode; buttonClass: string; place: "down" | "up"; panelClass?: string; open: boolean; onOpenChange(open: boolean): void; children: ReactNode; testid?: string; title?: string;
+  heading?: "h2";
   /* Names the action the menu confirms, so a Try again elsewhere can open this menu for it. */
   again?: string;
   portal?: HTMLElement | null;
@@ -115,9 +116,10 @@ export function Menu({ label, buttonClass, place, panelClass = "", open, onOpenC
       {children}
     </div>
   );
+  const trigger = <button type="button" className={buttonClass} aria-expanded={open} title={title} data-again-menu={again} onClick={() => onOpenChange(!open)}>{label}</button>;
   return (
     <div ref={box} className="relative">
-      <button type="button" className={buttonClass} aria-expanded={open} title={title} data-again-menu={again} onClick={() => onOpenChange(!open)}>{label}</button>
+      {heading === "h2" ? <h2 className="m-0">{trigger}</h2> : trigger}
       {portal ? createPortal(content, portal) : content}
     </div>
   );
