@@ -100,7 +100,7 @@ export function isSupervisorReplying(t: PlanThreadDTO, plan: Pick<Plan, "state" 
 export function SupervisorReplying() {
   return (
     <div className={onLine} role="status" data-state="supervisor-replying">
-      <div className="flex min-w-0 items-center gap-1.5" data-author="brindle">
+      <div className="flex min-w-0 items-center gap-[7px]" data-author="brindle">
         <BrindleAvatar />
         <b className="min-w-0 truncate font-medium text-ink">brindle<span className="font-normal text-ink-3"> is replying</span></b>
       </div>

@@ -85,9 +85,10 @@ export function Tick({ children, className = "" }: { children: ReactNode; classN
 }
 
 /* A button with its panel under it (`down`) or over it (`up`). Escape or a click outside closes it. */
-export function Menu({ label, buttonClass, place, panelClass = "", open, onOpenChange, children, testid, title, keepMounted = false, again, portal, heading }: {
+export function Menu({ label, buttonClass, place, panelClass = "", open, onOpenChange, children, testid, title, keepMounted = false, again, portal, heading, avoid }: {
   label: ReactNode; buttonClass: string; place: "down" | "up"; panelClass?: string; open: boolean; onOpenChange(open: boolean): void; children: ReactNode; testid?: string; title?: string;
   heading?: "h2";
+  avoid?: RefObject<HTMLElement | null>;
   /* Names the action the menu confirms, so a Try again elsewhere can open this menu for it. */
   again?: string;
   portal?: HTMLElement | null;
@@ -96,6 +97,32 @@ export function Menu({ label, buttonClass, place, panelClass = "", open, onOpenC
 }) {
   const box = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const anchor = box.current;
+    const popup = panel.current;
+    if (!open || !anchor || !popup || !avoid) return;
+
+    const position = () => {
+      const trigger = anchor.getBoundingClientRect();
+      const heading = avoid.current?.getBoundingClientRect();
+      const right = Math.min(trigger.right, window.innerWidth - 16);
+      const clearRight = heading ? Math.min(right, heading.left - 8) : right;
+      // Use the space to the left of the heading when it can hold a readable panel.
+      const fitsBeside = clearRight - 16 >= 240;
+      const edge = fitsBeside ? clearRight : Math.max(right, Math.min(256, window.innerWidth - 16));
+      const top = fitsBeside ? trigger.bottom : Math.max(trigger.bottom, heading?.bottom ?? trigger.bottom);
+      popup.style.right = `${trigger.right - edge}px`;
+      popup.style.maxWidth = `${Math.max(0, edge - 16)}px`;
+      popup.style.top = `${top - trigger.top + 6}px`;
+    };
+    position();
+    window.addEventListener("resize", position);
+    window.addEventListener("scroll", position, true);
+    return () => {
+      window.removeEventListener("resize", position);
+      window.removeEventListener("scroll", position, true);
+    };
+  }, [open, avoid]);
   useEffect(() => {
     if (!open) return;
     const away = (e: MouseEvent) => {

@@ -297,6 +297,7 @@ it.each(["summary", "context"])("asks brindle with @ in a %s comment at once, wi
   expect(toolbar).toEqual(["comment", "suggest"]);
   fireEvent.change(box, { target: { value: "@" } });
   expect(mentionRows()[0].dataset.mention).toBe("brindle");
+  expect(mentionRows()[0].querySelector("[data-mention-hint]")).toBeTruthy();
   expect(mentionRows()[0].getAttribute("aria-selected")).toBe("true");
   fireEvent.keyDown(box, { key: "Enter" });
   expect(screen.queryByTestId("mention-list")).toBeNull();
