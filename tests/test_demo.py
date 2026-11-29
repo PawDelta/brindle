@@ -275,6 +275,7 @@ def test_app_demo_starts_workers_and_reviewer(db, monkeypatch):
     assert launched.count("review") == 1 and launched.count("assign") == 2
 
 
+@pytest.mark.slow("creates six real git worktrees and runs real merges")
 def test_demo_merges_with_no_git_identity(db, repo, monkeypatch, tmp_path):
     _no_identity(monkeypatch, tmp_path)
     monkeypatch.setattr(agents, "load_profile", lambda *a, **k: _profile({}))
