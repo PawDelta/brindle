@@ -5,14 +5,16 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from brindle import active_ping
-
 
 def get_status(request: Request) -> JSONResponse:
+    from brindle import active_ping
+
     return JSONResponse(active_ping.status())
 
 
 async def update(request: Request) -> JSONResponse:
+    from brindle import active_ping
+
     try:
         data = await request.json()
     except ValueError:
@@ -27,6 +29,8 @@ async def update(request: Request) -> JSONResponse:
 
 
 async def send(request: Request) -> JSONResponse:
+    from brindle import active_ping
+
     active_ping.send_in_background()
     return JSONResponse({"ok": True})
 

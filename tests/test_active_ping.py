@@ -104,6 +104,28 @@ def test_new_policy_notice_holds_sends(ping, monkeypatch):
     assert len(ping.requests) == 1
 
 
+def test_service_startup_does_not_mark_the_cli_notice_seen(ping, monkeypatch):
+    from brindle import mcp_server, redact
+    from brindle.daemon import lifecycle
+
+    monkeypatch.setattr(mcp_server, "main", lambda: None)
+    monkeypatch.setattr(redact, "guard_std", lambda: None)
+    monkeypatch.setattr(lifecycle, "serve", lambda **kwargs: None)
+    monkeypatch.setattr(lifecycle, "leave", lambda code: None)
+
+    starts = (("mcp",), ("mcp", "--check"), ("daemon",))
+    for args in starts:
+        result = ping.command(*args)
+        assert active_ping.NOTICE not in result.stderr
+        assert ping.app.get("/v1/active-ping").json()["notice_seen"] is False
+
+    assert ping.command().stderr.strip() == active_ping.NOTICE
+    for args in starts:
+        ping.command(*args)
+    ping.drain()
+    assert ping.requests == []
+
+
 def test_privacy_setting_applies_to_queued_pings_and_both_clients(ping):
     route = "/v1/active-ping"
     ping.app.post(route, json={"notice_seen": True})

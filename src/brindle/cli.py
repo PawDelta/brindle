@@ -968,6 +968,8 @@ def _launch_active_ping() -> None:
 
 
 def _active_ping_command() -> None:
+    if os.environ.get("BRINDLE_NO_ACTIVE_PING") == "1":
+        return
     from brindle.active_ping import cli_trigger
 
     cli_trigger(_show_privacy_notice, _launch_active_ping)
@@ -986,7 +988,8 @@ def default(
     provider_alias: Annotated[Optional[str], typer.Option("--provider", hidden=True)] = None,
 ) -> None:
     """Bare `brindle`: a fresh supervisor chat here (a scratch session outside git)."""
-    if ctx.invoked_subcommand not in ("daemon", "privacy"):
+    # MCP starts and reload probes belong to the agent's stdio connection.
+    if ctx.invoked_subcommand not in ("mcp", "daemon", "privacy"):
         _active_ping_command()
     provider = provider or provider_alias
     global _group_supervisor
@@ -1480,10 +1483,8 @@ def daemon_cmd(
         help="Print how to reach the running daemon as JSON (its URL, and where to read the token: "
              "inside WSL, daemon.json's \\\\wsl$ path for a Windows app), then exit."),
 ) -> None:
-    # The app launches and probes the daemon without a user-visible CLI.
-    if not idle_exit and not print_connection:
-        _active_ping_command()
     if ctx.invoked_subcommand:
+        _active_ping_command()
         return
     from brindle.daemon import lifecycle
 
