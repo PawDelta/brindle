@@ -1,0 +1,255 @@
+// Policy text from pawdelta-web's web/app/privacy/page.tsx. Update it with the daemon policy version.
+export type PolicyText = string | readonly (string | { text: string; href: string })[];
+
+type PolicyBlock = { paragraph: PolicyText } | { list: readonly PolicyText[] };
+
+type PolicySection = {
+  id: string;
+  heading: string;
+  blocks: readonly PolicyBlock[];
+};
+
+export const privacyPolicy: {
+  title: string;
+  lastUpdated: string;
+  version: string;
+  webUrl: string;
+  introduction: PolicyText;
+  sections: readonly PolicySection[];
+} = {
+  title: "Privacy policy",
+  lastUpdated: "November 28, 2026",
+  version: "2026-11-28",
+  webUrl: "https://pawdelta.com/brindle/privacy/",
+  introduction: [
+    "What brindle sends to PawDelta, what we keep, and how it's protected. Free brindle without an account sends us only a once-a-day anonymous install count; signed in, it refreshes the signed license about every ten minutes, naming the agent CLIs you are signed in to. On your machine, the paid plans send counts, keyed hashes, profile and model names, allowlisted synced settings, Enterprise repo owner/name for cost centers, and any org profiles or rule packs an admin publishes. Local sessions do not upload repositories, diffs or commits, but code can reach us in task text, analysis documents, or admin-published profiles and rule packs. Task text and file paths are sent only for the analysis-doc features, whose client switches start off unless you or team/org policy enable them (see ",
+    { text: "What the paid plans send", href: "#paid-plans" },
+    "). The short version is at the top of ",
+    { text: "Security", href: "https://pawdelta.com/brindle/security/#sends" },
+    ".",
+  ],
+  sections: [
+    {
+      id: "free",
+      heading: "Free brindle",
+      blocks: [
+        { paragraph: [
+          "The brindle app and command line, signed in or not, send one anonymous active-install count at most once a day (see ",
+          { text: "Active-install count", href: "#active-install" },
+          "). Without an account, the command line makes no other request to PawDelta: no other telemetry and no analytics. It checks PyPI once a day for a newer release (set BRINDLE_NO_UPDATE_CHECK or air-gap mode to stop it), and a native profile that names its model as provider/model fetches the public models.dev catalog once a day. Your agents talk only to the model providers you configure, under those providers' terms.",
+        ] },
+        { paragraph: [
+          "The desktop app signs in with a free account. When signed in with a free account (in the desktop app or the command line), brindle refreshes the signed license about every ten minutes while it runs, naming the agent CLIs this machine is signed in to (see ",
+          { text: "Signing in", href: "#signing-in" },
+          "). The app checks for its own updates differently: each time it starts (and when you ask from Settings) it fetches its update feed (latest.json) from pawdelta.com, which redirects to our downloads bucket. The request carries no account or install identifier; we count it as one download-feed hit per day, like any other download. Set \"app_updates\": false (or air-gap mode) in ~/.brindle/config.json to stop the check; BRINDLE_NO_UPDATE_CHECK does not stop it. Updates are verified against a signing key built into the app before they install. The CLI never upgrades itself unless you set \"auto_update\": true.",
+        ] },
+      ],
+    },
+    {
+      id: "active-install",
+      heading: "Active-install count",
+      blocks: [
+        { paragraph: "So we know how many people use brindle, the desktop app (when it opens) and the command line (when you run a command) send one request at most once a day per install. It carries a random install id: 32 characters made on your machine and kept in ~/.brindle. The id isn't tied to your account, email, repositories or anything you do, and the request carries nothing else: no version, operating system, account, usage, paths, prompts or code." },
+        { paragraph: "The server treats it like the site's other unique counts: it computes a keyed hash of the hour, day, week, month or year with the id in memory, keeps only a bucket number from 0 to 65535, and discards the rest. The id and your IP address are not written to the analytics store or to our request logs. Hourly counts expire after 14 days; other counts and estimates expire after 25 months. Like every request to pawdelta.com, it passes through Amazon's web firewall, which can keep a small sample of requests, including the IP address, for up to three hours to spot attacks." },
+        { paragraph: "Before the first request, brindle shows a short notice linking this page, and shows it again whenever this page changes. Turn the count off in Settings › Privacy, with brindle privacy off, or by setting BRINDLE_NO_ACTIVE_PING=1 or DO_NOT_TRACK=1. Air-gap mode turns it off too." },
+      ],
+    },
+    {
+      id: "signing-in",
+      heading: "Signing in",
+      blocks: [
+        {
+          list: [
+            "Sign in from the terminal with brindle account login and approve it in your browser. Credentials go in your OS keychain (macOS Keychain or the Linux Secret Service). Where neither exists, they go in a file only your user can read.",
+            "Your plan is a signed license (entitlement) that brindle checks offline. While brindle runs it refreshes the license about every ten minutes so plan and policy changes reach your machine. The refresh sends which agent CLIs this machine is signed in to (names such as claude or codex, never their tokens). An expired license keeps working for a grace period, so a brief outage or a flight doesn't interrupt work.",
+            "The license refresh can also report the model IDs available to those agents. PawDelta stores this report on your organization membership so organization admins can see which models members have available to enable.",
+            "If you or your org sign in through Google, GitHub or an OIDC identity provider, we keep the provider's name, the opaque subject id it gives us and your email, and nothing else from your profile. With SCIM, your identity provider sends us usernames, display names and group memberships to create and deactivate members and set their roles. Admins can set a member's display name.",
+            "Access tokens last 15 minutes, and refresh tokens rotate on every use (30-day token lifetime, up to a 90-day session family). brindle account logout deletes this machine's sign-in and federation credentials and makes a best-effort call to revoke the session on our servers (if you are offline when you log out, revoke the device from your account page or wait for the token to expire). The org's learning key cache, an offline license and the policy cache stay until you remove ~/.brindle/pro.",
+          ],
+        },
+      ],
+    },
+    {
+      id: "paid-plans",
+      heading: "What the paid plans send",
+      blocks: [
+        {
+          list: [
+            "Hosted learning (Pro and up) sends a summary of each finished task: its kind and size, the profile and weight that ran it, whether it was approved and passed its checks, review rounds, escalations, tokens and time, plus opaque ids for the repo and the task. Each record is logged with your account id and IP address. A finished task also records whether learning made the pick and the relative cost rank of the profile it would otherwise have used, so admins can see what learning gained. A learning record itself never carries task text, prompts, code, file or repo paths, branch names, or a provider or model field (though a profile's name, which is sent as written, often says which model it runs, such as developer-codex). Asking for a suggestion sends the new task's kind, size and weight, with the candidate profile names and their relative cost. The learner runs only on PawDelta's servers, never on your machine.",
+            "Learning across your company is off unless an org's owner or admin turns it on. Then that org's learning records, the same ones listed above, are pooled only with the other orgs its owner linked into the same company, never with another company. Profile names are pooled as written, including your own, so give private profiles neutral names. Turning it off stops new contributions. Two aggregates cross customers and carry no text, ids or names: how often a worker profile finishes tasks of each size, and whether tasks that got an analysis brief needed fewer review rounds. Enterprise orgs are left out of the second.",
+            "Analysis briefs (Pro and up, with the analysis-docs feature) are not on by default: the client switches start off unless you or your team or org policy enable them. With assist on, only a branch review sends the worker's task text together with the branch's changed file paths, so the server can find earlier analysis documents that cover the same files. The server matches that text against an encrypted index and keeps only the ids and topics of the documents it matched, never the task text or the paths. Where policy allows, turn it off with brindle docs off --switch assist. In air-gap mode nothing is sent.",
+            "Analysis documents (Pro and up, with the analysis-docs feature) are not on by default: the client switches start off unless you or your team or org policy enable them, and agents write a document only when one is requested. A document is a short Markdown analysis (what was built, decisions, how it was verified, open questions) in a folder outside your repo. When enabled, approved plans upload when saved to the library, and branch documents upload when the branch merges, with the branch name and a keyed hash of the repo; the local copy is then deleted. Edits to library documents send drafts before merge, which publish on merge, and shared plans and designs (and later edits to them) reach the library when you share them. Sharing and editing library documents are separate actions from the automatic uploads. These documents are written by agents and can name files, functions and services and quote code, so they can carry parts of your code. Uploaded generated documents have secret-shaped values redacted. Each document is encrypted with its own key under your scope's key (Enterprise can bring its own KMS key). A small Claude model, called through Anthropic's API, reads each document once, subject to a reading budget, to derive its summary, findings and topics, and that reading is stored encrypted too; an Enterprise model route uses your own provider instead. The first upload prints a notice; where policy allows, turn automatic uploads off with brindle docs off (documents then stay on your machine as a local Knowledge source). In air-gap mode nothing is sent. Local Knowledge folders (brindle kb) stay on your machine unless you add one to your library; an imported folder then uploads, skipping files whose name or text looks like a secret or agent instructions, and uploads again when it syncs. Where policy allows, turn that off with brindle docs off --switch import_upload.",
+            "Federated cloud credentials (Pro and up): each request for a short-lived AWS, Google Cloud or Azure credential is recorded with your account id, IP address and the cloud, and we keep the network block of the IP you last used so admins are told when a sign-in moves. When an admin tests the setup, the server briefly holds the test credential it receives. Remote shutdown and throttle (Enterprise): when brindle on your machine confirms it stopped, it sends a session name derived from your computer's hostname.",
+            "Settings sync (Pro and up) stores the brindle preferences you set for every repo, from a fixed list such as delegation and sidebar position, with your account so they follow you to other machines. It never stores command lists, paths or repo settings.",
+            "Repos and agents are identified by keyed hashes (HMAC-SHA256 under a key PawDelta keeps for your organization), not by name. The hashes hide a repo from anyone without that key, including other customers, but PawDelta, which holds the key, could match a hash against a repo it already knows. The exception is on Enterprise with cost centers on, where every team event also carries the origin remote's owner/name so the server can charge it to the right cost center. The name is used for that attribution and is not written to the audit feed (with or without zero_data_retention). A cost-approval request also carries the repo name and the note you type.",
+            "Team events (Team and up) add the provider, model and who acted, and with budgets on, the spend per model, so admins can see delegations, reviews, merges and spend in the audit feed, with the member's account id and IP address.",
+            "Profile names, organization names, invite emails, CI token names, and any org profiles or rule packs an admin publishes with brindle account org profiles push are sent as you write them. Keep secrets out of them (publishing refuses literal model credentials in env.NAME).",
+          ],
+        },
+      ],
+    },
+    {
+      id: "storage",
+      heading: "How it's stored",
+      blocks: [
+        {
+          list: [
+            [
+              "Everything we store is encrypted at rest under a key we manage in AWS KMS, and every table has point-in-time recovery. Each organization's records are kept under its own id and reachable only by its members (except for the organization summary and owner emails visible in PawDelta's owner console described under ",
+              { text: "Who at PawDelta sees it", href: "#staff" },
+              ", and pooled learning priors when an owner or admin opts in to company learning across linked orgs). Learning data is also encrypted separately per organization. The API refuses any request that reaches it over plain HTTP, and the site tells browsers to use HTTPS only.",
+            ],
+            "Secrets such as refresh and CI tokens are stored only as hashes.",
+            "Learning data, analysis documents and CI repo knowledge are encrypted again under a separate key whose policy lets only the running service use it. PawDelta staff can't read them without changing that key's policy, or the service's code or permissions, and AWS CloudTrail records each of those changes.",
+            "The audit feed is kept for one year. On every plan it records the account id and IP address of sign-ins, token refreshes, license checks and learning records. Sign-in codes and expired sessions are removed automatically.",
+            [
+              "Your account, organizations, settings and encrypted learning state are kept until you delete them (see ",
+              { text: "Your account", href: "#account" },
+              "; within learning state, evidence decays with a 60-day half-life, drops negligible entries, and keeps at most 200 repos and 2,000 open tasks per organization). Deleting them removes them right away, except the audit feed and the other records listed under ",
+              { text: "Your account", href: "#account" },
+              ". The audit feed keeps its entries until they expire and shows a deleted person as \"deleted-user\" and a random-looking id instead of their name or email (an entry recording an invitation keeps the address it was sent to). Revoked sessions expire on their own. Expired records are usually gone within two days, and backups keep deleted data for up to 35 days.",
+            ],
+            "Org policy is enforced by the brindle client. Pair it with your Git host's branch protection when you need a guarantee that can't be bypassed.",
+          ],
+        },
+      ],
+    },
+    {
+      id: "staff",
+      heading: "Who at PawDelta sees it",
+      blocks: [
+        { paragraph: "To run the service and answer support requests, PawDelta's owner console shows totals (accounts, plans, revenue) and each organization's id, plan, seats, member count, billing status and creation date. To act on an organization, the owner can look it up by its name, its id or an owner's email; that organization's page shows its name and its owners' emails, and no other member's email or name. The owner can change an organization's plan, for example to grant a free upgrade or an Enterprise contract (with its seats, end date and a contract note only the owner sees), set an Enterprise organization's CI limits, and issue an Enterprise organization an offline license. Every change is logged, including in that organization's own audit log. The owner can also mark an account as PawDelta staff. Only a staff account's own brindle then uploads its debug log (paths and messages from that machine, secrets redacted, kept 30 days), which the owner console shows. That flag is logged in PawDelta's own audit, not in the account's org. The console also shows the site's daily view, referrer and download counts, the unique-count estimates described under This website and the active-install count, and PawDelta's AWS bill. Your other data is read only to answer a request you make or when the law requires it." },
+      ],
+    },
+    {
+      id: "website",
+      heading: "This website",
+      blocks: [
+        { paragraph: "pawdelta.com keeps daily counts: views of its main sections (home, tempo, brindle), fetches of the brindle install script, downloads of the desktop app and its update feed by file name, the domain of the site that linked you here when your browser sends one (the domain only, never the full address), a ?ref= tag from a short fixed list when a link carries one, and views of each public page by source (that tag or that domain, or neither when no source is sent; links within pawdelta.com are left out of this one). Each is one number per day; views of the main sections and fetches of the install script are also kept as one number per hour and per month." },
+        { paragraph: "It also estimates how many different people those numbers represent: unique visitors, unique fetchers of the install script and unique downloaders of the desktop app's installer files per hour, day, week, month and year, unique visitors by source per day and per week (the ?ref= tag, or else a domain from a short fixed list that maps to those same tags, such as reddit.com or news.ycombinator.com; other domains get no count of their own), unique visitors per day for each of those sources on each public page, and signed-in users of the brindle app or command line per hour, day, week, month and year, from sign-ins and token refreshes. To do this the server computes a keyed hash in memory, of the period (the hour, day, week, month or year) together with your IP address and user agent (or, for signed-in users, your account id), keeps only a bucket number from 0 to 65535 taken from that hash, and discards the rest. Because the period is part of the hash, buckets can't be matched from one period to another, and a visitor's bucket isn't tied to an account or a sign-up. These are estimates: people sharing a network may count once, and one person on two devices may count twice." },
+        { paragraph: "It sets no cookies for this and writes no IP address, user agent, account id, hash or other identifier to the analytics store (requests still carry the standard headers in memory, used to route them, to skip crawlers and to compute those buckets). Hourly counts and buckets expire after 14 days; other counts and estimates expire after 25 months. The site loads no third-party scripts, fonts or pixels, with one exception: brindle's own sign-up, sign-in, confirm-code and forgot-password pages load Google reCAPTCHA, described next." },
+        { paragraph: [
+          "brindle's own sign-up, sign-in, confirm-code and forgot-password pages use Google reCAPTCHA to stop automated sign-ups and password guessing. On those pages, and nowhere else on the site, your browser loads a script from Google, which checks your browser, sets Google's own cookies and learns your IP address; Google's ",
+          { text: "Privacy Policy", href: "https://policies.google.com/privacy" },
+          " and ",
+          { text: "Terms of Service", href: "https://policies.google.com/terms" },
+          " apply to it. Our server sends Google only the token its widget produced, to check it, and not your email address, your password or your IP address. The sign-in page loads it only when a sign-in needs the check, which is after a failed attempt unless we have set it to ask every time.",
+        ] },
+        { paragraph: "Signing in to your account sets a session cookie that lasts an hour or until you sign out, plus a cookie holding only \"signed in\" so these pages can show your account button. The sign-in page (Amazon Cognito) sets its own cookies. Its sign-up and password-reset pages may also show a CAPTCHA from AWS WAF, which checks your browser and sets its own cookie, aws-waf-token. Signing in through an identity provider sets a second signed session cookie (your account id, email and which provider) for an hour, and a ten-minute cookie while the sign-in is in progress. Starting an export sets a ten-minute cookie holding only that attempt's id. Signing out clears all of them. brindle's own sign-in pages set three more, none of which holds your email or anything you typed: a random token that guards their forms (one hour), a random token while a sign-up or password reset is in progress (up to an hour), and for 15 minutes after a failed sign-in a cookie holding only \"1\"." },
+      ],
+    },
+    {
+      id: "payments",
+      heading: "Payments",
+      blocks: [
+        { paragraph: "Stripe handles checkout and billing. Your card details go to Stripe and never reach PawDelta. We give Stripe your account email, and keep your Stripe customer and subscription ids and your subscription's plan, seats, status and renewal date." },
+      ],
+    },
+    {
+      id: "export",
+      heading: "Google and Microsoft export",
+      blocks: [
+        {
+          list: [
+            "When you export a generated document to Google Docs or Microsoft SharePoint, brindle asks for the least it needs. On the website: the Google Drive drive.file scope (https://www.googleapis.com/auth/drive.file) or the delegated Microsoft Graph Files.ReadWrite.All scope, with no refresh token. In the desktop app: the same Google drive.file scope, and for Microsoft Files.ReadWrite.All plus Sites.Read.All (to list the sites you may export to, so you can pick one) and offline_access; the app also asks Google for an offline grant. Both providers then return a refresh token that the app keeps only in memory for that session, never on disk and never sent to PawDelta; closing the app forgets it.",
+            "brindle uses that access only to create the file you chose to export in your Google Drive or SharePoint site. It does not read, modify or delete any other files; in the desktop app it lists your SharePoint sites only to let you choose one.",
+            "In the website flow, the OAuth access token is used once in that request to upload the file and is not stored, set as a cookie or logged. In the desktop app, the tokens are kept only in memory and are not written to disk or sent to PawDelta.",
+            "An Enterprise admin can connect one team destination (a SharePoint site through an Entra app granted Sites.Selected, or a Google shared drive through a service account). That credential is stored encrypted under the org's document key and used by PawDelta's server to sync shared documents; removing the destination revokes it.",
+            "No Google Drive data is read, shared, sold, used for advertising, or used to train AI or machine-learning models.",
+            [
+              "brindle's use and transfer to any other app of information received from Google APIs will adhere to the ",
+              { text: "Google API Services User Data Policy", href: "https://developers.google.com/terms/api-services-user-data-policy" },
+              ", including the Limited Use requirements.",
+            ],
+          ],
+        },
+      ],
+    },
+    {
+      id: "processors",
+      heading: "Who else is involved",
+      blocks: [
+        { paragraph: "The service runs on Amazon Web Services in the US (us-east-1), which also handles sign-in (Amazon Cognito). Payments go through Stripe, which receives your email, your account id and your org id. Email we send you (invites, spend alerts, a notice if GitHub sign-in is connected to your account automatically, and occasional product updates if you opt in) goes through Google Workspace. Product updates are off unless you choose them, using the switch on your account home page or in your organization's Settings; we keep only your yes or no, when you chose and where, and every one carries an unsubscribe link, so you can unsubscribe anytime. If you sign in with Google, GitHub or your organization's identity provider, that provider tells us your email and an opaque subject id, and we keep both. Each analysis document you upload is read once by a Claude model at Anthropic, subject to a reading budget (an Enterprise model route uses your provider instead). Exports go to Google Drive or Microsoft Graph only when you ask. We don't sell your data or use it for advertising." },
+        { paragraph: [
+          "Google also provides the reCAPTCHA check on brindle's own sign-up and sign-in pages (see ",
+          { text: "This website", href: "#website" },
+          "). You can also choose product updates when you create an account there: the box starts unticked, and ticking it is recorded the same way, once you have confirmed your email.",
+        ] },
+      ],
+    },
+    {
+      id: "account",
+      heading: "Your account",
+      blocks: [
+        { paragraph: [
+          "You can delete your account yourself: on your account page choose Delete account and type your email to confirm. That cancels your subscription immediately (not at the end of the billing period), removes you from your organizations, ends every sign-in, and deletes your account, your sign-in with Amazon Cognito, your settings, invites, debug logs and company learning pool. Some records outlive the account: the audit feed keeps its entries until they expire (up to a year) and shows you as \"deleted-user\" with a random-looking id; revoked sign-ins expire within about 90 days; a team org you belonged to keeps your spend totals in its history for up to 24 months; your analysis documents stay in the library until you delete them with brindle docs (do that first); and if you signed in through an identity provider, the link between that identity and your old account stays until we remove it. If you're the only owner of an organization, first make someone else an owner or delete the organization; its owners can delete an organization from its Settings, which cancels its subscription immediately and deletes its records. Stripe keeps its own billing records. For a copy of your data, email ",
+          { text: "support@pawdelta.com", href: "mailto:support@pawdelta.com?subject=brindle%20privacy" },
+          ". For agents that should never reach us at all, see ",
+          { text: "air-gap mode in brindle Enterprise", href: "https://pawdelta.com/brindle/enterprise/" },
+          ".",
+        ] },
+      ],
+    },
+    {
+      id: "who-we-are",
+      heading: "Who we are",
+      blocks: [
+        { paragraph: [
+          "brindle and pawdelta.com are run by PawDelta LLC. For the account data described on this page, PawDelta LLC decides what is collected and why. Where an organization uses brindle for its members, the organization decides who is a member and what its policy allows. To reach us, email ",
+          { text: "support@pawdelta.com", href: "mailto:support@pawdelta.com?subject=brindle%20privacy" },
+          ".",
+        ] },
+      ],
+    },
+    {
+      id: "location",
+      heading: "Where your data is kept",
+      blocks: [
+        { paragraph: "Your data is kept on AWS in the US (us-east-1). If you are in the EU or UK, your data is transferred to the US; ask us for our transfer terms. Enterprise customers can ask for a data processing agreement." },
+      ],
+    },
+    {
+      id: "logs",
+      heading: "Server logs",
+      blocks: [
+        { paragraph: "Our application logs record each request's path and query string for 90 days. For the Google and Microsoft export callbacks that can include a short-lived sign-in code, and for the owner console it can include a search term such as an email address. The logs do not contain bearer tokens, document text or task text." },
+      ],
+    },
+    {
+      id: "rights",
+      heading: "Your rights",
+      blocks: [
+        { paragraph: [
+          "You can delete your account yourself (see ",
+          { text: "Your account", href: "#account" },
+          "). To see, correct or export the data we hold about you, or to object to how we use it, email ",
+          { text: "support@pawdelta.com", href: "mailto:support@pawdelta.com?subject=brindle%20privacy" },
+          " from the address on your account. Organization admins can remove members and delete the organization from its Settings. brindle is a developer tool and is not directed at children.",
+        ] },
+      ],
+    },
+    {
+      id: "incidents",
+      heading: "If something goes wrong",
+      blocks: [
+        { paragraph: [
+          "If we learn that personal data we hold has been exposed, we will tell the affected account owners and organization owners by email and say what happened and what we are doing about it. To report a vulnerability, see ",
+          { text: "Security", href: "https://pawdelta.com/brindle/security/#report" },
+          ".",
+        ] },
+      ],
+    },
+    {
+      id: "changes",
+      heading: "Changes to this page",
+      blocks: [
+        { paragraph: "When this page changes in a way that matters, we update the date above, and for material changes affecting active paid subscriptions we email the account owner." },
+        { paragraph: "What changed on November 28, 2026: brindle now sends an anonymous active-install count once a day at most: a random install id and nothing else, so we can tell how many people use it. You see a notice before the first one, and you can turn it off. The site's anonymous counts and unique estimates are now also kept per hour, month and year: hourly counts expire after 14 days, and other counts and estimates after 25 months instead of 90 days." },
+        { paragraph: "What changed on November 15, 2026: corrected how analysis briefs and documents work: their client switches start off unless you or your team or org policy enable them, and we now say what each sends and when. We also clarified that signed-in Free brindle refreshes its license about every ten minutes, and that local sessions do not upload repositories, diffs or commits although code can reach us in task text, analysis documents, or admin-published profiles and rule packs." },
+        { paragraph: "What changed on November 6, 2026: brindle's own sign-up, sign-in, confirm-code and forgot-password pages, where they are in use, load Google reCAPTCHA, which sets Google's own cookies; those pages set three short-lived cookies of their own; and the sign-up page has an unticked box for product update emails." },
+        { paragraph: "What changed on November 5, 2026: the website now estimates unique visitors, unique install-script fetchers and unique desktop app downloaders without storing identifiers, and the sign-up and password reset pages may show an AWS WAF CAPTCHA, which sets its own cookie. You can also opt in to occasional brindle product update emails. They are off unless you choose them, and you can unsubscribe anytime." },
+        { paragraph: "What changed on November 2, 2026: analysis briefs and documents, federated credentials, the desktop update check, identity-provider sign-in and cookies, the processor list, what account deletion leaves behind, how data is encrypted, and the sections above on who we are, where data is kept, logs, rights and incidents." },
+      ],
+    },
+  ],
+};

@@ -127,6 +127,7 @@ class RepoConfig:
     wait_for_room: bool = True         # a new worker or check run waits while the machine is busy; false starts it at once
     room_wait_max: int = 300           # seconds a worker waits for room before its supervisor is told once (it never starts early)
     check_concurrency: int = 4         # check runs at once on this machine, across branches; the rest queue (0: no cap)
+    recheck: str = "touched"           # after a merge, re-run passed milestones whose tests use the changed files (capped); "merge": all of them
     usage_limit: int = 90              # routing stops giving a provider new work at this % of its usage limit
     limit_headroom: float = 10         # percentage points reserved for a heavy task; medium uses half, light a quarter
     limit_cooldown_minutes: int | None = None  # how long a provider that hit its limit counts as unavailable (default 300 for Antigravity)
@@ -504,7 +505,7 @@ def load_repo_config(repo_root: str | Path, *, user_only: bool = False, branch: 
     for key in ("base_branch", "branch_prefix", "worktree_root", "default_agent", "fetch", "auto_update", "review",
                 "reviewer", "review_profile", "pre_commit", "max_agents", "check_timeout",
                 "review_sizing", "review_small_max_files", "review_small_max_lines", "review_risky_paths",
-                "check_concurrency", "wait_for_room", "room_wait_max", "min_free_disk_gb", "delete_pushed_branches",
+                "check_concurrency", "recheck", "wait_for_room", "room_wait_max", "min_free_disk_gb", "delete_pushed_branches",
                 "usage_limit", "limit_headroom", "pool_size", "graphify", "graphify_auto_refresh", "stale_after", "stall_alert_after", "pipeline",
                 "long_command_alert_after", "idle_supervisor_days", "superseded_after",
                 "review_rounds", "review_stall_stop", "review_start_delay", "fable_escalation", "fable_for_design_only", "goal_audit", "fast_path",
@@ -643,6 +644,11 @@ TEMPLATE = {
 
 def user_settings() -> dict:
     return _read_json(user_config_path())
+
+
+def active_ping_setting() -> bool:
+    """Whether the person's settings allow the daily active ping."""
+    return user_settings().get("active_ping") is not False
 
 
 SUPERVISOR_KEY = "supervisor"      # ~/.brindle/config.json: the CLI the person last picked for the supervisor

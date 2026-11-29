@@ -1,6 +1,14 @@
 /* Shapes as the daemon serves them (brindle ls --json, through service/dto.py). */
 
+import type { ActivePingStatus } from "../api/activePing";
 import type { InboxItemDTO, WorkspaceDTO } from "../api/schema";
+
+export const activePingStatus: ActivePingStatus = {
+  notice_seen: false,
+  enabled: true,
+  policy_url: "https://pawdelta.com/brindle/privacy/",
+  policy_version: "2026-11-28", // The engine's POLICY_VERSION.
+};
 
 export const REPO = "/home/u/proj";
 
