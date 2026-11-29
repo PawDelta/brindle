@@ -1,0 +1,7 @@
+{
+  "name": "jobs-spike-consumer",
+  "private": true,
+  "dependencies": {
+    "jobs-spike-dependency": "file:../npm-dependency"
+  }
+}

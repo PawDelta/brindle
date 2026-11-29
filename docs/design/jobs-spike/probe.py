@@ -11,6 +11,10 @@ from time import perf_counter, process_time
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 PERCENT = re.compile(r"\[\s*(\d{1,3})%\]\s*$")
 DOTS = re.compile(r"^[.FsxXEf]+$")
+JEST_SUITE = re.compile(r"^(?:PASS|FAIL)\s+(.+)$")
+VITEST_SUITE = re.compile(r"^[✓×]\s+(.+?)\s+\(\d+ tests?\b")
+JS_TEST = re.compile(r"^[✓×✕√]\s+(.+)$")
+JS_DURATION = re.compile(r"\s+\(\d+(?:\.\d+)?\s*m?s\)$|\s+\d+(?:\.\d+)?\s*m?s$")
 INSTALL = re.compile(
     r"Progress: resolved (\d+), reused (\d+), downloaded (\d+), added (\d+)"
 )
@@ -22,6 +26,7 @@ class Progress:
         self.partial = ""
         self.seen = set()
         self.markers = {}
+        self.jest_suite = None
         self.last = 0
 
     def advances(self, name, value):
@@ -43,9 +48,18 @@ class Progress:
             if percent and int(percent[1]) <= 100:
                 return self.advances("pytest percent", int(percent[1]))
         if self.kind == "js":
-            suite = re.fullmatch(r"(?:PASS|FAIL|✓|×)\s+(\S+).*", line)
+            suite = JEST_SUITE.match(line)
+            if suite:
+                self.jest_suite = JS_DURATION.sub("", suite[1])
+                return self.distinct(("suite", self.jest_suite))
+            suite = VITEST_SUITE.match(line)
             if suite:
                 return self.distinct(("suite", suite[1]))
+            test = JS_TEST.fullmatch(line)
+            if test:
+                name = JS_DURATION.sub("", test[1])
+                scope = None if " > " in name else self.jest_suite
+                return self.distinct(("test", scope, name))
         if self.kind == "cargo":
             test = re.fullmatch(r"test (\S+) \.\.\. (?:ok|FAILED|ignored).*", line)
             if test:
@@ -92,13 +106,14 @@ def replay(name, kind, chunks, expected_events):
 
 def replay_all():
     replay("pytest -q (recorded)", "pytest", [
-        "..                                                                       [100%]\n",
-        "2 passed in 0.01s\n",
+        "...                                                                      [100%]\n",
+        "3 passed in 0.01s\n",
     ], [True, True])
     replay("pytest -vv (recorded)", "pytest", [
-        "docs/design/jobs-spike/probe.py::test_partial_line PASSED                [ 50%]\n",
-        "docs/design/jobs-spike/probe.py::test_overdue_with_progress PASSED       [100%]\n",
-    ], [True, True])
+        "docs/design/jobs-spike/probe.py::test_partial_line PASSED                [ 33%]\n",
+        "docs/design/jobs-spike/probe.py::test_overdue_with_progress PASSED       [ 66%]\n",
+        "docs/design/jobs-spike/probe.py::test_javascript_progress_uses_the_complete_test_name PASSED [100%]\n",
+    ], [True, True, True])
     replay("pytest -q", "pytest", ["..", "..", " [ 50%]\n", ".... [100%]\n",
                                    ".... [ 50%]\n"], [True, True, True, True, False])
     replay("pytest verbose", "pytest", [
@@ -106,24 +121,45 @@ def replay_all():
         "tests/test_api.py::test_post PASSED [100%]\n",
         "tests/test_api.py::test_post PASSED [100%]\n",
     ], [True, True, False])
-    replay("jest", "js", [
-        "\x1b[32mPASS\x1b[0m test/main.test.ts\n",
-        "PASS test/main.test.ts\n", "PASS test/cli.test.ts\n",
-    ], [True, False, True])
-    replay("vitest", "js", [
-        " ✓ src/app.test.ts (2 tests) 12ms\n",
-        " ✓ src/app.test.ts (2 tests) 14ms\n",
-        " ✓ src/db.test.ts (3 tests) 4ms\n",
-    ], [True, False, True])
-    replay("cargo test", "cargo", [
+    # Published console capture: https://github.com/jestjs/jest/issues/11617
+    replay("jest (recorded excerpt)", "js", [
+        " PASS  tests/some-other.test.js\n", "  ✓ should succeed (2 ms)\n",
+        " FAIL  tests/bigint.test.js\n",
+    ], [True, True, True])
+    replay("jest per-test regression", "js", [
+        "\x1b[32mPASS\x1b[0m test/api.test.js\n",
+        "  ✓ returns 404 (3 ms)\n", "  ✓ returns 403 (2 ms)\n", "  ✓ returns 404 (4 ms)\n",
+    ], [True, True, True, False])
+    replay("vitest default (recorded excerpt)", "js", [
+        " ✓ src/api/paneText.test.ts (4 tests) 114ms\n",
+        " ✓ src/lib/deeplink.test.ts (21 tests) 257ms\n",
+    ], [True, True])
+    replay("vitest verbose (recorded excerpt)", "js", [
+        " ✓ src/lib/deeplink.test.ts > refuses another scheme 0ms\n",
+        " ✓ src/lib/deeplink.test.ts > refuses another kind of brindle link 0ms\n",
+        " ✓ src/lib/deeplink.test.ts > refuses a token cut short 0ms\n",
+    ], [True, True, True])
+    replay("vitest timing redraw (synthetic)", "js", [
+        " ✓ src/lib/deeplink.test.ts > refuses another scheme 1ms\n",
+        " ✓ src/lib/deeplink.test.ts > refuses another scheme 2ms\n",
+    ], [True, False])
+    replay("cargo test (recorded excerpt)", "cargo", [
+        "test rejects_invalid_progress ... ok\n", "test parses_progress ... ok\n",
+    ], [True, True])
+    replay("cargo test (repeated line)", "cargo", [
         "test api::round_trip ... ok\n", "test api::round_trip ... ok\n",
         "test cli::main ... FAILED\n",
     ], [True, False, True])
-    replay("npm install", "install", [
-        "npm warn deprecated inflight@1.0.6: This module is not supported\n",
-        "", "added 46 packages in 2s\n",
-    ], [True, False, True])
-    replay("pnpm install", "install", [
+    replay("npm install (recorded excerpt)", "install", [
+        "", "added 1 package in 428ms\n",
+    ], [False, True])
+    # Published console capture: https://github.com/pnpm/pnpm/issues/8570
+    pnpm = replay("pnpm install (recorded hang)", "install", [
+        "Progress: resolved 556, reused 551, downloaded 0, added 0\n", "",
+    ], [True, False])
+    assert pnpm.health(100) == "stale"
+    print(f"pnpm hang at 100s: {pnpm.health(100)}")
+    replay("pnpm counters (synthetic)", "install", [
         "Progress: resolved 8, reused 0, downloaded 0, added 0\r",
         "Progress: resolved 8, reused 0, downloaded 0, added 0\r",
         "Progress: resolved 8, reused 1, downloaded 2, added 3\n",
@@ -153,6 +189,17 @@ def test_overdue_with_progress():
     progress = Progress("install")
     assert progress.feed("Progress: resolved 2, reused 0, downloaded 1, added 1\r", 899)
     assert progress.health(900) == "overdue"
+
+
+def test_javascript_progress_uses_the_complete_test_name():
+    progress = Progress("js")
+    assert progress.feed("PASS test/api.test.js\n", 10)
+    assert progress.feed("  ✓ returns 404 (3 ms)\n", 20)
+    assert progress.feed("  ✓ returns 403 (2 ms)\n", 30)
+    assert not progress.feed("  ✓ returns 404 (4 ms)\n", 40)
+    assert progress.feed(" ✓ src/api.test.ts > routes > returns 404 3ms\n", 50)
+    assert progress.feed(" ✓ src/api.test.ts > routes > returns 403 2ms\n", 60)
+    assert not progress.feed(" ✓ src/api.test.ts > routes > returns 404 4ms\n", 70)
 
 
 def poll(db, states):
