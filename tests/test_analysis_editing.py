@@ -89,9 +89,10 @@ GONE_CLASH = "server down, then the session is gone and the draft clashes"
 
 @pytest.mark.parametrize("outcome", ["merged", "removed", GONE, GONE_CLASH])
 def test_draft_publishes_on_merge_and_is_dropped_unmerged(outcome, db, remote, told, tmp_path, monkeypatch):
-    from brindle import mcp_server
+    from brindle import mcp_server, procs
 
     sup, worker, ws = session(db, tmp_path, mode="handoff")
+    monkeypatch.setattr(procs, "stop", lambda *a, **kw: None)   # the handoff is a DB row with no process
     ad.save_draft(db, worker, ws.branch, "d1", FILES)
     assert calls(remote, "PUT /analysis-docs/d1/draft") == [
         {"session": "sup", "branch": "feat/a", "base_version": 1, "files": FILES}]

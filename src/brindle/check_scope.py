@@ -105,6 +105,11 @@ def pytest_selectors(cmd: str) -> bool | None:
     """None when ``cmd`` is not a plain pytest command (no shell composition);
     else whether it names tests itself (a positional argument, not an option
     or an option's value)."""
+    paths = _pytest_paths(cmd)
+    return None if paths is None else bool(paths)
+
+
+def _pytest_paths(cmd: str) -> list[str] | None:
     if "$" in cmd or "`" in cmd:
         return None
     try:
@@ -118,15 +123,44 @@ def pytest_selectors(cmd: str) -> bool | None:
     head = next((h for h in _PYTEST_PREFIX if tuple(toks[:len(h)]) == h), None)
     if head is None:
         return None
-    selects, value = False, False
+    paths, value = [], False
     for tok in toks[len(head):]:
         if value:
             value = False
         elif tok.startswith("-"):
             value = tok in _VALUE_OPTIONS
         else:
-            selects = True
-    return selects
+            paths.append(tok)
+    return paths
+
+
+def affected_checks(ws: Workspace, base: str, files: list[str], commands: list[str]) -> set[str]:
+    """Match pytest commands to the test files reached by the diff.
+
+    Other commands have no inferred file coverage and run at the pre-PR gate.
+    """
+    selectors = {}
+    for cmd in commands:
+        if (paths := _pytest_paths(cmd)) is not None:
+            selectors[cmd] = [PurePosixPath(path.split("::", 1)[0]).as_posix() for path in paths]
+    if not selectors or not files:
+        return set()
+    if any(matches(f, INFER_FULL_WHEN) or matches(f, ALWAYS_FULL) and _changes_checks(ws, base, f) for f in files):
+        return set(selectors)
+    python = collectable(Path(ws.path), [f for f in files if f.endswith(".py")])
+    affected = {f for f in python if is_test_file(f)}
+    if python:
+        try:
+            affected.update(pytest_targets(ws, base, python) or capped_targets(ws, python))
+        except Unscoped:
+            return set(selectors)
+        if not affected:
+            return set(selectors)
+    # Explicit selectors can collect any named file.
+    named = affected | set(files)
+    return {cmd for cmd, paths in selectors.items()
+            if (bool(affected) if not paths else any(
+                p == "." or f == p or f.startswith(p + "/") for p in paths for f in named))}
 
 
 def inferred(cmd: str, mode: str | None) -> CheckScope | None:

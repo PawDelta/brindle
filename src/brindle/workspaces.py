@@ -20,8 +20,10 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import time
-from dataclasses import dataclass
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable
 
@@ -119,6 +121,27 @@ def run_setup_commands(ws: Workspace, cfg: RepoConfig, *, anyway: bool = False) 
         if not result.ok:
             return SetupResult(False, "\n".join(log).strip())
     return SetupResult(True, "\n".join(log).strip())
+
+
+@contextmanager
+def checkout_for_check(ws: Workspace, sha: str, cfg: RepoConfig):
+    """Run a pinned check without moving the session's branch or checkout."""
+    if git.head(ws.path) == sha:
+        yield ws
+        return
+    with tempfile.TemporaryDirectory(prefix="brindle-phase-") as directory:
+        path = str(Path(directory) / "checkout")
+        try:
+            git.run(["worktree", "add", "--detach", "--", path, sha], ws.path)
+            pinned = replace(ws, path=path)
+            _copy_local_files(ws.repo_root, path, cfg.copy)
+            if cfg.setup:
+                setup = run_setup_commands(pinned, cfg)
+                if not setup.ok:
+                    raise WorkspaceError(f"couldn't set up the checkout for {sha[:12]}:\n{setup.log}")
+            yield pinned
+        finally:
+            git.run(["worktree", "remove", "--force", "--", path], ws.path, check=False)
 
 
 def resolve(db: DB, ref: str, cwd: str | None = None) -> Workspace:

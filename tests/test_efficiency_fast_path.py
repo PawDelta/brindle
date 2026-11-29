@@ -15,6 +15,7 @@ from typer.testing import CliRunner
 from conftest import sh
 from fast_repo import repo, repo_template  # noqa: F401
 from brindle import agents, autopilot, cli, mcp_server, pipeline, workspaces
+from brindle.db import SMALL_FIX
 from test_merge_order import add, fake_spawn, quiet_removal
 
 HELPERS = ("_review-after-checks", "_finish-review", "_drain-ready")
@@ -81,8 +82,8 @@ def assign(db, repo, **kw) -> tuple[str, str]:
 def test_small_request_merges_after_one_light_review_and_the_checks(db, repo, session, detached, on):
     # On: a second review the repo asks for on light work is skipped too (one light review).
     checks = session(fast_path=on, **({"second_review": {"light": "reviewer-codex"}} if on else {}))
-    reply, worker_id = assign(db, repo, weight="light", done_when="app.py prints hello", fast_path=True)
-    assert (autopilot.GOAL_REMINDER in reply) is not on   # off: the full path, which wants a goal
+    reply, worker_id = assign(db, repo, weight="light", done_when="`python app.py` prints hello", fast_path=True)
+    assert autopilot.GOAL_REMINDER in reply   # on or off, the work belongs on the session goal
     ws = db.get_workspace(db.get_agent(worker_id).workspace_id)
     (Path(ws.path) / "app.py").write_text("print('hello')\n")
     sh("git commit -qam typo", Path(ws.path))
@@ -102,6 +103,32 @@ def test_small_request_merges_after_one_light_review_and_the_checks(db, repo, se
     assert autopilot.on_stop(db, db.get_agent("boss"), {}) is None   # nothing left to nudge or audit
 
 
+def test_small_fix_row_done_on_merge(db, repo, session, detached, monkeypatch):
+    """In a session with a goal, a fast-path fix shows on it as a small-fix
+    row: no check, never audited, and its merge is what finishes it."""
+    session(fast_path=True)
+    monkeypatch.setattr(autopilot, "_commit", lambda ws, tracked_only=False: "abc123")
+    autopilot.set_goal(db, "boss", "Greeting works", [("Greeting prints hello", "true", None)])
+    reply, worker_id = assign(db, repo, weight="light", done_when="`python app.py` prints hello", fast_path=True)
+    [row] = [m for m in db.milestones("boss") if m.kind == SMALL_FIX]
+    assert (row.check_cmd, row.status) == (None, "pending")
+    assert autopilot.audit_prompt(db, db.get_autopilot("boss"), "abc").count(row.title) == 0
+    ws = db.get_workspace(db.get_agent(worker_id).workspace_id)
+    (Path(ws.path) / "app.py").write_text("print('hello')\n")
+    sh("git commit -qam typo", Path(ws.path))
+
+    agents.report_result(db, worker_id, "Fixed the typo.")
+    run_helpers(detached)
+    [reviewer] = [a for a in db.list_agents(ws.id) if a.mode == "review"]
+    agents.submit_review(db, reviewer.id, True, "lgtm")
+    run_helpers(detached)
+    assert (repo / "app.py").read_text() == "print('hello')\n"
+    [row] = [m for m in db.milestones("boss") if m.kind == SMALL_FIX]
+    assert row.status == "passed"   # the merge finished it; nothing ran a check
+    autopilot.set_goal(db, "boss", "Greeting works", [("Greeting prints hello", "true", None)])
+    assert [m.kind for m in db.milestones("boss")] == [None, SMALL_FIX]   # a resend keeps the row and its kind
+
+
 def test_fast_path_routing_never_falls_through_to_a_heavy_worker(db, repo, session, monkeypatch):
     """The medium tier's list ends in developer-heavy: with the cheaper
     candidates out, real routing must still not hand a fast-path task to it:
@@ -109,15 +136,17 @@ def test_fast_path_routing_never_falls_through_to_a_heavy_worker(db, repo, sessi
     session(fast_path=True)
     monkeypatch.setattr(autopilot, "_unavailable",
                         lambda name, *a, **k: None if name == "developer-heavy" else "not installed")
-    reply = asyncio.run(mcp_server.assign(task="Fix the typo", weight="medium", done_when="app.py prints hello",
+    reply = asyncio.run(mcp_server.assign(task="Fix the typo", weight="medium", done_when="`python app.py` prints hello",
                                           fast_path=True))
     assert "under max_weight 'medium'" in reply and db.list_tasks(str(repo)) == []
 
 
 @pytest.mark.parametrize("kw", [
-    {"weight": "heavy", "done_when": "app.py prints hello"},
+    {"weight": "heavy", "done_when": "`python app.py` prints hello"},
     {"weight": "light"},
-    {"agent_profile": "developer-heavy", "done_when": "app.py prints hello"},
+    pytest.param({"weight": "light", "done_when": "the greeting is right"},
+                 marks=pytest.mark.variant("a prose finish line names no command to run")),
+    {"agent_profile": "developer-heavy", "done_when": "`python app.py` prints hello"},
 ])
 def test_fast_path_refuses_big_or_open_ended_work(db, repo, session, kw):
     session(fast_path=True)
