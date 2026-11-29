@@ -3,17 +3,13 @@ import { afterEach, expect, it } from "vitest";
 import type { ActivePingStatus } from "../api/activePing";
 import { DaemonClient } from "../api/client";
 import { Privacy } from "../screens/Settings/Privacy";
+import { activePingStatus } from "../test/fixtures";
 import { PrivacyNotice } from "./PrivacyNotice";
 
 afterEach(cleanup);
 
 function daemon(noticeSeen: boolean) {
-  const status: ActivePingStatus = {
-    notice_seen: noticeSeen,
-    enabled: true,
-    policy_url: "https://example.com/privacy",
-    policy_version: "v2",
-  };
+  const status: ActivePingStatus = { ...activePingStatus, notice_seen: noticeSeen };
   let displayedOnRecord = false;
   const client = new DaemonClient({
     baseUrl: "http://daemon.test",
@@ -38,10 +34,9 @@ function daemon(noticeSeen: boolean) {
 
 it("shows an unseen notice, then records it after the notice is displayed", async () => {
   const { client, status, displayedOnRecord } = daemon(false);
-  render(<PrivacyNotice client={client} />);
+  render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />);
 
-  const link = await screen.findByRole("link", { name: "Read it" });
-  expect(link.getAttribute("href")).toBe(status.policy_url);
+  await screen.findByRole("link", { name: "privacy policy" });
   expect(screen.queryByRole("button")).toBeNull();
   await waitFor(() => expect(status.notice_seen).toBe(true));
   expect(displayedOnRecord()).toBe(true);
@@ -49,7 +44,7 @@ it("shows an unseen notice, then records it after the notice is displayed", asyn
 
 it("hides the notice once the daemon marks the policy seen", async () => {
   const { client } = daemon(true);
-  await act(async () => { render(<PrivacyNotice client={client} />); });
+  await act(async () => { render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />); });
 
   expect(screen.queryByRole("status")).toBeNull();
 });

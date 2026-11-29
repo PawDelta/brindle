@@ -1,17 +1,16 @@
 import { useEffect, useRef, useState } from "react";
-import { recordActivePingNotice, type ActivePingStatus } from "../api/activePing";
+import { recordActivePingNotice } from "../api/activePing";
 import type { DaemonClient } from "../api/client";
-import { PrivacyPolicyLink } from "./PrivacyPolicyLink";
 
-export function PrivacyNotice({ client }: { client: DaemonClient }) {
-  const [notice, setNotice] = useState<{ client: DaemonClient; status: ActivePingStatus } | null>(null);
+export function PrivacyNotice({ client, onOpenPolicy }: { client: DaemonClient; onOpenPolicy: () => void }) {
+  const [notice, setNotice] = useState<{ client: DaemonClient } | null>(null);
   const displayed = useRef<typeof notice>(null);
 
   useEffect(() => {
     let live = true;
     setNotice(null);
     void client.activePing().read().then((status) => {
-      if (live) setNotice(status.notice_seen ? null : { client, status });
+      if (live) setNotice(status.notice_seen ? null : { client });
     }, () => undefined);
     return () => { live = false; };
   }, [client]);
@@ -25,7 +24,17 @@ export function PrivacyNotice({ client }: { client: DaemonClient }) {
   if (!notice || notice.client !== client) return null;
   return (
     <p className="shrink-0 border-b border-line px-s3 py-s1 text-xs text-ink-2" role="status">
-      We've updated our privacy policy. <PrivacyPolicyLink url={notice.status.policy_url}>Read it</PrivacyPolicyLink>
+      We've updated our{" "}
+      <a
+        href="#privacy-policy"
+        className="text-pass underline underline-offset-2"
+        onClick={(event) => {
+          event.preventDefault();
+          onOpenPolicy();
+        }}
+      >
+        privacy policy
+      </a>.
     </p>
   );
 }

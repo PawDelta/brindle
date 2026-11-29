@@ -98,31 +98,6 @@ fn open_url(url: String) -> Result<(), String> {
         .map_err(|e| format!("couldn't open {url}: {e}"))
 }
 
-#[tauri::command]
-async fn open_privacy_policy(app: AppHandle, url: String) -> Result<(), String> {
-    const WINDOW: &str = "privacy-policy";
-    let url = tauri::Url::parse(&url).map_err(|_| "Invalid privacy policy URL".to_string())?;
-    if url.scheme() != "https" {
-        return Err("The privacy policy requires an HTTPS URL".into());
-    }
-
-    if let Some(window) = app.get_webview_window(WINDOW) {
-        window.navigate(url).map_err(|e| e.to_string())?;
-        window.unminimize().map_err(|e| e.to_string())?;
-        return window.set_focus().map_err(|e| e.to_string());
-    }
-
-    // A separate label keeps the remote page outside the main webview's IPC and capabilities.
-    tauri::WebviewWindowBuilder::new(&app, WINDOW, tauri::WebviewUrl::External(url))
-        .title("Privacy policy")
-        .inner_size(800.0, 640.0)
-        .on_navigation(|url| url.scheme() == "https")
-        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
-        .build()
-        .map(|_| ())
-        .map_err(|e| e.to_string())
-}
-
 /// Open a local Knowledge file or folder with its platform application.
 #[tauri::command]
 fn open_local_path(path: String) -> Result<(), String> {
@@ -231,7 +206,6 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
     only_main(tauri::generate_handler![
         set_inbox_count,
         open_url,
-        open_privacy_policy,
         oauth::oauth_listen,
         oauth::oauth_wait,
         oauth::oauth_cancel,
