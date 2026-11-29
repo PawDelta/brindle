@@ -536,16 +536,17 @@ def edit_analysis_doc(doc: str, files: list[dict], clashed_branch: str | None = 
 
 
 FAST_PATH_WEIGHTS = ("light", "medium")
-FAST_PATH_NOTE = ("Fast path: no goal or milestones needed. brindle gives the branch one light review "
-                  "and the repo's checks, then merges it; relay the result to the user in one line.")
+FAST_PATH_NOTE = ("Fast path: brindle gives the branch one light review and the repo's checks, then "
+                  "merges it. The work still belongs on the session goal as a milestone; run "
+                  "check_milestone after the merge and relay the result to the user in one line.")
 MAX_OUTSIDE_PLAN = 200   # characters of assign's outside_plan reason the plan's reader shows
 
 
 def _remind_goal(db: DB, caller: Agent | None, text: str, fast: bool = False) -> str:
     """A delegation reply, plus the set_goal reminder when the caller's
     autopilot session has no goal yet: the work starts either way. A
-    fast-path task (``fast``) needs no goal, so it gets no reminder."""
-    reminder = autopilot.goal_reminder(db, caller.id) if caller and not fast else None
+    fast-path task (``fast``) belongs on the goal too, so it gets the reminder."""
+    reminder = autopilot.goal_reminder(db, caller.id) if caller else None
     return f"{text}\n\n{reminder}" if reminder else text
 
 
@@ -1197,7 +1198,8 @@ async def assign(
     fast_path: a small, well-scoped request (repos with the `fast_path`
     setting on): one worker for a Light or Medium job (weight defaults to medium) with
     a required done_when, one light review and the repo's checks, then the
-    merge; no goal, milestones or completion audit. Ignored when the setting is off.
+    merge. It still goes on the session goal as a milestone (pass milestone).
+    Ignored when the setting is off.
 
     plan_worker: plan-id:split-id from propose_plan, linking this task to its live board card.
 

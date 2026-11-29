@@ -82,7 +82,7 @@ def test_small_request_merges_after_one_light_review_and_the_checks(db, repo, se
     # On: a second review the repo asks for on light work is skipped too (one light review).
     checks = session(fast_path=on, **({"second_review": {"light": "reviewer-codex"}} if on else {}))
     reply, worker_id = assign(db, repo, weight="light", done_when="app.py prints hello", fast_path=True)
-    assert (autopilot.GOAL_REMINDER in reply) is not on   # off: the full path, which wants a goal
+    assert autopilot.GOAL_REMINDER in reply   # on or off, the work belongs on the session goal
     ws = db.get_workspace(db.get_agent(worker_id).workspace_id)
     (Path(ws.path) / "app.py").write_text("print('hello')\n")
     sh("git commit -qam typo", Path(ws.path))
