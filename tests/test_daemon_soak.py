@@ -133,7 +133,7 @@ def test_daemon_leaks_nothing_under_load(db, repo, monkeypatch):
     db.conn.close()
     monkeypatch.setattr(identity_lock, "locked_by", lambda a: None)
     real_connect = sqlite3.connect
-    monkeypatch.setattr(sqlite3, "connect", lambda *a, **kw: real_connect(*a, factory=Tracked, **kw))
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **kw: real_connect(*a, **{**kw, "factory": Tracked}))
     paths = {p.format(repo=repo, ws=ws.id): status for p, status in READ_PATHS.items()}
     headers = {"Authorization": f"Bearer {TOKEN}"}
 
