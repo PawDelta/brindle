@@ -549,7 +549,7 @@ def test_daemon_operations_close_sqlite_connections(brindle_home, monkeypatch, k
             closed.append(self)
 
     def tracked_connect(*args, **kwargs):
-        conn = connect(*args, **kwargs, factory=Connection)
+        conn = connect(*args, **{**kwargs, "factory": Connection})
         opened.append(conn)   # retain connections so GC cannot hide a leak
         return conn
 

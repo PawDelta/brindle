@@ -1,0 +1,62 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, expect, it } from "vitest";
+import type { ActivePingStatus } from "../api/activePing";
+import { DaemonClient } from "../api/client";
+import { Privacy } from "../screens/Settings/Privacy";
+import { activePingStatus } from "../test/fixtures";
+import { PrivacyNotice } from "./PrivacyNotice";
+
+afterEach(cleanup);
+
+function daemon(noticeSeen: boolean) {
+  const status: ActivePingStatus = { ...activePingStatus, notice_seen: noticeSeen };
+  let displayedOnRecord = false;
+  const client = new DaemonClient({
+    baseUrl: "http://daemon.test",
+    token: "test",
+    fetch: async (input, init) => {
+      const { pathname } = new URL(String(input));
+      if (pathname === "/v1/active-ping/send" && init?.method === "POST") return new Response(null, { status: 204 });
+      if (pathname !== "/v1/active-ping") return new Response(null, { status: 404 });
+      if (init?.method === "POST") {
+        const update = JSON.parse(String(init.body));
+        if (update.notice_seen === true) {
+          displayedOnRecord = screen.queryByRole("status") !== null;
+          status.notice_seen = true;
+        }
+        if (typeof update.enabled === "boolean") status.enabled = update.enabled;
+      }
+      return Response.json(status);
+    },
+  });
+  return { client, status, displayedOnRecord: () => displayedOnRecord };
+}
+
+it("records an unseen notice after display and hides it on dismissal", async () => {
+  const { client, status, displayedOnRecord } = daemon(false);
+  render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />);
+
+  const dismiss = await screen.findByRole("button", { name: "Dismiss" });
+  await waitFor(() => expect(status.notice_seen).toBe(true));
+  expect(displayedOnRecord()).toBe(true);
+  fireEvent.click(dismiss);
+  expect(screen.queryByRole("status")).toBeNull();
+});
+
+it("hides the notice once the daemon marks the policy seen", async () => {
+  const { client } = daemon(true);
+  await act(async () => { render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />); });
+
+  expect(screen.queryByRole("status")).toBeNull();
+});
+
+it("turning off the Settings switch disables the ping in the daemon", async () => {
+  const { client, status } = daemon(true);
+  render(<Privacy client={client} />);
+
+  const toggle = await screen.findByRole("switch", { checked: true });
+  fireEvent.click(toggle);
+
+  await screen.findByRole("switch", { checked: false });
+  expect(status.enabled).toBe(false);
+});
