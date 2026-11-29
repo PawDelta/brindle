@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { EditorView } from "@codemirror/view";
 import { afterEach, expect, it, vi } from "vitest";
 import { DaemonError, type DocRevisionComparison, type Plan, type SharedDesign, type VisualDTO } from "../../../api/client";
 import { COMMENTS_HIDDEN_KEY } from "./DocBar";
@@ -452,6 +453,52 @@ it("the comments button hides the margin and widens the text, remembered across 
     expect(within(screen.getByTestId("plan-margin")).getByTestId("thread-2")).toBeTruthy();
     expect(words().dataset.lit).toBe("true");
   } finally {
+    localStorage.removeItem(COMMENTS_HIDDEN_KEY);
+  }
+});
+
+it("with comments hidden, a comment started from a highlight is scrolled to, and a typed suggestion still sends", async () => {
+  localStorage.setItem(COMMENTS_HIDDEN_KEY, "1");
+  const scrolled: Element[] = [];
+  // jsdom has no scrollIntoView: the reader calls it where the browser has it.
+  Object.defineProperty(Element.prototype, "scrollIntoView", { configurable: true, value(this: Element) { scrolled.push(this); } });
+  try {
+    const sent: unknown[] = [];
+    const plan = spine({ threads: [] });
+    const client: PlansClient & PlanDocClient & VisualsClient = { ...visuals, ...writes(plan), plan: async () => plan, decidePlan: async () => plan,
+      suggestPlan: async (_id, rev, change, text) => { sent.push([rev, change, text]); return plan; } };
+    render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+    await screen.findByTestId("plan-left");
+    const doc = screen.getByTestId("plan-doc");
+    const highlight = () => {
+      const words = doc.querySelector("#plan-context [data-o]")!.firstChild!;
+      const range = document.createRange();
+      range.setStart(words, 0);
+      range.setEnd(words, 5);
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+      fireEvent.mouseUp(doc);
+    };
+
+    highlight();
+    fireEvent.click(within(screen.getByRole("toolbar", { name: "For the highlighted text" })).getByRole("button", { name: "Comment" }));
+    expect(screen.getByTestId("plan-page").dataset.comments).toBe("shown");
+    const note = screen.getByTestId("plan-margin").querySelector("[data-note=draft]")!;
+    expect(scrolled).toContain(note);
+    fireEvent.click(within(screen.getByTestId("thread-draft")).getByRole("button", { name: "Cancel" }));
+
+    // A suggestion typed on the page, then the comments hidden: the bar's Send still sends it.
+    highlight();
+    fireEvent.click(within(screen.getByRole("toolbar", { name: "For the highlighted text" })).getByRole("button", { name: "Suggest edit" }));
+    const box = await screen.findByLabelText("Suggestion to Context");
+    const editor = EditorView.findFromDOM(box.closest<HTMLElement>(".cm-editor")!)!;
+    await act(async () => editor.dispatch(editor.state.replaceSelection("Admins")));
+    fireEvent.click(screen.getByTestId("plan-comments-button"));
+    expect(screen.getByTestId("plan-page").dataset.comments).toBe("hidden");
+    await act(async () => fireEvent.click(within(screen.getByTestId("plan-verdict")).getByRole("button", { name: "Send 1 suggestion" })));
+    expect(sent).toEqual([[1, { section: "context", start: 0, before: "Team", after: "Admin" }, ""]]);
+  } finally {
+    delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
     localStorage.removeItem(COMMENTS_HIDDEN_KEY);
   }
 });

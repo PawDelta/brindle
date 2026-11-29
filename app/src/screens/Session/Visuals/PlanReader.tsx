@@ -543,6 +543,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const marginHidden = designDoc && commentsHidden;
   // Words clicked while the margin was hidden: held at the same height as the text re-wraps around it.
   const holdAt = useRef<{ el: Element; top: number } | null>(null);
+  // A comment started while the margin was hidden: its draft is scrolled to once placed.
+  const [revealDraft, setRevealDraft] = useState(false);
   const railWidth = useRailWidth(designDoc ? 1040 : 900);
   const barHeight = useBarHeight();
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -800,7 +802,11 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   };
   const begin = (next: Draft) => {
     // A comment written on the page opens in the margin: a hidden margin comes back for it.
-    if (marginHidden && !(next.kind === "comment" && next.rail)) setCommentsHidden(false);
+    // The text re-wraps as it narrows, so the draft is brought into view once the margin has placed it.
+    if (marginHidden && !(next.kind === "comment" && next.rail)) {
+      setCommentsHidden(false);
+      setRevealDraft(true);
+    }
     setDrafting({ draft: next, source: sourceOf(anchorOf(next)), text: "", replacement: next.kind === "suggest" ? bodyOf(next.section) : null });
     setPicked(null);
     setTab("comments");
@@ -1265,7 +1271,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       <div className="flex items-center gap-2">
         <button type="button" className={quiet} onClick={() => setDrafting(null)}>Discard all</button>
         <button type="button" className={main} disabled={busy || draftStale || !suggestionReady}
-          onClick={() => doc.current?.ownerDocument.querySelector<HTMLFormElement>('[data-testid="thread-draft"]')?.requestSubmit()}>Send 1 suggestion</button>
+          onClick={() => void sendDraft((drafting?.text ?? "").trim())}>Send 1 suggestion</button>
       </div>
     </>
   );
@@ -1524,7 +1530,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
                   </>}
                 </div>
                 {/* Notes at most 248px, so the wider paragraphs fit beside them in a wide window. */}
-                {!marginHidden && <MarginNotes page={page} items={marginItems} className="w-[clamp(140px,26cqw,248px)] shrink-0 @max-[900px]:w-[clamp(140px,26cqw,208px)]" />}
+                {!marginHidden && <MarginNotes page={page} items={marginItems} reveal={revealDraft && draft ? "draft" : undefined} onRevealed={() => setRevealDraft(false)} className="w-[clamp(140px,26cqw,248px)] shrink-0 @max-[900px]:w-[clamp(140px,26cqw,208px)]" />}
                 </div>
                 </ThreadHover>
               </article>
