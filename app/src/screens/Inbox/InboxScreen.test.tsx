@@ -334,7 +334,7 @@ describe("inbox", () => {
     fireEvent.click(within(w).getByTestId("row-go"));
     expect(onOpen).toHaveBeenLastCalledWith("sup1", REPO, "w1");
     const q = openRow("question");
-    expect(q.textContent).toContain("supervisor");
+    expect(within(q).getByTestId("row-summary").querySelector('[data-avatar="brindle"]')).toBeTruthy();
     fireEvent.click(within(q).getByTestId("open-session"));
     expect(onOpen).toHaveBeenLastCalledWith("sup1", REPO, "sup1");
     expect(screen.queryByRole("dialog")).toBeNull();

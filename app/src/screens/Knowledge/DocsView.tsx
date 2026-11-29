@@ -642,7 +642,7 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
       </label>
       <div className="flex flex-wrap items-center gap-1.5 px-8 pb-3.5 pt-3" role="group" aria-label="Library filters">
         <Seg name="Scope" value={scope} options={chips} onChange={setScope} />
-        {authors.length > 0 && <ChipSelect name="Author" value={author} options={authors.map((a) => [a, a])} onChange={setAuthor} />}
+        {authors.length > 0 && <ChipSelect name="Author" value={author} options={authors.map((a) => [a, a === "supervisor" ? "brindle" : a])} onChange={setAuthor} />}
         {reviewers.length > 0 && <ChipSelect name="Reviewer" value={reviewer} options={reviewers.map((r) => [r, r])} onChange={setReviewer} />}
         <ChipSelect name="Changed" value={changed} options={[["1", "Last day"], ["7", "Last week"], ["30", "Last month"]]} onChange={setChanged} />
         {filtered && <button type="button" className={`${quiet} text-xs`} onClick={clear}>Clear</button>}

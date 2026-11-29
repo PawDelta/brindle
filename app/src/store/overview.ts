@@ -175,12 +175,12 @@ export const providerName = (provider: string): string => PROVIDER_NAME[provider
 /* What an agent is called where there is no room for its id: what it works
    on, the tail of its branch ("desktop/ux-revamp" → "ux revamp"), or, for
    an agent in the same workspace as its parent (a reviewer, a helper), its
-   profile. The supervisor is "supervisor". The id stays for hover and detail. */
+   profile. The supervisor is "brindle". The id stays for hover and detail. */
 export function agentName(workspaces: WorkspaceDTO[], id: string): string {
   const entries = workspaces.flatMap((ws) => (ws.agents ?? []).map((agent) => ({ agent, ws })));
   const mine = entries.find((e) => e.agent.id === id);
   if (!mine) return id;
-  if (!mine.agent.parent_id) return "supervisor";
+  if (!mine.agent.parent_id) return "brindle";
   const parent = entries.find((e) => e.agent.id === mine.agent.parent_id);
   if (parent && parent.ws.id === mine.ws.id) return mine.agent.profile;
   return branchName(mine.ws.branch);

@@ -233,7 +233,8 @@ describe("Sidebar", () => {
     expect(agentRow("c1")!.closest("ul")!.parentElement).toBe(agentRow("w1")!.closest("li"));
     expect(agentRow("w1")!.closest("li")!.classList.contains("session-tree-node")).toBe(true);
     expect(agentRow("c1")!.closest("li")!.classList.contains("session-tree-node")).toBe(true);
-    expect(within(agentRow("w1")!).getByTestId("agent-role").textContent).toBe("supervisor · Claude Sonnet");
+    expect(within(agentRow("w1")!).getByTestId("agent-role").dataset).toMatchObject({ role: "supervisor", modelName: "Claude Sonnet" });
+    expect(agentRow("w1")!.querySelector('[data-avatar="brindle"]')).toBeTruthy();
     expect(agentRow("w1")!.querySelector(".supervisor-tag")).toBeNull();
     const dot = screen.getByRole("button", { name: "Hide sup1's agents" });
     expect(dot.classList.contains("session-root-dot")).toBe(true);

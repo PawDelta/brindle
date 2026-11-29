@@ -15,7 +15,7 @@ import { clipboardAttachments, listenForDrops, type Attachment } from "../../../
 import { LoadingButton } from "../../../components/LoadingButton";
 import { button, field, main, mono } from "../../../components/ui";
 import type { PlanDocClient, PlansClient, VisualsClient } from "./client";
-import { BackButton, KeepButton, fileAttachment, fileName, message, useEscBack } from "./chrome";
+import { BackButton, KeepButton, VisualAuthor, fileAttachment, fileName, message, useEscBack } from "./chrome";
 import { PlanReader } from "./PlanReader";
 import { VisualFrame, ZoomControls, frameMessage, sameSource, useZoom, zoomKey, zoomWheel, type VisualFrameProps, type VisualSource } from "./frame";
 import { ExportButton } from "./ExportButton";
@@ -34,7 +34,7 @@ export function ReaderChrome({ title, source, missing, meta, actions, onBack, ba
   /* What shows with no source: still loading, or gone (the default). */
   missing?: string;
   /* The line in the border's corner: id, revision, who published it. */
-  meta: string;
+  meta: ReactNode;
   actions?: ReactNode;
   onBack(): void;
   /* Back's own words, where "Back" alone wouldn't say where to. */
@@ -158,7 +158,7 @@ export function VisualReader({ client, visual, loading, onBack, asking, onAnswer
       title={visual?.title ?? "Doc"}
       source={source}
       missing={loading ? "Loading…" : undefined}
-      meta={visual ? `${visual.id} · r${visual.rev} · ${visual.by}` : ""}
+      meta={visual && <>{visual.id} · r{visual.rev} · <VisualAuthor visual={visual} /></>}
       onBack={onBack}
       asking={asking}
       onChoice={(option) => { if (options.some((o) => o.id === option)) choose(option); }}

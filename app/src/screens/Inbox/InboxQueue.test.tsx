@@ -175,6 +175,21 @@ describe("the Inbox queue", () => {
     await waitFor(() => expect(write).toHaveBeenCalledWith("ad_7", "comments", { rev: 3, parent: 11, text: "A separate cap.", repo: REPO }));
   });
 
+  it("shows the brindle identity on a supervisor-authored plan thread", async () => {
+    const { client } = mount([comment(11, "u_chen", "c:11")]);
+    vi.spyOn(client, "sharedDesign").mockResolvedValue({
+      id: "ad_7", rev: 3,
+      threads: [{ id: 11, rev: 3, kind: "comment", status: "open", at: 0, author: "supervisor", text: "Is a separate cap needed?",
+        anchor: { kind: "text", quote: "Set a cap" }, replies: [{ id: 1, at: 1, author: "teammate:u_chen", author_name: "Chen Wei", text: "Yes." }] }],
+    } as SharedDesignDTO);
+    const openRow = await opened("shared_doc_comment");
+    const thread = await within(openRow).findByTestId("thread");
+    const [author, reply] = within(thread).getAllByTestId("thread-msg");
+    expect(author.dataset.author).toBe("brindle");
+    expect(author.querySelector('[data-avatar="brindle"]')).toBeTruthy();
+    expect(reply.querySelector('[data-avatar="brindle"]')).toBeNull();
+  });
+
   it("Done (E) clears the open row and keeps it under Done today", async () => {
     const { daemon, view } = mount([asked, review]);
     await waitFor(() => expect(row("question").dataset.open).toBe("true"));

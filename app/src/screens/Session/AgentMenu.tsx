@@ -23,6 +23,7 @@
 import { useContext, useEffect, useRef, useState } from "react";
 import type { DaemonClient, Rewound, Transferred } from "../../api/client";
 import type { AgentDTO, ProfileDTO, WorkspaceDTO } from "../../api/schema";
+import { BrindleAvatar } from "../../components/BrindleAvatar";
 import { LoadingButton } from "../../components/LoadingButton";
 import { button, danger, field, panel, quiet } from "../../components/ui";
 import { SessionsContext } from "../../store/sessions";
@@ -187,6 +188,7 @@ export function AgentMenu({ client, agent, workspace, gone = false, root, repo, 
   const cancel = () => (job.clear(), setOpen(null));
   const done = (text: string) => (setOpen(null), setNote({ text, failed: false }));
   const target = open?.agent;
+  const targetName = target?.id === root ? <span className="inline-flex items-center gap-1 align-middle"><BrindleAvatar small />brindle</span> : target?.id;
   return (
     <div ref={host} className="relative" data-testid="agent-menu">
       {!gone && (
@@ -257,7 +259,7 @@ export function AgentMenu({ client, agent, workspace, gone = false, root, repo, 
               onCancel={cancel}
               onDone={(id, to) => {
                 void refresh();
-                done(`Handed over to ${id} on ${to}`);
+                done(`Handed over to brindle on ${to} (${id})`);
                 onSession?.(id, repo);
               }}
             />
@@ -280,7 +282,7 @@ export function AgentMenu({ client, agent, workspace, gone = false, root, repo, 
           {(open?.action === "close" || open?.action === "kill") && (
             <>
               <span className="text-xs text-ink-2">
-                {open.action === "close" ? `Close ${target!.id}? It is stopped if running; its branch and work stay.` : `Kill ${target!.id}? It is stopped and its record deleted.`}
+                {open.action === "close" ? <>Close {targetName}? It is stopped if running; its branch and work stay.</> : <>Kill {targetName}? It is stopped and its record deleted.</>}
               </span>
               <div className="flex items-center gap-1">
                 <LoadingButton className={danger} disabled={busy} onClick={() => run(open.action as "close" | "kill")}>
@@ -416,7 +418,7 @@ function HandoverForm({ client, root, busy, setBusy, onCancel, onDone }: {
       <input className={`${field} text-xs`} aria-label="Branch or worktree" value={to} disabled={busy} onChange={(e) => setTo(e.target.value)} placeholder="Branch or worktree path" />
       <textarea className={`${field} min-h-12 text-xs`} aria-label="Handoff note" value={note} disabled={busy} onChange={(e) => setNote(e.target.value)} placeholder="Handoff note: rules, branch state, loose ends (optional)" />
       <span className="text-xs text-ink-2" data-testid="handover-consequence">
-        A new supervisor starts on {to.trim() || "that checkout"} with this session's goal, milestones, workers and queued tasks, and the note as its first
+        <span className="mr-1 inline-flex align-middle"><BrindleAvatar small /></span>brindle starts a new session on {to.trim() || "that checkout"} with this session's goal, milestones, workers and queued tasks, and the note as its first
         message. {root} is paused.
       </span>
       {error && <span className="text-xs text-sap">{error.text}</span>}

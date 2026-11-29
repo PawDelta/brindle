@@ -25,7 +25,7 @@ export interface ChatBoxProps {
   onFilesConsumed?(): void;
   /** Refresh snapshot after a successful mutation. */
   onChanged?(): void | Promise<void>;
-  /** Who the message goes to, as the empty box says it ("Message the supervisor"). */
+  /** Who the message goes to, as the empty box says it ("Message brindle"). */
   recipient?: string;
   /** The CLI's short name, for the line that says a busy one queues. */
   provider?: string;
