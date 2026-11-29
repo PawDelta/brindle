@@ -1,4 +1,8 @@
+import gc
+import sqlite3
+import threading
 import time
+import warnings
 
 import pytest
 
@@ -166,3 +170,38 @@ def test_an_older_engine_writes_and_reads_rows_a_newer_engine_added_columns_to(t
 
     assert db.get_workspace("ws1") == ws
     assert db.get_task("t1").task_text == "do it"
+
+
+@pytest.mark.parametrize("made_on", [
+    "this thread",
+    pytest.param("a request's thread", marks=pytest.mark.variant("dropped off its thread: close must still run")),
+])
+def test_a_dropped_db_is_not_kept_open_by_a_recorded_warning(tmp_path, made_on):
+    """A DB that is just dropped closes quietly. Python 3.13+ warns about an
+    open connection it finalizes, with the connection as the warning's
+    source; pytest keeps every warning it records for the session, so each
+    such DB held its database's fds until an xdist worker passed select()'s
+    1024 (tests/test_mcp_stale_engine.py's reload tests failed on it)."""
+    path = str(tmp_path / "brindle.db")
+    made = []
+
+    def make():
+        made.append(DB(path))
+        made[-1].conn.execute("SELECT 1")
+
+    with warnings.catch_warnings(record=True) as recorded:
+        warnings.simplefilter("always")
+        if made_on == "this thread":
+            make()
+        else:
+            worker = threading.Thread(target=make)
+            worker.start()
+            worker.join()
+        made.clear()
+        gc.collect()
+    assert [w.source for w in recorded if issubclass(w.category, ResourceWarning)] == []
+    lone = sqlite3.connect(path, isolation_level=None)   # only a lone connection can leave WAL
+    try:
+        assert lone.execute("PRAGMA journal_mode=DELETE").fetchone()[0] == "delete"
+    finally:
+        lone.close()

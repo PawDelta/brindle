@@ -2019,6 +2019,23 @@ def migration_incompatibility() -> str | None:
 _set_up: dict[str, int] = {}
 
 
+class _Connection(sqlite3.Connection):
+    """A connection that closes itself, quietly, once nothing uses it. A DB
+    is often just dropped (the daemon opens one per request). Python 3.13+
+    warns about a dropped open connection, with the connection as the
+    warning's ``source``, and whoever keeps that warning (pytest keeps every
+    recorded warning for its session) keeps it open: its fds, and SQLite's
+    parked fds of every other connection closed on the same file since.
+    Opened with ``check_same_thread=False``: the thread that drops it (a
+    request's DB made on a worker thread) must be able to close it."""
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except sqlite3.Error:
+            super().__del__()   # sqlite3's own finalizer still closes it
+
+
 class DB:
     def __init__(self, path: str | None = None) -> None:
         p = str(path) if path is not None else str(db_path())
@@ -2027,7 +2044,8 @@ class DB:
 
             Path(p).parent.mkdir(parents=True, exist_ok=True)
         self.path = p
-        self.conn = sqlite3.connect(p, timeout=30, isolation_level=None)
+        self.conn = sqlite3.connect(p, timeout=30, isolation_level=None, check_same_thread=False,
+                                    factory=_Connection)
         self.conn.row_factory = sqlite3.Row
         try:
             version = self.conn.execute("PRAGMA user_version").fetchone()[0]
