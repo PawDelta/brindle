@@ -108,6 +108,7 @@ def test_failing_milestone_check_blocks_the_merge(db, repo, session):
     assert milestone(db, "Greeting file exists").status != "passed"
 
 
+@pytest.mark.variant("a gated pass must be recorded at the merged sha, or the milestone re-runs after merge")
 def test_passing_milestone_check_merges_and_records_the_merged_sha(db, repo, session):
     goal, part, log = session
     goal(("Greeting file exists", f"echo ran >> {log}; test -f greeting.txt"))
@@ -158,6 +159,7 @@ def test_rejection_recorded_while_the_milestone_check_runs_blocks_the_merge(db, 
     assert runs(log) == 1 and db.merged_sha(ws.id) is None and not (repo / "greeting.txt").exists()
 
 
+@pytest.mark.variant("a diff-scoped check would be skipped and the gate pass without running")
 def test_milestone_check_runs_in_full_on_a_branch_that_changes_nothing_it_covers(db, repo, session):
     # A plain pytest check on a branch that changes only a README is skipped
     # by branch scoping; as a milestone gate it runs anyway.
@@ -169,6 +171,7 @@ def test_milestone_check_runs_in_full_on_a_branch_that_changes_nothing_it_covers
     assert runs(log) == 1 and milestone(db, "Tests pass").status == "passed"
 
 
+@pytest.mark.variant("an integration milestone gated on one branch loops the worker")
 def test_integration_milestone_runs_only_when_its_last_part_merges(db, repo, session):
     goal, part, log = session
     goal(("Both halves land", f"echo ran >> {log}; test -f a.txt && test -f b.txt"))
@@ -184,7 +187,7 @@ def test_integration_milestone_runs_only_when_its_last_part_merges(db, repo, ses
 
 @pytest.mark.parametrize("last", [
     pytest.param("here", marks=pytest.mark.variant("the other merge order: the attached part waits for the session repo's")),
-    "attached",
+    pytest.param("attached", marks=pytest.mark.variant("the attached repo's part merging last must start the check")),
 ])
 def test_integration_milestone_across_repos_is_checked_when_its_last_part_merges_in_either(
         db, repo, session, detached, tmp_path, monkeypatch, last):
@@ -227,6 +230,7 @@ def test_integration_parts_merging_together_in_two_repos_still_start_the_check(
     assert runs(log) == 0 and [queued_position(argv) for argv in detached] == ["1"]
 
 
+@pytest.mark.variant("a check queued behind a running one must still start when it finishes")
 def test_completing_check_queued_behind_a_running_check_starts_when_it_finishes(
         db, repo, session, detached, tmp_path, monkeypatch):
     goal, part, log = session
@@ -246,6 +250,7 @@ def test_completing_check_queued_behind_a_running_check_starts_when_it_finishes(
     assert [queued_position(argv) for argv in detached] == ["1"]
 
 
+@pytest.mark.variant("queued checks must not collapse into a check of every milestone")
 def test_queued_checks_start_one_at_a_time_each_for_its_own_milestone(db, repo, session, detached, monkeypatch):
     # Three merges complete milestones 1-3 at once. Milestone 4 is an
     # integration milestone with a part still out: a check of "every
@@ -296,6 +301,7 @@ def test_milestone_check_that_leaves_the_file_it_relies_on_blocks_the_merge(db, 
     assert runs(log) == 1 and db.merged_sha(ws.id) is None and not (repo / "made.txt").exists()
 
 
+@pytest.mark.variant("an attached-repo milestone must not be taken as current from a sha match")
 def test_attached_milestone_with_a_matching_sha_is_revalidated_not_taken_as_current(
         db, repo, session, detached, tmp_path, monkeypatch):
     # Milestone 1 runs in the attached repo; a sha recorded there says nothing
@@ -320,6 +326,7 @@ def test_attached_milestone_with_a_matching_sha_is_revalidated_not_taken_as_curr
     assert db.get_autopilot("boss").state != "auditing"
 
 
+@pytest.mark.variant("a milestone passed at an older commit must be rechecked when the last one passes")
 def test_final_milestone_after_one_passed_at_an_older_commit_has_its_goal_rechecked(
         db, repo, session, detached, monkeypatch):
     # Milestone 1 passed before this merge: whether it still does decides the
