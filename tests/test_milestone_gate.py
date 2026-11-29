@@ -10,10 +10,11 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
+from typer.testing import CliRunner
 
 from conftest import sh
 from fast_repo import repo, repo_template  # noqa: F401
-from brindle import autopilot, gates, git, pipeline, repos, workspaces
+from brindle import autopilot, cli, gates, git, pipeline, repos, tasks, workspaces
 from brindle.db import Task
 from brindle.pro import license
 from test_merge_order import add, quiet_removal, worktree
@@ -59,6 +60,31 @@ def session(db, repo, tmp_path, monkeypatch):
     return goal, part, log
 
 
+@pytest.fixture
+def detached(monkeypatch):
+    """The background milestone checks started (argv each), none of them run."""
+    started: list[list[str]] = []
+    monkeypatch.setattr(autopilot, "_detach", lambda argv: started.append(list(argv)))
+    return started
+
+
+def attach_web(db, tmp_path, monkeypatch) -> tuple[Path, str]:
+    """A second repo attached to the session: (its path, the session's branch there)."""
+    monkeypatch.setattr(license, "has", lambda feature: feature == "multi_repo")
+    web = tmp_path / "web"
+    web.mkdir()
+    (web / "app.py").write_text("print('web')\n")
+    (web / ".brindle").mkdir()
+    (web / ".brindle" / "config.json").write_text(json.dumps({"checks": [], "review": False}))
+    sh("git init -q -b main && git add -A && git commit -qm init", web)
+    return web, repos.attach(db, "boss", str(web), "web").branch
+
+
+def queued_position(argv: list[str]) -> str | None:
+    assert "_check-milestones" in argv
+    return argv[argv.index("--position") + 1] if "--position" in argv else None
+
+
 def runs(log: Path) -> int:
     return len(log.read_text().splitlines()) if log.exists() else 0
 
@@ -95,15 +121,15 @@ def test_passing_milestone_check_merges_and_records_the_merged_sha(db, repo, ses
     assert db.get_autopilot("boss").state == "auditing"
 
 
-def test_untracked_file_the_check_needs_is_not_recorded_as_passing_at_the_merge(db, repo, session):
+def test_untracked_file_the_check_would_see_blocks_the_merge(db, repo, session):
     goal, part, log = session
     goal(("Fixture present", f"echo ran >> {log}; test -f fixture.txt"))
     ws = part("feat-a", {"app.py": "print('a')\n"}, "Fixture present")
     (Path(ws.path) / "fixture.txt").write_text("left lying here, never committed\n")
 
-    pipeline.merge(db, db.get_agent("boss"), ws)
+    assert pipeline.merge(db, db.get_agent("boss"), ws).startswith("Not merged")
 
-    assert not (repo / "fixture.txt").exists()
+    assert db.merged_sha(ws.id) is None and (repo / "app.py").read_text() == "print('hi')\n"
     assert milestone(db, "Fixture present").status != "passed"
 
 
@@ -159,20 +185,11 @@ def test_integration_milestone_runs_only_when_its_last_part_merges(db, repo, ses
     "attached",
 ])
 def test_integration_milestone_across_repos_is_checked_when_its_last_part_merges_in_either(
-        db, repo, session, tmp_path, monkeypatch, last):
+        db, repo, session, detached, tmp_path, monkeypatch, last):
     # The check runs in the session's repo; one part is there, the other in an
     # attached repo. The last part to merge triggers the check, wherever it is.
     goal, part, log = session
-    monkeypatch.setattr(license, "has", lambda feature: feature == "multi_repo")
-    web = tmp_path / "web"
-    web.mkdir()
-    (web / "app.py").write_text("print('web')\n")
-    (web / ".brindle").mkdir()
-    (web / ".brindle" / "config.json").write_text(json.dumps({"checks": [], "review": False}))
-    sh("git init -q -b main && git add -A && git commit -qm init", web)
-    branch = repos.attach(db, "boss", str(web), "web").branch
-    detached = []
-    monkeypatch.setattr(autopilot, "_detach", lambda argv: detached.append(list(argv)))
+    web, branch = attach_web(db, tmp_path, monkeypatch)
     goal(("Both halves land", f"echo ran >> {log}; test -f a.txt"))
     a = part("feat-a", {"a.txt": "a\n"}, "Both halves land")
     b = part("feat-b", {"b.txt": "b\n"}, "Both halves land", in_repo=web, base=branch)
@@ -184,8 +201,62 @@ def test_integration_milestone_across_repos_is_checked_when_its_last_part_merges
     if last == "here":   # the gate ran on the merge itself
         assert runs(log) == 1 and milestone(db, "Both halves land").status == "passed"
     else:                # the milestone's own checkout checks it now
-        [argv] = detached
-        assert "_check-milestones" in argv and argv[argv.index("--position") + 1] == "1"
+        assert [queued_position(argv) for argv in detached] == ["1"]
+
+
+def test_integration_parts_merging_together_in_two_repos_still_start_the_check(
+        db, repo, session, detached, tmp_path, monkeypatch):
+    # Each repo's merge holds only its own lock: the attached part merges while
+    # this one is in its gates, so this one looked while the other was pending.
+    goal, part, log = session
+    web, branch = attach_web(db, tmp_path, monkeypatch)
+    goal(("Both halves land", f"echo ran >> {log}; test -f a.txt"))
+    a = part("feat-a", {"a.txt": "a\n"}, "Both halves land")
+    part("feat-b", {"b.txt": "b\n"}, "Both halves land", in_repo=web, base=branch)
+    real = tasks.on_merged
+
+    def on_merged(db_, ws_):
+        db.update_task("t-feat-b", state="merged")   # the other part landed meanwhile
+        real(db_, ws_)
+
+    monkeypatch.setattr(tasks, "on_merged", on_merged)
+
+    assert pipeline.merge(db, db.get_agent("boss"), a).startswith("Merged")
+    assert runs(log) == 0 and [queued_position(argv) for argv in detached] == ["1"]
+
+
+def test_completing_check_queued_behind_a_running_check_starts_when_it_finishes(
+        db, repo, session, detached, tmp_path, monkeypatch):
+    goal, part, log = session
+    web, branch = attach_web(db, tmp_path, monkeypatch)
+    goal(("Web lands", f"echo ran >> {log}"), ("Other", f"echo other >> {log}"))
+    b = part("feat-b", {"b.txt": "b\n"}, "Web lands", in_repo=web, base=branch)
+    autopilot.set_checking(db, "boss", True)   # the supervisor's check of milestone 2 is under way
+
+    assert pipeline.merge(db, db.get_agent("boss"), b).startswith("Merged")
+    assert detached == []   # not dropped: queued
+
+    monkeypatch.setattr(autopilot, "start_audit", lambda *a, **k: None)
+    home = db.get_workspace(db.get_agent("boss").workspace_id)
+    result = CliRunner().invoke(cli.app, ["_check-milestones", "boss", home.id, "--position", "2"],
+                                catch_exceptions=False)
+    assert result.exit_code == 0, result.output
+    assert [queued_position(argv) for argv in detached] == ["1"]
+
+
+def test_final_milestone_after_one_passed_at_an_older_commit_has_its_goal_rechecked(
+        db, repo, session, detached):
+    # Milestone 1 passed before this merge: whether it still does decides the
+    # goal, so check_milestone's own run (which reuses 2's pass) settles it.
+    goal, part, log = session
+    goal(("First", f"echo first >> {log}"), ("Greeting file exists", f"echo ran >> {log}; test -f greeting.txt"))
+    db.record_check(milestone(db, "First").id, True, "ok", git.out(["rev-parse", "HEAD"], repo))
+    ws = part("feat-a", {"greeting.txt": "hi\n"}, "Greeting file exists")
+
+    assert pipeline.merge(db, db.get_agent("boss"), ws).startswith("Merged")
+
+    assert milestone(db, "Greeting file exists").status == "passed"
+    assert [queued_position(argv) for argv in detached] == ["2"]
 
 
 @pytest.mark.parametrize("base_moves, expected_runs", [(False, 1), (True, 2)])

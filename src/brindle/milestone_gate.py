@@ -37,7 +37,9 @@ _DONE = ("merged", "cancelled")   # task states of an integration milestone's pa
 class Gate:
     root_id: str
     milestone: Milestone
-    here: bool   # the check runs in the merging branch's repo: it gates this merge
+    here: bool       # the check runs in the merging branch's repo: it gates this merge
+    task_id: str = ""
+    waiting: bool = False   # other parts of this integration milestone are still to merge
 
 
 @dataclass
@@ -57,10 +59,10 @@ class Early:
 
 
 def for_branch(db: DB, ws: Workspace) -> Gate | None:
-    """The milestone ``ws``'s branch completes, or None: its worker's task
-    serves no milestone with a check, merges somewhere other than the
-    checkout the task was assigned from, or serves an integration milestone
-    with other parts still to merge."""
+    """The milestone ``ws``'s branch serves, or None: its worker's task serves
+    no milestone with a check, or merges somewhere other than the checkout
+    the task was assigned from. ``waiting`` when other parts of it are still
+    to merge (then it gates nothing, ``reconcile`` runs after the merge)."""
     workers = {a.id for a in db.list_agents(ws.id) if a.mode in _WORKER_MODES}
     if not workers or not ws.base_branch:
         return None
@@ -74,10 +76,20 @@ def for_branch(db: DB, ws: Workspace) -> Gate | None:
         m = next((m for m in db.milestones(root) if m.title == title), None)
         if m is None or not m.check_cmd:
             continue
-        if _parts_left(db, root, title, task.id):
-            return None
-        return Gate(root, m, _same_repo(db, root, m, ws))
+        return Gate(root, m, _same_repo(db, root, m, ws), task.id, _parts_left(db, root, title, task.id))
     return None
+
+
+def untracked(ws: Workspace) -> str | None:
+    """Why the milestone gate can't check ``ws`` as it would merge: files
+    beside the commit (the gates refuse tracked changes; these are untracked
+    and not ignored) that the check would see and the merge wouldn't carry."""
+    files = git.dirty_files(ws.path)
+    if not files:
+        return None
+    shown = ", ".join(files[:8]) + (" ..." if len(files) > 8 else "")
+    return (f"{ws.branch} has untracked files ({shown}) that its milestone check would see but the "
+            "merge wouldn't carry. Commit or delete them, then merge again.")
 
 
 def _lands_in_caller(db: DB, ws: Workspace, caller_ws_id: str) -> bool:
@@ -143,10 +155,11 @@ def early(db: DB, ws: Workspace, gate: Gate) -> Early | None:
     the branch as it would merge now; None when it's quick, doesn't gate this
     branch, or the branch is dirty or behind its base (then this run
     wouldn't be the merged code)."""
-    if not gate.here or (db.check_duration(ws.repo_root, gate.milestone.check_cmd) or 0) <= SLOW_SECONDS:
+    if (not gate.here or gate.waiting
+            or (db.check_duration(ws.repo_root, gate.milestone.check_cmd) or 0) <= SLOW_SECONDS):
         return None
     try:
-        if git.dirty_files(ws.path, tracked_only=True):
+        if git.dirty_files(ws.path):
             return None
         head, base = gates.head(ws), _base_sha(ws)
         if not git.ok(["merge-base", "--is-ancestor", base, head], ws.path):
@@ -182,16 +195,22 @@ def after_merge(db: DB, gate: Gate, outcome: Outcome | None, target: str, cfg: R
     """After the gated branch merged into checkout ``target``: record the
     milestone as passed at the merged commit and move the goal on, or (for a
     milestone checked in another repo) start its check there. Returns the
-    sentence for the merge's reply and whether the milestone was recorded."""
+    sentence for the merge's reply and whether the milestone was recorded.
+
+    The goal is settled here only when every other milestone already passed
+    at this very commit of the session checkout (then this one completes it,
+    audited on the session's own config and commit). When every other one
+    passed, but at an earlier commit or in another checkout, its check
+    (``check_milestones``: it re-runs those, and reuses this one's pass, cached
+    by tree) decides; while some other one hasn't passed, there is nothing
+    to decide yet."""
     m = next((x for x in db.milestones(gate.root_id) if x.id == gate.milestone.id), None)
     ap = db.get_autopilot(gate.root_id)
-    if m is None or ap is None or ap.state == "done":
+    home = _home(db, gate.root_id)
+    if m is None or ap is None or ap.state == "done" or home is None:
         return "", False
     if not gate.here:
-        home = _home(db, gate.root_id)
-        if home is None:
-            return "", False
-        return f" Milestone {m.position} ({m.title}): {autopilot.check_in_background(db, gate.root_id, home, m.position)}", False
+        return f" Milestone {m.position} ({m.title}): {_dispatch(db, gate, home)}", False
     sha = git.out(["rev-parse", "HEAD"], target)
     if outcome is None or outcome.tree is None or git.out(["rev-parse", "HEAD^{tree}"], target) != outcome.tree:
         return (f" Milestone {m.position} ({m.title}) passed on the branch, but not on a clean copy of "
@@ -199,13 +218,43 @@ def after_merge(db: DB, gate: Gate, outcome: Outcome | None, target: str, cfg: R
     state, why = check_state(True, outcome.out, m.status == "passed" or bool(m.passed_sha or m.ever_passed))
     newly = m.status != "passed" and m.passed_sha != sha
     db.record_check(m.id, True, outcome.out, sha, state=state, state_why=why)
-    head = None if git.dirty_files(target) else sha
-    complete = all(x.status == "passed" and x.checked_sha == sha for x in db.milestones(gate.root_id))
-    _ms, done, audit, ap = autopilot.settle_checked(db, gate.root_id, cfg, head, newly_passed=newly,
-                                                    position=m.position, done=complete)
     text = f" Milestone {m.position} ({m.title}) passed on the merged code at {sha[:8]}."
-    if done and audit is None:
-        text += " " + autopilot.GOAL_REACHED
-    elif done:
-        text += " " + autopilot.AUDIT_HOLD[audit].format(note=(ap.note if ap else None) or "")
+    others = [x for x in db.milestones(gate.root_id) if x.id != m.id]
+    session_cfg = autopilot.workspace_config(home, session=True)
+    in_home = os.path.realpath(target) == os.path.realpath(home.path)
+    if in_home and all(x.status == "passed" and x.checked_sha == sha for x in others):
+        head = None if git.dirty_files(target) else sha
+        _ms, done, audit, ap = autopilot.settle_checked(db, gate.root_id, session_cfg, head, newly_passed=newly,
+                                                        position=m.position)
+        if done and audit is None:
+            text += " " + autopilot.GOAL_REACHED
+        elif done:
+            text += " " + autopilot.AUDIT_HOLD[audit].format(note=(ap.note if ap else None) or "")
+        return text, True
+    autopilot.settle_checked(db, gate.root_id, session_cfg, None, newly_passed=newly, position=m.position, done=False)
+    if all(x.status == "passed" for x in others):
+        text += f" Every other milestone passed earlier: {_dispatch(db, gate, home)}"
     return text, True
+
+
+def _dispatch(db: DB, gate: Gate, home: Workspace) -> str:
+    """Start the milestone's check in the session's checkout (queued behind one under way)."""
+    return autopilot.check_in_background(db, gate.root_id, home, gate.milestone.position, queue=True)
+
+
+def reconcile(db: DB, gate: Gate) -> str:
+    """After a part of an integration milestone merged (its task now marked
+    merged) without gating, because other parts were still to merge when it
+    looked: if none is left now, they merged meanwhile (in another repo,
+    under that repo's lock, while this one waited on its own), and the
+    milestone's check starts in its checkout. Each part marks its task
+    before it looks here, so of parts landing together the last to look
+    always sees the rest merged."""
+    if not gate.waiting or _parts_left(db, gate.root_id, gate.milestone.title, gate.task_id):
+        return ""
+    home = _home(db, gate.root_id)
+    ap = db.get_autopilot(gate.root_id)
+    if home is None or ap is None or ap.state == "done":
+        return ""
+    m = gate.milestone
+    return f" Milestone {m.position} ({m.title}): its last part is in: {_dispatch(db, gate, home)}"

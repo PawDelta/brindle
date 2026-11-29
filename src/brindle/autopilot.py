@@ -1760,18 +1760,29 @@ def _detach(args: list[str]) -> None:
     spawn.detach(args)
 
 
+CHECK_QUEUED = "milestone-check-queued"   # agent_marks kind on the root: positions (JSON) to check next
+
+
 def check_in_background(db: DB, root_id: str, ws: Workspace, position: int | None,
-                        detach=None) -> str:
+                        detach=None, queue: bool = False) -> str:
     """Start the milestone checks detached and return at once. The result is
     delivered to the session root's inbox (see cli._check_milestones). A full
     suite can outrun an MCP call's time limit, and nothing should wait on it.
     ``detach`` starts the helper's argv (the daemon passes one that also
-    reports when it exits)."""
+    reports when it exits). With ``queue`` (a merge that completed a
+    milestone, ``brindle.milestone_gate``), a check already running doesn't
+    drop this one: it starts once that one finishes (``run_queued_checks``)."""
     from brindle.providers import brindle_invocation
 
     ap = db.get_autopilot(root_id)
     if ap and ap.state == "done":
         return progress(db, root_id, in_flight=False)
+    if ap and checking(ap) and queue:
+        _queue_check(db, root_id, position)
+        if checking(db.get_autopilot(root_id) or ap):
+            return ("Its check starts once the milestone check under way finishes; the result "
+                    "arrives as a message.")
+        return run_queued_checks(db, root_id, ws, detach) or "Its check is starting."
     if ap and checking(ap):
         return ("A milestone check is already running; its result arrives as a message. "
                 "Carry on with other work meanwhile.")
@@ -1817,6 +1828,35 @@ def settle_checked(db: DB, root_id: str, cfg: RepoConfig, head: str | None, *, n
                       regressed=[m.position for m in regressed or []], done=done)
     sync_goals_file(db, root_id)
     return ms, done, audit, ap
+
+
+def _queue_check(db: DB, root_id: str, position: int | None) -> None:
+    with db.tx() as c:
+        row = c.execute("SELECT value FROM agent_marks WHERE agent_id=? AND kind=?",
+                        (root_id, CHECK_QUEUED)).fetchone()
+        queued = json.loads(row["value"]) if row else []
+        if position not in queued:
+            queued.append(position)
+        c.execute("INSERT INTO agent_marks (agent_id, kind, value) VALUES (?,?,?) "
+                  "ON CONFLICT(agent_id, kind) DO UPDATE SET value=excluded.value",
+                  (root_id, CHECK_QUEUED, json.dumps(queued)))
+
+
+def run_queued_checks(db: DB, root_id: str, ws: Workspace, detach=None) -> str | None:
+    """Start the milestone checks queued while another ran (``check_in_background``'s
+    ``queue``): one milestone's alone, several (or all) as one check of every
+    milestone. None when nothing was queued. Called when a check finishes."""
+    with db.tx() as c:
+        row = c.execute("SELECT value FROM agent_marks WHERE agent_id=? AND kind=?",
+                        (root_id, CHECK_QUEUED)).fetchone()
+        if row is None:
+            return None
+        c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?", (root_id, CHECK_QUEUED))
+    queued = json.loads(row["value"])
+    if not queued:
+        return None
+    position = queued[0] if len(queued) == 1 else None
+    return check_in_background(db, root_id, ws, position, detach, queue=True)
 
 
 def check_milestones(db: DB, root_id: str, ws: Workspace, position: int | None = None,

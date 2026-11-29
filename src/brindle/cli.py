@@ -3732,6 +3732,10 @@ def check_milestones_cmd(root_id: str, workspace_id: str,
                  ".brindle/config.json).")
     finally:
         autopilot.set_checking(db, root_id, False)
+        try:   # a merge that completed a milestone while this ran queued its check
+            autopilot.run_queued_checks(db, root_id, ws)
+        except Exception as e:  # noqa: BLE001 - the result below must still be delivered
+            text += f"\n\nA queued milestone check couldn't start ({e}): call check_milestone."
     if db.get_agent(root_id) is None:
         return
     body = agents.condense(f"[brindle] {head}", text + "\n\n(The same progress, any time: get_progress.)")

@@ -2287,7 +2287,9 @@ def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
         # Looked up again under the lock: an integration milestone's other
         # part may have merged while this one waited for it.
         gate = milestone_gate.for_branch(db, ws)
-        if gate is not None and gate.here:
+        if gate is not None and gate.here and not gate.waiting:
+            if why := milestone_gate.untracked(ws):
+                return _settled(db, ws) or f"Not merged: {why}"
             outcome = milestone_gate.check(db, ws, cfg, gate, early)
             if not outcome.ok:
                 return _settled(db, ws) or f"Not merged. {milestone_gate.failure(ws, gate, outcome.out)}"
@@ -2307,7 +2309,7 @@ def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
     _upload_deliverables(db, ws, deliverables)
     text = f"Merged {ws.branch} into {ws.base_branch} at {target} ({report.summary()})."
     recorded = False
-    if gate is not None:
+    if gate is not None and not gate.waiting:
         try:
             note, recorded = milestone_gate.after_merge(db, gate, outcome, target, cfg)
             text += note
@@ -2319,6 +2321,8 @@ def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
     )
     _note(db, ws, merged=True, checks_passed=True, actor=caller)
     tasks.on_merged(db, ws)
+    if gate is not None and gate.waiting:   # after on_merged: this part now counts as merged
+        text += milestone_gate.reconcile(db, gate)
     codemap.refresh_later(target, repo_root=ws.repo_root)
     doc_note = codemap_docs.docs_refresh_note(ws, target=target)
     if doc_note:
