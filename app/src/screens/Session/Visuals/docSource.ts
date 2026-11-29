@@ -15,7 +15,9 @@ export interface DocSource<P extends Plan = Plan> {
   people?: SharePeopleTarget;
   read(): Promise<P>;
   comment(rev: number, anchor: PlanAnchor, text: string, question: boolean): Promise<P>;
-  reply(rev: number, thread: number, text: string): Promise<P>;
+  /* `question`: the reply asks the supervisor (it says @brindle). Only the author's own plan routes
+     one; the Library's reply has no route for it, so a shared design's reply stays a reply. */
+  reply(rev: number, thread: number, text: string, question?: boolean): Promise<P>;
   resolve(rev: number, thread: number, resolved: boolean): Promise<P>;
   suggest(rev: number, change: PlanChange, text?: string): Promise<P>;
   vote(rev: number, decision: string, option: string): Promise<P>;
@@ -59,7 +61,7 @@ export function planSource(client: PlansClient & PlanDocClient & Partial<PlanSha
     } : undefined,
     read: () => client.plan(id),
     comment: (rev, anchor, text, question) => client.commentPlan(id, rev, anchor, text, question),
-    reply: (_rev, thread, text) => client.replyPlan(id, thread, text),
+    reply: (_rev, thread, text, question) => client.replyPlan(id, thread, text, question),
     resolve: (_rev, thread, resolved) => client.resolvePlanThread(id, thread, resolved),
     suggest: (rev, change, text) => client.suggestPlan(id, rev, change, text),
     vote: (rev, decision, option) => client.confirmPlan(id, rev, decision, option),

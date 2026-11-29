@@ -10,7 +10,7 @@
    The column collapses to a slim strip at the window's edge that keeps the two counts (open
    comments, decisions still to take) and opens it again. */
 
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useContext, useState, type FormEvent, type ReactNode } from "react";
 import { usePlanDraft } from "./planDrafts";
 import type { Plan, PlanAnchor } from "../../../api/client";
 import type { PlanThreadDTO } from "../../../api/schema";
@@ -21,13 +21,15 @@ import { button, field, label, main, quiet } from "../../../components/ui";
 import { DocHistory, WorkItems, type HistoryEvent, type WorkItem } from "./DocHistory";
 import { Avatar, Tasks, personName } from "./PlanCards";
 import { WorkPanel, type Work } from "./WorkPanel";
+import { BrindleSeesReplies, MentionBox, MentionText, Mentions, brindleInThread, mentionsBrindle } from "./Mentions";
 
 export type ReviewTab = "comments" | "decisions" | "history" | "tasks";
 
-/* What the person is writing: a comment or a question on an anchor, or a suggested replacement
-   for a range of a section. `where` names the place, as its card will. */
+/* What the person is writing: a comment on an anchor (a question for brindle when it says
+   @brindle), or a suggested replacement for a range of a section. `where` names the place, as its
+   card will. */
 export type Draft =
-  | { kind: "comment" | "ask"; anchor: PlanAnchor; where: string; rail?: boolean }
+  | { kind: "comment"; anchor: PlanAnchor; where: string; rail?: boolean }
   | { kind: "suggest"; section: string; start: number; before: string; where: string };
 
 export interface TodoItem {
@@ -82,10 +84,12 @@ function Who({ who, supervisor = false, children }: { who: string; supervisor?: 
   );
 }
 
-export function isSupervisorReplying(t: PlanThreadDTO, plan: Pick<Plan, "state" | "rev" | "verdict">): boolean {
+/* `repliesReach`: a reply that names brindle is passed on at once (the author's own plan). */
+export function isSupervisorReplying(t: PlanThreadDTO, plan: Pick<Plan, "state" | "rev" | "verdict">, repliesReach = false): boolean {
   if (t.status !== "open" || (plan.state !== "open" && plan.state !== "redirected")) return false;
   const reply = t.replies?.at(-1);
-  // Only the question itself is routed immediately. A reply to it stays in the doc.
+  if (repliesReach && reply?.author === "person" && !reply.from_supervisor && mentionsBrindle(reply.text)) return true;
+  // The question is routed immediately; a reply that doesn't name brindle may go unanswered.
   if (t.question) return t.author === "person" && !reply;
   const latest = reply ?? t;
   return plan.state === "redirected" && plan.verdict?.rev === plan.rev
@@ -95,7 +99,10 @@ export function isSupervisorReplying(t: PlanThreadDTO, plan: Pick<Plan, "state" 
 export function SupervisorReplying() {
   return (
     <div className={onLine} role="status" data-state="supervisor-replying">
-      <Who who="person" supervisor><span className="font-normal text-ink-3"> is replying</span></Who>
+      <div className="flex min-w-0 items-center gap-1.5">
+        <Avatar who="supervisor" />
+        <b className="min-w-0 truncate font-medium text-ink">brindle<span className="font-normal text-ink-3"> is replying</span></b>
+      </div>
       <span aria-hidden="true" className="flex shrink-0 gap-0.5">
         <span className="size-1 rounded-full bg-current motion-safe:animate-pulse" />
         <span className="size-1 rounded-full bg-current motion-safe:animate-pulse [animation-delay:150ms]" />
@@ -128,6 +135,7 @@ export function Thread({ thread: t, where, busy, can, limits, actions, onShow, a
   const suggestion = t.kind === "suggestion";
   const canJudge = !limits;
   const canResolve = !limits || limits.resolve(t);
+  const seesReplies = useContext(Mentions).repliesReach && brindleInThread(t);
   const send = async (e: FormEvent) => {
     e.preventDefault();
     if (!text.trim() || !(await actions.reply(t.id, text.trim()))) return;
@@ -150,7 +158,7 @@ export function Thread({ thread: t, where, busy, can, limits, actions, onShow, a
       </button>
       <Who who={t.author_name ?? (t.author.startsWith("teammate:") ? "A teammate" : t.author)} />
       {suggestion && <NoteText id={t.id}><Change before={t.before ?? ""} after={t.after ?? ""} /></NoteText>}
-      {t.text && <span className="whitespace-pre-wrap break-words"><NoteText id={t.id}>{t.text}</NoteText></span>}
+      {t.text && <span className="whitespace-pre-wrap break-words"><NoteText id={t.id}><MentionText text={t.text} /></NoteText></span>}
       <NoteStatus id={t.id} />
       <PendingReplies thread={t.id} />
       {t.attachments?.map((name) => (
@@ -164,7 +172,7 @@ export function Thread({ thread: t, where, busy, can, limits, actions, onShow, a
                 <Who who={r.from_supervisor ? (t.author_name ?? t.author) : (r.author_name ?? (r.author.startsWith("teammate:") ? "A teammate" : r.author))} supervisor={r.from_supervisor} />
                 <span className="ml-auto text-[11.5px] text-ink-3">{ago(r.at)}</span>
               </div>
-              <span className="whitespace-pre-wrap break-words"><NoteText id={r.id} parent={t.id}>{r.text}</NoteText></span>
+              <span className="whitespace-pre-wrap break-words"><NoteText id={r.id} parent={t.id}><MentionText text={r.text} /></NoteText></span>
               <NoteStatus id={r.id} parent={t.id} />
             </div>
           ))}
@@ -173,25 +181,25 @@ export function Thread({ thread: t, where, busy, can, limits, actions, onShow, a
       )}
       {canReply && replying && (
         <form className="flex items-center gap-2" onSubmit={(e) => void send(e)}>
-          <input className={`${field} min-w-0 flex-1 text-[12.5px]`} aria-label="Reply" placeholder="Reply…" autoFocus value={text} onChange={(e) => setDraft(e.target.value || null)} />
+          <MentionBox reply wrapClass="min-w-0 flex-1" className={`${field} w-full text-[12.5px]`} label="Reply" placeholder="Reply…" autoFocus value={text} onText={(next) => setDraft(next || null)} />
           <button type="submit" className={`${button} text-xs`} disabled={busy || !text.trim()}>Send</button>
         </form>
       )}
-      <div className="mt-0.5 flex gap-3.5">
+      <div className="mt-0.5 flex items-center gap-3.5">
         {open && suggestion && canJudge && <button type="button" className={`${act} font-medium !text-pass`} disabled={busy || !can || t.anchor.state === "detached"} onClick={() => void actions.accept(t.id)}>Accept</button>}
         {open && suggestion && canJudge && <button type="button" className={act} disabled={busy} onClick={() => void actions.reject(t.id)}>Reject</button>}
         {canReply && <button type="button" className={act} onClick={() => setReplying((r) => !r)}>Reply</button>}
         {open && suggestion && !canJudge && <span className="text-xs text-ink-3">{`${judge ?? "The author"} accepts or rejects`}</span>}
         {open && !suggestion && canResolve && <button type="button" className={act} disabled={busy} onClick={() => void actions.resolve(t.id, true)}>Resolve</button>}
         {t.status === "resolved" && canResolve && <button type="button" className={act} disabled={busy} onClick={() => void actions.resolve(t.id, false)}>Reopen</button>}
+        {canReply && seesReplies && <BrindleSeesReplies />}
       </div>
     </article>
   );
 }
 
 const draftWords = {
-  comment: { name: "Comment", placeholder: "What should change here?", send: "Comment" },
-  ask: { name: "Ask the supervisor", placeholder: "What do you want to know?", send: "Ask" },
+  comment: { name: "Comment", placeholder: "What should change here? @brindle to ask.", send: "Comment" },
   suggest: { name: "Why (optional)", placeholder: "Why (optional)", send: "Send suggestion" },
 };
 
@@ -206,7 +214,9 @@ export function DraftCard({ draft, number, stale, busy, text, onText, onSend, on
 }) {
   const words = draft.kind === "comment" && draft.rail
     ? { name: "What needs to change?", placeholder: "What needs to change?", send: "Request changes" }
-    : draftWords[draft.kind];
+    // A draft saved before Ask left the toolbar may still say "ask": it is a comment now.
+    : draftWords[draft.kind] ?? draftWords.comment;
+  const mentions = draft.kind !== "suggest" && !draft.rail;
   const hasChange = !!change && (!!change.before || !!change.after);
   const asComment = draft.kind === "suggest" && !hasChange && !!text.trim();
   const ready = !stale && (draft.kind === "suggest" ? hasChange || asComment : !!text.trim());
@@ -219,14 +229,16 @@ export function DraftCard({ draft, number, stale, busy, text, onText, onSend, on
       onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) send(); }}>
       <span className={onLine}>
         <ThreadNumber n={number} draft />
-        <span className="min-w-0 truncate">{`${draft.where}${draft.kind === "suggest" ? " · your suggestion" : draft.kind === "ask" ? " · your question" : ""}`}</span>
+        <span className="min-w-0 truncate">{`${draft.where}${draft.kind === "suggest" ? " · your suggestion" : ""}`}</span>
         <span className="flex-1" />
         <span>not sent</span>
       </span>
       {draft.kind === "suggest" && (change && hasChange
         ? <Change before={change.before} after={change.after} />
         : <p className="font-medium text-ink">Type your change in the plan: what you delete is struck through, what you type is green.</p>)}
-      <textarea className={`${field} ${draft.kind === "suggest" ? "min-h-8" : "min-h-16"} w-full text-[12.5px]`} aria-label={words.name} placeholder={words.placeholder} autoFocus={draft.kind !== "suggest"} value={text} onChange={(e) => onText(e.target.value)} />
+      {mentions
+        ? <MentionBox multiline className={`${field} min-h-16 w-full text-[12.5px]`} label={words.name} placeholder={words.placeholder} autoFocus value={text} onText={onText} />
+        : <textarea className={`${field} ${draft.kind === "suggest" ? "min-h-8" : "min-h-16"} w-full text-[12.5px]`} aria-label={words.name} placeholder={words.placeholder} autoFocus={draft.kind !== "suggest"} value={text} onChange={(e) => onText(e.target.value)} />}
       {stale && <p role="alert" className="text-xs text-sap">This part of the plan changed in a newer revision. Cancel, and start again on the new text.</p>}
       <div className="flex items-center gap-1.5">
         <button type="submit" className={`${draft.kind === "suggest" ? main : button} text-xs`} disabled={!ready || busy}>{asComment ? "Send as comment" : words.send}</button>
@@ -286,7 +298,8 @@ export function Review({ plan, tab, onTab, todo, decided, onJump, where, draft, 
   const answered = threads.filter((t) => t.status !== "open");
   const counts: Record<ReviewTab, string | null> = { comments: String(open.length), decisions: todo.length ? `${decided}/${todo.length}` : null, history: null, tasks: null };
   const nextNumber = Math.max(0, ...threads.map((t) => t.id)) + 1;
-  const thread = (t: PlanThreadDTO) => <Thread key={t.id} thread={t} where={where(t)} busy={busy} can={plan.state === "open"} limits={limits} actions={actions} onShow={() => onShow(t)} active={active === t.id} judge={judge} supervisorReplying={isSupervisorReplying(t, plan)} />;
+  const { repliesReach } = useContext(Mentions);
+  const thread = (t: PlanThreadDTO) => <Thread key={t.id} thread={t} where={where(t)} busy={busy} can={plan.state === "open"} limits={limits} actions={actions} onShow={() => onShow(t)} active={active === t.id} judge={judge} supervisorReplying={isSupervisorReplying(t, plan, repliesReach)} />;
   let body: ReactNode;
   if (tab === "tasks") {
     body = (

@@ -1392,6 +1392,7 @@ export interface PlanReplyDTO {
   author_name?: string | null;
   from_supervisor?: boolean;
   id: number;
+  question?: boolean;
   sent?: boolean;
   text: string;
 }

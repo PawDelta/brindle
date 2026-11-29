@@ -2461,8 +2461,8 @@ export class DaemonClient {
     return this.post<Plan>(`/plans/${encodeURIComponent(id)}/comments`, { rev, anchor, text, ...(question ? { question } : {}) });
   }
 
-  replyPlan(id: string, thread: number, text: string) {
-    return this.post<Plan>(`/plans/${encodeURIComponent(id)}/comments`, { parent: thread, text });
+  replyPlan(id: string, thread: number, text: string, question = false) {
+    return this.post<Plan>(`/plans/${encodeURIComponent(id)}/comments`, { parent: thread, text, ...(question ? { question } : {}) });
   }
 
   /* Resolve a comment thread, or (resolved false) reopen it. */

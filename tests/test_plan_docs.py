@@ -86,7 +86,7 @@ def test_a_question_on_a_live_supervisors_plan_is_delivered_to_it(db, session, t
 
 @pytest.mark.variant("a reply must reach the supervisor whether it started the thread or answered in it")
 @pytest.mark.parametrize("supervisor_started", [False, True], ids=["answer", "note"])
-def test_a_person_reply_reaches_the_supervisor_in_its_thread(db, session, supervisor_started):
+def test_a_person_reply_reaches_the_supervisor_in_its_thread(db, session, supervisor_started, monkeypatch):
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     pid = plans.propose(db, boss, PLAN)["id"]
@@ -120,6 +120,25 @@ def test_a_person_reply_reaches_the_supervisor_in_its_thread(db, session, superv
     assert [(r["author"], r["text"]) for r in thread["replies"][-2:]] == [
         (plan_docs.PERSON, follow_up), (plan_docs.SUPERVISOR, "Yes, new orgs count."),
     ]
+
+    # A reply that says @brindle brings the supervisor into a thread between people.
+    before = messages(db)
+    asked = "@brindle is this settled?"
+    with TestClient(build_app(TOKEN), headers=AUTH) as client:
+        assert client.post(path, json={"parent": people_thread, "text": asked, "question": True}).status_code == 200
+    assert any(asked in prompt and f"#{people_thread}" in prompt for prompt in messages(db)[len(before):])
+    # It went to the supervisor now: the next Send back doesn't hand it over again.
+    assert not any(asked in line for line in plan_docs.pending(db, plans.get(db, pid))[0])
+
+    # As with a question thread, one the supervisor couldn't take gets a note to ask again, and
+    # Send back doesn't carry it.
+    monkeypatch.setattr(agents, "is_alive", lambda agent: False)
+    missed = "@brindle and this one?"
+    with TestClient(build_app(TOKEN), headers=AUTH) as client:
+        assert client.post(path, json={"parent": people_thread, "text": missed, "question": True}).status_code == 200
+    replies = next(t for t in plans.to_dto(db, plans.get(db, pid))["threads"] if t["id"] == people_thread)["replies"]
+    assert [r["author"] for r in replies[-2:]] == [plan_docs.PERSON, "system"]
+    assert not any(missed in line for line in plan_docs.pending(db, plans.get(db, pid))[0])
 
 
 @pytest.mark.variant("regression: a revision must publish an event to the open plan reader; failed on base")

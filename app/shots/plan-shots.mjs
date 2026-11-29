@@ -4,7 +4,7 @@
      node shots/plan-shots.mjs --out <dir> [--channel chrome]
    (--channel chrome uses the Chrome already installed, where Playwright's own isn't downloaded.)
    Seven states x light/dark at 1440px: the doc with its review column open, the next decision's
-   table, a highlight with its Comment / Suggest edit / Ask the supervisor bar, the comment landed in the column, the column
+   table, a highlight with its Comment / Suggest edit bar, the comment landed in the column, the column
    collapsed to its strip, Suggesting with a tracked change on the page, and the signed-off doc
    under its live board. */
 

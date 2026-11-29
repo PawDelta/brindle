@@ -18,8 +18,9 @@
    a doc in team review, the live text (DocEditor.tsx), shared with everyone writing in it as they
    type; on a personal doc, its Markdown in a box saved as a new revision. The Markdown switch
    shows the doc as its source in any mode (DocMarkdown.tsx). In any mode, highlighting text
-   offers Comment, Suggest edit and Ask; what the person writes lands in the Comments tab, tied to
-   that text by its number.
+   offers Comment and Suggest edit; what the person writes lands in the Comments tab, tied to
+   that text by its number. A comment that says @brindle is a question for the supervisor
+   (Mentions.tsx).
 
    The next decision to take is led by the bottom bar, and marked in the doc by a green divider.
    Build starts the session's queued workers, and the split's task cards stay on top as a
@@ -64,6 +65,7 @@ import { LibraryNetworkNote, SlowConnectionNote, libraryNetwork, useSlowPending,
 import { EarlierRefusals, PendingNote, PlanDeliveryProvider, QueueCount, ShowPlanChanges, SignOffDelivery, usePendingNotes } from "./PlanDelivery";
 import { StoreContext } from "../../../store/useStore";
 import { PlanDraftScope, usePlanDraft } from "./planDrafts";
+import { Mentions, mentionsBrindle, type MentionScope } from "./Mentions";
 
 type Client = VisualsClient & PlansClient & PlanDocClient & Partial<ExportClient> & Partial<Pick<DaemonClient, "cancelPlan" | "stopAlongside" | "withdrawPlanApproval">> & Partial<PlanSharingClient> & Partial<LiveClient> & Partial<PlanShareLinkClient>;
 
@@ -776,7 +778,9 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     };
   };
   const actions: ThreadActions = {
-    reply: (thread, text) => write(() => source.reply(plan.rev, thread, text)),
+    // A reply that says @brindle brings brindle into the thread: a question, sent at once (the
+    // author's own plan; a reviewer's reply has no route to a supervisor).
+    reply: (thread, text) => write(() => source.reply(plan.rev, thread, text, !teammate && mentionsBrindle(text))),
     resolve: (thread, resolved) => write(() => source.resolve(plan.rev, thread, resolved)),
     accept: (thread) => (client ? write(() => client.acceptPlanSuggestion(plan.id, thread, plan.rev)) : Promise.resolve(false)),
     reject: (thread) => (client ? write(() => client.rejectPlanSuggestion(plan.id, thread)) : Promise.resolve(false)),
@@ -818,12 +822,12 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     if (chrome && mode !== "suggesting" && chrome.allowed("suggesting")) chrome.onMode("suggesting");
     begin({ kind: "suggest", section, start, before: quote, where: partName(section) });
   };
-  const offer = (kind: "comment" | "ask" | "suggest") => {
+  const offer = (kind: "comment" | "suggest") => {
     if (!picked) return;
-    if (picked.kind === "diagram") return begin({ kind: kind === "ask" ? "ask" : "comment", anchor: { kind: "diagram", section: picked.section }, where: `Figure ${figures.get(picked.section) ?? "?"}` });
+    if (picked.kind === "diagram") return begin({ kind: "comment", anchor: { kind: "diagram", section: picked.section }, where: `Figure ${figures.get(picked.section) ?? "?"}` });
     const { section, start, quote } = picked;
     if (kind === "suggest") return suggestAt(section, start, quote);
-    begin({ kind, anchor: { kind: "text", section, start, quote }, where: partName(section) });
+    begin({ kind: "comment", anchor: { kind: "text", section, start, quote }, where: partName(section) });
   };
   // "Create work item": an item that quotes the highlighted passage and names its section.
   const createFromPassage = () => {
@@ -857,8 +861,11 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     if (!text.trim()) return false;
     const on = anchorOf(draft);
     const start = on.kind === "text" ? toPoints(bodyOf(on.section), on.start) : 0;
-    const writeNote = draft.kind === "comment" && draft.rail ? reviewWrite : write;
-    return (await writeNote(() => source.comment(plan.rev, on.kind === "text" ? { ...on, start } : on, text, draft.kind === "ask"))) && clearDraft();
+    const rail = draft.kind === "comment" && draft.rail;
+    // A comment that says @brindle is a question for the supervisor, sent at once (a draft saved
+    // while Ask was still a button may say "ask"). A request for changes never is.
+    const question = !rail && (mentionsBrindle(text) || (draft.kind as string) === "ask");
+    return (await (rail ? reviewWrite : write)(() => source.comment(plan.rev, on.kind === "text" ? { ...on, start } : on, text, question))) && clearDraft();
   };
 
   // A section's box, saved: only what changed between the text it was opened on and the box is
@@ -925,7 +932,9 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const feedback = threads.filter((t) => !t.question);
   const lastProposal = Math.max(0, ...proposals.map((r) => r.rev));
   const unsentThreads = feedback.filter((t) => t.author === "person" && t.status === "open" && !t.sent);
-  const unsentReplies = feedback.flatMap((t) => t.replies ?? []).filter((r) => r.author === "person" && !r.sent);
+  // A reply that asked brindle went to it at once, as a question thread does: Send back never
+  // carries it (one brindle couldn't take gets a note in its thread to ask again).
+  const unsentReplies = feedback.flatMap((t) => t.replies ?? []).filter((r) => r.author === "person" && !r.sent && !r.question);
   const edits = revisions.filter((r) => r.author === "person" && r.rev > lastProposal);
   const changedPicks = plan.decisions.filter((d) => (drafted(d) ?? d.confirmed ?? d.mine) !== d.mine);
   const feedbackCount = unsentThreads.length + unsentReplies.length + edits.length + changedPicks.length;
@@ -1106,6 +1115,19 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     : plan.decisions.some(d => !(teammate ? authorPick(d) : drafted(d))) ? "Deciding" : "Waiting for approvals";
   const accessLine = plan.can_edit ? "You can edit" : canComment ? "You can comment" : "You can view";
   const fullAuthorName = teammate?.author ? personName(nameOf(teammate.author)) : "The author";
+  // What a comment box offers after "@": brindle, then the people on the plan other than this
+  // person. A reviewer's question goes to their own supervisor (pro/doc_questions.py answers only
+  // the asker's), so that is what the hint says. Replies reach brindle only on the author's own
+  // plan: the Library's reply has no route to a supervisor, so a reviewer's reply box offers people.
+  const mentionPeople = [...new Set([...(teammate?.author ? [teammate.author] : []), ...(gate?.reviewers ?? []).flatMap((r) => (r.sub ? [r.sub] : []))])]
+    .filter((sub) => sub !== (teammate?.me ?? me))
+    .map((sub) => ({ key: sub, name: personName(nameOf(sub)) }))
+    .filter((p) => p.name !== "A teammate");
+  const mentionScope: MentionScope = {
+    people: mentionPeople,
+    hint: "your supervisor",
+    repliesReach: !teammate,
+  };
   const buildIntent = teammate ? `${fullAuthorName} wants to build this` : "You and your supervisor want to build this";
   const statusLine = inReview && (!teammate || reviewing) ? buildIntent
     : teammate ? accessLine : plan.state === "writing" ? "The supervisor is writing this plan"
@@ -1252,10 +1274,9 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const highlightBar = picked && !historical && (
     <div role="toolbar" aria-label="For the highlighted text" className="absolute z-10 inline-flex -translate-y-[calc(100%+6px)] gap-0.5 rounded-md border border-line-strong bg-canvas-2 p-[3px] font-sans text-xs shadow-lg" style={{ left: picked.x, top: picked.y }}
       onMouseDown={(e) => e.preventDefault()} onMouseUp={(e) => e.stopPropagation()}>
-      {canComment && <button type="button" className="cursor-pointer rounded-[3px] bg-branch-soft px-[9px] py-0.5 font-medium text-branch" onClick={() => offer("comment")}>Comment</button>}
-      {picked.kind === "text" && plan.state !== "approved" && canSuggest && <button type="button" className="cursor-pointer rounded-[3px] px-[9px] py-0.5 text-ink-2 hover:bg-surface-2" onClick={() => offer("suggest")}>Suggest edit</button>}
-      {canComment && <button type="button" className="cursor-pointer rounded-[3px] px-[9px] py-0.5 text-ink-2 hover:bg-surface-2" onClick={() => offer("ask")}>{teammate?.author ? `Ask ${authorName}` : "Ask the supervisor"}</button>}
-      {picked.kind === "text" && work && Object.values(work.state?.connected ?? {}).some(Boolean) && <button type="button" className="cursor-pointer rounded-[3px] px-[9px] py-0.5 text-ink hover:bg-surface-2" onClick={createFromPassage}>Create work item</button>}
+      {canComment && <button type="button" data-action="comment" className="cursor-pointer rounded-[3px] bg-branch-soft px-[9px] py-0.5 font-medium text-branch" onClick={() => offer("comment")}>Comment</button>}
+      {picked.kind === "text" && plan.state !== "approved" && canSuggest && <button type="button" data-action="suggest" className="cursor-pointer rounded-[3px] px-[9px] py-0.5 text-ink-2 hover:bg-surface-2" onClick={() => offer("suggest")}>Suggest edit</button>}
+      {picked.kind === "text" && work && Object.values(work.state?.connected ?? {}).some(Boolean) && <button type="button" data-action="work-item" className="cursor-pointer rounded-[3px] px-[9px] py-0.5 text-ink hover:bg-surface-2" onClick={createFromPassage}>Create work item</button>}
     </div>
   );
 
@@ -1398,7 +1419,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
         // A teammate's suggestions are the author's to judge, and a teammate resolves only their own comments.
         node: <div onClick={() => setFollowed({ thread: String(t.id) })}>
           <MarginNote thread={t} busy={busy} canJudge={!teammate && plan.state === "open"} canReply={canComment} canResolve={!teammate || (canComment && t.author === "person")} actions={actions} lit={followed?.thread === String(t.id)}
-            request={requestNotes.get(t.author) === t} supervisorReplying={isSupervisorReplying(t, plan)} />
+            request={requestNotes.get(t.author) === t} supervisorReplying={isSupervisorReplying(t, plan, mentionScope.repliesReach)} />
         </div>,
       })),
       // A comment being written opens in the margin at its words.
@@ -1573,7 +1594,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     );
   }
   const earlierRefusals = <EarlierRefusals rev={plan.rev} signOffVersion={reviewVersion ?? plan.rev} />;
-  if (designDoc) return <ShowPlanChanges.Provider value={() => setHistoryOpen(true)}>{earlierRefusals}{planningDoc()}</ShowPlanChanges.Provider>;
+  if (designDoc) return <Mentions.Provider value={mentionScope}><ShowPlanChanges.Provider value={() => setHistoryOpen(true)}>{earlierRefusals}{planningDoc()}</ShowPlanChanges.Provider></Mentions.Provider>;
 
   const visibleSections = new Set(plan.sections.map(s => s.id));
   if (textPlan.lede) visibleSections.add(LEDE);
@@ -1584,12 +1605,13 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       key: String(t.id), anchor: t.anchor.kind === "text" ? `[data-threads~="${t.id}"]` : null,
       node: <Thread thread={t} where={where(t)} busy={busy} can={open} actions={actions} onShow={() => showThread(t)}
         limits={teammate ? { reply: canComment, resolve: thread => canComment && thread.author === "person" } : undefined}
-        active={followed?.thread === String(t.id)} judge={teammate ? authorName : undefined} supervisorReplying={isSupervisorReplying(t, plan)} />,
+        active={followed?.thread === String(t.id)} judge={teammate ? authorName : undefined} supervisorReplying={isSupervisorReplying(t, plan, mentionScope.repliesReach)} />,
     }));
     return <Annotated notes={notes}>{children}</Annotated>;
   }
 
   return (
+    <Mentions.Provider value={mentionScope}>
     <ShowPlanChanges.Provider value={() => { collapse(false); setTab("history"); }}>
       {earlierRefusals}
       {chrome && (
@@ -1722,5 +1744,6 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       </footer>
       </ReviewRail></div>
     </ShowPlanChanges.Provider>
+    </Mentions.Provider>
   );
 }

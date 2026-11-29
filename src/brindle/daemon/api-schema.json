@@ -7641,6 +7641,11 @@
               "title": "Id",
               "type": "integer"
             },
+            "question": {
+              "default": false,
+              "title": "Question",
+              "type": "boolean"
+            },
             "sent": {
               "default": false,
               "title": "Sent",
@@ -9723,6 +9728,11 @@
           "title": "Id",
           "type": "integer"
         },
+        "question": {
+          "default": false,
+          "title": "Question",
+          "type": "boolean"
+        },
         "sent": {
           "default": false,
           "title": "Sent",
@@ -10401,6 +10411,11 @@
             "id": {
               "title": "Id",
               "type": "integer"
+            },
+            "question": {
+              "default": false,
+              "title": "Question",
+              "type": "boolean"
             },
             "sent": {
               "default": false,
@@ -14400,6 +14415,11 @@
             "id": {
               "title": "Id",
               "type": "integer"
+            },
+            "question": {
+              "default": false,
+              "title": "Question",
+              "type": "boolean"
             },
             "sent": {
               "default": false,

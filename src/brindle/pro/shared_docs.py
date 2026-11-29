@@ -810,7 +810,9 @@ def _link_own(c, plan_id: str, owner: str, known: dict, threads: Any) -> None:
                        " JOIN plan_share_threads s ON s.plan_id=t.plan_id AND s.local_id=t.id"
                        " WHERE t.plan_id=? AND s.remote_id<0 AND s.status=? ORDER BY t.id", (plan_id, SENDING)):
         place = _place(json.loads(r["anchor"]) if r["anchor"] else None)
-        waiting.setdefault((r["parent_id"], r["kind"], mask(r["body"]), mask(r["after"]), place, bool(r["question"])), []).append(r["id"])
+        # A reply goes up without its question flag (_send), so it pairs as a plain reply.
+        asked = bool(r["question"]) and r["parent_id"] is None
+        waiting.setdefault((r["parent_id"], r["kind"], mask(r["body"]), mask(r["after"]), place, asked), []).append(r["id"])
 
     def pair(remote_id: int, key: tuple, status: Any) -> None:
         if waiting.get(key) and remote_id not in known:
@@ -1063,7 +1065,7 @@ def _send_thread(db: DB, plan_id: str, owner: str, head: _Head, t: Any, on: dict
     with db.tx() as c:
         c.execute("INSERT OR REPLACE INTO plan_share_threads (plan_id, remote_id, local_id, status) VALUES (?,?,?,?)",
                   (plan_id, -t["id"], t["id"], SENDING))
-    if t["question"]:
+    if t["question"] and t["parent_id"] is None:     # a reply's question was asked of this machine's supervisor
         body["question"] = True
     status, resp = head.write(tail, body)
     with db.tx() as c:

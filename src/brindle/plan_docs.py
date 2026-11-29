@@ -672,13 +672,14 @@ def comment(db: DB, plan_id: str, rev: Any = None, anchor: Any = None, text: Any
     text = visuals._text(text, "a comment", visuals.MAX_NOTE, required=True)
     visuals._refuse_secrets([("your comment", text)])
     if parent is not None:
-        if question:
-            raise ServiceError("invalid", "a question starts a thread", 400)
+        # A reply that asks (it says @brindle) is a reply kept as a question: like a question
+        # thread, the route passes it on to the supervisor at once and no verdict carries it
+        # (pending). The supervisor is in the thread from then on (supervisor_in_thread).
         thread = _thread(db, p, parent)
         if thread["parent_id"] is not None:
             raise ServiceError("invalid", "reply to the thread, not to a reply", 400)
         return _add(db, p, p["rev"], "reply", None, author, text, _attachments(db, p, attachments),
-                    parent=thread["id"], origin=origin)
+                    parent=thread["id"], question=question, origin=origin)
     _on_screen(p, rev)
     replica = draft(db, p)
     where = _with_cursor(replica, _anchor(p, current(db, p, replica), anchor))
@@ -1045,6 +1046,8 @@ def pending(db: DB, p: dict) -> tuple[list[str], list[str], list[int]]:
     cur = revision(db, p["id"])
     message, record, ids = [], [], []
     rows = [dict(r) for r in db.conn.execute(
+        # A question, a thread or a reply, is the supervisor's at once: no verdict carries it. One
+        # it couldn't take gets a note in its thread to ask again (doc_questions.ask_plan).
         "SELECT * FROM plan_threads WHERE plan_id=? AND author!=? AND sent_rev IS NULL AND status='open'"
         " AND question=0 AND (parent_id IS NULL OR parent_id NOT IN"
         " (SELECT id FROM plan_threads WHERE question=1))"
@@ -1105,6 +1108,7 @@ def _thread_dto(t: dict, cur: dict, replies: list[dict], replica=None) -> dict:
            "replies": [{"id": r["id"], "author": r["author"], "text": r["body"], "at": r["created_at"],
                         "author_name": r.get("author_name") or ("A teammate" if r["author"].startswith(TEAMMATE) else None),
                         "sent": r["sent_rev"] is not None, "from_supervisor": bool(r["from_supervisor"]),
+                        "question": bool(r["question"]),
                         "attachments": [f["name"] for f in json.loads(r["attachments"])]} for r in replies]}
     if t["kind"] == "suggestion":
         out.update(before=json.loads(t["anchor"])["quote"], after=t["after"])
