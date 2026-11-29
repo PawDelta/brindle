@@ -99,6 +99,7 @@ export const SETTINGS_TABS = [
   { id: "permissions", label: "Permissions" },
   { id: "format", label: "Plan format" },
   { id: "storage", label: "Storage" },
+  { id: "privacy", label: "Privacy" },
   { id: "project", label: "Project" },
   { id: "organization", label: "Organization" },
   { id: "about", label: "About" },

@@ -37,6 +37,7 @@
    nothing but brindle's sign-in until the account reads signed in. */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { sendActivePingOnOpen } from "./api/activePing";
 import { DaemonError, type DaemonClient, type Meta, type ProviderInstalled } from "./api/client";
 import { plain } from "./api/wording";
 import { startupStep } from "./api/startup";
@@ -49,6 +50,7 @@ import { AppUpdateBanner, AppUpdateProvider } from "./components/AppUpdateBanner
 import { UpgradeCard, useEngineUpgrade } from "./components/EngineUpgrade";
 import { EngineBanner } from "./components/EngineBanner";
 import Logo from "./components/Logo";
+import { PrivacyNotice } from "./components/PrivacyNotice";
 import { AppCovered, ReconnectOverlay, useReconnect } from "./components/ReconnectOverlay";
 import type { LibraryCounts } from "./components/LibraryRail";
 import { Sidebar } from "./components/Sidebar";
@@ -430,6 +432,7 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
             </div>
           )}
           <AppUpdateBanner openUrl={openUrl} />
+          {client && <PrivacyNotice client={client} />}
           {/* The banner's upgrade follows the engine's terminal stream, which a page with no engine doesn't have.
               While the engine is away after having answered, the overlay speaks for it instead (no raw error strip). */}
           {away ? null : client ? <Banner status={bannerStatus(engine, connection)} connection={connection} onRetry={check} client={client} store={store} /> : <EngineBanner status={bannerStatus(engine, connection)} connection={connection} onRetry={check} />}
@@ -1045,6 +1048,10 @@ function SignInGate({ client, openUrl = openExternal, onAgentRefused, children }
 }
 
 export default function App(props: AppProps) {
+  const { client } = props;
+  useEffect(() => {
+    if (client) void sendActivePingOnOpen(client);
+  }, [client]);
   return (
     <StoreContext.Provider value={props.store}>
       <DaemonContext.Provider value={props.client}>
