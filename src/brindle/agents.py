@@ -5687,6 +5687,24 @@ def review_dispatch_lock(workspace_id: str, *, timeout: float | None = None):
                                     timeout=timeout)
 
 
+def _milestone_context(db: DB, worker: Agent | None) -> str:
+    """The goal milestone the worker's branch serves, for its reviewer: the
+    requirement it must meet and the check that proves it ('' when none)."""
+    if worker is None:
+        return ""
+    title = db.agent_milestone(worker.id)
+    if not title:
+        return ""
+    from brindle import autopilot
+
+    m = next((m for m in db.milestones(autopilot.root_of(db, worker.id)) if m.title == title), None)
+    if m is None:
+        return ""
+    check = f"\nIts check: `{m.check_cmd}`" if m.check_cmd else ""
+    return (f"\n\nThe goal milestone this branch serves: {m.title}{check}\n"
+            "Review the branch against that requirement, not only against the task text.")
+
+
 def request_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | None = None,
                    focus: str | None = None, cfg: RepoConfig | None = None,
                    check_summary: str | None = None, second: bool = False,
@@ -5884,6 +5902,7 @@ def _request_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | 
         task += f"\n\nDeclared files: {', '.join(worker_files)}"
     if worker_done_when:
         task += f"\n\nIts finish line: {worker_done_when.strip()}"
+    task += _milestone_context(db, worker)
     from brindle.pro import analysis_brief
 
     try:
