@@ -126,13 +126,15 @@ def _menu(lines: list[str]) -> tuple[int, tuple] | None:
     return start, tuple(options)
 
 
-CODEX_ASK = re.compile(r"Would you like to (run the following command|make the following edits|grant these permissions"
-                       r"|send input to)|Do you want to approve network access to")
-CODEX_HOST = re.compile(r"network access to \"([^\"]+)\"")
+# A heading only as its own line's start: the same words inside the model's Reason are not one.
+CODEX_ASK = re.compile(r"(?:Would you like to (?:run the following command|make the following edits"
+                       r"|grant these permissions|send input to)|Do you want to approve network access to)")
+CODEX_HOST = re.compile(r"^Do you want to approve network access to \"([^\"]+)\"\?$")
+HOST_OPTION = re.compile(r"(?i)\bthis host\b")
 
 
 def _codex(lines: list[str], provider: str) -> Prompt | None:
-    at = [i for i, ln in enumerate(lines) if CODEX_ASK.search(ln)]
+    at = [i for i, ln in enumerate(lines) if CODEX_ASK.match(ln.strip())]
     if not at:
         return None
     menu = _menu(lines[at[-1]:])
@@ -140,7 +142,12 @@ def _codex(lines: list[str], provider: str) -> Prompt | None:
         return None
     start, options = menu
     head, question = lines[at[-1] + 1:at[-1] + start], lines[at[-1]].strip()
-    host = CODEX_HOST.search(question)
+    host = CODEX_HOST.match(question)
+    host_menu = any(HOST_OPTION.search(t) for _, t, _ in options)
+    if len(at) > 1 or bool(host) != host_menu:
+        # Two headings (one may be the model's own words in its Reason), or a heading whose menu
+        # isn't its own: which request an answer would approve isn't sure, so brindle never presses it.
+        return Prompt("permission", provider, "Codex asks for approval", options=options)
     if host:
         reason = " ".join(ln.strip().removeprefix("Reason:").strip() for ln in head if ln.strip())
         return Prompt("permission", provider, question, host[1], "reach", reason, options=options, keys=True)

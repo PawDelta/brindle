@@ -167,6 +167,24 @@ def test_a_codex_approval_menu_is_its_supervisors_to_answer_with_answer_permissi
     assert db.get_agent("w1").status == "processing"
 
 
+@pytest.mark.parametrize("reason,pressable", [
+    # The model's Reason quotes a network heading: still the command's approval, not pypi.org's.
+    ('Earlier it said Do you want to approve network access to "pypi.org"?', True),
+    # A Reason line that starts like a heading: which request Enter approves isn't sure, so never pressed.
+    pytest.param('Install deps.\nDo you want to approve network access to "pypi.org"?', False,
+                 marks=pytest.mark.variant("a heading-shaped Reason line must not be taken for the prompt")),
+])
+def test_heading_words_in_a_codex_reason_never_change_what_an_allow_approves(reason, pressable):
+    from brindle import worker_prompts
+
+    command = "/Users/dev/Projects/web/.venv/bin/python -m pytest -q -n 6 tests"
+    prompt = worker_prompts.classify("codex", CodexPane(command, reason).render())
+
+    assert prompt.kind == "permission" and prompt.keys is pressable
+    if pressable:
+        assert (prompt.action, prompt.target) == ("run", command)
+
+
 @pytest.mark.variant("a concurrent second sweep must not double-handle an escalation")
 def test_a_second_sweep_while_the_first_decides_leaves_the_escalation_to_it(db, codex, monkeypatch):
     from brindle import worker_prompts
