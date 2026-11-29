@@ -381,6 +381,39 @@ it.each([
   expect(connector()).toBeTruthy();
 });
 
+it("hovering an unfollowed margin note connects its words without lighting them as followed", async () => {
+  const doc = await openSpine(spine());
+  const words = (id: number) => doc.querySelector<HTMLElement>(`[data-threads~="${id}"]`)!;
+  fireEvent.click(screen.getByTestId("thread-1"));
+  fireEvent.mouseEnter(screen.getByTestId("thread-2"));
+
+  expect(words(1).dataset.lit).toBe("true");
+  expect(screen.getByTestId("comment-connectors").querySelector('[data-for="t2"]')).toBeTruthy();
+  expect(words(2).dataset.lit).toBeUndefined();
+  expect(words(2).dataset.hovered).toBe("true");
+});
+
+it("marks the latest open plan-level note from a reviewer requesting changes", async () => {
+  const plan = spine();
+  const overview = { ...plan.threads![0], anchor: { kind: "section" as const, section: "lede" } };
+  await openSpine({ ...plan,
+    gate: { state: "changes_requested", required: 2, signed: 0, reviewers: [
+      { sub: "maya", required: true, status: "changes_requested" },
+      { sub: "priya", required: true, status: "waiting" },
+    ] },
+    threads: [
+      { ...overview, id: 1, author: "teammate:maya" },
+      { ...overview, id: 2, author: "teammate:maya", at: 2 },
+      { ...plan.threads![0], id: 3, author: "teammate:maya", at: 3 },
+      { ...overview, id: 4, author: "teammate:priya", at: 4 },
+    ],
+  });
+
+  const marker = (id: number) => screen.getByTestId(`thread-${id}`).dataset.request;
+  expect(marker(2)).toBe("true");
+  for (const id of [1, 3, 4]) expect(marker(id)).toBeUndefined();
+});
+
 it("a reviewer's comment on the overview's words opens in the margin at those words", async () => {
   const { design, client } = teammateDoc(async () => {});
   render(<SharedDesignReader client={client} docId={design.id} onBack={() => {}} />);
