@@ -948,6 +948,31 @@ def handover(
         _attach(h.workspace, h.agent.tmux_window)
 
 
+def _show_privacy_notice(notice: str) -> bool:
+    # The app probes --version with stderr connected to /dev/null. That
+    # invocation cannot acknowledge the notice on the person's behalf.
+    try:
+        if os.path.samestat(os.fstat(2), os.stat(os.devnull)):
+            return False
+    except OSError:
+        pass
+    typer.echo(notice, err=True)
+    return True
+
+
+def _launch_active_ping() -> None:
+    # A short CLI command can exit before a thread has a chance to send.
+    subprocess.Popen([sys.executable, "-P", "-m", "brindle.active_ping"],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def _active_ping_command() -> None:
+    from brindle.active_ping import cli_trigger
+
+    cli_trigger(_show_privacy_notice, _launch_active_ping)
+
+
 @app.callback(invoke_without_command=True)
 def default(
     ctx: typer.Context,
@@ -961,6 +986,8 @@ def default(
     provider_alias: Annotated[Optional[str], typer.Option("--provider", hidden=True)] = None,
 ) -> None:
     """Bare `brindle`: a fresh supervisor chat here (a scratch session outside git)."""
+    if ctx.invoked_subcommand not in ("daemon", "privacy"):
+        _active_ping_command()
     provider = provider or provider_alias
     global _group_supervisor
     _group_supervisor = provider if ctx.invoked_subcommand else None   # `-s codex start`
@@ -1418,6 +1445,22 @@ def cost_estimate_cmd(
     typer.echo(cost_estimate.describe(specs, reviewer or cfg.reviewer, repo_root=repo_root, db=db))
 
 
+@app.command()
+def privacy(action: Annotated[str, typer.Argument(metavar="{on|off|status}")]) -> None:
+    """Set install activity pings (on or off) or show their status."""
+    from brindle import active_ping
+
+    if action not in ("on", "off", "status"):
+        raise typer.BadParameter("expected on, off or status")
+    if action != "status":
+        active_ping.update(enabled=action == "on")
+    _active_ping_command()
+    status = active_ping.status()
+    typer.echo(f"Install activity ping is {'on' if status['enabled'] else 'off'}.")
+    typer.echo("The ping sends only a random install ID, up to once per calendar day.")
+    typer.echo(f"Privacy policy: {status['policy_url']}")
+
+
 # -- brindle daemon (the desktop app's local API; see brindle.daemon) ----------------------------
 
 daemon_app = typer.Typer(invoke_without_command=True,
@@ -1437,6 +1480,9 @@ def daemon_cmd(
         help="Print how to reach the running daemon as JSON (its URL, and where to read the token: "
              "inside WSL, daemon.json's \\\\wsl$ path for a Windows app), then exit."),
 ) -> None:
+    # The app launches and probes the daemon without a user-visible CLI.
+    if not idle_exit and not print_connection:
+        _active_ping_command()
     if ctx.invoked_subcommand:
         return
     from brindle.daemon import lifecycle
