@@ -1,6 +1,9 @@
 import json
 import re
 import stat
+import subprocess
+import sys
+import threading
 import time
 from datetime import date, timedelta
 from types import SimpleNamespace
@@ -11,6 +14,8 @@ from typer.testing import CliRunner
 
 from brindle import active_ping, cli, config, debuglog
 from brindle.daemon.app import build_app
+
+SEND_IN_BACKGROUND = active_ping.send_in_background     # the real dispatcher, before `ping` queues it
 
 
 @pytest.fixture
@@ -159,13 +164,19 @@ def test_environment_disables_cli_and_app(ping, monkeypatch, variable):
     assert ping.requests == []
 
 
-def test_repo_airgap_applies_before_the_cli_loads_config(ping, tmp_path, monkeypatch):
+@pytest.mark.parametrize("nested_config", [
+    False, pytest.param(True, marks=pytest.mark.variant("a nested .brindle hid the checkout's air gap"))])
+def test_repo_airgap_applies_before_the_cli_loads_config(ping, tmp_path, monkeypatch, nested_config):
     route = "/v1/active-ping"
     ping.app.post(route, json={"notice_seen": True})
+    (tmp_path / ".git").mkdir()
     (tmp_path / ".brindle").mkdir()
     (tmp_path / ".brindle" / "config.json").write_text('{"airgap": true}')
     nested = tmp_path / "nested"
     nested.mkdir()
+    if nested_config:   # a subfolder's own .brindle can't hide the checkout's air gap
+        (nested / ".brindle").mkdir()
+        (nested / ".brindle" / "config.json").write_text("{}")
     monkeypatch.chdir(nested)
     ping.command()
     ping.app.post(route + "/send")
@@ -183,6 +194,58 @@ def test_app_send_leaves_a_contended_claim_to_the_lock_holder(ping):
     ping.command()
     ping.drain()
     assert len(ping.requests) == 1
+
+
+def test_a_send_in_flight_holds_off_another_trigger(ping, monkeypatch):
+    """The app asks again while a send is still looking up the account: the
+    second request's thread neither repeats the lookup nor sends."""
+    route = "/v1/active-ping"
+    ping.app.post(route, json={"notice_seen": True})
+    monkeypatch.setattr(active_ping, "send_in_background", SEND_IN_BACKGROUND)
+    looking_up, release, lookups = threading.Event(), threading.Event(), []
+
+    def staff(refresh=False):
+        lookups.append(threading.current_thread())
+        if len(lookups) == 1:       # the first send holds here, mid-lookup
+            looking_up.set()
+            release.wait()
+        return False
+
+    monkeypatch.setattr(debuglog, "staff", staff)
+
+    def sends():
+        return [t for t in threading.enumerate() if t.name == "brindle-active-ping"]
+
+    try:
+        ping.app.post(route + "/send")
+        looking_up.wait()
+        [first] = sends()
+        ping.app.post(route + "/send")
+        for thread in sends():
+            if thread is not first:
+                thread.join()
+        assert lookups == [first]
+    finally:
+        release.set()
+    first.join()
+    assert len(ping.requests) == 1
+
+
+def test_the_cli_helper_keeps_the_launchers_isolation(tmp_path):
+    """The packaged launcher runs Python with -I -B; the helper a command
+    starts must too, or PYTHONPATH and sitecustomize reach it."""
+    parent = "\n".join([
+        "import subprocess",
+        "from brindle import cli",
+        "popen, argv = subprocess.Popen, []",
+        "subprocess.Popen = lambda args, **kwargs: argv.extend(args)",
+        "cli._launch_active_ping()",
+        "subprocess.Popen = popen",
+        "probe = argv[:argv.index('-m')] + ['-c', 'import sys; print(sys.flags.isolated, sys.flags.dont_write_bytecode)']",
+        "print(subprocess.run(probe, capture_output=True, text=True).stdout)",
+    ])
+    launched = subprocess.run([sys.executable, "-I", "-B", "-c", parent], capture_output=True, text=True, cwd=tmp_path)
+    assert launched.stdout.split() == ["1", "1"], launched.stderr
 
 
 def test_staff_install_is_excluded_without_claiming_the_day(ping, monkeypatch):

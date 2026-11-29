@@ -36,19 +36,29 @@ def _locked(path: Path, *, blocking: bool = False):
         os.close(fd)
 
 
+def _config_dirs(cwd: Path) -> list[Path]:
+    """Every folder whose .brindle config could apply here: each one from
+    ``cwd`` up to its checkout's root (all the way up outside git), and a
+    linked worktree's main checkout. A nested .brindle never hides the root's."""
+    dirs = []
+    for folder in (cwd, *cwd.parents):
+        dirs.append(folder)
+        if (folder / ".git").exists():
+            main = config.linked_main(folder)
+            if main is not None:
+                dirs.append(main)
+            break
+    return dirs
+
+
 def _repo_allows_ping() -> bool:
     # Inspect the local files before a CLI command has had a chance to load its
     # repo config and arm air-gap mode. Linked worktrees inherit the main config.
-    cwd = Path.cwd()
-    for root in (cwd, *cwd.parents):
-        if (root / ".git").exists() or (root / config.CONFIG_DIR).is_dir():
-            for checkout in (root, config.linked_main(root)):
-                if checkout is not None:
-                    for filename in (config.CONFIG_FILE, config.LOCAL_CONFIG_FILE):
-                        settings = config._read_json(checkout / config.CONFIG_DIR / filename)
-                        if settings.get("airgap") or settings.get("active_ping") is False:
-                            return False
-            break
+    for folder in _config_dirs(Path.cwd()):
+        for filename in (config.CONFIG_FILE, config.LOCAL_CONFIG_FILE):
+            settings = config._read_json(folder / config.CONFIG_DIR / filename)
+            if settings.get("airgap") or settings.get("active_ping") is False:
+                return False
     return True
 
 
@@ -134,28 +144,35 @@ def send_if_due() -> None:
         path = _state_path()
         if not _due(config._read_json(path), date.today().isoformat()):
             return
-        from brindle import debuglog
-
-        # The staff check can contact the account backend. Keep it off the
-        # command path and outside the lock. An unknown result can wait.
-        if debuglog.staff() is not False:
-            return
-        with _locked(path):
-            if not enabled():
-                return
-            state = config._read_json(path)
-            today = date.today().isoformat()
-            if not _due(state, today):
-                return
-            install = state.get("install") or secrets.token_hex(16)
-            # Reserve the date before sending. A transport failure can occur
-            # after receipt, so another trigger must leave this day claimed.
-            state.update(install=install, last_sent=today)
-            config._replace_json(path, state)
-        if enabled():
-            _post(install)
+        # One send at a time per install: a trigger that finds one in flight
+        # (another request's thread, another command's helper) leaves it be.
+        with _locked(path.with_name("active-ping-send.json")):
+            _send_claimed(path)
     except Exception:
         pass
+
+
+def _send_claimed(path: Path) -> None:
+    from brindle import debuglog
+
+    # The staff check can contact the account backend. Keep it off the
+    # command path and outside the state lock. An unknown result can wait.
+    if debuglog.staff() is not False:
+        return
+    with _locked(path):
+        if not enabled():
+            return
+        state = config._read_json(path)
+        today = date.today().isoformat()
+        if not _due(state, today):
+            return
+        install = state.get("install") or secrets.token_hex(16)
+        # Reserve the date before sending. A transport failure can occur
+        # after receipt, so another trigger must leave this day claimed.
+        state.update(install=install, last_sent=today)
+        config._replace_json(path, state)
+    if enabled():
+        _post(install)
 
 
 def send_in_background() -> None:

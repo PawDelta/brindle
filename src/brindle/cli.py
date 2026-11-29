@@ -961,8 +961,9 @@ def _show_privacy_notice(notice: str) -> bool:
 
 
 def _launch_active_ping() -> None:
-    # A short CLI command can exit before a thread has a chance to send.
-    subprocess.Popen([sys.executable, "-P", "-m", "brindle.active_ping"],
+    # A short CLI command can exit before a thread has a chance to send. The
+    # helper keeps this interpreter's flags (the packaged launcher's -I -B).
+    subprocess.Popen([sys.executable, *subprocess._args_from_interpreter_flags(), "-P", "-m", "brindle.active_ping"],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, start_new_session=True)
 
