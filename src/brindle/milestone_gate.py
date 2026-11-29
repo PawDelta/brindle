@@ -210,13 +210,8 @@ def after_merge(db: DB, gate: Gate, outcome: Outcome | None, target: str, cfg: R
     milestone checked in another repo) start its check there. Returns the
     sentence for the merge's reply and whether the milestone was recorded.
 
-    The goal is settled here only when every other milestone already passed
-    at this very commit of the session checkout (then this one completes it,
-    audited on the session's own config and commit). When every other one
-    passed, but at an earlier commit or in another checkout, its check
-    (``check_milestones``: it re-runs those, and reuses this one's pass, cached
-    by tree) decides; while some other one hasn't passed, there is nothing
-    to decide yet."""
+    If any earlier pass needs verification, the merge queues the affected
+    checks in touched mode, or dispatches the legacy recheck here in merge mode."""
     m = next((x for x in db.milestones(gate.root_id) if x.id == gate.milestone.id), None)
     ap = db.get_autopilot(gate.root_id)
     home = _home(db, gate.root_id)
@@ -246,7 +241,7 @@ def after_merge(db: DB, gate: Gate, outcome: Outcome | None, target: str, cfg: R
             text += " " + autopilot.AUDIT_HOLD[audit].format(note=(ap.note if ap else None) or "")
         return text, True
     autopilot.settle_checked(db, gate.root_id, session_cfg, None, newly_passed=newly, position=m.position, done=False)
-    if all(x.status == "passed" for x in others):
+    if session_cfg.recheck == "merge" and all(x.status == "passed" for x in others):
         text += f" Every other milestone passed earlier: {_dispatch(db, gate, home)}"
     return text, True
 

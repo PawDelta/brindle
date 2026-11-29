@@ -2303,6 +2303,7 @@ def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
             return (f"Not merged: {ws.branch} got new commits while the gates ran. "
                     "Call merge_workspace again to check the new commits.")
         deliverables = _deliverables(db, ws)
+        old_target = git.out(["rev-parse", workspaces.require_base(ws)], ws.path) if home else None
         # git.merge_into serializes merges into one checkout (checkout_lock).
         target = workspaces.merge_back(db, ws, squash=squash)
     except (git.GitError, workspaces.WorkspaceError) as e:
@@ -2317,6 +2318,11 @@ def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
             text += note
         except git.GitError:
             pass   # merged all the same; check_milestone records it instead
+    if home is not None:
+        try:
+            autopilot.recheck_after_merge(db, home, old_target, git.head(target))
+        except Exception:
+            log.exception("couldn't schedule milestone rechecks after merging %s", ws.branch)
     history.record_safely(
         db, ws.repo_root, "merge", agent=caller, with_usage=True, branch=ws.branch,
         task=f"merge {ws.branch} into {ws.base_branch}", result=text,

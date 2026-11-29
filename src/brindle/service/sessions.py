@@ -748,7 +748,19 @@ def send(db: DB, agent_id: str, message: str) -> str:
 
 def merge(db: DB, ws: Workspace, squash: bool = False) -> str:
     """Merge the workspace branch into its base branch locally."""
-    return workspaces.merge_back(db, ws, squash)
+    from brindle import autopilot, pipeline
+
+    home = session_sync.session_checkout(db, ws)
+    if home is None:
+        return workspaces.merge_back(db, ws, squash)
+    with pipeline.base_lock(ws.repo_root, ws.base_branch):
+        old = git.head(home.path)
+        target = workspaces.merge_back(db, ws, squash)
+        try:
+            autopilot.recheck_after_merge(db, home, old, git.head(target))
+        except Exception:
+            log.exception("couldn't schedule milestone rechecks after merging %s", ws.branch)
+        return target
 
 
 def unpushed_note(ws: Workspace, delete_branch: bool | None = None) -> str | None:

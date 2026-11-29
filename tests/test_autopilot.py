@@ -527,6 +527,78 @@ def test_checks_verify_milestones_and_finish_the_goal(db, root, repo):
     assert autopilot.on_stop(db, agent, {}) is None
 
 
+def test_check_milestone_rechecks_passed_only_before_pr(db, repo, monkeypatch):
+    from typer.testing import CliRunner
+    from brindle import cli, pipeline, session_sync
+    from brindle.service import sessions
+    from test_merge_order import worktree
+
+    cfg = RepoConfig(goal_audit=False)
+    (repo / "tests").mkdir()
+    paths = [f"tests/test_part_{i}.py" for i in range(1, 9)]
+    for path in paths:
+        (repo / path).write_text("def test_part():\n    assert True\n")
+    commit_all(repo, "add-tests")
+    git.push(str(repo), "main")
+    ws = worktree(db, repo, "session")
+    add_agent(db, ws, "boss")
+    db.add_autopilot("boss")
+    before = git.head(ws.path)
+    with_goal(db, checks=[f"python -m pytest -q {path}::test_part" for path in paths])
+    for m in db.milestones("boss")[:7]:
+        db.record_check(m.id, True, "", before)
+
+    ran = []
+    detached = []
+    monkeypatch.setattr(gates, "run_checked", lambda db, ws, cmd, *a, **kw: (ran.append(cmd) or True, ""))
+    monkeypatch.setattr(autopilot, "workspace_config", lambda *a, **kw: cfg)
+    monkeypatch.setattr(autopilot, "_detach", detached.append)
+    monkeypatch.setattr(cli, "_helper_db", lambda: db)
+    monkeypatch.setattr(autopilot, "start_audit", lambda *a: None)
+    monkeypatch.setattr(session_sync, "_detach", lambda *a: None)
+
+    def finish_background_checks():
+        while detached:
+            argv = detached.pop(0)
+            result = CliRunner().invoke(cli.app, argv[argv.index("_check-milestones"):], catch_exceptions=False)
+            assert result.exit_code == 0, result.output
+
+    worker = worktree(db, repo, "part-eight", base=ws.branch, files={paths[-1]: "def test_part():\n    assert 1\n"})
+    assert pipeline.merge(db, None, worker).startswith("Merged")
+    finish_background_checks()
+    assert ran == []
+
+    autopilot.check_milestones(db, "boss", ws, position=8, cfg=cfg)
+    checks = [m.check_cmd for m in db.milestones("boss")]
+    assert ran == checks[7:]
+
+    ran.clear()
+    local = worktree(db, repo, "local-edit", base=ws.branch, files={paths[-1]: "def test_part():\n    assert 3\n"})
+    sessions.merge(db, local)
+    finish_background_checks()
+    assert ran == checks[7:]
+
+    ran.clear()
+    for path in paths[:7]:
+        (repo / path).write_text("def test_part():\n    assert 2\n")
+    commit_all(repo, "seven-tests")
+    git.push(str(repo), "main")
+    autopilot.set_checking(db, "boss", True)
+    assert session_sync.sync(db, ws).state == "synced"
+    assert detached == []
+    autopilot.set_checking(db, "boss", False)
+    autopilot.run_queued_checks(db, "boss", ws)
+    finish_background_checks()
+    assert ran == checks[:5]
+    assert json.loads(db.mark("boss", autopilot.RECHECK_DEFERRED)) == [m.id for m in db.milestones("boss")[5:7]]
+    assert "deferred" in autopilot.progress(db, "boss")
+
+    ran.clear()
+    with gates.pr_checked(db, ws):
+        assert ran == checks
+    assert db.mark("boss", autopilot.RECHECK_DEFERRED) is None
+
+
 def test_a_reached_goal_is_kept_with_its_milestones_and_autopilot_idles(db, tmp_path, monkeypatch):
     from brindle.daemon import session_review
     from brindle.db import Workspace
@@ -599,7 +671,7 @@ def test_missing_attached_checkout_is_recorded_and_the_rest_still_run(db, root, 
         ("failed", "checkout missing"), ("not_done", None)]
     # Checking only milestone 2 rechecks a passed milestone whose checkout is gone.
     db.record_check(db.milestones("boss")[0].id, True, "ok", None)
-    autopilot.check_milestones(db, "boss", ws, position=2, cfg=RepoConfig(goal_audit=False))
+    autopilot.check_milestones(db, "boss", ws, position=2, cfg=RepoConfig(goal_audit=False, recheck="merge"))
     assert db.milestones("boss")[0].state == "failed"
 
 
