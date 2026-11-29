@@ -84,6 +84,7 @@ def untracked(ws: Workspace) -> str | None:
     """Why the milestone gate can't check ``ws`` as it would merge: files
     beside the commit (the gates refuse tracked changes; these are untracked
     and not ignored) that the check would see and the merge wouldn't carry."""
+    # Ignored files aren't listed: every repo check runs with them too (they hold the setup, .venv and the like).
     files = git.dirty_files(ws.path)
     if not files:
         return None
