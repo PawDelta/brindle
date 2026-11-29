@@ -374,7 +374,7 @@ it.each([
   ["no note beside it", [], true],
   ["a note beside it", [{ id: 9, kind: "comment" as const, rev: 1, author: "person", text: "Why?", status: "open" as const, at: 1, anchor: { kind: "text" as const, section: "open-questions", start: 0, end: 4, quote: "None", state: "current" as const } }], false],
 ])("a code block with %s runs into the margin only then", async (_beside, threads, wide) => {
-  const plan = spine({ decisions: [], threads, sections: spine().sections.map((s) => (s.id === "open-questions" ? { ...s, markdown: "None.\n\n```\nretry_after = min(header, 7200)\n```" } : s)) });
+  const plan = spine({ decisions: [], threads, sections: spine().sections.map((s) => (s.id === "open-questions" ? { ...s, markdown: "None.\n\n```\nbackoff = min(header, 7200)\n```" } : s)) });
   const doc = await openSpine(plan);
   const block = within(doc).getByRole("region", { name: "Open questions" }).querySelector("pre")!;
   expect(block.hasAttribute("data-widens")).toBe(true);
