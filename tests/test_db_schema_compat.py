@@ -173,7 +173,7 @@ def test_an_older_engine_writes_and_reads_rows_a_newer_engine_added_columns_to(t
 
 
 @pytest.mark.parametrize("made_on", [
-    "this thread",
+    pytest.param("this thread", marks=pytest.mark.variant("a recorded ResourceWarning must not keep the connection open")),
     pytest.param("a request's thread", marks=pytest.mark.variant("dropped off its thread: close must still run")),
 ])
 def test_a_dropped_db_is_not_kept_open_by_a_recorded_warning(tmp_path, made_on):

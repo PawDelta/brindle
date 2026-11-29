@@ -67,6 +67,7 @@ def ping(tmp_path, monkeypatch):
     return SimpleNamespace(app=app, command=command, drain=drain, requests=requests, clock=clock)
 
 
+@pytest.mark.variant("CLI and app must share one daily claim that rolls over, with only the id in the body")
 def test_cli_notice_and_app_share_one_ping_per_day(ping):
     route = "/v1/active-ping"
     assert ping.app.get(route).json()["notice_seen"] is False
@@ -95,6 +96,7 @@ def test_cli_notice_and_app_share_one_ping_per_day(ping):
     assert ping.requests == [ping.requests[0]] * 2
 
 
+@pytest.mark.variant("a policy bump must hold sends until the new notice is shown")
 def test_new_policy_notice_holds_sends(ping, monkeypatch):
     route = "/v1/active-ping"
     assert ping.app.post(route, json={"notice_seen": True}).json()["notice_seen"] is True
@@ -151,7 +153,7 @@ def test_privacy_setting_applies_to_queued_pings_and_both_clients(ping):
 
 
 @pytest.mark.parametrize("variable", [
-    "BRINDLE_AIRGAP",
+    pytest.param("BRINDLE_AIRGAP", marks=pytest.mark.variant("environment air gap stops both clients")),
     pytest.param("BRINDLE_NO_ACTIVE_PING", marks=pytest.mark.variant("brindle environment opt-out")),
     pytest.param("DO_NOT_TRACK", marks=pytest.mark.variant("standard environment opt-out")),
 ])
@@ -167,7 +169,7 @@ def test_environment_disables_cli_and_app(ping, monkeypatch, variable):
 
 
 @pytest.mark.parametrize("nested_config", [
-    False, pytest.param(True, marks=pytest.mark.variant("a nested .brindle hid the checkout's air gap"))])
+    pytest.param(False, marks=pytest.mark.variant("air gap read from an ordinary subdirectory")), pytest.param(True, marks=pytest.mark.variant("a nested .brindle hid the checkout's air gap"))])
 def test_repo_airgap_applies_before_the_cli_loads_config(ping, tmp_path, monkeypatch, nested_config):
     route = "/v1/active-ping"
     ping.app.post(route, json={"notice_seen": True})
@@ -235,7 +237,7 @@ def test_a_send_in_flight_holds_off_another_trigger(ping, monkeypatch):
     assert len(ping.requests) == 1
 
 
-@pytest.mark.parametrize("meanwhile", ["sent", pytest.param("opted out", marks=pytest.mark.variant(
+@pytest.mark.parametrize("meanwhile", [pytest.param("sent", marks=pytest.mark.variant("a competing daily claim between read and lock")), pytest.param("opted out", marks=pytest.mark.variant(
     "an opt-out made after the first read still stops the lookup"))])
 def test_a_trigger_that_read_before_another_sent_rechecks_under_the_send(ping, monkeypatch, meanwhile):
     """A helper reads that the day is due, then gets the send only after
@@ -266,6 +268,7 @@ def test_a_trigger_that_read_before_another_sent_rechecks_under_the_send(ping, m
     assert (lookups, ping.requests) == ([], [])
 
 
+@pytest.mark.variant("the packaged child must keep interpreter isolation and bytecode suppression")
 def test_the_cli_helper_keeps_the_launchers_isolation(tmp_path):
     """The packaged launcher runs Python with -I -B; the helper a command
     starts must too, or PYTHONPATH and sitecustomize reach it."""
