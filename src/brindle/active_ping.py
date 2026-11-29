@@ -123,17 +123,29 @@ def _post(install: str) -> None:
         client.close()
 
 
+def _due(state: dict, today: str) -> bool:
+    return state.get("notice_seen") == POLICY_VERSION and state.get("last_sent", "") < today
+
+
 def send_if_due() -> None:
     try:
         if not enabled():
             return
         path = _state_path()
+        if not _due(config._read_json(path), date.today().isoformat()):
+            return
+        from brindle import debuglog
+
+        # The staff check can contact the account backend. Keep it off the
+        # command path and outside the lock. An unknown result can wait.
+        if debuglog.staff() is not False:
+            return
         with _locked(path):
             if not enabled():
                 return
             state = config._read_json(path)
             today = date.today().isoformat()
-            if state.get("notice_seen") != POLICY_VERSION or state.get("last_sent", "") >= today:
+            if not _due(state, today):
                 return
             install = state.get("install") or secrets.token_hex(16)
             # Reserve the date before sending. A transport failure can occur

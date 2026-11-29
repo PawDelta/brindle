@@ -1,6 +1,7 @@
 import json
 import re
 import stat
+import time
 from datetime import date, timedelta
 from types import SimpleNamespace
 
@@ -8,7 +9,7 @@ import pytest
 from starlette.testclient import TestClient
 from typer.testing import CliRunner
 
-from brindle import active_ping, cli, config
+from brindle import active_ping, cli, config, debuglog
 from brindle.daemon.app import build_app
 
 
@@ -158,5 +159,26 @@ def test_app_send_leaves_a_contended_claim_to_the_lock_holder(ping):
         ping.drain()
         assert ping.requests == []
     ping.command()
+    ping.drain()
+    assert len(ping.requests) == 1
+
+
+def test_staff_install_is_excluded_without_claiming_the_day(ping, monkeypatch):
+    route = "/v1/active-ping"
+    credentials = {"refresh_token": "staff-refresh", "access_token": "staff-access",
+                   "access_expires_at": time.time() + 3600}
+    store = SimpleNamespace(load=lambda: dict(credentials))
+    transport = SimpleNamespace(request=lambda *args: (200, {"staff": True}))
+    monkeypatch.setattr(debuglog, "_account", lambda: (store, transport))
+    monkeypatch.setattr(debuglog, "_staff", {})
+
+    ping.app.post(route, json={"notice_seen": True})
+    ping.command()
+    ping.app.post(route + "/send")
+    ping.drain()
+    assert ping.requests == []
+
+    credentials.clear()
+    ping.app.post(route + "/send")
     ping.drain()
     assert len(ping.requests) == 1
