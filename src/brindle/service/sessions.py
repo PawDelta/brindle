@@ -754,7 +754,11 @@ def merge(db: DB, ws: Workspace, squash: bool = False) -> str:
     if home is None:
         return workspaces.merge_back(db, ws, squash)
     with pipeline.base_lock(ws.repo_root, ws.base_branch):
-        old = git.head(home.path)
+        try:
+            old = git.out(["rev-parse", workspaces.require_base(ws)], ws.path)
+        except git.GitError:
+            log.debug("couldn't read the session commit before merging %s", ws.branch, exc_info=True)
+            return workspaces.merge_back(db, ws, squash)
         target = workspaces.merge_back(db, ws, squash)
         try:
             autopilot.recheck_after_merge(db, home, old, git.head(target))

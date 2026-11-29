@@ -1991,7 +1991,9 @@ def check_milestones(db: DB, root_id: str, ws: Workspace, position: int | None =
         raise AutopilotError(f"no milestone {position}; they're numbered 1-{len(ms)}")
 
     def commit_of(checkout: Workspace) -> str | None:
-        return _commit(checkout, tracked_only=pre_pr or merge is not None)
+        if pre_pr or merge is not None:
+            return _commit(checkout, tracked_only=True)
+        return _commit(checkout)
 
     head = commit_of(ws)
     if pre_pr and head != pre_pr_sha:

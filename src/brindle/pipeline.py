@@ -2303,7 +2303,12 @@ def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
             return (f"Not merged: {ws.branch} got new commits while the gates ran. "
                     "Call merge_workspace again to check the new commits.")
         deliverables = _deliverables(db, ws)
-        old_target = git.out(["rev-parse", workspaces.require_base(ws)], ws.path) if home else None
+        old_target = None
+        if home is not None:
+            try:
+                old_target = git.out(["rev-parse", workspaces.require_base(ws)], ws.path)
+            except git.GitError:
+                log.debug("couldn't read the session commit before merging %s", ws.branch, exc_info=True)
         # git.merge_into serializes merges into one checkout (checkout_lock).
         target = workspaces.merge_back(db, ws, squash=squash)
     except (git.GitError, workspaces.WorkspaceError) as e:
@@ -2318,7 +2323,7 @@ def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
             text += note
         except git.GitError:
             pass   # merged all the same; check_milestone records it instead
-    if home is not None:
+    if home is not None and old_target is not None:
         try:
             autopilot.recheck_after_merge(db, home, old_target, git.head(target))
         except Exception:
