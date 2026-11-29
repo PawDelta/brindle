@@ -211,7 +211,7 @@ function arrange(blocks: Block[], layout: DocLayout, leaf: Leaf, approver?: stri
         return (
           <div key={b.key} className="mb-1.5 border-l-2 border-ink-3 py-0.5 pl-4" data-layout="undo">
             <p className={`${docLabel} !text-ink-2`}>{inline(lead.name, leaf, `${b.key}.n`)}</p>
-            <p className="max-w-[68ch]">{inline(lead.rest, leaf, b.key)}</p>
+            <p className="max-w-[var(--measure,68ch)]">{inline(lead.rest, leaf, b.key)}</p>
           </div>
         );
       }
@@ -378,7 +378,7 @@ export const DocText = memo(function DocText({ body, marks = [], layout, approve
     }
     const k = key();
     const run = joined(para);
-    put((leaf) => <p key={k} className="max-w-[68ch]">{inline(run, leaf, k)}</p>, { kind: "p", run });
+    put((leaf) => <p key={k} className="max-w-[var(--measure,68ch)]">{inline(run, leaf, k)}</p>, { kind: "p", run });
   }
   return <>{layout ? arrange(blocks, layout, leaf, approver) : blocks.map((b) => b.node(leaf))}</>;
 }, (a, b) => a.body === b.body && a.layout === b.layout && a.approver === b.approver && sameMarks(a.marks, b.marks));

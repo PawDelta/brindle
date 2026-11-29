@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { DaemonError, type DocRevisionComparison, type Plan, type SharedDesign, type VisualDTO } from "../../../api/client";
+import { COMMENTS_HIDDEN_KEY } from "./DocBar";
 import { Annotated, MarginNote } from "./PlanDesignDoc";
 import { PlanReader } from "./PlanReader";
 import { SharedDesignReader } from "./SharedDesignReader";
@@ -412,6 +413,47 @@ it("marks the latest open plan-level note from a reviewer requesting changes", a
   const marker = (id: number) => screen.getByTestId(`thread-${id}`).dataset.request;
   expect(marker(2)).toBe("true");
   for (const id of [1, 3, 4]) expect(marker(id)).toBeUndefined();
+
+  // The toolbar's comments button counts every unresolved thread and marks the change request.
+  const comments = screen.getByTestId("plan-comments-button");
+  expect(comments.dataset.count).toBe("4");
+  expect(comments.dataset.request).toBe("true");
+});
+
+it("the comments button hides the margin and widens the text, remembered across reopening, until underlined words bring it back", async () => {
+  localStorage.removeItem(COMMENTS_HIDDEN_KEY);
+  try {
+    const plan = spine({ threads: [...spine().threads!, { ...spine().threads![0], id: 5, status: "resolved" }] });
+    await openSpine(plan);
+    const button = () => screen.getByTestId("plan-comments-button");
+    const page = () => screen.getByTestId("plan-page");
+    const measure = () => screen.getByTestId("plan-column").style.getPropertyValue("--measure");
+    // Resolved threads don't count, and no reviewer asked for changes.
+    expect(button().dataset.count).toBe("4");
+    expect(button().dataset.request).toBeUndefined();
+    expect(page().dataset.comments).toBe("shown");
+    const shownMeasure = measure();
+
+    fireEvent.click(button());
+    expect(page().dataset.comments).toBe("hidden");
+    expect(screen.queryByTestId("plan-margin")).toBeNull();
+    expect(parseFloat(measure())).toBeGreaterThan(parseFloat(shownMeasure));
+
+    // Reopened, the doc keeps the person's choice.
+    cleanup();
+    const doc = await openSpine(plan);
+    expect(page().dataset.comments).toBe("hidden");
+    expect(screen.queryByTestId("plan-margin")).toBeNull();
+
+    // Clicking commented words brings the margin back, at their thread.
+    const words = () => doc.querySelector<HTMLElement>('[data-threads~="2"]')!;
+    fireEvent.click(words());
+    expect(page().dataset.comments).toBe("shown");
+    expect(within(screen.getByTestId("plan-margin")).getByTestId("thread-2")).toBeTruthy();
+    expect(words().dataset.lit).toBe("true");
+  } finally {
+    localStorage.removeItem(COMMENTS_HIDDEN_KEY);
+  }
 });
 
 it("a reviewer's comment on the overview's words opens in the margin at those words", async () => {
