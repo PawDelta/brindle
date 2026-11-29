@@ -2416,7 +2416,7 @@ def test_phase_pr_opens_against_origin_when_local_base_is_ahead(repo, phase_pr_f
 
 
 @pytest.mark.parametrize("summary", [
-    "Active-user ping + charts",
+    pytest.param("Active-user ping + charts", marks=pytest.mark.variant("regression: the PR took the whole goal text instead of its summary")),
     pytest.param(None, marks=pytest.mark.variant("a legacy goal without a summary falls back to its trimmed first line")),
 ])
 def test_phase_pr_uses_a_single_line_goal_title(db, phase_pr_forge, summary):
