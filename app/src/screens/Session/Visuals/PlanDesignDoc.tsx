@@ -438,9 +438,9 @@ function Who({ who, children }: { who: string; children?: ReactNode }) {
 }
 
 /* A comment or suggestion in the margin beside its text. Neutral until it is followed. */
-export function MarginNote({ thread: t, busy, canJudge, canReply, canResolve, actions, lit, supervisorReplying }: {
+export function MarginNote({ thread: t, busy, canJudge, canReply, canResolve, actions, lit, request, supervisorReplying }: {
   thread: PlanThreadDTO; busy: boolean; canJudge: boolean; canReply: boolean; canResolve: boolean; actions: ThreadActions; lit: boolean;
-  supervisorReplying?: boolean;
+  request?: boolean; supervisorReplying?: boolean;
 }) {
   const [draft, setDraft, clearDraft] = usePlanDraft<string>(`reply:${t.id}`);
   const [replying, setReplying] = useState(!!draft);
@@ -455,9 +455,10 @@ export function MarginNote({ thread: t, busy, canJudge, canReply, canResolve, ac
   };
   return (
     <div className={`grid min-w-0 [overflow-wrap:anywhere] gap-[5px] border-l pb-0.5 pl-[13px] pt-px font-sans text-[12.5px] leading-normal text-ink-2 ${lit ? "border-branch" : "border-line-strong hover:border-branch"}`}
-      data-testid={`thread-${t.id}`} data-status={t.status} data-kind={t.kind} data-question={t.question || undefined} aria-label={suggestion ? "Suggestion" : "Comment thread"} role="note"
+      data-testid={`thread-${t.id}`} data-status={t.status} data-kind={t.kind} data-question={t.question || undefined} data-request={request || undefined} aria-label={suggestion ? "Suggestion" : "Comment thread"} role="note"
       onMouseEnter={() => setHovered?.(t.id)} onMouseLeave={() => setHovered?.(null)}>
       <Who who={t.author_name ?? (t.author.startsWith("teammate:") ? "A teammate" : t.author)}><span>{suggestion ? `suggests · ${ago(t.at)}` : ago(t.at)}</span></Who>
+      {request && <p className="m-0 pl-[25px] text-xs text-sap">Requested changes</p>}
       {suggestion && (
         <div className="ml-[25px] whitespace-pre-wrap break-words rounded-sm bg-surface-2 px-2 py-[5px] font-serif text-[13.5px] leading-normal" data-testid="suggestion-change">
           <NoteText id={t.id}>{t.before && <del className="text-fail decoration-1">{t.before}</del>}
@@ -505,7 +506,10 @@ export const SectionText = memo(function SectionText({ section, body, marks, lay
   section: string; body: string; marks: Mark[]; layout?: DocLayout; approver?: string; onOpen?(section: string): void;
 }) {
   const hovered = useContext(HoveredThread);
-  const shown = hovered === null ? marks : marks.map((mark) => mark.thread === hovered ? { ...mark, lit: true } : mark);
+  const shown = hovered === null ? marks : marks.map((mark) => {
+    if (mark.thread !== hovered) return mark;
+    return mark.quiet ? { ...mark, hovered: true } : { ...mark, lit: true };
+  });
   return (
     <div data-section={section} className="grid gap-2.5" onClick={onOpen && (() => onOpen(section))}>
       <DocText body={body} marks={shown} layout={layout} approver={approver} />

@@ -20,6 +20,7 @@ export interface Mark {
   ref?: number;
   /* The thread followed from its card: lit, as the card is. */
   lit?: boolean;
+  hovered?: boolean;
   /* Drawn neutral (the planning doc's margin notes): an ink wash, branch only while lit. */
   quiet?: boolean;
 }
@@ -28,7 +29,7 @@ export function sameMarks(a: Mark[] = [], b: Mark[] = []) {
   return a === b || (a.length === b.length && a.every((mark, i) => {
     const other = b[i];
     return mark.start === other.start && mark.end === other.end && mark.kind === other.kind && mark.thread === other.thread
-      && mark.ins === other.ins && mark.ref === other.ref && mark.lit === other.lit && mark.quiet === other.quiet;
+      && mark.ins === other.ins && mark.ref === other.ref && mark.lit === other.lit && mark.hovered === other.hovered && mark.quiet === other.quiet;
   }));
 }
 
@@ -75,7 +76,8 @@ function leaves(marks: Mark[]): Leaf {
       const del = here.find((m) => m.kind === "del");
       const anchor = here.find((m) => m.kind === "anchor");
       const lit = here.find((m) => (m.kind === "anchor" || m.kind === "del") && m.lit);
-      const active = lit ?? del ?? anchor;
+      const hovered = here.find((m) => m.hovered);
+      const active = lit ?? hovered ?? del ?? anchor;
       const threads = here.flatMap((m) => ((m.kind === "anchor" || m.kind === "del") && m.thread !== undefined ? [m.thread] : []));
       const sel = here.some((m) => m.kind === "sel");
       const glow = lit && `cursor-pointer rounded-[1px] ${lit.quiet ? "border-b" : "border-b-[1.5px]"} border-branch bg-branch-soft`;
@@ -83,11 +85,11 @@ function leaves(marks: Mark[]): Leaf {
       const tone = del ? (glow ? `text-fail line-through decoration-1 ${glow}` : del.quiet ? "text-fail line-through decoration-1" : "bg-fail-soft text-fail line-through")
         : sel ? "rounded-sm bg-branch/30 text-ink"
         : glow ? glow
-        : anchor?.quiet ? "cursor-pointer rounded-[1px] border-b border-ink-3 bg-[color-mix(in_srgb,var(--ink)_9%,transparent)]"
+        : anchor?.quiet ? `cursor-pointer rounded-[1px] border-b ${hovered ? "border-ink-2" : "border-ink-3"} bg-[color-mix(in_srgb,var(--ink)_9%,transparent)]`
         : anchor ? "cursor-pointer rounded-[1px] border-b-[1.5px] border-sap bg-sap-soft" : undefined;
       const Tag = del ? "del" : "span";
       insert(o);
-      out.push(<Tag key={`${key}.${from}`} data-o={o} data-thread={active?.thread} data-threads={threads.length ? threads.join(" ") : undefined} data-lit={lit ? true : undefined} data-sel={sel || undefined} className={tone}>{text.slice(from, to)}</Tag>);
+      out.push(<Tag key={`${key}.${from}`} data-o={o} data-thread={active?.thread} data-threads={threads.length ? threads.join(" ") : undefined} data-lit={lit ? true : undefined} data-hovered={hovered ? true : undefined} data-sel={sel || undefined} className={tone}>{text.slice(from, to)}</Tag>);
       insert(at[to - 1] + 1);
       from = to;
     }

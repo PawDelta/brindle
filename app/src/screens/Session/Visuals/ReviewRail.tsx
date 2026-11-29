@@ -205,7 +205,7 @@ export function PlanBar({ plan, folded, panel, barRef, children }: {
 }) {
   return (
     <div ref={barRef} data-testid="plan-bar" data-folded={folded}
-      className={`relative flex min-w-0 shrink-0 flex-col border-t border-line bg-canvas-2 font-sans ${folded ? "" : "col-start-2 row-start-2"}`}>
+      className={`relative flex min-w-0 shrink-0 flex-col bg-canvas-2 font-sans shadow-[inset_0_1px_var(--line)] ${folded ? "" : "col-start-2 row-start-2"}`}>
       {panel && (
         <div role="dialog" aria-label="Request changes" data-testid="request-changes-panel"
           className="absolute bottom-[calc(100%+8px)] right-5 z-30 w-[340px] max-w-[calc(100%-40px)] rounded-md border border-line-strong bg-canvas p-3.5 text-[12.5px] text-ink-2 shadow-lg">
