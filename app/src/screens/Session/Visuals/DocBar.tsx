@@ -2,8 +2,9 @@
    or "Version 2" while a version is frozen), then who else is in the doc, the Markdown switch, the
    mode, Share and the doc's own actions. Share opens over the doc instead of pushing it down. */
 
-import { useEffect, useRef, type ReactNode } from "react";
-import { button } from "../../../components/ui";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { button, quiet } from "../../../components/ui";
+import { Menu } from "./PlanDesignDoc";
 import type { Mode } from "./PlanReader";
 
 export function MarkdownButton({ pressed, onToggle }: { pressed: boolean; onToggle(): void }) {
@@ -49,9 +50,85 @@ export function Popover({ label, open, onOpenChange, children, testid }: { label
   );
 }
 
-export function ReaderBar({ lead, version, badges, presence, markdown, queue, modes, share, actions }: {
-  /* Back and the title. */
+type ReaderSection = { id: string; title: string };
+
+function SectionMenu({ title, sections, onJump, scrollPane }: {
+  title: string;
+  sections: readonly ReaderSection[];
+  onJump(id: string): void;
+  scrollPane?: RefObject<HTMLElement | null>;
+}) {
+  const [open, setOpen] = useState(false);
+  const [current, setCurrent] = useState<string | null>(null);
+  useLayoutEffect(() => {
+    const pane = scrollPane?.current;
+    if (!pane) return;
+    const ids = new Map(sections.map(({ id }) => [`plan-${id}`, id]));
+    const read = () => {
+      const top = pane.getBoundingClientRect().top;
+      let visible: string | null = null;
+      let last: string | null = null;
+      for (const element of pane.querySelectorAll("[id^='plan-']")) {
+        const id = ids.get(element.id);
+        if (id === undefined) continue;
+        last = id;
+        if (element.getBoundingClientRect().top - top < 140) visible = id;
+      }
+      // A short final section might never reach the top of the pane.
+      const atEnd = pane.scrollTop > 0 && pane.scrollHeight - pane.scrollTop - pane.clientHeight < 2;
+      setCurrent(atEnd ? last : visible);
+    };
+    read();
+    pane.addEventListener("scroll", read);
+    return () => pane.removeEventListener("scroll", read);
+  }, [scrollPane, sections]);
+
+  const jump = useCallback((id: string) => {
+    setCurrent(id);
+    setOpen(false);
+    onJump(id);
+  }, [onJump]);
+  useEffect(() => {
+    const step = (event: KeyboardEvent) => {
+      if (event.key !== "[" && event.key !== "]") return;
+      if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+      const target = event.target;
+      if (target instanceof Element && target.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])")) return;
+      const index = sections.findIndex(({ id }) => id === current);
+      const next = sections[index + (event.key === "]" ? 1 : -1)];
+      if (!next) return;
+      event.preventDefault();
+      jump(next.id);
+    };
+    window.addEventListener("keydown", step);
+    return () => window.removeEventListener("keydown", step);
+  }, [current, jump, sections]);
+
+  return (
+    <Menu label={<><span className="min-w-0 truncate">{title}</span><span aria-hidden className="font-normal text-ink-2">▾</span></>} title="Go to a section"
+      buttonClass={`${quiet} min-w-0 max-w-[46vw] !gap-1.5 !px-1.5 font-semibold !text-ink ${open ? "bg-surface-2" : ""}`}
+      place="down" panelClass="!right-auto left-0 w-[288px] max-w-[80vw] max-h-[60vh] overflow-auto !gap-px !p-1.5" open={open} onOpenChange={setOpen} testid="plan-sections-menu">
+      <nav aria-label="Sections" className="grid gap-px">
+        <div className="px-2 pb-1 pt-1 text-[11px] font-semibold uppercase leading-[1.45] tracking-[0.08em] text-ink-2">Sections</div>
+        {sections.map(({ id, title: sectionTitle }, index) => (
+          <button key={id} type="button" data-section={id} aria-current={current === id} onClick={() => jump(id)}
+            className="flex cursor-pointer items-baseline gap-2.5 rounded-md border-0 bg-transparent px-2 py-[5px] text-left text-[12.5px] leading-[1.4] text-ink-2 hover:bg-surface-2 hover:text-ink aria-[current=true]:bg-surface-2 aria-[current=true]:font-medium aria-[current=true]:text-ink">
+            <span className="w-2.5 flex-none font-mono text-[11px] font-normal text-ink-3">{index + 1}</span>
+            {sectionTitle}
+          </button>
+        ))}
+      </nav>
+    </Menu>
+  );
+}
+
+export function ReaderBar({ lead, title, sections, onJump, scrollPane, version, badges, presence, markdown, queue, modes, share, actions }: {
+  /* Back and any controls before the title. Existing callers can include their title here. */
   lead: ReactNode;
+  title?: string;
+  sections?: readonly ReaderSection[];
+  onJump?(id: string): void;
+  scrollPane?: RefObject<HTMLElement | null>;
   /* "rev 3" or "Version 2". */
   version?: ReactNode;
   badges?: ReactNode;
@@ -66,6 +143,9 @@ export function ReaderBar({ lead, version, badges, presence, markdown, queue, mo
     <header className="flex min-h-[45px] flex-wrap items-center gap-x-2 gap-y-1 border-b border-line px-s2 py-2">
       <div className="flex min-w-[min(230px,100%)] flex-1 items-center gap-2">
         {lead}
+        {title !== undefined && (sections?.length && onJump
+          ? <SectionMenu title={title} sections={sections} onJump={onJump} scrollPane={scrollPane} />
+          : <h2 title={title} className="min-w-0 truncate text-[13px] font-semibold">{title}</h2>)}
         {version}
         {badges}
       </div>
