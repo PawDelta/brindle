@@ -2377,6 +2377,63 @@ def test_phase_pr_lands_each_phase_at_its_passed_commit_mid_goal(db, phase_pr_fo
     assert forge.states() == [("api", "pushed"), ("db", "pushed"), ("docs", "refused")]
 
 
+@pytest.mark.parametrize("publication", [
+    "open",
+    pytest.param("push", marks=pytest.mark.variant("An open phase PR must also block an unverified push")),
+])
+def test_final_phase_pr_cannot_publish_with_a_regressed_milestone(db, phase_pr_forge, publication):
+    forge = phase_pr_forge
+    old = sh("git rev-parse HEAD", forge.sess)
+    sha = _commit(forge.sess, "final.py", "ready\n")
+    if publication == "push":
+        forge.remote["sess"] = old
+        db.conn.execute("INSERT INTO session_prs (root_id, branch, url, pushed_sha, opened_at) "
+                        "VALUES ('lead', 'sess', 'https://github.com/o/r/pull/1', ?, 1)", (old,))
+    for milestone in db.milestones("lead"):
+        db.record_check(milestone.id, True, "", sha)
+    db.conn.execute("INSERT INTO phase_prs (root_id, phase, sha) VALUES ('lead', 'ui', ?)", (sha,))
+
+    routes_actions.land_phase_prs(db)
+
+    assert forge.remote == ({"sess": old} if publication == "push" else {})
+    assert forge.states() == [("ui", "failed")]
+    assert all(m.state == "regressed" for m in db.milestones("lead"))
+
+
+def test_final_phase_verifies_the_pin_when_the_session_tip_has_moved(db, phase_pr_forge, monkeypatch):
+    from brindle import gates, git
+
+    forge = phase_pr_forge
+    old = git.head(forge.sess)
+    sha = _commit(forge.sess, "final.py", "ready\n")
+    for milestone in db.milestones("lead"):
+        db.record_check(milestone.id, True, "", old)
+    db.conn.execute("INSERT INTO phase_prs (root_id, phase, sha) VALUES ('lead', 'ui', ?)", (sha,))
+    tip = _commit(forge.sess, "next.py", "later work\n")
+    first = db.milestones("lead")[0]
+    db.record_check(first.id, False, "$ api\n(exit 1)", tip)
+    live = db.milestones("lead")
+    deferred = json.dumps([live[1].id])
+    db.set_mark("lead", autopilot.RECHECK_DEFERRED, deferred)
+    worktrees = git.list_worktrees(forge.sess)
+    checked = []
+
+    def run(db, ws, cmd, *a, **k):
+        checked.append(cmd)
+        return git.head(ws.path) == sha, ""
+
+    monkeypatch.setattr(gates, "run_checked", run)
+
+    routes_actions.land_phase_prs(db)
+
+    assert forge.remote == {"sess": sha}
+    assert git.head(forge.sess) == tip
+    assert git.list_worktrees(forge.sess) == worktrees
+    assert checked == [m.check_cmd for m in live]
+    assert db.milestones("lead") == live
+    assert db.mark("lead", autopilot.RECHECK_DEFERRED) == deferred
+
+
 @pytest.mark.parametrize("merged_by", ["brindle", "github"])
 def test_phase_pr_waits_out_a_merge_of_its_pr_then_opens_the_next(db, phase_pr_forge, merged_by):
     """The session's green PR merges (brindle's automatic merge earlier in the same sweep, or on

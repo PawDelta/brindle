@@ -287,7 +287,7 @@ def _quiet(db: DB, ws: Workspace, *, cached: bool = False) -> bool:
     current = db.get_workspace(ws.id)
     if current is None or current != ws or not current.base_branch:
         return False
-    roots = _supervisors(db, ws)
+    roots = supervisors(db, ws)
     if not roots or any(a.status in autopilot.BUSY for a in roots):
         return False
     if pipeline.ready_branches(db, ws.repo_root, ws.branch):
@@ -343,7 +343,7 @@ def drifting(db: DB, root_id: str) -> bool:
         " WHERE a.id = ? AND d.drifting = 1", (root_id,)).fetchone() is not None
 
 
-def _supervisors(db: DB, ws: Workspace) -> list[Agent]:
+def supervisors(db: DB, ws: Workspace) -> list[Agent]:
     """Live session owners, including supervisors in another attached repo."""
     roots = {a.id: a for a in db.list_agents(ws.id) if a.parent_id is None}
     for attached in db.session_repos():
@@ -357,7 +357,7 @@ def _supervisors(db: DB, ws: Workspace) -> list[Agent]:
 
 def _tell(db: DB, ws: Workspace, text: str) -> None:
     """Tell the session's newest supervisor, including an attached checkout's owner."""
-    roots = _supervisors(db, ws)
+    roots = supervisors(db, ws)
     if roots:
         try:
             agents.send_message(db, roots[-1].id, text)
@@ -424,7 +424,7 @@ def session_checkout(db: DB, ws: Workspace) -> Workspace | None:
         return None
     for w in db.find_workspaces(ws.repo_root):
         if (w.id != ws.id and w.branch == ws.base_branch
-                and any(a.parent_id is None for a in db.list_agents(w.id))):
+                and (any(a.parent_id is None for a in db.list_agents(w.id)) or supervisors(db, w))):
             return w
     return None
 
@@ -459,7 +459,13 @@ def sync(db: DB, ws: Workspace, *, checks: bool = True, idle: bool = False) -> O
         log.exception("brindle: couldn't sync %s with origin/%s", ws.branch, default)
         return None
     if out.state == "synced" and checks:
+        from brindle import autopilot
+
         start_checks(ws, out.old_sha)
+        try:
+            autopilot.recheck_after_merge(db, ws, out.old_sha, out.new_sha)
+        except Exception:
+            log.exception("couldn't schedule milestone rechecks after syncing %s", ws.branch)
     return out
 
 
@@ -563,7 +569,7 @@ def _queue_resolver(db: DB, ws: Workspace, d: Drift, files: list[str]) -> None:
     if db.conn.execute("SELECT 1 FROM session_sync_resolvers WHERE repo_root=? AND branch=?"
                        " AND upstream_sha=?", key).fetchone():
         return
-    roots = _supervisors(db, ws)
+    roots = supervisors(db, ws)
     if not roots:
         return
     owners = {a.id for a in roots}

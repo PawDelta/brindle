@@ -108,47 +108,49 @@ def commit(repo, msg="change"):
 @pytest.mark.variant("regression: milestone cache follows tree")
 def test_passed_milestone_is_not_rerun_while_head_is_unchanged(db, root, repo, monkeypatch):
     _, ws = root
+    cfg = RepoConfig(recheck="merge")
     with_goal(db)
     (repo / "api.txt").write_text("")
     commit(repo)
-    autopilot.check_milestones(db, "boss", ws, position=1)
+    autopilot.check_milestones(db, "boss", ws, position=1, cfg=cfg)
     m1 = db.milestones("boss")[0]
     assert m1.status == "passed" and m1.checked_sha
     ran = []
     real = autopilot.run_check
     monkeypatch.setattr(autopilot, "run_check",
                         lambda cmd, *a: ran.append(cmd) or real(cmd, *a))
-    autopilot.check_milestones(db, "boss", ws, position=2)
+    autopilot.check_milestones(db, "boss", ws, position=2, cfg=cfg)
     assert ran == ["test -f ui.txt"]   # milestone 1 passed at this very commit
     (repo / "ui.txt").write_text("")
     commit(repo)
     ran.clear()
-    autopilot.check_milestones(db, "boss", ws, position=2)
+    autopilot.check_milestones(db, "boss", ws, position=2, cfg=cfg)
     assert ran == ["test -f ui.txt", "test -f api.txt"]   # HEAD moved: recheck
     ran.clear()
     import subprocess
     subprocess.run("git commit -q --allow-empty -m same-tree", shell=True, cwd=repo, check=True)
-    autopilot.check_milestones(db, "boss", ws, position=2)
+    autopilot.check_milestones(db, "boss", ws, position=2, cfg=cfg)
     assert ran == []   # HEAD moved but the tree didn't: the passes are cached by tree
 
 
 @pytest.mark.variant("regression is not progress")
 def test_regression_is_not_progress(db, root, repo):
     _, ws = root
+    cfg = RepoConfig(recheck="merge")
     with_goal(db)
     (repo / "api.txt").write_text("")
     commit(repo)
-    autopilot.check_milestones(db, "boss", ws, position=1)
+    autopilot.check_milestones(db, "boss", ws, position=1, cfg=cfg)
     before = db.get_autopilot("boss").progress
     (repo / "api.txt").unlink()
     commit(repo, "break")
-    out = autopilot.check_milestones(db, "boss", ws, position=2)
+    out = autopilot.check_milestones(db, "boss", ws, position=2, cfg=cfg)
     assert "REGRESSED: milestone 1" in out
     assert db.get_autopilot("boss").progress == before
     # Flaky: it passes again. Newly passing is progress.
     (repo / "api.txt").write_text("")
     commit(repo, "fix")
-    autopilot.check_milestones(db, "boss", ws, position=1)
+    autopilot.check_milestones(db, "boss", ws, position=1, cfg=cfg)
     assert db.get_autopilot("boss").progress == before + 1
 
 

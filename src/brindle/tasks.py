@@ -1906,6 +1906,28 @@ def start_queued(db: DB, task: Task) -> Agent:
     return worker
 
 
+def worker_milestone(db: DB, worker_id: str, repo_root: str) -> str | None:
+    """The goal milestone a worker serves: the one claimed at its launch, else
+    the one its task was assigned to (a launch outside autopilot claims none)."""
+    return db.agent_milestone(worker_id) or next(
+        (m for t in db.list_tasks(repo_root) if t.agent_id == worker_id and (m := db.task_milestone(t.id))), None)
+
+
+def _finish_small_fix(db: DB, worker_id: str, ws: Workspace) -> None:
+    """A merged fast-path fix's row on the goal (``db.SMALL_FIX``) is done:
+    it has no check, so the merge is what finishes it."""
+    from brindle import autopilot
+    from brindle.db import SMALL_FIX
+
+    title = worker_milestone(db, worker_id, ws.repo_root)
+    if not title:
+        return
+    row = next((m for m in db.milestones(autopilot.root_of(db, worker_id))
+                if m.title == title and m.kind == SMALL_FIX), None)
+    if row and row.status != "passed":
+        db.record_check(row.id, True, f"merged {ws.branch}", None, state="passed")
+
+
 def on_merged(db: DB, ws: Workspace) -> None:
     """``ws``'s branch was just merged into its base: mark its own task
     'merged' (so dependents judge it correctly, and it stops counting as
@@ -1918,6 +1940,7 @@ def on_merged(db: DB, ws: Workspace) -> None:
         for t in db.list_tasks(ws.repo_root, state="started"):
             if t.agent_id == worker.id:
                 db.update_task(t.id, state="merged")
+        _finish_small_fix(db, worker.id, ws)
     for t in queued(db):
         worker_id = worker.id if worker else None
         caller_ws = db.get_workspace(t.caller_ws_id)

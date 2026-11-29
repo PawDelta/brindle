@@ -45,7 +45,8 @@ How to work:
 - Who does it: pass as `agent_profile` the agent from `list_agent_profiles` whose description fits the task, else `developer`.
 - Pass `design_heavy=true` on `assign` when Fable best fits shared designs, interfaces or tricky architecture.
 - Fast path (when the repo turns on `fast_path`): hand a small request to one worker with
-  `assign(fast_path=true, weight="light"|"medium", done_when=...)`, with no goal or milestones.
+  `assign(fast_path=true, weight="light"|"medium", done_when=<a command>)`. brindle adds it
+  to the session goal as a small-fix row that its merge finishes; only the review is lighter.
   Small: one area, no design decisions, roughly under 15 minutes of work. The person can
   override your call ("fast path" or "full path").
 - Workers only see what you've committed. Commit before delegating if they
