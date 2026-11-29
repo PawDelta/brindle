@@ -140,6 +140,47 @@ def test_a_person_reply_reaches_the_supervisor_in_its_thread(db, session, superv
     assert any(missed in line for line in plan_docs.pending(db, plans.get(db, pid))[0])
 
 
+def test_an_asked_reply_reaches_the_supervisor_once(db, session, monkeypatch):
+    """A reply that says @brindle is sent at once, after the response, or carried by a Send back:
+    whichever claims it first, never both."""
+    from brindle.pro import doc_questions
+
+    boss, _ = session
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = plans.propose(db, boss, PLAN)["id"]
+    thread = plan_docs.comment(db, pid, 1, {"kind": "section", "section": "lede"}, "A note between people.",
+                               author=plan_docs.TEAMMATE + "reviewer")
+
+    # The immediate send claims it after a Send back read it: that verdict is stale, not a second copy.
+    early = plan_docs.comment(db, pid, text="@brindle early?", parent=thread, question=True)
+    _, _, carried = plan_docs.pending(db, plans.get(db, pid))
+    assert early in carried
+    doc_questions.ask_plan(db, pid, thread, reply_id=early)
+    assert "@brindle early?" in messages(db)[-1]
+    with pytest.raises(ServiceError) as stale, db.tx() as c:
+        plan_docs.mark_sent(c, carried, 1)
+    assert stale.value.code == "stale"
+    assert early not in plan_docs.pending(db, plans.get(db, pid))[2]
+
+    # A send that fails gives it back to the next Send back.
+    def refused(*_args, **_kwargs):
+        raise RuntimeError("tmux went away")
+    failed = plan_docs.comment(db, pid, text="@brindle failed?", parent=thread, question=True)
+    with monkeypatch.context() as m:
+        m.setattr(agents, "send_message", refused)
+        with pytest.raises(RuntimeError):
+            doc_questions.ask_plan(db, pid, thread, reply_id=failed)
+    assert failed in plan_docs.pending(db, plans.get(db, pid))[2]
+
+    # A response that never went out sends nothing on its own: Send back carries it, and a late send
+    # finds it taken.
+    plans.decide(db, pid, 1, False, note="Please revise.", approval=PERSON_IN_APP)
+    assert any("@brindle failed?" in m for m in messages(db))
+    after = messages(db)
+    doc_questions.ask_plan(db, pid, thread, reply_id=failed)
+    assert messages(db) == after
+
+
 @pytest.mark.variant("regression: a revision must publish an event to the open plan reader; failed on base")
 def test_supervisor_revision_notifies_the_open_plan_reader(db, session):
     boss, _ = session

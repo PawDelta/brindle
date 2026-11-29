@@ -242,10 +242,21 @@ def ask_plan(db: DB, plan_id: str, thread_id: int, *, reply_id: int | None = Non
         plan_docs.comment(db, plan_id, text=why, parent=thread_id, author="system")
     else:
         item = plan_docs._thread(db, p, reply_id if reply_id is not None else thread_id)
-        agents.send_message(db, root.id, f"Your person asks on plan {plan_id}, thread #{thread_id}: {item['body']}\n"
-                            "Answer now with reply_plan_thread. This is not a change request or permission to build.")
-        if reply_id is not None:
-            plan_docs.delivered(db, plan_id, reply_id)
+        # A reply asked as a question is claimed first: a Send back that already carried it
+        # leaves nothing to send, and one that comes later leaves it out. A failed send gives it
+        # back to the next Send back. (A question thread is never part of a verdict.)
+        claimed = None
+        if reply_id is not None and item["question"]:
+            claimed = plan_docs.claim_question_reply(db, plan_id, reply_id)
+            if claimed is None:
+                return
+        try:
+            agents.send_message(db, root.id, f"Your person asks on plan {plan_id}, thread #{thread_id}: {item['body']}\n"
+                                "Answer now with reply_plan_thread. This is not a change request or permission to build.")
+        except BaseException:
+            if claimed is not None:
+                plan_docs.release_question_reply(db, plan_id, reply_id, claimed)
+            raise
     sync_soon(db, plan_id)
 
 

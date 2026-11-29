@@ -932,10 +932,9 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const feedback = threads.filter((t) => !t.question);
   const lastProposal = Math.max(0, ...proposals.map((r) => r.rev));
   const unsentThreads = feedback.filter((t) => t.author === "person" && t.status === "open" && !t.sent);
-  // A reply that asked brindle goes to it at once (the engine marks it sent once delivered). One
-  // the supervisor couldn't take (a note from brindle follows it) goes with Send back instead.
-  const unsentReplies = feedback.flatMap((t) => (t.replies ?? []).filter((r, i, all) => r.author === "person" && !r.sent
-    && (!r.question || all.slice(i + 1).some((later) => later.author === "system"))));
+  // A reply that asked brindle is sent once its immediate send claims it (the engine marks it
+  // sent then). Until then, or if that send never ran or failed, Send back carries it.
+  const unsentReplies = feedback.flatMap((t) => t.replies ?? []).filter((r) => r.author === "person" && !r.sent);
   const edits = revisions.filter((r) => r.author === "person" && r.rev > lastProposal);
   const changedPicks = plan.decisions.filter((d) => (drafted(d) ?? d.confirmed ?? d.mine) !== d.mine);
   const feedbackCount = unsentThreads.length + unsentReplies.length + edits.length + changedPicks.length;

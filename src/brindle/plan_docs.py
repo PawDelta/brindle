@@ -1046,8 +1046,9 @@ def pending(db: DB, p: dict) -> tuple[list[str], list[str], list[int]]:
     cur = revision(db, p["id"])
     message, record, ids = [], [], []
     rows = [dict(r) for r in db.conn.execute(
-        # A question thread is the supervisor's at once. A reply asked as a question is too, once
-        # delivered (sent_rev, set by delivered); one that never reached it goes with the verdict.
+        # A question thread is the supervisor's at once. A reply asked as a question is too once its
+        # immediate send claims it (claim_question_reply sets sent_rev); until then, or if that send
+        # never runs or fails, the verdict carries it.
         "SELECT * FROM plan_threads WHERE plan_id=? AND author!=? AND sent_rev IS NULL AND status='open'"
         " AND (question=0 OR parent_id IS NOT NULL) AND (parent_id IS NULL OR parent_id NOT IN"
         " (SELECT id FROM plan_threads WHERE question=1))"
@@ -1088,21 +1089,40 @@ def pending(db: DB, p: dict) -> tuple[list[str], list[str], list[int]]:
     return message, record, ids
 
 
-def delivered(db: DB, plan_id: str, reply_id: int) -> None:
-    """A reply asked as a question has reached the supervisor: the next verdict leaves it out."""
+def claim_question_reply(db: DB, plan_id: str, reply_id: int) -> int | None:
+    """Take a reply asked as a question (it said @brindle) for sending to the supervisor now.
+
+    Exactly one of the two ways it can reach the supervisor gets it: this immediate send, or a
+    verdict that carries it (pending, then mark_sent in the verdict's transaction). Each claims it
+    by setting sent_rev while it is still unset. Returns the rev it was claimed at (for
+    release_question_reply), or None: the verdict has it already."""
     p = _plan(db, plan_id)
     with db.tx() as c:
-        changed = c.execute("UPDATE plan_threads SET sent_rev=? WHERE id=? AND plan_id=? AND parent_id IS NOT NULL"
-                            " AND question=1 AND sent_rev IS NULL", (p["rev"], reply_id, plan_id)).rowcount
-    if changed:
-        _changed(db, p, p["rev"])
+        claimed = c.execute("UPDATE plan_threads SET sent_rev=? WHERE id=? AND plan_id=? AND parent_id IS NOT NULL"
+                            " AND question=1 AND sent_rev IS NULL", (p["rev"], reply_id, plan_id)).rowcount == 1
+    if not claimed:
+        return None
+    _changed(db, p, p["rev"])
+    return p["rev"]
+
+
+def release_question_reply(db: DB, plan_id: str, reply_id: int, rev: int) -> None:
+    """The immediate send claimed it and failed: the next verdict carries it instead."""
+    p = _plan(db, plan_id)
+    with db.tx() as c:
+        c.execute("UPDATE plan_threads SET sent_rev=NULL WHERE id=? AND plan_id=? AND question=1 AND sent_rev=?",
+                  (reply_id, plan_id, rev))
+    _changed(db, p, p["rev"])
 
 
 def mark_sent(c, ids: list[int], rev: int) -> None:
-    """In the verdict's transaction: these threads went to the supervisor with it."""
-    if ids:
-        c.execute(f"UPDATE plan_threads SET sent_rev=? WHERE id IN ({','.join('?' * len(ids))}) AND sent_rev IS NULL",
-                  (rev, *ids))
+    """In the verdict's transaction: these threads went to the supervisor with it. One claimed
+    since the verdict read them (a question reply sent on its own meanwhile) makes the verdict
+    stale: its message would hand that reply over a second time."""
+    if ids and c.execute(f"UPDATE plan_threads SET sent_rev=? WHERE id IN ({','.join('?' * len(ids))})"
+                         " AND sent_rev IS NULL", (rev, *ids)).rowcount != len(ids):
+        raise ServiceError("stale", "A question for your supervisor went out while this was being sent. "
+                           "Send it again.", 409)
 
 
 # -- what the app shows -----------------------------------------------------------------

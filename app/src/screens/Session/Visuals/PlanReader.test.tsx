@@ -312,6 +312,20 @@ it.each(["summary", "context"])("asks brindle with @ in a %s comment at once, wi
   expect(screen.getByTestId("thread-1").querySelector('[data-state="supervisor-replying"]')).toBeTruthy();
 });
 
+it("counts an @brindle reply whose own send never ran, so Send back carries it, and not once it was sent", async () => {
+  const asked = { id: 2, author: "person", text: "@brindle is this settled?", at: 2, question: true, sent: false };
+  let plan = doc(1, "Read this", { threads: [{ id: 1, rev: 1, author: "teammate:u-maya", at: 1, text: "A note.", kind: "comment",
+    status: "open", anchor: { kind: "section", section: "summary", state: "current" }, sent: true, replies: [asked] }] });
+  const store = createAppStore();
+  const client = { ...visuals, ...docWrites(() => plan), plan: async () => plan, decidePlan: async () => plan };
+  render(inTestStore(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />, store));
+  expect((await screen.findByTestId("footer-feedback")).dataset.count).toBe("1");
+  expect(screen.getByTestId<HTMLButtonElement>("plan-send-back").disabled).toBe(false);
+  plan = { ...plan, threads: [{ ...plan.threads![0], replies: [{ ...asked, sent: true }] }] };
+  await act(async () => store.dispatch({ type: "stream", message: { type: "event", id: 1, ts: 2, kind: "visual.plan_changed", root_id: "boss", repo_root: null, agent_id: null, workspace_id: null, task_id: null, payload: {} } }));
+  expect(screen.queryByTestId("footer-feedback")).toBeNull();
+});
+
 it("narrows @ to a person on the plan, and a comment naming them stays between people", async () => {
   const passage = "Workers run on your machine.";
   let plan = doc(1, passage, { gate: { state: "waiting", required: 1, signed: 0, waiting_on: ["u-maya"],
