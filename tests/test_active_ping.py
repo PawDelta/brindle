@@ -5,6 +5,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from datetime import date, timedelta
 from types import SimpleNamespace
 
@@ -16,6 +17,7 @@ from brindle import active_ping, cli, config, debuglog
 from brindle.daemon.app import build_app
 
 SEND_IN_BACKGROUND = active_ping.send_in_background     # the real dispatcher, before `ping` queues it
+WAIT = 5.0      # seconds a coordination step may take before the test fails there
 
 
 @pytest.fixture
@@ -218,17 +220,48 @@ def test_a_send_in_flight_holds_off_another_trigger(ping, monkeypatch):
 
     try:
         ping.app.post(route + "/send")
-        looking_up.wait()
+        assert looking_up.wait(WAIT), "the first send never reached its lookup"
         [first] = sends()
         ping.app.post(route + "/send")
         for thread in sends():
             if thread is not first:
-                thread.join()
+                thread.join(WAIT)
+                assert not thread.is_alive(), "the second trigger waited on the send in flight"
         assert lookups == [first]
     finally:
         release.set()
-    first.join()
+    first.join(WAIT)
+    assert not first.is_alive()
     assert len(ping.requests) == 1
+
+
+@pytest.mark.parametrize("meanwhile", ["sent", pytest.param("opted out", marks=pytest.mark.variant(
+    "an opt-out made after the first read still stops the lookup"))])
+def test_a_trigger_that_read_before_another_sent_rechecks_under_the_send(ping, monkeypatch, meanwhile):
+    """A helper reads that the day is due, then gets the send only after
+    another helper sent (or the person opted out): it stops before looking
+    up the account."""
+    route = "/v1/active-ping"
+    ping.app.post(route, json={"notice_seen": True})
+    lookups = []
+    monkeypatch.setattr(debuglog, "staff", lambda refresh=False: lookups.append(1) or False)
+    locked = active_ping._locked
+
+    @contextmanager
+    def late(path, **kwargs):
+        if path.name == "active-ping-send.json":    # between this trigger's first read and its send
+            if meanwhile == "sent":
+                state = config._read_json(active_ping._state_path())
+                config._replace_json(active_ping._state_path(),
+                                     {**state, "install": "0" * 32, "last_sent": ping.clock.day.isoformat()})
+            else:
+                active_ping.update(enabled=False)
+        with locked(path, **kwargs):
+            yield
+
+    monkeypatch.setattr(active_ping, "_locked", late)
+    active_ping.send_if_due()
+    assert (lookups, ping.requests) == ([], [])
 
 
 def test_the_cli_helper_keeps_the_launchers_isolation(tmp_path):

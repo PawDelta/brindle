@@ -155,6 +155,10 @@ def send_if_due() -> None:
 def _send_claimed(path: Path) -> None:
     from brindle import debuglog
 
+    # Read again now that this trigger holds the send: the first read may be
+    # from before another trigger sent, or before the person opted out.
+    if not enabled() or not _due(config._read_json(path), date.today().isoformat()):
+        return
     # The staff check can contact the account backend. Keep it off the
     # command path and outside the state lock. An unknown result can wait.
     if debuglog.staff() is not False:
