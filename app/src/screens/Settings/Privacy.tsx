@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import type { ActivePingStatus } from "../../api/activePing";
 import type { DaemonClient } from "../../api/client";
-import { PrivacyPolicyLink } from "../../components/PrivacyPolicyLink";
+import type { OpenUrl } from "../../api/open";
 import { button, card, h2 } from "../../components/ui";
+import { PrivacyPolicy } from "./PrivacyPolicy";
 
-export function Privacy({ client }: { client: DaemonClient }) {
+export function Privacy({ client, openUrl, policyOpenRequest }: { client: DaemonClient; openUrl?: OpenUrl; policyOpenRequest?: number }) {
   const [status, setStatus] = useState<ActivePingStatus | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -39,7 +40,7 @@ export function Privacy({ client }: { client: DaemonClient }) {
   }
 
   return (
-    <section aria-labelledby="privacy-title" className="flex flex-col gap-s1">
+    <section id="privacy" aria-labelledby="privacy-title" className="flex flex-col gap-s1">
       <h2 id="privacy-title" className={h2}>Privacy</h2>
       {status && (
         <div className={`${card} flex flex-col gap-s1 px-s2 py-s2`}>
@@ -53,11 +54,11 @@ export function Privacy({ client }: { client: DaemonClient }) {
               {status.enabled ? "On" : "Off"}
             </button>
           </div>
-          <p className="text-sm"><PrivacyPolicyLink url={status.policy_url}>Privacy policy</PrivacyPolicyLink></p>
         </div>
       )}
       {!status && !error && <p className="text-sm text-ink-3">Loading…</p>}
       {error && <p role="alert" className="text-sm text-sap">{error}</p>}
+      <PrivacyPolicy key={policyOpenRequest ?? "default"} initiallyOpen={policyOpenRequest !== undefined} openUrl={openUrl} />
     </section>
   );
 }

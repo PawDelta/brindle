@@ -155,8 +155,8 @@ export interface SettingsScreenProps {
   /* Counts the app's navigations: a new value opens `tab` again, the screen already
      open on another (the sidebar's entry clicked again). */
   visit?: number;
-  /* The section to scroll to on opening, on its own tab: "providers" from the sidebar's problem line, "permissions" or "storage" from the Inbox. */
-  section?: "providers" | "permissions" | "storage";
+  /* A section opened from the sidebar, Inbox, or privacy notice. */
+  section?: "providers" | "permissions" | "storage" | "privacy";
   /* A new value asks to open `tab` and scroll to `section` again, the page already open. */
   ask?: number;
   /* A permission rule to open in its editor (the Inbox's "Open the deny rule"). */
@@ -1663,7 +1663,7 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
         <Storage client={client} />
       </Pane>
       <Pane id="privacy" {...panes}>
-        <Privacy client={client} />
+        <Privacy client={client} openUrl={openUrl} policyOpenRequest={section === "privacy" ? visit ?? 0 : undefined} />
       </Pane>
 
       <Pane id="about" {...panes}>

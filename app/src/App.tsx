@@ -432,7 +432,7 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
             </div>
           )}
           <AppUpdateBanner openUrl={openUrl} />
-          {client && <PrivacyNotice client={client} />}
+          {client && <PrivacyNotice client={client} onOpenPolicy={() => navigate({ screen: "settings", section: "privacy" })} />}
           {/* The banner's upgrade follows the engine's terminal stream, which a page with no engine doesn't have.
               While the engine is away after having answered, the overlay speaks for it instead (no raw error strip). */}
           {away ? null : client ? <Banner status={bannerStatus(engine, connection)} connection={connection} onRetry={check} client={client} store={store} /> : <EngineBanner status={bannerStatus(engine, connection)} connection={connection} onRetry={check} />}
