@@ -711,6 +711,7 @@ export interface InboxItemDTO {
   thread_id?: number | null;
   url?: string | null;
   visual_id?: string | null;
+  visual_kind?: ("plan" | "visual") | null;
   workspace_id?: string | null;
 }
 /**

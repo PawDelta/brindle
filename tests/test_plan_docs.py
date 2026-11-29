@@ -12,6 +12,7 @@ from starlette.testclient import TestClient
 from brindle import agents, bus, mcp_server, plans, spawn, visual_offers
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.daemon.app import build_app
+from brindle.service import inbox
 from brindle.service.errors import ServiceError
 from test_plans import AUTH, DECISIONS, PLAN, TOKEN, messages, session, work  # noqa: F401 - fixture
 
@@ -95,6 +96,9 @@ def test_supervisor_revision_notifies_the_open_plan_reader(db, session):
 
     events = bus.tail(db, cursor, kinds=("visual.plan_changed",), root_id="boss")
     assert [(event["payload"]["visual"], event["payload"]["rev"]) for event in events] == [(pid, 2)]
+    assert [(item.kind, item.visual_kind) for item in inbox.items(db, None) if item.visual_id == pid] == [
+        ("visual", "plan"),
+    ]
 
 
 def test_the_person_reviews_a_design_doc_through_the_routes(db, session, tmp_path):
