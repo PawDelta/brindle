@@ -555,8 +555,8 @@ def _review_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
     """Cards for shared design docs, derived from the stored review state so
     they clear on their own once acted on: "review_requested" while the
     Library's queue asks this account (pro/review_queue);
-    "changes_requested" / "signed_off" for the author, until the plan is
-    revised or approved. Each opens the doc (``doc`` = the Library's id)."""
+    "changes_requested" / "signed_off" for the author while the plan is
+    open for review. Each opens the doc (``doc`` = the Library's id)."""
     from brindle import plans
 
     me = _my_sub()
@@ -580,7 +580,8 @@ def _review_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
                 "workspace_id": ws.id if ws else None, "root_id": root.id if root else None}
         links[r["doc_id"]] = {**link, "title": plans._title(p["markdown"])}
         decision_counts[r["doc_id"]] = len(p["decisions"])
-        if r["owner"] == me:
+        # A redirected plan's gate reports changes while the supervisor revises it.
+        if r["owner"] == me and p["state"] == "open":
             found = plans.gate(db, p)
             state = found and found["state"]
             if state == plans.CHANGES:
