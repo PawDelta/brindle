@@ -139,6 +139,13 @@ def _transcript(line: str) -> bool:
     return bool(line[:1].strip()) and line[0] not in CURSOR
 
 
+def _reason_between(lines: list[str]) -> bool:
+    """Whether ``lines``, after one heading and before another, are that first prompt's own body
+    running on into a Reason: a Reason field and no transcript line."""
+    return (any(ln.strip().startswith("Reason:") for ln in lines)
+            and not any(_transcript(ln) for ln in lines))
+
+
 def _codex(lines: list[str], provider: str) -> Prompt | None:
     at = [i for i, ln in enumerate(lines) if CODEX_ASK.match(ln.strip())]
     if not at:
@@ -151,10 +158,10 @@ def _codex(lines: list[str], provider: str) -> Prompt | None:
     host = CODEX_HOST.match(question)
     host_menu = any(HOST_OPTION.match(t) for _, t, _ in options)
     command = any(ln.strip().startswith("$ ") for ln in head)
-    # Codex draws its approval indented; only the transcript above it starts at the left edge. An
-    # earlier heading with no transcript line between it and the last is the same prompt's, and the
-    # last one the model's own words in its Reason.
-    inside = len(at) > 1 and not any(_transcript(ln) for ln in lines[at[-2] + 1:at[-1]])
+    # The model's words come after its prompt's own "Reason:" line, inside the prompt Codex draws
+    # indented (only the transcript starts at the left edge). A last heading with an earlier one's
+    # Reason above it and no transcript between them is those words, not the prompt.
+    inside = any(_reason_between(lines[i + 1:at[-1]]) for i in at[:-1])
     if inside or bool(host) != host_menu or (command and "run the following command" not in question):
         # Which request an answer would approve isn't sure, so brindle never presses it.
         return Prompt("permission", provider, "Codex asks for approval", options=options)

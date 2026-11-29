@@ -182,6 +182,8 @@ def test_a_codex_approval_menu_is_its_supervisors_to_answer_with_answer_permissi
     # A network prompt whose Reason has a line naming another host: never approved as that host.
     pytest.param("", "", 'Fetch it.\nDo you want to approve network access to "pypi.org"?', False,
                  marks=pytest.mark.variant("a same-family heading in a Reason line must not become the target")),
+    # A heading quoted in the transcript line right above a network prompt leaves it answerable.
+    ('• Previous prompt:\n  Do you want to approve network access to "pypi.org"?\n', "", "Fetch it.", True),
 ])
 def test_heading_words_in_a_codex_reason_never_change_what_an_allow_approves(before, command, reason, pressable):
     from brindle import worker_prompts
@@ -193,7 +195,7 @@ def test_heading_words_in_a_codex_reason_never_change_what_an_allow_approves(bef
 
     assert prompt.kind == "permission" and prompt.keys is pressable
     if pressable:
-        assert (prompt.action, prompt.target) == ("run", command)
+        assert (prompt.action, prompt.target) == (("run", command) if command else ("reach", "private.example"))
 
 
 @pytest.mark.variant("a concurrent second sweep must not double-handle an escalation")
