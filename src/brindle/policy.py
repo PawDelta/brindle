@@ -265,7 +265,7 @@ def worker_agents(db: DB, repo_root: str) -> list[Agent]:
     return [a for a in every
             if roots.get(a.workspace_id) == repo_root and a.parent_id
             and a.mode in agents.REPORTING_MODES and a.mode != "review"
-            and a.status not in ("paused", "done") and a.dismissed_at is None]
+            and agents.counts_as_load(db, a, active_only=False)]
 
 
 def running_workers(db: DB, repo_root: str) -> int:

@@ -57,7 +57,7 @@ def running(db: DB) -> dict[str, int]:
 
     with db.snapshot():
         workers = [a for a in db.list_agents()
-                   if a.mode in WORKER_MODES and a.status in ("starting", "processing")]
+                   if a.mode in WORKER_MODES and agents.counts_as_load(db, a)]
         claims = [t for t in db.list_tasks(state="starting") if not t.agent_id]
     counts: dict[str, int] = {}
     for agent_id in [a.id for a in workers if agents.runs_process(a)] + [t.caller_id for t in claims]:

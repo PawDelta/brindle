@@ -207,6 +207,39 @@ def test_outside_wait_holds_nudges_until_job_ends(db, root, monkeypatch, conditi
     assert "job you were waiting on has ended" not in autopilot.on_stop(db, agent, {})["reason"]
 
 
+def test_declared_worker_wait_ends_and_wakes_worker(db, root, monkeypatch):
+    from brindle import inbox, mcp_server, procs, wake
+
+    boss, ws = root
+    with_goal(db)
+    worker = add_agent(db, ws, "w1", mode="assign", parent=boss.id, status="processing")
+    monkeypatch.setenv("BRINDLE_AGENT_ID", worker.id)
+    monkeypatch.setattr(agents, "is_alive", lambda a, *args, **kw: True)
+    monkeypatch.setattr(wake, "enabled", lambda a: False)
+    monkeypatch.setattr(inbox, "usable", lambda a: True)
+    delivered = []
+    monkeypatch.setattr(agents, "_send_to_inbox", lambda db_, a, text, who: delivered.append((a.id, text)) or True)
+    live = [True]
+    monkeypatch.setattr(procs, "alive", lambda pid: live[0])
+
+    reply = mcp_server.wait_on(pid=4321, note="worker compile")
+    assert "worker compile" in reply and "4321" in reply
+    assert db.get_agent(worker.id).status == "waiting"
+    assert db.get_autopilot(boss.id).external_wait is None
+    assert agents.handle_hook(db, worker.id, "stop", {}) is None
+    assert db.get_agent(worker.id).status == "waiting"
+
+    assert autopilot.usage_sweep(db) == []
+    assert delivered == []
+
+    live[0] = False
+    ended = autopilot.usage_sweep(db)
+    assert len(ended) == 1 and "worker compile" in ended[0]
+    assert len(delivered) == 1 and delivered[0][0] == worker.id
+    assert "job you were waiting on has ended" in delivered[0][1]
+    assert db.get_agent_wait(worker.id) is None
+
+
 def test_outside_wait_sweep_wakes_idle_supervisor_once(db, root, monkeypatch):
     from brindle import identity_lock, inbox, launch_health, procs, tmux, wake
 

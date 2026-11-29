@@ -12,7 +12,7 @@ from functools import cached_property
 from sqlite3 import Row
 
 from brindle.chat import _QUEUE as chat_queue
-from brindle.db import DB, Agent, Autopilot, Review, SessionRepo, Workspace, _load
+from brindle.db import DB, Agent, AgentWait, Autopilot, Review, SessionRepo, Workspace, _load
 
 
 class ViewReads(DB):
@@ -151,6 +151,21 @@ class ViewReads(DB):
 
     def get_autopilot(self, root_id: str) -> Autopilot | None:
         return self._autopilots.get(root_id)
+
+    @cached_property
+    def _agent_waits(self) -> dict[str, AgentWait]:
+        return {w.agent_id: w for w in super().list_agent_waits()}
+
+    def get_agent_wait(self, agent_id: str) -> AgentWait | None:
+        if agent_id in self._agent_waits:
+            return self._agent_waits[agent_id]
+        ap = self.get_autopilot(agent_id)
+        if ap and ap.external_wait:
+            return super().get_agent_wait(agent_id)
+        return None
+
+    def list_agent_waits(self) -> list[AgentWait]:
+        return list(self._agent_waits.values())
 
     def prepare_autopilots(self, root_ids: set[str]) -> None:
         """Backfill legacy rows only for roots this rendering will look up."""
