@@ -2019,6 +2019,9 @@ def migration_incompatibility() -> str | None:
 _set_up: dict[str, int] = {}
 
 
+_BUSY_WAIT = 30.0     # seconds a statement waits for another connection's lock
+
+
 class _Connection(sqlite3.Connection):
     """A connection that closes itself, quietly, once nothing uses it. A DB
     is often just dropped (the daemon opens one per request). Python 3.13+
@@ -2044,7 +2047,7 @@ class DB:
 
             Path(p).parent.mkdir(parents=True, exist_ok=True)
         self.path = p
-        self.conn = sqlite3.connect(p, timeout=30, isolation_level=None, check_same_thread=False,
+        self.conn = sqlite3.connect(p, timeout=_BUSY_WAIT, isolation_level=None, check_same_thread=False,
                                     factory=_Connection)
         self.conn.row_factory = sqlite3.Row
         try:
