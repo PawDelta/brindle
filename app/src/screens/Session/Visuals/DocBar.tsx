@@ -2,7 +2,7 @@
    or "Version 2" while a version is frozen), then who else is in the doc, the Markdown switch, the
    mode, Share and the doc's own actions. Share opens over the doc instead of pushing it down. */
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { button, quiet } from "../../../components/ui";
 import { Menu } from "./PlanDesignDoc";
 import type { Mode } from "./PlanReader";
@@ -60,7 +60,7 @@ function SectionMenu({ title, sections, onJump, scrollPane }: {
 }) {
   const [open, setOpen] = useState(false);
   const [current, setCurrent] = useState<string | null>(null);
-  useLayoutEffect(() => {
+  useEffect(() => {
     const pane = scrollPane?.current;
     if (!pane) return;
     const ids = new Map(sections.map(({ id }) => [`plan-${id}`, id]));
@@ -105,20 +105,22 @@ function SectionMenu({ title, sections, onJump, scrollPane }: {
   }, [current, jump, sections]);
 
   return (
-    <Menu label={<><span className="min-w-0 truncate">{title}</span><span aria-hidden className="font-normal text-ink-2">▾</span></>} title="Go to a section"
-      buttonClass={`${quiet} min-w-0 max-w-[46vw] !gap-1.5 !px-1.5 font-semibold !text-ink ${open ? "bg-surface-2" : ""}`}
-      place="down" panelClass="!right-auto left-0 w-[288px] max-w-[80vw] max-h-[60vh] overflow-auto !gap-px !p-1.5" open={open} onOpenChange={setOpen} testid="plan-sections-menu">
-      <nav aria-label="Sections" className="grid gap-px">
-        <div className="px-2 pb-1 pt-1 text-[11px] font-semibold uppercase leading-[1.45] tracking-[0.08em] text-ink-2">Sections</div>
-        {sections.map(({ id, title: sectionTitle }, index) => (
-          <button key={id} type="button" data-section={id} aria-current={current === id} onClick={() => jump(id)}
-            className="flex cursor-pointer items-baseline gap-2.5 rounded-md border-0 bg-transparent px-2 py-[5px] text-left text-[12.5px] leading-[1.4] text-ink-2 hover:bg-surface-2 hover:text-ink aria-[current=true]:bg-surface-2 aria-[current=true]:font-medium aria-[current=true]:text-ink">
-            <span className="w-2.5 flex-none font-mono text-[11px] font-normal text-ink-3">{index + 1}</span>
-            {sectionTitle}
-          </button>
-        ))}
-      </nav>
-    </Menu>
+    <div className="min-w-0 max-w-[46vw]">
+      <Menu heading="h2" label={<><span className="min-w-0 truncate">{title}</span><span aria-hidden className="font-normal text-ink-2">▾</span></>} title="Go to a section"
+        buttonClass={`${quiet} max-w-full !gap-1.5 !px-1.5 font-semibold !text-ink ${open ? "bg-surface-2" : ""}`}
+        place="down" panelClass="!right-auto left-0 w-[288px] max-w-[80vw] max-h-[60vh] overflow-auto !gap-px !p-1.5" open={open} onOpenChange={setOpen} testid="plan-sections-menu">
+        <nav aria-label="Sections" className="grid gap-px">
+          <div className="px-2 pb-1 pt-1 text-[11px] font-semibold uppercase leading-[1.45] tracking-[0.08em] text-ink-2">Sections</div>
+          {sections.map(({ id, title: sectionTitle }, index) => (
+            <button key={id} type="button" data-section={id} aria-current={current === id} onClick={() => jump(id)}
+              className="flex cursor-pointer items-baseline gap-2.5 rounded-md border-0 bg-transparent px-2 py-[5px] text-left text-[12.5px] leading-[1.4] text-ink-2 hover:bg-surface-2 hover:text-ink aria-[current=true]:bg-surface-2 aria-[current=true]:font-medium aria-[current=true]:text-ink">
+              <span className="w-2.5 flex-none font-mono text-[11px] font-normal text-ink-3">{index + 1}</span>
+              {sectionTitle}
+            </button>
+          ))}
+        </nav>
+      </Menu>
+    </div>
   );
 }
 

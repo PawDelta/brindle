@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { createRef } from "react";
 import { afterEach, expect, it } from "vitest";
 import { ReaderBar } from "./DocBar";
 
@@ -11,25 +12,28 @@ const sections = [
 ];
 
 it("lists sections in order, marks the one in view, and closes on Escape or selection", () => {
-  const pane = document.createElement("div");
+  const pane = createRef<HTMLDivElement>();
   let offset = 200;
-  sections.forEach(({ id }, index) => {
-    const section = document.createElement("section");
-    section.id = `plan-${id}`;
-    section.getBoundingClientRect = () => new DOMRect(0, index * 200 - offset, 100, 200);
-    pane.append(section);
-  });
   const jumps: string[] = [];
-  render(<ReaderBar lead={null} title="A plan" sections={sections} scrollPane={{ current: pane }} onJump={(id) => jumps.push(id)} />);
+  render(<>
+    <ReaderBar lead={null} title="A plan" sections={sections} scrollPane={pane} onJump={(id) => jumps.push(id)} />
+    <div ref={pane}>
+      {sections.map(({ id }, index) => (
+        <section key={id} id={`plan-${id}`} ref={(node) => {
+          if (node) node.getBoundingClientRect = () => new DOMRect(0, index * 200 - offset, 100, 200);
+        }} />
+      ))}
+    </div>
+  </>);
 
-  const trigger = screen.getByRole("button", { expanded: false });
+  const trigger = within(screen.getByRole("heading", { level: 2 })).getByRole("button", { expanded: false });
   fireEvent.click(trigger);
   const menu = () => screen.getByTestId("plan-sections-menu");
   const rows = within(menu()).getAllByRole("button");
   expect(rows.map((row) => row.dataset.section)).toEqual(sections.map(({ id }) => id));
   expect(menu().querySelector('[aria-current="true"]')).toBe(rows[1]);
   offset = 0;
-  fireEvent.scroll(pane);
+  fireEvent.scroll(pane.current!);
   expect(menu().querySelector('[aria-current="true"]')).toBe(rows[0]);
 
   fireEvent.keyDown(trigger, { key: "Escape" });
