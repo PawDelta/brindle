@@ -1,7 +1,7 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { createRef } from "react";
-import { afterEach, expect, it } from "vitest";
-import { ReaderBar } from "./DocBar";
+import { afterEach, expect, it, vi } from "vitest";
+import { CommentsButton, ReaderBar } from "./DocBar";
 
 afterEach(cleanup);
 
@@ -10,6 +10,28 @@ const sections = [
   { id: "goals", title: "Goals" },
   { id: "rollout", title: "Rollout" },
 ];
+
+it("hides the comments tip after a pointer press and still shows it on keyboard focus", () => {
+  render(<CommentsButton count={1} requests={{ count: 0, from: "" }} hidden={false} onToggle={() => {}} />);
+  const trigger = screen.getByTestId("plan-comments-button");
+  const tip = screen.getByTestId("plan-comments-tip");
+  // jsdom doesn't track whether focus came from the keyboard or the pointer.
+  const focusVisible = vi.spyOn(trigger, "matches").mockReturnValue(false);
+  fireEvent.pointerOver(trigger);
+  expect.soft(tip.dataset.state).toBe("open");
+  fireEvent.pointerDown(trigger);
+  act(() => trigger.focus());
+  fireEvent.pointerUp(trigger);
+  fireEvent.click(trigger);
+  fireEvent.pointerOut(trigger);
+  expect(trigger).toBe(document.activeElement);
+  expect.soft(tip.dataset.state).toBe("closed");
+
+  act(() => trigger.blur());
+  focusVisible.mockReturnValue(true);
+  act(() => trigger.focus());
+  expect.soft(tip.dataset.state).toBe("open");
+});
 
 it("lists sections in order, marks the one in view, and closes on Escape or selection", () => {
   const pane = createRef<HTMLDivElement>();

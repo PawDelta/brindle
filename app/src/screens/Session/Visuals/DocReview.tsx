@@ -21,7 +21,7 @@ import { button, field, label, main, quiet } from "../../../components/ui";
 import { DocHistory, WorkItems, type HistoryEvent, type WorkItem } from "./DocHistory";
 import { Avatar, Tasks, personName } from "./PlanCards";
 import { WorkPanel, type Work } from "./WorkPanel";
-import { BrindleSeesReplies, MentionBox, MentionText, Mentions, brindleInThread, mentionsBrindle } from "./Mentions";
+import { BrindleAvatar, BrindleSeesReplies, MentionBox, MentionText, Mentions, brindleInThread, brindleSeesReplies, isBrindleAuthor } from "./Mentions";
 
 export type ReviewTab = "comments" | "decisions" | "history" | "tasks";
 
@@ -76,20 +76,20 @@ function Change({ before, after }: { before: string; after: string }) {
 }
 
 function Who({ who, supervisor = false, children }: { who: string; supervisor?: boolean; children?: ReactNode }) {
+  const name = supervisor ? "brindle" : personName(who);
   return (
-    <div className="flex min-w-0 items-center gap-1.5">
-      <Avatar who={supervisor ? "supervisor" : who} />
-      <b title={personName(who)} className="min-w-0 truncate font-medium text-ink">{supervisor ? (who === "person" ? "Your supervisor" : `${personName(who)}’s supervisor`) : personName(who)}{children}</b>
+    <div className="flex min-w-0 items-center gap-1.5" data-author={supervisor ? "brindle" : undefined}>
+      {supervisor ? <BrindleAvatar /> : <Avatar who={who} />}
+      <b title={name} className="min-w-0 truncate font-medium text-ink">{name}{children}</b>
     </div>
   );
 }
 
-/* `repliesReach`: a reply that names brindle is passed on at once (the author's own plan). */
+/* On the author's own plan the engine routes an explicit question or a reply where brindle has spoken. */
 export function isSupervisorReplying(t: PlanThreadDTO, plan: Pick<Plan, "state" | "rev" | "verdict">, repliesReach = false): boolean {
   if (t.status !== "open" || (plan.state !== "open" && plan.state !== "redirected")) return false;
   const reply = t.replies?.at(-1);
-  if (repliesReach && reply?.author === "person" && !reply.from_supervisor && mentionsBrindle(reply.text)) return true;
-  // The question is routed immediately; a reply that doesn't name brindle may go unanswered.
+  if (repliesReach && reply?.author === "person" && !isBrindleAuthor(reply) && (reply.question || brindleInThread(t))) return true;
   if (t.question) return t.author === "person" && !reply;
   const latest = reply ?? t;
   return plan.state === "redirected" && plan.verdict?.rev === plan.rev
@@ -100,7 +100,7 @@ export function SupervisorReplying() {
   return (
     <div className={onLine} role="status" data-state="supervisor-replying">
       <div className="flex min-w-0 items-center gap-1.5">
-        <Avatar who="supervisor" />
+        <BrindleAvatar />
         <b className="min-w-0 truncate font-medium text-ink">brindle<span className="font-normal text-ink-3"> is replying</span></b>
       </div>
       <span aria-hidden="true" className="flex shrink-0 gap-0.5">
@@ -135,7 +135,7 @@ export function Thread({ thread: t, where, busy, can, limits, actions, onShow, a
   const suggestion = t.kind === "suggestion";
   const canJudge = !limits;
   const canResolve = !limits || limits.resolve(t);
-  const seesReplies = useContext(Mentions).repliesReach && brindleInThread(t);
+  const seesReplies = useContext(Mentions).repliesReach && brindleSeesReplies(t);
   const send = async (e: FormEvent) => {
     e.preventDefault();
     if (!text.trim() || !(await actions.reply(t.id, text.trim()))) return;
@@ -156,7 +156,7 @@ export function Thread({ thread: t, where, busy, can, limits, actions, onShow, a
         <span className="flex-1" />
         <time className="whitespace-nowrap" dateTime={new Date(t.at * 1000).toISOString()} title={new Date(t.at * 1000).toLocaleString()}>{ago(t.at)}</time>
       </button>
-      <Who who={t.author_name ?? (t.author.startsWith("teammate:") ? "A teammate" : t.author)} />
+      <Who who={t.author_name ?? (t.author.startsWith("teammate:") ? "A teammate" : t.author)} supervisor={isBrindleAuthor(t)} />
       {suggestion && <NoteText id={t.id}><Change before={t.before ?? ""} after={t.after ?? ""} /></NoteText>}
       {t.text && <span className="whitespace-pre-wrap break-words"><NoteText id={t.id}><MentionText text={t.text} /></NoteText></span>}
       <NoteStatus id={t.id} />
@@ -169,7 +169,7 @@ export function Thread({ thread: t, where, busy, can, limits, actions, onShow, a
           {t.replies?.map((r) => (
             <div key={r.id} className="grid gap-1.5" data-from-supervisor={r.from_supervisor || undefined}>
               <div className="flex items-center gap-1.5">
-                <Who who={r.from_supervisor ? (t.author_name ?? t.author) : (r.author_name ?? (r.author.startsWith("teammate:") ? "A teammate" : r.author))} supervisor={r.from_supervisor} />
+                <Who who={r.author_name ?? (r.author.startsWith("teammate:") ? "A teammate" : r.author)} supervisor={isBrindleAuthor(r)} />
                 <span className="ml-auto text-[11.5px] text-ink-3">{ago(r.at)}</span>
               </div>
               <span className="whitespace-pre-wrap break-words"><NoteText id={r.id} parent={t.id}><MentionText text={r.text} /></NoteText></span>
