@@ -9,7 +9,7 @@ import json
 import pytest
 from starlette.testclient import TestClient
 
-from brindle import agents, bus, mcp_server, plans, spawn, visual_offers
+from brindle import agents, bus, mcp_server, plan_docs, plans, spawn, visual_offers
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.daemon.app import build_app
 from brindle.service import inbox
@@ -82,6 +82,44 @@ def test_a_question_on_a_live_supervisors_plan_is_delivered_to_it(db, session, t
     assert delivered and "was this supposed to render" in delivered[-1]
     thread = plans.to_dto(db, plans.get(db, pid))["threads"][0]
     assert thread["question"] and not thread["replies"]
+
+
+@pytest.mark.variant("a reply must reach the supervisor whether it started the thread or answered in it")
+@pytest.mark.parametrize("supervisor_started", [False, True], ids=["answer", "note"])
+def test_a_person_reply_reaches_the_supervisor_in_its_thread(db, session, supervisor_started):
+    boss, _ = session
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = plans.propose(db, boss, PLAN)["id"]
+    path = f"/v1/plans/{pid}/comments"
+    anchor = {"kind": "section", "section": "lede"}
+    people_thread = plan_docs.comment(db, pid, 1, anchor, "A note between people.",
+                                      author=plan_docs.TEAMMATE + "reviewer")
+    if supervisor_started:
+        supervisor_thread = plan_docs.comment(db, pid, 1, anchor, "A supervisor note.", author=plan_docs.SUPERVISOR)
+    else:
+        supervisor_thread = plan_docs.comment(db, pid, 1, anchor, "Which orgs?", question=True)
+        plans.reply(db, boss, pid, supervisor_thread, "All of them.")
+    before = messages(db)
+    pending = db.pending_count(boss.id)
+
+    with TestClient(build_app(TOKEN), headers=AUTH) as client:
+        plain = client.post(path, json={"parent": people_thread, "text": "I read the note."})
+        assert plain.status_code == 200
+        assert messages(db) == before
+
+        follow_up = "Does that include new orgs?"
+        reply = client.post(path, json={"parent": supervisor_thread, "text": follow_up})
+        assert reply.status_code == 200
+
+    assert db.pending_count(boss.id) == pending + 1
+    assert any(follow_up in prompt and f"#{supervisor_thread}" in prompt and "reply_plan_thread" in prompt
+               for prompt in messages(db)[len(before):])
+    plans.reply(db, boss, pid, supervisor_thread, "Yes, new orgs count.")
+    threads = plans.to_dto(db, plans.get(db, pid))["threads"]
+    thread = next(t for t in threads if t["id"] == supervisor_thread)
+    assert [(r["author"], r["text"]) for r in thread["replies"][-2:]] == [
+        (plan_docs.PERSON, follow_up), (plan_docs.SUPERVISOR, "Yes, new orgs count."),
+    ]
 
 
 @pytest.mark.variant("regression: a revision must publish an event to the open plan reader; failed on base")
