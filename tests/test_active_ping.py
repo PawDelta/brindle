@@ -243,7 +243,7 @@ def test_a_trigger_that_read_before_another_sent_rechecks_under_the_send(ping, m
     up the account."""
     route = "/v1/active-ping"
     ping.app.post(route, json={"notice_seen": True})
-    lookups = []
+    lookups, injected = [], []
     monkeypatch.setattr(debuglog, "staff", lambda refresh=False: lookups.append(1) or False)
     locked = active_ping._locked
 
@@ -256,11 +256,13 @@ def test_a_trigger_that_read_before_another_sent_rechecks_under_the_send(ping, m
                                      {**state, "install": "0" * 32, "last_sent": ping.clock.day.isoformat()})
             else:
                 active_ping.update(enabled=False)
+            injected.append(meanwhile)
         with locked(path, **kwargs):
             yield
 
     monkeypatch.setattr(active_ping, "_locked", late)
     active_ping.send_if_due()
+    assert injected == [meanwhile]      # the trigger did get past its first read
     assert (lookups, ping.requests) == ([], [])
 
 
