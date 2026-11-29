@@ -26,7 +26,7 @@
    live board; Send back sends the person's picks and threads back to the supervisor,
    who publishes a new revision. A write names the revision on screen: a newer one is a 409. */
 
-import { Suspense, lazy, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode, type TextareaHTMLAttributes } from "react";
+import { Suspense, lazy, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MouseEvent, type ReactNode, type TextareaHTMLAttributes } from "react";
 import { LoroDoc } from "loro-crdt";
 import { DaemonError, fromBase64, type DaemonClient, type DocRevisionComparison, type DocScope, type LibraryPerson, type LiveDocState, type Plan, type PlanAnchor, type PlanChange, type SharedDesign, type VisualDTO } from "../../../api/client";
 import { liveReviewGate } from "../../../api/liveReview";
@@ -40,7 +40,7 @@ import { CloudLoginStatus, useCloudLogin } from "../../Inbox/CloudSignIn";
 import type { ExportClient } from "../../Knowledge/ExportMenu";
 import type { PlanDocClient, PlanShareLinkClient, PlanSharingClient, PlansClient, VisualsClient } from "./client";
 import { BackButton, KeepButton, message, useEscBack } from "./chrome";
-import { ReaderBar } from "./DocBar";
+import { CommentsButton, ReaderBar, useCommentsHidden } from "./DocBar";
 import { BAR, PlanBar, PlanLeft, ReviewRail, ReviewRevisions, useBarHeight, useRailWidth } from "./ReviewRail";
 import { Diagram } from "./DocDiagram";
 import { FormatBar, FormatProvider, textareaTarget, useFormatTarget } from "./DocFormat";
@@ -538,6 +538,13 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   // (solo, shared with reviewers, live, frozen for sign-off, or a teammate's). Only an older
   // free-form doc keeps the side column.
   const designDoc = onSpine(receivedPlan);
+  // The planning doc's comment margin, hidden by the toolbar's comments button (this person's choice).
+  const [commentsHidden, setCommentsHidden] = useCommentsHidden();
+  const marginHidden = designDoc && commentsHidden;
+  // Words clicked while the margin was hidden: held at the same height as the text re-wraps around it.
+  const holdAt = useRef<{ el: Element; top: number } | null>(null);
+  // A comment started while the margin was hidden: its draft is scrolled to once placed.
+  const [revealDraft, setRevealDraft] = useState(false);
   const railWidth = useRailWidth(designDoc ? 1040 : 900);
   const barHeight = useBarHeight();
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -794,6 +801,12 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     setPicked(figure?.dataset.diagram ? { ...at, kind: "diagram", section: figure.dataset.diagram } : null);
   };
   const begin = (next: Draft) => {
+    // A comment written on the page opens in the margin: a hidden margin comes back for it.
+    // The text re-wraps as it narrows, so the draft is brought into view once the margin has placed it.
+    if (marginHidden && !(next.kind === "comment" && next.rail)) {
+      setCommentsHidden(false);
+      setRevealDraft(true);
+    }
     setDrafting({ draft: next, source: sourceOf(anchorOf(next)), text: "", replacement: next.kind === "suggest" ? bodyOf(next.section) : null });
     setPicked(null);
     setTab("comments");
@@ -835,7 +848,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   // True once the draft is sent and cleared: false too when it was edited or cancelled while it
   // was being sent, which leaves the person's newer draft (or its absence) as it is.
   const sendDraft = async (text: string) => {
-    if (!draft || draftStale) return false;
+    // A past revision on screen takes no writes: the draft waits for the latest.
+    if (!draft || draftStale || historical) return false;
     if (draft.kind === "suggest" && draftChange && (draftChange.before || draftChange.after)) {
       if (!suggestionReady) return false;
       return (await write(() => source.suggest(plan.rev, { section: draft.section, ...draftChange }, text))) && clearDraft();
@@ -868,9 +882,22 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     const at = (e.target as HTMLElement).closest<HTMLElement>("[data-thread],[data-ref]");
     const thread = at?.dataset.thread ?? at?.dataset.ref;
     if (!thread || (collapsed && !designDoc)) return;
+    // Underlined words clicked while the margin is hidden bring it back, at their thread.
+    if (marginHidden && at) {
+      const pane = doc.current?.getBoundingClientRect().top ?? 0;
+      holdAt.current = { el: at, top: at.getBoundingClientRect().top - pane };
+      setCommentsHidden(false);
+    }
     setTab("comments");
     setFollowed({ thread });
   };
+  useLayoutEffect(() => {
+    const held = holdAt.current;
+    const pane = doc.current;
+    holdAt.current = null;
+    if (!held || !pane || !held.el.isConnected) return;
+    pane.scrollTop += held.el.getBoundingClientRect().top - pane.getBoundingClientRect().top - held.top;
+  }, [commentsHidden]);
   useEffect(() => {
     if (followed) show(document.querySelector(`[data-testid="thread-${followed.thread}"]`), "nearest");
   }, [followed]);
@@ -1244,8 +1271,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       </div>
       <div className="flex items-center gap-2">
         <button type="button" className={quiet} onClick={() => setDrafting(null)}>Discard all</button>
-        <button type="button" className={main} disabled={busy || draftStale || !suggestionReady}
-          onClick={() => doc.current?.ownerDocument.querySelector<HTMLFormElement>('[data-testid="thread-draft"]')?.requestSubmit()}>Send 1 suggestion</button>
+        <button type="button" className={main} disabled={busy || draftStale || !suggestionReady || !!historical}
+          onClick={() => void sendDraft((drafting?.text ?? "").trim())}>Send 1 suggestion</button>
       </div>
     </>
   );
@@ -1349,6 +1376,13 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       const previous = requestNotes.get(t.author);
       if (!previous || t.at > previous.at || (t.at === previous.at && t.id > previous.id)) requestNotes.set(t.author, t);
     }
+    // The comments button counts every unresolved thread in the margin, the person's unsent ones
+    // included, and names whoever asked for changes in one of them.
+    const requestAuthors = openThreads.filter((t) => requestNotes.get(t.author) === t).map((t) => t.author);
+    const commentsButton = !raw && (
+      <CommentsButton count={openThreads.length + pendingNotes.length} hidden={commentsHidden} onToggle={() => setCommentsHidden(!commentsHidden)}
+        requests={{ count: requestAuthors.length, from: names(requestAuthors.map(nameOf)) }} />
+    );
     // No note sits in the reading column: every one is in the page's margin, level with what it is on.
     const marginItems: MarginItem[] = raw ? [] : [
       ...pendingNotes.map((item) => {
@@ -1431,7 +1465,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
         {chrome && (
           // The Markdown view and a past revision have no section anchors to go to: the title is plain there.
           <ReaderBar lead={chrome.lead} title={chrome.title} sections={raw || historical ? undefined : parts.map((p) => p.section)} scrollPane={doc}
-            onJump={(id) => show(doc.current?.querySelector(quoted(`plan-${id}`)))} version={versionMenu} presence={presence} actions={toolbarActions} queue={<QueueCount items={plan.outbox} />}
+            onJump={(id) => show(doc.current?.querySelector(quoted(`plan-${id}`)))} version={versionMenu} presence={presence} actions={toolbarActions} queue={<QueueCount items={plan.outbox} />} comments={commentsButton}
             modes={{ current: mode, picker: <ModeMenu modes={chrome.modes} current={mode} allowed={(m) => (locked ? m === "viewing" : chrome.allowed(m))} onPick={chrome.onMode} markdown={{ pressed: raw, toggle: () => setRaw(!raw) }} /> }}
             share={!historical && shareMenu} />
         )}
@@ -1452,19 +1486,22 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
             {historical ? <DocHistoryComparison key={historical.comparison.revision.rev} comparison={historical.comparison} onClose={historical.close} /> : (
               // The page ends one bar's height above the bar, so its end reads as the end.
               // The text column and its margin of notes, which narrows with the text in a narrow window.
-              <article className="px-14 pb-12 pt-12 @max-[900px]:pl-12 @max-[900px]:pr-5 max-[900px]:pt-8" data-testid="plan-page"
+              // Paragraphs stop at 78ch (lines of up to 98 characters) beside the comments, 86ch (109)
+              // with them hidden; everything else uses the column.
+              <article className="px-14 pb-12 pt-12 @max-[900px]:pl-12 @max-[900px]:pr-5 max-[900px]:pt-8" data-testid="plan-page" data-comments={marginHidden ? "hidden" : "shown"}
                 style={barHeight.height ? { paddingBottom: barHeight.height } : undefined}>
                 <ThreadHover>
-                <div className="mx-auto flex max-w-[948px] gap-7 @max-[900px]:gap-6">
+                <div className={`mx-auto flex max-w-[948px] ${marginHidden ? "" : "gap-7 @max-[900px]:gap-6"}`}>
                 {/* A code block or table with no note beside it (data-wide, set by MarginNotes) runs across the gap and the margin. */}
-                <div ref={page} data-testid="plan-column" className="min-w-0 flex-1 font-serif text-[15.5px] leading-[1.68] text-ink-2 [&_[data-wide]]:mr-[calc(-1*var(--margin-run,0px))]">
+                <div ref={page} data-testid="plan-column" className={`min-w-0 flex-1 font-serif text-[15.5px] leading-[1.68] text-ink-2 ${marginHidden ? "" : "[&_[data-wide]]:mr-[calc(-1*var(--margin-run,0px))]"}`}
+                  style={{ "--measure": marginHidden ? "86ch" : "78ch" } as CSSProperties}>
                   <h1 data-plan-title className="m-0 min-w-0 [overflow-wrap:anywhere] font-serif text-[31px] font-semibold leading-[1.16] tracking-[-0.012em] text-ink [text-wrap:balance]">{plan.title}</h1>
                   {status}
                   {compactReview}
                   {raw ? <DocMarkdown plan={textPlan} state={markdownState} editorFor={(s, title) => live ? liveEditor(s, title, "source") : editing?.section === s ? editBox(title) : null} /> : <>
                   {plan.team_ended && <p className="m-0 mt-2 font-sans text-[12.5px] text-ink-2" data-testid="plan-team-ended">Your Team plan ended, so this is now a personal plan.</p>}
                   {textPlan.lede && (
-                    <div id="plan-lede" className="mt-[26px] grid gap-2.5 text-[18.5px] leading-[1.55] text-ink">
+                    <div id="plan-lede" className={`mt-[26px] grid gap-2.5 text-[18.5px] leading-[1.55] text-ink ${marginHidden ? "[--measure:none]" : ""}`}>
                       {mode === "editing" && editing?.section !== LEDE && <span className={`${aside} justify-self-end`}>{editControl(LEDE, "the overview")}</span>}
                       {textBody(LEDE, "the overview")}
                     </div>
@@ -1493,7 +1530,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
                   {cards("")}
                   </>}
                 </div>
-                <MarginNotes page={page} items={marginItems} className="w-[clamp(140px,26cqw,260px)] shrink-0 @max-[900px]:w-[clamp(140px,26cqw,208px)]" />
+                {/* Notes at most 248px, so the wider paragraphs fit beside them in a wide window. */}
+                {!marginHidden && <MarginNotes page={page} items={marginItems} reveal={revealDraft && draft ? "draft" : undefined} onRevealed={() => setRevealDraft(false)} className="w-[clamp(140px,26cqw,248px)] shrink-0 @max-[900px]:w-[clamp(140px,26cqw,208px)]" />}
                 </div>
                 </ThreadHover>
               </article>

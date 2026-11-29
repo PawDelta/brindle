@@ -549,7 +549,11 @@ const rectsOf = (el: Element) => {
    or pointed-at thread to its words, stepping down (or up) the gap where the note has moved away
    from them. A code block or table in the page with no note beside it runs on into this margin
    (data-wide, with the run in --margin-run on the page). */
-export function MarginNotes({ page, items, className = "" }: { page: RefObject<HTMLElement | null>; items: MarginItem[]; className?: string }) {
+export function MarginNotes({ page, items, reveal, onRevealed, className = "" }: {
+  page: RefObject<HTMLElement | null>; items: MarginItem[]; className?: string;
+  /* A note to bring into view once it is placed (a comment started while the margin was hidden). */
+  reveal?: string; onRevealed?(): void;
+}) {
   const box = useRef<HTMLDivElement>(null);
   const hovered = useContext(HoveredThread);
   const setHovered = useContext(SetHoveredThread);
@@ -606,6 +610,11 @@ export function MarginNotes({ page, items, className = "" }: { page: RefObject<H
       setLines((now) => (JSON.stringify(now) === JSON.stringify(drawn) ? now : drawn));
     };
     place();
+    // Placed on the render before this one: its top is where it reads now.
+    if (reveal && reveal in tops) {
+      column.querySelector<HTMLElement>(`[data-note=${JSON.stringify(reveal)}]`)?.scrollIntoView?.({ block: "nearest" });
+      onRevealed?.();
+    }
     if (typeof ResizeObserver === "undefined") return;
     const watch = new ResizeObserver(place);
     watch.observe(host);

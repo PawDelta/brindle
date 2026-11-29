@@ -1,6 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { EditorView } from "@codemirror/view";
 import { afterEach, expect, it, vi } from "vitest";
 import { DaemonError, type DocRevisionComparison, type Plan, type SharedDesign, type VisualDTO } from "../../../api/client";
+import { COMMENTS_HIDDEN_KEY } from "./DocBar";
 import { Annotated, MarginNote } from "./PlanDesignDoc";
 import { PlanReader } from "./PlanReader";
 import { SharedDesignReader } from "./SharedDesignReader";
@@ -412,6 +414,93 @@ it("marks the latest open plan-level note from a reviewer requesting changes", a
   const marker = (id: number) => screen.getByTestId(`thread-${id}`).dataset.request;
   expect(marker(2)).toBe("true");
   for (const id of [1, 3, 4]) expect(marker(id)).toBeUndefined();
+
+  // The toolbar's comments button counts every unresolved thread and marks the change request.
+  const comments = screen.getByTestId("plan-comments-button");
+  expect(comments.dataset.count).toBe("4");
+  expect(comments.dataset.request).toBe("true");
+});
+
+it("the comments button hides the margin and widens the text, remembered across reopening, until underlined words bring it back", async () => {
+  localStorage.removeItem(COMMENTS_HIDDEN_KEY);
+  try {
+    const plan = spine({ threads: [...spine().threads!, { ...spine().threads![0], id: 5, status: "resolved" }] });
+    await openSpine(plan);
+    const button = () => screen.getByTestId("plan-comments-button");
+    const page = () => screen.getByTestId("plan-page");
+    const measure = () => screen.getByTestId("plan-column").style.getPropertyValue("--measure");
+    // Resolved threads don't count, and no reviewer asked for changes.
+    expect(button().dataset.count).toBe("4");
+    expect(button().dataset.request).toBeUndefined();
+    expect(page().dataset.comments).toBe("shown");
+    const shownMeasure = measure();
+
+    fireEvent.click(button());
+    expect(page().dataset.comments).toBe("hidden");
+    expect(screen.queryByTestId("plan-margin")).toBeNull();
+    expect(parseFloat(measure())).toBeGreaterThan(parseFloat(shownMeasure));
+
+    // Reopened, the doc keeps the person's choice.
+    cleanup();
+    const doc = await openSpine(plan);
+    expect(page().dataset.comments).toBe("hidden");
+    expect(screen.queryByTestId("plan-margin")).toBeNull();
+
+    // Clicking commented words brings the margin back, at their thread.
+    const words = () => doc.querySelector<HTMLElement>('[data-threads~="2"]')!;
+    fireEvent.click(words());
+    expect(page().dataset.comments).toBe("shown");
+    expect(within(screen.getByTestId("plan-margin")).getByTestId("thread-2")).toBeTruthy();
+    expect(words().dataset.lit).toBe("true");
+  } finally {
+    localStorage.removeItem(COMMENTS_HIDDEN_KEY);
+  }
+});
+
+it("with comments hidden, a comment started from a highlight is scrolled to, and a typed suggestion still sends", async () => {
+  localStorage.setItem(COMMENTS_HIDDEN_KEY, "1");
+  const scrolled: Element[] = [];
+  // jsdom has no scrollIntoView: the reader calls it where the browser has it.
+  Object.defineProperty(Element.prototype, "scrollIntoView", { configurable: true, value(this: Element) { scrolled.push(this); } });
+  try {
+    const sent: unknown[] = [];
+    const plan = spine({ threads: [] });
+    const client: PlansClient & PlanDocClient & VisualsClient = { ...visuals, ...writes(plan), plan: async () => plan, decidePlan: async () => plan,
+      suggestPlan: async (_id, rev, change, text) => { sent.push([rev, change, text]); return plan; } };
+    render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+    await screen.findByTestId("plan-left");
+    const doc = screen.getByTestId("plan-doc");
+    const highlight = () => {
+      const words = doc.querySelector("#plan-context [data-o]")!.firstChild!;
+      const range = document.createRange();
+      range.setStart(words, 0);
+      range.setEnd(words, 5);
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+      fireEvent.mouseUp(doc);
+    };
+
+    highlight();
+    fireEvent.click(within(screen.getByRole("toolbar", { name: "For the highlighted text" })).getByRole("button", { name: "Comment" }));
+    expect(screen.getByTestId("plan-page").dataset.comments).toBe("shown");
+    const note = screen.getByTestId("plan-margin").querySelector("[data-note=draft]")!;
+    expect(scrolled).toContain(note);
+    fireEvent.click(within(screen.getByTestId("thread-draft")).getByRole("button", { name: "Cancel" }));
+
+    // A suggestion typed on the page, then the comments hidden: the bar's Send still sends it.
+    highlight();
+    fireEvent.click(within(screen.getByRole("toolbar", { name: "For the highlighted text" })).getByRole("button", { name: "Suggest edit" }));
+    const box = await screen.findByLabelText("Suggestion to Context");
+    const editor = EditorView.findFromDOM(box.closest<HTMLElement>(".cm-editor")!)!;
+    await act(async () => editor.dispatch(editor.state.replaceSelection("Admins")));
+    fireEvent.click(screen.getByTestId("plan-comments-button"));
+    expect(screen.getByTestId("plan-page").dataset.comments).toBe("hidden");
+    await act(async () => fireEvent.click(within(screen.getByTestId("plan-verdict")).getByRole("button", { name: "Send 1 suggestion" })));
+    expect(sent).toEqual([[1, { section: "context", start: 0, before: "Team", after: "Admin" }, ""]]);
+  } finally {
+    delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    localStorage.removeItem(COMMENTS_HIDDEN_KEY);
+  }
 });
 
 it("a reviewer's comment on the overview's words opens in the margin at those words", async () => {
@@ -489,6 +578,43 @@ it("keeps a past revision on the page once the history menu closes, with Approve
   fireEvent.click(within(shown).getByRole("button", { name: "Back to the latest" }));
   expect(within(pane).queryByRole("region", { name: "Revision comparison" })).toBeNull();
   expect((screen.getByTestId("plan-build") as HTMLButtonElement).disabled).toBe(false);
+});
+
+it("a suggestion typed before opening a past revision isn't sent from that revision's view", async () => {
+  const plan = spine({ decisions: [], threads: [], rev: 2 });
+  const sent: unknown[] = [];
+  const comparison: DocRevisionComparison = { revision: { ...plan, rev: 1 }, previous: { ...plan, rev: 1 }, changes: [] };
+  const client = {
+    ...visuals, ...writes(plan), plan: async () => plan, decidePlan: async () => plan,
+    suggestPlan: async (_id: string, rev: number, change: unknown, text: string) => { sent.push([rev, change, text]); return plan; },
+    planHistory: async () => ({ events: [{ id: "r1", kind: "revision" as const, actor: "supervisor", at: 1, rev: 1, version: null }] }),
+    planRevisionChanges: async () => comparison,
+  };
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  await screen.findByTestId("plan-design-doc");
+  const doc = screen.getByTestId("plan-doc");
+  const words = doc.querySelector("#plan-context [data-o]")!.firstChild!;
+  const range = document.createRange();
+  range.setStart(words, 0);
+  range.setEnd(words, 5);
+  window.getSelection()!.removeAllRanges();
+  window.getSelection()!.addRange(range);
+  fireEvent.mouseUp(doc);
+  fireEvent.click(within(screen.getByRole("toolbar", { name: "For the highlighted text" })).getByRole("button", { name: "Suggest edit" }));
+  const box = await screen.findByLabelText("Suggestion to Context");
+  const editor = EditorView.findFromDOM(box.closest<HTMLElement>(".cm-editor")!)!;
+  await act(async () => editor.dispatch(editor.state.replaceSelection("Admins")));
+
+  fireEvent.click(screen.getByTestId("plan-rev").closest("button")!);
+  await act(async () => {});
+  await act(async () => fireEvent.click(within(screen.getByTestId("doc-history")).getByRole("button")));
+  expect(within(doc).getByRole("region", { name: "Revision comparison" })).toBeTruthy();
+  const send = within(screen.getByTestId("plan-verdict")).getByRole<HTMLButtonElement>("button", { name: "Send 1 suggestion" });
+  expect(send.disabled).toBe(true);
+  await act(async () => fireEvent.click(send));
+  expect(sent).toEqual([]);
+  // The draft is kept for this plan: discarded so it doesn't carry into the next doc opened.
+  fireEvent.click(within(screen.getByTestId("plan-verdict")).getByRole("button", { name: "Discard all" }));
 });
 
 it("keeps a thread and its reply beneath the paragraph it discusses", () => {

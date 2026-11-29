@@ -17,6 +17,53 @@ export function MarkdownButton({ pressed, onToggle }: { pressed: boolean; onTogg
   );
 }
 
+/* Whether the planning doc's comment margin is hidden: this person's choice, kept on this device
+   across plans and restarts. */
+export const COMMENTS_HIDDEN_KEY = "brindle.plan.commentsHidden";
+export function useCommentsHidden(): [boolean, (hidden: boolean) => void] {
+  const [hidden, setHidden] = useState(() => {
+    try {
+      return localStorage.getItem(COMMENTS_HIDDEN_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const set = useCallback((next: boolean) => {
+    setHidden(next);
+    try {
+      if (next) localStorage.setItem(COMMENTS_HIDDEN_KEY, "1");
+      else localStorage.removeItem(COMMENTS_HIDDEN_KEY);
+    } catch {
+      // Not kept on this device: it still applies until the reader closes.
+    }
+  }, []);
+  return [hidden, set];
+}
+
+/* The toolbar's comments button (design: comments-button): a bubble and the count of unresolved
+   threads the person can see, rust while one of them is a reviewer's change request. Pressing it
+   hides the margin or brings it back; the button looks the same either way, and its tip says which. */
+export function CommentsButton({ count, requests, hidden, onToggle }: { count: number; requests: { count: number; from: string }; hidden: boolean; onToggle(): void }) {
+  const request = requests.count > 0;
+  return (
+    <span className="group relative inline-flex">
+      <button type="button" className={`${quiet} !gap-[5px] !px-[7px]`} data-testid="plan-comments-button" data-count={count} data-request={request || undefined}
+        aria-pressed={!hidden} aria-label={`Comments, ${count} unresolved`} aria-describedby="plan-comments-tip" onClick={onToggle}>
+        <svg viewBox="0 0 16 16" aria-hidden className="size-[15px] flex-none fill-none stroke-current stroke-[1.4]" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M3 3h10a1.25 1.25 0 0 1 1.25 1.25v5.5A1.25 1.25 0 0 1 13 11H8.25L5 13.6V11H3a1.25 1.25 0 0 1-1.25-1.25v-5.5A1.25 1.25 0 0 1 3 3z" />
+        </svg>
+        {count > 0 && <span className={`min-w-2 text-center text-[12.5px] leading-none tabular-nums ${request ? "font-semibold text-sap" : "font-medium"}`}>{count}</span>}
+      </button>
+      <span role="tooltip" id="plan-comments-tip" data-testid="plan-comments-tip"
+        className="pointer-events-none absolute right-0 top-[calc(100%+6px)] z-30 hidden w-max max-w-[300px] gap-0.5 rounded-md border border-line-strong bg-canvas px-2.5 py-2 text-left text-[12px] leading-[1.4] text-ink-2 shadow-[0_12px_32px_-14px_rgba(0,0,0,.55)] group-hover:grid group-focus-within:grid">
+        <span className="text-ink">{count === 1 ? "1 unresolved comment" : `${count} unresolved comments`}</span>
+        {request && <span className="text-sap">{requests.count === 1 ? `1 is a change request from ${requests.from}` : `${requests.count} are change requests from ${requests.from}`}</span>}
+        <span>{hidden ? "Comments are hidden. Press to show them." : "Press to hide comments"}</span>
+      </span>
+    </span>
+  );
+}
+
 /* A toolbar button with its panel over the page under it. Escape or a click outside closes it. */
 export function Popover({ label, open, onOpenChange, children, testid }: { label: string; open: boolean; onOpenChange(open: boolean): void; children: ReactNode; testid?: string }) {
   const box = useRef<HTMLDivElement>(null);
@@ -124,7 +171,7 @@ function SectionMenu({ title, sections, onJump, scrollPane }: {
   );
 }
 
-export function ReaderBar({ lead, title, sections, onJump, scrollPane, version, badges, presence, markdown, queue, modes, share, actions }: {
+export function ReaderBar({ lead, title, sections, onJump, scrollPane, version, badges, presence, markdown, queue, comments, modes, share, actions }: {
   /* Back and any controls before the title. Existing callers can include their title here. */
   lead: ReactNode;
   title?: string;
@@ -136,6 +183,8 @@ export function ReaderBar({ lead, title, sections, onJump, scrollPane, version, 
   badges?: ReactNode;
   presence?: ReactNode;
   queue?: ReactNode;
+  /* The comments button, directly left of the mode. */
+  comments?: ReactNode;
   markdown?: { pressed: boolean; onToggle(): void };
   modes?: { picker: ReactNode; current: Mode };
   share?: ReactNode;
@@ -151,11 +200,12 @@ export function ReaderBar({ lead, title, sections, onJump, scrollPane, version, 
         {version}
         {badges}
       </div>
-      {(presence || markdown || queue || modes || share || actions) && (
+      {(presence || markdown || queue || comments || modes || share || actions) && (
         <div data-testid="plan-toolbar-trailing" className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-2 gap-y-1">
           {presence}
           {markdown && <MarkdownButton pressed={markdown.pressed} onToggle={markdown.onToggle} />}
           {queue}
+          {comments}
           {modes?.picker}
           {share}
           {actions}
