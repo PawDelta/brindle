@@ -513,6 +513,127 @@ export const SectionText = memo(function SectionText({ section, body, marks, lay
   );
 }, (a, b) => a.section === b.section && a.body === b.body && a.layout === b.layout && a.approver === b.approver && a.onOpen === b.onOpen && sameMarks(a.marks, b.marks));
 
+/* The thread pointed at, shared by its note, its words and the connector between them. */
+export function ThreadHover({ children }: { children: ReactNode }) {
+  const [hovered, setHovered] = useState<number | null>(null);
+  return <SetHoveredThread.Provider value={setHovered}><HoveredThread.Provider value={hovered}>{children}</HoveredThread.Provider></SetHoveredThread.Provider>;
+}
+
+/* A note in the planning doc's margin: what it sits beside in the page (a CSS selector), and,
+   for a thread, its id. `words` says the anchor is commented words, which the connector runs
+   along; `lit` keeps the connector drawn (the thread followed, or the comment being written). */
+export interface MarginItem {
+  key: string;
+  anchor: string;
+  node: ReactNode;
+  thread?: number;
+  words?: boolean;
+  lit?: boolean;
+}
+
+const sameTops = (a: Record<string, number>, b: Record<string, number>) => {
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((k) => Math.abs(a[k] - (b[k] ?? NaN)) < 0.5);
+};
+const rectsOf = (el: Element) => {
+  const rects = [...el.getClientRects()];
+  return rects.length ? rects : [el.getBoundingClientRect()];
+};
+
+/* The page's right margin (design: plan-owner-polish): each note level with what it is on, one that
+   would overlap the note above moved down under it. A faint dotted line ties the followed, written
+   or pointed-at thread to its words, stepping down (or up) the gap where the note has moved away
+   from them. A code block or table in the page with no note beside it runs on into this margin
+   (data-wide, with the run in --margin-run on the page). */
+export function MarginNotes({ page, items, className = "" }: { page: RefObject<HTMLElement | null>; items: MarginItem[]; className?: string }) {
+  const box = useRef<HTMLDivElement>(null);
+  const hovered = useContext(HoveredThread);
+  const setHovered = useContext(SetHoveredThread);
+  const [tops, setTops] = useState<Record<string, number>>({});
+  const [end, setEnd] = useState(0);
+  const [lines, setLines] = useState<{ key: string; d: string }[]>([]);
+  useLayoutEffect(() => {
+    const host = page.current;
+    const column = box.current;
+    if (!host || !column) return;
+    const place = () => {
+      const { top: origin, left } = column.getBoundingClientRect();
+      const notes = new Map([...column.children].flatMap((el) => (el instanceof HTMLElement && el.dataset.note ? [[el.dataset.note, el] as const] : [])));
+      const found = items.map((item, i) => {
+        const at = host.querySelector(item.anchor);
+        return { item, i, at, top: at ? at.getBoundingClientRect().top - origin : null };
+      });
+      // In reading order, as the page has them; one whose anchor isn't drawn keeps its place in the list.
+      const order = [...found].sort((a, b) => (a.top ?? Number.MAX_VALUE) - (b.top ?? Number.MAX_VALUE) || a.i - b.i);
+      const next: Record<string, number> = {};
+      const tall: Record<string, number> = {};
+      let floor = 0;
+      for (const { item, top } of order) {
+        next[item.key] = Math.max(top ?? floor, floor);
+        tall[item.key] = notes.get(item.key)?.offsetHeight ?? 0;
+        floor = next[item.key] + tall[item.key] + 16;
+      }
+      setTops((now) => (sameTops(now, next) ? now : next));
+      setEnd(floor);
+      // A block that may run wide does so only while no note is beside it.
+      const pageBox = host.getBoundingClientRect();
+      const gap = left - pageBox.right;
+      host.style.setProperty("--margin-run", `${Math.max(0, column.getBoundingClientRect().right - pageBox.right)}px`);
+      for (const block of host.querySelectorAll<HTMLElement>("[data-widens]")) {
+        const at = block.getBoundingClientRect();
+        const beside = items.some(({ key }) => next[key] < at.bottom - origin + 12 && next[key] + tall[key] > at.top - origin - 12);
+        block.toggleAttribute("data-wide", !beside);
+      }
+      // The connector: along the underline of the words' first line to the gap, then down (or up)
+      // the gap to the note, where the note has moved away from its words.
+      const mid = -Math.round(gap / 2) + 0.5;
+      const drawn = found.filter(({ item, at }) => at && item.words && (item.lit || (item.thread !== undefined && item.thread === hovered))).flatMap(({ item }) => {
+        const rects = [...host.querySelectorAll(item.anchor)].flatMap(rectsOf);
+        if (!rects.length) return [];
+        const first = rects.filter((r) => Math.abs(r.top - rects[0].top) < 4);
+        const x = Math.max(...first.map((r) => r.right)) - left;
+        const y = Math.round(rects[0].bottom - origin) - 0.5;
+        const top = next[item.key];
+        const to = Math.round(Math.min(Math.max(y, top + 11), top + Math.max(11, tall[item.key] - 6))) - 0.5;
+        const r = Math.min(5, Math.abs(to - y) / 2);
+        const s = Math.sign(to - y);
+        return [{ key: item.key, d: r < 0.5 ? `M${x} ${y}H0` : `M${x} ${y}H${mid - r}Q${mid} ${y} ${mid} ${y + s * r}V${to - s * r}Q${mid} ${to} ${mid + r} ${to}H0` }];
+      });
+      setLines((now) => (JSON.stringify(now) === JSON.stringify(drawn) ? now : drawn));
+    };
+    place();
+    if (typeof ResizeObserver === "undefined") return;
+    const watch = new ResizeObserver(place);
+    watch.observe(host);
+    for (const note of column.children) watch.observe(note);
+    return () => watch.disconnect();
+  });
+  // Pointing at commented words shows the way to their note, as pointing at the note does.
+  useEffect(() => {
+    const host = page.current;
+    if (!host || !setHovered) return;
+    const over = (e: MouseEvent) => {
+      const at = (e.target as Element).closest?.<HTMLElement>("[data-thread]");
+      if (at?.dataset.thread) setHovered(Number(at.dataset.thread));
+    };
+    const out = (e: MouseEvent) => { if ((e.target as Element).closest?.("[data-thread]")) setHovered(null); };
+    host.addEventListener("mouseover", over);
+    host.addEventListener("mouseout", out);
+    return () => { host.removeEventListener("mouseover", over); host.removeEventListener("mouseout", out); };
+  }, [page, setHovered]);
+  return (
+    <div ref={box} className={`relative ${className}`} style={{ minHeight: end }} data-testid="plan-margin" aria-label="Comments" role="complementary">
+      <svg aria-hidden width="1" height="1" className="pointer-events-none absolute left-0 top-0 overflow-visible" data-testid="comment-connectors">
+        {lines.map((l) => <path key={l.key} d={l.d} data-for={l.key} fill="none" strokeWidth="1" strokeDasharray="1 3" strokeLinecap="round" className="stroke-branch opacity-70" />)}
+      </svg>
+      {items.map((item) => (
+        <aside key={item.key} data-note={item.key} data-anchor={item.anchor} data-placed={item.key in tops || undefined} className="absolute inset-x-0"
+          style={{ top: tops[item.key] ?? 0, visibility: item.key in tops ? undefined : "hidden" }}>{item.node}</aside>
+      ))}
+    </div>
+  );
+}
+
 /* Anchor review notes in the reading flow immediately after the paragraph they discuss. */
 export function Annotated({ children, notes, className = "" }: {
   children: ReactNode; notes: { key: string; anchor: string | null; offset?: number | null; node: ReactNode }[]; content?: string; className?: string;

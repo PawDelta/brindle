@@ -84,8 +84,6 @@ it("reads a spine plan as the planning doc: numbered sections, each decision in 
   expect([...inRegion("Proposed design")].map((d) => d.dataset.decision)).toEqual(["store", "loud"]);
   expect([...inRegion("Architecture")].map((d) => d.dataset.decision)).toEqual(["loud"]);
   expect([...inRegion("Open questions")].map((d) => d.dataset.decision)).toEqual(["reach"]);
-  // A comment sits in the margin of the section it is on.
-  expect(within(within(doc).getByRole("region", { name: "Proposed design" })).getByTestId("thread-1")).toBeTruthy();
 
   // The recommendation is not a pick: Approve stays off until every decision has the person's.
   const approve = () => screen.getByTestId("plan-build") as HTMLButtonElement;
@@ -332,6 +330,106 @@ it("lays out the spine sections as the design does, and their words stay anchora
   expect([...context.querySelectorAll('ins[data-thread="4"]')].map((el) => [el.previousElementSibling?.getAttribute("data-thread"), el.textContent])).toEqual([["4", "Admins"]]);
   // A comment on an alternative's words is drawn on them inside its row.
   expect(region("Alternatives considered").querySelector('[data-layout=rows] dd [data-thread="2"]')?.textContent).toBe("machine");
+});
+
+async function openSpine(plan: Plan) {
+  const client: PlansClient & PlanDocClient & VisualsClient = { ...visuals, ...writes(plan), plan: async () => plan, decidePlan: async () => plan };
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  await screen.findByTestId("plan-left");
+  return screen.getByTestId("plan-doc");
+}
+
+/* A second comment, and a suggestion, on exactly the words comment 1 is on. */
+const sameWords = (): Plan => {
+  const plan = spine();
+  const first = plan.threads![0];
+  return { ...plan, threads: [...plan.threads!, { ...first, id: 5, text: "And Retry-After over 2h?" },
+    { ...first, id: 6, kind: "suggestion", text: "", before: "outbox", after: "queue" }] };
+};
+
+it("puts every open thread in the page's margin, level with its words, the next one under it where they would overlap", async () => {
+  // Comments 1 and 5 and suggestion 6 are on the same words, at 300; comment 2's are at 600. Each note is 40 tall.
+  const rects = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    return new DOMRect(0, this.matches('[data-threads~="1"]') ? 300 : this.matches('[data-threads~="2"]') ? 600 : 0, 50, 20);
+  });
+  const tall = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) { return this.dataset.note ? 40 : 0; });
+  try {
+    await openSpine(sameWords());
+    const margin = screen.getByTestId("plan-margin");
+    for (const id of [1, 2, 3, 4, 5, 6]) {
+      expect(within(screen.getByTestId("plan-column")).queryByTestId(`thread-${id}`)).toBeNull();
+      expect(within(margin).getByTestId(`thread-${id}`)).toBeTruthy();
+    }
+    const note = (key: string) => margin.querySelector<HTMLElement>(`[data-note=${key}]`)!;
+    expect(note("t5").dataset.anchor).toBe('[data-threads~="5"]');
+    expect([note("t1").style.top, note("t5").style.top, note("t6").style.top, note("t2").style.top]).toEqual(["300px", "356px", "412px", "600px"]);
+  } finally {
+    rects.mockRestore();
+    tall.mockRestore();
+  }
+});
+
+it.each([
+  ["a second comment", 5],
+  ["a suggestion", 6],
+])("following %s on words other threads are on too lights the words as its own and ties its note to them", async (_what, id) => {
+  const doc = await openSpine(sameWords());
+  const connector = () => screen.getByTestId("comment-connectors").querySelector(`[data-for="t${id}"]`);
+  expect(connector()).toBeNull();
+  fireEvent.click(screen.getByTestId(`thread-${id}`));
+  expect(doc.querySelector<HTMLElement>(`[data-threads~="${id}"]`)?.dataset).toMatchObject({ lit: "true", thread: String(id) });
+  expect(connector()).toBeTruthy();
+});
+
+it("a reviewer's comment on the overview's words opens in the margin at those words", async () => {
+  const { design, client } = teammateDoc(async () => {});
+  render(<SharedDesignReader client={client} docId={design.id} onBack={() => {}} />);
+  const doc = await screen.findByTestId("plan-doc");
+  const words = doc.querySelector("#plan-lede [data-o]")!.firstChild!;
+  const range = document.createRange();
+  range.setStart(words, 0);
+  range.setEnd(words, 7);
+  window.getSelection()!.removeAllRanges();
+  window.getSelection()!.addRange(range);
+  fireEvent.mouseUp(doc);
+  fireEvent.click(within(screen.getByRole("toolbar")).getByRole("button", { name: "Comment" }));
+  const draft = screen.getByTestId("plan-margin").querySelector<HTMLElement>("[data-note=draft]")!;
+  expect(draft.dataset.anchor).toBe("[data-sel]");
+  expect(within(draft).getByTestId("thread-draft")).toBeTruthy();
+  expect(screen.getByTestId("comment-connectors").querySelector('[data-for="draft"]')).toBeTruthy();
+});
+
+const why = { id: 9, kind: "comment" as const, rev: 1, author: "person", text: "Why?", status: "open" as const, at: 1 };
+it.each([
+  ["a code block with no note beside it", "open-questions", "None.\n\n```\nbackoff = min(header, 7200)\n```", "pre", [], true],
+  ["a code block with a note beside it", "open-questions", "None.\n\n```\nbackoff = min(header, 7200)\n```", "pre",
+    [{ ...why, anchor: { kind: "text" as const, section: "open-questions", start: 0, end: 4, quote: "None", state: "current" as const } }], false],
+  ["an alternatives table, laid out as rows, with no note beside it", "alternatives", "| Option | Why not |\n|---|---|\n| Polling | Every team runs a cron job |", "[data-layout=rows]", [], true],
+])("%s runs into the margin only then", async (_what, section, markdown, selector, threads, wide) => {
+  const plan = spine({ decisions: [], threads, sections: spine().sections.map((s) => (s.id === section ? { ...s, markdown } : s)) });
+  const doc = await openSpine(plan);
+  const block = doc.querySelector(`[id="plan-${section}"] ${selector}`)!;
+  expect(block.hasAttribute("data-widens")).toBe(true);
+  expect(block.hasAttribute("data-wide")).toBe(wide);
+});
+
+it("the plan's title in the toolbar goes to a section, and is plain in the Markdown view, which has none to go to", async () => {
+  const scrolled: Element[] = [];
+  // jsdom has no scrollIntoView: the reader calls it where the browser has it.
+  Object.defineProperty(Element.prototype, "scrollIntoView", { configurable: true, value(this: Element) { scrolled.push(this); } });
+  try {
+    const doc = await openSpine(spine({ threads: [] }));
+    fireEvent.click(screen.getByRole("button", { name: visual.title }));
+    fireEvent.click(within(screen.getByTestId("plan-sections-menu")).getByRole("button", { name: /Risks/ }));
+    expect(scrolled).toContain(doc.querySelector("#plan-risks"));
+
+    fireEvent.click(screen.getByRole("button", { name: /Viewing/ }));
+    fireEvent.click(screen.getByTestId("doc-markdown-switch"));
+    expect(screen.queryByRole("button", { name: visual.title })).toBeNull();
+    expect(screen.getByRole("heading", { level: 2, name: visual.title })).toBeTruthy();
+  } finally {
+    delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+  }
 });
 
 it("keeps a past revision on the page once the history menu closes, with Approve off until back at the latest", async () => {

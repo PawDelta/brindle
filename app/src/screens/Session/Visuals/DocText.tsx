@@ -70,17 +70,24 @@ function leaves(marks: Mark[]): Leaf {
       while (to < text.length && at[to] === at[to - 1] + 1 && !cuts.has(at[to])) to++;
       const o = at[from];
       const here = marks.filter((m) => m.start <= o && o < m.end);
+      // Several threads can be on the same words, comments and suggestions alike: every one is
+      // listed, and the lit one, of either kind, is the words' thread and wears the highlight.
       const del = here.find((m) => m.kind === "del");
       const anchor = here.find((m) => m.kind === "anchor");
+      const lit = here.find((m) => (m.kind === "anchor" || m.kind === "del") && m.lit);
+      const active = lit ?? del ?? anchor;
+      const threads = here.flatMap((m) => ((m.kind === "anchor" || m.kind === "del") && m.thread !== undefined ? [m.thread] : []));
       const sel = here.some((m) => m.kind === "sel");
-      const tone = del ? (del.quiet ? "text-fail line-through decoration-1" : "bg-fail-soft text-fail line-through")
+      const glow = lit && `cursor-pointer rounded-[1px] ${lit.quiet ? "border-b" : "border-b-[1.5px]"} border-branch bg-branch-soft`;
+      // Struck words stay struck while lit; the highlight is drawn over them.
+      const tone = del ? (glow ? `text-fail line-through decoration-1 ${glow}` : del.quiet ? "text-fail line-through decoration-1" : "bg-fail-soft text-fail line-through")
         : sel ? "rounded-sm bg-branch/30 text-ink"
-        : anchor?.lit ? `cursor-pointer rounded-[1px] ${anchor.quiet ? "border-b" : "border-b-[1.5px]"} border-branch bg-branch-soft`
+        : glow ? glow
         : anchor?.quiet ? "cursor-pointer rounded-[1px] border-b border-ink-3 bg-[color-mix(in_srgb,var(--ink)_9%,transparent)]"
         : anchor ? "cursor-pointer rounded-[1px] border-b-[1.5px] border-sap bg-sap-soft" : undefined;
       const Tag = del ? "del" : "span";
       insert(o);
-      out.push(<Tag key={`${key}.${from}`} data-o={o} data-thread={(del ?? anchor)?.thread} data-sel={sel || undefined} className={tone}>{text.slice(from, to)}</Tag>);
+      out.push(<Tag key={`${key}.${from}`} data-o={o} data-thread={active?.thread} data-threads={threads.length ? threads.join(" ") : undefined} data-lit={lit ? true : undefined} data-sel={sel || undefined} className={tone}>{text.slice(from, to)}</Tag>);
       insert(at[to - 1] + 1);
       from = to;
     }
@@ -169,7 +176,7 @@ function arrange(blocks: Block[], layout: DocLayout, leaf: Leaf, approver?: stri
       : null;
     if (!pairs) return null;
     return (
-      <dl key={b.key} className="m-0 grid" data-layout="rows">
+      <dl key={b.key} className="m-0 grid" data-layout="rows" data-widens={b.kind === "table" || undefined}>
         {pairs.map((p, j) => (
           <div key={j} className={`grid gap-4 border-b border-line ${j === 0 ? "border-t" : ""} ${stack ? "grid-cols-[96px_minmax(0,1fr)] py-1.5" : "grid-cols-[188px_minmax(0,1fr)] py-[9px]"} max-[900px]:grid-cols-1 max-[900px]:gap-0.5`}>
             <dt className={`pt-0.5 font-sans ${stack ? "text-[12.5px] text-ink-3" : "text-[13.5px] font-medium leading-[1.6] text-ink"}`}>{inline(p.name, leaf, `${b.key}.${j}.n`)}</dt>
@@ -296,7 +303,7 @@ export const DocText = memo(function DocText({ body, marks = [], layout, approve
       i++;
       const k = key();
       put((leaf) =>
-        <pre key={k} className="overflow-x-auto rounded-md bg-surface-2 px-3.5 py-3 font-mono text-[12.5px] leading-[1.6] text-ink-2">
+        <pre key={k} data-widens className="overflow-x-auto rounded-md bg-surface-2 px-3.5 py-3 font-mono text-[12.5px] leading-[1.6] text-ink-2">
           {code.map((j, n) => leaf({ text: text(j) + (n < code.length - 1 ? "\n" : ""), at: span(lines[j].at, text(j).length + 1) }, `${k}.${n}`))}
         </pre>,
       );
@@ -323,7 +330,7 @@ export const DocText = memo(function DocText({ body, marks = [], layout, approve
       for (i += 2; i < lines.length && text(i).includes("|") && text(i).trim(); i++) rows.push(cells(i));
       const k = key();
       put((leaf) =>
-        <div key={k} className="overflow-x-auto">
+        <div key={k} data-widens className="overflow-x-auto">
           <table className="w-full border-collapse font-sans text-[13px]">
             <thead>
               <tr>{head.map((c, j) => <th key={j} className={tableHead}>{inline(c, leaf, `${k}.h${j}`)}</th>)}</tr>
