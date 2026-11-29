@@ -65,7 +65,7 @@ export type Route =
   | { screen: "knowledge"; view?: KnowledgeView; stage?: LibraryStage; folder?: string; repo?: string; doc?: number | string; section?: string; session?: string; from?: SessionRef; design?: boolean; designRepo?: string }
   /* A design someone else shared, by its Library doc id (from the Inbox's "Review requested" card):
      `title`, the card's; `repo`, the local project a question to the supervisor should stay in. */
-  | { screen: "shared-design"; doc: string; title?: string; repo?: string }
+  | { screen: "shared-design"; doc: string; title?: string; repo?: string; sessionRoot?: string }
   /* A plan opened from a brindle:// link (lib/deeplink.ts): `link`, null when it didn't parse;
      `from`, where Back goes. */
   | { screen: "plan-link"; link: PlanLink | null; from?: Route }

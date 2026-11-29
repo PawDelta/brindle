@@ -48,27 +48,62 @@ const nav = () => screen.getByRole("complementary", { name: "Sidebar" });
 const link = (name: string | RegExp) => within(nav()).getByRole("button", { name });
 const treeAgent = (id: string) => nav().querySelector<HTMLButtonElement>(`button[data-tree-agent="${id}"]`)!;
 const treeSession = (id: string) => nav().querySelector<HTMLButtonElement>(`button[data-tree-session="${id}"]`)!;
-const surfaceTitle = () => screen.getByTestId("surface-title").textContent;
 /* The session's pane is held back (the engine is still bringing sessions back): its calm card, no terminal. */
 const paneWaits = () => screen.queryByTestId("state-card")?.dataset.kind === "returning" && !screen.queryByTestId("terminal");
 
 describe("App", () => {
   beforeEach(() => localStorage.setItem(ONBOARDED_KEY, "1"));
-  /* A design opened in the Library on the second project: from an Inbox review card on it, or with
-     it picked in the Library's sidebar. Either way its reader reads and asks in that project. */
+  /* The reader reads and asks in the plan's project from either entry point. */
   const OTHER = "/home/me/other";
   it.each([
-    ["an Inbox review card's design", { screen: "shared-design", doc: "lib-1", title: "Workers", repo: OTHER }],
-    ["a design opened with a project picked in the Library's sidebar", { screen: "knowledge", view: "docs", repo: OTHER, doc: "lib-1", design: true }],
-  ] as const)("opens %s in the Library on that project, and a question to the supervisor stays in it", async (_, route) => {
-    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }, { repo_root: OTHER, name: "other" }], sessions: [], workspaces: [], inbox: [] });
+    { entry: "Inbox before repos load", route: { screen: "inbox" }, holdRepos: true, sessionLinked: false },
+    { entry: "Inbox with an unfiled session plan before repos load", route: { screen: "inbox" }, holdRepos: true, sessionLinked: true },
+    { entry: "Inbox after repos load", route: { screen: "inbox" }, holdRepos: false, sessionLinked: false },
+    { entry: "Library", route: { screen: "knowledge", view: "docs", repo: OTHER, doc: "lib-1", design: true }, holdRepos: false, sessionLinked: false },
+  ] as const)("opens a shared plan from $entry and keeps questions in its project", async ({ route, holdRepos, sessionLinked }) => {
+    const fromInbox = route.screen === "inbox";
+    const primary = { repo_root: REPO, name: "proj" };
+    const other = { repo_root: OTHER, name: "other" };
+    const scope = { kind: "user", id: "bo" };
+    const daemon = new FakeDaemon({
+      repos: [primary, other],
+      sessions: [sessionLinked ? { ...session, workspace_id: "other" } : session],
+      workspaces: [sessionLinked ? { ...root, id: "other", name: "other", path: OTHER } : root],
+      inbox: fromInbox ? [{ kind: "review_requested", reason: "Review requested", detail: "Workers", doc: "lib-1", request_id: "p1", root_id: sessionLinked ? session.id : undefined }] : [],
+      libraryDocs: [{ doc_id: "lib-1", title: "Workers", kind: "design", design: sessionLinked ? undefined : { folder: { scope, id: "other-plans" } } }],
+    });
     const plan = { id: "lib-1", session: "", title: "Workers", rev: 1, state: "open" as const, markdown: "", lede: "Workers run here.", sections: [], decisions: [], split: [], queued: 0, created_at: 1 };
     daemon.seedLive("lib-1", { lede: "Workers run here." }, { plan, me: "Bo", author: "Ann" });
-    const { client, store, sync } = connectDaemon(daemon);
+    let releaseRepos!: () => void;
+    const reposReady = new Promise<void>((resolve) => { releaseRepos = resolve; });
+    const { client, store, sync } = connectDaemon(daemon, new DaemonClient({
+      baseUrl: BASE_URL, token: TOKEN, connect: daemon.connect,
+      fetch: async (input, init) => {
+        const path = new URL(String(input)).pathname;
+        if (holdRepos && path === "/v1/repos") await reposReady;
+        if (path === "/v1/library/folders") {
+          return Response.json({ scopes: [{ scope, folders: [{ id: "other-plans", name: "Plans", repo: OTHER, visibility: "private" }] }] });
+        }
+        return daemon.fetch(input, init);
+      },
+    }));
     renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={route} />);
+    if (fromInbox) {
+      const card = await screen.findByTestId("inbox-row");
+      if (!holdRepos) await waitFor(() => expect(treeSession("sup1")).toBeTruthy());
+      if (!card.dataset.open) fireEvent.click(within(card).getByTestId("row-summary"));
+      await act(async () => fireEvent.click(card.querySelector<HTMLButtonElement>("button[data-primary]")!));
+    }
+    if (sessionLinked) await act(async () => releaseRepos());
     const words = (await screen.findByText("Workers run here.")).firstChild!;
-    // In the Library, with its navigation, on the card's repo.
-    expect(screen.getByRole("region", { name: "Library" })).toBeTruthy();
+    if (!sessionLinked) await act(async () => releaseRepos());
+    const reader = screen.getByTestId("shared-design-reader");
+    if (fromInbox) {
+      expect(reader.classList.contains("w-full")).toBe(true);
+      expect(screen.queryByRole("complementary", { name: "Sidebar" })).toBeNull();
+    } else {
+      expect(screen.getByRole("region", { name: "Library" })).toBeTruthy();
+    }
     expect(daemon.requests.find((r) => r.path === "/shared-designs/lib-1")?.query.repo).toBe(OTHER);
     const range = document.createRange();
     range.setStart(words, 0);
@@ -76,11 +111,31 @@ describe("App", () => {
     window.getSelection()!.removeAllRanges();
     window.getSelection()!.addRange(range);
     fireEvent.mouseUp(screen.getByTestId("plan-doc"));
-    fireEvent.click(within(screen.getByRole("toolbar", { name: "For the highlighted text" })).getByRole("button", { name: /^Ask/ }));
-    fireEvent.change(within(screen.getByTestId("thread-draft")).getByRole("textbox"), { target: { value: "Which machine?" } });
+    fireEvent.click(screen.getByRole("toolbar", { name: "For the highlighted text" }).querySelector<HTMLElement>('[data-action="comment"]')!);
+    fireEvent.change(within(screen.getByTestId("thread-draft")).getByRole("textbox"), { target: { value: "@brindle Which machine?" } });
+    if (sessionLinked) {
+      await waitFor(() => expect(daemon.open.length).toBeGreaterThan(0));
+      const sessionReads = () => daemon.requests.filter((r) => r.path === "/sessions" && r.query.repo === OTHER).length;
+      const readsBeforeClose = sessionReads();
+      await act(async () => {
+        await client.closeSession(session.id);
+        daemon.publish("agent.closed", { repo_root: OTHER, root_id: session.id, agent_id: session.id });
+        await sync.idle();
+      });
+      await waitFor(() => expect(sessionReads()).toBeGreaterThan(readsBeforeClose));
+      expect(screen.getByTestId("shared-design-reader")).toBe(reader);
+      expect(within(screen.getByTestId("thread-draft")).getByRole("textbox")).toHaveProperty("value", "@brindle Which machine?");
+      expect(daemon.requests.filter((r) => r.path === "/shared-designs/lib-1").every((r) => r.query.repo === OTHER)).toBe(true);
+    }
     await act(async () => fireEvent.submit(screen.getByTestId("thread-draft")));
     const asked = daemon.requests.find((r) => r.method === "POST" && r.path === "/shared-designs/lib-1/comments");
     expect(asked?.body).toMatchObject({ question: true, repo: OTHER });
+    if (fromInbox) {
+      fireEvent.click(within(reader).getByTestId("visual-back"));
+      await screen.findByTestId("inbox-queue");
+      expect(screen.queryByTestId("shared-design-reader")).toBeNull();
+      expect(nav()).toBeTruthy();
+    }
     sync.stop();
   });
   it("keeps recovery visible in the session row and header until it succeeds or fails", async () => {
@@ -1178,7 +1233,7 @@ describe("App", () => {
     expect(bar().textContent).not.toContain("paused");
     expect(within(bar()).queryByRole("button", { name: "Continue" })).toBeNull();
     await waitFor(() => expect(screen.getByTestId("terminal").textContent).toBe("new1"));
-    expect(surfaceTitle()).toBe("supervisor · Claude Code");
+    expect(screen.getByTestId("surface-title").querySelector('[data-role="supervisor"]')).toBeTruthy();
     expect(screen.queryByTestId("state-card")).toBeNull();
     expect(within(bar()).getByRole("button", { name: "Pause" })).toBeTruthy();
     // Nothing was paused for it either.

@@ -1,6 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { EditorView } from "@codemirror/view";
 import { afterEach, expect, it, vi } from "vitest";
 import { DaemonError, type DocRevisionComparison, type Plan, type SharedDesign, type VisualDTO } from "../../../api/client";
+import { COMMENTS_HIDDEN_KEY } from "./DocBar";
 import { Annotated, MarginNote } from "./PlanDesignDoc";
 import { PlanReader } from "./PlanReader";
 import { SharedDesignReader } from "./SharedDesignReader";
@@ -68,47 +70,46 @@ const writes = (plan: Plan): PlanDocClient => ({
   acceptPlanSuggestion: async () => plan, rejectPlanSuggestion: async () => plan, editPlan: async () => plan, confirmPlan: async () => plan,
 });
 
-it("reads a spine plan as the planning doc: the outline marks open decisions, each decision sits in its section, and Approve waits for every pick", async () => {
+it("reads a spine plan as the planning doc: numbered sections, each decision in its section, and Approve waits for every pick", async () => {
   const plan = spine();
   const verdicts: unknown[] = [];
   const client: PlansClient & PlanDocClient & VisualsClient = { ...visuals, ...writes(plan), plan: async () => plan, decidePlan: async (_id, verdict) => { verdicts.push(verdict); return plan; } };
   render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
-  const outline = await screen.findByTestId("plan-outline");
+  await screen.findByTestId("plan-left");
+  const doc = screen.getByTestId("plan-doc");
 
-  // Numbered spine sections only (Architecture is inside Proposed design), each decision under its section.
-  expect(within(outline).getAllByTestId("outline-section").map((a) => a.dataset.section)).toEqual(["context", "goals", "proposed-design", "alternatives", "risks", "rollout", "open-questions"]);
-  const rows = () => within(outline).getAllByTestId("outline-decision");
-  expect(rows().map((a) => [a.dataset.decision, a.dataset.state])).toEqual([["store", "open"], ["loud", "open"], ["reach", "open"]]);
+  // Numbered spine sections only (Architecture is inside Proposed design).
+  expect([...doc.querySelectorAll<HTMLElement>("[data-spine]")].map((s) => s.dataset.spine)).toEqual(["context", "goals", "proposed-design", "alternatives", "risks", "rollout", "open-questions"]);
 
   // Inline at its anchored section, a sub-section's inside that sub-section, an unanchored one in Open questions.
-  const doc = screen.getByTestId("plan-doc");
   const inRegion = (name: string) => within(doc).getByRole("region", { name }).querySelectorAll<HTMLElement>("[data-testid=plan-decision]");
   expect([...inRegion("Proposed design")].map((d) => d.dataset.decision)).toEqual(["store", "loud"]);
   expect([...inRegion("Architecture")].map((d) => d.dataset.decision)).toEqual(["loud"]);
   expect([...inRegion("Open questions")].map((d) => d.dataset.decision)).toEqual(["reach"]);
-  // A comment sits in the margin of the section it is on.
-  expect(within(within(doc).getByRole("region", { name: "Proposed design" })).getByTestId("thread-1")).toBeTruthy();
 
   // The recommendation is not a pick: Approve stays off until every decision has the person's.
   const approve = () => screen.getByTestId("plan-build") as HTMLButtonElement;
   const card = (id: string) => doc.querySelector<HTMLElement>(`[data-testid=plan-decision][data-decision=${id}]`)!;
   expect(approve().disabled).toBe(true);
+  expect(screen.getByTestId("footer-feedback").dataset.count).toBe("4"); // Two comments and two suggestions.
   expect(screen.getByTestId("plan-next").dataset.left).toBe("3");
   await act(async () => fireEvent.click(within(card("store")).getAllByRole("radio")[1]));
   await act(async () => fireEvent.click(within(card("loud")).getAllByRole("radio")[0]));
   expect(card("store").dataset.state).toBe("decided");
-  expect(rows().map((a) => a.dataset.state)).toEqual(["decided", "decided", "open"]);
+  expect(card("loud").dataset.state).toBe("decided");
+  expect(screen.getByTestId("footer-feedback").dataset.count).toBe("5"); // The matching pick adds nothing.
   expect(approve().disabled).toBe(true);
   // Each pick is saved as it is made: Approve waits for the last save to come back.
   await act(async () => fireEvent.click(within(card("reach")).getAllByRole("radio")[0]));
   expect(screen.getByTestId("plan-next").dataset.state).toBe("ready");
+  expect(screen.getByTestId("footer-feedback").dataset.count).toBe("6"); // A pick with no recommendation also counts.
   expect(approve().disabled).toBe(false);
   await act(async () => fireEvent.click(approve()));
   expect(verdicts).toEqual([expect.objectContaining({ approved: true, picks: { store: "b", loud: "a", reach: "a" } })]);
   expect(screen.queryByTestId("task-outbox")).toBeNull();
 });
 
-it("an Approve the engine refuses for a reason other than a newer revision shows that reason", async () => {
+it("a Build the engine refuses for a reason other than a newer revision shows that reason", async () => {
   const plan = spine({ decisions: [], threads: [] });
   const why = "Risks and what's hard to undo is required by the Design review template: fill it in before this is signed off";
   const client: PlansClient & PlanDocClient & VisualsClient = { ...visuals, ...writes(plan), plan: async () => plan,
@@ -117,7 +118,7 @@ it("an Approve the engine refuses for a reason other than a newer revision shows
   const approve = (await screen.findByTestId("plan-build")) as HTMLButtonElement;
   expect(approve.disabled).toBe(false);
   await act(async () => fireEvent.click(approve));
-  expect(within(screen.getByTestId("plan-verdict")).getByRole("alert").textContent).toContain(why);
+  expect(within(screen.getByTestId("plan-verdict")).getByRole("alert").textContent).toContain("Risks and what's hard to undo");
 });
 
 /* The engine as it keeps picks: each voter's one pick per decision, in `library` by account as a
@@ -151,7 +152,7 @@ const radios = (card: HTMLElement) => within(card).getAllByRole("radio") as HTML
 
 async function openPlan(client: PlansClient & PlanDocClient & VisualsClient) {
   render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
-  await screen.findByTestId("plan-outline");
+  await screen.findByTestId("plan-left");
   const doc = screen.getByTestId("plan-doc");
   return (id: string) => doc.querySelector<HTMLElement>(`[data-testid=plan-decision][data-decision=${id}]`)!;
 }
@@ -256,7 +257,7 @@ it.each([
     render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
     // Every pick made, Approve still waits on the reviewer's sign-off, and the sheet says who.
     return async () => {
-      expect(within(screen.getByTestId("plan-outline")).getByTestId("plan-signoffs")).toBeTruthy();
+      expect(within(screen.getByTestId("plan-left")).getByTestId("plan-signoffs")).toBeTruthy();
       const approve = screen.getByTestId("plan-build") as HTMLButtonElement;
       expect([approve.dataset.gate, approve.disabled]).toEqual(["waiting", true]);
     };
@@ -272,9 +273,8 @@ it.each([
   }],
 ])("reads a shared spine plan, as %s, in the planning doc's layout", async (_who, open) => {
   const finish = await open();
-  const outline = await screen.findByTestId("plan-outline");
-  expect(within(outline).getAllByTestId("outline-decision").map((a) => a.dataset.state)).toEqual(["open", "open", "open"]);
-  const doc = screen.getByTestId("plan-doc");
+  const doc = await screen.findByTestId("plan-doc");
+  expect(within(doc).getAllByTestId("plan-decision").map(card => card.dataset.state)).toEqual(["open", "open", "open"]);
   expect([...within(doc).getByRole("region", { name: "Open questions" }).querySelectorAll<HTMLElement>("[data-testid=plan-decision]")].map((d) => d.dataset.decision)).toEqual(["reach"]);
   // Not the older reader: no review column, collapsed or open.
   expect(screen.queryByTestId("plan-review")).toBeNull();
@@ -282,11 +282,11 @@ it.each([
   for (const id of ["store", "loud", "reach"]) {
     await act(async () => fireEvent.click(within(doc.querySelector<HTMLElement>(`[data-testid=plan-decision][data-decision=${id}]`)!).getAllByRole("radio")[0]));
   }
-  expect(within(outline).getAllByTestId("outline-decision").map((a) => a.dataset.state)).toEqual(["decided", "decided", "decided"]);
+  expect(within(doc).getAllByTestId("plan-decision").map((a) => a.dataset.state)).toEqual(["decided", "decided", "decided"]);
   await finish();
 });
 
-it("counts a teammate's pick as decided only once its vote is saved, and takes no second pick while one is out", async () => {
+it("shows a teammate's pick immediately and takes no second pick while one is out", async () => {
   let settle!: () => void;
   let answer: () => Promise<void> = () => new Promise<void>((resolve) => { settle = resolve; });
   const { design, sent, client } = teammateDoc(() => answer());
@@ -296,11 +296,11 @@ it("counts a teammate's pick as decided only once its vote is saved, and takes n
   const pick = (id: string) => act(async () => fireEvent.click(within(card(id)).getAllByRole("radio")[0]));
   const signOff = () => screen.getByTestId("plan-sign-off") as HTMLButtonElement;
 
-  // The first vote is still out: it isn't decided yet, and a second pick isn't taken (nor lost as a decided one).
+  // The first vote is visible while pending. A second pick cannot start until it settles.
   await pick("store");
   await pick("loud");
   expect(sent.map(([, body]) => body.decision)).toEqual(["store"]);
-  expect([card("store").dataset.state, card("loud").dataset.state]).toEqual(["open", "open"]);
+  expect([card("store").dataset.state, card("loud").dataset.state]).toEqual(["decided", "open"]);
   await act(async () => settle());
   expect(card("store").dataset.state).toBe("decided");
 
@@ -334,6 +334,226 @@ it("lays out the spine sections as the design does, and their words stay anchora
   expect(region("Alternatives considered").querySelector('[data-layout=rows] dd [data-thread="2"]')?.textContent).toBe("machine");
 });
 
+async function openSpine(plan: Plan) {
+  const client: PlansClient & PlanDocClient & VisualsClient = { ...visuals, ...writes(plan), plan: async () => plan, decidePlan: async () => plan };
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  await screen.findByTestId("plan-left");
+  return screen.getByTestId("plan-doc");
+}
+
+/* A second comment, and a suggestion, on exactly the words comment 1 is on. */
+const sameWords = (): Plan => {
+  const plan = spine();
+  const first = plan.threads![0];
+  return { ...plan, threads: [...plan.threads!, { ...first, id: 5, text: "And Retry-After over 2h?" },
+    { ...first, id: 6, kind: "suggestion", text: "", before: "outbox", after: "queue" }] };
+};
+
+it("puts every open thread in the page's margin, level with its words, the next one under it where they would overlap", async () => {
+  // Comments 1 and 5 and suggestion 6 are on the same words, at 300; comment 2's are at 600. Each note is 40 tall.
+  const rects = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    return new DOMRect(0, this.matches('[data-threads~="1"]') ? 300 : this.matches('[data-threads~="2"]') ? 600 : 0, 50, 20);
+  });
+  const tall = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) { return this.dataset.note ? 40 : 0; });
+  try {
+    await openSpine(sameWords());
+    const margin = screen.getByTestId("plan-margin");
+    for (const id of [1, 2, 3, 4, 5, 6]) {
+      expect(within(screen.getByTestId("plan-column")).queryByTestId(`thread-${id}`)).toBeNull();
+      expect(within(margin).getByTestId(`thread-${id}`)).toBeTruthy();
+    }
+    const note = (key: string) => margin.querySelector<HTMLElement>(`[data-note=${key}]`)!;
+    expect(note("t5").dataset.anchor).toBe('[data-threads~="5"]');
+    expect([note("t1").style.top, note("t5").style.top, note("t6").style.top, note("t2").style.top]).toEqual(["300px", "356px", "412px", "600px"]);
+  } finally {
+    rects.mockRestore();
+    tall.mockRestore();
+  }
+});
+
+it.each([
+  ["a second comment", 5],
+  ["a suggestion", 6],
+])("following %s on words other threads are on too lights the words as its own and ties its note to them", async (_what, id) => {
+  const doc = await openSpine(sameWords());
+  const connector = () => screen.getByTestId("comment-connectors").querySelector(`[data-for="t${id}"]`);
+  expect(connector()).toBeNull();
+  fireEvent.click(screen.getByTestId(`thread-${id}`));
+  expect(doc.querySelector<HTMLElement>(`[data-threads~="${id}"]`)?.dataset).toMatchObject({ lit: "true", thread: String(id) });
+  expect(connector()).toBeTruthy();
+});
+
+it("hovering an unfollowed margin note connects its words without lighting them as followed", async () => {
+  const doc = await openSpine(spine());
+  const words = (id: number) => doc.querySelector<HTMLElement>(`[data-threads~="${id}"]`)!;
+  fireEvent.click(screen.getByTestId("thread-1"));
+  fireEvent.mouseEnter(screen.getByTestId("thread-2"));
+
+  expect(words(1).dataset.lit).toBe("true");
+  expect(screen.getByTestId("comment-connectors").querySelector('[data-for="t2"]')).toBeTruthy();
+  expect(words(2).dataset.lit).toBeUndefined();
+  expect(words(2).dataset.hovered).toBe("true");
+});
+
+it("marks the latest open plan-level note from a reviewer requesting changes", async () => {
+  const plan = spine();
+  const overview = { ...plan.threads![0], anchor: { kind: "section" as const, section: "lede" } };
+  await openSpine({ ...plan,
+    gate: { state: "changes_requested", required: 2, signed: 0, reviewers: [
+      { sub: "maya", required: true, status: "changes_requested" },
+      { sub: "priya", required: true, status: "waiting" },
+    ] },
+    threads: [
+      { ...overview, id: 1, author: "teammate:maya" },
+      { ...overview, id: 2, author: "teammate:maya", at: 2 },
+      { ...plan.threads![0], id: 3, author: "teammate:maya", at: 3 },
+      { ...overview, id: 4, author: "teammate:priya", at: 4 },
+    ],
+  });
+
+  const marker = (id: number) => screen.getByTestId(`thread-${id}`).dataset.request;
+  expect(marker(2)).toBe("true");
+  for (const id of [1, 3, 4]) expect(marker(id)).toBeUndefined();
+
+  // The toolbar's comments button counts every unresolved thread and marks the change request.
+  const comments = screen.getByTestId("plan-comments-button");
+  expect(comments.dataset.count).toBe("4");
+  expect(comments.dataset.request).toBe("true");
+});
+
+it("the comments button hides the margin and widens the text, remembered across reopening, until underlined words bring it back", async () => {
+  localStorage.removeItem(COMMENTS_HIDDEN_KEY);
+  try {
+    const plan = spine({ threads: [...spine().threads!, { ...spine().threads![0], id: 5, status: "resolved" }] });
+    await openSpine(plan);
+    const button = () => screen.getByTestId("plan-comments-button");
+    const page = () => screen.getByTestId("plan-page");
+    const measure = () => screen.getByTestId("plan-column").style.getPropertyValue("--measure");
+    // Resolved threads don't count, and no reviewer asked for changes.
+    expect(button().dataset.count).toBe("4");
+    expect(button().dataset.request).toBeUndefined();
+    expect(page().dataset.comments).toBe("shown");
+    const shownMeasure = measure();
+
+    fireEvent.click(button());
+    expect(page().dataset.comments).toBe("hidden");
+    expect(screen.queryByTestId("plan-margin")).toBeNull();
+    expect(parseFloat(measure())).toBeGreaterThan(parseFloat(shownMeasure));
+
+    // Reopened, the doc keeps the person's choice.
+    cleanup();
+    const doc = await openSpine(plan);
+    expect(page().dataset.comments).toBe("hidden");
+    expect(screen.queryByTestId("plan-margin")).toBeNull();
+
+    // Clicking commented words brings the margin back, at their thread.
+    const words = () => doc.querySelector<HTMLElement>('[data-threads~="2"]')!;
+    fireEvent.click(words());
+    expect(page().dataset.comments).toBe("shown");
+    expect(within(screen.getByTestId("plan-margin")).getByTestId("thread-2")).toBeTruthy();
+    expect(words().dataset.lit).toBe("true");
+  } finally {
+    localStorage.removeItem(COMMENTS_HIDDEN_KEY);
+  }
+});
+
+it("with comments hidden, a comment started from a highlight is scrolled to, and a typed suggestion still sends", async () => {
+  localStorage.setItem(COMMENTS_HIDDEN_KEY, "1");
+  const scrolled: Element[] = [];
+  // jsdom has no scrollIntoView: the reader calls it where the browser has it.
+  Object.defineProperty(Element.prototype, "scrollIntoView", { configurable: true, value(this: Element) { scrolled.push(this); } });
+  try {
+    const sent: unknown[] = [];
+    const plan = spine({ threads: [] });
+    const client: PlansClient & PlanDocClient & VisualsClient = { ...visuals, ...writes(plan), plan: async () => plan, decidePlan: async () => plan,
+      suggestPlan: async (_id, rev, change, text) => { sent.push([rev, change, text]); return plan; } };
+    render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+    await screen.findByTestId("plan-left");
+    const doc = screen.getByTestId("plan-doc");
+    const highlight = () => {
+      const words = doc.querySelector("#plan-context [data-o]")!.firstChild!;
+      const range = document.createRange();
+      range.setStart(words, 0);
+      range.setEnd(words, 5);
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+      fireEvent.mouseUp(doc);
+    };
+
+    highlight();
+    fireEvent.click(within(screen.getByRole("toolbar", { name: "For the highlighted text" })).getByRole("button", { name: "Comment" }));
+    expect(screen.getByTestId("plan-page").dataset.comments).toBe("shown");
+    const note = screen.getByTestId("plan-margin").querySelector("[data-note=draft]")!;
+    expect(scrolled).toContain(note);
+    fireEvent.click(within(screen.getByTestId("thread-draft")).getByRole("button", { name: "Cancel" }));
+
+    // A suggestion typed on the page, then the comments hidden: the bar's Send still sends it.
+    highlight();
+    fireEvent.click(within(screen.getByRole("toolbar", { name: "For the highlighted text" })).getByRole("button", { name: "Suggest edit" }));
+    const box = await screen.findByLabelText("Suggestion to Context");
+    const editor = EditorView.findFromDOM(box.closest<HTMLElement>(".cm-editor")!)!;
+    await act(async () => editor.dispatch(editor.state.replaceSelection("Admins")));
+    fireEvent.click(screen.getByTestId("plan-comments-button"));
+    expect(screen.getByTestId("plan-page").dataset.comments).toBe("hidden");
+    await act(async () => fireEvent.click(within(screen.getByTestId("plan-verdict")).getByRole("button", { name: "Send 1 suggestion" })));
+    expect(sent).toEqual([[1, { section: "context", start: 0, before: "Team", after: "Admin" }, ""]]);
+  } finally {
+    delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    localStorage.removeItem(COMMENTS_HIDDEN_KEY);
+  }
+});
+
+it("a reviewer's comment on the overview's words opens in the margin at those words", async () => {
+  const { design, client } = teammateDoc(async () => {});
+  render(<SharedDesignReader client={client} docId={design.id} onBack={() => {}} />);
+  const doc = await screen.findByTestId("plan-doc");
+  const words = doc.querySelector("#plan-lede [data-o]")!.firstChild!;
+  const range = document.createRange();
+  range.setStart(words, 0);
+  range.setEnd(words, 7);
+  window.getSelection()!.removeAllRanges();
+  window.getSelection()!.addRange(range);
+  fireEvent.mouseUp(doc);
+  fireEvent.click(within(screen.getByRole("toolbar")).getByRole("button", { name: "Comment" }));
+  const draft = screen.getByTestId("plan-margin").querySelector<HTMLElement>("[data-note=draft]")!;
+  expect(draft.dataset.anchor).toBe("[data-sel]");
+  expect(within(draft).getByTestId("thread-draft")).toBeTruthy();
+  expect(screen.getByTestId("comment-connectors").querySelector('[data-for="draft"]')).toBeTruthy();
+});
+
+const why = { id: 9, kind: "comment" as const, rev: 1, author: "person", text: "Why?", status: "open" as const, at: 1 };
+it.each([
+  ["a code block with no note beside it", "open-questions", "None.\n\n```\nbackoff = min(header, 7200)\n```", "pre", [], true],
+  ["a code block with a note beside it", "open-questions", "None.\n\n```\nbackoff = min(header, 7200)\n```", "pre",
+    [{ ...why, anchor: { kind: "text" as const, section: "open-questions", start: 0, end: 4, quote: "None", state: "current" as const } }], false],
+  ["an alternatives table, laid out as rows, with no note beside it", "alternatives", "| Option | Why not |\n|---|---|\n| Polling | Every team runs a cron job |", "[data-layout=rows]", [], true],
+])("%s runs into the margin only then", async (_what, section, markdown, selector, threads, wide) => {
+  const plan = spine({ decisions: [], threads, sections: spine().sections.map((s) => (s.id === section ? { ...s, markdown } : s)) });
+  const doc = await openSpine(plan);
+  const block = doc.querySelector(`[id="plan-${section}"] ${selector}`)!;
+  expect(block.hasAttribute("data-widens")).toBe(true);
+  expect(block.hasAttribute("data-wide")).toBe(wide);
+});
+
+it("the plan's title in the toolbar goes to a section, and is plain in the Markdown view, which has none to go to", async () => {
+  const scrolled: Element[] = [];
+  // jsdom has no scrollIntoView: the reader calls it where the browser has it.
+  Object.defineProperty(Element.prototype, "scrollIntoView", { configurable: true, value(this: Element) { scrolled.push(this); } });
+  try {
+    const doc = await openSpine(spine({ threads: [] }));
+    fireEvent.click(screen.getByRole("button", { name: visual.title }));
+    fireEvent.click(within(screen.getByTestId("plan-sections-menu")).getByRole("button", { name: /Risks/ }));
+    expect(scrolled).toContain(doc.querySelector("#plan-risks"));
+
+    fireEvent.click(screen.getByRole("button", { name: /Viewing/ }));
+    fireEvent.click(screen.getByTestId("doc-markdown-switch"));
+    expect(screen.queryByRole("button", { name: visual.title })).toBeNull();
+    expect(screen.getByRole("heading", { level: 2, name: visual.title })).toBeTruthy();
+  } finally {
+    delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+  }
+});
+
 it("keeps a past revision on the page once the history menu closes, with Approve off until back at the latest", async () => {
   const plan = spine({ decisions: [], threads: [], rev: 2 });
   const comparison: DocRevisionComparison = {
@@ -360,29 +580,51 @@ it("keeps a past revision on the page once the history menu closes, with Approve
   expect((screen.getByTestId("plan-build") as HTMLButtonElement).disabled).toBe(false);
 });
 
-it("moves the notes below a margin note that grows when a reply opens", () => {
-  const observers: ResizeObserverCallback[] = [];
-  vi.stubGlobal("ResizeObserver", class {
-    constructor(cb: ResizeObserverCallback) { observers.push(cb); }
-    observe() {}
-    disconnect() {}
-  });
-  const height = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight")!;
-  Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, get(this: HTMLElement) { return this.querySelector("form") ? 100 : 40; } });
-  try {
-    const actions = { reply: async () => true, resolve: async () => true, accept: async () => true, reject: async () => true };
-    const note = (id: number) => ({ id, kind: "comment" as const, rev: 1, author: "person", text: "Why?", status: "open" as const, at: 1, anchor: { kind: "section" as const, section: "context", state: "current" as const } });
-    const notes = [1, 2].map((id) => ({ key: `t${id}`, anchor: null, node: <MarginNote thread={note(id)} busy={false} canJudge canReply canResolve actions={actions} lit={false} /> }));
-    render(<Annotated notes={notes}><p>Text</p></Annotated>);
-    const second = () => screen.getByTestId("thread-2").parentElement!;
-    expect(second().style.top).toBe("52px");
-    fireEvent.click(within(screen.getByTestId("thread-1")).getByRole("button", { name: "Reply" }));
-    act(() => observers.forEach((cb) => cb([], {} as ResizeObserver)));
-    expect(second().style.top).toBe("112px");
-  } finally {
-    Object.defineProperty(HTMLElement.prototype, "offsetHeight", height);
-    vi.unstubAllGlobals();
-  }
+it("a suggestion typed before opening a past revision isn't sent from that revision's view", async () => {
+  const plan = spine({ decisions: [], threads: [], rev: 2 });
+  const sent: unknown[] = [];
+  const comparison: DocRevisionComparison = { revision: { ...plan, rev: 1 }, previous: { ...plan, rev: 1 }, changes: [] };
+  const client = {
+    ...visuals, ...writes(plan), plan: async () => plan, decidePlan: async () => plan,
+    suggestPlan: async (_id: string, rev: number, change: unknown, text: string) => { sent.push([rev, change, text]); return plan; },
+    planHistory: async () => ({ events: [{ id: "r1", kind: "revision" as const, actor: "supervisor", at: 1, rev: 1, version: null }] }),
+    planRevisionChanges: async () => comparison,
+  };
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  await screen.findByTestId("plan-design-doc");
+  const doc = screen.getByTestId("plan-doc");
+  const words = doc.querySelector("#plan-context [data-o]")!.firstChild!;
+  const range = document.createRange();
+  range.setStart(words, 0);
+  range.setEnd(words, 5);
+  window.getSelection()!.removeAllRanges();
+  window.getSelection()!.addRange(range);
+  fireEvent.mouseUp(doc);
+  fireEvent.click(within(screen.getByRole("toolbar", { name: "For the highlighted text" })).getByRole("button", { name: "Suggest edit" }));
+  const box = await screen.findByLabelText("Suggestion to Context");
+  const editor = EditorView.findFromDOM(box.closest<HTMLElement>(".cm-editor")!)!;
+  await act(async () => editor.dispatch(editor.state.replaceSelection("Admins")));
+
+  fireEvent.click(screen.getByTestId("plan-rev").closest("button")!);
+  await act(async () => {});
+  await act(async () => fireEvent.click(within(screen.getByTestId("doc-history")).getByRole("button")));
+  expect(within(doc).getByRole("region", { name: "Revision comparison" })).toBeTruthy();
+  const send = within(screen.getByTestId("plan-verdict")).getByRole<HTMLButtonElement>("button", { name: "Send 1 suggestion" });
+  expect(send.disabled).toBe(true);
+  await act(async () => fireEvent.click(send));
+  expect(sent).toEqual([]);
+  // The draft is kept for this plan: discarded so it doesn't carry into the next doc opened.
+  fireEvent.click(within(screen.getByTestId("plan-verdict")).getByRole("button", { name: "Discard all" }));
+});
+
+it("keeps a thread and its reply beneath the paragraph it discusses", () => {
+  const actions = { reply: async () => true, resolve: async () => true, accept: async () => true, reject: async () => true };
+  const thread = spine().threads![0];
+  const notes = [{ key: "thread", anchor: "#anchor", node: <MarginNote thread={thread} busy={false} canJudge canReply canResolve actions={actions} lit={false} /> }];
+  render(<Annotated notes={notes}><p data-testid="paragraph"><span id="anchor">Text</span></p><p>More text</p></Annotated>);
+  const placement = screen.getByTestId("paragraph").nextElementSibling as HTMLElement;
+  fireEvent.click(within(placement).getByRole("button", { name: "Reply" }));
+  expect(within(placement).getByRole("textbox")).toBeTruthy();
 });
 
 it("draws a mermaid section as an svg, and shows its source when it can't be drawn", async () => {
@@ -408,12 +650,11 @@ it("draws a mermaid section as an svg, and shows its source when it can't be dra
   expect(document.querySelector('[id*="doc-mermaid"]')).toBeNull();
 });
 
-it("shows no worker split to the person once the plan is approved", async () => {
+it("shows the author's live board once the planning doc is approved", async () => {
   const plan = spine({ state: "approved", verdict: { approved: true, at: 2, rev: 1, picks: { store: "a", loud: "a", reach: "b" } } });
   const client: PlansClient & PlanDocClient & VisualsClient = { ...visuals, ...writes(plan), plan: async () => plan, decidePlan: async () => plan };
   render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
   expect((await screen.findByTestId("plan-next")).dataset.state).toBe("approved");
-  expect(screen.queryByRole("region", { name: "Plan board" })).toBeNull();
-  expect(screen.queryByTestId("task-outbox")).toBeNull();
+  expect(within(screen.getByRole("region", { name: "Plan board" })).getByTestId("task-outbox")).toBeTruthy();
   expect(screen.queryByTestId("plan-board-progress")).toBeNull();
 });
