@@ -39,8 +39,16 @@ export const isBrindleAuthor = (note: Pick<PlanReplyDTO, "author" | "from_superv
 export const brindleInThread = (t: PlanThreadDTO) =>
   t.author === "supervisor" || !!t.replies?.some((r) => r.author === "supervisor");
 
-export const brindleSeesReplies = (t: PlanThreadDTO) =>
-  (t.author === "person" && t.question) || t.replies?.some((r) => r.author === "person" && r.question) || brindleInThread(t);
+export function brindleSeesReplies(t: PlanThreadDTO): boolean {
+  if (brindleInThread(t)) return true;
+  let pending = t.author === "person" && t.question === true;
+  for (const reply of t.replies ?? []) {
+    // The engine records an undelivered question as a system reply.
+    if (reply.author === "system") pending = false;
+    else if (reply.author === "person" && reply.question) pending = true;
+  }
+  return pending;
+}
 
 export function BrindleAvatar({ small = false }: { small?: boolean }) {
   return (
