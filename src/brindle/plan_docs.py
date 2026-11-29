@@ -672,8 +672,8 @@ def comment(db: DB, plan_id: str, rev: Any = None, anchor: Any = None, text: Any
     text = visuals._text(text, "a comment", visuals.MAX_NOTE, required=True)
     visuals._refuse_secrets([("your comment", text)])
     if parent is not None:
-        if question:
-            raise ServiceError("invalid", "a question starts a thread", 400)
+        # A reply that asks (it says @brindle) stays a reply: the route passes it on to the
+        # supervisor, which is in the thread from then on (supervisor_in_thread once it answers).
         thread = _thread(db, p, parent)
         if thread["parent_id"] is not None:
             raise ServiceError("invalid", "reply to the thread, not to a reply", 400)

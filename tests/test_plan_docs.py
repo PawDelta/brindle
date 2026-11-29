@@ -121,6 +121,13 @@ def test_a_person_reply_reaches_the_supervisor_in_its_thread(db, session, superv
         (plan_docs.PERSON, follow_up), (plan_docs.SUPERVISOR, "Yes, new orgs count."),
     ]
 
+    # A reply that says @brindle brings the supervisor into a thread between people.
+    before = messages(db)
+    asked = "@brindle is this settled?"
+    with TestClient(build_app(TOKEN), headers=AUTH) as client:
+        assert client.post(path, json={"parent": people_thread, "text": asked, "question": True}).status_code == 200
+    assert any(asked in prompt and f"#{people_thread}" in prompt for prompt in messages(db)[len(before):])
+
 
 @pytest.mark.variant("regression: a revision must publish an event to the open plan reader; failed on base")
 def test_supervisor_revision_notifies_the_open_plan_reader(db, session):

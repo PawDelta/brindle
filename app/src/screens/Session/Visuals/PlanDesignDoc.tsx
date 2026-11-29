@@ -18,6 +18,7 @@ import { DeliveryStatus, NoteStatus, NoteText, PendingReplies, RefusalDetails, u
 import { ago } from "../../../components/ProviderConnect";
 import { button, field, pill, quiet } from "../../../components/ui";
 import { SupervisorReplying, type ThreadActions } from "./DocReview";
+import { BrindleSeesReplies, MentionBox, MentionText, Mentions, brindleInThread } from "./Mentions";
 import { DocText, sameMarks, type DocLayout, type Mark } from "./DocText";
 import { Avatar, personName, picksLine } from "./PlanCards";
 import type { Mode, MODES } from "./PlanReader";
@@ -447,6 +448,7 @@ export function MarginNote({ thread: t, busy, canJudge, canReply, canResolve, ac
   const text = draft ?? "";
   const setHovered = useContext(SetHoveredThread);
   const suggestion = t.kind === "suggestion";
+  const seesReplies = useContext(Mentions).repliesReach && brindleInThread(t);
   const send = async (e: FormEvent) => {
     e.preventDefault();
     if (!text.trim() || !(await actions.reply(t.id, text.trim()))) return;
@@ -466,13 +468,13 @@ export function MarginNote({ thread: t, busy, canJudge, canReply, canResolve, ac
           {t.after && <ins className="border-b border-pass text-pass no-underline">{t.after}</ins>}</NoteText>
         </div>
       )}
-      {t.text && <p className="m-0 whitespace-pre-wrap break-words pl-[25px]"><NoteText id={t.id}>{t.text}</NoteText></p>}
+      {t.text && <p className="m-0 whitespace-pre-wrap break-words pl-[25px]"><NoteText id={t.id}><MentionText text={t.text} /></NoteText></p>}
       <NoteStatus id={t.id} />
       {t.anchor.state === "detached" && <p className="m-0 pl-[25px] text-ink-3">That text has since changed.</p>}
       {t.replies?.map((r) => (
         <div key={r.id} className="contents" data-from-supervisor={r.from_supervisor || undefined}>
           <Who who={r.from_supervisor ? "supervisor" : r.author_name ?? (r.author.startsWith("teammate:") ? "A teammate" : r.author)}><span>{ago(r.at)}</span></Who>
-          <p className="m-0 whitespace-pre-wrap break-words pl-[25px]"><NoteText id={r.id} parent={t.id}>{r.text}</NoteText></p>
+          <p className="m-0 whitespace-pre-wrap break-words pl-[25px]"><NoteText id={r.id} parent={t.id}><MentionText text={r.text} /></NoteText></p>
           <NoteStatus id={r.id} parent={t.id} />
         </div>
       ))}
@@ -480,7 +482,7 @@ export function MarginNote({ thread: t, busy, canJudge, canReply, canResolve, ac
       <PendingReplies thread={t.id} />
       {canReply && replying && (
         <form className="flex items-center gap-2 pl-[25px]" onSubmit={(e) => void send(e)}>
-          <input className={`${field} min-w-0 flex-1 text-[12.5px]`} aria-label="Reply" placeholder="Reply…" autoFocus value={text} onChange={(e) => setDraft(e.target.value || null)} />
+          <MentionBox wrapClass="min-w-0 flex-1" className={`${field} w-full text-[12.5px]`} label="Reply" placeholder="Reply…" autoFocus value={text} onText={(next) => setDraft(next || null)} />
           <button type="submit" className={`${button} text-xs`} disabled={busy || !text.trim()}>Send</button>
         </form>
       )}
@@ -490,9 +492,10 @@ export function MarginNote({ thread: t, busy, canJudge, canReply, canResolve, ac
           <button type="button" className={`${quiet} px-[9px] text-xs`} disabled={busy} onClick={() => void actions.reject(t.id)}>Reject</button>
         </div>
       ) : (
-        <div className="flex gap-3 pl-[25px] pt-0.5">
+        <div className="flex items-center gap-3 pl-[25px] pt-0.5">
           {canReply && <button type="button" className={link} onClick={() => setReplying((r) => !r)}>Reply</button>}
           {!suggestion && canResolve && <button type="button" className={link} disabled={busy} onClick={() => void actions.resolve(t.id, true)}>Resolve</button>}
+          {canReply && seesReplies && <BrindleSeesReplies />}
         </div>
       )}
     </div>

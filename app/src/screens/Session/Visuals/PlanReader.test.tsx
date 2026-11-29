@@ -227,18 +227,8 @@ it("keeps an approved plan board live from recorded worker events and drops stal
   view.unmount();
 });
 
-it.each(["summary", "context"])("asks immediately in the %s thread without turning the question into a change request", async (section) => {
-  const passage = "Workers run on your machine.";
-  let plan = doc(1, passage, { sections: [{ id: section, title: "Where workers run", markdown: passage }] });
-  const store = createAppStore();
-  const client: PlansClient & PlanDocClient & VisualsClient = {
-    ...visuals, ...docWrites(() => plan), plan: async () => plan, decidePlan: async () => plan,
-    commentPlan: async (_id, rev, anchor, text, question) => (plan = { ...plan, threads: [
-      { id: 1, kind: "comment", rev, anchor: { ...anchor, state: "current" }, author: "person", text,
-        question, status: "open", at: 1 },
-    ] }),
-  };
-  render(inTestStore(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />, store));
+/* Highlights the first word of a passage and opens a comment on it from the toolbar. */
+const commentOn = async (passage: string) => {
   const text = (await screen.findByText(passage)).firstChild!;
   const range = document.createRange();
   range.setStart(text, 0);
@@ -246,11 +236,43 @@ it.each(["summary", "context"])("asks immediately in the %s thread without turni
   window.getSelection()!.removeAllRanges();
   window.getSelection()!.addRange(range);
   fireEvent.mouseUp(screen.getByTestId("plan-doc"));
-  fireEvent.click(within(screen.getByRole("toolbar")).getByRole("button", { name: "Ask the supervisor" }));
-  fireEvent.change(within(screen.getByTestId("thread-draft")).getByRole("textbox"), { target: { value: "Where?" } });
+  const toolbar = screen.getByRole("toolbar");
+  fireEvent.click(toolbar.querySelector<HTMLElement>('[data-action="comment"]')!);
+  return { toolbar: [...toolbar.querySelectorAll<HTMLElement>("button")].map((b) => b.dataset.action),
+    box: within(screen.getByTestId("thread-draft")).getByRole<HTMLTextAreaElement>("textbox") };
+};
+const mentionRows = () => within(screen.getByTestId("mention-list")).getAllByRole("option");
+
+it.each(["summary", "context"])("asks brindle with @ in a %s comment at once, without turning the question into a change request", async (section) => {
+  const passage = "Workers run on your machine.";
+  let plan = doc(1, passage, { sections: [{ id: section, title: "Where workers run", markdown: passage }] });
+  const store = createAppStore();
+  const replies: [string, boolean | undefined][] = [];
+  const client: PlansClient & PlanDocClient & VisualsClient = {
+    ...visuals, ...docWrites(() => plan), plan: async () => plan, decidePlan: async () => plan,
+    commentPlan: async (_id, rev, anchor, text, question) => (plan = { ...plan, threads: [
+      { id: 1, kind: "comment", rev, anchor: { ...anchor, state: "current" }, author: "person", text,
+        question, status: "open", at: 1 },
+    ] }),
+    replyPlan: async (_id, _thread, text, question) => {
+      replies.push([text, question]);
+      return (plan = { ...plan, threads: [{ ...plan.threads![0], replies: [...plan.threads![0].replies!, { id: 3, author: "person", text, at: 3 }] }] });
+    },
+  };
+  render(inTestStore(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />, store));
+  // The toolbar offers Comment and Suggest edit, no Ask: "@" then Enter picks brindle.
+  const { toolbar, box } = await commentOn(passage);
+  expect(toolbar).toEqual(["comment", "suggest"]);
+  fireEvent.change(box, { target: { value: "@" } });
+  expect(mentionRows()[0].dataset.mention).toBe("brindle");
+  expect(mentionRows()[0].getAttribute("aria-selected")).toBe("true");
+  fireEvent.keyDown(box, { key: "Enter" });
+  expect(screen.queryByTestId("mention-list")).toBeNull();
+  fireEvent.change(box, { target: { value: `${box.value}where?` } });
   await act(async () => fireEvent.submit(screen.getByTestId("thread-draft")));
   const thread = screen.getByTestId("thread-1");
-  expect(thread.dataset.question).toBe("true");
+  expect(plan.threads![0]).toMatchObject({ text: "@brindle where?", question: true });
+  expect(thread.querySelector('[data-mention="brindle"]')).toBeTruthy();
   expect(thread.querySelector('[data-state="supervisor-replying"]')).toBeTruthy();
   plan = { ...plan, threads: [{ ...plan.threads![0], replies: [
     { id: 2, author: "person", text: "On your own machine.", at: 2, from_supervisor: true },
@@ -261,6 +283,39 @@ it.each(["summary", "context"])("asks immediately in the %s thread without turni
   expect(screen.getByTestId<HTMLButtonElement>("plan-send-back").disabled).toBe(true);
   expect(screen.queryByTestId("footer-feedback")).toBeNull();
   expect((screen.getByTestId("plan-build") as HTMLButtonElement).disabled).toBe(false);
+  // brindle has spoken here, so the thread says it sees replies; one that asks it again goes as a question.
+  expect(thread.querySelector('[data-state="brindle-sees-replies"]')).toBeTruthy();
+  fireEvent.click(within(thread).getByRole("button", { name: "Reply" }));
+  const reply = within(thread).getByRole<HTMLInputElement>("textbox", { name: "Reply" });
+  fireEvent.change(reply, { target: { value: "And new orgs, @Supervisor?" } });
+  await act(async () => fireEvent.submit(reply.closest("form")!));
+  expect(replies).toEqual([["And new orgs, @Supervisor?", true]]);
+  expect(screen.getByTestId("thread-1").querySelector('[data-state="supervisor-replying"]')).toBeTruthy();
+});
+
+it("narrows @ to a person on the plan, and a comment naming them stays between people", async () => {
+  const passage = "Workers run on your machine.";
+  let plan = doc(1, passage, { gate: { state: "waiting", required: 1, signed: 0, waiting_on: ["u-maya"],
+    reviewers: [{ sub: "u-maya", name: "Maya Okafor", required: true, status: "waiting" }] } });
+  const client: PlansClient & PlanDocClient & VisualsClient = {
+    ...visuals, ...docWrites(() => plan), plan: async () => plan, decidePlan: async () => plan,
+    commentPlan: async (_id, rev, anchor, text, question) => (plan = { ...plan, threads: [
+      { id: 1, kind: "comment", rev, anchor: { ...anchor, state: "current" }, author: "person", text, question, status: "open", at: 1 },
+    ] }),
+  };
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  const { box } = await commentOn(passage);
+  fireEvent.change(box, { target: { value: "@" } });
+  expect(mentionRows().map((row) => row.dataset.key)).toEqual(["brindle", "u-maya"]);
+  fireEvent.change(box, { target: { value: "@sup" } });
+  expect(mentionRows().map((row) => row.dataset.key)).toEqual(["brindle"]);
+  fireEvent.change(box, { target: { value: "@ma" } });
+  expect(mentionRows().map((row) => row.dataset.key)).toEqual(["u-maya"]);
+  fireEvent.keyDown(box, { key: "Enter" });
+  fireEvent.change(box, { target: { value: `${box.value}can you check?` } });
+  await act(async () => fireEvent.submit(screen.getByTestId("thread-draft")));
+  expect(plan.threads![0]).toMatchObject({ text: "@Maya Okafor can you check?", question: false });
+  expect(screen.getByTestId("thread-1").querySelector('[data-mention="person"]')).toBeTruthy();
 });
 
 it("design doc reader", async () => {
