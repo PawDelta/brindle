@@ -224,8 +224,8 @@ def reply(db: DB, caller: Agent | None, doc_id: str, thread_id: int, text: str, 
                     (doc_id, thread_id, owner))
 
 
-def ask_plan(db: DB, plan_id: str, thread_id: int) -> None:
-    """The local plan reader's question has been saved; send it now.
+def ask_plan(db: DB, plan_id: str, thread_id: int, *, reply_id: int | None = None) -> None:
+    """Send the local plan reader's saved question or follow-up now.
 
     It goes to the plan's own session root, shared or not: its supervisor is
     messaged, never replaced by a new one, and never waits on the Library. On
@@ -238,8 +238,8 @@ def ask_plan(db: DB, plan_id: str, thread_id: int) -> None:
     if why:
         plan_docs.comment(db, plan_id, text=why, parent=thread_id, author="system")
     else:
-        thread = plan_docs._thread(db, p, thread_id)
-        agents.send_message(db, root.id, f"Your person asks on plan {plan_id}, thread #{thread_id}: {thread['body']}\n"
+        item = plan_docs._thread(db, p, reply_id if reply_id is not None else thread_id)
+        agents.send_message(db, root.id, f"Your person asks on plan {plan_id}, thread #{thread_id}: {item['body']}\n"
                             "Answer now with reply_plan_thread. This is not a change request or permission to build.")
     sync_soon(db, plan_id)
 
@@ -256,7 +256,7 @@ def sync_soon(db: DB, plan_id: str) -> None:
 
 
 def after_reply(*, thread_id: int, plan_id: str | None = None, doc_id: str | None = None,
-                owner: str | None = None, repo_root: str | None = None) -> None:
+                owner: str | None = None, repo_root: str | None = None, reply_id: int | None = None) -> None:
     """Start only after HTTP's response body was written, with a fresh DB.
 
     A blocked write or cancelled request never starts a helper. Startup and
@@ -270,7 +270,7 @@ def after_reply(*, thread_id: int, plan_id: str | None = None, doc_id: str | Non
     try:
         with spawn.after_response():
             if plan_id:
-                ask_plan(db, plan_id, thread_id)
+                ask_plan(db, plan_id, thread_id, reply_id=reply_id)
             else:
                 dispatch(db, doc_id, thread_id, repo_root=repo_root, expected_owner=owner)
     except Exception as e:  # the thread gets a safe error, never a provider's raw output
