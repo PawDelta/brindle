@@ -848,7 +848,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   // True once the draft is sent and cleared: false too when it was edited or cancelled while it
   // was being sent, which leaves the person's newer draft (or its absence) as it is.
   const sendDraft = async (text: string) => {
-    if (!draft || draftStale) return false;
+    // A past revision on screen takes no writes: the draft waits for the latest.
+    if (!draft || draftStale || historical) return false;
     if (draft.kind === "suggest" && draftChange && (draftChange.before || draftChange.after)) {
       if (!suggestionReady) return false;
       return (await write(() => source.suggest(plan.rev, { section: draft.section, ...draftChange }, text))) && clearDraft();
@@ -1270,7 +1271,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       </div>
       <div className="flex items-center gap-2">
         <button type="button" className={quiet} onClick={() => setDrafting(null)}>Discard all</button>
-        <button type="button" className={main} disabled={busy || draftStale || !suggestionReady}
+        <button type="button" className={main} disabled={busy || draftStale || !suggestionReady || !!historical}
           onClick={() => void sendDraft((drafting?.text ?? "").trim())}>Send 1 suggestion</button>
       </div>
     </>

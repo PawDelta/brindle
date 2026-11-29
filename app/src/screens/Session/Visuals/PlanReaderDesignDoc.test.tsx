@@ -580,6 +580,41 @@ it("keeps a past revision on the page once the history menu closes, with Approve
   expect((screen.getByTestId("plan-build") as HTMLButtonElement).disabled).toBe(false);
 });
 
+it("a suggestion typed before opening a past revision isn't sent from that revision's view", async () => {
+  const plan = spine({ decisions: [], threads: [], rev: 2 });
+  const sent: unknown[] = [];
+  const comparison: DocRevisionComparison = { revision: { ...plan, rev: 1 }, previous: { ...plan, rev: 1 }, changes: [] };
+  const client = {
+    ...visuals, ...writes(plan), plan: async () => plan, decidePlan: async () => plan,
+    suggestPlan: async (_id: string, rev: number, change: unknown, text: string) => { sent.push([rev, change, text]); return plan; },
+    planHistory: async () => ({ events: [{ id: "r1", kind: "revision" as const, actor: "supervisor", at: 1, rev: 1, version: null }] }),
+    planRevisionChanges: async () => comparison,
+  };
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  await screen.findByTestId("plan-design-doc");
+  const doc = screen.getByTestId("plan-doc");
+  const words = doc.querySelector("#plan-context [data-o]")!.firstChild!;
+  const range = document.createRange();
+  range.setStart(words, 0);
+  range.setEnd(words, 5);
+  window.getSelection()!.removeAllRanges();
+  window.getSelection()!.addRange(range);
+  fireEvent.mouseUp(doc);
+  fireEvent.click(within(screen.getByRole("toolbar", { name: "For the highlighted text" })).getByRole("button", { name: "Suggest edit" }));
+  const box = await screen.findByLabelText("Suggestion to Context");
+  const editor = EditorView.findFromDOM(box.closest<HTMLElement>(".cm-editor")!)!;
+  await act(async () => editor.dispatch(editor.state.replaceSelection("Admins")));
+
+  fireEvent.click(screen.getByTestId("plan-rev").closest("button")!);
+  await act(async () => {});
+  await act(async () => fireEvent.click(within(screen.getByTestId("doc-history")).getByRole("button")));
+  expect(within(doc).getByRole("region", { name: "Revision comparison" })).toBeTruthy();
+  const send = within(screen.getByTestId("plan-verdict")).getByRole<HTMLButtonElement>("button", { name: "Send 1 suggestion" });
+  expect(send.disabled).toBe(true);
+  await act(async () => fireEvent.click(send));
+  expect(sent).toEqual([]);
+});
+
 it("keeps a thread and its reply beneath the paragraph it discusses", () => {
   const actions = { reply: async () => true, resolve: async () => true, accept: async () => true, reject: async () => true };
   const thread = spine().threads![0];
