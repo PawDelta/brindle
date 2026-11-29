@@ -84,6 +84,7 @@ def test_other_supervisor_cannot_complete_subagent(db, boss, monkeypatch):
     assert "Not completed" in out
 
 
+@pytest.mark.variant("authorized direct-parent completion is a distinct caller relationship with no additional measured coverage")
 def test_parent_can_complete_own_subagent(db, boss):
     worker = _subagent(db, boss.id, "worker", "boss")
 
@@ -94,6 +95,7 @@ def test_parent_can_complete_own_subagent(db, boss):
     assert done.result == "parent result" and done.status == "done"
 
 
+@pytest.mark.variant("session-root ancestry completion is a distinct nested-supervisor authorization variant with no additional measured coverage")
 def test_session_root_can_complete_nested_subagent(db, boss, monkeypatch):
     db.add_agent(Agent("child", boss.id, "supervisor", "claude", "boss", "interactive",
                        "processing", "@0", None, time.time()))
@@ -107,7 +109,10 @@ def test_session_root_can_complete_nested_subagent(db, boss, monkeypatch):
     assert done.result == "root result" and done.status == "done"
 
 
-@pytest.mark.parametrize("caller_id", [None, "missing"])
+@pytest.mark.parametrize("caller_id", [
+    pytest.param(None, marks=pytest.mark.variant("missing BRINDLE_AGENT_ID must remain denied")),
+    pytest.param("missing", marks=pytest.mark.variant("unknown BRINDLE_AGENT_ID must remain denied")),
+])
 def test_completion_requires_a_valid_brindle_caller(db, boss, monkeypatch, caller_id):
     worker = _subagent(db, boss.id, "worker", "boss")
     if caller_id is None:
@@ -122,6 +127,7 @@ def test_completion_requires_a_valid_brindle_caller(db, boss, monkeypatch, calle
     assert "Not completed" in out
 
 
+@pytest.mark.variant("prefix-resolved subagent IDs are a distinct input-resolution variant with no additional measured coverage")
 def test_completion_keeps_agent_id_prefix_resolution(db, boss):
     worker = _subagent(db, boss.id, "subagent-worker", "boss")
 
