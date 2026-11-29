@@ -313,8 +313,11 @@ def _dismiss_key(item: InboxItemDTO) -> str:
     if item.kind == "permission" and item.agent_id and item.permission and item.permission.request_id:
         return permission_dismiss_key(item.agent_id, item.permission.request_id)
     data = item.to_json()
-    for k in ("decision_count", "from_name", "file_count", "checks_state", "access_role", "share_role", "pr_head_sha"):
+    for k in ("decision_count", "from_name", "file_count", "checks_state", "access_role", "share_role", "pr_head_sha",
+              "visual_kind"):
         data.pop(k, None)  # enrichment preserves existing dismissal keys
+    if item.kind == "visual" and item.reason == "plan is ready":
+        data["reason"] = "visual is ready"  # wording used in stored dismissal keys
     if data.get("choices") is None:
         data.pop("choices", None)   # added later: an item without choices keeps the key it always had
     # Added with the team Inbox, so every kind that existed before keeps the key
@@ -473,8 +476,9 @@ def _visual_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
     out = []
     # An Approve held for the Library that couldn't be applied: the person was told nowhere else.
     refused = {r["plan_id"]: r["approve_refused"] for r in db.conn.execute(
-        "SELECT s.plan_id, s.approve_refused FROM plan_shares s JOIN plans p ON p.id=s.plan_id"
-        " JOIN agents a ON a.id=p.root_id WHERE s.approve_refused IS NOT NULL AND p.state='open'"
+        "SELECT p.id AS plan_id, COALESCE(p.approval_notice, s.approve_refused) AS approve_refused"
+        " FROM plans p LEFT JOIN plan_shares s ON p.id=s.plan_id JOIN agents a ON a.id=p.root_id"
+        " WHERE (p.approval_notice IS NOT NULL OR (s.approve_refused IS NOT NULL AND p.state='open'))"
         " AND a.dismissed_at IS NULL AND a.status <> 'done'")} if visuals.enabled() else {}
     pending = visuals.inbox_pending(db, repo_root)
     listed = {v["id"] for v in pending}
@@ -484,9 +488,11 @@ def _visual_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
         root = db.get_agent(v["root_id"])
         if root is None or identity_lock.locked_by(root.id):
             continue
-        reason = refused.get(v["id"]) or ("asks you to choose" if v["options"] or v.get("choices") else "visual is ready")
+        visual_kind = "plan" if v["kind"] == "plan" else "visual"
+        reason = refused.get(v["id"]) or ("asks you to choose" if v["options"] or v.get("choices")
+                                          else f"{visual_kind} is ready")
         out.append(InboxItemDTO(kind="visual", reason=reason, detail=v["title"],
-                                visual_id=v["id"], agent_id=root.id, workspace_id=root.workspace_id,
+                                visual_id=v["id"], visual_kind=visual_kind, agent_id=root.id, workspace_id=root.workspace_id,
                                 root_id=root.id))
     return out
 
@@ -554,8 +560,8 @@ def _review_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
     """Cards for shared design docs, derived from the stored review state so
     they clear on their own once acted on: "review_requested" while the
     Library's queue asks this account (pro/review_queue);
-    "changes_requested" / "signed_off" for the author, until the plan is
-    revised or approved. Each opens the doc (``doc`` = the Library's id)."""
+    "changes_requested" / "signed_off" for the author while the plan is
+    open for review. Each opens the doc (``doc`` = the Library's id)."""
     from brindle import plans
 
     me = _my_sub()
@@ -579,7 +585,8 @@ def _review_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
                 "workspace_id": ws.id if ws else None, "root_id": root.id if root else None}
         links[r["doc_id"]] = {**link, "title": plans._title(p["markdown"])}
         decision_counts[r["doc_id"]] = len(p["decisions"])
-        if r["owner"] == me:
+        # A redirected plan's gate reports changes while the supervisor revises it.
+        if r["owner"] == me and p["state"] == "open":
             found = plans.gate(db, p)
             state = found and found["state"]
             if state == plans.CHANGES:
