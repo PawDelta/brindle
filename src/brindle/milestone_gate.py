@@ -163,6 +163,7 @@ def early(db: DB, ws: Workspace, gate: Gate) -> Early | None:
             return None
         head, base = gates.head(ws), _base_sha(ws)
         if not git.ok(["merge-base", "--is-ancestor", base, head], ws.path):
+            # Behind: a run now would test stale code and run again under the lock anyway; that run is always on the merged result.
             return None
         cfg = load_repo_config(ws.repo_root, branch=ws.base_branch)
         outcome = _run(db, ws, cfg, gate)
