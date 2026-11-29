@@ -3177,11 +3177,13 @@ def add_checks(repo_root: str, checks: list[str], allow: bool = False) -> str:
 FAST_PATH_GUIDE = """- Fast path (this repo's `fast_path` setting is on): a small request goes
   straight to one worker with `assign(fast_path=true, weight="light" or
   "medium", done_when=<the targeted tests>)`. Small means one area, no design
-  decisions, and roughly under 15 minutes of work. It needs no `set_goal`, no
-  milestones and no `check_milestone`, and gets no completion audit: brindle
+  decisions, and roughly under 15 minutes of work. It still goes on the
+  session goal: add it as a milestone with `set_goal` (a check naming its
+  targeted tests) and pass that milestone on the `assign`, so the person
+  sees every piece of work in the goal. Only the review is lighter: brindle
   gives the branch one light review and the repo's checks, then merges it.
-  That is its finish: don't run the full suite yourself afterwards, relay the
-  merged result to the user in one line. The user's word overrides
+  Then run `check_milestone`; don't run the full suite yourself afterwards,
+  relay the merged result to the user in one line. The user's word overrides
   your sizing: "fast path" sends a request this way, "full path" (or asking
   for a plan or milestones) sends it through the goal.
 """
