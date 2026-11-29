@@ -50,6 +50,7 @@ it("opens Settings on the expanded policy from the notice and matches the daemon
 
   const notice = await screen.findByRole("link", { name: "privacy policy" });
   fireEvent.click(notice);
+  expect(screen.queryByRole("link", { name: "privacy policy" })).toBeNull();
   const settings = screen.getByRole("region", { name: "Settings" });
   const summary = within(settings).getByText(privacyPolicy.title, { selector: "summary" });
   expect(summary.closest("details")?.open).toBe(true);
@@ -59,6 +60,4 @@ it("opens Settings on the expanded policy from the notice and matches the daemon
 
   fireEvent.click(summary);
   expect(summary.closest("details")?.open).toBe(false);
-  fireEvent.click(notice);
-  expect(within(settings).getByText(privacyPolicy.title, { selector: "summary" }).closest("details")?.open).toBe(true);
 });

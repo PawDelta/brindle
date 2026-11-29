@@ -44,7 +44,10 @@ def pull_flags(c, thread: dict, known: dict) -> None:
     for item in (thread, *(thread.get("replies") or [])):
         row = known.get(item.get("id")) if isinstance(item, dict) else None
         if row:
-            c.execute("UPDATE plan_threads SET question=?, from_supervisor=? WHERE id=?",
+            # A reply's question flag is this machine's own (asked of its supervisor): the Library
+            # has none for replies, so it is left as it is.
+            c.execute("UPDATE plan_threads SET question=CASE WHEN parent_id IS NULL THEN ? ELSE question END,"
+                      " from_supervisor=? WHERE id=?",
                       (item is thread and item.get("question") is True,
                        item is not thread and item.get("from_supervisor") is True, row["local_id"]))
 
@@ -224,8 +227,13 @@ def reply(db: DB, caller: Agent | None, doc_id: str, thread_id: int, text: str, 
                     (doc_id, thread_id, owner))
 
 
-def ask_plan(db: DB, plan_id: str, thread_id: int) -> None:
-    """The local plan reader's question has been saved; send it now.
+def _record_delivery_failure(db: DB, plan_id: str, thread_id: int, reply_id: int | None, text: str) -> None:
+    plan_docs.comment(db, plan_id, text=text, parent=thread_id, author="system",
+                      failed_question_id=thread_id if reply_id is None else reply_id)
+
+
+def ask_plan(db: DB, plan_id: str, thread_id: int, *, reply_id: int | None = None) -> None:
+    """Send the local plan reader's saved question or follow-up now.
 
     It goes to the plan's own session root, shared or not: its supervisor is
     messaged, never replaced by a new one, and never waits on the Library. On
@@ -236,10 +244,10 @@ def ask_plan(db: DB, plan_id: str, thread_id: int) -> None:
     root = db.get_agent(p["root_id"])
     why = _unreachable(root)
     if why:
-        plan_docs.comment(db, plan_id, text=why, parent=thread_id, author="system")
+        _record_delivery_failure(db, plan_id, thread_id, reply_id, why)
     else:
-        thread = plan_docs._thread(db, p, thread_id)
-        agents.send_message(db, root.id, f"Your person asks on plan {plan_id}, thread #{thread_id}: {thread['body']}\n"
+        item = plan_docs._thread(db, p, reply_id if reply_id is not None else thread_id)
+        agents.send_message(db, root.id, f"Your person asks on plan {plan_id}, thread #{thread_id}: {item['body']}\n"
                             "Answer now with reply_plan_thread. This is not a change request or permission to build.")
     sync_soon(db, plan_id)
 
@@ -256,7 +264,7 @@ def sync_soon(db: DB, plan_id: str) -> None:
 
 
 def after_reply(*, thread_id: int, plan_id: str | None = None, doc_id: str | None = None,
-                owner: str | None = None, repo_root: str | None = None) -> None:
+                owner: str | None = None, repo_root: str | None = None, reply_id: int | None = None) -> None:
     """Start only after HTTP's response body was written, with a fresh DB.
 
     A blocked write or cancelled request never starts a helper. Startup and
@@ -270,12 +278,12 @@ def after_reply(*, thread_id: int, plan_id: str | None = None, doc_id: str | Non
     try:
         with spawn.after_response():
             if plan_id:
-                ask_plan(db, plan_id, thread_id)
+                ask_plan(db, plan_id, thread_id, reply_id=reply_id)
             else:
                 dispatch(db, doc_id, thread_id, repo_root=repo_root, expected_owner=owner)
     except Exception as e:  # the thread gets a safe error, never a provider's raw output
         if plan_id:
-            plan_docs.comment(db, plan_id, text=_undelivered(e), parent=thread_id, author="system")
+            _record_delivery_failure(db, plan_id, thread_id, reply_id, _undelivered(e))
     finally:
         db.conn.close()
 

@@ -3,6 +3,7 @@
 import { useContext, useEffect, useRef, useState } from "react";
 import type { TranscriptMessage } from "../../api/client";
 import { DaemonContext } from "../../api/context";
+import { BrindleAvatar } from "../../components/BrindleAvatar";
 
 export function RestartHistory({ id, revision }: { id: string; revision: unknown }) {
   const client = useContext(DaemonContext);
@@ -29,7 +30,7 @@ export function RestartHistory({ id, revision }: { id: string; revision: unknown
     <details open className="max-h-[40%] shrink-0 overflow-auto border-b border-shell-line bg-canvas px-s3 py-s2" data-testid="restart-history">
       <summary className="cursor-pointer text-xs text-ink-3">Earlier conversation · read only</summary>
       {messages.map((message, i) => message.role === "restart"
-        ? <div key={i} role="separator" className="my-s2 border-t border-shell-line pt-s1 text-center text-xs text-ink-3">Supervisor restarted</div>
+        ? <div key={i} role="separator" className="my-s2 flex items-center justify-center gap-1 border-t border-shell-line pt-s1 text-xs text-ink-3"><BrindleAvatar small />brindle restarted</div>
         : <div key={i} className="my-s2 text-sm" data-role={message.role}>
             <span className="text-xs text-ink-3">{message.role === "user" ? "You" : "Assistant"}</span>
             <p className="whitespace-pre-wrap break-words">{message.text}</p>

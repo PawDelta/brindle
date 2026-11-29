@@ -18,14 +18,16 @@
    an unread team row has a dot and a bolder title, and opening it, or Done,
    marks it read on every machine. */
 
-import { useEffect, useReducer, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useReducer, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import type { DaemonClient, LibraryPerson } from "../../api/client";
 import type { OpenUrl } from "../../api/open";
 import type { InboxItemDTO, PersonDTO, PlanThreadDTO, SharedDesignDTO } from "../../api/schema";
+import { BrindleAvatar } from "../../components/BrindleAvatar";
 import { CheckIcon, ChevronRightIcon, ClockIcon, FileIcon, GearIcon, LockIcon } from "../../components/icons";
 import type { Route } from "../../routes";
 import { displayName } from "../Session/Visuals/PlanCards";
-import { describeItem, itemKey, kindLabel, opensVisual, seenAt, seenKey, REVIEW_KINDS } from "./items";
+import { isBrindleAuthor } from "../Session/Visuals/Mentions";
+import { describeItem, isPlan, itemKey, kindLabel, opensVisual, seenAt, seenKey, REVIEW_KINDS } from "./items";
 import {
   LONG_WAIT_MS, TABS, TABS_FROM, ageOf, clearRow, hiddenByTriage, laterTimes, onTriage, putBack, recordDone, rowSig, rowsOf, setAside, signoffSig,
   teamKeys, triageState, unread, type DoneEntry, type Part, type Row,
@@ -38,8 +40,9 @@ export interface QueueContext {
   who(item: InboxItemDTO): string | null;
   branch(item: InboxItemDTO): string | null;
   sessionTitle(item: InboxItemDTO): string | null;
-  /* The repo root a sign-in or a shared design is read in, and the repo's name for a row. */
+  /* The repo for an inline action, and the linked session for a plan opened from the queue. */
   repo(item: InboxItemDTO): string | null;
+  sessionRoot(item: InboxItemDTO): string | null;
   repoName(item: InboxItemDTO): string | null;
   /* The item's agent in its session (a visual decision: its reader); none until its session has loaded. */
   goTo(item: InboxItemDTO): (() => void) | undefined;
@@ -72,6 +75,7 @@ const STOPPED = ["question", "waiting"];
 /* Kinds whose one action goes somewhere other than the item's session (a doc, a plan, GitHub). */
 const ELSEWHERE = ["doc", "changes_requested", "signed_off", "pr_opened", "pr_failed"];
 const PR_KINDS = ["pr_ready", "pr_failed", "pr_opened"];
+const INLINE_MIN_WIDTH = 1000;
 
 /* A grey line where an acted-on row stood, until the person leaves the Inbox; `after` is the row that followed it. */
 interface Line {
@@ -90,6 +94,10 @@ const people = (row: Row) => [...new Map(row.items.filter((i) => i.from_person).
 const joined = (parts: ReactNode[]) => parts.filter((p) => p !== null && p !== undefined && p !== false && p !== "").map((p, i) => <span key={i}>{i > 0 && <span className="iq-sep" />}{p}</span>);
 const names = (list: string[]) => list.length <= 1 ? list.join("") : `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}`;
 
+function sharedDesignRoute(item: InboxItemDTO, ctx: QueueContext): Route {
+  return { screen: "shared-design", doc: String(item.doc ?? ""), title: item.detail ?? undefined, sessionRoot: ctx.sessionRoot(item) ?? undefined };
+}
+
 function titleOf(row: Row): string {
   const item = row.items[0];
   const n = row.items.length;
@@ -97,7 +105,7 @@ function titleOf(row: Row): string {
     case "question":
       return item.detail?.trim() || describeItem(item);
     case "review_requested":
-      return n > 1 ? `${n} plans to review from ${personName(item.from_person)}` : item.detail || "Plan";
+      return n > 1 ? `${n} plans from ${personName(item.from_person)}` : item.detail || "Plan";
     case "org_notice":
       return n > 1 ? `${n} notices from your ${item.detail || "admin"}` : item.reason;
     case "signoff_progress":
@@ -128,8 +136,9 @@ const PrGlyph = () => line(<><circle cx="7" cy="6" r="2.2" /><circle cx="7" cy="
 const Shield = () => line(<path d="M12 3.5l7 2.5v5.5c0 4.4-2.9 7.6-7 9-4.1-1.4-7-4.6-7-9V6z" />);
 
 /* Colour only for state: people are round, agents and system rows square. */
-function Avatar({ row }: { row: Row }) {
+function Avatar({ row, isRoot }: { row: Row; isRoot: boolean }) {
   const who = people(row);
+  if (isRoot && AGENT_KINDS.includes(row.kind)) return <span className="iq-av bg-transparent! shadow-none!" data-av="agent"><BrindleAvatar /></span>;
   if (AGENT_KINDS.includes(row.kind)) return <span className="iq-av sq" data-av="agent"><Braid /></span>;
   if (PR_KINDS.includes(row.kind)) return <span className="iq-av sq" data-av="pr"><PrGlyph /></span>;
   if (row.kind === "org_notice" || row.kind === "org_blocked") return <span className="iq-av sq" data-av="org"><Shield /></span>;
@@ -167,7 +176,9 @@ function metaOf(row: Row, ctx: QueueContext): ReactNode[] {
     case "waiting":
       return [<><b>{who ?? "An agent"}</b> waits at its prompt</>, session, branch && <span className="mono">{branch}</span>, <span className="iq-wait">paused until you answer</span>];
     case "review_requested":
-      return row.items.length > 1 ? row.items.map((i) => <>{i.detail || "Plan"} {decisionCount(i)}</>) : [<><b>{personName(item.from_person)}</b> asked for your review</>, "plan", decisionCount(item)];
+      return [kindLabel(item), ...(row.items.length > 1
+        ? row.items.map((i) => <>{i.detail || "Plan"} {decisionCount(i)}</>)
+        : [personName(item.from_person), "plan", decisionCount(item)])];
     case "shared_with_you":
       return [<><b>{personName(item.from_person)}</b> shared this plan with you</>];
     case "access_requested":
@@ -175,8 +186,8 @@ function metaOf(row: Row, ctx: QueueContext): ReactNode[] {
     case "signoff_progress": {
       const s = item.signoff;
       const waiting = (s?.waiting ?? []).map(personName);
-      return [<>{s && <Pips signed={s.signed} required={s.required} />}<b>{s ? `${s.signed} of ${s.required}` : item.reason}</b> signed off</>,
-        item.from_person && `${personName(item.from_person)} signed`, waiting.length > 0 && `waiting on ${names(waiting)}`];
+      return [<>{s && <Pips signed={s.signed} required={s.required} />}<b>{describeItem(item)}</b></>,
+        item.from_person && `${personName(item.from_person)} approved`, waiting.length > 0 && `waiting on ${names(waiting)}`];
     }
     case "shared_doc_comment": {
       const n = row.items.length;
@@ -228,6 +239,18 @@ export function InboxQueue({ items: receivedItems, synced, fresh, actions, clien
   const [menu, setMenu] = useState<string | null>(null);
   const [allDone, setAllDone] = useState(false);
   const container = useRef<HTMLDivElement>(null);
+  const [stacked, setStacked] = useState(true);
+  useLayoutEffect(() => {
+    // Measure the available width outside .iq, which caps the line length at 920px.
+    const node = container.current?.parentElement;
+    if (!node || typeof ResizeObserver === "undefined") return;
+    setStacked(node.clientWidth < INLINE_MIN_WIDTH);
+    const observer = new ResizeObserver(([entry]) => {
+      setStacked(entry.contentRect.width < INLINE_MIN_WIDTH);
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [synced]);
   const now = Date.now();
 
   const total = items.length + waitingExtraCount;
@@ -391,7 +414,7 @@ export function InboxQueue({ items: receivedItems, synced, fresh, actions, clien
       else out.splice(at, 0, { line: l });
     }
     return out.map((x) => ("row" in x
-      ? <QueueRow key={x.row.key} row={x.row} open={openKey === x.row.key} menu={menu === x.row.key} isNew={isNew(x.row)}
+      ? <QueueRow key={x.row.key} row={x.row} stacked={stacked} open={openKey === x.row.key} menu={menu === x.row.key} isNew={isNew(x.row)}
           ctx={ctx} actions={actions} client={client} refresh={refresh} onToggle={() => toggle(x.row)} onDone={canDone(x.row) ? () => done(x.row) : undefined} doing={doing.has(x.row.key)}
           onLater={() => setMenu((m) => (m === x.row.key ? null : x.row.key))} onLaterAt={(at, sig) => later(x.row, at, sig)} settle={(entry, meta) => settle(x.row, entry, meta)} markRead={() => markRead(x.row)} />
       : <DoneLine key={`line:${x.line.key}`} line={x.line} onBack={() => back(x.line.key)} />));
@@ -536,21 +559,23 @@ const stop = (f: () => void) => (e: { stopPropagation(): void }) => {
   f();
 };
 
-function QueueRow(props: RowProps) {
-  const { row, open, menu, isNew, ctx, actions, onToggle, onDone, onLater, onLaterAt } = props;
+function QueueRow(props: RowProps & { stacked: boolean }) {
+  const { row, stacked, open, menu, isNew, ctx, actions, onToggle, onDone, onLater, onLaterAt } = props;
   const title = titleOf(row);
   const age = Date.now() - Math.min(...row.items.map((i) => seenAt(i)));
   const note = row.items.map((i) => actions.notes[itemKey(i)]).find(Boolean);
   const go = goOf(props);
+  const agent = row.items[0];
+  const isRoot = !!agent.agent_id && agent.agent_id === ctx.sessionRoot(agent);
   const read = row.part === "team" && !unread(row) && row.items.some((i) => i.read === true);
   return (
     <div className={`iq-item${isNew ? " new" : ""}${read ? " read" : ""}${open ? " open" : ""}${menu ? " hov" : ""}`} data-testid="inbox-row" data-kind={row.kind} data-key={row.key}
-      data-part={row.part} data-open={open || undefined} data-new={isNew || undefined} data-read={read || undefined} aria-label={title}>
+      data-part={row.part} data-layout={stacked ? "stacked" : "inline"} data-open={open || undefined} data-new={isNew || undefined} data-read={read || undefined} aria-label={title}>
       <div className="iq-r" data-testid="row-summary" role="button" tabIndex={-1} aria-expanded={open} onClick={onToggle}>
         <span className="iq-u" />
-        <Avatar row={row} />
+        <Avatar row={row} isRoot={isRoot} />
         <div className="iq-tx">
-          <div className="iq-t">{title}</div>
+          <div className="iq-t" data-field="title">{title}</div>
           <div className="iq-m">{joined(metaOf(row, ctx))}</div>
         </div>
         <div className="iq-end">
@@ -606,7 +631,7 @@ function LaterMenu({ row, onPick }: { row: Row; onPick(until: number, sig?: stri
   return (
     <div className="iq-menu" role="menu" aria-label="Later" data-testid="later-menu">
       {laterTimes().map((t) => <button key={t.label} type="button" role="menuitem" onClick={stop(() => onPick(t.at))}>{t.label} <span>{t.time}</span></button>)}
-      {row.kind === "signoff_progress" && <button type="button" role="menuitem" onClick={stop(() => onPick(Number.MAX_SAFE_INTEGER, signoffSig(row)))}>When the last sign-off lands <span>auto</span></button>}
+      {row.kind === "signoff_progress" && <button type="button" role="menuitem" onClick={stop(() => onPick(Number.MAX_SAFE_INTEGER, signoffSig(row)))}>When the last approval arrives <span>auto</span></button>}
     </div>
   );
 }
@@ -629,13 +654,13 @@ function goOf({ row, ctx, actions, settle, markRead, onToggle, refresh, client }
     case "review_requested":
       return many ? btn(`Show ${row.items.length}`, onToggle) : btn("Review", item.doc == null || !nav ? undefined : () => {
         markRead();
-        nav({ screen: "shared-design", doc: String(item.doc), title: item.detail ?? undefined, repo: ctx.repo(item) ?? undefined });
+        nav(sharedDesignRoute(item, ctx));
       });
     case "signoff_progress":
     case "shared_with_you":
       return btn("Open plan", item.doc == null || !nav ? undefined : () => {
         markRead();
-        nav({ screen: "shared-design", doc: String(item.doc), title: item.detail ?? undefined, repo: ctx.repo(item) ?? undefined });
+        nav(sharedDesignRoute(item, ctx));
       });
     case "access_requested":
       return <GrantAccess item={item} client={client} actions={actions} refresh={refresh} />;
@@ -661,7 +686,7 @@ function goOf({ row, ctx, actions, settle, markRead, onToggle, refresh, client }
     }
     case "plan":
     case "visual":
-      return opensVisual(item) ? btn(item.kind === "plan" ? "Open plan" : "Open visual", ctx.goTo(item)) : btn("Open session", ctx.goTo(item));
+      return opensVisual(item) ? btn(isPlan(item) ? "Open plan" : "Open visual", ctx.goTo(item)) : btn("Open session", ctx.goTo(item));
     case "proposed_checks":
       return btn("Review", onToggle);
     case "plan_offer":
@@ -704,7 +729,7 @@ function RowBody(props: RowProps & { title: string }) {
   if (row.kind === "review_requested") {
     const open = (i: InboxItemDTO) => () => {
       markRead();
-      nav?.({ screen: "shared-design", doc: String(i.doc), title: i.detail ?? undefined, repo: ctx.repo(i) ?? undefined });
+      nav?.(sharedDesignRoute(i, ctx));
     };
     return (
       <div className="iq-body" data-testid="row-body">
@@ -724,14 +749,14 @@ function RowBody(props: RowProps & { title: string }) {
     return (
       <div className="iq-body" data-testid="row-body">
         <div className="iq-people" data-testid="signoff-people">
-          {item.from_person && <div><i>✓</i>{personName(item.from_person)} <span>signed off</span></div>}
-          {s && s.signed > 1 && <div><i>✓</i>{s.signed - 1} more <span>signed off</span></div>}
+          {item.from_person && <div><i>✓</i>{personName(item.from_person)} <span>approved</span></div>}
+          {s && s.signed > 1 && <div><i>✓</i>{s.signed - 1} more <span>approved</span></div>}
           {(s?.waiting ?? []).map((p) => <div key={p.sub} className="todo"><i>○</i>{personName(p)} <span>asked</span></div>)}
         </div>
-        {s && <p>Your plan builds once all {s.required === 2 ? "two" : s.required === 3 ? "three" : s.required} have signed.</p>}
+        {s && <p>The build waits for all required approvals.</p>}
         <div className="iq-acts">
           <button type="button" className="btn btn-primary text-xs" data-primary disabled={item.doc == null || !nav}
-            onClick={() => nav?.({ screen: "shared-design", doc: String(item.doc), title: item.detail ?? undefined, repo: ctx.repo(item) ?? undefined })}>Open plan <Kbd k="⏎" /></button>
+            onClick={() => nav?.(sharedDesignRoute(item, ctx))}>Open plan <Kbd k="⏎" /></button>
           {triage}
         </div>
       </div>
@@ -796,6 +821,7 @@ function AnswerBox({ row, ctx, actions, settle, openSession, triage }: RowProps 
   const [text, setText] = useState("");
   const busy = actions.busy.has(itemKey(item));
   const who = ctx.who(item) ?? "agent";
+  const isRoot = !!item.agent_id && item.agent_id === ctx.sessionRoot(item);
   const send = (e?: FormEvent) => {
     e?.preventDefault();
     const said = text.trim();
@@ -812,7 +838,7 @@ function AnswerBox({ row, ctx, actions, settle, openSession, triage }: RowProps 
   };
   return (
     <form onSubmit={send} data-testid="answer-form">
-      <div className="iq-box"><textarea rows={2} placeholder={`Answer the ${who}…`} aria-label="Your answer" data-testid="answer-box" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={onKey} /></div>
+      <div className="iq-box"><textarea rows={2} placeholder={`Answer ${isRoot ? "brindle" : `the ${who}`}…`} aria-label="Your answer" data-testid="answer-box" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={onKey} /></div>
       <div className="iq-acts">
         <button type="submit" className="btn btn-primary text-xs" data-testid="answer-send" disabled={busy}>Answer <Kbd k="⏎" /></button>
         {openSession}
@@ -844,7 +870,7 @@ function Threads({ row, ctx, client, settle, markRead, triage }: RowProps & { tr
   // The way to the doc and triage share the last thread's row of actions, beside its Reply.
   const rest = (
     <>
-      {nav && <button type="button" className="btn btn-quiet text-xs" onClick={() => nav({ screen: "shared-design", doc, title: item.detail ?? undefined, repo })}>Open in the plan ↗</button>}
+      {nav && <button type="button" className="btn btn-quiet text-xs" onClick={() => nav(sharedDesignRoute(item, ctx))}>Open in the plan ↗</button>}
       {triage}
     </>
   );
@@ -870,11 +896,11 @@ function Threads({ row, ctx, client, settle, markRead, triage }: RowProps & { tr
   );
 }
 
-function Msg({ who, at, text }: { who: string; at: number | null; text: string }) {
+function Msg({ who, at, text, brindle = false }: { who: string; at: number | null; text: string; brindle?: boolean }) {
   return (
-    <div className="iq-msg" data-testid="thread-msg">
-      <span className="iq-av">{initial(who)}</span>
-      <div><div className="who"><b>{who}</b>{at !== null && ` · ${ageOf(Date.now() - at * 1000)}`}</div><p>{text}</p></div>
+    <div className="iq-msg" data-testid="thread-msg" data-author={brindle ? "brindle" : undefined}>
+      {brindle ? <BrindleAvatar /> : <span className="iq-av">{initial(who)}</span>}
+      <div><div className="who"><b>{brindle ? "brindle" : who}</b>{at !== null && ` · ${ageOf(Date.now() - at * 1000)}`}</div><p>{text}</p></div>
     </div>
   );
 }
@@ -897,8 +923,8 @@ function Thread({ thread, doc, rev, repo, client, after, onSent }: { thread: Pla
     <form onSubmit={send} data-testid="thread-form" data-thread={thread.id}>
       {thread.anchor.quote && <div className="iq-quote">On “{thread.anchor.quote}”</div>}
       <div className="iq-thread" data-testid="thread">
-        <Msg who={thread.author_name ?? (thread.author === "person" ? "You" : "A teammate")} at={thread.at} text={thread.text} />
-        {(thread.replies ?? []).map((r) => <Msg key={r.id} who={r.author_name ?? (r.author === "person" ? "You" : "A teammate")} at={r.at} text={r.text} />)}
+        <Msg who={thread.author_name ?? (thread.author === "person" ? "You" : "A teammate")} at={thread.at} text={thread.text} brindle={isBrindleAuthor(thread)} />
+        {(thread.replies ?? []).map((r) => <Msg key={r.id} who={r.author_name ?? (r.author === "person" ? "You" : "A teammate")} at={r.at} text={r.text} brindle={isBrindleAuthor(r)} />)}
       </div>
       <div className="iq-box"><textarea rows={2} placeholder="Reply in this thread…" aria-label="Your reply" data-testid="reply-box" value={text} onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }} /></div>

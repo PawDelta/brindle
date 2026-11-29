@@ -32,14 +32,15 @@ function daemon(noticeSeen: boolean) {
   return { client, status, displayedOnRecord: () => displayedOnRecord };
 }
 
-it("shows an unseen notice, then records it after the notice is displayed", async () => {
+it("records an unseen notice after display and hides it on dismissal", async () => {
   const { client, status, displayedOnRecord } = daemon(false);
   render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />);
 
-  await screen.findByRole("link", { name: "privacy policy" });
-  expect(screen.queryByRole("button")).toBeNull();
+  const dismiss = await screen.findByRole("button", { name: "Dismiss" });
   await waitFor(() => expect(status.notice_seen).toBe(true));
   expect(displayedOnRecord()).toBe(true);
+  fireEvent.click(dismiss);
+  expect(screen.queryByRole("status")).toBeNull();
 });
 
 it("hides the notice once the daemon marks the policy seen", async () => {
