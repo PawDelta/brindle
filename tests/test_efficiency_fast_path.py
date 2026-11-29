@@ -129,13 +129,6 @@ def test_small_fix_row_done_on_merge(db, repo, session, detached, monkeypatch):
     assert [m.kind for m in db.milestones("boss")] == [None, SMALL_FIX]   # a resend keeps the row and its kind
 
 
-def test_fast_path_prose_finish_line_is_refused(db, repo, session):
-    session(fast_path=True)
-    reply = asyncio.run(mcp_server.assign(task="Fix the typo", weight="light", done_when="the greeting is right",
-                                          fast_path=True))
-    assert reply.startswith("Not started") and db.list_tasks(str(repo)) == []
-
-
 def test_fast_path_routing_never_falls_through_to_a_heavy_worker(db, repo, session, monkeypatch):
     """The medium tier's list ends in developer-heavy: with the cheaper
     candidates out, real routing must still not hand a fast-path task to it:
@@ -149,9 +142,11 @@ def test_fast_path_routing_never_falls_through_to_a_heavy_worker(db, repo, sessi
 
 
 @pytest.mark.parametrize("kw", [
-    {"weight": "heavy", "done_when": "app.py prints hello"},
+    {"weight": "heavy", "done_when": "`python app.py` prints hello"},
     {"weight": "light"},
-    {"agent_profile": "developer-heavy", "done_when": "app.py prints hello"},
+    pytest.param({"weight": "light", "done_when": "the greeting is right"},
+                 marks=pytest.mark.variant("a prose finish line names no command to run")),
+    {"agent_profile": "developer-heavy", "done_when": "`python app.py` prints hello"},
 ])
 def test_fast_path_refuses_big_or_open_ended_work(db, repo, session, kw):
     session(fast_path=True)
