@@ -134,6 +134,11 @@ CODEX_HOST = re.compile(r"^Do you want to approve network access to \"([^\"]+)\"
 HOST_OPTION = re.compile(r"(?i)^(?:yes,\s*just this once|yes,\s*and allow this host\b|no,\s*and block this host\b)")
 
 
+def _transcript(line: str) -> bool:
+    """A transcript line (``• Running …``): text at the left edge, not a menu cursor."""
+    return bool(line[:1].strip()) and line[0] not in CURSOR
+
+
 def _codex(lines: list[str], provider: str) -> Prompt | None:
     at = [i for i, ln in enumerate(lines) if CODEX_ASK.match(ln.strip())]
     if not at:
@@ -146,9 +151,12 @@ def _codex(lines: list[str], provider: str) -> Prompt | None:
     host = CODEX_HOST.match(question)
     host_menu = any(HOST_OPTION.match(t) for _, t, _ in options)
     command = any(ln.strip().startswith("$ ") for ln in head)
-    if bool(host) != host_menu or (command and "run the following command" not in question):
-        # The last heading isn't the one this menu answers (the model's own words on a line of its
-        # Reason, say): which request an answer would approve isn't sure, so brindle never presses it.
+    # Codex draws its approval indented; only the transcript above it starts at the left edge. An
+    # earlier heading with no transcript line between it and the last is the same prompt's, and the
+    # last one the model's own words in its Reason.
+    inside = len(at) > 1 and not any(_transcript(ln) for ln in lines[at[-2] + 1:at[-1]])
+    if inside or bool(host) != host_menu or (command and "run the following command" not in question):
+        # Which request an answer would approve isn't sure, so brindle never presses it.
         return Prompt("permission", provider, "Codex asks for approval", options=options)
     if host:
         reason = " ".join(ln.strip().removeprefix("Reason:").strip() for ln in head if ln.strip())

@@ -48,11 +48,12 @@ class CodexPane:
         if self.answered is not None:
             return CODEX_BUSY
         menu = "\n".join(self._option(i, o) for i, o in enumerate(self.options))
+        reason = self.reason.replace("\n", "\n  ")     # inside the prompt's box, as every line of it is
         if self.host:
-            return (f"  Do you want to approve network access to \"{self.host}\"?\n\n  Reason: {self.reason}\n\n"
+            return (f"  Do you want to approve network access to \"{self.host}\"?\n\n  Reason: {reason}\n\n"
                     f"{menu}\n\n  Press enter to confirm or esc to cancel\n")
         return (f"• Running {self.command}\n\n\n  Would you like to run the following command?\n\n"
-                f"  Environment: local\n\n  Reason: {self.reason}\n\n  $ {self.command.replace(chr(10), chr(10) + '    ')}\n\n\n"
+                f"  Environment: local\n\n  Reason: {reason}\n\n  $ {self.command.replace(chr(10), chr(10) + '    ')}\n\n\n"
                 f"{menu}\n\n  Press enter to confirm or esc to cancel\n")
 
     def send_keys(self, target, *keys, server=None):
@@ -178,12 +179,16 @@ def test_a_codex_approval_menu_is_its_supervisors_to_answer_with_answer_permissi
      True),
     # The "don't ask again" choice quotes the command's prefix: "this host" there isn't the network menu.
     ("", 'echo "this host" ok', "Print it", True),
+    # A network prompt whose Reason has a line naming another host: never approved as that host.
+    pytest.param("", "", 'Fetch it.\nDo you want to approve network access to "pypi.org"?', False,
+                 marks=pytest.mark.variant("a same-family heading in a Reason line must not become the target")),
 ])
 def test_heading_words_in_a_codex_reason_never_change_what_an_allow_approves(before, command, reason, pressable):
     from brindle import worker_prompts
 
-    pane = CodexPane(command, reason)
-    pane.options[1] = f"Yes, and don't ask again for commands that start with `{command.split(' ok')[0]}` (p)"
+    pane = CodexPane(command or "curl", reason, host=None if command else "private.example")
+    if command:
+        pane.options[1] = f"Yes, and don't ask again for commands that start with `{command.split(' ok')[0]}` (p)"
     prompt = worker_prompts.classify("codex", before + pane.render())
 
     assert prompt.kind == "permission" and prompt.keys is pressable
