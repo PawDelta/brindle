@@ -46,7 +46,7 @@ from uuid import uuid4
 
 from brindle import agents, autopilot, bus, gates, git, knowledge, pipeline, session_sync, spawn, status_cache, tasks, workspaces
 from brindle.config import brindle_home, load_repo_config
-from brindle.db import DB, Agent, Workspace
+from brindle.db import DB, Agent, Autopilot, Workspace
 from brindle.service.errors import ServiceError
 
 log = logging.getLogger(__name__)
@@ -134,7 +134,7 @@ def reasons(db: DB, root: Agent, ws: Workspace) -> list[str]:
         out.append("the session isn't on a branch with a base to open a PR against")
     elif status_cache.tracked_dirty(ws.path):
         out.append("the session's checkout has uncommitted changes")
-    elif not git.ahead_behind(ws.path, git.base_ref(ws.path, ws.base_branch))[1]:
+    elif not git.ahead_behind(ws.path, git.pr_base_ref(ws.path, ws.base_branch))[1]:
         out.append(f"the session's branch has no commits ahead of {ws.base_branch}")
     elif (pr := current_pr(db, root.id, ws)) is not None and pr["merged_at"]:
         out.append(f"the session's PR merged and {ws.branch} has no new commits since")
@@ -158,7 +158,7 @@ def phase_reasons(db: DB, root: Agent, ws: Workspace, phase: str, sha: str) -> l
         out.append("the session's checkout has uncommitted changes")
     elif not git.is_ancestor(ws.path, sha, "HEAD"):
         out.append(f"{sha[:12]}, the commit phase {phase!r} passed on, isn't on {ws.branch} any more")
-    elif not int(git.out(["rev-list", "--count", f"{git.base_ref(ws.path, ws.base_branch)}..{sha}"], ws.path)):
+    elif not int(git.out(["rev-list", "--count", f"{git.pr_base_ref(ws.path, ws.base_branch)}..{sha}"], ws.path)):
         out.append(f"{sha[:12]} has no commits ahead of {ws.base_branch}")
     return out
 
@@ -197,7 +197,7 @@ def has_pr_target(ws: Workspace) -> bool:
     with a base and has commits ahead of it (unlike ``reasons``, whatever
     only temporarily blocks a PR doesn't count)."""
     return bool(ws.base_branch) and ws.branch not in ("", "HEAD") and bool(
-        git.ahead_behind(ws.path, git.base_ref(ws.path, ws.base_branch))[1])
+        git.ahead_behind(ws.path, git.pr_base_ref(ws.path, ws.base_branch))[1])
 
 
 def new_since_merge(db: DB, ws: Workspace, pushed_sha: str | None) -> bool:
@@ -1468,12 +1468,19 @@ def diff(db: DB, root: Agent, ws: Workspace) -> dict[str, Any]:
 # -- the PR ------------------------------------------------------------------
 
 
+def goal_pr_title(ap: Autopilot | None) -> str:
+    if ap is None:
+        return ""
+    lines = ((ap.summary or "").strip() or (ap.goal or "").strip()).splitlines()
+    return lines[0].strip() if lines else ""
+
+
 def draft(db: DB, root: Agent, ws: Workspace) -> dict[str, Any]:
     """The PR's title and body, from the goal and its milestones (once the
     goal is reached and cleared, from what the session last announced)."""
     ap = db.get_autopilot(root.id)
     if ap and ap.goal:
-        goal, titles, detail = ap.goal, [m.title for m in db.milestones(root.id)], ap.detail
+        goal, titles, detail = goal_pr_title(ap), [m.title for m in db.milestones(root.id)], ap.detail
     else:
         goal, *titles = (knowledge.last_intent(db, root.id) or "").splitlines() or [""]
         detail = None

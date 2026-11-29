@@ -275,6 +275,8 @@ def _sent_body(ws, monkeypatch, body):
     pytest.param("", marks=pytest.mark.variant("an empty body becomes just the footer")),
 ])
 def test_pr_body_ends_with_the_footer_exactly_once(feature, monkeypatch, body):
+    Path(feature.path, "feature.txt").write_text("work\n")
+    sh("git add feature.txt && git commit -qm feature", feature.path)
     sent = _sent_body(feature, monkeypatch, body)
     assert workspaces._has_full_footer(sent)
     assert sent.count(workspaces.PR_LOGO) == 1   # a bare text footer is upgraded to the full one
@@ -284,6 +286,8 @@ def test_pr_body_ends_with_the_footer_exactly_once(feature, monkeypatch, body):
 
 def test_pr_footer_counts_come_from_the_db_and_skip_unknown_parts(db, repo, feature, monkeypatch):
     write_config(repo, checks=["a", "b"])
+    Path(feature.path, "feature.txt").write_text("work\n")
+    sh("git add feature.txt && git commit -qm feature", feature.path)
     bare = _sent_body(feature, monkeypatch, "x")
     assert bare.endswith(workspaces.PR_FOOTER)   # nothing recorded: nothing claimed
     add(db, feature, "sup", "interactive", "supervisor")
