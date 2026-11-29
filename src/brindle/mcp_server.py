@@ -1520,8 +1520,23 @@ def complete_subagent(agent_id: str, result: str) -> str:
     handoff/assign reply and the subagent's summary. The worker then shows as
     done; review, merge and remove its workspace as usual."""
     db = DB()
+    caller_id = os.environ.get("BRINDLE_AGENT_ID")
+    caller = db.get_agent(caller_id) if caller_id else None
+    if caller is None:
+        return "Not completed: not running as a Brindle agent."
     try:
-        agent = agents.complete_subagent(db, agent_id, result)
+        target = agents.get(db, agent_id)
+    except agents.AgentError as e:
+        return f"Not completed: {e}"
+    mine = (
+        caller.id == target.parent_id
+        or (target.parent_id is not None and autopilot.root_of(db, target.parent_id) == caller.id)
+    )
+    if not mine:
+        return (f"Not completed: {agent_id} isn't yours to complete: only its supervisor "
+                "or its session root can.")
+    try:
+        agent = agents.complete_subagent(db, target.id, result)
     except agents.AgentError as e:
         return str(e)
     ws = db.get_workspace(agent.workspace_id)

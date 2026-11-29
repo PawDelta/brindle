@@ -157,6 +157,26 @@ def test_assign_with_depends_on_a_locked_branch_says_why(db, repo, ws, who, monk
     assert out == f"Not started: {LOCKED}"
 
 
+def test_complete_subagent_is_refused_under_a_different_identity(db, ws, who, monkeypatch):
+    from brindle import bus, mcp_server
+
+    worker(db, ws, "boss", recorded=None, mode="interactive")
+    target = Agent("sub", ws.id, "developer", "subagent", "boss", "handoff_detached",
+                   "processing", "", "previous result", time.time())
+    db.add_agent(target)
+    state = signin_pause._load()
+    state["identity"][target.id] = ACME
+    signin_pause._save(state)
+    monkeypatch.setenv("BRINDLE_AGENT_ID", "boss")
+    who.ident = OTHER
+    before = (db.get_agent(target.id), db.get_workspace(ws.id), db.list_agents(), bus.tail(db))
+
+    out = mcp_server.complete_subagent(target.id, "unauthorized result")
+
+    assert out == LOCKED
+    assert (db.get_agent(target.id), db.get_workspace(ws.id), db.list_agents(), bus.tail(db)) == before
+
+
 # -- what the views show -----------------------------------------------------------------
 
 

@@ -4240,6 +4240,9 @@ def complete_subagent(db: DB, agent_id: str, result: str) -> Agent:
     """Record a subagent worker's outcome: it shows as done, and its workspace
     is reviewed, merged and removed like any other."""
     agent = get(db, agent_id)
+    from brindle import identity_lock
+
+    identity_lock.ensure(agent)
     if runs_process(agent):
         raise AgentError(
             f"agent {agent.id} runs its own {agent.provider} process; it reports with "

@@ -26,6 +26,18 @@ def _started(db) -> Agent:
     return worker
 
 
+def _subagent(db, workspace_id, agent_id, parent_id):
+    worker = Agent(agent_id, workspace_id, "developer", "subagent", parent_id, "handoff_detached",
+                   "processing", "", "previous result", time.time())
+    db.add_agent(worker)
+    return worker
+
+
+def _completion_state(db, worker):
+    return (db.get_agent(worker.id), db.get_workspace(worker.workspace_id), db.list_agents(),
+            bus.tail(db))
+
+
 def test_handoff_makes_a_workspace_and_starts_nothing(db, boss, monkeypatch):
     before = db.list_agents()
     for mode in ("interactive", "review"):
@@ -57,6 +69,67 @@ def test_handoff_makes_a_workspace_and_starts_nothing(db, boss, monkeypatch):
     assert "Add a greeting to app.py" in prompt and "python app.py prints hello" in prompt
     assert f"cd {ws.path} && " in prompt and "commit" in prompt.lower()
     assert "report_result" not in prompt  # the subagent shares the supervisor's brindle tools
+
+
+def test_other_supervisor_cannot_complete_subagent(db, boss, monkeypatch):
+    worker = _subagent(db, boss.id, "worker", "boss")
+    db.add_agent(Agent("other", boss.id, "supervisor", "claude", None, "interactive",
+                       "processing", "@0", None, time.time()))
+    monkeypatch.setenv("BRINDLE_AGENT_ID", "other")
+    before = _completion_state(db, worker)
+
+    out = mcp_server.complete_subagent(worker.id, "unauthorized result")
+
+    assert _completion_state(db, worker) == before
+    assert "Not completed" in out
+
+
+def test_parent_can_complete_own_subagent(db, boss):
+    worker = _subagent(db, boss.id, "worker", "boss")
+
+    out = mcp_server.complete_subagent(worker.id, "parent result")
+
+    assert out.startswith("Recorded")
+    done = db.get_agent(worker.id)
+    assert done.result == "parent result" and done.status == "done"
+
+
+def test_session_root_can_complete_nested_subagent(db, boss, monkeypatch):
+    db.add_agent(Agent("child", boss.id, "supervisor", "claude", "boss", "interactive",
+                       "processing", "@0", None, time.time()))
+    worker = _subagent(db, boss.id, "nested-worker", "child")
+    monkeypatch.setenv("BRINDLE_AGENT_ID", "boss")
+
+    out = mcp_server.complete_subagent(worker.id, "root result")
+
+    assert out.startswith("Recorded")
+    done = db.get_agent(worker.id)
+    assert done.result == "root result" and done.status == "done"
+
+
+@pytest.mark.parametrize("caller_id", [None, "missing"])
+def test_completion_requires_a_valid_brindle_caller(db, boss, monkeypatch, caller_id):
+    worker = _subagent(db, boss.id, "worker", "boss")
+    if caller_id is None:
+        monkeypatch.delenv("BRINDLE_AGENT_ID", raising=False)
+    else:
+        monkeypatch.setenv("BRINDLE_AGENT_ID", caller_id)
+    before = _completion_state(db, worker)
+
+    out = mcp_server.complete_subagent(worker.id, "unauthorized result")
+
+    assert _completion_state(db, worker) == before
+    assert "Not completed" in out
+
+
+def test_completion_keeps_agent_id_prefix_resolution(db, boss):
+    worker = _subagent(db, boss.id, "subagent-worker", "boss")
+
+    out = mcp_server.complete_subagent("subagent-", "prefix result")
+
+    assert out.startswith("Recorded")
+    done = db.get_agent(worker.id)
+    assert done.result == "prefix result" and done.status == "done"
 
 
 @pytest.mark.slow("the subagent provider's one end-to-end run: a real worktree, commit, "
