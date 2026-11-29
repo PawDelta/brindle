@@ -627,6 +627,12 @@ def _thread(db: DB, p: dict, thread_id: Any) -> dict:
     return dict(row)
 
 
+def supervisor_in_thread(db: DB, plan_id: str, thread_id: int) -> bool:
+    return db.conn.execute(
+        "SELECT 1 FROM plan_threads WHERE plan_id=? AND author=? AND (id=? OR parent_id=?) LIMIT 1",
+        (plan_id, SUPERVISOR, thread_id, thread_id)).fetchone() is not None
+
+
 def _add(db: DB, p: dict, rev: int, kind: str, anchor: dict | None, author: str, text: str,
          attachments: list[dict], parent: int | None = None, after: str | None = None, question: bool = False,
          origin: str | None = None) -> int:

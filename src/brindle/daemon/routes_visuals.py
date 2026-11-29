@@ -513,15 +513,18 @@ def plan_comment(db: DB, params: dict, body: dict) -> Any:
     """A comment anchored on the revision on screen, or (``parent``) a reply."""
     from brindle import plan_docs
 
+    plan_id = params["id"]
+    parent = _get(body, "parent", int)
     question = _get(body, "question", bool, default=False)
-    tid = plan_docs.comment(db, params["id"], body.get("rev"), _get(body, "anchor", dict), body.get("text"),
-                           _get(body, "attachments", list), parent=_get(body, "parent", int), question=question)
-    if question:
+    tid = plan_docs.comment(db, plan_id, body.get("rev"), _get(body, "anchor", dict), body.get("text"),
+                           _get(body, "attachments", list), parent=parent, question=question)
+    if question or (parent is not None and plan_docs.supervisor_in_thread(db, plan_id, parent)):
         from brindle.pro import doc_questions
 
-        return JSONResponse(_plan_now(db, params["id"]), background=BackgroundTask(
-            doc_questions.after_reply, plan_id=params["id"], thread_id=tid))
-    return _plan_now(db, params["id"])
+        return JSONResponse(_plan_now(db, plan_id), background=BackgroundTask(
+            doc_questions.after_reply, plan_id=plan_id, thread_id=parent if parent is not None else tid,
+            reply_id=tid if parent is not None else None))
+    return _plan_now(db, plan_id)
 
 
 def doc_question(db: DB, params: dict, body: dict) -> Any:
