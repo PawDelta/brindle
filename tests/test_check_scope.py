@@ -62,6 +62,23 @@ def test_imports_scope_the_check(repo, tmp_path, monkeypatch, changed, max_files
     assert check_scope.command(ws, PYTEST, check_scope.CheckScope(), (base, [changed]), max_files) == ran
 
 
+@pytest.mark.parametrize("changed", [
+    "integration/test_api.py",
+    pytest.param("unmapped.py", marks=pytest.mark.variant("An unmapped source file requires the full commands")),
+])
+def test_merge_recheck_preserves_explicit_paths_and_unmapped_fallback(repo, changed):
+    (repo / "pyproject.toml").write_text('[tool.pytest.ini_options]\ntestpaths = ["tests"]\n')
+    path = repo / changed
+    path.parent.mkdir(exist_ok=True)
+    path.write_text("def test_api():\n    pass\n")
+    base = git.head(repo)
+    named = "pytest integration/test_api.py"
+    broad = "pytest"
+    ws = SimpleNamespace(path=str(repo), repo_root=str(repo), base_branch=None)
+    expected = {named, broad} if changed == "unmapped.py" else {named}
+    assert check_scope.affected_checks(ws, base, [changed], [named, broad]) == expected
+
+
 def test_tests_pytest_would_not_collect_are_not_named(repo, monkeypatch):
     """Naming a path bypasses norecursedirs and testpaths: parked tests under dev/ must not run."""
     (repo / "pyproject.toml").write_text('[tool.pytest.ini_options]\ntestpaths = ["tests"]\nnorecursedirs = ["dev", ".*"]\n')

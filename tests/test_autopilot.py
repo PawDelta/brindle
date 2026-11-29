@@ -599,6 +599,92 @@ def test_check_milestone_rechecks_passed_only_before_pr(db, repo, monkeypatch):
     assert db.mark("boss", autopilot.RECHECK_DEFERRED) is None
 
 
+@pytest.mark.parametrize("interrupted", [
+    "merge",
+    pytest.param("dirty", marks=pytest.mark.variant("A merge dequeued with tracked edits waits for a clean checkout")),
+])
+def test_interrupted_merge_recheck_stays_pending(db, root, repo, monkeypatch, interrupted):
+    from typer.testing import CliRunner
+    from brindle import cli
+
+    agent, ws = root
+    path = repo / "test_api.py"
+    path.write_text("def test_api():\n    assert True\n")
+    commit_all(repo, "api-test")
+    with_goal(db, checks=("pytest test_api.py", None))
+    milestone = db.milestones("boss")[0]
+    before = git.head(ws.path)
+    db.record_check(milestone.id, True, "", before)
+    path.write_text("def test_api():\n    assert False\n")
+    commit_all(repo, "break-api")
+    broken = git.head(ws.path)
+    detached = []
+    monkeypatch.setattr(autopilot, "_detach", detached.append)
+    monkeypatch.setattr(cli, "_helper_db", lambda: db)
+    monkeypatch.setattr(autopilot, "start_audit", lambda *a: None)
+
+    def later_merge():
+        (repo / "notes.txt").write_text("unrelated\n")
+        commit_all(repo, "notes")
+        autopilot.recheck_after_merge(db, ws, broken, git.head(ws.path))
+
+    def run(*args, **kwargs):
+        if interrupted == "merge" and git.head(ws.path) == broken:
+            later_merge()
+            return True, "superseded"
+        return False, "$ pytest\n(exit 1)"
+
+    monkeypatch.setattr(gates, "run_checked", run)
+
+    def drain():
+        while detached:
+            argv = detached.pop(0)
+            result = CliRunner().invoke(cli.app, argv[argv.index("_check-milestones"):], catch_exceptions=False)
+            assert result.exit_code == 0, result.output
+
+    autopilot.recheck_after_merge(db, ws, before, broken)
+    if interrupted == "dirty":
+        path.write_text("def test_api():\n    assert True\n")
+        drain()
+        assert db.milestones("boss")[0].status == "passed"
+        path.write_text("def test_api():\n    assert False\n")
+        autopilot.on_stop(db, agent, {})
+    drain()
+    actual = db.milestones("boss")[0]
+    assert (actual.status, actual.checked_sha) == ("failed", git.head(ws.path))
+
+
+@pytest.mark.parametrize("dirty_at", [
+    "start",
+    pytest.param("during", marks=pytest.mark.variant("No final milestone results are saved if a checkout moves")),
+])
+def test_final_milestone_pass_requires_a_clean_attached_checkout(db, root, repo, monkeypatch, dirty_at):
+    from brindle import repos
+    from test_merge_order import worktree
+
+    _, ws = root
+    attached = worktree(db, repo, "attached")
+    autopilot.set_goal(db, "boss", "g", [("a", "pytest test_api.py", None, None, "other")])
+    [milestone] = db.milestones("boss")
+    db.record_check(milestone.id, True, "", git.head(attached.path))
+    recorded = db.milestones("boss")
+    monkeypatch.setattr(repos, "resolve_attached", lambda *a: SimpleNamespace(repo_root=attached.repo_root))
+    monkeypatch.setattr(repos, "target_workspace", lambda *a: attached)
+    path = Path(attached.path) / "app.py"
+
+    def run(*a, **k):
+        path.write_text("uncommitted\n")
+        return True, ""
+
+    if dirty_at == "start":
+        path.write_text("uncommitted\n")
+    monkeypatch.setattr(gates, "run_checked", run)
+
+    with pytest.raises(workspaces.WorkspaceError), gates.pr_checked(db, ws):
+        pytest.fail("a dirty attached checkout passed final verification")
+    assert db.milestones("boss") == recorded
+
+
 def test_a_reached_goal_is_kept_with_its_milestones_and_autopilot_idles(db, tmp_path, monkeypatch):
     from brindle.daemon import session_review
     from brindle.db import Workspace

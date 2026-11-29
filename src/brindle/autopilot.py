@@ -1782,11 +1782,12 @@ def recheck_after_merge(db: DB, ws: Workspace, old: str | None, new: str | None)
         if settling or any(
                 m.status == "passed" and m.check_cmd and bool(m.repo) == attached and m.checked_sha != new
                 for m in ms):
-            check_in_background(db, root.id, home, None, queue=True, merge=[ws.id, old, new])
+            _queue_check(db, root.id, [ws.id, old, new])
+        run_queued_checks(db, root.id, home)
 
 
 def check_in_background(db: DB, root_id: str, ws: Workspace, position: int | None,
-                        detach=None, queue: bool = False, *, merge: list[str] | None = None) -> str:
+                        detach=None, queue: bool = False) -> str:
     """Start the milestone checks detached and return at once. The result is
     delivered to the session root's inbox (see cli._check_milestones). A full
     suite can outrun an MCP call's time limit, and nothing should wait on it.
@@ -1798,16 +1799,16 @@ def check_in_background(db: DB, root_id: str, ws: Workspace, position: int | Non
     atomically (``_claim``), so of two callers that both found it idle, one
     starts and the other is told (or queued)."""
     ap = db.get_autopilot(root_id)
-    if ap and ap.state == "done" and merge is None:
+    if ap and ap.state == "done":
         return progress(db, root_id, in_flight=False)
     if ap is None:
-        return _start_check(db, root_id, ws, position, detach, None, merge=merge)
+        return _start_check(db, root_id, ws, position, detach, None)
     if (claim := _claim(db, root_id)) is not None:
-        return _start_check(db, root_id, ws, position, detach, claim, merge=merge)
+        return _start_check(db, root_id, ws, position, detach, claim)
     if not queue:
         return ("A milestone check is already running; its result arrives as a message. "
                 "Carry on with other work meanwhile.")
-    _queue_check(db, root_id, merge if merge is not None else position)
+    _queue_check(db, root_id, position)
     if (claim := _claim(db, root_id)) is not None:   # the run under way finished (and drained) meanwhile
         return _start_queued(db, root_id, ws, detach, claim) or "Its check is starting."
     return "Its check starts once the milestone check under way finishes; the result arrives as a message."
@@ -1920,19 +1921,26 @@ def _queue_check(db: DB, root_id: str, item: int | list[str] | None) -> None:
 
 
 def _pop_queued(db: DB, root_id: str) -> tuple[bool, int | list[str] | None]:
-    """Take the first queued check off the queue."""
+    """Take the first runnable check, leaving dirty merge checkouts queued."""
+    queued = json.loads(db.mark(root_id, CHECK_QUEUED) or "[]")
+    for item in queued:
+        if isinstance(item, list) and (checkout := db.get_workspace(item[0])) is not None:
+            if _commit(checkout, tracked_only=True) is None:
+                continue
+        break
+    else:
+        return False, None
     with db.tx() as c:
-        row = c.execute("SELECT value FROM agent_marks WHERE agent_id=? AND kind=?",
-                        (root_id, CHECK_QUEUED)).fetchone()
-        queued = json.loads(row["value"]) if row else []
-        if not queued:
+        queued = json.loads(db.mark(root_id, CHECK_QUEUED) or "[]")
+        if item not in queued:
             return False, None
-        if queued[1:]:
+        queued.remove(item)
+        if queued:
             c.execute("UPDATE agent_marks SET value=? WHERE agent_id=? AND kind=?",
-                      (json.dumps(queued[1:]), root_id, CHECK_QUEUED))
+                      (json.dumps(queued), root_id, CHECK_QUEUED))
         else:
             c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?", (root_id, CHECK_QUEUED))
-    return True, queued[0]
+    return True, item
 
 
 def run_queued_checks(db: DB, root_id: str, ws: Workspace, detach=None) -> str | None:
@@ -1953,7 +1961,11 @@ def _start_queued(db: DB, root_id: str, ws: Workspace, detach, claim: float) -> 
             release_check(db, root_id, claim)
             return None
         if isinstance(item, list):
-            return _start_check(db, root_id, ws, None, detach, claim, merge=item)
+            try:
+                return _start_check(db, root_id, ws, None, detach, claim, merge=item)
+            except Exception:
+                _queue_check(db, root_id, item)
+                raise
         ap = db.get_autopilot(root_id)
         if ap is None or ap.state != "done":
             return _start_check(db, root_id, ws, item, detach, claim)
@@ -1961,10 +1973,11 @@ def _start_queued(db: DB, root_id: str, ws: Workspace, detach, claim: float) -> 
 
 def check_milestones(db: DB, root_id: str, ws: Workspace, position: int | None = None,
                      cfg: RepoConfig | None = None, *, merge: list[str] | None = None,
-                     pre_pr: bool = False) -> str:
+                     pre_pr_sha: str | None = None) -> str:
     """Record checks for a request, the milestones a merge touched, or the final PR."""
     from brindle import gates, git, repos, workspaces
 
+    pre_pr = pre_pr_sha is not None
     # Explicit verification requests leave completed goals alone.
     ap = db.get_autopilot(root_id)
     if ap and ap.state == "done" and merge is None and not pre_pr:
@@ -1981,6 +1994,8 @@ def check_milestones(db: DB, root_id: str, ws: Workspace, position: int | None =
         return _commit(checkout, tracked_only=pre_pr or merge is not None)
 
     head = commit_of(ws)
+    if pre_pr and head != pre_pr_sha:
+        raise workspaces.WorkspaceError("the session checkout must be clean and at the commit being published")
     # A milestone for a repo attached to the session runs in that repo's own
     # checkout, with that repo's config; its sha bookkeeping is that checkout's.
     sites: dict[str | None, tuple[Workspace, RepoConfig, str | None]] = {None: (ws, cfg, head)}
@@ -2000,6 +2015,10 @@ def check_milestones(db: DB, root_id: str, ws: Workspace, position: int | None =
         merged = db.get_workspace(merged_id)
         if cfg.recheck != "touched" or merged is None:
             return progress(db, root_id, in_flight=False)
+        merged_head = head if merged_id == ws.id else commit_of(merged)
+        if merged_head is None:
+            _queue_check(db, root_id, merge)
+            return progress(db, root_id, in_flight=False)
         candidates = []
         for m in ms:
             if m.status != "passed" or not m.check_cmd or m.id in deferred:
@@ -2008,7 +2027,7 @@ def check_milestones(db: DB, root_id: str, ws: Workspace, position: int | None =
                 at = site(m.repo)
             except (git.GitError, workspaces.WorkspaceError):
                 continue
-            if not isinstance(at, str) and at[0].id == merged_id and at[2] and m.checked_sha != at[2]:
+            if not isinstance(at, str) and at[0].id == merged_id and m.checked_sha != merged_head:
                 candidates.append(m)
         chosen = []
         if candidates:
@@ -2016,6 +2035,9 @@ def check_milestones(db: DB, root_id: str, ws: Workspace, position: int | None =
 
             files = git.paths(["diff", "--name-only", "--no-renames", old, new], merged.path)
             affected = check_scope.affected_checks(merged, old, files, [m.check_cmd for m in candidates])
+            if commit_of(merged) != merged_head:
+                _queue_check(db, root_id, merge)
+                return progress(db, root_id, in_flight=False)
             touched = [m for m in candidates if m.check_cmd in affected]
             chosen = touched[:MERGE_RECHECK_LIMIT]
             deferred.update(m.id for m in touched[MERGE_RECHECK_LIMIT:])
@@ -2026,9 +2048,21 @@ def check_milestones(db: DB, root_id: str, ws: Workspace, position: int | None =
     was_passed = {m.id for m in chosen if m.status == "passed"} if merge is not None or pre_pr else set()
     ran_ids: set[int] = set()
     opts = {"full": True} if pre_pr else {}
+    interrupted = False
+    final_results = []
+
+    def record(m: Milestone, checkout: Workspace, sha: str | None, ok: bool, out: str,
+               state: str, why: str | None, completed: bool) -> None:
+        nonlocal newly_passed
+        ran_ids.add(m.id)
+        # A flaky check flipping back at the same commit doesn't count as progress.
+        newly_passed |= ok and m.status != "passed" and (sha is None or m.passed_sha != sha)
+        if completed and not ok and m.status == "passed" and sha and m.checked_sha:
+            escapes.milestone_regressed(db, checkout.repo_root, checkout.path, m.title, m.checked_sha, sha)
+        db.record_check(m.id, ok, out, sha, state=state, state_why=why)
 
     def run(batch: list[Milestone]) -> None:
-        nonlocal newly_passed
+        nonlocal interrupted
 
         for m in batch:
             if not m.check_cmd:
@@ -2036,39 +2070,45 @@ def check_milestones(db: DB, root_id: str, ws: Workspace, position: int | None =
             try:
                 at = site(m.repo)
             except Exception as e:   # e.g. the attached repo's checkout is gone
+                if pre_pr:
+                    raise workspaces.WorkspaceError(f"milestone {m.position}'s checkout is unavailable: {e}") from e
                 db.record_check(m.id, False, f"$ @{m.repo}: {m.check_cmd}\n(checkout unavailable: {e})", None,
                                 state="failed", state_why="checkout missing")
                 continue
             if isinstance(at, str):
+                if pre_pr:
+                    raise workspaces.WorkspaceError(at)
                 db.record_check(m.id, False, f"$ @{m.repo}: {m.check_cmd}\n{at}", None,
                                 state="failed", state_why="repo isn't attached")
                 continue
             checkout, repo_cfg, sha = at
-            # Cached by commit when the checkout is clean, so a check that
-            # already passed at this HEAD (as a merge gate, say) isn't re-run.
+            if pre_pr and (sha is None or commit_of(checkout) != sha):
+                raise workspaces.WorkspaceError(f"{checkout.branch} must be at a clean commit for the final milestone checks")
+            if merge is not None and (sha != merged_head or commit_of(checkout) != sha):
+                interrupted = True
+                break
+            # Clean passing results are cached by tree, including merge gate results.
+            completed = True
             try:
                 ok, out = gates.run_checked(db, checkout, m.check_cmd, workspaces.workspace_env(checkout, repo_cfg),
                                             repo_cfg.check_timeout, **opts)
+                state, why = check_state(ok, out, m.status == "passed" or bool(m.passed_sha or m.ever_passed))
             except Exception as e:
-                db.record_check(m.id, False, f"$ {m.check_cmd}\n(crashed: {e})", sha,
-                                state="failed", state_why=f"crashed: {e}")
-                continue
+                completed = False
+                ok, out = False, f"$ {m.check_cmd}\n(crashed: {e})"
+                state, why = "failed", f"crashed: {e}"
             if merge is not None and commit_of(checkout) != sha:
                 # A later merge or an edit can change the checkout during the check.
-                continue
-            ran_ids.add(m.id)
-            state, why = check_state(ok, out, m.status == "passed" or bool(m.passed_sha or m.ever_passed))
-            # Not if it already passed at this very commit: a flaky check
-            # flipping back isn't progress.
-            newly_passed |= ok and m.status != "passed" and (sha is None or m.passed_sha != sha)
-            if not ok and m.status == "passed" and sha and m.checked_sha:
-                # Passed at the commit before, fails now: whatever merged in
-                # between got past its reviewer.
-                escapes.milestone_regressed(db, checkout.repo_root, checkout.path, m.title,
-                                            m.checked_sha, sha)
-            db.record_check(m.id, ok, out, sha, state=state, state_why=why)
+                interrupted = True
+                break
+            if pre_pr:
+                final_results.append((m, checkout, sha, ok, out, state, why, completed))
+            else:
+                record(m, checkout, sha, ok, out, state, why, completed)
 
     run(chosen)
+    if merge is not None and interrupted:
+        _queue_check(db, root_id, merge)
     if position is not None and cfg.recheck == "merge" and len(ms) > 1:
         def moved(m: Milestone) -> bool:
             try:
@@ -2082,13 +2122,20 @@ def check_milestones(db: DB, root_id: str, ws: Workspace, position: int | None =
         if recheck:
             was_passed.update(m.id for m in recheck)
             run(recheck)
-    if pre_pr and any(commit_of(checkout) != sha for checkout, _cfg, sha in sites.values()):
-        raise workspaces.WorkspaceError("a milestone checkout changed during the PR checks")
+    if pre_pr:
+        if any(sha is None or commit_of(checkout) != sha for checkout, _cfg, sha in sites.values()):
+            raise workspaces.WorkspaceError("a milestone checkout changed during the PR checks")
+        if [m.id for m in ms] != [m.id for m in db.milestones(root_id)]:
+            raise workspaces.WorkspaceError("the goal changed during the PR checks")
+        for result in final_results:
+            record(*result)
     deferred.difference_update(ran_ids)
     if deferred or db.mark(root_id, RECHECK_DEFERRED):
         db.set_mark(root_id, RECHECK_DEFERRED, json.dumps(sorted(deferred)) if deferred else None)
     ms = db.milestones(root_id)
     regressed = [m for m in ms if m.id in was_passed and m.status != "passed"]
+    if interrupted and not regressed:
+        return progress(db, root_id, in_flight=False)
     failed = next((m for m in ms if m.check_cmd and m.status != "passed"), None) if pre_pr else None
     if pre_pr and failed is None:
         return progress(db, root_id, in_flight=False)
@@ -2114,20 +2161,26 @@ def check_milestones(db: DB, root_id: str, ws: Workspace, position: int | None =
     return "\n".join(lines)
 
 
-def check_before_session_pr(db: DB, root_id: str, ws: Workspace) -> None:
+def check_before_session_pr(db: DB, root_id: str, ws: Workspace, sha: str, *, pinned: bool = False) -> None:
     """Verify every milestone while the PR gate holds the checkout."""
+    from contextlib import nullcontext
     from brindle import workspaces
 
     cfg = workspace_config(ws, session=True)
     if cfg.recheck != "touched" or not db.milestones(root_id):
         return
     if (claim := _claim(db, root_id)) is None:
-        raise workspaces.WorkspaceError("milestone checks are already running; open the PR once they finish")
+        raise BlockingIOError("milestone checks are already running")
     try:
-        check_milestones(db, root_id, ws, cfg=cfg, pre_pr=True)
+        checkout = workspaces.checkout_for_check(ws, sha, cfg) if pinned else nullcontext(ws)
+        with checkout as verified:
+            check_milestones(db, root_id, verified, cfg=cfg, pre_pr_sha=sha)
     finally:
         if release_check(db, root_id, claim):
-            run_queued_checks(db, root_id, ws)
+            try:
+                run_queued_checks(db, root_id, ws)
+            except Exception:
+                log.exception("couldn't start pending milestone checks for %s", root_id)
 
 
 # -- completion audit ---------------------------------------------------------
@@ -3149,6 +3202,12 @@ def on_stop(db: DB, agent: Agent, payload: dict) -> dict | None:
         # Before everything below that waits on someone else: a worker is waiting on this supervisor.
         if block := open_items.stop_block(db, agent):
             return block
+    if db.mark(agent.id, CHECK_QUEUED) and (ws := db.get_workspace(agent.workspace_id)) is not None:
+        try:
+            if run_queued_checks(db, agent.id, ws):
+                return None
+        except Exception:
+            log.exception("couldn't start pending milestone checks for %s", agent.id)
     if ap.state == "auditing":
         if ap.auditor_id:
             auditor = db.get_agent(ap.auditor_id)

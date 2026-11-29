@@ -148,13 +148,14 @@ def affected_checks(ws: Workspace, base: str, files: list[str], commands: list[s
     if any(matches(f, INFER_FULL_WHEN) or matches(f, ALWAYS_FULL) and _changes_checks(ws, base, f) for f in files):
         return set(selectors)
     python = collectable(Path(ws.path), [f for f in files if f.endswith(".py")])
-    if not python:
-        return set()
-    try:
-        affected = set(pytest_targets(ws, base, python) or capped_targets(ws, python))
-    except Unscoped:
-        affected = set(capped_targets(ws, python))
-    affected.update(f for f in python if is_test_file(f))
+    affected = {f for f in python if is_test_file(f)}
+    if python:
+        try:
+            affected.update(pytest_targets(ws, base, python) or capped_targets(ws, python))
+        except Unscoped:
+            return set(selectors)
+        if not affected:
+            return set(selectors)
     # Named paths can include tests outside pytest's default collection roots.
     named = affected | {f for f in files if is_test_file(f)}
     return {cmd for cmd, paths in selectors.items()

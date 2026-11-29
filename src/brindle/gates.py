@@ -688,7 +688,10 @@ def pr_checked(db: DB, ws: Workspace, progress=None, passed: tuple[str, list[str
             roots = [root for root in session_sync.supervisors(db, ws) if root.workspace_id == ws.id]
             root_id = roots[-1].id if roots else None
         if root_id is not None:
-            autopilot.check_before_session_pr(db, root_id, ws)
+            try:
+                autopilot.check_before_session_pr(db, root_id, ws, sha)
+            except BlockingIOError as e:
+                raise workspaces.WorkspaceError(str(e)) from e
         env = workspaces.workspace_env(ws)
         diff = None if cfg.pre_pr_full else check_scope.pr_diff(ws)   # None: in full
         with queue_place(time.time()):

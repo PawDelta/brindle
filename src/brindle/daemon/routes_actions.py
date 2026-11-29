@@ -1389,7 +1389,9 @@ def _land_phase_now(db: DB, root_id: str, key: tuple[str, str], phase: str, sha:
             return {"landed": False, "refused": why}
         try:
             url = _land_phase(db, root, ws, key, phase, sha)
-        except (agents.AgentError, workspaces.WorkspaceError, git.GitError) as e:
+        except BlockingIOError as e:
+            return {"landed": False, "waiting": str(e)}
+        except (agents.AgentError, workspaces.WorkspaceError, git.GitError, gates.ChecksFailed) as e:
             _settle_phase_pr(db, root.id, phase, "failed", str(e).strip() or type(e).__name__)
             return {"landed": False, "error": str(e)}
     if url is None:
@@ -1398,6 +1400,14 @@ def _land_phase_now(db: DB, root_id: str, key: tuple[str, str], phase: str, sha:
     _PHASE_WAITING.pop(key, None)
     _settle_phase_pr(db, root.id, phase, "pushed")
     return {"landed": True, "url": url, "commit": sha}
+
+
+def _check_phase_publication(db: DB, root: Agent, ws: Workspace, phase: str, sha: str) -> None:
+    """A final landing must pass on the commit being published. Earlier phase pins carry their own checks."""
+    ms = db.milestones(root.id)
+    if ms and (ms[-1].phase_name == phase or
+               (all(m.status == "passed" for m in ms) and git.head(ws.path) == sha)):
+        autopilot.check_before_session_pr(db, root.id, ws, sha, pinned=True)
 
 
 def _land_phase(db: DB, root: Agent, ws: Workspace, key: tuple[str, str], phase: str, sha: str) -> str | None:
@@ -1435,6 +1445,7 @@ def _land_phase(db: DB, root: Agent, ws: Workspace, key: tuple[str, str], phase:
                 payload = workspaces.pull_request_checks(url, ws.repo_root)
                 if not payload or payload.get("state") != "OPEN":
                     return None
+                _check_phase_publication(db, root, ws, phase, sha)
                 git.push(ws.path, head, sha=sha, track=head == ws.branch)
                 db.conn.execute(f"UPDATE session_prs SET pushed_sha = ? WHERE {_SESSION_PR} AND url = ?",
                                 (sha, *key, url))
@@ -1452,6 +1463,7 @@ def _land_phase(db: DB, root: Agent, ws: Workspace, key: tuple[str, str], phase:
     body = "\n".join([f"Phase {phase!r} of the session's goal, at {sha[:12]}, the commit its checks passed on.",
                       "", *(f"- [x] {m.title}" for m in done)])
     title = f"{goal}: {phase}" if goal else f"Phase {phase}"
+    _check_phase_publication(db, root, ws, phase, sha)
     url = workspaces.open_pull_request(ws, title, body=body, sha=sha)
     if url is None:
         raise workspaces.WorkspaceError(f"pushed {sha[:12]}, but gh couldn't open the PR: {workspaces.compare_url(ws)}")
