@@ -988,6 +988,36 @@ def test_shared_doc_inbox_cards_follow_the_review_and_clear_when_acted_on(db, se
     assert kinds() == []
 
 
+@pytest.mark.variant("sending back a shared plan must remove the author's Inbox card until the next proposal")
+def test_sent_back_plan_leaves_the_author_inbox_until_revised(db, session, monkeypatch):
+    from brindle.pro import review_queue
+    from brindle.service import inbox
+
+    boss, _ = session
+    monkeypatch.setattr(agents, "flush", lambda db, agent_id: None)
+    monkeypatch.setattr(inbox, "_my_sub", lambda: "me")
+    monkeypatch.setitem(review_queue._seen, "me", [{"doc_id": "other-plan", "title": "Another plan"}])
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    plan_id = plans.propose(db, boss, PLAN)["id"]
+    _shared(db, plan_id, {"rev": 1, "reviewers": ONE, "sign_offs": []})
+
+    def cards():
+        return {(item.kind, item.visual_id or item.doc) for item in inbox.items(db, None, snapshot_rows=[])
+                if item.visual_id == plan_id or item.doc in ("doc", "other-plan")}
+
+    reviewer_card = ("review_requested", "other-plan")
+    plan_card = ("visual", plan_id)
+    assert cards() == {plan_card, reviewer_card}
+
+    sent_back = plans.decide(db, plan_id, 1, False, note="Explain the rollout.", approval=PERSON_IN_APP)
+    assert sent_back["state"] == "redirected"
+    assert cards() == {reviewer_card}
+
+    revised = plans.propose(db, boss, PLAN + "\n\nRoll out to one org first.", plan_id=plan_id)
+    assert revised["rev"] == 2
+    assert cards() == {plan_card, reviewer_card}
+
+
 def test_plan_is_ready_when_the_person_asks_and_the_first_proposal_fills_it(db, session):
     boss, started = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
