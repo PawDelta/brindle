@@ -2293,6 +2293,8 @@ def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
             outcome = milestone_gate.check(db, ws, cfg, gate, early)
             if not outcome.ok:
                 return _settled(db, ws) or f"Not merged. {milestone_gate.failure(ws, gate, outcome.out)}"
+            if outcome.tree is None:   # the pass may rest on files the check left, which don't merge
+                return _settled(db, ws) or f"Not merged: {milestone_gate.unverified(ws, gate)}"
             # A verdict recorded while the milestone ran counts too (#216).
             if review and (problem := gates.review_problem(db, ws, report.sha)):
                 return _settled(db, ws) or f"Not merged. {problem}"

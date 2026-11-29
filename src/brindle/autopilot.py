@@ -1778,38 +1778,66 @@ def check_in_background(db: DB, root_id: str, ws: Workspace, position: int | Non
     ap = db.get_autopilot(root_id)
     if ap and ap.state == "done":
         return progress(db, root_id, in_flight=False)
-    if ap is None or _claim(db, root_id):
-        return _start_check(db, root_id, ws, position, detach)
+    if ap is None:
+        return _start_check(db, root_id, ws, position, detach, None)
+    if (claim := _claim(db, root_id)) is not None:
+        return _start_check(db, root_id, ws, position, detach, claim)
     if not queue:
         return ("A milestone check is already running; its result arrives as a message. "
                 "Carry on with other work meanwhile.")
     _queue_check(db, root_id, position)
-    if _claim(db, root_id):   # the run under way finished (and drained) meanwhile: ours is next
-        return _start_queued(db, root_id, ws, detach) or "Its check is starting."
+    if (claim := _claim(db, root_id)) is not None:   # the run under way finished (and drained) meanwhile
+        return _start_queued(db, root_id, ws, detach, claim) or "Its check is starting."
     return "Its check starts once the milestone check under way finishes; the result arrives as a message."
 
 
-def _claim(db: DB, root_id: str) -> bool:
+_clock = time.time   # the claim's clock (a test's fake one)
+
+
+def _claim(db: DB, root_id: str) -> float | None:
     """Mark session ``root_id`` checking unless a check is already under way
-    (``checking``), in one write: of two callers, one wins."""
-    now = time.time()
+    (``checking``), in one write: of two callers, one wins. Returns the
+    claim (the ``checking_since`` written), which its helper gives back
+    with ``release_check``; None when another check holds the session. A
+    claim older than CHECKING_TIMEOUT counts as abandoned and is taken over."""
+    now = _clock()
     with db.tx() as c:
         won = c.execute(
             "UPDATE autopilot SET checking_since=? WHERE root_id=? "
             "AND (checking_since IS NULL OR checking_since=0 OR checking_since<=?)",
             (now, root_id, now - CHECKING_TIMEOUT)).rowcount == 1
-    if won:
-        bus.publish_agent(db, "autopilot.checking", root_id, checking=True)
-    return won
+    if not won:
+        return None
+    bus.publish_agent(db, "autopilot.checking", root_id, checking=True)
+    return now
 
 
-def _start_check(db: DB, root_id: str, ws: Workspace, position: int | None, detach) -> str:
-    """Start the detached check, the session's claim already held."""
+def release_check(db: DB, root_id: str, claim: float | None) -> bool:
+    """Give back claim ``claim`` (None: a helper started without one, which
+    clears the mark as before). False, changing nothing, when the claim was
+    taken over meanwhile: the session is the newer check's, which releases
+    it and drains the queue itself."""
+    if claim is None:
+        set_checking(db, root_id, False)
+        return True
+    with db.tx() as c:
+        mine = c.execute("UPDATE autopilot SET checking_since=NULL WHERE root_id=? AND checking_since=?",
+                         (root_id, claim)).rowcount == 1
+    if mine:
+        bus.publish_agent(db, "autopilot.checking", root_id, checking=False)
+    return mine
+
+
+def _start_check(db: DB, root_id: str, ws: Workspace, position: int | None, detach,
+                 claim: float | None) -> str:
+    """Start the detached check, holding the session's claim ``claim``."""
     from brindle.providers import brindle_invocation
 
     args = [*brindle_invocation(), "_check-milestones", root_id, ws.id]
     if position is not None:
         args += ["--position", str(position)]
+    if claim is not None:
+        args += ["--claim", repr(claim)]
     (detach or _detach)(args)
     which = f"milestone {position}" if position else "every milestone"
     return (f"Checking {which} in the background (the checks run in your checkout; results "
@@ -1889,13 +1917,13 @@ def run_queued_checks(db: DB, root_id: str, ws: Workspace, detach=None) -> str |
     return check_in_background(db, root_id, ws, position, detach, queue=True)
 
 
-def _start_queued(db: DB, root_id: str, ws: Workspace, detach) -> str | None:
-    """``run_queued_checks`` with the session's claim already held: given back when nothing is queued."""
+def _start_queued(db: DB, root_id: str, ws: Workspace, detach, claim: float) -> str | None:
+    """``run_queued_checks`` holding the session's claim ``claim``: given back when nothing is queued."""
     found, position = _pop_queued(db, root_id)
     if not found:
-        set_checking(db, root_id, False)
+        release_check(db, root_id, claim)
         return None
-    return _start_check(db, root_id, ws, position, detach)
+    return _start_check(db, root_id, ws, position, detach, claim)
 
 
 def check_milestones(db: DB, root_id: str, ws: Workspace, position: int | None = None,

@@ -246,13 +246,12 @@ def test_completing_check_queued_behind_a_running_check_starts_when_it_finishes(
 
 
 def test_queued_checks_start_one_at_a_time_each_for_its_own_milestone(db, repo, session, detached, monkeypatch):
-    # Three merges complete milestones 1-3 at once, each having read the
-    # session as idle. Milestone 4 is an integration milestone with a part
-    # still out: a check of "every milestone" would run it early.
+    # Three merges complete milestones 1-3 at once. Milestone 4 is an
+    # integration milestone with a part still out: a check of "every
+    # milestone" would run it early.
     goal, part, log = session
     goal(("One", "true"), ("Two", "true"), ("Three", "true"), ("Both halves land", "true"))
     home = db.get_workspace(db.get_agent("boss").workspace_id)
-    monkeypatch.setattr(autopilot, "checking", lambda *a, **k: False)   # the stale read each one made
     for position in (1, 2, 3):
         autopilot.check_in_background(db, "boss", home, position, queue=True)
     assert [queued_position(argv) for argv in detached] == ["1"]   # one claim wins; the others queue
@@ -262,6 +261,38 @@ def test_queued_checks_start_one_at_a_time_each_for_its_own_milestone(db, repo, 
                                 catch_exceptions=False)
     assert result.exit_code == 0, result.output
     assert [queued_position(argv) for argv in detached] == ["1", "2"]   # the next one alone, 3 still queued
+
+
+def test_a_check_that_outlived_its_claim_leaves_the_newer_one_its_session(db, repo, session, detached, monkeypatch):
+    goal, part, log = session
+    goal(("One", "true"), ("Two", "true"), ("Three", "true"))
+    home = db.get_workspace(db.get_agent("boss").workspace_id)
+    monkeypatch.setattr(autopilot, "start_audit", lambda *a, **k: None)
+    now = [1000.0]
+    monkeypatch.setattr(autopilot, "_clock", lambda: now[0])
+    autopilot.check_in_background(db, "boss", home, 1, queue=True)
+    now[0] += autopilot.CHECKING_TIMEOUT + 1   # the first helper runs on past its claim's lifetime
+    autopilot.check_in_background(db, "boss", home, 2, queue=True)   # takes the session over
+    autopilot.check_in_background(db, "boss", home, 3, queue=True)   # waits for that one
+    first, second = detached
+
+    def finish(argv):
+        result = CliRunner().invoke(cli.app, argv[argv.index("_check-milestones"):], catch_exceptions=False)
+        assert result.exit_code == 0, result.output
+
+    finish(first)   # the stale one ends: the session stays the newer check's, 3 stays queued
+    assert db.get_autopilot("boss").checking_since == now[0] and len(detached) == 2
+    finish(second)
+    assert [queued_position(argv) for argv in detached] == ["1", "2", "3"]
+
+
+def test_milestone_check_that_leaves_the_file_it_relies_on_blocks_the_merge(db, repo, session):
+    goal, part, log = session
+    goal(("Made file", f"echo ran >> {log}; echo x > made.txt; test -f made.txt"))
+    ws = part("feat-a", {"app.py": "print('a')\n"}, "Made file")
+
+    assert pipeline.merge(db, db.get_agent("boss"), ws).startswith("Not merged")
+    assert runs(log) == 1 and db.merged_sha(ws.id) is None and not (repo / "made.txt").exists()
 
 
 def test_attached_milestone_with_a_matching_sha_is_revalidated_not_taken_as_current(

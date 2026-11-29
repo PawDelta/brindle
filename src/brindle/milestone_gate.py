@@ -183,6 +183,17 @@ def check(db: DB, ws: Workspace, cfg: RepoConfig, gate: Gate, before: Early | No
     return _run(db, ws, cfg, gate)
 
 
+def unverified(ws: Workspace, gate: Gate) -> str:
+    """Why a passing milestone check still doesn't let ``ws`` merge: its
+    worktree changed while the check ran (new commits, or files the check
+    left behind), so the pass isn't one of exactly what would merge."""
+    m = gate.milestone
+    left = ", ".join(git.dirty_files(ws.path)[:8])
+    return (f"milestone {m.position} ({m.title}) passed in {ws.branch}, but its worktree changed while "
+            f"the check ran{f' (it left {left})' if left else ''}, so the pass may rest on files that "
+            "don't merge. Commit or delete them (or have the check clean up after itself), then merge again.")
+
+
 def failure(ws: Workspace, gate: Gate, out: str) -> str:
     """The merge gate's problem for a failed milestone check (after "Not merged. ")."""
     m = gate.milestone
