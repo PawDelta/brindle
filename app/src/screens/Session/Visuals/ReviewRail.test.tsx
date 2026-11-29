@@ -96,8 +96,18 @@ it("keeps Request changes pressable while a comment is open, sending the comment
   await act(async () => release());
   expect(screen.queryByTestId("request-changes-panel")).toBeNull();
   expect(within(screen.getByTestId("thread-draft")).getByRole("textbox")).toHaveProperty("value", "Why HTTP, not gRPC?");
+  // A newer revision read in while it is being sent: the comment goes, the note doesn't open on it.
+  hold = new Promise<void>(resolve => { release = resolve; });
   await act(async () => fireEvent.click(request));
+  plan = { ...plan, rev: 2 };
+  await act(async () => window.dispatchEvent(new Event("online")));
+  hold = null;
+  await act(async () => release());
   expect(sent).toEqual(["comments:Why HTTP?", "comments:Why HTTP, not gRPC?"]);
+  expect(screen.queryByTestId("thread-draft")).toBeNull();
+  expect(screen.queryByTestId("request-changes-panel")).toBeNull();
+  // Pressed again, on the revision on screen, it opens.
+  await act(async () => fireEvent.click(request));
   const panel = within(await screen.findByTestId("request-changes-panel"));
   expect(screen.getAllByTestId("thread-draft")).toEqual([panel.getByTestId("thread-draft")]);
   fireEvent.click(panel.getByRole("button", { name: "Cancel" }));

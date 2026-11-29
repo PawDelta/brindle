@@ -1144,6 +1144,11 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       text={drafting?.text ?? ""} onText={setDraftReason} onSend={text => void sendDraft(text)} onCancel={() => setDrafting(null)}
       {...(designDoc ? { className: "grid gap-1.5 font-sans text-[12.5px] leading-normal text-ink-2" } : {})} />;
   const startRequest = () => begin({ kind: "comment", rail: true, where: plan.title, anchor: { kind: "section", section: LEDE } });
+  // What a request note is written against: this plan, this revision and version, while this
+  // reader may still ask for changes. Kept current on every render for a request begun earlier.
+  const requestOn = JSON.stringify([plan.id, plan.rev, reviewVersion ?? null, frozen?.id ?? null, !!(teammate && canComment && open && !historical)]);
+  const requestNow = useRef(requestOn);
+  requestNow.current = requestOn;
   // The planning doc keeps Request changes in its bar while a comment is being written: pressed
   // then, the comment is sent first, so nothing typed is lost, and the request's note opens.
   const requestWithDraft = async () => {
@@ -1152,9 +1157,10 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       if (drafting?.text.trim()) note?.requestSubmit(); else note?.querySelector("textarea")?.focus();
       return;
     }
-    // Opens the note only if the comment went out and was still the draft: one edited or cancelled
-    // while it was being sent is left as the person left it.
-    if (draft && drafting?.text.trim() && (!(await sendDraft(drafting.text.trim())) || !alive.current)) return;
+    // Opens the note only if the comment went out and was still the draft (one edited or cancelled
+    // while it was being sent is left as the person left it), and only on the plan it was pressed
+    // on: a newer revision read in meanwhile would get a note already stale.
+    if (draft && drafting?.text.trim() && (!(await sendDraft(drafting.text.trim())) || !alive.current || requestNow.current !== requestOn)) return;
     startRequest();
   };
   const requestChanges = teammate && canComment && open && (designDoc ? (
