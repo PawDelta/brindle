@@ -285,7 +285,7 @@ describe("inbox", () => {
     await opened("review_requested");
     expect(card("changes_requested")).toBeTruthy();
     fireEvent.click(within(card("review_requested")).getByRole("button", { name: /^Review/ }));
-    expect(onNavigate).toHaveBeenLastCalledWith({ screen: "shared-design", doc: "lib-1", title: "Org presets", repo: REPO });
+    expect(onNavigate).toHaveBeenLastCalledWith({ screen: "shared-design", doc: "lib-1", title: "Org presets" });
     fireEvent.click(within(card("changes_requested")).getByTestId("row-go"));
     expect(onNavigate).toHaveBeenLastCalledWith({ screen: "knowledge", view: "docs", doc: "lib-2" });
     sync.stop();
@@ -334,7 +334,7 @@ describe("inbox", () => {
     fireEvent.click(within(w).getByTestId("row-go"));
     expect(onOpen).toHaveBeenLastCalledWith("sup1", REPO, "w1");
     const q = openRow("question");
-    expect(q.textContent).toContain("supervisor");
+    expect(within(q).getByTestId("row-summary").querySelector('[data-avatar="brindle"]')).toBeTruthy();
     fireEvent.click(within(q).getByTestId("open-session"));
     expect(onOpen).toHaveBeenLastCalledWith("sup1", REPO, "sup1");
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -425,6 +425,21 @@ describe("inbox", () => {
     await waitFor(() => expect((within(article).getByRole("button", { name: "Open plan" }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(within(article).getByRole("button", { name: "Open plan" }));
     expect(onOpen).toHaveBeenLastCalledWith("sup1", REPO, "sup1", { kind: "visual", id: "plan_1" });
+  });
+
+  it("opens an updated plan from its visual notice with the plan action", async () => {
+    const planUpdate: InboxItemDTO = {
+      kind: "visual", visual_kind: "plan", agent_id: "sup1", root_id: "sup1",
+      workspace_id: "proj", visual_id: "v_plan", reason: "plan is ready", detail: "Revised rollout",
+    };
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root], inbox: [planUpdate] });
+    const { onOpen } = mount(daemon);
+    await screen.findByText("Revised rollout");
+    const article = openRow("visual");
+    const button = within(article).getByRole("button", { name: "Open plan" }) as HTMLButtonElement;
+    await waitFor(() => expect(button.disabled).toBe(false));
+    fireEvent.click(button);
+    expect(onOpen).toHaveBeenLastCalledWith("sup1", REPO, "sup1", { kind: "visual", id: "v_plan" });
   });
 
   it("a visual decision whose session hasn't loaded yet waits to open and never reads as answered", async () => {

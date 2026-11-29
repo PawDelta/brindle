@@ -2,8 +2,9 @@
    or "Version 2" while a version is frozen), then who else is in the doc, the Markdown switch, the
    mode, Share and the doc's own actions. Share opens over the doc instead of pushing it down. */
 
-import { useEffect, useRef, type ReactNode } from "react";
-import { button } from "../../../components/ui";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { button, quiet } from "../../../components/ui";
+import { Menu } from "./PlanDesignDoc";
 import type { Mode } from "./PlanReader";
 
 export function MarkdownButton({ pressed, onToggle }: { pressed: boolean; onToggle(): void }) {
@@ -13,6 +14,91 @@ export function MarkdownButton({ pressed, onToggle }: { pressed: boolean; onTogg
       <svg viewBox="0 0 16 16" aria-hidden className="size-3.5 fill-none stroke-current stroke-[1.5]" strokeLinecap="round" strokeLinejoin="round"><path d="M5.5 4.5L2 8l3.5 3.5M10.5 4.5L14 8l-3.5 3.5" /></svg>
       Markdown
     </button>
+  );
+}
+
+/* Whether the planning doc's comment margin is hidden: this person's choice, kept on this device
+   across plans and restarts. */
+export const COMMENTS_HIDDEN_KEY = "brindle.plan.commentsHidden";
+export function useCommentsHidden(): [boolean, (hidden: boolean) => void] {
+  const [hidden, setHidden] = useState(() => {
+    try {
+      return localStorage.getItem(COMMENTS_HIDDEN_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const set = useCallback((next: boolean) => {
+    setHidden(next);
+    try {
+      if (next) localStorage.setItem(COMMENTS_HIDDEN_KEY, "1");
+      else localStorage.removeItem(COMMENTS_HIDDEN_KEY);
+    } catch {
+      // Not kept on this device: it still applies until the reader closes.
+    }
+  }, []);
+  return [hidden, set];
+}
+
+/* The toolbar's comments button (design: comments-button): a bubble and the count of unresolved
+   threads the person can see, rust while one of them is a reviewer's change request. Pressing it
+   hides the margin or brings it back; the button looks the same either way, and its tip says which. */
+export function CommentsButton({ count, requests, hidden, onToggle, planHeading }: { count: number; requests: { count: number; from: string }; hidden: boolean; onToggle(): void; planHeading?: RefObject<HTMLElement | null> }) {
+  const request = requests.count > 0;
+  const tipId = useId();
+  const anchor = useRef<HTMLSpanElement>(null);
+  const tip = useRef<HTMLSpanElement>(null);
+  const [pointing, setPointing] = useState(false);
+  const [focusVisible, setFocusVisible] = useState(false);
+  const open = pointing || focusVisible;
+
+  useLayoutEffect(() => {
+    const buttonWrap = anchor.current;
+    const panel = tip.current;
+    if (!open || !buttonWrap || !panel) return;
+    const place = () => {
+      // With comments shown, keep the tip on the reading side of the margin.
+      const { left, right, top, bottom } = buttonWrap.getBoundingClientRect();
+      const preferred = hidden ? left : right - panel.offsetWidth;
+      const x = Math.max(16, Math.min(preferred, window.innerWidth - panel.offsetWidth - 16));
+      panel.style.left = `${x - left}px`;
+      const heading = planHeading?.current?.getBoundingClientRect();
+      const belowButton = bottom + 7;
+      const overlapsHeading = heading && x < heading.right && x + panel.offsetWidth > heading.left
+        && belowButton < heading.bottom && belowButton + panel.offsetHeight > heading.top;
+      panel.style.top = `${(overlapsHeading ? heading.bottom + 7 : belowButton) - top}px`;
+    };
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [open, count, requests.count, requests.from, hidden, planHeading]);
+
+  return (
+    <span ref={anchor} className="relative inline-flex">
+      <button type="button" className={`${quiet} !gap-[5px] !px-[7px]`} data-testid="plan-comments-button" data-count={count} data-request={request || undefined}
+        aria-pressed={!hidden} aria-label={`Comments, ${count} unresolved`} aria-describedby={tipId} onClick={onToggle}
+        onPointerEnter={(e) => { if (e.pointerType !== "touch") setPointing(true); }}
+        onPointerLeave={() => setPointing(false)}
+        onPointerDown={() => { setPointing(false); setFocusVisible(false); }}
+        onFocus={(e) => setFocusVisible(e.currentTarget.matches(":focus-visible"))}
+        onBlur={() => setFocusVisible(false)}
+        onKeyDown={(e) => setFocusVisible(e.currentTarget.matches(":focus-visible"))}>
+        <svg viewBox="0 0 16 16" aria-hidden className="size-[15px] flex-none fill-none stroke-current stroke-[1.4]" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M3 3h10a1.25 1.25 0 0 1 1.25 1.25v5.5A1.25 1.25 0 0 1 13 11H8.25L5 13.6V11H3a1.25 1.25 0 0 1-1.25-1.25v-5.5A1.25 1.25 0 0 1 3 3z" />
+        </svg>
+        {count > 0 && <span className={`min-w-2 text-center text-[12.5px] leading-none tabular-nums ${request ? "font-semibold text-sap" : "font-medium"}`}>{count}</span>}
+      </button>
+      <span ref={tip} role="tooltip" id={tipId} data-testid="plan-comments-tip" data-state={open ? "open" : "closed"}
+        className={`pointer-events-none absolute left-0 top-[calc(100%+7px)] z-30 hidden w-max gap-[3px] rounded-[6px] border border-line-strong bg-canvas px-[11px] pb-[9px] pt-2 text-left font-sans text-[12.5px] leading-[1.45] text-ink-2 shadow-[0_18px_44px_-18px_rgba(0,0,0,.75)] data-[state=open]:grid ${hidden ? "max-w-[min(300px,calc(100vw-32px))]" : "max-w-[min(232px,calc(100vw-32px))]"}`}>
+        <span className="font-medium text-ink">{count === 1 ? "1 unresolved comment" : `${count} unresolved comments`}</span>
+        {request && <span className="text-sap">{requests.count === 1 ? `1 is a change request from ${requests.from}` : `${requests.count} are change requests from ${requests.from}`}</span>}
+        <span className="text-[12px] text-ink-3">{hidden ? "Comments are hidden. Press to show them." : "Press to hide comments."}</span>
+      </span>
+    </span>
   );
 }
 
@@ -49,13 +135,94 @@ export function Popover({ label, open, onOpenChange, children, testid }: { label
   );
 }
 
-export function ReaderBar({ lead, version, badges, presence, markdown, modes, share, actions }: {
-  /* Back and the title. */
+type ReaderSection = { id: string; title: string };
+
+function SectionMenu({ title, sections, onJump, scrollPane }: {
+  title: string;
+  sections: readonly ReaderSection[];
+  onJump(id: string): void;
+  scrollPane?: RefObject<HTMLElement | null>;
+}) {
+  const [open, setOpen] = useState(false);
+  const [current, setCurrent] = useState<string | null>(null);
+  useEffect(() => {
+    const pane = scrollPane?.current;
+    if (!pane) return;
+    const ids = new Map(sections.map(({ id }) => [`plan-${id}`, id]));
+    const read = () => {
+      const top = pane.getBoundingClientRect().top;
+      let visible: string | null = null;
+      let last: string | null = null;
+      for (const element of pane.querySelectorAll("[id^='plan-']")) {
+        const id = ids.get(element.id);
+        if (id === undefined) continue;
+        last = id;
+        if (element.getBoundingClientRect().top - top < 140) visible = id;
+      }
+      // A short final section might never reach the top of the pane.
+      const atEnd = pane.scrollTop > 0 && pane.scrollHeight - pane.scrollTop - pane.clientHeight < 2;
+      setCurrent(atEnd ? last : visible);
+    };
+    read();
+    pane.addEventListener("scroll", read);
+    return () => pane.removeEventListener("scroll", read);
+  }, [scrollPane, sections]);
+
+  const jump = useCallback((id: string) => {
+    setCurrent(id);
+    setOpen(false);
+    onJump(id);
+  }, [onJump]);
+  useEffect(() => {
+    const step = (event: KeyboardEvent) => {
+      if (event.key !== "[" && event.key !== "]") return;
+      if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+      const target = event.target;
+      if (target instanceof Element && target.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])")) return;
+      const index = sections.findIndex(({ id }) => id === current);
+      const next = sections[index + (event.key === "]" ? 1 : -1)];
+      if (!next) return;
+      event.preventDefault();
+      jump(next.id);
+    };
+    window.addEventListener("keydown", step);
+    return () => window.removeEventListener("keydown", step);
+  }, [current, jump, sections]);
+
+  return (
+    <div className="min-w-0 max-w-[46vw]">
+      <Menu heading="h2" label={<><span className="min-w-0 truncate">{title}</span><span aria-hidden className="font-normal text-ink-2">▾</span></>} title="Go to a section"
+        buttonClass={`${quiet} max-w-full !gap-1.5 !px-1.5 font-semibold !text-ink ${open ? "bg-surface-2" : ""}`}
+        place="down" panelClass="!right-auto left-0 w-[288px] max-w-[80vw] max-h-[60vh] overflow-auto !gap-px !p-1.5" open={open} onOpenChange={setOpen} testid="plan-sections-menu">
+        <nav aria-label="Sections" className="grid gap-px">
+          <div className="px-2 pb-1 pt-1 text-[11px] font-semibold uppercase leading-[1.45] tracking-[0.08em] text-ink-2">Sections</div>
+          {sections.map(({ id, title: sectionTitle }, index) => (
+            <button key={id} type="button" data-section={id} aria-current={current === id} onClick={() => jump(id)}
+              className="flex cursor-pointer items-baseline gap-2.5 rounded-md border-0 bg-transparent px-2 py-[5px] text-left text-[12.5px] leading-[1.4] text-ink-2 hover:bg-surface-2 hover:text-ink aria-[current=true]:bg-surface-2 aria-[current=true]:font-medium aria-[current=true]:text-ink">
+              <span className="w-2.5 flex-none font-mono text-[11px] font-normal text-ink-3">{index + 1}</span>
+              {sectionTitle}
+            </button>
+          ))}
+        </nav>
+      </Menu>
+    </div>
+  );
+}
+
+export function ReaderBar({ lead, title, sections, onJump, scrollPane, version, badges, presence, markdown, queue, comments, modes, share, actions }: {
+  /* Back and any controls before the title. Existing callers can include their title here. */
   lead: ReactNode;
+  title?: string;
+  sections?: readonly ReaderSection[];
+  onJump?(id: string): void;
+  scrollPane?: RefObject<HTMLElement | null>;
   /* "rev 3" or "Version 2". */
   version?: ReactNode;
   badges?: ReactNode;
   presence?: ReactNode;
+  queue?: ReactNode;
+  /* The comments button, directly left of the mode. */
+  comments?: ReactNode;
   markdown?: { pressed: boolean; onToggle(): void };
   modes?: { picker: ReactNode; current: Mode };
   share?: ReactNode;
@@ -63,15 +230,25 @@ export function ReaderBar({ lead, version, badges, presence, markdown, modes, sh
 }) {
   return (
     <header className="flex min-h-[45px] flex-wrap items-center gap-x-2 gap-y-1 border-b border-line px-s2 py-2">
-      {lead}
-      {version}
-      {badges}
-      <span className="flex-1" />
-      {presence}
-      {markdown && <MarkdownButton pressed={markdown.pressed} onToggle={markdown.onToggle} />}
-      {modes?.picker}
-      {share}
-      {actions}
+      <div className="flex min-w-[min(230px,100%)] flex-1 items-center gap-2">
+        {lead}
+        {title !== undefined && (sections?.length && onJump
+          ? <SectionMenu title={title} sections={sections} onJump={onJump} scrollPane={scrollPane} />
+          : <h2 title={title} className="min-w-0 truncate text-[13px] font-semibold">{title}</h2>)}
+        {version}
+        {badges}
+      </div>
+      {(presence || markdown || queue || comments || modes || share || actions) && (
+        <div data-testid="plan-toolbar-trailing" className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-2 gap-y-1">
+          {presence}
+          {markdown && <MarkdownButton pressed={markdown.pressed} onToggle={markdown.onToggle} />}
+          {queue}
+          {comments}
+          {modes?.picker}
+          {share}
+          {actions}
+        </div>
+      )}
     </header>
   );
 }

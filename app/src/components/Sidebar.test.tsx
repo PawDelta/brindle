@@ -233,7 +233,8 @@ describe("Sidebar", () => {
     expect(agentRow("c1")!.closest("ul")!.parentElement).toBe(agentRow("w1")!.closest("li"));
     expect(agentRow("w1")!.closest("li")!.classList.contains("session-tree-node")).toBe(true);
     expect(agentRow("c1")!.closest("li")!.classList.contains("session-tree-node")).toBe(true);
-    expect(within(agentRow("w1")!).getByTestId("agent-role").textContent).toBe("supervisor · Claude Sonnet");
+    expect(within(agentRow("w1")!).getByTestId("agent-role").dataset).toMatchObject({ role: "supervisor", modelName: "Claude Sonnet" });
+    expect(agentRow("w1")!.querySelector('[data-avatar="brindle"]')).toBeTruthy();
     expect(agentRow("w1")!.querySelector(".supervisor-tag")).toBeNull();
     const dot = screen.getByRole("button", { name: "Hide sup1's agents" });
     expect(dot.classList.contains("session-root-dot")).toBe(true);
@@ -273,6 +274,8 @@ describe("Sidebar", () => {
   });
 
   it("worker row role reads only the role, with the milestone, model and branch in the tooltip, and double-click copies its info", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => { vi.useRealTimers(); });
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
     // Each worker carries the engine's job size and model name; none is read from its profile's id.
@@ -282,8 +285,11 @@ describe("Sidebar", () => {
     const r = { ...a, id: "w3", mode: "review", profile: "codex", provider: "codex", model: "gpt-6-luna", weight: undefined, model_display: "GPT‑6 Luna", milestone: undefined };
     const g = { ...a, id: "w4", profile: "developer-codex-sol", provider: "codex", model: "gpt-6.1-sol", weight: "medium", model_display: "GPT‑6.1 Sol", milestone: undefined };
     const bare = { ...a, id: "w5", profile: "claude", weight: undefined, model_display: undefined, milestone: undefined };
-    mount({ workspaces: [root, { ...worker, agents: [a, r] }, { ...worker, id: "proj/other", name: "other", branch: "feat/other", agents: [b, g, bare] }] }, { screen: "session", root: "sup1", repo: REPO });
-    await waitFor(() => expect(agentRow("w1")).toBeTruthy());
+    // Flush the initial snapshot and row effects before interacting with the copy handler.
+    await act(async () => {
+      mount({ workspaces: [root, { ...worker, agents: [a, r] }, { ...worker, id: "proj/other", name: "other", branch: "feat/other", agents: [b, g, bare] }] }, { screen: "session", root: "sup1", repo: REPO });
+    });
+    expect(agentRow("w1")).toBeTruthy();
     const role = (id: string) => within(agentRow(id)!).getByTestId("agent-role").dataset;
     expect(agentRow("w1")!.closest("li")!.contains(agentRow("w3"))).toBe(true);
     // Every row leads with its role (data-role), the model second; a sized worker keeps its job size in data-size and the title only.
@@ -303,8 +309,6 @@ describe("Sidebar", () => {
     expect(agentRow("w1")!.title).toContain("milestone: Logo goes Home");
     expect(agentRow("w3")!.title).toContain("gpt-6-luna");
     expect(agentRow("w2")!.querySelector("[data-testid=agent-title]")).toBeNull();
-    vi.useFakeTimers();
-    onTestFinished(() => { vi.useRealTimers(); });
     await act(async () => {
       fireEvent.dblClick(agentRow("w1")!);
       await writeText.mock.results[0].value;
