@@ -201,6 +201,7 @@ export function MentionBox({ multiline = false, reply = false, value, onText, cl
                 ? <BrindleAvatar small />
                 : <Avatar who={row.name} small />}
               <span className="min-w-0 flex-1 truncate font-medium">{row.name}</span>
+              {row.key === "brindle" && <span data-mention-hint className="shrink-0 text-[11px] text-ink-3">your supervisor</span>}
             </li>
           ))}
         </ul>

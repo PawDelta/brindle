@@ -57,9 +57,11 @@ export function CommentsButton({ count, requests, hidden, onToggle }: { count: n
     const panel = tip.current;
     if (!open || !buttonWrap || !panel) return;
     const place = () => {
-      // Start at the button's left edge, shifting back only if the tip would hit the window edge.
-      const left = buttonWrap.getBoundingClientRect().left;
-      panel.style.left = `${Math.min(0, window.innerWidth - panel.offsetWidth - 16 - left)}px`;
+      // With comments shown, keep the tip on the reading side of the margin.
+      const { left, right } = buttonWrap.getBoundingClientRect();
+      const preferred = hidden ? left : right - panel.offsetWidth;
+      const x = Math.max(16, Math.min(preferred, window.innerWidth - panel.offsetWidth - 16));
+      panel.style.left = `${x - left}px`;
     };
     place();
     window.addEventListener("resize", place);
@@ -82,7 +84,7 @@ export function CommentsButton({ count, requests, hidden, onToggle }: { count: n
         {count > 0 && <span className={`min-w-2 text-center text-[12.5px] leading-none tabular-nums ${request ? "font-semibold text-sap" : "font-medium"}`}>{count}</span>}
       </button>
       <span ref={tip} role="tooltip" id={tipId} data-testid="plan-comments-tip" data-state={open ? "open" : "closed"}
-        className="pointer-events-none absolute left-0 top-[calc(100%+7px)] z-30 hidden w-max max-w-[min(300px,calc(100vw-32px))] gap-[3px] rounded-[6px] border border-line-strong bg-canvas px-[11px] pb-[9px] pt-2 text-left font-sans text-[12.5px] leading-[1.45] text-ink-2 shadow-[0_18px_44px_-18px_rgba(0,0,0,.75)] data-[state=open]:grid">
+        className={`pointer-events-none absolute left-0 top-[calc(100%+7px)] z-30 hidden w-max gap-[3px] rounded-[6px] border border-line-strong bg-canvas px-[11px] pb-[9px] pt-2 text-left font-sans text-[12.5px] leading-[1.45] text-ink-2 shadow-[0_18px_44px_-18px_rgba(0,0,0,.75)] data-[state=open]:grid ${hidden ? "max-w-[min(300px,calc(100vw-32px))]" : "max-w-[min(232px,calc(100vw-32px))]"}`}>
         <span className="font-medium text-ink">{count === 1 ? "1 unresolved comment" : `${count} unresolved comments`}</span>
         {request && <span className="text-sap">{requests.count === 1 ? `1 is a change request from ${requests.from}` : `${requests.count} are change requests from ${requests.from}`}</span>}
         <span className="text-[12px] text-ink-3">{hidden ? "Comments are hidden. Press to show them." : "Press to hide comments."}</span>
