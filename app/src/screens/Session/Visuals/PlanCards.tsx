@@ -4,6 +4,7 @@
 
 import type { Plan } from "../../../api/client";
 import type { PlanAlongsideDTO, PlanDecisionDTO, PlanWorkerDTO } from "../../../api/schema";
+import { BrindleAvatar } from "../../../components/BrindleAvatar";
 import { alert, chip, pill, quiet } from "../../../components/ui";
 import { useContext, useState, useSyncExternalStore } from "react";
 import { StoreContext } from "../../../store/useStore";
@@ -20,7 +21,7 @@ const fileChip = "rounded-sm border border-line bg-surface-2 px-1 font-mono text
 export const passChip = `${chip} whitespace-nowrap border border-pass/40 bg-pass-soft text-pass`;
 
 /* Who wrote or voted: the engine's "person" is the one reading, "supervisor" the session's. */
-export const personName = (who: string) => (who === "person" ? "You" : who === "supervisor" ? "Supervisor"
+export const personName = (who: string) => (who === "person" ? "You" : who === "supervisor" ? "brindle"
   : who.startsWith("teammate:") ? "A teammate" : who);
 
 /* "A · Your own server" is confirmed as "Confirm A"; a label with no such lead, by its name. */
@@ -61,12 +62,12 @@ export function useAccount() {
 /* Everyone has a colour of their own, the same as their caret's in a live doc (docAwareness.ts). */
 export function Avatar({ who, small, ring }: { who: string; small?: boolean; ring?: "wait" | "done" | "dim" }) {
   const account = useAccount();
-  const colour = who === "person" ? "var(--branch)" : who === "supervisor" ? "var(--pass)" : `var(--group-${Number(peerClass(who).slice("loro-peer-".length)) + 2})`;
+  if (who === "supervisor") return <span role="img" aria-label="brindle" title="brindle" className="inline-flex flex-none"><BrindleAvatar small={small} /></span>;
+  const colour = who === "person" ? "var(--branch)" : `var(--group-${Number(peerClass(who).slice("loro-peer-".length)) + 2})`;
   const rings = ring === "wait" ? "shadow-[0_0_0_1.5px_var(--canvas),0_0_0_3px_var(--sap)]" : ring === "done" ? "shadow-[0_0_0_1.5px_var(--canvas),0_0_0_3px_var(--pass)]" : ring === "dim" ? "opacity-[var(--dim)]" : "";
   /* A name's initials ("Maya Chen" → MC). An email with no name behind it gives its first letter only. */
   const name = account?.signed_in ? displayName(account) : "";
-  const letters = who === "person" ? (name ? initials(name) : "Y")
-    : who === "supervisor" ? "S" : initials(who);
+  const letters = who === "person" ? (name ? initials(name) : "Y") : initials(who);
   return (
     <span title={personName(who)} style={{ backgroundColor: colour }} className={`inline-grid flex-none place-items-center rounded-full font-mono font-semibold leading-none text-canvas ${small ? "size-4 text-[7.5px]" : "size-5 text-[9px]"} ${rings}`}>
       {letters}

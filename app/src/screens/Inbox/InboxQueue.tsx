@@ -22,9 +22,11 @@ import { useEffect, useLayoutEffect, useReducer, useRef, useState, type FormEven
 import type { DaemonClient, LibraryPerson } from "../../api/client";
 import type { OpenUrl } from "../../api/open";
 import type { InboxItemDTO, PersonDTO, PlanThreadDTO, SharedDesignDTO } from "../../api/schema";
+import { BrindleAvatar } from "../../components/BrindleAvatar";
 import { CheckIcon, ChevronRightIcon, ClockIcon, FileIcon, GearIcon, LockIcon } from "../../components/icons";
 import type { Route } from "../../routes";
 import { displayName } from "../Session/Visuals/PlanCards";
+import { isBrindleAuthor } from "../Session/Visuals/Mentions";
 import { describeItem, isPlan, itemKey, kindLabel, opensVisual, seenAt, seenKey, REVIEW_KINDS } from "./items";
 import {
   LONG_WAIT_MS, TABS, TABS_FROM, ageOf, clearRow, hiddenByTriage, laterTimes, onTriage, putBack, recordDone, rowSig, rowsOf, setAside, signoffSig,
@@ -134,8 +136,9 @@ const PrGlyph = () => line(<><circle cx="7" cy="6" r="2.2" /><circle cx="7" cy="
 const Shield = () => line(<path d="M12 3.5l7 2.5v5.5c0 4.4-2.9 7.6-7 9-4.1-1.4-7-4.6-7-9V6z" />);
 
 /* Colour only for state: people are round, agents and system rows square. */
-function Avatar({ row }: { row: Row }) {
+function Avatar({ row, isRoot }: { row: Row; isRoot: boolean }) {
   const who = people(row);
+  if (isRoot && AGENT_KINDS.includes(row.kind)) return <span className="iq-av bg-transparent! shadow-none!" data-av="agent"><BrindleAvatar /></span>;
   if (AGENT_KINDS.includes(row.kind)) return <span className="iq-av sq" data-av="agent"><Braid /></span>;
   if (PR_KINDS.includes(row.kind)) return <span className="iq-av sq" data-av="pr"><PrGlyph /></span>;
   if (row.kind === "org_notice" || row.kind === "org_blocked") return <span className="iq-av sq" data-av="org"><Shield /></span>;
@@ -562,13 +565,15 @@ function QueueRow(props: RowProps & { stacked: boolean }) {
   const age = Date.now() - Math.min(...row.items.map((i) => seenAt(i)));
   const note = row.items.map((i) => actions.notes[itemKey(i)]).find(Boolean);
   const go = goOf(props);
+  const agent = row.items[0];
+  const isRoot = !!agent.agent_id && agent.agent_id === ctx.sessionRoot(agent);
   const read = row.part === "team" && !unread(row) && row.items.some((i) => i.read === true);
   return (
     <div className={`iq-item${isNew ? " new" : ""}${read ? " read" : ""}${open ? " open" : ""}${menu ? " hov" : ""}`} data-testid="inbox-row" data-kind={row.kind} data-key={row.key}
       data-part={row.part} data-layout={stacked ? "stacked" : "inline"} data-open={open || undefined} data-new={isNew || undefined} data-read={read || undefined} aria-label={title}>
       <div className="iq-r" data-testid="row-summary" role="button" tabIndex={-1} aria-expanded={open} onClick={onToggle}>
         <span className="iq-u" />
-        <Avatar row={row} />
+        <Avatar row={row} isRoot={isRoot} />
         <div className="iq-tx">
           <div className="iq-t" data-field="title">{title}</div>
           <div className="iq-m">{joined(metaOf(row, ctx))}</div>
@@ -816,6 +821,7 @@ function AnswerBox({ row, ctx, actions, settle, openSession, triage }: RowProps 
   const [text, setText] = useState("");
   const busy = actions.busy.has(itemKey(item));
   const who = ctx.who(item) ?? "agent";
+  const isRoot = !!item.agent_id && item.agent_id === ctx.sessionRoot(item);
   const send = (e?: FormEvent) => {
     e?.preventDefault();
     const said = text.trim();
@@ -832,7 +838,7 @@ function AnswerBox({ row, ctx, actions, settle, openSession, triage }: RowProps 
   };
   return (
     <form onSubmit={send} data-testid="answer-form">
-      <div className="iq-box"><textarea rows={2} placeholder={`Answer the ${who}…`} aria-label="Your answer" data-testid="answer-box" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={onKey} /></div>
+      <div className="iq-box"><textarea rows={2} placeholder={`Answer ${isRoot ? "brindle" : `the ${who}`}…`} aria-label="Your answer" data-testid="answer-box" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={onKey} /></div>
       <div className="iq-acts">
         <button type="submit" className="btn btn-primary text-xs" data-testid="answer-send" disabled={busy}>Answer <Kbd k="⏎" /></button>
         {openSession}
@@ -890,11 +896,11 @@ function Threads({ row, ctx, client, settle, markRead, triage }: RowProps & { tr
   );
 }
 
-function Msg({ who, at, text }: { who: string; at: number | null; text: string }) {
+function Msg({ who, at, text, brindle = false }: { who: string; at: number | null; text: string; brindle?: boolean }) {
   return (
-    <div className="iq-msg" data-testid="thread-msg">
-      <span className="iq-av">{initial(who)}</span>
-      <div><div className="who"><b>{who}</b>{at !== null && ` · ${ageOf(Date.now() - at * 1000)}`}</div><p>{text}</p></div>
+    <div className="iq-msg" data-testid="thread-msg" data-author={brindle ? "brindle" : undefined}>
+      {brindle ? <BrindleAvatar /> : <span className="iq-av">{initial(who)}</span>}
+      <div><div className="who"><b>{brindle ? "brindle" : who}</b>{at !== null && ` · ${ageOf(Date.now() - at * 1000)}`}</div><p>{text}</p></div>
     </div>
   );
 }
@@ -917,8 +923,8 @@ function Thread({ thread, doc, rev, repo, client, after, onSent }: { thread: Pla
     <form onSubmit={send} data-testid="thread-form" data-thread={thread.id}>
       {thread.anchor.quote && <div className="iq-quote">On “{thread.anchor.quote}”</div>}
       <div className="iq-thread" data-testid="thread">
-        <Msg who={thread.author_name ?? (thread.author === "person" ? "You" : "A teammate")} at={thread.at} text={thread.text} />
-        {(thread.replies ?? []).map((r) => <Msg key={r.id} who={r.author_name ?? (r.author === "person" ? "You" : "A teammate")} at={r.at} text={r.text} />)}
+        <Msg who={thread.author_name ?? (thread.author === "person" ? "You" : "A teammate")} at={thread.at} text={thread.text} brindle={isBrindleAuthor(thread)} />
+        {(thread.replies ?? []).map((r) => <Msg key={r.id} who={r.author_name ?? (r.author === "person" ? "You" : "A teammate")} at={r.at} text={r.text} brindle={isBrindleAuthor(r)} />)}
       </div>
       <div className="iq-box"><textarea rows={2} placeholder="Reply in this thread…" aria-label="Your reply" data-testid="reply-box" value={text} onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }} /></div>

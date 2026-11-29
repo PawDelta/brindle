@@ -13,6 +13,7 @@ import { DaemonError, type AnalysisDoc, type AnalysisDocDetail, type DaemonClien
 import type { PickFolder } from "../../api/open";
 import type { RepoDTO } from "../../api/schema";
 import { plain } from "../../api/wording";
+import { BrindleAvatar } from "../../components/BrindleAvatar";
 import { alert, button, card, h2, label, notice, pill, quiet } from "../../components/ui";
 import { ChevronDownIcon, SearchIcon, ShareIcon } from "../../components/icons";
 import { ExportMenu, type ExportClient } from "./ExportMenu";
@@ -26,6 +27,11 @@ import { LibraryList, type BulkDocsClient } from "../Library/LibraryList";
 import { LibraryBoard } from "../Library/LibraryBoard";
 
 export type DocsClient = Pick<DaemonClient, "docs" | "docScopes" | "doc" | "docResults" | "shareDoc" | "unshareDoc" | "deleteDoc"> & Partial<Pick<DaemonClient, "libraryFolders">> & ExportClient & SearchClient & BulkDocsClient;
+
+function RecordAuthor({ author }: { author: string }) {
+  if (author !== "supervisor") return <>{author}</>;
+  return <span className="inline-flex items-center gap-1 align-middle" data-author="brindle"><BrindleAvatar small />brindle</span>;
+}
 
 export interface DocsViewProps {
   client: DocsClient;
@@ -313,7 +319,7 @@ export function Reader({ client, repo, id, targets, titles, pickFolder, onBack, 
           <aside className="flex min-w-0 flex-col gap-s1 text-sm" aria-label="Plan record">
             {!!doc.revisions?.length && <section className={`${card} flex flex-col gap-1 px-s2 py-s1`} aria-label="Revisions">
               <h3 className={label}>Revisions</h3>
-              {doc.revisions.map((r) => <div key={r.rev} data-revision={r.rev}><b>rev {r.rev}</b><span className="text-ink-3"> · {r.author} · {shortDate(r.at)}</span><p>{r.source}{r.changed.length > 0 && ` · ${r.changed.join(", ")}`}</p></div>)}
+              {doc.revisions.map((r) => <div key={r.rev} data-revision={r.rev}><b>rev {r.rev}</b><span className="text-ink-3"> · <RecordAuthor author={r.author} /> · {shortDate(r.at)}</span><p>{r.source}{r.changed.length > 0 && ` · ${r.changed.join(", ")}`}</p></div>)}
             </section>}
             {taken.length > 0 && <section className={`${card} flex flex-col gap-1 px-s2 py-s1`} aria-label="Decisions taken">
               <h3 className={label}>Decisions taken</h3>
@@ -325,7 +331,7 @@ export function Reader({ client, repo, id, targets, titles, pickFolder, onBack, 
             </section>}
             {!!doc.threads?.length && <section className={`${card} flex flex-col gap-1 px-s2 py-s1`} aria-label="Comments">
               <h3 className={label}>Comments</h3>
-              {doc.threads.map((t) => <div key={t.id}><b>{t.author}</b><p>{t.text}</p>{t.replies.map((r, i) => <p key={i} className="pl-s2 text-ink-2">{r.text}</p>)}</div>)}
+              {doc.threads.map((t) => <div key={t.id}><b><RecordAuthor author={t.author} /></b><p>{t.text}</p>{t.replies.map((r, i) => <p key={i} className="pl-s2 text-ink-2">{r.text}</p>)}</div>)}
             </section>}
             {doc.summary && (
               <div className={`${card} flex flex-col gap-1 border-branch/40 px-s2 py-s1`}>
@@ -642,7 +648,7 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
       </label>
       <div className="flex flex-wrap items-center gap-1.5 px-8 pb-3.5 pt-3" role="group" aria-label="Library filters">
         <Seg name="Scope" value={scope} options={chips} onChange={setScope} />
-        {authors.length > 0 && <ChipSelect name="Author" value={author} options={authors.map((a) => [a, a])} onChange={setAuthor} />}
+        {authors.length > 0 && <ChipSelect name="Author" value={author} options={authors.map((a) => [a, a === "supervisor" ? "brindle" : a])} onChange={setAuthor} />}
         {reviewers.length > 0 && <ChipSelect name="Reviewer" value={reviewer} options={reviewers.map((r) => [r, r])} onChange={setReviewer} />}
         <ChipSelect name="Changed" value={changed} options={[["1", "Last day"], ["7", "Last week"], ["30", "Last month"]]} onChange={setChanged} />
         {filtered && <button type="button" className={`${quiet} text-xs`} onClick={clear}>Clear</button>}

@@ -4,11 +4,17 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Attachment } from "../../../api/attachments";
 import type { VisualDTO } from "../../../api/client";
 import { plain } from "../../../api/wording";
+import { BrindleAvatar } from "../../../components/BrindleAvatar";
 import { LoadingButton } from "../../../components/LoadingButton";
 import { ArrowLeftIcon, BookmarkIcon } from "../../../components/icons";
 import { button } from "../../../components/ui";
 import { useEscapeOwner } from "../../../escape";
 import type { VisualsClient } from "./client";
+
+export function VisualAuthor({ visual }: { visual: Pick<VisualDTO, "by" | "session"> }) {
+  if (visual.by !== visual.session && visual.by !== "supervisor") return <>{visual.by}</>;
+  return <span className="inline-flex items-center gap-1 align-middle"><BrindleAvatar small />brindle</span>;
+}
 
 export const message = (e: unknown) => plain(e instanceof Error ? e.message : String(e));
 

@@ -7,7 +7,7 @@
 
 import { createContext, useContext, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { PlanReplyDTO, PlanThreadDTO } from "../../../api/schema";
-import Logo from "../../../components/Logo";
+import { BrindleAvatar } from "../../../components/BrindleAvatar";
 import { Avatar } from "./PlanCards";
 
 export interface MentionPerson {
@@ -16,16 +16,16 @@ export interface MentionPerson {
   name: string;
 }
 
-/* What the boxes on screen offer: the people on the plan, whose supervisor brindle is in words
-   ("your supervisor", "Alex Kim's supervisor"), and whether a reply that names brindle reaches it
+/* What the boxes on screen offer: the people on the plan, a tooltip for where @brindle goes,
+   and whether a reply that names brindle reaches it
    (the author's own plan: replies on a reviewer's copy aren't routed). */
 export interface MentionScope {
   people: MentionPerson[];
-  hint: string;
+  hint?: string;
   repliesReach: boolean;
 }
 
-export const Mentions = createContext<MentionScope>({ people: [], hint: "your supervisor", repliesReach: false });
+export const Mentions = createContext<MentionScope>({ people: [], repliesReach: false });
 
 const BRINDLE = /(^|[^\w@])@(?:brindle|supervisor)(?![\w-])/i;
 
@@ -53,14 +53,6 @@ export function brindleSeesReplies(t: PlanThreadDTO): boolean {
     }
   }
   return pending.size > 0;
-}
-
-export function BrindleAvatar({ small = false }: { small?: boolean }) {
-  return (
-    <span aria-hidden="true" data-avatar="brindle" className={`inline-grid flex-none place-items-center rounded-full bg-canvas text-ink-2 shadow-[inset_0_0_0_1px_var(--line-strong)] ${small ? "size-4" : "size-5"}`}>
-      <Logo mark className={`[&_path]:stroke-current! [&_svg]:h-auto! ${small ? "[&_svg]:w-[10.5px]!" : "[&_svg]:w-[13px]!"}`} />
-    </span>
-  );
 }
 
 /* On a thread's Reply row once brindle is in it. */
@@ -202,14 +194,13 @@ export function MentionBox({ multiline = false, reply = false, value, onText, cl
           className="absolute z-20 m-0 grid w-[236px] list-none rounded-[6px] border border-line-strong bg-canvas p-1 font-sans text-[12.5px] leading-[1.2] shadow-[0_18px_44px_-18px_rgba(0,0,0,.75)]"
           onMouseDown={(e) => e.preventDefault()}>
           {rows.map((row, i) => (
-            <li key={row.key} role="option" aria-selected={i === chosen} data-mention={row.key === "brindle" ? "brindle" : "person"} data-key={row.key}
+            <li key={row.key} role="option" aria-selected={i === chosen} data-mention={row.key === "brindle" ? "brindle" : "person"} data-key={row.key} title={row.hint}
               className={`flex h-7 cursor-pointer items-center gap-2 rounded-[4px] px-[7px] text-ink ${i === chosen ? "bg-surface-2" : ""} ${row.key === "brindle" && rows.length > 1 ? "relative mb-[9px] after:absolute after:inset-x-0 after:-bottom-[5px] after:h-px after:bg-line" : ""}`}
               onMouseEnter={() => setActive(i)} onClick={() => pick(row)}>
               {row.key === "brindle"
                 ? <BrindleAvatar small />
                 : <Avatar who={row.name} small />}
               <span className="min-w-0 flex-1 truncate font-medium">{row.name}</span>
-              {row.hint && <span className="flex-none text-[11.5px] text-ink-3">{row.hint}</span>}
             </li>
           ))}
         </ul>

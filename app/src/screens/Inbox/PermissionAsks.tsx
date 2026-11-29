@@ -21,6 +21,7 @@ import { plain } from "../../api/wording";
 import { LoadingButton } from "../../components/LoadingButton";
 import { button, card, field, mainTone, quiet } from "../../components/ui";
 import { formatAge } from "../../store/overview";
+import { BrindleAvatar } from "../../components/BrindleAvatar";
 import { askKey, describeItem, itemKey, permissionAnswer, permissionLine, seenAt } from "./items";
 import type { useInboxActions } from "./useInboxActions";
 import { DismissAction } from "./ItemActions";
@@ -191,7 +192,7 @@ export function PermissionCard({ label, source, isNew, id, dataKey, who, what, c
   isNew?: boolean;
   id?: string;
   dataKey?: string;
-  who: string;
+  who: ReactNode;
   what: ReactNode;
   chip: string | null;
   age: string;
@@ -301,7 +302,8 @@ function AskCard({ client, g, groups, isNew, busy, run, onOpenRule }: { client: 
   // d-shell-syntax rule did ("shell syntax cannot be checked safely"): not a rule the editor holds.
   const unchecked = !g.blocked && (g.rule === "d-shell-syntax" || /\bshell\/unchecked\b/.test(rep.reason ?? ""));
   const subject = g.title.replace(/^Allow /, "").replace(/\?$/, "");
-  const names = [...new Set(g.items.map((a) => a.worker || a.agent_id))];
+  const hasRoot = g.items.some((a) => a.agent_id === a.root_id);
+  const names = [...new Set(g.items.filter((a) => a.agent_id !== a.root_id).map((a) => a.worker || a.agent_id))];
 
   const decide = (mode: AskDecide["mode"], inMinutes = minutes, forScope = picked.value) => {
     if (mode === "timed" && !(inMinutes > 0)) return setHelp("Choose a valid positive duration.");
@@ -331,7 +333,7 @@ function AskCard({ client, g, groups, isNew, busy, run, onOpenRule }: { client: 
       isNew={isNew}
       id={`ask-${g.key}`}
       dataKey={g.key}
-      who={names.join(", ")}
+      who={<>{hasRoot && <span className="inline-flex items-center gap-1 align-middle"><BrindleAvatar small />brindle</span>}{hasRoot && names.length > 0 && ", "}{names.join(", ")}</>}
       what={`asks to allow ${subject}`}
       chip={slot?.label ?? null}
       age={`waiting ${ago(Math.min(...g.items.map((a) => a.waiting_since))).replace(/ ago$/, "")}`}
@@ -357,7 +359,7 @@ function AskCard({ client, g, groups, isNew, busy, run, onOpenRule }: { client: 
               <li key={`${a.agent_id}:${a.request_id}`}>
                 <code className="font-mono text-xs">{a.exact}</code>{" "}
                 <small className="text-ink-3">
-                  · {a.worker || a.agent_id} · {ago(a.waiting_since)}
+                  · {a.agent_id === a.root_id ? "brindle" : a.worker || a.agent_id} · {ago(a.waiting_since)}
                 </small>
               </li>
             ))}
@@ -453,7 +455,7 @@ function AskCard({ client, g, groups, isNew, busy, run, onOpenRule }: { client: 
 
 /* A permission /inbox lists as an item of its own: a prompt only the agent's window can take (a note, and the
    way to that window), or a hold brindle's hook has no group for (the provider's own choices). */
-export function PermissionItemCard({ item, isNew, actions, who, onGo }: { item: InboxItemDTO; isNew?: boolean; actions: ReturnType<typeof useInboxActions>; who: string; onGo?(): void }) {
+export function PermissionItemCard({ item, isNew, actions, who, isRoot, onGo }: { item: InboxItemDTO; isNew?: boolean; actions: ReturnType<typeof useInboxActions>; who: string; isRoot?: boolean; onGo?(): void }) {
   const p = item.permission;
   const line = permissionLine(item);
   const choices = p?.terminal ? [] : (p?.choices ?? []);
@@ -478,7 +480,7 @@ export function PermissionItemCard({ item, isNew, actions, who, onGo }: { item: 
       label={`${who} permission`}
       source={window ? "window" : "hook"}
       isNew={isNew}
-      who={who}
+      who={isRoot ? <span className="inline-flex items-center gap-1 align-middle"><BrindleAvatar small />{who}</span> : who}
       what={
         p?.via === "pane" && line.lead ? (
           <>{line.lead}</>

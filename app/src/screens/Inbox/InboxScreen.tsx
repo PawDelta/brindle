@@ -126,7 +126,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
   };
   const working = agents.filter((a) => a.status === "processing");
   const ctx: QueueContext = {
-    who: (item) => (item.agent_id ? agentName(workspaces, item.agent_id) : null),
+    who: (item) => (item.agent_id ? item.agent_id === rootFor(item) ? "brindle" : agentName(workspaces, item.agent_id) : null),
     branch: (item) => workspaces.find((ws) => ws.id === item.workspace_id)?.branch ?? null,
     sessionTitle: (item) => {
       const root = rootFor(item);
@@ -160,7 +160,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
         }}
       />
       {permissions.map((item) => (
-        <PermissionItemCard key={itemKey(item)} item={item} isNew={fresh.has(seenKey(item))} actions={actions} who={item.agent_id ? agentName(workspaces, item.agent_id) : "An agent"} onGo={sessionOf(item) && onOpen ? () => goTo(item) : undefined} />
+        <PermissionItemCard key={itemKey(item)} item={item} isNew={fresh.has(seenKey(item))} actions={actions} who={ctx.who(item) ?? "An agent"} isRoot={!!item.agent_id && item.agent_id === rootFor(item)} onGo={sessionOf(item) && onOpen ? () => goTo(item) : undefined} />
       ))}
     </div>
   );

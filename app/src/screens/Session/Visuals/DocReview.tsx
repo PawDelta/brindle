@@ -15,13 +15,14 @@ import { usePlanDraft } from "./planDrafts";
 import type { Plan, PlanAnchor } from "../../../api/client";
 import type { PlanThreadDTO } from "../../../api/schema";
 import { NoteStatus, NoteText, PendingNote, PendingReplies, usePendingNotes } from "./PlanDelivery";
+import { BrindleAvatar } from "../../../components/BrindleAvatar";
 import { ago } from "../../../components/ProviderConnect";
 import { ChevronRightIcon, CommentIcon } from "../../../components/icons";
 import { button, field, label, main, quiet } from "../../../components/ui";
 import { DocHistory, WorkItems, type HistoryEvent, type WorkItem } from "./DocHistory";
 import { Avatar, Tasks, personName } from "./PlanCards";
 import { WorkPanel, type Work } from "./WorkPanel";
-import { BrindleAvatar, BrindleSeesReplies, MentionBox, MentionText, Mentions, brindleInThread, brindleSeesReplies, isBrindleAuthor } from "./Mentions";
+import { BrindleSeesReplies, MentionBox, MentionText, Mentions, brindleInThread, brindleSeesReplies, isBrindleAuthor } from "./Mentions";
 
 export type ReviewTab = "comments" | "decisions" | "history" | "tasks";
 
@@ -99,7 +100,7 @@ export function isSupervisorReplying(t: PlanThreadDTO, plan: Pick<Plan, "state" 
 export function SupervisorReplying() {
   return (
     <div className={onLine} role="status" data-state="supervisor-replying">
-      <div className="flex min-w-0 items-center gap-1.5">
+      <div className="flex min-w-0 items-center gap-1.5" data-author="brindle">
         <BrindleAvatar />
         <b className="min-w-0 truncate font-medium text-ink">brindle<span className="font-normal text-ink-3"> is replying</span></b>
       </div>

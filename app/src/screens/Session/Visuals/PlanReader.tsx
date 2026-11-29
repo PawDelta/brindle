@@ -33,6 +33,7 @@ import { DaemonError, fromBase64, type DaemonClient, type DocRevisionComparison,
 import { liveReviewGate } from "../../../api/liveReview";
 import type { PlanDecisionDTO, PlanSectionDTO, PlanThreadDTO } from "../../../api/schema";
 import { DocReference } from "../../../components/DocReference";
+import { BrindleAvatar } from "../../../components/BrindleAvatar";
 import { LoadingButton } from "../../../components/LoadingButton";
 import { ago } from "../../../components/ProviderConnect";
 import { planReviewMessage } from "../../../api/wording";
@@ -1117,7 +1118,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const fullAuthorName = teammate?.author ? personName(nameOf(teammate.author)) : "The author";
   // What a comment box offers after "@": brindle, then the people on the plan other than this
   // person. A reviewer's question goes to their own supervisor (pro/doc_questions.py answers only
-  // the asker's), so that is what the hint says. Replies reach brindle only on the author's own
+  // the asker's), so that is what the tooltip says. Replies reach brindle only on the author's own
   // plan: the Library's reply has no route to a supervisor, so a reviewer's reply box offers people.
   const mentionPeople = [...new Set([...(teammate?.author ? [teammate.author] : []), ...(gate?.reviewers ?? []).flatMap((r) => (r.sub ? [r.sub] : []))])]
     .filter((sub) => sub !== (teammate?.me ?? me))
@@ -1125,18 +1126,18 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     .filter((p) => p.name !== "A teammate");
   const mentionScope: MentionScope = {
     people: mentionPeople,
-    hint: "your supervisor",
+    hint: teammate ? "Questions go to your session" : undefined,
     repliesReach: !teammate,
   };
-  const buildIntent = teammate ? `${fullAuthorName} wants to build this` : "You and your supervisor want to build this";
+  const buildIntent = teammate ? `${fullAuthorName} wants to build this` : "You and brindle want to build this";
   const statusLine = inReview && (!teammate || reviewing) ? buildIntent
-    : teammate ? accessLine : plan.state === "writing" ? "The supervisor is writing this plan"
+    : teammate ? accessLine : plan.state === "writing" ? "brindle is writing this plan"
     : plan.state === "closed" ? "Closed: its session ended"
     : plan.state === "superseded" ? "You asked for a newer plan; this one is closed"
-    : plan.state === "cancelled" ? "Closed before building. Its tasks wait for the supervisor"
+    : plan.state === "cancelled" ? "Closed before building. Its tasks wait for brindle"
     : frozen && gate ? `Version ${frozen.id} · ${gate.signed} of ${plural(gate.required, "approval")}`
     : gate && useLiveReview && open ? "Still being written · approvals open once you freeze a version"
-    : !open ? (plan.state === "approved" ? "Its workers are building it" : "The supervisor is revising it")
+    : !open ? (plan.state === "approved" ? "Its workers are building it" : "brindle is revising it")
     : gate && gate.state !== "ready" ? "The build requires approval" : undefined;
   const changedAt = Math.max(plan.created_at, ...(plan.revisions ?? []).map((r) => r.at));
   const byline = `${versionLabel} · changed ${ago(changedAt)}`;
@@ -1318,7 +1319,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
         onOpenChange={show => setMore(show ? "menu" : null)}>
         {more === "confirm" ? <>
           <h4 className={menuTitle}>Close this plan before building?</h4>
-          <p className="m-0">Nothing is built. The tasks waiting on this plan go back to your supervisor, who asks you what to do with each.</p>
+          <p className="m-0">Nothing is built. The tasks waiting on this plan go back to brindle, which asks you what to do with each.</p>
           <div className={menuRow}>
             <button type="button" className={quiet} onClick={() => setMore(null)}>Keep planning</button>
             <LoadingButton className={danger} busy={sending === "cancel"} disabled={!!historical || busy} data-testid="plan-cancel" onClick={() => void cancelPlanning()}>Cancel planning</LoadingButton>
@@ -1346,8 +1347,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
         {plan.state === "closed"
           ? <p data-testid="plan-closed">Closed: its session ended</p>
           : plan.state === "cancelled"
-          ? <p data-testid="plan-closed">This plan closed before building. Its tasks wait for the supervisor's decision on each.</p>
-          : <p>{plan.state === "approved" ? `Build started for r${plan.rev}.` : plan.state === "writing" ? "The supervisor is writing this plan." : plan.state === "superseded" ? "A newer plan replaced this one." : "You asked for changes. The supervisor is revising the plan."}</p>}
+          ? <p data-testid="plan-closed">This plan closed before building. Its tasks wait for brindle's decision on each.</p>
+          : <p>{plan.state === "approved" ? `Build started for r${plan.rev}.` : plan.state === "writing" ? "brindle is writing this plan." : plan.state === "superseded" ? "A newer plan replaced this one." : "You asked for changes. brindle is revising the plan."}</p>}
         {plan.verdict?.note && <p className="text-ink-2"><span className="text-ink-3">your note · </span>{plan.verdict.note}</p>}
         {plan.verdict?.comments?.map((c, i) => (
           <p key={i} className="text-ink-2">
@@ -1642,7 +1643,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
               {gateNotes}
               {plan.ask && briefOpen && (
                 <p id="plan-ask" className="m-0 flex flex-wrap items-baseline gap-x-2 border-l-2 border-line-strong pl-3 text-[12.5px] text-ink-2" data-testid="plan-ask">
-                  <span className="text-ink-3">What the supervisor understood:</span>
+                  <span className="inline-flex items-center gap-1 text-ink-3"><BrindleAvatar small />What brindle understood:</span>
                   <span className="max-w-[78ch]">{plan.ask}</span>
                   {commentButton(() => comment({ kind: "section", section: "ask" }, partName("ask")), "Correct it")}
                 </p>

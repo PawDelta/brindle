@@ -48,7 +48,6 @@ const nav = () => screen.getByRole("complementary", { name: "Sidebar" });
 const link = (name: string | RegExp) => within(nav()).getByRole("button", { name });
 const treeAgent = (id: string) => nav().querySelector<HTMLButtonElement>(`button[data-tree-agent="${id}"]`)!;
 const treeSession = (id: string) => nav().querySelector<HTMLButtonElement>(`button[data-tree-session="${id}"]`)!;
-const surfaceTitle = () => screen.getByTestId("surface-title").textContent;
 /* The session's pane is held back (the engine is still bringing sessions back): its calm card, no terminal. */
 const paneWaits = () => screen.queryByTestId("state-card")?.dataset.kind === "returning" && !screen.queryByTestId("terminal");
 
@@ -1234,7 +1233,7 @@ describe("App", () => {
     expect(bar().textContent).not.toContain("paused");
     expect(within(bar()).queryByRole("button", { name: "Continue" })).toBeNull();
     await waitFor(() => expect(screen.getByTestId("terminal").textContent).toBe("new1"));
-    expect(surfaceTitle()).toBe("supervisor · Claude Code");
+    expect(screen.getByTestId("surface-title").querySelector('[data-role="supervisor"]')).toBeTruthy();
     expect(screen.queryByTestId("state-card")).toBeNull();
     expect(within(bar()).getByRole("button", { name: "Pause" })).toBeTruthy();
     // Nothing was paused for it either.
