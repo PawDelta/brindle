@@ -3704,7 +3704,8 @@ def session_sync_checks_cmd(workspace_id: str, old_sha: str) -> None:
 
 @app.command("_check-milestones", hidden=True)
 def check_milestones_cmd(root_id: str, workspace_id: str,
-                         position: Optional[int] = typer.Option(None, "--position")) -> None:
+                         position: Optional[int] = typer.Option(None, "--position"),
+                         claim: Annotated[Optional[float], typer.Option("--claim")] = None) -> None:
     """Run a session's milestone checks and deliver the result to its
     supervisor's inbox. Started detached from check_milestone."""
     from brindle import autopilot
@@ -3731,7 +3732,12 @@ def check_milestones_cmd(root_id: str, workspace_id: str,
                  "again, or ask the user whether to turn it off (\"goal_audit\": false in "
                  ".brindle/config.json).")
     finally:
-        autopilot.set_checking(db, root_id, False)
+        released = autopilot.release_check(db, root_id, claim)   # False: a newer check took the session over
+        try:   # a merge that completed a milestone while this ran queued its check
+            if released:
+                autopilot.run_queued_checks(db, root_id, ws)
+        except Exception as e:  # noqa: BLE001 - the result below must still be delivered
+            text += f"\n\nA queued milestone check couldn't start ({e}): call check_milestone."
     if db.get_agent(root_id) is None:
         return
     body = agents.condense(f"[brindle] {head}", text + "\n\n(The same progress, any time: get_progress.)")

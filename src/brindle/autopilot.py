@@ -1760,30 +1760,170 @@ def _detach(args: list[str]) -> None:
     spawn.detach(args)
 
 
+CHECK_QUEUED = "milestone-check-queued"   # agent_marks kind on the root: positions (JSON) to check next
+
+
 def check_in_background(db: DB, root_id: str, ws: Workspace, position: int | None,
-                        detach=None) -> str:
+                        detach=None, queue: bool = False) -> str:
     """Start the milestone checks detached and return at once. The result is
     delivered to the session root's inbox (see cli._check_milestones). A full
     suite can outrun an MCP call's time limit, and nothing should wait on it.
     ``detach`` starts the helper's argv (the daemon passes one that also
-    reports when it exits)."""
-    from brindle.providers import brindle_invocation
-
+    reports when it exits). With ``queue`` (a merge that completed a
+    milestone, ``brindle.milestone_gate``), a check already running doesn't
+    drop this one: it starts once that one finishes (``run_queued_checks``).
+    One check runs per session at a time: starting one claims the session
+    atomically (``_claim``), so of two callers that both found it idle, one
+    starts and the other is told (or queued)."""
     ap = db.get_autopilot(root_id)
     if ap and ap.state == "done":
         return progress(db, root_id, in_flight=False)
-    if ap and checking(ap):
+    if ap is None:
+        return _start_check(db, root_id, ws, position, detach, None)
+    if (claim := _claim(db, root_id)) is not None:
+        return _start_check(db, root_id, ws, position, detach, claim)
+    if not queue:
         return ("A milestone check is already running; its result arrives as a message. "
                 "Carry on with other work meanwhile.")
-    set_checking(db, root_id, True)
+    _queue_check(db, root_id, position)
+    if (claim := _claim(db, root_id)) is not None:   # the run under way finished (and drained) meanwhile
+        return _start_queued(db, root_id, ws, detach, claim) or "Its check is starting."
+    return "Its check starts once the milestone check under way finishes; the result arrives as a message."
+
+
+_clock = time.time   # the claim's clock (a test's fake one)
+
+
+def _claim(db: DB, root_id: str) -> float | None:
+    """Mark session ``root_id`` checking unless a check is already under way
+    (``checking``), in one write: of two callers, one wins. Returns the
+    claim (the ``checking_since`` written), which its helper gives back
+    with ``release_check``; None when another check holds the session. A
+    claim older than CHECKING_TIMEOUT counts as abandoned and is taken over."""
+    now = _clock()
+    with db.tx() as c:
+        won = c.execute(
+            "UPDATE autopilot SET checking_since=? WHERE root_id=? "
+            "AND (checking_since IS NULL OR checking_since=0 OR checking_since<=?)",
+            (now, root_id, now - CHECKING_TIMEOUT)).rowcount == 1
+    if not won:
+        return None
+    bus.publish_agent(db, "autopilot.checking", root_id, checking=True)
+    return now
+
+
+def release_check(db: DB, root_id: str, claim: float | None) -> bool:
+    """Give back claim ``claim`` (None: a helper started without one, which
+    clears the mark as before). False, changing nothing, when the claim was
+    taken over meanwhile: the session is the newer check's, which releases
+    it and drains the queue itself."""
+    if claim is None:
+        set_checking(db, root_id, False)
+        return True
+    with db.tx() as c:
+        mine = c.execute("UPDATE autopilot SET checking_since=NULL WHERE root_id=? AND checking_since=?",
+                         (root_id, claim)).rowcount == 1
+    if mine:
+        bus.publish_agent(db, "autopilot.checking", root_id, checking=False)
+    return mine
+
+
+def _start_check(db: DB, root_id: str, ws: Workspace, position: int | None, detach,
+                 claim: float | None) -> str:
+    """Start the detached check, holding the session's claim ``claim``."""
+    from brindle.providers import brindle_invocation
+
     args = [*brindle_invocation(), "_check-milestones", root_id, ws.id]
     if position is not None:
         args += ["--position", str(position)]
+    if claim is not None:
+        args += ["--claim", repr(claim)]
     (detach or _detach)(args)
     which = f"milestone {position}" if position else "every milestone"
     return (f"Checking {which} in the background (the checks run in your checkout; results "
             "already recorded for this commit are reused). The result arrives as a message; "
             "carry on with other work meanwhile, and don't claim a milestone done until it does.")
+
+
+def settle_checked(db: DB, root_id: str, cfg: RepoConfig, head: str | None, *, newly_passed: bool,
+                   position: int | None = None, regressed: list[Milestone] | None = None,
+                   done: bool | None = None) -> tuple[list[Milestone], bool, str | None, Autopilot | None]:
+    """After milestone results were recorded (by ``check_milestones``, or by
+    the merge gate, ``brindle.milestone_gate``): count progress, move the
+    goal to done, auditing or running, queue a landing, tell the app and
+    sync the goals file. ``head`` is the checked checkout's commit (None:
+    dirty); ``done`` overrides "every milestone passed". Returns the
+    milestones, whether the goal is done, the AUDIT_HOLD key that applies
+    (None: reached) and the autopilot row."""
+    ms = db.milestones(root_id)
+    if newly_passed:
+        db.bump_progress(root_id)
+    if done is None:
+        done = all(m.status == "passed" for m in ms)
+    ap = db.get_autopilot(root_id)
+    audit = audit_due(ap, cfg, head) if done and ap else None
+    if done and audit is None:
+        db.update_autopilot(root_id, state="done", note=None)
+    elif done and audit == "start":
+        db.update_autopilot(root_id, state="auditing")
+    elif done:
+        db.update_autopilot(root_id, state="running")
+    elif ap and ap.state in ("done", "auditing"):
+        db.update_autopilot(root_id, state="running")
+    phase_landing(db, root_id, newly_passed=newly_passed)
+    bus.publish_agent(db, "autopilot.checked", root_id, position=position,
+                      passed=sum(m.status == "passed" for m in ms), total=len(ms),
+                      regressed=[m.position for m in regressed or []], done=done)
+    sync_goals_file(db, root_id)
+    return ms, done, audit, ap
+
+
+def _queue_check(db: DB, root_id: str, position: int | None) -> None:
+    with db.tx() as c:
+        row = c.execute("SELECT value FROM agent_marks WHERE agent_id=? AND kind=?",
+                        (root_id, CHECK_QUEUED)).fetchone()
+        queued = json.loads(row["value"]) if row else []
+        if position not in queued:
+            queued.append(position)
+        c.execute("INSERT INTO agent_marks (agent_id, kind, value) VALUES (?,?,?) "
+                  "ON CONFLICT(agent_id, kind) DO UPDATE SET value=excluded.value",
+                  (root_id, CHECK_QUEUED, json.dumps(queued)))
+
+
+def _pop_queued(db: DB, root_id: str) -> tuple[bool, int | None]:
+    """Take the first queued position off the queue: (whether there was one, it)."""
+    with db.tx() as c:
+        row = c.execute("SELECT value FROM agent_marks WHERE agent_id=? AND kind=?",
+                        (root_id, CHECK_QUEUED)).fetchone()
+        queued = json.loads(row["value"]) if row else []
+        if not queued:
+            return False, None
+        if queued[1:]:
+            c.execute("UPDATE agent_marks SET value=? WHERE agent_id=? AND kind=?",
+                      (json.dumps(queued[1:]), root_id, CHECK_QUEUED))
+        else:
+            c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?", (root_id, CHECK_QUEUED))
+    return True, queued[0]
+
+
+def run_queued_checks(db: DB, root_id: str, ws: Workspace, detach=None) -> str | None:
+    """Start the next milestone check queued while another ran
+    (``check_in_background``'s ``queue``), for exactly the milestone it was
+    queued for; the rest stay queued for when it finishes. None when nothing
+    was queued. Called when a check finishes, after it gave up its claim."""
+    found, position = _pop_queued(db, root_id)
+    if not found:
+        return None
+    return check_in_background(db, root_id, ws, position, detach, queue=True)
+
+
+def _start_queued(db: DB, root_id: str, ws: Workspace, detach, claim: float) -> str | None:
+    """``run_queued_checks`` holding the session's claim ``claim``: given back when nothing is queued."""
+    found, position = _pop_queued(db, root_id)
+    if not found:
+        release_check(db, root_id, claim)
+        return None
+    return _start_check(db, root_id, ws, position, detach, claim)
 
 
 def check_milestones(db: DB, root_id: str, ws: Workspace, position: int | None = None,
@@ -1890,24 +2030,8 @@ def check_milestones(db: DB, root_id: str, ws: Workspace, position: int | None =
             run(recheck)
             ms = db.milestones(root_id)
             regressed = [m for m in ms if m.id in was_passed and m.status != "passed"]
-    if newly_passed:
-        db.bump_progress(root_id)
-    done = all(m.status == "passed" for m in ms)
-    ap = db.get_autopilot(root_id)
-    audit = audit_due(ap, cfg, head) if done and ap else None
-    if done and audit is None:
-        db.update_autopilot(root_id, state="done", note=None)
-    elif done and audit == "start":
-        db.update_autopilot(root_id, state="auditing")
-    elif done:
-        db.update_autopilot(root_id, state="running")
-    elif ap and ap.state in ("done", "auditing"):
-        db.update_autopilot(root_id, state="running")
-    phase_landing(db, root_id, newly_passed=newly_passed)
-    bus.publish_agent(db, "autopilot.checked", root_id, position=position,
-                      passed=sum(m.status == "passed" for m in ms), total=len(ms),
-                      regressed=[m.position for m in regressed], done=done)
-    sync_goals_file(db, root_id)
+    ms, done, audit, ap = settle_checked(db, root_id, cfg, head, newly_passed=newly_passed,
+                                         position=position, regressed=regressed)
     regressed_ids = {m.id for m in regressed}
     shown = [m for m in ms if position is None or m.position == position or done or m.id in regressed_ids]
     lines = []
