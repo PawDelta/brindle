@@ -12,6 +12,7 @@
 import { useState } from "react";
 import type { DaemonClient, Repo } from "../../api/client";
 import type { PickFolder } from "../../api/open";
+import { BrindleAvatar } from "../../components/BrindleAvatar";
 import { PlayIcon } from "../../components/icons";
 import { ProjectPicker } from "../../components/ProjectPicker";
 import { Dot, type DotTone } from "../../components/Sidebar";
@@ -19,8 +20,8 @@ import { button, h2, label, main } from "../../components/ui";
 import { useDemo } from "../Onboarding/Demo";
 
 /* The replay's steps: what each shows, as the practice run goes. */
-const STEPS: { name: string; rows: { tone?: DotTone; text: string }[] }[] = [
-  { name: "Plan", rows: [{ tone: "work", text: "supervisor" }, { text: "splits it up" }] },
+const STEPS: { name: string; rows: { tone?: DotTone; text: string; brindle?: boolean }[] }[] = [
+  { name: "Plan", rows: [{ tone: "work", text: "brindle", brindle: true }, { text: "splits it up" }] },
   { name: "Build", rows: [{ tone: "work", text: "slugify" }, { tone: "work", text: "wrap" }] },
   { name: "Review", rows: [{ tone: "wait", text: "reviewer" }, { text: "each branch" }] },
   { name: "Merge", rows: [{ tone: "done", text: "2 of 2" }, { text: "tests pass" }] },
@@ -64,7 +65,7 @@ export function FirstRun({ client, pickFolder, refresh, onStarted, onPicked, sta
                 <div className="mt-2 flex flex-col gap-[5px]">
                   {step.rows.map((row) => (
                     <span key={row.text} className={`flex items-center gap-1.5 whitespace-nowrap text-[11.5px] ${row.tone ? "text-ink-2" : "text-ink-3"}`}>
-                      {row.tone && <Dot tone={row.tone} className="!size-1.5" />}
+                      {row.brindle ? <BrindleAvatar small /> : row.tone && <Dot tone={row.tone} className="!size-1.5" />}
                       {row.text}
                     </span>
                   ))}

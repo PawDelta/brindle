@@ -9,8 +9,10 @@ import json
 import pytest
 from starlette.testclient import TestClient
 
-from brindle import agents, bus, mcp_server, plans, spawn, visual_offers
+from brindle import agents, bus, mcp_server, plan_docs, plans, spawn, visual_offers
+from brindle.approval_sources import PERSON_IN_APP
 from brindle.daemon.app import build_app
+from brindle.service import inbox
 from brindle.service.errors import ServiceError
 from test_plans import AUTH, DECISIONS, PLAN, TOKEN, messages, session, work  # noqa: F401 - fixture
 
@@ -82,6 +84,63 @@ def test_a_question_on_a_live_supervisors_plan_is_delivered_to_it(db, session, t
     assert thread["question"] and not thread["replies"]
 
 
+@pytest.mark.variant("a reply must reach the supervisor whether it started the thread or answered in it")
+@pytest.mark.parametrize("supervisor_started", [False, True], ids=["answer", "note"])
+def test_a_person_reply_reaches_the_supervisor_in_its_thread(db, session, supervisor_started, monkeypatch):
+    boss, _ = session
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = plans.propose(db, boss, PLAN)["id"]
+    path = f"/v1/plans/{pid}/comments"
+    anchor = {"kind": "section", "section": "lede"}
+    people_thread = plan_docs.comment(db, pid, 1, anchor, "A note between people.",
+                                      author=plan_docs.TEAMMATE + "reviewer")
+    if supervisor_started:
+        supervisor_thread = plan_docs.comment(db, pid, 1, anchor, "A supervisor note.", author=plan_docs.SUPERVISOR)
+    else:
+        supervisor_thread = plan_docs.comment(db, pid, 1, anchor, "Which orgs?", question=True)
+        plans.reply(db, boss, pid, supervisor_thread, "All of them.")
+    before = messages(db)
+    pending = db.pending_count(boss.id)
+
+    with TestClient(build_app(TOKEN), headers=AUTH) as client:
+        plain = client.post(path, json={"parent": people_thread, "text": "I read the note."})
+        assert plain.status_code == 200
+        assert messages(db) == before
+
+        follow_up = "Does that include new orgs?"
+        reply = client.post(path, json={"parent": supervisor_thread, "text": follow_up})
+        assert reply.status_code == 200
+
+    assert db.pending_count(boss.id) == pending + 1
+    assert any(follow_up in prompt and f"#{supervisor_thread}" in prompt and "reply_plan_thread" in prompt
+               for prompt in messages(db)[len(before):])
+    plans.reply(db, boss, pid, supervisor_thread, "Yes, new orgs count.")
+    threads = plans.to_dto(db, plans.get(db, pid))["threads"]
+    thread = next(t for t in threads if t["id"] == supervisor_thread)
+    assert [(r["author"], r["text"]) for r in thread["replies"][-2:]] == [
+        (plan_docs.PERSON, follow_up), (plan_docs.SUPERVISOR, "Yes, new orgs count."),
+    ]
+
+    # A reply that says @brindle brings the supervisor into a thread between people.
+    before = messages(db)
+    asked = "@brindle is this settled?"
+    with TestClient(build_app(TOKEN), headers=AUTH) as client:
+        assert client.post(path, json={"parent": people_thread, "text": asked, "question": True}).status_code == 200
+    assert any(asked in prompt and f"#{people_thread}" in prompt for prompt in messages(db)[len(before):])
+    # It went to the supervisor now: the next Send back doesn't hand it over again.
+    assert not any(asked in line for line in plan_docs.pending(db, plans.get(db, pid))[0])
+
+    # As with a question thread, one the supervisor couldn't take gets a note to ask again, and
+    # Send back doesn't carry it.
+    monkeypatch.setattr(agents, "is_alive", lambda agent: False)
+    missed = "@brindle and this one?"
+    with TestClient(build_app(TOKEN), headers=AUTH) as client:
+        assert client.post(path, json={"parent": people_thread, "text": missed, "question": True}).status_code == 200
+    replies = next(t for t in plans.to_dto(db, plans.get(db, pid))["threads"] if t["id"] == people_thread)["replies"]
+    assert [r["author"] for r in replies[-2:]] == [plan_docs.PERSON, "system"]
+    assert not any(missed in line for line in plan_docs.pending(db, plans.get(db, pid))[0])
+
+
 @pytest.mark.variant("regression: a revision must publish an event to the open plan reader; failed on base")
 def test_supervisor_revision_notifies_the_open_plan_reader(db, session):
     boss, _ = session
@@ -89,11 +148,14 @@ def test_supervisor_revision_notifies_the_open_plan_reader(db, session):
     pid = mcp_server.propose_plan(PLAN).split()[2]
     cursor = db.conn.execute("SELECT COALESCE(MAX(id), 0) FROM events").fetchone()[0]
 
-    plans.decide(db, pid, 1, False, note="Please revise.", person=True)
+    plans.decide(db, pid, 1, False, note="Please revise.", approval=PERSON_IN_APP)
     mcp_server.propose_plan(PLAN + "\n\nRevised.", plan_id=pid)
 
     events = bus.tail(db, cursor, kinds=("visual.plan_changed",), root_id="boss")
     assert [(event["payload"]["visual"], event["payload"]["rev"]) for event in events] == [(pid, 2)]
+    assert [(item.kind, item.visual_kind) for item in inbox.items(db, None) if item.visual_id == pid] == [
+        ("visual", "plan"),
+    ]
 
 
 def test_the_person_reviews_a_design_doc_through_the_routes(db, session, tmp_path):
@@ -190,18 +252,23 @@ def test_the_person_reviews_a_design_doc_through_the_routes(db, session, tmp_pat
         assert started == []
 
         # The supervisor's next revision; approving it releases the held assign.
-        plans.propose(db, boss, "# Cloud workers", plan_id=pid, sections=[
+        plans.propose(db, boss, "# Cloud workers", title="Cloud workers with quotas", plan_id=pid, base="r3", sections=[
             {"id": "summary", "title": "Summary", "markdown": got["sections"][0]["markdown"]}])
+        history = client.get(f"/v1/plans/{pid}").json()["revisions"]
+        assert [(r["rev"], r["title"]) for r in history] == [
+            (1, "Cloud workers"), (2, "Cloud workers"), (3, "Cloud workers"), (4, "Cloud workers with quotas"),
+        ]
         assert post("/decide", rev=4, approved=True).json()["state"] == "approved"
     assert started == ["build it"]
 
 
 def test_a_plan_from_before_revisions_stays_readable_and_keeps_its_history(db, session):
-    """A plan with no revision rows (an older brindle's) reads, takes an edit
-    and a supervisor revision, and each keeps the revision it replaced."""
+    """Plans with missing revision rows or titles retain the current visual's
+    title when an edit or a supervisor proposal replaces the revision."""
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = mcp_server.propose_plan(PLAN).split()[2]
+    title = "Per-team presets"
+    pid = mcp_server.propose_plan(PLAN, title=title).split()[2]
     db.conn.execute("DELETE FROM plan_revisions")          # as an older brindle left it
     with TestClient(build_app(TOKEN), headers=AUTH) as client:
         def section(rev, n):
@@ -211,10 +278,12 @@ def test_a_plan_from_before_revisions_stays_readable_and_keeps_its_history(db, s
         assert [s["id"] for s in got["sections"]][:2] == ["s1", "s2"] and [r["rev"] for r in got["revisions"]] == [1]
         got = client.post(f"/v1/plans/{pid}/edit", json={"rev": 1, "section": "s2", "before": "Two workers.",
                                                            "after": "Three workers."}).json()
-        assert [r["rev"] for r in got["revisions"]] == [1, 2]
+        assert [(r["rev"], r["title"]) for r in got["revisions"]] == [(1, title), (2, title)]
         assert (section(1, 1), section(2, 1)) == ("Two workers.", "Three workers.")
 
-        db.conn.execute("DELETE FROM plan_revisions")      # legacy again, now at r2
+        db.conn.execute("DELETE FROM plan_revisions WHERE plan_id=? AND rev=1", (pid,))
+        db.conn.execute("UPDATE plan_revisions SET title=NULL WHERE plan_id=? AND rev=2", (pid,))
+        assert client.get(f"/v1/plans/{pid}").json()["revisions"][0]["title"] == title
         earliest = client.get(f"/v1/plans/{pid}/revisions/2/changes")
         assert earliest.status_code == 200
         retained = earliest.json()
@@ -224,7 +293,7 @@ def test_a_plan_from_before_revisions_stays_readable_and_keeps_its_history(db, s
         client.post(f"/v1/plans/{pid}/decide", json={"rev": 2, "approved": False, "note": "Fewer."})
         mcp_server.propose_plan(PLAN.replace("Two workers.", "One worker."), plan_id=pid)
         got = client.get(f"/v1/plans/{pid}").json()
-        assert [r["rev"] for r in got["revisions"]] == [2, 3]
+        assert [(r["rev"], r["title"]) for r in got["revisions"]] == [(2, title), (3, "Org presets")]
         assert (section(2, 1), section(3, 1)) == ("Three workers.", "One worker.")
         assert client.get(f"/v1/plans/{pid}/revisions/2/changes").json()["revision"]["rev"] == 2
         assert client.get(f"/v1/plans/{pid}/revisions/3/changes").json()["previous"]["rev"] == 2

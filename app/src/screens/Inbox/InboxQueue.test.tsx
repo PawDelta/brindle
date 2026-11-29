@@ -9,7 +9,10 @@ import { REPO, permission, question, root, worker } from "../../test/fixtures";
 import { InboxScreen } from "./InboxScreen";
 import { resetTriage } from "./queue";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 beforeEach(() => resetTriage());
 
 const session: SessionDTO = { id: "sup1", workspace_id: "proj", profile: "supervisor", status: "idle", mode: "interactive", created_at: 0, goal: "Ship ls --json" };
@@ -49,6 +52,36 @@ const opened = async (kind: string) => {
 const posts = (daemon: FakeDaemon, path: string) => daemon.requests.filter((r) => r.method === "POST" && r.path === path);
 
 describe("the Inbox queue", () => {
+  it("gives the title its own line before the action in a narrow queue", async () => {
+    let resize: ((width: number) => void) | undefined;
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private callback: ResizeObserverCallback) {}
+
+      observe(target: Element) {
+        resize = (width) => this.callback(
+          [{ target, contentRect: { width } } as ResizeObserverEntry],
+          this as unknown as ResizeObserver,
+        );
+      }
+
+      disconnect() {}
+    });
+    mount([comment(11, "u_chen", "c:11")]);
+    const item = await screen.findByTestId("inbox-row");
+
+    act(() => resize?.(408));
+
+    expect(item.dataset.layout).toBe("stacked");
+    const summary = within(item).getByTestId("row-summary");
+    const title = summary.querySelector('[data-field="title"]')!;
+    const action = within(summary).getByTestId("row-go");
+    expect(title.compareDocumentPosition(action)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+
+    act(() => resize?.(1088));
+
+    expect(item.dataset.layout).toBe("inline");
+  });
+
   it.each(["grant", "decline"])("resolves a reader's requested access from the author Inbox: %s", async (action) => {
     let resolution: string | null = null;
     mount([{ kind: "access_requested", reason: "Asked to edit", doc: "ad_1", detail: "Plan",
@@ -140,6 +173,21 @@ describe("the Inbox queue", () => {
     fireEvent.change(within(body).getByTestId("reply-box"), { target: { value: "A separate cap." } });
     fireEvent.click(within(body).getByTestId("reply-send"));
     await waitFor(() => expect(write).toHaveBeenCalledWith("ad_7", "comments", { rev: 3, parent: 11, text: "A separate cap.", repo: REPO }));
+  });
+
+  it("shows the brindle identity on a supervisor-authored plan thread", async () => {
+    const { client } = mount([comment(11, "u_chen", "c:11")]);
+    vi.spyOn(client, "sharedDesign").mockResolvedValue({
+      id: "ad_7", rev: 3,
+      threads: [{ id: 11, rev: 3, kind: "comment", status: "open", at: 0, author: "supervisor", text: "Is a separate cap needed?",
+        anchor: { kind: "text", quote: "Set a cap" }, replies: [{ id: 1, at: 1, author: "teammate:u_chen", author_name: "Chen Wei", text: "Yes." }] }],
+    } as SharedDesignDTO);
+    const openRow = await opened("shared_doc_comment");
+    const thread = await within(openRow).findByTestId("thread");
+    const [author, reply] = within(thread).getAllByTestId("thread-msg");
+    expect(author.dataset.author).toBe("brindle");
+    expect(author.querySelector('[data-avatar="brindle"]')).toBeTruthy();
+    expect(reply.querySelector('[data-avatar="brindle"]')).toBeNull();
   });
 
   it("Done (E) clears the open row and keeps it under Done today", async () => {

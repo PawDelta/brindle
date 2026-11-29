@@ -4,11 +4,17 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Attachment } from "../../../api/attachments";
 import type { VisualDTO } from "../../../api/client";
 import { plain } from "../../../api/wording";
+import { BrindleAvatar } from "../../../components/BrindleAvatar";
 import { LoadingButton } from "../../../components/LoadingButton";
 import { ArrowLeftIcon, BookmarkIcon } from "../../../components/icons";
 import { button } from "../../../components/ui";
 import { useEscapeOwner } from "../../../escape";
 import type { VisualsClient } from "./client";
+
+export function VisualAuthor({ visual }: { visual: Pick<VisualDTO, "by" | "session"> }) {
+  if (visual.by !== visual.session && visual.by !== "supervisor") return <>{visual.by}</>;
+  return <span className="inline-flex items-center gap-1 align-middle"><BrindleAvatar small />brindle</span>;
+}
 
 export const message = (e: unknown) => plain(e instanceof Error ? e.message : String(e));
 
@@ -84,9 +90,9 @@ export function KeepButton({ client, visual, onKept }: { client: VisualsClient; 
   return (
     <>
       {keepError && <span className="text-xs text-sap">{keepError}</span>}
-      <LoadingButton className={`${button} pl-2.5 ${visual.kept ? "border-branch/45 bg-branch-soft" : ""}`} busy={keeping} disabled={keeping} aria-pressed={visual.kept} title={visual.kept ? "Kept in Library › Kept docs (click to remove)" : "Keep a copy in Library › Kept docs"} data-testid="visual-keep" onClick={() => void keep()}>
-        <BookmarkIcon size={15} filled={visual.kept} className={visual.kept ? "text-branch" : "text-ink-2"} />
-        {visual.kept ? "Kept" : "Keep"}
+      <LoadingButton className={`${button} ${visual.kind === "plan" ? "gap-1.5 px-2 text-xs" : "pl-2.5"} ${visual.kept ? "border-branch/45 bg-branch-soft" : ""}`} busy={keeping} disabled={keeping} aria-pressed={visual.kept} title={visual.kept ? "Kept in Library › Kept docs (click to remove)" : "Keep a copy in Library › Kept docs"} data-testid="visual-keep" onClick={() => void keep()}>
+        <BookmarkIcon size={visual.kind === "plan" ? 13 : 15} filled={visual.kept} className={visual.kept ? "text-branch" : "text-ink-2"} />
+        {visual.kept && visual.kind !== "plan" ? "Kept" : "Keep"}
       </LoadingButton>
     </>
   );

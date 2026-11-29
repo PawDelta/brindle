@@ -420,7 +420,7 @@ describe("SessionScreen", () => {
     const panes = { sup1: live, w1: { ...live, screen: "worker" }, c1: { ...live, screen: "reviewer" } };
     const { daemon, term } = mount(panes, { workspaces: [{ ...root, agents: [{ ...root.agents![0], status: "starting" }] }, { ...worker, agents: [...worker.agents!, child] }], inbox: [permissionInTerminal, permission] }, undefined, "sup1", ["sup1", "w1", "c1"]);
     await waitFor(() => expect(shownAgent()).toBe("sup1"));
-    expect(title()).toBe("supervisor · Claude Code");
+    expect(screen.getByTestId("surface-title").querySelector('[data-role="supervisor"]')).toBeTruthy();
     // The provider session alone fills the view: no panel beside it.
     expect(screen.queryByRole("complementary")).toBeNull();
 

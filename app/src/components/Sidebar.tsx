@@ -52,6 +52,7 @@ import { useSessions } from "../store/sessions";
 import { useUsage, weeklyReading, type WeeklyReading } from "../store/usage";
 import { useAppState, useStore } from "../store/useStore";
 import Logo from "./Logo";
+import { BrindleAvatar } from "./BrindleAvatar";
 import { Preflight } from "./Preflight";
 import { SessionContext } from "./SessionContext";
 import { TerminalToggle, useTerminals } from "./TerminalPanel";
@@ -332,6 +333,8 @@ function AgentRow({ node, route, navigate, repo, root, cursor, setCursor }: { no
   const status = cliStatus(a, node.workspace, alive);
   const key = `agent:${a.id}`;
   const role = roleOf(a, root);
+  const isBrindle = role === "supervisor";
+  const name = isBrindle ? "brindle" : role;
   // Every row leads with its role; a worker's job size lives in the title and on data-size, not the label.
   const size = a.id === root ? null : sizeOf(a.weight);
   const model = modelOf(a);
@@ -347,7 +350,7 @@ function AgentRow({ node, route, navigate, repo, root, cursor, setCursor }: { no
         current={active ? "page" : undefined}
         treeAgent={a.id}
         row={key}
-        title={`${a.id} · ${status.glyph} ${status.label} · ${role} · ${a.profile} · ${a.model || model || "no model"} · ${node.workspace.branch}${size ? ` · job size: ${a.weight}` : ""}${a.milestone ? ` · milestone: ${a.milestone}` : ""} (double-click to copy its info)`}
+        title={`${a.id} · ${status.glyph} ${status.label} · ${name} · ${a.profile} · ${a.model || model || "no model"} · ${node.workspace.branch}${size ? ` · job size: ${a.weight}` : ""}${a.milestone ? ` · milestone: ${a.milestone}` : ""} (double-click to copy its info)`}
         className={`flex w-full items-center gap-s1 rounded-r-md py-[3px] pr-s1 text-left hover:bg-surface ${active ? "bg-branch-soft" : ""} ${cursor === key ? CURSOR : ""}`}
         onOpen={() => {
           setCursor(key);
@@ -355,9 +358,10 @@ function AgentRow({ node, route, navigate, repo, root, cursor, setCursor }: { no
         }}
       >
         <Dot tone={tone} className={stage ? `st-${STAGE_CLASS[stage]}` : ""} />
+        {isBrindle && <BrindleAvatar small />}
         <span className="min-w-0 flex-1 truncate text-xs text-ink">
           <span className="text-ink-3" data-testid="agent-role" data-role={role} data-size={size ? a.weight! : undefined} data-model-name={model || undefined}>
-            {role}
+            {name}
             {model && <span className="text-ink-3">{` · ${model}`}</span>}
           </span>
         </span>
@@ -541,6 +545,7 @@ function SessionRows({ session, repo, index, route, navigate, cursor, setCursor,
             navigate({ screen: "session", root, repo, agent: root });
           }}
         >
+          <span title="brindle" className="inline-flex shrink-0"><BrindleAvatar small /></span>
           <span data-testid="session-title" title={session.name || goal?.goal || session.goal || undefined} className="min-w-0 flex-1 truncate text-[13px] font-medium leading-[1.35] text-ink">{session.name || goal?.summary || session.goal || goal?.goal || <span className="italic text-ink-3">No goal set</span>}</span>
           <span className="shrink-0 text-[11px] text-ink-3" data-testid="session-model">{tree ? modelOf(tree.agent) : ""}</span>
           <SessionStatus word={word} />

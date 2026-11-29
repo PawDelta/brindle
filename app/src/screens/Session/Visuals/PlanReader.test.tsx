@@ -4,6 +4,7 @@ import { EditorView } from "@codemirror/view";
 import { afterEach, expect, it, vi } from "vitest";
 import { DaemonError, type DaemonClient, type DocRevisionComparison, type LibraryPerson, type Plan, type VisualDTO } from "../../../api/client";
 import { DaemonContext } from "../../../api/context";
+import type { PlanReplyDTO } from "../../../api/schema";
 import { createAppStore } from "../../../store/store";
 import { StoreContext } from "../../../store/useStore";
 import { Avatar } from "./PlanCards";
@@ -64,6 +65,22 @@ it.each(["shared", "author"])("keeps reviewers in Share and bounds the %s reader
   const decision = screen.getByRole("radiogroup", { name: decisionTitle });
   expect(decision.className).toContain("[overflow-wrap:anywhere]");
   expect(within(decision).getByTitle(name).textContent).toBe("DJ");
+});
+
+it("shows an author's local comment waiting until the shared plan syncs", async () => {
+  const plan = doc(1, "Read this", { threads: [{ id: 4, rev: 1, author: "person", at: 1, text: "Check this",
+    kind: "comment", status: "open", anchor: { kind: "section", section: "summary" } }] });
+  const change = { client_id: "local-4", tail: "/comments", body: { thread_item: 4 } };
+  const open = (state: "waiting" | "sent") => {
+    const shown = { ...plan, outbox: [{ ...change, state }] };
+    const client = { ...visuals, ...docWrites(() => shown), plan: async () => shown, decidePlan: async () => shown };
+    return <PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />;
+  };
+  const view = render(open("waiting"));
+  const comment = await screen.findByText("Check this");
+  expect(comment.dataset.state).toBe("waiting");
+  await act(async () => view.rerender(open("sent")));
+  expect(screen.getByText("Check this").dataset.state).toBe("sent");
 });
 
 /* Who reviews the doc, and sharing it, open over the page from the toolbar's Share. */
@@ -211,18 +228,8 @@ it("keeps an approved plan board live from recorded worker events and drops stal
   view.unmount();
 });
 
-it.each(["summary", "context"])("asks immediately in the %s thread without turning the question into a change request", async (section) => {
-  const passage = "Workers run on your machine.";
-  let plan = doc(1, passage, { sections: [{ id: section, title: "Where workers run", markdown: passage }] });
-  const store = createAppStore();
-  const client: PlansClient & PlanDocClient & VisualsClient = {
-    ...visuals, ...docWrites(() => plan), plan: async () => plan, decidePlan: async () => plan,
-    commentPlan: async (_id, rev, anchor, text, question) => (plan = { ...plan, threads: [
-      { id: 1, kind: "comment", rev, anchor: { ...anchor, state: "current" }, author: "person", text,
-        question, status: "open", at: 1 },
-    ] }),
-  };
-  render(inTestStore(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />, store));
+/* Highlights the first word of a passage and opens a comment on it from the toolbar. */
+const commentOn = async (passage: string) => {
   const text = (await screen.findByText(passage)).firstChild!;
   const range = document.createRange();
   range.setStart(text, 0);
@@ -230,26 +237,158 @@ it.each(["summary", "context"])("asks immediately in the %s thread without turni
   window.getSelection()!.removeAllRanges();
   window.getSelection()!.addRange(range);
   fireEvent.mouseUp(screen.getByTestId("plan-doc"));
-  fireEvent.click(within(screen.getByRole("toolbar")).getByRole("button", { name: "Ask the supervisor" }));
-  fireEvent.change(within(screen.getByTestId("thread-draft")).getByRole("textbox"), { target: { value: "Where?" } });
+  const toolbar = screen.getByRole("toolbar");
+  fireEvent.click(toolbar.querySelector<HTMLElement>('[data-action="comment"]')!);
+  return { toolbar: [...toolbar.querySelectorAll<HTMLElement>("button")].map((b) => b.dataset.action),
+    box: within(screen.getByTestId("thread-draft")).getByRole<HTMLTextAreaElement>("textbox") };
+};
+const mentionRows = () => within(screen.getByTestId("mention-list")).getAllByRole("option");
+
+it("doesn't offer brindle in a reviewer's reply, which has no route to a supervisor, nor send it as a question", async () => {
+  const plan = { ...doc(1, "Read this", { threads: [{ id: 1, rev: 1, author: "u-alex", author_name: "Alex Kim", at: 1, text: "A note.",
+    kind: "comment" as const, status: "open" as const, anchor: { kind: "section" as const, section: "summary", state: "current" as const } }] }),
+  me: "u-maya", author: "u-alex", can_comment: true, teammate_names: { "u-alex": "Alex Kim" } };
+  const written: Record<string, unknown>[] = [];
+  const client = { sharedDesign: async () => plan, libraryPeople: async () => ({ people: [] }),
+    writeSharedDesign: async (_id: string, _tail: string, body: Record<string, unknown>) => { written.push(body); return plan; } };
+  render(<SharedDesignReader client={client} docId={plan.id} onBack={() => {}} />);
+  const thread = await screen.findByTestId("thread-1");
+  fireEvent.click(within(thread).getByRole("button", { name: "Reply" }));
+  const reply = within(thread).getByRole<HTMLInputElement>("textbox", { name: "Reply" });
+  fireEvent.change(reply, { target: { value: "@" } });
+  expect(mentionRows().map((row) => row.dataset.key)).toEqual(["u-alex"]);
+  fireEvent.change(reply, { target: { value: "@brindle is this settled?" } });
+  await act(async () => fireEvent.submit(reply.closest("form")!));
+  expect(written).toEqual([expect.objectContaining({ parent: 1, text: "@brindle is this settled?" })]);
+  expect(written[0]).not.toHaveProperty("question");
+});
+
+it.each(["summary", "context"])("asks brindle with @ in a %s comment at once, without turning the question into a change request", async (section) => {
+  const passage = "Workers run on your machine.";
+  let plan = doc(1, passage, { sections: [{ id: section, title: "Where workers run", markdown: passage }] });
+  const store = createAppStore();
+  const replies: [string, boolean | undefined][] = [];
+  const appendReply = (reply: Omit<PlanReplyDTO, "id" | "at">) => {
+    const thread = plan.threads![0];
+    const previous = thread.replies ?? [];
+    const id = (previous.at(-1)?.id ?? thread.id) + 1;
+    plan = { ...plan, threads: [{ ...thread, replies: [...previous, { ...reply, id, at: id }] }] };
+    return id;
+  };
+  const receiveReply = async (reply: Omit<PlanReplyDTO, "id" | "at">) => {
+    const id = appendReply(reply);
+    await act(async () => store.dispatch({ type: "stream", message: { type: "event", id, ts: id, kind: "visual.plan_changed", root_id: "boss", repo_root: null, agent_id: null, workspace_id: null, task_id: null, payload: {} } }));
+  };
+  const client: PlansClient & PlanDocClient & VisualsClient = {
+    ...visuals, ...docWrites(() => plan), plan: async () => plan, decidePlan: async () => plan,
+    commentPlan: async (_id, rev, anchor, text, question) => (plan = { ...plan, threads: [
+      { id: 1, kind: "comment", rev, anchor: { ...anchor, state: "current" }, author: "person", text,
+        question, status: "open", at: 1 },
+    ] }),
+    replyPlan: async (_id, _thread, text, question) => {
+      replies.push([text, question]);
+      appendReply({ author: "person", text, question });
+      return plan;
+    },
+  };
+  render(inTestStore(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />, store));
+  // The toolbar offers Comment and Suggest edit, no Ask: "@" then Enter picks brindle.
+  const { toolbar, box } = await commentOn(passage);
+  expect(toolbar).toEqual(["comment", "suggest"]);
+  fireEvent.change(box, { target: { value: "@" } });
+  expect(mentionRows()[0].dataset.mention).toBe("brindle");
+  expect(mentionRows()[0].querySelector("[data-mention-hint]")).toBeTruthy();
+  expect(mentionRows()[0].getAttribute("aria-selected")).toBe("true");
+  fireEvent.keyDown(box, { key: "Enter" });
+  expect(screen.queryByTestId("mention-list")).toBeNull();
+  fireEvent.change(box, { target: { value: `${box.value}where?` } });
   await act(async () => fireEvent.submit(screen.getByTestId("thread-draft")));
   const thread = screen.getByTestId("thread-1");
-  expect(thread.dataset.question).toBe("true");
+  const seesReplies = () => thread.querySelector('[data-state="brindle-sees-replies"]');
+  const sendReply = async (value: string) => {
+    fireEvent.click(within(thread).getByRole("button", { name: "Reply" }));
+    const reply = within(thread).getByRole<HTMLInputElement>("textbox", { name: "Reply" });
+    fireEvent.change(reply, { target: { value } });
+    await act(async () => fireEvent.submit(reply.closest("form")!));
+  };
+  expect(plan.threads![0]).toMatchObject({ text: "@brindle where?", question: true });
+  expect(thread.querySelector('[data-mention="brindle"]')).toBeTruthy();
   expect(thread.querySelector('[data-state="supervisor-replying"]')).toBeTruthy();
-  plan = { ...plan, threads: [{ ...plan.threads![0], replies: [
-    { id: 2, author: "person", text: "On your own machine.", at: 2, from_supervisor: true },
-  ] }] };
-  await act(async () => store.dispatch({ type: "stream", message: { type: "event", id: 1, ts: 2, kind: "visual.plan_changed", root_id: "boss", repo_root: null, agent_id: null, workspace_id: null, task_id: null, payload: {} } }));
+  expect.soft(seesReplies()).toBeTruthy();
+  const failedDelivery = { author: "system", text: "The question could not be delivered." };
+  await sendReply("@brindle what about shared machines?");
+  const firstQuestionId = plan.threads![0].id;
+  const secondQuestionId = plan.threads![0].replies!.at(-1)!.id;
+  // The first request's delivery fails after the second is already waiting.
+  await receiveReply({ ...failedDelivery, failed_question_id: firstQuestionId });
+  expect.soft(seesReplies()).toBeTruthy();
+  await receiveReply({ ...failedDelivery, failed_question_id: firstQuestionId });
+  expect.soft(seesReplies()).toBeTruthy();
+  await receiveReply({ ...failedDelivery, failed_question_id: secondQuestionId });
+  expect.soft(seesReplies()).toBeNull();
+  await sendReply("I meant local workers.");
+  expect.soft(seesReplies()).toBeNull();
+  await sendReply("@brindle where do local workers run?");
+  expect.soft(seesReplies()).toBeTruthy();
+  await receiveReply({ author: "supervisor", text: "On your own machine.", from_supervisor: true });
   expect(thread.querySelector('[data-from-supervisor="true"]')).toBeTruthy();
+  expect.soft(thread.querySelector('[data-from-supervisor="true"] [data-author="brindle"] [data-avatar="brindle"]')).toBeTruthy();
   expect(thread.querySelector('[data-state="supervisor-replying"]')).toBeNull();
-  const request = screen.getByRole<HTMLButtonElement>("button", { name: "Request changes" });
-  if (section === "context") {
-    fireEvent.click(request);
-    expect(screen.getByTestId<HTMLButtonElement>("plan-send-back").disabled).toBe(true);
-  } else {
-    expect(request.disabled).toBe(true);
-  }
+  expect(screen.getByTestId<HTMLButtonElement>("plan-send-back").disabled).toBe(true);
+  expect(screen.queryByTestId("footer-feedback")).toBeNull();
   expect((screen.getByTestId("plan-build") as HTMLButtonElement).disabled).toBe(false);
+  // brindle has spoken here, so the thread says it sees replies; one that asks it again goes as a question.
+  expect(seesReplies()).toBeTruthy();
+  await sendReply("Does that include workers on a teammate's machine?");
+  expect.soft(thread.querySelector('[data-state="supervisor-replying"]')).toBeTruthy();
+  await sendReply("And new orgs, @Supervisor?");
+  expect(replies).toEqual([["@brindle what about shared machines?", true], ["I meant local workers.", false], ["@brindle where do local workers run?", true],
+    ["Does that include workers on a teammate's machine?", false], ["And new orgs, @Supervisor?", true]]);
+  expect(screen.getByTestId("thread-1").querySelector('[data-state="supervisor-replying"]')).toBeTruthy();
+  await receiveReply(failedDelivery);
+  expect(seesReplies()).toBeTruthy();
+});
+
+it("counts a plain reply to send, and not one that asked brindle, which went to it at once", async () => {
+  const plan = doc(1, "Read this", { threads: [{ id: 1, rev: 1, author: "teammate:u-maya", at: 1, text: "A note.", kind: "comment",
+    status: "open", anchor: { kind: "section", section: "summary", state: "current" }, sent: true, replies: [
+      { id: 2, author: "person", text: "Agreed.", at: 2 },
+      { id: 3, author: "person", text: "@brindle is this settled?", at: 3, question: true },
+    ] }] });
+  const client = { ...visuals, ...docWrites(() => plan), plan: async () => plan, decidePlan: async () => plan };
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  expect((await screen.findByTestId("footer-feedback")).dataset.count).toBe("1");
+});
+
+it("narrows @ to a person on the plan, and a comment naming them stays between people", async () => {
+  const passage = "Workers run on your machine.";
+  let plan = doc(1, passage, { gate: { state: "waiting", required: 1, signed: 0, waiting_on: ["u-maya"],
+    reviewers: [{ sub: "u-maya", name: "Maya Okafor", required: true, status: "waiting" }] } });
+  const client: PlansClient & PlanDocClient & VisualsClient = {
+    ...visuals, ...docWrites(() => plan), plan: async () => plan, decidePlan: async () => plan,
+    commentPlan: async (_id, rev, anchor, text, question) => (plan = { ...plan, threads: [
+      { id: 1, kind: "comment", rev, anchor: { ...anchor, state: "current" }, author: "person", text, question, status: "open", at: 1 },
+    ] }),
+  };
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  const { box } = await commentOn(passage);
+  // Picked with the caret inside a word, the whole word is replaced and what follows it stays.
+  fireEvent.change(box, { target: { value: "@brindle, thanks" } });
+  box.setSelectionRange(4, 4);
+  fireEvent.keyUp(box);
+  fireEvent.keyDown(box, { key: "Enter" });
+  expect(box.value).toBe("@brindle, thanks");
+  fireEvent.change(box, { target: { value: "@" } });
+  expect(mentionRows().map((row) => row.dataset.key)).toEqual(["brindle", "u-maya"]);
+  fireEvent.change(box, { target: { value: "@sup" } });
+  expect(mentionRows().map((row) => row.dataset.key)).toEqual(["brindle"]);
+  fireEvent.change(box, { target: { value: "@ma" } });
+  expect(mentionRows().map((row) => row.dataset.key)).toEqual(["u-maya"]);
+  fireEvent.keyDown(box, { key: "Enter" });
+  fireEvent.change(box, { target: { value: `${box.value}can you check?` } });
+  await act(async () => fireEvent.submit(screen.getByTestId("thread-draft")));
+  expect(plan.threads![0]).toMatchObject({ text: "@Maya Okafor can you check?", question: false });
+  expect(screen.getByTestId("thread-1").querySelector('[data-mention="person"]')).toBeTruthy();
 });
 
 it("design doc reader", async () => {
@@ -311,6 +450,7 @@ it("design doc reader", async () => {
   expect(screen.queryByTestId("thread-draft")).toBeNull();
   expect(screen.getByTestId("thread-2").getAttribute("data-kind")).toBe("comment");
   expect(doc.querySelectorAll('[data-thread="2"]').length).toBe(2);
+  expect(doc.querySelector('[data-thread="2"]')?.closest("p")?.nextElementSibling?.contains(screen.getByTestId("thread-2"))).toBe(true);
 
   // A suggestion shows its before and after, on its card and in the text; accepted, the text
   // is the new revision's and the card moves under Resolved.
@@ -365,25 +505,31 @@ it("design doc reader", async () => {
 const doc = (rev: number, text: string, more: Partial<Plan> = {}): Plan => ({ id: visual.id, session: "boss", title: "Cloud workers", rev, state: "open", markdown: "…", lede: "", queued: 0, created_at: 1, split: [],
   sections: [{ id: "summary", title: "Summary", markdown: text }], decisions: [], threads: [], ...more });
 
-it("a redirected plan can be cancelled from the reader, and the same reader then shows it closed", async () => {
-  const redirected = doc(1, "Workers run on your machine.", { state: "redirected", verdict: { approved: false, at: 13, rev: 1 } });
-  const cancelled: Plan = { ...redirected, state: "cancelled" };
+it.each([
+  doc(1, "Workers run on your machine.", { state: "redirected", verdict: { approved: false, at: 13, rev: 1 } }),
+  doc(0, "", { state: "writing", sections: [] }),
+])("a $state plan can be cancelled from the reader, and the same reader then shows it closed", async (initial) => {
+  const cancelled: Plan = { ...initial, state: "cancelled" };
   // The engine's answer to the cancel is what the reader reads from then on.
-  let current: Plan = redirected;
-  const cancels: number[] = [];
+  let current: Plan = initial;
   const client: PlansClient & PlanDocClient & VisualsClient & Pick<DaemonClient, "cancelPlan"> = {
     ...visuals, ...docWrites(() => current),
-    plan: async () => current, decidePlan: async () => redirected,
-    cancelPlan: async (_id, rev) => { cancels.push(rev); current = cancelled; return cancelled; },
+    plan: async () => current, decidePlan: async () => initial,
+    cancelPlan: async (_id, rev) => {
+      if (rev !== current.rev) throw new Error("Stale plan revision");
+      current = cancelled;
+      return current;
+    },
   };
   render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
-  await screen.findByText("Workers run on your machine.");
+  expect((await screen.findByTestId("plan-decided")).dataset.state).toBe(initial.state);
   expect(screen.getByTestId("plan-verdict").querySelector("[data-testid=plan-build]")).toBeNull();
   expect(screen.queryByTestId("plan-closed")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "More" }));
+  fireEvent.click(within(screen.getByTestId("plan-more-menu")).getByRole("button", { name: "Cancel planning" }));
   fireEvent.click(screen.getByTestId("plan-cancel"));
   // Same mounted reader: the closed presentation appears from the cancel's answer.
   await screen.findByTestId("plan-closed");
-  expect(cancels).toEqual([1]);
   expect(screen.queryByTestId("plan-cancel")).toBeNull();
   // The status is rendered in its closed presentation, not the changes-requested one.
   expect(screen.getByTestId("plan-status").dataset.presentation).toBe("closed");
@@ -415,7 +561,7 @@ it("design doc writes go one at a time, a read sent before one came back can't u
   const base = doc(1, "Workers run on your machine.", {
     decisions: [{ id: "where", title: "Where", mine: "own", options: [{ id: "own", label: "A · Own" }, { id: "hosted", label: "B · Hosted" }] }],
     revisions: [{ rev: 1, author: "supervisor", source: "proposal", at: 10 }],
-    threads: [{ id: 1, kind: "comment", rev: 1, author: "supervisor", text: "Is a rented VM fine?", status: "open", at: 11, anchor: { kind: "section", section: "summary", state: "current" } }] });
+    threads: [{ id: 1, kind: "comment", rev: 1, author: "teammate:u-maya", text: "Is a rented VM fine?", status: "open", at: 11, anchor: { kind: "section", section: "summary", state: "current" } }] });
   const replied: Plan = { ...base, threads: [{ ...base.threads![0], replies: [{ id: 2, author: "person", text: "Yes, rented too.", at: 12 }] }] };
   const reads: ((p: Plan) => void)[] = [];
   let reply!: (p: Plan) => void;
@@ -435,7 +581,7 @@ it("design doc writes go one at a time, a read sent before one came back can't u
   const view = render(reader(visual));
   await act(async () => reads[0](base));
   const bar = () => within(screen.getByTestId("plan-verdict"));
-  expect((bar().getByRole("button", { name: "Request changes" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(bar().getByTestId<HTMLButtonElement>("plan-send-back").disabled).toBe(true);
   // A read goes out (the session's row changed), then the person's reply.
   view.rerender(reader({ ...visual, answer: { option: "x", note: "", at: 5 } }));
   fireEvent.click(within(screen.getByTestId("thread-1")).getByRole("button", { name: "Reply" }));
@@ -453,7 +599,8 @@ it("design doc writes go one at a time, a read sent before one came back can't u
   const supervisorReplying = () => screen.getByTestId("thread-1").querySelector('[data-state="supervisor-replying"]');
   expect(supervisorReplying()).toBeNull();
   // The reply alone is something to send back to the supervisor.
-  await act(async () => fireEvent.click(bar().getByRole("button", { name: "Request changes" })));
+  expect(bar().getByTestId("footer-feedback").dataset.count).toBe("1");
+  await act(async () => fireEvent.click(bar().getByTestId("plan-send-back")));
   expect(sent).toEqual([false]);
   expect(supervisorReplying()).toBeTruthy();
   // That verdict delivered the reply. One more, written while the supervisor revises, is not
@@ -472,7 +619,7 @@ it("design doc writes go one at a time, a read sent before one came back can't u
   expect(supervisorReplying()).toBeNull();
   reopened.rerender(reader({ ...visual, rev: 2, answer: { option: "x", note: "", at: 20 } }));
   await act(async () => reads[reads.length - 1](second));
-  await act(async () => fireEvent.click(bar().getByRole("button", { name: "Request changes" })));
+  await act(async () => fireEvent.click(bar().getByTestId("plan-send-back")));
   expect(sent).toEqual([false, false]);
   // The reader is closed before that verdict's answer arrives. The verdict still delivered the
   // reply, which the engine now reports as sent: opened again on revision 3, nothing is left to send.
@@ -481,17 +628,18 @@ it("design doc writes go one at a time, a read sent before one came back can't u
   const third = render(reader({ ...visual, rev: 3 }));
   const revised: Plan = { ...delivered(second), rev: 3, revisions: [...second.revisions!, { rev: 3, author: "supervisor" as const, source: "proposal", at: 30 }] };
   await act(async () => reads[reads.length - 1](revised));
-  expect((bar().getByRole("button", { name: "Request changes" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(bar().getByTestId<HTMLButtonElement>("plan-send-back").disabled).toBe(true);
   // Another device wrote a reply this one never saw, older than the supervisor's latest revision:
   // still feedback to send here, until a delivery from elsewhere marks it sent.
   third.unmount();
   const elsewhere = (sent: boolean): Plan => ({ ...revised, threads: [{ ...revised.threads![0], replies: [{ id: 9, author: "person", text: "From my laptop.", at: 5, sent }] }] });
   const fresh = render(reader({ ...visual, rev: 3 }));
   await act(async () => reads[reads.length - 1](elsewhere(false)));
-  expect((bar().getByRole("button", { name: "Request changes" }) as HTMLButtonElement).disabled).toBe(false);
+  expect(bar().getByTestId<HTMLButtonElement>("plan-send-back").disabled).toBe(false);
   fresh.rerender(reader({ ...visual, rev: 3, answer: { option: "x", note: "", at: 6 } }));
   await act(async () => reads[reads.length - 1](elsewhere(true)));
-  expect((bar().getByRole("button", { name: "Request changes" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(bar().getByTestId<HTMLButtonElement>("plan-send-back").disabled).toBe(true);
+  expect(bar().queryByTestId("footer-feedback")).toBeNull();
 });
 
 it("a design doc Request changes the engine refuses as nothing to send shows the refusal, stops counting the reply it was delivered elsewhere, and keeps a newer one", async () => {
@@ -510,7 +658,7 @@ it("a design doc Request changes the engine refuses as nothing to send shows the
     replyPlan: async () => (plan = at([{ id: 2, at: 12, sent: true }, { id: 3, at: 25, sent: false }])),
   };
   render(<PlanReader client={client} visual={{ ...visual, rev: 2 }} onBack={() => {}} onChanged={() => {}} />);
-  const request = async () => (await screen.findByRole("button", { name: "Request changes" })) as HTMLButtonElement;
+  const request = () => screen.findByTestId<HTMLButtonElement>("plan-send-back");
   expect((await request()).disabled).toBe(false);
   await act(async () => fireEvent.click(await request()));
   // The refusal is shown, and the read that follows reports reply 2 delivered: nothing left to send.
@@ -546,19 +694,19 @@ it("a design doc's build button follows the gate: reviewers listed, disabled wit
   await openShare();
   expect(screen.getByTestId("share-person-u_a").dataset.state).toBe("waiting");
   expect(screen.getByTestId("share-person-u_c").dataset.signOff).toBe("optional");
-  await act(async () => fireEvent.click(within(screen.getByTestId("share-person-u_a")).getByRole("button", { name: "Sign off" })));
+  await act(async () => fireEvent.click(within(screen.getByTestId("share-person-u_a")).getByRole("button", { name: "Approve" })));
   expect(screen.getByTestId("share-person-u_a").dataset.state).toBe("signed_off");
   expect(screen.getByTestId("plan-build").dataset.gate).toBe("ready");
   await act(async () => fireEvent.click(screen.getByTestId("plan-build")));
   expect(decided).toEqual([true]);
 });
 
-/* A reader whose first verdict fails offline; `landed`: that verdict reached the Library anyway;
-   `design`: a design doc, whose Request changes is confirmed in a menu. Reads wait while `hold` is on. */
+/* A reader whose first verdict fails offline; `landed`: that verdict reached the Library anyway.
+   Reads wait while `hold` is on. */
 const offlineVerdict = (landed: boolean, design = false) => {
   let plan = doc(1, "Workers run on your machine.", design ? {
     sections: [{ id: "context", title: "Context", markdown: "Workers run on your machine." }],
-    threads: [{ id: 1, kind: "comment", rev: 1, author: "supervisor", text: "Keep the API small.", status: "open", at: 1,
+    threads: [{ id: 1, kind: "comment", rev: 1, author: "person", text: "Keep the API small.", status: "open", at: 1,
       anchor: { kind: "text", section: "context", start: 0, end: 7, quote: "Workers", state: "current" } }],
   } : {});
   const sent: { rev: number; approved: boolean; note: string }[] = [];
@@ -573,22 +721,19 @@ const offlineVerdict = (landed: boolean, design = false) => {
         if (landed) plan = { ...plan, state: "approved" };
         throw new DaemonError("library_offline", "Couldn't reach brindle Pro.", 503);
       }
-      return plan;   // still open: the drafted note is the action's own to clear
+      return plan;
     } };
   return { sent, client, held, reads };
 };
 
-it("an approval the network stopped keeps the draft, and Try again sends it through Approve once the plan is read back", async () => {
+it("an approval the network stopped can be sent again through Build once the plan is read back", async () => {
   const { sent, client, held, reads } = offlineVerdict(false);
   render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
   const build = await screen.findByTestId("plan-build");
-  const box = () => screen.getByRole("textbox", { name: "Note for the supervisor" }) as HTMLInputElement;
-  fireEvent.change(box(), { target: { value: "Keep the queue." } });
   reads.hold = true;
   await act(async () => fireEvent.click(build));
   const note = screen.getByTestId("library-network");
   expect(note.dataset.state).toBe("offline");
-  expect(box().value).toBe("Keep the queue.");     // the failed verdict keeps what was drafted
   // It may have landed: nothing is offered until the plan has been read back.
   expect(within(note).queryByRole("button")).toBeNull();
   // The read back fails too: Try again only reads the plan again, and sends nothing.
@@ -602,9 +747,8 @@ it("an approval the network stopped keeps the draft, and Try again sends it thro
   await act(async () => { for (const settle of held.splice(0)) settle(true); });
   expect(sent).toHaveLength(1);
   await act(async () => fireEvent.click(within(screen.getByTestId("library-network")).getByRole("button", { name: "Try again" })));
-  expect(sent).toEqual([{ rev: 1, approved: true, note: "Keep the queue." }, { rev: 1, approved: true, note: "Keep the queue." }]);
+  expect(sent).toEqual([{ rev: 1, approved: true, note: "" }, { rev: 1, approved: true, note: "" }]);
   expect(screen.queryByTestId("library-network")).toBeNull();
-  expect(box().value).toBe("");                    // it went with the verdict
 });
 
 it("offers no Try again once the plan read back shows the stopped approval landed", async () => {
@@ -618,32 +762,17 @@ it("offers no Try again once the plan read back shows the stopped approval lande
   expect(sent).toHaveLength(1);
 });
 
-it("Try again for a Request changes confirmed in a menu opens that menu, where the person confirms it", async () => {
+it("sends design doc feedback in one press without a popover and can send again after a failed write", async () => {
   const { sent, client } = offlineVerdict(false, true);
   render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
-  const trigger = await screen.findByRole("button", { name: "Request changes" });
-  fireEvent.click(trigger);
-  const passage = screen.getByTestId("plan-doc").querySelector('[data-section="context"]')!.parentElement!;
-  const measure = vi.spyOn(passage, "getBoundingClientRect");
-  try {
-    const note = screen.getByRole("textbox", { name: "Note for the supervisor" });
-    const text = "Split the API.";
-    for (let i = 1; i <= text.length; i++) {
-      await act(async () => fireEvent.change(note, { target: { value: text.slice(0, i) } }));
-    }
-    expect(measure).not.toHaveBeenCalled();
-  } finally {
-    measure.mockRestore();
-  }
-  await act(async () => fireEvent.click(screen.getByTestId("plan-send-back")));
+  const footer = within(await screen.findByTestId("plan-verdict"));
+  const secondary = footer.getAllByRole("button").find((control) => control !== footer.getByTestId("plan-build"))!;
+  await act(async () => fireEvent.click(secondary));
+  expect(sent).toEqual([{ rev: 1, approved: false, note: "" }]);
+  expect(screen.queryByRole("textbox", { name: "Note for the supervisor" })).toBeNull();
   const again = await within(screen.getByTestId("library-network")).findByRole("button", { name: "Try again" });
-  // A real press: the mousedown outside the menu closes it before the click lands.
-  await act(async () => { fireEvent.mouseDown(again); });
-  expect(screen.queryByTestId("plan-send-back")).toBeNull();
   await act(async () => fireEvent.click(again));
-  expect(sent).toHaveLength(1);                    // opening the menu sends nothing by itself
-  await act(async () => fireEvent.click(screen.getByTestId("plan-send-back")));
-  expect(sent).toEqual([{ rev: 1, approved: false, note: "Split the API." }, { rev: 1, approved: false, note: "Split the API." }]);
+  expect(sent).toEqual([{ rev: 1, approved: false, note: "" }, { rev: 1, approved: false, note: "" }]);
 });
 
 it("a plan being written offers no sign-off, the same plan can be signed once proposed, and superseded or ended plans stay closed", async () => {
@@ -681,6 +810,26 @@ it("a design doc whose Team plan ended says so, once, and only then", async () =
   shared.unmount();
   open(doc(1, "Workers run on your machine.", { team_ended: true }));
   expect(await screen.findAllByTestId("plan-team-ended")).toHaveLength(1);
+});
+
+it("keeps the Build label when a build request is held and withdrawn", async () => {
+  const gate = { state: "waiting" as const, required: 1, signed: 0, waiting_on: ["Maya"], can_hold_approval: true };
+  let plan = doc(1, "Ready for review", { gate, decisions: [] });
+  const client: PlansClient & PlanDocClient & VisualsClient = { ...visuals, ...docWrites(() => plan), plan: async () => plan,
+    decidePlan: async (_id, verdict) => (plan = { ...plan, gate: { ...gate,
+      approval_held: verdict.approved ? { rev: plan.rev, waiting_on: ["Maya"] } : null } }),
+    withdrawPlanApproval: async () => (plan = { ...plan, gate }) };
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  const approve = await screen.findByTestId("plan-build");
+  const label = approve.textContent;
+  const stage = screen.getByTestId("plan-status").firstElementChild!.textContent;
+  await act(async () => fireEvent.click(approve));
+  expect(approve.textContent).toBe(label);
+  expect(approve.dataset.state).toBe("queued");
+  expect(screen.getByTestId("plan-status").firstElementChild!.textContent).toBe(stage);
+  await act(async () => fireEvent.click(screen.getByRole("link", { name: "Withdraw" })));
+  expect(approve.textContent).toBe(label);
+  expect(approve.dataset.state).toBe("ready");
 });
 
 it("the author's plan opened in its session offers its Library link by plan id, and none when it isn't in the Library", async () => {
@@ -814,7 +963,7 @@ it("an admin can name themself as the only stand-in, and the rule waits until th
   await act(async () => fireEvent.click(within(screen.getByTestId("plan-policy-override-security")).getByRole("button", { name: "Name stand-in" })));
   expect(screen.getByTestId("plan-policy-security").dataset.status).toBe("waiting");
 
-  await act(async () => fireEvent.click(within(screen.getByTestId("plan-policy-security")).getByRole("button", { name: "Sign off" })));
+  await act(async () => fireEvent.click(within(screen.getByTestId("plan-policy-security")).getByRole("button", { name: "Approve" })));
   expect(screen.getByTestId("plan-policy-security").dataset.status).toBe("signed_off");
 });
 

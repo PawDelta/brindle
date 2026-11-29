@@ -20,6 +20,7 @@ export interface Mark {
   ref?: number;
   /* The thread followed from its card: lit, as the card is. */
   lit?: boolean;
+  hovered?: boolean;
   /* Drawn neutral (the planning doc's margin notes): an ink wash, branch only while lit. */
   quiet?: boolean;
 }
@@ -28,7 +29,7 @@ export function sameMarks(a: Mark[] = [], b: Mark[] = []) {
   return a === b || (a.length === b.length && a.every((mark, i) => {
     const other = b[i];
     return mark.start === other.start && mark.end === other.end && mark.kind === other.kind && mark.thread === other.thread
-      && mark.ins === other.ins && mark.ref === other.ref && mark.lit === other.lit && mark.quiet === other.quiet;
+      && mark.ins === other.ins && mark.ref === other.ref && mark.lit === other.lit && mark.hovered === other.hovered && mark.quiet === other.quiet;
   }));
 }
 
@@ -70,17 +71,25 @@ function leaves(marks: Mark[]): Leaf {
       while (to < text.length && at[to] === at[to - 1] + 1 && !cuts.has(at[to])) to++;
       const o = at[from];
       const here = marks.filter((m) => m.start <= o && o < m.end);
+      // Several threads can be on the same words, comments and suggestions alike: every one is
+      // listed, and the lit one, of either kind, is the words' thread and wears the highlight.
       const del = here.find((m) => m.kind === "del");
       const anchor = here.find((m) => m.kind === "anchor");
+      const lit = here.find((m) => (m.kind === "anchor" || m.kind === "del") && m.lit);
+      const hovered = here.find((m) => m.hovered);
+      const active = lit ?? hovered ?? del ?? anchor;
+      const threads = here.flatMap((m) => ((m.kind === "anchor" || m.kind === "del") && m.thread !== undefined ? [m.thread] : []));
       const sel = here.some((m) => m.kind === "sel");
-      const tone = del ? (del.quiet ? "text-fail line-through decoration-1" : "bg-fail-soft text-fail line-through")
+      const glow = lit && `cursor-pointer rounded-[1px] ${lit.quiet ? "border-b" : "border-b-[1.5px]"} border-branch bg-branch-soft`;
+      // Struck words stay struck while lit; the highlight is drawn over them.
+      const tone = del ? (glow ? `text-fail line-through decoration-1 ${glow}` : del.quiet ? "text-fail line-through decoration-1" : "bg-fail-soft text-fail line-through")
         : sel ? "rounded-sm bg-branch/30 text-ink"
-        : anchor?.lit ? `cursor-pointer rounded-[1px] ${anchor.quiet ? "border-b" : "border-b-[1.5px]"} border-branch bg-branch-soft`
-        : anchor?.quiet ? "cursor-pointer rounded-[1px] border-b border-ink-3 bg-[color-mix(in_srgb,var(--ink)_9%,transparent)]"
+        : glow ? glow
+        : anchor?.quiet ? `cursor-pointer rounded-[1px] border-b ${hovered ? "border-ink-2" : "border-ink-3"} bg-[color-mix(in_srgb,var(--ink)_9%,transparent)]`
         : anchor ? "cursor-pointer rounded-[1px] border-b-[1.5px] border-sap bg-sap-soft" : undefined;
       const Tag = del ? "del" : "span";
       insert(o);
-      out.push(<Tag key={`${key}.${from}`} data-o={o} data-thread={(del ?? anchor)?.thread} data-sel={sel || undefined} className={tone}>{text.slice(from, to)}</Tag>);
+      out.push(<Tag key={`${key}.${from}`} data-o={o} data-thread={active?.thread} data-threads={threads.length ? threads.join(" ") : undefined} data-lit={lit ? true : undefined} data-hovered={hovered ? true : undefined} data-sel={sel || undefined} className={tone}>{text.slice(from, to)}</Tag>);
       insert(at[to - 1] + 1);
       from = to;
     }
@@ -151,7 +160,7 @@ const labelOnly = (b: Block) => b.kind === "p" && !!b.run && /^\*\*[^*]+\*\*:?$/
 const docLabel = "mb-1.5 font-sans text-[11px] font-medium uppercase leading-[1.3] tracking-[0.08em] text-ink-3";
 const dot = "relative pl-4 before:absolute before:left-0.5 before:top-[0.72em] before:size-1 before:rounded-full before:bg-ink-3 before:content-['']";
 
-function arrange(blocks: Block[], layout: DocLayout, leaf: Leaf): ReactNode[] {
+function arrange(blocks: Block[], layout: DocLayout, leaf: Leaf, approver?: string): ReactNode[] {
   const show = (b: Block): ReactNode => {
     if (labelOnly(b)) {
       const lead = boldLead(b.run!)!;
@@ -169,7 +178,7 @@ function arrange(blocks: Block[], layout: DocLayout, leaf: Leaf): ReactNode[] {
       : null;
     if (!pairs) return null;
     return (
-      <dl key={b.key} className="m-0 grid" data-layout="rows">
+      <dl key={b.key} className="m-0 grid" data-layout="rows" data-widens={b.kind === "table" || undefined}>
         {pairs.map((p, j) => (
           <div key={j} className={`grid gap-4 border-b border-line ${j === 0 ? "border-t" : ""} ${stack ? "grid-cols-[96px_minmax(0,1fr)] py-1.5" : "grid-cols-[188px_minmax(0,1fr)] py-[9px]"} max-[900px]:grid-cols-1 max-[900px]:gap-0.5`}>
             <dt className={`pt-0.5 font-sans ${stack ? "text-[12.5px] text-ink-3" : "text-[13.5px] font-medium leading-[1.6] text-ink"}`}>{inline(p.name, leaf, `${b.key}.${j}.n`)}</dt>
@@ -202,7 +211,7 @@ function arrange(blocks: Block[], layout: DocLayout, leaf: Leaf): ReactNode[] {
         return (
           <div key={b.key} className="mb-1.5 border-l-2 border-ink-3 py-0.5 pl-4" data-layout="undo">
             <p className={`${docLabel} !text-ink-2`}>{inline(lead.name, leaf, `${b.key}.n`)}</p>
-            <p className="max-w-[68ch]">{inline(lead.rest, leaf, b.key)}</p>
+            <p className="max-w-[var(--measure,68ch)]">{inline(lead.rest, leaf, b.key)}</p>
           </div>
         );
       }
@@ -232,7 +241,10 @@ function arrange(blocks: Block[], layout: DocLayout, leaf: Leaf): ReactNode[] {
               </li>
             ))}
           </ul>
-          <p className="font-sans text-[12.5px] leading-[1.55] text-ink-3">When you approve, brindle splits this into tasks, runs them and checks each one. You follow progress in the session.</p>
+          <p className="font-sans text-[12.5px] leading-[1.55] text-ink-3" data-testid="plan-rollout-approval" data-approver={approver ?? "you"}>
+            When {approver ? `${approver} approves` : "you approve"}, brindle splits this into tasks, runs them and checks each one.
+            {!approver && <span data-testid="plan-rollout-session"> You follow progress in the session.</span>}
+          </p>
         </div>
       );
     }
@@ -240,7 +252,7 @@ function arrange(blocks: Block[], layout: DocLayout, leaf: Leaf): ReactNode[] {
   });
 }
 
-export const DocText = memo(function DocText({ body, marks = [], layout }: { body: string; marks?: Mark[]; layout?: DocLayout }) {
+export const DocText = memo(function DocText({ body, marks = [], layout, approver }: { body: string; marks?: Mark[]; layout?: DocLayout; approver?: string }) {
   const leaf = leaves(marks);
   const lines: { text: string; at: number }[] = [];
   let offset = 0;
@@ -293,7 +305,7 @@ export const DocText = memo(function DocText({ body, marks = [], layout }: { bod
       i++;
       const k = key();
       put((leaf) =>
-        <pre key={k} className="overflow-x-auto rounded-md bg-surface-2 px-3.5 py-3 font-mono text-[12.5px] leading-[1.6] text-ink-2">
+        <pre key={k} data-widens className="overflow-x-auto rounded-md bg-surface-2 px-3.5 py-3 font-mono text-[12.5px] leading-[1.6] text-ink-2">
           {code.map((j, n) => leaf({ text: text(j) + (n < code.length - 1 ? "\n" : ""), at: span(lines[j].at, text(j).length + 1) }, `${k}.${n}`))}
         </pre>,
       );
@@ -320,7 +332,7 @@ export const DocText = memo(function DocText({ body, marks = [], layout }: { bod
       for (i += 2; i < lines.length && text(i).includes("|") && text(i).trim(); i++) rows.push(cells(i));
       const k = key();
       put((leaf) =>
-        <div key={k} className="overflow-x-auto">
+        <div key={k} data-widens className="overflow-x-auto">
           <table className="w-full border-collapse font-sans text-[13px]">
             <thead>
               <tr>{head.map((c, j) => <th key={j} className={tableHead}>{inline(c, leaf, `${k}.h${j}`)}</th>)}</tr>
@@ -366,10 +378,10 @@ export const DocText = memo(function DocText({ body, marks = [], layout }: { bod
     }
     const k = key();
     const run = joined(para);
-    put((leaf) => <p key={k} className="max-w-[68ch]">{inline(run, leaf, k)}</p>, { kind: "p", run });
+    put((leaf) => <p key={k} className="max-w-[var(--measure,68ch)]">{inline(run, leaf, k)}</p>, { kind: "p", run });
   }
-  return <>{layout ? arrange(blocks, layout, leaf) : blocks.map((b) => b.node(leaf))}</>;
-}, (a, b) => a.body === b.body && a.layout === b.layout && sameMarks(a.marks, b.marks));
+  return <>{layout ? arrange(blocks, layout, leaf, approver) : blocks.map((b) => b.node(leaf))}</>;
+}, (a, b) => a.body === b.body && a.layout === b.layout && a.approver === b.approver && sameMarks(a.marks, b.marks));
 
 /* The engine counts a section's text in code points (brindle/plan_docs.py is Python); the DOM
    and a JS string count UTF-16 units. The two part ways after any character outside the basic
