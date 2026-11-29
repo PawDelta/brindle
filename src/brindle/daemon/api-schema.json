@@ -7632,6 +7632,18 @@
               "default": null,
               "title": "Author Name"
             },
+            "failed_question_id": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Failed Question Id"
+            },
             "from_supervisor": {
               "default": false,
               "title": "From Supervisor",
@@ -9719,6 +9731,18 @@
           "default": null,
           "title": "Author Name"
         },
+        "failed_question_id": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Failed Question Id"
+        },
         "from_supervisor": {
           "default": false,
           "title": "From Supervisor",
@@ -10402,6 +10426,18 @@
               ],
               "default": null,
               "title": "Author Name"
+            },
+            "failed_question_id": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Failed Question Id"
             },
             "from_supervisor": {
               "default": false,
@@ -14406,6 +14442,18 @@
               ],
               "default": null,
               "title": "Author Name"
+            },
+            "failed_question_id": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Failed Question Id"
             },
             "from_supervisor": {
               "default": false,

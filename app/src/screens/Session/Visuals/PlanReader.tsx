@@ -1522,7 +1522,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
                   {raw ? <DocMarkdown plan={textPlan} state={markdownState} editorFor={(s, title) => live ? liveEditor(s, title, "source") : editing?.section === s ? editBox(title) : null} /> : <>
                   {plan.team_ended && <p className="m-0 mt-2 font-sans text-[12.5px] text-ink-2" data-testid="plan-team-ended">Your Team plan ended, so this is now a personal plan.</p>}
                   {textPlan.lede && (
-                    <div id="plan-lede" className={`mt-[26px] grid gap-2.5 text-[18.5px] leading-[1.55] text-ink ${marginHidden ? "[--measure:none]" : ""}`}>
+                    <div id="plan-lede" className={`mt-[26px] grid gap-2.5 text-[18.5px] leading-[1.55] text-ink ${marginHidden ? "[--measure:803px]" : ""}`}>
                       {mode === "editing" && editing?.section !== LEDE && <span className={`${aside} justify-self-end`}>{editControl(LEDE, "the overview")}</span>}
                       {textBody(LEDE, "the overview")}
                     </div>

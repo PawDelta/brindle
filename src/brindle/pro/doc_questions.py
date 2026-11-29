@@ -227,6 +227,11 @@ def reply(db: DB, caller: Agent | None, doc_id: str, thread_id: int, text: str, 
                     (doc_id, thread_id, owner))
 
 
+def _record_delivery_failure(db: DB, plan_id: str, thread_id: int, reply_id: int | None, text: str) -> None:
+    plan_docs.comment(db, plan_id, text=text, parent=thread_id, author="system",
+                      failed_question_id=thread_id if reply_id is None else reply_id)
+
+
 def ask_plan(db: DB, plan_id: str, thread_id: int, *, reply_id: int | None = None) -> None:
     """Send the local plan reader's saved question or follow-up now.
 
@@ -239,7 +244,7 @@ def ask_plan(db: DB, plan_id: str, thread_id: int, *, reply_id: int | None = Non
     root = db.get_agent(p["root_id"])
     why = _unreachable(root)
     if why:
-        plan_docs.comment(db, plan_id, text=why, parent=thread_id, author="system")
+        _record_delivery_failure(db, plan_id, thread_id, reply_id, why)
     else:
         item = plan_docs._thread(db, p, reply_id if reply_id is not None else thread_id)
         agents.send_message(db, root.id, f"Your person asks on plan {plan_id}, thread #{thread_id}: {item['body']}\n"
@@ -278,7 +283,7 @@ def after_reply(*, thread_id: int, plan_id: str | None = None, doc_id: str | Non
                 dispatch(db, doc_id, thread_id, repo_root=repo_root, expected_owner=owner)
     except Exception as e:  # the thread gets a safe error, never a provider's raw output
         if plan_id:
-            plan_docs.comment(db, plan_id, text=_undelivered(e), parent=thread_id, author="system")
+            _record_delivery_failure(db, plan_id, thread_id, reply_id, _undelivered(e))
     finally:
         db.conn.close()
 

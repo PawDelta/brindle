@@ -6,7 +6,7 @@
    a quiet grey chip. */
 
 import { createContext, useContext, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import type { PlanThreadDTO } from "../../../api/schema";
+import type { PlanReplyDTO, PlanThreadDTO } from "../../../api/schema";
 import Logo from "../../../components/Logo";
 import { Avatar } from "./PlanCards";
 
@@ -32,17 +32,44 @@ const BRINDLE = /(^|[^\w@])@(?:brindle|supervisor)(?![\w-])/i;
 /* Whether a note asks brindle: it names it, anywhere in the sentence. */
 export const mentionsBrindle = (text: string) => BRINDLE.test(text);
 
-/* Whether brindle has spoken in a thread: from then on, every reply there reaches it. */
+export const isBrindleAuthor = (note: Pick<PlanReplyDTO, "author" | "from_supervisor">) =>
+  note.from_supervisor === true || note.author === "supervisor";
+
+/* The local supervisor's messages make later replies routable on the author's copy. */
 export const brindleInThread = (t: PlanThreadDTO) =>
-  t.author === "supervisor" || !!t.replies?.some((r) => r.from_supervisor || r.author === "supervisor");
+  t.author === "supervisor" || !!t.replies?.some((r) => r.author === "supervisor");
+
+export function brindleSeesReplies(t: PlanThreadDTO): boolean {
+  if (brindleInThread(t)) return true;
+  const pending = new Set<number>();
+  if (t.author === "person" && t.question) pending.add(t.id);
+  for (const reply of t.replies ?? []) {
+    if (reply.author === "system") {
+      // Older failure notes have no question ID. Use the earliest outstanding question for those.
+      const failed = reply.failed_question_id ?? pending.values().next().value;
+      if (failed !== undefined) pending.delete(failed);
+    } else if (reply.author === "person" && reply.question) {
+      pending.add(reply.id);
+    }
+  }
+  return pending.size > 0;
+}
+
+export function BrindleAvatar({ small = false }: { small?: boolean }) {
+  return (
+    <span aria-hidden="true" data-avatar="brindle" className={`inline-grid flex-none place-items-center rounded-full bg-canvas text-ink-2 shadow-[inset_0_0_0_1px_var(--line-strong)] ${small ? "size-4" : "size-5"}`}>
+      <Logo mark className={`[&_path]:stroke-current! [&_svg]:h-auto! ${small ? "[&_svg]:w-[10.5px]!" : "[&_svg]:w-[13px]!"}`} />
+    </span>
+  );
+}
 
 /* On a thread's Reply row once brindle is in it. */
 export function BrindleSeesReplies() {
-  return <span className="text-[11.5px] text-ink-3" data-state="brindle-sees-replies">brindle sees replies</span>;
+  return <span className="ml-auto whitespace-nowrap text-right text-[11px] text-ink-3" data-state="brindle-sees-replies">brindle sees replies</span>;
 }
 
 const escape =(s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const chip = "rounded-sm bg-surface-2 px-[3px] py-px";
+const chip = "rounded-[3px] bg-surface-2 px-1 py-px font-medium text-ink shadow-[inset_0_0_0_1px_var(--line)]";
 
 /* A sent note's words, each mention (brindle, or someone on the plan) as a grey chip. brindle
    always reads "@brindle", however it was typed. */
@@ -172,16 +199,16 @@ export function MentionBox({ multiline = false, reply = false, value, onText, cl
       {multiline ? <textarea {...props} /> : <input {...props} />}
       {open && (
         <ul role="listbox" aria-label="Mention" data-testid="mention-list" style={{ top: at.top + 4, left: Math.max(0, at.left) }}
-          className="absolute z-20 m-0 grid w-[232px] list-none gap-px rounded-md border border-line-strong bg-canvas-2 p-1 font-sans text-[12.5px] shadow-lg"
+          className="absolute z-20 m-0 grid w-[236px] list-none rounded-[6px] border border-line-strong bg-canvas p-1 font-sans text-[12.5px] leading-[1.2] shadow-[0_18px_44px_-18px_rgba(0,0,0,.75)]"
           onMouseDown={(e) => e.preventDefault()}>
           {rows.map((row, i) => (
             <li key={row.key} role="option" aria-selected={i === chosen} data-mention={row.key === "brindle" ? "brindle" : "person"} data-key={row.key}
-              className={`flex cursor-pointer items-center gap-2 rounded-[3px] px-2 py-1 text-ink ${i === chosen ? "bg-surface-2" : "hover:bg-surface-2"} ${row.key === "brindle" && rows.length > 1 ? "mb-0.5 shadow-[0_1px_0_var(--line)]" : ""}`}
+              className={`flex h-7 cursor-pointer items-center gap-2 rounded-[4px] px-[7px] text-ink ${i === chosen ? "bg-surface-2" : ""} ${row.key === "brindle" && rows.length > 1 ? "relative mb-[9px] after:absolute after:inset-x-0 after:-bottom-[5px] after:h-px after:bg-line" : ""}`}
               onMouseEnter={() => setActive(i)} onClick={() => pick(row)}>
               {row.key === "brindle"
-                ? <span aria-hidden className="inline-grid size-5 flex-none place-items-center rounded-full border border-line-strong [&_svg]:size-3"><Logo mark /></span>
-                : <Avatar who={row.name} />}
-              <span className="min-w-0 flex-1 truncate">{row.name}</span>
+                ? <BrindleAvatar small />
+                : <Avatar who={row.name} small />}
+              <span className="min-w-0 flex-1 truncate font-medium">{row.name}</span>
               {row.hint && <span className="flex-none text-[11.5px] text-ink-3">{row.hint}</span>}
             </li>
           ))}

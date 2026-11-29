@@ -635,10 +635,10 @@ def supervisor_in_thread(db: DB, plan_id: str, thread_id: int) -> bool:
 
 def _add(db: DB, p: dict, rev: int, kind: str, anchor: dict | None, author: str, text: str,
          attachments: list[dict], parent: int | None = None, after: str | None = None, question: bool = False,
-         origin: str | None = None) -> int:
+         origin: str | None = None, *, failed_question_id: int | None = None) -> int:
     with db.tx() as c:
         tid = file_thread(c, p["id"], rev, kind, anchor, author, text, attachments, parent=parent, after=after,
-                          question=question, origin=origin)
+                          question=question, origin=origin, failed_question_id=failed_question_id)
         if not question and parent is None:
             from brindle import plans
 
@@ -649,7 +649,7 @@ def _add(db: DB, p: dict, rev: int, kind: str, anchor: dict | None, author: str,
 
 def file_thread(c, plan_id: str, rev: int, kind: str, anchor: dict | None, author: str, text: str,
                 attachments: list[dict] | None = None, *, parent: int | None = None, after: str | None = None,
-                question: bool = False, origin: str | None = None) -> int:
+                question: bool = False, origin: str | None = None, failed_question_id: int | None = None) -> int:
     """Add a thread or reply in transaction ``c``. Returns its id. ``origin``:
     what made it, kept with it so it can be found again (unique)."""
     if c.execute("SELECT COUNT(*) FROM plan_threads WHERE plan_id=?", (plan_id,)).fetchone()[0] >= MAX_THREADS:
@@ -657,14 +657,14 @@ def file_thread(c, plan_id: str, rev: int, kind: str, anchor: dict | None, autho
     now = time.time()
     return int(c.execute(
         "INSERT INTO plan_threads (plan_id, parent_id, rev, kind, anchor, author, body, after, attachments,"
-        " status, created_at, updated_at, question, origin) VALUES (?,?,?,?,?,?,?,?,?,'open',?,?,?,?)",
+        " status, created_at, updated_at, question, origin, failed_question_id) VALUES (?,?,?,?,?,?,?,?,?,'open',?,?,?,?,?)",
         (plan_id, parent, rev, kind, json.dumps(anchor) if anchor else None, author, text, after,
-         json.dumps(attachments or []), now, now, question, origin)).lastrowid)
+         json.dumps(attachments or []), now, now, question, origin, failed_question_id)).lastrowid)
 
 
 def comment(db: DB, plan_id: str, rev: Any = None, anchor: Any = None, text: Any = None,
             attachments: Any = None, *, parent: Any = None, author: str = PERSON, question: bool = False,
-            origin: str | None = None) -> int:
+            origin: str | None = None, failed_question_id: int | None = None) -> int:
     """A comment anchored in revision ``rev`` (the one on screen), or, with
     ``parent``, a reply to that thread. Returns the new thread or reply's id.
     ``origin``: what made it, kept with it so it can be found again (unique)."""
@@ -679,7 +679,7 @@ def comment(db: DB, plan_id: str, rev: Any = None, anchor: Any = None, text: Any
         if thread["parent_id"] is not None:
             raise ServiceError("invalid", "reply to the thread, not to a reply", 400)
         return _add(db, p, p["rev"], "reply", None, author, text, _attachments(db, p, attachments),
-                    parent=thread["id"], question=question, origin=origin)
+                    parent=thread["id"], question=question, origin=origin, failed_question_id=failed_question_id)
     _on_screen(p, rev)
     replica = draft(db, p)
     where = _with_cursor(replica, _anchor(p, current(db, p, replica), anchor))
@@ -1108,7 +1108,7 @@ def _thread_dto(t: dict, cur: dict, replies: list[dict], replica=None) -> dict:
            "replies": [{"id": r["id"], "author": r["author"], "text": r["body"], "at": r["created_at"],
                         "author_name": r.get("author_name") or ("A teammate" if r["author"].startswith(TEAMMATE) else None),
                         "sent": r["sent_rev"] is not None, "from_supervisor": bool(r["from_supervisor"]),
-                        "question": bool(r["question"]),
+                        "question": bool(r["question"]), "failed_question_id": r["failed_question_id"],
                         "attachments": [f["name"] for f in json.loads(r["attachments"])]} for r in replies]}
     if t["kind"] == "suggestion":
         out.update(before=json.loads(t["anchor"])["quote"], after=t["after"])

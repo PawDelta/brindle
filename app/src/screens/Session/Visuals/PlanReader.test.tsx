@@ -4,6 +4,7 @@ import { EditorView } from "@codemirror/view";
 import { afterEach, expect, it, vi } from "vitest";
 import { DaemonError, type DaemonClient, type DocRevisionComparison, type LibraryPerson, type Plan, type VisualDTO } from "../../../api/client";
 import { DaemonContext } from "../../../api/context";
+import type { PlanReplyDTO } from "../../../api/schema";
 import { createAppStore } from "../../../store/store";
 import { StoreContext } from "../../../store/useStore";
 import { Avatar } from "./PlanCards";
@@ -267,6 +268,17 @@ it.each(["summary", "context"])("asks brindle with @ in a %s comment at once, wi
   let plan = doc(1, passage, { sections: [{ id: section, title: "Where workers run", markdown: passage }] });
   const store = createAppStore();
   const replies: [string, boolean | undefined][] = [];
+  const appendReply = (reply: Omit<PlanReplyDTO, "id" | "at">) => {
+    const thread = plan.threads![0];
+    const previous = thread.replies ?? [];
+    const id = (previous.at(-1)?.id ?? thread.id) + 1;
+    plan = { ...plan, threads: [{ ...thread, replies: [...previous, { ...reply, id, at: id }] }] };
+    return id;
+  };
+  const receiveReply = async (reply: Omit<PlanReplyDTO, "id" | "at">) => {
+    const id = appendReply(reply);
+    await act(async () => store.dispatch({ type: "stream", message: { type: "event", id, ts: id, kind: "visual.plan_changed", root_id: "boss", repo_root: null, agent_id: null, workspace_id: null, task_id: null, payload: {} } }));
+  };
   const client: PlansClient & PlanDocClient & VisualsClient = {
     ...visuals, ...docWrites(() => plan), plan: async () => plan, decidePlan: async () => plan,
     commentPlan: async (_id, rev, anchor, text, question) => (plan = { ...plan, threads: [
@@ -275,7 +287,8 @@ it.each(["summary", "context"])("asks brindle with @ in a %s comment at once, wi
     ] }),
     replyPlan: async (_id, _thread, text, question) => {
       replies.push([text, question]);
-      return (plan = { ...plan, threads: [{ ...plan.threads![0], replies: [...plan.threads![0].replies!, { id: 3, author: "person", text, at: 3 }] }] });
+      appendReply({ author: "person", text, question });
+      return plan;
     },
   };
   render(inTestStore(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />, store));
@@ -290,26 +303,49 @@ it.each(["summary", "context"])("asks brindle with @ in a %s comment at once, wi
   fireEvent.change(box, { target: { value: `${box.value}where?` } });
   await act(async () => fireEvent.submit(screen.getByTestId("thread-draft")));
   const thread = screen.getByTestId("thread-1");
+  const seesReplies = () => thread.querySelector('[data-state="brindle-sees-replies"]');
+  const sendReply = async (value: string) => {
+    fireEvent.click(within(thread).getByRole("button", { name: "Reply" }));
+    const reply = within(thread).getByRole<HTMLInputElement>("textbox", { name: "Reply" });
+    fireEvent.change(reply, { target: { value } });
+    await act(async () => fireEvent.submit(reply.closest("form")!));
+  };
   expect(plan.threads![0]).toMatchObject({ text: "@brindle where?", question: true });
   expect(thread.querySelector('[data-mention="brindle"]')).toBeTruthy();
   expect(thread.querySelector('[data-state="supervisor-replying"]')).toBeTruthy();
-  plan = { ...plan, threads: [{ ...plan.threads![0], replies: [
-    { id: 2, author: "person", text: "On your own machine.", at: 2, from_supervisor: true },
-  ] }] };
-  await act(async () => store.dispatch({ type: "stream", message: { type: "event", id: 1, ts: 2, kind: "visual.plan_changed", root_id: "boss", repo_root: null, agent_id: null, workspace_id: null, task_id: null, payload: {} } }));
+  expect.soft(seesReplies()).toBeTruthy();
+  const failedDelivery = { author: "system", text: "The question could not be delivered." };
+  await sendReply("@brindle what about shared machines?");
+  const firstQuestionId = plan.threads![0].id;
+  const secondQuestionId = plan.threads![0].replies!.at(-1)!.id;
+  // The first request's delivery fails after the second is already waiting.
+  await receiveReply({ ...failedDelivery, failed_question_id: firstQuestionId });
+  expect.soft(seesReplies()).toBeTruthy();
+  await receiveReply({ ...failedDelivery, failed_question_id: firstQuestionId });
+  expect.soft(seesReplies()).toBeTruthy();
+  await receiveReply({ ...failedDelivery, failed_question_id: secondQuestionId });
+  expect.soft(seesReplies()).toBeNull();
+  await sendReply("I meant local workers.");
+  expect.soft(seesReplies()).toBeNull();
+  await sendReply("@brindle where do local workers run?");
+  expect.soft(seesReplies()).toBeTruthy();
+  await receiveReply({ author: "supervisor", text: "On your own machine.", from_supervisor: true });
   expect(thread.querySelector('[data-from-supervisor="true"]')).toBeTruthy();
+  expect.soft(thread.querySelector('[data-from-supervisor="true"] [data-author="brindle"] [data-avatar="brindle"]')).toBeTruthy();
   expect(thread.querySelector('[data-state="supervisor-replying"]')).toBeNull();
   expect(screen.getByTestId<HTMLButtonElement>("plan-send-back").disabled).toBe(true);
   expect(screen.queryByTestId("footer-feedback")).toBeNull();
   expect((screen.getByTestId("plan-build") as HTMLButtonElement).disabled).toBe(false);
   // brindle has spoken here, so the thread says it sees replies; one that asks it again goes as a question.
-  expect(thread.querySelector('[data-state="brindle-sees-replies"]')).toBeTruthy();
-  fireEvent.click(within(thread).getByRole("button", { name: "Reply" }));
-  const reply = within(thread).getByRole<HTMLInputElement>("textbox", { name: "Reply" });
-  fireEvent.change(reply, { target: { value: "And new orgs, @Supervisor?" } });
-  await act(async () => fireEvent.submit(reply.closest("form")!));
-  expect(replies).toEqual([["And new orgs, @Supervisor?", true]]);
+  expect(seesReplies()).toBeTruthy();
+  await sendReply("Does that include workers on a teammate's machine?");
+  expect.soft(thread.querySelector('[data-state="supervisor-replying"]')).toBeTruthy();
+  await sendReply("And new orgs, @Supervisor?");
+  expect(replies).toEqual([["@brindle what about shared machines?", true], ["I meant local workers.", false], ["@brindle where do local workers run?", true],
+    ["Does that include workers on a teammate's machine?", false], ["And new orgs, @Supervisor?", true]]);
   expect(screen.getByTestId("thread-1").querySelector('[data-state="supervisor-replying"]')).toBeTruthy();
+  await receiveReply(failedDelivery);
+  expect(seesReplies()).toBeTruthy();
 });
 
 it("counts a plain reply to send, and not one that asked brindle, which went to it at once", async () => {
@@ -524,7 +560,7 @@ it("design doc writes go one at a time, a read sent before one came back can't u
   const base = doc(1, "Workers run on your machine.", {
     decisions: [{ id: "where", title: "Where", mine: "own", options: [{ id: "own", label: "A · Own" }, { id: "hosted", label: "B · Hosted" }] }],
     revisions: [{ rev: 1, author: "supervisor", source: "proposal", at: 10 }],
-    threads: [{ id: 1, kind: "comment", rev: 1, author: "supervisor", text: "Is a rented VM fine?", status: "open", at: 11, anchor: { kind: "section", section: "summary", state: "current" } }] });
+    threads: [{ id: 1, kind: "comment", rev: 1, author: "teammate:u-maya", text: "Is a rented VM fine?", status: "open", at: 11, anchor: { kind: "section", section: "summary", state: "current" } }] });
   const replied: Plan = { ...base, threads: [{ ...base.threads![0], replies: [{ id: 2, author: "person", text: "Yes, rented too.", at: 12 }] }] };
   const reads: ((p: Plan) => void)[] = [];
   let reply!: (p: Plan) => void;

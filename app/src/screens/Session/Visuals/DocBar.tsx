@@ -2,7 +2,7 @@
    or "Version 2" while a version is frozen), then who else is in the doc, the Markdown switch, the
    mode, Share and the doc's own actions. Share opens over the doc instead of pushing it down. */
 
-import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { button, quiet } from "../../../components/ui";
 import { Menu } from "./PlanDesignDoc";
 import type { Mode } from "./PlanReader";
@@ -45,20 +45,47 @@ export function useCommentsHidden(): [boolean, (hidden: boolean) => void] {
    hides the margin or brings it back; the button looks the same either way, and its tip says which. */
 export function CommentsButton({ count, requests, hidden, onToggle }: { count: number; requests: { count: number; from: string }; hidden: boolean; onToggle(): void }) {
   const request = requests.count > 0;
+  const tipId = useId();
+  const anchor = useRef<HTMLSpanElement>(null);
+  const tip = useRef<HTMLSpanElement>(null);
+  const [pointing, setPointing] = useState(false);
+  const [focusVisible, setFocusVisible] = useState(false);
+  const open = pointing || focusVisible;
+
+  useLayoutEffect(() => {
+    const buttonWrap = anchor.current;
+    const panel = tip.current;
+    if (!open || !buttonWrap || !panel) return;
+    const place = () => {
+      // Start at the button's left edge, shifting back only if the tip would hit the window edge.
+      const left = buttonWrap.getBoundingClientRect().left;
+      panel.style.left = `${Math.min(0, window.innerWidth - panel.offsetWidth - 16 - left)}px`;
+    };
+    place();
+    window.addEventListener("resize", place);
+    return () => window.removeEventListener("resize", place);
+  }, [open, count, requests.count, requests.from, hidden]);
+
   return (
-    <span className="group relative inline-flex">
+    <span ref={anchor} className="relative inline-flex">
       <button type="button" className={`${quiet} !gap-[5px] !px-[7px]`} data-testid="plan-comments-button" data-count={count} data-request={request || undefined}
-        aria-pressed={!hidden} aria-label={`Comments, ${count} unresolved`} aria-describedby="plan-comments-tip" onClick={onToggle}>
+        aria-pressed={!hidden} aria-label={`Comments, ${count} unresolved`} aria-describedby={tipId} onClick={onToggle}
+        onPointerEnter={(e) => { if (e.pointerType !== "touch") setPointing(true); }}
+        onPointerLeave={() => setPointing(false)}
+        onPointerDown={() => { setPointing(false); setFocusVisible(false); }}
+        onFocus={(e) => setFocusVisible(e.currentTarget.matches(":focus-visible"))}
+        onBlur={() => setFocusVisible(false)}
+        onKeyDown={(e) => setFocusVisible(e.currentTarget.matches(":focus-visible"))}>
         <svg viewBox="0 0 16 16" aria-hidden className="size-[15px] flex-none fill-none stroke-current stroke-[1.4]" strokeLinecap="round" strokeLinejoin="round">
           <path d="M3 3h10a1.25 1.25 0 0 1 1.25 1.25v5.5A1.25 1.25 0 0 1 13 11H8.25L5 13.6V11H3a1.25 1.25 0 0 1-1.25-1.25v-5.5A1.25 1.25 0 0 1 3 3z" />
         </svg>
         {count > 0 && <span className={`min-w-2 text-center text-[12.5px] leading-none tabular-nums ${request ? "font-semibold text-sap" : "font-medium"}`}>{count}</span>}
       </button>
-      <span role="tooltip" id="plan-comments-tip" data-testid="plan-comments-tip"
-        className="pointer-events-none absolute right-0 top-[calc(100%+6px)] z-30 hidden w-max max-w-[300px] gap-0.5 rounded-md border border-line-strong bg-canvas px-2.5 py-2 text-left text-[12px] leading-[1.4] text-ink-2 shadow-[0_12px_32px_-14px_rgba(0,0,0,.55)] group-hover:grid group-focus-within:grid">
-        <span className="text-ink">{count === 1 ? "1 unresolved comment" : `${count} unresolved comments`}</span>
+      <span ref={tip} role="tooltip" id={tipId} data-testid="plan-comments-tip" data-state={open ? "open" : "closed"}
+        className="pointer-events-none absolute left-0 top-[calc(100%+7px)] z-30 hidden w-max max-w-[min(300px,calc(100vw-32px))] gap-[3px] rounded-[6px] border border-line-strong bg-canvas px-[11px] pb-[9px] pt-2 text-left font-sans text-[12.5px] leading-[1.45] text-ink-2 shadow-[0_18px_44px_-18px_rgba(0,0,0,.75)] data-[state=open]:grid">
+        <span className="font-medium text-ink">{count === 1 ? "1 unresolved comment" : `${count} unresolved comments`}</span>
         {request && <span className="text-sap">{requests.count === 1 ? `1 is a change request from ${requests.from}` : `${requests.count} are change requests from ${requests.from}`}</span>}
-        <span>{hidden ? "Comments are hidden. Press to show them." : "Press to hide comments"}</span>
+        <span className="text-[12px] text-ink-3">{hidden ? "Comments are hidden. Press to show them." : "Press to hide comments."}</span>
       </span>
     </span>
   );

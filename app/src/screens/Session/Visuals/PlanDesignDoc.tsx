@@ -18,7 +18,7 @@ import { DeliveryStatus, NoteStatus, NoteText, PendingReplies, RefusalDetails, u
 import { ago } from "../../../components/ProviderConnect";
 import { button, field, pill, quiet } from "../../../components/ui";
 import { SupervisorReplying, type ThreadActions } from "./DocReview";
-import { BrindleSeesReplies, MentionBox, MentionText, Mentions, brindleInThread } from "./Mentions";
+import { BrindleAvatar, BrindleSeesReplies, MentionBox, MentionText, Mentions, brindleSeesReplies, isBrindleAuthor } from "./Mentions";
 import { DocText, sameMarks, type DocLayout, type Mark } from "./DocText";
 import { Avatar, personName, picksLine } from "./PlanCards";
 import type { Mode, MODES } from "./PlanReader";
@@ -426,12 +426,12 @@ export function DecisionCard({ decision: d, n, of, open, canPick, disabled = fal
   );
 }
 
-/* Someone in a note: a plain letter in a ring, no colour of their own. */
-function Who({ who, children }: { who: string; children?: ReactNode }) {
-  const name = personName(who);
+/* The author of a note or reply. */
+function Who({ who, supervisor = false, children }: { who: string; supervisor?: boolean; children?: ReactNode }) {
+  const name = supervisor ? "brindle" : personName(who);
   return (
-    <div className="flex min-w-0 items-center gap-[7px] text-xs text-ink-3">
-      <Avatar who={who} />
+    <div className="flex min-w-0 items-center gap-[7px] text-xs text-ink-3" data-author={supervisor ? "brindle" : undefined}>
+      {supervisor ? <BrindleAvatar /> : <Avatar who={who} />}
       <b title={name} className="min-w-0 truncate font-medium text-ink">{name}</b>
       {children}
     </div>
@@ -448,7 +448,7 @@ export function MarginNote({ thread: t, busy, canJudge, canReply, canResolve, ac
   const text = draft ?? "";
   const setHovered = useContext(SetHoveredThread);
   const suggestion = t.kind === "suggestion";
-  const seesReplies = useContext(Mentions).repliesReach && brindleInThread(t);
+  const seesReplies = useContext(Mentions).repliesReach && brindleSeesReplies(t);
   const send = async (e: FormEvent) => {
     e.preventDefault();
     if (!text.trim() || !(await actions.reply(t.id, text.trim()))) return;
@@ -459,8 +459,8 @@ export function MarginNote({ thread: t, busy, canJudge, canReply, canResolve, ac
     <div className={`grid min-w-0 [overflow-wrap:anywhere] gap-[5px] border-l pb-0.5 pl-[13px] pt-px font-sans text-[12.5px] leading-normal text-ink-2 ${lit ? "border-branch" : "border-line-strong hover:border-branch"}`}
       data-testid={`thread-${t.id}`} data-status={t.status} data-kind={t.kind} data-question={t.question || undefined} data-request={request || undefined} aria-label={suggestion ? "Suggestion" : "Comment thread"} role="note"
       onMouseEnter={() => setHovered?.(t.id)} onMouseLeave={() => setHovered?.(null)}>
-      <Who who={t.author_name ?? (t.author.startsWith("teammate:") ? "A teammate" : t.author)}><span>{suggestion ? `suggests · ${ago(t.at)}` : ago(t.at)}</span></Who>
-      {request && <p className="m-0 pl-[25px] text-xs text-sap">Requested changes</p>}
+      <Who who={t.author_name ?? (t.author.startsWith("teammate:") ? "A teammate" : t.author)} supervisor={isBrindleAuthor(t)}><span>{suggestion ? `suggests · ${ago(t.at)}` : ago(t.at)}</span></Who>
+      {request && <p className="mx-0 my-px pl-[25px] text-xs text-sap">Requested changes</p>}
       {suggestion && (
         <div className="ml-[25px] whitespace-pre-wrap break-words rounded-sm bg-surface-2 px-2 py-[5px] font-serif text-[13.5px] leading-normal" data-testid="suggestion-change">
           <NoteText id={t.id}>{t.before && <del className="text-fail decoration-1">{t.before}</del>}
@@ -473,7 +473,7 @@ export function MarginNote({ thread: t, busy, canJudge, canReply, canResolve, ac
       {t.anchor.state === "detached" && <p className="m-0 pl-[25px] text-ink-3">That text has since changed.</p>}
       {t.replies?.map((r) => (
         <div key={r.id} className="contents" data-from-supervisor={r.from_supervisor || undefined}>
-          <Who who={r.from_supervisor ? "supervisor" : r.author_name ?? (r.author.startsWith("teammate:") ? "A teammate" : r.author)}><span>{ago(r.at)}</span></Who>
+          <Who who={r.author_name ?? (r.author.startsWith("teammate:") ? "A teammate" : r.author)} supervisor={isBrindleAuthor(r)}><span>{ago(r.at)}</span></Who>
           <p className="m-0 whitespace-pre-wrap break-words pl-[25px]"><NoteText id={r.id} parent={t.id}><MentionText text={r.text} /></NoteText></p>
           <NoteStatus id={r.id} parent={t.id} />
         </div>
