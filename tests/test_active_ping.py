@@ -168,41 +168,17 @@ def test_staff_install_is_excluded_without_claiming_the_day(ping, monkeypatch):
     credentials = {"refresh_token": "staff-refresh", "access_token": "staff-access",
                    "access_expires_at": time.time() + 3600}
     store = SimpleNamespace(load=lambda: dict(credentials))
-    staff = True
-    account_requests = []
-
-    def account_request(method, url, form, headers):
-        account_requests.append(url)
-        return 200, {"staff": staff}
-
-    transport = SimpleNamespace(request=account_request)
+    transport = SimpleNamespace(request=lambda *args: (200, {"staff": True}))
     monkeypatch.setattr(debuglog, "_account", lambda: (store, transport))
     monkeypatch.setattr(debuglog, "_staff", {})
 
     ping.app.post(route, json={"notice_seen": True})
-    ping.app.post(route + "/send")
-    ping.drain()
-    assert account_requests == []
-    assert ping.requests == []
-
-    assert debuglog.staff() is True
-    debuglog._staff.clear()   # A detached CLI starts with an empty in-memory cache.
     ping.command()
     ping.app.post(route + "/send")
     ping.drain()
     assert ping.requests == []
-    assert len(account_requests) == 1
 
-    credentials.update(refresh_token="nonstaff-refresh", access_token="nonstaff-access")
-    ping.app.post(route + "/send")
-    ping.drain()
-    assert ping.requests == []
-    assert len(account_requests) == 1
-
-    staff = False
-    assert debuglog.staff() is False
-    debuglog._staff.clear()
+    credentials.clear()
     ping.app.post(route + "/send")
     ping.drain()
     assert len(ping.requests) == 1
-    assert len(account_requests) == 2

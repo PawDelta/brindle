@@ -177,11 +177,11 @@ def _snapshot():
     return auth.Client(creds.get("base_url"), transport=transport), creds, store
 
 
-def _identity(base: str, creds: dict) -> str:
+def _identity(client, creds: dict) -> str:
     """Which signed-in account (and backend) the credentials are: a staff answer
     is only ever reused for the same one."""
     who = creds.get("entitlement") or creds.get("refresh_token") or ""
-    return hashlib.sha256(f"{base}\0{who}".encode()).hexdigest()
+    return hashlib.sha256(f"{client.base}\0{who}".encode()).hexdigest()
 
 
 class _Changed(Exception):
@@ -211,40 +211,7 @@ def _ask_staff(client, snap: dict) -> bool | None:
     status, body = client.call("GET", "/me", token=snap["access_token"])
     if status >= 500 or status == 401:
         return None
-    is_staff = status == 200 and body.get("staff") is True
-    if status == 200:
-        # Detached CLI processes can use the same verdict without calling /me.
-        with contextlib.suppress(OSError):
-            folder = _dir()
-            folder.mkdir(parents=True, exist_ok=True)
-            config._replace_json(folder / "staff.json", {
-                "identity": _identity(client.base, snap), "staff": is_staff, "checked_at": time.time(),
-            })
-    return is_staff
-
-
-def cached_staff() -> bool | None:
-    """Read the recent staff verdict for the current sign-in without contacting Pro.
-
-    False also covers signed-out installs. An unverified sign-in is unknown.
-    """
-    from brindle.pro import auth
-
-    try:
-        store, _ = _account()
-        snap = store.load() or {}
-        if not snap.get("refresh_token"):
-            return False
-        base = auth.base_url(snap.get("base_url"))
-        saved = config._read_json(_dir() / "staff.json")
-        if saved.get("identity") == _identity(base, snap) and (
-                0 <= time.time() - saved.get("checked_at", 0) < STAFF_TTL_S):
-            value = saved.get("staff")
-            if isinstance(value, bool):
-                return value
-    except Exception:
-        pass
-    return None
+    return status == 200 and body.get("staff") is True
 
 
 def staff(refresh: bool = False) -> bool | None:
@@ -259,7 +226,7 @@ def staff(refresh: bool = False) -> bool | None:
         client, snap, store = _snapshot()
     except Exception:  # noqa: BLE001 - no credential store: not staff
         return False
-    got = _staff.get(_identity(client.base, snap))
+    got = _staff.get(_identity(client, snap))
     if not refresh and got and now - got[1] < STAFF_TTL_S:
         return got[0]
     try:
@@ -270,7 +237,7 @@ def staff(refresh: bool = False) -> bool | None:
     except Exception:  # noqa: BLE001 - the session was revoked: not staff
         snap, value = None, False
     _staff.clear()      # only the current account's answer is kept
-    _staff[_identity(client.base, snap or {})] = (value, now)
+    _staff[_identity(client, snap or {})] = (value, now)
     return value
 
 

@@ -136,8 +136,9 @@ def send_if_due() -> None:
             return
         from brindle import debuglog
 
-        # The ping uses the locally cached verdict. An unknown account can wait.
-        if debuglog.cached_staff() is not False:
+        # The staff check can contact the account backend. Keep it off the
+        # command path and outside the lock. An unknown result can wait.
+        if debuglog.staff() is not False:
             return
         with _locked(path):
             if not enabled():
