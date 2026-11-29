@@ -6,6 +6,7 @@
 
 import type { WebSocketFactory, WebSocketLike } from "./events";
 import { startupStep } from "./startup";
+import { activePing } from "./activePing";
 import type {
   AccountDTO,
   AgentDTO,
@@ -1876,6 +1877,10 @@ export class DaemonClient {
 
   meta() {
     return this.get<Meta>("/meta");
+  }
+
+  activePing() {
+    return activePing(this.get.bind(this), this.post.bind(this));
   }
 
   /* Ask the engine to bring this session back next (a no-op when it already has). */

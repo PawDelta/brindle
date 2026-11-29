@@ -585,6 +585,7 @@ def provider_http(monkeypatch):
 def brindle_home(tmp_path, monkeypatch, ambient_brindle_env):
     home = tmp_path / "brindle-home"
     monkeypatch.setenv("BRINDLE_HOME", str(home))
+    monkeypatch.setenv("BRINDLE_NO_ACTIVE_PING", "1")  # CLI tests use no live active-ping transport.
     monkeypatch.setenv("BRINDLE_CACHE_DIR", str(tmp_path / "brindle-cache"))   # not ~/Library/Caches
     # A fresh store is a new person's: the Autonomous preset, which runs what no
     # rule covers. The tests' policy is Standard (asks), so a test that wants the

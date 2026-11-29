@@ -646,6 +646,11 @@ def user_settings() -> dict:
     return _read_json(user_config_path())
 
 
+def active_ping_setting() -> bool:
+    """Whether the person's settings allow the daily active ping."""
+    return user_settings().get("active_ping") is not False
+
+
 SUPERVISOR_KEY = "supervisor"      # ~/.brindle/config.json: the CLI the person last picked for the supervisor
 
 

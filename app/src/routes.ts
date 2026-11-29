@@ -72,10 +72,11 @@ export type Route =
   | { screen: "agents" }
   /* Settings, one place with tabs (settingsTab below). `tab`: the tab to open on;
      `section`: the tab it lives on, scrolled to on opening (a provider's problem opens
-     Settings › Providers); `ask` counts the requests, so asking again while the page is
-     open switches and scrolls again; `rule`: a permission rule to open in its editor,
+     Settings › Providers, the privacy notice opens the policy); `ask` counts the
+     requests, so asking again while the page is open switches and scrolls again;
+     `rule`: a permission rule to open in its editor,
      from the Inbox's permission items. */
-  | { screen: "settings"; tab?: SettingsTab; section?: "providers" | "permissions" | "storage"; ask?: number; rule?: string; repo?: string }
+  | { screen: "settings"; tab?: SettingsTab; section?: "providers" | "permissions" | "storage" | "privacy"; ask?: number; rule?: string; repo?: string }
   /* The older routes, kept: they open Settings on their tab. One repo's checks, rules and
      overrides of the person's settings (from its sidebar heading): the Project tab. */
   | { screen: "project-settings"; repo?: string }
@@ -99,6 +100,7 @@ export const SETTINGS_TABS = [
   { id: "permissions", label: "Permissions" },
   { id: "format", label: "Plan format" },
   { id: "storage", label: "Storage" },
+  { id: "privacy", label: "Privacy" },
   { id: "project", label: "Project" },
   { id: "organization", label: "Organization" },
   { id: "about", label: "About" },
