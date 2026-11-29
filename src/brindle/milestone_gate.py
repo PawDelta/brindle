@@ -223,7 +223,8 @@ def after_merge(db: DB, gate: Gate, outcome: Outcome | None, target: str, cfg: R
     others = [x for x in db.milestones(gate.root_id) if x.id != m.id]
     session_cfg = autopilot.workspace_config(home, session=True)
     in_home = os.path.realpath(target) == os.path.realpath(home.path)
-    if in_home and all(x.status == "passed" and x.checked_sha == sha for x in others):
+    # An attached repo's milestone (``repo``) ran in its own checkout: its sha says nothing of this one's.
+    if in_home and all(x.status == "passed" and not x.repo and x.checked_sha == sha for x in others):
         head = None if git.dirty_files(target) else sha
         _ms, done, audit, ap = autopilot.settle_checked(db, gate.root_id, session_cfg, head, newly_passed=newly,
                                                         position=m.position)

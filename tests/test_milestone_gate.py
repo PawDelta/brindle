@@ -40,8 +40,9 @@ def session(db, repo, tmp_path, monkeypatch):
     db.add_autopilot("boss")
     quiet_removal(monkeypatch)
 
-    def goal(*milestones: tuple[str, str]) -> None:
-        db.set_milestones("boss", [(title, check, None) for title, check in milestones])
+    def goal(*milestones: tuple) -> None:
+        """(title, check[, repo alias]) per milestone."""
+        db.set_milestones("boss", [(m[0], m[1], None, None, m[2] if len(m) > 2 else None) for m in milestones])
 
     def part(branch: str, files: dict[str, str], title: str, in_repo: Path = repo, base: str = "main"):
         """A worker's branch of ``in_repo`` off ``base``, whose task serves milestone ``title``."""
@@ -242,6 +243,48 @@ def test_completing_check_queued_behind_a_running_check_starts_when_it_finishes(
                                 catch_exceptions=False)
     assert result.exit_code == 0, result.output
     assert [queued_position(argv) for argv in detached] == ["1"]
+
+
+def test_queued_checks_start_one_at_a_time_each_for_its_own_milestone(db, repo, session, detached, monkeypatch):
+    # Three merges complete milestones 1-3 at once, each having read the
+    # session as idle. Milestone 4 is an integration milestone with a part
+    # still out: a check of "every milestone" would run it early.
+    goal, part, log = session
+    goal(("One", "true"), ("Two", "true"), ("Three", "true"), ("Both halves land", "true"))
+    home = db.get_workspace(db.get_agent("boss").workspace_id)
+    monkeypatch.setattr(autopilot, "checking", lambda *a, **k: False)   # the stale read each one made
+    for position in (1, 2, 3):
+        autopilot.check_in_background(db, "boss", home, position, queue=True)
+    assert [queued_position(argv) for argv in detached] == ["1"]   # one claim wins; the others queue
+
+    monkeypatch.setattr(autopilot, "start_audit", lambda *a, **k: None)
+    result = CliRunner().invoke(cli.app, ["_check-milestones", "boss", home.id, "--position", "1"],
+                                catch_exceptions=False)
+    assert result.exit_code == 0, result.output
+    assert [queued_position(argv) for argv in detached] == ["1", "2"]   # the next one alone, 3 still queued
+
+
+def test_attached_milestone_with_a_matching_sha_is_revalidated_not_taken_as_current(
+        db, repo, session, detached, tmp_path, monkeypatch):
+    # Milestone 1 runs in the attached repo; a sha recorded there says nothing
+    # about the session checkout, even when it happens to equal its new commit.
+    goal, part, log = session
+    attach_web(db, tmp_path, monkeypatch)
+    goal(("Web part", "true", "web"), ("Greeting file exists", f"echo ran >> {log}; test -f greeting.txt"))
+    web_part = milestone(db, "Web part")
+    real = db.record_check
+
+    def record_check(milestone_id, passed, output, sha=None, **kw):
+        real(milestone_id, passed, output, sha, **kw)
+        if milestone_id != web_part.id:   # the attached repo's last pass, at a commit of the same name
+            real(web_part.id, True, "ok", sha)
+
+    monkeypatch.setattr(db, "record_check", record_check)
+    ws = part("feat-a", {"greeting.txt": "hi\n"}, "Greeting file exists")
+
+    assert pipeline.merge(db, db.get_agent("boss"), ws).startswith("Merged")
+    assert [queued_position(argv) for argv in detached] == ["2"]
+    assert db.get_autopilot("boss").state != "auditing"
 
 
 def test_final_milestone_after_one_passed_at_an_older_commit_has_its_goal_rechecked(

@@ -1771,22 +1771,42 @@ def check_in_background(db: DB, root_id: str, ws: Workspace, position: int | Non
     ``detach`` starts the helper's argv (the daemon passes one that also
     reports when it exits). With ``queue`` (a merge that completed a
     milestone, ``brindle.milestone_gate``), a check already running doesn't
-    drop this one: it starts once that one finishes (``run_queued_checks``)."""
-    from brindle.providers import brindle_invocation
-
+    drop this one: it starts once that one finishes (``run_queued_checks``).
+    One check runs per session at a time: starting one claims the session
+    atomically (``_claim``), so of two callers that both found it idle, one
+    starts and the other is told (or queued)."""
     ap = db.get_autopilot(root_id)
     if ap and ap.state == "done":
         return progress(db, root_id, in_flight=False)
-    if ap and checking(ap) and queue:
-        _queue_check(db, root_id, position)
-        if checking(db.get_autopilot(root_id) or ap):
-            return ("Its check starts once the milestone check under way finishes; the result "
-                    "arrives as a message.")
-        return run_queued_checks(db, root_id, ws, detach) or "Its check is starting."
-    if ap and checking(ap):
+    if ap is None or _claim(db, root_id):
+        return _start_check(db, root_id, ws, position, detach)
+    if not queue:
         return ("A milestone check is already running; its result arrives as a message. "
                 "Carry on with other work meanwhile.")
-    set_checking(db, root_id, True)
+    _queue_check(db, root_id, position)
+    if _claim(db, root_id):   # the run under way finished (and drained) meanwhile: ours is next
+        return _start_queued(db, root_id, ws, detach) or "Its check is starting."
+    return "Its check starts once the milestone check under way finishes; the result arrives as a message."
+
+
+def _claim(db: DB, root_id: str) -> bool:
+    """Mark session ``root_id`` checking unless a check is already under way
+    (``checking``), in one write: of two callers, one wins."""
+    now = time.time()
+    with db.tx() as c:
+        won = c.execute(
+            "UPDATE autopilot SET checking_since=? WHERE root_id=? "
+            "AND (checking_since IS NULL OR checking_since=0 OR checking_since<=?)",
+            (now, root_id, now - CHECKING_TIMEOUT)).rowcount == 1
+    if won:
+        bus.publish_agent(db, "autopilot.checking", root_id, checking=True)
+    return won
+
+
+def _start_check(db: DB, root_id: str, ws: Workspace, position: int | None, detach) -> str:
+    """Start the detached check, the session's claim already held."""
+    from brindle.providers import brindle_invocation
+
     args = [*brindle_invocation(), "_check-milestones", root_id, ws.id]
     if position is not None:
         args += ["--position", str(position)]
@@ -1842,21 +1862,40 @@ def _queue_check(db: DB, root_id: str, position: int | None) -> None:
                   (root_id, CHECK_QUEUED, json.dumps(queued)))
 
 
-def run_queued_checks(db: DB, root_id: str, ws: Workspace, detach=None) -> str | None:
-    """Start the milestone checks queued while another ran (``check_in_background``'s
-    ``queue``): one milestone's alone, several (or all) as one check of every
-    milestone. None when nothing was queued. Called when a check finishes."""
+def _pop_queued(db: DB, root_id: str) -> tuple[bool, int | None]:
+    """Take the first queued position off the queue: (whether there was one, it)."""
     with db.tx() as c:
         row = c.execute("SELECT value FROM agent_marks WHERE agent_id=? AND kind=?",
                         (root_id, CHECK_QUEUED)).fetchone()
-        if row is None:
-            return None
-        c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?", (root_id, CHECK_QUEUED))
-    queued = json.loads(row["value"])
-    if not queued:
+        queued = json.loads(row["value"]) if row else []
+        if not queued:
+            return False, None
+        if queued[1:]:
+            c.execute("UPDATE agent_marks SET value=? WHERE agent_id=? AND kind=?",
+                      (json.dumps(queued[1:]), root_id, CHECK_QUEUED))
+        else:
+            c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?", (root_id, CHECK_QUEUED))
+    return True, queued[0]
+
+
+def run_queued_checks(db: DB, root_id: str, ws: Workspace, detach=None) -> str | None:
+    """Start the next milestone check queued while another ran
+    (``check_in_background``'s ``queue``), for exactly the milestone it was
+    queued for; the rest stay queued for when it finishes. None when nothing
+    was queued. Called when a check finishes, after it gave up its claim."""
+    found, position = _pop_queued(db, root_id)
+    if not found:
         return None
-    position = queued[0] if len(queued) == 1 else None
     return check_in_background(db, root_id, ws, position, detach, queue=True)
+
+
+def _start_queued(db: DB, root_id: str, ws: Workspace, detach) -> str | None:
+    """``run_queued_checks`` with the session's claim already held: given back when nothing is queued."""
+    found, position = _pop_queued(db, root_id)
+    if not found:
+        set_checking(db, root_id, False)
+        return None
+    return _start_check(db, root_id, ws, position, detach)
 
 
 def check_milestones(db: DB, root_id: str, ws: Workspace, position: int | None = None,
