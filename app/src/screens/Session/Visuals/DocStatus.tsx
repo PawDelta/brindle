@@ -4,7 +4,10 @@
 import { pill } from "../../../components/ui";
 import { DocReference } from "../../../components/DocReference";
 
-export function DocStatus({ stage, tone, line, byline, reference, brief, briefOpen, onBrief, testid = "plan-status", state, held, presentation }: {
+export function DocStatus({ stage, tone, line, byline, reference, brief, briefOpen, onBrief, testid = "plan-status", state, held, presentation, bare }: {
+  /* No stage pill, where a bar's sentence already says what the plan waits for (the stage stays
+     on the line as data). */
+  bare?: boolean;
   /* "In team review", "Locked for approval", "Needs your approval"… */
   stage: string;
   tone: "sap" | "pass" | "branch";
@@ -21,9 +24,10 @@ export function DocStatus({ stage, tone, line, byline, reference, brief, briefOp
   /* The presentation the stage was chosen for ("closed": planning closed without approval). */
   presentation?: string;
 }) {
+  const id = stage.toLowerCase().replaceAll(" ", "-");
   return (
-    <div className="min-w-0 [overflow-wrap:anywhere] font-sans text-[12.5px] text-ink-2" data-testid={testid} data-state={state} data-held={held} data-presentation={presentation}>
-      <span data-stage={stage.toLowerCase().replaceAll(" ", "-")} className={`${pill} whitespace-nowrap ${tone === "pass" ? "text-pass" : tone === "branch" ? "text-branch" : "text-sap"}`}>{stage}</span>{" "}
+    <div className="min-w-0 [overflow-wrap:anywhere] font-sans text-[12.5px] text-ink-2" data-testid={testid} data-state={state} data-held={held} data-presentation={presentation} data-stage={bare ? id : undefined}>
+      {!bare && <><span data-stage={id} className={`${pill} whitespace-nowrap ${tone === "pass" ? "text-pass" : tone === "branch" ? "text-branch" : "text-sap"}`}>{stage}</span>{" "}</>}
       {line && <><span className="border-r border-line-strong px-2">{line}</span>{" "}</>}
       <span className="text-ink-3">{byline}</span>
       {reference && <>{" "}<DocReference reference={reference} className="ml-1" /></>}
