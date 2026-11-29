@@ -46,7 +46,7 @@ from uuid import uuid4
 
 from brindle import agents, autopilot, bus, gates, git, knowledge, pipeline, session_sync, spawn, status_cache, tasks, workspaces
 from brindle.config import brindle_home, load_repo_config
-from brindle.db import DB, Agent, Workspace
+from brindle.db import DB, Agent, Autopilot, Workspace
 from brindle.service.errors import ServiceError
 
 log = logging.getLogger(__name__)
@@ -1468,12 +1468,19 @@ def diff(db: DB, root: Agent, ws: Workspace) -> dict[str, Any]:
 # -- the PR ------------------------------------------------------------------
 
 
+def goal_pr_title(ap: Autopilot | None) -> str:
+    if ap is None:
+        return ""
+    lines = ((ap.summary or "").strip() or (ap.goal or "").strip()).splitlines()
+    return lines[0].strip() if lines else ""
+
+
 def draft(db: DB, root: Agent, ws: Workspace) -> dict[str, Any]:
     """The PR's title and body, from the goal and its milestones (once the
     goal is reached and cleared, from what the session last announced)."""
     ap = db.get_autopilot(root.id)
     if ap and ap.goal:
-        goal, titles, detail = ap.goal, [m.title for m in db.milestones(root.id)], ap.detail
+        goal, titles, detail = goal_pr_title(ap), [m.title for m in db.milestones(root.id)], ap.detail
     else:
         goal, *titles = (knowledge.last_intent(db, root.id) or "").splitlines() or [""]
         detail = None
