@@ -68,19 +68,18 @@ const writes = (plan: Plan): PlanDocClient => ({
   acceptPlanSuggestion: async () => plan, rejectPlanSuggestion: async () => plan, editPlan: async () => plan, confirmPlan: async () => plan,
 });
 
-it("reads a spine plan as the planning doc: the outline navigates the sections, each decision sits in its section, and Approve waits for every pick", async () => {
+it("reads a spine plan as the planning doc: numbered sections, each decision in its section, and Approve waits for every pick", async () => {
   const plan = spine();
   const verdicts: unknown[] = [];
   const client: PlansClient & PlanDocClient & VisualsClient = { ...visuals, ...writes(plan), plan: async () => plan, decidePlan: async (_id, verdict) => { verdicts.push(verdict); return plan; } };
   render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
-  const outline = await screen.findByTestId("plan-outline");
+  await screen.findByTestId("plan-left");
+  const doc = screen.getByTestId("plan-doc");
 
-  // Numbered spine sections only (Architecture is inside Proposed design), each decision under its section.
-  expect(within(outline).getAllByTestId("outline-section").map((a) => a.dataset.section)).toEqual(["context", "goals", "proposed-design", "alternatives", "risks", "rollout", "open-questions"]);
-  expect(within(outline).queryByTestId("outline-decision")).toBeNull();
+  // Numbered spine sections only (Architecture is inside Proposed design).
+  expect([...doc.querySelectorAll<HTMLElement>("[data-spine]")].map((s) => s.dataset.spine)).toEqual(["context", "goals", "proposed-design", "alternatives", "risks", "rollout", "open-questions"]);
 
   // Inline at its anchored section, a sub-section's inside that sub-section, an unanchored one in Open questions.
-  const doc = screen.getByTestId("plan-doc");
   const inRegion = (name: string) => within(doc).getByRole("region", { name }).querySelectorAll<HTMLElement>("[data-testid=plan-decision]");
   expect([...inRegion("Proposed design")].map((d) => d.dataset.decision)).toEqual(["store", "loud"]);
   expect([...inRegion("Architecture")].map((d) => d.dataset.decision)).toEqual(["loud"]);
@@ -153,7 +152,7 @@ const radios = (card: HTMLElement) => within(card).getAllByRole("radio") as HTML
 
 async function openPlan(client: PlansClient & PlanDocClient & VisualsClient) {
   render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
-  await screen.findByTestId("plan-outline");
+  await screen.findByTestId("plan-left");
   const doc = screen.getByTestId("plan-doc");
   return (id: string) => doc.querySelector<HTMLElement>(`[data-testid=plan-decision][data-decision=${id}]`)!;
 }
@@ -258,7 +257,7 @@ it.each([
     render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
     // Every pick made, Approve still waits on the reviewer's sign-off, and the sheet says who.
     return async () => {
-      expect(within(screen.getByTestId("review-rail")).getByTestId("plan-signoffs")).toBeTruthy();
+      expect(within(screen.getByTestId("plan-left")).getByTestId("plan-signoffs")).toBeTruthy();
       const approve = screen.getByTestId("plan-build") as HTMLButtonElement;
       expect([approve.dataset.gate, approve.disabled]).toEqual(["waiting", true]);
     };
