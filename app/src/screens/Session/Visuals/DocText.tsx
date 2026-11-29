@@ -70,19 +70,24 @@ function leaves(marks: Mark[]): Leaf {
       while (to < text.length && at[to] === at[to - 1] + 1 && !cuts.has(at[to])) to++;
       const o = at[from];
       const here = marks.filter((m) => m.start <= o && o < m.end);
-      // Several threads can be on the same words: the lit one is drawn, and every one is listed.
-      const del = here.find((m) => m.kind === "del" && m.lit) ?? here.find((m) => m.kind === "del");
-      const anchor = here.find((m) => m.kind === "anchor" && m.lit) ?? here.find((m) => m.kind === "anchor");
+      // Several threads can be on the same words, comments and suggestions alike: every one is
+      // listed, and the lit one, of either kind, is the words' thread and wears the highlight.
+      const del = here.find((m) => m.kind === "del");
+      const anchor = here.find((m) => m.kind === "anchor");
+      const lit = here.find((m) => (m.kind === "anchor" || m.kind === "del") && m.lit);
+      const active = lit ?? del ?? anchor;
       const threads = here.flatMap((m) => ((m.kind === "anchor" || m.kind === "del") && m.thread !== undefined ? [m.thread] : []));
       const sel = here.some((m) => m.kind === "sel");
-      const tone = del ? (del.quiet ? "text-fail line-through decoration-1" : "bg-fail-soft text-fail line-through")
+      const glow = lit && `cursor-pointer rounded-[1px] ${lit.quiet ? "border-b" : "border-b-[1.5px]"} border-branch bg-branch-soft`;
+      // Struck words stay struck while lit; the highlight is drawn over them.
+      const tone = del ? (glow ? `text-fail line-through decoration-1 ${glow}` : del.quiet ? "text-fail line-through decoration-1" : "bg-fail-soft text-fail line-through")
         : sel ? "rounded-sm bg-branch/30 text-ink"
-        : anchor?.lit ? `cursor-pointer rounded-[1px] ${anchor.quiet ? "border-b" : "border-b-[1.5px]"} border-branch bg-branch-soft`
+        : glow ? glow
         : anchor?.quiet ? "cursor-pointer rounded-[1px] border-b border-ink-3 bg-[color-mix(in_srgb,var(--ink)_9%,transparent)]"
         : anchor ? "cursor-pointer rounded-[1px] border-b-[1.5px] border-sap bg-sap-soft" : undefined;
       const Tag = del ? "del" : "span";
       insert(o);
-      out.push(<Tag key={`${key}.${from}`} data-o={o} data-thread={(del ?? anchor)?.thread} data-threads={threads.length ? threads.join(" ") : undefined} data-lit={(del ?? anchor)?.lit || undefined} data-sel={sel || undefined} className={tone}>{text.slice(from, to)}</Tag>);
+      out.push(<Tag key={`${key}.${from}`} data-o={o} data-thread={active?.thread} data-threads={threads.length ? threads.join(" ") : undefined} data-lit={lit ? true : undefined} data-sel={sel || undefined} className={tone}>{text.slice(from, to)}</Tag>);
       insert(at[to - 1] + 1);
       from = to;
     }

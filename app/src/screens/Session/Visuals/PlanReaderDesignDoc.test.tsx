@@ -339,14 +339,16 @@ async function openSpine(plan: Plan) {
   return screen.getByTestId("plan-doc");
 }
 
-/* A second comment on exactly the words comment 1 is on. */
+/* A second comment, and a suggestion, on exactly the words comment 1 is on. */
 const sameWords = (): Plan => {
   const plan = spine();
-  return { ...plan, threads: [...plan.threads!, { ...plan.threads![0], id: 5, text: "And Retry-After over 2h?" }] };
+  const first = plan.threads![0];
+  return { ...plan, threads: [...plan.threads!, { ...first, id: 5, text: "And Retry-After over 2h?" },
+    { ...first, id: 6, kind: "suggestion", text: "", before: "outbox", after: "queue" }] };
 };
 
 it("puts every open thread in the page's margin, level with its words, the next one under it where they would overlap", async () => {
-  // Comments 1 and 5 are on the same words, at 300; comment 2's are at 600. Each note is 40 tall.
+  // Comments 1 and 5 and suggestion 6 are on the same words, at 300; comment 2's are at 600. Each note is 40 tall.
   const rects = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
     return new DOMRect(0, this.matches('[data-threads~="1"]') ? 300 : this.matches('[data-threads~="2"]') ? 600 : 0, 50, 20);
   });
@@ -354,25 +356,28 @@ it("puts every open thread in the page's margin, level with its words, the next 
   try {
     await openSpine(sameWords());
     const margin = screen.getByTestId("plan-margin");
-    for (const id of [1, 2, 3, 4, 5]) {
+    for (const id of [1, 2, 3, 4, 5, 6]) {
       expect(within(screen.getByTestId("plan-column")).queryByTestId(`thread-${id}`)).toBeNull();
       expect(within(margin).getByTestId(`thread-${id}`)).toBeTruthy();
     }
     const note = (key: string) => margin.querySelector<HTMLElement>(`[data-note=${key}]`)!;
     expect(note("t5").dataset.anchor).toBe('[data-threads~="5"]');
-    expect([note("t1").style.top, note("t5").style.top, note("t2").style.top]).toEqual(["300px", "356px", "600px"]);
+    expect([note("t1").style.top, note("t5").style.top, note("t6").style.top, note("t2").style.top]).toEqual(["300px", "356px", "412px", "600px"]);
   } finally {
     rects.mockRestore();
     tall.mockRestore();
   }
 });
 
-it("following a thread lights its words and ties its note to them, when another thread is on the same words too", async () => {
+it.each([
+  ["a second comment", 5],
+  ["a suggestion", 6],
+])("following %s on words other threads are on too lights the words as its own and ties its note to them", async (_what, id) => {
   const doc = await openSpine(sameWords());
-  const connector = () => screen.getByTestId("comment-connectors").querySelector('[data-for="t5"]');
+  const connector = () => screen.getByTestId("comment-connectors").querySelector(`[data-for="t${id}"]`);
   expect(connector()).toBeNull();
-  fireEvent.click(screen.getByTestId("thread-5"));
-  expect(doc.querySelector<HTMLElement>('[data-threads~="5"]')?.dataset).toMatchObject({ lit: "true", thread: "5" });
+  fireEvent.click(screen.getByTestId(`thread-${id}`));
+  expect(doc.querySelector<HTMLElement>(`[data-threads~="${id}"]`)?.dataset).toMatchObject({ lit: "true", thread: String(id) });
   expect(connector()).toBeTruthy();
 });
 
