@@ -243,6 +243,25 @@ const commentOn = async (passage: string) => {
 };
 const mentionRows = () => within(screen.getByTestId("mention-list")).getAllByRole("option");
 
+it("doesn't offer brindle in a reviewer's reply, which has no route to a supervisor, nor send it as a question", async () => {
+  const plan = { ...doc(1, "Read this", { threads: [{ id: 1, rev: 1, author: "u-alex", author_name: "Alex Kim", at: 1, text: "A note.",
+    kind: "comment" as const, status: "open" as const, anchor: { kind: "section" as const, section: "summary", state: "current" as const } }] }),
+  me: "u-maya", author: "u-alex", can_comment: true, teammate_names: { "u-alex": "Alex Kim" } };
+  const written: Record<string, unknown>[] = [];
+  const client = { sharedDesign: async () => plan, libraryPeople: async () => ({ people: [] }),
+    writeSharedDesign: async (_id: string, _tail: string, body: Record<string, unknown>) => { written.push(body); return plan; } };
+  render(<SharedDesignReader client={client} docId={plan.id} onBack={() => {}} />);
+  const thread = await screen.findByTestId("thread-1");
+  fireEvent.click(within(thread).getByRole("button", { name: "Reply" }));
+  const reply = within(thread).getByRole<HTMLInputElement>("textbox", { name: "Reply" });
+  fireEvent.change(reply, { target: { value: "@" } });
+  expect(mentionRows().map((row) => row.dataset.key)).toEqual(["u-alex"]);
+  fireEvent.change(reply, { target: { value: "@brindle is this settled?" } });
+  await act(async () => fireEvent.submit(reply.closest("form")!));
+  expect(written).toEqual([expect.objectContaining({ parent: 1, text: "@brindle is this settled?" })]);
+  expect(written[0]).not.toHaveProperty("question");
+});
+
 it.each(["summary", "context"])("asks brindle with @ in a %s comment at once, without turning the question into a change request", async (section) => {
   const passage = "Workers run on your machine.";
   let plan = doc(1, passage, { sections: [{ id: section, title: "Where workers run", markdown: passage }] });
@@ -305,6 +324,12 @@ it("narrows @ to a person on the plan, and a comment naming them stays between p
   };
   render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
   const { box } = await commentOn(passage);
+  // Picked with the caret inside a word, the whole word is replaced and what follows it stays.
+  fireEvent.change(box, { target: { value: "@brindle, thanks" } });
+  box.setSelectionRange(4, 4);
+  fireEvent.keyUp(box);
+  fireEvent.keyDown(box, { key: "Enter" });
+  expect(box.value).toBe("@brindle, thanks");
   fireEvent.change(box, { target: { value: "@" } });
   expect(mentionRows().map((row) => row.dataset.key)).toEqual(["brindle", "u-maya"]);
   fireEvent.change(box, { target: { value: "@sup" } });

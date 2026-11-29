@@ -778,8 +778,9 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     };
   };
   const actions: ThreadActions = {
-    // A reply that says @brindle brings brindle into the thread: a question, sent at once.
-    reply: (thread, text) => write(() => source.reply(plan.rev, thread, text, mentionsBrindle(text))),
+    // A reply that says @brindle brings brindle into the thread: a question, sent at once (the
+    // author's own plan; a reviewer's reply has no route to a supervisor).
+    reply: (thread, text) => write(() => source.reply(plan.rev, thread, text, !teammate && mentionsBrindle(text))),
     resolve: (thread, resolved) => write(() => source.resolve(plan.rev, thread, resolved)),
     accept: (thread) => (client ? write(() => client.acceptPlanSuggestion(plan.id, thread, plan.rev)) : Promise.resolve(false)),
     reject: (thread) => (client ? write(() => client.rejectPlanSuggestion(plan.id, thread)) : Promise.resolve(false)),
@@ -931,8 +932,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const feedback = threads.filter((t) => !t.question);
   const lastProposal = Math.max(0, ...proposals.map((r) => r.rev));
   const unsentThreads = feedback.filter((t) => t.author === "person" && t.status === "open" && !t.sent);
-  // A reply that asked brindle went to it at once: it isn't one of the comments to send.
-  const unsentReplies = feedback.flatMap((t) => t.replies ?? []).filter((r) => r.author === "person" && !r.sent && !mentionsBrindle(r.text));
+  // A reply that asked brindle went to it at once: the engine marks it sent.
+  const unsentReplies = feedback.flatMap((t) => t.replies ?? []).filter((r) => r.author === "person" && !r.sent);
   const edits = revisions.filter((r) => r.author === "person" && r.rev > lastProposal);
   const changedPicks = plan.decisions.filter((d) => (drafted(d) ?? d.confirmed ?? d.mine) !== d.mine);
   const feedbackCount = unsentThreads.length + unsentReplies.length + edits.length + changedPicks.length;
@@ -1113,15 +1114,17 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     : plan.decisions.some(d => !(teammate ? authorPick(d) : drafted(d))) ? "Deciding" : "Waiting for approvals";
   const accessLine = plan.can_edit ? "You can edit" : canComment ? "You can comment" : "You can view";
   const fullAuthorName = teammate?.author ? personName(nameOf(teammate.author)) : "The author";
-  // What a comment box offers after "@": brindle (whose supervisor, in words), then the people on
-  // the plan other than this person. A reply naming brindle reaches it on the author's own plan.
+  // What a comment box offers after "@": brindle, then the people on the plan other than this
+  // person. A reviewer's question goes to their own supervisor (pro/doc_questions.py answers only
+  // the asker's), so that is what the hint says. Replies reach brindle only on the author's own
+  // plan: the Library's reply has no route to a supervisor, so a reviewer's reply box offers people.
   const mentionPeople = [...new Set([...(teammate?.author ? [teammate.author] : []), ...(gate?.reviewers ?? []).flatMap((r) => (r.sub ? [r.sub] : []))])]
     .filter((sub) => sub !== (teammate?.me ?? me))
     .map((sub) => ({ key: sub, name: personName(nameOf(sub)) }))
     .filter((p) => p.name !== "A teammate");
   const mentionScope: MentionScope = {
     people: mentionPeople,
-    hint: teammate ? `${teammate.author ? fullAuthorName : "the author"}’s supervisor` : "your supervisor",
+    hint: "your supervisor",
     repliesReach: !teammate,
   };
   const buildIntent = teammate ? `${fullAuthorName} wants to build this` : "You and your supervisor want to build this";

@@ -127,6 +127,8 @@ def test_a_person_reply_reaches_the_supervisor_in_its_thread(db, session, superv
     with TestClient(build_app(TOKEN), headers=AUTH) as client:
         assert client.post(path, json={"parent": people_thread, "text": asked, "question": True}).status_code == 200
     assert any(asked in prompt and f"#{people_thread}" in prompt for prompt in messages(db)[len(before):])
+    # It went to the supervisor now: the next Send back doesn't hand it over again.
+    assert not any(asked in line for line in plan_docs.pending(db, plans.get(db, pid))[0])
 
 
 @pytest.mark.variant("regression: a revision must publish an event to the open plan reader; failed on base")

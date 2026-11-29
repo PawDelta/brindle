@@ -181,7 +181,7 @@ export function Thread({ thread: t, where, busy, can, limits, actions, onShow, a
       )}
       {canReply && replying && (
         <form className="flex items-center gap-2" onSubmit={(e) => void send(e)}>
-          <MentionBox wrapClass="min-w-0 flex-1" className={`${field} w-full text-[12.5px]`} label="Reply" placeholder="Reply…" autoFocus value={text} onText={(next) => setDraft(next || null)} />
+          <MentionBox reply wrapClass="min-w-0 flex-1" className={`${field} w-full text-[12.5px]`} label="Reply" placeholder="Reply…" autoFocus value={text} onText={(next) => setDraft(next || null)} />
           <button type="submit" className={`${button} text-xs`} disabled={busy || !text.trim()}>Send</button>
         </form>
       )}

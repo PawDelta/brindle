@@ -635,10 +635,12 @@ def supervisor_in_thread(db: DB, plan_id: str, thread_id: int) -> bool:
 
 def _add(db: DB, p: dict, rev: int, kind: str, anchor: dict | None, author: str, text: str,
          attachments: list[dict], parent: int | None = None, after: str | None = None, question: bool = False,
-         origin: str | None = None) -> int:
+         origin: str | None = None, sent: bool = False) -> int:
     with db.tx() as c:
         tid = file_thread(c, p["id"], rev, kind, anchor, author, text, attachments, parent=parent, after=after,
                           question=question, origin=origin)
+        if sent:    # it goes to the supervisor now, not with the next verdict (pending)
+            c.execute("UPDATE plan_threads SET sent_rev=? WHERE id=?", (rev, tid))
         if not question and parent is None:
             from brindle import plans
 
@@ -673,12 +675,13 @@ def comment(db: DB, plan_id: str, rev: Any = None, anchor: Any = None, text: Any
     visuals._refuse_secrets([("your comment", text)])
     if parent is not None:
         # A reply that asks (it says @brindle) stays a reply: the route passes it on to the
-        # supervisor, which is in the thread from then on (supervisor_in_thread once it answers).
+        # supervisor at once, which is in the thread from then on (supervisor_in_thread once it
+        # answers). It is marked sent, so the next Send back doesn't hand it over again.
         thread = _thread(db, p, parent)
         if thread["parent_id"] is not None:
             raise ServiceError("invalid", "reply to the thread, not to a reply", 400)
         return _add(db, p, p["rev"], "reply", None, author, text, _attachments(db, p, attachments),
-                    parent=thread["id"], origin=origin)
+                    parent=thread["id"], origin=origin, sent=question)
     _on_screen(p, rev)
     replica = draft(db, p)
     where = _with_cursor(replica, _anchor(p, current(db, p, replica), anchor))

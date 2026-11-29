@@ -87,8 +87,10 @@ function caretAt(el: HTMLInputElement | HTMLTextAreaElement, index: number) {
 }
 
 /* A comment or reply box that offers mentions. */
-export function MentionBox({ multiline = false, value, onText, className, wrapClass = "", label, placeholder, autoFocus }: {
+export function MentionBox({ multiline = false, reply = false, value, onText, className, wrapClass = "", label, placeholder, autoFocus }: {
   multiline?: boolean;
+  /* A reply box: brindle is offered only where a reply reaches it. */
+  reply?: boolean;
   value: string;
   onText(text: string): void;
   className: string;
@@ -97,7 +99,8 @@ export function MentionBox({ multiline = false, value, onText, className, wrapCl
   placeholder?: string;
   autoFocus?: boolean;
 }) {
-  const { people, hint } = useContext(Mentions);
+  const { people, hint, repliesReach } = useContext(Mentions);
+  const offersBrindle = !reply || repliesReach;
   const box = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
   // The "@" being typed: where it is, and the words after it so far.
   const [token, setToken] = useState<{ start: number; query: string } | null>(null);
@@ -119,7 +122,7 @@ export function MentionBox({ multiline = false, value, onText, className, wrapCl
 
   const q = token?.query.toLowerCase() ?? "";
   const rows: Row[] = token ? [
-    ...("brindle".startsWith(q) || "supervisor".startsWith(q) ? [{ key: "brindle", name: "brindle", hint }] : []),
+    ...(offersBrindle && ("brindle".startsWith(q) || "supervisor".startsWith(q)) ? [{ key: "brindle", name: "brindle", hint }] : []),
     ...people.filter((p) => !q || p.name.toLowerCase().startsWith(q) || p.name.toLowerCase().split(/[\s._-]+/).some((w) => w.startsWith(q))),
   ] : [];
   const open = rows.length > 0;
@@ -136,9 +139,10 @@ export function MentionBox({ multiline = false, value, onText, className, wrapCl
 
   const pick = (row: Row) => {
     if (!token) return;
-    const end = token.start + 1 + token.query.length;
-    const word = `@${row.key === "brindle" ? "brindle" : row.name} `;
-    const rest = value.slice(end).replace(/^ /, "");
+    // The whole word is replaced, the part after the caret too ("@bri|ndle"); what follows it
+    // (a comma, the rest of the sentence) stays, and a space is added only at the end of the text.
+    const rest = value.slice(token.start + 1 + token.query.length).replace(/^[\w-]+/, "");
+    const word = `@${row.key === "brindle" ? "brindle" : row.name}${rest ? "" : " "}`;
     caret.current = token.start + word.length;
     setToken(null);
     onText(value.slice(0, token.start) + word + rest);
