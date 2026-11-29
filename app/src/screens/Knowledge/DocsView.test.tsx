@@ -68,8 +68,11 @@ describe("docs view", () => {
       listed("d2", "Hosting", "Design", "root2", { created_by: "supervisor" }),
     ];
     const record = {
-      revisions: [{ rev: 2, author: "person", source: "edit", changed: ["s1"], at: 1760000000 }],
-      threads: [{ id: 1, author: "person", text: "Reconnect credentials first.", replies: [{ text: "Keep the token encrypted." }] }],
+      revisions: [
+        { rev: 2, author: "person", source: "edit", changed: ["s1"], at: 1760000000 },
+        { rev: 1, author: "supervisor", source: "proposal", changed: [], at: 1759999999 },
+      ],
+      threads: [{ id: 1, author: "supervisor", text: "Reconnect credentials first.", replies: [{ text: "Keep the token encrypted." }] }],
       decisions: [{ id: "storage", title: "Journal format", options: [{ id: "a", label: "Transactional database" }] }],
       verdict: { approved: true, picks: { storage: "a" } },
     };
@@ -147,9 +150,11 @@ describe("docs view", () => {
     fireEvent.click(within(screen.getByTestId("docs").querySelector<HTMLElement>('li[data-doc="d1"]')!).getByRole("button"));
     await screen.findByTestId("doc-body");
     const recordElement = screen.getByRole("complementary", { name: "Plan record" });
-    expect(recordElement.querySelector("[data-revision='2']")).toBeTruthy();
+    expect(recordElement.querySelector("[data-revision='1'] [data-author='brindle'] [data-avatar='brindle']")).toBeTruthy();
+    expect(recordElement.querySelector("[data-revision='2']")!.querySelector("[data-author='brindle']")).toBeNull();
     expect(recordElement.querySelector("[data-decision='storage']")).toBeTruthy();
-    expect(within(recordElement).getByRole("region", { name: "Comments" })).toBeTruthy();
+    const comments = within(recordElement).getByRole("region", { name: "Comments" });
+    expect(comments.querySelector("[data-author='brindle'] [data-avatar='brindle']")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "← Library" }));
     fireEvent.change(screen.getByRole("searchbox"), { target: { value: "old" } });
     await waitFor(() => expect(finishOld).toBeTruthy());

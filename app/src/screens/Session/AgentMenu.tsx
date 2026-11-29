@@ -418,8 +418,7 @@ function HandoverForm({ client, root, busy, setBusy, onCancel, onDone }: {
       <input className={`${field} text-xs`} aria-label="Branch or worktree" value={to} disabled={busy} onChange={(e) => setTo(e.target.value)} placeholder="Branch or worktree path" />
       <textarea className={`${field} min-h-12 text-xs`} aria-label="Handoff note" value={note} disabled={busy} onChange={(e) => setNote(e.target.value)} placeholder="Handoff note: rules, branch state, loose ends (optional)" />
       <span className="text-xs text-ink-2" data-testid="handover-consequence">
-        <span className="mr-1 inline-flex align-middle"><BrindleAvatar small /></span>brindle starts a new session on {to.trim() || "that checkout"} with this session's goal, milestones, workers and queued tasks, and the note as its first
-        message. {root} is paused.
+        <span className="mr-1 inline-flex align-middle"><BrindleAvatar small /></span>brindle takes over on {to.trim() || "that checkout"} with this session's goal, milestones, workers and queued tasks. The handoff includes your note. {root} is paused.
       </span>
       {error && <span className="text-xs text-sap">{error.text}</span>}
       <div className="flex items-center gap-1">
