@@ -39,22 +39,62 @@ def test_declared_and_background_waits_complete_independently(db, tmp_path, monk
     assert db.get_wait_metrics(worker.id).wait_spells == 2
 
 
-def test_permission_prompt_routes_during_background_wait(db, tmp_path, monkeypatch):
+@pytest.mark.parametrize("channel", [
+    "hook",
+    None,
+    pytest.param("prompt", marks=pytest.mark.variant("A hook handback uses the prompt channel instead of NULL")),
+])
+def test_permission_prompt_routes_during_background_wait(db, tmp_path, monkeypatch, channel):
     now = time.time()
     _, boss, worker = _setup_workspace(db, tmp_path, now)
     db.set_background_wait(worker.id, "tests")
     db.set_status(worker.id, "waiting")
     request = permissions.Request("claude", "bash", "Bash", command="make")
-    db.add_permission_request(worker.id, "call", json.dumps(request.to_dict()), "Ask first", channel="hook")
+    db.add_permission_request(worker.id, "call", json.dumps(request.to_dict()), "Ask first", channel=channel)
     monkeypatch.setattr(agents, "is_alive", lambda *a, **k: True)
     monkeypatch.setattr(agents, "pane_owners", lambda *a, **k: {"%1": worker.id})
-    monkeypatch.setattr(cull.tmux, "capture", lambda *a, **k: "")
+    screen = ["" if channel == "hook" else "Bash command\nmake\nDo you want to proceed?"]
+    monkeypatch.setattr(cull.tmux, "capture", lambda *a, **k: screen[0])
     sent = []
     monkeypatch.setattr(agents, "send_message", lambda db, to, body, **kw: sent.append((to, body)))
     cull.note_stuck(db, now, {"%0": True, "%1": True})
     [(recipient, body)] = sent
     assert recipient == boss.id and "make" in body
     assert agents.agent_state(db, db.get_agent(worker.id)) == "blocked"
+    assert "waiting_on" not in view.agent_entry(db, db.get_agent(worker.id), now=now, alive=True, read_screen=False)
+    if channel != "hook":
+        screen[0] = ""
+        assert agents.agent_state(db, db.get_agent(worker.id)) == "waiting"
+        db.update_permission_request(worker.id, "call", channel="answered", answer="allow")
+        screen[0] = "Bash command\nmake\nDo you want to proceed?"
+        assert agents.agent_state(db, db.get_agent(worker.id)) == "waiting"
+
+
+def test_stop_delivers_supervisor_message_before_yielding_for_wait(db, tmp_path, monkeypatch):
+    from brindle import wake
+
+    _, boss, worker = _setup_workspace(db, tmp_path, time.time())
+    monkeypatch.setattr(wake, "enabled", lambda a: False)
+    monkeypatch.setattr(agents, "snapshot_turn", lambda *a, **k: None)
+    monkeypatch.setattr(tasks, "warn_predicted_conflicts", lambda *a, **k: None)
+    message = "Change direction and inspect the test failures."
+    db.enqueue(worker.id, message, boss.id)
+    payload = {"background_tasks": [{"type": "shell"}]}
+
+    decision = agents.handle_hook(db, worker.id, "stop", payload)
+
+    assert decision == {"decision": "block", "reason": message}
+    assert db.pending_count(worker.id) == 0
+    assert db.get_agent(worker.id).status == "processing"
+    assert db.get_agent_wait(worker.id).kind == "background"
+
+
+def test_wait_on_keeps_large_finite_deadline(db, tmp_path):
+    _, _, worker = _setup_workspace(db, tmp_path, time.time())
+    autopilot.wait_on(db, worker.id, until=1e20)
+    assert db.get_agent_wait(worker.id).until == 1e20
+    assert autopilot.usage_sweep(db) == []
+    assert db.pending_count(worker.id) == 0
 
 
 def test_sweep_skips_long_command_and_silence_during_active_wait(db, tmp_path, monkeypatch):

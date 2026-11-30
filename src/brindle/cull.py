@@ -648,9 +648,9 @@ def note_stuck(db: DB, now: float, panes: dict[str, bool]) -> list[str]:
     for a in db.list_agents():
         if (a.mode not in agents.REPORTING_MODES or not a.parent_id or a.result is not None
                 or a.dismissed_at is not None or a.status != "waiting"
-                or agents.agent_state(db, a, now=now) == "waiting"
                 or not agents.runs_process(a) or not agents.same_server(a, panes)
-                or not agents.is_alive(a, panes) or not agents.owns_pane(db, a, owners)):
+                or not agents.is_alive(a, panes) or not agents.owns_pane(db, a, owners)
+                or agents.agent_state(db, a, now=now) == "waiting"):
             continue
         if permission_routing.waits_on_supervisor(db, a):
             continue    # it has the whole request and may answer: "only the user can" would be wrong
@@ -1224,9 +1224,9 @@ def note_long_commands(db: DB, now: float, panes: dict[str, bool]) -> list[str]:
     for a in db.list_agents():
         if (a.mode not in agents.REPORTING_MODES or not a.parent_id or a.dismissed_at is not None
                 or a.status not in ("processing", "waiting") or not agents.runs_process(a)
-                or agents.agent_state(db, a, now=now) == "waiting"
                 or not agents.same_server(a, panes)
-                or not agents.is_alive(a, panes) or not agents.owns_pane(db, a, owners)):
+                or not agents.is_alive(a, panes) or not agents.owns_pane(db, a, owners)
+                or agents.agent_state(db, a, now=now) == "waiting"):
             continue
         # 'waiting' also lingers after a prompt was answered in the terminal,
         # until the command finishes; only a held request is a real wait.
@@ -1288,9 +1288,9 @@ def note_silent(db: DB, now: float, panes: dict[str, bool]) -> list[str]:
         if (a.mode not in agents.REPORTING_MODES or not a.parent_id or a.result is not None
                 or a.dismissed_at is not None
                 or a.status not in ("unknown", "starting", "processing")
-                or agents.agent_state(db, a, now=now) == "waiting"
                 or not agents.runs_process(a) or not agents.same_server(a, panes)
-                or not agents.is_alive(a, panes) or not agents.owns_pane(db, a, owners)):
+                or not agents.is_alive(a, panes) or not agents.owns_pane(db, a, owners)
+                or agents.agent_state(db, a, now=now) == "waiting"):
             continue
         activity = tmux.window_activity(a.tmux_window, server=agents.server_of(a))
         if a.status == "processing" and (activity is None or a.headless):

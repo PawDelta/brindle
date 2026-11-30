@@ -4333,8 +4333,12 @@ class DB:
             parts.append(f"pid {pid}")
         if path:
             parts.append(f"file {path}")
-        if until:
-            parts.append(f"until {time.strftime('%H:%M UTC', time.gmtime(until))}")
+        if until is not None:
+            try:
+                deadline = time.strftime("%H:%M UTC", time.gmtime(until))
+            except (OverflowError, OSError, ValueError):
+                deadline = f"{until:g} Unix time"
+            parts.append(f"until {deadline}")
         desc = clean_note or ", ".join(parts) or "outside job"
         ext_json = raw_json or json.dumps({"pid": pid, "until": until, "path": path or None, "note": clean_note})
         with self.tx() as c:

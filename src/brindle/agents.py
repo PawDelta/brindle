@@ -6915,19 +6915,10 @@ def _stop_decision(db: DB, agent: Agent, payload: dict, via_inbox: bool = False,
             cleared = db.clear_agent_wait(agent.id, kind="background")
             if cleared is not None:
                 db.update_agent(agent.id, status_since=time.time())
-    if agent_state(db, agent) == "waiting":
-        if has_bg_key and running_bg:
-            db.set_status(agent.id, "waiting")
-            db.update_agent(agent.id, stop_blocked=0)
-            return None
-        if agent.mode != "interactive":
-            from brindle import autopilot as pilot
+    if agent.mode != "interactive" and not running_bg and agent_state(db, agent) == "waiting":
+        from brindle import autopilot as pilot
 
-            pilot.wait_ended(db, agent)
-            if agent_state(db, agent) == "waiting":
-                db.set_status(agent.id, "waiting")
-                db.update_agent(agent.id, stop_blocked=0)
-                return None
+        pilot.wait_ended(db, agent)
     if agent.mode == "interactive":
         # Every supervisor turn ends here: start any queued task a cut-off or
         # manual merge left waiting (its "Started" note is delivered below).
@@ -6948,6 +6939,11 @@ def _stop_decision(db: DB, agent: Agent, payload: dict, via_inbox: bool = False,
     if msg:
         db.set_status(agent.id, "processing")
         return {"decision": "block", "reason": msg.body}
+    if (agent.mode != "interactive" or running_bg) and agent_state(db, agent) == "waiting":
+        # If this Stop was already blocked once, leave its mail for pane delivery.
+        db.set_status(agent.id, "idle" if db.pending_count(agent.id) else "waiting")
+        db.update_agent(agent.id, stop_blocked=0)
+        return None
     if (agent.mode == "interactive" and db.unread_count(agent.id)
             and not payload.get("stop_hook_active")):
         # Stopping with mail unread, even moments after its notice went out:
@@ -7778,6 +7774,16 @@ def agent_state(db: DB, agent: Agent, now: float | None = None, *, read_pane: bo
     if agent.plan_state == "proposed" or db.hook_permission_request(agent.id) is not None:
         return "blocked"
     if waiting_state_enabled(db, agent) and db.get_agent_wait(agent.id) is not None:
+        # A terminal handback leaves a pairing row for PostToolUse even if the
+        # person cancels the menu. Require a live permission prompt in the pane.
+        if (agent.tmux_window and not agent.headless and any(
+                row["answer"] is None and row["channel"] in (None, "prompt")
+                for row in db.permission_requests_of(agent.id))):
+            from brindle import worker_prompts
+
+            prompt = worker_prompts.current(db, agent)
+            if prompt is not None and prompt.kind == "permission":
+                return "blocked"
         return "waiting"
     if agent.status == "waiting":
         return "blocked"
