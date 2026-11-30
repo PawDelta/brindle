@@ -60,13 +60,21 @@ _CALLER_UNCHECKED = "the caller can't be checked"
 def _hold_route(path: str) -> bool:
     """A route an agent's own child may call, on the Unix socket alone: the permission
     holds, git's credential helper asking for brindle's GitHub sign-in
-    (brindle.github_connect), which git in an agent's pane uses like any other, and an
-    agent's pane asking for its own launch settings (brindle.daemon.launch_env)."""
+    (brindle.github_connect), which git in an agent's pane uses like any other,
+    an agent's pane asking for its own launch settings (brindle.daemon.launch_env),
+    and the daemon-owned job reservation/receipt/status routes (brindle.daemon.routes_jobs)."""
     from brindle.daemon.holds import PREFIX
+    from brindle.daemon.routes_jobs import PREFIX as JOBS_PREFIX
     from brindle.github_connect import CREDENTIAL_PATH
     from brindle.login_shell_env import FETCH_PATH
 
-    return path == PREFIX or path.startswith(PREFIX + "/") or path in (CREDENTIAL_PATH, FETCH_PATH)
+    return (
+        path == PREFIX
+        or path.startswith(PREFIX + "/")
+        or path == JOBS_PREFIX
+        or (path.startswith(JOBS_PREFIX + "/") and not path.endswith("/kill"))
+        or path in (CREDENTIAL_PATH, FETCH_PATH)
+    )
 
 
 def new_token() -> str:

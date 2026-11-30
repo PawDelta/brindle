@@ -4728,6 +4728,83 @@ class DB:
         ).fetchone()
         return str(row["id"]) if row is not None else None
 
+    def register_job_wait(self, agent_id: str, job_id: str, now: float | None = None):
+        """Read the job and elect to wait under the same write transaction."""
+        now = time.time() if now is None else now
+        with self.tx() as c:
+            owned_id = self._resolve_valid_job_link_tx(c, agent_id, job_id)
+            if owned_id is None:
+                raise ValueError(f"No job {job_id!r} owned by agent {agent_id!r}")
+            job = self.get_job(owned_id)
+            if job.is_terminal:
+                return job, None
+            existing = self.get_agent_wait(agent_id)
+            if existing is not None:
+                if existing.kind == "job" and existing.job_id == job.id:
+                    return job, existing
+                raise ValueError(f"Agent {agent_id!r} already has an active {existing.kind} wait")
+            description = job.command_display.strip()[:500] or f"job {job.id}"
+            row = c.execute(
+                "INSERT INTO agent_waits "
+                "(agent_id, kind, job_id, description, since, last_progress_at, last_output_at) "
+                "VALUES (?, 'job', ?, ?, ?, ?, ?) RETURNING *",
+                (agent_id, job.id, description, now, now, now),
+            ).fetchone()
+            return job, self._row_to_agent_wait(row)
+
+    def finish_job_wait(self, job_id: str, message_head: str, now: float | None = None) -> bool:
+        """Clear the matching terminal job wait and durably queue its wake-up."""
+        now = time.time() if now is None else now
+        with self.tx() as c:
+            job = self.get_job(job_id)
+            if job is None or not job.is_terminal:
+                return False
+            agent_id = job.owner_agent_id
+            row = c.execute(
+                "DELETE FROM agent_waits WHERE agent_id=? AND kind='job' AND job_id=? "
+                "RETURNING since, description",
+                (agent_id, job.id),
+            ).fetchone()
+            if row is None:
+                return False
+            self._record_wait_spell_tx(c, agent_id, now - row["since"], now)
+            self._restore_declared_wait_tx(c, agent_id)
+            moved = c.execute(
+                "UPDATE agents SET status='idle', status_since=? WHERE id=? AND status='waiting' "
+                "AND NOT EXISTS (SELECT 1 FROM agent_waits WHERE agent_id=agents.id) "
+                "AND NOT EXISTS (SELECT 1 FROM permission_requests WHERE agent_id=agents.id "
+                "AND channel IN ('hook', 'supervisor'))",
+                (now, agent_id),
+            ).rowcount
+            outcome = job.lifecycle
+            if job.exit_code is not None:
+                outcome += f", exit code {job.exit_code}"
+            message = f"{message_head}: {row['description']} ({outcome}). Continue with the next step."
+            c.execute("INSERT INTO inbox (agent_id, sender_id, body, created_at) VALUES (?,NULL,?,?)",
+                      (agent_id, mask(message), now))
+        if moved:
+            bus.publish_agent(self, "agent.status", agent_id, status="idle")
+        return True
+
+    def stop_for_agent_wait(self, agent_id: str, *, allow_legacy: bool) -> bool:
+        """Set Stop's status using the current wait and inbox in one transaction."""
+        with self.tx() as c:
+            row = c.execute("SELECT status FROM agents WHERE id=?", (agent_id,)).fetchone()
+            if row is None:
+                return False
+            wait = self.get_agent_wait(agent_id)
+            if wait is not None and wait.kind != "job" and not allow_legacy:
+                return False
+            pending = self.pending_count(agent_id)
+            if wait is None and not pending:
+                return False
+            status = "idle" if pending else "waiting"
+            c.execute(f"UPDATE agents SET {self._STAMP}, status=?, stop_blocked=0 WHERE id=?",
+                      (status, time.time(), status, agent_id))
+        if row["status"] != status:
+            bus.publish_agent(self, "agent.status", agent_id, status=status)
+        return True
+
     def set_background_wait(
         self,
         agent_id: str,
@@ -4819,7 +4896,7 @@ class DB:
             ).fetchone()
             if (
                 (ap is not None and ap["external_wait"] is not None)
-                or (existing is not None and existing["kind"] == "declared")
+                or (existing is not None and existing["kind"] in ("declared", "job"))
                 or existing_mark is not None
             ):
                 return False
@@ -5050,7 +5127,7 @@ class DB:
         """Record a finished background command or owned job run in ``background_command_runs``."""
         now = time.time() if finished_at is None else float(finished_at)
         key = norm_command if norm_command is not None else normalize_background_command(command)
-        if not key:
+        if not key or (norm_command is None and key.startswith("job:")):
             return
         gap = max(0.0, float(max_progress_gap_seconds)) if max_progress_gap_seconds is not None else None
         with self.tx() as c:
@@ -5073,6 +5150,29 @@ class DB:
         ).fetchall()
         return [float(r["duration_seconds"]) for r in rows]
 
+    def record_owned_command_run(self, job, duration: float, gap: float, *, before: float) -> bool:
+        """Record a successful job once, even when completion is seen again after restart."""
+        with self.tx() as c:
+            # Keep the completion marker on the job so distinct runs with
+            # identical timing still yield separate samples.
+            claimed = c.execute(
+                "UPDATE jobs SET parser_state=json_set(COALESCE(parser_state, '{}'), '$.history_recorded', 1) "
+                "WHERE id=? AND source='owned' AND lifecycle='succeeded' AND exit_code=0 "
+                "AND term_signal IS NULL AND log_truncated=0 AND started_at=? AND finished_at=? "
+                "AND parser_state IS ? AND COALESCE(json_extract(parser_state, '$.history_recorded'), 0)=0",
+                (job.id, job.started_at, job.finished_at, job.parser_state),
+            )
+            if not claimed.rowcount:
+                return False
+            c.execute(
+                "INSERT INTO background_command_runs "
+                "(repo_root, norm_command, raw_command, duration_seconds, finished_at, max_progress_gap_seconds) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (job.repo_root, job.command_key, mask(job.command_display)[:500], duration, job.finished_at, gap),
+            )
+            self._prune_owned_command_runs(c, before, job.repo_root)
+        return True
+
     def list_owned_command_runs(
         self,
         repo_root: str,
@@ -5087,13 +5187,15 @@ class DB:
         if since is None:
             rows = self.conn.execute(
                 "SELECT * FROM background_command_runs "
-                "WHERE repo_root=? AND norm_command=? ORDER BY finished_at DESC, id DESC LIMIT ?",
+                "WHERE repo_root=? AND norm_command=? AND max_progress_gap_seconds IS NOT NULL "
+                "ORDER BY finished_at DESC, id DESC LIMIT ?",
                 (repo_root, command_key, limit),
             ).fetchall()
         else:
             rows = self.conn.execute(
                 "SELECT * FROM background_command_runs "
-                "WHERE repo_root=? AND norm_command=? AND finished_at>=? "
+                "WHERE repo_root=? AND norm_command=? AND max_progress_gap_seconds IS NOT NULL "
+                "AND finished_at>=? "
                 "ORDER BY finished_at DESC, id DESC LIMIT ?",
                 (repo_root, command_key, float(since), limit),
             ).fetchall()
@@ -5102,17 +5204,15 @@ class DB:
     def prune_owned_command_runs(self, before: float, *, repo_root: str | None = None) -> int:
         """Delete versioned owned-job history samples older than ``before``."""
         with self.tx() as c:
-            if repo_root is None:
-                cur = c.execute(
-                    "DELETE FROM background_command_runs WHERE norm_command LIKE ? AND finished_at<?",
-                    (f"{OWNED_JOB_KEY_PREFIX}%", float(before)),
-                )
-            else:
-                cur = c.execute(
-                    "DELETE FROM background_command_runs WHERE repo_root=? AND norm_command LIKE ? AND finished_at<?",
-                    (repo_root, f"{OWNED_JOB_KEY_PREFIX}%", float(before)),
-                )
-            return cur.rowcount
+            return self._prune_owned_command_runs(c, before, repo_root)
+
+    @staticmethod
+    def _prune_owned_command_runs(c: sqlite3.Connection, before: float, repo_root: str | None) -> int:
+        sql = "DELETE FROM background_command_runs WHERE norm_command GLOB ? AND finished_at<?"
+        params = (f"{OWNED_JOB_KEY_PREFIX}*", before)
+        if repo_root is not None:
+            return c.execute(sql + " AND repo_root=?", (*params, repo_root)).rowcount
+        return c.execute(sql, params).rowcount
 
     # -- jobs & job incidents (brindle.jobs) ----------------------------------
 
@@ -5216,6 +5316,75 @@ class DB:
                 (job_id, job_id),
             )
             return cur.rowcount == 1
+
+    def reserve_or_get_job(self, job):
+        """Atomically insert ``job`` or return the existing row for ``(owner_agent_id, request_key)``."""
+        from brindle.jobs import Job
+
+        cols = [f.name for f in fields(Job)]
+        placeholders = ", ".join("?" for _ in cols)
+        values = [getattr(job, col) for col in cols]
+        with self.tx() as c:
+            existing = c.execute(
+                "SELECT * FROM jobs WHERE owner_agent_id=? AND request_key=?",
+                (job.owner_agent_id, job.request_key),
+            ).fetchone()
+            if existing is not None:
+                return _load(Job, existing), False
+            c.execute(f"INSERT INTO jobs ({', '.join(cols)}) VALUES ({placeholders})", values)
+            row = c.execute("SELECT * FROM jobs WHERE id=?", (job.id,)).fetchone()
+        return _load(Job, row), True
+
+    def acknowledge_job_receipt_row(self, job_id: str, now: float):
+        """Atomically mark a reserved job's receipt acknowledged."""
+        from brindle.jobs import Job
+
+        with self.tx() as c:
+            cur = c.execute(
+                "UPDATE jobs SET receipt_state='acknowledged', receipt_acked_at=? "
+                "WHERE id=? AND lifecycle='reserved' AND receipt_state='reserved'",
+                (float(now), job_id),
+            )
+            row = c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        return (_load(Job, row) if row else None), (cur.rowcount == 1)
+
+    def abandon_job_reservation_row(self, job_id: str, reason: str, now: float):
+        """Atomically abandon an unacknowledged pending job reservation."""
+        from brindle.jobs import Job
+
+        with self.tx() as c:
+            cur = c.execute(
+                "UPDATE jobs SET lifecycle='abandoned', receipt_state='abandoned', finished_at=?, failure_reason=? "
+                "WHERE id=? AND lifecycle='reserved' AND receipt_state='reserved'",
+                (float(now), reason, job_id),
+            )
+            row = c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        return (_load(Job, row) if row else None), (cur.rowcount == 1)
+
+    def list_expired_job_reservations(self, now: float) -> list:
+        """List unacknowledged reserved jobs whose ``reservation_expires_at`` is at or before ``now``."""
+        from brindle.jobs import Job
+
+        rows = self.conn.execute(
+            "SELECT * FROM jobs WHERE lifecycle='reserved' AND receipt_state='reserved' "
+            "AND reservation_expires_at IS NOT NULL AND reservation_expires_at<=? "
+            "ORDER BY created_at ASC, id ASC",
+            (float(now),),
+        ).fetchall()
+        return [_load(Job, r) for r in rows]
+
+    def claim_job_launch(self, job_id: str):
+        """Atomically transition an acknowledged reserved job to ``starting`` so it launches at most once."""
+        from brindle.jobs import Job
+
+        with self.tx() as c:
+            cur = c.execute(
+                "UPDATE jobs SET lifecycle='starting' "
+                "WHERE id=? AND lifecycle='reserved' AND receipt_state='acknowledged'",
+                (job_id,),
+            )
+            row = c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        return (_load(Job, row) if row else None), (cur.rowcount == 1)
 
     def add_job_incident(self, incident):
         """Insert a ``JobIncident`` row and return the persisted instance with its assigned id."""
