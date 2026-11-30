@@ -5317,6 +5317,75 @@ class DB:
             )
             return cur.rowcount == 1
 
+    def reserve_or_get_job(self, job):
+        """Atomically insert ``job`` or return the existing row for ``(owner_agent_id, request_key)``."""
+        from brindle.jobs import Job
+
+        cols = [f.name for f in fields(Job)]
+        placeholders = ", ".join("?" for _ in cols)
+        values = [getattr(job, col) for col in cols]
+        with self.tx() as c:
+            existing = c.execute(
+                "SELECT * FROM jobs WHERE owner_agent_id=? AND request_key=?",
+                (job.owner_agent_id, job.request_key),
+            ).fetchone()
+            if existing is not None:
+                return _load(Job, existing), False
+            c.execute(f"INSERT INTO jobs ({', '.join(cols)}) VALUES ({placeholders})", values)
+            row = c.execute("SELECT * FROM jobs WHERE id=?", (job.id,)).fetchone()
+        return _load(Job, row), True
+
+    def acknowledge_job_receipt_row(self, job_id: str, now: float):
+        """Atomically mark a reserved job's receipt acknowledged."""
+        from brindle.jobs import Job
+
+        with self.tx() as c:
+            cur = c.execute(
+                "UPDATE jobs SET receipt_state='acknowledged', receipt_acked_at=? "
+                "WHERE id=? AND lifecycle='reserved' AND receipt_state='reserved'",
+                (float(now), job_id),
+            )
+            row = c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        return (_load(Job, row) if row else None), (cur.rowcount == 1)
+
+    def abandon_job_reservation_row(self, job_id: str, reason: str, now: float):
+        """Atomically abandon an unacknowledged pending job reservation."""
+        from brindle.jobs import Job
+
+        with self.tx() as c:
+            cur = c.execute(
+                "UPDATE jobs SET lifecycle='abandoned', receipt_state='abandoned', finished_at=?, failure_reason=? "
+                "WHERE id=? AND lifecycle='reserved' AND receipt_state='reserved'",
+                (float(now), reason, job_id),
+            )
+            row = c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        return (_load(Job, row) if row else None), (cur.rowcount == 1)
+
+    def list_expired_job_reservations(self, now: float) -> list:
+        """List unacknowledged reserved jobs whose ``reservation_expires_at`` is at or before ``now``."""
+        from brindle.jobs import Job
+
+        rows = self.conn.execute(
+            "SELECT * FROM jobs WHERE lifecycle='reserved' AND receipt_state='reserved' "
+            "AND reservation_expires_at IS NOT NULL AND reservation_expires_at<=? "
+            "ORDER BY created_at ASC, id ASC",
+            (float(now),),
+        ).fetchall()
+        return [_load(Job, r) for r in rows]
+
+    def claim_job_launch(self, job_id: str):
+        """Atomically transition an acknowledged reserved job to ``starting`` so it launches at most once."""
+        from brindle.jobs import Job
+
+        with self.tx() as c:
+            cur = c.execute(
+                "UPDATE jobs SET lifecycle='starting' "
+                "WHERE id=? AND lifecycle='reserved' AND receipt_state='acknowledged'",
+                (job_id,),
+            )
+            row = c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        return (_load(Job, row) if row else None), (cur.rowcount == 1)
+
     def add_job_incident(self, incident):
         """Insert a ``JobIncident`` row and return the persisted instance with its assigned id."""
         from brindle.jobs import JobIncident
