@@ -4728,6 +4728,83 @@ class DB:
         ).fetchone()
         return str(row["id"]) if row is not None else None
 
+    def register_job_wait(self, agent_id: str, job_id: str, now: float | None = None):
+        """Read the job and elect to wait under the same write transaction."""
+        now = time.time() if now is None else now
+        with self.tx() as c:
+            owned_id = self._resolve_valid_job_link_tx(c, agent_id, job_id)
+            if owned_id is None:
+                raise ValueError(f"No job {job_id!r} owned by agent {agent_id!r}")
+            job = self.get_job(owned_id)
+            if job.is_terminal:
+                return job, None
+            existing = self.get_agent_wait(agent_id)
+            if existing is not None:
+                if existing.kind == "job" and existing.job_id == job.id:
+                    return job, existing
+                raise ValueError(f"Agent {agent_id!r} already has an active {existing.kind} wait")
+            description = job.command_display.strip()[:500] or f"job {job.id}"
+            row = c.execute(
+                "INSERT INTO agent_waits "
+                "(agent_id, kind, job_id, description, since, last_progress_at, last_output_at) "
+                "VALUES (?, 'job', ?, ?, ?, ?, ?) RETURNING *",
+                (agent_id, job.id, description, now, now, now),
+            ).fetchone()
+            return job, self._row_to_agent_wait(row)
+
+    def finish_job_wait(self, job_id: str, message_head: str, now: float | None = None) -> bool:
+        """Clear the matching terminal job wait and durably queue its wake-up."""
+        now = time.time() if now is None else now
+        with self.tx() as c:
+            job = self.get_job(job_id)
+            if job is None or not job.is_terminal:
+                return False
+            agent_id = job.owner_agent_id
+            row = c.execute(
+                "DELETE FROM agent_waits WHERE agent_id=? AND kind='job' AND job_id=? "
+                "RETURNING since, description",
+                (agent_id, job.id),
+            ).fetchone()
+            if row is None:
+                return False
+            self._record_wait_spell_tx(c, agent_id, now - row["since"], now)
+            self._restore_declared_wait_tx(c, agent_id)
+            moved = c.execute(
+                "UPDATE agents SET status='idle', status_since=? WHERE id=? AND status='waiting' "
+                "AND NOT EXISTS (SELECT 1 FROM agent_waits WHERE agent_id=agents.id) "
+                "AND NOT EXISTS (SELECT 1 FROM permission_requests WHERE agent_id=agents.id "
+                "AND channel IN ('hook', 'supervisor'))",
+                (now, agent_id),
+            ).rowcount
+            outcome = job.lifecycle
+            if job.exit_code is not None:
+                outcome += f", exit code {job.exit_code}"
+            message = f"{message_head}: {row['description']} ({outcome}). Continue with the next step."
+            c.execute("INSERT INTO inbox (agent_id, sender_id, body, created_at) VALUES (?,NULL,?,?)",
+                      (agent_id, mask(message), now))
+        if moved:
+            bus.publish_agent(self, "agent.status", agent_id, status="idle")
+        return True
+
+    def stop_for_agent_wait(self, agent_id: str, *, allow_legacy: bool) -> bool:
+        """Set Stop's status using the current wait and inbox in one transaction."""
+        with self.tx() as c:
+            row = c.execute("SELECT status FROM agents WHERE id=?", (agent_id,)).fetchone()
+            if row is None:
+                return False
+            wait = self.get_agent_wait(agent_id)
+            if wait is not None and wait.kind != "job" and not allow_legacy:
+                return False
+            pending = self.pending_count(agent_id)
+            if wait is None and not pending:
+                return False
+            status = "idle" if pending else "waiting"
+            c.execute(f"UPDATE agents SET {self._STAMP}, status=?, stop_blocked=0 WHERE id=?",
+                      (status, time.time(), status, agent_id))
+        if row["status"] != status:
+            bus.publish_agent(self, "agent.status", agent_id, status=status)
+        return True
+
     def set_background_wait(
         self,
         agent_id: str,
@@ -4819,7 +4896,7 @@ class DB:
             ).fetchone()
             if (
                 (ap is not None and ap["external_wait"] is not None)
-                or (existing is not None and existing["kind"] == "declared")
+                or (existing is not None and existing["kind"] in ("declared", "job"))
                 or existing_mark is not None
             ):
                 return False

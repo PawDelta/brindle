@@ -519,7 +519,7 @@ def wait_for_job(
     If ``job_id`` is already terminal, returns ``(job, None)`` immediately without
     inserting a wait. If a different wait is active on ``agent_id``, raises a conflict.
     """
-    raise NotImplementedError("task 4: wait_for_job")
+    return db.register_job_wait(agent_id, job_id, now=now)
 
 
 def resolve_job_wait(
@@ -529,7 +529,9 @@ def resolve_job_wait(
     now: float | None = None,
 ) -> bool:
     """Transactionally resolve an active ``kind='job'`` wait linked to ``job_id`` when the job reaches a terminal state."""
-    raise NotImplementedError("task 4: resolve_job_wait")
+    from brindle.autopilot import WAIT_ENDED_HEAD
+
+    return db.finish_job_wait(job_id, WAIT_ENDED_HEAD, now=now)
 
 
 def format_job_wait_display(
@@ -539,7 +541,14 @@ def format_job_wait_display(
     now: float | None = None,
 ) -> str | None:
     """Format a linked ``kind='job'`` wait for ``autopilot.agent_wait_display`` and status views."""
-    raise NotImplementedError("task 4: format_job_wait_display")
+    from brindle.autopilot import agent_wait_display
+
+    if wait.kind != "job" or wait.job_id is None:
+        return None
+    job = db.get_job(wait.job_id)
+    if job is None or job.owner_agent_id != wait.agent_id:
+        return None
+    return agent_wait_display(wait, now=now)
 
 
 # === Task 5 region: Monitor jobs and escalate ===

@@ -6938,7 +6938,8 @@ def _stop_decision(db: DB, agent: Agent, payload: dict, via_inbox: bool = False,
             cleared = db.clear_agent_wait(agent.id, kind="background")
             if cleared is not None:
                 db.update_agent(agent.id, status_since=time.time())
-    if agent.mode != "interactive" and not running_bg and agent_state(db, agent) == "waiting":
+    job_wait = db.get_agent_wait(agent.id, kind="job")
+    if job_wait is None and agent.mode != "interactive" and not running_bg and agent_state(db, agent) == "waiting":
         from brindle import autopilot as pilot
 
         pilot.wait_ended(db, agent)
@@ -6962,10 +6963,10 @@ def _stop_decision(db: DB, agent: Agent, payload: dict, via_inbox: bool = False,
     if msg:
         db.set_status(agent.id, "processing")
         return {"decision": "block", "reason": msg.body}
-    if (agent.mode != "interactive" or running_bg) and agent_state(db, agent) == "waiting":
-        # If this Stop was already blocked once, leave its mail for pane delivery.
-        db.set_status(agent.id, "idle" if db.pending_count(agent.id) else "waiting")
-        db.update_agent(agent.id, stop_blocked=0)
+    # If this Stop was already blocked once, leave its mail for pane delivery.
+    if agent_state(db, agent) == "waiting" and db.stop_for_agent_wait(
+        agent.id, allow_legacy=agent.mode != "interactive" or bool(running_bg),
+    ):
         return None
     if (agent.mode == "interactive" and db.unread_count(agent.id)
             and not payload.get("stop_hook_active")):
@@ -7799,7 +7800,8 @@ def agent_state(db: DB, agent: Agent, now: float | None = None, *, read_pane: bo
         return "done"
     if agent.plan_state == "proposed" or db.hook_permission_request(agent.id) is not None:
         return "blocked"
-    if waiting_state_enabled(db, agent) and db.get_agent_wait(agent.id) is not None:
+    wait = db.get_agent_wait(agent.id)
+    if wait is not None and (wait.kind == "job" or waiting_state_enabled(db, agent)):
         # A CLI can show its own permission menu after its hook releases the
         # request. The pane tells us whether that menu is still actionable.
         if agent.status == "waiting" and agent.tmux_window and not agent.headless:
