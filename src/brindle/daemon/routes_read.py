@@ -345,9 +345,15 @@ def _snapshot_rows(db: DB, repo: str | None, read_screens: bool = True) -> list[
     # daemon starts must not wait on a git status per workspace (with recovery
     # competing, that took half a minute). The rest is counted afterwards and
     # published (view.warm_later); the events feed's git sweep keeps them current.
+    # Agents' screens likewise: a tmux capture per running agent, one slow
+    # capture held the rendering and every read queued behind it (the
+    # rendering holds SnapshotView's lock). The statuses are as recorded;
+    # one the screen corrects is published (view.read_screens_later).
     known = view.KnownGit(db)
-    rows = view.snapshot(db, repo, read_screens=read_screens, known_git=known)
+    rows = view.snapshot(db, repo, read_screens=False, known_git=known)
     view.warm_later(known.pending)
+    if read_screens:
+        view.read_screens_later(rows)
     return rows
 
 

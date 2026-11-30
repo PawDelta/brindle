@@ -183,14 +183,22 @@ def test_a_read_while_sessions_come_back_reads_no_screen(db, tmp_path, monkeypat
     panes["%9"] = True
     monkeypatch.setattr(tmux, "list_panes", lambda *a, **k: panes)
     monkeypatch.setattr(agents, "pane_owners", lambda db_, panes_: {"%9": "ag-live"})
-    read = []
-    monkeypatch.setattr(agents, "reconcile", lambda db_, a, **kw: read.append(a.id) or a)
+    read, readers = [], []
+    monkeypatch.setattr(agents, "reconcile",
+                        lambda db_, a, **kw: read.append(a.id) or readers.append(threading.current_thread()) or a)
     monkeypatch.setattr(view, "warm_later", lambda pending: None)
+    later = getattr(view, "read_screens_later", None)
+    monkeypatch.setattr(view, "read_screens_later", lambda rows_: (t := later(rows_)) and readers.append(t) or t,
+                        raising=False)
     progress = {"done": 0, "total": 1, "pending": ["x"]} if recovering else None
     state = SimpleNamespace(recovery=SimpleNamespace(progress=lambda: progress), snapshot_view=routes_read.SnapshotView())
     rows = json.loads(routes_read.snapshot(SimpleNamespace(query_params={}, app=SimpleNamespace(state=state))).body)
     assert any(a["id"] == "ag-live" for w in rows for a in w["agents"])
+    for thread in [t for t in readers if t is not threading.current_thread()]:
+        thread.join()
     assert read == screens_read
+    # A screen is read off the rendering's thread: a slow capture held the response and every read behind it.
+    assert threading.current_thread() not in readers
 
 
 def test_readers_waiting_behind_a_render_share_the_next_one(db, tmp_path, monkeypatch):
