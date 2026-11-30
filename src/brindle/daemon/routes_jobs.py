@@ -35,6 +35,10 @@ def _open_launch_db() -> DB:
     return DB()
 
 
+def _new_launch_thread(target) -> threading.Thread:
+    return threading.Thread(target=target, name="brindle-daemon-job-launch", daemon=True)
+
+
 def _fail_unlaunched_job(
     existing_db: DB | None,
     job_id: str,
@@ -110,18 +114,22 @@ def _spawn_daemon_launch(db: DB, job: jobs.Job, owner_agent_id: str) -> jobs.Job
                 if holder:
                     _launch_threads.discard(holder[0])
 
-    thread = threading.Thread(target=_run_launch, name="brindle-daemon-job-launch", daemon=True)
-    holder.append(thread)
-    with _launches_lock:
-        _launch_threads.add(thread)
+    thread: threading.Thread | None = None
     try:
+        thread = _new_launch_thread(_run_launch)
+        holder.append(thread)
+        with _launches_lock:
+            _launch_threads.add(thread)
         thread.start()
     except BaseException as exc:
-        with _launches_lock:
-            _launching_jobs.discard(job_id)
-            _launch_threads.discard(thread)
-        failed = _fail_unlaunched_job(db, job_id, owner_agent_id, exc)
-        return failed or job
+        try:
+            failed = _fail_unlaunched_job(db, job_id, owner_agent_id, exc)
+            return failed or job
+        finally:
+            with _launches_lock:
+                _launching_jobs.discard(job_id)
+                if thread is not None:
+                    _launch_threads.discard(thread)
     return job
 
 
@@ -228,6 +236,12 @@ async def reserve_job_route(request: Request) -> JSONResponse:
                 expected_duration=expected_duration,
                 progress_window=progress_window,
             )
+            if (
+                not created
+                and job.lifecycle == jobs.JobLifecycle.RESERVED.value
+                and job.receipt_state == "acknowledged"
+            ):
+                job = _spawn_daemon_launch(db, job, agent.id)
             needs_settlement = (
                 job.lifecycle == jobs.JobLifecycle.RESERVED.value and job.receipt_state == "reserved"
             )

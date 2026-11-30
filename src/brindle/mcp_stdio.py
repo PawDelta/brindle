@@ -397,13 +397,17 @@ class Connection:
                     tg.cancel_scope.cancel()
             if not self.replaced and _serving == 1:
                 _settle_all()
-            await anyio.to_thread.run_sync(drain_settlements)
+            await self._drain_settlements()
         finally:
             watchdog.stop()
             _serving -= 1
             if not _serving:
                 _settle_all()   # whatever is still unwritten never will be
-            drain_settlements(1.0)
+            if has_pending_settlements():
+                drain_settlements(1.0)
+
+    async def _drain_settlements(self) -> None:
+        await anyio.to_thread.run_sync(drain_settlements)
 
     # -- reading ---------------------------------------------------------------
 
