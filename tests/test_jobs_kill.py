@@ -535,7 +535,8 @@ def test_sweep_keeps_a_claim_the_wrapper_may_have_accepted(db, running_job, monk
         "regression: a starting row with a live wrapper and a mismatched log stayed active forever")),
     pytest.param("running_log_missing", marks=pytest.mark.variant(
         "a running row's log can vanish after launch; starting rows are checked before RUNNING is written")),
-    "running_record_missing",
+    pytest.param("running_record_missing", marks=pytest.mark.variant(
+        "an absent record only waits while starting; a running row without one is lost")),
     "record_not_utf8",
     "record_is_fifo",
 ])
