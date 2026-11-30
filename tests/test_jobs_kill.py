@@ -10,18 +10,20 @@ from types import SimpleNamespace
 import pytest
 from test_daemon_api import _read_request
 
-from brindle import jobs, jobs_executor, spawn
+from brindle import agents, jobs, jobs_executor, mcp_server, spawn
 from brindle.daemon import lifecycle, peer
 from brindle.daemon.app import build_app
 from brindle.db import Agent, DB, Workspace
+from brindle.service import inbox
 
 
 @pytest.fixture
 def running_job(db, tmp_path):
     ws = Workspace("ws-kill", str(tmp_path), "work", "main", "main", "main", str(tmp_path), None, "", 1)
     db.add_workspace(ws)
-    for agent_id in ("worker", "other"):
-        db.add_agent(Agent(agent_id, ws.id, "developer", "claude", None, "assign", "processing", "%1", None, 1))
+    db.add_agent(Agent("boss", ws.id, "supervisor", "claude", None, "interactive", "idle", "%0", None, 1))
+    db.add_agent(Agent("worker", ws.id, "developer", "claude", "boss", "assign", "processing", "%1", None, 1))
+    db.add_agent(Agent("other", ws.id, "developer", "claude", None, "assign", "processing", "%2", None, 1))
     record = tmp_path / "wrapper.json"
     job = db.add_job(jobs.Job(
         id="job", owner_agent_id="worker", workspace_id=ws.id, repo_root=str(tmp_path),
@@ -41,6 +43,10 @@ def running_job(db, tmp_path):
     return job, publish
 
 
+def _kill_as_worker(db, job, **kwargs):
+    return jobs.kill_job(db, job.id, requested_by="owner", caller_agent_id=job.owner_agent_id, **kwargs)
+
+
 def test_claim_is_visible_to_concurrent_dispatch_and_sweep(db, running_job, monkeypatch):
     job, publish = running_job
     sends = []
@@ -49,7 +55,7 @@ def test_claim_is_visible_to_concurrent_dispatch_and_sweep(db, running_job, monk
         sends.append(request)
         concurrent = DB(db.path)
         try:
-            assert jobs.kill_job(concurrent, job.id).lifecycle == "running"
+            assert _kill_as_worker(concurrent, job).lifecycle == "running"
         finally:
             concurrent.conn.close()
         lifecycle._jobs_sweep(2)
@@ -57,9 +63,9 @@ def test_claim_is_visible_to_concurrent_dispatch_and_sweep(db, running_job, monk
         publish(running=False, group_killed=True, claim_id=request["claim_id"], term_signal=9)
 
     monkeypatch.setattr(spawn, "terminate_job_wrapper", deliver, raising=False)
-    assert jobs.kill_job(db, job.id).lifecycle == "killed"
+    assert _kill_as_worker(db, job).lifecycle == "killed"
     assert len(sends) == 1
-    assert jobs.kill_job(db, job.id).lifecycle == "killed"
+    assert _kill_as_worker(db, job).lifecycle == "killed"
 
 
 def test_interrupted_delivery_then_normal_exit(db, running_job, monkeypatch):
@@ -69,7 +75,7 @@ def test_interrupted_delivery_then_normal_exit(db, running_job, monkeypatch):
         raise TimeoutError
 
     monkeypatch.setattr(spawn, "terminate_job_wrapper", deliver, raising=False)
-    assert jobs.kill_job(db, job.id).lifecycle == "running"
+    assert _kill_as_worker(db, job).lifecycle == "running"
     publish(running=False, exit_code=0)
     assert jobs.recover_jobs_on_startup(db)[0].lifecycle == "succeeded"
 
@@ -77,7 +83,7 @@ def test_interrupted_delivery_then_normal_exit(db, running_job, monkeypatch):
 def test_wrapper_dead_with_no_outcome(db, running_job, monkeypatch):
     job, _ = running_job
     monkeypatch.setattr(spawn, "terminate_job_wrapper", lambda **request: None, raising=False)
-    jobs.kill_job(db, job.id)
+    _kill_as_worker(db, job)
 
     def gone(pid, sig):
         raise ProcessLookupError
@@ -117,15 +123,78 @@ def test_kill_route_uses_verified_peer_or_person_token(db, running_job, monkeypa
     async def request():
         assert (await _read_request(app, path, {}, method="POST"))[0] == 401
         token = {"Authorization": "Bearer person-token"}
+        assert (await _read_request(app, path, token, method="POST"))[0] == 403
         status, _ = await _read_request(app, path, token, peer_pid=10, method="POST",
                                         payload={"caller_agent_id": "worker"})
         assert status == 403
         assert db.get_job(job.id).kill_claim_id is None
         status, body = await _read_request(app, path, {}, peer_pid=11, method="POST")
         assert status == 200 and body["lifecycle"] == "killed"
-        assert (await _read_request(app, path, token, method="POST"))[1]["lifecycle"] == "killed"
 
     asyncio.run(request())
+
+
+def _fake_mcp_connection(monkeypatch, agent_id):
+    app = build_app("person-token")
+    monkeypatch.setenv("BRINDLE_AGENT_ID", agent_id)
+    monkeypatch.setattr(peer, "caller_agents", lambda pid: {agent_id})
+
+    def dispatch(method, path):
+        return asyncio.run(_read_request(app, path, {}, peer_pid=10, method=method))
+
+    monkeypatch.setattr(mcp_server, "_daemon_job_call", dispatch)
+
+
+def test_supervisor_can_kill_from_mcp_without_a_policy_grant(db, running_job, monkeypatch):
+    job, publish = running_job
+    monkeypatch.setattr(agents, "is_alive", lambda agent: True)
+    alert = jobs.open_or_advance_incident(db, job, ("overdue",), now=2)
+    escalation = jobs.open_or_advance_incident(db, job, ("overdue",), now=alert.due_at)
+    assert escalation.recipient_id == "boss"
+    messages = db.conn.execute("SELECT body FROM inbox WHERE agent_id='boss'").fetchall()
+    assert any("kill_job" in message["body"] and job.id in message["body"] for message in messages)
+
+    _fake_mcp_connection(monkeypatch, "boss")
+
+    def deliver(**request):
+        publish(running=False, group_killed=True, claim_id=request["claim_id"], term_signal=9)
+
+    monkeypatch.setattr(spawn, "terminate_job_wrapper", deliver)
+    result = asyncio.run(mcp_server.mcp.call_tool("kill_job", {"job_id": job.id}))
+    assert json.loads(result.content[0].text)["lifecycle"] == "killed"
+    assert db.get_job(job.id).kill_requested_by == "boss"
+
+
+def test_unrelated_agent_cannot_kill_from_mcp(db, running_job, monkeypatch):
+    job, _ = running_job
+    _fake_mcp_connection(monkeypatch, "other")
+
+    with pytest.raises(mcp_server.ToolError):
+        asyncio.run(mcp_server.mcp.call_tool("kill_job", {"job_id": job.id}))
+    assert db.get_job(job.id).kill_claim_id is None
+
+
+def test_person_inbox_kill_works_when_supervisor_is_unavailable(db, running_job, monkeypatch):
+    job, publish = running_job
+    monkeypatch.setattr(agents, "is_alive", lambda agent: True)
+    db.update_agent("boss", status="paused")
+    alert = jobs.open_or_advance_incident(db, job, ("overdue",), now=2)
+    escalation = jobs.open_or_advance_incident(db, job, ("overdue",), now=alert.due_at)
+    assert escalation.rung_state == "unavailable"
+    assert not inbox._job_items(db, job.repo_root)
+    jobs.open_or_advance_incident(db, job, ("overdue",), now=escalation.due_at)
+    item, = inbox._job_items(db, job.repo_root)
+
+    def deliver(**request):
+        publish(running=False, group_killed=True, claim_id=request["claim_id"], term_signal=9)
+
+    monkeypatch.setattr(spawn, "terminate_job_wrapper", deliver)
+    app = build_app("person-token")
+    status, body = asyncio.run(_read_request(
+        app, item.action.path, {"Authorization": "Bearer person-token"}, method=item.action.method,
+    ))
+    assert status == 200 and body["lifecycle"] == "killed"
+    assert not inbox._job_items(db, job.repo_root)
 
 
 @pytest.mark.parametrize("idle_exit", [False, True])
@@ -158,7 +227,7 @@ def test_completion_closes_incident_without_clearing_replacement_wait(db, runnin
         publish(running=False, group_killed=True, claim_id=request["claim_id"], term_signal=9)
 
     monkeypatch.setattr(spawn, "terminate_job_wrapper", deliver)
-    assert jobs.kill_job(db, job.id, now=4).lifecycle == "killed"
+    assert _kill_as_worker(db, job, now=4).lifecycle == "killed"
     assert db.get_agent_wait(job.owner_agent_id).kind == "declared"
     assert db.get_job_incident(job.id).resolved_at == 4
 
@@ -187,7 +256,7 @@ def test_identity_change_before_claim_and_unidentified_linked_wait(db, running_j
     monkeypatch.setattr(db, "get_job", replace_on_lookup)
     jobs.wait_for_job(db, job.owner_agent_id, job.id, now=1)
     with pytest.raises(RuntimeError):
-        jobs.kill_agent_wait(db, job.owner_agent_id)
+        jobs.kill_agent_wait(db, job.owner_agent_id, requested_by="owner", caller_agent_id=job.owner_agent_id)
     assert get_job(job.id).kill_claim_id is None
 
 

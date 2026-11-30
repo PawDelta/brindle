@@ -321,11 +321,6 @@ def agent_entry(db: DB, a: Agent, *, detail: bool = False,
             from brindle import autopilot
 
             entry["waiting_on"] = autopilot.agent_wait_display(wait, now=now)
-            if wait.kind == "job" and wait.job_id:
-                job = db.get_job(wait.job_id)
-                if (job is not None and job.owner_agent_id == a.id and job.lifecycle == "running"
-                        and job.wrapper_id and not job.kill_claim_id):
-                    entry["job_id"] = job.id
     if status == "failed" and a.failed_why:
         entry["failed_why"] = a.failed_why
     milestone = db.agent_milestone(a.id)

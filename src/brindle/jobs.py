@@ -1215,6 +1215,8 @@ def _settle_job_rung(
         else:
             reasons = ", ".join(incident.reason_list)
             message = f"[brindle] Job {job.id} ({job.command_display}) is {reasons}. Check job_status for its progress."
+            if rung == IncidentRung.SUPERVISOR:
+                message += f" To stop it now, call kill_job with job_id {job.id}."
             message_id = db.conn.execute(
                 "INSERT INTO inbox (agent_id, sender_id, body, created_at) VALUES (?,NULL,?,?)",
                 (target.id, mask(message), now),
@@ -1353,7 +1355,12 @@ def authorize_job_kill(
     if owner is None or owner.workspace_id != job.workspace_id or identity_lock.locked_by(owner.id):
         return False
     if caller_kind == "person":
-        return caller_agent_id is None
+        incident = db.get_job_incident(job.id)
+        return bool(
+            caller_agent_id is None and incident is not None
+            and incident.rung == IncidentRung.PERSON and incident.person_delivered_at is not None
+            and (not incident.is_resolved or (job.is_terminal and incident.resolution_reason == "terminal"))
+        )
     if caller_kind not in {"agent", "owner", "supervisor"} or not caller_agent_id:
         return False
     caller = db.get_agent(caller_agent_id)

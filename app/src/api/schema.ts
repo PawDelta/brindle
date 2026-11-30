@@ -174,7 +174,6 @@ export interface AgentDTO {
   headless?: boolean | null;
   hooks_off?: string | null;
   id: string;
-  job_id?: string | null;
   locked?: string | null;
   milestone?: string | null;
   mode: string;

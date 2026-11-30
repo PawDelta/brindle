@@ -2640,6 +2640,26 @@ async def job_status(job_id: str, tail_lines: int = 40, max_bytes: int = 8192) -
     return await asyncio.to_thread(fetch)
 
 
+@mcp.tool()
+async def kill_job(job_id: str) -> str:
+    """Stop your job or a job owned by a worker you supervise. Returns the daemon's job state."""
+    from urllib.parse import quote
+
+    from brindle.daemon import routes_jobs
+
+    got = await asyncio.to_thread(
+        _daemon_job_call, "POST", f"{routes_jobs.PREFIX}/{quote(job_id, safe='')}/kill",
+    )
+    if got is None:
+        raise ToolError("brindle's daemon is not running or could not be reached.")
+    status, data = got
+    if status not in (200, 202):
+        error = data.get("error")
+        message = error.get("message") if isinstance(error, dict) else None
+        raise ToolError(message or f"Job kill refused (HTTP {status}).")
+    return json.dumps(data, sort_keys=True)
+
+
 def start_azure_refresher():
     """The refresher of a federated Azure org's token file, for as long as
     this session runs; None when the stored setup has no such file."""

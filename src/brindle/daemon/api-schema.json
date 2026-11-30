@@ -303,18 +303,6 @@
           "title": "Id",
           "type": "string"
         },
-        "job_id": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Job Id"
-        },
         "locked": {
           "anyOf": [
             {
@@ -15739,18 +15727,6 @@
               "title": "Id",
               "type": "string"
             },
-            "job_id": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Job Id"
-            },
             "locked": {
               "anyOf": [
                 {
@@ -16458,6 +16434,22 @@
     {
       "method": "POST",
       "path": "/v1/integrations/trackers/{tracker}/test"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/jobs/reserve"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/jobs/{job_id}"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/jobs/{job_id}/kill"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/jobs/{job_id}/receipt"
     },
     {
       "method": "GET",

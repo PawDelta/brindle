@@ -236,11 +236,15 @@ const title = () => screen.getByTestId("surface-title").textContent;
 
 describe("SessionScreen", () => {
   it("kills the selected worker's job when two workers are waiting", async () => {
-    const first = { ...worker.agents![0], status: "waiting", job_id: "job-first" };
-    const second = { ...first, id: "w2", job_id: "job-second" };
+    const first = { ...worker.agents![0], status: "waiting" };
+    const second = { ...first, id: "w2" };
     const sent: string[] = [];
     mount({ sup1: live, w1: live, w2: live }, {
       workspaces: [root, { ...worker, agents: [first, second] }],
+      inbox: [first, second].map((agent, index) => ({
+        kind: "job_incident", reason: "Job needs attention", agent_id: agent.id, root_id: "sup1",
+        action: { method: "POST", path: `/v1/jobs/${index ? "job-second" : "job-first"}/kill` },
+      })),
     }, (daemon) => async (input, init) => {
       const url = String(input);
       if (init?.method === "POST" && url.endsWith("/kill")) {

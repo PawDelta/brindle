@@ -307,7 +307,7 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
   const shownNode = starting ? null : node;
   const shown = shownNode?.agent ?? null;
   const shownJob = shown && !shown.locked
-    ? shown.job_id ?? waiting.filter((item) => item.agent_id === shown.id).map(incidentJobId).find(Boolean)
+    ? waiting.filter((item) => item.agent_id === shown.id).map(incidentJobId).find(Boolean)
     : undefined;
   const chatAgent = chatSupported && shown && shown.provider === "claude" && !shown.locked && !paused && sessionStatus !== "resuming" && CHAT_STATES.has(shown.status) && nodeAlive !== false ? shown : null;
   const [dropped, setDropped] = useState<{ agent: string; files: File[] }>();
