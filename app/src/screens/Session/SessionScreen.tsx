@@ -16,7 +16,6 @@ import { logDebug } from "../../api/debug";
 import type { OpenUrl } from "../../api/open";
 import type { InboxItemDTO, QueuedChatMessageDTO } from "../../api/schema";
 import { seenKey } from "../Inbox/items";
-import { BrindleAvatar } from "../../components/BrindleAvatar";
 import { LoadingButton } from "../../components/LoadingButton";
 import { button, main, mono } from "../../components/ui";
 import type { SheetRef } from "../../routes";
@@ -514,7 +513,6 @@ function SessionBar({ client, root, repo, node, alive, sessionStatus, restarting
     <header className="flex flex-wrap items-center gap-x-s2 gap-y-1 border-b border-line px-s2 py-1" data-testid="session-bar">
       <div className="flex min-w-0 items-center gap-s1">
         <span className="flex min-w-0 items-center gap-1 text-sm font-semibold" data-testid="surface-title">
-          {isBrindle && <BrindleAvatar small />}
           <span className="truncate" data-role={node ? role : undefined} data-model-display={node?.agent.model_display ?? undefined}>
             {node ? `${isBrindle ? "brindle" : role} · ${model || providerName(node.agent.provider)}` : "Session"}
           </span>

@@ -421,6 +421,8 @@ describe("SessionScreen", () => {
     const { daemon, term } = mount(panes, { workspaces: [{ ...root, agents: [{ ...root.agents![0], status: "starting" }] }, { ...worker, agents: [...worker.agents!, child] }], inbox: [permissionInTerminal, permission] }, undefined, "sup1", ["sup1", "w1", "c1"]);
     await waitFor(() => expect(shownAgent()).toBe("sup1"));
     expect(screen.getByTestId("surface-title").querySelector('[data-role="supervisor"]')).toBeTruthy();
+    // The title already says "brindle", so the header carries no brindle mark beside it.
+    expect(screen.getByTestId("surface-title").querySelector("[data-avatar=brindle]")).toBeNull();
     // The provider session alone fills the view: no panel beside it.
     expect(screen.queryByRole("complementary")).toBeNull();
 
