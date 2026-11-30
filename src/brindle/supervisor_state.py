@@ -162,7 +162,7 @@ PIPELINE_STATES = {
 }
 
 
-def _row_state(a: Agent) -> str:
+def _row_state(a: Agent, db: DB | None = None) -> str:
     """Where worker ``a`` stands now, from its own row."""
     if a.plan_state == "proposed":
         return f"waiting for your plan approval (approve_plan agent_id={a.id})"
@@ -174,6 +174,13 @@ def _row_state(a: Agent) -> str:
         return PIPELINE_STATES.get(a.pipeline, a.pipeline)
     if a.status == "idle" and a.result is not None:
         return "reported"
+    if db is not None:
+        from brindle import agents, autopilot
+
+        if agents.agent_state(db, a) == "waiting":
+            w = db.get_agent_wait(a.id)
+            if w is not None:
+                return autopilot.agent_wait_display(w) or a.status
     return a.status
 
 
@@ -205,7 +212,7 @@ def render(db: DB, root_id: str, state: dict | None = None, *, max_bytes: int | 
         ws = db.get_workspace(a.workspace_id)
         if a.mode not in WORKER_MODES:
             continue
-        now = _row_state(a)
+        now = _row_state(a, db=db)
         if not agents.finished_reporting(a) or a.status == "processing" or a.plan_state == "proposed":
             live_workers.add(a.id)
             live_rows.append((f"- {a.id} ({a.profile}, {ws.branch if ws else 'no branch'}): "

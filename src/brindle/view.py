@@ -315,6 +315,12 @@ def agent_entry(db: DB, a: Agent, *, detail: bool = False,
     entry = {"id": a.id, "profile": a.profile, "provider": a.provider,
              "status": status, "mode": a.mode, "role": role,
              "accepts_files": providers.PROVIDERS.get(a.provider, providers.Provider()).accepts_files}
+    if agents.agent_state(db, a) == "waiting":
+        wait = db.get_agent_wait(a.id)
+        if wait is not None:
+            from brindle import autopilot
+
+            entry["waiting_on"] = autopilot.agent_wait_display(wait, now=now)
     if status == "failed" and a.failed_why:
         entry["failed_why"] = a.failed_why
     milestone = db.agent_milestone(a.id)

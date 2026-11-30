@@ -265,6 +265,9 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
                      "WHERE root_id=?) WHERE root_id=? AND external_wait IS NULL",
                      (old_root_id, new.id)).rowcount:
             c.execute("UPDATE autopilot SET external_wait=NULL WHERE root_id=?", (old_root_id,))
+            c.execute("UPDATE OR IGNORE agent_waits SET agent_id=? WHERE agent_id=? AND kind='declared'",
+                      (new.id, old_root_id))
+            c.execute("DELETE FROM agent_waits WHERE agent_id=? AND kind='declared'", (old_root_id,))
         c.execute("UPDATE inbox SET agent_id=? WHERE agent_id=? AND delivered_at IS NULL "
                   "AND instr(body, ?) > 0", (new.id, old_root_id, pilot.WAIT_ENDED_HEAD))
     _repoint_orphaned_tasks(db, new.id)

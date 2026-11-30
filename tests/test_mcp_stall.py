@@ -142,3 +142,46 @@ def test_nothing_recorded_while_debug_logs_off(monkeypatch):
     conn._pending["1"] = ("assign", clock.now - 999)
     assert mcp_stdio.StallWatchdog(conn, after=120, clock=clock).check() == 0
     assert recorded == []
+
+
+def test_stall_detection_is_quiet_during_wait_and_fires_after_ceiling(db, tmp_path, monkeypatch):
+    import time
+    from brindle import agents, mcp_server
+    from brindle.db import Agent, Workspace
+
+    now = [time.time()]
+    monkeypatch.setattr(mcp_server.time, "time", lambda: now[0])
+    monkeypatch.setattr(agents.time, "time", lambda: now[0])
+    ws = Workspace("ws", str(tmp_path), "work", "main", "main", None, str(tmp_path), None, "", now[0])
+    db.add_workspace(ws)
+    boss = Agent("boss", ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, now[0])
+    db.add_agent(boss)
+    transcript = tmp_path / "w1.jsonl"
+    transcript.write_text("{}\n")
+    os.utime(transcript, (now[0] - 600, now[0] - 600))
+    w1 = Agent("w1", ws.id, "developer", "claude", "boss", "assign", "processing", "", None,
+               now[0] - 600, status_since=now[0] - 600, transcript_path=str(transcript))
+    db.add_agent(w1)
+    monkeypatch.setattr(mcp_server, "_caller", lambda db_: (boss, ws))
+
+    # Without an active wait, 10 min of silence shows "no progress for 10 min".
+    assert "no progress for 10 min" in mcp_server.list_agents()
+    assert db.get_wait_metrics("w1").stall_alerts == 1
+
+    # Record a wait with no process/output file: stall detection stays quiet until the 60-min ceiling.
+    db.set_background_wait("w1", description="dataset download", command="fetch-data", now=now[0])
+    db.set_status("w1", "waiting")
+    now[0] += 20 * 60
+    listing = mcp_server.list_agents()
+    assert "no progress" not in listing
+    assert "waiting on dataset download (20 min)" in listing
+    assert db.pending_count("boss") == 0
+
+    # Past the 60-min last-resort ceiling, parent is notified once.
+    now[0] += 45 * 60
+    listing = mcp_server.list_agents()
+    assert "waiting on dataset download for 65 min" in listing
+    assert db.pending_count("boss") == 1
+    msg = db.pop_pending("boss")
+    assert msg and "waiting on dataset download for 65 min" in msg.body
+    assert db.get_wait_metrics("w1").ceiling_hits == 1

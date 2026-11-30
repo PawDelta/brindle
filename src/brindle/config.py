@@ -136,6 +136,8 @@ class RepoConfig:
     stale_after: int = 30              # minutes before an idle, reported worker is closed; 0: never
     stall_alert_after: int = 10        # minutes a piped branch may sit with nothing working on it before the supervisor is told; 0: never
     long_command_alert_after: int = 1200  # seconds one shell command may run in a worker's pane before its supervisor is told (once); 0: never
+    waiting_state: bool = True         # first-class agent waiting state (background_tasks and worker wait_on)
+    wait_ceiling_minutes: int = 60     # minutes before a single safety-net note goes to the parent while waiting
     idle_supervisor_days: float = 3   # days without input before an idle supervisor is stopped (resumable); 0: never
     superseded_after: float = 6        # hours without activity before a worker whose work already landed is stopped; 0: never
     pipeline: bool = True              # brindle reviews and merges reported branches itself (brindle.pipeline)
@@ -507,7 +509,8 @@ def load_repo_config(repo_root: str | Path, *, user_only: bool = False, branch: 
                 "review_sizing", "review_small_max_files", "review_small_max_lines", "review_risky_paths",
                 "check_concurrency", "recheck", "wait_for_room", "room_wait_max", "min_free_disk_gb", "delete_pushed_branches",
                 "usage_limit", "limit_headroom", "pool_size", "graphify", "graphify_auto_refresh", "stale_after", "stall_alert_after", "pipeline",
-                "long_command_alert_after", "idle_supervisor_days", "superseded_after",
+                "long_command_alert_after", "waiting_state", "wait_ceiling_minutes",
+                "idle_supervisor_days", "superseded_after",
                 "review_rounds", "review_stall_stop", "review_start_delay", "fable_escalation", "fable_for_design_only", "goal_audit", "fast_path",
                 "supervisor_state", "supervisor_restart_tokens", "prompt_cache_prefix", "overlap",
                 "overlap_granularity", "coordinator", "local_models", "merge_into",
