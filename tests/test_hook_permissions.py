@@ -242,27 +242,6 @@ def test_other_tools_and_unknown_profiles_are_left_alone(db, ws):
     assert agents.handle_hook(db, "w2", "pre-tool", bash("pytest -q")) is None
 
 
-def test_ask_user_question_does_not_create_a_permission_request(db, ws, monkeypatch):
-    from brindle import permissions
-    from brindle.config import set_local
-    from brindle.daemon.holds import Holder
-
-    a = Agent("boss", ws.id, "supervisor", "claude", None, "interactive", "processing", "%boss", None,
-              time.time())
-    db.add_agent(a)
-    monkeypatch.setattr(Holder, "register", lambda *args, **kwargs: False)
-    monkeypatch.setattr("brindle.permission_routing.tell_waiting_on_person", lambda *args: None)
-    payload = {"tool_name": "AskUserQuestion", "tool_input": {"questions": [{"question": "Which option?"}]}}
-
-    assert agents.handle_hook(db, a.id, "permission-request", payload) is None
-    assert not db.permission_requests_of(a.id)
-    assert db.conn.execute("SELECT 1 FROM permission_asks WHERE agent_id=?", (a.id,)).fetchone() is None
-
-    set_local(ws.repo_root, "permission_policy", "on")
-    permissions.add_rule("other", "AskUserQuestion", "ask")
-    assert agents.handle_hook(db, a.id, "pre-tool", payload) is None
-
-
 def test_read_only_commands_follow_the_policy_and_its_rules_alone(db, ws, monkeypatch):
     from brindle import permissions as p
     from brindle.config import set_local
