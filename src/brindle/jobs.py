@@ -898,7 +898,99 @@ def scan_job_output(
     now: float | None = None,
 ) -> ProgressUpdate:
     """Read up to ``max_bytes`` from ``job.log_path`` at ``job.log_cursor``, advance parser state, and evaluate health."""
-    raise NotImplementedError("task 3: scan_job_output")
+    import time
+
+    from brindle.jobs_progress import ProgressParser, ProgressUpdate
+
+    job = db.get_job(job.id) or job
+    now = time.time() if now is None else now
+    if job.finished_at is not None:
+        now = min(now, job.finished_at)
+    start = now if job.started_at is None else job.started_at
+    state = json.loads(job.parser_state or "{}")
+    parser = (
+        ProgressParser.from_dict(state) if "kind" in state else
+        ProgressParser(job.parser_kind, started_at=start, last_progress_at=job.last_progress_at)
+    )
+    parser.started_at = start
+    if job.max_progress_gap_seconds is not None:
+        parser.max_progress_gap_seconds = job.max_progress_gap_seconds
+
+    cursor, inode = job.log_cursor, job.log_inode
+    truncated = bool(job.log_truncated)
+    observed = at_end = advanced = False
+    chunk = b""
+    if job.log_path and not state.get("history_recorded"):
+        chunk, observed_inode, at_end, incomplete = _read_job_log(job, max_bytes)
+        truncated |= incomplete
+        if observed_inode is not None:
+            inode = observed_inode
+            cursor += len(chunk)
+            observed = at_end or bool(chunk)
+            advanced = parser.feed(chunk, now, final=job.is_terminal and at_end)
+
+    health, reasons = parser.evaluate_health(
+        now,
+        progress_window_seconds=job.progress_window_seconds,
+        expected_duration_seconds=job.expected_duration_seconds,
+    )
+    if job.is_terminal:
+        health, reasons = job.health, job.reasons
+    gap = parser.max_progress_gap_seconds
+    stored_gap = gap if observed else job.max_progress_gap_seconds
+    if job.is_terminal and not state.get("history_recorded"):
+        # A partial terminal scan retains the parser's gap for the next scan,
+        # but it cannot yield a history sample until the capture reaches EOF.
+        stored_gap = gap if observed and at_end else None
+
+    if chunk or (job.is_terminal and observed and at_end):
+        state.update(parser.to_dict())
+    reasons_json = json.dumps(reasons)
+    with db.tx() as conn:
+        saved = conn.execute(
+            "UPDATE jobs SET log_cursor=?, log_inode=?, log_truncated=?, parser_state=?, "
+            "last_progress_at=?, last_output_at=?, max_progress_gap_seconds=?, checked_at=?, "
+            "health=?, health_reasons=? WHERE id=? AND lifecycle=? AND log_cursor=? "
+            "AND parser_state IS ? AND checked_at IS ? AND log_path IS ? "
+            "AND log_inode IS ? AND log_truncated=?",
+            (
+                cursor, inode, truncated, json.dumps(state) if state else None,
+                parser.last_progress_at, now if chunk else job.last_output_at, stored_gap, now,
+                health, reasons_json, job.id, job.lifecycle, job.log_cursor, job.parser_state, job.checked_at,
+                job.log_path, job.log_inode, job.log_truncated,
+            ),
+        )
+        written = bool(saved.rowcount)
+    if not written:
+        current = db.get_job(job.id)
+        if current is not None:
+            return ProgressUpdate(
+                False, current.last_progress_at, current.max_progress_gap_seconds or 0.0,
+                current.health, current.reasons, current.log_cursor, bool(current.log_truncated),
+            )
+    return ProgressUpdate(advanced, parser.last_progress_at, gap, health, reasons, cursor, truncated)
+
+
+def _read_job_log(job: Job, max_bytes: int) -> tuple[bytes, int | None, bool, bool]:
+    """Read a bounded append-only log and report EOF or a broken cursor."""
+    import os
+    import stat
+
+    try:
+        fd = os.open(job.log_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb", buffering=0) as log:
+            info = os.fstat(fd)
+            if (
+                not stat.S_ISREG(info.st_mode) or info.st_size < job.log_cursor
+                or (job.log_inode is not None and info.st_ino != job.log_inode)
+            ):
+                return b"", None, False, True
+            log.seek(job.log_cursor)
+            chunk = log.read(max(0, max_bytes))
+            at_end = job.log_cursor + len(chunk) >= info.st_size
+            return chunk, info.st_ino, at_end, False
+    except OSError:
+        return b"", None, False, False
 
 
 def record_job_completion_history(
@@ -908,7 +1000,15 @@ def record_job_completion_history(
     now: float | None = None,
 ) -> bool:
     """Record a completed successful owned job's duration and max progress gap into ``background_command_runs``."""
-    raise NotImplementedError("task 3: record_job_completion_history")
+    from brindle.jobs_progress import record_owned_job_history
+
+    current = db.get_job(job.id) or job
+    if current.log_path and current.lifecycle == JobLifecycle.SUCCEEDED.value:
+        # Finalize a partial record at EOF. The monitor supplies the byte
+        # budget and must scan the log before it attempts to record history.
+        scan_job_output(db, current, max_bytes=0, now=now)
+        current = db.get_job(job.id) or current
+    return record_owned_job_history(db, current, now=now)
 
 
 # === Task 4 region: Link a job to the waiting-state layer ===
@@ -926,7 +1026,7 @@ def wait_for_job(
     If ``job_id`` is already terminal, returns ``(job, None)`` immediately without
     inserting a wait. If a different wait is active on ``agent_id``, raises a conflict.
     """
-    raise NotImplementedError("task 4: wait_for_job")
+    return db.register_job_wait(agent_id, job_id, now=now)
 
 
 def resolve_job_wait(
@@ -936,7 +1036,9 @@ def resolve_job_wait(
     now: float | None = None,
 ) -> bool:
     """Transactionally resolve an active ``kind='job'`` wait linked to ``job_id`` when the job reaches a terminal state."""
-    raise NotImplementedError("task 4: resolve_job_wait")
+    from brindle.autopilot import WAIT_ENDED_HEAD
+
+    return db.finish_job_wait(job_id, WAIT_ENDED_HEAD, now=now)
 
 
 def format_job_wait_display(
@@ -946,7 +1048,14 @@ def format_job_wait_display(
     now: float | None = None,
 ) -> str | None:
     """Format a linked ``kind='job'`` wait for ``autopilot.agent_wait_display`` and status views."""
-    raise NotImplementedError("task 4: format_job_wait_display")
+    from brindle.autopilot import agent_wait_display
+
+    if wait.kind != "job" or wait.job_id is None:
+        return None
+    job = db.get_job(wait.job_id)
+    if job is None or job.owner_agent_id != wait.agent_id:
+        return None
+    return agent_wait_display(wait, now=now)
 
 
 # === Task 5 region: Monitor jobs and escalate ===
