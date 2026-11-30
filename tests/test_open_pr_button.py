@@ -9,7 +9,10 @@ open the PR or say plainly why it didn't. Pushes go to a local bare origin and
 """
 
 import os
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
+from types import SimpleNamespace
 
 import pytest
 from conftest import sh
@@ -70,4 +73,42 @@ def test_open_pr_while_brindle_prepares_it_says_the_checks_are_running(db, lead,
     code, reply = _send("POST", "/v1/sessions/lead/pr", {"title": "Ship it"})
     assert code == 202, reply
     assert bus.tail(db, kinds=("job.done", "job.failed"))[-1]["payload"]["result"]["url"] == "https://github.com/o/r/pull/7"
+    assert sh("git ls-remote origin sess", sess) != ""
+
+
+def test_open_pr_waits_for_the_branch_lock(db, lead, ready, monkeypatch):
+    sess, _ = ready
+    locked, release = Event(), Event()
+
+    def hold_branch():
+        with pipeline.base_lock(lead.repo_root, lead.branch):
+            locked.set()
+            release.wait()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        holder = pool.submit(hold_branch)
+        holder.add_done_callback(lambda _: locked.set())
+
+        def finish_merge(_remaining):
+            release.set()
+            holder.result()
+
+        # Release after the bounded acquisition has encountered the held lock.
+        pause = SimpleNamespace(wait=finish_merge)
+        monkeypatch.setattr(pipeline, "threading", SimpleNamespace(Event=lambda: pause))
+        # Model a check that still holds the lock a minute into the wait.
+        ticks = iter((0, 60))
+        monkeypatch.setattr(pipeline, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+        try:
+            locked.wait()
+            if holder.done():
+                holder.result()
+            code, reply = _send("POST", "/v1/sessions/lead/pr", {"title": "Ship it"})
+        finally:
+            release.set()
+
+    assert code == 202, reply
+    finished = bus.tail(db, kinds=("job.done", "job.failed"))[-1]
+    assert finished["kind"] == "job.done", finished["payload"]
+    assert finished["payload"]["result"]["url"] == "https://github.com/o/r/pull/7"
     assert sh("git ls-remote origin sess", sess) != ""
