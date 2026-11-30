@@ -1457,12 +1457,10 @@ def _land_phase(db: DB, root: Agent, ws: Workspace, key: tuple[str, str], phase:
                                   (url, owner))
         bus.publish_agent(db, "session.pr_pushed", root.id, url=url, commit=sha)
         return url
-    ap = db.get_autopilot(root.id)
-    goal = (ap.summary or (ap.goal or "").split("\n", 1)[0]) if ap else ""
+    title = review.goal_pr_title(db.get_autopilot(root.id)) or f"Phase {phase}"
     done = [m for m in db.milestones(root.id) if m.phase_name == phase]
     body = "\n".join([f"Phase {phase!r} of the session's goal, at {sha[:12]}, the commit its checks passed on.",
                       "", *(f"- [x] {m.title}" for m in done)])
-    title = f"{goal}: {phase}" if goal else f"Phase {phase}"
     _check_phase_publication(db, root, ws, phase, sha)
     url = workspaces.open_pull_request(ws, title, body=body, sha=sha)
     if url is None:
