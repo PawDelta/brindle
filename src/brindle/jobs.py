@@ -319,6 +319,7 @@ RESERVATION_TTL_SECONDS = 30.0
 
 _pending_argv_lock = threading.Lock()
 _pending_argv: dict[str, tuple[str, ...]] = {}
+_pending_receipts: dict[str, int] = {}
 
 _SECRET_FLAG_RE = re.compile(
     r"^(--?(?:token|api[-_]?key|secret|password|passwd|auth|bearer|credential)s?)(?:=(.*))?$",
@@ -512,6 +513,10 @@ def reserve_job(
             raise ValueError(f"Conflicting payload for request_key {clean_key!r}")
         if existing.lifecycle == JobLifecycle.ABANDONED.value or existing.receipt_state == "abandoned":
             raise ValueError(f"Reservation for request_key {clean_key!r} was abandoned")
+        if existing.lifecycle == JobLifecycle.RESERVED.value and existing.receipt_state == "reserved":
+            with _pending_argv_lock:
+                _pending_argv.setdefault(existing.id, norm_argv)
+                _pending_receipts[existing.id] = max(1, _pending_receipts.get(existing.id, 1)) + 1
         return existing, False
 
     from brindle import jobs_progress
@@ -578,15 +583,21 @@ def reserve_job(
     )
     with _pending_argv_lock:
         _pending_argv[job_id] = norm_argv
+        _pending_receipts[job_id] = 1
 
     persisted, created = db.reserve_or_get_job(candidate)
     if not created:
         with _pending_argv_lock:
             _pending_argv.pop(job_id, None)
+            _pending_receipts.pop(job_id, None)
         if persisted.request_digest and persisted.request_digest != digest:
             raise ValueError(f"Conflicting payload for request_key {clean_key!r}")
         if persisted.lifecycle == JobLifecycle.ABANDONED.value or persisted.receipt_state == "abandoned":
             raise ValueError(f"Reservation for request_key {clean_key!r} was abandoned")
+        if persisted.lifecycle == JobLifecycle.RESERVED.value and persisted.receipt_state == "reserved":
+            with _pending_argv_lock:
+                _pending_argv.setdefault(persisted.id, norm_argv)
+                _pending_receipts[persisted.id] = max(1, _pending_receipts.get(persisted.id, 1)) + 1
         return persisted, False
     return persisted, True
 
@@ -606,6 +617,8 @@ def acknowledge_job_receipt(
     if owner_agent_id is not None and job.owner_agent_id != owner_agent_id:
         raise PermissionError(f"Agent {owner_agent_id} does not own job {job_id}")
     if job.receipt_state == "acknowledged":
+        with _pending_argv_lock:
+            _pending_receipts.pop(job_id, None)
         return job
     if job.lifecycle == JobLifecycle.ABANDONED.value or job.receipt_state == "abandoned":
         raise ValueError(f"Job {job_id} reservation was abandoned")
@@ -616,6 +629,9 @@ def acknowledge_job_receipt(
     acked, transitioned = db.acknowledge_job_receipt_row(job_id, ts)
     if acked is None:
         raise ValueError(f"Unknown job: {job_id}")
+    if transitioned or acked.receipt_state == "acknowledged":
+        with _pending_argv_lock:
+            _pending_receipts.pop(job_id, None)
     if not transitioned:
         if acked.receipt_state == "acknowledged":
             return acked
@@ -636,12 +652,23 @@ def abandon_job_reservation(
     if job is None:
         with _pending_argv_lock:
             _pending_argv.pop(job_id, None)
+            _pending_receipts.pop(job_id, None)
         return None
     if job.lifecycle != JobLifecycle.RESERVED.value or job.receipt_state == "acknowledged":
+        with _pending_argv_lock:
+            _pending_receipts.pop(job_id, None)
         return job
-    with _pending_argv_lock:
-        _pending_argv.pop(job_id, None)
-    abandoned, _ = db.abandon_job_reservation_row(job_id, reason or "cancelled_before_ack", ts)
+    if reason != "reservation_expired":
+        with _pending_argv_lock:
+            remaining = _pending_receipts.get(job_id, 0)
+            if remaining > 1:
+                _pending_receipts[job_id] = remaining - 1
+                return job
+    abandoned, transitioned = db.abandon_job_reservation_row(job_id, reason or "cancelled_before_ack", ts)
+    if abandoned is None or transitioned or abandoned.lifecycle == JobLifecycle.ABANDONED.value:
+        with _pending_argv_lock:
+            _pending_argv.pop(job_id, None)
+            _pending_receipts.pop(job_id, None)
     return abandoned
 
 
@@ -680,9 +707,17 @@ def start_reserved_job(db: DB, job_id: str, *, now: float | None = None) -> Job:
         return claimed_job
 
     with _pending_argv_lock:
+        _pending_receipts.pop(job_id, None)
         argv = _pending_argv.pop(job_id, None)
     if argv is None:
-        argv = tuple(shlex.split(claimed_job.command_display))
+        failed = db.update_job(
+            job_id,
+            lifecycle=JobLifecycle.FAILED.value,
+            finished_at=ts,
+            failure_reason="launch_argv_unavailable",
+        )
+        _notify_owner_job_failure(db, claimed_job.owner_agent_id, failed or claimed_job)
+        return failed or claimed_job
 
     agent = db.get_agent(claimed_job.owner_agent_id)
     ws = db.get_workspace(claimed_job.workspace_id)
@@ -699,15 +734,6 @@ def start_reserved_job(db: DB, job_id: str, *, now: float | None = None) -> Job:
 
     try:
         admission = jobs_executor.authorize_job_launch(db, agent, ws, argv, cwd=claimed_job.cwd)
-    except NotImplementedError:
-        due_at = ts + min(claimed_job.progress_window_seconds, claimed_job.expected_duration_seconds)
-        started = db.update_job(
-            job_id,
-            lifecycle=JobLifecycle.STARTING.value,
-            started_at=ts,
-            due_at=due_at,
-        )
-        return started or claimed_job
     except Exception as exc:  # noqa: BLE001
         refused = db.update_job(
             job_id,
@@ -734,16 +760,6 @@ def start_reserved_job(db: DB, job_id: str, *, now: float | None = None) -> Job:
     )
     try:
         launched = jobs_executor.launch_confined_job(db, claimed_job, admission)
-    except NotImplementedError:
-        due_at = ts + min(claimed_job.progress_window_seconds, claimed_job.expected_duration_seconds)
-        started = db.update_job(
-            job_id,
-            lifecycle=JobLifecycle.STARTING.value,
-            policy_digest=policy_digest,
-            started_at=ts,
-            due_at=due_at,
-        )
-        return started or claimed_job
     except Exception as exc:  # noqa: BLE001
         term_lifecycle = JobLifecycle.REFUSED.value if isinstance(exc, PermissionError) else JobLifecycle.FAILED.value
         failed = db.update_job(

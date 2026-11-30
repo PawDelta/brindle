@@ -74,12 +74,26 @@ def verify_job_caller(request: Request, db: DB, owner_agent_id: str) -> Agent:
     return agent
 
 
+def _resolve_caller_agent(request: Request, db: DB, claimed_agent_id: str | None = None) -> Agent:
+    if isinstance(claimed_agent_id, str) and claimed_agent_id.strip():
+        return verify_job_caller(request, db, claimed_agent_id.strip())
+    pid = request.scope.get(peer.PEER_PID)
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        raise PermissionError("verified Unix-socket peer PID is required")
+    callers = sorted(set(peer.caller_agents(pid) or ()))
+    if len(callers) != 1:
+        raise PermissionError("ambiguous or unverified Unix-socket agent caller")
+    return verify_job_caller(request, db, callers[0])
+
+
 async def reserve_job_route(request: Request) -> JSONResponse:
     """Handle ``POST /v1/jobs/reserve``: authenticate caller and create or reuse a pending job receipt."""
     body = await _json_body(request)
     if body is None:
         return JSONResponse({"error": {"code": "invalid", "message": "invalid JSON object"}}, status_code=400)
     owner_agent_id = body.get("owner_agent_id") or body.get("agent_id")
+    if owner_agent_id is not None and not isinstance(owner_agent_id, str):
+        return JSONResponse({"error": {"code": "invalid", "message": "owner_agent_id must be a string"}}, status_code=400)
     argv = body.get("argv")
     request_key = body.get("request_key")
     cwd = body.get("cwd")
@@ -89,7 +103,7 @@ async def reserve_job_route(request: Request) -> JSONResponse:
     def _run() -> dict[str, Any]:
         db = DB()
         try:
-            agent = verify_job_caller(request, db, owner_agent_id if isinstance(owner_agent_id, str) else "")
+            agent = _resolve_caller_agent(request, db, owner_agent_id)
             job, created = jobs.reserve_job(
                 db,
                 agent.id,
@@ -99,9 +113,13 @@ async def reserve_job_route(request: Request) -> JSONResponse:
                 expected_duration=expected_duration,
                 progress_window=progress_window,
             )
+            needs_settlement = (
+                job.lifecycle == jobs.JobLifecycle.RESERVED.value and job.receipt_state == "reserved"
+            )
             return {
                 "job_id": job.id,
                 "created": created,
+                "needs_settlement": needs_settlement,
                 "receipt": _serialize_receipt(job),
                 "job": _serialize_job(job),
             }
@@ -142,22 +160,17 @@ async def settle_job_receipt_route(request: Request) -> JSONResponse:
             status_code=400,
         )
     owner_agent_id = body.get("owner_agent_id") or body.get("agent_id")
+    if owner_agent_id is not None and not isinstance(owner_agent_id, str):
+        return JSONResponse({"error": {"code": "invalid", "message": "owner_agent_id must be a string"}}, status_code=400)
     reason = body.get("reason")
 
     def _run() -> dict[str, Any]:
         db = DB()
         try:
+            agent = _resolve_caller_agent(request, db, owner_agent_id)
             job = jobs.get_job(db, job_id)
             if job is None:
-                if isinstance(owner_agent_id, str) and owner_agent_id.strip():
-                    verify_job_caller(request, db, owner_agent_id)
                 raise LookupError(f"Unknown job: {job_id}")
-            claimed_owner = (
-                owner_agent_id.strip()
-                if isinstance(owner_agent_id, str) and owner_agent_id.strip()
-                else job.owner_agent_id
-            )
-            agent = verify_job_caller(request, db, claimed_owner)
             if agent.id != job.owner_agent_id:
                 raise PermissionError(f"agent {agent.id} does not own job {job_id}")
             if written:
@@ -206,22 +219,10 @@ async def job_status_route(request: Request) -> JSONResponse:
     def _run() -> dict[str, Any]:
         db = DB()
         try:
+            caller = _resolve_caller_agent(request, db, caller_param)
             job = jobs.get_job(db, job_id)
             if job is None:
-                if caller_param:
-                    verify_job_caller(request, db, caller_param)
                 raise LookupError(f"Unknown job: {job_id}")
-            if caller_param:
-                caller = verify_job_caller(request, db, caller_param)
-            else:
-                pid = request.scope.get(peer.PEER_PID)
-                if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
-                    raise PermissionError("verified Unix-socket peer PID is required")
-                callers = list(peer.caller_agents(pid) or ())
-                if not callers:
-                    raise PermissionError(f"peer process {pid} does not belong to any active agent")
-                chosen = job.owner_agent_id if job.owner_agent_id in callers else callers[0]
-                caller = verify_job_caller(request, db, chosen)
             return jobs.get_job_status(
                 db,
                 caller.id,

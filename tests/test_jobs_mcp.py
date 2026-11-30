@@ -195,31 +195,117 @@ def test_reserve_acknowledge_and_deduplicate_job_through_mcp(db, tmp_path, monke
     assert settle_cancel_resp.status_code == 200
     assert json.loads(settle_cancel_resp.body)["lifecycle"] == jobs.JobLifecycle.ABANDONED.value
 
-    # 2. Through the real MCP stdio transport: block receipt writing on call 1, cancel it,
-    # then complete call 2 and repeat its request_key on call 3. Only call 2 starts, once.
+    # 2. Through the real MCP stdio transport and daemon Unix-socket guard/routes:
+    # block receipt writing on call 1, cancel it, complete call 2 and repeat its request_key on call 3,
+    # reject conflicting payload on call 4, query job_status on call 5, and verify overlapping same-key
+    # calls 6 and 7 where call 6 is cancelled while blocked and call 7 delivers the receipt and launches
+    # the shared job once.
     monkeypatch.setenv("BRINDLE_AGENT_ID", worker.id)
     monkeypatch.setattr(upgrade, "preload", lambda: None)
     monkeypatch.setattr(upgrade, "install", SimpleNamespace(changed=lambda: False))
     monkeypatch.delenv(mcp_stdio.HANDOVER_ENV, raising=False)
 
     registered = threading.Event()
+    overlap_both_registered = threading.Event()
+    registered_ids: list[str] = []
     settled = threading.Event()
+    settle_threads: list[str] = []
+    daemon_routes_called: list[str] = []
     dispatched: list[str] = []
     real_after_reply = mcp_stdio.after_reply
     real_start_reserved = jobs.start_reserved_job
+    real_settle_via_daemon = mcp_server._settle_job_receipt_via_daemon
+
+    from starlette.applications import Starlette
+    from starlette.routing import Route
+
+    from brindle.daemon import holds, lifecycle
+
+    daemon_app = auth.Guard(
+        Starlette(
+            routes=[
+                Route(f"{routes_jobs.PREFIX}/reserve", routes_jobs.reserve_job_route, methods=["POST"]),
+                Route(f"{routes_jobs.PREFIX}/{{job_id}}/receipt", routes_jobs.settle_job_receipt_route, methods=["POST"]),
+                Route(f"{routes_jobs.PREFIX}/{{job_id}}", routes_jobs.job_status_route, methods=["GET"]),
+            ]
+        ),
+        "daemon-test-token",
+    )
+
+    class _JobSocketConn:
+        pid = 1001
+        paths: list[str] = []
+
+        def __init__(self, path: str, limit: float) -> None:
+            self.path = path
+            self.reply = SimpleNamespace(status=500, read=lambda: b"{}")
+
+        def request(self, method: str, url: str, body: str | None = None, headers: dict | None = None) -> None:
+            import asyncio
+
+            _JobSocketConn.paths.append(self.path)
+            path_only, _, query_str = url.partition("?")
+            if path_only.endswith("/reserve"):
+                daemon_routes_called.append("reserve")
+            elif path_only.endswith("/receipt"):
+                daemon_routes_called.append("receipt")
+            else:
+                daemon_routes_called.append("status")
+            raw_body = body.encode("utf-8") if isinstance(body, str) else (body or b"")
+            sent: list[dict] = []
+
+            async def receive():
+                return {"type": "http.request", "body": raw_body, "more_body": False}
+
+            async def send(message):
+                sent.append(message)
+
+            hdrs = [(k.lower().encode("latin-1"), str(v).encode("latin-1")) for k, v in (headers or {}).items()]
+            scope = {
+                "type": "http",
+                "asgi": {"version": "3.0"},
+                "http_version": "1.1",
+                "method": method,
+                "scheme": "http",
+                "path": path_only,
+                "raw_path": path_only.encode("utf-8"),
+                "query_string": query_str.encode("utf-8"),
+                "root_path": "",
+                "server": None,
+                "client": None,
+                "headers": hdrs,
+                peer.PEER_PID: self.pid,
+            }
+            asyncio.run(daemon_app(scope, receive, send))
+            status_code = sent[0]["status"]
+            resp_bytes = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+            self.reply = SimpleNamespace(status=status_code, read=lambda: resp_bytes)
+
+        def getresponse(self):
+            return self.reply
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(holds, "_UnixConnection", _JobSocketConn)
 
     def tracked_after_reply(rid, settle):
-        def wrapped(written: bool) -> None:
-            try:
-                settle(written)
-            finally:
-                settled.set()
-
-        ok = real_after_reply(rid, wrapped)
+        ok = real_after_reply(rid, settle)
+        registered_ids.append(str(rid))
         registered.set()
+        if {"6", "7"}.issubset(set(registered_ids)):
+            overlap_both_registered.set()
         return ok
 
+    def tracked_settle_via_daemon(jid, oid, written, reason="cancelled_before_ack"):
+        settle_threads.append(threading.current_thread().name)
+        try:
+            return real_settle_via_daemon(jid, oid, written, reason=reason)
+        finally:
+            settled.set()
+
     monkeypatch.setattr(mcp_stdio, "after_reply", tracked_after_reply)
+    monkeypatch.setattr(mcp_server, "_settle_job_receipt_via_daemon", tracked_settle_via_daemon)
     monkeypatch.setattr(
         jobs,
         "start_reserved_job",
@@ -259,6 +345,23 @@ def test_reserve_acknowledge_and_deduplicate_job_through_mcp(db, tmp_path, monke
             "arguments": {"argv": ["pytest", "-vv"], "cwd": ".", "request_key": "acked-call"},
         },
     }
+    call_overlap_1 = {
+        "id": 6,
+        "method": "tools/call",
+        "params": {
+            "name": "run_job",
+            "arguments": {"argv": ["pytest", "-q"], "cwd": ".", "request_key": "overlap-call"},
+        },
+    }
+    call_overlap_2 = {
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+            "name": "run_job",
+            "arguments": {"argv": ["pytest", "-q"], "cwd": ".", "request_key": "overlap-call"},
+        },
+    }
+    cancel_overlap_1 = {"method": "notifications/cancelled", "params": {"requestId": 6}}
 
     def cancel_while_blocked(from_client: int, from_server: int, filled: int) -> None:
         try:
@@ -268,6 +371,27 @@ def test_reserve_acknowledge_and_deduplicate_job_through_mcp(db, tmp_path, monke
             _send(from_client, cancel_msg)
             assert settled.wait(5.0), "after_reply callback did not settle on cancellation"
         finally:
+            while filled:
+                chunk = os.read(from_server, filled)
+                if not chunk:
+                    break
+                filled -= len(chunk)
+
+    def cancel_first_overlap_while_blocked(from_client: int, from_server: int, filled: int) -> None:
+        try:
+            assert overlap_both_registered.wait(5.0), "overlapping calls did not both register after_reply"
+            settled.clear()
+            _send(from_client, cancel_overlap_1)
+            assert settled.wait(5.0), "first overlapping call did not settle on cancellation"
+            check_db = DB()
+            try:
+                overlap_row = jobs.get_job_by_request_key(check_db, worker.id, "overlap-call")
+                assert overlap_row is not None
+                assert overlap_row.lifecycle == jobs.JobLifecycle.RESERVED.value
+            finally:
+                check_db.conn.close()
+        finally:
+            settled.clear()
             while filled:
                 chunk = os.read(from_server, filled)
                 if not chunk:
@@ -323,6 +447,18 @@ def test_reserve_acknowledge_and_deduplicate_job_through_mcp(db, tmp_path, monke
                         _send(from_client, call_status)
                         ans_status = await _read_answers(from_server, 5)
                         replies[5] = next(r for r in ans_status if r.get("id") == 5)
+
+                        filled_overlap = _fill_pipe(to_client)
+                        _send(from_client, call_overlap_1, call_overlap_2)
+                        await anyio.to_thread.run_sync(
+                            cancel_first_overlap_while_blocked,
+                            from_client,
+                            from_server,
+                            filled_overlap,
+                        )
+                        ans_overlap = await _read_answers(from_server, 7)
+                        replies[7] = next(r for r in ans_overlap if r.get("id") == 7)
+                        assert await anyio.to_thread.run_sync(settled.wait, 5.0)
                 finally:
                     try:
                         os.close(from_client)
@@ -342,9 +478,23 @@ def test_reserve_acknowledge_and_deduplicate_job_through_mcp(db, tmp_path, monke
     assert not replies[3].get("result", {}).get("isError")
     assert replies[4].get("result", {}).get("isError")
     assert not replies[5].get("result", {}).get("isError")
+    assert not replies[7].get("result", {}).get("isError")
     text_2 = replies[2]["result"]["content"][0]["text"]
     text_3 = replies[3]["result"]["content"][0]["text"]
     assert text_2 and text_2 == text_3
+    assert {"reserve", "receipt", "status"}.issubset(set(daemon_routes_called))
+    assert set(_JobSocketConn.paths) == {str(lifecycle.socket_path())}
+    assert all(name.startswith("brindle-job-") for name in settle_threads)
+
+    # Spoofed BRINDLE_AGENT_ID from another peer PID is rejected by the daemon route.
+    _JobSocketConn.pid = 2002
+    try:
+        with pytest.raises(mcp_server.ToolError):
+            anyio.run(lambda: mcp_server.run_job(["pytest", "-q"], "spoofed-mcp-call", cwd="."))
+        with pytest.raises(mcp_server.ToolError):
+            anyio.run(lambda: mcp_server.job_status("job-any"))
+    finally:
+        _JobSocketConn.pid = 1001
 
     fresh_db = DB()
     try:
@@ -355,9 +505,13 @@ def test_reserve_acknowledge_and_deduplicate_job_through_mcp(db, tmp_path, monke
         assert acked_row.id in text_2
         assert acked_row.lifecycle == jobs.JobLifecycle.RUNNING.value
         assert acked_row.pid == 41001 and acked_row.pgid == 41001
-        assert dispatched == [acked_row.id]
-        assert launched == [acked_row.id]
-        assert len(admitted) == 1
+
+        overlap_row = jobs.get_job_by_request_key(fresh_db, worker.id, "overlap-call")
+        assert overlap_row is not None
+        assert overlap_row.lifecycle == jobs.JobLifecycle.RUNNING.value
+        assert dispatched == [acked_row.id, overlap_row.id]
+        assert launched == [acked_row.id, overlap_row.id]
+        assert len(admitted) == 2
 
         status = jobs.get_job_status(fresh_db, worker.id, acked_row.id)
         assert status["job_id"] == acked_row.id
@@ -399,7 +553,111 @@ def test_reserve_acknowledge_and_deduplicate_job_through_mcp(db, tmp_path, monke
         assert ok_status_resp.status_code == 200
         assert json.loads(ok_status_resp.body)["job_id"] == acked_row.id
 
-        # Bounded reservation lifetime and refused launch owner notification.
+        # 3. Fail closed when write confirmation is unavailable (direct tool call outside stdio transport).
+        with pytest.raises(mcp_server.ToolError):
+            anyio.run(
+                lambda: mcp_server.run_job(
+                    ["pytest", "-q"],
+                    "unconfirmed-transport-call",
+                    cwd=".",
+                )
+            )
+        unconfirmed_row = jobs.get_job_by_request_key(fresh_db, worker.id, "unconfirmed-transport-call")
+        assert unconfirmed_row is not None and unconfirmed_row.lifecycle == jobs.JobLifecycle.ABANDONED.value
+        assert unconfirmed_row.id not in jobs._pending_argv
+
+        # 4. Cancellation while the shielded reservation thread is blocked before commit still cleans up.
+        entered_reserve = threading.Event()
+        release_reserve = threading.Event()
+        real_reserve_job = jobs.reserve_job
+
+        def blocking_reserve_job(db_conn, owner_id, argv, **kw):
+            if kw.get("request_key") == "blocked-before-commit":
+                entered_reserve.set()
+                assert release_reserve.wait(5.0)
+            return real_reserve_job(db_conn, owner_id, argv, **kw)
+
+        monkeypatch.setattr(jobs, "reserve_job", blocking_reserve_job)
+        settled.clear()
+
+        async def cancel_blocked_reservation():
+            import asyncio
+
+            task = asyncio.create_task(
+                mcp_server.run_job(["pytest", "-q"], "blocked-before-commit", cwd=".")
+            )
+            assert await anyio.to_thread.run_sync(entered_reserve.wait, 5.0)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            # Only after run_job has raised CancelledError does the reservation thread commit.
+            release_reserve.set()
+            assert await anyio.to_thread.run_sync(settled.wait, 5.0)
+
+        anyio.run(cancel_blocked_reservation)
+        blocked_row = jobs.get_job_by_request_key(fresh_db, worker.id, "blocked-before-commit")
+        assert blocked_row is not None and blocked_row.lifecycle == jobs.JobLifecycle.ABANDONED.value
+        assert blocked_row.id not in jobs._pending_argv
+        monkeypatch.setattr(jobs, "reserve_job", real_reserve_job)
+
+        # 5. Settlement race preserves exact unredacted argv when acknowledgment wins over abandonment,
+        # and lost argv fails closed with owner notification instead of falling back to command_display.
+        race_job, _ = jobs.reserve_job(
+            fresh_db,
+            worker.id,
+            ["pytest", "--token=super-secret-token-123456", "-q"],
+            request_key="settlement-race-call",
+            now=now,
+        )
+        assert "<redacted>" in race_job.command_display
+        fresh_db.acknowledge_job_receipt_row(race_job.id, now + 0.5)
+        # A losing abandonment call after acknowledgment must not drop _pending_argv.
+        jobs.abandon_job_reservation(fresh_db, race_job.id, now=now + 0.6)
+        assert race_job.id in jobs._pending_argv
+        race_started = jobs.start_reserved_job(fresh_db, race_job.id, now=now + 0.7)
+        assert race_started.lifecycle == jobs.JobLifecycle.RUNNING.value
+        assert admitted[-1][1] == ("pytest", "--token=super-secret-token-123456", "-q")
+
+        before_lost_inbox = fresh_db.pending_count(worker.id)
+        lost_argv_job, _ = jobs.reserve_job(
+            fresh_db,
+            worker.id,
+            ["pytest", "-q"],
+            request_key="lost-argv-call",
+            now=now,
+        )
+        fresh_db.acknowledge_job_receipt_row(lost_argv_job.id, now + 0.5)
+        jobs._pending_argv.pop(lost_argv_job.id, None)
+        lost_outcome = jobs.start_reserved_job(fresh_db, lost_argv_job.id, now=now + 1.0)
+        assert lost_outcome.lifecycle == jobs.JobLifecycle.FAILED.value
+        assert lost_outcome.failure_reason == "launch_argv_unavailable"
+        assert fresh_db.pending_count(worker.id) == before_lost_inbox + 1
+
+        # 6. Unavailable executor (NotImplementedError) is terminal and notifies the owner.
+        def unimplemented_launch(*_a, **_kw):
+            raise NotImplementedError("task 1: launch_confined_job")
+
+        monkeypatch.setattr(jobs_executor, "launch_confined_job", unimplemented_launch)
+        before_unimpl_inbox = fresh_db.pending_count(worker.id)
+        unimpl_job, _ = jobs.reserve_job(
+            fresh_db,
+            worker.id,
+            ["pytest", "-q"],
+            request_key="unimplemented-launch-call",
+            now=now,
+        )
+        unimpl_settled = jobs.acknowledge_job_receipt(
+            fresh_db,
+            unimpl_job.id,
+            owner_agent_id=worker.id,
+            now=now + 1.0,
+        )
+        assert unimpl_settled.lifecycle == jobs.JobLifecycle.FAILED.value
+        assert unimpl_settled.finished_at is not None
+        assert fresh_db.pending_count(worker.id) == before_unimpl_inbox + 1
+        monkeypatch.setattr(jobs_executor, "launch_confined_job", fake_launch)
+
+        # 7. Bounded reservation lifetime and refused launch owner notification.
         stale_job, created_stale = jobs.reserve_job(
             fresh_db,
             worker.id,
