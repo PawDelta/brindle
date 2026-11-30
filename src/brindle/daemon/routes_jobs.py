@@ -31,22 +31,80 @@ _launching_jobs: set[str] = set()
 _launch_threads: set[threading.Thread] = set()
 
 
-def _spawn_daemon_launch(job_id: str) -> None:
+def _open_launch_db() -> DB:
+    return DB()
+
+
+def _fail_unlaunched_job(
+    existing_db: DB | None,
+    job_id: str,
+    owner_agent_id: str,
+    exc: BaseException,
+) -> jobs.Job | None:
+    db_conn = existing_db
+    opened = False
+    try:
+        if db_conn is None:
+            db_conn = _open_launch_db()
+            opened = True
+        current = db_conn.get_job(job_id)
+        if current is None:
+            with jobs._pending_argv_lock:
+                jobs._pending_argv.pop(job_id, None)
+                jobs._pending_receipts.pop(job_id, None)
+            return None
+        if current.is_terminal or current.lifecycle == jobs.JobLifecycle.RUNNING.value:
+            with jobs._pending_argv_lock:
+                jobs._pending_argv.pop(job_id, None)
+                jobs._pending_receipts.pop(job_id, None)
+            return current
+        detail = str(exc) or type(exc).__name__
+        reason = f"launch_dispatch_failed: {detail}"
+        failed = db_conn.update_job(
+            job_id,
+            lifecycle=jobs.JobLifecycle.FAILED.value,
+            finished_at=time.time(),
+            failure_reason=reason,
+        )
+        with jobs._pending_argv_lock:
+            jobs._pending_argv.pop(job_id, None)
+            jobs._pending_receipts.pop(job_id, None)
+        target_owner = current.owner_agent_id or owner_agent_id
+        if target_owner:
+            jobs._notify_owner_job_failure(db_conn, target_owner, failed or current)
+        return failed or current
+    except Exception:  # noqa: BLE001
+        return None
+    finally:
+        if opened and db_conn is not None:
+            try:
+                db_conn.conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def _spawn_daemon_launch(db: DB, job: jobs.Job, owner_agent_id: str) -> jobs.Job:
+    job_id = job.id
     with _launches_lock:
         if job_id in _launching_jobs:
-            return
+            return job
         _launching_jobs.add(job_id)
 
     holder: list[threading.Thread] = []
 
     def _run_launch() -> None:
-        launch_db = DB()
+        launch_db: DB | None = None
         try:
+            launch_db = _open_launch_db()
             jobs.start_reserved_job(launch_db, job_id)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            _fail_unlaunched_job(launch_db, job_id, owner_agent_id, exc)
         finally:
-            launch_db.conn.close()
+            if launch_db is not None:
+                try:
+                    launch_db.conn.close()
+                except Exception:  # noqa: BLE001
+                    pass
             with _launches_lock:
                 _launching_jobs.discard(job_id)
                 if holder:
@@ -58,11 +116,13 @@ def _spawn_daemon_launch(job_id: str) -> None:
         _launch_threads.add(thread)
     try:
         thread.start()
-    except BaseException:
+    except BaseException as exc:
         with _launches_lock:
             _launching_jobs.discard(job_id)
             _launch_threads.discard(thread)
-        raise
+        failed = _fail_unlaunched_job(db, job_id, owner_agent_id, exc)
+        return failed or job
+    return job
 
 
 def drain_daemon_launches(limit_seconds: float = 10.0) -> None:
@@ -230,8 +290,11 @@ async def settle_job_receipt_route(request: Request) -> JSONResponse:
                 raise PermissionError(f"agent {agent.id} does not own job {job_id}")
             if written:
                 updated, transitioned = jobs._commit_job_receipt_ack(db, job_id, owner_agent_id=agent.id)
-                if transitioned:
-                    _spawn_daemon_launch(job_id)
+                if transitioned or (
+                    updated.lifecycle == jobs.JobLifecycle.RESERVED.value
+                    and updated.receipt_state == "acknowledged"
+                ):
+                    updated = _spawn_daemon_launch(db, updated, agent.id)
             else:
                 clean_reason = reason.strip() if isinstance(reason, str) and reason.strip() else "cancelled_before_ack"
                 updated = jobs.abandon_job_reservation(db, job_id, reason=clean_reason)

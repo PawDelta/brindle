@@ -726,6 +726,7 @@ def start_reserved_job(db: DB, job_id: str, *, now: float | None = None) -> Job:
             finished_at=ts,
             failure_reason="owner_or_workspace_missing",
         )
+        _notify_owner_job_failure(db, claimed_job.owner_agent_id, failed or claimed_job)
         return failed or claimed_job
 
     from brindle import jobs_executor

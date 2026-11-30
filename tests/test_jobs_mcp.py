@@ -621,6 +621,14 @@ def test_reserve_acknowledge_and_deduplicate_job_through_mcp(db, tmp_path, monke
         # 5. Closing stdin after reading a receipt while settlement is blocked before reaching the daemon
         # holds transport shutdown until the settlement POST completes, without waiting for the executor.
         serve_finished = threading.Event()
+        drain_entered = threading.Event()
+        real_drain_settlements = mcp_stdio.drain_settlements
+
+        def tracked_drain_settlements(*a, **kw):
+            drain_entered.set()
+            return real_drain_settlements(*a, **kw)
+
+        monkeypatch.setattr(mcp_stdio, "drain_settlements", tracked_drain_settlements)
         call_eof_drain = {
             "id": 8,
             "method": "tools/call",
@@ -654,6 +662,7 @@ def test_reserve_acknowledge_and_deduplicate_job_through_mcp(db, tmp_path, monke
                         await _read_answers(from_server, 0)
 
                         settled.clear()
+                        drain_entered.clear()
                         settle_blocked_enter.clear()
                         settle_blocked_release.clear()
                         executor_blocked_enter.clear()
@@ -670,6 +679,8 @@ def test_reserve_acknowledge_and_deduplicate_job_through_mcp(db, tmp_path, monke
                         os.close(from_client)
                         from_client = -1
 
+                        # Wait for Connection.serve's EOF cleanup to reach the drain boundary while POST is blocked.
+                        assert await anyio.to_thread.run_sync(drain_entered.wait, 5.0)
                         eof_row_before = jobs.get_job_by_request_key(fresh_db, worker.id, "eof-drain-call")
                         assert eof_row_before is not None and eof_row_before.receipt_state == "reserved"
                         assert not serve_finished.is_set()
@@ -686,6 +697,9 @@ def test_reserve_acknowledge_and_deduplicate_job_through_mcp(db, tmp_path, monke
                         executor_blocked_release.set()
                         await anyio.to_thread.run_sync(routes_jobs.drain_daemon_launches, 5.0)
             finally:
+                settle_blocked_release.set()
+                executor_blocked_release.set()
+                monkeypatch.setattr(mcp_stdio, "drain_settlements", real_drain_settlements)
                 for fd in (from_client, from_server, to_server, to_client):
                     if fd >= 0:
                         try:
@@ -754,20 +768,37 @@ def test_reserve_acknowledge_and_deduplicate_job_through_mcp(db, tmp_path, monke
             now=now,
         )
         in_abandon_commit = threading.Event()
-        dup_thread_started = threading.Event()
+        dup_attempted_lock = threading.Event()
+        dup_acquired_lock = threading.Event()
         dup_outcomes: list[object] = []
         real_abandon_for_join = fresh_db.abandon_job_reservation_row
+        real_argv_lock = jobs._pending_argv_lock
+        dup_thread_ref: list[threading.Thread] = []
+
+        class _ObservedLock:
+            def __enter__(self):
+                if dup_thread_ref and threading.current_thread() is dup_thread_ref[0]:
+                    dup_attempted_lock.set()
+                res = real_argv_lock.__enter__()
+                if dup_thread_ref and threading.current_thread() is dup_thread_ref[0]:
+                    dup_acquired_lock.set()
+                return res
+
+            def __exit__(self, *exc):
+                return real_argv_lock.__exit__(*exc)
 
         def intercept_abandon_commit(jid: str, reason: str, ts_val: float):
             if jid == commit_race_job.id and not in_abandon_commit.is_set():
                 in_abandon_commit.set()
-                assert dup_thread_started.wait(5.0)
+                # Wait until the duplicate is actively attempting to acquire the reservation lock
+                # while the conditional abandon update remains paused.
+                assert dup_attempted_lock.wait(5.0)
+                assert not dup_acquired_lock.is_set()
             return real_abandon_for_join(jid, reason, ts_val)
 
         def run_concurrent_dup():
             dup_db = DB()
             try:
-                dup_thread_started.set()
                 try:
                     res = jobs.reserve_job(
                         dup_db,
@@ -782,18 +813,23 @@ def test_reserve_acknowledge_and_deduplicate_job_through_mcp(db, tmp_path, monke
             finally:
                 dup_db.conn.close()
 
+        monkeypatch.setattr(jobs, "_pending_argv_lock", _ObservedLock())
         monkeypatch.setattr(fresh_db, "abandon_job_reservation_row", intercept_abandon_commit)
         dup_thread = threading.Thread(target=run_concurrent_dup, daemon=True)
+        dup_thread_ref.append(dup_thread)
         abandon_thread = threading.Thread(
             target=lambda: jobs.abandon_job_reservation(fresh_db, commit_race_job.id, now=now + 0.2),
             daemon=True,
         )
-        abandon_thread.start()
-        assert in_abandon_commit.wait(5.0)
-        dup_thread.start()
-        abandon_thread.join(5.0)
-        dup_thread.join(5.0)
-        monkeypatch.setattr(fresh_db, "abandon_job_reservation_row", real_abandon_for_join)
+        try:
+            abandon_thread.start()
+            assert in_abandon_commit.wait(5.0)
+            dup_thread.start()
+            abandon_thread.join(5.0)
+            dup_thread.join(5.0)
+        finally:
+            monkeypatch.setattr(fresh_db, "abandon_job_reservation_row", real_abandon_for_join)
+            monkeypatch.setattr(jobs, "_pending_argv_lock", real_argv_lock)
         assert len(dup_outcomes) == 1 and isinstance(dup_outcomes[0], ValueError)
         assert commit_race_job.id not in jobs._pending_argv
 
@@ -854,7 +890,75 @@ def test_reserve_acknowledge_and_deduplicate_job_through_mcp(db, tmp_path, monke
         assert lost_outcome.failure_reason == "launch_argv_unavailable"
         assert fresh_db.pending_count(worker.id) == before_lost_inbox + 1
 
-        # 6. Unavailable executor (NotImplementedError) is terminal and notifies the owner.
+        # 8. Daemon launch dispatch failures through settle_job_receipt_route:
+        # (a) Worker DB-open failure still clears _launching_jobs tracking and preserves _pending_argv so a
+        # repeat receipt call recovers and dispatches launch.
+        db_fail_job, _ = jobs.reserve_job(
+            fresh_db,
+            worker.id,
+            ["pytest", "-q"],
+            request_key="dispatch-db-open-fail",
+            now=now,
+        )
+        real_open_launch_db = routes_jobs._open_launch_db
+
+        def broken_open_launch_db() -> DB:
+            raise RuntimeError("launch db unavailable")
+
+        monkeypatch.setattr(routes_jobs, "_open_launch_db", broken_open_launch_db)
+        try:
+            payload_db_fail = real_settle_via_daemon(db_fail_job.id, worker.id, True)
+            assert payload_db_fail["receipt_state"] == "acknowledged"
+            routes_jobs.drain_daemon_launches(5.0)
+            assert db_fail_job.id not in routes_jobs._launching_jobs
+            assert db_fail_job.id in jobs._pending_argv
+            stuck_row = fresh_db.get_job(db_fail_job.id)
+            assert stuck_row is not None and stuck_row.lifecycle == jobs.JobLifecycle.RESERVED.value
+        finally:
+            monkeypatch.setattr(routes_jobs, "_open_launch_db", real_open_launch_db)
+
+        payload_db_recover = real_settle_via_daemon(db_fail_job.id, worker.id, True)
+        assert payload_db_recover["receipt_state"] == "acknowledged"
+        routes_jobs.drain_daemon_launches(5.0)
+        recovered_row = fresh_db.get_job(db_fail_job.id)
+        assert recovered_row is not None and recovered_row.lifecycle == jobs.JobLifecycle.RUNNING.value
+
+        # (b) Pre-executor failure in start_reserved_job transitions the acknowledged job to FAILED,
+        # clears tracking and _pending_argv, and notifies the owner through the receipt route.
+        before_pre_exec_inbox = fresh_db.pending_count(worker.id)
+        pre_exec_fail_job, _ = jobs.reserve_job(
+            fresh_db,
+            worker.id,
+            ["pytest", "-q"],
+            request_key="dispatch-pre-exec-fail",
+            now=now,
+        )
+        monkeypatch.setattr(
+            jobs,
+            "start_reserved_job",
+            lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("unexpected pre-executor failure")),
+        )
+        try:
+            payload_pre_fail = real_settle_via_daemon(pre_exec_fail_job.id, worker.id, True)
+            assert payload_pre_fail["receipt_state"] == "acknowledged"
+            routes_jobs.drain_daemon_launches(5.0)
+        finally:
+            monkeypatch.setattr(
+                jobs,
+                "start_reserved_job",
+                lambda d, jid, **kw: dispatched.append(jid) or real_start_reserved(d, jid, **kw),
+            )
+
+        pre_exec_failed_row = fresh_db.get_job(pre_exec_fail_job.id)
+        assert pre_exec_failed_row is not None and pre_exec_failed_row.lifecycle == jobs.JobLifecycle.FAILED.value
+        assert pre_exec_failed_row.failure_reason is not None and pre_exec_failed_row.failure_reason.startswith(
+            "launch_dispatch_failed:"
+        )
+        assert pre_exec_fail_job.id not in routes_jobs._launching_jobs
+        assert pre_exec_fail_job.id not in jobs._pending_argv
+        assert fresh_db.pending_count(worker.id) == before_pre_exec_inbox + 1
+
+        # 9. Unavailable executor (NotImplementedError) is terminal and notifies the owner.
         def unimplemented_launch(*_a, **_kw):
             raise NotImplementedError("task 1: launch_confined_job")
 
