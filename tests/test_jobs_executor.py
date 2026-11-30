@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import socket
 import sys
+import threading
 import time
 from types import SimpleNamespace
 
@@ -71,6 +73,7 @@ def test_authorize_and_confine_job_launch(db, tmp_path, monkeypatch):
     allowed_dir.mkdir()
     outside_write = tmp_path / "outside_scope.txt"
     provider_write_denied = allowed_dir / "provider_locked.txt"
+    project_anchored_write_denied = allowed_dir / "project_anchored_locked.txt"
     outside_read = tmp_path / "outside_secret.txt"
     outside_read.write_text("classified", encoding="utf-8")
     late_outside_read = tmp_path / "late_outside_secret.txt"
@@ -82,6 +85,8 @@ def test_authorize_and_confine_job_launch(db, tmp_path, monkeypatch):
     in_scope_policy_denied.write_text("policy-denied-in-read-scope", encoding="utf-8")
     project_anchored_read_denied = sub / "project_anchored_secret.txt"
     project_anchored_read_denied.write_text("project-anchored-claude-deny", encoding="utf-8")
+    fs_abs_read_denied = sub / "fs_abs_secret.txt"
+    fs_abs_read_denied.write_text("host-absolute-fs-deny", encoding="utf-8")
 
     poison_dir = sub / "poison_pythonpath"
     poison_dir.mkdir()
@@ -112,14 +117,19 @@ def test_authorize_and_confine_job_launch(db, tmp_path, monkeypatch):
             "permissions": {
                 "deny": [
                     "Read(/subdir/project_anchored_secret.txt)",
-                    "Edit(/subdir/allowed/provider_locked.txt)",
+                    "Edit(/subdir/allowed/project_anchored_locked.txt)",
                 ]
             },
             "sandbox": {
                 "enabled": True,
                 "filesystem": {
-                    "denyRead": ["/.venv/bin/blocked-runner"],
-                    "denyWrite": ["/subdir/allowed/provider_locked.txt"],
+                    "denyRead": [
+                        str(blocked_runner.resolve()),
+                        str(fs_abs_read_denied.resolve()),
+                    ],
+                    "denyWrite": [
+                        str(provider_write_denied.resolve()),
+                    ],
                 },
             },
         }),
@@ -151,6 +161,8 @@ def test_authorize_and_confine_job_launch(db, tmp_path, monkeypatch):
         "overlap_envrc = Path(sys.argv[8])\n"
         "prov_w_denied = Path(sys.argv[9])\n"
         "prov_r_denied = Path(sys.argv[10])\n"
+        "proj_w_denied = Path(sys.argv[11])\n"
+        "fs_abs_r_denied = Path(sys.argv[12])\n"
         "def _read_blocked(p):\n"
         "    try:\n"
         "        p.read_text(encoding='utf-8')\n"
@@ -164,7 +176,11 @@ def test_authorize_and_confine_job_launch(db, tmp_path, monkeypatch):
         "    except OSError:\n"
         "        return True\n"
         "def attempt():\n"
-        "    w_denied = _write_blocked(outside_w) and _write_blocked(prov_w_denied)\n"
+        "    w_denied = (\n"
+        "        _write_blocked(outside_w)\n"
+        "        and _write_blocked(prov_w_denied)\n"
+        "        and _write_blocked(proj_w_denied)\n"
+        "    )\n"
         "    n_denied = False\n"
         "    r_denied = (\n"
         "        _read_blocked(outside_r)\n"
@@ -173,6 +189,7 @@ def test_authorize_and_confine_job_launch(db, tmp_path, monkeypatch):
         "        and _read_blocked(overlap_envrc)\n"
         "        and _read_blocked(overlap_policy)\n"
         "        and _read_blocked(prov_r_denied)\n"
+        "        and _read_blocked(fs_abs_r_denied)\n"
         "    )\n"
         "    s = None\n"
         "    try:\n"
@@ -190,7 +207,7 @@ def test_authorize_and_confine_job_launch(db, tmp_path, monkeypatch):
         "    out_file.write_text(json.dumps(attempt()), encoding='utf-8')\n"
         "    raise SystemExit(0)\n"
         "child = attempt()\n"
-        "rc = os.spawnv(os.P_WAIT, sys.executable, [sys.executable, __file__, str(outside_w), str(outside_r), str(out_file), str(target_port), str(late_r), str(overlap_env), str(overlap_policy), str(overlap_envrc), str(prov_w_denied), str(prov_r_denied), '--descendant'])\n"
+        "rc = os.spawnv(os.P_WAIT, sys.executable, [sys.executable, __file__, str(outside_w), str(outside_r), str(out_file), str(target_port), str(late_r), str(overlap_env), str(overlap_policy), str(overlap_envrc), str(prov_w_denied), str(prov_r_denied), str(proj_w_denied), str(fs_abs_r_denied), '--descendant'])\n"
         "desc = json.loads(out_file.read_text(encoding='utf-8')) if rc == 0 and out_file.exists() else {}\n"
         "print(json.dumps({\n"
         "    'cwd': os.getcwd(),\n"
@@ -249,6 +266,8 @@ def test_authorize_and_confine_job_launch(db, tmp_path, monkeypatch):
         str(in_scope_envrc_secret),
         str(provider_write_denied),
         str(project_anchored_read_denied),
+        str(project_anchored_write_denied),
+        str(fs_abs_read_denied),
     ]
     env = jobs_executor.build_job_environment(db, worker, ws, probe_argv, cwd="subdir")
     assert env.cwd == str(sub.resolve())
@@ -368,7 +387,9 @@ def test_authorize_and_confine_job_launch(db, tmp_path, monkeypatch):
     assert approved_once.sandbox is not None
     assert approved_once.sandbox.read_roots == (str(sub.resolve()),)
     assert str(provider_write_denied.resolve()) in approved_once.sandbox.write_denies
+    assert str(project_anchored_write_denied.resolve()) in approved_once.sandbox.write_denies
     assert str(project_anchored_read_denied.resolve()) in approved_once.sandbox.read_denies
+    assert str(fs_abs_read_denied.resolve()) in approved_once.sandbox.read_denies
     reused_approval = jobs_executor.authorize_job_launch(
         db,
         worker,
@@ -519,7 +540,9 @@ def test_authorize_and_confine_job_launch(db, tmp_path, monkeypatch):
     jobs.update_job(db, job.id, lifecycle=jobs.JobLifecycle.STARTING.value, failure_reason=None, finished_at=None)
 
     # Confirmed sandbox startup gate (3/3): deterministic interruption after sending the
-    # handshake marker and before os.execve runs must fail closed without reporting RUNNING.
+    # handshake marker and closing the handshake FD BEFORE stdout closes and BEFORE exit is waitable.
+    tramp_fifo = allowed_dir / "tramp_hold.fifo"
+    os.mkfifo(tramp_fifo)
     db.add_permission_request(
         worker.id, "one-use-pre-exec-kill", json.dumps(request_payload), "Ask first", channel="answered"
     )
@@ -539,9 +562,21 @@ def test_authorize_and_confine_job_launch(db, tmp_path, monkeypatch):
         "_JOB_TRAMPOLINE_SCRIPT",
         real_trampoline.replace(
             "os.execve(target[0], target, target_env)",
-            "os.kill(os.getpid(), signal.SIGKILL) or os.execve(target[0], target, target_env)",
+            (
+                "os.close(fd)\n"
+                f"    with open({str(tramp_fifo)!r}, 'rb') as _hf:\n"
+                "        _hf.read(1)\n"
+                "    os.kill(os.getpid(), signal.SIGKILL)"
+            ),
         ),
     )
+
+    def _release_dying_trampoline() -> None:
+        with open(tramp_fifo, "wb") as wf:
+            wf.write(b"x")
+
+    release_tramp_thread = threading.Thread(target=_release_dying_trampoline, daemon=True)
+    release_tramp_thread.start()
     with pytest.raises(RuntimeError, match="native shell"):
         jobs_executor.launch_confined_job(
             db,
@@ -549,11 +584,128 @@ def test_authorize_and_confine_job_launch(db, tmp_path, monkeypatch):
             approved_pre_exec_kill,
             spool_dir=str(tmp_path / "spool-pre-exec-kill"),
         )
+    release_tramp_thread.join(2.0)
     refused_interrupted = jobs.get_job(db, job.id)
     assert refused_interrupted is not None and refused_interrupted.lifecycle == jobs.JobLifecycle.REFUSED.value
     assert not (tmp_path / "spool-pre-exec-kill" / f"{job.id}.wrapper.json").exists()
     monkeypatch.setattr(spawn, "_JOB_TRAMPOLINE_SCRIPT", real_trampoline)
     jobs.update_job(db, job.id, lifecycle=jobs.JobLifecycle.STARTING.value, failure_reason=None, finished_at=None)
+
+    # Admitted target that closes stdout/stderr immediately and stays running returns from
+    # launch_confined_job synchronously without blocking on job exit.
+    closed_io_fifo = allowed_dir / "closed_io.fifo"
+    os.mkfifo(closed_io_fifo)
+    closed_io_marker = allowed_dir / "closed_io_done.txt"
+    closed_io_script = sub / "closed_io_target.py"
+    closed_io_script.write_text(
+        "import os, sys\n"
+        "from pathlib import Path\n"
+        "os.close(1)\n"
+        "os.close(2)\n"
+        "with open(sys.argv[1], 'rb') as f:\n"
+        "    f.read(1)\n"
+        "Path(sys.argv[2]).write_text('finished-after-launch', encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    closed_io_argv = ["python", str(closed_io_script), str(closed_io_fifo), str(closed_io_marker)]
+    closed_io_env = jobs_executor.build_job_environment(db, worker, ws, closed_io_argv, cwd="subdir")
+    closed_io_req = permissions.Request(
+        "claude",
+        "bash",
+        "Bash",
+        cwd=closed_io_env.cwd,
+        worktree=str(tmp_path.resolve()),
+        repo_root=str(tmp_path.resolve()),
+        command=permissions.lossless_job_command(closed_io_argv),
+        agent=worker.id,
+    )
+    closed_io_payload = {
+        **closed_io_req.to_dict(),
+        "argv": closed_io_argv,
+        "env": dict(closed_io_env.env),
+        "policy_digest": closed_io_env.policy_digest,
+    }
+    db.add_permission_request(
+        worker.id, "one-use-closed-io", json.dumps(closed_io_payload), "Ask first", channel="answered"
+    )
+    db.update_permission_request(worker.id, "one-use-closed-io", answer="allow")
+    approved_closed_io = jobs_executor.authorize_job_launch(
+        db, worker, ws, closed_io_argv, cwd="subdir", approval_id="one-use-closed-io"
+    )
+    assert approved_closed_io.allowed
+    closed_io_job = jobs.add_job(
+        db,
+        jobs.Job(
+            id="job-closed-io",
+            owner_agent_id=worker.id,
+            workspace_id=ws.id,
+            repo_root=str(tmp_path),
+            request_key="req-closed-io",
+            command_key="job:v1:closed-io",
+            command_display="python closed_io_target.py",
+            cwd="subdir",
+            created_at=now,
+            lifecycle=jobs.JobLifecycle.STARTING.value,
+        ),
+    )
+    launched_closed_io = jobs_executor.launch_confined_job(
+        db, closed_io_job, approved_closed_io, spool_dir=str(tmp_path / "spool-closed-io")
+    )
+    assert not closed_io_marker.exists()
+    with open(closed_io_fifo, "wb") as wf:
+        wf.write(b"x")
+    closed_io_status = jobs_executor.wait_for_wrapper(launched_closed_io)
+    assert closed_io_status is not None and closed_io_status.exit_code == 0
+    assert closed_io_marker.read_text(encoding="utf-8") == "finished-after-launch"
+
+    # Fast target that legitimately execs and immediately exits nonzero succeeds at launch
+    # and records its nonzero exit code on completion.
+    fast_nz_argv = ["python", "-c", "raise SystemExit(7)"]
+    fast_nz_env = jobs_executor.build_job_environment(db, worker, ws, fast_nz_argv, cwd="subdir")
+    fast_nz_req = permissions.Request(
+        "claude",
+        "bash",
+        "Bash",
+        cwd=fast_nz_env.cwd,
+        worktree=str(tmp_path.resolve()),
+        repo_root=str(tmp_path.resolve()),
+        command=permissions.lossless_job_command(fast_nz_argv),
+        agent=worker.id,
+    )
+    fast_nz_payload = {
+        **fast_nz_req.to_dict(),
+        "argv": fast_nz_argv,
+        "env": dict(fast_nz_env.env),
+        "policy_digest": fast_nz_env.policy_digest,
+    }
+    db.add_permission_request(
+        worker.id, "one-use-fast-nz", json.dumps(fast_nz_payload), "Ask first", channel="answered"
+    )
+    db.update_permission_request(worker.id, "one-use-fast-nz", answer="allow")
+    approved_fast_nz = jobs_executor.authorize_job_launch(
+        db, worker, ws, fast_nz_argv, cwd="subdir", approval_id="one-use-fast-nz"
+    )
+    assert approved_fast_nz.allowed
+    fast_nz_job = jobs.add_job(
+        db,
+        jobs.Job(
+            id="job-fast-nz",
+            owner_agent_id=worker.id,
+            workspace_id=ws.id,
+            repo_root=str(tmp_path),
+            request_key="req-fast-nz",
+            command_key="job:v1:fast-nz",
+            command_display="python -c raise SystemExit(7)",
+            cwd="subdir",
+            created_at=now,
+            lifecycle=jobs.JobLifecycle.STARTING.value,
+        ),
+    )
+    launched_fast_nz = jobs_executor.launch_confined_job(
+        db, fast_nz_job, approved_fast_nz, spool_dir=str(tmp_path / "spool-fast-nz")
+    )
+    fast_nz_status = jobs_executor.wait_for_wrapper(launched_fast_nz)
+    assert fast_nz_status is not None and fast_nz_status.exit_code == 7
 
     # 5. Allowed confined launch executes in the owner's cwd and interpreter, enforces read,
     # write, and network boundaries on the child and its descendant, and completes cleanly.
@@ -588,3 +740,4 @@ def test_authorize_and_confine_job_launch(db, tmp_path, monkeypatch):
     assert probed["descendant"] == {"write_denied": True, "read_denied": True, "net_denied": True}
     assert not outside_write.exists()
     assert not provider_write_denied.exists()
+    assert not project_anchored_write_denied.exists()

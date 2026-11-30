@@ -1057,9 +1057,11 @@ def sandbox_command(
 
 _JOB_TRAMPOLINE_SCRIPT = "\n".join([
     "import contextlib, fcntl, json, os, signal, sys",
-    "fd = int(sys.argv[1])",
-    "target_env = json.loads(sys.argv[2])",
-    "target = sys.argv[3:]",
+    "go_fd = int(sys.argv[1])",
+    "fd = int(sys.argv[2])",
+    "target_env = json.loads(sys.argv[3])",
+    "target = sys.argv[4:]",
+    "fcntl.fcntl(go_fd, fcntl.F_SETFD, fcntl.FD_CLOEXEC)",
     "fcntl.fcntl(fd, fcntl.F_SETFD, fcntl.FD_CLOEXEC)",
     "def _abort_sig(signum, _frame):",
     "    with contextlib.suppress(OSError):",
@@ -1069,6 +1071,9 @@ _JOB_TRAMPOLINE_SCRIPT = "\n".join([
     "    signal.signal(_s, _abort_sig)",
     "try:",
     "    os.write(fd, b'\\x00')",
+    "    while os.read(go_fd, 1):",
+    "        pass",
+    "    os.close(go_fd)",
     "    os.execve(target[0], target, target_env)",
     "except BaseException as exc:",
     "    with os.fdopen(fd, 'wb', closefd=True) as f:",
@@ -1094,6 +1099,14 @@ def _write_state(path, state):
             os.unlink(tmp)
         raise
 
+def _fail_startup(detail):
+    sys.stdout.write(json.dumps({"ok": False, "error": detail}) + "\\n")
+    sys.stdout.flush()
+    raise SystemExit(1)
+
+if not hasattr(select, "kqueue") or not hasattr(select, "KQ_FILTER_PROC") or not hasattr(select, "KQ_NOTE_EXEC"):
+    _fail_startup("platform lacks kqueue KQ_NOTE_EXEC positive exec verification")
+
 cfg = json.loads(sys.stdin.readline())
 wrapper_id = cfg["wrapper_id"]
 state_path = cfg["wrapper_state_path"]
@@ -1117,14 +1130,10 @@ if probe_cmd:
             text=True,
         )
     except OSError as exc:
-        sys.stdout.write(json.dumps({"ok": False, "error": str(exc)}) + "\\n")
-        sys.stdout.flush()
-        raise SystemExit(1)
+        _fail_startup(str(exc))
     if probe.returncode != 0:
         detail = (probe.stderr or probe.stdout or f"sandbox launcher exited {probe.returncode}").strip()
-        sys.stdout.write(json.dumps({"ok": False, "error": detail}) + "\\n")
-        sys.stdout.flush()
-        raise SystemExit(1)
+        _fail_startup(detail)
 
 received_sig = [None]
 child_ref = [None]
@@ -1140,11 +1149,23 @@ for _sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
     signal.signal(_sig, _on_sig)
 
 env_json = json.dumps(child_env)
+go_r, go_w = os.pipe()
 exec_r, exec_w = os.pipe()
 if len(cmd) >= 4 and cmd[1] == "-p":
-    launch_cmd = [*cmd[:3], sys.executable, "-I", "-S", "-c", trampoline_script, str(exec_w), env_json, *cmd[3:]]
+    launch_cmd = [
+        *cmd[:3],
+        sys.executable,
+        "-I",
+        "-S",
+        "-c",
+        trampoline_script,
+        str(go_r),
+        str(exec_w),
+        env_json,
+        *cmd[3:],
+    ]
 else:
-    launch_cmd = [sys.executable, "-I", "-S", "-c", trampoline_script, str(exec_w), env_json, *cmd]
+    launch_cmd = [sys.executable, "-I", "-S", "-c", trampoline_script, str(go_r), str(exec_w), env_json, *cmd]
 
 try:
     child = subprocess.Popen(
@@ -1155,77 +1176,100 @@ try:
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         close_fds=True,
-        pass_fds=(exec_w,),
+        pass_fds=(go_r, exec_w),
     )
 except OSError as exc:
-    os.close(exec_r)
-    os.close(exec_w)
-    sys.stdout.write(json.dumps({"ok": False, "error": str(exc)}) + "\\n")
-    sys.stdout.flush()
-    raise SystemExit(1)
+    for _fd in (go_r, go_w, exec_r, exec_w):
+        with contextlib.suppress(OSError):
+            os.close(_fd)
+    _fail_startup(str(exc))
 
 child_ref[0] = child
 if received_sig[0] is not None and child.poll() is None:
     with contextlib.suppress(OSError):
         child.send_signal(received_sig[0])
 
+os.close(go_r)
 os.close(exec_w)
-handshake_chunks = []
+
+marker = b""
+try:
+    marker = os.read(exec_r, 1)
+except OSError:
+    marker = b""
+
+if marker != b"\\x00":
+    with contextlib.suppress(OSError):
+        os.close(go_w)
+    with contextlib.suppress(OSError):
+        os.close(exec_r)
+    out_bytes = b""
+    if child.stdout is not None:
+        with contextlib.suppress(Exception):
+            out_bytes = child.stdout.read()
+    rc = child.wait()
+    detail = out_bytes.decode("utf-8", "replace").strip() or f"confined launch failed before ready gate (exit {rc})"
+    _fail_startup(detail)
+
+kq = select.kqueue()
+kq_attached = False
+try:
+    ev_reg = select.kevent(
+        child.pid,
+        filter=select.KQ_FILTER_PROC,
+        flags=select.KQ_EV_ADD | select.KQ_EV_ENABLE | select.KQ_EV_ONESHOT,
+        fflags=select.KQ_NOTE_EXEC | select.KQ_NOTE_EXIT,
+    )
+    kq.control([ev_reg], 0)
+    kq_attached = True
+except OSError:
+    kq_attached = False
+
+pre_release_dead = child.poll() is not None
+with contextlib.suppress(OSError):
+    os.close(go_w)
+
+rest_chunks = []
 try:
     while True:
         piece = os.read(exec_r, 4096)
         if not piece:
             break
-        handshake_chunks.append(piece)
+        rest_chunks.append(piece)
 finally:
-    os.close(exec_r)
-handshake = b"".join(handshake_chunks)
+    with contextlib.suppress(OSError):
+        os.close(exec_r)
+rest = b"".join(rest_chunks)
 
-if handshake != b"\\x00":
+exec_confirmed = False
+if kq_attached and not pre_release_dead and not rest:
+    try:
+        events = kq.control([], 1)
+        if events and (events[0].fflags & select.KQ_NOTE_EXEC):
+            exec_confirmed = True
+    except OSError:
+        exec_confirmed = False
+with contextlib.suppress(OSError):
+    kq.close()
+
+if rest or not exec_confirmed or received_sig[0] is not None:
     err_detail = ""
-    if handshake.startswith(b"\\x00") and len(handshake) > 1:
+    if rest:
         with contextlib.suppress(Exception):
-            err_detail = str(json.loads(handshake[1:].decode("utf-8", "replace")).get("error") or "")
+            err_detail = str(json.loads(rest.decode("utf-8", "replace")).get("error") or "")
+    if not err_detail and received_sig[0] is not None:
+        err_detail = f"confined launch interrupted by signal {received_sig[0]}"
     out_bytes = b""
     if child.stdout is not None:
         with contextlib.suppress(Exception):
             out_bytes = child.stdout.read()
     rc = child.wait()
     if not err_detail:
-        err_detail = out_bytes.decode("utf-8", "replace").strip() or f"confined launch failed (exit {rc})"
-    sys.stdout.write(json.dumps({"ok": False, "error": err_detail}) + "\\n")
-    sys.stdout.flush()
-    raise SystemExit(1)
-
-initial_chunks = []
-startup_failed_reason = ""
-if received_sig[0] is not None:
-    startup_failed_reason = f"confined launch interrupted by signal {received_sig[0]}"
-elif child.poll() is not None and child.returncode != 0:
-    startup_failed_reason = f"confined launch terminated before startup completed (exit {child.returncode})"
-elif child.stdout is not None:
-    rlist, _, _ = select.select([child.stdout.fileno()], [], [], 0.0)
-    if rlist:
-        first_piece = os.read(child.stdout.fileno(), 4096)
-        if not first_piece:
-            rc_early = child.wait()
-            if rc_early != 0 or received_sig[0] is not None:
-                startup_failed_reason = (
-                    f"confined launch terminated before target startup completed (exit {rc_early})"
-                )
-        else:
-            initial_chunks.append(first_piece)
-            if child.poll() is not None and child.returncode != 0 and received_sig[0] is not None:
-                startup_failed_reason = (
-                    f"confined launch interrupted during startup (exit {child.returncode})"
-                )
-
-if startup_failed_reason:
-    with contextlib.suppress(Exception):
-        child.wait()
-    sys.stdout.write(json.dumps({"ok": False, "error": startup_failed_reason}) + "\\n")
-    sys.stdout.flush()
-    raise SystemExit(1)
+        err_detail = (
+            out_bytes.decode("utf-8", "replace").strip()
+            or f"confined launch terminated before target exec (exit {rc})"
+        )
+    _fail_startup(err_detail)
 
 pid = os.getpid()
 try:
@@ -1276,9 +1320,8 @@ truncated = 0
 try:
     if child.stdout is not None:
         out_fd = child.stdout.fileno()
-        pending = list(initial_chunks)
         while True:
-            chunk = pending.pop(0) if pending else os.read(out_fd, 4096)
+            chunk = os.read(out_fd, 4096)
             if not chunk:
                 break
             if written < max_log_bytes:

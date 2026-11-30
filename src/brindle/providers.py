@@ -501,6 +501,43 @@ def job_provider_sandbox_policy(
                 bucket.append(candidate)
         return None
 
+    def _add_claude_fs_deny_path(
+        raw_path: object,
+        source: str,
+        bucket: list[str],
+        *,
+        project_anchor: str | None,
+    ) -> str | None:
+        if not isinstance(raw_path, str) or not raw_path.strip() or "\x00" in raw_path:
+            return f"untranslatable Claude filesystem deny path {raw_path!r} in {source}; run in the worker's native shell"
+        spec = raw_path.strip()
+        if any(c in spec for c in "*?[") or ".." in spec.replace("\\", "/").split("/"):
+            return f"untranslatable wildcard or traversal Claude filesystem deny path {raw_path!r} in {source}; run in the worker's native shell"
+        targets: list[str] = []
+        if spec == "~" or spec.startswith("~/"):
+            expanded = os.path.expanduser(spec)
+            if expanded.startswith("~") or not os.path.isabs(expanded):
+                return f"untranslatable home Claude filesystem deny path {raw_path!r} in {source}; run in the worker's native shell"
+            targets.append(expanded)
+        elif spec.startswith("/"):
+            targets.append("/" + spec.lstrip("/"))
+        else:
+            rel = spec[2:] if spec.startswith("./") else spec
+            if not rel or rel.startswith("~") or project_anchor is None:
+                return (
+                    f"relative Claude filesystem deny path {raw_path!r} in {source} has no verified project anchor; "
+                    "run in the worker's native shell"
+                )
+            for root in dict.fromkeys(r for r in (project_anchor, wt, repo) if r):
+                targets.append(os.path.join(root, rel))
+        for full in targets:
+            norm = os.path.normpath(full)
+            real = os.path.realpath(norm)
+            for candidate in (norm, real):
+                if candidate not in bucket:
+                    bucket.append(candidate)
+        return None
+
     def _add_claude_deny_path(
         raw_path: object,
         source: str,
@@ -674,7 +711,7 @@ def job_provider_sandbox_policy(
                             f"Claude filesystem.denyRead in {path} must be a list; run in the worker's native shell",
                         )
                     for entry in deny_reads:
-                        if err := _add_claude_deny_path(
+                        if err := _add_claude_fs_deny_path(
                             entry, path, extra_read_denies, project_anchor=project_anchor
                         ):
                             return ProviderSandboxPolicy(False, err)
@@ -686,7 +723,7 @@ def job_provider_sandbox_policy(
                             f"Claude filesystem.denyWrite in {path} must be a list; run in the worker's native shell",
                         )
                     for entry in deny_writes:
-                        if err := _add_claude_deny_path(
+                        if err := _add_claude_fs_deny_path(
                             entry, path, extra_write_denies, project_anchor=project_anchor
                         ):
                             return ProviderSandboxPolicy(False, err)
