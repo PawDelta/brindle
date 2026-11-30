@@ -1,12 +1,139 @@
 from __future__ import annotations
 
+import json
 import os
 import time
+
+import pytest
 from typer.testing import CliRunner
 
-from brindle import agents, autopilot, config, cull, fair_share, mcp_server, policy, supervisor_state, tasks, view
+from brindle import agents, autopilot, config, cull, fair_share, mcp_server, permissions, policy, supervisor_state, tasks, view
 from brindle.cli import app
 from brindle.db import Agent, Workspace
+
+
+@pytest.mark.parametrize("file_first", [True, False])
+def test_declared_and_background_waits_complete_independently(db, tmp_path, monkeypatch, file_first):
+    _, _, worker = _setup_workspace(db, tmp_path, time.time())
+    monkeypatch.setattr(agents, "is_alive", lambda *a, **k: False)
+    artifact = tmp_path / "artifact"
+    autopilot.wait_on(db, worker.id, path=str(artifact))
+    agents._stop_decision(db, worker, {"background_tasks": [{"type": "shell"}]})
+
+    if file_first:
+        artifact.touch()
+        autopilot.usage_sweep(db)
+        assert db.pending_count(worker.id) == 1
+        assert db.get_agent_wait(worker.id).kind == "background"
+        assert db.get_agent(worker.id).status == "waiting"
+        assert agents._stop_decision(db, db.get_agent(worker.id), {"background_tasks": []}) is not None
+        assert db.pending_count(worker.id) == 0
+    else:
+        assert agents._stop_decision(db, db.get_agent(worker.id), {"background_tasks": []}) is None
+        assert db.get_agent_wait(worker.id).kind == "declared"
+        assert db.pending_count(worker.id) == 0
+        artifact.touch()
+        autopilot.usage_sweep(db)
+        assert db.pending_count(worker.id) == 1
+    assert db.get_agent_wait(worker.id) is None
+    assert db.get_wait_metrics(worker.id).wait_spells == 2
+
+
+def test_permission_prompt_routes_during_background_wait(db, tmp_path, monkeypatch):
+    now = time.time()
+    _, boss, worker = _setup_workspace(db, tmp_path, now)
+    db.set_background_wait(worker.id, "tests")
+    db.set_status(worker.id, "waiting")
+    request = permissions.Request("claude", "bash", "Bash", command="make")
+    db.add_permission_request(worker.id, "call", json.dumps(request.to_dict()), "Ask first", channel="hook")
+    monkeypatch.setattr(agents, "is_alive", lambda *a, **k: True)
+    monkeypatch.setattr(agents, "pane_owners", lambda *a, **k: {"%1": worker.id})
+    monkeypatch.setattr(cull.tmux, "capture", lambda *a, **k: "")
+    sent = []
+    monkeypatch.setattr(agents, "send_message", lambda db, to, body, **kw: sent.append((to, body)))
+    cull.note_stuck(db, now, {"%0": True, "%1": True})
+    [(recipient, body)] = sent
+    assert recipient == boss.id and "make" in body
+    assert agents.agent_state(db, db.get_agent(worker.id)) == "blocked"
+
+
+def test_sweep_skips_long_command_and_silence_during_active_wait(db, tmp_path, monkeypatch):
+    now = time.time()
+    _, _, worker = _setup_workspace(db, tmp_path, now - 2500)
+    screen = "⏺ Bash(make)\n  ⎿  Running… (41m 9s · esc to interrupt)\n"
+    monkeypatch.setattr(cull.tmux, "capture", lambda *a, **k: screen)
+    monkeypatch.setattr(cull.tmux, "window_activity", lambda *a, **k: now - 2500)
+    panes = cull.tmux.PaneSnapshot(cull.tmux.current_server())
+    panes.update({"%0": True, "%1": True})
+    monkeypatch.setattr(cull.tmux, "list_panes", lambda *a, **k: panes)
+    monkeypatch.setattr(cull.procs, "table", lambda: {})
+    monkeypatch.setattr(agents, "is_alive", lambda *a, **k: True)
+    sent = []
+    monkeypatch.setattr(agents, "send_message", lambda db, to, body, **kw: sent.append(body))
+    db.set_background_wait(worker.id, "tests", now=now - 2400)
+    cull.sweep(db, now=now)
+    assert not any("inside one command" in body or "shown nothing new" in body for body in sent)
+    db.clear_agent_wait(worker.id, now=now)
+    cull.sweep(db, now=now)
+    assert any("inside one command" in body for body in sent)
+    assert any("shown nothing new" in body for body in sent)
+
+
+def test_rollback_keeps_legacy_wakes_and_scheduler_load(db, tmp_path):
+    now = time.time()
+    ws, _, worker = _setup_workspace(db, tmp_path, now)
+    artifact = tmp_path / "artifact"
+    autopilot.wait_on(db, worker.id, path=str(artifact))
+    config.set_local(ws.repo_root, "waiting_state", False)
+    artifact.touch()
+    autopilot.usage_sweep(db, now=now)
+    assert db.pending_count(worker.id) == 0
+    assert db.get_agent_wait(worker.id) is not None
+    db.set_result(worker.id, "reported")
+    db.update_agent(worker.id, status="processing", dismissed_at=None)
+    assert fair_share.running(db) == {"boss": 1}
+    assert tasks.load_counts(db)[0] == 1
+    assert [a.id for a in policy.worker_agents(db, ws.repo_root)] == [worker.id]
+
+
+def test_wait_metrics_use_event_windows(db, tmp_path):
+    from brindle import history
+
+    now = time.time()
+    day = 86400
+    _, _, worker = _setup_workspace(db, tmp_path, now - 3 * day)
+    db.record_wait_reminder(worker.id, bg_nonempty=False, now=now - 1.5 * day)
+    assert "bg_empty=1, bg_nonempty=0" in history.wait_stats_summary(db, days=1, baseline_days=1, now=now)
+    db.record_wait_reminder(worker.id, bg_nonempty=True, now=now)
+    recent, baseline = history.wait_stats_summary(db, days=1, baseline_days=1, now=now).splitlines()[-2:]
+    assert "reminders=1 (bg_empty=0, bg_nonempty=1)" in recent
+    assert "reminders=1 (bg_empty=1, bg_nonempty=0)" in baseline
+    shorter = history.wait_stats_summary(db, days=1.25, baseline_days=0.75, now=now).splitlines()[-1]
+    assert "reminders=1 (bg_empty=1, bg_nonempty=0)" in shorter
+
+
+def test_reminder_and_stall_metrics_track_actual_events(db, tmp_path, monkeypatch):
+    now = [time.time()]
+    monkeypatch.setattr(agents.time, "time", lambda: now[0])
+    _, boss, worker = _setup_workspace(db, tmp_path, now[0])
+    monkeypatch.setenv("BRINDLE_AGENT_ID", boss.id)
+    payload = {"background_tasks": [{"type": "shell", "status": "completed"}]}
+    assert agents._stop_decision(db, worker, payload)
+    db.update_agent(worker.id, mode="review")
+    assert agents._stop_decision(db, db.get_agent(worker.id), payload)
+    transcript = tmp_path / "worker.jsonl"
+    transcript.write_text('{"type":"text"}\n')
+    os.utime(transcript, (now[0], now[0]))
+    db.update_agent(worker.id, mode="assign", transcript_path=str(transcript))
+    now[0] += 240
+    mcp_server.list_agents()
+    mcp_server.list_agents()
+    metrics = db.get_wait_metrics(worker.id)
+    assert (metrics.reminders_bg_empty, metrics.reminders_bg_nonempty, metrics.stall_alerts) == (0, 1, 1)
+    os.utime(transcript, (now[0], now[0]))
+    now[0] += 240
+    mcp_server.list_agents()
+    assert db.get_wait_metrics(worker.id).stall_alerts == 2
 
 
 def _setup_workspace(db, tmp_path, now: float) -> tuple[Workspace, Agent, Agent]:

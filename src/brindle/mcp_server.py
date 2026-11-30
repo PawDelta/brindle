@@ -687,7 +687,7 @@ def _stall_indicator(db: DB, a: Agent) -> str:
     if quiet < STALL_AFTER_SECONDS:
         return ""
     try:
-        db.record_stall_alert(a.id, now=now)
+        db.record_stall_alert(a.id, now=now, activity=last)
     except Exception:  # noqa: BLE001
         pass
     return f" no progress for {int(quiet // 60)} min"
@@ -2401,7 +2401,7 @@ def wait_on(pid: int | None = None, until: float | None = None, note: str = "",
             autopilot.wait_on(db, caller.id, pid, until, note, path)
         except autopilot.AutopilotError as e:
             return str(e)
-        return autopilot.wait_summary(db.get_agent_wait(caller.id)) or "No outside wait."
+        return autopilot.wait_summary(db.get_agent_wait(caller.id, kind="declared")) or "No outside wait."
     found = _session(db)
     if isinstance(found, str):
         return found

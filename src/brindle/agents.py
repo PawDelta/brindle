@@ -6923,7 +6923,8 @@ def _stop_decision(db: DB, agent: Agent, payload: dict, via_inbox: bool = False,
         if agent.mode != "interactive":
             from brindle import autopilot as pilot
 
-            if not pilot.wait_ended(db, agent) and agent_state(db, agent) == "waiting":
+            pilot.wait_ended(db, agent)
+            if agent_state(db, agent) == "waiting":
                 db.set_status(agent.id, "waiting")
                 db.update_agent(agent.id, stop_blocked=0)
                 return None
@@ -6963,7 +6964,6 @@ def _stop_decision(db: DB, agent: Agent, payload: dict, via_inbox: bool = False,
                 "before you stop." if pilot else unread_notice(db, claimed))}
     needs_report = agent.mode in REPORTING_MODES and agent.result is None
     if needs_report and not payload.get("stop_hook_active"):
-        db.record_wait_reminder(agent.id, bg_nonempty=bool(running_bg))
         db.set_status(agent.id, "processing")
         if agent.mode == "review":
             return {
@@ -6971,6 +6971,7 @@ def _stop_decision(db: DB, agent: Agent, payload: dict, via_inbox: bool = False,
                 "reason": "You haven't called the brindle `submit_review` tool yet. "
                 "Call it now with your verdict and findings.",
             }
+        db.record_wait_reminder(agent.id, bg_nonempty=isinstance(raw_bg, list) and bool(raw_bg))
         return {
             "decision": "block",
             "reason": "You haven't called the brindle `report_result` tool yet. "
@@ -7774,11 +7775,11 @@ def agent_state(db: DB, agent: Agent, now: float | None = None, *, read_pane: bo
     now = time.time() if now is None else now
     if agent.status == "done" or agent.dismissed_at is not None or finished_reporting(agent):
         return "done"
+    if agent.plan_state == "proposed" or db.hook_permission_request(agent.id) is not None:
+        return "blocked"
     if waiting_state_enabled(db, agent) and db.get_agent_wait(agent.id) is not None:
         return "waiting"
-    if (agent.plan_state == "proposed"
-            or db.hook_permission_request(agent.id) is not None
-            or agent.status == "waiting"):
+    if agent.status == "waiting":
         return "blocked"
     if agent.mode == "interactive":
         ap = db.get_autopilot(agent.id)
@@ -7799,6 +7800,10 @@ def counts_as_load(db: DB, agent: Agent, *, active_only: bool = True) -> bool:
     """Whether worker ``agent`` counts toward scheduler/machine load.
     A background-shell/monitor wait or declared pid wait counts as load;
     a declared wait on until or path only does not."""
+    if not waiting_state_enabled(db, agent):
+        if active_only:
+            return agent.status in ("starting", "processing") and runs_process(agent)
+        return agent.status not in ("paused", "done") and agent.dismissed_at is None
     state = agent_state(db, agent)
     if state == "done" or agent.status == "paused":
         return False
@@ -7882,7 +7887,7 @@ def check_wait_ceiling(
         return None
     mins = int((now - wait.since) // 60)
     msg = f"worker {agent.id}: still waiting on {wait.description} for {mins} min"
-    if agent.parent_id and db.mark_wait_alerted(agent.id, now):
+    if agent.parent_id and db.mark_wait_alerted(wait, now):
         db.record_wait_ceiling_hit(agent.id, now)
         _alert_parent_wait(db, agent, msg)
     return msg

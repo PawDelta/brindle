@@ -376,7 +376,12 @@ def wait_stats_summary(
     now = time.time() if now is None else now
     since = (now - days * 86400.0) if days is not None else None
     rows = db.list_wait_metrics(repo_root=repo_root, since=since)
-    if not rows:
+    base_rows = None
+    if since is not None and baseline_days is not None:
+        base_rows = db.list_wait_metrics(
+            repo_root=repo_root, since=since - baseline_days * 86400.0, until=since,
+        )
+    if not rows and not base_rows:
         return "no wait metrics"
     lines = [
         "agent       profile        rem(empty) rem(bg) spells   wait_time  ceiling  stall"
@@ -402,12 +407,7 @@ def wait_stats_summary(
         f"wait_spells={tot_spells} ({_duration(tot_secs)}) · "
         f"ceiling_hits={tot_ceil} · stall_alerts={tot_stall}"
     )
-    if days is not None and baseline_days is not None and baseline_days > days:
-        base_rows = db.list_wait_metrics(
-            repo_root=repo_root,
-            since=now - (days + baseline_days) * 86400.0,
-            until=now - days * 86400.0,
-        )
+    if base_rows is not None:
         b_empty = sum(r.reminders_bg_empty for r in base_rows)
         b_bg = sum(r.reminders_bg_nonempty for r in base_rows)
         b_spells = sum(r.wait_spells for r in base_rows)

@@ -1224,6 +1224,7 @@ def note_long_commands(db: DB, now: float, panes: dict[str, bool]) -> list[str]:
     for a in db.list_agents():
         if (a.mode not in agents.REPORTING_MODES or not a.parent_id or a.dismissed_at is not None
                 or a.status not in ("processing", "waiting") or not agents.runs_process(a)
+                or agents.agent_state(db, a, now=now) == "waiting"
                 or not agents.same_server(a, panes)
                 or not agents.is_alive(a, panes) or not agents.owns_pane(db, a, owners)):
             continue
@@ -1287,6 +1288,7 @@ def note_silent(db: DB, now: float, panes: dict[str, bool]) -> list[str]:
         if (a.mode not in agents.REPORTING_MODES or not a.parent_id or a.result is not None
                 or a.dismissed_at is not None
                 or a.status not in ("unknown", "starting", "processing")
+                or agents.agent_state(db, a, now=now) == "waiting"
                 or not agents.runs_process(a) or not agents.same_server(a, panes)
                 or not agents.is_alive(a, panes) or not agents.owns_pane(db, a, owners)):
             continue

@@ -153,15 +153,18 @@ class ViewReads(DB):
         return self._autopilots.get(root_id)
 
     @cached_property
-    def _agent_waits(self) -> dict[str, AgentWait]:
-        return {w.agent_id: w for w in super().list_agent_waits()}
+    def _agent_waits(self) -> dict[tuple[str, str], AgentWait]:
+        return {(w.agent_id, w.kind): w for w in super().list_agent_waits()}
 
-    def get_agent_wait(self, agent_id: str) -> AgentWait | None:
-        if agent_id in self._agent_waits:
-            return self._agent_waits[agent_id]
-        ap = self.get_autopilot(agent_id)
-        if ap and ap.external_wait:
-            return super().get_agent_wait(agent_id)
+    def get_agent_wait(self, agent_id: str, kind: str | None = None) -> AgentWait | None:
+        if kind is None:
+            if wait := self._agent_waits.get((agent_id, "background")):
+                return wait
+            kind = "declared"
+        if wait := self._agent_waits.get((agent_id, kind)):
+            return wait
+        if kind == "declared" and (ap := self.get_autopilot(agent_id)) and ap.external_wait:
+            return super().get_agent_wait(agent_id, kind)
         return None
 
     def list_agent_waits(self) -> list[AgentWait]:

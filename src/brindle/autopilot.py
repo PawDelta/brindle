@@ -1683,10 +1683,10 @@ def wait_ended(db: DB, ap: object, now: float | None = None) -> str | None:
         agent_id = w.agent_id
     elif isinstance(ap, Agent):
         agent_id = ap.id
-        w = db.get_agent_wait(agent_id)
+        w = db.get_agent_wait(agent_id, kind="declared")
     elif isinstance(ap, str):
         agent_id = ap
-        w = db.get_agent_wait(agent_id)
+        w = db.get_agent_wait(agent_id, kind="declared")
     else:
         return None
     if w is None or w.kind != "declared":
@@ -3245,8 +3245,9 @@ def usage_sweep(db: DB, now: float | None = None) -> list[str]:
     for worker in db.list_agents():
         if worker.mode == "interactive" or worker.status in ("paused", "done") or worker.dismissed_at is not None:
             continue
-        w = db.get_agent_wait(worker.id)
-        if (w is not None and w.kind == "declared") or db.outstanding(worker.id, WAIT_ENDED_HEAD):
+        if not agents.waiting_state_enabled(db, worker):
+            continue
+        if db.get_agent_wait(worker.id, kind="declared") or db.outstanding(worker.id, WAIT_ENDED_HEAD):
             sess_root = root_of(db, worker.id)
             if login_pause.paused(db, sess_root):
                 continue
