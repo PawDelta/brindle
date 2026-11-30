@@ -34,6 +34,7 @@ across processes.
 from __future__ import annotations
 
 import codecs
+import hashlib
 import os
 import re
 import shutil
@@ -78,6 +79,7 @@ def clear() -> None:
     _failed.clear()
     _sources.clear()
     _tracked_names.clear()
+    _config_keys.clear()
     _tracked_dirty.clear()
     _remotes.clear()
 
@@ -228,10 +230,63 @@ def _short_ref(wt_gitdir: Path, common: Path, short: str) -> tuple[str, str] | N
     return None
 
 
+_BRANCH_HEADER = re.compile(rb'\s*\[\s*branch\s+"((?:[^"\\\n]|\\.)*)"\s*\]', re.IGNORECASE)
+# (the config file's path and stat, the branch) -> _config_key's answer.
+_config_keys: dict[tuple, tuple] = {}
+
+
+def _branch_of(head_value: str) -> str | None:
+    return head_value[len("ref: refs/heads/"):] if head_value.startswith("ref: refs/heads/") else None
+
+
+def _config_key(common: Path, branch: str | None) -> tuple:
+    """What of the repository's shared config can change ``git status`` in a
+    checkout on ``branch``: a digest of its text without the ``[branch "x"]``
+    sections of other branches. Every worktree of a repo reads that one file,
+    and brindle writes it whenever a worktree is made or merged into
+    (``git.install_attribution_hook`` sets a value it already has, and
+    ``git.set_base`` records the new branch's base): keyed by the file's
+    time, one session's create left every other worktree's status stale at
+    once. Text it can't read line by line (a value continued over lines) is
+    taken whole."""
+    config = common / "config"
+    try:
+        before = os.stat(config)
+    except OSError:
+        return (None,)
+    stamp = (str(config), before.st_mtime_ns, before.st_ctime_ns, before.st_size, before.st_ino, branch)
+    hit = _config_keys.get(stamp)
+    if hit is not None:
+        return hit
+    try:
+        data = config.read_bytes()
+        after = os.stat(config)
+    except OSError:
+        return (None,)
+    lines = data.split(b"\n")
+    if not any(line.rstrip(b"\r").endswith(b"\\") for line in lines):
+        want = None if branch is None else os.fsencode(branch)
+        kept, keep = [], True
+        for line in lines:
+            if line.lstrip().startswith(b"["):
+                header = _BRANCH_HEADER.match(line)
+                keep = header is None or re.sub(rb"\\(.)", rb"\1", header.group(1)) == want
+            if keep and line.strip():      # a blank line means nothing to git
+                kept.append(line)
+        data = b"\n".join(kept)
+    key = ("config", hashlib.blake2b(data, digest_size=16).digest())
+    if (after.st_mtime_ns, after.st_ctime_ns, after.st_size, after.st_ino) == stamp[1:5]:
+        if len(_config_keys) >= _TRACKED_MAX:
+            _config_keys.clear()
+        _config_keys[stamp] = key      # written while it was read: asked again next time
+    return key
+
+
 def _refs_key(wt_gitdir: Path, common: Path, ref: str, upstream: str | None) -> tuple:
     """The commits HEAD, the base ``ref`` and the branch's ``upstream`` (as
-    git last reported it) name, read from the git files, and the mtimes of
-    the config files that say which upstream a branch has. ahead/behind is a
+    git last reported it) name, read from the git files, and what the
+    config files that say which upstream a branch has say for this branch
+    (``_config_key``; the worktree's own by its time). ahead/behind is a
     function of the first two alone; the rest decides ``unpushed``."""
     try:
         head_value = (wt_gitdir / "HEAD").read_text().strip()
@@ -240,7 +295,7 @@ def _refs_key(wt_gitdir: Path, common: Path, ref: str, upstream: str | None) -> 
     base = _resolve(wt_gitdir, common, "ref: " + str(_ref_file(Path(""), ref)))
     tracked = (upstream, _short_ref(wt_gitdir, common, upstream)) if upstream else None
     return (_resolve(wt_gitdir, common, head_value), base, tracked,
-            _mtime(common / "config"), _mtime(wt_gitdir / "config.worktree"))
+            _config_key(common, _branch_of(head_value)), _mtime(wt_gitdir / "config.worktree"))
 
 
 def _hash_len(common: Path) -> int:
@@ -441,6 +496,23 @@ def _watched(path: Path) -> tuple:
         return (link, None)
 
 
+def _source_stamps(paths: list[Path], common: Path, head: str) -> tuple:
+    """``_watched`` of each of ``paths``, but the repository's shared config
+    (whatever path names it) as ``_config_key`` has it for the branch
+    ``head`` is on: another worktree made or merged into rewrites that file
+    without changing what git reads here."""
+    shared = _watched(common / "config")
+    key = None
+    out = []
+    for p in paths:
+        seen = _watched(p)
+        if seen[1] is not None and seen == shared:
+            key = _config_key(common, _branch_of(head.strip())) if key is None else key
+            seen = key
+        out.append(seen)
+    return tuple(out)
+
+
 def _settled_since(stats: tuple, before_ns: int) -> bool:
     return all(s is None or max(s[0], s[1]) < before_ns for pair in stats for s in pair)
 
@@ -469,7 +541,7 @@ def _outside_sources(path: Path, wt_gitdir: Path, common: Path) -> list[Path] | 
     except OSError:
         head = ""
     hit = _sources.get(key)
-    if hit is not None and hit[0] == (head, tuple(_watched(p) for p in hit[1])):
+    if hit is not None and hit[0] == (head, _source_stamps(hit[1], common, head)):
         return hit[1]
     xdg = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "git"
     found = [common / "info" / "exclude", xdg / "ignore", common / "info" / "attributes", xdg / "attributes",
@@ -507,9 +579,11 @@ def _outside_sources(path: Path, wt_gitdir: Path, common: Path) -> list[Path] | 
         elif name.endswith(".path") and name.startswith(("include.", "includeif.")):
             found.append((source.parent if source else path) / os.path.expanduser(value))
     found = list(dict.fromkeys(found))
+    # Stamped before the stats that tell whether it all stayed put while git read it.
+    stamps = _source_stamps(found, common, head)
     stats = tuple(_watched(p) for p in found)
     # The settings alone, without where each was read from: the same in every checkout that reads the same config.
-    _sources[key] = ((head if _settled_since(stats, before_ns) else _UNSETTLED, stats), found,
+    _sources[key] = ((head if _settled_since(stats, before_ns) else _UNSETTLED, stamps), found,
                      "\0".join(fields[1::2]))
     return found
 
@@ -563,7 +637,11 @@ def _deep_entries(path: Path, wt_gitdir: Path, common: Path, ignored: list[str] 
     if paths is None or sources is None:
         return None
     root = os.fsencode(path)
-    out: list = [(0, str(p), _watched(p)) for p in sources]
+    try:
+        head = (wt_gitdir / "HEAD").read_text()
+    except OSError:
+        head = ""
+    out: list = [(0, str(p), stamp) for p, stamp in zip(sources, _source_stamps(sources, common, head))]
     out += [(1, p, _stat(os.path.join(root, p))) for p in paths]
     skip = _ignored_dirs(root, ignored or [])
     for here, dirs, files in os.walk(root):
