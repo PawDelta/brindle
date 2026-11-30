@@ -1102,7 +1102,7 @@ def test_resume_reads_only_needed_keys_and_key_timing(db, root, monkeypatch, cap
         db.set_session_credential("chat", name, "saved-session-value")
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(keystore, "_key_store", lambda name: stores[name])
-    monkeypatch.setattr(keystore, "known_names", lambda: advance(1, names))
+    monkeypatch.setattr(keystore, "known_among", lambda wanted: advance(1, [n for n in names if n in wanted]))
     monkeypatch.setattr(providers, "invalidate_signed_in", lambda: advance(0.5))
     real_admit = spawn._admit
     monkeypatch.setattr(spawn, "_admit", lambda *a, **kw: advance(0.5, real_admit(*a, **kw)))

@@ -2786,7 +2786,7 @@ def _resume(db: DB, root_id: str, *, watch_pane: bool, only, recovery_env, settl
         needed_keys.update(secrets.agent_credentials(provider, profile, ws.repo_root if ws else None))
     # Keep known_names' exclusions and ordering, without touching any store
     # outside this session's credentials (each read can ask for keychain access).
-    key_names = [k for k in timing.call("known_names_s", keystore.known_names) if k in needed_keys]
+    key_names = timing.call("known_names_s", keystore.known_among, needed_keys)
 
     # Explicit recovery replacements (from recovery_env or current process environment)
     env_keys = recovery_env if recovery_env is not None else {
@@ -2892,7 +2892,7 @@ def _resume(db: DB, root_id: str, *, watch_pane: bool, only, recovery_env, settl
         with timing.part("provider_prep_s"):
             provider = get_provider(a.provider)
             ref = a.session_ref if provider.name in ("claude", "antigravity", "opencode", "native") and a.session_ref else None
-            if ref and not provider.can_resume(ref):
+            if ref and not _can_resume(provider, a, ref):
                 ref = None  # nothing was ever said in it: start that agent fresh
             note = _fix_round_note(db, a)
             prompt = None if ref else _fresh_start_prompt(db, a, ws, provider, RESUME_NOTE + note)
@@ -3100,6 +3100,22 @@ def _needs_a_turn(db: DB, a: Agent) -> bool:
     supervisor."""
     return (a.mode in REPORTING_MODES and not finished_reporting(a)
             and not db.pending_count(a.id) and a.plan_state != "proposed")
+
+
+def _can_resume(provider, a: Agent, ref: str) -> bool:
+    """``provider.can_resume(ref)``, answered for a Claude agent from the
+    transcript its hooks recorded (``transcript_path``) when that is ref's own
+    file in the projects folder Claude's check looks in. That check lists every
+    project folder: 1,820 on one machine, 0.01 s on a quiet interpreter but
+    1.5-2 s of a daemon start's resume, its lookups queued behind the threads
+    busy beside it."""
+    path = a.transcript_path
+    if provider.name == "claude" and path and os.path.basename(path) == f"{ref}.jsonl":
+        projects = os.path.join(providers.claude_config_dir(), "projects")
+        if os.path.normpath(os.path.dirname(os.path.dirname(path))) == os.path.normpath(projects) \
+                and os.path.isfile(path):
+            return True
+    return provider.can_resume(ref)
 
 
 def _fix_round_note(db: DB, a: Agent) -> str:

@@ -520,19 +520,53 @@ def _key_store(name: str):
     return default_store(KEYS_SERVICE, name, label="brindle key")
 
 
-def known_names(repo_root: str | None = None) -> list[str]:
-    """Every variable a provider reads or a profile's ``api_key_env`` names,
-    less what brindle never stores (REFUSED, secrets.SECRET_ENV and GH_*)."""
-    from brindle import profiles, providers, secrets
+def _provider_names() -> set[str]:
+    """Every variable a provider reads (no profile file is read)."""
+    from brindle import providers, secrets
 
     names: set[str] = set()
     for group in (*secrets._CREDENTIALS.values(), *providers._ENV_AUTH.values()):
         names.update(group)
+    return names
+
+
+def _profile_key_names(repo_root: str | None) -> set[str]:
+    from brindle import profiles
+
     try:
-        names.update(p.api_key_env for p in profiles.list_profiles(repo_root) if p.api_key_env)
+        return {p.api_key_env for p in profiles.list_profiles(repo_root) if p.api_key_env}
     except Exception:  # noqa: BLE001 - a broken profile file must not hide the built-in names
-        pass
+        return set()
+
+
+def _storable(names: set[str]) -> list[str]:
+    from brindle import secrets
+
     return sorted(n for n in names if n not in REFUSED and not secrets.is_job_secret(n))
+
+
+def known_names(repo_root: str | None = None) -> list[str]:
+    """Every variable a provider reads or a profile's ``api_key_env`` names,
+    less what brindle never stores (REFUSED, secrets.SECRET_ENV and GH_*)."""
+    return _storable(_provider_names() | _profile_key_names(repo_root))
+
+
+def known_among(wanted, repo_root: str | None = None) -> list[str]:
+    """``known_names(repo_root)`` narrowed to ``wanted``, in its order. The
+    profiles (every profile file, and the org's library) are read only for a
+    wanted name no provider reads as a key: a session's resume mostly wants
+    provider names alone, and that read cost it 0.25 s per session, 1.6 s
+    cold. A cloud backend's identity settings (cloud_login.IDENTITY_ENV,
+    which provider_credentials lets through to Claude's panes) are no key
+    and are left out, as known_names leaves them unless a profile names one
+    as its ``api_key_env``, which no working profile does."""
+    from brindle.cloud_login import IDENTITY_ENV
+
+    wanted = set(wanted)
+    names = wanted & _provider_names()
+    if wanted - names - set(IDENTITY_ENV):
+        names |= wanted & _profile_key_names(repo_root)
+    return _storable(names)
 
 
 def check_name(name: str, repo_root: str | None = None) -> None:
