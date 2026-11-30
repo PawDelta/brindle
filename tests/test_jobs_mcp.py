@@ -854,7 +854,7 @@ def test_reserve_acknowledge_and_deduplicate_job_through_mcp(db, tmp_path, monke
             request_key="settlement-race-call",
             now=now,
         )
-        assert "<redacted>" in race_job.command_display
+        assert "super-secret-token-123456" not in race_job.command_display
         real_abandon_row = fresh_db.abandon_job_reservation_row
         ack_in_window_ran = False
 
