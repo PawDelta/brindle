@@ -748,7 +748,8 @@ def background_reads_end_with_the_test(request, monkeypatch):
     (and its answers cached) for the next one. So those lookups say "gh can't
     tell" (None) unless the test asks for ``real_github_lookups``, each test
     gets its own pool and empty PR caches, and the pool and any
-    view.warm_later count are finished before the next test starts."""
+    view.warm_later count or view.read_screens_later read are finished
+    before the next test starts."""
     from concurrent.futures import ThreadPoolExecutor
 
     from brindle import view, workspaces
@@ -764,15 +765,18 @@ def background_reads_end_with_the_test(request, monkeypatch):
     pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="pr-checks")
     monkeypatch.setattr(review, "_pr_pool", pool)
     counts: list[threading.Thread] = []
-    warm_later = view.warm_later
 
-    def counted_later(pending):
-        thread = warm_later(pending)
-        if thread is not None:
-            counts.append(thread)
-        return thread
+    def ending_with_the_test(later):
+        def tracked(*args):
+            thread = later(*args)
+            if thread is not None:
+                counts.append(thread)
+            return thread
+        return tracked
 
-    monkeypatch.setattr(view, "warm_later", counted_later)
+    for name in ("warm_later", "read_screens_later"):
+        if hasattr(view, name):     # (`brindle baseline` runs these tests on a base without the latter)
+            monkeypatch.setattr(view, name, ending_with_the_test(getattr(view, name)))
     yield
     pool.shutdown(wait=True)
     for thread in counts:

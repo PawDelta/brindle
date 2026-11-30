@@ -231,55 +231,70 @@ def _short_ref(wt_gitdir: Path, common: Path, short: str) -> tuple[str, str] | N
 
 
 _BRANCH_HEADER = re.compile(rb'\s*\[\s*branch\s+"((?:[^"\\\n]|\\.)*)"\s*\]', re.IGNORECASE)
-# (the config file's path and stat, the branch) -> _config_key's answer.
-_config_keys: dict[tuple, tuple] = {}
+# Per shared config file: (its stat when read, the digest of all but branch
+# sections, each branch's own sections' digest). Read once per revision of
+# the file, however many worktrees share it.
+_config_keys: dict[str, tuple[tuple, bytes, dict[bytes, bytes]]] = {}
 
 
 def _branch_of(head_value: str) -> str | None:
     return head_value[len("ref: refs/heads/"):] if head_value.startswith("ref: refs/heads/") else None
 
 
+def _digest(lines: list[bytes]) -> bytes:
+    return hashlib.blake2b(b"\n".join(lines), digest_size=16).digest()
+
+
+def _parse_config(data: bytes) -> tuple[bytes, dict[bytes, bytes]]:
+    """(the digest of ``data`` without its ``[branch "x"]`` sections, the
+    digest of each branch's sections), blank lines left out: they mean
+    nothing to git. Text it can't read line by line (a value continued over
+    lines) is one digest, with no branch of its own."""
+    lines = data.split(b"\n")
+    if any(line.rstrip(b"\r").endswith(b"\\") for line in lines):
+        return _digest([data]), {}
+    rest: list[bytes] = []
+    branches: dict[bytes, list[bytes]] = {}
+    into = rest
+    for line in lines:
+        if line.lstrip().startswith(b"["):
+            header = _BRANCH_HEADER.match(line)
+            into = rest if header is None else branches.setdefault(re.sub(rb"\\(.)", rb"\1", header.group(1)), [])
+        if line.strip():
+            into.append(line)
+    return _digest(rest), {name: _digest(kept) for name, kept in branches.items()}
+
+
 def _config_key(common: Path, branch: str | None) -> tuple:
     """What of the repository's shared config can change ``git status`` in a
-    checkout on ``branch``: a digest of its text without the ``[branch "x"]``
-    sections of other branches. Every worktree of a repo reads that one file,
+    checkout on ``branch``: its text without the ``[branch "x"]`` sections of
+    other branches, as digests. Every worktree of a repo reads that one file,
     and brindle writes it whenever a worktree is made or merged into
     (``git.install_attribution_hook`` sets a value it already has, and
     ``git.set_base`` records the new branch's base): keyed by the file's
     time, one session's create left every other worktree's status stale at
-    once. Text it can't read line by line (a value continued over lines) is
-    taken whole."""
+    once. The file is read once per revision for all the worktrees that
+    share it; between revisions this is a stat."""
     config = common / "config"
     try:
         before = os.stat(config)
     except OSError:
         return (None,)
-    stamp = (str(config), before.st_mtime_ns, before.st_ctime_ns, before.st_size, before.st_ino, branch)
-    hit = _config_keys.get(stamp)
-    if hit is not None:
-        return hit
-    try:
-        data = config.read_bytes()
-        after = os.stat(config)
-    except OSError:
-        return (None,)
-    lines = data.split(b"\n")
-    if not any(line.rstrip(b"\r").endswith(b"\\") for line in lines):
-        want = None if branch is None else os.fsencode(branch)
-        kept, keep = [], True
-        for line in lines:
-            if line.lstrip().startswith(b"["):
-                header = _BRANCH_HEADER.match(line)
-                keep = header is None or re.sub(rb"\\(.)", rb"\1", header.group(1)) == want
-            if keep and line.strip():      # a blank line means nothing to git
-                kept.append(line)
-        data = b"\n".join(kept)
-    key = ("config", hashlib.blake2b(data, digest_size=16).digest())
-    if (after.st_mtime_ns, after.st_ctime_ns, after.st_size, after.st_ino) == stamp[1:5]:
-        if len(_config_keys) >= _TRACKED_MAX:
-            _config_keys.clear()
-        _config_keys[stamp] = key      # written while it was read: asked again next time
-    return key
+    stamp = (before.st_mtime_ns, before.st_ctime_ns, before.st_size, before.st_ino)
+    hit = _config_keys.get(str(config))
+    if hit is None or hit[0] != stamp:
+        try:
+            data = config.read_bytes()
+            after = os.stat(config)
+        except OSError:
+            return (None,)
+        hit = (stamp, *_parse_config(data))
+        if (after.st_mtime_ns, after.st_ctime_ns, after.st_size, after.st_ino) == stamp:
+            if len(_config_keys) >= _TRACKED_MAX:
+                _config_keys.clear()
+            _config_keys[str(config)] = hit      # written while it was read: read again next time
+    want = None if branch is None else os.fsencode(branch)
+    return ("config", hit[1], hit[2].get(want) if want is not None else None)
 
 
 def _refs_key(wt_gitdir: Path, common: Path, ref: str, upstream: str | None) -> tuple:

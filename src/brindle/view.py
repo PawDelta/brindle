@@ -177,6 +177,55 @@ def warm_later(pending: list[tuple[Workspace, GitCounts]]) -> threading.Thread |
     return thread
 
 
+# The statuses agents.screen_status may correct from a screen.
+_SCREEN_READ_STATUSES = ("starting", "idle", "processing", "waiting")
+_reading_lock = threading.Lock()
+_reading: set[str] = set()      # ids of the agents a read_screens_later is reading
+
+
+def read_screens_later(rows: list[dict]) -> threading.Thread | None:
+    """Correct the status of the running agents that ``rows`` (a
+    ``snapshot`` rendered without reading screens) show, from their screens
+    (``agents.reconcile``, a tmux capture each), on a thread of their own:
+    read in the snapshot, a slow capture (a tmux server busy opening a new
+    session's window, a loaded machine) held the rendering and every read
+    queued behind it. A status the screen corrects is published
+    (``agent.status``), and the app reads its snapshot again. One already
+    being read is left to that read. Returns the thread, None when there was
+    nothing to read."""
+    ids = [a["id"] for ws in rows for a in ws["agents"]
+           if not a.get("locked") and a.get("status") in _SCREEN_READ_STATUSES]
+    with _reading_lock:
+        todo = [agent_id for agent_id in dict.fromkeys(ids) if agent_id not in _reading]
+        _reading.update(todo)
+    if not todo:
+        return None
+    thread = threading.Thread(target=_read_screens, args=(todo,), name="brindle-screens", daemon=True)
+    thread.start()
+    return thread
+
+
+def _read_screens(ids: list[str]) -> None:
+    try:
+        db = DB()
+        try:
+            for agent_id in ids:
+                a = db.get_agent(agent_id)
+                if a is None or past_worker(a) or not agents.runs_process(a):
+                    continue
+                try:
+                    agents.reconcile(db, a, samples=1)
+                except Exception:  # noqa: BLE001 - one agent's screen never stops the others'
+                    log.exception("brindle: couldn't read the screen of %s", agent_id)
+        finally:
+            db.conn.close()
+    except Exception:  # noqa: BLE001 - a status correction is a display extra; the next read tries again
+        log.exception("brindle: couldn't read agents' screens")
+    finally:
+        with _reading_lock:
+            _reading.difference_update(ids)
+
+
 def store_counts(db: DB, workspaces: list[Workspace]) -> None:
     """Store the counts this process has for each of ``workspaces``
     (``status_cache.counted``) where they differ from those stored, for the
