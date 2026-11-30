@@ -3,10 +3,11 @@ uploaded, and per account), moving them between here and the servers without
 losing or doubling one, and an org's or team's enforced location beating the
 person's choice."""
 import time
+from urllib.parse import urlencode
 
 import pytest
 
-from brindle import plans
+from brindle import airgap, plans
 from brindle.pro import analysis_docs as ad
 from brindle.pro import auth, credentials, license, local_library
 from pro_fixtures import BASE, backend, claims, pro_env, sign, signing_key  # noqa: F401 - fixtures
@@ -75,6 +76,33 @@ def test_another_account_never_lists_or_uploads_the_plans(remote):
 
     sign_in(remote)
     assert [r["doc_id"] for r in local_library.records()] == [mine]
+
+
+def test_kept_doc_with_server_copy_opens_without_library(remote):
+    record = local_library.add([{"name": "plan.md", "md": "# Kept"}], {}, identity="a" * 40)
+    doc_id = record["doc_id"]
+    server_id = local_library.server_copy(doc_id)
+    path = f"GET /analysis-docs/{server_id}"
+    remote.routes[path] = [(503, {"error": "unavailable"})]
+
+    status, doc = _get(f"/v1/analysis-docs/{doc_id}", AUTH)
+
+    assert status == 200 and doc["files"] == record["files"]
+    assert path not in remote.paths()
+
+
+def test_kept_doc_read_applies_repo_airgap_policy(remote, tmp_path, monkeypatch):
+    monkeypatch.setattr(airgap, "_armed", False)
+    monkeypatch.setattr(airgap, "_warned", False)
+    repo_config = tmp_path / ".brindle" / "config.json"
+    repo_config.parent.mkdir()
+    repo_config.write_text('{"airgap": true}')
+    kept = local_library.add([{"name": "plan.md", "md": "# Kept"}], {})
+
+    status, _ = _get(f"/v1/analysis-docs/{kept['doc_id']}", AUTH, query=urlencode({"repo": str(tmp_path)}))
+
+    assert status == 402
+    assert airgap.enabled()
 
 
 @pytest.mark.parametrize("fails", ["delete", pytest.param("write", marks=pytest.mark.variant(

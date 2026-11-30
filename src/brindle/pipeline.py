@@ -147,15 +147,16 @@ def merge_lock(ws_id: str):
 
 
 @contextmanager
-def base_lock(repo_root: str, base: str | None, wait: bool = True):
+def base_lock(repo_root: str, base: str | None, wait: bool = True, *, timeout: float | None = None):
     """Hold the base branch ``base`` of ``repo_root`` for one merge into it,
     from the sync with it through the gates to the merge (#197). Branch locks
     alone let the supervisor's merge_workspace of one branch and the
     pipeline's merge of another into the same base overlap, and git then
     fails on the other's MERGE_HEAD. Taken after the branch's merge_lock,
-    never before it. Without ``wait``, BlockingIOError while a merge holds it."""
+    never before it. Without ``wait``, BlockingIOError while a merge holds it.
+    With a bounded wait, LockTimeout if the branch remains held."""
     key = hashlib.sha1(f"{repo_root}\0{base or ''}".encode()).hexdigest()[:16]
-    with _reentrant_lock("base-" + key, wait):
+    with _reentrant_lock("base-" + key, wait, timeout=timeout):
         yield
 
 

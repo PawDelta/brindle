@@ -1,16 +1,96 @@
 """A shared reader's pending changes survive separate daemon requests."""
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
 
 from brindle import plan_outbox
-from brindle.pro import analysis_docs, shared_docs
+from brindle.pro import analysis_docs, shared_docs, shared_reader
 from brindle.redact import mask_data
 from test_pro_remote_learning import login_as
 from brindle.pro.auth import TransportError
 from pro_fixtures import backend, pro_env, signing_key  # noqa: F401
 from test_shared_reader import DESIGN, ROUTE, SECTION, app, lib  # noqa: F401
+
+
+@pytest.fixture(autouse=True)
+def delivery_jobs(monkeypatch):
+    jobs = []
+    monkeypatch.setattr(shared_reader, "_spawn_delivery", jobs.append, raising=False)
+    monkeypatch.setattr(shared_reader, "_draining", set(), raising=False)
+    return jobs
+
+
+@pytest.mark.variant("opening a shared plan must render while a queued Library change is still pending")
+def test_shared_plan_opens_before_queued_vote_is_delivered(app, lib, delivery_jobs):
+    login_as(lib.calls, analysis_docs._session()[1], features=("analysis_docs",))
+    route = f"POST {DESIGN}/votes"
+    send = lib.calls.routes[route]
+
+    def offline(*_):
+        raise TransportError("offline", network="offline")
+
+    started, release = Event(), Event()
+
+    def held_write(*args):
+        started.set()
+        assert release.wait(5)
+        return send(*args)
+
+    lib.calls.routes[route] = offline
+    body = {"client_id": "pick", "rev": 1, "decision": "d1", "option": "b"}
+    assert app.post(f"{ROUTE}/votes", json=body).json()["outbox"][0]["state"] == "waiting"
+
+    lib.calls.routes[route] = send
+    response = app.get(ROUTE)
+    assert response.is_success
+    doc = response.json()
+    assert doc["sections"]
+    assert doc["outbox"][0]["state"] == "waiting"
+    assert not lib.votes
+
+    lib.calls.routes[route] = held_write
+    job, = delivery_jobs
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        running = pool.submit(job)
+        try:
+            assert started.wait(5)
+            assert app.get(ROUTE).json()["outbox"][0]["state"] == "waiting"
+            assert delivery_jobs == [job]
+        finally:
+            release.set()
+        running.result()
+    doc = app.get(ROUTE).json()
+    assert doc["decisions"][0]["confirmed"] == "b"
+    assert doc["outbox"][0]["state"] == "sent"
+
+
+@pytest.mark.variant("a read taken before a vote was attempted cannot confirm that vote")
+def test_shared_read_cannot_confirm_a_later_refused_vote(app, lib, delivery_jobs):
+    route = f"POST {DESIGN}/votes"
+
+    def offline(*_):
+        raise TransportError("offline", network="offline")
+
+    lib.votes["d1"] = {"a": ["user_1"]}
+    lib.calls.routes[route] = offline
+    body = {"client_id": "earlier", "rev": 1, "decision": "d1", "option": "b"}
+    assert app.post(f"{ROUTE}/votes", json=body).json()["outbox"][0]["state"] == "waiting"
+    assert app.get(ROUTE).json()["decisions"][0]["confirmed"] == "a"
+    job, = delivery_jobs
+
+    lib.votes["d1"] = {"b": ["user_1"]}
+    later = {**body, "client_id": "later", "option": "a"}
+    assert app.post(f"{ROUTE}/votes", json=later).json()["outbox"][-1]["state"] == "waiting"
+    lib.calls.routes[route] = lambda *_: (409, {"error": "stale"})
+    assert app.post(f"{ROUTE}/votes", json=later).json()["outbox"][-1]["state"] == "unconfirmed"
+
+    job()
+    doc = app.get(ROUTE).json()
+    assert doc["decisions"][0]["confirmed"] == "b"
+    assert doc["outbox"][-1]["state"] == "unconfirmed"
 
 
 def test_offline_comment_sent_once(app, lib, db, monkeypatch):
@@ -59,7 +139,7 @@ def test_offline_comment_sent_once(app, lib, db, monkeypatch):
 
 
 @pytest.mark.parametrize("attempted", [pytest.param(False, marks=pytest.mark.variant("a refused vote never sent must not block the sign-off queued after it")), True])
-def test_refused_vote_leaves_following_signoff_deliverable(app, lib, attempted):
+def test_refused_vote_leaves_following_signoff_deliverable(app, lib, db, attempted, delivery_jobs):
     route = f"POST {DESIGN}/votes"
 
     def offline(fields, headers):
@@ -78,18 +158,28 @@ def test_refused_vote_leaves_following_signoff_deliverable(app, lib, attempted):
     if not attempted:
         lib.calls.routes[f"GET {DESIGN}"] = read
     lib.calls.routes[route] = [(409, {"error": "stale"})]
+    shared_docs.sync_open(db)
     delivered = app.get(ROUTE).json()
     assert delivered["signed_off"]
     state = next(item for item in delivered["outbox"] if item["client_id"] == "pick")["state"]
     assert state == ("unconfirmed" if attempted else "refused")
     if attempted:
-        # A later read can supply the missing evidence without another POST.
+        job, = delivery_jobs
+        delivery_jobs.clear()
+        job()
+        reads = lib.calls.paths().count(f"GET {DESIGN}")
         lib.votes["d1"] = {"a": ["user_1"]}
+        shared_docs.sync_open(db)
+        assert lib.calls.paths().count(f"GET {DESIGN}") == reads
+        # Get current evidence rather than polling the Library solely for a receipt.
+        assert app.get(ROUTE).is_success
+        delivery_jobs.pop()()
+        assert lib.calls.paths().count(f"GET {DESIGN}") == reads + 1
         confirmed = app.get(ROUTE).json()
         assert next(item for item in confirmed["outbox"] if item["client_id"] == "pick")["state"] == "sent"
 
 
-def test_signoff_confirmed_from_history_after_plan_advances(app, lib):
+def test_signoff_confirmed_from_history_after_plan_advances(app, lib, db):
     route = f"POST {DESIGN}/sign-offs"
     save = lib.calls.routes[route]
 
@@ -101,6 +191,7 @@ def test_signoff_confirmed_from_history_after_plan_advances(app, lib):
     assert app.post(f"{ROUTE}/sign-offs", json={"rev": 1, "client_id": "signed"}).is_success
     lib.rev = 2
     lib.calls.routes[route] = lambda *_: (409, {"error": "stale"})
+    shared_docs.sync_open(db)
     receipt = app.get(ROUTE).json()["outbox"][0]
     assert receipt["state"] == "sent" and receipt["body"]["rev"] == 1
 
@@ -160,6 +251,7 @@ def test_lost_response_after_save(app, lib, supported, tail, view_only, db):
     else:
         # The acknowledgement is for the key; the newest identical comment is from elsewhere.
         save(mask_data(body), {})
+    shared_docs.sync_open(db)
     sent = app.get(ROUTE).json()
     assert len(sent["threads"]) == (2 if view_only else 3)
     assert sent["outbox"][0]["state"] == ("unconfirmed" if supported and view_only else "sent")
@@ -169,13 +261,14 @@ def test_lost_response_after_save(app, lib, supported, tail, view_only, db):
 
 
 @pytest.mark.parametrize("keyed", [pytest.param(True, marks=pytest.mark.variant("a keyed server keeps two identical comments with different client ids apart")), pytest.param(False, marks=pytest.mark.variant("without keys, an identical comment from another client id is still sent"))])
-def test_identical_comment_with_another_client_id(app, lib, keyed):
+def test_identical_comment_with_another_client_id(app, lib, db, keyed):
     lib.calls.routes[f"GET {DESIGN}"] = lambda *_: (200, {**lib.view(), "features": ["comment_idempotency"] if keyed else []})
     route = f"POST {DESIGN}/comments"
     save = lib.calls.routes[route]
     lib.calls.routes[route] = [TransportError("offline", network="offline"), (403, {"error": "forbidden"})]
     body = {"rev": 1, "anchor": SECTION, "text": "Same comment"}
     assert app.post(f"{ROUTE}/comments", json={**body, "client_id": "first"}).is_success
+    shared_docs.sync_open(db)
     assert app.get(ROUTE).json()["outbox"][0]["state"] == "unconfirmed"
     lib.calls.routes[route] = save
     assert app.post(f"{ROUTE}/comments", json={**body, "client_id": "second"}).is_success
@@ -187,6 +280,7 @@ def test_identical_comment_with_another_client_id(app, lib, keyed):
     if keyed:
         # Another device has no local receipt to exclude. Its words still cannot confirm this key.
         save(body, {})
+        shared_docs.sync_open(db)
         assert app.get(ROUTE).json()["outbox"][0]["state"] == "unconfirmed"
 
 
