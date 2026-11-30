@@ -847,7 +847,6 @@ function QuestionMenu({ row, ctx, actions, settle, triage, view, onOther }: RowP
   });
   return (
     <div className="iq-question" data-testid="question-card">
-      <div className="iq-msg"><BrindleAvatar /><p>{item.detail}</p></div>
       <div className="iq-choices" role="menu" data-testid="question-choices">
         {item.choices!.map((c) => (
           <button key={c.id} type="button" role="menuitem" className="btn btn-secondary text-xs" data-testid="question-choice" data-choice={c.id}
