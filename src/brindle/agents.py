@@ -6279,9 +6279,6 @@ def _pre_tool_policy(db: DB, agent: Agent, ws: Workspace | None, payload: dict, 
     here, Autonomous's own asks (a person's "ask" for a group, which no rule
     makes) are forced too, and what can't be checked is denied. ``load`` loads
     the agent's profile. Never raises."""
-    if payload.get("tool_name") == "AskUserQuestion":
-        # Claude presents the question itself and denies the tool in worker panes.
-        return None
     unasked = _unasked(payload)
     try:
         if ws is None:
@@ -6427,9 +6424,6 @@ def permission_request_decision(db: DB, agent: Agent, payload: dict,
         return permissions.codex_output(doc_questions.codex_decision(payload))
     opencode_unasked = provider == "opencode" and os.environ.get(opencode.UNASKED_ENV) == "1"
     try:
-        if provider == "claude" and payload.get("tool_name") == "AskUserQuestion":
-            # Let Claude collect the person's answer directly in the pane.
-            return None
         from brindle import permissions
         from brindle.config import load_repo_config
         from brindle.profiles import profile_rules_for
@@ -6532,15 +6526,22 @@ def permission_request_decision(db: DB, agent: Agent, payload: dict,
         req = permissions.from_claude(payload, worktree=ws.path, repo_root=ws.repo_root, agent=agent.id)
         if req is None:
             return None
+        question = req.tool == "AskUserQuestion"
         if policy:
             rules = [*permissions.all_rules(ws.repo_root), *profile_rules]
-            decision = permissions.decide(req, checks=cfg.checks, rules=rules, session=session, spend=True)
-            _record_permission(db, agent, ws, req.summary(), f"{decision.decision}: {decision.reason}")
-            if decision.decision != "ask":
-                _note_decision(db, agent, ws, req.kind, req.summary(), decision)
-            permissions.note_prompt(decision)
+            decision = permissions.decide(req, checks=cfg.checks, rules=rules, session=session, spend=not question)
+            if not question or decision.decision == "deny":
+                _record_permission(db, agent, ws, req.summary(), f"{decision.decision}: {decision.reason}")
+                if decision.decision != "ask":
+                    _note_decision(db, agent, ws, req.kind, req.summary(), decision)
+                permissions.note_prompt(decision)
         else:
             decision = permissions.Decision("ask", "")
+        if question and decision.decision != "deny":
+            # Claude's dialog collects an answer to the question itself.
+            if agent.mode == "interactive" and agent.status in ("processing", "idle"):
+                db.set_status(agent.id, "waiting", only_if=agent.status)
+            return None
         if decision.decision == "ask":
             # Claude Code's own "always allow" options, as it would apply them.
             suggestions = payload.get("permission_suggestions")
