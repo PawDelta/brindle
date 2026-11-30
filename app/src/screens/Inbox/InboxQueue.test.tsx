@@ -151,6 +151,44 @@ describe("the Inbox queue", () => {
     expect(row("review_requested").dataset.open).toBe("true");
   });
 
+  const menu: InboxItemDTO = { ...asked, request_id: "q7", choices: [{ id: "1", label: "Redis" }, { id: "2", label: "SQLite" }] };
+
+  it("a question with menu choices lists them in order and a click answers with that choice", async () => {
+    const { daemon } = mount([menu]);
+    const card = await within(await opened("question")).findByTestId("question-card");
+    expect(within(card).queryByTestId("answer-box")).toBeNull();
+    // The card names no session: its row shows no branch.
+    expect(row("question").querySelector(".mono")).toBeNull();
+    const picks = within(card).getAllByTestId("question-choice");
+    expect(picks.map((b) => b.dataset.choice)).toEqual(["1", "2"]);
+    fireEvent.click(picks[1]);
+    await waitFor(() => expect(posts(daemon, "/inbox/sup1/choose").map((r) => r.body)).toEqual([{ token: "q7", choice: "2" }]));
+    await waitFor(() => expect(document.querySelector<HTMLElement>("[data-testid=inbox-line]")?.dataset.what).toBe("Answered"));
+  });
+
+  it("a menu question's other answer goes to the question menu, not as a message", async () => {
+    const { daemon } = mount([menu]);
+    fireEvent.click(within(await opened("question")).getByTestId("question-other"));
+    const box = within(row("question")).getByTestId("answer-box");
+    fireEvent.change(box, { target: { value: "Postgres" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(posts(daemon, "/inbox/sup1/choose").map((r) => r.body)).toEqual([{ token: "q7", text: "Postgres" }]));
+    expect(posts(daemon, "/inbox/sup1/answer")).toEqual([]);
+  });
+
+  it("a menu question replaced while its other answer is open drops the old draft", async () => {
+    const { daemon, sync } = mount([menu]);
+    fireEvent.click(within(await opened("question")).getByTestId("question-other"));
+    fireEvent.change(within(row("question")).getByTestId("answer-box"), { target: { value: "Postgres" } });
+    // The same agent's next question (a new token) arrives while the draft is open.
+    daemon.data.inbox = [{ ...menu, detail: "How long should entries live?", request_id: "q8" }];
+    await act(async () => sync.refresh());
+    await waitFor(() => expect(within(row("question")).queryByTestId("question-card")).toBeTruthy());
+    fireEvent.click(within(row("question")).getByTestId("question-other"));
+    expect((within(row("question")).getByTestId("answer-box") as HTMLTextAreaElement).value).toBe("");
+    sync.stop();
+  });
+
   it("marks a team row read through the daemon when it is opened", async () => {
     const { daemon } = mount([progress]);
     fireEvent.click(within(await screen.findByTestId("inbox-team")).getByTestId("row-summary"));

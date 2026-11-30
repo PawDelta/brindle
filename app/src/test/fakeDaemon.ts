@@ -546,6 +546,7 @@ export function fakeBlob(content: string): string {
 /* What each inbox action answers in the engine (routes_actions.inbox_action). */
 const INBOX_ACTIONS: Record<string, unknown> = {
   answer: { status: "delivered" },
+  choose: { status: "chosen" },
   approve: { message: "plan approved" },
   reject: { message: "plan sent back" },
   accept: { message: "checks added" },

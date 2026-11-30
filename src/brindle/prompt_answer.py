@@ -262,6 +262,68 @@ def _numbered_question(screen: str) -> bool:
                 and lines and lines[-1].endswith("?"))
 
 
+MENU_OPTION = re.compile(rf"^\s*(?:[{CURSOR}]\s*)?(\d+)\.\s+(\S.*?)\s*$")
+# Claude's own entries under a question's choices: free text, and "chat" (the Inbox has its own text box).
+MENU_OTHER = re.compile(r"(?i)^type something\.?$")
+MENU_EXTRA = re.compile(r"(?i)^(?:type something\.?|chat about this)$")
+MENU_CHECKBOX = re.compile(r"^\[[ x✔]?\]|^[☐☒✔]")    # a multi-select question: a number toggles, not answers
+MENU_HEADER = re.compile(r"^\s*(?:[←→☐☒✔]|[─━]{3,})")
+
+
+@dataclass(frozen=True)
+class QuestionMenu:
+    question: str
+    choices: list[tuple[str, str]]   # (number, label)
+    other: str | None                # the number of Claude's "Type something." entry, if shown
+
+    def token(self, since: float | None) -> str:
+        """Names this question in this spell of waiting: an answer must carry it."""
+        data = json.dumps([since, self.question, self.choices, self.other])
+        return hashlib.sha256(data.encode()).hexdigest()[:16]
+
+
+def question_menu(screen: str) -> QuestionMenu | None:
+    """Claude's AskUserQuestion menu at the bottom of ``screen``: its question
+    and its choices as (number, label), without Claude's "Type something." and
+    "Chat about this" entries. None when the pane shows no such menu, or a
+    multi-select one (its numbers toggle choices rather than answer)."""
+    from brindle.providers import ClaudeCode
+
+    lines = _tail(screen, 60)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if not lines or not ClaudeCode.QUESTION_FOOTER.match(lines[-1]):
+        return None
+    options: list[tuple[str, str]] = []
+    i = len(lines) - 2
+    while i >= 0:
+        m = MENU_OPTION.match(lines[i])
+        if m:
+            options.append((m[1], m[2]))
+            if m[1] == "1":
+                break
+        i -= 1
+    options.reverse()
+    if not options or [n for n, _ in options] != [str(k) for k in range(1, len(options) + 1)]:
+        return None
+    if any(MENU_CHECKBOX.match(label) for _, label in options):
+        return None
+    question: list[str] = []
+    for line in reversed(lines[:i]):
+        if not line.strip():
+            if question:
+                break
+            continue
+        if MENU_HEADER.match(line):
+            break
+        question.insert(0, line.strip())
+    choices = [(n, label) for n, label in options if not MENU_EXTRA.match(label)]
+    if not question or not choices:
+        return None
+    other = next((n for n, label in options if MENU_OTHER.match(label)), None)
+    return QuestionMenu(" ".join(question), choices, other)
+
+
 def _past_brief(screen: str, brief: str) -> str:
     """Remove the echoed brief, including markdown wrapping and scrolled
     numbered instructions, before interpreting the remaining pane as UI."""
