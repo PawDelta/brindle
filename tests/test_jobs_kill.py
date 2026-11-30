@@ -495,7 +495,8 @@ def test_unidentified_wait_has_no_legacy_kill(db, running_job, monkeypatch, wait
 
 
 @pytest.mark.parametrize("gap", [
-    "starting_log_replaced",
+    pytest.param("starting_log_replaced", marks=pytest.mark.variant(
+        "regression: a starting row with a live wrapper and a mismatched log stayed active forever")),
     pytest.param("running_log_missing", marks=pytest.mark.variant(
         "a running row's log can vanish after launch; starting rows are checked before RUNNING is written")),
     "running_record_missing",
