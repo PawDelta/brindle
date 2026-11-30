@@ -553,6 +553,10 @@ def test_legacy_agent_waits_and_command_runs_migrate_with_referential_integrity_
         )] == [job1.id, job2.id]
         updated_j1 = jobs.update_job(migrated, job1.id, pgid=43210)
         assert updated_j1 is not None and updated_j1.pgid == 43210
+        background_wait = migrated.get_agent_wait(worker.id)
+        with pytest.raises(ValueError):
+            jobs.wait_for_job(migrated, worker.id, job1.id, now=now)
+        assert migrated.get_agent_wait(worker.id) == background_wait
         inc = jobs.add_job_incident(
             migrated,
             jobs.JobIncident(
@@ -576,7 +580,10 @@ def test_legacy_agent_waits_and_command_runs_migrate_with_referential_integrity_
         assert updated_inc is not None and updated_inc.rung == "supervisor"
         assert jobs.delete_unreferenced_job(migrated, job2.id)
 
-        migrated.set_background_wait(worker.id, "linked", job_id=job1.id, now=now)
+        linked_bg = migrated.set_background_wait(worker.id, "linked", job_id=job1.id, now=now)
+        jobs.update_job(migrated, job1.id, lifecycle=jobs.JobLifecycle.SUCCEEDED.value, finished_at=now + 1)
+        assert not jobs.resolve_job_wait(migrated, job1.id, now=now + 1)
+        assert migrated.get_agent_wait(worker.id) == linked_bg
         assert not jobs.delete_unreferenced_job(migrated, job1.id)
         with pytest.raises(sqlite3.IntegrityError):
             with migrated.tx() as c:
@@ -743,12 +750,11 @@ def test_legacy_agent_waits_and_command_runs_migrate_with_referential_integrity_
         comp_db.conn.close()
 
 
-@pytest.mark.xfail(strict=True, reason="task 4")
 def test_job_wait_links_and_resolves_independently_of_other_owned_jobs(db, tmp_path, monkeypatch):
     from brindle import jobs
 
     now = time.time()
-    ws, _boss, worker = _setup_workspace(db, tmp_path, now)
+    ws, boss, worker = _setup_workspace(db, tmp_path, now)
     monkeypatch.setattr(agents, "snapshot_turn", lambda *a, **k: None)
     monkeypatch.setattr(tasks, "warn_predicted_conflicts", lambda *a, **k: None)
 
@@ -807,13 +813,27 @@ def test_job_wait_links_and_resolves_independently_of_other_owned_jobs(db, tmp_p
     finished_job, finished_wait = jobs.wait_for_job(db, worker.id, done_job.id, now=now)
     assert finished_job.id == done_job.id and finished_job.is_terminal and finished_wait is None
     assert db.get_agent_wait(worker.id) is None
+    with pytest.raises(ValueError):
+        jobs.wait_for_job(db, boss.id, job1.id, now=now)
+    assert db.get_agent_wait(boss.id) is None
 
     # 2. Registration-before-terminal inserts a kind='job' wait linked to job1 and reuses it on repeat.
     _, active_wait = jobs.wait_for_job(db, worker.id, job1.id, now=now)
     assert active_wait is not None and active_wait.kind == "job" and active_wait.job_id == job1.id
     _, reused_wait = jobs.wait_for_job(db, worker.id, job1.id, now=now + 1.0)
-    assert reused_wait is not None and reused_wait.job_id == job1.id
-    assert "pytest tests/test_one.py -q" in (jobs.format_job_wait_display(db, active_wait, now=now + 60.0) or "")
+    assert reused_wait == active_wait
+    assert agents.agent_state(db, db.get_agent(worker.id)) == "waiting"
+    display = jobs.format_job_wait_display(db, active_wait, now=now + 60.0)
+    assert display and job1.command_display in display
+    assert autopilot.agent_wait_display(active_wait, now=now + 60.0) == display
+    assert not jobs.resolve_job_wait(db, job1.id, now=now + 1.0)
+    with pytest.raises(ValueError):
+        jobs.wait_for_job(db, worker.id, job2.id, now=now + 1.0)
+
+    artifact = tmp_path / "finished"
+    artifact.touch()
+    autopilot.wait_on(db, worker.id, path=str(artifact))
+    assert db.get_agent_wait(worker.id, kind="declared") is None
 
     # 3. Completing the other owned job (job2) and receiving repeated Stop hooks (both with a running
     # background task and with an empty list) leave job1's linked kind='job' wait intact.
@@ -825,6 +845,7 @@ def test_job_wait_links_and_resolves_independently_of_other_owned_jobs(db, tmp_p
         finished_at=now + 10.0,
     )
     assert not jobs.resolve_job_wait(db, job2.id, now=now + 10.0)
+    assert jobs.wait_for_job(db, worker.id, job2.id, now=now + 10.0)[1] is None
     agents.handle_hook(
         db,
         worker.id,
@@ -848,18 +869,20 @@ def test_job_wait_links_and_resolves_independently_of_other_owned_jobs(db, tmp_p
         and still_waiting_running.job_id == job1.id
     )
     agents.handle_hook(db, worker.id, "stop", {"background_tasks": []})
-    still_waiting = db.get_agent_wait(worker.id)
-    assert still_waiting is not None and still_waiting.kind == "job" and still_waiting.job_id == job1.id
+    assert db.get_agent_wait(worker.id) == active_wait
+    assert db.pending_count(worker.id) == 0
+    assert db.get_agent(worker.id).status == "waiting"
 
-    # 4. Completing the linked job (job1) resolves the wait, records metrics, and wakes the owner.
+    # 4. Losing the linked job resolves the wait, records metrics, and wakes the owner once.
     jobs.update_job(
         db,
         job1.id,
-        lifecycle=jobs.JobLifecycle.SUCCEEDED.value,
-        exit_code=0,
+        lifecycle=jobs.JobLifecycle.LOST.value,
         finished_at=now + 30.0,
     )
     assert jobs.resolve_job_wait(db, job1.id, now=now + 30.0)
+    assert not jobs.resolve_job_wait(db, job1.id, now=now + 31.0)
     assert db.get_agent_wait(worker.id) is None
+    assert db.get_agent(worker.id).status == "idle"
     assert db.get_wait_metrics(worker.id).wait_spells == 1
     assert db.pending_count(worker.id) == 1

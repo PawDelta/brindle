@@ -1654,7 +1654,9 @@ def agent_wait_display(wait: object, now: float | None = None) -> str | None:
         return None
     now = time.time() if now is None else now
     mins = max(0, int((now - float(getattr(wait, "since", now))) // 60))
-    desc = getattr(wait, "description", None) or getattr(wait, "command", None) or "background task"
+    job_id = getattr(wait, "job_id", None) if getattr(wait, "kind", None) == "job" else None
+    fallback = f"job {job_id}" if job_id else "background task"
+    desc = getattr(wait, "description", None) or getattr(wait, "command", None) or fallback
     return f"waiting on {desc} ({mins} min)"
 
 
@@ -1679,6 +1681,8 @@ def wait_ended(db: DB, ap: object, now: float | None = None) -> str | None:
         return message if db.finish_external_wait(ap.root_id, ap.external_wait, now, message) else None
 
     if isinstance(ap, AgentWait):
+        if ap.kind == "job":
+            return None
         w = ap
         agent_id = w.agent_id
     elif isinstance(ap, Agent):
