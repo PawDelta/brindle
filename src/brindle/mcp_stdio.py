@@ -407,7 +407,10 @@ class Connection:
                 drain_settlements(1.0)
 
     async def _drain_settlements(self) -> None:
-        await anyio.to_thread.run_sync(drain_settlements)
+        # Only hand off to a thread when there is something to wait for: a server that can't start
+        # threads must still shut down cleanly.
+        if has_pending_settlements():
+            await anyio.to_thread.run_sync(drain_settlements)
 
     # -- reading ---------------------------------------------------------------
 
