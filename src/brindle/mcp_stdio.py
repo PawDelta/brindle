@@ -109,6 +109,60 @@ def _settle_all() -> None:
             settle(False)
 
 
+_settlements_lock = threading.Lock()
+_settlements: set[threading.Thread] = set()
+
+
+def spawn_settlement(
+    target: Callable[..., object],
+    *args: object,
+    name: str = "brindle-job-settle",
+) -> threading.Thread:
+    """Start a background settlement handoff thread tracked across shutdown and reload handover."""
+    holder: list[threading.Thread] = []
+
+    def _runner() -> None:
+        try:
+            target(*args)
+        finally:
+            with _settlements_lock:
+                if holder:
+                    _settlements.discard(holder[0])
+
+    thread = threading.Thread(target=_runner, name=name, daemon=False)
+    holder.append(thread)
+    with _settlements_lock:
+        _settlements.add(thread)
+    try:
+        thread.start()
+    except BaseException:
+        with _settlements_lock:
+            _settlements.discard(thread)
+        raise
+    return thread
+
+
+def has_pending_settlements() -> bool:
+    """Return True while any after-reply settlement handoff thread is still in flight."""
+    with _settlements_lock:
+        return any(t.is_alive() for t in _settlements)
+
+
+def drain_settlements(limit_seconds: float = 10.0) -> None:
+    """Wait up to ``limit_seconds`` for in-flight settlement handoff threads to finish."""
+    deadline = time.monotonic() + limit_seconds
+    while True:
+        with _settlements_lock:
+            active = [t for t in _settlements if t.is_alive()]
+            if not active:
+                _settlements.clear()
+                return
+        remaining = max(0.0, deadline - time.monotonic())
+        if remaining <= 0.0:
+            return
+        active[0].join(min(0.05, remaining))
+
+
 STALL_AFTER = 120.0     # seconds a tools/call may go unanswered before it's logged
 _STALL_POLL = 10.0
 
@@ -341,11 +395,15 @@ class Connection:
                     await self._read_all(read_send)
                 if self.replaced:
                     tg.cancel_scope.cancel()
+            if not self.replaced and _serving == 1:
+                _settle_all()
+            await anyio.to_thread.run_sync(drain_settlements)
         finally:
             watchdog.stop()
             _serving -= 1
             if not _serving:
                 _settle_all()   # whatever is still unwritten never will be
+            drain_settlements(1.0)
 
     # -- reading ---------------------------------------------------------------
 
@@ -373,6 +431,9 @@ class Connection:
             if held is not None and self._idle.is_set():
                 if not self._wrote.is_set():
                     await self._wrote.wait()    # finish the frame being written first
+                    continue
+                if has_pending_settlements():
+                    await anyio.to_thread.run_sync(drain_settlements)
                     continue
                 attempted = upgrade.stamp()     # what the readiness check is about to look at
                 if self._hand_over(b"".join(held)):
@@ -545,6 +606,7 @@ class Connection:
     def _hand_over(self, held: bytes) -> bool:
         """Exec the new install with ``held`` and the unread buffer as its
         input. False, with nothing lost, when it couldn't."""
+        drain_settlements()
         handover = Handover(self._initialize, self._initialized, held + self._buffer,
                             tuple(self._listens.values()), tuple(i for i in self._listens if i in self._acked))
         try:

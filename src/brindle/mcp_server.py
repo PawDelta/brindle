@@ -2567,12 +2567,12 @@ async def run_job(
         if not aborted.is_set() or fut.cancelled() or fut.exception() is not None:
             return
         res_job_id, _, res_needs_settlement = fut.result()
-        threading.Thread(
-            target=_abandon_once,
-            args=(res_job_id, res_needs_settlement),
+        mcp_stdio.spawn_settlement(
+            _abandon_once,
+            res_job_id,
+            res_needs_settlement,
             name="brindle-job-abort-settle",
-            daemon=True,
-        ).start()
+        )
 
     work = asyncio.ensure_future(asyncio.to_thread(prepare))
     work.add_done_callback(_on_work_done)
@@ -2582,22 +2582,23 @@ async def run_job(
         aborted.set()
         if work.done() and not work.cancelled() and work.exception() is None:
             res_job_id, _, res_needs_settlement = work.result()
-            threading.Thread(
-                target=_abandon_once,
-                args=(res_job_id, res_needs_settlement),
+            mcp_stdio.spawn_settlement(
+                _abandon_once,
+                res_job_id,
+                res_needs_settlement,
                 name="brindle-job-abort-settle",
-                daemon=True,
-            ).start()
+            )
         raise
 
     if needs_settlement:
         def settle(written: bool) -> None:
-            threading.Thread(
-                target=_settle_job_receipt_via_daemon,
-                args=(job_id, owner_id, written),
+            mcp_stdio.spawn_settlement(
+                _settle_job_receipt_via_daemon,
+                job_id,
+                owner_id,
+                written,
                 name="brindle-job-settle",
-                daemon=True,
-            ).start()
+            )
 
         request_id = _reply_to.get()
         if request_id is None or not mcp_stdio.after_reply(request_id, settle):

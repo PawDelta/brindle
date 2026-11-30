@@ -317,7 +317,7 @@ import time  # noqa: E402
 
 RESERVATION_TTL_SECONDS = 30.0
 
-_pending_argv_lock = threading.Lock()
+_pending_argv_lock = threading.RLock()
 _pending_argv: dict[str, tuple[str, ...]] = {}
 _pending_receipts: dict[str, int] = {}
 
@@ -505,20 +505,6 @@ def reserve_job(
         progress_window=norm_window,
     )
 
-    expire_stale_reservations(db, now=ts)
-
-    existing = db.get_job_by_request_key(agent.id, clean_key)
-    if existing is not None:
-        if existing.request_digest and existing.request_digest != digest:
-            raise ValueError(f"Conflicting payload for request_key {clean_key!r}")
-        if existing.lifecycle == JobLifecycle.ABANDONED.value or existing.receipt_state == "abandoned":
-            raise ValueError(f"Reservation for request_key {clean_key!r} was abandoned")
-        if existing.lifecycle == JobLifecycle.RESERVED.value and existing.receipt_state == "reserved":
-            with _pending_argv_lock:
-                _pending_argv.setdefault(existing.id, norm_argv)
-                _pending_receipts[existing.id] = max(1, _pending_receipts.get(existing.id, 1)) + 1
-        return existing, False
-
     from brindle import jobs_progress
 
     try:
@@ -582,24 +568,55 @@ def reserve_job(
         reservation_expires_at=ts + RESERVATION_TTL_SECONDS,
     )
     with _pending_argv_lock:
-        _pending_argv[job_id] = norm_argv
-        _pending_receipts[job_id] = 1
-
-    persisted, created = db.reserve_or_get_job(candidate)
-    if not created:
-        with _pending_argv_lock:
-            _pending_argv.pop(job_id, None)
-            _pending_receipts.pop(job_id, None)
+        expire_stale_reservations(db, now=ts)
+        persisted, created = db.reserve_or_get_job(candidate)
+        if created:
+            _pending_argv[persisted.id] = norm_argv
+            _pending_receipts[persisted.id] = 1
+            return persisted, True
         if persisted.request_digest and persisted.request_digest != digest:
             raise ValueError(f"Conflicting payload for request_key {clean_key!r}")
         if persisted.lifecycle == JobLifecycle.ABANDONED.value or persisted.receipt_state == "abandoned":
             raise ValueError(f"Reservation for request_key {clean_key!r} was abandoned")
         if persisted.lifecycle == JobLifecycle.RESERVED.value and persisted.receipt_state == "reserved":
-            with _pending_argv_lock:
-                _pending_argv.setdefault(persisted.id, norm_argv)
-                _pending_receipts[persisted.id] = max(1, _pending_receipts.get(persisted.id, 1)) + 1
+            _pending_argv.setdefault(persisted.id, norm_argv)
+            _pending_receipts[persisted.id] = max(1, _pending_receipts.get(persisted.id, 1)) + 1
         return persisted, False
-    return persisted, True
+
+
+def _commit_job_receipt_ack(
+    db: DB,
+    job_id: str,
+    *,
+    owner_agent_id: str | None = None,
+    now: float | None = None,
+) -> tuple[Job, bool]:
+    ts = time.time() if now is None else float(now)
+    with _pending_argv_lock:
+        job = db.get_job(job_id)
+        if job is None:
+            raise ValueError(f"Unknown job: {job_id}")
+        if owner_agent_id is not None and job.owner_agent_id != owner_agent_id:
+            raise PermissionError(f"Agent {owner_agent_id} does not own job {job_id}")
+        if job.receipt_state == "acknowledged":
+            _pending_receipts.pop(job_id, None)
+            return job, False
+        if job.lifecycle == JobLifecycle.ABANDONED.value or job.receipt_state == "abandoned":
+            raise ValueError(f"Job {job_id} reservation was abandoned")
+        if job.reservation_expires_at is not None and ts >= job.reservation_expires_at:
+            abandon_job_reservation(db, job_id, reason="reservation_expired", now=ts)
+            raise ValueError(f"Job {job_id} reservation expired before acknowledgement")
+
+        acked, transitioned = db.acknowledge_job_receipt_row(job_id, ts)
+        if acked is None:
+            raise ValueError(f"Unknown job: {job_id}")
+        if transitioned or acked.receipt_state == "acknowledged":
+            _pending_receipts.pop(job_id, None)
+        if not transitioned:
+            if acked.receipt_state == "acknowledged":
+                return acked, False
+            raise ValueError(f"Job {job_id} reservation could not be acknowledged")
+        return acked, True
 
 
 def acknowledge_job_receipt(
@@ -611,31 +628,14 @@ def acknowledge_job_receipt(
 ) -> Job:
     """Record that the MCP transport confirmed writing the receipt and release launch off the reply path."""
     ts = time.time() if now is None else float(now)
-    job = db.get_job(job_id)
-    if job is None:
-        raise ValueError(f"Unknown job: {job_id}")
-    if owner_agent_id is not None and job.owner_agent_id != owner_agent_id:
-        raise PermissionError(f"Agent {owner_agent_id} does not own job {job_id}")
-    if job.receipt_state == "acknowledged":
-        with _pending_argv_lock:
-            _pending_receipts.pop(job_id, None)
-        return job
-    if job.lifecycle == JobLifecycle.ABANDONED.value or job.receipt_state == "abandoned":
-        raise ValueError(f"Job {job_id} reservation was abandoned")
-    if job.reservation_expires_at is not None and ts >= job.reservation_expires_at:
-        abandon_job_reservation(db, job_id, reason="reservation_expired", now=ts)
-        raise ValueError(f"Job {job_id} reservation expired before acknowledgement")
-
-    acked, transitioned = db.acknowledge_job_receipt_row(job_id, ts)
-    if acked is None:
-        raise ValueError(f"Unknown job: {job_id}")
-    if transitioned or acked.receipt_state == "acknowledged":
-        with _pending_argv_lock:
-            _pending_receipts.pop(job_id, None)
+    acked, transitioned = _commit_job_receipt_ack(
+        db,
+        job_id,
+        owner_agent_id=owner_agent_id,
+        now=ts,
+    )
     if not transitioned:
-        if acked.receipt_state == "acknowledged":
-            return acked
-        raise ValueError(f"Job {job_id} reservation could not be acknowledged")
+        return acked
     return start_reserved_job(db, job_id, now=ts)
 
 
@@ -648,65 +648,63 @@ def abandon_job_reservation(
 ) -> Job | None:
     """Abandon an unacknowledged pending reservation on client disconnect, cancellation, or expiry."""
     ts = time.time() if now is None else float(now)
-    job = db.get_job(job_id)
-    if job is None:
-        with _pending_argv_lock:
+    with _pending_argv_lock:
+        job = db.get_job(job_id)
+        if job is None:
             _pending_argv.pop(job_id, None)
             _pending_receipts.pop(job_id, None)
-        return None
-    if job.lifecycle != JobLifecycle.RESERVED.value or job.receipt_state == "acknowledged":
-        with _pending_argv_lock:
+            return None
+        if job.lifecycle != JobLifecycle.RESERVED.value or job.receipt_state == "acknowledged":
             _pending_receipts.pop(job_id, None)
-        return job
-    if reason != "reservation_expired":
-        with _pending_argv_lock:
+            return job
+        if reason != "reservation_expired":
             remaining = _pending_receipts.get(job_id, 0)
             if remaining > 1:
                 _pending_receipts[job_id] = remaining - 1
                 return job
-    abandoned, transitioned = db.abandon_job_reservation_row(job_id, reason or "cancelled_before_ack", ts)
-    if abandoned is None or transitioned or abandoned.lifecycle == JobLifecycle.ABANDONED.value:
-        with _pending_argv_lock:
+        abandoned, transitioned = db.abandon_job_reservation_row(job_id, reason or "cancelled_before_ack", ts)
+        if abandoned is None or transitioned or abandoned.lifecycle == JobLifecycle.ABANDONED.value:
             _pending_argv.pop(job_id, None)
             _pending_receipts.pop(job_id, None)
-    return abandoned
+        return abandoned
 
 
 def expire_stale_reservations(db: DB, *, now: float | None = None) -> list[Job]:
     """Abandon pending reservations whose bounded acknowledgement lifetime has expired."""
     ts = time.time() if now is None else float(now)
-    expired = db.list_expired_job_reservations(ts)
-    abandoned: list[Job] = []
-    for job in expired:
-        updated = abandon_job_reservation(db, job.id, reason="reservation_expired", now=ts)
-        if updated is not None and updated.lifecycle == JobLifecycle.ABANDONED.value:
-            abandoned.append(updated)
-    return abandoned
+    with _pending_argv_lock:
+        expired = db.list_expired_job_reservations(ts)
+        abandoned: list[Job] = []
+        for job in expired:
+            updated = abandon_job_reservation(db, job.id, reason="reservation_expired", now=ts)
+            if updated is not None and updated.lifecycle == JobLifecycle.ABANDONED.value:
+                abandoned.append(updated)
+        return abandoned
 
 
 def start_reserved_job(db: DB, job_id: str, *, now: float | None = None) -> Job:
     """Authorize, launch, and transition an acknowledged reservation to active or terminal state."""
     ts = time.time() if now is None else float(now)
-    job = db.get_job(job_id)
-    if job is None:
-        raise ValueError(f"Unknown job: {job_id}")
-    if job.lifecycle == JobLifecycle.ABANDONED.value or job.receipt_state == "abandoned":
-        raise ValueError(f"Job {job_id} reservation was abandoned")
-    if job.lifecycle != JobLifecycle.RESERVED.value:
-        return job
-    if job.receipt_state != "acknowledged":
-        if job.reservation_expires_at is not None and ts >= job.reservation_expires_at:
-            abandon_job_reservation(db, job_id, reason="reservation_expired", now=ts)
-            raise ValueError(f"Job {job_id} reservation expired before launch")
-        raise ValueError(f"Job {job_id} receipt has not been acknowledged")
-
-    claimed_job, claimed = db.claim_job_launch(job_id)
-    if claimed_job is None:
-        raise ValueError(f"Unknown job: {job_id}")
-    if not claimed:
-        return claimed_job
-
     with _pending_argv_lock:
+        job = db.get_job(job_id)
+        if job is None:
+            raise ValueError(f"Unknown job: {job_id}")
+        if job.lifecycle == JobLifecycle.ABANDONED.value or job.receipt_state == "abandoned":
+            raise ValueError(f"Job {job_id} reservation was abandoned")
+        if job.lifecycle != JobLifecycle.RESERVED.value:
+            return job
+        if job.receipt_state != "acknowledged":
+            if job.reservation_expires_at is not None and ts >= job.reservation_expires_at:
+                abandon_job_reservation(db, job_id, reason="reservation_expired", now=ts)
+                raise ValueError(f"Job {job_id} reservation expired before launch")
+            raise ValueError(f"Job {job_id} receipt has not been acknowledged")
+
+        claimed_job, claimed = db.claim_job_launch(job_id)
+        if claimed_job is None:
+            raise ValueError(f"Unknown job: {job_id}")
+        if not claimed:
+            return claimed_job
+
         _pending_receipts.pop(job_id, None)
         argv = _pending_argv.pop(job_id, None)
     if argv is None:

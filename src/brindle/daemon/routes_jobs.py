@@ -19,10 +19,65 @@ PREFIX = "/v1/jobs"
 
 import asyncio  # noqa: E402
 from dataclasses import asdict  # noqa: E402
+import threading  # noqa: E402
+import time  # noqa: E402
 from typing import Any  # noqa: E402
 
 from brindle import jobs  # noqa: E402
 from brindle.daemon import peer  # noqa: E402
+
+_launches_lock = threading.Lock()
+_launching_jobs: set[str] = set()
+_launch_threads: set[threading.Thread] = set()
+
+
+def _spawn_daemon_launch(job_id: str) -> None:
+    with _launches_lock:
+        if job_id in _launching_jobs:
+            return
+        _launching_jobs.add(job_id)
+
+    holder: list[threading.Thread] = []
+
+    def _run_launch() -> None:
+        launch_db = DB()
+        try:
+            jobs.start_reserved_job(launch_db, job_id)
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            launch_db.conn.close()
+            with _launches_lock:
+                _launching_jobs.discard(job_id)
+                if holder:
+                    _launch_threads.discard(holder[0])
+
+    thread = threading.Thread(target=_run_launch, name="brindle-daemon-job-launch", daemon=True)
+    holder.append(thread)
+    with _launches_lock:
+        _launch_threads.add(thread)
+    try:
+        thread.start()
+    except BaseException:
+        with _launches_lock:
+            _launching_jobs.discard(job_id)
+            _launch_threads.discard(thread)
+        raise
+
+
+def drain_daemon_launches(limit_seconds: float = 10.0) -> None:
+    """Wait up to ``limit_seconds`` for background daemon job launch threads to finish."""
+    deadline = time.monotonic() + limit_seconds
+    while True:
+        with _launches_lock:
+            active = [t for t in _launch_threads if t.is_alive()]
+            if not active:
+                _launch_threads.clear()
+                return
+        remaining = max(0.0, deadline - time.monotonic())
+        if remaining <= 0.0:
+            return
+        active[0].join(min(0.05, remaining))
 
 
 async def _json_body(request: Request) -> dict[str, Any] | None:
@@ -174,7 +229,9 @@ async def settle_job_receipt_route(request: Request) -> JSONResponse:
             if agent.id != job.owner_agent_id:
                 raise PermissionError(f"agent {agent.id} does not own job {job_id}")
             if written:
-                updated = jobs.acknowledge_job_receipt(db, job_id, owner_agent_id=agent.id)
+                updated, transitioned = jobs._commit_job_receipt_ack(db, job_id, owner_agent_id=agent.id)
+                if transitioned:
+                    _spawn_daemon_launch(job_id)
             else:
                 clean_reason = reason.strip() if isinstance(reason, str) and reason.strip() else "cancelled_before_ack"
                 updated = jobs.abandon_job_reservation(db, job_id, reason=clean_reason)

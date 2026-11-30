@@ -87,7 +87,15 @@ def test_reserve_acknowledge_and_deduplicate_job_through_mcp(db, tmp_path, monke
             sandbox=sandbox,
         )
 
+    block_next_launch = [False]
+    executor_blocked_enter = threading.Event()
+    executor_blocked_release = threading.Event()
+
     def fake_launch(db_conn, job, admission, *, spool_dir=None):
+        if block_next_launch[0]:
+            block_next_launch[0] = False
+            executor_blocked_enter.set()
+            assert executor_blocked_release.wait(5.0)
         launched.append(job.id)
         log_file = tmp_path / f"{job.id}.log"
         log_file.write_text("\x1b[32mtests/test_sample.py::test_ok PASSED [100%]\x1b[0m\n", encoding="utf-8")
@@ -297,8 +305,16 @@ def test_reserve_acknowledge_and_deduplicate_job_through_mcp(db, tmp_path, monke
             overlap_both_registered.set()
         return ok
 
+    block_next_settle = [False]
+    settle_blocked_enter = threading.Event()
+    settle_blocked_release = threading.Event()
+
     def tracked_settle_via_daemon(jid, oid, written, reason="cancelled_before_ack"):
         settle_threads.append(threading.current_thread().name)
+        if block_next_settle[0]:
+            block_next_settle[0] = False
+            settle_blocked_enter.set()
+            assert settle_blocked_release.wait(5.0)
         try:
             return real_settle_via_daemon(jid, oid, written, reason=reason)
         finally:
@@ -426,6 +442,7 @@ def test_reserve_acknowledge_and_deduplicate_job_through_mcp(db, tmp_path, monke
                         ans_acked = await _read_answers(from_server, 2)
                         replies[2] = next(r for r in ans_acked if r.get("id") == 2)
                         assert await anyio.to_thread.run_sync(settled.wait, 5.0)
+                        await anyio.to_thread.run_sync(routes_jobs.drain_daemon_launches, 5.0)
 
                         _send(from_client, call_repeat)
                         ans_repeat = await _read_answers(from_server, 3)
@@ -459,6 +476,7 @@ def test_reserve_acknowledge_and_deduplicate_job_through_mcp(db, tmp_path, monke
                         ans_overlap = await _read_answers(from_server, 7)
                         replies[7] = next(r for r in ans_overlap if r.get("id") == 7)
                         assert await anyio.to_thread.run_sync(settled.wait, 5.0)
+                        await anyio.to_thread.run_sync(routes_jobs.drain_daemon_launches, 5.0)
                 finally:
                     try:
                         os.close(from_client)
@@ -600,8 +618,198 @@ def test_reserve_acknowledge_and_deduplicate_job_through_mcp(db, tmp_path, monke
         assert blocked_row.id not in jobs._pending_argv
         monkeypatch.setattr(jobs, "reserve_job", real_reserve_job)
 
-        # 5. Settlement race preserves exact unredacted argv when acknowledgment wins over abandonment,
-        # and lost argv fails closed with owner notification instead of falling back to command_display.
+        # 5. Closing stdin after reading a receipt while settlement is blocked before reaching the daemon
+        # holds transport shutdown until the settlement POST completes, without waiting for the executor.
+        serve_finished = threading.Event()
+        call_eof_drain = {
+            "id": 8,
+            "method": "tools/call",
+            "params": {
+                "name": "run_job",
+                "arguments": {"argv": ["pytest", "-q"], "cwd": ".", "request_key": "eof-drain-call"},
+            },
+        }
+
+        async def run_eof_drain_transport():
+            to_server, from_client = os.pipe()
+            from_server, to_client = os.pipe()
+            conn = mcp_stdio.Connection(
+                to_server,
+                to_client,
+                wants_reload=lambda reloaded: False,
+                replace=lambda: False,
+            )
+
+            async def run_conn():
+                try:
+                    await conn.serve(mcp_server._run_server)
+                finally:
+                    serve_finished.set()
+
+            try:
+                async with anyio.create_task_group() as tg:
+                    tg.start_soon(run_conn)
+                    with anyio.fail_after(15.0):
+                        _send(from_client, INIT, {"method": "notifications/initialized"})
+                        await _read_answers(from_server, 0)
+
+                        settled.clear()
+                        settle_blocked_enter.clear()
+                        settle_blocked_release.clear()
+                        executor_blocked_enter.clear()
+                        executor_blocked_release.clear()
+                        block_next_settle[0] = True
+                        block_next_launch[0] = True
+
+                        _send(from_client, call_eof_drain)
+                        ans_eof = await _read_answers(from_server, 8)
+                        replies[8] = next(r for r in ans_eof if r.get("id") == 8)
+                        assert await anyio.to_thread.run_sync(settle_blocked_enter.wait, 5.0)
+
+                        # Client closes stdin immediately after receiving receipt while settlement is blocked.
+                        os.close(from_client)
+                        from_client = -1
+
+                        eof_row_before = jobs.get_job_by_request_key(fresh_db, worker.id, "eof-drain-call")
+                        assert eof_row_before is not None and eof_row_before.receipt_state == "reserved"
+                        assert not serve_finished.is_set()
+
+                        # Release settlement POST while the daemon executor launch remains blocked.
+                        settle_blocked_release.set()
+                        assert await anyio.to_thread.run_sync(serve_finished.wait, 5.0)
+                        assert await anyio.to_thread.run_sync(executor_blocked_enter.wait, 5.0)
+
+                        eof_row_acked = jobs.get_job_by_request_key(fresh_db, worker.id, "eof-drain-call")
+                        assert eof_row_acked is not None and eof_row_acked.receipt_state == "acknowledged"
+
+                        # Now allow the daemon executor launch to finish.
+                        executor_blocked_release.set()
+                        await anyio.to_thread.run_sync(routes_jobs.drain_daemon_launches, 5.0)
+            finally:
+                for fd in (from_client, from_server, to_server, to_client):
+                    if fd >= 0:
+                        try:
+                            os.close(fd)
+                        except OSError:
+                            pass
+
+        anyio.run(run_eof_drain_transport)
+        eof_row_final = jobs.get_job_by_request_key(fresh_db, worker.id, "eof-drain-call")
+        assert eof_row_final is not None and eof_row_final.lifecycle == jobs.JobLifecycle.RUNNING.value
+
+        # 6. Deterministic join vs. last-cancellation serialization and post-settlement argv guard.
+        # (a) Duplicate joins before the last cancellation enters the serialized transition: job stays RESERVED and launches.
+        join_race_job, _ = jobs.reserve_job(
+            fresh_db,
+            worker.id,
+            ["pytest", "-q"],
+            request_key="join-on-last-cancel",
+            now=now,
+        )
+        assert jobs._pending_receipts.get(join_race_job.id) == 1
+        cancel_thread_ready = threading.Event()
+        with jobs._pending_argv_lock:
+            cancel_results: list[jobs.Job | None] = []
+
+            def run_last_cancel():
+                cancel_db = DB()
+                try:
+                    cancel_thread_ready.set()
+                    cancel_results.append(jobs.abandon_job_reservation(cancel_db, join_race_job.id, now=now + 0.2))
+                finally:
+                    cancel_db.conn.close()
+
+            cancel_thread = threading.Thread(target=run_last_cancel, daemon=True)
+            cancel_thread.start()
+            assert cancel_thread_ready.wait(5.0)
+            dup_job, dup_created = jobs.reserve_job(
+                fresh_db,
+                worker.id,
+                ["pytest", "-q"],
+                request_key="join-on-last-cancel",
+                now=now + 0.1,
+            )
+            assert not dup_created and dup_job.id == join_race_job.id
+        cancel_thread.join(5.0)
+        assert not cancel_thread.is_alive()
+        assert cancel_results and cancel_results[0] is not None
+        assert cancel_results[0].lifecycle == jobs.JobLifecycle.RESERVED.value
+        assert join_race_job.id in jobs._pending_argv
+        join_race_launched = jobs.acknowledge_job_receipt(
+            fresh_db,
+            join_race_job.id,
+            owner_agent_id=worker.id,
+            now=now + 0.3,
+        )
+        assert join_race_launched.lifecycle == jobs.JobLifecycle.RUNNING.value
+        assert join_race_job.id not in jobs._pending_argv
+
+        # (b) When the last cancellation is already committing ABANDONED, a concurrent duplicate cannot
+        # slip in before commit or put argv back into _pending_argv.
+        commit_race_job, _ = jobs.reserve_job(
+            fresh_db,
+            worker.id,
+            ["pytest", "-q"],
+            request_key="join-while-abandon-committing",
+            now=now,
+        )
+        in_abandon_commit = threading.Event()
+        dup_thread_started = threading.Event()
+        dup_outcomes: list[object] = []
+        real_abandon_for_join = fresh_db.abandon_job_reservation_row
+
+        def intercept_abandon_commit(jid: str, reason: str, ts_val: float):
+            if jid == commit_race_job.id and not in_abandon_commit.is_set():
+                in_abandon_commit.set()
+                assert dup_thread_started.wait(5.0)
+            return real_abandon_for_join(jid, reason, ts_val)
+
+        def run_concurrent_dup():
+            dup_db = DB()
+            try:
+                dup_thread_started.set()
+                try:
+                    res = jobs.reserve_job(
+                        dup_db,
+                        worker.id,
+                        ["pytest", "-q"],
+                        request_key="join-while-abandon-committing",
+                        now=now + 0.1,
+                    )
+                    dup_outcomes.append(res)
+                except ValueError as exc:
+                    dup_outcomes.append(exc)
+            finally:
+                dup_db.conn.close()
+
+        monkeypatch.setattr(fresh_db, "abandon_job_reservation_row", intercept_abandon_commit)
+        dup_thread = threading.Thread(target=run_concurrent_dup, daemon=True)
+        abandon_thread = threading.Thread(
+            target=lambda: jobs.abandon_job_reservation(fresh_db, commit_race_job.id, now=now + 0.2),
+            daemon=True,
+        )
+        abandon_thread.start()
+        assert in_abandon_commit.wait(5.0)
+        dup_thread.start()
+        abandon_thread.join(5.0)
+        dup_thread.join(5.0)
+        monkeypatch.setattr(fresh_db, "abandon_job_reservation_row", real_abandon_for_join)
+        assert len(dup_outcomes) == 1 and isinstance(dup_outcomes[0], ValueError)
+        assert commit_race_job.id not in jobs._pending_argv
+
+        # A duplicate call after settlement must never put argv back into _pending_argv.
+        dup_after_settle, dup_after_created = jobs.reserve_job(
+            fresh_db,
+            worker.id,
+            ["pytest", "-q"],
+            request_key="join-on-last-cancel",
+            now=now + 0.4,
+        )
+        assert not dup_after_created and dup_after_settle.id == join_race_job.id
+        assert join_race_job.id not in jobs._pending_argv
+
+        # 7. Settlement race paused just before conditional DB update preserves exact unredacted argv when
+        # acknowledgment wins in that window, and lost argv fails closed with owner notification.
         race_job, _ = jobs.reserve_job(
             fresh_db,
             worker.id,
@@ -610,9 +818,22 @@ def test_reserve_acknowledge_and_deduplicate_job_through_mcp(db, tmp_path, monke
             now=now,
         )
         assert "<redacted>" in race_job.command_display
-        fresh_db.acknowledge_job_receipt_row(race_job.id, now + 0.5)
-        # A losing abandonment call after acknowledgment must not drop _pending_argv.
+        real_abandon_row = fresh_db.abandon_job_reservation_row
+        ack_in_window_ran = False
+
+        def ack_in_abandon_window(jid: str, reason: str, ts_val: float):
+            nonlocal ack_in_window_ran
+            if jid == race_job.id and not ack_in_window_ran:
+                ack_in_window_ran = True
+                # Acknowledge right before abandon_job_reservation_row executes its conditional UPDATE.
+                _, won_ack = fresh_db.acknowledge_job_receipt_row(jid, ts_val)
+                assert won_ack
+            return real_abandon_row(jid, reason, ts_val)
+
+        monkeypatch.setattr(fresh_db, "abandon_job_reservation_row", ack_in_abandon_window)
         jobs.abandon_job_reservation(fresh_db, race_job.id, now=now + 0.6)
+        monkeypatch.setattr(fresh_db, "abandon_job_reservation_row", real_abandon_row)
+        assert ack_in_window_ran
         assert race_job.id in jobs._pending_argv
         race_started = jobs.start_reserved_job(fresh_db, race_job.id, now=now + 0.7)
         assert race_started.lifecycle == jobs.JobLifecycle.RUNNING.value
