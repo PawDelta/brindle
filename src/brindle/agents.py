@@ -1064,6 +1064,11 @@ def _profile_for(db: DB, agent: Agent, ws: Workspace, m=_UNREAD):
         from brindle import codemap, repos
 
         repo_map = _shared_supervisor_map(ws) if autopilot_on or agent.profile == "supervisor" else None
+        # Other sessions is read for each launch, never shared within a recovery's
+        # shared_launch_checks like the repo map: it says which sessions' panes are live
+        # and which workers run, and a recovery is what brings those back, one launch
+        # after another. A snapshot from its first launch would leave them out of every
+        # later chat's prompt. It is in the launch command, so it can't wait for the pane.
         extra = assemble([Block(TASK_AND_RULES, (text or "").rstrip()) for text in (
             codemap.guidance(ws), repo_map, repos.guidance(db, agent.id))]   # attached repos: a session root's
             + [Block(OTHER_SESSIONS, knowledge.other_sessions_block(db, knowledge.repo_key(ws.repo_root), agent.id))])
@@ -1804,6 +1809,20 @@ def _shared_managed(repo_root: str):
     that raised is left unrecorded (_SharedChecks), so each launch still fails
     closed on its own read."""
     return _shared(lambda: ("managed", repo_root), lambda: managed(repo_root))
+
+
+def _shared_profile_key_names() -> set[str]:
+    """The ``api_key_env`` every listed profile names (keystore.known_names'
+    profile part), read once within shared_launch_checks: a recovery's
+    sessions all ask. A read that failed is left unshared, so the next
+    session reads again; this one goes on with the provider names alone."""
+    from brindle import profiles
+
+    try:
+        return _shared(lambda: ("profile_key_names",),
+                       lambda: {p.api_key_env for p in profiles.list_profiles(None) if p.api_key_env})
+    except Exception:  # noqa: BLE001 - a broken profile file must not hide the built-in names
+        return set()
 
 
 def _shared_supervisor_map(ws: Workspace) -> str | None:
@@ -2779,14 +2798,19 @@ def _resume(db: DB, root_id: str, *, watch_pane: bool, only, recovery_env, settl
     # provider/profile boundary as agent_env, including repo-local profiles.
     # Include the whole tree: workers may come back during the root's launch.
     # `only` limits launches; the session's shared credentials stay coherent.
-    needed_keys = set()
+    needed_keys, named_keys = set(), set()
     identities = {(a.provider, a.profile, a.workspace_id) for a in tree(db, root_id)}
     for provider, profile, workspace_id in identities:
         ws = db.get_workspace(workspace_id)
-        needed_keys.update(secrets.agent_credentials(provider, profile, ws.repo_root if ws else None))
+        key_env = secrets.profile_key_env(profile, ws.repo_root if ws else None)
+        needed_keys.update(secrets.provider_credentials(provider, key_env))
+        if key_env:
+            named_keys.add(key_env)
     # Keep known_names' exclusions and ordering, without touching any store
     # outside this session's credentials (each read can ask for keychain access).
-    key_names = [k for k in timing.call("known_names_s", keystore.known_names) if k in needed_keys]
+    # The profile library, when a profile's own key needs it, is read once per recovery.
+    key_names = timing.call("known_names_s", keystore.known_among, needed_keys, named_keys,
+                            listed=_shared_profile_key_names)
 
     # Explicit recovery replacements (from recovery_env or current process environment)
     env_keys = recovery_env if recovery_env is not None else {
@@ -2892,7 +2916,7 @@ def _resume(db: DB, root_id: str, *, watch_pane: bool, only, recovery_env, settl
         with timing.part("provider_prep_s"):
             provider = get_provider(a.provider)
             ref = a.session_ref if provider.name in ("claude", "antigravity", "opencode", "native") and a.session_ref else None
-            if ref and not provider.can_resume(ref):
+            if ref and not _can_resume(provider, a, ref):
                 ref = None  # nothing was ever said in it: start that agent fresh
             note = _fix_round_note(db, a)
             prompt = None if ref else _fresh_start_prompt(db, a, ws, provider, RESUME_NOTE + note)
@@ -3100,6 +3124,22 @@ def _needs_a_turn(db: DB, a: Agent) -> bool:
     supervisor."""
     return (a.mode in REPORTING_MODES and not finished_reporting(a)
             and not db.pending_count(a.id) and a.plan_state != "proposed")
+
+
+def _can_resume(provider, a: Agent, ref: str) -> bool:
+    """``provider.can_resume(ref)``, answered for a Claude agent from the
+    transcript its hooks recorded (``transcript_path``) when that is ref's own
+    file in the projects folder Claude's check looks in. That check lists every
+    project folder: 1,820 on one machine, 0.01 s on a quiet interpreter but
+    1.5-2 s of a daemon start's resume, its lookups queued behind the threads
+    busy beside it."""
+    path = a.transcript_path
+    if provider.name == "claude" and path and os.path.basename(path) == f"{ref}.jsonl":
+        projects = os.path.join(providers.claude_config_dir(), "projects")
+        if os.path.normpath(os.path.dirname(os.path.dirname(path))) == os.path.normpath(projects) \
+                and os.path.isfile(path):
+            return True
+    return provider.can_resume(ref)
 
 
 def _fix_round_note(db: DB, a: Agent) -> str:

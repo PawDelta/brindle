@@ -435,7 +435,7 @@ def test_resume_store_rotation_wins_over_stale_inherited_shell_env(db, repo, mon
     db.set_status(sup.id, "paused")
     db.set_session_credential(sup.id, "ANTHROPIC_API_KEY", "stale-inherited-value", updated_at=10.0)
     # Keystore has a freshly rotated key with recent timestamp
-    monkeypatch.setattr(keystore, "known_names", lambda *args: ["ANTHROPIC_API_KEY"])
+    monkeypatch.setattr(keystore, "known_among", lambda *args, **kw: ["ANTHROPIC_API_KEY"])
     monkeypatch.setattr(keystore, "get_key_info", lambda name: ("fresh-store-value", 100.0))
     monkeypatch.setattr(agents, "_launch", lambda db_arg, a_arg, ws_arg, **kwargs: db_arg.set_status(a_arg.id, "idle"))
     monkeypatch.setattr(identity_lock, "ensure", lambda a: None)
@@ -455,7 +455,7 @@ def test_unavailable_keystore_does_not_abort_launch_or_resume(db, repo, monkeypa
     sup = agents.spawn(db, ws, "developer", mode="interactive")
     db.set_status(sup.id, "paused")
     # Simulate unavailable keychain / Secret Service
-    monkeypatch.setattr(keystore, "known_names", lambda *args: ["ANTHROPIC_API_KEY"])
+    monkeypatch.setattr(keystore, "known_among", lambda *args, **kw: ["ANTHROPIC_API_KEY"])
     def fail_keystore(name):
         raise keystore.CredentialError("keychain locked")
     monkeypatch.setattr(keystore, "get_key_info", fail_keystore)

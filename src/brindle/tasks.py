@@ -413,14 +413,17 @@ def _session_overlaps(db: DB, ws: Workspace, files: list[str], own: set[str],
 
 def active_tasks(db: DB, repo_root: str) -> list[Task]:
     """Started tasks in ``repo_root`` whose worker hasn't reported yet."""
-    out = []
-    for t in db.list_tasks(repo_root, state="started"):
-        if not t.agent_id:
-            continue
-        agent = db.get_agent(t.agent_id)
-        if agent and agent.result is None:
-            out.append(t)
-    return out
+    return [t for t, _ in _active(db, repo_root)]
+
+
+def _active(db: DB, repo_root: str) -> list[tuple[Task, Agent]]:
+    """active_tasks with their workers, read in one query: a repo keeps
+    every started task whose worker reported, and one lookup each made a
+    supervisor's launch (its other-sessions block) 0.3 s slower on a busy start."""
+    started = [t for t in db.list_tasks(repo_root, state="started") if t.agent_id]
+    workers = db.get_agents(t.agent_id for t in started)
+    return [(t, workers[t.agent_id]) for t in started
+            if t.agent_id in workers and workers[t.agent_id].result is None]
 
 
 RUNNING = ("starting", "processing", "waiting", "idle", "unknown")
@@ -429,13 +432,8 @@ RUNNING = ("starting", "processing", "waiting", "idle", "unknown")
 def running_tasks(db: DB, repo_root: str) -> list[tuple[Task, Agent, Workspace | None]]:
     """Active tasks whose worker is still running (not paused, done or
     exited), with the worker and its workspace."""
-    out = []
-    for t in active_tasks(db, repo_root):
-        agent = db.get_agent(t.agent_id) if t.agent_id else None
-        if agent is None or agent.status not in RUNNING:
-            continue
-        out.append((t, agent, db.get_workspace(agent.workspace_id)))
-    return out
+    return [(t, agent, db.get_workspace(agent.workspace_id))
+            for t, agent in _active(db, repo_root) if agent.status in RUNNING]
 
 
 # A "#NNN" right after one of these cites history (a pull request, what came
