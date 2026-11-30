@@ -1129,6 +1129,8 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
     switch_due = clock() + PROVIDER_SWITCH_EVERY
     update_policy_due = clock()
     sharing: asyncio.Task | None = None     # on its own task: a slow Library never holds up these checks
+    refreshing_folders: asyncio.Task | None = None
+    kept_folders = getattr(getattr(activity, "state", None), "kept_folders", None)
     inviting: asyncio.Task | None = None
     updating: asyncio.Task | None = None
     while not server.should_exit:
@@ -1165,6 +1167,9 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
         if clock() >= shared_due and (sharing is None or sharing.done()):
             shared_due = clock() + SHARED_DOCS_EVERY
             sharing = asyncio.create_task(asyncio.to_thread(_sync_shared_docs))
+        if (kept_folders is not None and (refreshing_folders is None or refreshing_folders.done())
+                and kept_folders.pending()):
+            refreshing_folders = asyncio.create_task(asyncio.to_thread(kept_folders.refresh))
         if inviting is None or inviting.done():
             inviting = asyncio.create_task(asyncio.to_thread(_send_share_invites))
         if install.changed():

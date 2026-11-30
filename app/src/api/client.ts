@@ -1594,8 +1594,10 @@ export interface SessionConflict {
 
 /* POST /inbox/{id}/{action} (daemon/routes_actions.py inbox_action).
    "permission" (engine branch desktop/permission-items) takes {request,
-   digest, choice}: the person's answer to the request the item showed. */
-export type InboxAction = "answer" | "approve" | "reject" | "accept" | "decline" | "review" | "merge" | "read" | "permission" | "dismiss" | "pr-not-now" | "provider-update";
+   digest, choice}: the person's answer to the request the item showed.
+   "choose" takes {token, choice} or {token, text}: one of a question item's `choices`, or the person's own words,
+   given in the agent's question menu; `token` is the item's request_id (a newer question refuses it with a 409). */
+export type InboxAction = "answer" | "choose" |"approve" | "reject" | "accept" | "decline" | "review" | "merge" | "read" | "permission" | "dismiss" | "pr-not-now" | "provider-update";
 
 /* What an action answers: a message or status, a reviewer, or a job id. */
 export interface InboxActionResult {

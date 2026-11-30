@@ -28,6 +28,7 @@ from brindle.daemon.routes_jobs import ROUTES as JOB_ROUTES
 from brindle.daemon.routes_org_permissions import ROUTES as ORG_PERMISSION_ROUTES
 from brindle.daemon.routes_visuals import ROUTES as VISUAL_ROUTES
 from brindle.daemon.routes_visuals import OrgMembersCache
+from brindle.pro.local_library import KeptFolders
 
 API_VERSION = "1.0"
 REQUEST_DEADLINE = 50.0   # seconds a read request's processes get (the app waits 60)
@@ -145,6 +146,7 @@ def build_app(token: str, port: int | None = None, poller=None) -> ASGIApp:
     app.state.poller = poller
     app.state.heavy_read_lane = routes_read.HeavyReadLane()
     app.state.snapshot_view = routes_read.SnapshotView()
+    app.state.kept_folders = KeptFolders()
     app.state.org_members = OrgMembersCache()
     engine = Deadlines(app)
     return Guard(library_timing.DaemonTiming(engine) if library_timing.enabled() else engine, token, port)
