@@ -8,7 +8,7 @@
    the designs. The foot says in one line what the docs did. A row or card opens the design's
    saved text beside its record (Reader). */
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { DaemonError, type AnalysisDoc, type AnalysisDocDetail, type DaemonClient, type DocResults, type DocScope, type FolderGroup } from "../../api/client";
 import type { PickFolder } from "../../api/open";
 import type { RepoDTO } from "../../api/schema";
@@ -27,6 +27,8 @@ import { LibraryList, type BulkDocsClient } from "../Library/LibraryList";
 import { LibraryBoard } from "../Library/LibraryBoard";
 
 export type DocsClient = Pick<DaemonClient, "docs" | "docScopes" | "doc" | "docResults" | "shareDoc" | "unshareDoc" | "deleteDoc"> & Partial<Pick<DaemonClient, "libraryFolders">> & ExportClient & SearchClient & BulkDocsClient;
+
+const ReaderMarkdown = memo(Markdown);
 
 function RecordAuthor({ author }: { author: string }) {
   if (author !== "supervisor") return <>{author}</>;
@@ -177,22 +179,28 @@ export function Reader({ client, repo, id, targets, titles, pickFolder, onBack, 
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<string | null>(null);
   const [stranded, setStranded] = useState<string | null>(null);
+  const [readVersion, setReadVersion] = useState(0);
+  const reload = () => setReadVersion((version) => version + 1);
 
-  const load = useCallback(() => {
+  useEffect(() => {
     if (local) return;
     let live = true;
-    client.doc(id, repo).then(
-      (d) => {
-        if (!live) return;
-        setDoc(d);
-        setError(null);
+    let shown = false;
+    const show = (d: AnalysisDocDetail) => {
+      if (!live) return;
+      setDoc(d);
+      setError(null);
+      if (!shown) {
+        shown = true;
         onScopes([...(d.scope ? [d.scope] : []), ...d.shared_with]);
-      },
+      }
+    };
+    client.doc(id, repo, show).then(
+      show,
       (e: unknown) => live && setError(message(e)),
     );
     return () => { live = false; };
-  }, [client, id, repo, onScopes, local]);
-  useEffect(load, [load]);
+  }, [client, id, repo, onScopes, local, readVersion]);
 
   /* `what` answers what to say, or null to keep its menu open for a further step. */
   const act = async (what: () => Promise<string | null>) => {
@@ -214,7 +222,7 @@ export function Reader({ client, repo, id, targets, titles, pickFolder, onBack, 
     act(async () => {
       if (on) await client.shareDoc(id, scopeSpec(s));
       else await client.unshareDoc(id, scopeSpec(s));
-      load();
+      reload();
       return on ? `Shared with ${scopeName(s)}.` : `No longer shared with ${scopeName(s)}.`;
     });
 
@@ -299,7 +307,7 @@ export function Reader({ client, repo, id, targets, titles, pickFolder, onBack, 
       {error && (
         <div role="alert" className={`${alert} flex items-center justify-between gap-s2`}>
           <span>Could not open the plan: {error}</span>
-          <button type="button" className={button} onClick={load}>
+          <button type="button" className={button} onClick={reload}>
             Try again
           </button>
         </div>
@@ -312,7 +320,7 @@ export function Reader({ client, repo, id, targets, titles, pickFolder, onBack, 
             {files.map((f, i) => (
               <div key={`${f.name}${i}`} className="flex flex-col gap-s1">
                 {files.length > 1 && f.name && <span className={`${label} border-t border-line pt-s1`}>{f.name}</span>}
-                <Markdown text={f.md} />
+                <ReaderMarkdown text={f.md} />
               </div>
             ))}
           </article>
@@ -595,7 +603,7 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
   if (open) {
     return scroll(
       <Reader
-        key={open}
+        key={JSON.stringify([open, repo])}
         client={client}
         repo={repo}
         id={open}

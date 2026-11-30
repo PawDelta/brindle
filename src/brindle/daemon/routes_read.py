@@ -1381,7 +1381,8 @@ def analysis_doc_results(db: DB, request: Request) -> Any:
 @_json
 def analysis_doc(db: DB, request: Request) -> Any:
     """One doc: its files, what the server read from it and how often briefs used it,
-    and ``tasks`` when it is a plan on this machine (plans.doc_tasks: its split, in board state)."""
+    and ``tasks`` when it is a plan on this machine (plans.doc_tasks: its split, in board state).
+    The reader uses the last known folder for kept docs."""
     from urllib.parse import quote
 
     from brindle import plans
@@ -1390,13 +1391,14 @@ def analysis_doc(db: DB, request: Request) -> Any:
     doc_id = request.path_params["id"]
     repo = _repo(request)
     kept = local_library.get(doc_id)
-    task_doc_id = doc_id
     if kept is None:
         got = docs_api("GET", f"/analysis-docs/{quote(doc_id, safe='')}", repo=repo)
+        task_doc_id = doc_id
     else:
         got = local_library.view(kept, own_scope(repo))
-        if server_id := kept.get("server_id"):
-            task_doc_id = server_id
+        server_id = kept.get("server_id")
+        task_doc_id = server_id or doc_id
+        if server_id and request.query_params.get("view") != "reader":
             try:
                 remote = docs_api("GET", f"/analysis-docs/{quote(server_id, safe='')}", repo=repo)
             except ServiceError:

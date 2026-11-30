@@ -261,6 +261,31 @@ describe("docs view", () => {
     await waitFor(() => expect(deletes).toEqual([{}, { confirm: true }]));
   });
 
+  it("shows saved plan text while the local approval record is still loading", async () => {
+    const markdown = "# Database migration\n\nKeep the old index until cutover.";
+    const detail = view(DOCS[0], {
+      source: { kind: "goal", ref: "v_migration", session: "root1" },
+      files: [{ name: "plan.md", md: markdown }],
+    });
+    let finishPlan!: (response: Response) => void;
+    const plan = new Promise<Response>((resolve) => { finishPlan = resolve; });
+    const fetchDoc = libraryFetch(() => detail, RESULTS, []);
+    const api = new DaemonClient({ baseUrl: "http://daemon.test", token: "t", fetch: (input, init) =>
+      new URL(String(input)).pathname === "/v1/plans/v_migration" ? plan : fetchDoc(input, init),
+    });
+
+    render(<DocsView client={api} doc="d1" />);
+    await act(async () => {});
+    expect(screen.getByTestId("doc-body").textContent).toContain("Keep the old index until cutover.");
+    expect(document.querySelector("[data-revision]")).toBeNull();
+
+    await act(async () => finishPlan(Response.json({
+      state: "approved", session: "root1", markdown,
+      revisions: [{ rev: 1, at: 1760000000, source: "proposal", changed: [] }],
+    })));
+    expect(document.querySelector('[data-revision="1"]')).not.toBeNull();
+  });
+
   it("reads a real doc: raw HTML and images stay text, mentions are listed, and Share offers every team of the person's", async () => {
     const team = { kind: "group", id: "team-pay" };
     const md = '# Findings\n\n<script>window.pwned = 1</script>\n<img src="https://evil.example/x.png" onerror="alert(1)">\n\n![chart](https://evil.example/chart.png) and **bold**';

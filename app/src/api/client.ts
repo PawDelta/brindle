@@ -2835,8 +2835,11 @@ export class DaemonClient {
     return { ...got, nodes: got.nodes.map(({ category, ...node }) => ({ ...node, ...categoryOf(category) })) };
   }
 
-  async doc(id: string, repo?: string): Promise<AnalysisDocDetail> {
-    const doc = docDetail(await this.get<WireDoc>(`/analysis-docs/${encodeURIComponent(id)}`, { repo }));
+  /* The reader can show saved text as soon as the document arrives. List and
+     search callers await the complete record, including current placement. */
+  async doc(id: string, repo?: string, onContent?: (doc: AnalysisDocDetail) => void): Promise<AnalysisDocDetail> {
+    const doc = docDetail(await this.get<WireDoc>(`/analysis-docs/${encodeURIComponent(id)}`, { repo, view: onContent ? "reader" : undefined }));
+    onContent?.(doc);
     // Approved plans already link their local record through source.ref. The
     // saved text stays readable when that session is no longer on this device.
     if (doc.source?.kind === "goal" && doc.source.ref?.startsWith("v_")) {
