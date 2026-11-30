@@ -6544,15 +6544,22 @@ def permission_request_decision(db: DB, agent: Agent, payload: dict,
         req = permissions.from_claude(payload, worktree=ws.path, repo_root=ws.repo_root, agent=agent.id)
         if req is None:
             return None
+        question = req.tool == "AskUserQuestion"
         if policy:
             rules = [*permissions.all_rules(ws.repo_root), *profile_rules]
-            decision = permissions.decide(req, checks=cfg.checks, rules=rules, session=session, spend=True)
-            _record_permission(db, agent, ws, req.summary(), f"{decision.decision}: {decision.reason}")
-            if decision.decision != "ask":
-                _note_decision(db, agent, ws, req.kind, req.summary(), decision)
-            permissions.note_prompt(decision)
+            decision = permissions.decide(req, checks=cfg.checks, rules=rules, session=session, spend=not question)
+            if not question or decision.decision == "deny":
+                _record_permission(db, agent, ws, req.summary(), f"{decision.decision}: {decision.reason}")
+                if decision.decision != "ask":
+                    _note_decision(db, agent, ws, req.kind, req.summary(), decision)
+                permissions.note_prompt(decision)
         else:
             decision = permissions.Decision("ask", "")
+        if question and decision.decision != "deny":
+            # Claude's dialog collects an answer to the question itself.
+            if agent.mode == "interactive" and agent.status in ("processing", "idle"):
+                db.set_status(agent.id, "waiting", only_if=agent.status)
+            return None
         if decision.decision == "ask":
             # Claude Code's own "always allow" options, as it would apply them.
             suggestions = payload.get("permission_suggestions")
