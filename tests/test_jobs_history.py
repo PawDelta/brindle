@@ -227,6 +227,9 @@ def test_migrate_legacy_command_runs_and_estimate_owned_job_timing(tmp_path, mon
 
         # A completed job's entirely silent log contributes its full duration.
         # Missing capture for the same command must contribute no sample.
+        private_key, private_display = jobs_progress.build_owned_command_key(
+            "/repo", ["npm", "install", "--passwd=short", "--pwd", "tiny"], secret_key=secret,
+        )
         silent_log = tmp_path / "silent.log"
         silent_log.touch()
         for name, path in (("silent", silent_log), ("unobserved", tmp_path / "missing.log")):
@@ -238,8 +241,8 @@ def test_migrate_legacy_command_runs_and_estimate_owned_job_timing(tmp_path, mon
                     workspace_id=ws.id,
                     repo_root="/repo",
                     request_key=name,
-                    command_key=key_q,
-                    command_display=display_q,
+                    command_key=private_key,
+                    command_display=private_display,
                     cwd=".",
                     log_path=str(path),
                     created_at=now,
@@ -250,6 +253,22 @@ def test_migrate_legacy_command_runs_and_estimate_owned_job_timing(tmp_path, mon
                 ),
             )
             assert jobs.record_job_completion_history(migrated, done, now=now + 128.0) == path.exists()
-        assert migrated.list_owned_command_runs("/repo", key_q)[0].max_progress_gap_seconds == 125.0
+        sample, = migrated.list_owned_command_runs("/repo", private_key)
+        assert sample.max_progress_gap_seconds == 125.0
+        assert "short" not in sample.raw_command and "tiny" not in sample.raw_command
     finally:
         migrated.conn.close()
+
+
+def test_owned_history_keys_preserve_opaque_arguments(tmp_path):
+    def command_key(*argv):
+        return jobs_progress.build_owned_command_key(str(tmp_path), argv, secret_key=b"history-test")[0]
+
+    assert command_key("printf", "./report") != command_key("printf", "report")
+    assert command_key("pytest", "-k", "./report") != command_key("pytest", "-k", "report")
+    assert command_key("pytest", "--plugin-option", "./report") != command_key(
+        "pytest", "--plugin-option", "report",
+    )
+    assert command_key("pytest", "--rootdir=./tests", "./tests/test_api.py") == command_key(
+        "pytest", f"--rootdir={tmp_path / 'tests'}", str(tmp_path / "tests/test_api.py"),
+    )

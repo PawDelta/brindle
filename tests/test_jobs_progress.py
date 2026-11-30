@@ -46,8 +46,10 @@ def test_incremental_progress_parser_and_overdue_health(db, tmp_path):
     install_parser = jobs_progress.ProgressParser("install", started_at=0.0, max_fingerprints=1)
     assert install_parser.feed("Installing dependencies\n", 10.0)
     assert not install_parser.feed("Another generic line\n", 20.0)
-    assert install_parser.feed("Progress: resolved 8, reused 1, downloaded 2, added 3\r", 899.0)
-    assert not install_parser.feed("Progress: resolved 7, reused 1, downloaded 2, added 3\n", 899.5)
+    oversized = "9" * 4301
+    assert not install_parser.feed(f"Progress: resolved 999, reused 0, downloaded 0, added {oversized}\n", 30.0)
+    assert install_parser.feed("Progress: resolved 8, reused 0, downloaded 0, added 0\r", 899.0)
+    assert not install_parser.feed("Progress: resolved 7, reused 0, downloaded 0, added 0\n", 899.5)
     overdue_health, overdue_reasons = install_parser.evaluate_health(
         900.0,
         started_at=0.0,

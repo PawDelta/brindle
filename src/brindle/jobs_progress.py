@@ -23,7 +23,7 @@ from typing import Any
 from brindle.config import brindle_home
 from brindle.db import OWNED_JOB_KEY_PREFIX, OWNED_JOB_KEY_VERSION, DB
 from brindle.jobs import Job, JobHealth, JobLifecycle
-from brindle.redact import mask
+from brindle.redact import REDACTED, mask
 
 DEFAULT_PROGRESS_WINDOW_SECONDS = 90.0
 DEFAULT_EXPECTED_DURATION_SECONDS = 1200.0
@@ -52,11 +52,20 @@ _CARGO_BINARY = re.compile(r"^Running .+? \((.+)\)$")
 _CARGO_TEST = re.compile(r"^test (\S+) \.\.\. (?:ok|FAILED|ignored)\b")
 _INSTALL = re.compile(r"Progress: resolved (\d+), reused (\d+), downloaded (\d+), added (\d+)")
 _INSTALL_COUNTERS = ("resolved", "reused", "downloaded", "added")
+_MAX_INSTALL_COUNTER_DIGITS = 19
 _PYTHON = re.compile(r"python(?:3(?:\.\d+)?)?")
 _PYTEST_VERBOSITY = re.compile(r"-(?:q+|v+)|--quiet|--verbose")
+_PYTEST_PATH_OPTIONS = {
+    "-c", "--rootdir", "--confcutdir", "--basetemp", "--ignore", "--junitxml", "--log-file",
+}
+_PYTEST_VALUE_OPTIONS = {
+    "-k", "-m", "-n", "-o", "-p", "--override-ini", "--maxfail", "--ignore-glob",
+    "--color", "--tb", "--capture", "--import-mode", "--durations", "--log-level",
+}
+_PYTEST_FLAGS = {"-x", "-s", "--collect-only", "--disable-warnings", "--strict-markers"}
 _SECRET_OPTION = re.compile(
-    r"^--[\w-]*(?:password|passphrase|secret|token|credential|api[-_]key|access[-_]key)"
-    r"[\w-]*(?:=|$)", re.IGNORECASE,
+    r"^--(?:[\w-]*(?:password|passwd|passphrase|secret|token|credential|(?:api|access|private)[-_]?key)"
+    r"[\w-]*|pass|pwd|auth(?:orization)?|bearer)(?:=|$)", re.IGNORECASE,
 )
 
 
@@ -164,8 +173,11 @@ class ProgressParser:
             if test := _CARGO_TEST.match(line):
                 return self._structured_result("test", self._scope, test[1])
         if self.kind == "install" and (install := _INSTALL.search(line)):
+            values = install.groups()
+            if any(len(value) > _MAX_INSTALL_COUNTER_DIGITS for value in values):
+                return False
             advanced = False
-            for name, value in zip(_INSTALL_COUNTERS, install.groups()):
+            for name, value in zip(_INSTALL_COUNTERS, values):
                 advanced |= self._advances(name, int(value))
             return advanced
         return self._distinct(line, self._seen, self.max_fingerprints)
@@ -309,40 +321,62 @@ def _local_history_secret() -> bytes:
     return key
 
 
-def _relative_arg(arg: str, root: Path, cwd: Path) -> str:
-    option, equals, value = arg.partition("=") if arg.startswith("--") else ("", "", arg)
-    path, selector, node = value.partition("::")
-    if os.path.isabs(path) or path.startswith(("./", "../")):
+def _relative_path(arg: str, root: Path, cwd: Path, *, node_id: bool = False) -> str:
+    path, selector, node = arg.partition("::") if node_id else (arg, "", "")
+    if path:
         resolved = (cwd / path).resolve()
         if resolved.is_relative_to(root):
-            return option + equals + os.path.relpath(resolved, cwd) + selector + node
+            return os.path.relpath(resolved, cwd) + selector + node
     return arg
 
 
+def _canonical_pytest_args(args: Sequence[str], root: Path, cwd: Path) -> list[str]:
+    canonical = []
+    remaining = iter(args)
+    for arg in remaining:
+        if arg == "--":
+            canonical.append(arg)
+            canonical.extend(_relative_path(value, root, cwd, node_id=True) for value in remaining)
+            break
+        if _PYTEST_VERBOSITY.fullmatch(arg):
+            continue
+        if not arg.startswith("-"):
+            canonical.append(_relative_path(arg, root, cwd, node_id=True))
+            continue
+        option, equals, value = arg.partition("=")
+        if option in _PYTEST_FLAGS:
+            canonical.append(arg)
+        elif option in _PYTEST_PATH_OPTIONS:
+            if equals:
+                canonical.append(option + equals + _relative_path(value, root, cwd))
+            else:
+                canonical.append(arg)
+                value = next(remaining, None)
+                if value is not None:
+                    canonical.append(_relative_path(value, root, cwd))
+        elif option in _PYTEST_VALUE_OPTIONS:
+            canonical.append(arg)
+            if not equals:
+                value = next(remaining, None)
+                if value is not None:
+                    canonical.append(value)
+        else:
+            # Plug-ins can define options with opaque or multiple values.
+            canonical.append(arg)
+            canonical.extend(remaining)
+            break
+    return canonical
+
+
 def _canonical_argv(argv: Sequence[str], root: Path, cwd: Path, group: str | None) -> list[str]:
-    tokens = list(argv)
-    executable = os.path.basename(tokens[0]) if tokens else ""
+    executable = os.path.basename(argv[0]) if argv else ""
     direct = executable in {"pytest", "py.test"}
-    module = _PYTHON.fullmatch(executable) and tokens[1:3] == ["-m", "pytest"]
-    if direct or module:
-        prefix_length = 1 if direct else 3
-        prefix = ["pytest"] if group else tokens[:prefix_length]
-        # Option arguments can themselves look like verbosity flags. Only skip
-        # standalone flags outside a value and before the option terminator.
-        options = []
-        takes_value = False
-        for index, arg in enumerate(tokens[prefix_length:], start=prefix_length):
-            if not takes_value and arg == "--":
-                options.extend(tokens[index:])
-                break
-            if takes_value or not _PYTEST_VERBOSITY.fullmatch(arg):
-                options.append(arg)
-                takes_value = not takes_value and arg in {
-                    "-k", "-m", "-n", "-c", "-o", "-p", "--override-ini", "--rootdir",
-                    "--basetemp", "--maxfail", "--ignore", "--ignore-glob", "--junitxml",
-                }
-        tokens = prefix + options
-    return [_relative_arg(arg, root, cwd) for arg in tokens]
+    module = _PYTHON.fullmatch(executable) and tuple(argv[1:3]) == ("-m", "pytest")
+    if not (direct or module):
+        return list(argv)
+    prefix_length = 1 if direct else 3
+    prefix = ["pytest"] if group else list(argv[:prefix_length])
+    return prefix + _canonical_pytest_args(argv[prefix_length:], root, cwd)
 
 
 def _command_display(argv: Sequence[str]) -> str:
@@ -350,11 +384,11 @@ def _command_display(argv: Sequence[str]) -> str:
     redact_next = False
     for arg in argv:
         if redact_next:
-            display.append("[redacted]")
+            display.append(REDACTED)
             redact_next = False
         elif _SECRET_OPTION.match(arg):
             option, equals, _ = arg.partition("=")
-            display.append(option + equals + ("[redacted]" if equals else ""))
+            display.append(option + equals + (REDACTED if equals else ""))
             redact_next = not equals
         else:
             display.append(mask(_CONTROLS.sub("", arg)))
