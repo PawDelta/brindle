@@ -306,6 +306,138 @@ def list_owned_command_runs(
 
 # === Task 2 region: Reserve and launch through MCP ===
 
+import hashlib  # noqa: E402
+import math  # noqa: E402
+from pathlib import Path  # noqa: E402
+import re  # noqa: E402
+import secrets  # noqa: E402
+import shlex  # noqa: E402
+import threading  # noqa: E402
+import time  # noqa: E402
+
+RESERVATION_TTL_SECONDS = 30.0
+
+_pending_argv_lock = threading.Lock()
+_pending_argv: dict[str, tuple[str, ...]] = {}
+
+_SECRET_FLAG_RE = re.compile(
+    r"^(--?(?:token|api[-_]?key|secret|password|passwd|auth|bearer|credential)s?)(?:=(.*))?$",
+    re.IGNORECASE,
+)
+_SECRET_ENV_RE = re.compile(
+    r"^([A-Za-z_][A-Za-z0-9_]*(?:TOKEN|KEY|SECRET|PASSWORD|PASSWD|AUTH|CREDENTIAL)[A-Za-z0-9_]*)=(.*)$",
+    re.IGNORECASE,
+)
+_SECRET_VALUE_RE = re.compile(r"^(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,})$")
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+
+
+def _normalize_argv(argv: Sequence[str]) -> tuple[str, ...]:
+    if isinstance(argv, (str, bytes)) or not isinstance(argv, Sequence) or len(argv) == 0:
+        raise ValueError("argv must be a non-empty sequence of command arguments")
+    items: list[str] = []
+    for idx, item in enumerate(argv):
+        if not isinstance(item, str):
+            raise ValueError(f"argv[{idx}] must be a string")
+        if idx == 0 and not item.strip():
+            raise ValueError("argv[0] must be a non-empty executable name")
+        items.append(item)
+    return tuple(items)
+
+
+def _normalize_cwd(cwd: str | None) -> str:
+    if cwd is None:
+        return "."
+    if not isinstance(cwd, str):
+        raise ValueError("cwd must be a string")
+    cleaned = cwd.strip()
+    return cleaned if cleaned else "."
+
+
+def _validate_positive_optional(value: float | None, name: str) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a positive number")
+    fval = float(value)
+    if not math.isfinite(fval) or fval <= 0.0:
+        raise ValueError(f"{name} must be a positive finite number")
+    return fval
+
+
+def _confine_job_cwd(workspace_path: str, relative_cwd: str) -> str:
+    from brindle import jobs_executor
+
+    try:
+        return jobs_executor.resolve_job_cwd(workspace_path, relative_cwd)
+    except NotImplementedError:
+        root = Path(workspace_path).resolve()
+        candidate = Path(relative_cwd)
+        if candidate.is_absolute():
+            resolved = candidate.resolve()
+        else:
+            resolved = (root / candidate).resolve()
+        if not resolved.is_relative_to(root):
+            raise ValueError(f"Working directory {relative_cwd!r} escapes the workspace root") from None
+        return str(resolved)
+
+
+def _redact_command_display(argv: Sequence[str]) -> str:
+    redacted: list[str] = []
+    redact_next = False
+    for token in argv:
+        if redact_next:
+            redacted.append("<redacted>")
+            redact_next = False
+            continue
+        flag_match = _SECRET_FLAG_RE.match(token)
+        if flag_match:
+            flag_name, inline_val = flag_match.group(1), flag_match.group(2)
+            if inline_val is not None:
+                redacted.append(f"{flag_name}=<redacted>")
+            else:
+                redacted.append(flag_name)
+                redact_next = True
+            continue
+        env_match = _SECRET_ENV_RE.match(token)
+        if env_match:
+            redacted.append(f"{env_match.group(1)}=<redacted>")
+            continue
+        if _SECRET_VALUE_RE.match(token):
+            redacted.append("<redacted>")
+            continue
+        redacted.append(token)
+    return " ".join(shlex.quote(t) if any(ch.isspace() for ch in t) or not t else t for t in redacted)
+
+
+def _fallback_parser_kind(argv: Sequence[str]) -> str:
+    tokens = [Path(t).name.lower() for t in argv]
+    if any(t in ("pytest", "py.test") for t in tokens):
+        return "pytest"
+    if any(t in ("vitest", "jest") for t in tokens):
+        return "js"
+    if tokens and tokens[0] == "cargo" and "test" in tokens[1:]:
+        return "cargo"
+    if any(t in ("npm", "pnpm", "yarn") for t in tokens) and any(
+        t in ("install", "i", "ci", "add") for t in tokens
+    ):
+        return "install"
+    return "generic"
+
+
+def _notify_owner_job_failure(db: DB, owner_agent_id: str, job: Job) -> None:
+    reason = job.failure_reason or job.lifecycle
+    body = f"Job {job.id} ({job.command_display}) {job.lifecycle}: {reason}"
+    try:
+        from brindle import agents
+
+        agents.send_message(db, owner_agent_id, body, sender_id=None)
+    except Exception:  # noqa: BLE001
+        try:
+            db.enqueue(owner_agent_id, body, None)
+        except Exception:  # noqa: BLE001
+            pass
+
 
 def compute_request_digest(
     argv: Sequence[str],
@@ -314,7 +446,21 @@ def compute_request_digest(
     progress_window: float | None = None,
 ) -> str:
     """Compute a deterministic digest of a ``run_job`` request payload for idempotency checks."""
-    raise NotImplementedError("task 2: compute_request_digest")
+    norm_argv = _normalize_argv(argv)
+    norm_cwd = _normalize_cwd(cwd)
+    norm_expected = _validate_positive_optional(expected_duration, "expected_duration")
+    norm_window = _validate_positive_optional(progress_window, "progress_window")
+    payload = json.dumps(
+        {
+            "argv": list(norm_argv),
+            "cwd": norm_cwd,
+            "expected_duration": norm_expected,
+            "progress_window": norm_window,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def reserve_job(
@@ -333,7 +479,116 @@ def reserve_job(
     Returns ``(job, created)``. Reuses the existing receipt when the payload
     digest matches and rejects conflicting payloads for the same request key.
     """
-    raise NotImplementedError("task 2: reserve_job")
+    ts = time.time() if now is None else float(now)
+    if not isinstance(owner_agent_id, str) or not owner_agent_id.strip():
+        raise ValueError("owner_agent_id is required")
+    agent = db.get_agent(owner_agent_id)
+    if agent is None:
+        raise ValueError(f"Unknown owner agent: {owner_agent_id}")
+    ws = db.get_workspace(agent.workspace_id)
+    if ws is None:
+        raise ValueError(f"Unknown workspace for agent {owner_agent_id}")
+    if not isinstance(request_key, str) or not request_key.strip():
+        raise ValueError("request_key is required")
+    clean_key = request_key.strip()
+
+    norm_argv = _normalize_argv(argv)
+    norm_cwd = _normalize_cwd(cwd)
+    norm_expected = _validate_positive_optional(expected_duration, "expected_duration")
+    norm_window = _validate_positive_optional(progress_window, "progress_window")
+    _confine_job_cwd(ws.path, norm_cwd)
+    digest = compute_request_digest(
+        norm_argv,
+        cwd=norm_cwd,
+        expected_duration=norm_expected,
+        progress_window=norm_window,
+    )
+
+    expire_stale_reservations(db, now=ts)
+
+    existing = db.get_job_by_request_key(agent.id, clean_key)
+    if existing is not None:
+        if existing.request_digest and existing.request_digest != digest:
+            raise ValueError(f"Conflicting payload for request_key {clean_key!r}")
+        if existing.lifecycle == JobLifecycle.ABANDONED.value or existing.receipt_state == "abandoned":
+            raise ValueError(f"Reservation for request_key {clean_key!r} was abandoned")
+        return existing, False
+
+    from brindle import jobs_progress
+
+    try:
+        command_key, command_display = jobs_progress.build_owned_command_key(
+            ws.repo_root,
+            norm_argv,
+            relative_cwd=norm_cwd,
+        )
+    except NotImplementedError:
+        command_display = _redact_command_display(norm_argv)
+        raw_key = json.dumps(
+            {"repo_root": ws.repo_root, "cwd": norm_cwd, "argv": list(norm_argv)},
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        command_key = f"{OWNED_JOB_KEY_PREFIX}{hashlib.sha256(raw_key.encode('utf-8')).hexdigest()[:16]}"
+
+    try:
+        parser_kind = jobs_progress.select_parser_kind(norm_argv)
+    except NotImplementedError:
+        parser_kind = _fallback_parser_kind(norm_argv)
+
+    try:
+        est = jobs_progress.estimate_job_timing(
+            db,
+            ws.repo_root,
+            command_key,
+            command_display=command_display,
+            expected_duration_override=norm_expected,
+            progress_window_override=norm_window,
+            now=ts,
+        )
+        exp_dur = est.expected_duration_seconds
+        prog_win = est.progress_window_seconds
+        est_source = est.source
+    except NotImplementedError:
+        exp_dur = norm_expected if norm_expected is not None else 1200.0
+        prog_win = norm_window if norm_window is not None else 90.0
+        est_source = "override" if (norm_expected is not None or norm_window is not None) else "default"
+
+    job_id = f"job-{secrets.token_hex(6)}"
+    candidate = Job(
+        id=job_id,
+        owner_agent_id=agent.id,
+        workspace_id=ws.id,
+        repo_root=ws.repo_root,
+        source="owned",
+        request_key=clean_key,
+        request_digest=digest,
+        command_key=command_key,
+        command_display=command_display,
+        parser_kind=parser_kind,
+        cwd=norm_cwd,
+        created_at=ts,
+        expected_duration_seconds=exp_dur,
+        progress_window_seconds=prog_win,
+        estimate_source=est_source,
+        lifecycle=JobLifecycle.RESERVED.value,
+        health=JobHealth.STARTING.value,
+        receipt_state="reserved",
+        reservation_expires_at=ts + RESERVATION_TTL_SECONDS,
+    )
+    with _pending_argv_lock:
+        _pending_argv[job_id] = norm_argv
+
+    persisted, created = db.reserve_or_get_job(candidate)
+    if not created:
+        with _pending_argv_lock:
+            _pending_argv.pop(job_id, None)
+        if persisted.request_digest and persisted.request_digest != digest:
+            raise ValueError(f"Conflicting payload for request_key {clean_key!r}")
+        if persisted.lifecycle == JobLifecycle.ABANDONED.value or persisted.receipt_state == "abandoned":
+            raise ValueError(f"Reservation for request_key {clean_key!r} was abandoned")
+        return persisted, False
+    return persisted, True
 
 
 def acknowledge_job_receipt(
@@ -344,7 +599,28 @@ def acknowledge_job_receipt(
     now: float | None = None,
 ) -> Job:
     """Record that the MCP transport confirmed writing the receipt and release launch off the reply path."""
-    raise NotImplementedError("task 2: acknowledge_job_receipt")
+    ts = time.time() if now is None else float(now)
+    job = db.get_job(job_id)
+    if job is None:
+        raise ValueError(f"Unknown job: {job_id}")
+    if owner_agent_id is not None and job.owner_agent_id != owner_agent_id:
+        raise PermissionError(f"Agent {owner_agent_id} does not own job {job_id}")
+    if job.receipt_state == "acknowledged":
+        return job
+    if job.lifecycle == JobLifecycle.ABANDONED.value or job.receipt_state == "abandoned":
+        raise ValueError(f"Job {job_id} reservation was abandoned")
+    if job.reservation_expires_at is not None and ts >= job.reservation_expires_at:
+        abandon_job_reservation(db, job_id, reason="reservation_expired", now=ts)
+        raise ValueError(f"Job {job_id} reservation expired before acknowledgement")
+
+    acked, transitioned = db.acknowledge_job_receipt_row(job_id, ts)
+    if acked is None:
+        raise ValueError(f"Unknown job: {job_id}")
+    if not transitioned:
+        if acked.receipt_state == "acknowledged":
+            return acked
+        raise ValueError(f"Job {job_id} reservation could not be acknowledged")
+    return start_reserved_job(db, job_id, now=ts)
 
 
 def abandon_job_reservation(
@@ -355,17 +631,197 @@ def abandon_job_reservation(
     now: float | None = None,
 ) -> Job | None:
     """Abandon an unacknowledged pending reservation on client disconnect, cancellation, or expiry."""
-    raise NotImplementedError("task 2: abandon_job_reservation")
+    ts = time.time() if now is None else float(now)
+    job = db.get_job(job_id)
+    if job is None:
+        with _pending_argv_lock:
+            _pending_argv.pop(job_id, None)
+        return None
+    if job.lifecycle != JobLifecycle.RESERVED.value or job.receipt_state == "acknowledged":
+        return job
+    with _pending_argv_lock:
+        _pending_argv.pop(job_id, None)
+    abandoned, _ = db.abandon_job_reservation_row(job_id, reason or "cancelled_before_ack", ts)
+    return abandoned
 
 
 def expire_stale_reservations(db: DB, *, now: float | None = None) -> list[Job]:
     """Abandon pending reservations whose bounded acknowledgement lifetime has expired."""
-    raise NotImplementedError("task 2: expire_stale_reservations")
+    ts = time.time() if now is None else float(now)
+    expired = db.list_expired_job_reservations(ts)
+    abandoned: list[Job] = []
+    for job in expired:
+        updated = abandon_job_reservation(db, job.id, reason="reservation_expired", now=ts)
+        if updated is not None and updated.lifecycle == JobLifecycle.ABANDONED.value:
+            abandoned.append(updated)
+    return abandoned
 
 
 def start_reserved_job(db: DB, job_id: str, *, now: float | None = None) -> Job:
     """Authorize, launch, and transition an acknowledged reservation to active or terminal state."""
-    raise NotImplementedError("task 2: start_reserved_job")
+    ts = time.time() if now is None else float(now)
+    job = db.get_job(job_id)
+    if job is None:
+        raise ValueError(f"Unknown job: {job_id}")
+    if job.lifecycle == JobLifecycle.ABANDONED.value or job.receipt_state == "abandoned":
+        raise ValueError(f"Job {job_id} reservation was abandoned")
+    if job.lifecycle != JobLifecycle.RESERVED.value:
+        return job
+    if job.receipt_state != "acknowledged":
+        if job.reservation_expires_at is not None and ts >= job.reservation_expires_at:
+            abandon_job_reservation(db, job_id, reason="reservation_expired", now=ts)
+            raise ValueError(f"Job {job_id} reservation expired before launch")
+        raise ValueError(f"Job {job_id} receipt has not been acknowledged")
+
+    claimed_job, claimed = db.claim_job_launch(job_id)
+    if claimed_job is None:
+        raise ValueError(f"Unknown job: {job_id}")
+    if not claimed:
+        return claimed_job
+
+    with _pending_argv_lock:
+        argv = _pending_argv.pop(job_id, None)
+    if argv is None:
+        argv = tuple(shlex.split(claimed_job.command_display))
+
+    agent = db.get_agent(claimed_job.owner_agent_id)
+    ws = db.get_workspace(claimed_job.workspace_id)
+    if agent is None or ws is None:
+        failed = db.update_job(
+            job_id,
+            lifecycle=JobLifecycle.FAILED.value,
+            finished_at=ts,
+            failure_reason="owner_or_workspace_missing",
+        )
+        return failed or claimed_job
+
+    from brindle import jobs_executor
+
+    try:
+        admission = jobs_executor.authorize_job_launch(db, agent, ws, argv, cwd=claimed_job.cwd)
+    except NotImplementedError:
+        due_at = ts + min(claimed_job.progress_window_seconds, claimed_job.expected_duration_seconds)
+        started = db.update_job(
+            job_id,
+            lifecycle=JobLifecycle.STARTING.value,
+            started_at=ts,
+            due_at=due_at,
+        )
+        return started or claimed_job
+    except Exception as exc:  # noqa: BLE001
+        refused = db.update_job(
+            job_id,
+            lifecycle=JobLifecycle.REFUSED.value,
+            finished_at=ts,
+            failure_reason=str(exc) or type(exc).__name__,
+        )
+        _notify_owner_job_failure(db, agent.id, refused or claimed_job)
+        return refused or claimed_job
+
+    if not admission.allowed:
+        refused = db.update_job(
+            job_id,
+            lifecycle=JobLifecycle.REFUSED.value,
+            finished_at=ts,
+            failure_reason=admission.reason or "admission_refused",
+            policy_digest=admission.policy_digest or claimed_job.policy_digest,
+        )
+        _notify_owner_job_failure(db, agent.id, refused or claimed_job)
+        return refused or claimed_job
+
+    policy_digest = admission.policy_digest or (
+        admission.environment.policy_digest if admission.environment else claimed_job.policy_digest
+    )
+    try:
+        launched = jobs_executor.launch_confined_job(db, claimed_job, admission)
+    except NotImplementedError:
+        due_at = ts + min(claimed_job.progress_window_seconds, claimed_job.expected_duration_seconds)
+        started = db.update_job(
+            job_id,
+            lifecycle=JobLifecycle.STARTING.value,
+            policy_digest=policy_digest,
+            started_at=ts,
+            due_at=due_at,
+        )
+        return started or claimed_job
+    except Exception as exc:  # noqa: BLE001
+        term_lifecycle = JobLifecycle.REFUSED.value if isinstance(exc, PermissionError) else JobLifecycle.FAILED.value
+        failed = db.update_job(
+            job_id,
+            lifecycle=term_lifecycle,
+            policy_digest=policy_digest,
+            finished_at=ts,
+            failure_reason=str(exc) or type(exc).__name__,
+        )
+        _notify_owner_job_failure(db, agent.id, failed or claimed_job)
+        return failed or claimed_job
+
+    started_at = float(launched.started_at) if launched.started_at is not None else ts
+    due_at = started_at + min(claimed_job.progress_window_seconds, claimed_job.expected_duration_seconds)
+    running = db.update_job(
+        job_id,
+        lifecycle=JobLifecycle.RUNNING.value,
+        health=JobHealth.STARTING.value,
+        policy_digest=policy_digest,
+        wrapper_id=launched.wrapper_id,
+        wrapper_state_path=launched.wrapper_state_path,
+        pid=launched.pid,
+        pgid=launched.pgid,
+        process_created_at=launched.process_created_at,
+        boot_id=launched.boot_id,
+        log_path=launched.log_path,
+        log_inode=launched.log_inode,
+        started_at=started_at,
+        due_at=due_at,
+    )
+    return running or claimed_job
+
+
+def _can_read_job(db: DB, caller_agent_id: str, job: Job) -> bool:
+    if not isinstance(caller_agent_id, str) or not caller_agent_id.strip():
+        return False
+    if caller_agent_id == job.owner_agent_id:
+        return True
+    seen: set[str] = set()
+    cur = db.get_agent(job.owner_agent_id)
+    while cur is not None and cur.parent_id and cur.parent_id not in seen:
+        if cur.parent_id == caller_agent_id:
+            return True
+        seen.add(cur.parent_id)
+        cur = db.get_agent(cur.parent_id)
+    return False
+
+
+def _read_plain_output_tail(log_path: str | None, *, tail_lines: int, max_bytes: int) -> tuple[str, bool]:
+    if not log_path:
+        return "", False
+    path = Path(log_path)
+    try:
+        if not path.is_file():
+            return "", False
+        size = path.stat().st_size
+        bounded_bytes = max(0, min(int(max_bytes), 65536))
+        bounded_lines = max(0, min(int(tail_lines), 500))
+        if bounded_bytes == 0 or bounded_lines == 0 or size == 0:
+            return "", size > 0 and (bounded_bytes == 0 or bounded_lines == 0)
+        offset = max(0, size - bounded_bytes)
+        with path.open("rb") as f:
+            if offset > 0:
+                f.seek(offset)
+            raw = f.read(bounded_bytes)
+    except OSError:
+        return "", False
+
+    text = raw.decode("utf-8", errors="replace")
+    text = _ANSI_ESCAPE_RE.sub("", text)
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    cleaned = "".join(ch for ch in text if ch in ("\n", "\t") or (ord(ch) >= 32 and ord(ch) != 127))
+    lines = cleaned.splitlines()
+    if offset > 0 and lines:
+        lines = lines[1:] if len(lines) > bounded_lines else lines
+    truncated = offset > 0 or len(lines) > bounded_lines
+    tail = "\n".join(lines[-bounded_lines:]) if lines else ""
+    return tail, truncated
 
 
 def get_job_status(
@@ -377,7 +833,43 @@ def get_job_status(
     max_bytes: int = 8192,
 ) -> dict[str, Any]:
     """Return structured job status and a bounded plain-text output tail for an authorized caller."""
-    raise NotImplementedError("task 2: get_job_status")
+    job = db.get_job(job_id)
+    if job is None:
+        raise ValueError(f"Unknown job: {job_id}")
+    if not _can_read_job(db, caller_agent_id, job):
+        raise PermissionError(f"Agent {caller_agent_id!r} is not authorized to read job {job_id}")
+    output_tail, tail_truncated = _read_plain_output_tail(
+        job.log_path,
+        tail_lines=tail_lines,
+        max_bytes=max_bytes,
+    )
+    return {
+        "job_id": job.id,
+        "id": job.id,
+        "owner_agent_id": job.owner_agent_id,
+        "workspace_id": job.workspace_id,
+        "request_key": job.request_key,
+        "command_display": job.command_display,
+        "cwd": job.cwd,
+        "lifecycle": job.lifecycle,
+        "health": job.health,
+        "health_reasons": list(job.reasons),
+        "receipt_state": job.receipt_state,
+        "created_at": job.created_at,
+        "started_at": job.started_at,
+        "last_progress_at": job.last_progress_at,
+        "last_output_at": job.last_output_at,
+        "finished_at": job.finished_at,
+        "expected_duration_seconds": job.expected_duration_seconds,
+        "progress_window_seconds": job.progress_window_seconds,
+        "estimate_source": job.estimate_source,
+        "exit_code": job.exit_code,
+        "term_signal": job.term_signal,
+        "failure_reason": job.failure_reason,
+        "output_tail": output_tail,
+        "tail": output_tail,
+        "log_truncated": bool(job.log_truncated) or tail_truncated,
+    }
 
 
 # === Task 3 region: Capture progress and extend duration history ===

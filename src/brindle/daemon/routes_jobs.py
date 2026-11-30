@@ -17,25 +17,230 @@ PREFIX = "/v1/jobs"
 
 # === Task 2 region: Reserve and launch through MCP ===
 
+import asyncio  # noqa: E402
+from dataclasses import asdict  # noqa: E402
+from typing import Any  # noqa: E402
+
+from brindle import jobs  # noqa: E402
+from brindle.daemon import peer  # noqa: E402
+
+
+async def _json_body(request: Request) -> dict[str, Any] | None:
+    try:
+        data = await request.json()
+    except Exception:  # noqa: BLE001
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _serialize_job(job: jobs.Job) -> dict[str, Any]:
+    data = asdict(job)
+    data["job_id"] = job.id
+    data["health_reasons"] = list(job.reasons)
+    return data
+
+
+def _serialize_receipt(job: jobs.Job) -> dict[str, Any]:
+    return {
+        "job_id": job.id,
+        "request_key": job.request_key,
+        "command_display": job.command_display,
+        "cwd": job.cwd,
+        "expected_duration_seconds": job.expected_duration_seconds,
+        "progress_window_seconds": job.progress_window_seconds,
+        "estimate_source": job.estimate_source,
+    }
+
 
 def verify_job_caller(request: Request, db: DB, owner_agent_id: str) -> Agent:
     """Bind a Unix-socket job request to the live calling agent by verified peer PID and session ancestry."""
-    raise NotImplementedError("task 2: verify_job_caller")
+    if "origin" in request.headers:
+        raise PermissionError("browser Origin header is not allowed on job socket routes")
+    if not isinstance(owner_agent_id, str) or not owner_agent_id.strip():
+        raise PermissionError("owner_agent_id is required")
+    clean_owner = owner_agent_id.strip()
+    pid = request.scope.get(peer.PEER_PID)
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        raise PermissionError("verified Unix-socket peer PID is required")
+    callers = set(peer.caller_agents(pid) or ())
+    if clean_owner not in callers:
+        raise PermissionError(f"peer process {pid} does not run under agent {clean_owner}")
+    agent = db.get_agent(clean_owner)
+    if agent is None or agent.status in ("done", "paused") or getattr(agent, "dismissed_at", None) is not None:
+        raise PermissionError(f"agent {clean_owner} is not active")
+    ws = db.get_workspace(agent.workspace_id)
+    if ws is None or not agent.profile:
+        raise PermissionError(f"agent {clean_owner} has no valid workspace or profile")
+    return agent
 
 
 async def reserve_job_route(request: Request) -> JSONResponse:
     """Handle ``POST /v1/jobs/reserve``: authenticate caller and create or reuse a pending job receipt."""
-    raise NotImplementedError("task 2: reserve_job_route")
+    body = await _json_body(request)
+    if body is None:
+        return JSONResponse({"error": {"code": "invalid", "message": "invalid JSON object"}}, status_code=400)
+    owner_agent_id = body.get("owner_agent_id") or body.get("agent_id")
+    argv = body.get("argv")
+    request_key = body.get("request_key")
+    cwd = body.get("cwd")
+    expected_duration = body.get("expected_duration")
+    progress_window = body.get("progress_window")
+
+    def _run() -> dict[str, Any]:
+        db = DB()
+        try:
+            agent = verify_job_caller(request, db, owner_agent_id if isinstance(owner_agent_id, str) else "")
+            job, created = jobs.reserve_job(
+                db,
+                agent.id,
+                argv,
+                request_key=request_key,
+                cwd=cwd,
+                expected_duration=expected_duration,
+                progress_window=progress_window,
+            )
+            return {
+                "job_id": job.id,
+                "created": created,
+                "receipt": _serialize_receipt(job),
+                "job": _serialize_job(job),
+            }
+        finally:
+            db.conn.close()
+
+    try:
+        out = await asyncio.to_thread(_run)
+    except PermissionError as exc:
+        return JSONResponse({"error": {"code": "forbidden", "message": str(exc)}}, status_code=403)
+    except ValueError as exc:
+        msg = str(exc)
+        conflict = "Conflicting" in msg or "abandoned" in msg
+        return JSONResponse(
+            {"error": {"code": "conflict" if conflict else "invalid", "message": msg}},
+            status_code=409 if conflict else 400,
+        )
+    return JSONResponse(out)
 
 
 async def settle_job_receipt_route(request: Request) -> JSONResponse:
     """Handle ``POST /v1/jobs/{job_id}/receipt``: release launch on MCP write confirmation or abandon on cancel."""
-    raise NotImplementedError("task 2: settle_job_receipt_route")
+    job_id = request.path_params.get("job_id") or ""
+    body = await _json_body(request)
+    if body is None:
+        return JSONResponse({"error": {"code": "invalid", "message": "invalid JSON object"}}, status_code=400)
+    if "written" in body and isinstance(body["written"], bool):
+        written = body["written"]
+    elif "acknowledged" in body and isinstance(body["acknowledged"], bool):
+        written = body["acknowledged"]
+    elif body.get("action") in ("acknowledge", "ack"):
+        written = True
+    elif body.get("action") in ("abandon", "cancel"):
+        written = False
+    else:
+        return JSONResponse(
+            {"error": {"code": "invalid", "message": "written boolean or action is required"}},
+            status_code=400,
+        )
+    owner_agent_id = body.get("owner_agent_id") or body.get("agent_id")
+    reason = body.get("reason")
+
+    def _run() -> dict[str, Any]:
+        db = DB()
+        try:
+            job = jobs.get_job(db, job_id)
+            if job is None:
+                if isinstance(owner_agent_id, str) and owner_agent_id.strip():
+                    verify_job_caller(request, db, owner_agent_id)
+                raise LookupError(f"Unknown job: {job_id}")
+            claimed_owner = (
+                owner_agent_id.strip()
+                if isinstance(owner_agent_id, str) and owner_agent_id.strip()
+                else job.owner_agent_id
+            )
+            agent = verify_job_caller(request, db, claimed_owner)
+            if agent.id != job.owner_agent_id:
+                raise PermissionError(f"agent {agent.id} does not own job {job_id}")
+            if written:
+                updated = jobs.acknowledge_job_receipt(db, job_id, owner_agent_id=agent.id)
+            else:
+                clean_reason = reason.strip() if isinstance(reason, str) and reason.strip() else "cancelled_before_ack"
+                updated = jobs.abandon_job_reservation(db, job_id, reason=clean_reason)
+            return {
+                "job_id": job_id,
+                "written": written,
+                "lifecycle": updated.lifecycle if updated else None,
+                "receipt_state": updated.receipt_state if updated else None,
+                "job": _serialize_job(updated) if updated else None,
+            }
+        finally:
+            db.conn.close()
+
+    try:
+        out = await asyncio.to_thread(_run)
+    except PermissionError as exc:
+        return JSONResponse({"error": {"code": "forbidden", "message": str(exc)}}, status_code=403)
+    except LookupError as exc:
+        return JSONResponse({"error": {"code": "not_found", "message": str(exc)}}, status_code=404)
+    except ValueError as exc:
+        return JSONResponse({"error": {"code": "conflict", "message": str(exc)}}, status_code=409)
+    return JSONResponse(out)
 
 
 async def job_status_route(request: Request) -> JSONResponse:
     """Handle ``GET /v1/jobs/{job_id}``: return job status and bounded plain-text output tail."""
-    raise NotImplementedError("task 2: job_status_route")
+    job_id = request.path_params.get("job_id") or ""
+    caller_param = (
+        request.query_params.get("caller_agent_id")
+        or request.query_params.get("owner_agent_id")
+        or request.query_params.get("agent_id")
+    )
+    try:
+        tail_lines = int(request.query_params.get("tail_lines", "40"))
+        max_bytes = int(request.query_params.get("max_bytes", "8192"))
+    except ValueError:
+        return JSONResponse(
+            {"error": {"code": "invalid", "message": "tail_lines and max_bytes must be integers"}},
+            status_code=400,
+        )
+
+    def _run() -> dict[str, Any]:
+        db = DB()
+        try:
+            job = jobs.get_job(db, job_id)
+            if job is None:
+                if caller_param:
+                    verify_job_caller(request, db, caller_param)
+                raise LookupError(f"Unknown job: {job_id}")
+            if caller_param:
+                caller = verify_job_caller(request, db, caller_param)
+            else:
+                pid = request.scope.get(peer.PEER_PID)
+                if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+                    raise PermissionError("verified Unix-socket peer PID is required")
+                callers = list(peer.caller_agents(pid) or ())
+                if not callers:
+                    raise PermissionError(f"peer process {pid} does not belong to any active agent")
+                chosen = job.owner_agent_id if job.owner_agent_id in callers else callers[0]
+                caller = verify_job_caller(request, db, chosen)
+            return jobs.get_job_status(
+                db,
+                caller.id,
+                job_id,
+                tail_lines=tail_lines,
+                max_bytes=max_bytes,
+            )
+        finally:
+            db.conn.close()
+
+    try:
+        out = await asyncio.to_thread(_run)
+    except PermissionError as exc:
+        return JSONResponse({"error": {"code": "forbidden", "message": str(exc)}}, status_code=403)
+    except LookupError as exc:
+        return JSONResponse({"error": {"code": "not_found", "message": str(exc)}}, status_code=404)
+    except ValueError as exc:
+        return JSONResponse({"error": {"code": "invalid", "message": str(exc)}}, status_code=400)
+    return JSONResponse(out)
 
 
 # === Task 6 region: One-step kill and recovery ===

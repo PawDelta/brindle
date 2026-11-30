@@ -2458,6 +2458,114 @@ def transfer_to_repo(target_path: str, branch: str | None = None) -> str:
             f"`brindle` in that repo, then review with `brindle diff {t.workspace.name}`.")
 
 
+def _format_job_receipt(job) -> str:
+    return json.dumps(
+        {
+            "job_id": job.id,
+            "request_key": job.request_key,
+            "command_display": job.command_display,
+            "cwd": job.cwd,
+            "expected_duration_seconds": job.expected_duration_seconds,
+            "progress_window_seconds": job.progress_window_seconds,
+            "estimate_source": job.estimate_source,
+        },
+        sort_keys=True,
+    )
+
+
+@mcp.tool()
+async def run_job(
+    argv: list[str],
+    request_key: str,
+    cwd: str | None = None,
+    expected_duration: float | None = None,
+    progress_window: float | None = None,
+) -> str:
+    """Reserve and launch a daemon-owned background job for a single command.
+    Creates a pending receipt and releases the launch only after the MCP
+    transport confirms the receipt was written. Repeating the same request_key
+    and payload returns the existing receipt without launching a duplicate."""
+    from brindle import jobs
+
+    def prepare():
+        db = DB()
+        try:
+            caller, _ = _caller(db)
+            if caller is None:
+                raise ToolError("Not running as a brindle agent; run_job requires an agent session.")
+            try:
+                job, created = jobs.reserve_job(
+                    db,
+                    caller.id,
+                    argv,
+                    request_key=request_key,
+                    cwd=cwd,
+                    expected_duration=expected_duration,
+                    progress_window=progress_window,
+                )
+            except (ValueError, PermissionError) as exc:
+                raise ToolError(str(exc)) from exc
+            return job, created, caller.id
+        finally:
+            db.conn.close()
+
+    work = asyncio.ensure_future(asyncio.to_thread(prepare))
+    try:
+        job, created, owner_id = await asyncio.shield(work)
+    except BaseException:
+        if work.done() and not work.cancelled() and work.exception() is None:
+            reserved_job, was_created, _ = work.result()
+            if was_created:
+                cleanup_db = DB()
+                try:
+                    jobs.abandon_job_reservation(cleanup_db, reserved_job.id, reason="cancelled_before_ack")
+                finally:
+                    cleanup_db.conn.close()
+        raise
+
+    if created:
+        def settle(written: bool) -> None:
+            settle_db = DB()
+            try:
+                if written:
+                    jobs.acknowledge_job_receipt(settle_db, job.id, owner_agent_id=owner_id)
+                else:
+                    jobs.abandon_job_reservation(settle_db, job.id, reason="cancelled_before_ack")
+            finally:
+                settle_db.conn.close()
+
+        request_id = _reply_to.get()
+        if request_id is None or not mcp_stdio.after_reply(request_id, settle):
+            settle(True)
+
+    return _format_job_receipt(job)
+
+
+@mcp.tool()
+def job_status(job_id: str, tail_lines: int = 40, max_bytes: int = 8192) -> str:
+    """Return structured status and a bounded plain-text output tail for a job."""
+    from brindle import jobs
+
+    db = DB()
+    try:
+        caller, _ = _caller(db)
+        if caller is None:
+            raise ToolError("Not running as a brindle agent; job_status requires an agent session.")
+        try:
+            status = jobs.get_job_status(
+                db,
+                caller.id,
+                job_id,
+                tail_lines=tail_lines,
+                max_bytes=max_bytes,
+            )
+        except (ValueError, PermissionError) as exc:
+            raise ToolError(str(exc)) from exc
+        return json.dumps(status, sort_keys=True)
+    finally:
+        db.conn.close()
+
+
 def start_azure_refresher():
     """The refresher of a federated Azure org's token file, for as long as
     this session runs; None when the stored setup has no such file."""

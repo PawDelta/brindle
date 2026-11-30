@@ -68,6 +68,7 @@ _MAX_HOLD = 3.0
 # Request id (as a string) -> what to call once its response is written, or
 # once it never will be (``after_reply``).
 _after: dict[str, Callable[[bool], None]] = {}
+_cancelled: set[str] = set()
 _serving = 0   # Connections serving in this process
 
 
@@ -79,19 +80,33 @@ def after_reply(request_id, settle: Callable[[bool], None]) -> bool:
     nothing registered, when no Connection serves this process."""
     if not _serving:
         return False
-    _after[str(request_id)] = settle
+    rid = str(request_id)
+    if rid in _cancelled:
+        _cancelled.discard(rid)
+        settle(False)
+        return True
+    _after[rid] = settle
     return True
 
 
 def _settle(request_id, written: bool) -> None:
-    settle = _after.pop(str(request_id), None)
+    if request_id is None:
+        return
+    rid = str(request_id)
+    if not written:
+        _cancelled.add(rid)
+    settle = _after.pop(rid, None)
     if settle is not None:
+        _cancelled.discard(rid)
         settle(written)
 
 
 def _settle_all() -> None:
+    _cancelled.clear()
     for request_id in list(_after):
-        _settle(request_id, False)
+        settle = _after.pop(request_id, None)
+        if settle is not None:
+            settle(False)
 
 
 STALL_AFTER = 120.0     # seconds a tools/call may go unanswered before it's logged
@@ -453,6 +468,7 @@ class Connection:
             return
         metadata = None
         if isinstance(message, types.JSONRPCRequest):
+            _cancelled.discard(str(message.id))
             if message.method == "initialize" and self._initialize is None:
                 self._initialize = line.decode("utf-8", "replace")
             if message.method == _LISTEN:
@@ -516,6 +532,7 @@ class Connection:
         await self._settled(request_id)
 
     async def _settled(self, request_id) -> None:
+        _cancelled.discard(str(request_id))
         self._in_flight.discard(request_id)
         self._pending.pop(request_id, None)
         self._listens.pop(request_id, None)     # a stream that ended isn't handed over
