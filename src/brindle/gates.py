@@ -633,7 +633,7 @@ def check_summary(db: DB, ws: Workspace, cfg: RepoConfig, cancel=None) -> str:
     return "\n".join(lines)
 
 
-LOCK_WAIT_S = 1   # seconds a PR gate waits for a lock before reporting it busy
+LOCK_WAIT_S = 1   # seconds a PR gate waits for the checkout lock before reporting it busy
 
 
 class ChecksFailed(workspaces.WorkspaceError):
@@ -666,11 +666,7 @@ def pr_checked(db: DB, ws: Workspace, progress=None, passed: tuple[str, list[str
     from brindle import session_sync
 
     cfg = load_repo_config(ws.repo_root, branch=ws.base_branch)
-    # Fetch origin's default branch and merge it in when that's clean: the
-    # checks below run on the result, and a branch still behind is refused.
     keeps_up = session_sync.keeps_up(db, ws)
-    if keeps_up:
-        session_sync.sync(db, ws, checks=False)
     with ExitStack() as held:
         try:
             try:
@@ -678,7 +674,12 @@ def pr_checked(db: DB, ws: Workspace, progress=None, passed: tuple[str, list[str
             except BlockingIOError:
                 if progress:
                     progress(f"waiting for the merge, check or edit on {ws.branch} to finish")
-                held.enter_context(pipeline.base_lock(ws.repo_root, ws.branch, timeout=LOCK_WAIT_S))
+                # A merge can hold the branch through its checks.
+                held.enter_context(pipeline.base_lock(ws.repo_root, ws.branch, timeout=cfg.check_timeout))
+            # The base lock is reentrant. Sync can now bring in upstream even
+            # if another operation held the branch when the PR was requested.
+            if keeps_up:
+                session_sync.sync(db, ws, checks=False)
             held.enter_context(git.checkout_lock(ws.path, timeout=LOCK_WAIT_S))
         except (BlockingIOError, pipeline.LockTimeout, git.GitError):
             raise workspaces.WorkspaceError(

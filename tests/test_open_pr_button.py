@@ -96,6 +96,9 @@ def test_open_pr_waits_for_the_branch_lock(db, lead, ready, monkeypatch):
         # Release after the bounded acquisition has encountered the held lock.
         pause = SimpleNamespace(wait=finish_merge)
         monkeypatch.setattr(pipeline, "threading", SimpleNamespace(Event=lambda: pause))
+        # Model a check that still holds the lock a minute into the wait.
+        ticks = iter((0, 60))
+        monkeypatch.setattr(pipeline, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
         try:
             locked.wait()
             if holder.done():
