@@ -669,8 +669,7 @@ def press(db: DB, agent: Agent, prompt: Prompt, choice: str, reason: str = "", b
             return False
         server = agents.server_of(fresh)
         for _ in range(MAX_MOVES + 1):
-            screen = _capture(fresh)
-            shown = current(db, fresh, screen or "")
+            shown = current(db, fresh)
             if shown is None or shown.key != prompt.key:
                 return False
             want = next((n for n, text, _ in shown.options if target.match(text)), None)
@@ -688,10 +687,9 @@ def press(db: DB, agent: Agent, prompt: Prompt, choice: str, reason: str = "", b
             return False
         mark = _mark(db, fresh) or {"key": prompt.key, "since": _since(fresh), "kind": prompt.kind}
         _set(db, fresh, {**mark, "stage": "answered", "choice": CHOICES[choice], "by": by})
-        pane_digest = None
-        if screen is not None and agents.waiting_state_enabled(db, fresh) and db.get_agent_wait(fresh.id) is not None:
-            pane_digest = agents.permission_pane_digest(screen)
-        db.finish_pane_permission(fresh.id, pane_digest)
+        # Pane approval exposes no occurrence ID. The next capture may show
+        # an identical new menu, even when the command produced no output.
+        db.finish_pane_permission(fresh.id)
     if CHOICES[choice] == "deny":
         why = f": {reason}" if reason else ""
         body = (f"[brindle] {_one_line(prompt.target) or 'That request'} was denied {BY.get(by, by)}{why}. "

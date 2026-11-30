@@ -3703,9 +3703,9 @@ class DB:
         if moved:
             bus.publish_agent(self, "agent.status", agent_id, status="processing")
 
-    def finish_pane_permission(self, agent_id: str, pane_digest: str | None) -> None:
+    def finish_pane_permission(self, agent_id: str) -> None:
         with self.tx() as c:
-            moved = self._retire_permission_wait(c, agent_id, pane_digest)
+            moved = self._retire_permission_wait(c, agent_id, None)
         if moved:
             bus.publish_agent(self, "agent.status", agent_id, status="processing")
 
@@ -3718,7 +3718,10 @@ class DB:
             "AND channel IN ('hook', 'supervisor'))",
             (now, agent_id),
         ).rowcount)
-        if moved and pane_digest is not None:
+        if moved and pane_digest is None:
+            c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?",
+                      (agent_id, ANSWERED_PERMISSION_PANE))
+        elif moved:
             c.execute(
                 "INSERT OR REPLACE INTO agent_marks (agent_id, kind, value) VALUES (?,?,?)",
                 (agent_id, ANSWERED_PERMISSION_PANE, json.dumps([now, pane_digest])),
