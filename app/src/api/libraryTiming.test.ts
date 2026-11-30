@@ -5,7 +5,7 @@ it("logs only an opted-in Library read with a fixed route label", async () => {
   const log = vi.spyOn(console, "info").mockImplementation(() => {});
   const client = new DaemonClient({ baseUrl: "http://daemon.test", token: "private-token", fetch: async () => Response.json({}) });
   try {
-    vi.stubEnv("VITE_BRINDLE_TIMING", "0");
+    vi.stubEnv("VITE_BRINDLE_TIMING", undefined);
     await client.doc("private-doc", "private-repo");
     expect(log).not.toHaveBeenCalled();
 
