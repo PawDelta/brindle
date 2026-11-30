@@ -1035,6 +1035,10 @@ def wait_for_wrapper(launched: LaunchedProcess, max_wait: float = 10.0) -> Wrapp
 # Any / verified exit status                Commit succeeded or failed
 # Launching here / no outcome               Leave it to the launch
 # Any / wrapper proven gone, no outcome     Commit lost
+# Starting / live wrapper, no record yet    Wait: it publishes or exits
+# Any / live wrapper, record or log
+#       identity can't be verified          Commit lost (wakes a matching wait)
+# Starting / verified record and log        Commit running
 # Terminal                                  Return existing result
 #
 # A claim is never replaced, only cleared with the terminal row, so a
@@ -1133,6 +1137,30 @@ def _wrapper_outcome(job: Job, status: WrapperStatus) -> str | None:
     return None
 
 
+def _unverifiable_survivor(job: Job, status: WrapperStatus) -> str | None:
+    """Why a wrapper that is not proven gone still can't be resumed, or None.
+
+    The one legitimate gap is release to publication: a STARTING row whose
+    wrapper has its identity persisted but has not yet written its record. It
+    ends when the wrapper publishes or exits, and nothing else waits on it."""
+    if not job.pid:
+        return None     # not released yet: the launch, or startup recovery, settles it
+    if not status.verified:
+        if job.lifecycle == JobLifecycle.STARTING.value and not (
+                job.wrapper_state_path and os.path.lexists(job.wrapper_state_path)):
+            return None
+        return "wrapper_record_unverified"
+    if not status.running:
+        return None     # the record is final; the wrapper's exit settles it
+    if not job.log_path or not status.log_inode or (job.log_inode is not None and job.log_inode != status.log_inode):
+        return "log_identity_mismatch"
+    try:
+        log_inode = os.stat(job.log_path, follow_symlinks=False).st_ino
+    except OSError:
+        return "log_identity_mismatch"
+    return None if log_inode == status.log_inode else "log_identity_mismatch"
+
+
 def _delivery_identity(job: Job) -> tuple:
     return (job.owner_agent_id, job.workspace_id, job.wrapper_id, job.wrapper_state_path,
             job.pid, job.pgid, job.process_created_at, job.boot_id, job.wrapper_birth)
@@ -1159,28 +1187,30 @@ def reconcile_job_after_restart(
         # launch it overlaps belongs to an earlier daemon (see the release gate).
         with _IN_FLIGHT_LOCK:
             launching = not startup and current.id in _LAUNCHING
-        if lifecycle is None and not launching and (_wrapper_gone(current) or
-                                  (startup and current.lifecycle == JobLifecycle.STARTING.value and not current.pid)):
-            # The wrapper could publish between the first read and the death probe.
-            state = probe_wrapper_status(current)
-            lifecycle = _wrapper_outcome(current, state) or JobLifecycle.LOST.value
+        lost_reason = None
+        if lifecycle is None and not launching:
+            if _wrapper_gone(current) or (
+                    startup and current.lifecycle == JobLifecycle.STARTING.value and not current.pid):
+                lost_reason = "wrapper_outcome_missing"
+            else:
+                lost_reason = _unverifiable_survivor(current, state)
+            if lost_reason is not None:
+                # The wrapper could publish between the first read and these probes.
+                state = probe_wrapper_status(current)
+                lifecycle = _wrapper_outcome(current, state) or JobLifecycle.LOST.value
         if lifecycle is None:
-            if (current.lifecycle == JobLifecycle.STARTING.value and state.verified and state.running
-                    and current.log_path and state.log_inode):
-                try:
-                    log_inode = os.stat(current.log_path, follow_symlinks=False).st_ino
-                except OSError:
-                    return current
-                if log_inode == state.log_inode:
-                    return db.update_job(
-                        current.id, lifecycle=JobLifecycle.RUNNING.value, pgid=state.pgid, log_inode=log_inode,
-                    )
+            if (not launching and current.lifecycle == JobLifecycle.STARTING.value
+                    and state.verified and state.running):
+                # _unverifiable_survivor has matched the log to the record.
+                return db.update_job(
+                    current.id, lifecycle=JobLifecycle.RUNNING.value, pgid=state.pgid, log_inode=state.log_inode,
+                )
             return current
         conn.execute(
             "UPDATE jobs SET lifecycle=?, exit_code=?, term_signal=?, finished_at=?, "
             "failure_reason=?, kill_claim_id=NULL WHERE id=?",
             (lifecycle, state.exit_code, state.term_signal, state.finished_at or now,
-             "wrapper_outcome_missing" if lifecycle == JobLifecycle.LOST.value else state.reason, current.id),
+             lost_reason if lifecycle == JobLifecycle.LOST.value else state.reason, current.id),
         )
         jobs.resolve_job_incident(db, current.id, reason="terminal", now=now)
         jobs.resolve_job_wait(db, current.id, now=now)

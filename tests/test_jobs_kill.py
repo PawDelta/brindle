@@ -28,18 +28,21 @@ covers each. "Construction" names the mechanism that makes it impossible.
 12. wrapper PID reused by another user / by this user / host rebooted: lost
                                       ...... test_wrapper_dead_with_no_outcome[other_user|reused_pid|rebooted]
 13. identity changes between resolution and C: refused, nothing claimed
-                                      ...... test_identity_change_before_claim_and_unidentified_linked_wait
+                                      ...... test_identity_change_before_claim
 14. authority revoked between resolution and C ... test_authority_revoked_at_claim
 15. identity changes after C, before D: construction (delivery uses the record
     read under the write lock; the wrapper checks its key and signals only its
     own anchored group; the daemon checks the control peer's PID)
 16. kill while starting or after a reboot: refused, nothing claimed
                                       ...... test_kill_needs_verified_live_control
-17. linked wait without job identity: no legacy PID fallback
-                                      ...... test_identity_change_before_claim_and_unidentified_linked_wait
-18. L released, R before the launcher records RUNNING: R resumes from the record
-                                      ...... test_recover_wrapper_published_before_launcher_persisted_group,
+17. wait without job identity (declared, or linked to a row that lost it):
+    refused, nothing signaled ........ test_unidentified_wait_has_no_legacy_kill
+18. L released, R before the wrapper publishes: R waits; publication then
+    resumes it as running ............ test_recover_wrapper_published_before_launcher_persisted_group,
                                              test_wrapper_survives_daemon_closing_pipe_after_release
+18b. live wrapper whose record or log can't be verified (starting with a
+    replaced log, running with its log or record gone): lost, the wait woken
+                                      ...... test_recovery_settles_unverifiable_survivors
 19. R settles a reservation an earlier daemon is still launching: the release
     gate refuses, nothing runs ...... test_launch_owns_its_outcome_against_recovery[startup]
 20. L released, wrapper dies at startup, S runs: launch records refused, not lost
@@ -79,18 +82,22 @@ def running_job(db, tmp_path):
     db.add_agent(Agent("worker", ws.id, "developer", "claude", "boss", "assign", "processing", "%1", None, 1))
     db.add_agent(Agent("other", ws.id, "developer", "claude", None, "assign", "processing", "%2", None, 1))
     record = tmp_path / "wrapper.json"
+    log = tmp_path / "job.log"
+    log.touch()
     job = db.add_job(jobs.Job(
         id="job", owner_agent_id="worker", workspace_id=ws.id, repo_root=str(tmp_path),
         request_key="request", command_key="command", command_display="pytest", cwd=".",
         created_at=1, lifecycle="running", wrapper_id="wrapper", wrapper_state_path=str(record),
         pid=os.getpid(), pgid=54321, process_created_at=1, boot_id=spawn.boot_id(),
+        log_path=str(log), log_inode=log.stat().st_ino,
     ))
 
     def publish(**outcome):
         record.write_text(json.dumps({
             "wrapper_id": job.wrapper_id, "pid": job.pid, "pgid": job.pgid,
             "boot_id": job.boot_id, "process_created_at": job.process_created_at,
-            "control_socket": "/unused", "control_key": "test-key", "running": True, **outcome,
+            "control_socket": "/unused", "control_key": "test-key", "running": True,
+            "log_inode": job.log_inode, **outcome,
         }))
 
     publish()
@@ -291,6 +298,9 @@ def test_kill_route_uses_verified_agent_peer(db, running_job, monkeypatch):
         assert db.get_job(job.id).kill_claim_id is None
         status, body = await _read_request(app, path, {}, peer_pid=11, method="POST")
         assert status == 200 and body["lifecycle"] == "killed"
+        # The owner reads the outcome on the same Unix socket, with no bearer token.
+        status, body = await _read_request(app, f"/v1/jobs/{job.id}", {}, peer_pid=11)
+        assert status == 200 and body["lifecycle"] == "killed"
 
     asyncio.run(request())
 
@@ -435,16 +445,19 @@ def test_completion_closes_incident_without_clearing_replacement_wait(db, runnin
 
 def test_recover_wrapper_published_before_launcher_persisted_group(db, running_job, tmp_path):
     job, publish = running_job
-    log = tmp_path / "job.log"
-    log.touch()
-    db.update_job(job.id, lifecycle="starting", pgid=None, log_path=str(log))
-    publish(log_inode=log.stat().st_ino)
+    db.update_job(job.id, lifecycle="starting", pgid=None, log_inode=None)
+    os.unlink(job.wrapper_state_path)
+    # Released but not yet published, with the wrapper alive: recovery waits.
+    waiting, = jobs.recover_jobs_on_startup(db)
+    assert waiting.lifecycle == "starting"
+    publish()
 
-    recovered, = jobs.recover_jobs_on_startup(db)
+    recovered, = jobs_executor.reconcile_completed_wrappers(db)
     assert recovered.lifecycle == "running" and recovered.pgid == job.pgid
+    assert recovered.log_inode == job.log_inode
 
 
-def test_identity_change_before_claim_and_unidentified_linked_wait(db, running_job, monkeypatch):
+def test_identity_change_before_claim(db, running_job, monkeypatch):
     job, publish = running_job
     get_job = db.get_job
 
@@ -459,6 +472,49 @@ def test_identity_change_before_claim_and_unidentified_linked_wait(db, running_j
     with pytest.raises(RuntimeError):
         jobs.kill_agent_wait(db, job.owner_agent_id, requested_by="owner", caller_agent_id=job.owner_agent_id)
     assert get_job(job.id).kill_claim_id is None
+
+
+@pytest.mark.parametrize("wait", ["declared", pytest.param("linked_without_identity", marks=pytest.mark.variant(
+    "a job wait whose row lost its process identity must not fall back to the wrapper record or a PID"))])
+def test_unidentified_wait_has_no_legacy_kill(db, running_job, monkeypatch, wait):
+    job, _ = running_job
+    if wait == "declared":
+        assert db.set_declared_wait(job.owner_agent_id, note="build", now=1)
+    else:
+        jobs.wait_for_job(db, job.owner_agent_id, job.id, now=1)
+        db.update_job(job.id, pid=None, pgid=None, process_created_at=None)
+
+    def signaled(*args, **kwargs):
+        raise AssertionError("a process was signaled without verified job identity")
+
+    for module, name in ((os, "kill"), (os, "killpg"), (spawn, "terminate_job_wrapper"), (spawn, "_signal_group")):
+        monkeypatch.setattr(module, name, signaled)
+    with pytest.raises(RuntimeError):
+        jobs.kill_agent_wait(db, job.owner_agent_id, requested_by="owner", caller_agent_id=job.owner_agent_id)
+    assert db.get_job(job.id).kill_claim_id is None
+
+
+@pytest.mark.parametrize("gap", [
+    "starting_log_replaced",
+    pytest.param("running_log_missing", marks=pytest.mark.variant(
+        "a running row's log can vanish after launch; starting rows are checked before RUNNING is written")),
+    "running_record_missing",
+])
+def test_recovery_settles_unverifiable_survivors(db, running_job, gap):
+    job, publish = running_job
+    jobs.wait_for_job(db, job.owner_agent_id, job.id, now=1)
+    if gap == "starting_log_replaced":
+        db.update_job(job.id, lifecycle="starting", pgid=None, log_inode=None)
+        publish(log_inode=job.log_inode + 1)
+    elif gap == "running_log_missing":
+        os.unlink(job.log_path)
+    else:
+        os.unlink(job.wrapper_state_path)
+
+    settled, = jobs_executor.reconcile_completed_wrappers(db, now=5)
+    assert settled.lifecycle == "lost"
+    assert db.get_agent_wait(job.owner_agent_id) is None
+    assert db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id=?", (job.owner_agent_id,)).fetchone()[0] == 1
 
 
 @pytest.mark.skipif(not hasattr(select, "KQ_NOTE_EXEC"), reason="wrapper uses macOS kqueue")
@@ -502,6 +558,7 @@ os.read(gate, 1)
             job.id, wrapper_id="live-kill", wrapper_state_path=record,
             pid=info["pid"], pgid=info["pgid"], process_created_at=info["process_created_at"],
             boot_id=info["boot_id"], wrapper_birth=info["wrapper_birth"],
+            log_path=str(tmp_path / "out"), log_inode=info["log_inode"],
         )
 
         def kill():
