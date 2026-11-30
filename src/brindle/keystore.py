@@ -551,21 +551,20 @@ def known_names(repo_root: str | None = None) -> list[str]:
     return _storable(_provider_names() | _profile_key_names(repo_root))
 
 
-def known_among(wanted, repo_root: str | None = None) -> list[str]:
-    """``known_names(repo_root)`` narrowed to ``wanted``, in its order. The
-    profiles (every profile file, and the org's library) are read only for a
-    wanted name no provider reads as a key: a session's resume mostly wants
-    provider names alone, and that read cost it 0.25 s per session, 1.6 s
-    cold. A cloud backend's identity settings (cloud_login.IDENTITY_ENV,
-    which provider_credentials lets through to Claude's panes) are no key
-    and are left out, as known_names leaves them unless a profile names one
-    as its ``api_key_env``, which no working profile does."""
-    from brindle.cloud_login import IDENTITY_ENV
-
+def known_among(wanted, named=(), repo_root: str | None = None, listed=None) -> list[str]:
+    """``known_names(repo_root)`` narrowed to ``wanted`` (a session's
+    credentials, provider_credentials), in its order. ``named``: the
+    ``api_key_env`` its own profiles name, whatever they are called (a cloud
+    selector such as AWS_PROFILE included). The profile library (every
+    profile file, and the org's, which known_names reads: 0.25 s a session,
+    1.6 s cold) is read only when one of those is no provider's key, through
+    ``listed`` when given (a recovery's one shared read); a cloud backend's
+    identity settings no profile of the session names are no key of its and
+    are left out without it."""
     wanted = set(wanted)
     names = wanted & _provider_names()
-    if wanted - names - set(IDENTITY_ENV):
-        names |= wanted & _profile_key_names(repo_root)
+    if (set(named) & wanted) - names:
+        names |= wanted & (listed() if listed is not None else _profile_key_names(repo_root))
     return _storable(names)
 
 
