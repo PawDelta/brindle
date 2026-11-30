@@ -24,7 +24,7 @@ def supervisor(db, workspace_template, tmp_path):
 
 
 @pytest.mark.parametrize("policy_on", [
-    False,
+    pytest.param(False, marks=pytest.mark.variant("the reported bug: with no policy, a question became an Inbox permission card")),
     pytest.param(True, marks=pytest.mark.variant("a matching policy ask must also leave the question to Claude")),
 ])
 def test_ask_user_question_does_not_create_a_permission_request(db, supervisor, monkeypatch, policy_on):
@@ -41,6 +41,7 @@ def test_ask_user_question_does_not_create_a_permission_request(db, supervisor, 
     assert db.get_agent(a.id).status == "waiting"
 
 
+@pytest.mark.variant("skipping the permission card must not bypass a policy that denies questions")
 def test_ask_user_question_respects_a_policy_deny(db, supervisor):
     ws, a = supervisor
     set_local(ws.repo_root, "permission_policy", "on")
@@ -54,8 +55,9 @@ def test_ask_user_question_respects_a_policy_deny(db, supervisor):
 
 
 @pytest.mark.parametrize("screen", [
-    ("Do you want to proceed?\n\n ❯ 1. Proceed\n   2. Review first\n   3. Type something.\n"
-     "\n   4. Chat about this\n\n Enter to select · ↑/↓ to navigate · Esc to cancel\n"),
+    pytest.param("Do you want to proceed?\n\n ❯ 1. Proceed\n   2. Review first\n   3. Type something.\n"
+     "\n   4. Chat about this\n\n Enter to select · ↑/↓ to navigate · Esc to cancel\n",
+                 marks=pytest.mark.variant("the question menu's footer reads like a tool approval; the pane must still show as waiting")),
     pytest.param("Review your answers\n\n Do you want to proceed?\n → Proceed\n\n"
                  " ❯ 1. Submit answers\n   2. Cancel\n",
                  marks=pytest.mark.variant("the answer review screen has confirmation buttons and no navigation footer")),
