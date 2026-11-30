@@ -372,6 +372,551 @@ def _venv_path_env(ctx: LaunchContext) -> dict[str, str]:
     return {"PATH": os.pathsep.join(p for p in (venv_bin, base) if p)}
 
 
+def worktree_venv_bin(worktree_path: str | None) -> str | None:
+    """Return ``<worktree_path>/.venv/bin`` when it exists and stays inside the worktree."""
+    if not worktree_path:
+        return None
+    root = os.path.abspath(worktree_path)
+    real_root = os.path.realpath(worktree_path)
+    venv_bin = os.path.join(root, ".venv", "bin")
+    if not os.path.isdir(venv_bin):
+        return None
+    real_venv_bin = os.path.realpath(venv_bin)
+    if real_venv_bin != real_root and not real_venv_bin.startswith(real_root + os.sep):
+        return None
+    return venv_bin
+
+
+def job_writable_cache_roots(worktree_path: str | None, repo_root: str | None = None) -> tuple[str, ...]:
+    """Shared build cache roots outside the worktree permitted for a sandboxed job."""
+    from brindle import build_caches, git
+    from brindle.config import load_repo_config
+
+    root = repo_root
+    if not root and worktree_path:
+        try:
+            root = git.main_repo_root(worktree_path)
+        except (git.GitError, ValueError, OSError):
+            root = worktree_path
+    if not root:
+        return ()
+    try:
+        dirs = build_caches.writable_dirs(root, load_repo_config(root))
+    except (ValueError, OSError):
+        dirs = [build_caches.uv_cache_dir()]
+    real_wt = os.path.realpath(worktree_path) if worktree_path else ""
+    out: list[str] = []
+    for entry in dirs:
+        if not entry:
+            continue
+        real_entry = os.path.realpath(entry)
+        if real_wt and (
+            real_entry == real_wt
+            or real_wt.startswith(real_entry + os.sep)
+            or real_entry.startswith(real_wt + os.sep)
+        ):
+            continue
+        if real_entry not in out:
+            out.append(real_entry)
+    return tuple(out)
+
+
+SUPPORTED_JOB_PROVIDERS = ("claude", "codex", "antigravity")
+_CLAUDE_SANDBOX_KEYS = frozenset({
+    "enabled",
+    "failIfUnavailable",
+    "allowUnsandboxedCommands",
+    "autoAllowBashIfSandboxed",
+    "enableWeakerNestedSandbox",
+    "excludedCommands",
+    "filesystem",
+    "network",
+})
+_CLAUDE_SANDBOX_FS_KEYS = frozenset({"disabled", "denyRead", "denyWrite", "allowWrite"})
+_CLAUDE_SANDBOX_NET_KEYS = frozenset({
+    "allowLocalBinding",
+    "allowAllUnixSockets",
+    "allowUnixSockets",
+    "allowedDomains",
+    "httpProxyPort",
+    "socksProxyPort",
+})
+_CODEX_SWW_KEYS = frozenset({
+    "writable_roots",
+    "network_access",
+    "exclude_tmpdir_env_var",
+    "exclude_slash_tmp",
+})
+_CODEX_PERMISSION_KEYS = frozenset({"extends", "filesystem", "network"})
+
+
+@dataclass(frozen=True)
+class ProviderSandboxPolicy:
+    """Verified provider sandbox restrictions translated for a daemon job."""
+
+    enforceable: bool
+    reason: str | None = None
+    read_denies: tuple[str, ...] = ()
+    write_denies: tuple[str, ...] = ()
+    read_only: bool = False
+
+
+def job_provider_sandbox_policy(
+    provider: str,
+    worktree_path: str | None,
+    repo_root: str | None = None,
+) -> ProviderSandboxPolicy:
+    """Establish and translate ``provider``'s effective sandbox settings into a :class:`ProviderSandboxPolicy`."""
+    if provider not in SUPPORTED_JOB_PROVIDERS:
+        return ProviderSandboxPolicy(
+            enforceable=False,
+            reason=(
+                f"provider {provider!r} has no verified job sandbox policy translation; "
+                "run this command in the worker's native shell"
+            ),
+        )
+    extra_read_denies: list[str] = []
+    extra_write_denies: list[str] = []
+    read_only = False
+    wt = os.path.realpath(worktree_path) if worktree_path else ""
+    repo = os.path.realpath(repo_root) if repo_root else wt
+
+    def _add_deny_path(raw_path: object, source: str, bucket: list[str]) -> str | None:
+        if not isinstance(raw_path, str) or not raw_path.strip() or "\x00" in raw_path:
+            return f"untranslatable deny path {raw_path!r} in {source}; run in the worker's native shell"
+        expanded = os.path.expanduser(raw_path.strip())
+        if (
+            expanded.startswith("~")
+            or any(c in expanded for c in "*?[")
+            or ".." in expanded.replace("\\", "/").split("/")
+        ):
+            return f"untranslatable wildcard or relative deny path {raw_path!r} in {source}; run in the worker's native shell"
+        full = expanded if os.path.isabs(expanded) else (os.path.join(wt, expanded) if wt else "")
+        if not full:
+            return f"relative deny path {raw_path!r} in {source} requires a worktree root; run in the worker's native shell"
+        norm = os.path.normpath(full)
+        real = os.path.realpath(norm)
+        for candidate in (norm, real):
+            if candidate not in bucket:
+                bucket.append(candidate)
+        return None
+
+    def _add_claude_fs_deny_path(
+        raw_path: object,
+        source: str,
+        bucket: list[str],
+        *,
+        project_anchor: str | None,
+    ) -> str | None:
+        if not isinstance(raw_path, str) or not raw_path.strip() or "\x00" in raw_path:
+            return f"untranslatable Claude filesystem deny path {raw_path!r} in {source}; run in the worker's native shell"
+        spec = raw_path.strip()
+        if any(c in spec for c in "*?[") or ".." in spec.replace("\\", "/").split("/"):
+            return f"untranslatable wildcard or traversal Claude filesystem deny path {raw_path!r} in {source}; run in the worker's native shell"
+        targets: list[str] = []
+        if spec == "~" or spec.startswith("~/"):
+            expanded = os.path.expanduser(spec)
+            if expanded.startswith("~") or not os.path.isabs(expanded):
+                return f"untranslatable home Claude filesystem deny path {raw_path!r} in {source}; run in the worker's native shell"
+            targets.append(expanded)
+        elif spec.startswith("/"):
+            targets.append("/" + spec.lstrip("/"))
+        else:
+            rel = spec[2:] if spec.startswith("./") else spec
+            if not rel or rel.startswith("~") or project_anchor is None:
+                return (
+                    f"relative Claude filesystem deny path {raw_path!r} in {source} has no verified project anchor; "
+                    "run in the worker's native shell"
+                )
+            for root in dict.fromkeys(r for r in (project_anchor, wt, repo) if r):
+                targets.append(os.path.join(root, rel))
+        for full in targets:
+            norm = os.path.normpath(full)
+            real = os.path.realpath(norm)
+            for candidate in (norm, real):
+                if candidate not in bucket:
+                    bucket.append(candidate)
+        return None
+
+    def _add_claude_deny_path(
+        raw_path: object,
+        source: str,
+        bucket: list[str],
+        *,
+        project_anchor: str | None,
+    ) -> str | None:
+        if not isinstance(raw_path, str) or not raw_path.strip() or "\x00" in raw_path:
+            return f"untranslatable Claude deny path {raw_path!r} in {source}; run in the worker's native shell"
+        spec = raw_path.strip()
+        if any(c in spec for c in "*?[") or ".." in spec.replace("\\", "/").split("/"):
+            return f"untranslatable wildcard or traversal Claude deny path {raw_path!r} in {source}; run in the worker's native shell"
+        targets: list[str] = []
+        if spec.startswith("//"):
+            stripped = spec.lstrip("/")
+            if not stripped:
+                return f"empty root Claude deny path {raw_path!r} in {source}; run in the worker's native shell"
+            targets.append("/" + stripped)
+        elif spec == "~" or spec.startswith("~/"):
+            expanded = os.path.expanduser(spec)
+            if expanded.startswith("~") or not os.path.isabs(expanded):
+                return f"untranslatable home Claude deny path {raw_path!r} in {source}; run in the worker's native shell"
+            targets.append(expanded)
+        elif spec.startswith("/"):
+            rel = spec.lstrip("/")
+            if not rel or project_anchor is None:
+                return (
+                    f"project-anchored Claude deny path {raw_path!r} in {source} has no verified project anchor "
+                    "(use // for host-absolute paths); run in the worker's native shell"
+                )
+            for root in dict.fromkeys(r for r in (project_anchor, wt, repo) if r):
+                targets.append(os.path.join(root, rel))
+        else:
+            rel = spec[2:] if spec.startswith("./") else spec
+            if not rel or rel.startswith("~") or project_anchor is None:
+                return (
+                    f"relative Claude deny path {raw_path!r} in {source} has no verified project anchor; "
+                    "run in the worker's native shell"
+                )
+            for root in dict.fromkeys(r for r in (project_anchor, wt, repo) if r):
+                targets.append(os.path.join(root, rel))
+        for full in targets:
+            norm = os.path.normpath(full)
+            real = os.path.realpath(norm)
+            for candidate in (norm, real):
+                if candidate not in bucket:
+                    bucket.append(candidate)
+        return None
+
+    if provider == "claude":
+        user_settings = [
+            os.path.join(claude_config_dir(), "settings.json"),
+            os.path.expanduser("~/.claude/settings.json"),
+        ]
+        candidate_entries: list[tuple[str, str | None]] = [
+            *((p, None) for p in managed_settings_paths()),
+            *((p, None) for p in user_settings),
+        ]
+        for folder in dict.fromkeys(d for d in (wt, repo) if d):
+            candidate_entries.extend([
+                (os.path.join(folder, ".claude", "settings.json"), folder),
+                (os.path.join(folder, ".claude", "settings.local.json"), folder),
+            ])
+        seen_paths: set[str] = set()
+        for path, project_anchor in candidate_entries:
+            if path in seen_paths:
+                continue
+            seen_paths.add(path)
+            if not os.path.exists(path):
+                continue
+            try:
+                data = _read_json(path)
+            except (OSError, ValueError) as exc:
+                return ProviderSandboxPolicy(
+                    False,
+                    f"Claude settings file {path} could not be parsed ({exc}); run in the worker's native shell",
+                )
+            if not isinstance(data, dict):
+                return ProviderSandboxPolicy(
+                    False,
+                    f"Claude settings file {path} is not a JSON object; run in the worker's native shell",
+                )
+            perms = data.get("permissions")
+            if perms is not None:
+                if not isinstance(perms, dict) or perms.get("defaultMode") == "bypassPermissions":
+                    return ProviderSandboxPolicy(
+                        False,
+                        f"Claude permissions in {path} weaken or conflict with job confinement; run in the worker's native shell",
+                    )
+                deny_list = perms.get("deny")
+                if deny_list is not None:
+                    if not isinstance(deny_list, list):
+                        return ProviderSandboxPolicy(
+                            False,
+                            f"Claude permissions.deny in {path} is invalid; run in the worker's native shell",
+                        )
+                    for entry in deny_list:
+                        if not isinstance(entry, str):
+                            return ProviderSandboxPolicy(
+                                False,
+                                f"Claude permissions.deny entry {entry!r} in {path} is invalid; run in the worker's native shell",
+                            )
+                        if entry.startswith("Read(") and entry.endswith(")"):
+                            if err := _add_claude_deny_path(
+                                entry[5:-1], path, extra_read_denies, project_anchor=project_anchor
+                            ):
+                                return ProviderSandboxPolicy(False, err)
+                        elif (entry.startswith("Edit(") or entry.startswith("Write(")) and entry.endswith(")"):
+                            inner = entry[5:-1] if entry.startswith("Edit(") else entry[6:-1]
+                            if err := _add_claude_deny_path(
+                                inner, path, extra_write_denies, project_anchor=project_anchor
+                            ):
+                                return ProviderSandboxPolicy(False, err)
+            sandbox = data.get("sandbox")
+            if sandbox is None:
+                continue
+            if not isinstance(sandbox, dict) or (set(sandbox.keys()) - _CLAUDE_SANDBOX_KEYS):
+                return ProviderSandboxPolicy(
+                    False,
+                    f"Claude settings file {path} has unsupported sandbox configuration; run in the worker's native shell",
+                )
+            if (
+                sandbox.get("enabled") is False
+                or sandbox.get("failIfUnavailable") is False
+                or sandbox.get("allowUnsandboxedCommands") is True
+                or sandbox.get("autoAllowBashIfSandboxed") is True
+                or sandbox.get("enableWeakerNestedSandbox") is True
+                or bool(sandbox.get("excludedCommands"))
+            ):
+                return ProviderSandboxPolicy(
+                    False,
+                    f"Claude sandbox setting in {path} weakens or conflicts with job confinement; run in the worker's native shell",
+                )
+            net = sandbox.get("network")
+            if net is not None:
+                if (
+                    not isinstance(net, dict)
+                    or (set(net.keys()) - _CLAUDE_SANDBOX_NET_KEYS)
+                    or net.get("allowLocalBinding") is True
+                    or net.get("allowAllUnixSockets") is True
+                    or bool(net.get("allowUnixSockets"))
+                    or bool(net.get("allowedDomains"))
+                    or net.get("httpProxyPort") is not None
+                    or net.get("socksProxyPort") is not None
+                ):
+                    return ProviderSandboxPolicy(
+                        False,
+                        f"Claude sandbox.network in {path} cannot be enforced for daemon jobs; run in the worker's native shell",
+                    )
+            fs = sandbox.get("filesystem")
+            if fs is not None:
+                if (
+                    not isinstance(fs, dict)
+                    or fs.get("disabled") is True
+                    or (set(fs.keys()) - _CLAUDE_SANDBOX_FS_KEYS)
+                ):
+                    return ProviderSandboxPolicy(
+                        False,
+                        f"Claude filesystem sandbox in {path} is disabled or unsupported; run in the worker's native shell",
+                    )
+                if fs.get("allowWrite") not in (None, [], ()):
+                    return ProviderSandboxPolicy(
+                        False,
+                        f"Claude filesystem.allowWrite in {path} is not supported for daemon jobs; run in the worker's native shell",
+                    )
+                deny_reads = fs.get("denyRead")
+                if deny_reads is not None:
+                    if not isinstance(deny_reads, list):
+                        return ProviderSandboxPolicy(
+                            False,
+                            f"Claude filesystem.denyRead in {path} must be a list; run in the worker's native shell",
+                        )
+                    for entry in deny_reads:
+                        if err := _add_claude_fs_deny_path(
+                            entry, path, extra_read_denies, project_anchor=project_anchor
+                        ):
+                            return ProviderSandboxPolicy(False, err)
+                deny_writes = fs.get("denyWrite")
+                if deny_writes is not None:
+                    if not isinstance(deny_writes, list):
+                        return ProviderSandboxPolicy(
+                            False,
+                            f"Claude filesystem.denyWrite in {path} must be a list; run in the worker's native shell",
+                        )
+                    for entry in deny_writes:
+                        if err := _add_claude_fs_deny_path(
+                            entry, path, extra_write_denies, project_anchor=project_anchor
+                        ):
+                            return ProviderSandboxPolicy(False, err)
+        return ProviderSandboxPolicy(
+            True,
+            None,
+            tuple(extra_read_denies),
+            tuple(extra_write_denies),
+            read_only=read_only,
+        )
+
+    if provider == "codex":
+        import tomllib
+        from brindle import codex_hook
+
+        if wt and codex_hook.policy_on(wt) and codex_hook.policy_chosen(wt):
+            try:
+                base_mode = codex_sandbox_base(wt)
+                if base_mode == ":read-only":
+                    read_only = True
+            except CodexSandboxRefused as exc:
+                return ProviderSandboxPolicy(False, f"{exc}; run in the worker's native shell")
+        toml_paths = [
+            os.path.join(codex_home(), "config.toml"),
+            os.path.expanduser("~/.codex/config.toml"),
+        ]
+        for folder in dict.fromkeys(d for d in (wt, repo) if d):
+            toml_paths.append(os.path.join(folder, ".codex", "config.toml"))
+        for t_path in dict.fromkeys(toml_paths):
+            if not os.path.exists(t_path):
+                continue
+            try:
+                with open(t_path, "rb") as f:
+                    cfg = tomllib.load(f)
+            except (OSError, ValueError) as exc:
+                return ProviderSandboxPolicy(
+                    False,
+                    f"Codex config {t_path} could not be parsed ({exc}); run in the worker's native shell",
+                )
+            active = _active_codex_profile(cfg)
+            for layer in (cfg, active):
+                mode = layer.get("sandbox_mode")
+                if mode == "read-only":
+                    read_only = True
+                elif mode is not None and mode != "workspace-write":
+                    return ProviderSandboxPolicy(
+                        False,
+                        f"Codex config {t_path} sets sandbox_mode={mode!r}; run in the worker's native shell",
+                    )
+                default_perms = layer.get("default_permissions")
+                if default_perms == ":danger-full-access":
+                    return ProviderSandboxPolicy(
+                        False,
+                        f"Codex config {t_path} sets :danger-full-access; run in the worker's native shell",
+                    )
+                if default_perms == ":read-only":
+                    read_only = True
+                elif default_perms is not None and not isinstance(default_perms, str):
+                    return ProviderSandboxPolicy(
+                        False,
+                        f"Codex config {t_path} has invalid default_permissions; run in the worker's native shell",
+                    )
+                sww = layer.get("sandbox_workspace_write")
+                if sww is not None:
+                    if (
+                        not isinstance(sww, dict)
+                        or (set(sww.keys()) - _CODEX_SWW_KEYS)
+                        or sww.get("network_access") is True
+                        or sww.get("exclude_tmpdir_env_var") is True
+                        or sww.get("exclude_slash_tmp") is True
+                    ):
+                        return ProviderSandboxPolicy(
+                            False,
+                            f"Codex sandbox_workspace_write in {t_path} cannot be enforced for daemon jobs; run in the worker's native shell",
+                        )
+                perms_tbl = layer.get("permissions")
+                if perms_tbl is not None:
+                    if not isinstance(perms_tbl, dict):
+                        return ProviderSandboxPolicy(
+                            False,
+                            f"Codex permissions table in {t_path} is invalid; run in the worker's native shell",
+                        )
+                    for p_entry in perms_tbl.values():
+                        if not isinstance(p_entry, dict) or (set(p_entry.keys()) - _CODEX_PERMISSION_KEYS):
+                            return ProviderSandboxPolicy(
+                                False,
+                                f"Codex permissions profile in {t_path} uses unsupported settings; run in the worker's native shell",
+                            )
+                        ext = p_entry.get("extends")
+                        if ext == ":danger-full-access":
+                            return ProviderSandboxPolicy(
+                                False,
+                                f"Codex permissions profile in {t_path} extends :danger-full-access; run in the worker's native shell",
+                            )
+                        if ext == ":read-only":
+                            read_only = True
+                        elif ext is not None and ext != ":workspace":
+                            return ProviderSandboxPolicy(
+                                False,
+                                f"Codex permissions profile in {t_path} extends unsupported {ext!r}; run in the worker's native shell",
+                            )
+                        if p_entry.get("network") not in (None, False, "none", "deny", {}):
+                            return ProviderSandboxPolicy(
+                                False,
+                                f"Codex permissions profile in {t_path} enables network or custom IPC; run in the worker's native shell",
+                            )
+                        fs_tbl = p_entry.get("filesystem")
+                        if fs_tbl is not None:
+                            if not isinstance(fs_tbl, dict):
+                                return ProviderSandboxPolicy(
+                                    False,
+                                    f"Codex filesystem table in {t_path} is invalid; run in the worker's native shell",
+                                )
+                            for k_path, decision in fs_tbl.items():
+                                if decision in ("deny", "none"):
+                                    if err := _add_deny_path(k_path, t_path, extra_read_denies):
+                                        return ProviderSandboxPolicy(False, err)
+                                    if err := _add_deny_path(k_path, t_path, extra_write_denies):
+                                        return ProviderSandboxPolicy(False, err)
+                                elif decision in ("read", "read-only"):
+                                    if err := _add_deny_path(k_path, t_path, extra_write_denies):
+                                        return ProviderSandboxPolicy(False, err)
+                                elif decision == "write":
+                                    continue
+                                else:
+                                    return ProviderSandboxPolicy(
+                                        False,
+                                        f"Codex filesystem permission {decision!r} in {t_path} is unsupported; run in the worker's native shell",
+                                    )
+        for cred_path in _codex_denied_reads():
+            if err := _add_deny_path(cred_path, "codex_denied_reads", extra_read_denies):
+                return ProviderSandboxPolicy(False, err)
+        return ProviderSandboxPolicy(
+            True,
+            None,
+            tuple(extra_read_denies),
+            tuple(extra_write_denies),
+            read_only=read_only,
+        )
+
+    if provider == "antigravity":
+        g_paths = [os.path.expanduser("~/.gemini/settings.json")]
+        for folder in dict.fromkeys(d for d in (wt, repo) if d):
+            g_paths.append(os.path.join(folder, ".gemini", "settings.json"))
+        for g_path in dict.fromkeys(g_paths):
+            if not os.path.exists(g_path):
+                continue
+            try:
+                data = _read_json(g_path)
+            except (OSError, ValueError) as exc:
+                return ProviderSandboxPolicy(
+                    False,
+                    f"Antigravity settings {g_path} could not be parsed ({exc}); run in the worker's native shell",
+                )
+            if not isinstance(data, dict) or data.get("enableTerminalSandbox") is False:
+                return ProviderSandboxPolicy(
+                    False,
+                    f"Antigravity terminal sandbox disabled in {g_path}; run in the worker's native shell",
+                )
+            perms = data.get("permissions")
+            if isinstance(perms, dict):
+                for entry in perms.get("deny") or ():
+                    if not isinstance(entry, str):
+                        return ProviderSandboxPolicy(
+                            False,
+                            f"Antigravity permissions.deny entry {entry!r} in {g_path} is invalid; run in the worker's native shell",
+                        )
+                    if entry.startswith("read_file(") and entry.endswith(")"):
+                        inner = entry[len("read_file("):-1]
+                        if err := _add_deny_path(inner, g_path, extra_read_denies):
+                            return ProviderSandboxPolicy(False, err)
+                    elif (entry.startswith("write_file(") or entry.startswith("edit_file(")) and entry.endswith(")"):
+                        prefix_len = len("write_file(") if entry.startswith("write_file(") else len("edit_file(")
+                        inner = entry[prefix_len:-1]
+                        if err := _add_deny_path(inner, g_path, extra_write_denies):
+                            return ProviderSandboxPolicy(False, err)
+        return ProviderSandboxPolicy(
+            True,
+            None,
+            tuple(extra_read_denies),
+            tuple(extra_write_denies),
+            read_only=read_only,
+        )
+
+    return ProviderSandboxPolicy(False, f"provider {provider!r} is not supported for daemon jobs")
+
+
+def job_provider_sandbox_enforceable(provider: str, worktree_path: str | None) -> tuple[bool, str | None]:
+    """Verify whether ``provider``'s effective settings in ``worktree_path`` can be translated to a job sandbox."""
+    pol = job_provider_sandbox_policy(provider, worktree_path)
+    return pol.enforceable, pol.reason
+
+
 class Provider:
     name = "base"
     accepts_files = False

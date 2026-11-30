@@ -240,5 +240,85 @@ def tool_denial(profile, tool: str, tool_input: dict, root: str) -> str | None:
     return None
 
 
+# -- OS sandbox scope translation for daemon jobs ---------------------------------------
+
+
+def write_scope(profile) -> list[str] | None:
+    """Effective ``write_scope`` globs for ``profile`` (None when unset or not entitled)."""
+    if profile is None:
+        return None
+    eff = effective(profile)
+    scope = getattr(eff, "write_scope", None)
+    return list(scope) if scope else None
+
+
+def read_scope(profile) -> list[str] | None:
+    """Effective ``read_scope`` globs for ``profile`` (None when unset or not entitled)."""
+    if profile is None:
+        return None
+    eff = effective(profile)
+    scope = getattr(eff, "read_scope", None)
+    return list(scope) if scope else None
+
+
+def resolve_scope_roots(
+    worktree_root: str,
+    globs: list[str] | tuple[str, ...] | None,
+) -> tuple[tuple[str, ...], str | None]:
+    """Translate ``globs`` into canonical directory roots inside ``worktree_root``.
+
+    Fails closed (returns ``((), reason)``) when any glob is negated, traverses
+    parent directories, escapes the worktree, or contains wildcards that cannot
+    be expressed as safe directory grants.
+    """
+    base = os.path.realpath(worktree_root)
+    if globs is None:
+        return (base,), None
+    if not globs:
+        return (), "empty scope grants no directory access"
+    roots: list[str] = []
+    for raw in globs:
+        text = str(raw).strip()
+        if not text:
+            return (), "empty scope pattern cannot be enforced by the OS sandbox"
+        if text.startswith("!"):
+            return (), (
+                f"negated scope pattern {raw!r} cannot be enforced by the OS sandbox; "
+                "run this command in the worker's native shell"
+            )
+        normed = _norm(text)
+        parts = normed.replace("\\", "/").split("/")
+        if normed.startswith("~") or ".." in parts:
+            return (), (
+                f"scope pattern {raw!r} traverses outside the worktree; "
+                "run this command in the worker's native shell"
+            )
+        prefix = _literal_prefix(normed)
+        rest = normed[len(prefix):]
+        if rest in ("*", "**") and (prefix == "" or prefix.endswith("/")):
+            rel_dir = prefix.rstrip("/")
+        elif rest == "" and not any(c in normed for c in "*?["):
+            rel_dir = normed.rstrip("/")
+        else:
+            return (), (
+                f"scope pattern {raw!r} cannot be expressed as safe OS directory grants; "
+                "run this command in the worker's native shell"
+            )
+        if normed.startswith("/"):
+            candidate = os.path.realpath(rel_dir or "/")
+        else:
+            joined = os.path.join(base, rel_dir) if rel_dir else base
+            candidate = os.path.realpath(joined)
+            if candidate != base and not candidate.startswith(base + os.sep):
+                return (), (
+                    f"scope pattern {raw!r} resolves outside worktree {base!r}; "
+                    "run this command in the worker's native shell"
+                )
+        if candidate not in roots:
+            roots.append(candidate)
+    return tuple(roots), None
+
+
 __all__ = ["FEATURE", "KEYS", "entitled", "effective", "in_scope", "dir_covered", "relative",
-           "scope_prompt", "hook_matcher", "tool_denial"]
+           "scope_prompt", "hook_matcher", "tool_denial", "write_scope", "read_scope",
+           "resolve_scope_roots"]
