@@ -1220,6 +1220,7 @@ anchor_watch.control([select.kevent(
     fflags=select.KQ_NOTE_EXIT,
 )], 0)
 anchor_exited = False
+group_signaled = False
 
 def _reap_anchor():
     anchor_watch.close()
@@ -1230,13 +1231,16 @@ def _reap_anchor():
 def _signal_anchored_group(deadline=None):
     # Observe anchor exit without reaping it, so the group ID stays reserved
     # until after the outcome is published.
-    global anchor_exited
+    global anchor_exited, group_signaled
+    if group_signaled:
+        return False
     anchor_exited = anchor_exited or bool(anchor_watch.control([], 1, 0))
     if anchor_exited or os.getpgid(anchor_pid) != pgid:
         return False
     if deadline is not None and not time.monotonic() < deadline:
         return False
     os.killpg(pgid, signal.SIGKILL)
+    group_signaled = True
     return True
 if len(cmd) >= 4 and cmd[1] == "-p":
     launch_cmd = [
@@ -1273,6 +1277,19 @@ except OSError as exc:
     _fail_startup(str(exc))
 
 child_ref[0] = child
+startup_complete = False
+
+@atexit.register
+def _cleanup_failed_start():
+    if startup_complete:
+        return
+    with contextlib.suppress(OSError):
+        _signal_anchored_group()
+    with contextlib.suppress(OSError):
+        child.kill()
+    child.wait()
+    _reap_anchor()
+
 if received_sig[0] is not None and child.poll() is None:
     with contextlib.suppress(OSError):
         child.send_signal(received_sig[0])
@@ -1427,6 +1444,8 @@ def _deliver_kill(conn):
         # reaped. Its PID cannot be recycled between the check and signal.
         if not _signal_anchored_group(deadline):
             return
+        if cfg.get("after_signal_hook"):
+            exec(cfg["after_signal_hook"], {"os": os})
         state.update(running=False, group_killed=True, claim_id=claim,
                      term_signal=int(signal.SIGKILL), finished_at=time.time())
         _write_state(state_path, state, durable=True)
@@ -1441,9 +1460,7 @@ def _serve_control():
         with conn, contextlib.suppress(OSError, ValueError):
             _deliver_kill(conn)
 
-threading.Thread(target=_serve_control, daemon=True).start()
-
-sys.stdout.write(json.dumps({
+ack = json.dumps({
     "ok": True,
     "pid": pid,
     "pgid": pgid,
@@ -1451,13 +1468,17 @@ sys.stdout.write(json.dumps({
     "process_created_at": created_at,
     "boot_id": boot_val,
     "log_inode": log_inode,
-}) + "\\n")
-sys.stdout.flush()
+}) + "\\n"
+# The persisted state is the startup receipt if the daemon disappeared.
+with contextlib.suppress(OSError):
+    os.write(1, ack.encode("utf-8"))
 
 devnull = os.open(os.devnull, os.O_RDWR)
 os.dup2(devnull, 0)
 os.dup2(devnull, 1)
 os.close(devnull)
+threading.Thread(target=_serve_control, daemon=True).start()
+startup_complete = True
 
 written = 0
 truncated = 0
@@ -1508,6 +1529,11 @@ finally:
 
 _WRAPPER_WAITERS: dict[str, tuple[subprocess.Popen, threading.Event]] = {}
 _WRAPPER_WAITERS_LOCK = threading.Lock()
+_WRAPPER_AFTER_SIGNAL_HOOK = ""
+
+
+class JobWrapperLaunchUncertain(RuntimeError):
+    """The startup pipe failed after the wrapper was allowed to start."""
 
 
 def wait_job_wrapper(wrapper_id: str, max_wait: float = 10.0) -> bool:
@@ -1593,8 +1619,10 @@ def start_job_wrapper(
         "probe_argv": probe_argv,
         "trampoline_script": _JOB_TRAMPOLINE_SCRIPT,
         "post_eof_hook": _WRAPPER_POST_EOF_HOOK,
+        "after_signal_hook": _WRAPPER_AFTER_SIGNAL_HOOK,
         "env": {str(k): str(v) for k, v in dict(env).items()},
     }
+    released = False
     try:
         assert proc.stdin is not None and proc.stdout is not None
         from brindle.daemon import process_probe
@@ -1607,22 +1635,29 @@ def start_job_wrapper(
                 "process_created_at": payload["process_created_at"],
                 "wrapper_birth": wrapper_birth,
             })
-        proc.stdin.write(json.dumps(payload) + "\n")
+        config_line = json.dumps(payload) + "\n"
+        released = True
+        proc.stdin.write(config_line)
         proc.stdin.flush()
         proc.stdin.close()
         line = proc.stdout.readline()
-        proc.stdout.close()
-    except Exception:
-        _signal_group(proc.pid, signal.SIGKILL)
+    except OSError as exc:
+        if released:
+            raise JobWrapperLaunchUncertain("Job wrapper startup acknowledgement interrupted") from exc
         raise
+    finally:
+        for pipe in (proc.stdin, proc.stdout):
+            if pipe is not None:
+                with contextlib.suppress(OSError):
+                    pipe.close()
     if not line:
-        _signal_group(proc.pid, signal.SIGKILL)
+        if proc.poll() is None:
+            raise JobWrapperLaunchUncertain("Job wrapper startup acknowledgement missing")
         raise RuntimeError(
             "OS sandbox wrapper exited before confirming confinement; run this command in the worker's native shell"
         )
     info = json.loads(line)
     if not isinstance(info, dict) or not info.get("ok"):
-        _signal_group(proc.pid, signal.SIGKILL)
         detail = info.get("error") if isinstance(info, dict) else repr(info)
         raise RuntimeError(
             f"OS sandbox launcher failed to establish confinement ({detail}); "

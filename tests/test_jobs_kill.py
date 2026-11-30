@@ -5,6 +5,8 @@ import json
 import os
 import select
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
@@ -47,7 +49,7 @@ def _kill_as_worker(db, job, **kwargs):
     return jobs.kill_job(db, job.id, requested_by="owner", caller_agent_id=job.owner_agent_id, **kwargs)
 
 
-def test_claim_is_visible_to_concurrent_dispatch_and_sweep(db, running_job, monkeypatch):
+def test_claim_is_visible_to_concurrent_dispatch(db, running_job, monkeypatch):
     job, publish = running_job
     sends = []
 
@@ -58,8 +60,6 @@ def test_claim_is_visible_to_concurrent_dispatch_and_sweep(db, running_job, monk
             assert _kill_as_worker(concurrent, job).lifecycle == "running"
         finally:
             concurrent.conn.close()
-        lifecycle._jobs_sweep(2)
-        assert db.get_job(job.id).lifecycle == "running"
         publish(running=False, group_killed=True, claim_id=request["claim_id"], term_signal=9)
 
     monkeypatch.setattr(spawn, "terminate_job_wrapper", deliver, raising=False)
@@ -173,6 +173,17 @@ def test_unrelated_agent_cannot_kill_from_mcp(db, running_job, monkeypatch):
     assert db.get_job(job.id).kill_claim_id is None
 
 
+def test_grandparent_cannot_claim_kill_through_guard(db, running_job, monkeypatch):
+    job, _ = running_job
+    db.update_agent("boss", parent_id="other")
+    monkeypatch.setattr(peer, "caller_agents", lambda pid: {"other"})
+    status, _ = asyncio.run(_read_request(
+        build_app("person-token"), f"/v1/jobs/{job.id}/kill", {}, peer_pid=10, method="POST",
+    ))
+    assert status == 403
+    assert db.get_job(job.id).kill_claim_id is None
+
+
 def test_person_rung_is_notice_only_and_token_cannot_kill(db, running_job, monkeypatch):
     job, _ = running_job
     monkeypatch.setattr(agents, "is_alive", lambda agent: True)
@@ -196,18 +207,49 @@ def test_person_rung_is_notice_only_and_token_cannot_kill(db, running_job, monke
 
 @pytest.mark.parametrize("idle_exit", [False, True])
 def test_daemon_startup_reconciles_jobs(db, running_job, monkeypatch, idle_exit):
+    from brindle import debuglog, login_shell_env
+    from brindle.daemon import events
+    from brindle.pro import warm_token
+
     job, publish = running_job
     publish(running=False, exit_code=0)
     resumed = []
-    monkeypatch.setattr(lifecycle, "resume_after_start", lambda recovery: resumed.append(db.get_job(job.id).lifecycle))
-    app = SimpleNamespace(state=SimpleNamespace(resuming=idle_exit))
+    resume_seen = threading.Event()
 
-    async def start():
-        task = await lifecycle._recover_after_start(lifecycle.Activity(app), lifecycle.Recovery(), idle_exit=idle_exit)
-        if task is not None:
-            await task
+    def resume(recovery):
+        resumed.append(db.get_job(job.id).lifecycle)
+        resume_seen.set()
 
-    asyncio.run(start())
+    async def serve_fake(*, sockets):
+        assert db.get_job(job.id).lifecycle == "succeeded"
+        if idle_exit:
+            assert await asyncio.to_thread(resume_seen.wait, 2)
+
+    async def no_async(*args, **kwargs):
+        return None
+
+    def noop(*args, **kwargs):
+        return None
+
+    for name in ("_app_parent", "_raise_file_limit", "_reset_window_sizes", "_upgrade_sweep",
+                 "_keep_codex_hook", "_retheme_sessions", "expect_on_start", "cleanup",
+                 "start_live_docs", "done_pausing"):
+        monkeypatch.setattr(lifecycle, name, noop)
+    for name in ("_watch", "stop_live_docs"):
+        monkeypatch.setattr(lifecycle, name, no_async)
+    monkeypatch.setattr(lifecycle, "prepare", lambda *args, **kwargs: ([], {"port": None}))
+    monkeypatch.setattr(lifecycle, "make_server", lambda activity: SimpleNamespace(serve=serve_fake, started=False))
+    monkeypatch.setattr(lifecycle, "resume_after_start", resume)
+    monkeypatch.setattr(lifecycle, "signal", SimpleNamespace(signal=noop, SIGTERM=0, SIG_IGN=0))
+    monkeypatch.setattr(spawn, "enable", noop)
+    monkeypatch.setattr(login_shell_env, "load_in_background", noop)
+    monkeypatch.setattr(events, "start_poller", noop)
+    monkeypatch.setattr(debuglog, "Uploader", lambda: SimpleNamespace(start=noop))
+    monkeypatch.setattr(warm_token, "start", noop)
+    monkeypatch.setattr(warm_token, "stop", noop)
+    monkeypatch.setattr(lifecycle.upgrade, "on_stale_launch", None)
+
+    lifecycle.serve(idle_exit=idle_exit)
     assert db.get_job(job.id).lifecycle == "succeeded"
     assert resumed == (["succeeded"] if idle_exit else [])
 
@@ -258,14 +300,27 @@ def test_identity_change_before_claim_and_unidentified_linked_wait(db, running_j
 
 
 @pytest.mark.skipif(not hasattr(select, "KQ_NOTE_EXEC"), reason="wrapper uses macOS kqueue")
-def test_live_wrapper_signals_its_group_and_publishes_the_claim(tmp_path):
+def test_live_wrapper_signals_its_group_and_publishes_the_claim(db, running_job, tmp_path, monkeypatch):
+    job, _ = running_job
     record = str(tmp_path / "state.json")
     gate = tmp_path / "gate"
     ready = tmp_path / "ready"
+    signaled = tmp_path / "signaled"
+    publish = tmp_path / "publish"
     os.mkfifo(gate)
     os.mkfifo(ready)
+    os.mkfifo(signaled)
+    os.mkfifo(publish)
     gate_fd = os.open(gate, os.O_RDWR | os.O_NONBLOCK)
     ready_fd = os.open(ready, os.O_RDWR | os.O_NONBLOCK)
+    signaled_fd = os.open(signaled, os.O_RDWR | os.O_NONBLOCK)
+    publish_fd = os.open(publish, os.O_RDWR | os.O_NONBLOCK)
+    monkeypatch.setattr(spawn, "_WRAPPER_AFTER_SIGNAL_HOOK", f"""
+with open({str(signaled)!r}, "wb") as marker:
+    marker.write(b"x")
+with open({str(publish)!r}, "rb") as gate:
+    gate.read(1)
+""")
     target = """
 import os, sys
 gate = os.open(sys.argv[1], os.O_RDONLY)
@@ -281,16 +336,103 @@ os.read(gate, 1)
             cwd=str(tmp_path), env={},
         )
         assert select.select([ready_fd], [], [], 2)[0]
-        state = jobs_executor.read_wrapper_state(record)
-        spawn.terminate_job_wrapper(
-            control_socket=state.control_socket, control_key=state.control_key, claim_id="test-claim",
-            pid=info["pid"],
+        db.update_job(
+            job.id, wrapper_id="live-kill", wrapper_state_path=record,
+            pid=info["pid"], pgid=info["pgid"], process_created_at=info["process_created_at"],
+            boot_id=info["boot_id"], wrapper_birth=info["wrapper_birth"],
         )
+
+        def kill():
+            own = DB(db.path)
+            try:
+                return _kill_as_worker(own, job)
+            finally:
+                own.conn.close()
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(kill)
+            try:
+                assert select.select([signaled_fd], [], [], 2)[0]
+                assert jobs_executor.read_wrapper_state(record).running
+                lifecycle._jobs_sweep(2)
+                claimed = db.get_job(job.id)
+                assert claimed.lifecycle == "running" and claimed.kill_claim_id
+            finally:
+                os.write(publish_fd, b"x")
+            assert result.result().lifecycle == "killed"
         assert spawn.wait_job_wrapper("live-kill", max_wait=2)
         state = jobs_executor.read_wrapper_state(record)
-        assert state.group_killed and state.claim_id == "test-claim"
+        assert state.group_killed and state.claim_id == claimed.kill_claim_id
     finally:
         os.write(gate_fd, b"xx")
         spawn.wait_job_wrapper("live-kill", max_wait=2)
         os.close(ready_fd)
         os.close(gate_fd)
+        os.close(signaled_fd)
+        os.close(publish_fd)
+
+
+@pytest.mark.skipif(not hasattr(select, "KQ_NOTE_EXEC"), reason="wrapper uses macOS kqueue")
+def test_wrapper_survives_daemon_closing_pipe_after_release(db, running_job, tmp_path, monkeypatch):
+    job, _ = running_job
+    record = str(tmp_path / "state.json")
+    gate = tmp_path / "gate"
+    released = tmp_path / "released"
+    acknowledge = tmp_path / "acknowledge"
+    for pipe in (gate, released, acknowledge):
+        os.mkfifo(pipe)
+    gate_fd, released_fd, ack_fd = (
+        os.open(pipe, os.O_RDWR | os.O_NONBLOCK) for pipe in (gate, released, acknowledge)
+    )
+    monkeypatch.setattr(spawn, "_WRAPPER_POST_EOF_HOOK", f"""
+with open({str(released)!r}, "wb") as marker:
+    marker.write(b"x")
+with open({str(acknowledge)!r}, "rb") as gate:
+    gate.read(1)
+""")
+    start = spawn.start
+
+    class CloseAckPipe:
+        def __init__(self, pipe):
+            self.pipe = pipe
+
+        def readline(self):
+            ready, _, _ = select.select([released_fd, self.pipe], [], [], 2)
+            if released_fd not in ready and self.pipe in ready:
+                return self.pipe.readline()
+            assert released_fd in ready
+            self.pipe.close()
+            os.write(ack_fd, b"x")
+            return ""
+
+        def close(self):
+            self.pipe.close()
+
+    def start_with_abandoned_receiver(*args, **kwargs):
+        proc = start(*args, **kwargs)
+        proc.stdout = CloseAckPipe(proc.stdout)
+        return proc
+
+    monkeypatch.setattr(spawn, "start", start_with_abandoned_receiver)
+
+    def stage(identity):
+        db.update_job(job.id, lifecycle="starting", wrapper_id="abandoned-ack",
+                      wrapper_state_path=record, pgid=None, **identity)
+
+    try:
+        with pytest.raises(spawn.JobWrapperLaunchUncertain):
+            spawn.start_job_wrapper(
+                [sys.executable, "-c", "import sys; open(sys.argv[1]).read(1)", str(gate)],
+                wrapper_id="abandoned-ack", wrapper_state_path=record, log_path=str(tmp_path / "out"),
+                cwd=str(tmp_path), env={}, before_release=stage,
+            )
+        os.write(gate_fd, b"x")
+        assert spawn.wait_job_wrapper("abandoned-ack", max_wait=2)
+        recovered, = jobs.recover_jobs_on_startup(db)
+        assert recovered.lifecycle == "succeeded"
+    finally:
+        os.write(ack_fd, b"x")
+        os.write(gate_fd, b"x")
+        spawn.wait_job_wrapper("abandoned-ack", max_wait=2)
+        for fd in (gate_fd, released_fd, ack_fd):
+            os.close(fd)

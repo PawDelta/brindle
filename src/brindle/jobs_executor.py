@@ -934,6 +934,8 @@ def launch_confined_job(
             env=live_env.env,
             before_release=_persist_wrapper_identity,
         )
+    except spawn.JobWrapperLaunchUncertain:
+        raise
     except Exception as exc:
         with db.tx():
             current = db.get_job(job.id)

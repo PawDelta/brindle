@@ -759,8 +759,12 @@ def start_reserved_job(db: DB, job_id: str, *, now: float | None = None) -> Job:
     policy_digest = admission.policy_digest or (
         admission.environment.policy_digest if admission.environment else claimed_job.policy_digest
     )
+    from brindle.spawn import JobWrapperLaunchUncertain
+
     try:
         launched = jobs_executor.launch_confined_job(db, claimed_job, admission)
+    except JobWrapperLaunchUncertain:
+        return db.get_job(job_id) or claimed_job
     except Exception as exc:  # noqa: BLE001
         term_lifecycle = JobLifecycle.REFUSED.value if isinstance(exc, PermissionError) else JobLifecycle.FAILED.value
         with db.tx():
@@ -1362,17 +1366,7 @@ def authorize_job_kill(
         return False
     if caller.id == owner.id:
         return caller_kind in {"agent", "owner"}
-    if caller_kind == "owner":
-        return False
-    seen = {owner.id}
-    while owner.parent_id and owner.parent_id not in seen:
-        if owner.parent_id == caller.id:
-            return True
-        seen.add(owner.parent_id)
-        owner = db.get_agent(owner.parent_id)
-        if owner is None:
-            break
-    return False
+    return caller_kind in {"agent", "supervisor"} and owner.parent_id == caller.id
 
 
 def kill_job(
