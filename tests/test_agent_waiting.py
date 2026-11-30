@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from dataclasses import replace
 
 import pytest
 from typer.testing import CliRunner
@@ -886,3 +887,40 @@ def test_job_wait_links_and_resolves_independently_of_other_owned_jobs(db, tmp_p
     assert db.get_agent(worker.id).status == "idle"
     assert db.get_wait_metrics(worker.id).wait_spells == 1
     assert db.pending_count(worker.id) == 1
+
+    # Register after Stop starts, then resolve as soon as its inbox read allows a write.
+    racing_job = jobs.add_job(db, replace(job2, id="job-wait-race", request_key="req-wait-race"))
+    assert db.pop_pending(worker.id) is not None
+    db.set_status(worker.id, "processing")
+    get_wait = db.get_agent_wait
+    pending_count = db.pending_count
+    registered = resolved = False
+
+    def register_before_read(agent_id, kind=None):
+        nonlocal registered
+        if agent_id == worker.id and kind is None and not registered:
+            registered = True
+            jobs.wait_for_job(db, agent_id, racing_job.id, now=now + 40)
+        return get_wait(agent_id, kind=kind)
+
+    def finish_racing_job():
+        nonlocal resolved
+        jobs.update_job(db, racing_job.id, lifecycle=jobs.JobLifecycle.SUCCEEDED.value, finished_at=now + 41)
+        assert jobs.resolve_job_wait(db, racing_job.id, now=now + 41)
+        resolved = True
+
+    def finish_after_inbox_read(agent_id):
+        count = pending_count(agent_id)
+        if agent_id == worker.id and registered and not resolved and not db.conn.in_transaction:
+            finish_racing_job()
+        return count
+
+    monkeypatch.setattr(db, "get_agent_wait", register_before_read)
+    monkeypatch.setattr(db, "pending_count", finish_after_inbox_read)
+    agents.handle_hook(db, worker.id, "stop", {"background_tasks": [], "stop_hook_active": True})
+    assert registered
+    if not resolved:
+        finish_racing_job()
+    assert get_wait(worker.id) is None
+    assert db.get_agent(worker.id).status == "idle"
+    assert pending_count(worker.id) == 1

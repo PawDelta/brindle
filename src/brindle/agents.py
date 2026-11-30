@@ -6963,15 +6963,11 @@ def _stop_decision(db: DB, agent: Agent, payload: dict, via_inbox: bool = False,
     if msg:
         db.set_status(agent.id, "processing")
         return {"decision": "block", "reason": msg.body}
-    if (job_wait is not None or agent.mode != "interactive" or running_bg) and agent_state(db, agent) == "waiting":
-        # If this Stop was already blocked once, leave its mail for pane delivery.
-        if job_wait is not None:
-            if db.stop_for_job_wait(job_wait):
-                return None
-        else:
-            db.set_status(agent.id, "idle" if db.pending_count(agent.id) else "waiting")
-            db.update_agent(agent.id, stop_blocked=0)
-            return None
+    # If this Stop was already blocked once, leave its mail for pane delivery.
+    if agent_state(db, agent) == "waiting" and db.stop_for_agent_wait(
+        agent.id, allow_legacy=agent.mode != "interactive" or bool(running_bg),
+    ):
+        return None
     if (agent.mode == "interactive" and db.unread_count(agent.id)
             and not payload.get("stop_hook_active")):
         # Stopping with mail unread, even moments after its notice went out:

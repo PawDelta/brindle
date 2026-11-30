@@ -4786,21 +4786,23 @@ class DB:
             bus.publish_agent(self, "agent.status", agent_id, status="idle")
         return True
 
-    def stop_for_job_wait(self, wait: AgentWait) -> bool:
-        """Mark Stop only while the job wait observed by the hook still exists."""
+    def stop_for_agent_wait(self, agent_id: str, *, allow_legacy: bool) -> bool:
+        """Set Stop's status using the current wait and inbox in one transaction."""
         with self.tx() as c:
-            row = c.execute(
-                "SELECT agents.status FROM agents JOIN agent_waits ON agent_waits.agent_id=agents.id "
-                "WHERE agents.id=? AND kind='job' AND job_id=? AND since=?",
-                (wait.agent_id, wait.job_id, wait.since),
-            ).fetchone()
+            row = c.execute("SELECT status FROM agents WHERE id=?", (agent_id,)).fetchone()
             if row is None:
                 return False
-            status = "idle" if self.pending_count(wait.agent_id) else "waiting"
+            wait = self.get_agent_wait(agent_id)
+            if wait is not None and wait.kind != "job" and not allow_legacy:
+                return False
+            pending = self.pending_count(agent_id)
+            if wait is None and not pending:
+                return False
+            status = "idle" if pending else "waiting"
             c.execute(f"UPDATE agents SET {self._STAMP}, status=?, stop_blocked=0 WHERE id=?",
-                      (status, time.time(), status, wait.agent_id))
+                      (status, time.time(), status, agent_id))
         if row["status"] != status:
-            bus.publish_agent(self, "agent.status", wait.agent_id, status=status)
+            bus.publish_agent(self, "agent.status", agent_id, status=status)
         return True
 
     def set_background_wait(
