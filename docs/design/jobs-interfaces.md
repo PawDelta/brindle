@@ -6,9 +6,9 @@ This document maps each of the six parallel build tasks from `docs/design/jobs.m
 
 These regions define the schema, migrations, enums, dataclasses, and working SQLite CRUD accessors. Workers should call them rather than editing them:
 
-- `src/brindle/db.py:1575-1731` — SQLite schema for `agent_waits` (`kind` in `'background' | 'declared' | 'job'`, nullable `job_id`), `background_command_runs` (with nullable `max_progress_gap_seconds`), `jobs`, `job_incidents`, and job-retention triggers.
-- `src/brindle/db.py:1821-1906` — `WAIT_KINDS`, `OWNED_JOB_KEY_VERSION`, `OWNED_JOB_KEY_PREFIX`, `AgentWait`, `AgentWaitMetrics`, `BackgroundCommandRun`, and `normalize_background_command`.
-- `src/brindle/db.py:2404-2436` — `DB._migrate` steps for legacy `agent_waits` and `background_command_runs`.
+- `src/brindle/db.py:1575-1735` — SQLite schema for `jobs`, `job_incidents`, `agent_waits` (`agent_id` primary key, `kind` in `'background' | 'declared' | 'job'`, legacy telemetry columns, and `job_id REFERENCES jobs(id)`), `background_command_runs` (with nullable `max_progress_gap_seconds`), and before-delete cleanup triggers.
+- `src/brindle/db.py:1827-1930` — `WAIT_KINDS`, `DECLARED_WAIT_MARK`, `OWNED_JOB_KEY_VERSION`, `OWNED_JOB_KEY_PREFIX`, `AgentWait`, `AgentWaitMetrics`, `BackgroundCommandRun`, and `normalize_background_command`.
+- `src/brindle/db.py:2419-2550` — `DB._migrate_agent_waits` and `DB._migrate` steps for legacy `agent_waits` and `background_command_runs`.
 - `src/brindle/jobs.py:1-305` — `JobLifecycle`, `JobHealth`, `IncidentRung`, `Job`, `JobIncident`, and shared trivial DB accessors (`add_job`, `get_job`, `get_job_by_request_key`, `list_jobs`, `list_active_jobs`, `update_job`, `delete_unreferenced_job`, `add_job_incident`, `get_job_incident`, `get_open_job_incident`, `list_job_incidents`, `update_job_incident`, `list_owned_command_runs`).
 
 ---
@@ -37,7 +37,7 @@ These regions define the schema, migrations, enums, dataclasses, and working SQL
 - **Owned regions:**
   - `src/brindle/jobs.py:307-381`
   - `src/brindle/daemon/routes_jobs.py:18-39`
-  - `src/brindle/db.py:4840-5016` (job reservation/receipt DB helpers if extended beyond trivial CRUD)
+  - `src/brindle/db.py:5100-5281` (job reservation/receipt DB helpers if extended beyond trivial CRUD)
   - `src/brindle/mcp_server.py` (exclusive to Task 2)
   - `src/brindle/mcp_stdio.py` (exclusive to Task 2)
   - `src/brindle/daemon/auth.py` (exclusive to Task 2)
@@ -64,7 +64,7 @@ These regions define the schema, migrations, enums, dataclasses, and working SQL
 - **Owned regions:**
   - `src/brindle/jobs_progress.py:1-156` (entire module exclusive to Task 3)
   - `src/brindle/jobs.py:383-405`
-  - `src/brindle/db.py:4759-4838` (`background_command_runs` history methods)
+  - `src/brindle/db.py:5023-5098` (`background_command_runs` history methods)
 - **Classes & functions to implement:**
   - In `src/brindle/jobs_progress.py:1-156`:
     - `ProgressUpdate`, `DurationEstimate`, `ProgressParser` (`feed`, `evaluate_health`, `to_dict`, `from_dict`)
@@ -85,14 +85,14 @@ These regions define the schema, migrations, enums, dataclasses, and working SQL
 
 - **Owned regions:**
   - `src/brindle/jobs.py:407-443`
-  - `src/brindle/db.py:4463-4636` (`agent_waits` methods)
+  - `src/brindle/db.py:4599-4929` (`agent_waits` methods)
   - `src/brindle/agents.py:6921-6970` (`_stop_decision` background-wait handling) and `src/brindle/agents.py:7793-7882` (`agent_state`, `counts_as_load`, `_record_background_wait_from_stop`)
   - `src/brindle/autopilot.py:1651-1707` (`agent_wait_display`, `wait_ended`, exclusive to Task 4)
 - **Functions to implement (`src/brindle/jobs.py:407-443`):**
   - `wait_for_job(db, agent_id, job_id, *, now=None) -> tuple[Job, AgentWait | None]`
   - `resolve_job_wait(db, job_id, *, now=None) -> bool`
   - `format_job_wait_display(db, wait, *, now=None) -> str | None`
-- **Verification test:** `tests/test_agent_waiting.py:392-488` (`test_job_wait_links_and_resolves_independently_of_other_owned_jobs`)
+- **Verification test:** `tests/test_agent_waiting.py:632-728` (`test_job_wait_links_and_resolves_independently_of_other_owned_jobs`)
 
 ---
 

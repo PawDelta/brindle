@@ -1572,63 +1572,7 @@ CREATE TABLE IF NOT EXISTS plan_share_threads (
 );
 """
 
-_AGENT_WAITS_SCHEMA = """
-CREATE TABLE IF NOT EXISTS agent_waits (
-    agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
-    kind TEXT NOT NULL,              -- 'background' | 'declared' | 'job'
-    description TEXT NOT NULL,
-    command TEXT,
-    task_ids TEXT,                   -- JSON list of task ids
-    task_types TEXT,                 -- JSON list of task types
-    pid INTEGER,
-    until_ts REAL,
-    path TEXT,
-    since REAL NOT NULL,
-    alerted_at REAL,
-    job_id TEXT,
-    PRIMARY KEY (agent_id, kind)
-);
-"""
-
-SCHEMA += _AGENT_WAITS_SCHEMA + """
--- Per-agent waiting and reminder metrics (outlives session pruning like history).
-CREATE TABLE IF NOT EXISTS agent_wait_metrics (
-    agent_id TEXT PRIMARY KEY,
-    repo_root TEXT,
-    profile TEXT,
-    reminders_bg_empty INTEGER NOT NULL DEFAULT 0,
-    reminders_bg_nonempty INTEGER NOT NULL DEFAULT 0,
-    wait_spells INTEGER NOT NULL DEFAULT 0,
-    wait_seconds REAL NOT NULL DEFAULT 0.0,
-    ceiling_hits INTEGER NOT NULL DEFAULT 0,
-    stall_alerts INTEGER NOT NULL DEFAULT 0,
-    created_at REAL NOT NULL DEFAULT 0.0,
-    updated_at REAL NOT NULL DEFAULT 0.0
-);
-CREATE TABLE IF NOT EXISTS agent_wait_events (
-    agent_id TEXT NOT NULL REFERENCES agent_wait_metrics(agent_id) ON DELETE CASCADE,
-    recorded_at REAL NOT NULL,
-    metric TEXT NOT NULL,
-    duration REAL NOT NULL DEFAULT 0,
-    stall_activity REAL
-);
-CREATE INDEX IF NOT EXISTS agent_wait_events_at ON agent_wait_events(recorded_at);
-CREATE UNIQUE INDEX IF NOT EXISTS agent_wait_events_stall
-    ON agent_wait_events(agent_id, stall_activity) WHERE stall_activity IS NOT NULL;
--- Wall-clock duration and progress-gap history of finished background commands
--- and owned jobs, keyed by (repo_root, norm_command). Owned jobs write a
--- versioned key prefix ('job:v1:<digest>') into norm_command and populate
--- max_progress_gap_seconds; legacy background-wait rows leave it NULL.
-CREATE TABLE IF NOT EXISTS background_command_runs (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    repo_root TEXT NOT NULL,
-    norm_command TEXT NOT NULL,
-    raw_command TEXT NOT NULL,
-    duration_seconds REAL NOT NULL,
-    finished_at REAL NOT NULL,
-    max_progress_gap_seconds REAL
-);
-CREATE INDEX IF NOT EXISTS idx_bg_cmd_runs_lookup ON background_command_runs (repo_root, norm_command);
+_JOBS_SCHEMA = """
 -- Daemon-owned and adopted jobs (brindle.jobs). Avoid persisting raw argv
 -- where it may contain credentials; store command_key and redacted command_display.
 CREATE TABLE IF NOT EXISTS jobs (
@@ -1711,21 +1655,83 @@ CREATE TABLE IF NOT EXISTS job_incidents (
 );
 CREATE INDEX IF NOT EXISTS idx_job_incidents_open_due ON job_incidents (resolved_at, due_at);
 CREATE INDEX IF NOT EXISTS idx_job_incidents_job ON job_incidents (job_id, generation);
--- Clear agent_waits before cascading agent or workspace deletes so the job
--- retention guard below only blocks direct removal of a still-referenced job.
-CREATE TRIGGER IF NOT EXISTS agents_clear_waits_before_delete BEFORE DELETE ON agents
+"""
+
+_AGENT_WAITS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS agent_waits (
+    agent_id TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('background', 'declared', 'job')),
+    description TEXT NOT NULL,
+    command TEXT,
+    task_ids TEXT,                   -- JSON list of task ids
+    task_types TEXT,                 -- JSON list of task types
+    output_path TEXT,
+    pid INTEGER,
+    until_ts REAL,
+    path TEXT,
+    since REAL NOT NULL,
+    last_cpu REAL,
+    last_size INTEGER,
+    last_mtime REAL,
+    last_progress_at REAL NOT NULL,
+    last_output_at REAL NOT NULL,
+    exited_at REAL,
+    checked_at REAL,
+    alerted_at REAL,
+    job_id TEXT REFERENCES jobs(id)
+);
+"""
+
+_AGENT_WAITS_TRIGGER_STATEMENTS = (
+    """CREATE TRIGGER IF NOT EXISTS agents_clear_waits_before_delete BEFORE DELETE ON agents
 BEGIN
     DELETE FROM agent_waits WHERE agent_id = OLD.id;
-END;
-CREATE TRIGGER IF NOT EXISTS workspaces_clear_waits_before_delete BEFORE DELETE ON workspaces
+END""",
+    """CREATE TRIGGER IF NOT EXISTS workspaces_clear_waits_before_delete BEFORE DELETE ON workspaces
 BEGIN
     DELETE FROM agent_waits WHERE agent_id IN (SELECT id FROM agents WHERE workspace_id = OLD.id);
-END;
-CREATE TRIGGER IF NOT EXISTS jobs_retain_while_referenced BEFORE DELETE ON jobs
-WHEN EXISTS (SELECT 1 FROM agent_waits WHERE job_id = OLD.id)
-BEGIN
-    SELECT RAISE(ABORT, 'FOREIGN KEY constraint failed: job is referenced by agent_waits');
-END;
+END""",
+)
+
+SCHEMA += _JOBS_SCHEMA + _AGENT_WAITS_SCHEMA + """
+-- Per-agent waiting and reminder metrics (outlives session pruning like history).
+CREATE TABLE IF NOT EXISTS agent_wait_metrics (
+    agent_id TEXT PRIMARY KEY,
+    repo_root TEXT,
+    profile TEXT,
+    reminders_bg_empty INTEGER NOT NULL DEFAULT 0,
+    reminders_bg_nonempty INTEGER NOT NULL DEFAULT 0,
+    wait_spells INTEGER NOT NULL DEFAULT 0,
+    wait_seconds REAL NOT NULL DEFAULT 0.0,
+    ceiling_hits INTEGER NOT NULL DEFAULT 0,
+    stall_alerts INTEGER NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL DEFAULT 0.0,
+    updated_at REAL NOT NULL DEFAULT 0.0
+);
+CREATE TABLE IF NOT EXISTS agent_wait_events (
+    agent_id TEXT NOT NULL REFERENCES agent_wait_metrics(agent_id) ON DELETE CASCADE,
+    recorded_at REAL NOT NULL,
+    metric TEXT NOT NULL,
+    duration REAL NOT NULL DEFAULT 0,
+    stall_activity REAL
+);
+CREATE INDEX IF NOT EXISTS agent_wait_events_at ON agent_wait_events(recorded_at);
+CREATE UNIQUE INDEX IF NOT EXISTS agent_wait_events_stall
+    ON agent_wait_events(agent_id, stall_activity) WHERE stall_activity IS NOT NULL;
+-- Wall-clock duration and progress-gap history of finished background commands
+-- and owned jobs, keyed by (repo_root, norm_command). Owned jobs write a
+-- versioned key prefix ('job:v1:<digest>') into norm_command and populate
+-- max_progress_gap_seconds; legacy background-wait rows leave it NULL.
+CREATE TABLE IF NOT EXISTS background_command_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo_root TEXT NOT NULL,
+    norm_command TEXT NOT NULL,
+    raw_command TEXT NOT NULL,
+    duration_seconds REAL NOT NULL,
+    finished_at REAL NOT NULL,
+    max_progress_gap_seconds REAL
+);
+CREATE INDEX IF NOT EXISTS idx_bg_cmd_runs_lookup ON background_command_runs (repo_root, norm_command);
 """
 
 
@@ -1819,6 +1825,7 @@ class Autopilot:
 
 
 WAIT_KINDS = ("background", "declared", "job")
+DECLARED_WAIT_MARK = "declared-wait"
 OWNED_JOB_KEY_VERSION = "v1"
 OWNED_JOB_KEY_PREFIX = f"job:{OWNED_JOB_KEY_VERSION}:"
 
@@ -1832,9 +1839,17 @@ class AgentWait:
     command: str | None = None
     task_ids: list[str] = field(default_factory=list)
     task_types: list[str] = field(default_factory=list)
+    output_path: str | None = None
     pid: int | None = None
     until: float | None = None
     path: str | None = None
+    last_cpu: float | None = None
+    last_size: int | None = None
+    last_mtime: float | None = None
+    last_progress_at: float = 0.0
+    last_output_at: float = 0.0
+    exited_at: float | None = None
+    checked_at: float | None = None
     alerted_at: float | None = None
     job_id: str | None = None
 
@@ -2401,40 +2416,136 @@ class DB:
                     pass
 
 
+    @staticmethod
+    def _agent_waits_needs_migration(c: sqlite3.Connection) -> bool:
+        info = list(c.execute("PRAGMA table_info(agent_waits)"))
+        if not info:
+            return False
+        cols = {r["name"] for r in info}
+        kind_is_pk = any(r["name"] == "kind" and r["pk"] for r in info)
+        required = {
+            "agent_id", "kind", "description", "command", "task_ids", "task_types",
+            "output_path", "pid", "until_ts", "path", "since", "last_cpu", "last_size",
+            "last_mtime", "last_progress_at", "last_output_at", "exited_at",
+            "checked_at", "alerted_at", "job_id",
+        }
+        if kind_is_pk or not required.issubset(cols):
+            return True
+        fks = list(c.execute("PRAGMA foreign_key_list(agent_waits)"))
+        return not any(r["table"] == "jobs" and r["from"] == "job_id" for r in fks)
+
+    @staticmethod
+    def _agent_waits_triggers_valid(c: sqlite3.Connection) -> bool:
+        rows = c.execute(
+            "SELECT name, sql FROM sqlite_master WHERE type='trigger' "
+            "AND name IN ('agents_clear_waits_before_delete', 'workspaces_clear_waits_before_delete')"
+        ).fetchall()
+        if len(rows) != 2:
+            return False
+        return not any("agent_waits_old" in (r["sql"] or "") for r in rows)
+
+    @staticmethod
+    def _install_agent_waits_triggers(c: sqlite3.Connection) -> None:
+        c.execute("DROP TRIGGER IF EXISTS agents_clear_waits_before_delete")
+        c.execute("DROP TRIGGER IF EXISTS workspaces_clear_waits_before_delete")
+        c.execute("DROP TRIGGER IF EXISTS jobs_retain_while_referenced")
+        for stmt in _AGENT_WAITS_TRIGGER_STATEMENTS:
+            c.execute(stmt)
+
+    def _migrate_agent_waits(self) -> None:
+        if self._agent_waits_needs_migration(self.conn):
+            self.conn.execute("PRAGMA foreign_keys=OFF")
+            try:
+                with self.tx() as c:
+                    if self._agent_waits_needs_migration(c):
+                        old_info = list(c.execute("PRAGMA table_info(agent_waits)"))
+                        old_cols = {r["name"] for r in old_info}
+                        c.execute("DROP TRIGGER IF EXISTS agents_clear_waits_before_delete")
+                        c.execute("DROP TRIGGER IF EXISTS workspaces_clear_waits_before_delete")
+                        c.execute("DROP TRIGGER IF EXISTS jobs_retain_while_referenced")
+                        c.execute("DROP INDEX IF EXISTS idx_agent_waits_job_id")
+                        c.execute("ALTER TABLE agent_waits RENAME TO agent_waits_old")
+                        c.execute(_AGENT_WAITS_SCHEMA)
+
+                        # Preserve any declared waits from a composite-key table when
+                        # another active wait occupies the single-key agent_waits row.
+                        for d_row in c.execute(
+                            "SELECT * FROM agent_waits_old WHERE kind='declared'"
+                        ).fetchall():
+                            aid = d_row["agent_id"]
+                            payload = json.dumps({
+                                "description": d_row["description"],
+                                "command": d_row["command"] if "command" in old_cols else None,
+                                "pid": d_row["pid"] if "pid" in old_cols else None,
+                                "until": d_row["until_ts"] if "until_ts" in old_cols else None,
+                                "path": d_row["path"] if "path" in old_cols else None,
+                                "since": float(d_row["since"]),
+                                "alerted_at": d_row["alerted_at"] if "alerted_at" in old_cols else None,
+                                "note": (d_row["command"] if "command" in old_cols and d_row["command"] else d_row["description"]) or "",
+                            })
+                            c.execute(
+                                "INSERT OR REPLACE INTO agent_marks (agent_id, kind, value) VALUES (?, ?, ?)",
+                                (aid, DECLARED_WAIT_MARK, payload),
+                            )
+
+                        def expr(col: str, fallback: str = "NULL") -> str:
+                            return col if col in old_cols else fallback
+
+                        progress_expr = "COALESCE(last_progress_at, since)" if "last_progress_at" in old_cols else "since"
+                        output_expr = "COALESCE(last_output_at, since)" if "last_output_at" in old_cols else "since"
+                        job_expr = (
+                            "CASE WHEN job_id IN (SELECT id FROM jobs) THEN job_id ELSE NULL END"
+                            if "job_id" in old_cols else "NULL"
+                        )
+                        c.execute(
+                            "INSERT OR REPLACE INTO agent_waits ("
+                            "agent_id, kind, description, command, task_ids, task_types, output_path, "
+                            "pid, until_ts, path, since, last_cpu, last_size, last_mtime, "
+                            "last_progress_at, last_output_at, exited_at, checked_at, alerted_at, job_id"
+                            ") SELECT "
+                            f"agent_id, kind, description, {expr('command')}, {expr('task_ids')}, "
+                            f"{expr('task_types')}, {expr('output_path')}, {expr('pid')}, {expr('until_ts')}, "
+                            f"{expr('path')}, since, {expr('last_cpu')}, {expr('last_size')}, {expr('last_mtime')}, "
+                            f"{progress_expr}, {output_expr}, {expr('exited_at')}, {expr('checked_at')}, "
+                            f"{expr('alerted_at')}, {job_expr} "
+                            "FROM agent_waits_old "
+                            "ORDER BY CASE kind WHEN 'declared' THEN 0 WHEN 'background' THEN 1 WHEN 'job' THEN 2 ELSE 0 END ASC"
+                        )
+                        c.execute("DROP TABLE agent_waits_old")
+                        c.execute(
+                            "CREATE INDEX IF NOT EXISTS idx_agent_waits_job_id "
+                            "ON agent_waits (job_id) WHERE job_id IS NOT NULL"
+                        )
+                        self._install_agent_waits_triggers(c)
+            finally:
+                self.conn.execute("PRAGMA foreign_keys=ON")
+        if not self._has_schema_object("idx_agent_waits_job_id"):
+            with self.tx() as c:
+                c.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_agent_waits_job_id "
+                    "ON agent_waits (job_id) WHERE job_id IS NOT NULL"
+                )
+        if not self._agent_waits_triggers_valid(self.conn):
+            with self.tx() as c:
+                if not self._agent_waits_triggers_valid(c):
+                    self._install_agent_waits_triggers(c)
+
     def _migrate(self) -> None:
         """Bring databases created by older versions up to the current schema."""
-        wait_info = list(self.conn.execute("PRAGMA table_info(agent_waits)"))
-        wait_cols = {r["name"] for r in wait_info}
-        if any(r["name"] == "kind" and not r["pk"] for r in wait_info):
-            with self.tx() as c:
-                old_info = list(c.execute("PRAGMA table_info(agent_waits)"))
-                if any(r["name"] == "kind" and not r["pk"] for r in old_info):
-                    old_cols = {r["name"] for r in old_info}
-                    c.execute("ALTER TABLE agent_waits RENAME TO agent_waits_old")
-                    c.execute(_AGENT_WAITS_SCHEMA)
-                    shared = [col for col in (
-                        "agent_id", "kind", "description", "command", "task_ids",
-                        "task_types", "pid", "until_ts", "path", "since", "alerted_at", "job_id",
-                    ) if col in old_cols]
-                    cols_sql = ", ".join(shared)
-                    c.execute(f"INSERT OR REPLACE INTO agent_waits ({cols_sql}) SELECT {cols_sql} FROM agent_waits_old")
-                    c.execute("DROP TABLE agent_waits_old")
-                    wait_cols = {r["name"] for r in c.execute("PRAGMA table_info(agent_waits)")}
-        if wait_cols and "job_id" not in wait_cols:
-            self.conn.execute("ALTER TABLE agent_waits ADD COLUMN job_id TEXT")
-        if not self._has_schema_object("idx_agent_waits_job_id"):
-            self.conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_agent_waits_job_id "
-                "ON agent_waits (job_id) WHERE job_id IS NOT NULL"
-            )
+        self._migrate_agent_waits()
         bg_run_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(background_command_runs)")}
         if bg_run_cols and "max_progress_gap_seconds" not in bg_run_cols:
-            self.conn.execute("ALTER TABLE background_command_runs ADD COLUMN max_progress_gap_seconds REAL")
+            with self.tx() as c:
+                if "max_progress_gap_seconds" not in {
+                    r["name"] for r in c.execute("PRAGMA table_info(background_command_runs)")
+                }:
+                    c.execute("ALTER TABLE background_command_runs ADD COLUMN max_progress_gap_seconds REAL")
         if not self._has_schema_object("idx_bg_cmd_runs_lookup"):
-            self.conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_bg_cmd_runs_lookup "
-                "ON background_command_runs (repo_root, norm_command)"
-            )
+            with self.tx() as c:
+                c.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_bg_cmd_runs_lookup "
+                    "ON background_command_runs (repo_root, norm_command)"
+                )
         outbox_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_outbox)")}
         if "attempted" not in outbox_cols:
             with self.tx() as c:
@@ -4389,17 +4500,33 @@ class DB:
                 ext = fields["external_wait"]
                 if ext is None:
                     c.execute("DELETE FROM agent_waits WHERE agent_id=? AND kind='declared'", (root_id,))
+                    c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?", (root_id, DECLARED_WAIT_MARK))
                 elif isinstance(ext, str):
                     try:
                         w = json.loads(ext)
                         desc = (w.get("note") or "").strip()[:500] or "outside job"
                         now_ts = time.time()
+                        mark_payload = json.dumps({
+                            "description": desc,
+                            "command": (w.get("note") or "").strip()[:500] or None,
+                            "pid": w.get("pid"),
+                            "until": w.get("until"),
+                            "path": w.get("path"),
+                            "since": now_ts,
+                            "alerted_at": None,
+                        })
                         c.execute(
-                            "INSERT OR REPLACE INTO agent_waits "
-                            "(agent_id, kind, description, pid, until_ts, path, since) "
-                            "VALUES (?, 'declared', ?, ?, ?, ?, ?)",
-                            (root_id, desc, w.get("pid"), w.get("until"), w.get("path"), now_ts),
+                            "INSERT OR REPLACE INTO agent_marks (agent_id, kind, value) VALUES (?, ?, ?)",
+                            (root_id, DECLARED_WAIT_MARK, mark_payload),
                         )
+                        cur_wait = c.execute("SELECT kind FROM agent_waits WHERE agent_id=?", (root_id,)).fetchone()
+                        if cur_wait is None or cur_wait["kind"] == "declared":
+                            c.execute(
+                                "INSERT OR REPLACE INTO agent_waits "
+                                "(agent_id, kind, description, pid, until_ts, path, since, last_progress_at, last_output_at) "
+                                "VALUES (?, 'declared', ?, ?, ?, ?, ?, ?, ?)",
+                                (root_id, desc, w.get("pid"), w.get("until"), w.get("path"), now_ts, now_ts, now_ts),
+                            )
                     except (ValueError, TypeError):
                         pass
             if offer != "keep":
@@ -4447,13 +4574,22 @@ class DB:
         with self.tx() as c:
             w_row = c.execute("SELECT since FROM agent_waits WHERE agent_id=? AND kind='declared'",
                               (root_id,)).fetchone()
+            m_row = c.execute("SELECT value FROM agent_marks WHERE agent_id=? AND kind=?",
+                              (root_id, DECLARED_WAIT_MARK)).fetchone()
             changed = c.execute(
                 "UPDATE autopilot SET external_wait=NULL, nudges=0, nudged_at=progress, nudged_time=? "
                 "WHERE root_id=? AND external_wait=?", (now, root_id, wait)).rowcount
             if changed:
                 c.execute("DELETE FROM agent_waits WHERE agent_id=? AND kind='declared'", (root_id,))
-                if w_row is not None:
-                    self._record_wait_spell_tx(c, root_id, max(0.0, now - float(w_row["since"])), now)
+                c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?", (root_id, DECLARED_WAIT_MARK))
+                since = float(w_row["since"]) if w_row is not None else None
+                if since is None and m_row is not None:
+                    try:
+                        since = float(json.loads(m_row["value"]).get("since", now))
+                    except (ValueError, TypeError):
+                        since = None
+                if since is not None:
+                    self._record_wait_spell_tx(c, root_id, max(0.0, now - since), now)
                 c.execute("INSERT INTO inbox (agent_id, sender_id, body, created_at) VALUES (?,NULL,?,?)",
                           (root_id, mask(message), now))
             return bool(changed)
@@ -4462,42 +4598,75 @@ class DB:
 
     @staticmethod
     def _row_to_agent_wait(row: sqlite3.Row) -> AgentWait:
+        keys = set(row.keys())
         try:
-            t_ids = json.loads(row["task_ids"]) if row["task_ids"] else []
+            t_ids = json.loads(row["task_ids"]) if "task_ids" in keys and row["task_ids"] else []
         except (ValueError, TypeError):
             t_ids = []
         try:
-            t_types = json.loads(row["task_types"]) if row["task_types"] else []
+            t_types = json.loads(row["task_types"]) if "task_types" in keys and row["task_types"] else []
         except (ValueError, TypeError):
             t_types = []
+        since = float(row["since"])
+        last_prog = float(row["last_progress_at"]) if "last_progress_at" in keys and row["last_progress_at"] is not None else since
+        last_out = float(row["last_output_at"]) if "last_output_at" in keys and row["last_output_at"] is not None else since
         return AgentWait(
             agent_id=row["agent_id"],
             kind=row["kind"],
             description=row["description"],
-            since=float(row["since"]),
-            command=row["command"],
+            since=since,
+            command=row["command"] if "command" in keys else None,
             task_ids=[str(x) for x in t_ids],
             task_types=[str(x) for x in t_types],
-            pid=int(row["pid"]) if row["pid"] is not None else None,
-            until=float(row["until_ts"]) if row["until_ts"] is not None else None,
-            path=row["path"],
-            alerted_at=float(row["alerted_at"]) if row["alerted_at"] is not None else None,
-            job_id=row["job_id"] if "job_id" in row.keys() else None,
+            output_path=row["output_path"] if "output_path" in keys else None,
+            pid=int(row["pid"]) if "pid" in keys and row["pid"] is not None else None,
+            until=float(row["until_ts"]) if "until_ts" in keys and row["until_ts"] is not None else None,
+            path=row["path"] if "path" in keys else None,
+            last_cpu=float(row["last_cpu"]) if "last_cpu" in keys and row["last_cpu"] is not None else None,
+            last_size=int(row["last_size"]) if "last_size" in keys and row["last_size"] is not None else None,
+            last_mtime=float(row["last_mtime"]) if "last_mtime" in keys and row["last_mtime"] is not None else None,
+            last_progress_at=last_prog,
+            last_output_at=last_out,
+            exited_at=float(row["exited_at"]) if "exited_at" in keys and row["exited_at"] is not None else None,
+            checked_at=float(row["checked_at"]) if "checked_at" in keys and row["checked_at"] is not None else None,
+            alerted_at=float(row["alerted_at"]) if "alerted_at" in keys and row["alerted_at"] is not None else None,
+            job_id=row["job_id"] if "job_id" in keys else None,
         )
 
-    def get_agent_wait(self, agent_id: str, kind: str | None = None) -> AgentWait | None:
-        """Return a specific wait or prefer the job/background wait when multiple are active."""
-        row = self.conn.execute(
-            "SELECT * FROM agent_waits WHERE agent_id=? AND (? IS NULL OR kind=?) "
-            "ORDER BY CASE kind WHEN 'job' THEN 0 WHEN 'background' THEN 1 ELSE 2 END LIMIT 1",
-            (agent_id, kind, kind),
-        ).fetchone()
-        if row is not None:
-            return self._row_to_agent_wait(row)
-        if kind not in (None, "declared"):
+    @staticmethod
+    def _mark_to_declared_wait(agent_id: str, raw_value: str) -> AgentWait | None:
+        try:
+            w = json.loads(raw_value)
+            since = float(w.get("since") or time.time())
+            desc = (w.get("description") or w.get("note") or "").strip()[:500] or "outside job"
+            return AgentWait(
+                agent_id=agent_id,
+                kind="declared",
+                description=desc,
+                since=since,
+                command=w.get("command"),
+                pid=int(w["pid"]) if w.get("pid") is not None else None,
+                until=float(w["until"]) if w.get("until") is not None else None,
+                path=w.get("path"),
+                last_progress_at=since,
+                last_output_at=since,
+                alerted_at=float(w["alerted_at"]) if w.get("alerted_at") is not None else None,
+                job_id=w.get("job_id"),
+            )
+        except (ValueError, TypeError):
             return None
-        ap_row = self.conn.execute("SELECT external_wait, created_at FROM autopilot WHERE root_id=?",
-                                   (agent_id,)).fetchone()
+
+    def _declared_wait_fallback(self, c: sqlite3.Connection, agent_id: str) -> AgentWait | None:
+        mark_row = c.execute(
+            "SELECT value FROM agent_marks WHERE agent_id=? AND kind=?",
+            (agent_id, DECLARED_WAIT_MARK),
+        ).fetchone()
+        if mark_row is not None:
+            parsed = self._mark_to_declared_wait(agent_id, mark_row["value"])
+            if parsed is not None:
+                return parsed
+        ap_row = c.execute("SELECT external_wait, created_at FROM autopilot WHERE root_id=?",
+                           (agent_id,)).fetchone()
         if ap_row and ap_row["external_wait"]:
             try:
                 w = json.loads(ap_row["external_wait"])
@@ -4511,14 +4680,39 @@ class DB:
                     pid=w.get("pid"),
                     until=w.get("until"),
                     path=w.get("path"),
+                    last_progress_at=since,
+                    last_output_at=since,
                 )
             except (ValueError, TypeError):
                 return None
         return None
 
+    def get_agent_wait(self, agent_id: str, kind: str | None = None) -> AgentWait | None:
+        """Return a specific wait or the agent's primary wait from ``agent_waits``."""
+        row = self.conn.execute(
+            "SELECT * FROM agent_waits WHERE agent_id=? AND (? IS NULL OR kind=?)",
+            (agent_id, kind, kind),
+        ).fetchone()
+        if row is not None:
+            return self._row_to_agent_wait(row)
+        if kind not in (None, "declared"):
+            return None
+        return self._declared_wait_fallback(self.conn, agent_id)
+
     def list_agent_waits(self) -> list[AgentWait]:
         rows = self.conn.execute("SELECT * FROM agent_waits ORDER BY since ASC").fetchall()
-        return [self._row_to_agent_wait(r) for r in rows]
+        waits = [self._row_to_agent_wait(r) for r in rows]
+        declared_agents = {w.agent_id for w in waits if w.kind == "declared"}
+        for m_row in self.conn.execute(
+            "SELECT agent_id, value FROM agent_marks WHERE kind=?",
+            (DECLARED_WAIT_MARK,),
+        ).fetchall():
+            if m_row["agent_id"] not in declared_agents:
+                extra = self._mark_to_declared_wait(m_row["agent_id"], m_row["value"])
+                if extra is not None:
+                    waits.append(extra)
+        waits.sort(key=lambda w: w.since)
+        return waits
 
     def set_background_wait(
         self,
@@ -4527,6 +4721,7 @@ class DB:
         command: str | None = None,
         task_ids: list[str] | tuple[str, ...] = (),
         task_types: list[str] | tuple[str, ...] = (),
+        output_path: str | None = None,
         pid: int | None = None,
         job_id: str | None = None,
         now: float | None = None,
@@ -4536,26 +4731,26 @@ class DB:
         ids_json = json.dumps([str(x) for x in task_ids])
         types_json = json.dumps([str(x) for x in task_types])
         with self.tx() as c:
-            existing = c.execute("SELECT * FROM agent_waits WHERE agent_id=? AND kind='background'",
-                                 (agent_id,)).fetchone()
-            if existing is not None:
+            existing = c.execute("SELECT * FROM agent_waits WHERE agent_id=?", (agent_id,)).fetchone()
+            if existing is not None and existing["kind"] == "background":
+                out_path = output_path if output_path is not None else existing["output_path"]
                 use_pid = pid if pid is not None else existing["pid"]
                 use_job = job_id if job_id is not None else existing["job_id"]
                 c.execute(
                     "UPDATE agent_waits SET description=?, command=?, task_ids=?, task_types=?, "
-                    "pid=?, job_id=? WHERE agent_id=? AND kind='background'",
+                    "output_path=?, pid=?, job_id=? WHERE agent_id=?",
                     (desc, command if command is not None else existing["command"],
-                     ids_json, types_json, use_pid, use_job, agent_id),
+                     ids_json, types_json, out_path, use_pid, use_job, agent_id),
                 )
             else:
                 c.execute(
                     "INSERT OR REPLACE INTO agent_waits "
-                    "(agent_id, kind, description, command, task_ids, task_types, pid, since, job_id) "
-                    "VALUES (?, 'background', ?, ?, ?, ?, ?, ?, ?)",
-                    (agent_id, desc, command, ids_json, types_json, pid, now, job_id),
+                    "(agent_id, kind, description, command, task_ids, task_types, output_path, pid, "
+                    "since, last_progress_at, last_output_at, job_id) "
+                    "VALUES (?, 'background', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (agent_id, desc, command, ids_json, types_json, output_path, pid, now, now, now, job_id),
                 )
-            row = c.execute("SELECT * FROM agent_waits WHERE agent_id=? AND kind='background'",
-                            (agent_id,)).fetchone()
+            row = c.execute("SELECT * FROM agent_waits WHERE agent_id=?", (agent_id,)).fetchone()
         return self._row_to_agent_wait(row)
 
     def set_declared_wait(
@@ -4586,21 +4781,44 @@ class DB:
             parts.append(f"until {deadline}")
         desc = clean_note or ", ".join(parts) or "outside job"
         ext_json = raw_json or json.dumps({"pid": pid, "until": until, "path": path or None, "note": clean_note})
+        mark_json = json.dumps({
+            "description": desc,
+            "command": clean_note or None,
+            "pid": pid,
+            "until": until,
+            "path": path or None,
+            "since": now,
+            "alerted_at": None,
+            "job_id": job_id,
+        })
         with self.tx() as c:
             ap = c.execute("SELECT external_wait FROM autopilot WHERE root_id=?", (agent_id,)).fetchone()
-            existing = c.execute("SELECT 1 FROM agent_waits WHERE agent_id=? AND kind='declared'",
-                                 (agent_id,)).fetchone()
-            if (ap is not None and ap["external_wait"] is not None) or existing is not None:
+            existing = c.execute("SELECT kind FROM agent_waits WHERE agent_id=?", (agent_id,)).fetchone()
+            existing_mark = c.execute(
+                "SELECT 1 FROM agent_marks WHERE agent_id=? AND kind=?",
+                (agent_id, DECLARED_WAIT_MARK),
+            ).fetchone()
+            if (
+                (ap is not None and ap["external_wait"] is not None)
+                or (existing is not None and existing["kind"] == "declared")
+                or existing_mark is not None
+            ):
                 return False
             if ap is not None:
                 c.execute("UPDATE autopilot SET external_wait=? WHERE root_id=? AND external_wait IS NULL",
                           (ext_json, agent_id))
             c.execute(
-                "INSERT OR REPLACE INTO agent_waits "
-                "(agent_id, kind, description, command, pid, until_ts, path, since, job_id) "
-                "VALUES (?, 'declared', ?, ?, ?, ?, ?, ?, ?)",
-                (agent_id, desc, clean_note or None, pid, until, path or None, now, job_id),
+                "INSERT OR REPLACE INTO agent_marks (agent_id, kind, value) VALUES (?, ?, ?)",
+                (agent_id, DECLARED_WAIT_MARK, mark_json),
             )
+            if existing is None:
+                c.execute(
+                    "INSERT INTO agent_waits "
+                    "(agent_id, kind, description, command, pid, until_ts, path, since, "
+                    "last_progress_at, last_output_at, job_id) "
+                    "VALUES (?, 'declared', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (agent_id, desc, clean_note or None, pid, until, path or None, now, now, now, job_id),
+                )
             return True
 
     def mark_wait_alerted(self, wait: AgentWait, now: float | None = None) -> bool:
@@ -4611,6 +4829,26 @@ class DB:
                 (now, wait.agent_id, wait.kind, wait.since),
             ).rowcount == 1
 
+    def _restore_declared_wait_tx(self, c: sqlite3.Connection, agent_id: str) -> None:
+        if c.execute("SELECT 1 FROM agent_waits WHERE agent_id=?", (agent_id,)).fetchone() is not None:
+            return
+        declared = self._declared_wait_fallback(c, agent_id)
+        if declared is None:
+            return
+        c.execute(
+            "INSERT INTO agent_waits "
+            "(agent_id, kind, description, command, pid, until_ts, path, since, "
+            "last_progress_at, last_output_at, alerted_at, job_id) "
+            "VALUES (?, 'declared', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                agent_id, declared.description, declared.command, declared.pid,
+                declared.until, declared.path, declared.since,
+                declared.last_progress_at or declared.since,
+                declared.last_output_at or declared.since,
+                declared.alerted_at, declared.job_id,
+            ),
+        )
+
     def clear_agent_wait(
         self,
         agent_id: str,
@@ -4620,20 +4858,36 @@ class DB:
     ) -> AgentWait | None:
         now = time.time() if now is None else now
         with self.tx() as c:
-            rows = c.execute(
-                "SELECT * FROM agent_waits WHERE agent_id=? AND (? IS NULL OR kind=?) ORDER BY kind",
+            row = c.execute(
+                "SELECT * FROM agent_waits WHERE agent_id=? AND (? IS NULL OR kind=?)",
                 (agent_id, kind, kind),
-            ).fetchall()
-            if not rows:
-                return None
-            c.execute("DELETE FROM agent_waits WHERE agent_id=? AND (? IS NULL OR kind=?)",
-                      (agent_id, kind, kind))
+            ).fetchone()
+            mark_wait = None
             if kind in (None, "declared"):
+                mark_row = c.execute(
+                    "SELECT value FROM agent_marks WHERE agent_id=? AND kind=?",
+                    (agent_id, DECLARED_WAIT_MARK),
+                ).fetchone()
+                if mark_row is not None:
+                    mark_wait = self._mark_to_declared_wait(agent_id, mark_row["value"])
+            if row is None and mark_wait is None:
+                return None
+            cleared: list[AgentWait] = []
+            if row is not None:
+                w = self._row_to_agent_wait(row)
+                cleared.append(w)
+                c.execute("DELETE FROM agent_waits WHERE agent_id=?", (agent_id,))
+            if mark_wait is not None and (row is None or row["kind"] != "declared"):
+                cleared.append(mark_wait)
+            if kind in (None, "declared") or (row is not None and row["kind"] == "declared"):
+                c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?", (agent_id, DECLARED_WAIT_MARK))
                 c.execute("UPDATE autopilot SET external_wait=NULL WHERE root_id=?", (agent_id,))
+            elif kind == "background":
+                self._restore_declared_wait_tx(c, agent_id)
             if record_spell:
-                for row in rows:
-                    self._record_wait_spell_tx(c, agent_id, now - row["since"], now)
-            return self._row_to_agent_wait(rows[0])
+                for w in cleared:
+                    self._record_wait_spell_tx(c, agent_id, now - w.since, now)
+            return cleared[0]
 
     def finish_agent_wait(self, agent_id: str, since: float, now: float, message: str) -> bool:
         """Atomically finish a declared wait on ``agent_id`` and enqueue its wake-up."""
@@ -4642,16 +4896,23 @@ class DB:
                 "SELECT * FROM agent_waits WHERE agent_id=? AND kind='declared' AND since=?",
                 (agent_id, since),
             ).fetchone()
-            if row is None:
+            mark_row = c.execute(
+                "SELECT value FROM agent_marks WHERE agent_id=? AND kind=?",
+                (agent_id, DECLARED_WAIT_MARK),
+            ).fetchone()
+            mark_wait = self._mark_to_declared_wait(agent_id, mark_row["value"]) if mark_row is not None else None
+            if row is None and (mark_wait is None or mark_wait.since != since):
                 return False
-            c.execute("DELETE FROM agent_waits WHERE agent_id=? AND kind='declared' AND since=?",
-                      (agent_id, since))
+            if row is not None:
+                c.execute("DELETE FROM agent_waits WHERE agent_id=? AND kind='declared' AND since=?",
+                          (agent_id, since))
+            c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?", (agent_id, DECLARED_WAIT_MARK))
             c.execute(
                 "UPDATE autopilot SET external_wait=NULL, nudges=0, nudged_at=progress, nudged_time=? "
                 "WHERE root_id=?",
                 (now, agent_id),
             )
-            dur = max(0.0, now - float(row["since"]))
+            dur = max(0.0, now - float(since))
             self._record_wait_spell_tx(c, agent_id, dur, now)
             c.execute(
                 "UPDATE agents SET status='idle', status_since=? WHERE id=? AND status='waiting' "
