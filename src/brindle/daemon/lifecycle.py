@@ -253,8 +253,9 @@ def _agents_running() -> bool:
         panes = tmux.list_panes()
         db = DB()
         try:
-            return any(agents.is_alive(a, panes) for a in db.list_agents()
-                       if a.status not in ("done", "paused"))
+            return (any(job.source == "owned" for job in db.list_active_jobs())
+                    or any(agents.is_alive(a, panes) for a in db.list_agents()
+                           if a.status not in ("done", "paused")))
         finally:
             db.conn.close()
     except Exception:
@@ -1111,6 +1112,7 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
     sessions it ran are paused on its way out (``serve``)."""
     from brindle.daemon import health
     from brindle.daemon.session_review import ReadinessWatch
+    from brindle.jobs import JOB_MONITOR_INTERVAL
     from brindle.provider_updates import DAY as PROVIDER_POLICY_EVERY
     from brindle.upgrade import InstallWatch
 
@@ -1120,6 +1122,10 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
     hook_due = clock() + CODEX_HOOK_EVERY
     shared_due = clock()
     cull_due = clock() + CULL_EVERY
+    jobs_started = clock()
+    jobs_due = jobs_started + JOB_MONITOR_INTERVAL
+    # Persist epoch timestamps for restart while using elapsed time within this watch.
+    wall_origin = time.time() - jobs_started
     switch_due = clock() + PROVIDER_SWITCH_EVERY
     update_policy_due = clock()
     sharing: asyncio.Task | None = None     # on its own task: a slow Library never holds up these checks
@@ -1146,6 +1152,10 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
         if clock() >= cull_due:
             cull_due = clock() + CULL_EVERY
             await asyncio.to_thread(_cull_sweep)
+        if clock() >= jobs_due:
+            observed = clock()
+            jobs_due = observed + JOB_MONITOR_INTERVAL
+            await asyncio.to_thread(_jobs_sweep, wall_origin + observed)
         if clock() >= switch_due:
             switch_due = clock() + PROVIDER_SWITCH_EVERY
             await asyncio.to_thread(_provider_switch_sweep)
@@ -1169,6 +1179,67 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
               and time.monotonic() - activity.last >= IDLE_SECONDS
               and not await asyncio.to_thread(_agents_running)):
             server.should_exit = True
+
+
+def _jobs_sweep(now: float) -> None:
+    """Check owned jobs and hand committed wakes to the normal inbox delivery."""
+    from brindle import agents, identity_lock, jobs, jobs_executor, tmux, wake
+    from brindle.db import DB
+
+    try:
+        db = DB()
+        try:
+            jobs_executor.reconcile_completed_wrappers(db, now=now)
+            for incident in jobs.monitor_active_jobs(db, now=now):
+                if (incident.is_resolved or incident.rung == jobs.IncidentRung.PERSON
+                        or incident.rung_state != "delivered" or incident.recipient_id is None):
+                    continue
+                agent = db.get_agent(incident.recipient_id)
+                if agent is None or agent.headless or not agents.is_alive(agent):
+                    continue
+                try:
+                    identity_lock.ensure(agent)
+                    if wake.pokeable(agent):
+                        wake.poke(agent)
+                    elif not wake.enabled(agent):
+                        agents.flush(db, agent.id)
+                except (agents.AgentError, tmux.TmuxError):
+                    log.debug("brindle: job wake remains queued for %s", agent.id, exc_info=True)
+        finally:
+            db.conn.close()
+    except Exception:  # noqa: BLE001 - a sweep must never stop the watch
+        log.debug("brindle: couldn't run the jobs sweep", exc_info=True)
+
+
+def _recover_jobs() -> None:
+    from brindle import jobs
+    from brindle.db import DB
+
+    try:
+        db = DB()
+        try:
+            jobs.recover_jobs_on_startup(db)
+        finally:
+            db.conn.close()
+    except Exception:
+        log.warning("brindle: couldn't reconcile jobs on startup", exc_info=True)
+
+
+async def _recover_after_start(
+    activity: Activity, recovery: Recovery, *, idle_exit: bool,
+) -> asyncio.Task | None:
+    await asyncio.to_thread(_recover_jobs)
+    if not idle_exit:
+        return None
+
+    async def resume() -> None:
+        try:
+            await asyncio.to_thread(resume_after_start, recovery)
+        finally:
+            activity.state.recovered_at = time.time()
+            activity.state.resuming = False
+
+    return asyncio.create_task(resume())
 
 
 def _cull_sweep() -> None:
@@ -1439,20 +1510,12 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
     upgrade.on_stale_launch = lambda: setattr(server, "should_exit", True)
 
     async def run() -> None:
-        async def resume() -> None:
-            try:
-                await asyncio.to_thread(resume_after_start, recovery)
-            finally:
-                activity.state.recovered_at = time.time()
-                activity.state.resuming = False
-
+        resumer = await _recover_after_start(activity, recovery, idle_exit=idle_exit)
         watcher = asyncio.create_task(_watch(server, activity, idle_exit, parent=parent))
         resizer = asyncio.create_task(asyncio.to_thread(_reset_window_sizes))
         sweeper = asyncio.create_task(asyncio.to_thread(_upgrade_sweep))
         hook = asyncio.create_task(asyncio.to_thread(_keep_codex_hook))   # an update may have changed it
         retheme = asyncio.create_task(asyncio.to_thread(_retheme_sessions))   # so may the theme
-        # The app's daemon brings back what the last one paused on its way out.
-        resumer = asyncio.create_task(resume()) if idle_exit else None
         live = start_live_docs(activity.state)
         try:
             await server.serve(sockets=socks)
@@ -1462,7 +1525,7 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
             sweeper.cancel()
             hook.cancel()
             retheme.cancel()
-            if resumer:
+            if resumer is not None:
                 resumer.cancel()
             await stop_live_docs(live)
 

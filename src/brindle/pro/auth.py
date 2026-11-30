@@ -60,7 +60,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Protocol
 
-from brindle import airgap, keystore, spawn
+from brindle import airgap, keystore, library_timing, spawn
 from brindle.pro import license, loopback
 
 log = logging.getLogger(__name__)
@@ -483,7 +483,16 @@ class Client:
         hdrs = dict(headers or {})
         if token:
             hdrs["Authorization"] = f"Bearer {token}"
-        return self.transport.request(method, url, form, hdrs)
+        label = library_timing.pro_label(path)
+        if label is None:
+            return self.transport.request(method, url, form, hdrs)
+        began = library_timing.start()
+        status = 0
+        try:
+            status, reply = self.transport.request(method, url, form, hdrs)
+            return status, reply
+        finally:
+            library_timing.finish("pro", label, began, status)
 
     def post(self, path: str, form: dict, token: str | None = None) -> tuple[int, dict]:
         return self.call("POST", path, form, token)

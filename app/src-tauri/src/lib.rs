@@ -213,6 +213,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         open_local_path,
         daemon::daemon_connect,
         startup::app_startup_step,
+        startup::app_library_timing,
         daemon::daemon_start_step,
         daemon::daemon_request,
         daemon::daemon_stream_open,

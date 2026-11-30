@@ -667,36 +667,29 @@ def _stall_indicator(db: DB, a: Agent) -> str:
     back to pane activity when no transcript is available: spinner redraws
     must not hide a stalled turn. No signal means no claim about progress.
     """
-    from brindle import identity_lock, tmux, usage
+    from brindle import identity_lock
 
-    if (a.status not in ("processing", "starting", "unknown")
-            or a.result is not None or a.dismissed_at is not None):
+    if a.result is not None or a.dismissed_at is not None:
         return ""
     if identity_lock.locked_by(a.id):
         return ""
-    last = None
-    try:
-        paths = usage.agent_transcripts(db, a)
-    except OSError:
-        paths = []  # discovery can race with a session being removed
-    for path in paths:
-        try:
-            modified = path.stat().st_mtime
-        except OSError:
-            continue  # a transcript may disappear during cleanup
-        last = max(last or modified, modified)
-    if last is None and a.tmux_window and not a.headless:
-        try:
-            last = tmux.window_activity(a.tmux_window, server=agents.server_of(a))
-        except tmux.TmuxError:
-            pass  # an unavailable server is not evidence of a stalled worker
+    now = time.time()
+    state = agents.agent_state(db, a, now=now, read_pane=True)
+    if state == "waiting":
+        alert = agents.check_wait_ceiling(db, a, now=now)
+        return f" {alert}" if alert else ""
+    if state != "stuck" or a.status not in ("processing", "starting", "unknown"):
+        return ""
+    last = agents.last_turn_activity(db, a, read_pane=True)
     if last is None:
         return ""
-    # A resumed turn gets its own grace period even before its first output.
-    last = max(last, a.status_since or a.created_at)
-    quiet = time.time() - last
+    quiet = now - last
     if quiet < STALL_AFTER_SECONDS:
         return ""
+    try:
+        db.record_stall_alert(a.id, now=now, activity=last)
+    except Exception:  # noqa: BLE001
+        pass
     return f" no progress for {int(quiet // 60)} min"
 
 
@@ -1622,9 +1615,14 @@ def list_agents(repo: str | None = None) -> str:
                     usage_str = f" tokens={usage_mod.short_summary(u)}" if u and u.total else ""
                 except Exception:
                     pass
+                wait_str = ""
+                if agents.agent_state(db, a) == "waiting":
+                    w = db.get_agent_wait(a.id)
+                    if w is not None:
+                        wait_str = f" {autopilot.agent_wait_display(w, now=time.time())}"
                 lines.append(
                     f"{a.id}{me} {a.profile}/{a.provider} {a.status} mode={a.mode}{parent} "
-                    f"ws={ws.id} branch={ws.branch}{usage_str}{last_activity(a)}{_stall_indicator(db, a)}"
+                    f"ws={ws.id} branch={ws.branch}{usage_str}{last_activity(a)}{wait_str}{_stall_indicator(db, a)}"
                     + (f" review={state}" if piped is not None and a.id == piped.id else "")
                 )
         return "\n".join(lines) or "No agents."
@@ -2395,6 +2393,15 @@ def wait_on(pid: int | None = None, until: float | None = None, note: str = "",
     sends one completion nudge including note. A repeated call keeps the
     existing wait. Keep doing independent work meanwhile."""
     db = DB()
+    caller, caller_ws = _caller(db)
+    if caller is not None and caller.mode != "interactive" and agents.waiting_state_enabled(db, caller):
+        if path:
+            path = str((Path(caller_ws.path) / Path(path).expanduser()).resolve())
+        try:
+            autopilot.wait_on(db, caller.id, pid, until, note, path)
+        except autopilot.AutopilotError as e:
+            return str(e)
+        return autopilot.wait_summary(db.get_agent_wait(caller.id, kind="declared")) or "No outside wait."
     found = _session(db)
     if isinstance(found, str):
         return found
@@ -2449,6 +2456,208 @@ def transfer_to_repo(target_path: str, branch: str | None = None) -> str:
     return (f"Moved {t.commits} commit(s) onto branch {t.workspace.branch} in {t.workspace.repo_root} "
             f"(workspace {t.workspace.id}, at {t.workspace.path}). The user can open it with "
             f"`brindle` in that repo, then review with `brindle diff {t.workspace.name}`.")
+
+
+def _daemon_job_call(
+    method: str,
+    path: str,
+    *,
+    body: dict[str, Any] | None = None,
+    query: str = "",
+) -> tuple[int, dict[str, Any]] | None:
+    """Invoke a daemon job route over the Unix socket; None when the daemon cannot be reached."""
+    import http.client
+
+    from brindle.daemon import holds, lifecycle
+
+    conn = holds._UnixConnection(str(lifecycle.socket_path()), holds.CALL_SECONDS)
+    try:
+        target = f"{path}?{query}" if query else path
+        payload = json.dumps(body) if body is not None else None
+        headers = {"Content-Type": "application/json"} if body is not None else {}
+        conn.request(method, target, payload, headers)
+        resp = conn.getresponse()
+        raw = resp.read() or b"{}"
+        parsed = json.loads(raw)
+        return (resp.status, parsed) if isinstance(parsed, dict) else None
+    except (OSError, ValueError, http.client.HTTPException):
+        return None
+    finally:
+        conn.close()
+
+
+def _settle_job_receipt_via_daemon(
+    job_id: str,
+    owner_id: str | None,
+    written: bool,
+    reason: str = "cancelled_before_ack",
+) -> dict[str, Any] | None:
+    from brindle.daemon import routes_jobs
+
+    payload: dict[str, Any] = {"written": bool(written), "reason": reason}
+    if owner_id:
+        payload["owner_agent_id"] = owner_id
+    got = _daemon_job_call(
+        "POST",
+        f"{routes_jobs.PREFIX}/{job_id}/receipt",
+        body=payload,
+    )
+    return got[1] if got is not None else None
+
+
+@mcp.tool()
+async def run_job(
+    argv: list[str],
+    request_key: str,
+    cwd: str | None = None,
+    expected_duration: float | None = None,
+    progress_window: float | None = None,
+) -> str:
+    """Reserve and launch a daemon-owned background job for a single command.
+    Creates a pending receipt and releases the launch only after the MCP
+    transport confirms the receipt was written. Repeating the same request_key
+    and payload returns the existing receipt without launching a duplicate."""
+    from brindle.daemon import routes_jobs
+
+    owner_id = (os.environ.get("BRINDLE_AGENT_ID") or "").strip() or None
+
+    aborted = threading.Event()
+    abort_lock = threading.Lock()
+    abort_settled = False
+
+    def _abandon_once(res_job_id: str, res_needs_settlement: bool) -> None:
+        nonlocal abort_settled
+        if not res_needs_settlement:
+            return
+        with abort_lock:
+            if abort_settled:
+                return
+            abort_settled = True
+        _settle_job_receipt_via_daemon(res_job_id, owner_id, False)
+
+    def prepare() -> tuple[str, dict[str, Any], bool]:
+        payload: dict[str, Any] = {
+            "argv": argv,
+            "request_key": request_key,
+            "cwd": cwd,
+            "expected_duration": expected_duration,
+            "progress_window": progress_window,
+        }
+        if owner_id:
+            payload["owner_agent_id"] = owner_id
+        got = _daemon_job_call(
+            "POST",
+            f"{routes_jobs.PREFIX}/reserve",
+            body=payload,
+        )
+        if got is None:
+            raise ToolError("brindle's daemon is not running or could not be reached.")
+        status, data = got
+        if status != 200:
+            err = (data.get("error") or {}).get("message") if isinstance(data.get("error"), dict) else None
+            raise ToolError(err or f"Job reservation refused (HTTP {status}).")
+        res_job_id = str(data["job_id"])
+        res_receipt = data.get("receipt") if isinstance(data.get("receipt"), dict) else {"job_id": res_job_id}
+        res_needs_settlement = bool(data.get("needs_settlement", data.get("created")))
+        if aborted.is_set():
+            _abandon_once(res_job_id, res_needs_settlement)
+        return res_job_id, res_receipt, res_needs_settlement
+
+    def _on_work_done(fut: asyncio.Future) -> None:
+        if not aborted.is_set() or fut.cancelled() or fut.exception() is not None:
+            return
+        res_job_id, _, res_needs_settlement = fut.result()
+        mcp_stdio.spawn_settlement(
+            _abandon_once,
+            res_job_id,
+            res_needs_settlement,
+            name="brindle-job-abort-settle",
+        )
+
+    work = asyncio.ensure_future(asyncio.to_thread(prepare))
+    work.add_done_callback(_on_work_done)
+    try:
+        job_id, receipt, needs_settlement = await asyncio.shield(work)
+    except BaseException:
+        aborted.set()
+        if work.done() and not work.cancelled() and work.exception() is None:
+            res_job_id, _, res_needs_settlement = work.result()
+            mcp_stdio.spawn_settlement(
+                _abandon_once,
+                res_job_id,
+                res_needs_settlement,
+                name="brindle-job-abort-settle",
+            )
+        raise
+
+    if needs_settlement:
+        def settle(written: bool) -> None:
+            mcp_stdio.spawn_settlement(
+                _settle_job_receipt_via_daemon,
+                job_id,
+                owner_id,
+                written,
+                name="brindle-job-settle",
+            )
+
+        request_id = _reply_to.get()
+        if request_id is None or not mcp_stdio.after_reply(request_id, settle):
+            await asyncio.to_thread(_abandon_once, job_id, True)
+            raise ToolError("run_job requires an active MCP transport that can confirm receipt delivery.")
+
+    return json.dumps(receipt, sort_keys=True)
+
+
+@mcp.tool()
+async def job_status(job_id: str, tail_lines: int = 40, max_bytes: int = 8192) -> str:
+    """Return structured status and a bounded plain-text output tail for a job."""
+    from urllib.parse import urlencode
+
+    from brindle.daemon import routes_jobs
+
+    caller_id = (os.environ.get("BRINDLE_AGENT_ID") or "").strip() or None
+
+    def fetch() -> str:
+        params: dict[str, Any] = {
+            "tail_lines": int(tail_lines),
+            "max_bytes": int(max_bytes),
+        }
+        if caller_id:
+            params["caller_agent_id"] = caller_id
+        got = _daemon_job_call(
+            "GET",
+            f"{routes_jobs.PREFIX}/{job_id}",
+            query=urlencode(params),
+        )
+        if got is None:
+            raise ToolError("brindle's daemon is not running or could not be reached.")
+        status, data = got
+        if status != 200:
+            err = (data.get("error") or {}).get("message") if isinstance(data.get("error"), dict) else None
+            raise ToolError(err or f"Job status refused (HTTP {status}).")
+        return json.dumps(data, sort_keys=True)
+
+    return await asyncio.to_thread(fetch)
+
+
+@mcp.tool()
+async def kill_job(job_id: str) -> str:
+    """Stop your job or a job owned by a worker you supervise. Returns the daemon's job state."""
+    from urllib.parse import quote
+
+    from brindle.daemon import routes_jobs
+
+    got = await asyncio.to_thread(
+        _daemon_job_call, "POST", f"{routes_jobs.PREFIX}/{quote(job_id, safe='')}/kill",
+    )
+    if got is None:
+        raise ToolError("brindle's daemon is not running or could not be reached.")
+    status, data = got
+    if status not in (200, 202):
+        error = data.get("error")
+        message = error.get("message") if isinstance(error, dict) else None
+        raise ToolError(message or f"Job kill refused (HTTP {status}).")
+    return json.dumps(data, sort_keys=True)
 
 
 def start_azure_refresher():

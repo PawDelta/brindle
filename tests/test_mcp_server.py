@@ -101,3 +101,27 @@ def test_a_tools_changed_watch_that_fails_never_stops_the_server(monkeypatch, tr
             await mcp_server._serve(conn, wait=wait)
 
     anyio.run(scenario)
+
+
+def test_worker_wait_on_and_list_agents_display(db, tmp_path, monkeypatch):
+    import time
+    from brindle.db import Agent, Workspace
+
+    now = [time.time()]
+    monkeypatch.setattr(mcp_server.time, "time", lambda: now[0])
+    ws = Workspace("ws", str(tmp_path), "work", "main", "main", None, str(tmp_path), None, "", now[0])
+    db.add_workspace(ws)
+    boss = Agent("boss", ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, now[0])
+    worker = Agent("w1", ws.id, "developer", "claude", "boss", "assign", "processing", "", None, now[0])
+    db.add_agent(boss)
+    db.add_agent(worker)
+
+    monkeypatch.setenv("BRINDLE_AGENT_ID", "w1")
+    out = mcp_server.wait_on(path="build.done", note="artifact build")
+    assert "waiting on artifact build" in out and "build.done" in out
+    w = db.get_agent_wait("w1")
+    assert w is not None and w.kind == "declared" and w.path == str((tmp_path / "build.done").resolve())
+    now[0] += 7 * 60
+    listing = mcp_server.list_agents()
+    assert "w1 (you) developer/claude waiting" in listing
+    assert "waiting on artifact build (7 min)" in listing

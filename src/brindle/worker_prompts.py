@@ -445,7 +445,13 @@ def route(db: DB, agent: Agent, screen: str | None = None, prompt: Prompt | None
         prompt = current(db, agent, screen)
     if prompt is None or db.get_workspace(agent.workspace_id) is None:
         return None
-    if prompt.kind == "permission" and (db.permission_requests_of(agent.id) or agent.provider == "opencode"):
+    fresh_agent = db.get_agent(agent.id)
+    if (fresh_agent is None or fresh_agent.status != "waiting"
+            or _since(fresh_agent) != _since(agent) or fresh_agent.tmux_window != agent.tmux_window):
+        return None
+    if prompt.kind == "permission" and (agent.provider == "opencode" or any(
+            row["channel"] != "answered" and row["answer"] is None
+            for row in db.permission_requests_of(agent.id))):
         # Its hook recorded the request and routed it (agents.permission_request_decision), or,
         # for OpenCode, brindle's plugin hands every ask of OpenCode's to opencode.permission_ask.
         return "hook"
@@ -681,7 +687,9 @@ def press(db: DB, agent: Agent, prompt: Prompt, choice: str, reason: str = "", b
             return False
         mark = _mark(db, fresh) or {"key": prompt.key, "since": _since(fresh), "kind": prompt.kind}
         _set(db, fresh, {**mark, "stage": "answered", "choice": CHOICES[choice], "by": by})
-        db.set_status(fresh.id, "processing", only_if="waiting")
+        # Pane approval exposes no occurrence ID. The next capture may show
+        # an identical new menu, even when the command produced no output.
+        db.finish_pane_permission(fresh.id)
     if CHOICES[choice] == "deny":
         why = f": {reason}" if reason else ""
         body = (f"[brindle] {_one_line(prompt.target) or 'That request'} was denied {BY.get(by, by)}{why}. "

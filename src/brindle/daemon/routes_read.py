@@ -1381,7 +1381,8 @@ def analysis_doc_results(db: DB, request: Request) -> Any:
 @_json
 def analysis_doc(db: DB, request: Request) -> Any:
     """One doc: its files, what the server read from it and how often briefs used it,
-    and ``tasks`` when it is a plan on this machine (plans.doc_tasks: its split, in board state)."""
+    and ``tasks`` when it is a plan on this machine (plans.doc_tasks: its split, in board state).
+    The reader uses the last known folder for kept docs."""
     from urllib.parse import quote
 
     from brindle import plans

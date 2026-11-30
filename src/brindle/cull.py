@@ -657,6 +657,13 @@ def note_stuck(db: DB, now: float, panes: dict[str, bool]) -> list[str]:
             screen = tmux.capture(a.tmux_window, lines=40, server=agents.server_of(a))
         except tmux.TmuxError:
             screen = ""
+        fresh = db.get_agent(a.id)
+        if (fresh is None or fresh.status != "waiting" or fresh.status_since != a.status_since
+                or fresh.tmux_window != a.tmux_window):
+            continue
+        a = fresh
+        if agents.agent_state(db, a, now=now, screen=screen) == "waiting":
+            continue
         if prompt_answer.decline_teach_auto_mode(db, a, screen):
             continue
         # Whatever it waits on is the rules', then its supervisor's, and only
@@ -839,6 +846,7 @@ def note_idle_unreported(db: DB, now: float, panes: dict[str, bool]) -> list[str
         if (a.mode not in agents.FORWARDING_MODES or not a.parent_id
                 or (a.result is not None and fix_round is None)
                 or a.dismissed_at is not None or a.status != "idle"
+                or agents.agent_state(db, a, now=now) == "waiting"
                 or not agents.runs_process(a) or not agents.same_server(a, panes)
                 or not agents.is_alive(a, panes) or not agents.owns_pane(db, a, owners)):
             continue
@@ -1223,7 +1231,8 @@ def note_long_commands(db: DB, now: float, panes: dict[str, bool]) -> list[str]:
         if (a.mode not in agents.REPORTING_MODES or not a.parent_id or a.dismissed_at is not None
                 or a.status not in ("processing", "waiting") or not agents.runs_process(a)
                 or not agents.same_server(a, panes)
-                or not agents.is_alive(a, panes) or not agents.owns_pane(db, a, owners)):
+                or not agents.is_alive(a, panes) or not agents.owns_pane(db, a, owners)
+                or agents.agent_state(db, a, now=now) == "waiting"):
             continue
         # 'waiting' also lingers after a prompt was answered in the terminal,
         # until the command finishes; only a held request is a real wait.
@@ -1286,7 +1295,8 @@ def note_silent(db: DB, now: float, panes: dict[str, bool]) -> list[str]:
                 or a.dismissed_at is not None
                 or a.status not in ("unknown", "starting", "processing")
                 or not agents.runs_process(a) or not agents.same_server(a, panes)
-                or not agents.is_alive(a, panes) or not agents.owns_pane(db, a, owners)):
+                or not agents.is_alive(a, panes) or not agents.owns_pane(db, a, owners)
+                or agents.agent_state(db, a, now=now) == "waiting"):
             continue
         activity = tmux.window_activity(a.tmux_window, server=agents.server_of(a))
         if a.status == "processing" and (activity is None or a.headless):

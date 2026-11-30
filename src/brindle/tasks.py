@@ -1549,7 +1549,7 @@ def load_counts(db: DB) -> tuple[int, int]:
 
     every = db.list_agents()
     workers = sum(a.mode in ("handoff", "handoff_detached", "assign")
-                  and a.status in ("starting", "processing") and agents.runs_process(a) for a in every)
+                  and agents.counts_as_load(db, a) for a in every)
     checks = sum(gates.marked("checks-running", ws_id) for ws_id in {a.workspace_id for a in every})
     return workers, checks
 

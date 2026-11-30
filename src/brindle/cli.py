@@ -1283,7 +1283,8 @@ def list_cmd(
         typer.echo(f"  [{ws.branch}]{info}")
         for a in e["agents"]:
             tokens = f"  {a['tokens']}" if a.get("tokens") else ""
-            typer.echo(f"    {a['id']}  {a['profile']:<12} {a['provider']:<7} {a['status']:<11} {a['mode']}{tokens}")
+            wait_str = f"  {a['waiting_on']}" if a.get("waiting_on") else ""
+            typer.echo(f"    {a['id']}  {a['profile']:<12} {a['provider']:<7} {a['status']:<11} {a['mode']}{tokens}{wait_str}")
 
 
 @app.command()
@@ -1295,6 +1296,9 @@ def history(
     all_repos: bool = typer.Option(False, "--all", help="Every repo, not just this one."),
     share: bool = typer.Option(False, "--share", help="Summarize this repo's session in a few lines to paste into Slack or a post."),
     session: Optional[str] = typer.Option(None, "--session", help="With --share: this session (an id from `brindle sessions`) instead of the current one."),
+    stats: bool = typer.Option(False, "--stats", help="Show per-agent waiting, reminder, ceiling, hang and stall metrics."),
+    days: Optional[float] = typer.Option(None, "--days", help="With --stats: window in days (e.g. 7)."),
+    baseline_days: Optional[float] = typer.Option(None, "--baseline-days", help="With --stats and --days: prior baseline window in days (e.g. 14)."),
 ) -> None:
     """Durable history of worker results, reviews, merges and milestone checks."""
     db = DB()
@@ -1308,6 +1312,9 @@ def history(
             repo_root = git.main_repo_root(os.getcwd())
         except git.GitError:
             typer.echo("not in a git repo: showing all repos")
+    if stats:
+        typer.echo(history_mod.wait_stats_summary(db, repo_root, days=days, baseline_days=baseline_days))
+        return
     rows = db.list_history(repo_root, kind, limit)
     if not rows:
         typer.echo("no history")
@@ -2835,16 +2842,43 @@ def setup(
     raise typer.Exit(0 if res.ok else 1)
 
 
+@app.command("stats")
+def stats_cmd(
+    all_repos: bool = typer.Option(False, "--all", help="Every repo, not just this one."),
+    days: Optional[float] = typer.Option(None, "--days", help="Window in days (e.g. 7)."),
+    baseline_days: Optional[float] = typer.Option(14.0, "--baseline-days", help="Prior baseline window in days when --days is given (default 14)."),
+) -> None:
+    """Per-agent waiting, reminder, ceiling and stall metrics."""
+    db = DB()
+    repo_root = None
+    if not all_repos:
+        try:
+            repo_root = git.main_repo_root(os.getcwd())
+        except git.GitError:
+            pass
+    typer.echo(history_mod.wait_stats_summary(
+        db, repo_root, days=days, baseline_days=baseline_days if days is not None else None
+    ))
+
+
 @app.command()
 def status(workspace: Optional[str] = typer.Argument(None)) -> None:
     """Branch status against base: ahead/behind, uncommitted files, unpushed."""
-    ws = _ws(DB(), workspace)
+    from brindle import autopilot
+
+    db = DB()
+    ws = _ws(db, workspace)
     st = _run(git.status, ws.path, ws.base_branch)
     typer.echo(f"{ws.id}  [{st.branch}]  base {st.base or '-'}")
     typer.echo(f"  {st.ahead} ahead, {st.behind} behind")
     typer.echo(f"  unpushed: {'no upstream' if st.unpushed is None else st.unpushed}")
     for f in st.dirty_files:
         typer.echo(f"  M {f}")
+    for a in db.list_agents(ws.id):
+        if agents.agent_state(db, a) == "waiting":
+            w = db.get_agent_wait(a.id)
+            if w is not None:
+                typer.echo(f"  {a.id} ({a.profile}): {autopilot.agent_wait_display(w)}")
 
 
 @app.command()

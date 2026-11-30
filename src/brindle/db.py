@@ -9,13 +9,15 @@ from __future__ import annotations
 
 import functools
 import json
+import os
 import re
+import shlex
 import signal
 import sqlite3
 import time
 import uuid
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from typing import Callable, Iterator
 
 from brindle import bus
@@ -1570,6 +1572,170 @@ CREATE TABLE IF NOT EXISTS plan_share_threads (
 );
 """
 
+_JOBS_SCHEMA = """
+-- Daemon-owned and adopted jobs (brindle.jobs). Avoid persisting raw argv
+-- where it may contain credentials; store command_key and redacted command_display.
+CREATE TABLE IF NOT EXISTS jobs (
+    id TEXT PRIMARY KEY,
+    owner_agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    repo_root TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT 'owned',
+    request_key TEXT NOT NULL,
+    request_digest TEXT NOT NULL DEFAULT '',
+    command_key TEXT NOT NULL,
+    command_display TEXT NOT NULL,
+    parser_kind TEXT NOT NULL DEFAULT 'generic',
+    cwd TEXT NOT NULL,
+    policy_digest TEXT NOT NULL DEFAULT '',
+    receipt_state TEXT NOT NULL DEFAULT 'reserved',
+    reservation_expires_at REAL,
+    receipt_acked_at REAL,
+    wrapper_id TEXT,
+    wrapper_state_path TEXT,
+    pid INTEGER,
+    pgid INTEGER,
+    process_created_at REAL,
+    boot_id TEXT,
+    log_path TEXT,
+    log_inode INTEGER,
+    log_cursor INTEGER NOT NULL DEFAULT 0,
+    log_truncated INTEGER NOT NULL DEFAULT 0,
+    parser_state TEXT,
+    max_progress_gap_seconds REAL,
+    created_at REAL NOT NULL,
+    started_at REAL,
+    last_progress_at REAL,
+    last_output_at REAL,
+    checked_at REAL,
+    expected_duration_seconds REAL NOT NULL DEFAULT 1200.0,
+    progress_window_seconds REAL NOT NULL DEFAULT 90.0,
+    estimate_source TEXT NOT NULL DEFAULT 'default',
+    due_at REAL,
+    lifecycle TEXT NOT NULL DEFAULT 'reserved',
+    health TEXT NOT NULL DEFAULT 'starting',
+    health_reasons TEXT NOT NULL DEFAULT '[]',
+    incident_generation INTEGER NOT NULL DEFAULT 0,
+    stale_recovered INTEGER NOT NULL DEFAULT 0,
+    finished_at REAL,
+    exit_code INTEGER,
+    term_signal INTEGER,
+    failure_reason TEXT,
+    kill_requested_at REAL,
+    kill_requested_by TEXT,
+    kill_claim_id TEXT,
+    wrapper_birth TEXT,
+    UNIQUE (owner_agent_id, request_key)
+);
+CREATE INDEX IF NOT EXISTS idx_jobs_live_due ON jobs (lifecycle, due_at);
+CREATE INDEX IF NOT EXISTS idx_jobs_owner ON jobs (owner_agent_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_jobs_workspace ON jobs (workspace_id, created_at);
+-- Health incidents and owner -> supervisor -> person escalation state for jobs.
+CREATE TABLE IF NOT EXISTS job_incidents (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    generation INTEGER NOT NULL,
+    reasons TEXT NOT NULL,
+    rung TEXT NOT NULL,
+    recipient_id TEXT,
+    rung_state TEXT NOT NULL DEFAULT 'pending',
+    unavailable_reasons TEXT NOT NULL DEFAULT '{}',
+    opened_at REAL NOT NULL,
+    due_at REAL NOT NULL,
+    owner_delivered_at REAL,
+    supervisor_delivered_at REAL,
+    person_delivered_at REAL,
+    delivered_at REAL,
+    acknowledged_at REAL,
+    resolved_at REAL,
+    resolution_reason TEXT,
+    delivery_keys TEXT NOT NULL DEFAULT '{}',
+    owner_delivery_key TEXT,
+    supervisor_delivery_key TEXT,
+    person_delivery_key TEXT,
+    UNIQUE (job_id, generation)
+);
+CREATE INDEX IF NOT EXISTS idx_job_incidents_open_due ON job_incidents (resolved_at, due_at);
+CREATE INDEX IF NOT EXISTS idx_job_incidents_job ON job_incidents (job_id, generation);
+"""
+
+_AGENT_WAITS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS agent_waits (
+    agent_id TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('background', 'declared', 'job')),
+    description TEXT NOT NULL,
+    command TEXT,
+    task_ids TEXT,                   -- JSON list of task ids
+    task_types TEXT,                 -- JSON list of task types
+    output_path TEXT,
+    pid INTEGER,
+    until_ts REAL,
+    path TEXT,
+    since REAL NOT NULL,
+    last_cpu REAL,
+    last_size INTEGER,
+    last_mtime REAL,
+    last_progress_at REAL NOT NULL,
+    last_output_at REAL NOT NULL,
+    exited_at REAL,
+    checked_at REAL,
+    alerted_at REAL,
+    job_id TEXT REFERENCES jobs(id)
+);
+"""
+
+_AGENT_WAITS_TRIGGER_STATEMENTS = (
+    """CREATE TRIGGER IF NOT EXISTS agents_clear_waits_before_delete BEFORE DELETE ON agents
+BEGIN
+    DELETE FROM agent_waits WHERE agent_id = OLD.id;
+END""",
+    """CREATE TRIGGER IF NOT EXISTS workspaces_clear_waits_before_delete BEFORE DELETE ON workspaces
+BEGIN
+    DELETE FROM agent_waits WHERE agent_id IN (SELECT id FROM agents WHERE workspace_id = OLD.id);
+END""",
+)
+
+SCHEMA += _JOBS_SCHEMA + _AGENT_WAITS_SCHEMA + """
+-- Per-agent waiting and reminder metrics (outlives session pruning like history).
+CREATE TABLE IF NOT EXISTS agent_wait_metrics (
+    agent_id TEXT PRIMARY KEY,
+    repo_root TEXT,
+    profile TEXT,
+    reminders_bg_empty INTEGER NOT NULL DEFAULT 0,
+    reminders_bg_nonempty INTEGER NOT NULL DEFAULT 0,
+    wait_spells INTEGER NOT NULL DEFAULT 0,
+    wait_seconds REAL NOT NULL DEFAULT 0.0,
+    ceiling_hits INTEGER NOT NULL DEFAULT 0,
+    stall_alerts INTEGER NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL DEFAULT 0.0,
+    updated_at REAL NOT NULL DEFAULT 0.0
+);
+CREATE TABLE IF NOT EXISTS agent_wait_events (
+    agent_id TEXT NOT NULL REFERENCES agent_wait_metrics(agent_id) ON DELETE CASCADE,
+    recorded_at REAL NOT NULL,
+    metric TEXT NOT NULL,
+    duration REAL NOT NULL DEFAULT 0,
+    stall_activity REAL
+);
+CREATE INDEX IF NOT EXISTS agent_wait_events_at ON agent_wait_events(recorded_at);
+CREATE UNIQUE INDEX IF NOT EXISTS agent_wait_events_stall
+    ON agent_wait_events(agent_id, stall_activity) WHERE stall_activity IS NOT NULL;
+-- Wall-clock duration and progress-gap history of finished background commands
+-- and owned jobs, keyed by (repo_root, norm_command). Owned jobs write a
+-- versioned key prefix ('job:v1:<digest>') into norm_command and populate
+-- max_progress_gap_seconds; legacy background-wait rows leave it NULL.
+CREATE TABLE IF NOT EXISTS background_command_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo_root TEXT NOT NULL,
+    norm_command TEXT NOT NULL,
+    raw_command TEXT NOT NULL,
+    duration_seconds REAL NOT NULL,
+    finished_at REAL NOT NULL,
+    max_progress_gap_seconds REAL
+);
+CREATE INDEX IF NOT EXISTS idx_bg_cmd_runs_lookup ON background_command_runs (repo_root, norm_command);
+"""
+
 
 @dataclass
 class Workspace:
@@ -1658,6 +1824,112 @@ class Autopilot:
     offer_goal_at: float | None = None  # when the current goal began (workers since count toward its offer)
     plan_offer: str | None = None  # the offer to plan first, see brindle.plans.OFFER_* (None: never made)
     summary: str | None = None        # a short goal label for the sidebar
+
+
+WAIT_KINDS = ("background", "declared", "job")
+DECLARED_WAIT_MARK = "declared-wait"
+OWNED_JOB_KEY_VERSION = "v1"
+OWNED_JOB_KEY_PREFIX = f"job:{OWNED_JOB_KEY_VERSION}:"
+
+
+@dataclass
+class AgentWait:
+    agent_id: str
+    kind: str                          # "background" | "declared" | "job"
+    description: str
+    since: float
+    command: str | None = None
+    task_ids: list[str] = field(default_factory=list)
+    task_types: list[str] = field(default_factory=list)
+    output_path: str | None = None
+    pid: int | None = None
+    until: float | None = None
+    path: str | None = None
+    last_cpu: float | None = None
+    last_size: int | None = None
+    last_mtime: float | None = None
+    last_progress_at: float = 0.0
+    last_output_at: float = 0.0
+    exited_at: float | None = None
+    checked_at: float | None = None
+    alerted_at: float | None = None
+    job_id: str | None = None
+
+
+@dataclass
+class AgentWaitMetrics:
+    agent_id: str
+    repo_root: str | None = None
+    profile: str | None = None
+    reminders_bg_empty: int = 0
+    reminders_bg_nonempty: int = 0
+    wait_spells: int = 0
+    wait_seconds: float = 0.0
+    ceiling_hits: int = 0
+    stall_alerts: int = 0
+    created_at: float = 0.0
+    updated_at: float = 0.0
+
+
+@dataclass
+class BackgroundCommandRun:
+    id: int
+    repo_root: str
+    norm_command: str
+    raw_command: str
+    duration_seconds: float
+    finished_at: float
+    max_progress_gap_seconds: float | None = None
+
+
+_SKIP_VALUE_FLAGS = {"-k", "--filter", "-n", "-m", "--maxfail", "-c", "--rootdir", "--basetemp"}
+_PATH_EXTS = (".py", ".ts", ".tsx", ".js", ".jsx", ".rs", ".go", ".sh", ".json", ".toml", ".yaml", ".yml", ".md", ".txt", ".sql")
+
+
+def normalize_background_command(command: str | None) -> str:
+    """Normalize a legacy background command (e.g. ``uv run pytest tests/test_x.py -q``
+    -> ``pytest -q``) by stripping env assignments, runner prefixes, file/path
+    arguments and variable filter flags so past wall-time runs can be compared."""
+    raw = (command or "").strip()
+    if not raw:
+        return ""
+    try:
+        tokens = shlex.split(raw)
+    except ValueError:
+        tokens = raw.split()
+    while tokens and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[0]):
+        tokens.pop(0)
+    if len(tokens) >= 2 and os.path.basename(tokens[0]) in ("uv", "poetry", "pipenv") and tokens[1] == "run":
+        tokens = tokens[2:]
+    if len(tokens) >= 2 and os.path.basename(tokens[0]).startswith("python") and tokens[1] == "-m":
+        tokens = tokens[2:]
+    elif len(tokens) >= 2 and os.path.basename(tokens[0]) == "npx":
+        tokens = tokens[1:]
+    if not tokens:
+        return ""
+    kept = [os.path.basename(tokens[0])]
+    skip_next = False
+    for tok in tokens[1:]:
+        if skip_next:
+            skip_next = False
+            continue
+        if tok in _SKIP_VALUE_FLAGS:
+            skip_next = True
+            continue
+        if any(tok.startswith(f + "=") for f in _SKIP_VALUE_FLAGS):
+            continue
+        base_tok = tok.split("::", 1)[0]
+        if ("/" in tok or "::" in tok or base_tok.endswith(_PATH_EXTS)
+                or base_tok.startswith((".", "tests", "test_", "src"))):
+            continue
+        if tok.startswith("--") and "=" in tok:
+            _, _, val = tok.partition("=")
+            if "/" in val or val.endswith(_PATH_EXTS) or val.isdigit():
+                continue
+        if tok.isdigit():
+            continue
+        kept.append(tok)
+    return " ".join(kept)
 
 
 @dataclass
@@ -1919,6 +2191,9 @@ class Task:
     forced: int | None = None          # 1: a supervisor started it despite the load (brindle.tasks.start_now)
 
 
+ANSWERED_PERMISSION_PANE = "answered-permission-pane"
+
+
 def request_subagent(row) -> str | None:
     """The Agent-tool subagent a permission_requests row's request came from
     (Claude Code's agent_id, kept in its request JSON), or None: the main thread."""
@@ -2143,8 +2418,142 @@ class DB:
                     pass
 
 
+    @staticmethod
+    def _agent_waits_needs_migration(c: sqlite3.Connection) -> bool:
+        info = list(c.execute("PRAGMA table_info(agent_waits)"))
+        if not info:
+            return False
+        cols = {r["name"] for r in info}
+        kind_is_pk = any(r["name"] == "kind" and r["pk"] for r in info)
+        required = {
+            "agent_id", "kind", "description", "command", "task_ids", "task_types",
+            "output_path", "pid", "until_ts", "path", "since", "last_cpu", "last_size",
+            "last_mtime", "last_progress_at", "last_output_at", "exited_at",
+            "checked_at", "alerted_at", "job_id",
+        }
+        if kind_is_pk or not required.issubset(cols):
+            return True
+        fks = list(c.execute("PRAGMA foreign_key_list(agent_waits)"))
+        return not any(r["table"] == "jobs" and r["from"] == "job_id" for r in fks)
+
+    @staticmethod
+    def _agent_waits_triggers_valid(c: sqlite3.Connection) -> bool:
+        rows = c.execute(
+            "SELECT name, sql FROM sqlite_master WHERE type='trigger' "
+            "AND name IN ('agents_clear_waits_before_delete', 'workspaces_clear_waits_before_delete')"
+        ).fetchall()
+        if len(rows) != 2:
+            return False
+        return not any("agent_waits_old" in (r["sql"] or "") for r in rows)
+
+    @staticmethod
+    def _install_agent_waits_triggers(c: sqlite3.Connection) -> None:
+        c.execute("DROP TRIGGER IF EXISTS agents_clear_waits_before_delete")
+        c.execute("DROP TRIGGER IF EXISTS workspaces_clear_waits_before_delete")
+        c.execute("DROP TRIGGER IF EXISTS jobs_retain_while_referenced")
+        for stmt in _AGENT_WAITS_TRIGGER_STATEMENTS:
+            c.execute(stmt)
+
+    def _migrate_agent_waits(self) -> None:
+        if self._agent_waits_needs_migration(self.conn):
+            self.conn.execute("PRAGMA foreign_keys=OFF")
+            try:
+                with self.tx() as c:
+                    if self._agent_waits_needs_migration(c):
+                        old_info = list(c.execute("PRAGMA table_info(agent_waits)"))
+                        old_cols = {r["name"] for r in old_info}
+                        c.execute("DROP TRIGGER IF EXISTS agents_clear_waits_before_delete")
+                        c.execute("DROP TRIGGER IF EXISTS workspaces_clear_waits_before_delete")
+                        c.execute("DROP TRIGGER IF EXISTS jobs_retain_while_referenced")
+                        c.execute("DROP INDEX IF EXISTS idx_agent_waits_job_id")
+                        c.execute("ALTER TABLE agent_waits RENAME TO agent_waits_old")
+                        c.execute(_AGENT_WAITS_SCHEMA)
+
+                        # Preserve any declared waits from a composite-key table when
+                        # another active wait occupies the single-key agent_waits row.
+                        for d_row in c.execute(
+                            "SELECT * FROM agent_waits_old WHERE kind='declared'"
+                        ).fetchall():
+                            aid = d_row["agent_id"]
+                            payload = json.dumps({
+                                "description": d_row["description"],
+                                "command": d_row["command"] if "command" in old_cols else None,
+                                "pid": d_row["pid"] if "pid" in old_cols else None,
+                                "until": d_row["until_ts"] if "until_ts" in old_cols else None,
+                                "path": d_row["path"] if "path" in old_cols else None,
+                                "since": float(d_row["since"]),
+                                "alerted_at": d_row["alerted_at"] if "alerted_at" in old_cols else None,
+                                "note": (d_row["command"] if "command" in old_cols and d_row["command"] else d_row["description"]) or "",
+                            })
+                            c.execute(
+                                "INSERT OR REPLACE INTO agent_marks (agent_id, kind, value) VALUES (?, ?, ?)",
+                                (aid, DECLARED_WAIT_MARK, payload),
+                            )
+
+                        def expr(col: str, fallback: str = "NULL") -> str:
+                            return col if col in old_cols else fallback
+
+                        progress_expr = "COALESCE(last_progress_at, since)" if "last_progress_at" in old_cols else "since"
+                        output_expr = "COALESCE(last_output_at, since)" if "last_output_at" in old_cols else "since"
+                        job_expr = (
+                            "CASE WHEN job_id IN (SELECT id FROM jobs) THEN job_id ELSE NULL END"
+                            if "job_id" in old_cols else "NULL"
+                        )
+                        c.execute(
+                            "INSERT OR REPLACE INTO agent_waits ("
+                            "agent_id, kind, description, command, task_ids, task_types, output_path, "
+                            "pid, until_ts, path, since, last_cpu, last_size, last_mtime, "
+                            "last_progress_at, last_output_at, exited_at, checked_at, alerted_at, job_id"
+                            ") SELECT "
+                            f"agent_id, kind, description, {expr('command')}, {expr('task_ids')}, "
+                            f"{expr('task_types')}, {expr('output_path')}, {expr('pid')}, {expr('until_ts')}, "
+                            f"{expr('path')}, since, {expr('last_cpu')}, {expr('last_size')}, {expr('last_mtime')}, "
+                            f"{progress_expr}, {output_expr}, {expr('exited_at')}, {expr('checked_at')}, "
+                            f"{expr('alerted_at')}, {job_expr} "
+                            "FROM agent_waits_old "
+                            "ORDER BY CASE kind WHEN 'declared' THEN 0 WHEN 'background' THEN 1 WHEN 'job' THEN 2 ELSE 0 END ASC"
+                        )
+                        c.execute("DROP TABLE agent_waits_old")
+                        c.execute(
+                            "CREATE INDEX IF NOT EXISTS idx_agent_waits_job_id "
+                            "ON agent_waits (job_id) WHERE job_id IS NOT NULL"
+                        )
+                        self._install_agent_waits_triggers(c)
+            finally:
+                self.conn.execute("PRAGMA foreign_keys=ON")
+        if not self._has_schema_object("idx_agent_waits_job_id"):
+            with self.tx() as c:
+                c.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_agent_waits_job_id "
+                    "ON agent_waits (job_id) WHERE job_id IS NOT NULL"
+                )
+        if not self._agent_waits_triggers_valid(self.conn):
+            with self.tx() as c:
+                if not self._agent_waits_triggers_valid(c):
+                    self._install_agent_waits_triggers(c)
+
     def _migrate(self) -> None:
         """Bring databases created by older versions up to the current schema."""
+        self._migrate_agent_waits()
+        job_columns = {"kill_claim_id", "wrapper_birth"}
+        if not job_columns.issubset({row["name"] for row in self.conn.execute("PRAGMA table_info(jobs)")}):
+            with self.tx() as c:
+                existing = {row["name"] for row in c.execute("PRAGMA table_info(jobs)")}
+                for column in sorted(job_columns - existing):
+                    c.execute(f"ALTER TABLE jobs ADD COLUMN {column} TEXT")
+        bg_run_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(background_command_runs)")}
+        if bg_run_cols and "max_progress_gap_seconds" not in bg_run_cols:
+            with self.tx() as c:
+                if "max_progress_gap_seconds" not in {
+                    r["name"] for r in c.execute("PRAGMA table_info(background_command_runs)")
+                }:
+                    c.execute("ALTER TABLE background_command_runs ADD COLUMN max_progress_gap_seconds REAL")
+        if not self._has_schema_object("idx_bg_cmd_runs_lookup"):
+            with self.tx() as c:
+                c.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_bg_cmd_runs_lookup "
+                    "ON background_command_runs (repo_root, norm_command)"
+                )
         outbox_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_outbox)")}
         if "attempted" not in outbox_cols:
             with self.tx() as c:
@@ -3599,6 +4008,46 @@ class DB:
             c.execute(f"UPDATE permission_requests SET {', '.join(f'{k}=?' for k in cols)} "
                       "WHERE agent_id=? AND tool_use_id=?", (*(fields[k] for k in cols), agent_id, tool_use_id))
 
+    def finish_hook_permission(self, agent_id: str, request_id: str, answer: str | None,
+                               pane_digest: str | None = None) -> None:
+        """Settle this hook's request and retire its waiting spell if answered."""
+        moved = False
+        with self.tx() as c:
+            changed = c.execute(
+                "UPDATE permission_requests SET channel=?, answer=? WHERE agent_id=? AND tool_use_id=? "
+                "AND channel IN ('hook', 'supervisor')",
+                ("answered" if answer else "prompt", answer, agent_id, request_id),
+            ).rowcount
+            if changed and answer:
+                moved = self._retire_permission_wait(c, agent_id, pane_digest)
+        if moved:
+            bus.publish_agent(self, "agent.status", agent_id, status="processing")
+
+    def finish_pane_permission(self, agent_id: str) -> None:
+        with self.tx() as c:
+            moved = self._retire_permission_wait(c, agent_id, None)
+        if moved:
+            bus.publish_agent(self, "agent.status", agent_id, status="processing")
+
+    @staticmethod
+    def _retire_permission_wait(c: sqlite3.Connection, agent_id: str, pane_digest: str | None) -> bool:
+        now = time.time()
+        moved = bool(c.execute(
+            "UPDATE agents SET status='processing', status_since=? WHERE id=? AND status='waiting' "
+            "AND NOT EXISTS (SELECT 1 FROM permission_requests WHERE agent_id=agents.id "
+            "AND channel IN ('hook', 'supervisor'))",
+            (now, agent_id),
+        ).rowcount)
+        if moved and pane_digest is None:
+            c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?",
+                      (agent_id, ANSWERED_PERMISSION_PANE))
+        elif moved:
+            c.execute(
+                "INSERT OR REPLACE INTO agent_marks (agent_id, kind, value) VALUES (?,?,?)",
+                (agent_id, ANSWERED_PERMISSION_PANE, json.dumps([now, pane_digest])),
+            )
+        return moved
+
     def pop_permission_request(self, agent_id: str, matches) -> sqlite3.Row | None:
         """Remove and return the agent's oldest recorded request ``matches(row)`` holds for."""
         with self.tx() as c:
@@ -4055,6 +4504,39 @@ class DB:
                               "ON CONFLICT(root_id) DO UPDATE SET summary=excluded.summary", (root_id, summary))
             if fields:
                 c.execute(f"UPDATE autopilot SET {cols} WHERE root_id=?", (*fields.values(), root_id))
+            if "external_wait" in fields:
+                ext = fields["external_wait"]
+                if ext is None:
+                    c.execute("DELETE FROM agent_waits WHERE agent_id=? AND kind='declared'", (root_id,))
+                    c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?", (root_id, DECLARED_WAIT_MARK))
+                elif isinstance(ext, str):
+                    try:
+                        w = json.loads(ext)
+                        desc = (w.get("note") or "").strip()[:500] or "outside job"
+                        now_ts = time.time()
+                        mark_payload = json.dumps({
+                            "description": desc,
+                            "command": (w.get("note") or "").strip()[:500] or None,
+                            "pid": w.get("pid"),
+                            "until": w.get("until"),
+                            "path": w.get("path"),
+                            "since": now_ts,
+                            "alerted_at": None,
+                        })
+                        c.execute(
+                            "INSERT OR REPLACE INTO agent_marks (agent_id, kind, value) VALUES (?, ?, ?)",
+                            (root_id, DECLARED_WAIT_MARK, mark_payload),
+                        )
+                        cur_wait = c.execute("SELECT kind FROM agent_waits WHERE agent_id=?", (root_id,)).fetchone()
+                        if cur_wait is None or cur_wait["kind"] == "declared":
+                            c.execute(
+                                "INSERT OR REPLACE INTO agent_waits "
+                                "(agent_id, kind, description, pid, until_ts, path, since, last_progress_at, last_output_at) "
+                                "VALUES (?, 'declared', ?, ?, ?, ?, ?, ?, ?)",
+                                (root_id, desc, w.get("pid"), w.get("until"), w.get("path"), now_ts, now_ts, now_ts),
+                            )
+                    except (ValueError, TypeError):
+                        pass
             if offer != "keep":
                 c.execute("INSERT INTO goal_doc_requests (root_id, requested, offer) VALUES (?,0,?) "
                           "ON CONFLICT(root_id) DO UPDATE SET offer=excluded.offer", (root_id, offer))
@@ -4078,22 +4560,918 @@ class DB:
             return c.execute("UPDATE goal_doc_requests SET offer=? WHERE root_id=? AND offer IS NULL",
                              (offer, root_id)).rowcount == 1
 
-    def set_external_wait(self, root_id: str, wait: str) -> None:
+    def set_external_wait(self, root_id: str, wait: str, now: float | None = None) -> None:
         """A repeated declaration must leave the existing wait intact."""
-        with self.tx() as c:
-            c.execute("UPDATE autopilot SET external_wait=? WHERE root_id=? AND external_wait IS NULL",
-                      (wait, root_id))
+        now = time.time() if now is None else now
+        try:
+            data = json.loads(wait)
+        except (ValueError, TypeError):
+            data = {}
+        self.set_declared_wait(
+            root_id,
+            note=data.get("note") or "",
+            pid=data.get("pid"),
+            until=data.get("until"),
+            path=data.get("path"),
+            raw_json=wait,
+            now=now,
+        )
 
     def finish_external_wait(self, root_id: str, wait: str, now: float, message: str) -> bool:
         """Atomically replace a wait with its durable completion notice."""
         with self.tx() as c:
+            w_row = c.execute("SELECT since FROM agent_waits WHERE agent_id=? AND kind='declared'",
+                              (root_id,)).fetchone()
+            m_row = c.execute("SELECT value FROM agent_marks WHERE agent_id=? AND kind=?",
+                              (root_id, DECLARED_WAIT_MARK)).fetchone()
             changed = c.execute(
                 "UPDATE autopilot SET external_wait=NULL, nudges=0, nudged_at=progress, nudged_time=? "
                 "WHERE root_id=? AND external_wait=?", (now, root_id, wait)).rowcount
             if changed:
+                c.execute("DELETE FROM agent_waits WHERE agent_id=? AND kind='declared'", (root_id,))
+                c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?", (root_id, DECLARED_WAIT_MARK))
+                since = float(w_row["since"]) if w_row is not None else None
+                if since is None and m_row is not None:
+                    try:
+                        since = float(json.loads(m_row["value"]).get("since", now))
+                    except (ValueError, TypeError):
+                        since = None
+                if since is not None:
+                    self._record_wait_spell_tx(c, root_id, max(0.0, now - since), now)
                 c.execute("INSERT INTO inbox (agent_id, sender_id, body, created_at) VALUES (?,NULL,?,?)",
                           (root_id, mask(message), now))
             return bool(changed)
+
+    # -- per-agent waits & wait metrics --------------------------------------
+
+    @staticmethod
+    def _row_to_agent_wait(row: sqlite3.Row) -> AgentWait:
+        keys = set(row.keys())
+        try:
+            t_ids = json.loads(row["task_ids"]) if "task_ids" in keys and row["task_ids"] else []
+        except (ValueError, TypeError):
+            t_ids = []
+        try:
+            t_types = json.loads(row["task_types"]) if "task_types" in keys and row["task_types"] else []
+        except (ValueError, TypeError):
+            t_types = []
+        since = float(row["since"])
+        last_prog = float(row["last_progress_at"]) if "last_progress_at" in keys and row["last_progress_at"] is not None else since
+        last_out = float(row["last_output_at"]) if "last_output_at" in keys and row["last_output_at"] is not None else since
+        return AgentWait(
+            agent_id=row["agent_id"],
+            kind=row["kind"],
+            description=row["description"],
+            since=since,
+            command=row["command"] if "command" in keys else None,
+            task_ids=[str(x) for x in t_ids],
+            task_types=[str(x) for x in t_types],
+            output_path=row["output_path"] if "output_path" in keys else None,
+            pid=int(row["pid"]) if "pid" in keys and row["pid"] is not None else None,
+            until=float(row["until_ts"]) if "until_ts" in keys and row["until_ts"] is not None else None,
+            path=row["path"] if "path" in keys else None,
+            last_cpu=float(row["last_cpu"]) if "last_cpu" in keys and row["last_cpu"] is not None else None,
+            last_size=int(row["last_size"]) if "last_size" in keys and row["last_size"] is not None else None,
+            last_mtime=float(row["last_mtime"]) if "last_mtime" in keys and row["last_mtime"] is not None else None,
+            last_progress_at=last_prog,
+            last_output_at=last_out,
+            exited_at=float(row["exited_at"]) if "exited_at" in keys and row["exited_at"] is not None else None,
+            checked_at=float(row["checked_at"]) if "checked_at" in keys and row["checked_at"] is not None else None,
+            alerted_at=float(row["alerted_at"]) if "alerted_at" in keys and row["alerted_at"] is not None else None,
+            job_id=row["job_id"] if "job_id" in keys else None,
+        )
+
+    @staticmethod
+    def _mark_to_declared_wait(agent_id: str, raw_value: str) -> AgentWait | None:
+        try:
+            w = json.loads(raw_value)
+            since = float(w.get("since") or time.time())
+            desc = (w.get("description") or w.get("note") or "").strip()[:500] or "outside job"
+            return AgentWait(
+                agent_id=agent_id,
+                kind="declared",
+                description=desc,
+                since=since,
+                command=w.get("command"),
+                pid=int(w["pid"]) if w.get("pid") is not None else None,
+                until=float(w["until"]) if w.get("until") is not None else None,
+                path=w.get("path"),
+                last_progress_at=since,
+                last_output_at=since,
+                alerted_at=float(w["alerted_at"]) if w.get("alerted_at") is not None else None,
+            )
+        except (ValueError, TypeError):
+            return None
+
+    def _declared_wait_fallback(self, c: sqlite3.Connection, agent_id: str) -> AgentWait | None:
+        mark_row = c.execute(
+            "SELECT value FROM agent_marks WHERE agent_id=? AND kind=?",
+            (agent_id, DECLARED_WAIT_MARK),
+        ).fetchone()
+        if mark_row is not None:
+            parsed = self._mark_to_declared_wait(agent_id, mark_row["value"])
+            if parsed is not None:
+                return parsed
+        ap_row = c.execute("SELECT external_wait, created_at FROM autopilot WHERE root_id=?",
+                           (agent_id,)).fetchone()
+        if ap_row and ap_row["external_wait"]:
+            try:
+                w = json.loads(ap_row["external_wait"])
+                desc = (w.get("note") or "").strip()[:500] or "outside job"
+                since = float(ap_row["created_at"] or time.time())
+                return AgentWait(
+                    agent_id=agent_id,
+                    kind="declared",
+                    description=desc,
+                    since=since,
+                    pid=w.get("pid"),
+                    until=w.get("until"),
+                    path=w.get("path"),
+                    last_progress_at=since,
+                    last_output_at=since,
+                )
+            except (ValueError, TypeError):
+                return None
+        return None
+
+    def get_agent_wait(self, agent_id: str, kind: str | None = None) -> AgentWait | None:
+        """Return a specific wait or the agent's primary wait from ``agent_waits``."""
+        row = self.conn.execute(
+            "SELECT * FROM agent_waits WHERE agent_id=? AND (? IS NULL OR kind=?)",
+            (agent_id, kind, kind),
+        ).fetchone()
+        if row is not None:
+            return self._row_to_agent_wait(row)
+        if kind not in (None, "declared"):
+            return None
+        return self._declared_wait_fallback(self.conn, agent_id)
+
+    def list_agent_waits(self) -> list[AgentWait]:
+        rows = self.conn.execute("SELECT * FROM agent_waits ORDER BY since ASC").fetchall()
+        waits = [self._row_to_agent_wait(r) for r in rows]
+        declared_agents = {w.agent_id for w in waits if w.kind == "declared"}
+        for m_row in self.conn.execute(
+            "SELECT agent_id, value FROM agent_marks WHERE kind=?",
+            (DECLARED_WAIT_MARK,),
+        ).fetchall():
+            if m_row["agent_id"] not in declared_agents:
+                extra = self._mark_to_declared_wait(m_row["agent_id"], m_row["value"])
+                if extra is not None:
+                    waits.append(extra)
+        waits.sort(key=lambda w: w.since)
+        return waits
+
+    @staticmethod
+    def _resolve_valid_job_link_tx(
+        c: sqlite3.Connection,
+        agent_id: str,
+        job_id: str | None,
+    ) -> str | None:
+        if job_id is None or not str(job_id).strip():
+            return None
+        row = c.execute(
+            "SELECT j.id FROM jobs j JOIN agents a ON a.id=? "
+            "WHERE j.id=? AND j.owner_agent_id=a.id AND j.workspace_id IS a.workspace_id",
+            (agent_id, str(job_id)),
+        ).fetchone()
+        return str(row["id"]) if row is not None else None
+
+    def register_job_wait(self, agent_id: str, job_id: str, now: float | None = None):
+        """Read the job and elect to wait under the same write transaction."""
+        now = time.time() if now is None else now
+        with self.tx() as c:
+            owned_id = self._resolve_valid_job_link_tx(c, agent_id, job_id)
+            if owned_id is None:
+                raise ValueError(f"No job {job_id!r} owned by agent {agent_id!r}")
+            job = self.get_job(owned_id)
+            if job.is_terminal:
+                return job, None
+            existing = self.get_agent_wait(agent_id)
+            if existing is not None:
+                if existing.kind == "job" and existing.job_id == job.id:
+                    return job, existing
+                raise ValueError(f"Agent {agent_id!r} already has an active {existing.kind} wait")
+            description = job.command_display.strip()[:500] or f"job {job.id}"
+            row = c.execute(
+                "INSERT INTO agent_waits "
+                "(agent_id, kind, job_id, description, since, last_progress_at, last_output_at) "
+                "VALUES (?, 'job', ?, ?, ?, ?, ?) RETURNING *",
+                (agent_id, job.id, description, now, now, now),
+            ).fetchone()
+            return job, self._row_to_agent_wait(row)
+
+    def finish_job_wait(self, job_id: str, message_head: str, now: float | None = None) -> bool:
+        """Clear the matching terminal job wait and durably queue its wake-up."""
+        now = time.time() if now is None else now
+        with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
+            job = self.get_job(job_id)
+            if job is None or not job.is_terminal:
+                return False
+            agent_id = job.owner_agent_id
+            row = c.execute(
+                "DELETE FROM agent_waits WHERE agent_id=? AND kind='job' AND job_id=? "
+                "RETURNING since, description",
+                (agent_id, job.id),
+            ).fetchone()
+            if row is None:
+                return False
+            self._record_wait_spell_tx(c, agent_id, now - row["since"], now)
+            self._restore_declared_wait_tx(c, agent_id)
+            moved = c.execute(
+                "UPDATE agents SET status='idle', status_since=? WHERE id=? AND status='waiting' "
+                "AND NOT EXISTS (SELECT 1 FROM agent_waits WHERE agent_id=agents.id) "
+                "AND NOT EXISTS (SELECT 1 FROM permission_requests WHERE agent_id=agents.id "
+                "AND channel IN ('hook', 'supervisor'))",
+                (now, agent_id),
+            ).rowcount
+            outcome = job.lifecycle
+            if job.exit_code is not None:
+                outcome += f", exit code {job.exit_code}"
+            message = f"{message_head}: {row['description']} ({outcome}). Continue with the next step."
+            c.execute("INSERT INTO inbox (agent_id, sender_id, body, created_at) VALUES (?,NULL,?,?)",
+                      (agent_id, mask(message), now))
+        if moved:
+            bus.publish_agent(self, "agent.status", agent_id, status="idle")
+        return True
+
+    def stop_for_agent_wait(self, agent_id: str, *, allow_legacy: bool) -> bool:
+        """Set Stop's status using the current wait and inbox in one transaction."""
+        with self.tx() as c:
+            row = c.execute("SELECT status FROM agents WHERE id=?", (agent_id,)).fetchone()
+            if row is None:
+                return False
+            wait = self.get_agent_wait(agent_id)
+            if wait is not None and wait.kind != "job" and not allow_legacy:
+                return False
+            pending = self.pending_count(agent_id)
+            if wait is None and not pending:
+                return False
+            status = "idle" if pending else "waiting"
+            c.execute(f"UPDATE agents SET {self._STAMP}, status=?, stop_blocked=0 WHERE id=?",
+                      (status, time.time(), status, agent_id))
+        if row["status"] != status:
+            bus.publish_agent(self, "agent.status", agent_id, status=status)
+        return True
+
+    def set_background_wait(
+        self,
+        agent_id: str,
+        description: str,
+        command: str | None = None,
+        task_ids: list[str] | tuple[str, ...] = (),
+        task_types: list[str] | tuple[str, ...] = (),
+        output_path: str | None = None,
+        pid: int | None = None,
+        job_id: str | None = None,
+        now: float | None = None,
+    ) -> AgentWait:
+        now = time.time() if now is None else now
+        desc = (description or command or "background task").strip()[:500]
+        ids_json = json.dumps([str(x) for x in task_ids])
+        types_json = json.dumps([str(x) for x in task_types])
+        with self.tx() as c:
+            existing = c.execute("SELECT * FROM agent_waits WHERE agent_id=?", (agent_id,)).fetchone()
+            if existing is not None and existing["kind"] == "job":
+                return self._row_to_agent_wait(existing)
+            valid_job_id = self._resolve_valid_job_link_tx(c, agent_id, job_id)
+            if existing is not None and existing["kind"] == "background":
+                out_path = output_path if output_path is not None else existing["output_path"]
+                use_pid = pid if pid is not None else existing["pid"]
+                use_job = (
+                    valid_job_id
+                    if job_id is not None
+                    else self._resolve_valid_job_link_tx(c, agent_id, existing["job_id"])
+                )
+                c.execute(
+                    "UPDATE agent_waits SET description=?, command=?, task_ids=?, task_types=?, "
+                    "output_path=?, pid=?, job_id=? WHERE agent_id=?",
+                    (desc, command if command is not None else existing["command"],
+                     ids_json, types_json, out_path, use_pid, use_job, agent_id),
+                )
+            else:
+                c.execute(
+                    "INSERT OR REPLACE INTO agent_waits "
+                    "(agent_id, kind, description, command, task_ids, task_types, output_path, pid, "
+                    "since, last_progress_at, last_output_at, job_id) "
+                    "VALUES (?, 'background', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (agent_id, desc, command, ids_json, types_json, output_path, pid, now, now, now, valid_job_id),
+                )
+            row = c.execute("SELECT * FROM agent_waits WHERE agent_id=?", (agent_id,)).fetchone()
+        return self._row_to_agent_wait(row)
+
+    def set_declared_wait(
+        self,
+        agent_id: str,
+        note: str = "",
+        pid: int | None = None,
+        until: float | None = None,
+        path: str | None = None,
+        raw_json: str | None = None,
+        now: float | None = None,
+    ) -> bool:
+        """Record a declared wait_on for ``agent_id``. A repeated declaration
+        while a wait is already active leaves the existing wait intact."""
+        now = time.time() if now is None else now
+        clean_note = (note or "").strip()[:500]
+        parts = []
+        if pid:
+            parts.append(f"pid {pid}")
+        if path:
+            parts.append(f"file {path}")
+        if until is not None:
+            try:
+                deadline = time.strftime("%H:%M UTC", time.gmtime(until))
+            except (OverflowError, OSError, ValueError):
+                deadline = f"{until:g} Unix time"
+            parts.append(f"until {deadline}")
+        desc = clean_note or ", ".join(parts) or "outside job"
+        ext_json = raw_json or json.dumps({"pid": pid, "until": until, "path": path or None, "note": clean_note})
+        mark_json = json.dumps({
+            "description": desc,
+            "command": clean_note or None,
+            "pid": pid,
+            "until": until,
+            "path": path or None,
+            "since": now,
+            "alerted_at": None,
+        })
+        with self.tx() as c:
+            ap = c.execute("SELECT external_wait FROM autopilot WHERE root_id=?", (agent_id,)).fetchone()
+            existing = c.execute("SELECT kind FROM agent_waits WHERE agent_id=?", (agent_id,)).fetchone()
+            existing_mark = c.execute(
+                "SELECT 1 FROM agent_marks WHERE agent_id=? AND kind=?",
+                (agent_id, DECLARED_WAIT_MARK),
+            ).fetchone()
+            if (
+                (ap is not None and ap["external_wait"] is not None)
+                or (existing is not None and existing["kind"] in ("declared", "job"))
+                or existing_mark is not None
+            ):
+                return False
+            if ap is not None:
+                c.execute("UPDATE autopilot SET external_wait=? WHERE root_id=? AND external_wait IS NULL",
+                          (ext_json, agent_id))
+            c.execute(
+                "INSERT OR REPLACE INTO agent_marks (agent_id, kind, value) VALUES (?, ?, ?)",
+                (agent_id, DECLARED_WAIT_MARK, mark_json),
+            )
+            if existing is None:
+                c.execute(
+                    "INSERT INTO agent_waits "
+                    "(agent_id, kind, description, command, pid, until_ts, path, since, "
+                    "last_progress_at, last_output_at, job_id) "
+                    "VALUES (?, 'declared', ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+                    (agent_id, desc, clean_note or None, pid, until, path or None, now, now, now),
+                )
+            return True
+
+    def mark_wait_alerted(self, wait: AgentWait, now: float | None = None) -> bool:
+        now = time.time() if now is None else now
+        with self.tx() as c:
+            return c.execute(
+                "UPDATE agent_waits SET alerted_at=? WHERE agent_id=? AND kind=? AND since=? AND alerted_at IS NULL",
+                (now, wait.agent_id, wait.kind, wait.since),
+            ).rowcount == 1
+
+    def _restore_declared_wait_tx(self, c: sqlite3.Connection, agent_id: str) -> None:
+        if c.execute("SELECT 1 FROM agent_waits WHERE agent_id=?", (agent_id,)).fetchone() is not None:
+            return
+        declared = self._declared_wait_fallback(c, agent_id)
+        if declared is None:
+            return
+        c.execute(
+            "INSERT INTO agent_waits "
+            "(agent_id, kind, description, command, pid, until_ts, path, since, "
+            "last_progress_at, last_output_at, alerted_at, job_id) "
+            "VALUES (?, 'declared', ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+            (
+                agent_id, declared.description, declared.command, declared.pid,
+                declared.until, declared.path, declared.since,
+                declared.last_progress_at or declared.since,
+                declared.last_output_at or declared.since,
+                declared.alerted_at,
+            ),
+        )
+
+    def clear_agent_wait(
+        self,
+        agent_id: str,
+        kind: str | None = None,
+        now: float | None = None,
+        record_spell: bool = True,
+    ) -> AgentWait | None:
+        now = time.time() if now is None else now
+        with self.tx() as c:
+            row = c.execute(
+                "SELECT * FROM agent_waits WHERE agent_id=? AND (? IS NULL OR kind=?)",
+                (agent_id, kind, kind),
+            ).fetchone()
+            mark_wait = None
+            if kind in (None, "declared"):
+                mark_row = c.execute(
+                    "SELECT value FROM agent_marks WHERE agent_id=? AND kind=?",
+                    (agent_id, DECLARED_WAIT_MARK),
+                ).fetchone()
+                if mark_row is not None:
+                    mark_wait = self._mark_to_declared_wait(agent_id, mark_row["value"])
+            if row is None and mark_wait is None:
+                return None
+            cleared: list[AgentWait] = []
+            if row is not None:
+                w = self._row_to_agent_wait(row)
+                cleared.append(w)
+                c.execute("DELETE FROM agent_waits WHERE agent_id=?", (agent_id,))
+            if mark_wait is not None and (row is None or row["kind"] != "declared"):
+                cleared.append(mark_wait)
+            if kind in (None, "declared") or (row is not None and row["kind"] == "declared"):
+                c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?", (agent_id, DECLARED_WAIT_MARK))
+                c.execute("UPDATE autopilot SET external_wait=NULL WHERE root_id=?", (agent_id,))
+            elif kind in ("background", "job"):
+                self._restore_declared_wait_tx(c, agent_id)
+            if record_spell:
+                for w in cleared:
+                    self._record_wait_spell_tx(c, agent_id, now - w.since, now)
+            return cleared[0]
+
+    def finish_agent_wait(self, agent_id: str, since: float, now: float, message: str) -> bool:
+        """Atomically finish a declared wait on ``agent_id`` and enqueue its wake-up."""
+        with self.tx() as c:
+            row = c.execute(
+                "SELECT * FROM agent_waits WHERE agent_id=? AND kind='declared' AND since=?",
+                (agent_id, since),
+            ).fetchone()
+            mark_row = c.execute(
+                "SELECT value FROM agent_marks WHERE agent_id=? AND kind=?",
+                (agent_id, DECLARED_WAIT_MARK),
+            ).fetchone()
+            mark_wait = self._mark_to_declared_wait(agent_id, mark_row["value"]) if mark_row is not None else None
+            if row is None and (mark_wait is None or mark_wait.since != since):
+                return False
+            if row is not None:
+                c.execute("DELETE FROM agent_waits WHERE agent_id=? AND kind='declared' AND since=?",
+                          (agent_id, since))
+            c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?", (agent_id, DECLARED_WAIT_MARK))
+            c.execute(
+                "UPDATE autopilot SET external_wait=NULL, nudges=0, nudged_at=progress, nudged_time=? "
+                "WHERE root_id=?",
+                (now, agent_id),
+            )
+            dur = max(0.0, now - float(since))
+            self._record_wait_spell_tx(c, agent_id, dur, now)
+            c.execute(
+                "UPDATE agents SET status='idle', status_since=? WHERE id=? AND status='waiting' "
+                "AND NOT EXISTS (SELECT 1 FROM agent_waits WHERE agent_id=agents.id) "
+                "AND NOT EXISTS (SELECT 1 FROM permission_requests WHERE agent_id=agents.id "
+                "AND channel IN ('hook', 'supervisor'))",
+                (now, agent_id),
+            )
+            c.execute("INSERT INTO inbox (agent_id, sender_id, body, created_at) VALUES (?,NULL,?,?)",
+                      (agent_id, mask(message), now))
+            return True
+
+    def _ensure_wait_metrics_tx(self, c: sqlite3.Connection, agent_id: str, now: float) -> None:
+        a = c.execute("SELECT workspace_id, profile, created_at FROM agents WHERE id=?", (agent_id,)).fetchone()
+        repo_root = None
+        profile = a["profile"] if a else None
+        created = float(a["created_at"]) if a and a["created_at"] else now
+        if a and a["workspace_id"]:
+            ws = c.execute("SELECT repo_root FROM workspaces WHERE id=?", (a["workspace_id"],)).fetchone()
+            if ws:
+                repo_root = ws["repo_root"]
+        c.execute(
+            "INSERT INTO agent_wait_metrics (agent_id, repo_root, profile, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(agent_id) DO UPDATE SET "
+            "repo_root=COALESCE(agent_wait_metrics.repo_root, excluded.repo_root), "
+            "profile=COALESCE(agent_wait_metrics.profile, excluded.profile)",
+            (agent_id, repo_root, profile, created, now),
+        )
+
+    def _record_wait_event_tx(
+        self, c: sqlite3.Connection, agent_id: str, metric: str, now: float,
+        duration: float = 0.0, stall_activity: float | None = None,
+    ) -> None:
+        self._ensure_wait_metrics_tx(c, agent_id, now)
+        inserted = c.execute(
+            "INSERT INTO agent_wait_events (agent_id, recorded_at, metric, duration, stall_activity) "
+            "VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+            (agent_id, now, metric, duration, stall_activity),
+        ).rowcount
+        if not inserted:
+            return
+        c.execute(
+            f"UPDATE agent_wait_metrics SET {metric}={metric}+1, "
+            "wait_seconds=wait_seconds+?, updated_at=? WHERE agent_id=?",
+            (duration, now, agent_id),
+        )
+
+    def _record_wait_spell_tx(self, c: sqlite3.Connection, agent_id: str, duration: float, now: float) -> None:
+        self._record_wait_event_tx(c, agent_id, "wait_spells", now, max(0.0, duration))
+
+    def record_wait_reminder(self, agent_id: str, bg_nonempty: bool, now: float | None = None) -> None:
+        now = time.time() if now is None else now
+        col = "reminders_bg_nonempty" if bg_nonempty else "reminders_bg_empty"
+        with self.tx() as c:
+            self._record_wait_event_tx(c, agent_id, col, now)
+
+    def record_wait_ceiling_hit(self, agent_id: str, now: float | None = None) -> None:
+        now = time.time() if now is None else now
+        with self.tx() as c:
+            self._record_wait_event_tx(c, agent_id, "ceiling_hits", now)
+
+    def record_stall_alert(self, agent_id: str, now: float | None = None, *, activity: float | None = None) -> None:
+        now = time.time() if now is None else now
+        with self.tx() as c:
+            self._record_wait_event_tx(c, agent_id, "stall_alerts", now, stall_activity=activity)
+
+    def get_wait_metrics(self, agent_id: str) -> AgentWaitMetrics | None:
+        row = self.conn.execute("SELECT * FROM agent_wait_metrics WHERE agent_id=?", (agent_id,)).fetchone()
+        return _load(AgentWaitMetrics, row) if row else None
+
+    def list_wait_metrics(
+        self,
+        repo_root: str | None = None,
+        since: float | None = None,
+        until: float | None = None,
+    ) -> list[AgentWaitMetrics]:
+        clauses, params = [], []
+        if repo_root is not None:
+            clauses.append("repo_root=?")
+            params.append(repo_root)
+        if since is not None:
+            clauses.append("e.recorded_at>=?")
+            params.append(since)
+        if until is not None:
+            clauses.append("e.recorded_at<?")
+            params.append(until)
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        if since is None and until is None:
+            sql = f"SELECT * FROM agent_wait_metrics{where} ORDER BY updated_at DESC, agent_id ASC"
+        else:
+            # Old aggregate-only rows still contribute to lifetime metrics, but
+            # there is no event date to assign their counters to a window.
+            sql = (
+                "SELECT m.agent_id, m.repo_root, m.profile, m.created_at, MAX(e.recorded_at) AS updated_at, "
+                "SUM(e.metric='reminders_bg_empty') AS reminders_bg_empty, "
+                "SUM(e.metric='reminders_bg_nonempty') AS reminders_bg_nonempty, "
+                "SUM(e.metric='wait_spells') AS wait_spells, SUM(e.duration) AS wait_seconds, "
+                "SUM(e.metric='ceiling_hits') AS ceiling_hits, SUM(e.metric='stall_alerts') AS stall_alerts "
+                "FROM agent_wait_events e JOIN agent_wait_metrics m ON m.agent_id=e.agent_id"
+                f"{where} GROUP BY m.agent_id ORDER BY updated_at DESC, m.agent_id ASC"
+            )
+        rows = self.conn.execute(sql, tuple(params)).fetchall()
+        return [_load(AgentWaitMetrics, r) for r in rows]
+
+    def record_background_command_run(
+        self,
+        repo_root: str,
+        command: str,
+        duration_seconds: float,
+        finished_at: float | None = None,
+        *,
+        norm_command: str | None = None,
+        max_progress_gap_seconds: float | None = None,
+    ) -> None:
+        """Record a finished background command or owned job run in ``background_command_runs``."""
+        now = time.time() if finished_at is None else float(finished_at)
+        key = norm_command if norm_command is not None else normalize_background_command(command)
+        if not key or (norm_command is None and key.startswith("job:")):
+            return
+        gap = max(0.0, float(max_progress_gap_seconds)) if max_progress_gap_seconds is not None else None
+        with self.tx() as c:
+            c.execute(
+                "INSERT INTO background_command_runs "
+                "(repo_root, norm_command, raw_command, duration_seconds, finished_at, max_progress_gap_seconds) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (repo_root, key, mask((command or "").strip()[:500]), max(0.0, float(duration_seconds)), now, gap),
+            )
+
+    def background_command_durations(self, repo_root: str, command: str, limit: int = 50) -> list[float]:
+        """Legacy background-wait duration lookup. Ignores versioned owned-job keys."""
+        norm = normalize_background_command(command)
+        if not norm or norm.startswith("job:"):
+            return []
+        rows = self.conn.execute(
+            "SELECT duration_seconds FROM background_command_runs "
+            "WHERE repo_root=? AND norm_command=? ORDER BY id DESC LIMIT ?",
+            (repo_root, norm, limit),
+        ).fetchall()
+        return [float(r["duration_seconds"]) for r in rows]
+
+    def record_owned_command_run(self, job, duration: float, gap: float, *, before: float) -> bool:
+        """Record a successful job once, even when completion is seen again after restart."""
+        with self.tx() as c:
+            # Keep the completion marker on the job so distinct runs with
+            # identical timing still yield separate samples.
+            claimed = c.execute(
+                "UPDATE jobs SET parser_state=json_set(COALESCE(parser_state, '{}'), '$.history_recorded', 1) "
+                "WHERE id=? AND source='owned' AND lifecycle='succeeded' AND exit_code=0 "
+                "AND term_signal IS NULL AND log_truncated=0 AND started_at=? AND finished_at=? "
+                "AND parser_state IS ? AND COALESCE(json_extract(parser_state, '$.history_recorded'), 0)=0",
+                (job.id, job.started_at, job.finished_at, job.parser_state),
+            )
+            if not claimed.rowcount:
+                return False
+            c.execute(
+                "INSERT INTO background_command_runs "
+                "(repo_root, norm_command, raw_command, duration_seconds, finished_at, max_progress_gap_seconds) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (job.repo_root, job.command_key, mask(job.command_display)[:500], duration, job.finished_at, gap),
+            )
+            self._prune_owned_command_runs(c, before, job.repo_root)
+        return True
+
+    def list_owned_command_runs(
+        self,
+        repo_root: str,
+        command_key: str,
+        *,
+        since: float | None = None,
+        limit: int = 20,
+    ) -> list[BackgroundCommandRun]:
+        """Query only versioned owned-job samples matching ``command_key``."""
+        if not command_key.startswith(OWNED_JOB_KEY_PREFIX):
+            return []
+        if since is None:
+            rows = self.conn.execute(
+                "SELECT * FROM background_command_runs "
+                "WHERE repo_root=? AND norm_command=? AND max_progress_gap_seconds IS NOT NULL "
+                "ORDER BY finished_at DESC, id DESC LIMIT ?",
+                (repo_root, command_key, limit),
+            ).fetchall()
+        else:
+            rows = self.conn.execute(
+                "SELECT * FROM background_command_runs "
+                "WHERE repo_root=? AND norm_command=? AND max_progress_gap_seconds IS NOT NULL "
+                "AND finished_at>=? "
+                "ORDER BY finished_at DESC, id DESC LIMIT ?",
+                (repo_root, command_key, float(since), limit),
+            ).fetchall()
+        return [_load(BackgroundCommandRun, r) for r in rows]
+
+    def prune_owned_command_runs(self, before: float, *, repo_root: str | None = None) -> int:
+        """Delete versioned owned-job history samples older than ``before``."""
+        with self.tx() as c:
+            return self._prune_owned_command_runs(c, before, repo_root)
+
+    @staticmethod
+    def _prune_owned_command_runs(c: sqlite3.Connection, before: float, repo_root: str | None) -> int:
+        sql = "DELETE FROM background_command_runs WHERE norm_command GLOB ? AND finished_at<?"
+        params = (f"{OWNED_JOB_KEY_PREFIX}*", before)
+        if repo_root is not None:
+            return c.execute(sql + " AND repo_root=?", (*params, repo_root)).rowcount
+        return c.execute(sql, params).rowcount
+
+    # -- jobs & job incidents (brindle.jobs) ----------------------------------
+
+    def add_job(self, job):
+        """Insert a new ``Job`` row and return it."""
+        from brindle.jobs import Job
+
+        cols = [f.name for f in fields(Job)]
+        placeholders = ", ".join("?" for _ in cols)
+        values = [getattr(job, col) for col in cols]
+        with self.tx() as c:
+            c.execute(f"INSERT INTO jobs ({', '.join(cols)}) VALUES ({placeholders})", values)
+            row = c.execute("SELECT * FROM jobs WHERE id=?", (job.id,)).fetchone()
+        return _load(Job, row)
+
+    def get_job(self, job_id: str):
+        """Return the ``Job`` row for ``job_id``, or None."""
+        from brindle.jobs import Job
+
+        row = self.conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        return _load(Job, row) if row else None
+
+    def get_job_by_request_key(self, owner_agent_id: str, request_key: str):
+        """Return ``owner_agent_id``'s job for ``request_key``, or None."""
+        from brindle.jobs import Job
+
+        row = self.conn.execute(
+            "SELECT * FROM jobs WHERE owner_agent_id=? AND request_key=?",
+            (owner_agent_id, request_key),
+        ).fetchone()
+        return _load(Job, row) if row else None
+
+    def list_jobs(
+        self,
+        *,
+        owner_agent_id: str | None = None,
+        workspace_id: str | None = None,
+        lifecycles: tuple[str, ...] | list[str] | set[str] | frozenset[str] | None = None,
+    ) -> list:
+        """List ``Job`` rows filtered by owner, workspace, and/or lifecycle states."""
+        from brindle.jobs import Job
+
+        clauses: list[str] = []
+        params: list[object] = []
+        if owner_agent_id is not None:
+            clauses.append("owner_agent_id=?")
+            params.append(owner_agent_id)
+        if workspace_id is not None:
+            clauses.append("workspace_id=?")
+            params.append(workspace_id)
+        if lifecycles is not None:
+            states = tuple(lifecycles)
+            if not states:
+                return []
+            clauses.append(f"lifecycle IN ({', '.join('?' for _ in states)})")
+            params.extend(states)
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = self.conn.execute(f"SELECT * FROM jobs{where} ORDER BY created_at ASC, id ASC", params).fetchall()
+        return [_load(Job, r) for r in rows]
+
+    def list_active_jobs(self, *, due_before: float | None = None) -> list:
+        """List active (`starting` or `running`) jobs, optionally due by ``due_before``."""
+        from brindle.jobs import ACTIVE_LIFECYCLES, Job
+
+        states = tuple(sorted(ACTIVE_LIFECYCLES))
+        marks = ", ".join("?" for _ in states)
+        if due_before is None:
+            rows = self.conn.execute(
+                f"SELECT * FROM jobs WHERE lifecycle IN ({marks}) ORDER BY due_at ASC, created_at ASC",
+                states,
+            ).fetchall()
+        else:
+            rows = self.conn.execute(
+                f"SELECT * FROM jobs WHERE lifecycle IN ({marks}) AND (due_at IS NULL OR due_at<=?) "
+                "ORDER BY due_at ASC, created_at ASC",
+                (*states, float(due_before)),
+            ).fetchall()
+        return [_load(Job, r) for r in rows]
+
+    def update_job(self, job_id: str, **updates: object):
+        """Update columns on ``job_id`` and return the updated ``Job`` (or None if missing)."""
+        from brindle.jobs import Job
+
+        if not updates:
+            return self.get_job(job_id)
+        valid = {f.name for f in fields(Job)} - {"id"}
+        unknown = set(updates) - valid
+        if unknown:
+            raise ValueError(f"Unknown job columns: {', '.join(sorted(unknown))}")
+        cols = ", ".join(f"{k}=?" for k in updates)
+        with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
+            c.execute(f"UPDATE jobs SET {cols} WHERE id=?", (*updates.values(), job_id))
+            row = c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        return _load(Job, row) if row else None
+
+    def delete_unreferenced_job(self, job_id: str) -> bool:
+        """Delete ``job_id`` only if no ``agent_waits`` row references it."""
+        with self.tx() as c:
+            cur = c.execute(
+                "DELETE FROM jobs WHERE id=? AND NOT EXISTS (SELECT 1 FROM agent_waits WHERE job_id=?)",
+                (job_id, job_id),
+            )
+            return cur.rowcount == 1
+
+    def reserve_or_get_job(self, job):
+        """Atomically insert ``job`` or return the existing row for ``(owner_agent_id, request_key)``."""
+        from brindle.jobs import Job
+
+        cols = [f.name for f in fields(Job)]
+        placeholders = ", ".join("?" for _ in cols)
+        values = [getattr(job, col) for col in cols]
+        with self.tx() as c:
+            existing = c.execute(
+                "SELECT * FROM jobs WHERE owner_agent_id=? AND request_key=?",
+                (job.owner_agent_id, job.request_key),
+            ).fetchone()
+            if existing is not None:
+                return _load(Job, existing), False
+            c.execute(f"INSERT INTO jobs ({', '.join(cols)}) VALUES ({placeholders})", values)
+            row = c.execute("SELECT * FROM jobs WHERE id=?", (job.id,)).fetchone()
+        return _load(Job, row), True
+
+    def acknowledge_job_receipt_row(self, job_id: str, now: float):
+        """Atomically mark a reserved job's receipt acknowledged."""
+        from brindle.jobs import Job
+
+        with self.tx() as c:
+            cur = c.execute(
+                "UPDATE jobs SET receipt_state='acknowledged', receipt_acked_at=? "
+                "WHERE id=? AND lifecycle='reserved' AND receipt_state='reserved'",
+                (float(now), job_id),
+            )
+            row = c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        return (_load(Job, row) if row else None), (cur.rowcount == 1)
+
+    def abandon_job_reservation_row(self, job_id: str, reason: str, now: float):
+        """Atomically abandon an unacknowledged pending job reservation."""
+        from brindle.jobs import Job
+
+        with self.tx() as c:
+            cur = c.execute(
+                "UPDATE jobs SET lifecycle='abandoned', receipt_state='abandoned', finished_at=?, failure_reason=? "
+                "WHERE id=? AND lifecycle='reserved' AND receipt_state='reserved'",
+                (float(now), reason, job_id),
+            )
+            row = c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        return (_load(Job, row) if row else None), (cur.rowcount == 1)
+
+    def list_expired_job_reservations(self, now: float) -> list:
+        """List unacknowledged reserved jobs whose ``reservation_expires_at`` is at or before ``now``."""
+        from brindle.jobs import Job
+
+        rows = self.conn.execute(
+            "SELECT * FROM jobs WHERE lifecycle='reserved' AND receipt_state='reserved' "
+            "AND reservation_expires_at IS NOT NULL AND reservation_expires_at<=? "
+            "ORDER BY created_at ASC, id ASC",
+            (float(now),),
+        ).fetchall()
+        return [_load(Job, r) for r in rows]
+
+    def claim_job_launch(self, job_id: str):
+        """Atomically transition an acknowledged reserved job to ``starting`` so it launches at most once."""
+        from brindle.jobs import Job
+
+        with self.tx() as c:
+            cur = c.execute(
+                "UPDATE jobs SET lifecycle='starting' "
+                "WHERE id=? AND lifecycle='reserved' AND receipt_state='acknowledged'",
+                (job_id,),
+            )
+            row = c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        return (_load(Job, row) if row else None), (cur.rowcount == 1)
+
+    def add_job_incident(self, incident):
+        """Insert a ``JobIncident`` row and return the persisted instance with its assigned id."""
+        from brindle.jobs import JobIncident
+
+        cols = [f.name for f in fields(JobIncident) if f.name != "id"]
+        placeholders = ", ".join("?" for _ in cols)
+        values = [getattr(incident, col) for col in cols]
+        with self.tx() as c:
+            cur = c.execute(f"INSERT INTO job_incidents ({', '.join(cols)}) VALUES ({placeholders})", values)
+            row = c.execute("SELECT * FROM job_incidents WHERE id=?", (cur.lastrowid,)).fetchone()
+        return _load(JobIncident, row)
+
+    def get_job_incident(self, job_id: str, generation: int | None = None):
+        """Return a specific ``(job_id, generation)`` incident or the latest generation for ``job_id``."""
+        from brindle.jobs import JobIncident
+
+        if generation is None:
+            row = self.conn.execute(
+                "SELECT * FROM job_incidents WHERE job_id=? ORDER BY generation DESC LIMIT 1",
+                (job_id,),
+            ).fetchone()
+        else:
+            row = self.conn.execute(
+                "SELECT * FROM job_incidents WHERE job_id=? AND generation=?",
+                (job_id, int(generation)),
+            ).fetchone()
+        return _load(JobIncident, row) if row else None
+
+    def get_open_job_incident(self, job_id: str):
+        """Return the unresolved ``JobIncident`` for ``job_id``, if any."""
+        from brindle.jobs import JobIncident
+
+        row = self.conn.execute(
+            "SELECT * FROM job_incidents WHERE job_id=? AND resolved_at IS NULL ORDER BY generation DESC LIMIT 1",
+            (job_id,),
+        ).fetchone()
+        return _load(JobIncident, row) if row else None
+
+    def list_job_incidents(
+        self,
+        *,
+        job_id: str | None = None,
+        open_only: bool = False,
+        due_before: float | None = None,
+    ) -> list:
+        """List ``JobIncident`` rows ordered by ``(due_at, id)``."""
+        from brindle.jobs import JobIncident
+
+        clauses: list[str] = []
+        params: list[object] = []
+        if job_id is not None:
+            clauses.append("job_id=?")
+            params.append(job_id)
+        if open_only:
+            clauses.append("resolved_at IS NULL")
+        if due_before is not None:
+            clauses.append("due_at<=?")
+            params.append(float(due_before))
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = self.conn.execute(f"SELECT * FROM job_incidents{where} ORDER BY due_at ASC, id ASC", params).fetchall()
+        return [_load(JobIncident, r) for r in rows]
+
+    def update_job_incident(self, incident_id: int, **updates: object):
+        """Update columns on ``job_incidents.id == incident_id`` and return the updated row."""
+        from brindle.jobs import JobIncident
+
+        if not updates:
+            row = self.conn.execute("SELECT * FROM job_incidents WHERE id=?", (incident_id,)).fetchone()
+            return _load(JobIncident, row) if row else None
+        valid = {f.name for f in fields(JobIncident)} - {"id"}
+        unknown = set(updates) - valid
+        if unknown:
+            raise ValueError(f"Unknown job_incidents columns: {', '.join(sorted(unknown))}")
+        cols = ", ".join(f"{k}=?" for k in updates)
+        with self.tx() as c:
+            c.execute(f"UPDATE job_incidents SET {cols} WHERE id=?", (*updates.values(), incident_id))
+            row = c.execute("SELECT * FROM job_incidents WHERE id=?", (incident_id,)).fetchone()
+        return _load(JobIncident, row) if row else None
 
     def bump_progress(self, root_id: str) -> None:
         with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
