@@ -40,9 +40,16 @@ covers each. "Construction" names the mechanism that makes it impossible.
 18. L released, R before the wrapper publishes: R waits; publication then
     resumes it as running ............ test_recover_wrapper_published_before_launcher_persisted_group,
                                              test_wrapper_survives_daemon_closing_pipe_after_release
+    The wrapper publishing right after recovery's read found no record is
+    the same window: absent versus invalid comes from one read of the file,
+    and a fresh record is revalidated before anything is settled
+                                      ...... same test (publication injected after the first read)
 18b. live wrapper whose record or log can't be verified (starting with a
     replaced log, running with its log or record gone): lost, the wait woken
                                       ...... test_recovery_settles_unverifiable_survivors
+18c. C, wrapper accepts but the reply times out, log lost, S: the open claim
+    keeps the row; the wrapper's record then settles it as killed
+                                      ...... test_sweep_keeps_a_claim_the_wrapper_may_have_accepted
 19. R settles a reservation an earlier daemon is still launching: the release
     gate refuses, nothing runs ...... test_launch_owns_its_outcome_against_recovery[startup]
 20. L released, wrapper dies at startup, S runs: launch records refused, not lost
@@ -443,14 +450,23 @@ def test_completion_closes_incident_without_clearing_replacement_wait(db, runnin
     assert db.get_job_incident(job.id).resolved_at == 4
 
 
-def test_recover_wrapper_published_before_launcher_persisted_group(db, running_job, tmp_path):
+def test_recover_wrapper_published_before_launcher_persisted_group(db, running_job, monkeypatch):
     job, publish = running_job
     db.update_job(job.id, lifecycle="starting", pgid=None, log_inode=None)
     os.unlink(job.wrapper_state_path)
-    # Released but not yet published, with the wrapper alive: recovery waits.
+    probe = jobs_executor.probe_wrapper_status
+
+    def publish_after_first_read(current):
+        status = probe(current)
+        if not os.path.exists(job.wrapper_state_path):
+            publish()
+        return status
+
+    # Released, and the live wrapper publishes right after recovery's first
+    # read found no record: recovery waits instead of calling it invalid.
+    monkeypatch.setattr(jobs_executor, "probe_wrapper_status", publish_after_first_read)
     waiting, = jobs.recover_jobs_on_startup(db)
     assert waiting.lifecycle == "starting"
-    publish()
 
     recovered, = jobs_executor.reconcile_completed_wrappers(db)
     assert recovered.lifecycle == "running" and recovered.pgid == job.pgid
@@ -492,6 +508,26 @@ def test_unidentified_wait_has_no_legacy_kill(db, running_job, monkeypatch, wait
     with pytest.raises(RuntimeError):
         jobs.kill_agent_wait(db, job.owner_agent_id, requested_by="owner", caller_agent_id=job.owner_agent_id)
     assert db.get_job(job.id).kill_claim_id is None
+
+
+def test_sweep_keeps_a_claim_the_wrapper_may_have_accepted(db, running_job, monkeypatch):
+    job, publish = running_job
+
+    def deliver(**request):
+        # The wrapper accepted and signalled, but its reply came too late.
+        raise TimeoutError
+
+    monkeypatch.setattr(spawn, "terminate_job_wrapper", deliver)
+    assert _kill_as_worker(db, job).lifecycle == "running"
+    claim = db.get_job(job.id).kill_claim_id
+    os.unlink(job.log_path)
+    lifecycle._jobs_sweep(3)
+    swept = db.get_job(job.id)
+    assert swept.lifecycle == "running" and swept.kill_claim_id == claim
+
+    publish(running=False, group_killed=True, claim_id=claim, term_signal=9)
+    lifecycle._jobs_sweep(4)
+    assert db.get_job(job.id).lifecycle == "killed"
 
 
 @pytest.mark.parametrize("gap", [

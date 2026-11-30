@@ -982,16 +982,28 @@ def launch_confined_job(
 def read_wrapper_state(job_or_path: Job | str) -> WrapperStatus | None:
     """Read a job wrapper's control record from disk without requiring Task 6's reconciliation hooks."""
     state_path = job_or_path if isinstance(job_or_path, str) else (job_or_path.wrapper_state_path or "")
-    if not state_path or not os.path.isfile(state_path):
-        return None
+    return _observe_wrapper_record(state_path)[1]
+
+
+def _observe_wrapper_record(state_path: str) -> tuple[bool, WrapperStatus | None]:
+    """One read of the record: whether it existed, and its parsed state if valid.
+
+    The wrapper replaces the record atomically, so an opened file is one
+    whole version and "absent" and "invalid" come from the same observation."""
+    if not state_path:
+        return False, None
     try:
         with open(state_path, encoding="utf-8") as f:
-            data = json.load(f)
-        if not isinstance(data, dict):
-            return None
-        return _parse_wrapper_state(data)
-    except (OSError, TypeError, ValueError, OverflowError):
-        return None
+            raw = f.read()
+    except FileNotFoundError:
+        return False, None
+    except OSError:
+        return True, None
+    try:
+        data = json.loads(raw)
+        return True, _parse_wrapper_state(data) if isinstance(data, dict) else None
+    except (TypeError, ValueError, OverflowError):
+        return True, None
 
 
 def _parse_wrapper_state(data: dict) -> WrapperStatus:
@@ -1036,7 +1048,8 @@ def wait_for_wrapper(launched: LaunchedProcess, max_wait: float = 10.0) -> Wrapp
 # Launching here / no outcome               Leave it to the launch
 # Any / wrapper proven gone, no outcome     Commit lost
 # Starting / live wrapper, no record yet    Wait: it publishes or exits
-# Any / live wrapper, record or log
+# Open / live wrapper, unverifiable         Keep open: the wrapper settles it
+# None / live wrapper, record or log
 #       identity can't be verified          Commit lost (wakes a matching wait)
 # Starting / verified record and log        Commit running
 # Terminal                                  Return existing result
@@ -1072,6 +1085,7 @@ class WrapperStatus:
     control_socket: str | None = None
     control_key: str | None = field(default=None, repr=False)
     log_inode: int | None = None
+    record_present: bool = True
 
 
 @dataclass(frozen=True)
@@ -1089,14 +1103,14 @@ class KillOutcome:
 
 def probe_wrapper_status(job: Job) -> WrapperStatus:
     """Inspect ``job``'s trusted wrapper record and verify boot, process creation, and group identity."""
-    state = read_wrapper_state(job)
+    present, state = _observe_wrapper_record(job.wrapper_state_path or "")
     if (state is not None and state.verified and job.wrapper_id and job.boot_id
             and job.process_created_at and job.pid and job.pid > 1 and state.pgid and state.pgid > 1
             and (state.wrapper_id, state.pid, state.process_created_at, state.boot_id)
             == (job.wrapper_id, job.pid, job.process_created_at, job.boot_id)
             and (state.pgid == job.pgid or (job.pgid is None and job.lifecycle == JobLifecycle.STARTING.value))):
         return state
-    return WrapperStatus(job.wrapper_id or "", False, False)
+    return WrapperStatus(job.wrapper_id or "", False, False, record_present=present)
 
 
 def _wrapper_gone(job: Job) -> bool:
@@ -1142,12 +1156,16 @@ def _unverifiable_survivor(job: Job, status: WrapperStatus) -> str | None:
 
     The one legitimate gap is release to publication: a STARTING row whose
     wrapper has its identity persisted but has not yet written its record. It
-    ends when the wrapper publishes or exits, and nothing else waits on it."""
-    if not job.pid:
-        return None     # not released yet: the launch, or startup recovery, settles it
+    ends when the wrapper publishes or exits, and nothing else waits on it.
+
+    A committed kill claim also keeps the row open: its delivery may already
+    be accepted by the live wrapper, whose record then names the claim, and
+    settling first would clear the claim and drop that attribution. The
+    wrapper's own record or its exit settles such a row."""
+    if not job.pid or job.kill_claim_id is not None:
+        return None     # not released yet (the launch or startup recovery settles it), or claimed
     if not status.verified:
-        if job.lifecycle == JobLifecycle.STARTING.value and not (
-                job.wrapper_state_path and os.path.lexists(job.wrapper_state_path)):
+        if job.lifecycle == JobLifecycle.STARTING.value and not status.record_present:
             return None
         return "wrapper_record_unverified"
     if not status.running:
@@ -1195,9 +1213,14 @@ def reconcile_job_after_restart(
             else:
                 lost_reason = _unverifiable_survivor(current, state)
             if lost_reason is not None:
-                # The wrapper could publish between the first read and these probes.
+                # The wrapper could publish between the first read and these
+                # probes: settle only on what the fresh record still shows.
                 state = probe_wrapper_status(current)
-                lifecycle = _wrapper_outcome(current, state) or JobLifecycle.LOST.value
+                lifecycle = _wrapper_outcome(current, state)
+                if lifecycle is None and lost_reason != "wrapper_outcome_missing":
+                    lost_reason = _unverifiable_survivor(current, state)
+                if lifecycle is None and lost_reason is not None:
+                    lifecycle = JobLifecycle.LOST.value
         if lifecycle is None:
             if (not launching and current.lifecycle == JobLifecycle.STARTING.value
                     and state.verified and state.running):
