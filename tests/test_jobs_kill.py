@@ -73,14 +73,14 @@ def test_one_step_kill_verifies_group_identity_and_stops_job_tree(db, tmp_path, 
         ),
     )
 
-    # 2. Group identity changed on disk after resolution: nobody may be signaled.
+    # 2. Group identity starts valid and changes on disk between resolution and action: nobody may be signaled.
     wrapper_mismatch = tmp_path / "wrapper-mismatch.json"
     wrapper_mismatch.write_text(
         json.dumps({
             "wrapper_id": "wrap-mismatch",
             "pid": 54320,
-            "pgid": 99999,
-            "process_created_at": now + 10.0,
+            "pgid": 54320,
+            "process_created_at": now,
             "boot_id": "boot-1",
             "running": True,
         }),
@@ -109,7 +109,30 @@ def test_one_step_kill_verifies_group_identity_and_stops_job_tree(db, tmp_path, 
         ),
     )
 
-    # 3. Linked wait whose job lacks verified group identity must never fall through to legacy PID inference.
+    real_db_get_job = db.get_job
+    mutated_on_resolve = False
+
+    def racing_get_job(job_id: str):
+        nonlocal mutated_on_resolve
+        resolved = real_db_get_job(job_id)
+        if job_id == job_mismatch.id and resolved is not None and not mutated_on_resolve:
+            mutated_on_resolve = True
+            wrapper_mismatch.write_text(
+                json.dumps({
+                    "wrapper_id": "wrap-mismatch",
+                    "pid": 54320,
+                    "pgid": 99999,
+                    "process_created_at": now + 10.0,
+                    "boot_id": "boot-1",
+                    "running": True,
+                }),
+                encoding="utf-8",
+            )
+        return resolved
+
+    monkeypatch.setattr(db, "get_job", racing_get_job)
+
+    # 3. Linked wait whose job lacks verified group identity must never fall through to legacy wait.pid inference.
     job_unverified = jobs.add_job(
         db,
         jobs.Job(
@@ -129,14 +152,24 @@ def test_one_step_kill_verifies_group_identity_and_stops_job_tree(db, tmp_path, 
             pgid=None,
         ),
     )
-    db.set_background_wait(worker.id, "linked wait", pid=77777, job_id=job_unverified.id, now=now)
+    with db.tx() as c:
+        c.execute(
+            "INSERT OR REPLACE INTO agent_waits "
+            "(agent_id, kind, description, command, pid, since, last_progress_at, last_output_at, job_id) "
+            "VALUES (?, 'job', 'linked wait', 'pytest -q', 77777, ?, ?, ?, ?)",
+            (worker.id, now, now, now, job_unverified.id),
+        )
 
     # Unauthorized caller (unrelated worker) is refused.
     assert not jobs.authorize_job_kill(db, job_ok, caller_kind="agent", caller_agent_id=other_worker.id)
 
-    # Mismatched group identity and unverified group identity refuse without signaling any PID or PGID.
+    # Identity change between resolution and action, and linked-wait kill with missing group identity,
+    # must refuse without signaling any PID or PGID.
     with pytest.raises((PermissionError, ValueError, RuntimeError)):
         jobs.kill_job(db, job_mismatch.id, requested_by="person", now=now + 2.0)
+    assert mutated_on_resolve is True
+    with pytest.raises((PermissionError, ValueError, RuntimeError)):
+        jobs.kill_agent_wait(db, worker.id, requested_by="person", now=now + 3.0)
     with pytest.raises((PermissionError, ValueError, RuntimeError)):
         jobs.kill_job(db, job_unverified.id, requested_by="person", now=now + 3.0)
     assert signaled_groups == [] and signaled_pids == []

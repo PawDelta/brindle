@@ -7,6 +7,7 @@ import pytest
 
 from brindle import agents, jobs
 from brindle.db import Agent, DB, Workspace
+from brindle.service import inbox as service_inbox
 
 
 @pytest.mark.xfail(strict=True, reason="task 5")
@@ -96,7 +97,7 @@ def test_monitor_jobs_and_escalate_owner_supervisor_person(tmp_path, monkeypatch
         assert db.pending_count(worker.id) == owner_msgs_after_first
 
         # 3. Fresh progress on job_recover resolves its stale-only incident and suppresses supervisor/person wakes.
-        log_recover.write_text("tests/test_recover.py::test_ok PASSED [100%]\n", encoding="utf-8")
+        log_recover.write_text("tests/test_recover.py::test_step_1 PASSED [20%]\n", encoding="utf-8")
         jobs.monitor_active_jobs(db, now=now + 130.0)
         assert jobs.get_open_job_incident(db, job_recover.id) is None
         closed_recover = jobs.get_job_incident(db, job_recover.id, generation=1)
@@ -105,27 +106,44 @@ def test_monitor_jobs_and_escalate_owner_supervisor_person(tmp_path, monkeypatch
         db.conn.close()
 
     # 4. Across a daemon restart (reopened DB), job_linked escalates to supervisor at +120s
-    # and to the person inbox at +300s after supervisor wake, while job_recover stays quiet.
+    # and to the person inbox at +300s after supervisor wake, while job_recover keeps advancing
+    # inside its 90s progress window and never escalates to supervisor or person.
     reopened = DB(str(db_file))
     try:
         boss_before = reopened.pending_count(boss.id)
+        with log_recover.open("a", encoding="utf-8") as f:
+            f.write("tests/test_recover.py::test_step_2 PASSED [40%]\n")
         jobs.monitor_active_jobs(reopened, now=now + 95.0 + jobs.OWNER_TO_SUPERVISOR_SECONDS + 1.0)
         inc_sup = jobs.get_open_job_incident(reopened, job_linked.id)
         assert inc_sup is not None and inc_sup.rung == jobs.IncidentRung.SUPERVISOR.value
-        assert inc_sup.supervisor_delivered_at is not None
+        assert inc_sup.supervisor_delivered_at is not None and "supervisor" in inc_sup.delivery_key_map
         assert reopened.pending_count(boss.id) == boss_before + 1
         assert jobs.get_open_job_incident(reopened, job_recover.id) is None
 
         ack = jobs.acknowledge_job_incident(reopened, job_linked.id, generation=1, actor=boss.id, now=now + 230.0)
         assert ack is not None and ack.acknowledged_at == now + 230.0 and not ack.is_resolved
 
+        for step_pct, tick_offset in ((60, 290.0), (80, 370.0), (95, 450.0)):
+            with log_recover.open("a", encoding="utf-8") as f:
+                f.write(f"tests/test_recover.py::test_step_{step_pct} PASSED [{step_pct}%]\n")
+            jobs.monitor_active_jobs(reopened, now=now + tick_offset)
+
+        with log_recover.open("a", encoding="utf-8") as f:
+            f.write("tests/test_recover.py::test_step_100 PASSED [100%]\n")
         jobs.monitor_active_jobs(
             reopened,
             now=now + 95.0 + jobs.OWNER_TO_SUPERVISOR_SECONDS + jobs.SUPERVISOR_TO_PERSON_SECONDS + 2.0,
         )
         inc_person = jobs.get_open_job_incident(reopened, job_linked.id)
         assert inc_person is not None and inc_person.rung == jobs.IncidentRung.PERSON.value
-        assert inc_person.person_delivered_at is not None
+        assert inc_person.person_delivered_at is not None and "person" in inc_person.delivery_key_map
+        person_inbox = service_inbox.items(reopened, str(tmp_path))
+        assert any(job_linked.id in str(item) for item in person_inbox)
+
+        assert jobs.get_open_job_incident(reopened, job_recover.id) is None
+        recover_gen1 = jobs.get_job_incident(reopened, job_recover.id, generation=1)
+        assert recover_gen1 is not None and recover_gen1.is_resolved
+        assert recover_gen1.supervisor_delivered_at is None and recover_gen1.person_delivered_at is None
         assert signaled == []
     finally:
         reopened.conn.close()

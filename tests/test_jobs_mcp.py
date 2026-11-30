@@ -134,13 +134,20 @@ def test_reserve_acknowledge_and_deduplicate_job_through_mcp(db, tmp_path, monke
     }
 
     def cancel_while_blocked(from_client: int, from_server: int, filled: int) -> None:
-        registered.wait()
-        # While the receipt is still unwritten in the full pipe, nothing may start.
-        assert dispatched == []
-        _send(from_client, cancel_msg)
-        settled.wait()
-        while filled:
-            filled -= len(os.read(from_server, filled))
+        try:
+            assert registered.wait(5.0), "run_job did not register an after_reply callback"
+            # While the receipt is still unwritten in the full pipe, nothing may start.
+            assert dispatched == []
+            _send(from_client, cancel_msg)
+            assert settled.wait(5.0), "after_reply callback did not settle on cancellation"
+        finally:
+            while filled:
+                chunk = os.read(from_server, filled)
+                if not chunk:
+                    break
+                filled -= len(chunk)
+
+    replies: dict[int, dict] = {}
 
     async def run_transport():
         to_server, from_client = os.pipe()
@@ -151,31 +158,45 @@ def test_reserve_acknowledge_and_deduplicate_job_through_mcp(db, tmp_path, monke
             wants_reload=lambda reloaded: False,
             replace=lambda: False,
         )
-        async with anyio.create_task_group() as tg:
-            tg.start_soon(conn.serve, mcp_server._run_server)
-            _send(from_client, INIT, {"method": "notifications/initialized"})
-            await _answers(from_server, 0)
+        try:
+            async with anyio.create_task_group() as tg:
+                tg.start_soon(conn.serve, mcp_server._run_server)
+                try:
+                    _send(from_client, INIT, {"method": "notifications/initialized"})
+                    await _answers(from_server, 0)
 
-            filled = _fill_pipe(to_client)
-            _send(from_client, call_cancelled)
-            await anyio.to_thread.run_sync(cancel_while_blocked, from_client, from_server, filled)
+                    filled = _fill_pipe(to_client)
+                    _send(from_client, call_cancelled)
+                    await anyio.to_thread.run_sync(cancel_while_blocked, from_client, from_server, filled)
 
-            settled.clear()
-            _send(from_client, call_acked)
-            await _answers(from_server, 1)
-            await anyio.to_thread.run_sync(settled.wait)
+                    settled.clear()
+                    _send(from_client, call_acked)
+                    ans_acked = await _answers(from_server, 2)
+                    replies[2] = next(r for r in ans_acked if r.get("id") == 2)
+                    assert await anyio.to_thread.run_sync(settled.wait, 5.0)
 
-            _send(from_client, call_repeat)
-            await _answers(from_server, 1)
-            os.close(from_client)
+                    _send(from_client, call_repeat)
+                    ans_repeat = await _answers(from_server, 3)
+                    replies[3] = next(r for r in ans_repeat if r.get("id") == 3)
+                finally:
+                    os.close(from_client)
+        finally:
+            os.close(from_server)
 
     anyio.run(run_transport)
+
+    assert not replies[2].get("result", {}).get("isError")
+    assert not replies[3].get("result", {}).get("isError")
+    text_2 = replies[2]["result"]["content"][0]["text"]
+    text_3 = replies[3]["result"]["content"][0]["text"]
+    assert text_2 and text_2 == text_3
 
     fresh_db = DB()
     cancelled_row = jobs.get_job_by_request_key(fresh_db, worker.id, "cancelled-call")
     assert cancelled_row is None or cancelled_row.lifecycle == jobs.JobLifecycle.ABANDONED.value
     acked_row = jobs.get_job_by_request_key(fresh_db, worker.id, "acked-call")
     assert acked_row is not None
+    assert acked_row.id in text_2
     assert dispatched == [acked_row.id]
     status = jobs.get_job_status(fresh_db, worker.id, acked_row.id)
     assert status["job_id"] == acked_row.id

@@ -4651,7 +4651,6 @@ class DB:
                 last_progress_at=since,
                 last_output_at=since,
                 alerted_at=float(w["alerted_at"]) if w.get("alerted_at") is not None else None,
-                job_id=w.get("job_id"),
             )
         except (ValueError, TypeError):
             return None
@@ -4714,6 +4713,21 @@ class DB:
         waits.sort(key=lambda w: w.since)
         return waits
 
+    @staticmethod
+    def _resolve_valid_job_link_tx(
+        c: sqlite3.Connection,
+        agent_id: str,
+        job_id: str | None,
+    ) -> str | None:
+        if job_id is None or not str(job_id).strip():
+            return None
+        row = c.execute(
+            "SELECT j.id FROM jobs j JOIN agents a ON a.id=? "
+            "WHERE j.id=? AND j.owner_agent_id=a.id AND j.workspace_id IS a.workspace_id",
+            (agent_id, str(job_id)),
+        ).fetchone()
+        return str(row["id"]) if row is not None else None
+
     def set_background_wait(
         self,
         agent_id: str,
@@ -4732,10 +4746,17 @@ class DB:
         types_json = json.dumps([str(x) for x in task_types])
         with self.tx() as c:
             existing = c.execute("SELECT * FROM agent_waits WHERE agent_id=?", (agent_id,)).fetchone()
+            if existing is not None and existing["kind"] == "job":
+                return self._row_to_agent_wait(existing)
+            valid_job_id = self._resolve_valid_job_link_tx(c, agent_id, job_id)
             if existing is not None and existing["kind"] == "background":
                 out_path = output_path if output_path is not None else existing["output_path"]
                 use_pid = pid if pid is not None else existing["pid"]
-                use_job = job_id if job_id is not None else existing["job_id"]
+                use_job = (
+                    valid_job_id
+                    if job_id is not None
+                    else self._resolve_valid_job_link_tx(c, agent_id, existing["job_id"])
+                )
                 c.execute(
                     "UPDATE agent_waits SET description=?, command=?, task_ids=?, task_types=?, "
                     "output_path=?, pid=?, job_id=? WHERE agent_id=?",
@@ -4748,7 +4769,7 @@ class DB:
                     "(agent_id, kind, description, command, task_ids, task_types, output_path, pid, "
                     "since, last_progress_at, last_output_at, job_id) "
                     "VALUES (?, 'background', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (agent_id, desc, command, ids_json, types_json, output_path, pid, now, now, now, job_id),
+                    (agent_id, desc, command, ids_json, types_json, output_path, pid, now, now, now, valid_job_id),
                 )
             row = c.execute("SELECT * FROM agent_waits WHERE agent_id=?", (agent_id,)).fetchone()
         return self._row_to_agent_wait(row)
@@ -4761,7 +4782,6 @@ class DB:
         until: float | None = None,
         path: str | None = None,
         raw_json: str | None = None,
-        job_id: str | None = None,
         now: float | None = None,
     ) -> bool:
         """Record a declared wait_on for ``agent_id``. A repeated declaration
@@ -4789,7 +4809,6 @@ class DB:
             "path": path or None,
             "since": now,
             "alerted_at": None,
-            "job_id": job_id,
         })
         with self.tx() as c:
             ap = c.execute("SELECT external_wait FROM autopilot WHERE root_id=?", (agent_id,)).fetchone()
@@ -4816,8 +4835,8 @@ class DB:
                     "INSERT INTO agent_waits "
                     "(agent_id, kind, description, command, pid, until_ts, path, since, "
                     "last_progress_at, last_output_at, job_id) "
-                    "VALUES (?, 'declared', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (agent_id, desc, clean_note or None, pid, until, path or None, now, now, now, job_id),
+                    "VALUES (?, 'declared', ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+                    (agent_id, desc, clean_note or None, pid, until, path or None, now, now, now),
                 )
             return True
 
@@ -4839,13 +4858,13 @@ class DB:
             "INSERT INTO agent_waits "
             "(agent_id, kind, description, command, pid, until_ts, path, since, "
             "last_progress_at, last_output_at, alerted_at, job_id) "
-            "VALUES (?, 'declared', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "VALUES (?, 'declared', ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
             (
                 agent_id, declared.description, declared.command, declared.pid,
                 declared.until, declared.path, declared.since,
                 declared.last_progress_at or declared.since,
                 declared.last_output_at or declared.since,
-                declared.alerted_at, declared.job_id,
+                declared.alerted_at,
             ),
         )
 
@@ -4882,7 +4901,7 @@ class DB:
             if kind in (None, "declared") or (row is not None and row["kind"] == "declared"):
                 c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?", (agent_id, DECLARED_WAIT_MARK))
                 c.execute("UPDATE autopilot SET external_wait=NULL WHERE root_id=?", (agent_id,))
-            elif kind == "background":
+            elif kind in ("background", "job"):
                 self._restore_declared_wait_tx(c, agent_id)
             if record_spell:
                 for w in cleared:

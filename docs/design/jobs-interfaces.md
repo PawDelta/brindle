@@ -37,7 +37,7 @@ These regions define the schema, migrations, enums, dataclasses, and working SQL
 - **Owned regions:**
   - `src/brindle/jobs.py:307-381`
   - `src/brindle/daemon/routes_jobs.py:18-39`
-  - `src/brindle/db.py:5100-5281` (job reservation/receipt DB helpers if extended beyond trivial CRUD)
+  - `src/brindle/db.py:5119-5298` (job reservation/receipt DB helpers if extended beyond trivial CRUD)
   - `src/brindle/mcp_server.py` (exclusive to Task 2)
   - `src/brindle/mcp_stdio.py` (exclusive to Task 2)
   - `src/brindle/daemon/auth.py` (exclusive to Task 2)
@@ -64,7 +64,7 @@ These regions define the schema, migrations, enums, dataclasses, and working SQL
 - **Owned regions:**
   - `src/brindle/jobs_progress.py:1-156` (entire module exclusive to Task 3)
   - `src/brindle/jobs.py:383-405`
-  - `src/brindle/db.py:5023-5098` (`background_command_runs` history methods)
+  - `src/brindle/db.py:5040-5116` (`background_command_runs` history methods)
 - **Classes & functions to implement:**
   - In `src/brindle/jobs_progress.py:1-156`:
     - `ProgressUpdate`, `DurationEstimate`, `ProgressParser` (`feed`, `evaluate_health`, `to_dict`, `from_dict`)
@@ -85,14 +85,14 @@ These regions define the schema, migrations, enums, dataclasses, and working SQL
 
 - **Owned regions:**
   - `src/brindle/jobs.py:407-443`
-  - `src/brindle/db.py:4599-4929` (`agent_waits` methods)
+  - `src/brindle/db.py:4599-4948` (`agent_waits` methods)
   - `src/brindle/agents.py:6921-6970` (`_stop_decision` background-wait handling) and `src/brindle/agents.py:7793-7882` (`agent_state`, `counts_as_load`, `_record_background_wait_from_stop`)
   - `src/brindle/autopilot.py:1651-1707` (`agent_wait_display`, `wait_ended`, exclusive to Task 4)
 - **Functions to implement (`src/brindle/jobs.py:407-443`):**
   - `wait_for_job(db, agent_id, job_id, *, now=None) -> tuple[Job, AgentWait | None]`
   - `resolve_job_wait(db, job_id, *, now=None) -> bool`
   - `format_job_wait_display(db, wait, *, now=None) -> str | None`
-- **Verification test:** `tests/test_agent_waiting.py:632-728` (`test_job_wait_links_and_resolves_independently_of_other_owned_jobs`)
+- **Verification test:** `tests/test_agent_waiting.py:746-865` (`test_job_wait_links_and_resolves_independently_of_other_owned_jobs`)
 
 ---
 
@@ -115,16 +115,17 @@ These regions define the schema, migrations, enums, dataclasses, and working SQL
 ## Task 6 — One-step kill and recovery
 
 - **Owned regions:**
-  - `src/brindle/jobs.py:493-526`
+  - `src/brindle/jobs.py:493-538`
   - `src/brindle/jobs_executor.py:127-183`
   - `src/brindle/daemon/routes_jobs.py:41-54`
   - `src/brindle/agents.py:4310-4360` and `src/brindle/agents.py:4750-4810` (agent stop/kill wait cleanup)
   - `app/src/screens/Session/SessionScreen.tsx` (exclusive to Task 6)
   - `app/src/screens/Inbox/rowActions.tsx` (exclusive to Task 6)
 - **Dataclasses & functions to implement:**
-  - In `src/brindle/jobs.py:493-526`:
+  - In `src/brindle/jobs.py:493-538`:
     - `authorize_job_kill(db, job, *, caller_kind, caller_agent_id=None) -> bool`
     - `kill_job(db, job_id, *, requested_by="person", caller_agent_id=None, now=None) -> Job`
+    - `kill_agent_wait(db, agent_id, *, requested_by="person", caller_agent_id=None, now=None) -> Job | bool`
     - `recover_jobs_on_startup(db, *, now=None) -> list[Job]`
   - In `src/brindle/jobs_executor.py:127-183`:
     - `WrapperStatus`, `KillOutcome`

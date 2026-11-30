@@ -516,6 +516,18 @@ def kill_job(
     raise NotImplementedError("task 6: kill_job")
 
 
+def kill_agent_wait(
+    db: DB,
+    agent_id: str,
+    *,
+    requested_by: str = "person",
+    caller_agent_id: str | None = None,
+    now: float | None = None,
+) -> Job | bool:
+    """Terminate an agent's active wait, routing linked job waits exclusively through ``kill_job`` without legacy PID fallback."""
+    raise NotImplementedError("task 6: kill_agent_wait")
+
+
 def recover_jobs_on_startup(
     db: DB,
     *,
@@ -557,6 +569,7 @@ __all__ = [
     "get_job_incident",
     "get_job_status",
     "get_open_job_incident",
+    "kill_agent_wait",
     "kill_job",
     "list_active_jobs",
     "list_job_incidents",
