@@ -2003,9 +2003,27 @@ class ClaudeCode(Provider):
     # start a line with.
     FOOTER_SPINNER = re.compile(r"^\s*(?![-*•+])\S\s+[\w'-]+…(?:\s*\(\d+[hms]|\s*$)")
     TODO_LINE = re.compile(r"^\s*[⎿☐☒✔]")
+    QUESTION_FOOTER = re.compile(r"^\s*[^·]+ to select\s*·\s*[^·]+ to navigate(?:\s*·|\s*$)")
+    QUESTION_REVIEW_BUTTONS = re.compile(r"(?m)^\s*❯?\s*(?:1\.\s*)?Submit answers[^\S\n]*\n"
+                                         r"\s*❯?\s*(?:2\.\s*)?Cancel\s*$")
+
+    @staticmethod
+    def _question_dialog(screen: str) -> bool:
+        from brindle import prompt_answer
+
+        lines = prompt_answer.plain(screen).rstrip().splitlines()
+        if not lines:
+            return False
+        return bool(ClaudeCode.QUESTION_FOOTER.match(lines[-1]) or (
+            any(line.strip() == "Review your answers" for line in lines[-25:])
+            and ClaudeCode.QUESTION_REVIEW_BUTTONS.search("\n".join(lines[-5:]))))
+
+    def tool_permission(self, screen: str) -> bool:
+        # A model-written question can use the same wording as a tool approval.
+        return not self._question_dialog(screen) and super().tool_permission(screen)
 
     def screen_state(self, screen: str) -> str | None:
-        if self.teach_auto_mode_menu(screen):
+        if self._question_dialog(screen) or self.teach_auto_mode_menu(screen):
             return "waiting"
         lines = screen.rstrip().splitlines()
         tail = "\n".join(lines[-25:])
