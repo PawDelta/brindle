@@ -14,6 +14,24 @@ from brindle import guardrails, jobs, jobs_executor, permission_grants, permissi
 from brindle.db import Agent, Workspace
 
 
+def test_job_admission_refuses_linux_without_a_sandbox(db, tmp_path, monkeypatch):
+    monkeypatch.setattr(jobs_executor, "sys", SimpleNamespace(platform="linux"))
+    python = Path(sys.executable).resolve()
+    monkeypatch.setenv("PATH", str(python.parent), prepend=os.pathsep)
+    now = time.time()
+    ws = Workspace("ws-exec", str(tmp_path), "work", "main", "main", "main", str(tmp_path), None, "", now)
+    worker = Agent("w-exec", ws.id, "developer", "claude", None, "assign", "processing", "%1", None, now)
+    db.add_workspace(ws)
+    db.add_agent(worker)
+
+    admission = jobs_executor.authorize_job_launch(db, worker, ws, [str(python), "--version"])
+
+    assert admission.environment is not None and admission.environment.executable
+    assert not admission.allowed
+    assert admission.sandbox is not None and not admission.sandbox.enforceable
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="requires macOS Seatbelt confinement")
 @pytest.mark.slow("runs real macOS confinement probes and trusted job wrappers")
 def test_authorize_and_confine_job_launch(db, tmp_path, monkeypatch):
     now = time.time()
