@@ -176,10 +176,12 @@ test("pty: ⌘V pastes the app's clipboard into Claude Code as a bracketed paste
   await page.mouse.move(screen.x + (col + selected.length + 0.1) * cell.w, screen.y + (row + 0.5) * cell.h, { steps: 8 });
   await page.mouse.up();
   await page.keyboard.up("Alt");
+  await expect.poll(() => page.evaluate(() => (window as unknown as Clipboard).copied), { message: "the selection copied on mouseup" }).toEqual([selected]);
+  await expect(page.getByTestId("terminal-copied")).toBeVisible();
   // The pointer's moves are Claude Code's (it asked for them); from here on, only the keys.
   const sent = input.length;
   await page.keyboard.press("Meta+c");
-  await expect.poll(() => page.evaluate(() => (window as unknown as Clipboard).copied), { message: "the selection, on the app's clipboard" }).toEqual([selected]);
+  await expect.poll(() => page.evaluate(() => (window as unknown as Clipboard).copied), { message: "the selection copied again on ⌘C" }).toEqual([selected, selected]);
   expect(await page.evaluate(() => (window as unknown as Clipboard).clipboard)).toBe(selected);
   // ⌘V again: the copy pasted.
   await page.keyboard.press("Meta+v");
