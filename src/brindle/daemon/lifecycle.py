@@ -253,8 +253,9 @@ def _agents_running() -> bool:
         panes = tmux.list_panes()
         db = DB()
         try:
-            return any(agents.is_alive(a, panes) for a in db.list_agents()
-                       if a.status not in ("done", "paused"))
+            return (any(job.source == "owned" for job in db.list_active_jobs())
+                    or any(agents.is_alive(a, panes) for a in db.list_agents()
+                           if a.status not in ("done", "paused")))
         finally:
             db.conn.close()
     except Exception:
@@ -1111,6 +1112,7 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
     sessions it ran are paused on its way out (``serve``)."""
     from brindle.daemon import health
     from brindle.daemon.session_review import ReadinessWatch
+    from brindle.jobs import JOB_MONITOR_INTERVAL
     from brindle.provider_updates import DAY as PROVIDER_POLICY_EVERY
     from brindle.upgrade import InstallWatch
 
@@ -1120,6 +1122,10 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
     hook_due = clock() + CODEX_HOOK_EVERY
     shared_due = clock()
     cull_due = clock() + CULL_EVERY
+    jobs_started = clock()
+    jobs_due = jobs_started + JOB_MONITOR_INTERVAL
+    # Persist epoch timestamps for restart while using elapsed time within this watch.
+    wall_origin = time.time() - jobs_started
     switch_due = clock() + PROVIDER_SWITCH_EVERY
     update_policy_due = clock()
     sharing: asyncio.Task | None = None     # on its own task: a slow Library never holds up these checks
@@ -1144,6 +1150,10 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
         if clock() >= cull_due:
             cull_due = clock() + CULL_EVERY
             await asyncio.to_thread(_cull_sweep)
+        if clock() >= jobs_due:
+            observed = clock()
+            jobs_due = observed + JOB_MONITOR_INTERVAL
+            await asyncio.to_thread(_jobs_sweep, wall_origin + observed)
         if clock() >= switch_due:
             switch_due = clock() + PROVIDER_SWITCH_EVERY
             await asyncio.to_thread(_provider_switch_sweep)
@@ -1164,6 +1174,35 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
               and time.monotonic() - activity.last >= IDLE_SECONDS
               and not await asyncio.to_thread(_agents_running)):
             server.should_exit = True
+
+
+def _jobs_sweep(now: float) -> None:
+    """Check owned jobs and hand committed wakes to the normal inbox delivery."""
+    from brindle import agents, identity_lock, jobs, tmux, wake
+    from brindle.db import DB
+
+    try:
+        db = DB()
+        try:
+            for incident in jobs.monitor_active_jobs(db, now=now):
+                if (incident.is_resolved or incident.rung == jobs.IncidentRung.PERSON
+                        or incident.rung_state != "delivered" or incident.recipient_id is None):
+                    continue
+                agent = db.get_agent(incident.recipient_id)
+                if agent is None or agent.headless or not agents.is_alive(agent):
+                    continue
+                try:
+                    identity_lock.ensure(agent)
+                    if wake.pokeable(agent):
+                        wake.poke(agent)
+                    elif not wake.enabled(agent):
+                        agents.flush(db, agent.id)
+                except (agents.AgentError, tmux.TmuxError):
+                    log.debug("brindle: job wake remains queued for %s", agent.id, exc_info=True)
+        finally:
+            db.conn.close()
+    except Exception:  # noqa: BLE001 - a sweep must never stop the watch
+        log.debug("brindle: couldn't run the jobs sweep", exc_info=True)
 
 
 def _cull_sweep() -> None:

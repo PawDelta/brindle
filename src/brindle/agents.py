@@ -7904,10 +7904,13 @@ def check_wait_ceiling(
     from brindle.config import RepoConfig, load_repo_config
 
     now = time.time() if now is None else now
-    if agent_state(db, agent, now=now) != "waiting":
+    current = db.get_agent_wait(agent.id)
+    if current is None or current.job_id is not None:
         return None
-    wait = db.get_agent_wait(agent.id) if wait is None else wait
-    if wait is None:
+    if wait is not None and (wait.kind, wait.since) != (current.kind, current.since):
+        return None
+    wait = current
+    if agent_state(db, agent, now=now) != "waiting":
         return None
     ws = db.get_workspace(agent.workspace_id)
     try:
@@ -7919,9 +7922,16 @@ def check_wait_ceiling(
         return None
     mins = int((now - wait.since) // 60)
     msg = f"worker {agent.id}: still waiting on {wait.description} for {mins} min"
-    if agent.parent_id and db.mark_wait_alerted(wait, now):
-        db.record_wait_ceiling_hit(agent.id, now)
-        _alert_parent_wait(db, agent, msg)
+    if agent.parent_id:
+        with db.tx() as conn:
+            claimed = conn.execute(
+                "UPDATE agent_waits SET alerted_at=? WHERE agent_id=? AND kind=? AND since=? "
+                "AND alerted_at IS NULL AND job_id IS NULL",
+                (now, wait.agent_id, wait.kind, wait.since),
+            ).rowcount
+        if claimed:
+            db.record_wait_ceiling_hit(agent.id, now)
+            _alert_parent_wait(db, agent, msg)
     return msg
 
 

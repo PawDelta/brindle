@@ -19,7 +19,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from brindle import (agents, autopilot, bus, git, identity_lock, inbox_team, permission_routing, permissions,
+from brindle import (agents, autopilot, bus, git, identity_lock, inbox_team, jobs, permission_routing, permissions,
                      prompt_answer, provider_switch, session_sync, sessions, tmux, view, worker_prompts)
 from brindle.config import load_repo_config
 from brindle.daemon.holds import HOLDS, LEASE_SECONDS
@@ -312,6 +312,8 @@ def permission_dismiss_key(agent_id: str, request_id: str) -> str:
 def _dismiss_key(item: InboxItemDTO) -> str:
     if item.kind == "permission" and item.agent_id and item.permission and item.permission.request_id:
         return permission_dismiss_key(item.agent_id, item.permission.request_id)
+    if item.kind == "job_incident" and item.request_id:
+        return item.request_id
     data = item.to_json()
     for k in ("decision_count", "from_name", "file_count", "checks_state", "access_role", "share_role", "pr_head_sha",
               "visual_kind"):
@@ -435,7 +437,8 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                                         request_id=str(occurrences.get(f"login:{a['id']}", 0)),
                                         **{**link, "agent_id": login.agent_id or a["id"]},
                                         detail=login.refresh_cmd))
-    all_items = (out + _idle_items(db, repo_root) + _doc_items(db, repo_root, shown) + _review_items(db, repo_root)
+    all_items = (out + _job_items(db, repo_root) + _idle_items(db, repo_root)
+                 + _doc_items(db, repo_root, shown) + _review_items(db, repo_root)
                  # One card per provider limit: sessions to switch and workers'
                  # handovers (brindle.handover) on it alike.
                  + _visual_items(db, repo_root) + provider_switch.inbox_items(db, repo_root)
@@ -452,6 +455,36 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
     choosing = {i.root_id for i in shown_items if i.kind == "visual" and i.reason == "asks you to choose"}
     return [i.model_copy(update={"inbox_group": inbox_team.group(i.kind, i.share_role)})
             for i in shown_items if not (i.kind == "question" and i.root_id in choosing)]
+
+
+def _job_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
+    """The person rung is the durable source of each job's inbox card."""
+    out = []
+    for incident in jobs.list_job_incidents(db, open_only=True):
+        if incident.person_delivered_at is None:
+            continue
+        job = jobs.get_job(db, incident.job_id)
+        if job is None or not job.is_active:
+            continue
+        ws = db.get_workspace(job.workspace_id)
+        if ws is None or (repo_root is not None and ws.repo_root != repo_root):
+            continue
+        owner = db.get_agent(job.owner_agent_id)
+        root_id = autopilot.root_of(db, job.owner_agent_id)
+        if identity_lock.locked_by(job.owner_agent_id) or (
+            root_id != job.owner_agent_id and identity_lock.locked_by(root_id)
+        ):
+            continue
+        out.append(InboxItemDTO(
+            kind="job_incident",
+            reason="Job needs attention",
+            detail=f"{job.command_display} ({job.id}) is {', '.join(incident.reason_list)}.",
+            request_id=incident.person_delivery_key,
+            workspace_id=ws.id,
+            agent_id=job.owner_agent_id if owner is not None and not view.past_worker(owner) else None,
+            root_id=root_id,
+        ))
+    return out
 
 
 def _idle_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:

@@ -553,6 +553,26 @@ def format_job_wait_display(
 
 # === Task 5 region: Monitor jobs and escalate ===
 
+JOB_MONITOR_INTERVAL = 30.0
+_NEXT_RUNG = {
+    IncidentRung.OWNER: IncidentRung.SUPERVISOR,
+    IncidentRung.SUPERVISOR: IncidentRung.PERSON,
+}
+_RUNG_DELAY = {
+    IncidentRung.OWNER: OWNER_TO_SUPERVISOR_SECONDS,
+    IncidentRung.SUPERVISOR: SUPERVISOR_TO_PERSON_SECONDS,
+    IncidentRung.PERSON: 0.0,
+}
+
+
+def _close_job_incident(db: DB, incident: JobIncident, reason: str, now: float) -> None:
+    db.conn.execute(
+        "UPDATE job_incidents SET resolved_at=?, resolution_reason=? WHERE id=?",
+        (now, reason, incident.id),
+    )
+    if reason == "progress" and incident.reason_list == ("stale",):
+        db.conn.execute("UPDATE jobs SET stale_recovered=1 WHERE id=?", (incident.job_id,))
+
 
 def open_or_advance_incident(
     db: DB,
@@ -561,8 +581,121 @@ def open_or_advance_incident(
     *,
     now: float | None = None,
 ) -> JobIncident | None:
-    """Open a health incident on first stale/overdue observation or advance due owner -> supervisor -> person rungs."""
-    raise NotImplementedError("task 5: open_or_advance_incident")
+    """Settle at most one due rung, atomically with its durable inbox wake."""
+    import time
+
+    from brindle import bus
+
+    now = time.time() if now is None else now
+    recipient = None
+    message_id = None
+    moved = False
+    closed = False
+    with db.tx() as conn:
+        current = db.get_job(job.id)
+        if current is None or current.source != "owned" or not current.is_active:
+            return None
+        if current.checked_at != job.checked_at:
+            reasons = current.reasons
+        incident = db.get_job_incident(job.id)
+        if incident is None or incident.is_resolved:
+            if not reasons or (incident is not None and not current.stale_recovered):
+                return None
+            generation = 1 if incident is None else incident.generation + 1
+            conn.execute(
+                "INSERT INTO job_incidents (job_id, generation, reasons, rung, opened_at, due_at) "
+                "VALUES (?,?,?,?,?,?)",
+                (job.id, generation, json.dumps(list(reasons)), IncidentRung.OWNER, now, now),
+            )
+            conn.execute(
+                "UPDATE jobs SET incident_generation=?, stale_recovered=0 WHERE id=?",
+                (generation, job.id),
+            )
+            incident = db.get_job_incident(job.id, generation)
+            assert incident is not None
+        else:
+            # Preserve the observed breaches for this generation, even if
+            # fresh progress now clears staleness or the clock moves back.
+            observed = tuple(dict.fromkeys((*incident.reason_list, *reasons)))
+            if observed != incident.reason_list:
+                incident.reasons = json.dumps(observed)
+                conn.execute("UPDATE job_incidents SET reasons=? WHERE id=?", (incident.reasons, incident.id))
+            closed = current.last_progress_at is not None and current.last_progress_at > incident.opened_at
+
+        if closed:
+            _close_job_incident(db, incident, "progress", now)
+            notify_person = incident.person_delivered_at is not None
+        else:
+            if now < incident.due_at:
+                return None
+            rung = IncidentRung(incident.rung)
+            if incident.rung_state != "pending":
+                rung = _NEXT_RUNG.get(rung)
+            if rung is None:
+                return None
+            recipient, message_id, moved = _settle_job_rung(db, current, incident, rung, now)
+            notify_person = rung == IncidentRung.PERSON
+    if notify_person:
+        bus.publish(db, "inbox.changed")
+    if recipient is not None:
+        if message_id is not None:
+            bus.publish_agent(db, "message.queued", recipient, message_id=message_id, sender_id=None)
+        if moved:
+            bus.publish_agent(db, "agent.status", recipient, status="idle")
+    return db.get_job_incident(job.id, incident.generation)
+
+
+def _settle_job_rung(
+    db: DB, job: Job, incident: JobIncident, rung: IncidentRung, now: float,
+) -> tuple[str | None, int | None, bool]:
+    from brindle import agents, identity_lock
+    from brindle.redact import mask
+
+    owner = db.get_agent(job.owner_agent_id)
+    recipient_id = {
+        IncidentRung.OWNER: job.owner_agent_id,
+        IncidentRung.SUPERVISOR: owner.parent_id if owner else None,
+        IncidentRung.PERSON: "person",
+    }[rung]
+    unavailable = json.loads(incident.unavailable_reasons)
+    keys = incident.delivery_key_map
+    message_id = None
+    moved = False
+    if rung != IncidentRung.PERSON:
+        target = db.get_agent(recipient_id) if recipient_id else None
+        if target is None:
+            unavailable[rung.value] = "missing_recipient"
+        elif (target.dismissed_at is not None or target.status in ("done", "failed", "paused", "rewound")
+              or not agents.runs_process(target) or not (target.tmux_window or target.headless)
+              or identity_lock.locked_by(target.id)):
+            unavailable[rung.value] = "recipient_unavailable"
+        else:
+            reasons = ", ".join(incident.reason_list)
+            message = f"[brindle] Job {job.id} ({job.command_display}) is {reasons}. Check job_status for its progress."
+            message_id = db.conn.execute(
+                "INSERT INTO inbox (agent_id, sender_id, body, created_at) VALUES (?,NULL,?,?)",
+                (target.id, mask(message), now),
+            ).lastrowid
+            # Keep the wait linked while making the wake eligible for idle delivery.
+            moved = bool(db.conn.execute(
+                "UPDATE agents SET status='idle', status_since=? WHERE id=? AND status='waiting' "
+                "AND EXISTS (SELECT 1 FROM agent_waits WHERE agent_id=agents.id AND job_id=?) "
+                "AND NOT EXISTS (SELECT 1 FROM permission_requests WHERE agent_id=agents.id "
+                "AND channel IN ('hook', 'supervisor'))",
+                (now, target.id, job.id),
+            ).rowcount)
+    delivered = rung.value not in unavailable
+    if delivered:
+        keys[rung.value] = f"job-incident:{job.id}:{incident.generation}:{rung.value}:{recipient_id}"
+    db.conn.execute(
+        "UPDATE job_incidents SET rung=?, recipient_id=?, rung_state=?, due_at=?, delivered_at=?, "
+        f"{rung.value}_delivered_at=?, {rung.value}_delivery_key=?, unavailable_reasons=?, delivery_keys=? "
+        "WHERE id=?",
+        (rung, recipient_id, "delivered" if delivered else "unavailable", now + _RUNG_DELAY[rung],
+         now if delivered else None, now if delivered else None, keys.get(rung.value),
+         json.dumps(unavailable), json.dumps(keys), incident.id),
+    )
+    return recipient_id, message_id, moved
 
 
 def resolve_job_incident(
@@ -572,8 +705,20 @@ def resolve_job_incident(
     reason: str,
     now: float | None = None,
 ) -> JobIncident | None:
-    """Resolve an open incident on stale-only recovery or terminal completion and cancel future escalation messages."""
-    raise NotImplementedError("task 5: resolve_job_incident")
+    """Resolve an open incident and cancel future escalations."""
+    import time
+
+    from brindle import bus
+
+    now = time.time() if now is None else now
+    with db.tx():
+        incident = db.get_open_job_incident(job_id)
+        if incident is None:
+            return None
+        _close_job_incident(db, incident, reason, now)
+    if incident.person_delivered_at is not None:
+        bus.publish(db, "inbox.changed")
+    return db.get_job_incident(job_id, incident.generation)
 
 
 def acknowledge_job_incident(
@@ -585,7 +730,20 @@ def acknowledge_job_incident(
     now: float | None = None,
 ) -> JobIncident | None:
     """Record recipient acknowledgement on an open incident without resolving it."""
-    raise NotImplementedError("task 5: acknowledge_job_incident")
+    import time
+
+    now = time.time() if now is None else now
+    with db.tx() as conn:
+        incident = db.get_open_job_incident(job_id)
+        if (incident is None or incident.rung_state != "delivered"
+                or (generation is not None and generation != incident.generation)
+                or (actor is not None and actor != incident.recipient_id)):
+            return None
+        conn.execute(
+            "UPDATE job_incidents SET acknowledged_at=COALESCE(acknowledged_at, ?) WHERE id=?",
+            (now, incident.id),
+        )
+        return db.get_job_incident(job_id, incident.generation)
 
 
 def monitor_active_jobs(
@@ -595,8 +753,32 @@ def monitor_active_jobs(
     max_bytes_per_job: int = POLL_MAX_BYTES_PER_JOB,
     max_bytes_per_tick: int = POLL_MAX_BYTES_PER_TICK,
 ) -> list[JobIncident]:
-    """Poll active owned jobs on the 30s cadence, batch SQLite cursor/health updates, and drive escalations."""
-    raise NotImplementedError("task 5: monitor_active_jobs")
+    """Observe owned job output and advance or resolve health incidents."""
+    import time
+
+    now = time.time() if now is None else now
+    changed = []
+    for incident in db.list_job_incidents(open_only=True):
+        job = db.get_job(incident.job_id)
+        if job is not None and job.is_terminal:
+            if closed := resolve_job_incident(db, job.id, reason="terminal", now=now):
+                changed.append(closed)
+    remaining = max(0, max_bytes_per_tick)
+    # Check deferred jobs first when output consumed the previous tick's budget.
+    active = sorted(db.list_active_jobs(), key=lambda job: (job.checked_at is not None, job.checked_at))
+    for job in active:
+        if job.source != "owned" or (job.log_path and not remaining and max_bytes_per_job > 0):
+            continue
+        progress = scan_job_output(db, job, max_bytes=max(0, min(max_bytes_per_job, remaining)), now=now)
+        remaining -= max(0, progress.cursor - job.log_cursor)
+        current = db.get_job(job.id)
+        if current is None:
+            continue
+        if not current.reasons and db.get_open_job_incident(job.id) is None:
+            continue
+        if incident := open_or_advance_incident(db, current, current.reasons, now=now):
+            changed.append(incident)
+    return changed
 
 
 # === Task 6 region: One-step kill and recovery ===
