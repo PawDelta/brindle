@@ -31,9 +31,19 @@ export type DocsClient = Pick<DaemonClient, "docs" | "docScopes" | "doc" | "docR
 
 const ReaderMarkdown = memo(Markdown);
 
-function profileReader(label: "plan-render" | "design-render", reader: ReactNode) {
-  if (!libraryTimingEnabled()) return reader;
-  return <Profiler id={label} onRender={(_id, _phase, elapsed, _base, started) => libraryTiming(label, started, elapsed, 0, 0)}>{reader}</Profiler>;
+function ReaderTiming({ label, children }: { label: "plan-render" | "design-render"; children: ReactNode }) {
+  const root = useRef<HTMLDivElement>(null);
+  const logged = useRef(false);
+  const body = label === "plan-render" ? '[data-testid="doc-body"]' : '[data-testid="plan-doc"]';
+  return <Profiler id={label} onRender={(_id, _phase, elapsed, _base, started) => {
+    if (logged.current || !root.current?.querySelector(body)) return;
+    logged.current = true;
+    libraryTiming(label, started, elapsed, 0, 0);
+  }}><div className="contents" ref={root}>{children}</div></Profiler>;
+}
+
+function profileReader(id: string, label: "plan-render" | "design-render", reader: ReactNode) {
+  return libraryTimingEnabled() ? <ReaderTiming key={id} label={label}>{reader}</ReaderTiming> : reader;
 }
 
 function RecordAuthor({ author }: { author: string }) {
@@ -606,11 +616,11 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
   const listed = open ? docs.find((d) => d.id === open) : undefined;
   // The design's project: the repo picked in the sidebar, else the one its own folder is in.
   if (open && designReader && (listed?.kind === "design" || (design && open === doc))) {
-    return profileReader("design-render", designReader(open, listed?.title, () => setOpen(null), inRepo ?? placeOf(open)?.repo ?? undefined));
+    return profileReader(open, "design-render", designReader(open, listed?.title, () => setOpen(null), inRepo ?? placeOf(open)?.repo ?? undefined));
   }
   if (open) {
     return scroll(
-      profileReader("plan-render", <Reader
+      profileReader(JSON.stringify([open, repo]), "plan-render", <Reader
         key={JSON.stringify([open, repo])}
         client={client}
         repo={repo}

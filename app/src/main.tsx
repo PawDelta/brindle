@@ -1,4 +1,3 @@
-import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { isTauri } from "@tauri-apps/api/core";
 import App from "./App";
@@ -10,6 +9,7 @@ import { watchAppTheme } from "./api/theme";
 import { tauriSetup } from "./api/setup";
 import { appUpdater, appUpdates, deepLinks, installCli, readAbout, releaseBuildUpdater, tauriClient, tauriSocket } from "./api/tauri";
 import { applyTheme, readTheme } from "./components/ThemeToggle";
+import { AppRoot } from "./components/AppRoot";
 import type { Route } from "./routes";
 import { watchAppUpdates } from "./store/appUpdates";
 import { createAppStore } from "./store/store";
@@ -78,7 +78,7 @@ function app() {
 // first run's setup shows instead (screens/FirstRun).
 // Panes show through a real tmux client on a pty of the shell's (api/ptyView.ts).
 createRoot(document.getElementById("root")!).render(
-  <StrictMode>
+  <AppRoot>
     <AppPtyViews>{setup ? <Launch setup={setup}>{app}</Launch> : app()}</AppPtyViews>
-  </StrictMode>,
+  </AppRoot>,
 );

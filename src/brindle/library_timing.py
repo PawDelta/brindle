@@ -60,8 +60,8 @@ def finish(layer, label, began, status):
     unix_ms, monotonic = began
     elapsed_ms = (perf_counter() - monotonic) * 1000
     with suppress(OSError):
-        print(f"brindle-library-timing {layer} {label} start={unix_ms:.0f} ms={elapsed_ms:.2f} status={status}",
-              file=sys.stderr, flush=True)
+        sys.stderr.write(f"brindle-library-timing {layer} {label} start={unix_ms:.0f} ms={elapsed_ms:.2f} status={status}\n")
+        sys.stderr.flush()
 
 
 def pro_label(path):
