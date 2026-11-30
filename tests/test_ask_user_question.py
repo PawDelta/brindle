@@ -1,16 +1,18 @@
 """Claude's question dialog does not need a brindle permission decision."""
 
+import json
 import time
 
 import pytest
 
-from brindle import agents, permissions, signin_pause, tmux
+from brindle import agents, company_identity, company_login, identity_lock, permissions, signin_pause, tmux
 from brindle.config import set_local
 from brindle.daemon.holds import Holder
 from brindle.db import Agent
 from brindle.service import inbox
 from workspace_template import copy_workspace, workspace_template  # noqa: F401 (a fixture)
 
+_REAL_CHECK = signin_pause.check    # before conftest's autouse stub replaces it
 QUESTION = {"tool_name": "AskUserQuestion", "tool_input": {"questions": [{"question": "Which option?"}]}}
 
 
@@ -122,7 +124,15 @@ def test_question_menu_becomes_choices_and_a_choice_sends_its_number(db, supervi
     assert db.get_agent(a.id).status == "processing"
 
 
-def test_question_menu_other_answer_stops_when_the_identity_changes_between_writes(db, supervisor, monkeypatch):
+def _status(org: str, name: str) -> tuple[int, str]:
+    return 0, json.dumps({"loggedIn": True, "orgId": org, "orgName": name})
+
+
+@pytest.mark.parametrize("after", [
+    pytest.param(_status("org-b", "Other"), marks=pytest.mark.variant("another org signs in within the probe cache's window")),
+    pytest.param((124, ""), marks=pytest.mark.variant("a probe that can't tell, midway through a switch, must not let the paste in")),
+])
+def test_question_menu_other_answer_stops_when_the_identity_changes_between_writes(db, supervisor, monkeypatch, after):
     ws, a = supervisor
     db.set_status(a.id, "waiting")
     monkeypatch.setattr(tmux, "capture", lambda *args, **kwargs: MENU)
@@ -135,15 +145,19 @@ def test_question_menu_other_answer_stops_when_the_identity_changes_between_writ
             writes.append(args)
 
     monkeypatch.setattr(tmux, "_tmux", fake_tmux)
-    # Another org signs in once the custom entry's number key went in; a cached
-    # answer still names the old one (company_identity's probe cache).
-    was, now = "claude org Acme (org-a)", "claude org Other (org-b)"
-    monkeypatch.setattr(signin_pause, "recorded_identity", lambda agent_id: was)
-    monkeypatch.setattr(signin_pause, "check", lambda provider, cache=False: (
-        signin_pause.Check("ok", was if cache or not writes else now), False))
+    # The real identity check and its probe cache; only `claude auth status` is faked.
+    monkeypatch.setattr(company_identity, "_cache", {})
+    monkeypatch.setattr(company_identity, "_setup", lambda: None)
+    monkeypatch.setenv("BRINDLE_CLAUDE_BIN", "/fake/claude")
+    monkeypatch.setattr(company_login, "which", lambda name: "/fake/claude")
+    monkeypatch.setattr(company_login, "run_cmd", lambda argv, *args, **kwargs: after if writes else _status("org-a", "Acme"))
+    monkeypatch.setattr(signin_pause, "recorded_identity", lambda agent_id: "claude org Acme (org-a)")
+    monkeypatch.setattr(signin_pause, "check", _REAL_CHECK)   # conftest's no_signin_pause stubs it
+    assert identity_lock.locked_by(a.id) is None     # primes the cache with the owner's sign-in
     snapshot = [{"id": ws.id, "branch": ws.branch, "agents": [{"id": a.id, "status": "waiting"}]}]
     [card] = [card for card in inbox.items(db, ws.repo_root, snapshot_rows=snapshot) if card.agent_id == a.id]
 
+    # The switch comes once the custom entry's number key went in: the paste never does.
     with pytest.raises(agents.AgentError):
         inbox.choose_answer(db, a.id, card.request_id, text="Postgres")
     assert writes == [("send-keys", "-t", "%boss", "3")]
