@@ -649,8 +649,7 @@ def note_stuck(db: DB, now: float, panes: dict[str, bool]) -> list[str]:
         if (a.mode not in agents.REPORTING_MODES or not a.parent_id or a.result is not None
                 or a.dismissed_at is not None or a.status != "waiting"
                 or not agents.runs_process(a) or not agents.same_server(a, panes)
-                or not agents.is_alive(a, panes) or not agents.owns_pane(db, a, owners)
-                or agents.agent_state(db, a, now=now) == "waiting"):
+                or not agents.is_alive(a, panes) or not agents.owns_pane(db, a, owners)):
             continue
         if permission_routing.waits_on_supervisor(db, a):
             continue    # it has the whole request and may answer: "only the user can" would be wrong
@@ -658,6 +657,10 @@ def note_stuck(db: DB, now: float, panes: dict[str, bool]) -> list[str]:
             screen = tmux.capture(a.tmux_window, lines=40, server=agents.server_of(a))
         except tmux.TmuxError:
             screen = ""
+        else:
+            worker_prompts.observe_permission_menu(db, a, worker_prompts.current(db, a, screen))
+        if agents.agent_state(db, a, now=now, screen=screen) == "waiting":
+            continue
         if prompt_answer.decline_teach_auto_mode(db, a, screen):
             continue
         # Whatever it waits on is the rules', then its supervisor's, and only

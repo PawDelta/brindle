@@ -41,11 +41,12 @@ import time
 from dataclasses import dataclass
 
 from brindle import prompt_answer, tmux
-from brindle.db import DB, Agent
+from brindle.db import DB, Agent, request_subagent
 
 log = logging.getLogger("brindle.worker_prompts")
 
 MARK = "worker-prompt"
+PERMISSION_MENU = "worker-permission-menu"
 PREFIX = "pane-"          # request ids of permissions read off a pane
 CAPTURE_LINES = 60
 MAX_MOVES = 6
@@ -417,11 +418,13 @@ def current(db: DB, agent: Agent, screen: str | None = None) -> Prompt | None:
     return classify(agent.provider, screen or "", _brief(db, agent))
 
 
-def permission_already_answered(db: DB, agent: Agent, prompt: Prompt) -> bool:
-    """Whether the latest recorded request for this visible menu has an answer."""
+def _menu_request(db: DB, agent: Agent, prompt: Prompt):
+    """Find the main-thread request that could correspond to this menu."""
     from brindle.permissions import Request
 
     for row in reversed(db.permission_requests_of(agent.id)):
+        if request_subagent(row) is not None:
+            continue
         if row["tool_use_id"] != prompt.request_id:
             if not prompt.target:
                 continue
@@ -433,8 +436,34 @@ def permission_already_answered(db: DB, agent: Agent, prompt: Prompt) -> bool:
             if (request.provider != agent.provider or not isinstance(target, str)
                     or target.strip() != prompt.target.strip()):
                 continue
-        return row["channel"] == "answered" or row["answer"] is not None
-    return False
+        return row
+    return None
+
+
+def observe_permission_menu(db: DB, agent: Agent, prompt: Prompt | None) -> None:
+    """Bind an observed menu to its request while that request is still pending."""
+    raw = db.mark(agent.id, PERMISSION_MENU)
+    if prompt is not None and prompt.kind == "permission":
+        row = _menu_request(db, agent, prompt)
+        if row is not None and row["channel"] != "answered" and row["answer"] is None:
+            bound = json.dumps({"key": prompt.key, "since": _since(agent), "request_id": row["tool_use_id"]})
+            if raw != bound:
+                db.swap_mark(agent.id, PERMISSION_MENU, raw, bound)
+            return
+        if raw and _ours(json.loads(raw), agent, prompt):
+            return
+    if raw:
+        db.swap_mark(agent.id, PERMISSION_MENU, raw, None)
+
+
+def permission_already_answered(db: DB, agent: Agent, prompt: Prompt) -> bool:
+    """Check the request bound to this occurrence while it was pending."""
+    raw = db.mark(agent.id, PERMISSION_MENU)
+    if not raw or not _ours(bound := json.loads(raw), agent, prompt):
+        return False
+    row = _menu_request(db, agent, prompt)
+    return (row is not None and row["tool_use_id"] == bound["request_id"]
+            and (row["channel"] == "answered" or row["answer"] is not None))
 
 
 def _supervisor(db: DB, agent: Agent) -> Agent | None:
@@ -465,7 +494,11 @@ def route(db: DB, agent: Agent, screen: str | None = None, prompt: Prompt | None
         prompt = current(db, agent, screen)
     if prompt is None or db.get_workspace(agent.workspace_id) is None:
         return None
-    if prompt.kind == "permission" and (db.permission_requests_of(agent.id) or agent.provider == "opencode"):
+    if prompt.kind == "permission" and permission_already_answered(db, agent, prompt):
+        return None
+    if prompt.kind == "permission" and (agent.provider == "opencode" or any(
+            row["channel"] != "answered" and row["answer"] is None
+            for row in db.permission_requests_of(agent.id))):
         # Its hook recorded the request and routed it (agents.permission_request_decision), or,
         # for OpenCode, brindle's plugin hands every ask of OpenCode's to opencode.permission_ask.
         return "hook"

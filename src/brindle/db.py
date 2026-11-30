@@ -3373,7 +3373,7 @@ class DB:
             return bool(c.execute("INSERT INTO agent_marks (agent_id, kind, value) VALUES (?,?,?) "
                                   "ON CONFLICT(agent_id, kind) DO NOTHING", (agent_id, kind, value)).rowcount)
 
-    def swap_mark(self, agent_id: str, kind: str, old: str | None, new: str) -> bool:
+    def swap_mark(self, agent_id: str, kind: str, old: str | None, new: str | None) -> bool:
         """Set the mark to ``new`` only while it is still ``old`` (None: absent),
         in one write transaction: of processes that read the same ``old``, one wins."""
         with self.tx() as c:
@@ -3381,6 +3381,9 @@ class DB:
                             (agent_id, kind)).fetchone()
             if (row["value"] if row else None) != old:
                 return False
+            if new is None:
+                c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?", (agent_id, kind))
+                return True
             c.execute("INSERT INTO agent_marks (agent_id, kind, value) VALUES (?,?,?) "
                       "ON CONFLICT(agent_id, kind) DO UPDATE SET value=excluded.value",
                       (agent_id, kind, new))

@@ -7765,7 +7765,8 @@ def waiting_state_enabled(db: DB, agent: Agent | None) -> bool:
         return True
 
 
-def agent_state(db: DB, agent: Agent, now: float | None = None, *, read_pane: bool = False) -> str:
+def agent_state(db: DB, agent: Agent, now: float | None = None, *, read_pane: bool = False,
+                screen: str | None = None) -> str:
     """First-class state of ``agent``: ``"working" | "waiting" | "blocked" | "stuck" | "done"``.
     Computed from turns, waits, pending prompts and the report."""
     now = time.time() if now is None else now
@@ -7779,7 +7780,7 @@ def agent_state(db: DB, agent: Agent, now: float | None = None, *, read_pane: bo
         if agent.status == "waiting" and agent.tmux_window and not agent.headless:
             from brindle import worker_prompts
 
-            prompt = worker_prompts.current(db, agent)
+            prompt = worker_prompts.current(db, agent, screen)
             if (prompt is not None and prompt.kind == "permission"
                     and not worker_prompts.permission_already_answered(db, agent, prompt)):
                 return "blocked"

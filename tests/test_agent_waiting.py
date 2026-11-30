@@ -44,6 +44,7 @@ def test_declared_and_background_waits_complete_independently(db, tmp_path, monk
     None,
     pytest.param("prompt", marks=pytest.mark.variant("A hook handback uses the prompt channel instead of NULL")),
     "codex-no-row",
+    "claude-subagent",
 ])
 def test_permission_prompt_routes_during_background_wait(db, tmp_path, monkeypatch, channel):
     now = time.time()
@@ -57,7 +58,13 @@ def test_permission_prompt_routes_during_background_wait(db, tmp_path, monkeypat
         assert db.permission_requests_of(worker.id) == []
     else:
         request = permissions.Request("claude", "bash", "Bash", command="make")
-        db.add_permission_request(worker.id, "call", json.dumps(request.to_dict()), "Ask first", channel=channel)
+        if channel == "claude-subagent":
+            db.add_permission_request(worker.id, "sub-call",
+                                      json.dumps({**request.to_dict(), "subagent": "child"}),
+                                      "Ask first", channel="answered")
+            db.update_permission_request(worker.id, "sub-call", answer="allow")
+        else:
+            db.add_permission_request(worker.id, "call", json.dumps(request.to_dict()), "Ask first", channel=channel)
         pane = "" if channel == "hook" else "Bash command\nmake\nDo you want to proceed?"
     monkeypatch.setattr(agents, "is_alive", lambda *a, **k: True)
     monkeypatch.setattr(agents, "pane_owners", lambda *a, **k: {"%1": worker.id})
@@ -65,6 +72,7 @@ def test_permission_prompt_routes_during_background_wait(db, tmp_path, monkeypat
     monkeypatch.setattr(cull.tmux, "capture", lambda *a, **k: screen[0])
     sent = []
     monkeypatch.setattr(agents, "send_message", lambda db, to, body, **kw: sent.append((to, body)))
+    monkeypatch.setattr(agents, "_send_message", lambda db, to, body, sender: sent.append((to.id, body)))
     cull.note_stuck(db, now, {"%0": True, "%1": True})
     [(recipient, body)] = sent
     assert recipient == boss.id and "make" in body
@@ -81,6 +89,10 @@ def test_permission_prompt_routes_during_background_wait(db, tmp_path, monkeypat
         cull.note_stuck(db, now, {"%0": True, "%1": True})
         assert len(sent) == 1
         screen[0] = pane.replace("make", "make check")
+        assert agents.agent_state(db, db.get_agent(worker.id)) == "blocked"
+        screen[0] = ""
+        cull.note_stuck(db, now, {"%0": True, "%1": True})
+        screen[0] = pane
         assert agents.agent_state(db, db.get_agent(worker.id)) == "blocked"
 
 
