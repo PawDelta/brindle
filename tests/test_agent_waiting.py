@@ -387,3 +387,103 @@ def test_waiting_display_and_cli_stats(db, tmp_path, monkeypatch):
     assert "w1" in stats_res.output and "wait_spells=1" in stats_res.output and "baseline (14d prior" in stats_res.output
     hist_res = CliRunner().invoke(app, ["history", "--stats"])
     assert hist_res.exit_code == 0 and "stall_alerts=1" in hist_res.output
+
+
+@pytest.mark.xfail(strict=True, reason="task 4")
+def test_job_wait_links_and_resolves_independently_of_other_owned_jobs(tmp_path):
+    import sqlite3
+    from brindle import jobs
+    from brindle.db import DB
+
+    db_file = tmp_path / "legacy_waits.db"
+    raw = sqlite3.connect(db_file)
+    raw.executescript(
+        """
+        CREATE TABLE agent_waits (
+            agent_id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL,
+            description TEXT NOT NULL,
+            command TEXT,
+            task_ids TEXT,
+            task_types TEXT,
+            output_path TEXT,
+            pid INTEGER,
+            until_ts REAL,
+            path TEXT,
+            since REAL NOT NULL,
+            last_cpu REAL,
+            last_size INTEGER,
+            last_mtime REAL,
+            last_progress_at REAL NOT NULL,
+            last_output_at REAL NOT NULL,
+            exited_at REAL,
+            checked_at REAL,
+            alerted_at REAL
+        );
+        INSERT INTO agent_waits (
+            agent_id, kind, description, command, since, last_progress_at, last_output_at
+        ) VALUES ('w1', 'background', 'legacy pytest', 'pytest -q', 50.0, 50.0, 50.0);
+        """
+    )
+    raw.commit()
+    raw.close()
+
+    now = time.time()
+    migrated = DB(str(db_file))
+    try:
+        ws, _boss, worker = _setup_workspace(migrated, tmp_path, now)
+        legacy_wait = migrated.get_agent_wait(worker.id)
+        assert legacy_wait is not None and legacy_wait.kind == "background" and legacy_wait.job_id is None
+        migrated.clear_agent_wait(worker.id, now=now)
+
+        job1 = jobs.add_job(
+            migrated,
+            jobs.Job(
+                id="job-wait-1",
+                owner_agent_id=worker.id,
+                workspace_id=ws.id,
+                repo_root=str(tmp_path),
+                request_key="req-wait-1",
+                command_key="job:v1:w1",
+                command_display="pytest tests/test_one.py -q",
+                cwd=".",
+                created_at=now,
+                lifecycle=jobs.JobLifecycle.RUNNING.value,
+            ),
+        )
+        job2 = jobs.add_job(
+            migrated,
+            jobs.Job(
+                id="job-wait-2",
+                owner_agent_id=worker.id,
+                workspace_id=ws.id,
+                repo_root=str(tmp_path),
+                request_key="req-wait-2",
+                command_key="job:v1:w2",
+                command_display="pytest tests/test_two.py -q",
+                cwd=".",
+                created_at=now + 1.0,
+                lifecycle=jobs.JobLifecycle.RUNNING.value,
+            ),
+        )
+        assert [j.id for j in jobs.list_jobs(
+            migrated,
+            owner_agent_id=worker.id,
+            workspace_id=ws.id,
+            lifecycles=[jobs.JobLifecycle.RUNNING.value],
+        )] == [job1.id, job2.id]
+
+        # A referenced job row cannot be deleted while an agent_waits row links to it.
+        migrated.set_background_wait(worker.id, "linked", job_id=job1.id, now=now)
+        assert not jobs.delete_unreferenced_job(migrated, job1.id)
+        with pytest.raises(sqlite3.IntegrityError):
+            with migrated.tx() as c:
+                c.execute("DELETE FROM jobs WHERE id=?", (job1.id,))
+        migrated.clear_agent_wait(worker.id, now=now)
+
+        _, active_wait = jobs.wait_for_job(migrated, worker.id, job1.id, now=now)
+        assert active_wait is not None and active_wait.kind == "job" and active_wait.job_id == job1.id
+        assert not jobs.resolve_job_wait(migrated, job2.id, now=now + 10.0)
+        assert migrated.get_agent_wait(worker.id, kind="job") is not None
+    finally:
+        migrated.conn.close()

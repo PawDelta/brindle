@@ -1575,7 +1575,7 @@ CREATE TABLE IF NOT EXISTS plan_share_threads (
 _AGENT_WAITS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS agent_waits (
     agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
-    kind TEXT NOT NULL,              -- 'background' | 'declared'
+    kind TEXT NOT NULL,              -- 'background' | 'declared' | 'job'
     description TEXT NOT NULL,
     command TEXT,
     task_ids TEXT,                   -- JSON list of task ids
@@ -1615,6 +1615,117 @@ CREATE TABLE IF NOT EXISTS agent_wait_events (
 CREATE INDEX IF NOT EXISTS agent_wait_events_at ON agent_wait_events(recorded_at);
 CREATE UNIQUE INDEX IF NOT EXISTS agent_wait_events_stall
     ON agent_wait_events(agent_id, stall_activity) WHERE stall_activity IS NOT NULL;
+-- Wall-clock duration and progress-gap history of finished background commands
+-- and owned jobs, keyed by (repo_root, norm_command). Owned jobs write a
+-- versioned key prefix ('job:v1:<digest>') into norm_command and populate
+-- max_progress_gap_seconds; legacy background-wait rows leave it NULL.
+CREATE TABLE IF NOT EXISTS background_command_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo_root TEXT NOT NULL,
+    norm_command TEXT NOT NULL,
+    raw_command TEXT NOT NULL,
+    duration_seconds REAL NOT NULL,
+    finished_at REAL NOT NULL,
+    max_progress_gap_seconds REAL
+);
+CREATE INDEX IF NOT EXISTS idx_bg_cmd_runs_lookup ON background_command_runs (repo_root, norm_command);
+-- Daemon-owned and adopted jobs (brindle.jobs). Avoid persisting raw argv
+-- where it may contain credentials; store command_key and redacted command_display.
+CREATE TABLE IF NOT EXISTS jobs (
+    id TEXT PRIMARY KEY,
+    owner_agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    repo_root TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT 'owned',
+    request_key TEXT NOT NULL,
+    request_digest TEXT NOT NULL DEFAULT '',
+    command_key TEXT NOT NULL,
+    command_display TEXT NOT NULL,
+    parser_kind TEXT NOT NULL DEFAULT 'generic',
+    cwd TEXT NOT NULL,
+    policy_digest TEXT NOT NULL DEFAULT '',
+    receipt_state TEXT NOT NULL DEFAULT 'reserved',
+    reservation_expires_at REAL,
+    receipt_acked_at REAL,
+    wrapper_id TEXT,
+    wrapper_state_path TEXT,
+    pid INTEGER,
+    pgid INTEGER,
+    process_created_at REAL,
+    boot_id TEXT,
+    log_path TEXT,
+    log_inode INTEGER,
+    log_cursor INTEGER NOT NULL DEFAULT 0,
+    log_truncated INTEGER NOT NULL DEFAULT 0,
+    parser_state TEXT,
+    max_progress_gap_seconds REAL,
+    created_at REAL NOT NULL,
+    started_at REAL,
+    last_progress_at REAL,
+    last_output_at REAL,
+    checked_at REAL,
+    expected_duration_seconds REAL NOT NULL DEFAULT 1200.0,
+    progress_window_seconds REAL NOT NULL DEFAULT 90.0,
+    estimate_source TEXT NOT NULL DEFAULT 'default',
+    due_at REAL,
+    lifecycle TEXT NOT NULL DEFAULT 'reserved',
+    health TEXT NOT NULL DEFAULT 'starting',
+    health_reasons TEXT NOT NULL DEFAULT '[]',
+    incident_generation INTEGER NOT NULL DEFAULT 0,
+    stale_recovered INTEGER NOT NULL DEFAULT 0,
+    finished_at REAL,
+    exit_code INTEGER,
+    term_signal INTEGER,
+    failure_reason TEXT,
+    kill_requested_at REAL,
+    kill_requested_by TEXT,
+    UNIQUE (owner_agent_id, request_key)
+);
+CREATE INDEX IF NOT EXISTS idx_jobs_live_due ON jobs (lifecycle, due_at);
+CREATE INDEX IF NOT EXISTS idx_jobs_owner ON jobs (owner_agent_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_jobs_workspace ON jobs (workspace_id, created_at);
+-- Health incidents and owner -> supervisor -> person escalation state for jobs.
+CREATE TABLE IF NOT EXISTS job_incidents (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    generation INTEGER NOT NULL,
+    reasons TEXT NOT NULL,
+    rung TEXT NOT NULL,
+    recipient_id TEXT,
+    rung_state TEXT NOT NULL DEFAULT 'pending',
+    unavailable_reasons TEXT NOT NULL DEFAULT '{}',
+    opened_at REAL NOT NULL,
+    due_at REAL NOT NULL,
+    owner_delivered_at REAL,
+    supervisor_delivered_at REAL,
+    person_delivered_at REAL,
+    delivered_at REAL,
+    acknowledged_at REAL,
+    resolved_at REAL,
+    resolution_reason TEXT,
+    delivery_keys TEXT NOT NULL DEFAULT '{}',
+    owner_delivery_key TEXT,
+    supervisor_delivery_key TEXT,
+    person_delivery_key TEXT,
+    UNIQUE (job_id, generation)
+);
+CREATE INDEX IF NOT EXISTS idx_job_incidents_open_due ON job_incidents (resolved_at, due_at);
+CREATE INDEX IF NOT EXISTS idx_job_incidents_job ON job_incidents (job_id, generation);
+-- Clear agent_waits before cascading agent or workspace deletes so the job
+-- retention guard below only blocks direct removal of a still-referenced job.
+CREATE TRIGGER IF NOT EXISTS agents_clear_waits_before_delete BEFORE DELETE ON agents
+BEGIN
+    DELETE FROM agent_waits WHERE agent_id = OLD.id;
+END;
+CREATE TRIGGER IF NOT EXISTS workspaces_clear_waits_before_delete BEFORE DELETE ON workspaces
+BEGIN
+    DELETE FROM agent_waits WHERE agent_id IN (SELECT id FROM agents WHERE workspace_id = OLD.id);
+END;
+CREATE TRIGGER IF NOT EXISTS jobs_retain_while_referenced BEFORE DELETE ON jobs
+WHEN EXISTS (SELECT 1 FROM agent_waits WHERE job_id = OLD.id)
+BEGIN
+    SELECT RAISE(ABORT, 'FOREIGN KEY constraint failed: job is referenced by agent_waits');
+END;
 """
 
 
@@ -1707,10 +1818,15 @@ class Autopilot:
     summary: str | None = None        # a short goal label for the sidebar
 
 
+WAIT_KINDS = ("background", "declared", "job")
+OWNED_JOB_KEY_VERSION = "v1"
+OWNED_JOB_KEY_PREFIX = f"job:{OWNED_JOB_KEY_VERSION}:"
+
+
 @dataclass
 class AgentWait:
     agent_id: str
-    kind: str                          # "background" | "declared"
+    kind: str                          # "background" | "declared" | "job"
     description: str
     since: float
     command: str | None = None
@@ -1736,6 +1852,67 @@ class AgentWaitMetrics:
     stall_alerts: int = 0
     created_at: float = 0.0
     updated_at: float = 0.0
+
+
+@dataclass
+class BackgroundCommandRun:
+    id: int
+    repo_root: str
+    norm_command: str
+    raw_command: str
+    duration_seconds: float
+    finished_at: float
+    max_progress_gap_seconds: float | None = None
+
+
+_SKIP_VALUE_FLAGS = {"-k", "--filter", "-n", "-m", "--maxfail", "-c", "--rootdir", "--basetemp"}
+_PATH_EXTS = (".py", ".ts", ".tsx", ".js", ".jsx", ".rs", ".go", ".sh", ".json", ".toml", ".yaml", ".yml", ".md", ".txt", ".sql")
+
+
+def normalize_background_command(command: str | None) -> str:
+    """Normalize a legacy background command (e.g. ``uv run pytest tests/test_x.py -q``
+    -> ``pytest -q``) by stripping env assignments, runner prefixes, file/path
+    arguments and variable filter flags so past wall-time runs can be compared."""
+    raw = (command or "").strip()
+    if not raw:
+        return ""
+    try:
+        tokens = shlex.split(raw)
+    except ValueError:
+        tokens = raw.split()
+    while tokens and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[0]):
+        tokens.pop(0)
+    if len(tokens) >= 2 and os.path.basename(tokens[0]) in ("uv", "poetry", "pipenv") and tokens[1] == "run":
+        tokens = tokens[2:]
+    if len(tokens) >= 2 and os.path.basename(tokens[0]).startswith("python") and tokens[1] == "-m":
+        tokens = tokens[2:]
+    elif len(tokens) >= 2 and os.path.basename(tokens[0]) == "npx":
+        tokens = tokens[1:]
+    if not tokens:
+        return ""
+    kept = [os.path.basename(tokens[0])]
+    skip_next = False
+    for tok in tokens[1:]:
+        if skip_next:
+            skip_next = False
+            continue
+        if tok in _SKIP_VALUE_FLAGS:
+            skip_next = True
+            continue
+        if any(tok.startswith(f + "=") for f in _SKIP_VALUE_FLAGS):
+            continue
+        base_tok = tok.split("::", 1)[0]
+        if ("/" in tok or "::" in tok or base_tok.endswith(_PATH_EXTS)
+                or base_tok.startswith((".", "tests", "test_", "src"))):
+            continue
+        if tok.startswith("--") and "=" in tok:
+            _, _, val = tok.partition("=")
+            if "/" in val or val.endswith(_PATH_EXTS) or val.isdigit():
+                continue
+        if tok.isdigit():
+            continue
+        kept.append(tok)
+    return " ".join(kept)
 
 
 @dataclass
@@ -2226,14 +2403,38 @@ class DB:
 
     def _migrate(self) -> None:
         """Bring databases created by older versions up to the current schema."""
-        if any(r["name"] == "kind" and not r["pk"]
-               for r in self.conn.execute("PRAGMA table_info(agent_waits)")):
+        wait_info = list(self.conn.execute("PRAGMA table_info(agent_waits)"))
+        wait_cols = {r["name"] for r in wait_info}
+        if any(r["name"] == "kind" and not r["pk"] for r in wait_info):
             with self.tx() as c:
-                if not next(r["pk"] for r in c.execute("PRAGMA table_info(agent_waits)") if r["name"] == "kind"):
+                old_info = list(c.execute("PRAGMA table_info(agent_waits)"))
+                if any(r["name"] == "kind" and not r["pk"] for r in old_info):
+                    old_cols = {r["name"] for r in old_info}
                     c.execute("ALTER TABLE agent_waits RENAME TO agent_waits_old")
                     c.execute(_AGENT_WAITS_SCHEMA)
-                    c.execute("INSERT INTO agent_waits SELECT * FROM agent_waits_old")
+                    shared = [col for col in (
+                        "agent_id", "kind", "description", "command", "task_ids",
+                        "task_types", "pid", "until_ts", "path", "since", "alerted_at", "job_id",
+                    ) if col in old_cols]
+                    cols_sql = ", ".join(shared)
+                    c.execute(f"INSERT OR REPLACE INTO agent_waits ({cols_sql}) SELECT {cols_sql} FROM agent_waits_old")
                     c.execute("DROP TABLE agent_waits_old")
+                    wait_cols = {r["name"] for r in c.execute("PRAGMA table_info(agent_waits)")}
+        if wait_cols and "job_id" not in wait_cols:
+            self.conn.execute("ALTER TABLE agent_waits ADD COLUMN job_id TEXT")
+        if not self._has_schema_object("idx_agent_waits_job_id"):
+            self.conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_agent_waits_job_id "
+                "ON agent_waits (job_id) WHERE job_id IS NOT NULL"
+            )
+        bg_run_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(background_command_runs)")}
+        if bg_run_cols and "max_progress_gap_seconds" not in bg_run_cols:
+            self.conn.execute("ALTER TABLE background_command_runs ADD COLUMN max_progress_gap_seconds REAL")
+        if not self._has_schema_object("idx_bg_cmd_runs_lookup"):
+            self.conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_bg_cmd_runs_lookup "
+                "ON background_command_runs (repo_root, norm_command)"
+            )
         outbox_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_outbox)")}
         if "attempted" not in outbox_cols:
             with self.tx() as c:
@@ -4285,9 +4486,10 @@ class DB:
         )
 
     def get_agent_wait(self, agent_id: str, kind: str | None = None) -> AgentWait | None:
-        """Return a specific wait or prefer the background wait when both are active."""
+        """Return a specific wait or prefer the job/background wait when multiple are active."""
         row = self.conn.execute(
-            "SELECT * FROM agent_waits WHERE agent_id=? AND (? IS NULL OR kind=?) ORDER BY kind LIMIT 1",
+            "SELECT * FROM agent_waits WHERE agent_id=? AND (? IS NULL OR kind=?) "
+            "ORDER BY CASE kind WHEN 'job' THEN 0 WHEN 'background' THEN 1 ELSE 2 END LIMIT 1",
             (agent_id, kind, kind),
         ).fetchone()
         if row is not None:
@@ -4554,6 +4756,265 @@ class DB:
             )
         rows = self.conn.execute(sql, tuple(params)).fetchall()
         return [_load(AgentWaitMetrics, r) for r in rows]
+
+    def record_background_command_run(
+        self,
+        repo_root: str,
+        command: str,
+        duration_seconds: float,
+        finished_at: float | None = None,
+        *,
+        norm_command: str | None = None,
+        max_progress_gap_seconds: float | None = None,
+    ) -> None:
+        """Record a finished background command or owned job run in ``background_command_runs``."""
+        now = time.time() if finished_at is None else float(finished_at)
+        key = norm_command if norm_command is not None else normalize_background_command(command)
+        if not key:
+            return
+        gap = max(0.0, float(max_progress_gap_seconds)) if max_progress_gap_seconds is not None else None
+        with self.tx() as c:
+            c.execute(
+                "INSERT INTO background_command_runs "
+                "(repo_root, norm_command, raw_command, duration_seconds, finished_at, max_progress_gap_seconds) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (repo_root, key, mask((command or "").strip()[:500]), max(0.0, float(duration_seconds)), now, gap),
+            )
+
+    def background_command_durations(self, repo_root: str, command: str, limit: int = 50) -> list[float]:
+        """Legacy background-wait duration lookup. Ignores versioned owned-job keys."""
+        norm = normalize_background_command(command)
+        if not norm or norm.startswith("job:"):
+            return []
+        rows = self.conn.execute(
+            "SELECT duration_seconds FROM background_command_runs "
+            "WHERE repo_root=? AND norm_command=? ORDER BY id DESC LIMIT ?",
+            (repo_root, norm, limit),
+        ).fetchall()
+        return [float(r["duration_seconds"]) for r in rows]
+
+    def list_owned_command_runs(
+        self,
+        repo_root: str,
+        command_key: str,
+        *,
+        since: float | None = None,
+        limit: int = 20,
+    ) -> list[BackgroundCommandRun]:
+        """Query only versioned owned-job samples matching ``command_key``."""
+        if not command_key.startswith(OWNED_JOB_KEY_PREFIX):
+            return []
+        if since is None:
+            rows = self.conn.execute(
+                "SELECT * FROM background_command_runs "
+                "WHERE repo_root=? AND norm_command=? ORDER BY finished_at DESC, id DESC LIMIT ?",
+                (repo_root, command_key, limit),
+            ).fetchall()
+        else:
+            rows = self.conn.execute(
+                "SELECT * FROM background_command_runs "
+                "WHERE repo_root=? AND norm_command=? AND finished_at>=? "
+                "ORDER BY finished_at DESC, id DESC LIMIT ?",
+                (repo_root, command_key, float(since), limit),
+            ).fetchall()
+        return [_load(BackgroundCommandRun, r) for r in rows]
+
+    def prune_owned_command_runs(self, before: float, *, repo_root: str | None = None) -> int:
+        """Delete versioned owned-job history samples older than ``before``."""
+        with self.tx() as c:
+            if repo_root is None:
+                cur = c.execute(
+                    "DELETE FROM background_command_runs WHERE norm_command LIKE ? AND finished_at<?",
+                    (f"{OWNED_JOB_KEY_PREFIX}%", float(before)),
+                )
+            else:
+                cur = c.execute(
+                    "DELETE FROM background_command_runs WHERE repo_root=? AND norm_command LIKE ? AND finished_at<?",
+                    (repo_root, f"{OWNED_JOB_KEY_PREFIX}%", float(before)),
+                )
+            return cur.rowcount
+
+    # -- jobs & job incidents (brindle.jobs) ----------------------------------
+
+    def add_job(self, job):
+        """Insert a new ``Job`` row and return it."""
+        from brindle.jobs import Job
+
+        cols = [f.name for f in fields(Job)]
+        placeholders = ", ".join("?" for _ in cols)
+        values = [getattr(job, col) for col in cols]
+        with self.tx() as c:
+            c.execute(f"INSERT INTO jobs ({', '.join(cols)}) VALUES ({placeholders})", values)
+            row = c.execute("SELECT * FROM jobs WHERE id=?", (job.id,)).fetchone()
+        return _load(Job, row)
+
+    def get_job(self, job_id: str):
+        """Return the ``Job`` row for ``job_id``, or None."""
+        from brindle.jobs import Job
+
+        row = self.conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        return _load(Job, row) if row else None
+
+    def get_job_by_request_key(self, owner_agent_id: str, request_key: str):
+        """Return ``owner_agent_id``'s job for ``request_key``, or None."""
+        from brindle.jobs import Job
+
+        row = self.conn.execute(
+            "SELECT * FROM jobs WHERE owner_agent_id=? AND request_key=?",
+            (owner_agent_id, request_key),
+        ).fetchone()
+        return _load(Job, row) if row else None
+
+    def list_jobs(
+        self,
+        *,
+        owner_agent_id: str | None = None,
+        workspace_id: str | None = None,
+        lifecycles: tuple[str, ...] | list[str] | set[str] | frozenset[str] | None = None,
+    ) -> list:
+        """List ``Job`` rows filtered by owner, workspace, and/or lifecycle states."""
+        from brindle.jobs import Job
+
+        clauses: list[str] = []
+        params: list[object] = []
+        if owner_agent_id is not None:
+            clauses.append("owner_agent_id=?")
+            params.append(owner_agent_id)
+        if workspace_id is not None:
+            clauses.append("workspace_id=?")
+            params.append(workspace_id)
+        if lifecycles is not None:
+            states = tuple(lifecycles)
+            if not states:
+                return []
+            clauses.append(f"lifecycle IN ({', '.join('?' for _ in states)})")
+            params.extend(states)
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = self.conn.execute(f"SELECT * FROM jobs{where} ORDER BY created_at ASC, id ASC", params).fetchall()
+        return [_load(Job, r) for r in rows]
+
+    def list_active_jobs(self, *, due_before: float | None = None) -> list:
+        """List active (`starting` or `running`) jobs, optionally due by ``due_before``."""
+        from brindle.jobs import ACTIVE_LIFECYCLES, Job
+
+        states = tuple(sorted(ACTIVE_LIFECYCLES))
+        marks = ", ".join("?" for _ in states)
+        if due_before is None:
+            rows = self.conn.execute(
+                f"SELECT * FROM jobs WHERE lifecycle IN ({marks}) ORDER BY due_at ASC, created_at ASC",
+                states,
+            ).fetchall()
+        else:
+            rows = self.conn.execute(
+                f"SELECT * FROM jobs WHERE lifecycle IN ({marks}) AND (due_at IS NULL OR due_at<=?) "
+                "ORDER BY due_at ASC, created_at ASC",
+                (*states, float(due_before)),
+            ).fetchall()
+        return [_load(Job, r) for r in rows]
+
+    def update_job(self, job_id: str, **updates: object):
+        """Update columns on ``job_id`` and return the updated ``Job`` (or None if missing)."""
+        from brindle.jobs import Job
+
+        if not updates:
+            return self.get_job(job_id)
+        valid = {f.name for f in fields(Job)} - {"id"}
+        unknown = set(updates) - valid
+        if unknown:
+            raise ValueError(f"Unknown job columns: {', '.join(sorted(unknown))}")
+        cols = ", ".join(f"{k}=?" for k in updates)
+        with self.tx() as c:
+            c.execute(f"UPDATE jobs SET {cols} WHERE id=?", (*updates.values(), job_id))
+            row = c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        return _load(Job, row) if row else None
+
+    def delete_unreferenced_job(self, job_id: str) -> bool:
+        """Delete ``job_id`` only if no ``agent_waits`` row references it."""
+        with self.tx() as c:
+            cur = c.execute(
+                "DELETE FROM jobs WHERE id=? AND NOT EXISTS (SELECT 1 FROM agent_waits WHERE job_id=?)",
+                (job_id, job_id),
+            )
+            return cur.rowcount == 1
+
+    def add_job_incident(self, incident):
+        """Insert a ``JobIncident`` row and return the persisted instance with its assigned id."""
+        from brindle.jobs import JobIncident
+
+        cols = [f.name for f in fields(JobIncident) if f.name != "id"]
+        placeholders = ", ".join("?" for _ in cols)
+        values = [getattr(incident, col) for col in cols]
+        with self.tx() as c:
+            cur = c.execute(f"INSERT INTO job_incidents ({', '.join(cols)}) VALUES ({placeholders})", values)
+            row = c.execute("SELECT * FROM job_incidents WHERE id=?", (cur.lastrowid,)).fetchone()
+        return _load(JobIncident, row)
+
+    def get_job_incident(self, job_id: str, generation: int | None = None):
+        """Return a specific ``(job_id, generation)`` incident or the latest generation for ``job_id``."""
+        from brindle.jobs import JobIncident
+
+        if generation is None:
+            row = self.conn.execute(
+                "SELECT * FROM job_incidents WHERE job_id=? ORDER BY generation DESC LIMIT 1",
+                (job_id,),
+            ).fetchone()
+        else:
+            row = self.conn.execute(
+                "SELECT * FROM job_incidents WHERE job_id=? AND generation=?",
+                (job_id, int(generation)),
+            ).fetchone()
+        return _load(JobIncident, row) if row else None
+
+    def get_open_job_incident(self, job_id: str):
+        """Return the unresolved ``JobIncident`` for ``job_id``, if any."""
+        from brindle.jobs import JobIncident
+
+        row = self.conn.execute(
+            "SELECT * FROM job_incidents WHERE job_id=? AND resolved_at IS NULL ORDER BY generation DESC LIMIT 1",
+            (job_id,),
+        ).fetchone()
+        return _load(JobIncident, row) if row else None
+
+    def list_job_incidents(
+        self,
+        *,
+        job_id: str | None = None,
+        open_only: bool = False,
+        due_before: float | None = None,
+    ) -> list:
+        """List ``JobIncident`` rows ordered by ``(due_at, id)``."""
+        from brindle.jobs import JobIncident
+
+        clauses: list[str] = []
+        params: list[object] = []
+        if job_id is not None:
+            clauses.append("job_id=?")
+            params.append(job_id)
+        if open_only:
+            clauses.append("resolved_at IS NULL")
+        if due_before is not None:
+            clauses.append("due_at<=?")
+            params.append(float(due_before))
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = self.conn.execute(f"SELECT * FROM job_incidents{where} ORDER BY due_at ASC, id ASC", params).fetchall()
+        return [_load(JobIncident, r) for r in rows]
+
+    def update_job_incident(self, incident_id: int, **updates: object):
+        """Update columns on ``job_incidents.id == incident_id`` and return the updated row."""
+        from brindle.jobs import JobIncident
+
+        if not updates:
+            row = self.conn.execute("SELECT * FROM job_incidents WHERE id=?", (incident_id,)).fetchone()
+            return _load(JobIncident, row) if row else None
+        valid = {f.name for f in fields(JobIncident)} - {"id"}
+        unknown = set(updates) - valid
+        if unknown:
+            raise ValueError(f"Unknown job_incidents columns: {', '.join(sorted(unknown))}")
+        cols = ", ".join(f"{k}=?" for k in updates)
+        with self.tx() as c:
+            c.execute(f"UPDATE job_incidents SET {cols} WHERE id=?", (*updates.values(), incident_id))
+            row = c.execute("SELECT * FROM job_incidents WHERE id=?", (incident_id,)).fetchone()
+        return _load(JobIncident, row) if row else None
 
     def bump_progress(self, root_id: str) -> None:
         with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
