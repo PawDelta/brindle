@@ -7780,7 +7780,8 @@ def agent_state(db: DB, agent: Agent, now: float | None = None, *, read_pane: bo
             from brindle import worker_prompts
 
             prompt = worker_prompts.current(db, agent)
-            if prompt is not None and prompt.kind == "permission":
+            if (prompt is not None and prompt.kind == "permission"
+                    and not worker_prompts.permission_already_answered(db, agent, prompt)):
                 return "blocked"
         return "waiting"
     if agent.status == "waiting":

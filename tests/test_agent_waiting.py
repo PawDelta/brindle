@@ -75,7 +75,13 @@ def test_permission_prompt_routes_during_background_wait(db, tmp_path, monkeypat
         assert agents.agent_state(db, db.get_agent(worker.id)) == "waiting"
     if channel in (None, "prompt"):
         db.update_permission_request(worker.id, "call", channel="answered", answer="allow")
+        screen[0] = pane
         assert agents.agent_state(db, db.get_agent(worker.id)) == "waiting"
+        assert "waiting_on" in view.agent_entry(db, db.get_agent(worker.id), now=now, alive=True, read_screen=False)
+        cull.note_stuck(db, now, {"%0": True, "%1": True})
+        assert len(sent) == 1
+        screen[0] = pane.replace("make", "make check")
+        assert agents.agent_state(db, db.get_agent(worker.id)) == "blocked"
 
 
 def test_stop_delivers_supervisor_message_before_yielding_for_wait(db, tmp_path, monkeypatch):

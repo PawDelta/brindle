@@ -417,6 +417,26 @@ def current(db: DB, agent: Agent, screen: str | None = None) -> Prompt | None:
     return classify(agent.provider, screen or "", _brief(db, agent))
 
 
+def permission_already_answered(db: DB, agent: Agent, prompt: Prompt) -> bool:
+    """Whether the latest recorded request for this visible menu has an answer."""
+    from brindle.permissions import Request
+
+    for row in reversed(db.permission_requests_of(agent.id)):
+        if row["tool_use_id"] != prompt.request_id:
+            if not prompt.target:
+                continue
+            try:
+                request = Request.from_dict(json.loads(row["request"]))
+            except (ValueError, TypeError, AttributeError):
+                continue
+            target = request.command if prompt.action == "run" else request.target()
+            if (request.provider != agent.provider or not isinstance(target, str)
+                    or target.strip() != prompt.target.strip()):
+                continue
+        return row["channel"] == "answered" or row["answer"] is not None
+    return False
+
+
 def _supervisor(db: DB, agent: Agent) -> Agent | None:
     from brindle import agents
 
