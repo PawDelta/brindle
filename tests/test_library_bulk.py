@@ -85,7 +85,7 @@ def test_bulk_action_updates_each_doc(db, library, monkeypatch, action, options,
     assert library == {"one": expected, "two": expected}
     if action == "move":
         monkeypatch.setattr(reads, "docs_api", repo_api)
-        refreshes = reads.KeptFolders()
+        refreshes = local_library.KeptFolders()
         request = Request({"type": "http", "path_params": {"id": second},
                            "app": SimpleNamespace(state=SimpleNamespace(kept_folders=refreshes)),
                            "query_string": urlencode({"repo": REPO}).encode()})
@@ -142,7 +142,7 @@ def test_folder_refresh_cannot_restore_a_deleted_local_plan(db, library, monkeyp
         write(path, record)
 
     monkeypatch.setattr(local_library, "_write", delete_before_write)
-    refreshes = reads.KeptFolders()
+    refreshes = local_library.KeptFolders()
     request = Request({"type": "http", "path_params": {"id": doc_id},
                        "app": SimpleNamespace(state=SimpleNamespace(kept_folders=refreshes)),
                        "query_string": urlencode({"repo": REPO}).encode()})

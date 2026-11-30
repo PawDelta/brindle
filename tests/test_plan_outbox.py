@@ -1,11 +1,13 @@
 """A shared reader's pending changes survive separate daemon requests."""
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
 
 from brindle import plan_outbox
-from brindle.pro import analysis_docs, shared_docs
+from brindle.pro import analysis_docs, shared_docs, shared_reader
 from brindle.redact import mask_data
 from test_pro_remote_learning import login_as
 from brindle.pro.auth import TransportError
@@ -13,14 +15,29 @@ from pro_fixtures import backend, pro_env, signing_key  # noqa: F401
 from test_shared_reader import DESIGN, ROUTE, SECTION, app, lib  # noqa: F401
 
 
+@pytest.fixture(autouse=True)
+def delivery_jobs(monkeypatch):
+    jobs = []
+    monkeypatch.setattr(shared_reader, "_spawn_delivery", jobs.append, raising=False)
+    monkeypatch.setattr(shared_reader, "_draining", set(), raising=False)
+    return jobs
+
+
 @pytest.mark.variant("opening a shared plan must render while a queued Library change is still pending")
-def test_shared_plan_opens_before_queued_vote_is_delivered(app, lib, db):
+def test_shared_plan_opens_before_queued_vote_is_delivered(app, lib, delivery_jobs):
     login_as(lib.calls, analysis_docs._session()[1], features=("analysis_docs",))
     route = f"POST {DESIGN}/votes"
     send = lib.calls.routes[route]
 
     def offline(*_):
         raise TransportError("offline", network="offline")
+
+    started, release = Event(), Event()
+
+    def held_write(*args):
+        started.set()
+        assert release.wait(5)
+        return send(*args)
 
     lib.calls.routes[route] = offline
     body = {"client_id": "pick", "rev": 1, "decision": "d1", "option": "b"}
@@ -34,7 +51,17 @@ def test_shared_plan_opens_before_queued_vote_is_delivered(app, lib, db):
     assert doc["outbox"][0]["state"] == "waiting"
     assert not lib.votes
 
-    shared_docs.sync_open(db)
+    lib.calls.routes[route] = held_write
+    job, = delivery_jobs
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        running = pool.submit(job)
+        try:
+            assert started.wait(5)
+            assert app.get(ROUTE).json()["outbox"][0]["state"] == "waiting"
+            assert delivery_jobs == [job]
+        finally:
+            release.set()
+        running.result()
     doc = app.get(ROUTE).json()
     assert doc["decisions"][0]["confirmed"] == "b"
     assert doc["outbox"][0]["state"] == "sent"
@@ -86,7 +113,7 @@ def test_offline_comment_sent_once(app, lib, db, monkeypatch):
 
 
 @pytest.mark.parametrize("attempted", [pytest.param(False, marks=pytest.mark.variant("a refused vote never sent must not block the sign-off queued after it")), True])
-def test_refused_vote_leaves_following_signoff_deliverable(app, lib, db, attempted):
+def test_refused_vote_leaves_following_signoff_deliverable(app, lib, db, attempted, delivery_jobs):
     route = f"POST {DESIGN}/votes"
 
     def offline(fields, headers):
@@ -111,9 +138,17 @@ def test_refused_vote_leaves_following_signoff_deliverable(app, lib, db, attempt
     state = next(item for item in delivered["outbox"] if item["client_id"] == "pick")["state"]
     assert state == ("unconfirmed" if attempted else "refused")
     if attempted:
-        # A later sync can supply the missing evidence without another POST.
+        job, = delivery_jobs
+        delivery_jobs.clear()
+        job()
+        reads = lib.calls.paths().count(f"GET {DESIGN}")
         lib.votes["d1"] = {"a": ["user_1"]}
         shared_docs.sync_open(db)
+        assert lib.calls.paths().count(f"GET {DESIGN}") == reads
+        # Get current evidence rather than polling the Library solely for a receipt.
+        assert app.get(ROUTE).is_success
+        delivery_jobs.pop()()
+        assert lib.calls.paths().count(f"GET {DESIGN}") == reads + 1
         confirmed = app.get(ROUTE).json()
         assert next(item for item in confirmed["outbox"] if item["client_id"] == "pick")["state"] == "sent"
 

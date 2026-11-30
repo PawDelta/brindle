@@ -117,7 +117,7 @@ def read_design(db, owner, doc, load):
     return _read_for_delivery(db, owner, doc, load), items
 
 
-def deliver(db, owner, doc, send, load, *, item=None, legacy=False):
+def deliver(db, owner, doc, send, load, *, item=None, legacy=False, observed=None):
     """Persist before sending. A reconnect uses the same account, revision and key."""
     conn = db.conn
     if item:
@@ -131,13 +131,16 @@ def deliver(db, owner, doc, send, load, *, item=None, legacy=False):
         view = features = None
         for row in conn.execute("SELECT * FROM plan_outbox WHERE owner=? AND doc=? AND state IN ('waiting','unconfirmed') ORDER BY seq",
                                 (owner, doc)).fetchall():
+            unconfirmed = row["state"] == "unconfirmed"
+            if unconfirmed and (row["keyed"] or (view is None and observed is None)):
+                continue
             body = mask_data(json.loads(row["payload"]))
             if row["repo"]:
                 config.load_repo_config(row["repo"])
             if airgap.enabled():
                 break
             tail = row["tail"]
-            if features is None and (row["attempted"] or tail in ("/comments", "/suggestions")):
+            if not unconfirmed and features is None and (row["attempted"] or tail in ("/comments", "/suggestions")):
                 try:
                     view = _read_for_delivery(db, owner, doc, load)
                 except Exception as exc:
@@ -145,6 +148,7 @@ def deliver(db, owner, doc, send, load, *, item=None, legacy=False):
                         break
                     raise
                 features = view.get("features") or []
+            evidence = observed if unconfirmed and view is None else view
             try:
                 already_saved = False
                 prior_match = row["prior_match"]
@@ -153,9 +157,9 @@ def deliver(db, owner, doc, send, load, *, item=None, legacy=False):
                     feature = "comment_idempotency" if tail == "/comments" else "suggestion_idempotency"
                     keyed = bool(row["keyed"]) if row["attempted"] else feature in features
                     if not row["attempted"]:
-                        prior_match = max(_matching_ids(view, owner, tail, body), default=-1)
+                        prior_match = max(_matching_ids(evidence, owner, tail, body), default=-1)
                     elif not keyed:
-                        candidates = _unclaimed_matches(conn, owner, doc, tail, body, view, prior_match)
+                        candidates = _unclaimed_matches(conn, owner, doc, tail, body, evidence, prior_match)
                         if len(candidates) > 1:
                             conn.execute("UPDATE plan_outbox SET state='unconfirmed' WHERE seq=?", (row["seq"],))
                             continue
@@ -169,12 +173,12 @@ def deliver(db, owner, doc, send, load, *, item=None, legacy=False):
                         body["idempotency_key"] = row["client_id"]
                 elif row["attempted"] and tail == "/sign-offs":
                     already_saved = any(isinstance(s, dict) and s.get("sub") == owner and s.get("rev") == body["rev"]
-                                        for s in view.get("sign_offs") or [])
-                elif row["attempted"] and tail == "/votes" and view.get("rev") == body["rev"]:
+                                        for s in evidence.get("sign_offs") or [])
+                elif row["attempted"] and tail == "/votes" and evidence.get("rev") == body["rev"]:
                     already_saved = any(d.get("id") == body["decision"] and
                                         owner in (d.get("votes") or {}).get(body["option"], [])
-                                        for d in view.get("decisions") or [] if isinstance(d, dict))
-                if not already_saved and row["state"] == "unconfirmed":
+                                        for d in evidence.get("decisions") or [] if isinstance(d, dict))
+                if not already_saved and unconfirmed:
                     # The replay was refused. Later reads may still confirm the original POST.
                     continue
                 if not already_saved:
@@ -184,7 +188,7 @@ def deliver(db, owner, doc, send, load, *, item=None, legacy=False):
                                             "WHERE seq=? AND state='waiting'",
                                             (prior_match, keyed, row["seq"])).rowcount:
                             continue  # A concurrent access check refused this unsent change.
-                    view = send(tail, body)
+                    view = evidence = send(tail, body)
             except Exception as exc:
                 if network_error(exc):
                     break
@@ -201,7 +205,7 @@ def deliver(db, owner, doc, send, load, *, item=None, legacy=False):
                 if tail in ("/comments", "/suggestions") and not (keyed and row["attempted"]):
                     # A keyed replay acknowledges this client ID, but its response is a whole
                     # design. An identical newer thread might have been written elsewhere.
-                    candidates = _unclaimed_matches(conn, owner, doc, tail, body, view, prior_match)
+                    candidates = _unclaimed_matches(conn, owner, doc, tail, body, evidence, prior_match)
                     if len(candidates) == 1:
                         target["thread_item"] = candidates.pop()
                 if tail in ("/votes", "/sign-offs"):
