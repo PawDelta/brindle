@@ -1178,6 +1178,23 @@ def base_ref(path: str | Path, base: str) -> str:
     return f"origin/{base}" if local != origin and is_ancestor(path, local, origin) else base
 
 
+def pr_base_ref(path: str | Path, base: str) -> str:
+    """The forge's target as last fetched, falling back to a local base."""
+    return f"refs/remotes/origin/{base}" if remote_branch_exists(path, base) else base
+
+
+def has_pr_changes(path: str | Path, base: str, head: str) -> bool:
+    """Whether a PR at the pinned head has a patch that still needs to land."""
+    target = out(["rev-parse", "--verify", f"{base}^{{commit}}"], path)
+    diff = run(["diff", "--quiet", f"{target}...{head}", "--"], path, check=False)
+    if diff.returncode == 0:
+        return False
+    if diff.returncode != 1:
+        raise GitError(f"couldn't compare {head[:12]} against {base}")
+    # A squash can leave a three-dot patch until the session syncs with the base.
+    return _merged_cheap(path, head, target) is not True
+
+
 def dirty_files(path: str | Path, tracked_only: bool = False) -> list[str]:
     # Deliberately not out(): it strips, and porcelain's status field is two
     # columns whose first is blank when a change is not staged. " M app.py"
