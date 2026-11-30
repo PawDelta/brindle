@@ -920,6 +920,19 @@ def trusted_sandbox_launcher(platform: str) -> tuple[str | None, str | None]:
     )
 
 
+def _seatbelt_prefixes(paths: Any) -> str:
+    seen: list[str] = []
+    for raw in paths:
+        if not raw:
+            continue
+        p = os.path.normpath(str(raw))
+        r = os.path.realpath(p)
+        for cand in (p, r):
+            if cand not in seen:
+                seen.append(cand)
+    return " ".join(f"(prefix {_seatbelt_quote(p)})" for p in seen)
+
+
 def seatbelt_profile(
     *,
     worktree_root: str,
@@ -934,7 +947,31 @@ def seatbelt_profile(
     parts = ["(version 1)(allow default)"]
     if not allow_network:
         parts.append("(deny network*)")
-    parts.append("(deny ipc-posix-shm-write* ipc-sysv* appleevent-send)")
+    parts.append(
+        "(deny ipc-posix-shm-write* ipc-sysv* appleevent-send "
+        "mach-register mach-priv* mach-lookup)"
+    )
+    parts.append(
+        '(allow mach-lookup'
+        ' (global-name "com.apple.bsd.dirhelper")'
+        ' (global-name "com.apple.cfprefsd.agent")'
+        ' (global-name "com.apple.cfprefsd.daemon")'
+        ' (global-name "com.apple.diagnosticd")'
+        ' (global-name "com.apple.logd")'
+        ' (global-name "com.apple.logd.events")'
+        ' (global-name "com.apple.runningboard")'
+        ' (global-name "com.apple.secinitd")'
+        ' (global-name "com.apple.system.DirectoryService.libinfo_v1")'
+        ' (global-name "com.apple.system.logger")'
+        ' (global-name "com.apple.system.notification_center")'
+        ' (global-name "com.apple.system.opendirectoryd.libinfo")'
+        ' (global-name "com.apple.system.opendirectoryd.membership")'
+        ' (global-name "com.apple.trustd")'
+        ' (global-name "com.apple.trustd.agent")'
+        ' (global-name "com.apple.xpc.activity.unmanaged")'
+        ' (local-name "com.apple.cfprefsd.agent"))'
+    )
+    parts.append('(deny process-exec* (literal "/usr/bin/security"))')
     parts.append("(deny file-write*)")
     dev_nodes = ("/dev/null", "/dev/zero", "/dev/random", "/dev/urandom", "/dev/dtracehelper", "/dev/tty")
     parts.append(f"(allow file-write* {_seatbelt_literals(dev_nodes)})")
@@ -944,13 +981,22 @@ def seatbelt_profile(
     protected_writes = _seatbelt_subpaths([*read_denies, *write_denies])
     if protected_writes:
         parts.append(f"(deny file-write* {protected_writes})")
+    home_dir = os.path.expanduser("~")
+    seeded_prefixes = _seatbelt_prefixes([
+        os.path.join(home_dir, ".ssh"),
+        os.path.join(home_dir, ".aws"),
+        os.path.join(home_dir, ".gnupg"),
+    ])
+    if seeded_prefixes:
+        parts.append(f"(deny file-write* {seeded_prefixes})")
+    parts.append('(deny file-write* (regex #"(^|/)\\.brindle/daemon\\.json") (regex #"(^|/)\\.env"))')
     real_wt = os.path.realpath(worktree_root) if worktree_root else ""
     if read_roots is not None and real_wt:
         norm_read_roots = [os.path.realpath(r) for r in read_roots if r]
         if real_wt not in norm_read_roots:
             wt_sub = _seatbelt_subpaths([worktree_root])
             if wt_sub:
-                parts.append(f"(deny file-read-data {wt_sub})")
+                parts.append(f"(deny file-read-data process-exec* {wt_sub})")
             ancestors: list[str] = [worktree_root]
             for r in norm_read_roots:
                 if r.startswith(real_wt + os.sep):
@@ -967,11 +1013,16 @@ def seatbelt_profile(
             venv_dir = os.path.join(worktree_root, ".venv")
             allowed_reads = _seatbelt_subpaths([*norm_read_roots, venv_dir])
             if allowed_reads:
-                parts.append(f"(allow file-read* file-read-data {allowed_reads})")
+                parts.append(f"(allow file-read* file-read-data process-exec* {allowed_reads})")
     denied_reads = _seatbelt_subpaths(read_denies)
     if denied_reads:
-        parts.append(f"(deny file-read* file-read-data {denied_reads})")
-    parts.append('(deny file-read* file-read-data (regex #"(^|/)\\.env($|\\.)"))')
+        parts.append(f"(deny file-read* file-read-data process-exec* {denied_reads})")
+    if seeded_prefixes:
+        parts.append(f"(deny file-read* file-read-data process-exec* {seeded_prefixes})")
+    parts.append(
+        '(deny file-read* file-read-data process-exec* '
+        '(regex #"(^|/)\\.brindle/daemon\\.json") (regex #"(^|/)\\.env"))'
+    )
     return "".join(parts)
 
 
@@ -1065,18 +1116,69 @@ def _on_sig(signum, _frame):
 for _sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
     signal.signal(_sig, _on_sig)
 
+_TRAMPOLINE = "\\n".join([
+    "import fcntl, json, os, sys",
+    "fd = int(sys.argv[1])",
+    "target = sys.argv[2:]",
+    "fcntl.fcntl(fd, fcntl.F_SETFD, fcntl.FD_CLOEXEC)",
+    "os.write(fd, b'\\\\x00')",
+    "try:",
+    "    os.execv(target[0], target)",
+    "except BaseException as exc:",
+    "    with os.fdopen(fd, 'wb', closefd=True) as f:",
+    "        f.write(json.dumps({'error': str(exc)}).encode('utf-8'))",
+    "    raise SystemExit(127)",
+])
+
+exec_r, exec_w = os.pipe()
+if len(cmd) >= 4 and cmd[1] == "-p":
+    launch_cmd = [*cmd[:3], sys.executable, "-P", "-c", _TRAMPOLINE, str(exec_w), *cmd[3:]]
+else:
+    launch_cmd = [sys.executable, "-P", "-c", _TRAMPOLINE, str(exec_w), *cmd]
+
 try:
     child = subprocess.Popen(
-        cmd,
+        launch_cmd,
         cwd=cwd,
         env=child_env,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         close_fds=True,
+        pass_fds=(exec_w,),
     )
 except OSError as exc:
+    os.close(exec_r)
+    os.close(exec_w)
     sys.stdout.write(json.dumps({"ok": False, "error": str(exc)}) + "\\n")
+    sys.stdout.flush()
+    raise SystemExit(1)
+
+os.close(exec_w)
+handshake_chunks = []
+try:
+    while True:
+        piece = os.read(exec_r, 4096)
+        if not piece:
+            break
+        handshake_chunks.append(piece)
+finally:
+    os.close(exec_r)
+handshake = b"".join(handshake_chunks)
+
+if handshake != b"\\x00":
+    err_detail = ""
+    if handshake.startswith(b"\\x00") and len(handshake) > 1:
+        with contextlib.suppress(Exception):
+            err_detail = str(json.loads(handshake[1:].decode("utf-8", "replace")).get("error") or "")
+    out_bytes = b""
+    if child.stdout is not None:
+        with contextlib.suppress(Exception):
+            out_bytes = child.stdout.read()
+    rc = child.wait()
+    if not err_detail:
+        err_detail = out_bytes.decode("utf-8", "replace").strip() or f"confined launch failed (exit {rc})"
+    sys.stdout.write(json.dumps({"ok": False, "error": err_detail}) + "\\n")
     sys.stdout.flush()
     raise SystemExit(1)
 

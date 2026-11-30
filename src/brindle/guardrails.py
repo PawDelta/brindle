@@ -321,4 +321,4 @@ def resolve_scope_roots(
 
 __all__ = ["FEATURE", "KEYS", "entitled", "effective", "in_scope", "dir_covered", "relative",
            "scope_prompt", "hook_matcher", "tool_denial", "write_scope", "read_scope",
-           "resolve_scope_roots", "unscoped_worktree_paths"]
+           "resolve_scope_roots"]

@@ -79,6 +79,9 @@ class SandboxPolicy:
     allow_network: bool = False
     enforceable: bool = True
     refusal_reason: str | None = None
+    read_roots: tuple[str, ...] | None = None
+    read_scope_globs: tuple[str, ...] = ()
+    write_denies: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -354,16 +357,16 @@ def derive_sandbox_policy(
             refusal_reason=launcher_err,
         )
 
-    prov_ok, prov_reason, prov_read_denies = providers.job_provider_sandbox_policy(
+    prov_policy = providers.job_provider_sandbox_policy(
         provider, worktree_root, workspace.repo_root
     )
-    if not prov_ok:
+    if not prov_policy.enforceable:
         return SandboxPolicy(
             provider=provider,
             platform=platform,
             worktree_root=worktree_root,
             enforceable=False,
-            refusal_reason=prov_reason,
+            refusal_reason=prov_policy.reason,
         )
 
     try:
@@ -401,9 +404,11 @@ def derive_sandbox_policy(
             worktree_root=worktree_root,
             write_roots=w_roots,
             write_scope_globs=tuple(w_globs or ()),
+            read_scope_globs=tuple(r_globs or ()),
             enforceable=False,
             refusal_reason=r_err,
         )
+    resolved_read_roots = r_roots if r_globs is not None else None
 
     if workspace.repo_root:
         _, prot_err = rule_checks.org_protected_paths(workspace.repo_root)
@@ -414,6 +419,8 @@ def derive_sandbox_policy(
                 worktree_root=worktree_root,
                 write_roots=w_roots,
                 write_scope_globs=tuple(w_globs or ()),
+                read_roots=resolved_read_roots,
+                read_scope_globs=tuple(r_globs or ()),
                 enforceable=False,
                 refusal_reason=f"{prot_err}; run in the worker's native shell",
             )
@@ -426,19 +433,26 @@ def derive_sandbox_policy(
             worktree_root=worktree_root,
             write_roots=w_roots,
             write_scope_globs=tuple(w_globs or ()),
+            read_roots=resolved_read_roots,
+            read_scope_globs=tuple(r_globs or ()),
             enforceable=False,
             refusal_reason=deny_err,
         )
 
-    cache_roots = providers.job_writable_cache_roots(worktree_root, workspace.repo_root)
-    if w_globs is None:
-        try:
-            git_dirs = tuple(providers._worktree_git_dirs(worktree_root))
-        except Exception:  # noqa: BLE001
-            git_dirs = ()
-        cache_roots = tuple(dict.fromkeys([*cache_roots, *git_dirs]))
+    if prov_policy.read_only:
+        w_roots = ()
+        cache_roots: tuple[str, ...] = ()
+    else:
+        cache_roots = providers.job_writable_cache_roots(worktree_root, workspace.repo_root)
+        if w_globs is None:
+            try:
+                git_dirs = tuple(providers._worktree_git_dirs(worktree_root))
+            except Exception:  # noqa: BLE001
+                git_dirs = ()
+            cache_roots = tuple(dict.fromkeys([*cache_roots, *git_dirs]))
 
-    read_denies = tuple(dict.fromkeys([*base_denies, *prov_read_denies]))
+    read_denies = tuple(dict.fromkeys([*base_denies, *prov_policy.read_denies]))
+    write_denies = tuple(dict.fromkeys(prov_policy.write_denies))
 
     return SandboxPolicy(
         provider=provider,
@@ -451,6 +465,9 @@ def derive_sandbox_policy(
         allow_network=False,
         enforceable=True,
         refusal_reason=None,
+        read_roots=resolved_read_roots,
+        read_scope_globs=tuple(r_globs or ()),
+        write_denies=write_denies,
     )
 
 
@@ -465,6 +482,9 @@ def _compute_admission_digest(env: JobEnvironment, sandbox: SandboxPolicy) -> st
             "write_scope_globs": list(sandbox.write_scope_globs),
             "cache_roots": list(sandbox.cache_roots),
             "read_denies": list(sandbox.read_denies),
+            "read_roots": list(sandbox.read_roots) if sandbox.read_roots is not None else None,
+            "read_scope_globs": list(sandbox.read_scope_globs),
+            "write_denies": list(sandbox.write_denies),
             "allow_network": sandbox.allow_network,
             "enforceable": sandbox.enforceable,
         },
@@ -825,6 +845,9 @@ def launch_confined_job(
         or live_sandbox.write_scope_globs != admission.sandbox.write_scope_globs
         or live_sandbox.cache_roots != admission.sandbox.cache_roots
         or live_sandbox.read_denies != admission.sandbox.read_denies
+        or live_sandbox.read_roots != admission.sandbox.read_roots
+        or live_sandbox.read_scope_globs != admission.sandbox.read_scope_globs
+        or live_sandbox.write_denies != admission.sandbox.write_denies
         or live_sandbox.allow_network != admission.sandbox.allow_network
         or live_digest != admission.policy_digest
     ):
@@ -856,14 +879,6 @@ def launch_confined_job(
     elif dec_raw.decision != "allow" and dec_res.decision != "allow":
         raise PermissionError(f"command is no longer allowed at launch re-check: {dec_raw.reason}")
 
-    profile = guardrails.effective(load_profile(agent.profile, workspace.repo_root))
-    r_globs = guardrails.read_scope(profile)
-    read_roots: tuple[str, ...] | None = None
-    if r_globs is not None:
-        read_roots, r_err = guardrails.resolve_scope_roots(live_sandbox.worktree_root, r_globs)
-        if r_err is not None:
-            raise PermissionError(r_err)
-
     spool_root = (
         os.path.realpath(spool_dir)
         if spool_dir
@@ -874,11 +889,12 @@ def launch_confined_job(
     wrapper_state_path = os.path.join(spool_root, f"{job.id}.wrapper.json")
     log_path = os.path.join(spool_root, f"{job.id}.log")
 
-    write_denies = _protected_write_paths(
+    protected_writes = _protected_write_paths(
         live_sandbox.worktree_root,
         os.path.realpath(workspace.repo_root) if workspace.repo_root else "",
         spool_root,
     )
+    write_denies = tuple(dict.fromkeys([*live_sandbox.write_denies, *protected_writes]))
     effective_read_denies = tuple(
         dict.fromkeys([*live_sandbox.read_denies, spool_root, wrapper_state_path])
     )
@@ -890,7 +906,7 @@ def launch_confined_job(
         write_roots=live_sandbox.write_roots,
         cache_roots=live_sandbox.cache_roots,
         read_denies=effective_read_denies,
-        read_roots=read_roots,
+        read_roots=live_sandbox.read_roots,
         write_denies=write_denies,
         allow_network=live_sandbox.allow_network,
     )
