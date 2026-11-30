@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 import socket
 import sys
-import threading
 import time
 from types import SimpleNamespace
 
@@ -539,10 +538,69 @@ def test_authorize_and_confine_job_launch(db, tmp_path, monkeypatch):
     assert not (tmp_path / "spool-exec-fail" / f"{job.id}.wrapper.json").exists()
     jobs.update_job(db, job.id, lifecycle=jobs.JobLifecycle.STARTING.value, failure_reason=None, finished_at=None)
 
-    # Confirmed sandbox startup gate (3/3): deterministic interruption after sending the
-    # handshake marker and closing the handshake FD BEFORE stdout closes and BEFORE exit is waitable.
+    # Confirmed sandbox startup gate (3/4): kqueue registration failure closes the release pipe
+    # without sending the release byte, so the trampoline aborts on EOF and the target never executes.
+    reg_fail_marker = allowed_dir / "should_never_exec_on_reg_fail.txt"
+    reg_fail_argv = [
+        "python",
+        "-c",
+        "from pathlib import Path; import sys; Path(sys.argv[1]).write_text('ran', encoding='utf-8')",
+        str(reg_fail_marker),
+    ]
+    reg_fail_env = jobs_executor.build_job_environment(db, worker, ws, reg_fail_argv, cwd="subdir")
+    reg_fail_req = permissions.Request(
+        "claude",
+        "bash",
+        "Bash",
+        cwd=reg_fail_env.cwd,
+        worktree=str(tmp_path.resolve()),
+        repo_root=str(tmp_path.resolve()),
+        command=permissions.lossless_job_command(reg_fail_argv),
+        agent=worker.id,
+    )
+    reg_fail_payload = {
+        **reg_fail_req.to_dict(),
+        "argv": reg_fail_argv,
+        "env": dict(reg_fail_env.env),
+        "policy_digest": reg_fail_env.policy_digest,
+    }
+    db.add_permission_request(
+        worker.id, "one-use-reg-fail", json.dumps(reg_fail_payload), "Ask first", channel="answered"
+    )
+    db.update_permission_request(worker.id, "one-use-reg-fail", answer="allow")
+    approved_reg_fail = jobs_executor.authorize_job_launch(
+        db, worker, ws, reg_fail_argv, cwd="subdir", approval_id="one-use-reg-fail"
+    )
+    assert approved_reg_fail.allowed
+    real_wrapper_script = spawn._JOB_WRAPPER_SCRIPT
+    monkeypatch.setattr(
+        spawn,
+        "_JOB_WRAPPER_SCRIPT",
+        real_wrapper_script.replace(
+            "kq.control([ev_reg], 0)",
+            "raise OSError('simulated kqueue registration failure')",
+        ),
+    )
+    with pytest.raises(RuntimeError, match="native shell"):
+        jobs_executor.launch_confined_job(
+            db,
+            job,
+            approved_reg_fail,
+            spool_dir=str(tmp_path / "spool-reg-fail"),
+        )
+    monkeypatch.setattr(spawn, "_JOB_WRAPPER_SCRIPT", real_wrapper_script)
+    refused_reg_fail = jobs.get_job(db, job.id)
+    assert refused_reg_fail is not None and refused_reg_fail.lifecycle == jobs.JobLifecycle.REFUSED.value
+    assert not reg_fail_marker.exists()
+    assert not (tmp_path / "spool-reg-fail" / f"{job.id}.wrapper.json").exists()
+    jobs.update_job(db, job.id, lifecycle=jobs.JobLifecycle.STARTING.value, failure_reason=None, finished_at=None)
+
+    # Confirmed sandbox startup gate (4/4): deterministic interruption where the dying trampoline
+    # closes the handshake FD BEFORE stdout closes and BEFORE exit is waitable, verified at the
+    # wrapper's exact post-EOF startup decision point.
     tramp_fifo = allowed_dir / "tramp_hold.fifo"
     os.mkfifo(tramp_fifo)
+    tramp_obs_file = allowed_dir / "tramp_post_eof_observation.txt"
     db.add_permission_request(
         worker.id, "one-use-pre-exec-kill", json.dumps(request_payload), "Ask first", channel="answered"
     )
@@ -570,13 +628,19 @@ def test_authorize_and_confine_job_launch(db, tmp_path, monkeypatch):
             ),
         ),
     )
-
-    def _release_dying_trampoline() -> None:
-        with open(tramp_fifo, "wb") as wf:
-            wf.write(b"x")
-
-    release_tramp_thread = threading.Thread(target=_release_dying_trampoline, daemon=True)
-    release_tramp_thread.start()
+    monkeypatch.setattr(
+        spawn,
+        "_WRAPPER_POST_EOF_HOOK",
+        (
+            "assert child.poll() is None, 'child exited before post-EOF observation'\n"
+            "rlist, _, _ = select.select([child.stdout.fileno()], [], [], 0.0)\n"
+            "assert not rlist, 'stdout closed before post-EOF observation'\n"
+            f"with open({str(tramp_obs_file)!r}, 'w', encoding='utf-8') as _of:\n"
+            "    _of.write('alive-and-stdout-open-at-eof')\n"
+            f"with open({str(tramp_fifo)!r}, 'wb') as _wf:\n"
+            "    _wf.write(b'x')\n"
+        ),
+    )
     with pytest.raises(RuntimeError, match="native shell"):
         jobs_executor.launch_confined_job(
             db,
@@ -584,17 +648,21 @@ def test_authorize_and_confine_job_launch(db, tmp_path, monkeypatch):
             approved_pre_exec_kill,
             spool_dir=str(tmp_path / "spool-pre-exec-kill"),
         )
-    release_tramp_thread.join(2.0)
+    monkeypatch.setattr(spawn, "_WRAPPER_POST_EOF_HOOK", "")
+    monkeypatch.setattr(spawn, "_JOB_TRAMPOLINE_SCRIPT", real_trampoline)
+    assert tramp_obs_file.read_text(encoding="utf-8") == "alive-and-stdout-open-at-eof"
     refused_interrupted = jobs.get_job(db, job.id)
     assert refused_interrupted is not None and refused_interrupted.lifecycle == jobs.JobLifecycle.REFUSED.value
     assert not (tmp_path / "spool-pre-exec-kill" / f"{job.id}.wrapper.json").exists()
-    monkeypatch.setattr(spawn, "_JOB_TRAMPOLINE_SCRIPT", real_trampoline)
     jobs.update_job(db, job.id, lifecycle=jobs.JobLifecycle.STARTING.value, failure_reason=None, finished_at=None)
 
-    # Admitted target that closes stdout/stderr immediately and stays running returns from
-    # launch_confined_job synchronously without blocking on job exit.
+    # Admitted target that closes stdout/stderr BEFORE the wrapper's startup decision and stays
+    # running returns from launch_confined_job synchronously without blocking on job exit.
+    stdio_closed_fifo = allowed_dir / "stdio_closed.fifo"
+    os.mkfifo(stdio_closed_fifo)
     closed_io_fifo = allowed_dir / "closed_io.fifo"
     os.mkfifo(closed_io_fifo)
+    closed_io_obs_file = allowed_dir / "closed_io_obs.txt"
     closed_io_marker = allowed_dir / "closed_io_done.txt"
     closed_io_script = sub / "closed_io_target.py"
     closed_io_script.write_text(
@@ -602,12 +670,20 @@ def test_authorize_and_confine_job_launch(db, tmp_path, monkeypatch):
         "from pathlib import Path\n"
         "os.close(1)\n"
         "os.close(2)\n"
-        "with open(sys.argv[1], 'rb') as f:\n"
+        "with open(sys.argv[1], 'wb') as sf:\n"
+        "    sf.write(b'1')\n"
+        "with open(sys.argv[2], 'rb') as f:\n"
         "    f.read(1)\n"
-        "Path(sys.argv[2]).write_text('finished-after-launch', encoding='utf-8')\n",
+        "Path(sys.argv[3]).write_text('finished-after-launch', encoding='utf-8')\n",
         encoding="utf-8",
     )
-    closed_io_argv = ["python", str(closed_io_script), str(closed_io_fifo), str(closed_io_marker)]
+    closed_io_argv = [
+        "python",
+        str(closed_io_script),
+        str(stdio_closed_fifo),
+        str(closed_io_fifo),
+        str(closed_io_marker),
+    ]
     closed_io_env = jobs_executor.build_job_environment(db, worker, ws, closed_io_argv, cwd="subdir")
     closed_io_req = permissions.Request(
         "claude",
@@ -648,9 +724,23 @@ def test_authorize_and_confine_job_launch(db, tmp_path, monkeypatch):
             lifecycle=jobs.JobLifecycle.STARTING.value,
         ),
     )
+    monkeypatch.setattr(
+        spawn,
+        "_WRAPPER_POST_EOF_HOOK",
+        (
+            f"with open({str(stdio_closed_fifo)!r}, 'rb') as _sf:\n"
+            "    assert _sf.read(1) == b'1'\n"
+            "rlist, _, _ = select.select([child.stdout.fileno()], [], [], 1.0)\n"
+            "assert rlist and child.poll() is None\n"
+            f"with open({str(closed_io_obs_file)!r}, 'w', encoding='utf-8') as _of:\n"
+            "    _of.write('stdout-closed-while-running-before-decision')\n"
+        ),
+    )
     launched_closed_io = jobs_executor.launch_confined_job(
         db, closed_io_job, approved_closed_io, spool_dir=str(tmp_path / "spool-closed-io")
     )
+    monkeypatch.setattr(spawn, "_WRAPPER_POST_EOF_HOOK", "")
+    assert closed_io_obs_file.read_text(encoding="utf-8") == "stdout-closed-while-running-before-decision"
     assert not closed_io_marker.exists()
     with open(closed_io_fifo, "wb") as wf:
         wf.write(b"x")
@@ -658,8 +748,9 @@ def test_authorize_and_confine_job_launch(db, tmp_path, monkeypatch):
     assert closed_io_status is not None and closed_io_status.exit_code == 0
     assert closed_io_marker.read_text(encoding="utf-8") == "finished-after-launch"
 
-    # Fast target that legitimately execs and immediately exits nonzero succeeds at launch
-    # and records its nonzero exit code on completion.
+    # Fast target that legitimately execs and whose nonzero exit is ALREADY waitable before the
+    # wrapper's startup decision still succeeds at launch and records its nonzero exit code.
+    fast_nz_obs_file = allowed_dir / "fast_nz_obs.txt"
     fast_nz_argv = ["python", "-c", "raise SystemExit(7)"]
     fast_nz_env = jobs_executor.build_job_environment(db, worker, ws, fast_nz_argv, cwd="subdir")
     fast_nz_req = permissions.Request(
@@ -701,9 +792,20 @@ def test_authorize_and_confine_job_launch(db, tmp_path, monkeypatch):
             lifecycle=jobs.JobLifecycle.STARTING.value,
         ),
     )
+    monkeypatch.setattr(
+        spawn,
+        "_WRAPPER_POST_EOF_HOOK",
+        (
+            "assert child.wait() == 7 and child.poll() == 7\n"
+            f"with open({str(fast_nz_obs_file)!r}, 'w', encoding='utf-8') as _of:\n"
+            "    _of.write('exit-7-waitable-before-decision')\n"
+        ),
+    )
     launched_fast_nz = jobs_executor.launch_confined_job(
         db, fast_nz_job, approved_fast_nz, spool_dir=str(tmp_path / "spool-fast-nz")
     )
+    monkeypatch.setattr(spawn, "_WRAPPER_POST_EOF_HOOK", "")
+    assert fast_nz_obs_file.read_text(encoding="utf-8") == "exit-7-waitable-before-decision"
     fast_nz_status = jobs_executor.wait_for_wrapper(launched_fast_nz)
     assert fast_nz_status is not None and fast_nz_status.exit_code == 7
 

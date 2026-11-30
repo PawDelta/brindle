@@ -1055,6 +1055,8 @@ def sandbox_command(
     return [launcher, "-p", prof, *cmd_list]
 
 
+_WRAPPER_POST_EOF_HOOK = ""
+
 _JOB_TRAMPOLINE_SCRIPT = "\n".join([
     "import contextlib, fcntl, json, os, signal, sys",
     "go_fd = int(sys.argv[1])",
@@ -1071,9 +1073,10 @@ _JOB_TRAMPOLINE_SCRIPT = "\n".join([
     "    signal.signal(_s, _abort_sig)",
     "try:",
     "    os.write(fd, b'\\x00')",
-    "    while os.read(go_fd, 1):",
-    "        pass",
+    "    release = os.read(go_fd, 1)",
     "    os.close(go_fd)",
+    "    if release != b'\\x01':",
+    "        os._exit(126)",
     "    os.execve(target[0], target, target_env)",
     "except BaseException as exc:",
     "    with os.fdopen(fd, 'wb', closefd=True) as f:",
@@ -1104,6 +1107,23 @@ def _fail_startup(detail):
     sys.stdout.flush()
     raise SystemExit(1)
 
+def _terminate_and_fail(proc, fallback_prefix, explicit_detail=""):
+    out_text = ""
+    if proc.poll() is None:
+        with contextlib.suppress(OSError):
+            proc.kill()
+    elif not explicit_detail and proc.stdout is not None:
+        with contextlib.suppress(Exception):
+            rlist, _, _ = select.select([proc.stdout.fileno()], [], [], 0.0)
+            if rlist:
+                out_text = os.read(proc.stdout.fileno(), 4096).decode("utf-8", "replace").strip()
+    if proc.stdout is not None:
+        with contextlib.suppress(Exception):
+            proc.stdout.close()
+    rc = proc.wait()
+    detail = explicit_detail or out_text or f"{fallback_prefix} (exit {rc})"
+    _fail_startup(detail)
+
 if not hasattr(select, "kqueue") or not hasattr(select, "KQ_FILTER_PROC") or not hasattr(select, "KQ_NOTE_EXEC"):
     _fail_startup("platform lacks kqueue KQ_NOTE_EXEC positive exec verification")
 
@@ -1118,6 +1138,7 @@ cmd = cfg["argv"]
 probe_cmd = cfg.get("probe_argv") or []
 child_env = cfg["env"]
 trampoline_script = cfg["trampoline_script"]
+post_eof_hook = cfg.get("post_eof_hook") or ""
 
 if probe_cmd:
     try:
@@ -1203,17 +1224,13 @@ if marker != b"\\x00":
         os.close(go_w)
     with contextlib.suppress(OSError):
         os.close(exec_r)
-    out_bytes = b""
-    if child.stdout is not None:
-        with contextlib.suppress(Exception):
-            out_bytes = child.stdout.read()
-    rc = child.wait()
-    detail = out_bytes.decode("utf-8", "replace").strip() or f"confined launch failed before ready gate (exit {rc})"
-    _fail_startup(detail)
+    _terminate_and_fail(child, "confined launch failed before ready gate")
 
-kq = select.kqueue()
+kq = None
 kq_attached = False
+kq_err = ""
 try:
+    kq = select.kqueue()
     ev_reg = select.kevent(
         child.pid,
         filter=select.KQ_FILTER_PROC,
@@ -1222,12 +1239,34 @@ try:
     )
     kq.control([ev_reg], 0)
     kq_attached = True
-except OSError:
+except OSError as exc:
     kq_attached = False
+    kq_err = str(exc)
 
 pre_release_dead = child.poll() is not None
+cancelled = received_sig[0] is not None
+released = False
+if kq_attached and not pre_release_dead and not cancelled:
+    try:
+        released = os.write(go_w, b"\\x01") == 1
+    except OSError as exc:
+        released = False
+        kq_err = kq_err or str(exc)
 with contextlib.suppress(OSError):
     os.close(go_w)
+
+if not released:
+    with contextlib.suppress(OSError):
+        os.close(exec_r)
+    if kq is not None:
+        with contextlib.suppress(OSError):
+            kq.close()
+    reason = kq_err or (
+        f"confined launch interrupted by signal {received_sig[0]}"
+        if cancelled
+        else "kqueue exec watcher registration failed before release"
+    )
+    _terminate_and_fail(child, "confined launch aborted before release", reason)
 
 rest_chunks = []
 try:
@@ -1241,16 +1280,20 @@ finally:
         os.close(exec_r)
 rest = b"".join(rest_chunks)
 
+if post_eof_hook:
+    exec(post_eof_hook, {"child": child, "os": os, "select": select, "rest": rest})
+
 exec_confirmed = False
-if kq_attached and not pre_release_dead and not rest:
+if not rest and received_sig[0] is None and kq is not None:
     try:
         events = kq.control([], 1)
         if events and (events[0].fflags & select.KQ_NOTE_EXEC):
             exec_confirmed = True
     except OSError:
         exec_confirmed = False
-with contextlib.suppress(OSError):
-    kq.close()
+if kq is not None:
+    with contextlib.suppress(OSError):
+        kq.close()
 
 if rest or not exec_confirmed or received_sig[0] is not None:
     err_detail = ""
@@ -1259,17 +1302,7 @@ if rest or not exec_confirmed or received_sig[0] is not None:
             err_detail = str(json.loads(rest.decode("utf-8", "replace")).get("error") or "")
     if not err_detail and received_sig[0] is not None:
         err_detail = f"confined launch interrupted by signal {received_sig[0]}"
-    out_bytes = b""
-    if child.stdout is not None:
-        with contextlib.suppress(Exception):
-            out_bytes = child.stdout.read()
-    rc = child.wait()
-    if not err_detail:
-        err_detail = (
-            out_bytes.decode("utf-8", "replace").strip()
-            or f"confined launch terminated before target exec (exit {rc})"
-        )
-    _fail_startup(err_detail)
+    _terminate_and_fail(child, "confined launch terminated before target exec", err_detail)
 
 pid = os.getpid()
 try:
@@ -1428,6 +1461,7 @@ def start_job_wrapper(
         "argv": cmd_list,
         "probe_argv": probe_argv,
         "trampoline_script": _JOB_TRAMPOLINE_SCRIPT,
+        "post_eof_hook": _WRAPPER_POST_EOF_HOOK,
         "env": {str(k): str(v) for k, v in dict(env).items()},
     }
     try:
