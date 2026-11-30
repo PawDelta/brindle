@@ -146,13 +146,17 @@ def pane_keep(provider: str, credentials: Iterable[str]) -> frozenset[str]:
 def agent_credentials(provider: str, profile: str, repo_root: str | None = None) -> frozenset[str]:
     """provider_credentials for an agent on ``profile`` (its ``api_key_env``,
     when the profile can be loaded)."""
+    return provider_credentials(provider, profile_key_env(profile, repo_root))
+
+
+def profile_key_env(profile: str, repo_root: str | None = None) -> str | None:
+    """``profile``'s own ``api_key_env``, None when it names none or can't be loaded."""
     from brindle.profiles import load_profile
 
     try:
-        api_key_env = load_profile(profile, repo_root).api_key_env
+        return load_profile(profile, repo_root).api_key_env
     except (KeyError, ValueError):
-        api_key_env = None
-    return provider_credentials(provider, api_key_env)
+        return None
 
 
 # What an agent's pane gets without asking: what any process needs to run

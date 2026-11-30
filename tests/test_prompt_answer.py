@@ -6,13 +6,14 @@ permission prompt is left to the permission policy."""
 from __future__ import annotations
 
 import json
+import threading
 import time
 
 import pytest
 
 from brindle import agents, cull, prompt_answer, tmux, worker_prompts, workspaces
 from brindle.config import worktrees_dir
-from brindle.db import Agent
+from brindle.db import DB, Agent
 
 from test_reliability import BOX, CLAUDE_BUSY
 
@@ -45,11 +46,28 @@ class Pane:
                 self.chosen = self.options[self.cursor]
 
 
+class Clock(list):
+    """The fake time's one value, moved only by the test's own thread. The
+    patched time functions are global, so a thread still running from an
+    earlier test in this worker, or a screen read running beside the sweeps,
+    calls them too: it must not carry the test past a window it asserts on
+    (the 120s a supervisor has to answer a permission before the person is
+    asked, and its supervisor told again)."""
+
+    def __init__(self, start: float):
+        super().__init__([start])
+        self.owner = threading.get_ident()
+
+    def __setitem__(self, i, value):
+        if threading.get_ident() == self.owner:
+            super().__setitem__(i, value)
+
+
 @pytest.fixture
 def launch(db, repo, monkeypatch):
     """launch(question, options, reply, ...) starts worker w1 on a fake pane
     and a fake model; returns (pane, the prompts the model was sent)."""
-    clock = [1000.0]
+    clock = Clock(1000.0)
     monkeypatch.setattr(time, "time", lambda: clock[0])
     monkeypatch.setattr(time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
     monkeypatch.setattr(tmux, "paste", lambda *a, **k: None)
@@ -207,6 +225,34 @@ def test_unrecognized_startup_prompt(db, launch, question, options, reply, keys,
     assert pane.keys == keys and pane.chosen == chosen
     assert db.pending_count("boss") == told
     assert all(str(worktrees_dir()) not in p for p in asked)  # folder paths never leave the machine
+
+
+@pytest.mark.variant("a thread beside the test calls the patched time functions: CI run 46520797103's flake")
+def test_other_thread_waiting_beside_the_sweeps_never_tells_the_supervisor_twice(db, launch):
+    # The first sweep asks boss about w1's permission prompt and gives it
+    # 120s; a screen read on a thread of its own (as view.read_screens_later
+    # runs one) waits between its samples through the same patched time.
+    launch("Requesting permission for read_file\n{path}/README.md", ["Allow", "Deny"],
+           {"kind": "trust", "option": "Allow"})
+    prompt_answer.finish_launch(db, db.get_agent("w1"))
+    sweeps(db, launch.clock, n=1)
+    errors = []
+
+    def read_screen():
+        reader = DB(db.path)
+        try:
+            agents.reconcile(reader, reader.get_agent("w1"), samples=2, gap=200)
+        except Exception as e:  # noqa: BLE001 - reported below, in the test's thread
+            errors.append(e)
+        finally:
+            reader.conn.close()
+
+    thread = threading.Thread(target=read_screen)
+    thread.start()
+    thread.join()
+    sweeps(db, launch.clock, n=1)
+    assert not errors
+    assert db.pending_count("boss") == 1
 
 
 @pytest.mark.parametrize("provider,mode,parent,status", [
