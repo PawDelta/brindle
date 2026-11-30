@@ -393,10 +393,29 @@ def scan_job_output(
     """Read up to ``max_bytes`` from ``job.log_path`` at ``job.log_cursor``, advance parser state, and evaluate health."""
     import time
 
-    from brindle.jobs_progress import ProgressParser, ProgressUpdate
+    from brindle.jobs_progress import ProgressUpdate
 
     job = db.get_job(job.id) or job
     now = time.time() if now is None else now
+    progress, values = _observe_job_output(job, max_bytes, now)
+    with db.tx() as conn:
+        written = _write_job_output(conn, values)
+    if not written:
+        current = db.get_job(job.id)
+        if current is not None:
+            return ProgressUpdate(
+                False, current.last_progress_at, current.max_progress_gap_seconds or 0.0,
+                current.health, current.reasons, current.log_cursor, bool(current.log_truncated),
+            )
+    return progress
+
+
+def _observe_job_output(
+    job: Job, max_bytes: int, now: float, *, defer_staleness: bool = False,
+) -> tuple[ProgressUpdate, tuple[Any, ...]]:
+    """Read and parse output outside the write transaction."""
+    from brindle.jobs_progress import ProgressParser, ProgressUpdate
+
     if job.finished_at is not None:
         now = min(now, job.finished_at)
     start = now if job.started_at is None else job.started_at
@@ -411,7 +430,7 @@ def scan_job_output(
 
     cursor, inode = job.log_cursor, job.log_inode
     truncated = bool(job.log_truncated)
-    observed = at_end = advanced = False
+    observed = at_end = advanced = unread = False
     chunk = b""
     if job.log_path and not state.get("history_recorded"):
         chunk, observed_inode, at_end, incomplete = _read_job_log(job, max_bytes)
@@ -420,11 +439,15 @@ def scan_job_output(
             inode = observed_inode
             cursor += len(chunk)
             observed = at_end or bool(chunk)
+            unread = not at_end
             advanced = parser.feed(chunk, now, final=job.is_terminal and at_end)
 
+    # A deadline remains observable with unread output. A stale-only claim
+    # needs the rest of the verified log, which may contain fresh progress.
+    window = float("inf") if defer_staleness and unread else job.progress_window_seconds
     health, reasons = parser.evaluate_health(
         now,
-        progress_window_seconds=job.progress_window_seconds,
+        progress_window_seconds=window,
         expected_duration_seconds=job.expected_duration_seconds,
     )
     if job.is_terminal:
@@ -438,30 +461,25 @@ def scan_job_output(
 
     if chunk or (job.is_terminal and observed and at_end):
         state.update(parser.to_dict())
-    reasons_json = json.dumps(reasons)
-    with db.tx() as conn:
-        saved = conn.execute(
-            "UPDATE jobs SET log_cursor=?, log_inode=?, log_truncated=?, parser_state=?, "
-            "last_progress_at=?, last_output_at=?, max_progress_gap_seconds=?, checked_at=?, "
-            "health=?, health_reasons=? WHERE id=? AND lifecycle=? AND log_cursor=? "
-            "AND parser_state IS ? AND checked_at IS ? AND log_path IS ? "
-            "AND log_inode IS ? AND log_truncated=?",
-            (
-                cursor, inode, truncated, json.dumps(state) if state else None,
-                parser.last_progress_at, now if chunk else job.last_output_at, stored_gap, now,
-                health, reasons_json, job.id, job.lifecycle, job.log_cursor, job.parser_state, job.checked_at,
-                job.log_path, job.log_inode, job.log_truncated,
-            ),
-        )
-        written = bool(saved.rowcount)
-    if not written:
-        current = db.get_job(job.id)
-        if current is not None:
-            return ProgressUpdate(
-                False, current.last_progress_at, current.max_progress_gap_seconds or 0.0,
-                current.health, current.reasons, current.log_cursor, bool(current.log_truncated),
-            )
-    return ProgressUpdate(advanced, parser.last_progress_at, gap, health, reasons, cursor, truncated)
+    values = (
+        cursor, inode, truncated, json.dumps(state) if state else None,
+        parser.last_progress_at, now if chunk else job.last_output_at, stored_gap, now,
+        health, json.dumps(reasons), job.id, job.lifecycle, job.log_cursor, job.parser_state, job.checked_at,
+        job.log_path, job.log_inode, job.log_truncated,
+    )
+    return ProgressUpdate(advanced, parser.last_progress_at, gap, health, reasons, cursor, truncated), values
+
+
+def _write_job_output(conn, values: tuple[Any, ...]) -> bool:
+    """Persist the observation if its source row and cursor still match."""
+    return bool(conn.execute(
+        "UPDATE jobs SET log_cursor=?, log_inode=?, log_truncated=?, parser_state=?, "
+        "last_progress_at=?, last_output_at=?, max_progress_gap_seconds=?, checked_at=?, "
+        "health=?, health_reasons=? WHERE id=? AND lifecycle=? AND log_cursor=? "
+        "AND parser_state IS ? AND checked_at IS ? AND log_path IS ? "
+        "AND log_inode IS ? AND log_truncated=?",
+        values,
+    ).rowcount)
 
 
 def _read_job_log(job: Job, max_bytes: int) -> tuple[bytes, int | None, bool, bool]:
@@ -626,7 +644,7 @@ def open_or_advance_incident(
             _close_job_incident(db, incident, "progress", now)
             notify_person = incident.person_delivered_at is not None
         else:
-            if now < incident.due_at:
+            if not reasons or now < incident.due_at:
                 return None
             rung = IncidentRung(incident.rung)
             if incident.rung_state != "pending":
@@ -666,7 +684,7 @@ def _settle_job_rung(
         if target is None:
             unavailable[rung.value] = "missing_recipient"
         elif (target.dismissed_at is not None or target.status in ("done", "failed", "paused", "rewound")
-              or not agents.runs_process(target) or not (target.tmux_window or target.headless)
+              or not agents.runs_process(target) or (not target.headless and not agents.is_alive(target))
               or identity_lock.locked_by(target.id)):
             unavailable[rung.value] = "recipient_unavailable"
         else:
@@ -764,17 +782,28 @@ def monitor_active_jobs(
             if closed := resolve_job_incident(db, job.id, reason="terminal", now=now):
                 changed.append(closed)
     remaining = max(0, max_bytes_per_tick)
-    # Check deferred jobs first when output consumed the previous tick's budget.
-    active = sorted(db.list_active_jobs(), key=lambda job: (job.checked_at is not None, job.checked_at))
+    # Allocate bytes first to jobs whose output was least recently read.
+    active = sorted(db.list_active_jobs(), key=lambda job: (
+        job.last_output_at is not None, job.last_output_at,
+    ))
+    observations = []
     for job in active:
-        if job.source != "owned" or (job.log_path and not remaining and max_bytes_per_job > 0):
+        if job.source != "owned":
             continue
-        progress = scan_job_output(db, job, max_bytes=max(0, min(max_bytes_per_job, remaining)), now=now)
-        remaining -= max(0, progress.cursor - job.log_cursor)
-        current = db.get_job(job.id)
+        progress, values = _observe_job_output(
+            job, max(0, min(max_bytes_per_job, remaining)), now, defer_staleness=True,
+        )
+        remaining -= progress.cursor - job.log_cursor
+        observations.append((job.id, values))
+    if not observations:
+        return changed
+    with db.tx() as conn:
+        observed_ids = [job_id for job_id, values in observations if _write_job_output(conn, values)]
+    for job_id in observed_ids:
+        current = db.get_job(job_id)
         if current is None:
             continue
-        if not current.reasons and db.get_open_job_incident(job.id) is None:
+        if not current.reasons and db.get_open_job_incident(job_id) is None:
             continue
         if incident := open_or_advance_incident(db, current, current.reasons, now=now):
             changed.append(incident)

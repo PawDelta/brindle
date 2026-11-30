@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import agents, jobs
+from brindle import agents, jobs, tmux
 from brindle.daemon import lifecycle, session_review
 from brindle.db import Agent, DB, Workspace
 from brindle.service import inbox as service_inbox
@@ -22,6 +22,7 @@ def test_monitor_jobs_and_escalate_owner_supervisor_person(tmp_path, monkeypatch
     signaled: list[tuple[int, int]] = []
     monkeypatch.setattr(os, "kill", lambda pid, sig: signaled.append((pid, sig)))
     monkeypatch.setattr(os, "killpg", lambda pgid, sig: signaled.append((pgid, sig)))
+    monkeypatch.setattr(tmux, "window_alive", lambda *_args, **_kwargs: True)
 
     try:
         ws = Workspace("ws-mon", str(tmp_path), "work", "main", "main", "main", str(tmp_path), None, "", now)
@@ -179,7 +180,7 @@ def test_daemon_escalates_overdue_job_past_unavailable_recipients(db, tmp_path, 
     now = 1_000.0
     ws = Workspace("ws-overdue", str(tmp_path), "work", "main", "main", "main", str(tmp_path), None, "", now)
     db.add_workspace(ws)
-    owner = Agent("owner-overdue", ws.id, "supervisor", "claude", None, "interactive", "paused", "", None, now)
+    owner = Agent("owner-overdue", ws.id, "supervisor", "claude", None, "interactive", "idle", "%9", None, now)
     db.add_agent(owner)
     log = tmp_path / "overdue.log"
     log.write_text("started\n", encoding="utf-8")
@@ -200,6 +201,7 @@ def test_daemon_escalates_overdue_job_past_unavailable_recipients(db, tmp_path, 
         server.should_exit = elapsed >= 30
 
     monkeypatch.setattr(lifecycle.time, "time", lambda: now + elapsed)
+    monkeypatch.setattr(tmux, "window_alive", lambda *_args, **_kwargs: False)
     monkeypatch.setattr(session_review.ReadinessWatch, "sweep_safely", lambda self: None)
     for name in ("_purge_typed_words", "_provider_switch_sweep", "_sync_shared_docs", "_send_share_invites"):
         monkeypatch.setattr(lifecycle, name, lambda: None)
@@ -209,6 +211,7 @@ def test_daemon_escalates_overdue_job_past_unavailable_recipients(db, tmp_path, 
     assert owner_rung is not None
     assert owner_rung.reason_list == ("overdue",)
     assert owner_rung.owner_delivered_at is None
+    assert owner_rung.owner_delivery_key is None
     assert db.pending_count(owner.id) == 0
     (supervisor_rung,) = jobs.monitor_active_jobs(db, now=owner_rung.due_at)
     assert supervisor_rung.supervisor_delivered_at is None
@@ -222,3 +225,47 @@ def test_daemon_escalates_overdue_job_past_unavailable_recipients(db, tmp_path, 
     assert closed.is_resolved
     assert jobs.monitor_active_jobs(db, now=closed.resolved_at + 30) == []
     assert jobs.get_open_job_incident(db, job.id) is None
+
+
+def test_exhausted_output_budget_preserves_due_health_checks(db, tmp_path):
+    now = 1_000.0
+    ws = Workspace("ws-budget", str(tmp_path), "work", "main", "main", "main", str(tmp_path), None, "", now)
+    db.add_workspace(ws)
+    boss = Agent("boss-budget", ws.id, "supervisor", "claude", None, "interactive",
+                 "idle", "", None, now, headless=True)
+    worker = Agent("worker-budget", ws.id, "developer", "claude", boss.id, "assign",
+                   "idle", "", None, now, headless=True)
+    db.add_agent(boss)
+    db.add_agent(worker)
+
+    def add_job(name, created_at, *, duration=900.0, window=90.0):
+        log = tmp_path / f"{name}.log"
+        log.write_text("", encoding="utf-8")
+        return jobs.add_job(db, jobs.Job(
+            id=name, owner_agent_id=worker.id, workspace_id=ws.id, request_key=name,
+            command_key=f"job:v1:{name}", command_display="build", cwd=".", created_at=created_at,
+            started_at=now, log_path=str(log), expected_duration_seconds=duration,
+            progress_window_seconds=window, lifecycle=jobs.JobLifecycle.RUNNING.value,
+        )), log
+
+    _, busy_log = add_job("busy", now - 1, window=900.0)
+    empty, _ = add_job("empty", now)
+    deferred, deferred_log = add_job("deferred", now + 1)
+    overdue, overdue_log = add_job("overdue", now + 2, duration=180.0, window=180.0)
+    jobs.monitor_active_jobs(db, now=now + 90)
+    stalled = jobs.get_open_job_incident(db, deferred.id)
+    assert stalled.owner_delivered_at is not None
+
+    busy_log.write_text("output\nmore output\n", encoding="utf-8")
+    deferred_log.write_text("new progress\n", encoding="utf-8")
+    overdue_log.write_text("unread output\n", encoding="utf-8")
+    jobs.monitor_active_jobs(db, now=stalled.due_at, max_bytes_per_job=7, max_bytes_per_tick=7)
+    assert jobs.get_open_job_incident(db, empty.id).supervisor_delivered_at == stalled.due_at
+    assert jobs.get_open_job_incident(db, deferred.id).supervisor_delivered_at is None
+    assert jobs.get_open_job_incident(db, overdue.id).reason_list == ("overdue",)
+    assert db.get_job(deferred.id).log_cursor == 0
+    assert db.get_job(overdue.id).log_cursor == 0
+
+    jobs.monitor_active_jobs(db, now=stalled.due_at + 30, max_bytes_per_tick=len("new progress\n"))
+    assert jobs.get_open_job_incident(db, deferred.id) is None
+    assert db.pending_count(boss.id) == 1
