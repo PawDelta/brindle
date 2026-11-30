@@ -13,7 +13,7 @@ from starlette.routing import Route, WebSocketRoute
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 import brindle
-from brindle import airgap, chat, spawn, visuals
+from brindle import airgap, chat, library_timing, spawn, visuals
 from brindle.config import db_path
 from brindle.daemon import routes_read
 from brindle.daemon.auth import Guard
@@ -145,4 +145,5 @@ def build_app(token: str, port: int | None = None, poller=None) -> ASGIApp:
     app.state.heavy_read_lane = routes_read.HeavyReadLane()
     app.state.snapshot_view = routes_read.SnapshotView()
     app.state.org_members = OrgMembersCache()
-    return Guard(Deadlines(app), token, port)
+    engine = Deadlines(app)
+    return Guard(library_timing.DaemonTiming(engine) if library_timing.enabled() else engine, token, port)

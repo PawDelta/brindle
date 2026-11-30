@@ -1,9 +1,11 @@
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { useReaderDoc } from "../../store/libraryReader";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DaemonClient, type DocResults } from "../../api/client";
+import { AppRoot } from "../../components/AppRoot";
 import { DocsView } from "./DocsView";
 import { docQueue } from "../Library/libraryStages";
+import { LibraryDesign } from "../Session/Visuals/LibraryDesign";
 
 afterEach(cleanup);
 
@@ -259,6 +261,83 @@ describe("docs view", () => {
     expect(deletes).toEqual([{}]);
     fireEvent.click(confirm);
     await waitFor(() => expect(deletes).toEqual([{}, { confirm: true }]));
+  });
+
+  it("shows saved plan text while the local approval record is still loading", async () => {
+    const markdown = "# Database migration\n\nKeep the old index until cutover.";
+    const detail = view(DOCS[0], {
+      source: { kind: "goal", ref: "v_migration", session: "root1" },
+      files: [{ name: "plan.md", md: markdown }],
+    });
+    let finishPlan!: (response: Response) => void;
+    const plan = new Promise<Response>((resolve) => { finishPlan = resolve; });
+    const fetchDoc = libraryFetch(() => detail, RESULTS, []);
+    const api = new DaemonClient({ baseUrl: "http://daemon.test", token: "t", fetch: (input, init) =>
+      new URL(String(input)).pathname === "/v1/plans/v_migration" ? plan : fetchDoc(input, init),
+    });
+
+    render(<DocsView client={api} doc="d1" />);
+    await act(async () => {});
+    expect(screen.getByTestId("doc-body").textContent).toContain("Keep the old index until cutover.");
+    expect(document.querySelector("[data-revision]")).toBeNull();
+
+    await act(async () => finishPlan(Response.json({
+      state: "approved", session: "root1", markdown,
+      revisions: [{ rev: 1, at: 1760000000, source: "proposal", changed: [] }],
+    })));
+    expect(document.querySelector('[data-revision="1"]')).not.toBeNull();
+  });
+
+  it("captures one initial request and one content render per open", async () => {
+    const design = listed("d5", "Large design", "design", "root1");
+    const docs = [DOCS[0], design];
+    const markdown = "Retain the previous migration record.\n\n".repeat(250);
+    const documentReads: string[] = [];
+    const library = libraryFetch((id) => view(docs.find((d) => d.doc_id === id)!), RESULTS, docs);
+    const api = new DaemonClient({ baseUrl: "http://daemon.test", token: "t", fetch: async (input, init) => {
+      const url = new URL(String(input));
+      const path = url.pathname;
+      if (path === "/v1/library/designs/d5/plan" || path === "/v1/shared-designs/d5" || url.searchParams.get("view") === "reader") documentReads.push(path);
+      if (path === "/v1/library/designs/d5/plan") return Response.json({}, { status: 404 });
+      if (path === "/v1/shared-designs/d5") return Response.json({
+        id: "d5", title: design.title, markdown, lede: "", created_at: 1760000000, rev: 1, session: "root1", author: "u2", me: "u1",
+        state: "approved", queued: 0, decisions: [], split: [], sections: [{ id: "content", title: "Migration", kind: "markdown", markdown }],
+      });
+      if (path === "/v1/library/people") return Response.json({ people: [] });
+      if (path.startsWith("/v1/library/")) return Response.json({ items: [] });
+      return library(input, init);
+    } });
+    const contentAtRender: string[] = [];
+    const log = vi.spyOn(console, "info").mockImplementation((line: string) => {
+      if (line.includes(" plan-render ") && screen.queryByTestId("doc-body")) contentAtRender.push("plan");
+      else if (line.includes(" design-render ") && screen.queryByTestId("plan-doc")) contentAtRender.push("design");
+      else if (line.includes("-render ")) contentAtRender.push("shell");
+    });
+    vi.stubEnv("VITE_BRINDLE_TIMING", "1");
+    try {
+      render(<AppRoot><DocsView client={api} designReader={(id, title, back, repo) =>
+        <LibraryDesign key={id} client={api} docId={id} title={title} onBack={back} repo={repo} />
+      } /></AppRoot>);
+      for (const [id, content] of [["d1", "doc-body"], ["d1", "doc-body"], ["d5", "plan-doc"], ["d5", "plan-doc"]]) {
+        const row = await waitFor(() => {
+          const found = document.querySelector<HTMLElement>(`li[data-doc="${id}"]`);
+          expect(found).not.toBeNull();
+          return found!;
+        });
+        fireEvent.click(within(row).getByRole("button"));
+        await screen.findByTestId(content);
+        fireEvent.click(screen.getByRole("button", { name: /Library/ }));
+      }
+      expect(documentReads).toEqual([
+        "/v1/analysis-docs/d1", "/v1/analysis-docs/d1",
+        "/v1/library/designs/d5/plan", "/v1/shared-designs/d5",
+        "/v1/library/designs/d5/plan", "/v1/shared-designs/d5",
+      ]);
+      expect(contentAtRender).toEqual(["plan", "plan", "design", "design"]);
+    } finally {
+      vi.unstubAllEnvs();
+      log.mockRestore();
+    }
   });
 
   it("reads a real doc: raw HTML and images stay text, mentions are listed, and Share offers every team of the person's", async () => {

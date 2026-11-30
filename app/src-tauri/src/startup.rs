@@ -131,6 +131,18 @@ pub fn app_startup_step(app: tauri::AppHandle, step: String) {
     if step == "panes_ready" { open(&app); }
 }
 
+#[tauri::command]
+pub fn app_library_timing(label: String, start_ms: f64, elapsed: f64, decode: f64, status: u16) {
+    const LABELS: &[&str] = &[
+        "library-list", "library-scopes", "library-results", "library-folders", "library-people", "library-work",
+        "doc", "plan-record", "plan-access", "plan-sync", "design-owner", "shared-design", "design-history",
+        "design-revision", "design-work", "design-receipts", "plan-render", "design-render",
+    ];
+    if std::env::var("BRINDLE_TIMING").as_deref() == Ok("1") && LABELS.contains(&label.as_str()) {
+        eprintln!("brindle-library-timing app {label} start={start_ms:.0} ms={elapsed:.2} decode={decode:.2} status={status}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

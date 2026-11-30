@@ -77,6 +77,37 @@ def test_another_account_never_lists_or_uploads_the_plans(remote):
     assert [r["doc_id"] for r in local_library.records()] == [mine]
 
 
+def test_reader_opens_a_kept_plan_without_fetching_its_shared_copy(remote):
+    doc_id = local_library.add([{"name": "plan.md", "md": "# Kept"}], {}, identity="a" * 40)["doc_id"]
+    server_id = local_library.server_copy(doc_id)
+    path = f"/v1/analysis-docs/{doc_id}"
+    folder = {"id": "delivery", "scope_kind": "group", "scope_id": "team_1"}
+    remote.routes[f"GET /analysis-docs/{server_id}"] = lambda *_: (200, {"design": {"folder": folder}})
+
+    code, doc = _get(path, AUTH, "view=reader")
+    assert code == 200 and doc["files"][0]["md"] == "# Kept"
+    assert f"GET /analysis-docs/{server_id}" not in remote.paths()
+
+    assert _get(path, AUTH)[1]["design"]["folder"] == folder
+    assert _get(path, AUTH, "view=reader")[1]["design"]["folder"] == folder
+
+
+def test_library_timing_traces_route_and_pro_call_without_document_data(remote, monkeypatch, capsys):
+    remote.routes["GET /analysis-docs/private-doc"] = lambda *_: (200, {"files": [{"md": "private text"}]})
+    path = "/v1/analysis-docs/private-doc"
+    query = "repo=private-repo"
+
+    monkeypatch.delenv("BRINDLE_TIMING", raising=False)
+    assert _get(path, AUTH, query)[0] == 200
+    assert "brindle-library-timing" not in capsys.readouterr().err
+
+    monkeypatch.setenv("BRINDLE_TIMING", "1")
+    assert _get(path, AUTH, query)[0] == 200
+    lines = [line for line in capsys.readouterr().err.splitlines() if line.startswith("brindle-library-timing")]
+    assert [line.split()[1:3] for line in lines] == [["pro", "doc"], ["daemon", "doc"]]
+    assert all("private" not in line and "status=200" in line for line in lines)
+
+
 @pytest.mark.parametrize("fails", ["delete", pytest.param("write", marks=pytest.mark.variant(
     "a server copy is deleted only once its local write has succeeded"))])
 def test_move_to_local_keeps_every_plan(fails, remote, monkeypatch):
