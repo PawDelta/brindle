@@ -18,18 +18,22 @@ from brindle.db import Agent, Workspace
 @pytest.mark.parametrize("profile, key_env, library_reads", [
     ("developer", None, 0),
     # A profile naming a cloud selector as its key: the library is read, once for the
-    # whole recovery, and every session gets the key's rotated stored value.
+    # whole recovery, and every session gets the key's rotated stored value, but not
+    # the stored value of another profile's key that is one of its identity settings.
     ("cloudy", "GOOGLE_CLOUD_PROJECT", 1),
 ], ids=["provider keys only", "profile's own key"])
 def test_a_recovery_reads_the_profile_library_at_most_once_and_lists_no_project_folders(
         db, tmp_path, monkeypatch, profile, key_env, library_reads):
     here = tmux.current_server()
+    stored = {}
     if key_env:
         agents_dir = brindle_config.user_profiles_dir()
         agents_dir.mkdir(parents=True, exist_ok=True)
-        (agents_dir / f"{profile}.md").write_text(f"---\nname: {profile}\ndescription: x\nprovider: claude\n"
-                                                  f"model: sonnet\napi_key_env: {key_env}\n---\nprompt\n")
-        monkeypatch.setenv(key_env, "")      # what the resume writes to the environment is put back
+        for name, env in ((profile, key_env), ("unrelated", "GOOGLE_CLOUD_LOCATION")):
+            (agents_dir / f"{name}.md").write_text(f"---\nname: {name}\ndescription: x\nprovider: claude\n"
+                                                   f"model: sonnet\napi_key_env: {env}\n---\nprompt\n")
+            monkeypatch.setenv(env, "")      # what the resume writes to the environment is put back
+        stored = {key_env: "rotated-value", "GOOGLE_CLOUD_LOCATION": "another-profiles-value"}
     config = tmp_path / "claude"
     for n in range(30):
         (config / "projects" / f"-other-{n}").mkdir(parents=True)
@@ -47,8 +51,7 @@ def test_a_recovery_reads_the_profile_library_at_most_once_and_lists_no_project_
                            time.time(), time.time(), "t", tmux_server=here, session_ref=f"ref-{root}",
                            transcript_path=str(transcript)))
     lifecycle._record_resume([{"id": root, "server": here} for root in roots])
-    monkeypatch.setattr(keystore, "get_key_info",
-                        lambda name: ("rotated-value", 100.0) if name == key_env else (None, 0.0))
+    monkeypatch.setattr(keystore, "get_key_info", lambda name: (stored.get(name), 100.0 if name in stored else 0.0))
     monkeypatch.setattr(providers, "claude_config_dir", lambda: str(config))
     monkeypatch.setattr(procs, "stop", lambda ids, *a, **kw: 0)
     monkeypatch.setattr(spawn, "wait_for_room", lambda *a, **kw: None)
@@ -75,4 +78,5 @@ def test_a_recovery_reads_the_profile_library_at_most_once_and_lists_no_project_
     assert resumed_with == {root: f"ref-{root}" for root in roots}
     assert len(scans) == library_reads and listings == []
     if key_env:
-        assert all(db.get_session_credentials(root).get(key_env) == "rotated-value" for root in roots)
+        creds = [db.get_session_credentials(root) for root in roots]
+        assert all(c.get(key_env) == "rotated-value" and "GOOGLE_CLOUD_LOCATION" not in c for c in creds)

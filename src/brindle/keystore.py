@@ -558,13 +558,15 @@ def known_among(wanted, named=(), repo_root: str | None = None, listed=None) -> 
     selector such as AWS_PROFILE included). The profile library (every
     profile file, and the org's, which known_names reads: 0.25 s a session,
     1.6 s cold) is read only when one of those is no provider's key, through
-    ``listed`` when given (a recovery's one shared read); a cloud backend's
-    identity settings no profile of the session names are no key of its and
-    are left out without it."""
+    ``listed`` when given (a recovery's one shared read). Only those named
+    keys can come from the library: another profile's key that happens to be
+    one of the session's cloud identity settings stays out, so its stored
+    value never replaces the session's own."""
     wanted = set(wanted)
     names = wanted & _provider_names()
-    if (set(named) & wanted) - names:
-        names |= wanted & (listed() if listed is not None else _profile_key_names(repo_root))
+    own = (set(named) & wanted) - names
+    if own:
+        names |= own & (listed() if listed is not None else _profile_key_names(repo_root))
     return _storable(names)
 
 
