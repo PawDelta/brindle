@@ -2157,7 +2157,8 @@ def test_session_review_pr_opens_only_once_the_session_is_ready(db, lead, tmp_pa
     code, reply = _send("POST", "/v1/sessions/lead/pr", {"title": "Ship it"})
     assert (code, reply["error"]["code"]) == (409, "not_ready") and reply["reasons"]
     assert not called.exists()
-    autopilot.set_goal(db, "lead", "Ship it", [("tests pass", "true", None)])
+    autopilot.set_goal(db, "lead", "Ship the verified changes\nInclude the checks in the PR.",
+                       [("tests pass", "true", None)], summary="Ship it")
     db.record_check(db.milestones("lead")[0].id, True, "", "sha", passed_sha="sha")
     db.update_autopilot("lead", state="done", audit_sha=_commit(sess, "a.py", "a\n"), audit_ok=1)
     code, draft = _send("GET", "/v1/sessions/lead/pr/draft")
@@ -2308,7 +2309,7 @@ def phase_pr_forge(db, lead, monkeypatch, real_github_lookups):
 
     def action(argv, **kwargs):
         if argv[:3] == ["gh", "pr", "create"]:
-            forge.opened.append(argv)
+            forge.opened.append({"title": argv[argv.index("--title") + 1]})
             forge.state = "OPEN"
             return SimpleNamespace(returncode=0, stdout=f"https://github.com/o/r/pull/{len(forge.opened)}", stderr="")
         if argv[:3] == ["gh", "pr", "merge"]:
@@ -2375,6 +2376,58 @@ def test_phase_pr_lands_each_phase_at_its_passed_commit_mid_goal(db, phase_pr_fo
     forge.land("docs")
     assert forge.remote == {"sess": tip}
     assert forge.states() == [("api", "pushed"), ("db", "pushed"), ("docs", "refused")]
+
+
+@pytest.mark.parametrize("synced", [
+    True,
+    pytest.param(False, marks=pytest.mark.variant("a squash can land before the session syncs its base")),
+])
+def test_phase_pr_does_not_open_for_squashed_work(db, repo, phase_pr_forge, synced):
+    from brindle import git
+
+    forge = phase_pr_forge
+    original = _commit(forge.sess, "api.py", "ready\n")
+    sh("git merge --squash sess && git commit -qm 'Squash the API' && git push -q origin main", repo)
+    if synced:
+        sh("git merge --no-edit origin/main", forge.sess)
+    assert not git.is_ancestor(forge.sess, original, "origin/main")
+    assert git.ok(["diff", "--quiet", "origin/main...sess"], forge.sess) == synced
+
+    forge.land("api")
+
+    assert not forge.opened and not forge.remote
+    assert db.conn.execute("SELECT 1 FROM session_prs").fetchone() is None
+
+
+@pytest.mark.variant("work already on local main must still be published when origin/main lacks it")
+def test_phase_pr_opens_against_origin_when_local_base_is_ahead(repo, phase_pr_forge):
+    from brindle import git
+
+    forge = phase_pr_forge
+    head = _commit(forge.sess, "api.py", "ready\n")
+    sh("git merge --ff-only sess", repo)
+    assert git.ok(["diff", "--quiet", "main...sess"], forge.sess)
+    assert not git.ok(["diff", "--quiet", "origin/main...sess"], forge.sess)
+
+    forge.land("api")
+
+    assert forge.remote == {"sess": head}
+    assert forge.pr() == ("https://github.com/o/r/pull/1", head, None)
+
+
+@pytest.mark.parametrize("summary", [
+    pytest.param("Active-user ping + charts", marks=pytest.mark.variant("regression: the PR took the whole goal text instead of its summary")),
+    pytest.param(None, marks=pytest.mark.variant("a legacy goal without a summary falls back to its trimmed first line")),
+])
+def test_phase_pr_uses_a_single_line_goal_title(db, phase_pr_forge, summary):
+    forge = phase_pr_forge
+    db.update_autopilot("lead", goal="  Add active-user charts  \nInclude anonymous usage counts.", summary=summary)
+    _commit(forge.sess, "api.py", "ready\n")
+
+    forge.land("api")
+
+    created, = forge.opened
+    assert created["title"] == (summary or "Add active-user charts")
 
 
 @pytest.mark.parametrize("publication", [
