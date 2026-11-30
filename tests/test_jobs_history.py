@@ -228,7 +228,9 @@ def test_migrate_legacy_command_runs_and_estimate_owned_job_timing(tmp_path, mon
         # A completed job's entirely silent log contributes its full duration.
         # Missing capture for the same command must contribute no sample.
         private_key, private_display = jobs_progress.build_owned_command_key(
-            "/repo", ["npm", "install", "--passwd=short", "--pwd", "tiny"], secret_key=secret,
+            "/repo",
+            ["npm", "install", "--passwd=short", "--auth", "--passwd", "quick", "--pwd", "tiny"],
+            secret_key=secret,
         )
         silent_log = tmp_path / "silent.log"
         silent_log.touch()
@@ -255,7 +257,7 @@ def test_migrate_legacy_command_runs_and_estimate_owned_job_timing(tmp_path, mon
             assert jobs.record_job_completion_history(migrated, done, now=now + 128.0) == path.exists()
         sample, = migrated.list_owned_command_runs("/repo", private_key)
         assert sample.max_progress_gap_seconds == 125.0
-        assert "short" not in sample.raw_command and "tiny" not in sample.raw_command
+        assert all(value not in sample.raw_command for value in ("short", "quick", "tiny"))
     finally:
         migrated.conn.close()
 
@@ -269,6 +271,32 @@ def test_owned_history_keys_preserve_opaque_arguments(tmp_path):
     assert command_key("pytest", "--plugin-option", "./report") != command_key(
         "pytest", "--plugin-option", "report",
     )
+    assert command_key("pytest", "./-x", "report") != command_key("pytest", "-x", "report")
+    assert command_key("cargo", "test", "--", "--manifest-path=./Cargo.toml") != command_key(
+        "cargo", "test", "--", f"--manifest-path={tmp_path / 'Cargo.toml'}",
+    )
+    assert command_key("cargo", "extension", "--manifest-path=./Cargo.toml") != command_key(
+        "cargo", "extension", f"--manifest-path={tmp_path / 'Cargo.toml'}",
+    )
     assert command_key("pytest", "--rootdir=./tests", "./tests/test_api.py") == command_key(
         "pytest", f"--rootdir={tmp_path / 'tests'}", str(tmp_path / "tests/test_api.py"),
     )
+
+
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [
+        (["pytest", "--lf", "-q"], ["pytest", "--lf", "-vv"]),
+        (["cargo", "test", "--manifest-path=./Cargo.toml"],
+         ["cargo", "test", "--manifest-path={root}/Cargo.toml"]),
+        (["npx", "vitest", "run", "--config", "./vitest.config.ts"],
+         ["npx", "vitest", "run", "--config", "{root}/vitest.config.ts"]),
+    ],
+    ids=["pytest-built-in-flag", "cargo-manifest-path", "wrapped-vitest-config"],
+)
+def test_owned_history_keys_share_equivalent_options(tmp_path, left, right):
+    def command_key(argv):
+        argv = [arg.format(root=tmp_path) for arg in argv]
+        return jobs_progress.build_owned_command_key(str(tmp_path), argv, secret_key=b"history-test")[0]
+
+    assert command_key(left) == command_key(right)

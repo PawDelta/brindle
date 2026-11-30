@@ -15,6 +15,7 @@ import shlex
 import stat
 import tempfile
 import time
+from collections import deque
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -56,13 +57,59 @@ _MAX_INSTALL_COUNTER_DIGITS = 19
 _PYTHON = re.compile(r"python(?:3(?:\.\d+)?)?")
 _PYTEST_VERBOSITY = re.compile(r"-(?:q+|v+)|--quiet|--verbose")
 _PYTEST_PATH_OPTIONS = {
-    "-c", "--rootdir", "--confcutdir", "--basetemp", "--ignore", "--junitxml", "--log-file",
+    "-c", "--config-file", "--rootdir", "--confcutdir", "--basetemp", "--ignore",
+    "--junitxml", "--junit-xml", "--log-file",
 }
 _PYTEST_VALUE_OPTIONS = {
-    "-k", "-m", "-n", "-o", "-p", "--override-ini", "--maxfail", "--ignore-glob",
-    "--color", "--tb", "--capture", "--import-mode", "--durations", "--log-level",
+    "-k", "-m", "-n", "-o", "-p", "-r", "-W", "--assert", "--capture", "--code-highlight",
+    "--color", "--deselect", "--doctest-glob", "--doctest-report", "--durations",
+    "--durations-min", "--ignore-glob", "--import-mode", "--junit-prefix", "--last-failed-no-failures",
+    "--lfnf", "--log-auto-indent", "--log-cli-date-format", "--log-cli-format", "--log-cli-level",
+    "--log-date-format", "--log-disable", "--log-file-date-format", "--log-file-format",
+    "--log-file-level", "--log-file-mode", "--log-format", "--log-level", "--max-warnings",
+    "--maxfail", "--numprocesses", "--override-ini", "--pastebin", "--pdbcls", "--pythonwarnings",
+    "--report-chars", "--show-capture", "--tb", "--verbosity",
 }
-_PYTEST_FLAGS = {"-x", "-s", "--collect-only", "--disable-warnings", "--strict-markers"}
+_PYTEST_FLAGS = {
+    "-V", "-h", "-l", "-s", "-x", "--cache-clear", "--co", "--collect-in-virtualenv",
+    "--collect-only", "--continue-on-collection-errors", "--disable-plugin-autoload",
+    "--disable-pytest-warnings", "--disable-warnings", "--doctest-continue-on-failure",
+    "--doctest-ignore-import-errors", "--doctest-modules", "--exitfirst", "--failed-first", "--ff",
+    "--fixtures", "--fixtures-per-test", "--force-short-summary", "--full-trace", "--funcargs",
+    "--help", "--keep-duplicates", "--last-failed", "--lf", "--markers", "--new-first", "--nf",
+    "--no-fold-skipped", "--no-header", "--no-showlocals", "--no-summary", "--noconftest",
+    "--pdb", "--pyargs", "--runxfail", "--setup-only", "--setup-plan", "--setup-show", "--showlocals",
+    "--stepwise", "--stepwise-reset", "--stepwise-skip", "--strict", "--strict-config",
+    "--strict-markers", "--sw", "--sw-reset", "--sw-skip", "--trace", "--trace-config", "--version",
+    "--xfail-tb",
+}
+_COMMAND_PATH_OPTIONS = {
+    "cargo": {"--manifest-path", "--target-dir"},
+    "jest": {"--config", "--rootDir"},
+    "vitest": {"-c", "--config", "-r", "--root"},
+    "npm": {"--cache", "--globalconfig", "--prefix", "--userconfig"},
+    "pnpm": {"-C", "--dir"},
+}
+_INSTALL_COMMANDS = {"install", "i", "ci", "add"}
+_COMMAND_VALUE_OPTIONS = {
+    "cargo": {
+        "-F", "-j", "-p", "--bin", "--color", "--example", "--features", "--jobs", "--package",
+        "--profile", "--target", "--test",
+    },
+    "jest": {"--maxWorkers", "--testNamePattern"},
+    "vitest": {"--reporter", "-t", "--testNamePattern"},
+}
+_COMMAND_FLAGS = {
+    "cargo": {
+        "-q", "-v", "-vv", "--all-features", "--all-targets", "--bins", "--doc", "--examples",
+        "--frozen", "--lib", "--locked", "--no-default-features", "--no-fail-fast", "--no-run",
+        "--offline", "--quiet", "--release", "--tests", "--verbose", "--workspace",
+    },
+    "jest": {"--ci", "--runInBand", "--watch", "--watchAll"},
+    "vitest": {"--watch"},
+    "npm": {"--ignore-scripts", "--no-audit", "--no-fund", "--offline"},
+    "pnpm": {"--frozen-lockfile", "--ignore-scripts", "--offline"},
+}
 _SECRET_OPTION = re.compile(
     r"^--(?:[\w-]*(?:password|passwd|passphrase|secret|token|credential|(?:api|access|private)[-_]?key)"
     r"[\w-]*|pass|pwd|auth(?:orization)?|bearer)(?:=|$)", re.IGNORECASE,
@@ -265,21 +312,27 @@ class ProgressParser:
         return parser
 
 
-def select_parser_kind(argv: Sequence[str]) -> str:
-    """Select the command-specific progress parser kind (`pytest`, `js`, `cargo`, `install`, `generic`) from ``argv``."""
-    tokens = list(argv)
-    while tokens:
-        executable = os.path.basename(tokens[0])
-        if executable in {"uv", "poetry", "pipenv"} and tokens[1:2] == ["run"]:
-            tokens = tokens[2:]
-        elif executable in {"npm", "pnpm"} and tokens[1:2] == ["exec"]:
-            tokens = tokens[2:]
+def _command_offset(argv: Sequence[str]) -> int:
+    offset = 0
+    while offset < len(argv):
+        executable = os.path.basename(argv[offset])
+        subcommand = argv[offset + 1] if offset + 1 < len(argv) else ""
+        if executable in {"uv", "poetry", "pipenv"} and subcommand == "run":
+            offset += 2
+        elif executable in {"npm", "pnpm"} and subcommand == "exec":
+            offset += 2
         elif executable == "npx":
-            tokens = tokens[1:]
+            offset += 1
         else:
             break
-        while tokens and tokens[0] in {"--", "-y", "--yes"}:
-            tokens.pop(0)
+        while offset < len(argv) and argv[offset] in {"--", "-y", "--yes"}:
+            offset += 1
+    return offset
+
+
+def select_parser_kind(argv: Sequence[str]) -> str:
+    """Select the command-specific progress parser from the executable and its arguments."""
+    tokens = list(argv[_command_offset(argv):])
     if not tokens:
         return "generic"
     executable = os.path.basename(tokens[0])
@@ -289,7 +342,7 @@ def select_parser_kind(argv: Sequence[str]) -> str:
         return "js"
     if executable == "cargo" and tokens[1:2] == ["test"]:
         return "cargo"
-    if executable in {"npm", "pnpm"} and tokens[1:2] in (["install"], ["i"], ["ci"], ["add"]):
+    if executable in {"npm", "pnpm"} and len(tokens) > 1 and tokens[1] in _INSTALL_COMMANDS:
         return "install"
     return "generic"
 
@@ -326,70 +379,89 @@ def _relative_path(arg: str, root: Path, cwd: Path, *, node_id: bool = False) ->
     if path:
         resolved = (cwd / path).resolve()
         if resolved.is_relative_to(root):
-            return os.path.relpath(resolved, cwd) + selector + node
+            relative = os.path.relpath(resolved, cwd)
+            if relative.startswith("-"):
+                relative = "./" + relative
+            return relative + selector + node
     return arg
 
 
-def _canonical_pytest_args(args: Sequence[str], root: Path, cwd: Path) -> list[str]:
+def _canonical_args(args: Sequence[str], root: Path, cwd: Path, command: str) -> list[str]:
+    pytest_args = command == "pytest"
+    positional_paths = pytest_args and "--pyargs" not in args
+    path_options = _PYTEST_PATH_OPTIONS if pytest_args else _COMMAND_PATH_OPTIONS[command]
+    value_options = _PYTEST_VALUE_OPTIONS if pytest_args else _COMMAND_VALUE_OPTIONS.get(command, ())
+    flags = _PYTEST_FLAGS if pytest_args else _COMMAND_FLAGS.get(command, ())
     canonical = []
-    remaining = iter(args)
-    for arg in remaining:
+    remaining = deque(args)
+    while remaining:
+        arg = remaining.popleft()
         if arg == "--":
             canonical.append(arg)
-            canonical.extend(_relative_path(value, root, cwd, node_id=True) for value in remaining)
+            canonical.extend(
+                _relative_path(value, root, cwd, node_id=True) if positional_paths else value
+                for value in remaining
+            )
             break
-        if _PYTEST_VERBOSITY.fullmatch(arg):
+        if pytest_args and _PYTEST_VERBOSITY.fullmatch(arg):
             continue
         if not arg.startswith("-"):
-            canonical.append(_relative_path(arg, root, cwd, node_id=True))
+            canonical.append(_relative_path(arg, root, cwd, node_id=True) if positional_paths else arg)
             continue
         option, equals, value = arg.partition("=")
-        if option in _PYTEST_FLAGS:
+        if option in flags:
             canonical.append(arg)
-        elif option in _PYTEST_PATH_OPTIONS:
-            if equals:
-                canonical.append(option + equals + _relative_path(value, root, cwd))
-            else:
-                canonical.append(arg)
-                value = next(remaining, None)
-                if value is not None:
-                    canonical.append(_relative_path(value, root, cwd))
-        elif option in _PYTEST_VALUE_OPTIONS:
-            canonical.append(arg)
-            if not equals:
-                value = next(remaining, None)
-                if value is not None:
-                    canonical.append(value)
-        else:
-            # Plug-ins can define options with opaque or multiple values.
+            continue
+        optional_value = pytest_args and option in {"--cache-show", "--debug"}
+        path_value = option in path_options or (pytest_args and option == "--debug")
+        if not (optional_value or path_value or option in value_options):
+            # Unknown options can take opaque or multiple values.
             canonical.append(arg)
             canonical.extend(remaining)
             break
+        if not equals:
+            canonical.append(arg)
+            if not remaining or (optional_value and remaining[0].startswith("-")):
+                continue
+            value = remaining.popleft()
+        if path_value and not (command == "jest" and option == "--config" and value.lstrip().startswith("{")):
+            value = _relative_path(value, root, cwd)
+        canonical.append(option + equals + value if equals else value)
     return canonical
 
 
 def _canonical_argv(argv: Sequence[str], root: Path, cwd: Path, group: str | None) -> list[str]:
-    executable = os.path.basename(argv[0]) if argv else ""
-    direct = executable in {"pytest", "py.test"}
-    module = _PYTHON.fullmatch(executable) and tuple(argv[1:3]) == ("-m", "pytest")
-    if not (direct or module):
+    offset = _command_offset(argv)
+    if offset == len(argv):
         return list(argv)
-    prefix_length = 1 if direct else 3
-    prefix = ["pytest"] if group else list(argv[:prefix_length])
-    return prefix + _canonical_pytest_args(argv[prefix_length:], root, cwd)
+    executable = os.path.basename(argv[offset])
+    args = argv[offset + 1:]
+    direct = executable in {"pytest", "py.test"}
+    module = _PYTHON.fullmatch(executable) and tuple(args[:2]) == ("-m", "pytest")
+    if not (direct or module):
+        if executable not in _COMMAND_PATH_OPTIONS:
+            return list(argv)
+        if executable == "cargo" and (not args or args[0] != "test"):
+            return list(argv)
+        if executable in {"npm", "pnpm"} and (not args or args[0] not in _INSTALL_COMMANDS):
+            return list(argv)
+        return list(argv[:offset + 1]) + _canonical_args(args, root, cwd, executable)
+    args_start = offset + (1 if direct else 3)
+    prefix = list(argv[:offset]) + ["pytest"] if group else list(argv[:args_start])
+    return prefix + _canonical_args(argv[args_start:], root, cwd, "pytest")
 
 
 def _command_display(argv: Sequence[str]) -> str:
     display = []
     redact_next = False
     for arg in argv:
-        if redact_next:
-            display.append(REDACTED)
-            redact_next = False
-        elif _SECRET_OPTION.match(arg):
+        if _SECRET_OPTION.match(arg):
             option, equals, _ = arg.partition("=")
             display.append(option + equals + (REDACTED if equals else ""))
             redact_next = not equals
+        elif redact_next:
+            display.append(REDACTED)
+            redact_next = False
         else:
             display.append(mask(_CONTROLS.sub("", arg)))
     return mask(shlex.join(display))[:500]
