@@ -1064,6 +1064,11 @@ def _profile_for(db: DB, agent: Agent, ws: Workspace, m=_UNREAD):
         from brindle import codemap, repos
 
         repo_map = _shared_supervisor_map(ws) if autopilot_on or agent.profile == "supervisor" else None
+        # Other sessions is read for each launch, never shared within a recovery's
+        # shared_launch_checks like the repo map: it says which sessions' panes are live
+        # and which workers run, and a recovery is what brings those back, one launch
+        # after another. A snapshot from its first launch would leave them out of every
+        # later chat's prompt. It is in the launch command, so it can't wait for the pane.
         extra = assemble([Block(TASK_AND_RULES, (text or "").rstrip()) for text in (
             codemap.guidance(ws), repo_map, repos.guidance(db, agent.id))]   # attached repos: a session root's
             + [Block(OTHER_SESSIONS, knowledge.other_sessions_block(db, knowledge.repo_key(ws.repo_root), agent.id))])
