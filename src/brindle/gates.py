@@ -633,7 +633,7 @@ def check_summary(db: DB, ws: Workspace, cfg: RepoConfig, cancel=None) -> str:
     return "\n".join(lines)
 
 
-LOCK_WAIT_S = 1   # seconds a PR gate waits for the checkout before reporting it busy
+LOCK_WAIT_S = 1   # seconds a PR gate waits for the checkout lock before reporting it busy
 
 
 class ChecksFailed(workspaces.WorkspaceError):
@@ -658,24 +658,30 @@ def pr_checked(db: DB, ws: Workspace, progress=None, passed: tuple[str, list[str
     commands), recorded passing on this very HEAD: a check configured since
     still runs); ``ChecksFailed`` on the first failure, ``WorkspaceError`` if
     the checkout was dirty, busy or moved meanwhile. ``progress(text)`` hears
-    each check start; ``checked`` gets each command verified, by the time it
-    yields."""
+    about lock contention and each check start; ``checked`` gets each command
+    verified, by the time it yields."""
     from brindle import pipeline
     from brindle.config import load_repo_config
 
     from brindle import session_sync
 
     cfg = load_repo_config(ws.repo_root, branch=ws.base_branch)
-    # Fetch origin's default branch and merge it in when that's clean: the
-    # checks below run on the result, and a branch still behind is refused.
     keeps_up = session_sync.keeps_up(db, ws)
-    if keeps_up:
-        session_sync.sync(db, ws, checks=False)
     with ExitStack() as held:
         try:
-            held.enter_context(pipeline.base_lock(ws.repo_root, ws.branch, wait=False))
+            try:
+                held.enter_context(pipeline.base_lock(ws.repo_root, ws.branch, wait=False))
+            except BlockingIOError:
+                if progress:
+                    progress(f"waiting for the merge, check or edit on {ws.branch} to finish")
+                # A merge can hold the branch through its checks.
+                held.enter_context(pipeline.base_lock(ws.repo_root, ws.branch, timeout=cfg.check_timeout))
+            # The base lock is reentrant. Sync can now bring in upstream even
+            # if another operation held the branch when the PR was requested.
+            if keeps_up:
+                session_sync.sync(db, ws, checks=False)
             held.enter_context(git.checkout_lock(ws.path, timeout=LOCK_WAIT_S))
-        except (BlockingIOError, git.GitError):
+        except (BlockingIOError, pipeline.LockTimeout, git.GitError):
             raise workspaces.WorkspaceError(
                 f"a merge into or edit of {ws.branch} is under way; try again once it's done") from None
         if dirty := git.dirty_files(ws.path, tracked_only=True):
