@@ -501,18 +501,74 @@ def job_provider_sandbox_policy(
                 bucket.append(candidate)
         return None
 
+    def _add_claude_deny_path(
+        raw_path: object,
+        source: str,
+        bucket: list[str],
+        *,
+        project_anchor: str | None,
+    ) -> str | None:
+        if not isinstance(raw_path, str) or not raw_path.strip() or "\x00" in raw_path:
+            return f"untranslatable Claude deny path {raw_path!r} in {source}; run in the worker's native shell"
+        spec = raw_path.strip()
+        if any(c in spec for c in "*?[") or ".." in spec.replace("\\", "/").split("/"):
+            return f"untranslatable wildcard or traversal Claude deny path {raw_path!r} in {source}; run in the worker's native shell"
+        targets: list[str] = []
+        if spec.startswith("//"):
+            stripped = spec.lstrip("/")
+            if not stripped:
+                return f"empty root Claude deny path {raw_path!r} in {source}; run in the worker's native shell"
+            targets.append("/" + stripped)
+        elif spec == "~" or spec.startswith("~/"):
+            expanded = os.path.expanduser(spec)
+            if expanded.startswith("~") or not os.path.isabs(expanded):
+                return f"untranslatable home Claude deny path {raw_path!r} in {source}; run in the worker's native shell"
+            targets.append(expanded)
+        elif spec.startswith("/"):
+            rel = spec.lstrip("/")
+            if not rel or project_anchor is None:
+                return (
+                    f"project-anchored Claude deny path {raw_path!r} in {source} has no verified project anchor "
+                    "(use // for host-absolute paths); run in the worker's native shell"
+                )
+            for root in dict.fromkeys(r for r in (project_anchor, wt, repo) if r):
+                targets.append(os.path.join(root, rel))
+        else:
+            rel = spec[2:] if spec.startswith("./") else spec
+            if not rel or rel.startswith("~") or project_anchor is None:
+                return (
+                    f"relative Claude deny path {raw_path!r} in {source} has no verified project anchor; "
+                    "run in the worker's native shell"
+                )
+            for root in dict.fromkeys(r for r in (project_anchor, wt, repo) if r):
+                targets.append(os.path.join(root, rel))
+        for full in targets:
+            norm = os.path.normpath(full)
+            real = os.path.realpath(norm)
+            for candidate in (norm, real):
+                if candidate not in bucket:
+                    bucket.append(candidate)
+        return None
+
     if provider == "claude":
         user_settings = [
             os.path.join(claude_config_dir(), "settings.json"),
             os.path.expanduser("~/.claude/settings.json"),
         ]
-        candidate_files = [*managed_settings_paths(), *user_settings]
+        candidate_entries: list[tuple[str, str | None]] = [
+            *((p, None) for p in managed_settings_paths()),
+            *((p, None) for p in user_settings),
+        ]
         for folder in dict.fromkeys(d for d in (wt, repo) if d):
-            candidate_files.extend([
-                os.path.join(folder, ".claude", "settings.json"),
-                os.path.join(folder, ".claude", "settings.local.json"),
+            candidate_entries.extend([
+                (os.path.join(folder, ".claude", "settings.json"), folder),
+                (os.path.join(folder, ".claude", "settings.local.json"), folder),
             ])
-        for path in dict.fromkeys(candidate_files):
+        seen_paths: set[str] = set()
+        for path, project_anchor in candidate_entries:
+            if path in seen_paths:
+                continue
+            seen_paths.add(path)
             if not os.path.exists(path):
                 continue
             try:
@@ -548,11 +604,15 @@ def job_provider_sandbox_policy(
                                 f"Claude permissions.deny entry {entry!r} in {path} is invalid; run in the worker's native shell",
                             )
                         if entry.startswith("Read(") and entry.endswith(")"):
-                            if err := _add_deny_path(entry[5:-1], path, extra_read_denies):
+                            if err := _add_claude_deny_path(
+                                entry[5:-1], path, extra_read_denies, project_anchor=project_anchor
+                            ):
                                 return ProviderSandboxPolicy(False, err)
                         elif (entry.startswith("Edit(") or entry.startswith("Write(")) and entry.endswith(")"):
                             inner = entry[5:-1] if entry.startswith("Edit(") else entry[6:-1]
-                            if err := _add_deny_path(inner, path, extra_write_denies):
+                            if err := _add_claude_deny_path(
+                                inner, path, extra_write_denies, project_anchor=project_anchor
+                            ):
                                 return ProviderSandboxPolicy(False, err)
             sandbox = data.get("sandbox")
             if sandbox is None:
@@ -614,7 +674,9 @@ def job_provider_sandbox_policy(
                             f"Claude filesystem.denyRead in {path} must be a list; run in the worker's native shell",
                         )
                     for entry in deny_reads:
-                        if err := _add_deny_path(entry, path, extra_read_denies):
+                        if err := _add_claude_deny_path(
+                            entry, path, extra_read_denies, project_anchor=project_anchor
+                        ):
                             return ProviderSandboxPolicy(False, err)
                 deny_writes = fs.get("denyWrite")
                 if deny_writes is not None:
@@ -624,7 +686,9 @@ def job_provider_sandbox_policy(
                             f"Claude filesystem.denyWrite in {path} must be a list; run in the worker's native shell",
                         )
                     for entry in deny_writes:
-                        if err := _add_deny_path(entry, path, extra_write_denies):
+                        if err := _add_claude_deny_path(
+                            entry, path, extra_write_denies, project_anchor=project_anchor
+                        ):
                             return ProviderSandboxPolicy(False, err)
         return ProviderSandboxPolicy(
             True,

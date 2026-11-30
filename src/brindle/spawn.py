@@ -1055,8 +1055,30 @@ def sandbox_command(
     return [launcher, "-p", prof, *cmd_list]
 
 
+_JOB_TRAMPOLINE_SCRIPT = "\n".join([
+    "import contextlib, fcntl, json, os, signal, sys",
+    "fd = int(sys.argv[1])",
+    "target_env = json.loads(sys.argv[2])",
+    "target = sys.argv[3:]",
+    "fcntl.fcntl(fd, fcntl.F_SETFD, fcntl.FD_CLOEXEC)",
+    "def _abort_sig(signum, _frame):",
+    "    with contextlib.suppress(OSError):",
+    "        os.write(fd, json.dumps({'error': f'interrupted by signal {signum}'}).encode('utf-8'))",
+    "    os._exit(128 + signum)",
+    "for _s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):",
+    "    signal.signal(_s, _abort_sig)",
+    "try:",
+    "    os.write(fd, b'\\x00')",
+    "    os.execve(target[0], target, target_env)",
+    "except BaseException as exc:",
+    "    with os.fdopen(fd, 'wb', closefd=True) as f:",
+    "        f.write(json.dumps({'error': str(exc)}).encode('utf-8'))",
+    "    raise SystemExit(127)",
+])
+
+
 _JOB_WRAPPER_SCRIPT = """
-import contextlib, json, os, signal, subprocess, sys, tempfile, time
+import contextlib, json, os, select, signal, subprocess, sys, tempfile, time
 
 def _write_state(path, state):
     folder = os.path.dirname(path)
@@ -1082,13 +1104,14 @@ cwd = cfg["cwd"]
 cmd = cfg["argv"]
 probe_cmd = cfg.get("probe_argv") or []
 child_env = cfg["env"]
+trampoline_script = cfg["trampoline_script"]
 
 if probe_cmd:
     try:
         probe = subprocess.run(
             probe_cmd,
             cwd=cwd,
-            env=child_env,
+            env={},
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -1116,31 +1139,18 @@ def _on_sig(signum, _frame):
 for _sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
     signal.signal(_sig, _on_sig)
 
-_TRAMPOLINE = "\\n".join([
-    "import fcntl, json, os, sys",
-    "fd = int(sys.argv[1])",
-    "target = sys.argv[2:]",
-    "fcntl.fcntl(fd, fcntl.F_SETFD, fcntl.FD_CLOEXEC)",
-    "os.write(fd, b'\\\\x00')",
-    "try:",
-    "    os.execv(target[0], target)",
-    "except BaseException as exc:",
-    "    with os.fdopen(fd, 'wb', closefd=True) as f:",
-    "        f.write(json.dumps({'error': str(exc)}).encode('utf-8'))",
-    "    raise SystemExit(127)",
-])
-
+env_json = json.dumps(child_env)
 exec_r, exec_w = os.pipe()
 if len(cmd) >= 4 and cmd[1] == "-p":
-    launch_cmd = [*cmd[:3], sys.executable, "-P", "-c", _TRAMPOLINE, str(exec_w), *cmd[3:]]
+    launch_cmd = [*cmd[:3], sys.executable, "-I", "-S", "-c", trampoline_script, str(exec_w), env_json, *cmd[3:]]
 else:
-    launch_cmd = [sys.executable, "-P", "-c", _TRAMPOLINE, str(exec_w), *cmd]
+    launch_cmd = [sys.executable, "-I", "-S", "-c", trampoline_script, str(exec_w), env_json, *cmd]
 
 try:
     child = subprocess.Popen(
         launch_cmd,
         cwd=cwd,
-        env=child_env,
+        env={},
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -1153,6 +1163,11 @@ except OSError as exc:
     sys.stdout.write(json.dumps({"ok": False, "error": str(exc)}) + "\\n")
     sys.stdout.flush()
     raise SystemExit(1)
+
+child_ref[0] = child
+if received_sig[0] is not None and child.poll() is None:
+    with contextlib.suppress(OSError):
+        child.send_signal(received_sig[0])
 
 os.close(exec_w)
 handshake_chunks = []
@@ -1182,7 +1197,36 @@ if handshake != b"\\x00":
     sys.stdout.flush()
     raise SystemExit(1)
 
-child_ref[0] = child
+initial_chunks = []
+startup_failed_reason = ""
+if received_sig[0] is not None:
+    startup_failed_reason = f"confined launch interrupted by signal {received_sig[0]}"
+elif child.poll() is not None and child.returncode != 0:
+    startup_failed_reason = f"confined launch terminated before startup completed (exit {child.returncode})"
+elif child.stdout is not None:
+    rlist, _, _ = select.select([child.stdout.fileno()], [], [], 0.0)
+    if rlist:
+        first_piece = os.read(child.stdout.fileno(), 4096)
+        if not first_piece:
+            rc_early = child.wait()
+            if rc_early != 0 or received_sig[0] is not None:
+                startup_failed_reason = (
+                    f"confined launch terminated before target startup completed (exit {rc_early})"
+                )
+        else:
+            initial_chunks.append(first_piece)
+            if child.poll() is not None and child.returncode != 0 and received_sig[0] is not None:
+                startup_failed_reason = (
+                    f"confined launch interrupted during startup (exit {child.returncode})"
+                )
+
+if startup_failed_reason:
+    with contextlib.suppress(Exception):
+        child.wait()
+    sys.stdout.write(json.dumps({"ok": False, "error": startup_failed_reason}) + "\\n")
+    sys.stdout.flush()
+    raise SystemExit(1)
+
 pid = os.getpid()
 try:
     pgid = os.getpgid(0)
@@ -1231,8 +1275,10 @@ written = 0
 truncated = 0
 try:
     if child.stdout is not None:
+        out_fd = child.stdout.fileno()
+        pending = list(initial_chunks)
         while True:
-            chunk = child.stdout.read(4096)
+            chunk = pending.pop(0) if pending else os.read(out_fd, 4096)
             if not chunk:
                 break
             if written < max_log_bytes:
@@ -1309,7 +1355,7 @@ def start_job_wrapper(
 
     b_id = boot_id_val or boot_id()
     proc = start(
-        [sys.executable, "-P", "-c", _JOB_WRAPPER_SCRIPT],
+        [sys.executable, "-I", "-S", "-c", _JOB_WRAPPER_SCRIPT],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
@@ -1338,6 +1384,7 @@ def start_job_wrapper(
         "cwd": cwd,
         "argv": cmd_list,
         "probe_argv": probe_argv,
+        "trampoline_script": _JOB_TRAMPOLINE_SCRIPT,
         "env": {str(k): str(v) for k, v in dict(env).items()},
     }
     try:

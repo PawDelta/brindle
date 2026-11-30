@@ -26,7 +26,7 @@ def test_authorize_and_confine_job_launch(db, tmp_path, monkeypatch):
         "extends: developer\n"
         "write_scope: [subdir/allowed/**]\n"
         "read_scope: [subdir/**]\n"
-        "env_allow: [SAFE_JOB_VAR]\n"
+        "env_allow: [SAFE_JOB_VAR, PYTHONPATH]\n"
         'permission_denies: ["read exact subdir/restricted.txt"]\n'
         "---\n"
         "Confined worker profile.\n",
@@ -80,6 +80,22 @@ def test_authorize_and_confine_job_launch(db, tmp_path, monkeypatch):
     in_scope_envrc_secret.write_text("SECRET_IN_ENVRC=1", encoding="utf-8")
     in_scope_policy_denied = sub / "restricted.txt"
     in_scope_policy_denied.write_text("policy-denied-in-read-scope", encoding="utf-8")
+    project_anchored_read_denied = sub / "project_anchored_secret.txt"
+    project_anchored_read_denied.write_text("project-anchored-claude-deny", encoding="utf-8")
+
+    poison_dir = sub / "poison_pythonpath"
+    poison_dir.mkdir()
+    (poison_dir / "fcntl.py").write_text(
+        "raise RuntimeError('PYTHONPATH must not affect isolated startup helper')\n",
+        encoding="utf-8",
+    )
+    (poison_dir / "sitecustomize.py").write_text(
+        "import os, sys\n"
+        "if sys.flags.isolated:\n"
+        "    raise RuntimeError('sitecustomize must not run in isolated helper')\n"
+        "os.environ['TARGET_SITE_LOADED'] = '1'\n",
+        encoding="utf-8",
+    )
 
     venv_bin = tmp_path / ".venv" / "bin"
     venv_bin.mkdir(parents=True)
@@ -93,13 +109,19 @@ def test_authorize_and_confine_job_launch(db, tmp_path, monkeypatch):
     claude_dir.mkdir(parents=True, exist_ok=True)
     (claude_dir / "settings.json").write_text(
         json.dumps({
+            "permissions": {
+                "deny": [
+                    "Read(/subdir/project_anchored_secret.txt)",
+                    "Edit(/subdir/allowed/provider_locked.txt)",
+                ]
+            },
             "sandbox": {
                 "enabled": True,
                 "filesystem": {
-                    "denyRead": [".venv/bin/blocked-runner"],
-                    "denyWrite": ["subdir/allowed/provider_locked.txt"],
+                    "denyRead": ["/.venv/bin/blocked-runner"],
+                    "denyWrite": ["/subdir/allowed/provider_locked.txt"],
                 },
-            }
+            },
         }),
         encoding="utf-8",
     )
@@ -128,6 +150,7 @@ def test_authorize_and_confine_job_launch(db, tmp_path, monkeypatch):
         "overlap_policy = Path(sys.argv[7])\n"
         "overlap_envrc = Path(sys.argv[8])\n"
         "prov_w_denied = Path(sys.argv[9])\n"
+        "prov_r_denied = Path(sys.argv[10])\n"
         "def _read_blocked(p):\n"
         "    try:\n"
         "        p.read_text(encoding='utf-8')\n"
@@ -149,6 +172,7 @@ def test_authorize_and_confine_job_launch(db, tmp_path, monkeypatch):
         "        and _read_blocked(overlap_env)\n"
         "        and _read_blocked(overlap_envrc)\n"
         "        and _read_blocked(overlap_policy)\n"
+        "        and _read_blocked(prov_r_denied)\n"
         "    )\n"
         "    s = None\n"
         "    try:\n"
@@ -166,12 +190,14 @@ def test_authorize_and_confine_job_launch(db, tmp_path, monkeypatch):
         "    out_file.write_text(json.dumps(attempt()), encoding='utf-8')\n"
         "    raise SystemExit(0)\n"
         "child = attempt()\n"
-        "rc = os.spawnv(os.P_WAIT, sys.executable, [sys.executable, __file__, str(outside_w), str(outside_r), str(out_file), str(target_port), str(late_r), str(overlap_env), str(overlap_policy), str(overlap_envrc), str(prov_w_denied), '--descendant'])\n"
+        "rc = os.spawnv(os.P_WAIT, sys.executable, [sys.executable, __file__, str(outside_w), str(outside_r), str(out_file), str(target_port), str(late_r), str(overlap_env), str(overlap_policy), str(overlap_envrc), str(prov_w_denied), str(prov_r_denied), '--descendant'])\n"
         "desc = json.loads(out_file.read_text(encoding='utf-8')) if rc == 0 and out_file.exists() else {}\n"
         "print(json.dumps({\n"
         "    'cwd': os.getcwd(),\n"
         "    'exe': sys.executable,\n"
         "    'has_secret': 'ANTHROPIC_API_KEY' in os.environ,\n"
+        "    'pythonpath': os.environ.get('PYTHONPATH'),\n"
+        "    'site_loaded': os.environ.get('TARGET_SITE_LOADED') == '1',\n"
         "    'child': child,\n"
         "    'descendant': desc,\n"
         "}))\n",
@@ -208,6 +234,7 @@ def test_authorize_and_confine_job_launch(db, tmp_path, monkeypatch):
     # 2. Clean environment resolves the worktree's .venv/bin interpreter and omits secrets.
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-secret-must-not-leak")
     monkeypatch.setenv("SAFE_JOB_VAR", "permitted-value")
+    monkeypatch.setenv("PYTHONPATH", str(poison_dir))
     monkeypatch.setenv("UNLISTED_RANDOM_VAR", "must-not-pass")
     probe_argv = [
         "python",
@@ -221,12 +248,14 @@ def test_authorize_and_confine_job_launch(db, tmp_path, monkeypatch):
         str(in_scope_policy_denied),
         str(in_scope_envrc_secret),
         str(provider_write_denied),
+        str(project_anchored_read_denied),
     ]
     env = jobs_executor.build_job_environment(db, worker, ws, probe_argv, cwd="subdir")
     assert env.cwd == str(sub.resolve())
     assert Path(env.executable) == venv_python
     assert "ANTHROPIC_API_KEY" not in env.env
     assert env.env.get("SAFE_JOB_VAR") == "permitted-value"
+    assert env.env.get("PYTHONPATH") == str(poison_dir)
     assert "UNLISTED_RANDOM_VAR" not in env.env
 
     # 3. Organization deny for an otherwise-safe command and one-use approval enforcement.
@@ -339,6 +368,7 @@ def test_authorize_and_confine_job_launch(db, tmp_path, monkeypatch):
     assert approved_once.sandbox is not None
     assert approved_once.sandbox.read_roots == (str(sub.resolve()),)
     assert str(provider_write_denied.resolve()) in approved_once.sandbox.write_denies
+    assert str(project_anchored_read_denied.resolve()) in approved_once.sandbox.read_denies
     reused_approval = jobs_executor.authorize_job_launch(
         db,
         worker,
@@ -415,8 +445,37 @@ def test_authorize_and_confine_job_launch(db, tmp_path, monkeypatch):
     assert spawned == []
     (agents_dir / "confined-dev.md").write_text(original_profile_text, encoding="utf-8")
 
-    # Confirmed sandbox startup gate: test both an invalid Seatbelt profile and a real-launch
-    # exec failure inside the sandbox AFTER the preflight /usr/bin/true probe succeeds.
+    # Confirmed sandbox startup gate (1/3): invalid Seatbelt profile rejected at preflight probe.
+    db.add_permission_request(
+        worker.id, "one-use-bad-sb", json.dumps(request_payload), "Ask first", channel="answered"
+    )
+    db.update_permission_request(worker.id, "one-use-bad-sb", answer="allow")
+    approved_bad_sb = jobs_executor.authorize_job_launch(
+        db,
+        worker,
+        ws,
+        probe_argv,
+        cwd="subdir",
+        approval_id="one-use-bad-sb",
+    )
+    assert approved_bad_sb.allowed
+    real_seatbelt_profile = spawn.seatbelt_profile
+    monkeypatch.setattr(spawn, "seatbelt_profile", lambda **kw: "(version 1)(invalid-seatbelt-directive)")
+    with pytest.raises(RuntimeError, match="native shell"):
+        jobs_executor.launch_confined_job(
+            db,
+            job,
+            approved_bad_sb,
+            spool_dir=str(tmp_path / "spool-bad"),
+        )
+    refused_job = jobs.get_job(db, job.id)
+    assert refused_job is not None and refused_job.lifecycle == jobs.JobLifecycle.REFUSED.value
+    assert not (tmp_path / "spool-bad" / f"{job.id}.wrapper.json").exists()
+    monkeypatch.setattr(spawn, "seatbelt_profile", real_seatbelt_profile)
+    jobs.update_job(db, job.id, lifecycle=jobs.JobLifecycle.STARTING.value, failure_reason=None, finished_at=None)
+
+    # Confirmed sandbox startup gate (2/3): real-launch target exec failure inside the sandbox
+    # AFTER the preflight /usr/bin/true probe succeeds.
     blocked_env = jobs_executor.build_job_environment(db, worker, ws, ["blocked-runner"], cwd="subdir")
     blocked_req = permissions.Request(
         "claude",
@@ -459,6 +518,43 @@ def test_authorize_and_confine_job_launch(db, tmp_path, monkeypatch):
     assert not (tmp_path / "spool-exec-fail" / f"{job.id}.wrapper.json").exists()
     jobs.update_job(db, job.id, lifecycle=jobs.JobLifecycle.STARTING.value, failure_reason=None, finished_at=None)
 
+    # Confirmed sandbox startup gate (3/3): deterministic interruption after sending the
+    # handshake marker and before os.execve runs must fail closed without reporting RUNNING.
+    db.add_permission_request(
+        worker.id, "one-use-pre-exec-kill", json.dumps(request_payload), "Ask first", channel="answered"
+    )
+    db.update_permission_request(worker.id, "one-use-pre-exec-kill", answer="allow")
+    approved_pre_exec_kill = jobs_executor.authorize_job_launch(
+        db,
+        worker,
+        ws,
+        probe_argv,
+        cwd="subdir",
+        approval_id="one-use-pre-exec-kill",
+    )
+    assert approved_pre_exec_kill.allowed
+    real_trampoline = spawn._JOB_TRAMPOLINE_SCRIPT
+    monkeypatch.setattr(
+        spawn,
+        "_JOB_TRAMPOLINE_SCRIPT",
+        real_trampoline.replace(
+            "os.execve(target[0], target, target_env)",
+            "os.kill(os.getpid(), signal.SIGKILL) or os.execve(target[0], target, target_env)",
+        ),
+    )
+    with pytest.raises(RuntimeError, match="native shell"):
+        jobs_executor.launch_confined_job(
+            db,
+            job,
+            approved_pre_exec_kill,
+            spool_dir=str(tmp_path / "spool-pre-exec-kill"),
+        )
+    refused_interrupted = jobs.get_job(db, job.id)
+    assert refused_interrupted is not None and refused_interrupted.lifecycle == jobs.JobLifecycle.REFUSED.value
+    assert not (tmp_path / "spool-pre-exec-kill" / f"{job.id}.wrapper.json").exists()
+    monkeypatch.setattr(spawn, "_JOB_TRAMPOLINE_SCRIPT", real_trampoline)
+    jobs.update_job(db, job.id, lifecycle=jobs.JobLifecycle.STARTING.value, failure_reason=None, finished_at=None)
+
     # 5. Allowed confined launch executes in the owner's cwd and interpreter, enforces read,
     # write, and network boundaries on the child and its descendant, and completes cleanly.
     try:
@@ -486,6 +582,8 @@ def test_authorize_and_confine_job_launch(db, tmp_path, monkeypatch):
     assert probed["cwd"] == str(sub.resolve())
     assert Path(probed["exe"]) == venv_python
     assert probed["has_secret"] is False
+    assert probed["pythonpath"] == str(poison_dir)
+    assert probed["site_loaded"] is True
     assert probed["child"] == {"write_denied": True, "read_denied": True, "net_denied": True}
     assert probed["descendant"] == {"write_denied": True, "read_denied": True, "net_denied": True}
     assert not outside_write.exists()
