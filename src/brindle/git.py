@@ -1195,6 +1195,26 @@ def has_pr_changes(path: str | Path, base: str, head: str) -> bool:
     return _merged_cheap(path, head, target) is not True
 
 
+def unlanded_pr_commits(path: str | Path, target: str, head: str,
+                        covered: list[str]) -> list[tuple[str, str]]:
+    """Return non-merge commits (SHA and subject) still to land, oldest first."""
+    excluded = [f"^{sha}" for sha in covered]
+    # A squash can combine several commits into a patch that matches none of
+    # them individually. Find the newest branch tip whose cumulative change
+    # adds nothing to the target, even when we have no record of that PR.
+    tips = out(["rev-list", "--first-parent", f"{target}..{head}", *excluded], path)
+    for tip in tips.splitlines():
+        landed = _merged_cheap(path, tip, target)
+        if landed is True or (landed is None and _merged_by_patch(path, tip, target)):
+            excluded.append(f"^{tip}")
+            break
+    # Cherry-pick equivalence also catches individual commits landed out of order.
+    log = out(["log", "--right-only", "--cherry-pick", "--no-merges", "--reverse",
+               "--format=%H%x00%s", f"{target}...{head}", *excluded], path)
+    return [(sha, subject) for sha, _, subject in
+            (line.partition("\0") for line in log.split("\n") if line)]
+
+
 def dirty_files(path: str | Path, tracked_only: bool = False) -> list[str]:
     # Deliberately not out(): it strips, and porcelain's status field is two
     # columns whose first is blank when a change is not staged. " M app.py"

@@ -252,13 +252,70 @@ def test_remove_forgets_the_row_when_brindle_ran_from_the_removed_worktree(db, f
 
 
 
-def _sent_body(ws, monkeypatch, body):
-    seen = []
+def _fake_pr_forge(monkeypatch):
+    opened = {}
+    real_action = workspaces.spawn.action
+
+    def create(args, cwd, **kwargs):
+        if args[0] != "gh":
+            return real_action(args, cwd=cwd, **kwargs)
+        for field in ("title", "body"):
+            option = f"--{field}"
+            opened[field] = args[args.index(option) + 1] if option in args else ""
+        return SimpleNamespace(returncode=0, stdout="https://gh.test/pr/1\n")
+
     monkeypatch.setattr(workspaces.git, "push", lambda *a, **k: None)
     monkeypatch.setattr(workspaces.shutil, "which", lambda name: "/usr/bin/gh")
-    monkeypatch.setattr(workspaces.spawn, "action", lambda args, cwd: (seen.append(args), SimpleNamespace(returncode=0, stdout="https://gh.test/pr/1\n"))[1])
+    monkeypatch.setattr(workspaces.spawn, "action", create)
+    return opened
+
+
+def _sent_body(ws, monkeypatch, body):
+    opened = _fake_pr_forge(monkeypatch)
     workspaces.open_pull_request(ws, title="t", body=body)
-    return seen[0][seen[0].index("--body") + 1]
+    return opened["body"]
+
+
+@pytest.fixture
+def session_workspace(db, repo, tmp_path, tmp_path_factory):
+    return workspaces_once("workspaces:session_pr", db, tmp_path, tmp_path_factory,
+                           lambda: (workspaces.create(db, str(repo), "brindle/session-48").workspace,))[0]
+
+
+def test_session_pr_cli_uses_goal_title(db, session_workspace, monkeypatch):
+    ws = session_workspace
+    add(db, ws, "supervisor", "interactive", "supervisor")
+    db.add_autopilot("supervisor")
+    db.update_autopilot("supervisor", goal="Improve session PRs\nInclude only the remaining work")
+    Path(ws.path, "feature.txt").write_text("work\n")
+    sh("git add feature.txt && git commit -qm work", ws.path)
+    opened = _fake_pr_forge(monkeypatch)
+    monkeypatch.setattr(cli, "_offer_delete_on_merge", lambda repo_root: None)
+
+    cli.pr(ws.id, title=None, draft=False)
+
+    assert opened["title"] == "Improve session PRs"
+
+
+def test_session_pr_body_omits_squashed_work_and_merges(repo, session_workspace, monkeypatch):
+    ws = session_workspace
+    path = Path(ws.path)
+    (path / "shipped.txt").write_text("first\n")
+    sh("git add shipped.txt && git commit -qm 'Start shipped work'", path)
+    (path / "shipped.txt").write_text("first\nsecond\n")
+    sh("git commit -qam 'Finish shipped work'", path)
+    (repo / "main-only.txt").write_text("unrelated work\n")
+    sh("git add main-only.txt && git commit -qm 'Advance main'", repo)
+    sh(f"git merge --squash {ws.branch} && git commit -qm 'Land earlier PR' && git push -q", repo)
+    (path / "new.txt").write_text("remaining\n")
+    sh("git add new.txt && git commit -qm 'Add remaining work'", path)
+    sh("git merge --no-ff -m 'Sync main' origin/main", path)
+    opened = _fake_pr_forge(monkeypatch)
+
+    workspaces.open_pull_request(ws)
+
+    subjects = [line for line in opened["body"].splitlines() if line.startswith("- ")]
+    assert subjects == ["- Add remaining work"]
 
 
 @pytest.mark.parametrize("body", [

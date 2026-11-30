@@ -1300,29 +1300,35 @@ def compare_url(ws: Workspace) -> str:
     return f"{web}/compare/{require_base(ws)}...{ws.branch}?expand=1"
 
 
+def _default_pr_body(ws: Workspace, target: str, head: str) -> str:
+    from brindle import session_sync
+
+    covered = [covers for _squash, covers in session_sync.verified_squashes(DB(), ws, target, head)]
+    commits = git.unlanded_pr_commits(ws.path, target, head, covered)
+    subjects = "\n".join(f"- {subject}" for _sha, subject in commits)
+    if len(commits) == 1:
+        detail = git.out(["log", "-1", "--format=%b", commits[0][0]], ws.path)
+        if detail:
+            return f"{subjects}\n\n{detail}"
+    return subjects
+
+
 def open_pull_request(ws: Workspace, title: str | None = None, draft: bool = False,
                       body: str | None = None, sha: str | None = None) -> str | None:
     """Push (``sha``: exactly that commit), then open a PR with ``gh``: its
     URL (or the one already open for the branch), or None when ``gh`` isn't
     there or can't open one. Refuse to push a head with no changes to land."""
     base = require_base(ws)
-    target = git.pr_base_ref(ws.path, base)
+    target = git.out(["rev-parse", "--verify", git.pr_base_ref(ws.path, base)], ws.path)
     head = sha or git.out(["rev-parse", "--verify", f"refs/heads/{ws.branch}"], ws.path)
     if not git.has_pr_changes(ws.path, target, head):
         raise WorkspaceError(f"{ws.branch} has no changes to open a PR against {base}")
     git.push(ws.path, ws.branch, head)
     if shutil.which("gh"):
         args = ["gh", "pr", "create", "--base", base, "--head", ws.branch]
-        if title or body is not None:
-            body = body or ""
-            if not title:
-                args.append("--fill")
-        else:
-            # --fill picks the title; the body is what --fill would write
-            # (the commit subjects) with the footer, since --body overrides it.
-            subjects = git.out(["log", "--reverse", "--format=- %s", f"{target}..{head}"], ws.path)
-            body = subjects if len(subjects.splitlines()) > 1 else git.out(
-                ["log", "-1", "--format=%b", head], ws.path)
+        if body is None:
+            body = _default_pr_body(ws, target, head)
+        if not title:
             args.append("--fill")
         args += (["--title", title] if title else []) + ["--body", with_footer(body, ws.repo_root, ws, head)]
         if draft:
