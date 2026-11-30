@@ -385,16 +385,15 @@ async def kill_job_route(request: Request) -> JSONResponse:
     """Handle ``POST /v1/jobs/{job_id}/kill``: authorize caller and perform one-step group termination."""
     from brindle.daemon.auth import JOB_KILL_CALLER
 
-    caller = request.scope.get(JOB_KILL_CALLER)
-    if caller is None:
+    agent_id = request.scope.get(JOB_KILL_CALLER)
+    if agent_id is None:
         return JSONResponse({"error": {"code": "forbidden"}}, status_code=403)
-    role, agent_id = caller
     job_id = request.path_params["job_id"]
 
     def _run() -> jobs.Job:
         db = DB()
         try:
-            return jobs.kill_job(db, job_id, requested_by=role, caller_agent_id=agent_id)
+            return jobs.kill_job(db, job_id, requested_by="agent", caller_agent_id=agent_id)
         finally:
             db.conn.close()
 

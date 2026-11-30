@@ -30,7 +30,10 @@ caller itself:
   would have given it. Answered only to a process of the pane brindle recorded
   for the agent it names (the peer pid's ancestry, ``peer.caller_agents``, as
   for a hold), and only with that agent's own allowlisted settings. Nothing
-  else is readable through it, and it changes nothing."""
+  else is readable through it, and it changes nothing.
+
+The job kill route accepts only a verified Unix-socket agent. The job claim
+transaction checks that this agent owns or supervises the job."""
 
 from __future__ import annotations
 
@@ -126,17 +129,18 @@ class Guard:
                 await _reject(send, 403, "forbidden", "this route is for brindle's own hooks and git helper, "
                                                       "on the Unix socket")
             return
-        job_kill = _job_kill(scope)
-        pid = scope.get(peer.PEER_PID)
-        if job_kill and type(pid) is int and pid > 0 and "origin" not in headers:
-            callers = await asyncio.to_thread(peer.caller_agents, pid)
-            if callers:
-                if len(callers) != 1:
-                    await _reject(send, 403, "forbidden", "ambiguous agent caller")
-                    return
-                scope[JOB_KILL_CALLER] = ("agent", next(iter(callers)))
-                await self.app(scope, receive, send)
+        if _job_kill(scope):
+            pid = scope.get(peer.PEER_PID)
+            if type(pid) is not int or pid <= 0 or "origin" in headers:
+                await _reject(send, 403, "forbidden", "job kill requires a verified Unix-socket agent")
                 return
+            callers = await asyncio.to_thread(peer.caller_agents, pid)
+            if len(callers) != 1:
+                await _reject(send, 403, "forbidden", "ambiguous or unverified agent caller")
+                return
+            scope[JOB_KILL_CALLER] = next(iter(callers))
+            await self.app(scope, receive, send)
+            return
         # Only the Unix socket names its caller: over TCP the token is all that keeps agents out.
         refused = await self._agent_caller(scope[peer.PEER_PID]) if peer.PEER_PID in scope else None
         if scope["type"] == "websocket":
@@ -164,8 +168,6 @@ class Guard:
         if scheme.lower() != "bearer" or not self._token_ok(token):
             await _reject(send, 401, "unauthorized", "missing or wrong token (see ~/.brindle/daemon.json)")
             return
-        if job_kill:
-            scope[JOB_KILL_CALLER] = ("person", None)
         await self.app(scope, receive, send)
 
     async def _agent_caller(self, pid: int) -> str | None:

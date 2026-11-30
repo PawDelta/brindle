@@ -28,12 +28,6 @@ const ACT = "btn btn-secondary text-xs";
 const MAIN = "btn btn-primary text-xs";
 const QUIET = "btn btn-quiet text-xs";
 
-export function incidentJobId(item: InboxItemDTO): string | undefined {
-  if (item.kind !== "job_incident" || item.action?.method !== "POST") return;
-  const match = /^\/v1\/jobs\/([^/]+)\/kill$/.exec(item.action.path);
-  return match ? decodeURIComponent(match[1]) : undefined;
-}
-
 /* The item's detail, as the open row shows it under its headline. */
 export function itemDetail(item: InboxItemDTO): ReactNode {
   if (item.kind === "plan_offer" && item.plan_offer) {
@@ -91,8 +85,6 @@ export function itemControls({ item, actions, repo, onDone, onGo, onReview, onNa
     </button>
   );
   if (item.kind === "proposed_checks") return <>{act("Accept", "accept", { allow_commands: false }, MAIN)}{act("Decline", "decline", {}, QUIET)}</>;
-  const jobId = incidentJobId(item);
-  if (jobId) return <KillJob item={item} jobId={jobId} actions={actions} onDone={onDone} />;
   if (item.kind === "plan_offer") return <PlanOfferActions item={item} actions={actions} onDone={onDone} onGo={onGo} />;
   if (PROVIDER_SWITCH_KINDS.includes(item.kind)) return <ProviderSwitchActions item={item} actions={actions} onDone={onDone} />;
   if (item.kind === "handover" && item.choices?.length) return <HandoverActions item={item} actions={actions} onDone={onDone} />;
@@ -112,25 +104,6 @@ export function itemControls({ item, actions, repo, onDone, onGo, onReview, onNa
     return null;
   }
   return null;
-}
-
-function KillJob({ item, jobId, actions, onDone }: {
-  item: InboxItemDTO; jobId: string; actions: InboxActions; onDone(): void;
-}) {
-  const client = useDaemon();
-  const [busy, setBusy] = useState(false);
-  return (
-    <button type="button" className={MAIN} disabled={busy} onClick={() => {
-      setBusy(true);
-      void client.killJob(jobId).then(
-        ({ lifecycle }) => {
-          if (lifecycle !== "running") actions.settle(item);
-          onDone();
-        },
-        (error: unknown) => actions.report(item, error instanceof Error ? error.message : String(error), true),
-      ).finally(() => setBusy(false));
-    }}>Kill job</button>
-  );
 }
 
 /* Switch / Not now on a provider-switch offer, through the item's own route; the row leaves once the engine took the answer. */

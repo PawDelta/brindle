@@ -109,7 +109,7 @@ def test_authority_revoked_at_claim(db, running_job, monkeypatch):
     assert get_job(job.id).kill_claim_id is None
 
 
-def test_kill_route_uses_verified_peer_or_person_token(db, running_job, monkeypatch):
+def test_kill_route_uses_verified_agent_peer(db, running_job, monkeypatch):
     job, publish = running_job
     monkeypatch.setattr(peer, "caller_agents", lambda pid: {10: {"other"}, 11: {"worker"}}[pid])
     app = build_app("person-token")
@@ -121,9 +121,8 @@ def test_kill_route_uses_verified_peer_or_person_token(db, running_job, monkeypa
     path = f"/v1/jobs/{job.id}/kill"
 
     async def request():
-        assert (await _read_request(app, path, {}, method="POST"))[0] == 401
+        assert (await _read_request(app, path, {}, method="POST"))[0] == 403
         token = {"Authorization": "Bearer person-token"}
-        assert (await _read_request(app, path, token, method="POST"))[0] == 403
         status, _ = await _read_request(app, path, token, peer_pid=10, method="POST",
                                         payload={"caller_agent_id": "worker"})
         assert status == 403
@@ -174,8 +173,8 @@ def test_unrelated_agent_cannot_kill_from_mcp(db, running_job, monkeypatch):
     assert db.get_job(job.id).kill_claim_id is None
 
 
-def test_person_inbox_kill_works_when_supervisor_is_unavailable(db, running_job, monkeypatch):
-    job, publish = running_job
+def test_person_rung_is_notice_only_and_token_cannot_kill(db, running_job, monkeypatch):
+    job, _ = running_job
     monkeypatch.setattr(agents, "is_alive", lambda agent: True)
     db.update_agent("boss", status="paused")
     alert = jobs.open_or_advance_incident(db, job, ("overdue",), now=2)
@@ -184,17 +183,15 @@ def test_person_inbox_kill_works_when_supervisor_is_unavailable(db, running_job,
     assert not inbox._job_items(db, job.repo_root)
     jobs.open_or_advance_incident(db, job, ("overdue",), now=escalation.due_at)
     item, = inbox._job_items(db, job.repo_root)
-
-    def deliver(**request):
-        publish(running=False, group_killed=True, claim_id=request["claim_id"], term_signal=9)
-
-    monkeypatch.setattr(spawn, "terminate_job_wrapper", deliver)
+    assert item.action is None
+    monkeypatch.setattr(peer, "caller_agents", lambda pid: set())
     app = build_app("person-token")
-    status, body = asyncio.run(_read_request(
-        app, item.action.path, {"Authorization": "Bearer person-token"}, method=item.action.method,
-    ))
-    assert status == 200 and body["lifecycle"] == "killed"
-    assert not inbox._job_items(db, job.repo_root)
+    path = f"/v1/jobs/{job.id}/kill"
+    token = {"Authorization": "Bearer person-token"}
+    for pid in (None, 10):
+        status, _ = asyncio.run(_read_request(app, path, token, peer_pid=pid, method="POST"))
+        assert status == 403
+    assert db.get_job(job.id).kill_claim_id is None
 
 
 @pytest.mark.parametrize("idle_exit", [False, True])

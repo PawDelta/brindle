@@ -16,7 +16,6 @@ import { logDebug } from "../../api/debug";
 import type { OpenUrl } from "../../api/open";
 import type { InboxItemDTO, QueuedChatMessageDTO } from "../../api/schema";
 import { seenKey } from "../Inbox/items";
-import { incidentJobId } from "../Inbox/rowActions";
 import { BrindleAvatar } from "../../components/BrindleAvatar";
 import { LoadingButton } from "../../components/LoadingButton";
 import { button, main, mono } from "../../components/ui";
@@ -306,9 +305,6 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
   const chatSupported = useChatSupport(client);
   const shownNode = starting ? null : node;
   const shown = shownNode?.agent ?? null;
-  const shownJob = shown && !shown.locked
-    ? waiting.filter((item) => item.agent_id === shown.id).map(incidentJobId).find(Boolean)
-    : undefined;
   const chatAgent = chatSupported && shown && shown.provider === "claude" && !shown.locked && !paused && sessionStatus !== "resuming" && CHAT_STATES.has(shown.status) && nodeAlive !== false ? shown : null;
   const [dropped, setDropped] = useState<{ agent: string; files: File[] }>();
   const [dropping, setDropping] = useState(false);
@@ -360,7 +356,6 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
         onOpen={onOpen}
         closeSession={starting ? undefined : closeSession}
         onChat={showChanges ? closeSheet : undefined}
-        jobId={shownJob}
         practice={practice && (
           <PracticeActions
             client={client}
@@ -462,11 +457,10 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
 }
 
 /* The selected agent's status and controls. */
-function SessionBar({ client, root, repo, node, alive, sessionStatus, restarting = false, paused, reload, refresh, recovery, onAgent, onOpen, closeSession, onChat, visuals, practice, hidePause = false, jobId }: {
+function SessionBar({ client, root, repo, node, alive, sessionStatus, restarting = false, paused, reload, refresh, recovery, onAgent, onOpen, closeSession, onChat, visuals, practice, hidePause = false }: {
   client: DaemonClient;
   /* A practice run's own actions (End practice run; done, Start your own), before Pause. */
   practice?: ReactNode;
-  jobId?: string;
   /* A finished practice run has nothing left to pause. */
   hidePause?: boolean;
   /* The header's Visuals N (nothing while the session has none). */
@@ -545,7 +539,6 @@ function SessionBar({ client, root, repo, node, alive, sessionStatus, restarting
         </button>
       )}
       {practice}
-      {!paused && !resuming && jobId && <KillJob key={jobId} client={client} jobId={jobId} reload={reload} />}
       {paused ? (
         <LoadingButton className={main} data-session-start={root} busy={recovery.busy} disabled={recovery.busy} onClick={() => recovery.resume()}>
           Continue
@@ -565,27 +558,4 @@ function SessionBar({ client, root, repo, node, alive, sessionStatus, restarting
       {notice && <p className={`w-full text-xs ${notice.failed ? "text-sap" : "text-ink-2"}`}>{notice.text}</p>}
     </header>
   );
-}
-
-function KillJob({ client, jobId, reload }: {
-  client: DaemonClient; jobId: string; reload(): Promise<void>;
-}) {
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<Notice>(null);
-  const kill = async () => {
-    setBusy(true);
-    setNotice(null);
-    try {
-      await client.killJob(jobId);
-      await reload();
-    } catch (error) {
-      setNotice(failure(error));
-    } finally {
-      setBusy(false);
-    }
-  };
-  return <>
-    <LoadingButton className={button} busy={busy} disabled={busy} onClick={() => void kill()}>Kill job</LoadingButton>
-    {notice && <span role="alert" className="text-xs text-sap">{notice.text}</span>}
-  </>;
 }

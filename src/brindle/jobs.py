@@ -1348,19 +1348,12 @@ def authorize_job_kill(
     caller_kind: str,
     caller_agent_id: str | None = None,
 ) -> bool:
-    """Check whether the caller (`person`, `owner`, or `supervisor`) is authorized to kill ``job``."""
+    """Check whether the calling agent owns or supervises the job."""
     from brindle import identity_lock
 
     owner = db.get_agent(job.owner_agent_id)
     if owner is None or owner.workspace_id != job.workspace_id or identity_lock.locked_by(owner.id):
         return False
-    if caller_kind == "person":
-        incident = db.get_job_incident(job.id)
-        return bool(
-            caller_agent_id is None and incident is not None
-            and incident.rung == IncidentRung.PERSON and incident.person_delivered_at is not None
-            and (not incident.is_resolved or (job.is_terminal and incident.resolution_reason == "terminal"))
-        )
     if caller_kind not in {"agent", "owner", "supervisor"} or not caller_agent_id:
         return False
     caller = db.get_agent(caller_agent_id)
@@ -1386,7 +1379,7 @@ def kill_job(
     db: DB,
     job_id: str,
     *,
-    requested_by: str = "person",
+    requested_by: str,
     caller_agent_id: str | None = None,
     now: float | None = None,
 ) -> Job:
@@ -1406,7 +1399,7 @@ def kill_agent_wait(
     db: DB,
     agent_id: str,
     *,
-    requested_by: str = "person",
+    requested_by: str,
     caller_agent_id: str | None = None,
     now: float | None = None,
 ) -> Job | bool:
