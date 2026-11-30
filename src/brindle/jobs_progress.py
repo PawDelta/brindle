@@ -374,13 +374,16 @@ def _local_history_secret() -> bytes:
     return key
 
 
-def _relative_path(arg: str, root: Path, cwd: Path, *, node_id: bool = False) -> str:
+def _relative_path(arg: str, root: Path, cwd: Path, *, node_id: bool = False, pyargs: bool = False) -> str:
     path, selector, node = arg.partition("::") if node_id else (arg, "", "")
+    if pyargs and "/" not in path and path not in {".", ".."}:
+        return arg
     if path:
         resolved = (cwd / path).resolve()
         if resolved.is_relative_to(root):
             relative = os.path.relpath(resolved, cwd)
-            if relative.startswith("-"):
+            # Keep checkout-root paths distinct from import names under --pyargs.
+            if relative.startswith("-") or (pyargs and "/" not in relative):
                 relative = "./" + relative
             return relative + selector + node
     return arg
@@ -388,7 +391,8 @@ def _relative_path(arg: str, root: Path, cwd: Path, *, node_id: bool = False) ->
 
 def _canonical_args(args: Sequence[str], root: Path, cwd: Path, command: str) -> list[str]:
     pytest_args = command == "pytest"
-    positional_paths = pytest_args and "--pyargs" not in args
+    options_end = args.index("--") if "--" in args else len(args)
+    pyargs = pytest_args and "--pyargs" in args[:options_end]
     path_options = _PYTEST_PATH_OPTIONS if pytest_args else _COMMAND_PATH_OPTIONS[command]
     value_options = _PYTEST_VALUE_OPTIONS if pytest_args else _COMMAND_VALUE_OPTIONS.get(command, ())
     flags = _PYTEST_FLAGS if pytest_args else _COMMAND_FLAGS.get(command, ())
@@ -399,14 +403,14 @@ def _canonical_args(args: Sequence[str], root: Path, cwd: Path, command: str) ->
         if arg == "--":
             canonical.append(arg)
             canonical.extend(
-                _relative_path(value, root, cwd, node_id=True) if positional_paths else value
+                _relative_path(value, root, cwd, node_id=True, pyargs=pyargs) if pytest_args else value
                 for value in remaining
             )
             break
         if pytest_args and _PYTEST_VERBOSITY.fullmatch(arg):
             continue
         if not arg.startswith("-"):
-            canonical.append(_relative_path(arg, root, cwd, node_id=True) if positional_paths else arg)
+            canonical.append(_relative_path(arg, root, cwd, node_id=True, pyargs=pyargs) if pytest_args else arg)
             continue
         option, equals, value = arg.partition("=")
         if option in flags:

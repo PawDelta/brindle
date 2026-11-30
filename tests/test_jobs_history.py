@@ -271,6 +271,9 @@ def test_owned_history_keys_preserve_opaque_arguments(tmp_path):
     assert command_key("pytest", "--plugin-option", "./report") != command_key(
         "pytest", "--plugin-option", "report",
     )
+    assert command_key("pytest", "--pyargs", "pkg.tests::test_case[a/b]") != command_key(
+        "pytest", "--pyargs", "./pkg.tests::test_case[a/b]",
+    )
     assert command_key("pytest", "./-x", "report") != command_key("pytest", "-x", "report")
     assert command_key("cargo", "test", "--", "--manifest-path=./Cargo.toml") != command_key(
         "cargo", "test", "--", f"--manifest-path={tmp_path / 'Cargo.toml'}",
@@ -291,8 +294,10 @@ def test_owned_history_keys_preserve_opaque_arguments(tmp_path):
          ["cargo", "test", "--manifest-path={root}/Cargo.toml"]),
         (["npx", "vitest", "run", "--config", "./vitest.config.ts"],
          ["npx", "vitest", "run", "--config", "{root}/vitest.config.ts"]),
+        (["pytest", "--pyargs", "pkg.tests", "./tests/test_jobs_progress.py", "./test_root.py"],
+         ["pytest", "--pyargs", "pkg.tests", "{root}/tests/test_jobs_progress.py", "{root}/test_root.py"]),
     ],
-    ids=["pytest-built-in-flag", "cargo-manifest-path", "wrapped-vitest-config"],
+    ids=["pytest-built-in-flag", "cargo-manifest-path", "wrapped-vitest-config", "pytest-pyargs-paths"],
 )
 def test_owned_history_keys_share_equivalent_options(tmp_path, left, right):
     def command_key(argv):
