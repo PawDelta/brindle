@@ -24,6 +24,7 @@ import secrets as stdlib_secrets
 import shlex
 import shutil
 import sys
+import threading
 import time
 
 from brindle import autopilot, build_caches, guardrails, permissions, providers, rule_checks, secrets, spawn, workspaces
@@ -914,6 +915,8 @@ def launch_confined_job(
     started_at = time.time()
 
     def _persist_wrapper_identity(identity: dict) -> None:
+        # A startup recovery that settled this job first wins: the wrapper is
+        # then never released, so no job work starts behind a terminal row.
         with db.tx():
             current = db.get_job(job.id)
             if current is not None:
@@ -924,6 +927,10 @@ def launch_confined_job(
                     log_path=log_path, started_at=started_at, **identity,
                 )
 
+    # While this launch owns the outcome, a sweep must not settle the job as
+    # lost: a wrapper that dies during startup is this launch's refusal.
+    with _IN_FLIGHT_LOCK:
+        _LAUNCHING.add(job.id)
     try:
         info = spawn.start_job_wrapper(
             sandboxed_argv,
@@ -948,6 +955,9 @@ def launch_confined_job(
                     finished_at=time.time(),
                 )
         raise
+    finally:
+        with _IN_FLIGHT_LOCK:
+            _LAUNCHING.discard(job.id)
     launched = LaunchedProcess(
         wrapper_id=wrapper_id,
         wrapper_state_path=wrapper_state_path,
@@ -1017,12 +1027,26 @@ def wait_for_wrapper(launched: LaunchedProcess, max_wait: float = 10.0) -> Wrapp
 # === Task 6 region: One-step kill and recovery ===
 
 # Claim / wrapper evidence                  Action
-# None / verified live control              Commit claim, then deliver once
-# Open / no outcome, wrapper may be alive   Keep claim open
+# None / verified live control              Commit claim, then deliver it
+# Open, delivering here / no outcome        Leave the in-flight delivery alone
+# Open, not delivering / verified control   Deliver the same claim again
+# Open / no outcome, no control             Keep claim open
 # Open / matching group_killed record       Commit killed
 # Any / verified exit status                Commit succeeded or failed
+# Launching here / no outcome               Leave it to the launch
 # Any / wrapper proven gone, no outcome     Commit lost
 # Terminal                                  Return existing result
+#
+# A claim is never replaced, only cleared with the terminal row, so a
+# group_killed record always names the claim the row holds. The wrapper
+# signals its anchored group at most once whatever claim deliveries arrive,
+# so delivering one claim again (after a transport error or a daemon restart
+# between commit and delivery) cannot signal twice or misattribute the
+# outcome. tests/test_jobs_kill.py starts with the list of interleavings.
+
+_IN_FLIGHT_LOCK = threading.Lock()
+_LAUNCHING: set[str] = set()
+_DELIVERING: set[str] = set()
 
 @dataclass(frozen=True)
 class WrapperStatus:
@@ -1081,6 +1105,9 @@ def _wrapper_gone(job: Job) -> bool:
         os.kill(job.pid, 0)
     except ProcessLookupError:
         return True
+    except PermissionError:
+        # The wrapper runs as this user, so another user's process holds the PID.
+        return True
     except OSError:
         return False
     if job.wrapper_birth:
@@ -1128,7 +1155,11 @@ def reconcile_job_after_restart(
             return current or job
         state = probe_wrapper_status(current)
         lifecycle = _wrapper_outcome(current, state)
-        if lifecycle is None and (_wrapper_gone(current) or
+        # Startup recovery runs before this daemon launches anything, so any
+        # launch it overlaps belongs to an earlier daemon (see the release gate).
+        with _IN_FLIGHT_LOCK:
+            launching = not startup and current.id in _LAUNCHING
+        if lifecycle is None and not launching and (_wrapper_gone(current) or
                                   (startup and current.lifecycle == JobLifecycle.STARTING.value and not current.pid)):
             # The wrapper could publish between the first read and the death probe.
             state = probe_wrapper_status(current)
@@ -1163,6 +1194,51 @@ def reconcile_completed_wrappers(db: DB, *, now: float | None = None, startup: b
             for job in db.list_jobs(lifecycles=ACTIVE_LIFECYCLES)]
 
 
+def _claim_kill_delivery(
+    db: DB,
+    conn,
+    job: Job,
+    *,
+    requested_by: str,
+    caller_agent_id: str | None,
+    now: float,
+) -> tuple[Job, WrapperStatus | None, str | None]:
+    """Inside the write lock: recheck authority and identity, then pick the claim to deliver, if any."""
+    from brindle import jobs
+
+    current = db.get_job(job.id)
+    if current is None:
+        raise LookupError(job.id)
+    if not jobs.authorize_job_kill(db, current, caller_kind=requested_by, caller_agent_id=caller_agent_id):
+        raise PermissionError("Caller is not authorized to kill this job")
+    open_claim = current.kill_claim_id
+    with _IN_FLIGHT_LOCK:
+        if current.is_terminal or (open_claim is not None and open_claim in _DELIVERING):
+            return current, None, None
+    if _delivery_identity(job) != _delivery_identity(current):
+        raise RuntimeError("Job identity changed before kill could be claimed")
+    state = probe_wrapper_status(current)
+    if _wrapper_outcome(current, state) is not None:
+        return current, state, None
+    controllable = (
+        current.lifecycle == JobLifecycle.RUNNING.value and state.verified
+        and current.boot_id == spawn.boot_id() and state.running
+        and bool(state.control_socket) and bool(state.control_key)
+    )
+    if open_claim is not None:
+        # Its delivery failed, or died with an earlier daemon: deliver the
+        # same claim again, never a replacement.
+        return current, state, open_claim if controllable else None
+    if not controllable:
+        raise RuntimeError("Job has no verified wrapper control channel")
+    claim_id = stdlib_secrets.token_hex(16)
+    conn.execute(
+        "UPDATE jobs SET kill_requested_at=?, kill_requested_by=?, kill_claim_id=? WHERE id=?",
+        (now, caller_agent_id or requested_by, claim_id, current.id),
+    )
+    return current, state, claim_id
+
+
 def terminate_job_group(
     db: DB,
     job: Job,
@@ -1172,32 +1248,23 @@ def terminate_job_group(
     now: float | None = None,
 ) -> KillOutcome:
     """Perform one group-wide termination operation via the verified wrapper after rechecking live identity."""
-    from brindle import jobs
-
     now = time.time() if now is None else now
-    claim_id = None
-    with db.tx() as conn:
-        current = db.get_job(job.id)
-        if current is None:
-            raise LookupError(job.id)
-        if not jobs.authorize_job_kill(
-            db, current, caller_kind=requested_by, caller_agent_id=caller_agent_id,
-        ):
-            raise PermissionError("Caller is not authorized to kill this job")
-        if not current.is_terminal and current.kill_claim_id is None:
-            if _delivery_identity(job) != _delivery_identity(current):
-                raise RuntimeError("Job identity changed before kill could be claimed")
-            state = probe_wrapper_status(current)
-            if _wrapper_outcome(current, state) is None:
-                if (current.lifecycle != JobLifecycle.RUNNING.value or not state.verified
-                        or current.boot_id != spawn.boot_id() or not state.running
-                        or not state.control_socket or not state.control_key):
-                    raise RuntimeError("Job has no verified wrapper control channel")
-                claim_id = stdlib_secrets.token_hex(16)
-                conn.execute(
-                    "UPDATE jobs SET kill_requested_at=?, kill_requested_by=?, kill_claim_id=? WHERE id=?",
-                    (now, caller_agent_id or requested_by, claim_id, current.id),
-                )
+    registered: list[str] = []
+    try:
+        with db.tx() as conn:
+            current, state, claim_id = _claim_kill_delivery(
+                db, conn, job, requested_by=requested_by, caller_agent_id=caller_agent_id, now=now,
+            )
+            if claim_id is not None:
+                # Registered under the write lock, so a concurrent request in
+                # this daemon sees the delivery before it could start another.
+                with _IN_FLIGHT_LOCK:
+                    _DELIVERING.add(claim_id)
+                registered.append(claim_id)
+    except BaseException:
+        with _IN_FLIGHT_LOCK:
+            _DELIVERING.difference_update(registered)
+        raise
     if claim_id is not None:
         try:
             spawn.terminate_job_wrapper(
@@ -1207,6 +1274,9 @@ def terminate_job_group(
         except OSError:
             # A transport failure cannot say whether the wrapper acted.
             pass
+        finally:
+            with _IN_FLIGHT_LOCK:
+                _DELIVERING.discard(claim_id)
     result = reconcile_job_after_restart(db, current, now=now)
     return KillOutcome(
         result.id, result.lifecycle == JobLifecycle.KILLED.value, current.is_terminal,

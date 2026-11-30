@@ -1,3 +1,55 @@
+"""One-step job kill and restart recovery (docs/design/jobs.md Task 6).
+
+Interleavings of job exit (E), kill claim commit (C), wrapper signal and
+publish (D), sweep (S), daemon restart recovery (R) and launch (L), and what
+covers each. "Construction" names the mechanism that makes it impossible.
+
+ 1. C, D, reconcile: killed ......... test_claim_is_visible_to_concurrent_dispatch,
+                                      test_live_wrapper_signals_its_group_and_publishes_the_claim
+ 2. second kill while C's delivery is in flight here: no new claim, no send
+                                      ...... test_claim_is_visible_to_concurrent_dispatch
+ 3. kill on a terminal job: recorded outcome, no send ... same test, last call
+ 4. C, wrapper signaled, S before publish: claim stays open, then killed
+                                      ...... test_live_wrapper_signals_its_group_and_publishes_the_claim
+ 5. C, failed delivery, E: exit wins, claim cleared, no second send
+                                      ...... test_interrupted_delivery_then_normal_exit
+ 6. C, failed delivery or R before delivery, kill again: same claim delivered
+                                      ...... test_open_claim_is_delivered_again_after_restart[False]
+ 7. C, D, R before reconcile: R commits killed from the claim match
+                                      ...... test_open_claim_is_delivered_again_after_restart[True]
+ 8. E published, kill before any reconcile: exit committed, nothing claimed
+                                      ...... test_interrupted_delivery_then_normal_exit (second kill)
+ 9. E and D inside the wrapper: construction (both hold outcome_lock; whoever
+    clears "running" first wins, the other sees it cleared)
+10. D publishes, wrapper exits, S before the killer reconciles: construction
+    (C commits before any delivery, so S always sees the matching claim)
+11. wrapper dies between signal and publish, or with no outcome: lost
+                                      ...... test_wrapper_dead_with_no_outcome[no_process]
+12. wrapper PID reused by another user / by this user / host rebooted: lost
+                                      ...... test_wrapper_dead_with_no_outcome[other_user|reused_pid|rebooted]
+13. identity changes between resolution and C: refused, nothing claimed
+                                      ...... test_identity_change_before_claim_and_unidentified_linked_wait
+14. authority revoked between resolution and C ... test_authority_revoked_at_claim
+15. identity changes after C, before D: construction (delivery uses the record
+    read under the write lock; the wrapper checks its key and signals only its
+    own anchored group; the daemon checks the control peer's PID)
+16. kill while starting, after reboot, or with no control channel: refused,
+    nothing claimed .................. test_kill_needs_verified_live_control
+17. linked wait without job identity: no legacy PID fallback
+                                      ...... test_identity_change_before_claim_and_unidentified_linked_wait
+18. L released, R before the launcher records RUNNING: R resumes from the record
+                                      ...... test_recover_wrapper_published_before_launcher_persisted_group,
+                                             test_wrapper_survives_daemon_closing_pipe_after_release
+19. R settles a reservation an earlier daemon is still launching: the release
+    gate refuses, nothing runs ...... test_launch_owns_its_outcome_against_recovery[startup]
+20. L released, wrapper dies at startup, S runs: launch records refused, not lost
+                                      ...... test_launch_owns_its_outcome_against_recovery[sweep]
+21. R vs S, R vs kill: construction (recovery finishes before the server and
+    the sweep start) ................. test_daemon_startup_reconciles_jobs
+22. S vs kill vs S: construction (each decision is one BEGIN IMMEDIATE
+    transaction that rereads the row)
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -64,32 +116,136 @@ def test_claim_is_visible_to_concurrent_dispatch(db, running_job, monkeypatch):
 
     monkeypatch.setattr(spawn, "terminate_job_wrapper", deliver, raising=False)
     assert _kill_as_worker(db, job).lifecycle == "killed"
-    assert len(sends) == 1
     assert _kill_as_worker(db, job).lifecycle == "killed"
+    assert len(sends) == 1
 
 
 def test_interrupted_delivery_then_normal_exit(db, running_job, monkeypatch):
     job, publish = running_job
+    sends = []
 
     def deliver(**request):
+        sends.append(request)
         raise TimeoutError
 
     monkeypatch.setattr(spawn, "terminate_job_wrapper", deliver, raising=False)
     assert _kill_as_worker(db, job).lifecycle == "running"
     publish(running=False, exit_code=0)
-    assert jobs.recover_jobs_on_startup(db)[0].lifecycle == "succeeded"
+    settled = _kill_as_worker(db, job)
+    assert settled.lifecycle == "succeeded" and settled.kill_claim_id is None
+    assert len(sends) == 1
 
 
-def test_wrapper_dead_with_no_outcome(db, running_job, monkeypatch):
+@pytest.mark.parametrize("published_before_restart", [False, True])
+def test_open_claim_is_delivered_again_after_restart(db, running_job, monkeypatch, published_before_restart):
+    job, publish = running_job
+    claims = []
+
+    def deliver(**request):
+        claims.append(request["claim_id"])
+        if len(claims) == 1:
+            raise ConnectionRefusedError
+        publish(running=False, group_killed=True, claim_id=request["claim_id"], term_signal=9)
+
+    monkeypatch.setattr(spawn, "terminate_job_wrapper", deliver)
+    assert _kill_as_worker(db, job).lifecycle == "running"
+    claim = db.get_job(job.id).kill_claim_id
+    if published_before_restart:
+        publish(running=False, group_killed=True, claim_id=claim, term_signal=9)
+    recovered, = jobs.recover_jobs_on_startup(db)
+    assert recovered.lifecycle == ("killed" if published_before_restart else "running")
+    assert _kill_as_worker(db, job).lifecycle == "killed"
+    assert claims == [claim] * (1 if published_before_restart else 2)
+
+
+@pytest.mark.parametrize("gap", ["starting", "rebooted", "no_control"])
+def test_kill_needs_verified_live_control(db, running_job, monkeypatch, gap):
+    job, publish = running_job
+
+    def deliver(**request):
+        raise AssertionError("an unverified job was signaled")
+
+    monkeypatch.setattr(spawn, "terminate_job_wrapper", deliver)
+    if gap == "starting":
+        job = db.update_job(job.id, lifecycle="starting")
+    elif gap == "rebooted":
+        monkeypatch.setattr(spawn, "boot_id", lambda: "other-boot-id")
+    else:
+        publish(control_socket=None)
+    with pytest.raises(RuntimeError):
+        _kill_as_worker(db, job)
+    assert db.get_job(job.id).kill_claim_id is None
+
+
+@pytest.mark.parametrize("proof", ["no_process", "other_user", "reused_pid", "rebooted"])
+def test_wrapper_dead_with_no_outcome(db, running_job, monkeypatch, proof):
+    from brindle.daemon import process_probe
+
     job, _ = running_job
     monkeypatch.setattr(spawn, "terminate_job_wrapper", lambda **request: None, raising=False)
     _kill_as_worker(db, job)
 
     def gone(pid, sig):
+        raise ProcessLookupError if proof == "no_process" else PermissionError
+
+    if proof in ("no_process", "other_user"):
+        monkeypatch.setattr(os, "kill", gone)
+    elif proof == "reused_pid":
+        db.update_job(job.id, wrapper_birth="1:1")
+        monkeypatch.setattr(process_probe, "birth", lambda pid: "2:2")
+    else:
+        db.update_job(job.id, boot_id="old-boot-uuid")
+        monkeypatch.setattr(spawn, "boot_id", lambda: "new-boot-uuid")
+    assert jobs.recover_jobs_on_startup(db)[0].lifecycle == "lost"
+
+
+@pytest.mark.parametrize("settled_by", ["startup", "sweep"])
+def test_launch_owns_its_outcome_against_recovery(db, running_job, tmp_path, monkeypatch, settled_by):
+    job, _ = running_job
+    job = db.update_job(job.id, lifecycle="starting", pid=None, pgid=None, boot_id=None,
+                        process_created_at=None, wrapper_id=None, wrapper_state_path=None)
+    env = jobs_executor.JobEnvironment(
+        cwd=os.path.realpath(tmp_path), relative_cwd=".", executable=sys.executable, argv=("pytest",),
+        env={}, toolchain_group="python", policy_digest="env", redacted_display="pytest",
+    )
+    sandbox = jobs_executor.SandboxPolicy(
+        provider="claude", platform=sys.platform, worktree_root=os.path.realpath(tmp_path),
+    )
+    admission = jobs_executor.AdmissionResult(
+        allowed=True, policy_digest=jobs_executor._compute_admission_digest(env, sandbox),
+        environment=env, sandbox=sandbox,
+    )
+    allow = SimpleNamespace(decision="allow", reason="")
+    monkeypatch.setattr(jobs_executor, "build_job_environment", lambda *args, **kwargs: env)
+    monkeypatch.setattr(jobs_executor, "derive_sandbox_policy", lambda *args, **kwargs: sandbox)
+    monkeypatch.setattr(jobs_executor, "_evaluate_command_decisions",
+                        lambda *args, **kwargs: (allow, allow, [], None, ""))
+    monkeypatch.setattr(spawn, "sandbox_command", lambda argv, **kwargs: list(argv))
+    released = []
+
+    def gone(pid, sig):
         raise ProcessLookupError
 
-    monkeypatch.setattr(os, "kill", gone)
-    assert jobs.recover_jobs_on_startup(db)[0].lifecycle == "lost"
+    def start(argv, *, before_release, **kwargs):
+        if settled_by == "startup":
+            # A new daemon's recovery settles the reservation an old one is still launching.
+            jobs.recover_jobs_on_startup(db)
+        before_release({"pid": 4242, "boot_id": spawn.boot_id(), "process_created_at": 2.0,
+                        "wrapper_birth": None})
+        released.append(argv)
+        # The released wrapper dies during startup while a sweep runs.
+        monkeypatch.setattr(os, "kill", gone)
+        lifecycle._jobs_sweep(3)
+        raise RuntimeError("sandbox refused the job")
+
+    monkeypatch.setattr(spawn, "start_job_wrapper", start)
+    with pytest.raises(RuntimeError):
+        jobs_executor.launch_confined_job(db, job, admission, spool_dir=str(tmp_path / "spool"))
+    settled = db.get_job(job.id)
+    if settled_by == "startup":
+        assert released == [] and settled.lifecycle == "lost" and settled.pid is None
+    else:
+        assert settled.lifecycle == "refused" and settled.failure_reason == "sandbox refused the job"
 
 
 def test_authority_revoked_at_claim(db, running_job, monkeypatch):
