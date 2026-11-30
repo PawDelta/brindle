@@ -383,7 +383,30 @@ async def job_status_route(request: Request) -> JSONResponse:
 
 async def kill_job_route(request: Request) -> JSONResponse:
     """Handle ``POST /v1/jobs/{job_id}/kill``: authorize caller and perform one-step group termination."""
-    raise NotImplementedError("task 6: kill_job_route")
+    from brindle.daemon.auth import JOB_KILL_CALLER
+
+    caller = request.scope.get(JOB_KILL_CALLER)
+    if caller is None:
+        return JSONResponse({"error": {"code": "forbidden"}}, status_code=403)
+    role, agent_id = caller
+    job_id = request.path_params["job_id"]
+
+    def _run() -> jobs.Job:
+        db = DB()
+        try:
+            return jobs.kill_job(db, job_id, requested_by=role, caller_agent_id=agent_id)
+        finally:
+            db.conn.close()
+
+    try:
+        job = await asyncio.to_thread(_run)
+    except PermissionError as exc:
+        return JSONResponse({"error": {"code": "forbidden", "message": str(exc)}}, status_code=403)
+    except LookupError:
+        return JSONResponse({"error": {"code": "not_found"}}, status_code=404)
+    except RuntimeError as exc:
+        return JSONResponse({"error": {"code": "conflict", "message": str(exc)}}, status_code=409)
+    return JSONResponse(_serialize_job(job), status_code=200 if job.is_terminal else 202)
 
 
 ROUTES: list[Route] = [

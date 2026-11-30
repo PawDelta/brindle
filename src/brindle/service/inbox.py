@@ -18,6 +18,7 @@ import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
+from urllib.parse import quote
 
 from brindle import (agents, autopilot, bus, git, identity_lock, inbox_team, jobs, permission_routing, permissions,
                      prompt_answer, provider_switch, session_sync, sessions, tmux, view, worker_prompts)
@@ -480,6 +481,8 @@ def _job_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
             reason="Job needs attention",
             detail=f"{job.command_display} ({job.id}) is {', '.join(incident.reason_list)}.",
             request_id=incident.person_delivery_key,
+            action=InboxActionDTO(method="POST", path=f"/v1/jobs/{quote(job.id, safe='')}/kill")
+            if job.lifecycle == jobs.JobLifecycle.RUNNING.value and job.wrapper_id and not job.kill_claim_id else None,
             workspace_id=ws.id,
             agent_id=job.owner_agent_id if owner is not None and not view.past_worker(owner) else None,
             root_id=root_id,

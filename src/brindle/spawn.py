@@ -1085,18 +1085,29 @@ _JOB_TRAMPOLINE_SCRIPT = "\n".join([
 ])
 
 
-_JOB_WRAPPER_SCRIPT = """
-import contextlib, json, os, select, signal, subprocess, sys, tempfile, time
+_JOB_CONTROL_WAIT = 5.0
 
-def _write_state(path, state):
+_JOB_WRAPPER_SCRIPT = """
+import atexit, contextlib, hmac, json, os, secrets, select, signal, socket, subprocess, sys, tempfile, threading, time
+
+def _write_state(path, state, durable=False):
     folder = os.path.dirname(path)
     os.makedirs(folder, mode=0o700, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=".wrapper-", dir=folder)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(state, f)
+            if durable:
+                f.flush()
+                os.fsync(f.fileno())
         os.chmod(tmp, 0o600)
         os.replace(tmp, path)
+        if durable:
+            folder_fd = os.open(folder, os.O_RDONLY)
+            try:
+                os.fsync(folder_fd)
+            finally:
+                os.close(folder_fd)
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
@@ -1139,6 +1150,7 @@ probe_cmd = cfg.get("probe_argv") or []
 child_env = cfg["env"]
 trampoline_script = cfg["trampoline_script"]
 post_eof_hook = cfg.get("post_eof_hook") or ""
+control_wait = cfg["control_wait"]
 
 if probe_cmd:
     try:
@@ -1156,6 +1168,24 @@ if probe_cmd:
         detail = (probe.stderr or probe.stdout or f"sandbox launcher exited {probe.returncode}").strip()
         _fail_startup(detail)
 
+control_dir = tempfile.mkdtemp(prefix="bjw-", dir="/tmp")
+control_path = os.path.join(control_dir, "control")
+control_key = secrets.token_hex(32)
+control = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+
+@atexit.register
+def _close_control():
+    control.close()
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(control_path)
+    os.rmdir(control_dir)
+
+try:
+    control.bind(control_path)
+    control.listen()
+except OSError as exc:
+    _fail_startup(f"could not open the private job control socket: {exc.strerror}")
+
 received_sig = [None]
 child_ref = [None]
 
@@ -1172,6 +1202,42 @@ for _sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
 env_json = json.dumps(child_env)
 go_r, go_w = os.pipe()
 exec_r, exec_w = os.pipe()
+anchor_r, anchor_w = os.pipe()
+anchor_pid = os.fork()
+if anchor_pid == 0:
+    os.setpgid(0, 0)
+    for fd in (0, 1, 2, anchor_w, go_r, go_w, exec_r, exec_w):
+        os.close(fd)
+    os.read(anchor_r, 1)
+    os._exit(0)
+os.close(anchor_r)
+os.setpgid(anchor_pid, anchor_pid)
+pgid = anchor_pid
+anchor_watch = select.kqueue()
+anchor_watch.control([select.kevent(
+    anchor_pid, filter=select.KQ_FILTER_PROC,
+    flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+    fflags=select.KQ_NOTE_EXIT,
+)], 0)
+anchor_exited = False
+
+def _reap_anchor():
+    anchor_watch.close()
+    os.close(anchor_w)
+    with contextlib.suppress(ChildProcessError):
+        os.waitpid(anchor_pid, 0)
+
+def _signal_anchored_group(deadline=None):
+    # Observe anchor exit without reaping it, so the group ID stays reserved
+    # until after the outcome is published.
+    global anchor_exited
+    anchor_exited = anchor_exited or bool(anchor_watch.control([], 1, 0))
+    if anchor_exited or os.getpgid(anchor_pid) != pgid:
+        return False
+    if deadline is not None and not time.monotonic() < deadline:
+        return False
+    os.killpg(pgid, signal.SIGKILL)
+    return True
 if len(cmd) >= 4 and cmd[1] == "-p":
     launch_cmd = [
         *cmd[:3],
@@ -1198,6 +1264,7 @@ try:
         stderr=subprocess.STDOUT,
         close_fds=True,
         pass_fds=(go_r, exec_w),
+        process_group=pgid,
     )
 except OSError as exc:
     for _fd in (go_r, go_w, exec_r, exec_w):
@@ -1224,6 +1291,8 @@ if marker != b"\\x00":
         os.close(go_w)
     with contextlib.suppress(OSError):
         os.close(exec_r)
+    with contextlib.suppress(OSError):
+        _signal_anchored_group()
     _terminate_and_fail(child, "confined launch failed before ready gate")
 
 kq = None
@@ -1266,6 +1335,8 @@ if not released:
         if cancelled
         else "kqueue exec watcher registration failed before release"
     )
+    with contextlib.suppress(OSError):
+        _signal_anchored_group()
     _terminate_and_fail(child, "confined launch aborted before release", reason)
 
 rest_chunks = []
@@ -1302,14 +1373,15 @@ if rest or not exec_confirmed or received_sig[0] is not None:
             err_detail = str(json.loads(rest.decode("utf-8", "replace")).get("error") or "")
     if not err_detail and received_sig[0] is not None:
         err_detail = f"confined launch interrupted by signal {received_sig[0]}"
+    with contextlib.suppress(OSError):
+        _signal_anchored_group()
     _terminate_and_fail(child, "confined launch terminated before target exec", err_detail)
 
 pid = os.getpid()
-try:
-    pgid = os.getpgid(0)
-except OSError:
-    pgid = pid
-created_at = time.time()
+created_at = cfg["process_created_at"]
+
+outcome_lock = threading.Lock()
+output_ended = False
 
 os.makedirs(os.path.dirname(log_path), mode=0o700, exist_ok=True)
 log_fd = os.open(log_path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
@@ -1322,6 +1394,8 @@ state = {
     "child_pids": [child.pid],
     "process_created_at": created_at,
     "boot_id": boot_val,
+    "control_socket": control_path,
+    "control_key": control_key,
     "log_path": log_path,
     "log_inode": log_inode,
     "log_truncated": 0,
@@ -1331,6 +1405,43 @@ state = {
     "finished_at": None,
 }
 _write_state(state_path, state)
+
+def _deliver_kill(conn):
+    conn.settimeout(control_wait)
+    with conn.makefile("rb") as request:
+        payload = json.loads(request.readline(2048))
+    if not isinstance(payload, dict):
+        return
+    key = payload.get("key")
+    claim = payload.get("claim_id")
+    deadline = payload.get("deadline")
+    if (not isinstance(key, str) or not key.isascii() or not hmac.compare_digest(key, control_key)
+            or not isinstance(claim, str) or not claim
+            or not isinstance(deadline, (int, float))):
+        return
+    with outcome_lock:
+        if (not state["running"] or not time.monotonic() < deadline
+                or (output_ended and child.poll() is not None)):
+            return
+        # The wrapper owns the anchor, and only this lock permits it to be
+        # reaped. Its PID cannot be recycled between the check and signal.
+        if not _signal_anchored_group(deadline):
+            return
+        state.update(running=False, group_killed=True, claim_id=claim,
+                     term_signal=int(signal.SIGKILL), finished_at=time.time())
+        _write_state(state_path, state, durable=True)
+    conn.sendall(b"1")
+
+def _serve_control():
+    while True:
+        try:
+            conn, _ = control.accept()
+        except OSError:
+            return
+        with conn, contextlib.suppress(OSError, ValueError):
+            _deliver_kill(conn)
+
+threading.Thread(target=_serve_control, daemon=True).start()
 
 sys.stdout.write(json.dumps({
     "ok": True,
@@ -1350,6 +1461,8 @@ os.close(devnull)
 
 written = 0
 truncated = 0
+rc = None
+reason = None
 try:
     if child.stdout is not None:
         out_fd = child.stdout.fileno()
@@ -1364,35 +1477,32 @@ try:
                 written += len(piece)
                 if len(chunk) > room and not truncated:
                     truncated = 1
-                    state["log_truncated"] = 1
-                    _write_state(state_path, state)
             elif not truncated:
                 truncated = 1
-                state["log_truncated"] = 1
-                _write_state(state_path, state)
+            if truncated and not state["log_truncated"]:
+                with outcome_lock:
+                    state["log_truncated"] = 1
+                    _write_state(state_path, state)
+    with outcome_lock:
+        output_ended = True
     rc = child.wait()
-    if rc < 0:
-        state["exit_code"] = None
-        state["term_signal"] = int(-rc)
-    elif received_sig[0] is not None and rc == 128 + received_sig[0]:
-        state["exit_code"] = int(rc)
-        state["term_signal"] = int(received_sig[0])
-    else:
-        state["exit_code"] = int(rc)
-        state["term_signal"] = int(received_sig[0]) if received_sig[0] is not None and rc != 0 else None
 except Exception as exc:
     msg = f"brindle job wrapper launch error: {exc}\\n".encode("utf-8", "replace")
     if written < max_log_bytes:
         os.write(log_fd, msg[:max_log_bytes - written])
-    state["exit_code"] = 127
-    state["term_signal"] = None
-    state["reason"] = str(exc)
+    reason = str(exc)
 finally:
     with contextlib.suppress(OSError):
         os.close(log_fd)
-    state["running"] = False
-    state["finished_at"] = time.time()
-    _write_state(state_path, state)
+    with outcome_lock:
+        state["log_truncated"] = truncated
+        if state["running"] and rc is not None:
+            state.update(running=False, finished_at=time.time(), reason=reason,
+                         exit_code=rc if rc >= 0 else None,
+                         term_signal=-rc if rc < 0 else (received_sig[0] if rc else None))
+        if not state["running"]:
+            _write_state(state_path, state, durable=True)
+            _reap_anchor()
 """
 
 
@@ -1410,6 +1520,24 @@ def wait_job_wrapper(wrapper_id: str, max_wait: float = 10.0) -> bool:
     return done_event.wait(max_wait)
 
 
+def terminate_job_wrapper(*, control_socket: str, control_key: str, claim_id: str, pid: int) -> None:
+    """Deliver one authenticated request to the wrapper that owns the group."""
+    import json
+    import socket
+    from brindle.daemon.peer import peer_pid
+
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+        conn.settimeout(_JOB_CONTROL_WAIT)
+        deadline = time.monotonic() + _JOB_CONTROL_WAIT
+        conn.connect(control_socket)
+        if peer_pid(conn) != pid:
+            raise PermissionError("Wrapper control peer changed")
+        conn.sendall(json.dumps({
+            "key": control_key, "claim_id": claim_id, "deadline": deadline,
+        }).encode() + b"\n")
+        conn.recv(1)
+
+
 def start_job_wrapper(
     sandboxed_argv: Any,
     *,
@@ -1420,6 +1548,7 @@ def start_job_wrapper(
     env: Any,
     boot_id_val: str | None = None,
     max_log_bytes: int = 16 * 1024 * 1024,
+    before_release: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Launch the trusted job wrapper in a dedicated session via :func:`start` and wait for confirmed sandbox startup."""
     import json
@@ -1453,10 +1582,12 @@ def start_job_wrapper(
 
     payload = {
         "wrapper_id": wrapper_id,
+        "control_wait": _JOB_CONTROL_WAIT,
         "wrapper_state_path": wrapper_state_path,
         "log_path": log_path,
         "max_log_bytes": max_log_bytes,
         "boot_id": b_id,
+        "process_created_at": time.time(),
         "cwd": cwd,
         "argv": cmd_list,
         "probe_argv": probe_argv,
@@ -1466,6 +1597,16 @@ def start_job_wrapper(
     }
     try:
         assert proc.stdin is not None and proc.stdout is not None
+        from brindle.daemon import process_probe
+
+        wrapper_birth = process_probe.birth(proc.pid)
+        if before_release is not None:
+            before_release({
+                "pid": proc.pid,
+                "boot_id": b_id,
+                "process_created_at": payload["process_created_at"],
+                "wrapper_birth": wrapper_birth,
+            })
         proc.stdin.write(json.dumps(payload) + "\n")
         proc.stdin.flush()
         proc.stdin.close()
@@ -1487,4 +1628,5 @@ def start_job_wrapper(
             f"OS sandbox launcher failed to establish confinement ({detail}); "
             "run this command in the worker's native shell"
         )
+    info["wrapper_birth"] = wrapper_birth
     return info

@@ -184,6 +184,7 @@ class AgentDTO(_DTO):
     headless: bool | None = None
     subagents: list[NativeSubagentDTO] = []
     chat_queue: list[QueuedChatMessageDTO] = []
+    job_id: str | None = None
 
 
 class WorkspaceDTO(_DTO):

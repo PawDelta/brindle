@@ -1178,12 +1178,13 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
 
 def _jobs_sweep(now: float) -> None:
     """Check owned jobs and hand committed wakes to the normal inbox delivery."""
-    from brindle import agents, identity_lock, jobs, tmux, wake
+    from brindle import agents, identity_lock, jobs, jobs_executor, tmux, wake
     from brindle.db import DB
 
     try:
         db = DB()
         try:
+            jobs_executor.reconcile_completed_wrappers(db, now=now)
             for incident in jobs.monitor_active_jobs(db, now=now):
                 if (incident.is_resolved or incident.rung == jobs.IncidentRung.PERSON
                         or incident.rung_state != "delivered" or incident.recipient_id is None):
@@ -1203,6 +1204,37 @@ def _jobs_sweep(now: float) -> None:
             db.conn.close()
     except Exception:  # noqa: BLE001 - a sweep must never stop the watch
         log.debug("brindle: couldn't run the jobs sweep", exc_info=True)
+
+
+def _recover_jobs() -> None:
+    from brindle import jobs
+    from brindle.db import DB
+
+    try:
+        db = DB()
+        try:
+            jobs.recover_jobs_on_startup(db)
+        finally:
+            db.conn.close()
+    except Exception:
+        log.warning("brindle: couldn't reconcile jobs on startup", exc_info=True)
+
+
+async def _recover_after_start(
+    activity: Activity, recovery: Recovery, *, idle_exit: bool,
+) -> asyncio.Task | None:
+    await asyncio.to_thread(_recover_jobs)
+    if not idle_exit:
+        return None
+
+    async def resume() -> None:
+        try:
+            await asyncio.to_thread(resume_after_start, recovery)
+        finally:
+            activity.state.recovered_at = time.time()
+            activity.state.resuming = False
+
+    return asyncio.create_task(resume())
 
 
 def _cull_sweep() -> None:
@@ -1473,20 +1505,12 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
     upgrade.on_stale_launch = lambda: setattr(server, "should_exit", True)
 
     async def run() -> None:
-        async def resume() -> None:
-            try:
-                await asyncio.to_thread(resume_after_start, recovery)
-            finally:
-                activity.state.recovered_at = time.time()
-                activity.state.resuming = False
-
+        resumer = await _recover_after_start(activity, recovery, idle_exit=idle_exit)
         watcher = asyncio.create_task(_watch(server, activity, idle_exit, parent=parent))
         resizer = asyncio.create_task(asyncio.to_thread(_reset_window_sizes))
         sweeper = asyncio.create_task(asyncio.to_thread(_upgrade_sweep))
         hook = asyncio.create_task(asyncio.to_thread(_keep_codex_hook))   # an update may have changed it
         retheme = asyncio.create_task(asyncio.to_thread(_retheme_sessions))   # so may the theme
-        # The app's daemon brings back what the last one paused on its way out.
-        resumer = asyncio.create_task(resume()) if idle_exit else None
         live = start_live_docs(activity.state)
         try:
             await server.serve(sockets=socks)
@@ -1496,7 +1520,7 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
             sweeper.cancel()
             hook.cancel()
             retheme.cancel()
-            if resumer:
+            if resumer is not None:
                 resumer.cancel()
             await stop_live_docs(live)
 

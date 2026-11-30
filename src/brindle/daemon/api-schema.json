@@ -303,6 +303,18 @@
           "title": "Id",
           "type": "string"
         },
+        "job_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Job Id"
+        },
         "locked": {
           "anyOf": [
             {
@@ -15726,6 +15738,18 @@
             "id": {
               "title": "Id",
               "type": "string"
+            },
+            "job_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Job Id"
             },
             "locked": {
               "anyOf": [

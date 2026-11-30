@@ -106,6 +106,21 @@ def executable(pid: int) -> str | None:
         return None
 
 
+def birth(pid: int) -> str | None:
+    """Return the kernel's process birth stamp, without inspecting its command."""
+    if sys.platform != "darwin":
+        from brindle.procs import birth_of
+
+        return birth_of(pid)
+    # sys/proc_info.h: proc_bsdinfo ends in two uint64 start-time fields.
+    layout = struct.Struct("=120xQQ")
+    info = ctypes.create_string_buffer(layout.size)
+    if _libproc().proc_pidinfo(pid, 3, 0, info, len(info)) != len(info):
+        return None
+    seconds, micros = layout.unpack(info.raw)
+    return f"{seconds}:{micros}" if seconds else None
+
+
 def children(pid: int) -> list[int]:
     """The pids whose parent is ``pid``, without reading any of their details."""
     if sys.platform == "darwin":

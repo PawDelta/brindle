@@ -1,189 +1,230 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
-import signal
-import time
+import select
+import sys
+from types import SimpleNamespace
 
 import pytest
+from test_daemon_api import _read_request
 
-from brindle import jobs, jobs_executor
-from brindle.db import Agent, Workspace
+from brindle import jobs, jobs_executor, spawn
+from brindle.daemon import lifecycle, peer
+from brindle.daemon.app import build_app
+from brindle.db import Agent, DB, Workspace
 
 
-@pytest.mark.xfail(strict=True, reason="task 6")
-def test_one_step_kill_verifies_group_identity_and_stops_job_tree(db, tmp_path, monkeypatch):
-    now = time.time()
-    ws = Workspace("ws-kill", str(tmp_path), "work", "main", "main", "main", str(tmp_path), None, "", now)
+@pytest.fixture
+def running_job(db, tmp_path):
+    ws = Workspace("ws-kill", str(tmp_path), "work", "main", "main", "main", str(tmp_path), None, "", 1)
     db.add_workspace(ws)
-    worker = Agent("w-kill", ws.id, "developer", "claude", None, "assign", "processing", "%1", None, now)
-    other_worker = Agent("w-other", ws.id, "developer", "claude", None, "assign", "processing", "%2", None, now)
-    db.add_agent(worker)
-    db.add_agent(other_worker)
+    for agent_id in ("worker", "other"):
+        db.add_agent(Agent(agent_id, ws.id, "developer", "claude", None, "assign", "processing", "%1", None, 1))
+    record = tmp_path / "wrapper.json"
+    job = db.add_job(jobs.Job(
+        id="job", owner_agent_id="worker", workspace_id=ws.id, repo_root=str(tmp_path),
+        request_key="request", command_key="command", command_display="pytest", cwd=".",
+        created_at=1, lifecycle="running", wrapper_id="wrapper", wrapper_state_path=str(record),
+        pid=os.getpid(), pgid=54321, process_created_at=1, boot_id=spawn.boot_id(),
+    ))
 
-    # Track every process or process-group signal issued during kill and recovery.
-    signaled_groups: list[tuple[int, int]] = []
-    signaled_pids: list[tuple[int, int]] = []
-    alive_members: dict[int, set[int]] = {43210: {43210, 43211}, 54320: {54320, 54321}}
+    def publish(**outcome):
+        record.write_text(json.dumps({
+            "wrapper_id": job.wrapper_id, "pid": job.pid, "pgid": job.pgid,
+            "boot_id": job.boot_id, "process_created_at": job.process_created_at,
+            "control_socket": "/unused", "control_key": "test-key", "running": True, **outcome,
+        }))
 
-    def fake_killpg(pgid: int, sig: int) -> None:
-        signaled_groups.append((pgid, sig))
-        alive_members.get(pgid, set()).clear()
+    publish()
+    return job, publish
 
-    def fake_kill(pid: int, sig: int) -> None:
-        signaled_pids.append((pid, sig))
 
-    monkeypatch.setattr(os, "killpg", fake_killpg)
-    monkeypatch.setattr(os, "kill", fake_kill)
+def test_claim_is_visible_to_concurrent_dispatch_and_sweep(db, running_job, monkeypatch):
+    job, publish = running_job
+    sends = []
 
-    # 1. Verified job group with a child process: one authorized kill action stops the group.
-    wrapper_ok = tmp_path / "wrapper-ok.json"
-    wrapper_ok.write_text(
-        json.dumps({
-            "wrapper_id": "wrap-ok",
-            "pid": 43210,
-            "pgid": 43210,
-            "child_pids": [43211],
-            "process_created_at": now,
-            "boot_id": "boot-1",
-            "running": True,
-        }),
-        encoding="utf-8",
-    )
-    job_ok = jobs.add_job(
-        db,
-        jobs.Job(
-            id="job-kill-ok",
-            owner_agent_id=worker.id,
-            workspace_id=ws.id,
-            repo_root=str(tmp_path),
-            request_key="req-kill-ok",
-            command_key="job:v1:kill-ok",
-            command_display="pytest -q",
-            cwd=".",
-            created_at=now,
-            started_at=now,
-            lifecycle=jobs.JobLifecycle.RUNNING.value,
-            wrapper_id="wrap-ok",
-            wrapper_state_path=str(wrapper_ok),
-            pid=43210,
-            pgid=43210,
-            process_created_at=now,
-            boot_id="boot-1",
-        ),
-    )
+    def deliver(**request):
+        sends.append(request)
+        concurrent = DB(db.path)
+        try:
+            assert jobs.kill_job(concurrent, job.id).lifecycle == "running"
+        finally:
+            concurrent.conn.close()
+        lifecycle._jobs_sweep(2)
+        assert db.get_job(job.id).lifecycle == "running"
+        publish(running=False, group_killed=True, claim_id=request["claim_id"], term_signal=9)
 
-    # 2. Group identity starts valid and changes on disk between resolution and action: nobody may be signaled.
-    wrapper_mismatch = tmp_path / "wrapper-mismatch.json"
-    wrapper_mismatch.write_text(
-        json.dumps({
-            "wrapper_id": "wrap-mismatch",
-            "pid": 54320,
-            "pgid": 54320,
-            "process_created_at": now,
-            "boot_id": "boot-1",
-            "running": True,
-        }),
-        encoding="utf-8",
-    )
-    job_mismatch = jobs.add_job(
-        db,
-        jobs.Job(
-            id="job-kill-mismatch",
-            owner_agent_id=worker.id,
-            workspace_id=ws.id,
-            repo_root=str(tmp_path),
-            request_key="req-kill-mismatch",
-            command_key="job:v1:kill-mismatch",
-            command_display="pytest -q",
-            cwd=".",
-            created_at=now,
-            started_at=now,
-            lifecycle=jobs.JobLifecycle.RUNNING.value,
-            wrapper_id="wrap-mismatch",
-            wrapper_state_path=str(wrapper_mismatch),
-            pid=54320,
-            pgid=54320,
-            process_created_at=now,
-            boot_id="boot-1",
-        ),
-    )
+    monkeypatch.setattr(spawn, "terminate_job_wrapper", deliver, raising=False)
+    assert jobs.kill_job(db, job.id).lifecycle == "killed"
+    assert len(sends) == 1
+    assert jobs.kill_job(db, job.id).lifecycle == "killed"
 
-    real_db_get_job = db.get_job
-    mutated_on_resolve = False
 
-    def racing_get_job(job_id: str):
-        nonlocal mutated_on_resolve
-        resolved = real_db_get_job(job_id)
-        if job_id == job_mismatch.id and resolved is not None and not mutated_on_resolve:
-            mutated_on_resolve = True
-            wrapper_mismatch.write_text(
-                json.dumps({
-                    "wrapper_id": "wrap-mismatch",
-                    "pid": 54320,
-                    "pgid": 99999,
-                    "process_created_at": now + 10.0,
-                    "boot_id": "boot-1",
-                    "running": True,
-                }),
-                encoding="utf-8",
-            )
-        return resolved
+def test_interrupted_delivery_then_normal_exit(db, running_job, monkeypatch):
+    job, publish = running_job
 
-    monkeypatch.setattr(db, "get_job", racing_get_job)
+    def deliver(**request):
+        raise TimeoutError
 
-    # 3. Linked wait whose job lacks verified group identity must never fall through to legacy wait.pid inference.
-    job_unverified = jobs.add_job(
-        db,
-        jobs.Job(
-            id="job-kill-unverified",
-            owner_agent_id=worker.id,
-            workspace_id=ws.id,
-            repo_root=str(tmp_path),
-            request_key="req-kill-unverified",
-            command_key="job:v1:kill-unverified",
-            command_display="pytest -q",
-            cwd=".",
-            created_at=now,
-            started_at=now,
-            lifecycle=jobs.JobLifecycle.RUNNING.value,
-            wrapper_id=None,
-            pid=77777,
-            pgid=None,
-        ),
-    )
-    with db.tx() as c:
-        c.execute(
-            "INSERT OR REPLACE INTO agent_waits "
-            "(agent_id, kind, description, command, pid, since, last_progress_at, last_output_at, job_id) "
-            "VALUES (?, 'job', 'linked wait', 'pytest -q', 77777, ?, ?, ?, ?)",
-            (worker.id, now, now, now, job_unverified.id),
+    monkeypatch.setattr(spawn, "terminate_job_wrapper", deliver, raising=False)
+    assert jobs.kill_job(db, job.id).lifecycle == "running"
+    publish(running=False, exit_code=0)
+    assert jobs.recover_jobs_on_startup(db)[0].lifecycle == "succeeded"
+
+
+def test_wrapper_dead_with_no_outcome(db, running_job, monkeypatch):
+    job, _ = running_job
+    monkeypatch.setattr(spawn, "terminate_job_wrapper", lambda **request: None, raising=False)
+    jobs.kill_job(db, job.id)
+
+    def gone(pid, sig):
+        raise ProcessLookupError
+
+    monkeypatch.setattr(os, "kill", gone)
+    assert jobs.recover_jobs_on_startup(db)[0].lifecycle == "lost"
+
+
+def test_authority_revoked_at_claim(db, running_job, monkeypatch):
+    job, _ = running_job
+    get_job = db.get_job
+
+    def revoke_after_lookup(job_id):
+        row = get_job(job_id)
+        if not db.conn.in_transaction:
+            with db.tx() as conn:
+                conn.execute("UPDATE agents SET status='paused' WHERE id=?", (job.owner_agent_id,))
+        return row
+
+    monkeypatch.setattr(db, "get_job", revoke_after_lookup)
+    with pytest.raises(PermissionError):
+        jobs.kill_job(db, job.id, requested_by="owner", caller_agent_id=job.owner_agent_id)
+    assert get_job(job.id).kill_claim_id is None
+
+
+def test_kill_route_uses_verified_peer_or_person_token(db, running_job, monkeypatch):
+    job, publish = running_job
+    monkeypatch.setattr(peer, "caller_agents", lambda pid: {10: {"other"}, 11: {"worker"}}[pid])
+    app = build_app("person-token")
+
+    def deliver(**request):
+        publish(running=False, group_killed=True, claim_id=request["claim_id"], term_signal=9)
+
+    monkeypatch.setattr(spawn, "terminate_job_wrapper", deliver)
+    path = f"/v1/jobs/{job.id}/kill"
+
+    async def request():
+        assert (await _read_request(app, path, {}, method="POST"))[0] == 401
+        token = {"Authorization": "Bearer person-token"}
+        status, _ = await _read_request(app, path, token, peer_pid=10, method="POST",
+                                        payload={"caller_agent_id": "worker"})
+        assert status == 403
+        assert db.get_job(job.id).kill_claim_id is None
+        status, body = await _read_request(app, path, {}, peer_pid=11, method="POST")
+        assert status == 200 and body["lifecycle"] == "killed"
+        assert (await _read_request(app, path, token, method="POST"))[1]["lifecycle"] == "killed"
+
+    asyncio.run(request())
+
+
+@pytest.mark.parametrize("idle_exit", [False, True])
+def test_daemon_startup_reconciles_jobs(db, running_job, monkeypatch, idle_exit):
+    job, publish = running_job
+    publish(running=False, exit_code=0)
+    resumed = []
+    monkeypatch.setattr(lifecycle, "resume_after_start", lambda recovery: resumed.append(db.get_job(job.id).lifecycle))
+    app = SimpleNamespace(state=SimpleNamespace(resuming=idle_exit))
+
+    async def start():
+        task = await lifecycle._recover_after_start(lifecycle.Activity(app), lifecycle.Recovery(), idle_exit=idle_exit)
+        if task is not None:
+            await task
+
+    asyncio.run(start())
+    assert db.get_job(job.id).lifecycle == "succeeded"
+    assert resumed == (["succeeded"] if idle_exit else [])
+
+
+def test_completion_closes_incident_without_clearing_replacement_wait(db, running_job, monkeypatch):
+    job, publish = running_job
+    jobs.wait_for_job(db, job.owner_agent_id, job.id, now=1)
+    jobs.open_or_advance_incident(db, job, ("stale",), now=2)
+
+    def deliver(**request):
+        with db.tx() as conn:
+            conn.execute("DELETE FROM agent_waits WHERE agent_id=?", (job.owner_agent_id,))
+        assert db.set_declared_wait(job.owner_agent_id, note="replacement", now=3)
+        publish(running=False, group_killed=True, claim_id=request["claim_id"], term_signal=9)
+
+    monkeypatch.setattr(spawn, "terminate_job_wrapper", deliver)
+    assert jobs.kill_job(db, job.id, now=4).lifecycle == "killed"
+    assert db.get_agent_wait(job.owner_agent_id).kind == "declared"
+    assert db.get_job_incident(job.id).resolved_at == 4
+
+
+def test_recover_wrapper_published_before_launcher_persisted_group(db, running_job, tmp_path):
+    job, publish = running_job
+    log = tmp_path / "job.log"
+    log.touch()
+    db.update_job(job.id, lifecycle="starting", pgid=None, log_path=str(log))
+    publish(log_inode=log.stat().st_ino)
+
+    recovered, = jobs.recover_jobs_on_startup(db)
+    assert recovered.lifecycle == "running" and recovered.pgid == job.pgid
+
+
+def test_identity_change_before_claim_and_unidentified_linked_wait(db, running_job, monkeypatch):
+    job, publish = running_job
+    get_job = db.get_job
+
+    def replace_on_lookup(job_id):
+        row = get_job(job_id)
+        if not db.conn.in_transaction:
+            publish(pgid=123)
+        return row
+
+    monkeypatch.setattr(db, "get_job", replace_on_lookup)
+    jobs.wait_for_job(db, job.owner_agent_id, job.id, now=1)
+    with pytest.raises(RuntimeError):
+        jobs.kill_agent_wait(db, job.owner_agent_id)
+    assert get_job(job.id).kill_claim_id is None
+
+
+@pytest.mark.skipif(not hasattr(select, "KQ_NOTE_EXEC"), reason="wrapper uses macOS kqueue")
+def test_live_wrapper_signals_its_group_and_publishes_the_claim(tmp_path):
+    record = str(tmp_path / "state.json")
+    gate = tmp_path / "gate"
+    ready = tmp_path / "ready"
+    os.mkfifo(gate)
+    os.mkfifo(ready)
+    gate_fd = os.open(gate, os.O_RDWR | os.O_NONBLOCK)
+    ready_fd = os.open(ready, os.O_RDWR | os.O_NONBLOCK)
+    target = """
+import os, sys
+gate = os.open(sys.argv[1], os.O_RDONLY)
+if os.fork():
+    with open(sys.argv[2], "w") as ready:
+        ready.write("ready")
+os.read(gate, 1)
+"""
+    try:
+        info = spawn.start_job_wrapper(
+            [sys.executable, "-c", target, str(gate), str(ready)],
+            wrapper_id="live-kill", wrapper_state_path=record, log_path=str(tmp_path / "out"),
+            cwd=str(tmp_path), env={},
         )
-
-    # Unauthorized caller (unrelated worker) is refused.
-    assert not jobs.authorize_job_kill(db, job_ok, caller_kind="agent", caller_agent_id=other_worker.id)
-
-    # Identity change between resolution and action, and linked-wait kill with missing group identity,
-    # must refuse without signaling any PID or PGID.
-    with pytest.raises((PermissionError, ValueError, RuntimeError)):
-        jobs.kill_job(db, job_mismatch.id, requested_by="person", now=now + 2.0)
-    assert mutated_on_resolve is True
-    with pytest.raises((PermissionError, ValueError, RuntimeError)):
-        jobs.kill_agent_wait(db, worker.id, requested_by="person", now=now + 3.0)
-    with pytest.raises((PermissionError, ValueError, RuntimeError)):
-        jobs.kill_job(db, job_unverified.id, requested_by="person", now=now + 3.0)
-    assert signaled_groups == [] and signaled_pids == []
-    assert alive_members[54320] == {54320, 54321}
-
-    # Authorized kill on verified job_ok signals group 43210 once, stopping parent and child.
-    assert jobs.authorize_job_kill(db, job_ok, caller_kind="person")
-    killed = jobs.kill_job(db, job_ok.id, requested_by="person", now=now + 5.0)
-    assert killed.lifecycle == jobs.JobLifecycle.KILLED.value
-    assert alive_members[43210] == set()
-    assert len(signaled_groups) == 1 and signaled_groups[0][0] == 43210
-    assert signaled_groups[0][1] in (signal.SIGTERM, signal.SIGKILL)
-
-    # Repeating kill on a terminal job returns its terminal state without signaling again.
-    again = jobs.kill_job(db, job_ok.id, requested_by="person", now=now + 6.0)
-    assert again.lifecycle == jobs.JobLifecycle.KILLED.value
-    assert len(signaled_groups) == 1
+        assert select.select([ready_fd], [], [], 2)[0]
+        state = jobs_executor.read_wrapper_state(record)
+        spawn.terminate_job_wrapper(
+            control_socket=state.control_socket, control_key=state.control_key, claim_id="test-claim",
+            pid=info["pid"],
+        )
+        assert spawn.wait_job_wrapper("live-kill", max_wait=2)
+        state = jobs_executor.read_wrapper_state(record)
+        assert state.group_killed and state.claim_id == "test-claim"
+    finally:
+        os.write(gate_fd, b"xx")
+        spawn.wait_job_wrapper("live-kill", max_wait=2)
+        os.close(ready_fd)
+        os.close(gate_fd)

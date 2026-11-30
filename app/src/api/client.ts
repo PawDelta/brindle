@@ -2072,6 +2072,10 @@ export class DaemonClient {
     return this.get<InboxItemDTO[]>("/inbox", { repo });
   }
 
+  killJob(jobId: string) {
+    return this.postInbox<{ lifecycle: string }>(`/jobs/${encodeURIComponent(jobId)}/kill`, {});
+  }
+
   /* `id` is the item's agent_id (an org notice's notice_id for "read"). A long
      action (merge) answers with a job, whose end arrives on the bus. */
   inboxAction(id: string, action: InboxAction, body: Record<string, unknown> = {}) {
