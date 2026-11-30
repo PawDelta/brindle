@@ -538,8 +538,10 @@ def test_sweep_keeps_a_claim_the_wrapper_may_have_accepted(db, running_job, monk
     pytest.param("running_record_missing", marks=pytest.mark.variant(
         "an absent record only waits while starting; a running row without one is lost")),
     "record_not_utf8",
-    "record_is_fifo",
-    "record_is_directory",
+    pytest.param("record_is_fifo", marks=pytest.mark.variant(
+        "regression: opening a writerless FIFO without O_NONBLOCK stalls recovery in its transaction")),
+    pytest.param("record_is_directory", marks=pytest.mark.variant(
+        "regression: a directory record leaked its descriptor when fdopen refused it")),
 ])
 def test_recovery_settles_unverifiable_survivors(db, running_job, monkeypatch, gap):
     job, publish = running_job
