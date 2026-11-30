@@ -269,3 +269,39 @@ def test_exhausted_output_budget_preserves_due_health_checks(db, tmp_path):
     jobs.monitor_active_jobs(db, now=stalled.due_at + 30, max_bytes_per_tick=len("new progress\n"))
     assert jobs.get_open_job_incident(db, deferred.id) is None
     assert db.pending_count(boss.id) == 1
+
+
+def test_repeated_output_ahead_of_cursor_still_escalates_staleness(db, tmp_path):
+    now = 1_000.0
+    ws = Workspace("ws-repeat", str(tmp_path), "work", "main", "main", "main", str(tmp_path), None, "", now)
+    db.add_workspace(ws)
+    boss = Agent("boss-repeat", ws.id, "supervisor", "claude", None, "interactive",
+                 "idle", "", None, now, headless=True)
+    worker = Agent("worker-repeat", ws.id, "developer", "claude", boss.id, "assign",
+                   "idle", "", None, now, headless=True)
+    db.add_agent(boss)
+    db.add_agent(worker)
+    log = tmp_path / "repeat.log"
+    line = b"working\n"
+    log.write_bytes(line)
+    job = jobs.add_job(db, jobs.Job(
+        id="repeat", owner_agent_id=worker.id, workspace_id=ws.id, request_key="repeat",
+        command_key="job:v1:repeat", command_display="build", cwd=".", created_at=now, started_at=now,
+        log_path=str(log), progress_window_seconds=60.0, expected_duration_seconds=900.0,
+        lifecycle=jobs.JobLifecycle.RUNNING.value,
+    ))
+    jobs.monitor_active_jobs(db, now=now)
+
+    for elapsed in range(30, 241, 30):
+        with log.open("ab") as output:
+            output.write(line * 2)
+        jobs.monitor_active_jobs(db, now=now + elapsed, max_bytes_per_job=len(line))
+        assert db.get_job(job.id).log_cursor < log.stat().st_size
+        if elapsed < 120:
+            assert jobs.get_open_job_incident(db, job.id) is None
+
+    incident = jobs.get_open_job_incident(db, job.id)
+    assert incident is not None and incident.reason_list == ("stale",)
+    assert incident.owner_delivered_at == now + 120
+    assert incident.supervisor_delivered_at == now + 240
+    assert db.pending_count(worker.id) == db.pending_count(boss.id) == 1

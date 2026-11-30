@@ -430,28 +430,37 @@ def _observe_job_output(
 
     cursor, inode = job.log_cursor, job.log_inode
     truncated = bool(job.log_truncated)
-    observed = at_end = advanced = unread = False
+    observed = at_end = advanced = False
+    log_size = None
     chunk = b""
     if job.log_path and not state.get("history_recorded"):
-        chunk, observed_inode, at_end, incomplete = _read_job_log(job, max_bytes)
+        chunk, observed_inode, log_size, incomplete = _read_job_log(job, max_bytes)
         truncated |= incomplete
         if observed_inode is not None:
             inode = observed_inode
             cursor += len(chunk)
+            at_end = log_size is not None and cursor >= log_size
             observed = at_end or bool(chunk)
-            unread = not at_end
             advanced = parser.feed(chunk, now, final=job.is_terminal and at_end)
 
-    # A deadline remains observable with unread output. A stale-only claim
-    # needs the rest of the verified log, which may contain fresh progress.
-    window = float("inf") if defer_staleness and unread else job.progress_window_seconds
+    if advanced or at_end:
+        state.pop("stale_observation_end", None)
     health, reasons = parser.evaluate_health(
         now,
-        progress_window_seconds=window,
+        progress_window_seconds=job.progress_window_seconds,
         expected_duration_seconds=job.expected_duration_seconds,
     )
     if job.is_terminal:
         health, reasons = job.health, job.reasons
+    elif defer_staleness and "stale" in reasons and log_size is not None and cursor < log_size:
+        # Check the bytes present at the first stale observation. Continued
+        # appends cannot move that boundary, and the deadline still applies.
+        if cursor < state.setdefault("stale_observation_end", log_size):
+            health, reasons = parser.evaluate_health(
+                now,
+                progress_window_seconds=float("inf"),
+                expected_duration_seconds=job.expected_duration_seconds,
+            )
     gap = parser.max_progress_gap_seconds
     stored_gap = gap if observed else job.max_progress_gap_seconds
     if job.is_terminal and not state.get("history_recorded"):
@@ -482,8 +491,8 @@ def _write_job_output(conn, values: tuple[Any, ...]) -> bool:
     ).rowcount)
 
 
-def _read_job_log(job: Job, max_bytes: int) -> tuple[bytes, int | None, bool, bool]:
-    """Read a bounded append-only log and report EOF or a broken cursor."""
+def _read_job_log(job: Job, max_bytes: int) -> tuple[bytes, int | None, int | None, bool]:
+    """Read a bounded append-only log and report its size or a broken cursor."""
     import os
     import stat
 
@@ -495,13 +504,12 @@ def _read_job_log(job: Job, max_bytes: int) -> tuple[bytes, int | None, bool, bo
                 not stat.S_ISREG(info.st_mode) or info.st_size < job.log_cursor
                 or (job.log_inode is not None and info.st_ino != job.log_inode)
             ):
-                return b"", None, False, True
+                return b"", None, None, True
             log.seek(job.log_cursor)
             chunk = log.read(max(0, max_bytes))
-            at_end = job.log_cursor + len(chunk) >= info.st_size
-            return chunk, info.st_ino, at_end, False
+            return chunk, info.st_ino, info.st_size, False
     except OSError:
-        return b"", None, False, False
+        return b"", None, None, False
 
 
 def record_job_completion_history(
