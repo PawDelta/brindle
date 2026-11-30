@@ -820,3 +820,376 @@ def action(argv: list[str], *, cwd: Any = None, env: dict[str, str] | None = Non
                               capture_output=True, timeout=timeout, start_new_session=no_terminal)
     finally:
         _release()
+
+
+# -- job sandboxing and trusted wrapper ---------------------------------------
+
+
+def boot_id() -> str:
+    """Return the current OS boot identifier for process identity verification."""
+    global _libc
+    if sys.platform == "darwin":
+        try:
+            if _libc is None:
+                _libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+            buf = ctypes.create_string_buffer(64)
+            size = ctypes.c_size_t(ctypes.sizeof(buf))
+            if _libc.sysctlbyname(
+                b"kern.bootsessionuuid",
+                buf,
+                ctypes.byref(size),
+                None,
+                ctypes.c_size_t(0),
+            ) == 0:
+                val = buf.value.decode("ascii", "replace").strip()
+                if val:
+                    return val
+        except (OSError, AttributeError):
+            pass
+        return "darwin-boot"
+    if sys.platform.startswith("linux"):
+        try:
+            with open("/proc/sys/kernel/random/boot_id", encoding="utf-8") as f:
+                val = f.read().strip()
+                if val:
+                    return val
+        except OSError:
+            pass
+        return "linux-boot"
+    return "local-boot"
+
+
+def _path_aliases(path: str) -> list[str]:
+    full = os.path.normpath(os.path.expanduser(str(path)))
+    real = os.path.realpath(full)
+    return [full] if real == full else [full, real]
+
+
+def _seatbelt_quote(path: str) -> str:
+    escaped = path.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def _seatbelt_subpaths(paths: Any) -> str:
+    seen: dict[str, None] = {}
+    for p in paths:
+        if not p:
+            continue
+        for alias in _path_aliases(str(p)):
+            seen.setdefault(alias, None)
+    return "".join(f"(subpath {_seatbelt_quote(a)})" for a in seen)
+
+
+def _seatbelt_literals(paths: Any) -> str:
+    seen: dict[str, None] = {}
+    for p in paths:
+        if not p:
+            continue
+        for alias in _path_aliases(str(p)):
+            seen.setdefault(alias, None)
+    return "".join(f"(literal {_seatbelt_quote(a)})" for a in seen)
+
+
+def seatbelt_profile(
+    *,
+    worktree_root: str,
+    write_roots: Any = (),
+    cache_roots: Any = (),
+    read_denies: Any = (),
+    read_roots: Any | None = None,
+    write_denies: Any = (),
+    allow_network: bool = False,
+) -> str:
+    """Build a macOS Seatbelt profile enforcing write, read, and network confinement."""
+    parts = ["(version 1)(allow default)"]
+    if not allow_network:
+        parts.append("(deny network*)")
+    parts.append("(deny file-write*)")
+    dev_nodes = ("/dev/null", "/dev/zero", "/dev/random", "/dev/urandom", "/dev/dtracehelper", "/dev/tty")
+    parts.append(f"(allow file-write* {_seatbelt_literals(dev_nodes)})")
+    writable = _seatbelt_subpaths([*cache_roots, *write_roots])
+    if writable:
+        parts.append(f"(allow file-write* {writable})")
+    protected_writes = _seatbelt_subpaths([*read_denies, *write_denies])
+    if protected_writes:
+        parts.append(f"(deny file-write* {protected_writes})")
+    denied_reads = _seatbelt_subpaths(read_denies)
+    if denied_reads:
+        parts.append(f"(deny file-read* {denied_reads})")
+    if read_roots:
+        allowed_reads = _seatbelt_subpaths(read_roots)
+        if allowed_reads:
+            parts.append(f"(allow file-read* {allowed_reads})")
+    return "".join(parts)
+
+
+def sandbox_command(
+    argv: Any,
+    *,
+    platform: str,
+    worktree_root: str,
+    write_roots: Any = (),
+    cache_roots: Any = (),
+    read_denies: Any = (),
+    read_roots: Any | None = None,
+    write_denies: Any = (),
+    allow_network: bool = False,
+) -> list[str]:
+    """Wrap ``argv`` in the platform's OS sandbox launcher (Seatbelt on macOS, bubblewrap on Linux)."""
+    cmd_list = [str(a) for a in argv]
+    if platform == "darwin":
+        if not os.path.isfile("/usr/bin/sandbox-exec"):
+            raise RuntimeError("macOS Seatbelt (/usr/bin/sandbox-exec) is not installed")
+        prof = seatbelt_profile(
+            worktree_root=worktree_root,
+            write_roots=write_roots,
+            cache_roots=cache_roots,
+            read_denies=read_denies,
+            read_roots=read_roots,
+            write_denies=write_denies,
+            allow_network=allow_network,
+        )
+        return ["/usr/bin/sandbox-exec", "-p", prof, *cmd_list]
+    if platform.startswith("linux"):
+        bwrap = shutil.which("bwrap")
+        if not bwrap:
+            raise RuntimeError("Linux bubblewrap (bwrap) is not installed")
+        bwrap_cmd = [bwrap, "--unshare-user", "--die-with-parent"]
+        if not allow_network:
+            bwrap_cmd.append("--unshare-net")
+        bwrap_cmd.extend(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"])
+        for w_path in (*cache_roots, *write_roots):
+            for alias in _path_aliases(str(w_path)):
+                if os.path.exists(alias):
+                    bwrap_cmd.extend(["--bind", alias, alias])
+        for d_path in (*read_denies, *write_denies):
+            for alias in _path_aliases(str(d_path)):
+                if os.path.isdir(alias):
+                    bwrap_cmd.extend(["--tmpfs", alias])
+                elif os.path.isfile(alias):
+                    bwrap_cmd.extend(["--ro-bind", "/dev/null", alias])
+        bwrap_cmd.extend(["--", *cmd_list])
+        return bwrap_cmd
+    raise RuntimeError(f"Platform {platform!r} has no supported OS sandbox")
+
+
+_JOB_WRAPPER_SCRIPT = """
+import contextlib, json, os, signal, subprocess, sys, tempfile, time
+
+def _write_state(path, state):
+    folder = os.path.dirname(path)
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".wrapper-", dir=folder)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(state, f)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+cfg = json.loads(sys.stdin.readline())
+wrapper_id = cfg["wrapper_id"]
+state_path = cfg["wrapper_state_path"]
+log_path = cfg["log_path"]
+max_log_bytes = int(cfg.get("max_log_bytes", 16777216))
+boot_val = cfg["boot_id"]
+cwd = cfg["cwd"]
+cmd = cfg["argv"]
+child_env = cfg["env"]
+
+pid = os.getpid()
+try:
+    pgid = os.getpgid(0)
+except OSError:
+    pgid = pid
+created_at = time.time()
+
+os.makedirs(os.path.dirname(log_path), mode=0o700, exist_ok=True)
+log_fd = os.open(log_path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+log_inode = os.fstat(log_fd).st_ino
+
+state = {
+    "wrapper_id": wrapper_id,
+    "pid": pid,
+    "pgid": pgid,
+    "child_pids": [],
+    "process_created_at": created_at,
+    "boot_id": boot_val,
+    "log_path": log_path,
+    "log_inode": log_inode,
+    "log_truncated": 0,
+    "running": True,
+    "exit_code": None,
+    "term_signal": None,
+    "finished_at": None,
+}
+_write_state(state_path, state)
+
+sys.stdout.write(json.dumps({
+    "ok": True,
+    "pid": pid,
+    "pgid": pgid,
+    "process_created_at": created_at,
+    "boot_id": boot_val,
+    "log_inode": log_inode,
+}) + "\\n")
+sys.stdout.flush()
+
+devnull = os.open(os.devnull, os.O_RDWR)
+os.dup2(devnull, 0)
+os.dup2(devnull, 1)
+os.close(devnull)
+
+received_sig = [None]
+child_ref = [None]
+
+def _on_sig(signum, _frame):
+    received_sig[0] = signum
+    c = child_ref[0]
+    if c is not None and c.poll() is None:
+        with contextlib.suppress(OSError):
+            c.send_signal(signum)
+
+for _sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    signal.signal(_sig, _on_sig)
+
+written = 0
+truncated = 0
+try:
+    child = subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        env=child_env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        close_fds=True,
+    )
+    child_ref[0] = child
+    state["child_pids"] = [child.pid]
+    _write_state(state_path, state)
+    if child.stdout is not None:
+        while True:
+            chunk = child.stdout.read(4096)
+            if not chunk:
+                break
+            if written < max_log_bytes:
+                room = max_log_bytes - written
+                piece = chunk[:room]
+                os.write(log_fd, piece)
+                written += len(piece)
+                if len(chunk) > room and not truncated:
+                    truncated = 1
+                    state["log_truncated"] = 1
+                    _write_state(state_path, state)
+            elif not truncated:
+                truncated = 1
+                state["log_truncated"] = 1
+                _write_state(state_path, state)
+    rc = child.wait()
+    if rc < 0:
+        state["exit_code"] = None
+        state["term_signal"] = int(-rc)
+    elif received_sig[0] is not None and rc == 128 + received_sig[0]:
+        state["exit_code"] = int(rc)
+        state["term_signal"] = int(received_sig[0])
+    else:
+        state["exit_code"] = int(rc)
+        state["term_signal"] = int(received_sig[0]) if received_sig[0] is not None and rc != 0 else None
+except Exception as exc:
+    msg = f"brindle job wrapper launch error: {exc}\\n".encode("utf-8", "replace")
+    if written < max_log_bytes:
+        os.write(log_fd, msg[:max_log_bytes - written])
+    state["exit_code"] = 127
+    state["term_signal"] = None
+    state["reason"] = str(exc)
+finally:
+    with contextlib.suppress(OSError):
+        os.close(log_fd)
+    state["running"] = False
+    state["finished_at"] = time.time()
+    _write_state(state_path, state)
+"""
+
+
+_WRAPPER_WAITERS: dict[str, tuple[subprocess.Popen, threading.Event]] = {}
+_WRAPPER_WAITERS_LOCK = threading.Lock()
+
+
+def wait_job_wrapper(wrapper_id: str, max_wait: float = 10.0) -> bool:
+    """Wait for a launched job wrapper process to complete via its completion event."""
+    with _WRAPPER_WAITERS_LOCK:
+        entry = _WRAPPER_WAITERS.get(wrapper_id)
+    if entry is None:
+        return False
+    _, done_event = entry
+    return done_event.wait(max_wait)
+
+
+def start_job_wrapper(
+    sandboxed_argv: Any,
+    *,
+    wrapper_id: str,
+    wrapper_state_path: str,
+    log_path: str,
+    cwd: str,
+    env: Any,
+    boot_id_val: str | None = None,
+    max_log_bytes: int = 16 * 1024 * 1024,
+) -> dict[str, Any]:
+    """Launch the trusted job wrapper in a dedicated session via :func:`start` and wait for identity publication."""
+    import json
+
+    b_id = boot_id_val or boot_id()
+    proc = start(
+        [sys.executable, "-P", "-c", _JOB_WRAPPER_SCRIPT],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+        text=True,
+    )
+    done_event = threading.Event()
+    with _WRAPPER_WAITERS_LOCK:
+        _WRAPPER_WAITERS[wrapper_id] = (proc, done_event)
+
+    def _watch_exit() -> None:
+        try:
+            proc.wait()
+        finally:
+            done_event.set()
+
+    watcher = threading.Thread(target=_watch_exit, name=f"job-wrapper-wait-{wrapper_id}", daemon=True)
+    watcher.start()
+
+    payload = {
+        "wrapper_id": wrapper_id,
+        "wrapper_state_path": wrapper_state_path,
+        "log_path": log_path,
+        "max_log_bytes": max_log_bytes,
+        "boot_id": b_id,
+        "cwd": cwd,
+        "argv": [str(a) for a in sandboxed_argv],
+        "env": {str(k): str(v) for k, v in dict(env).items()},
+    }
+    try:
+        assert proc.stdin is not None and proc.stdout is not None
+        proc.stdin.write(json.dumps(payload) + "\n")
+        proc.stdin.flush()
+        proc.stdin.close()
+        line = proc.stdout.readline()
+        proc.stdout.close()
+    except Exception:
+        _signal_group(proc.pid, signal.SIGKILL)
+        raise
+    if not line:
+        _signal_group(proc.pid, signal.SIGKILL)
+        raise RuntimeError("job wrapper exited before publishing group identity")
+    info = json.loads(line)
+    if not isinstance(info, dict) or not info.get("ok"):
+        _signal_group(proc.pid, signal.SIGKILL)
+        raise RuntimeError(f"job wrapper failed to initialize: {info!r}")
+    return info

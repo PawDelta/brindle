@@ -2892,6 +2892,82 @@ def credential_paths() -> list[str]:
     return [*stores, *_brindle_secret_paths()]
 
 
+DISALLOWED_JOB_WRAPPERS = frozenset({
+    "sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh", "fish",
+    "eval", "sudo", "doas", "su", "sandbox-exec", "bwrap", "nohup", "tmux",
+})
+DISALLOWED_JOB_FLAGS = frozenset({
+    "--dangerously-skip-permissions",
+    "--dangerously-bypass-approvals-and-sandbox",
+    "--dangerously-bypass-hook-trust",
+    "--no-sandbox",
+    "BypassSandbox",
+})
+
+
+def validate_job_argv(argv: list[str] | tuple[str, ...]) -> str | None:
+    """Return a refusal reason when ``argv`` uses a shell wrapper, escalation flag, or invalid token."""
+    if isinstance(argv, (str, bytes)) or not argv:
+        return "argv must be a non-empty list of strings (shell command strings are disallowed in v1)"
+    for token in argv:
+        if not isinstance(token, str) or "\x00" in token:
+            return "argv elements must be valid non-null strings"
+        if token in DISALLOWED_JOB_FLAGS or any(token.startswith(f + "=") for f in DISALLOWED_JOB_FLAGS):
+            return f"escalation flag {token!r} is disallowed in run_job; run in the worker's native shell"
+    prog = os.path.basename(argv[0].strip())
+    if not prog:
+        return "executable name must not be empty"
+    if prog in DISALLOWED_JOB_WRAPPERS:
+        return f"shell or privilege wrapper {prog!r} is disallowed in run_job v1; run in the worker's native shell"
+    if prog == "env" and any(a in ("-S", "--split-string") for a in argv[1:]):
+        return "env -S split strings are disallowed in run_job v1; run in the worker's native shell"
+    return None
+
+
+def job_read_deny_paths(
+    repo_root: str | None = None,
+    worktree_root: str | None = None,
+    profile=None,
+) -> tuple[str, ...]:
+    """Expanded and canonical paths that a sandboxed job must be denied reading."""
+    raw_paths = list(credential_paths())
+    for env_key in (
+        "GH_CONFIG_DIR",
+        "AWS_SHARED_CREDENTIALS_FILE",
+        "AWS_CONFIG_FILE",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "CLOUDSDK_CONFIG",
+        "GNUPGHOME",
+        "DOCKER_CONFIG",
+        "NPM_CONFIG_USERCONFIG",
+        "KUBECONFIG",
+    ):
+        if val := os.environ.get(env_key):
+            raw_paths.append(val)
+    if xdg := os.environ.get("XDG_CONFIG_HOME"):
+        raw_paths.extend([os.path.join(xdg, "gh"), os.path.join(xdg, "gcloud")])
+    if worktree_root:
+        raw_paths.append(os.path.join(worktree_root, ".env"))
+    if repo_root:
+        raw_paths.append(os.path.join(repo_root, ".env"))
+    rules = [*all_rules(repo_root), *(profile_rules(profile) if profile is not None else [])]
+    for rule in rules:
+        if rule.kind == "read" and rule.decision == "deny" and rule.match_type in ("exact", "prefix"):
+            m = os.path.expanduser(rule.match.strip())
+            if m and not any(c in m for c in "*?["):
+                if not os.path.isabs(m) and worktree_root:
+                    m = os.path.join(worktree_root, m)
+                if os.path.isabs(m):
+                    raw_paths.append(m)
+    seen: dict[str, None] = {}
+    for p in raw_paths:
+        full = os.path.normpath(os.path.expanduser(str(p)))
+        real = os.path.realpath(full)
+        seen.setdefault(full, None)
+        seen.setdefault(real, None)
+    return tuple(seen)
+
+
 def _credential_store(rel: str) -> bool:
     """Whether ``rel``, a path relative to a home, is a credential store, is
     under one, or holds one (~/.docker); a pattern (.s*h, .aws/cred*) counts

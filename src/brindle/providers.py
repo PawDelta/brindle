@@ -372,6 +372,82 @@ def _venv_path_env(ctx: LaunchContext) -> dict[str, str]:
     return {"PATH": os.pathsep.join(p for p in (venv_bin, base) if p)}
 
 
+def worktree_venv_bin(worktree_path: str | None) -> str | None:
+    """Return ``<worktree_path>/.venv/bin`` when it exists and stays inside the worktree."""
+    if not worktree_path:
+        return None
+    root = os.path.abspath(worktree_path)
+    real_root = os.path.realpath(worktree_path)
+    venv_bin = os.path.join(root, ".venv", "bin")
+    if not os.path.isdir(venv_bin):
+        return None
+    real_venv_bin = os.path.realpath(venv_bin)
+    if real_venv_bin != real_root and not real_venv_bin.startswith(real_root + os.sep):
+        return None
+    return venv_bin
+
+
+def job_writable_cache_roots(worktree_path: str | None, repo_root: str | None = None) -> tuple[str, ...]:
+    """Shared build cache roots outside the worktree permitted for a sandboxed job."""
+    from brindle import build_caches, git
+    from brindle.config import load_repo_config
+
+    root = repo_root
+    if not root and worktree_path:
+        try:
+            root = git.main_repo_root(worktree_path)
+        except (git.GitError, ValueError, OSError):
+            root = worktree_path
+    if not root:
+        return ()
+    try:
+        dirs = build_caches.writable_dirs(root, load_repo_config(root))
+    except (ValueError, OSError):
+        dirs = [build_caches.uv_cache_dir()]
+    real_wt = os.path.realpath(worktree_path) if worktree_path else ""
+    out: list[str] = []
+    for entry in dirs:
+        if not entry:
+            continue
+        real_entry = os.path.realpath(entry)
+        if real_wt and (
+            real_entry == real_wt
+            or real_wt.startswith(real_entry + os.sep)
+            or real_entry.startswith(real_wt + os.sep)
+        ):
+            continue
+        if real_entry not in out:
+            out.append(real_entry)
+    return tuple(out)
+
+
+SUPPORTED_JOB_PROVIDERS = ("claude", "codex", "antigravity", "opencode", "native")
+
+
+def job_provider_sandbox_enforceable(provider: str, worktree_path: str | None) -> tuple[bool, str | None]:
+    """Verify whether ``provider``'s effective settings in ``worktree_path`` can be translated to a job sandbox."""
+    if provider not in SUPPORTED_JOB_PROVIDERS:
+        return False, (
+            f"provider {provider!r} is not supported for daemon-spawned jobs; "
+            "run this command in the worker's native shell"
+        )
+    if provider == "claude":
+        for path in managed_settings_paths():
+            try:
+                data = _read_json(path)
+            except (OSError, ValueError):
+                continue
+            sandbox = data.get("sandbox") if isinstance(data, dict) else None
+            if isinstance(sandbox, dict) and (
+                sandbox.get("enabled") is False or sandbox.get("allowUnsandboxedCommands") is True
+            ):
+                return False, (
+                    f"managed Claude setting in {path} weakens sandbox enforcement; "
+                    "run this command in the worker's native shell"
+                )
+    return True, None
+
+
 class Provider:
     name = "base"
     accepts_files = False
