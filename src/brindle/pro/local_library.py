@@ -84,6 +84,12 @@ def _account_dir_name(ent) -> str:
     return hashlib.sha256(f"{ent.org_id}\0{ent.sub}".encode()).hexdigest()[:32]
 
 
+def account_key() -> str | None:
+    """The current local library's identity, without contacting the server."""
+    ent = entitlement()
+    return _account_dir_name(ent) if ent is not None else None
+
+
 def _dir(store=None, create: bool = True, ent=...) -> Path | None:
     """This account's folder (``ent``: whose, the signed-in one by default)."""
     ent = entitlement(store) if ent is ... else ent

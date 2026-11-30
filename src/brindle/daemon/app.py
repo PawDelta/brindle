@@ -144,5 +144,6 @@ def build_app(token: str, port: int | None = None, poller=None) -> ASGIApp:
     app.state.poller = poller
     app.state.heavy_read_lane = routes_read.HeavyReadLane()
     app.state.snapshot_view = routes_read.SnapshotView()
+    app.state.kept_folders = routes_read.KeptFolders()
     app.state.org_members = OrgMembersCache()
     return Guard(Deadlines(app), token, port)

@@ -77,6 +77,19 @@ def test_another_account_never_lists_or_uploads_the_plans(remote):
     assert [r["doc_id"] for r in local_library.records()] == [mine]
 
 
+def test_kept_doc_with_server_copy_opens_without_library(remote):
+    record = local_library.add([{"name": "plan.md", "md": "# Kept"}], {}, identity="a" * 40)
+    doc_id = record["doc_id"]
+    server_id = local_library.server_copy(doc_id)
+    path = f"GET /analysis-docs/{server_id}"
+    remote.routes[path] = [(503, {"error": "unavailable"})]
+
+    status, doc = _get(f"/v1/analysis-docs/{doc_id}", AUTH)
+
+    assert status == 200 and doc["files"] == record["files"]
+    assert path not in remote.paths()
+
+
 @pytest.mark.parametrize("fails", ["delete", pytest.param("write", marks=pytest.mark.variant(
     "a server copy is deleted only once its local write has succeeded"))])
 def test_move_to_local_keeps_every_plan(fails, remote, monkeypatch):

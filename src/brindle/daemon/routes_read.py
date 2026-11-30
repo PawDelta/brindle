@@ -1378,6 +1378,51 @@ def analysis_doc_results(db: DB, request: Request) -> Any:
     return analysis_brief.results(db, _repo(request), days)
 
 
+class KeptFolders:
+    """Refresh the placement of opened local docs on the daemon's watch loop."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._pending: dict[tuple[str, str, str, str | None], dict | None] = {}
+
+    def queue(self, account: str, doc: str, server: str, repo: str | None, folder: dict | None) -> None:
+        with self._lock:
+            self._pending.setdefault((account, doc, server, repo), folder)
+
+    def pending(self) -> bool:
+        with self._lock:
+            return bool(self._pending)
+
+    def refresh(self) -> None:
+        from urllib.parse import quote
+
+        from brindle.pro import credentials, local_library
+
+        with self._lock:
+            batch = list(self._pending.items())
+        for key, old_folder in batch:
+            account, doc, server, repo = key
+            try:
+                with credentials.reading():
+                    if local_library.account_key() != account:
+                        continue
+                    remote = docs_api("GET", f"/analysis-docs/{quote(server, safe='')}", repo=repo)
+                if local_library.account_key() != account:
+                    continue
+                design = remote.get("design")
+                folder = design.get("folder") if isinstance(design, dict) else None
+                kept = local_library.get(doc)
+                if folder != old_folder and kept and kept.get("server_id") == server:
+                    current = local_library.view(kept).get("design", {}).get("folder")
+                    if current == old_folder:
+                        local_library.remember_server_folder(doc, server, folder)
+            except Exception:  # The local copy remains usable if its placement cannot be refreshed.
+                log.debug("brindle: couldn't refresh a kept document's folder", exc_info=True)
+            finally:
+                with self._lock:
+                    self._pending.pop(key)
+
+
 @_json
 def analysis_doc(db: DB, request: Request) -> Any:
     """One doc: its files, what the server read from it and how often briefs used it,
@@ -1394,22 +1439,12 @@ def analysis_doc(db: DB, request: Request) -> Any:
     if kept is None:
         got = docs_api("GET", f"/analysis-docs/{quote(doc_id, safe='')}", repo=repo)
     else:
-        got = local_library.view(kept, own_scope(repo))
+        scope = own_scope()
+        got = local_library.view(kept, scope)
         if server_id := kept.get("server_id"):
             task_doc_id = server_id
-            try:
-                remote = docs_api("GET", f"/analysis-docs/{quote(server_id, safe='')}", repo=repo)
-            except ServiceError:
-                pass  # The local text and last known folder are still readable.
-            else:
-                design = remote.get("design")
-                folder = design.get("folder") if isinstance(design, dict) else None
-                if folder != got.get("design", {}).get("folder"):
-                    local_library.remember_server_folder(doc_id, server_id, folder)
-                if folder:
-                    got["design"] = {"folder": folder}
-                else:
-                    got.pop("design", None)
+            if account := local_library.account_key():
+                request.app.state.kept_folders.queue(account, doc_id, server_id, repo, got.get("design", {}).get("folder"))
     tasks = plans.doc_tasks(db, task_doc_id)
     return dict(got, tasks=tasks) if isinstance(got, dict) and tasks is not None else got
 
