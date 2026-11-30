@@ -352,7 +352,7 @@ def test_launch_resolves_effective_credentials_before_signed_out_probe(db, repo,
     assert "signed in" in str(exc.value).lower()
 
 
-def test_continue_cmd_does_not_clear_blocked_state_when_resume_fails_or_owner_block(db, repo, monkeypatch):
+def test_continue_cmd_does_not_clear_blocked_state_when_resume_fails_or_owner_block(db, repo, monkeypatch, no_pane):
     from brindle import cli, procs, workspaces
     ws = Workspace("ws-cli-block", str(repo), "main", "main", "main", "main", str(repo), 20000, "tmux-cb", 0)
     db.add_workspace(ws)
@@ -373,6 +373,7 @@ def test_continue_cmd_does_not_clear_blocked_state_when_resume_fails_or_owner_bl
 
     cli.continue_cmd(session_id=None, attach=False)
     # Autopilot MUST remain blocked because worker is still failed
+    assert db.get_agent(worker.id).status == "failed"
     ap = db.get_autopilot(sup.id)
     assert ap.state == "blocked"
     assert "Credentials need attention" in (ap.note or "")
@@ -383,6 +384,7 @@ def test_continue_cmd_does_not_clear_blocked_state_when_resume_fails_or_owner_bl
     monkeypatch.setattr(procs, "stop", lambda *args, **kwargs: 1)
     monkeypatch.setattr(agents, "_launch", lambda db_arg, a_arg, ws_arg, **kwargs: db_arg.set_status(a_arg.id, "idle"))
     cli.continue_cmd(session_id=None, attach=False)
+    assert db.get_agent(worker.id).status == "idle"
     ap2 = db.get_autopilot(sup.id)
     assert ap2.state == "blocked"
     assert "Need user decision on database migration" in (ap2.note or "")
