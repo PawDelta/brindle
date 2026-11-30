@@ -54,18 +54,61 @@ def test_ask_user_question_respects_a_policy_deny(db, supervisor):
     assert db.get_agent(a.id).status == "processing"
 
 
-@pytest.mark.parametrize("screen", [
+@pytest.mark.parametrize("screen, kind", [
     pytest.param("Do you want to proceed?\n\n ❯ 1. Proceed\n   2. Review first\n   3. Type something.\n"
-     "\n   4. Chat about this\n\n Enter to select · ↑/↓ to navigate · Esc to cancel\n",
-                 marks=pytest.mark.variant("the question menu's footer reads like a tool approval; the pane must still show as waiting")),
+     "\n   4. Chat about this\n\n Enter to select · ↑/↓ to navigate · Esc to cancel\n", "question",
+                 marks=pytest.mark.variant("the question menu's footer reads like a tool approval; the pane must still reach the person")),
     pytest.param("Review your answers\n\n Do you want to proceed?\n → Proceed\n\n"
-                 " ❯ 1. Submit answers\n   2. Cancel\n",
+                 " ❯ 1. Submit answers\n   2. Cancel\n", "waiting",
                  marks=pytest.mark.variant("the answer review screen has confirmation buttons and no navigation footer")),
 ])
-def test_ask_user_question_pane_surfaces_as_waiting(db, supervisor, monkeypatch, screen):
+def test_ask_user_question_pane_surfaces_as_waiting(db, supervisor, monkeypatch, screen, kind):
     ws, a = supervisor
     db.set_status(a.id, "waiting")
     monkeypatch.setattr(tmux, "capture", lambda *args, **kwargs: screen)
     snapshot = [{"id": ws.id, "branch": ws.branch, "agents": [{"id": a.id, "status": "waiting"}]}]
     cards = inbox.items(db, ws.repo_root, snapshot_rows=snapshot)
-    assert [card.kind for card in cards if card.agent_id == a.id] == ["waiting"]
+    assert [card.kind for card in cards if card.agent_id == a.id] == [kind]
+
+
+# Claude Code's AskUserQuestion menu as its pane shows it: a header tab, the
+# question, numbered choices with descriptions, and its own two extra entries.
+MENU = """\
+⏺ I need to pick a cache backend before going on.
+
+────────────────────────────────────────────────────────────
+ ☐ Cache
+
+Which database should the cache use?
+
+❯ 1. Redis
+     Fast, needs a server
+  2. SQLite
+     Local file, no server
+  3. Type something.
+────────────────────────────────────────────────────────────
+  4. Chat about this
+
+Enter to select · ↑/↓ to navigate · Esc to cancel
+"""
+
+
+def test_question_menu_becomes_choices_and_a_choice_sends_its_number(db, supervisor, monkeypatch):
+    ws, a = supervisor
+    db.set_status(a.id, "waiting")
+    monkeypatch.setattr(tmux, "capture", lambda *args, **kwargs: MENU)
+    sent = []
+    monkeypatch.setattr(tmux, "send_keys", lambda target, *keys, **kwargs: sent.append((target, keys)))
+    snapshot = [{"id": ws.id, "branch": ws.branch, "agents": [{"id": a.id, "status": "waiting"}]}]
+
+    [card] = [card for card in inbox.items(db, ws.repo_root, snapshot_rows=snapshot) if card.agent_id == a.id]
+    assert (card.kind, card.detail) == ("question", "Which database should the cache use?")
+    assert [(c.id, c.label) for c in card.choices] == [("1", "Redis"), ("2", "SQLite")]
+
+    # A stale card (its label no longer that choice) answers nothing.
+    with pytest.raises(inbox.ServiceError):
+        inbox.choose_answer(db, a.id, "2", "Redis")
+    assert sent == []
+    inbox.choose_answer(db, a.id, "2", "SQLite")
+    assert sent == [("%boss", ("2",))]
+    assert db.get_agent(a.id).status == "processing"

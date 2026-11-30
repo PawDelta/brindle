@@ -27,6 +27,7 @@ from brindle.db import DB, Agent, Workspace, request_subagent
 from brindle.providers import get_provider
 from brindle.service.dto import (
     InboxActionDTO,
+    InboxChoiceDTO,
     InboxItemDTO,
     PermissionChoiceDTO,
     PermissionDTO,
@@ -397,7 +398,13 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
             if (reason and not asking and a["status"] == "waiting"
                     and (permission_routing.waits_on_supervisor(db, row) or worker_prompts.withheld(db, row))):
                 reason = None
-            if reason and not asking:
+            menu = _pane_question(row) if reason and not asking and a["status"] == "waiting" else None
+            if menu:
+                # Claude's question menu: a question card with its choices (choose_answer picks one).
+                out.append(InboxItemDTO(kind="question", reason="has a question", **link, detail=menu[0],
+                                        request_id=str(row.status_since),
+                                        choices=[InboxChoiceDTO(id=n, label=label) for n, label in menu[1]]))
+            elif reason and not asking:
                 kind = _kind(a, ws, reason)
                 asked = db.get_autopilot(row.id) if kind == "question" else None
                 out.append(InboxItemDTO(kind=kind, reason=reason, **link,
@@ -452,6 +459,38 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
     choosing = {i.root_id for i in shown_items if i.kind == "visual" and i.reason == "asks you to choose"}
     return [i.model_copy(update={"inbox_group": inbox_team.group(i.kind, i.share_role)})
             for i in shown_items if not (i.kind == "question" and i.root_id in choosing)]
+
+
+def _pane_question(agent: Agent) -> tuple[str, list[tuple[str, str]]] | None:
+    """The question and choices of the Claude question menu ``agent``'s pane shows, or None."""
+    if agent.provider != "claude" or not agent.tmux_window or _closed(agent):
+        return None
+    try:
+        screen = tmux.capture(agent.tmux_window, lines=60, server=agents.server_of(agent))
+    except tmux.TmuxError:
+        return None
+    return prompt_answer.question_menu(screen)
+
+
+def choose_answer(db: DB, agent_id: str, choice: str, label: str | None = None) -> dict:
+    """Pick choice ``choice`` (its number) of the question menu ``agent_id``'s
+    pane shows, by its number key. ``label``, the choice as the card showed
+    it, must still be that choice: a newer question isn't answered by a stale card."""
+    agent = db.get_agent(agent_id)
+    if agent is None:
+        raise ServiceError("not_found", f"no agent {agent_id}", 404)
+    with agents.delivery_lock(agent.id):
+        fresh = db.get_agent(agent.id)
+        menu = _pane_question(fresh) if fresh and fresh.status == "waiting" else None
+        picked = next((text for n, text in menu[1] if n == choice), None) if menu else None
+        if picked is None or (label is not None and picked != label):
+            raise ServiceError("conflict", "that question is no longer waiting for this answer", 409)
+        try:
+            tmux.send_keys(fresh.tmux_window, choice, server=agents.server_of(fresh))
+        except tmux.TmuxError as e:
+            raise ServiceError("conflict", "the agent's pane is gone", 409) from e
+        db.set_status(fresh.id, "processing", only_if="waiting")
+    return {"status": "chosen", "choice": choice}
 
 
 def _idle_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:

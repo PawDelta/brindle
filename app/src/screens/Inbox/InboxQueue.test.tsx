@@ -151,6 +151,18 @@ describe("the Inbox queue", () => {
     expect(row("review_requested").dataset.open).toBe("true");
   });
 
+  it("a question with menu choices lists them in order and a click answers with that choice", async () => {
+    const menu: InboxItemDTO = { ...asked, choices: [{ id: "1", label: "Redis" }, { id: "2", label: "SQLite" }] };
+    const { daemon } = mount([menu]);
+    const card = await within(await opened("question")).findByTestId("question-card");
+    expect(within(card).queryByTestId("answer-box")).toBeNull();
+    const picks = within(card).getAllByTestId("question-choice");
+    expect(picks.map((b) => b.dataset.choice)).toEqual(["1", "2"]);
+    fireEvent.click(picks[1]);
+    await waitFor(() => expect(posts(daemon, "/inbox/sup1/choose").map((r) => r.body)).toEqual([{ choice: "2", label: "SQLite" }]));
+    await waitFor(() => expect(document.querySelector<HTMLElement>("[data-testid=inbox-line]")?.dataset.what).toBe("Answered"));
+  });
+
   it("marks a team row read through the daemon when it is opened", async () => {
     const { daemon } = mount([progress]);
     fireEvent.click(within(await screen.findByTestId("inbox-team")).getByTestId("row-summary"));

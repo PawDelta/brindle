@@ -611,6 +611,9 @@ def inbox_action(db: DB, params: dict, body: Body) -> Any:
         return {"message": message}
     if action == "answer":
         return {"status": svc.send(db, a.id, _get(body, "text", required=True))}
+    if action == "choose":
+        # One choice of the question menu a's pane shows (the Inbox question card's choices).
+        return inbox.choose_answer(db, a.id, _get(body, "choice", required=True), _get(body, "label"))
     if action == "permission":
         # The person's answer to a's permission request (agent callers never get here).
         return inbox.answer_permission(db, a.id, _get(body, "request"), _get(body, "digest"),

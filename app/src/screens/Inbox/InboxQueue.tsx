@@ -816,7 +816,42 @@ function RowBody(props: RowProps & { title: string }) {
 /* The answer box: Enter sends it to the agent at once (Shift+Enter is a new line). Taken, the row settles to
    "Answered" and says the agent is working again; refused (the session closed meanwhile), the row stays open
    with the text and one line saying why. */
-function AnswerBox({ row, ctx, actions, settle, openSession, triage }: RowProps & { openSession: ReactNode; triage: ReactNode }) {
+function AnswerBox(props: RowProps & { openSession: ReactNode; triage: ReactNode }) {
+  const [other, setOther] = useState(false);
+  const item = props.row.items[0];
+  if (!item.choices?.length || other) return <AnswerText {...props} />;
+  return <QuestionMenu {...props} onOther={() => setOther(true)} />;
+}
+
+/* A question asked through Claude's menu: brindle's avatar beside the question, its choices one per line (a click
+   answers at once), and "Other answer…" for the text box. */
+function QuestionMenu({ row, ctx, actions, settle, triage, onOther }: RowProps & { triage: ReactNode; onOther(): void }) {
+  const item = row.items[0];
+  const busy = actions.busy.has(itemKey(item));
+  const who = ctx.who(item) ?? "agent";
+  const go = ctx.goTo(item);
+  const choose = (c: { id: string; label: string }) => actions.run(item, "choose", { choice: c.id, label: c.label }, (ok) => {
+    if (ok) settle({ what: "Answered", text: c.label, where: ctx.sessionTitle(item) ?? "", back: false }, [`${who} is working again`, ctx.sessionTitle(item)].filter(Boolean).join(" · "));
+  });
+  return (
+    <div className="iq-question" data-testid="question-card">
+      <div className="iq-msg"><BrindleAvatar /><p>{item.detail}</p></div>
+      <div className="iq-choices" role="menu" data-testid="question-choices">
+        {item.choices!.map((c) => (
+          <button key={c.id} type="button" role="menuitem" className="btn btn-secondary text-xs" data-testid="question-choice" data-choice={c.id}
+            disabled={busy} onClick={() => choose(c)}>{c.label}</button>
+        ))}
+        <button type="button" role="menuitem" className="btn btn-quiet text-xs" data-testid="question-other" disabled={busy} onClick={onOther}>Other answer…</button>
+      </div>
+      <div className="iq-acts">
+        {go && <button type="button" className="btn btn-quiet text-xs" data-testid="open-session" onClick={go}>View in session ↗</button>}
+        {triage}
+      </div>
+    </div>
+  );
+}
+
+function AnswerText({ row, ctx, actions, settle, openSession, triage }: RowProps & { openSession: ReactNode; triage: ReactNode }) {
   const item = row.items[0];
   const [text, setText] = useState("");
   const busy = actions.busy.has(itemKey(item));
