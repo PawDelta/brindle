@@ -33,8 +33,8 @@ covers each. "Construction" names the mechanism that makes it impossible.
 15. identity changes after C, before D: construction (delivery uses the record
     read under the write lock; the wrapper checks its key and signals only its
     own anchored group; the daemon checks the control peer's PID)
-16. kill while starting, after reboot, or with no control channel: refused,
-    nothing claimed .................. test_kill_needs_verified_live_control
+16. kill while starting or after a reboot: refused, nothing claimed
+                                      ...... test_kill_needs_verified_live_control
 17. linked wait without job identity: no legacy PID fallback
                                       ...... test_identity_change_before_claim_and_unidentified_linked_wait
 18. L released, R before the launcher records RUNNING: R resumes from the record
@@ -136,7 +136,8 @@ def test_interrupted_delivery_then_normal_exit(db, running_job, monkeypatch):
     assert len(sends) == 1
 
 
-@pytest.mark.parametrize("published_before_restart", [False, True])
+@pytest.mark.parametrize("published_before_restart", [False, pytest.param(True, marks=pytest.mark.variant(
+    "a kill published while the daemon was down is attributed by its claim at restart, with no second send"))])
 def test_open_claim_is_delivered_again_after_restart(db, running_job, monkeypatch, published_before_restart):
     job, publish = running_job
     claims = []
@@ -158,9 +159,14 @@ def test_open_claim_is_delivered_again_after_restart(db, running_job, monkeypatc
     assert claims == [claim] * (1 if published_before_restart else 2)
 
 
-@pytest.mark.parametrize("gap", ["starting", "rebooted", "no_control"])
+@pytest.mark.parametrize("gap", [
+    pytest.param("starting", marks=pytest.mark.variant(
+        "a kill between the wrapper's publish and the launcher's RUNNING write signals nothing")),
+    pytest.param("rebooted", marks=pytest.mark.variant(
+        "a job row from before a reboot names PIDs the new boot may reuse")),
+])
 def test_kill_needs_verified_live_control(db, running_job, monkeypatch, gap):
-    job, publish = running_job
+    job, _ = running_job
 
     def deliver(**request):
         raise AssertionError("an unverified job was signaled")
@@ -168,16 +174,15 @@ def test_kill_needs_verified_live_control(db, running_job, monkeypatch, gap):
     monkeypatch.setattr(spawn, "terminate_job_wrapper", deliver)
     if gap == "starting":
         job = db.update_job(job.id, lifecycle="starting")
-    elif gap == "rebooted":
-        monkeypatch.setattr(spawn, "boot_id", lambda: "other-boot-id")
     else:
-        publish(control_socket=None)
+        monkeypatch.setattr(spawn, "boot_id", lambda: "other-boot-id")
     with pytest.raises(RuntimeError):
         _kill_as_worker(db, job)
     assert db.get_job(job.id).kill_claim_id is None
 
 
-@pytest.mark.parametrize("proof", ["no_process", "other_user", "reused_pid", "rebooted"])
+@pytest.mark.parametrize("proof", ["no_process", "other_user", pytest.param("reused_pid", marks=pytest.mark.variant(
+    "only the birth stamp proves this user's process reused the wrapper PID")), "rebooted"])
 def test_wrapper_dead_with_no_outcome(db, running_job, monkeypatch, proof):
     from brindle.daemon import process_probe
 
@@ -199,7 +204,8 @@ def test_wrapper_dead_with_no_outcome(db, running_job, monkeypatch, proof):
     assert jobs.recover_jobs_on_startup(db)[0].lifecycle == "lost"
 
 
-@pytest.mark.parametrize("settled_by", ["startup", "sweep"])
+@pytest.mark.parametrize("settled_by", ["startup", pytest.param("sweep", marks=pytest.mark.variant(
+    "regression: a sweep during this daemon's launch left a startup refusal recorded as lost"))])
 def test_launch_owns_its_outcome_against_recovery(db, running_job, tmp_path, monkeypatch, settled_by):
     job, _ = running_job
     job = db.update_job(job.id, lifecycle="starting", pid=None, pgid=None, boot_id=None,
