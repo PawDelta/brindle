@@ -496,10 +496,20 @@ def choose_answer(db: DB, agent_id: str, token: str, choice: str | None = None, 
         if key is None or (choice is not None and choice not in {n for n, _ in menu.choices}):
             raise ServiceError("conflict", "the question doesn't offer that answer", 409)
         server = agents.server_of(fresh)
+
+        def authorize() -> None:
+            # Before every write: the delivery lock doesn't hold sign-in changes back,
+            # so the same agent, pane and identity are checked again each time.
+            now = db.get_agent(fresh.id)
+            if (now is None or now.tmux_window != fresh.tmux_window or agents.server_of(now) != server
+                    or now.provider != fresh.provider):
+                raise ServiceError("conflict", "the agent's pane changed", 409)
+            identity_lock.ensure(now)
+
         try:
-            tmux.send_keys(fresh.tmux_window, key, server=server)
+            tmux.send_keys(fresh.tmux_window, key, server=server, authorize=authorize)
             if text is not None:
-                tmux.paste(fresh.tmux_window, text.strip(), server=server)
+                tmux.paste(fresh.tmux_window, text.strip(), server=server, authorize=authorize)
         except tmux.TmuxError as e:
             raise ServiceError("conflict", "the agent's pane is gone", 409) from e
         db.set_status(fresh.id, "processing", only_if="waiting")

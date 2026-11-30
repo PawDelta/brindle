@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from brindle import agents, permissions, tmux
+from brindle import agents, identity_lock, permissions, tmux
 from brindle.config import set_local
 from brindle.daemon.holds import Holder
 from brindle.db import Agent
@@ -120,3 +120,26 @@ def test_question_menu_becomes_choices_and_a_choice_sends_its_number(db, supervi
     inbox.choose_answer(db, a.id, card.request_id, **answer)
     assert (sent, typed) == ([("%boss", keys)], pasted)
     assert db.get_agent(a.id).status == "processing"
+
+
+def test_question_menu_other_answer_stops_when_the_identity_changes_between_writes(db, supervisor, monkeypatch):
+    ws, a = supervisor
+    db.set_status(a.id, "waiting")
+    monkeypatch.setattr(tmux, "capture", lambda *args, **kwargs: MENU)
+    writes = []
+
+    def fake_tmux(*args, authorize=None, **kwargs):
+        if args[0] != "delete-buffer":   # paste's own cleanup writes nothing into the pane
+            if authorize is not None:
+                authorize()
+            writes.append(args)
+
+    monkeypatch.setattr(tmux, "_tmux", fake_tmux)
+    # Another account signs in once the custom entry's number key went in.
+    monkeypatch.setattr(identity_lock, "locked_by", lambda agent_id: "other@corp.test" if writes else None)
+    snapshot = [{"id": ws.id, "branch": ws.branch, "agents": [{"id": a.id, "status": "waiting"}]}]
+    [card] = [card for card in inbox.items(db, ws.repo_root, snapshot_rows=snapshot) if card.agent_id == a.id]
+
+    with pytest.raises(agents.AgentError):
+        inbox.choose_answer(db, a.id, card.request_id, text="Postgres")
+    assert writes == [("send-keys", "-t", "%boss", "3")]

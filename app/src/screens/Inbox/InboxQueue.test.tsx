@@ -176,6 +176,19 @@ describe("the Inbox queue", () => {
     expect(posts(daemon, "/inbox/sup1/answer")).toEqual([]);
   });
 
+  it("a menu question replaced while its other answer is open drops the old draft", async () => {
+    const { daemon, sync } = mount([menu]);
+    fireEvent.click(within(await opened("question")).getByTestId("question-other"));
+    fireEvent.change(within(row("question")).getByTestId("answer-box"), { target: { value: "Postgres" } });
+    // The same agent's next question (a new token) arrives while the draft is open.
+    daemon.data.inbox = [{ ...menu, detail: "How long should entries live?", request_id: "q8" }];
+    await act(async () => sync.refresh());
+    await waitFor(() => expect(within(row("question")).queryByTestId("question-card")).toBeTruthy());
+    fireEvent.click(within(row("question")).getByTestId("question-other"));
+    expect((within(row("question")).getByTestId("answer-box") as HTMLTextAreaElement).value).toBe("");
+    sync.stop();
+  });
+
   it("marks a team row read through the daemon when it is opened", async () => {
     const { daemon } = mount([progress]);
     fireEvent.click(within(await screen.findByTestId("inbox-team")).getByTestId("row-summary"));

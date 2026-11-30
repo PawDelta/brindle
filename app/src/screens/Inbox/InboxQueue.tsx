@@ -727,7 +727,8 @@ function RowBody(props: RowProps & { title: string }) {
   const openSession = go && <button type="button" className="btn btn-quiet text-xs" data-testid="open-session" onClick={go}>Open session ↗</button>;
   const nav = ctx.onNavigate;
 
-  if (row.kind === "question") return <div className="iq-body" data-testid="row-body"><AnswerBox {...props} openSession={openSession} triage={triage} /></div>;
+  // A menu question's draft and Other answer belong to that question: a newer one (a new token) starts afresh.
+  if (row.kind === "question") return <div className="iq-body" data-testid="row-body"><AnswerBox key={menuQuestion(item) ? `menu:${item.request_id}` : "text"} {...props} openSession={openSession} triage={triage} /></div>;
   if (row.kind === "shared_doc_comment") return <div className="iq-body" data-testid="row-body"><Threads {...props} triage={triage} /></div>;
 
   if (row.kind === "review_requested") {
