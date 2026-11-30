@@ -1997,6 +1997,9 @@ class Task:
     forced: int | None = None          # 1: a supervisor started it despite the load (brindle.tasks.start_now)
 
 
+ANSWERED_PERMISSION_PANE = "answered-permission-pane"
+
+
 def request_subagent(row) -> str | None:
     """The Agent-tool subagent a permission_requests row's request came from
     (Claude Code's agent_id, kept in its request JSON), or None: the main thread."""
@@ -3373,7 +3376,7 @@ class DB:
             return bool(c.execute("INSERT INTO agent_marks (agent_id, kind, value) VALUES (?,?,?) "
                                   "ON CONFLICT(agent_id, kind) DO NOTHING", (agent_id, kind, value)).rowcount)
 
-    def swap_mark(self, agent_id: str, kind: str, old: str | None, new: str | None) -> bool:
+    def swap_mark(self, agent_id: str, kind: str, old: str | None, new: str) -> bool:
         """Set the mark to ``new`` only while it is still ``old`` (None: absent),
         in one write transaction: of processes that read the same ``old``, one wins."""
         with self.tx() as c:
@@ -3381,9 +3384,6 @@ class DB:
                             (agent_id, kind)).fetchone()
             if (row["value"] if row else None) != old:
                 return False
-            if new is None:
-                c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?", (agent_id, kind))
-                return True
             c.execute("INSERT INTO agent_marks (agent_id, kind, value) VALUES (?,?,?) "
                       "ON CONFLICT(agent_id, kind) DO UPDATE SET value=excluded.value",
                       (agent_id, kind, new))
@@ -3687,6 +3687,43 @@ class DB:
         with self.tx() as c:
             c.execute(f"UPDATE permission_requests SET {', '.join(f'{k}=?' for k in cols)} "
                       "WHERE agent_id=? AND tool_use_id=?", (*(fields[k] for k in cols), agent_id, tool_use_id))
+
+    def finish_hook_permission(self, agent_id: str, request_id: str, answer: str | None,
+                               pane_digest: str | None = None) -> None:
+        """Settle this hook's request and retire its waiting spell if answered."""
+        moved = False
+        with self.tx() as c:
+            changed = c.execute(
+                "UPDATE permission_requests SET channel=?, answer=? WHERE agent_id=? AND tool_use_id=? "
+                "AND channel IN ('hook', 'supervisor')",
+                ("answered" if answer else "prompt", answer, agent_id, request_id),
+            ).rowcount
+            if changed and answer:
+                moved = self._retire_permission_wait(c, agent_id, pane_digest)
+        if moved:
+            bus.publish_agent(self, "agent.status", agent_id, status="processing")
+
+    def finish_pane_permission(self, agent_id: str, pane_digest: str | None) -> None:
+        with self.tx() as c:
+            moved = self._retire_permission_wait(c, agent_id, pane_digest)
+        if moved:
+            bus.publish_agent(self, "agent.status", agent_id, status="processing")
+
+    @staticmethod
+    def _retire_permission_wait(c: sqlite3.Connection, agent_id: str, pane_digest: str | None) -> bool:
+        now = time.time()
+        moved = bool(c.execute(
+            "UPDATE agents SET status='processing', status_since=? WHERE id=? AND status='waiting' "
+            "AND NOT EXISTS (SELECT 1 FROM permission_requests WHERE agent_id=agents.id "
+            "AND channel IN ('hook', 'supervisor'))",
+            (now, agent_id),
+        ).rowcount)
+        if moved and pane_digest is not None:
+            c.execute(
+                "INSERT OR REPLACE INTO agent_marks (agent_id, kind, value) VALUES (?,?,?)",
+                (agent_id, ANSWERED_PERMISSION_PANE, json.dumps([now, pane_digest])),
+            )
+        return moved
 
     def pop_permission_request(self, agent_id: str, matches) -> sqlite3.Row | None:
         """Remove and return the agent's oldest recorded request ``matches(row)`` holds for."""

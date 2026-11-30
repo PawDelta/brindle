@@ -657,8 +657,11 @@ def note_stuck(db: DB, now: float, panes: dict[str, bool]) -> list[str]:
             screen = tmux.capture(a.tmux_window, lines=40, server=agents.server_of(a))
         except tmux.TmuxError:
             screen = ""
-        else:
-            worker_prompts.observe_permission_menu(db, a, worker_prompts.current(db, a, screen))
+        fresh = db.get_agent(a.id)
+        if (fresh is None or fresh.status != "waiting" or fresh.status_since != a.status_since
+                or fresh.tmux_window != a.tmux_window):
+            continue
+        a = fresh
         if agents.agent_state(db, a, now=now, screen=screen) == "waiting":
             continue
         if prompt_answer.decline_teach_auto_mode(db, a, screen):

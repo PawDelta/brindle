@@ -41,12 +41,11 @@ import time
 from dataclasses import dataclass
 
 from brindle import prompt_answer, tmux
-from brindle.db import DB, Agent, request_subagent
+from brindle.db import DB, Agent
 
 log = logging.getLogger("brindle.worker_prompts")
 
 MARK = "worker-prompt"
-PERMISSION_MENU = "worker-permission-menu"
 PREFIX = "pane-"          # request ids of permissions read off a pane
 CAPTURE_LINES = 60
 MAX_MOVES = 6
@@ -418,54 +417,6 @@ def current(db: DB, agent: Agent, screen: str | None = None) -> Prompt | None:
     return classify(agent.provider, screen or "", _brief(db, agent))
 
 
-def _menu_request(db: DB, agent: Agent, prompt: Prompt):
-    """Find the main-thread request that could correspond to this menu."""
-    from brindle.permissions import Request
-
-    for row in reversed(db.permission_requests_of(agent.id)):
-        if request_subagent(row) is not None:
-            continue
-        if row["tool_use_id"] != prompt.request_id:
-            if not prompt.target:
-                continue
-            try:
-                request = Request.from_dict(json.loads(row["request"]))
-            except (ValueError, TypeError, AttributeError):
-                continue
-            target = request.command if prompt.action == "run" else request.target()
-            if (request.provider != agent.provider or not isinstance(target, str)
-                    or target.strip() != prompt.target.strip()):
-                continue
-        return row
-    return None
-
-
-def observe_permission_menu(db: DB, agent: Agent, prompt: Prompt | None) -> None:
-    """Bind an observed menu to its request while that request is still pending."""
-    raw = db.mark(agent.id, PERMISSION_MENU)
-    if prompt is not None and prompt.kind == "permission":
-        row = _menu_request(db, agent, prompt)
-        if row is not None and row["channel"] != "answered" and row["answer"] is None:
-            bound = json.dumps({"key": prompt.key, "since": _since(agent), "request_id": row["tool_use_id"]})
-            if raw != bound:
-                db.swap_mark(agent.id, PERMISSION_MENU, raw, bound)
-            return
-        if raw and _ours(json.loads(raw), agent, prompt):
-            return
-    if raw:
-        db.swap_mark(agent.id, PERMISSION_MENU, raw, None)
-
-
-def permission_already_answered(db: DB, agent: Agent, prompt: Prompt) -> bool:
-    """Check the request bound to this occurrence while it was pending."""
-    raw = db.mark(agent.id, PERMISSION_MENU)
-    if not raw or not _ours(bound := json.loads(raw), agent, prompt):
-        return False
-    row = _menu_request(db, agent, prompt)
-    return (row is not None and row["tool_use_id"] == bound["request_id"]
-            and (row["channel"] == "answered" or row["answer"] is not None))
-
-
 def _supervisor(db: DB, agent: Agent) -> Agent | None:
     from brindle import agents
 
@@ -494,7 +445,9 @@ def route(db: DB, agent: Agent, screen: str | None = None, prompt: Prompt | None
         prompt = current(db, agent, screen)
     if prompt is None or db.get_workspace(agent.workspace_id) is None:
         return None
-    if prompt.kind == "permission" and permission_already_answered(db, agent, prompt):
+    fresh_agent = db.get_agent(agent.id)
+    if (fresh_agent is None or fresh_agent.status != "waiting"
+            or _since(fresh_agent) != _since(agent) or fresh_agent.tmux_window != agent.tmux_window):
         return None
     if prompt.kind == "permission" and (agent.provider == "opencode" or any(
             row["channel"] != "answered" and row["answer"] is None
@@ -716,7 +669,8 @@ def press(db: DB, agent: Agent, prompt: Prompt, choice: str, reason: str = "", b
             return False
         server = agents.server_of(fresh)
         for _ in range(MAX_MOVES + 1):
-            shown = current(db, fresh)
+            screen = _capture(fresh)
+            shown = current(db, fresh, screen or "")
             if shown is None or shown.key != prompt.key:
                 return False
             want = next((n for n, text, _ in shown.options if target.match(text)), None)
@@ -734,7 +688,10 @@ def press(db: DB, agent: Agent, prompt: Prompt, choice: str, reason: str = "", b
             return False
         mark = _mark(db, fresh) or {"key": prompt.key, "since": _since(fresh), "kind": prompt.kind}
         _set(db, fresh, {**mark, "stage": "answered", "choice": CHOICES[choice], "by": by})
-        db.set_status(fresh.id, "processing", only_if="waiting")
+        pane_digest = None
+        if screen is not None and agents.waiting_state_enabled(db, fresh) and db.get_agent_wait(fresh.id) is not None:
+            pane_digest = agents.permission_pane_digest(screen)
+        db.finish_pane_permission(fresh.id, pane_digest)
     if CHOICES[choice] == "deny":
         why = f": {reason}" if reason else ""
         body = (f"[brindle] {_one_line(prompt.target) or 'That request'} was denied {BY.get(by, by)}{why}. "

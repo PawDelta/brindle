@@ -154,11 +154,15 @@ def test_an_escalation_the_rules_cant_decide_reaches_the_person_as_a_sentence(db
     # Never the "block this host in the future" No: a deny is for this request only.
     ("network", "deny", "No, and tell Codex what to do differently (esc)"),
 ])
-def test_a_codex_approval_menu_is_its_supervisors_to_answer_with_answer_permission(db, codex, shape, choice, picked):
+def test_a_codex_approval_menu_is_its_supervisors_to_answer_with_answer_permission(
+    db, codex, monkeypatch, shape, choice, picked,
+):
     pane_for, sent, _ = codex
     command = "/Users/dev/Projects/web/.venv/bin/python -m pytest -q -n 6 tests"
     pane = (pane_for(command, width=80) if shape == "wrapped"
             else pane_for("pip install", "Install the test dependencies", host="pypi.org"))
+    db.set_background_wait("w1", "tests")
+    visible = pane.render()
 
     cull.note_stuck(db, time.time(), {})
 
@@ -168,6 +172,9 @@ def test_a_codex_approval_menu_is_its_supervisors_to_answer_with_answer_permissi
     permission_routing.answer(db, {"boss"}, "w1", request_id, choice, "fine for this task")
     assert pane.answered == picked
     assert db.get_agent("w1").status == "processing"
+    if shape == "wrapped":
+        monkeypatch.setattr(tmux, "capture", lambda *a, **k: visible)
+        assert agents.reconcile(db, db.get_agent("w1"), samples=1).status == "processing"
 
 
 @pytest.mark.parametrize("before,command,reason,pressable", [

@@ -33,7 +33,7 @@ from brindle import model_names
 from brindle import spawn as processes   # this module's own spawn() starts an agent
 from brindle.assembler import DECISIONS, DOCUMENT_CHUNKS, OTHER_SESSIONS, TASK_AND_RULES, Block, assemble
 from brindle.config import RepoConfig
-from brindle.db import DB, Agent, GoalArchiveError, Review, Workspace, request_subagent
+from brindle.db import ANSWERED_PERMISSION_PANE, DB, Agent, GoalArchiveError, Review, Workspace, request_subagent
 from brindle.model_availability import (
     ModelAvailabilityChecker, PROVISIONING_TIMEOUT, VERSION_DISCOVERY_PROVIDERS, provisioning_context,
 )
@@ -3484,6 +3484,10 @@ def reconcile(db: DB, agent: Agent, samples: int = 2, gap: float = 0.7) -> Agent
     return agent
 
 
+def permission_pane_digest(screen: str) -> str:
+    return hashlib.sha256("\n".join(screen.splitlines()[-40:]).encode()).hexdigest()
+
+
 def screen_status(db: DB, agent: Agent, samples: int = 2, gap: float = 0.7) -> str | None:
     """``reconcile``, returning the status the screen showed consistently
     ('idle', 'processing' or 'waiting'), or None when it can't be read or
@@ -3515,6 +3519,9 @@ def screen_status(db: DB, agent: Agent, samples: int = 2, gap: float = 0.7) -> s
     _sync_hooks_off(db, agent, provider.hooks_disabled(*_settings_scope(db, agent)))
     if agent.status == "idle" and samples < 2 and not agent.hooks_off:
         return None
+    # An answered hook can return before the CLI redraws the pane. In the
+    # processing spell it started, ignore that frame until the pane changes.
+    answered_pane = db.mark(agent.id, ANSWERED_PERMISSION_PANE) if agent.status == "processing" else None
     seen, ready = set(), True
     for i in range(samples):
         if i:
@@ -3523,6 +3530,12 @@ def screen_status(db: DB, agent: Agent, samples: int = 2, gap: float = 0.7) -> s
             screen = tmux.capture(agent.tmux_window, lines=40, server=server_of(agent))
         except tmux.TmuxError:
             return None
+        if answered_pane:
+            current_frame = json.dumps([agent.status_since, permission_pane_digest(screen)])
+            if answered_pane == current_frame:
+                return None
+            db.replace_mark(agent.id, ANSWERED_PERMISSION_PANE, answered_pane, "")
+            answered_pane = None
         if samples >= 2 and prompt_answer.decline_teach_auto_mode(db, agent, screen):
             db.set_status(agent.id, "waiting", only_if=agent.status)
             return "waiting"
@@ -6726,8 +6739,20 @@ def _hold_for_app(db: DB, agent: Agent, req, reason: str, suggestions: list | No
             answer = ended if ended in ANSWERS or ended in permission_routing.AS_ANSWER else None
         finally:
             holder.end()
-            db.update_permission_request(agent.id, request_id, channel="answered" if answer else "prompt",
-                                         answer=answer)
+            pane_digest = None
+            if answer and not subagent and agent.tmux_window and not agent.headless:
+                if waiting_state_enabled(db, agent) and db.get_agent_wait(agent.id) is not None:
+                    from brindle import worker_prompts
+
+                    try:
+                        screen = tmux.capture(agent.tmux_window, lines=40, server=server_of(agent))
+                    except tmux.TmuxError:
+                        pass
+                    else:
+                        prompt = worker_prompts.current(db, agent, screen)
+                        if prompt is not None and prompt.kind == "permission" and prompt.target == req.target():
+                            pane_digest = permission_pane_digest(screen)
+            db.finish_hook_permission(agent.id, request_id, answer, pane_digest)
     else:
         # Nothing to hold it in: the CLI's own prompt asks the person, in a pane nobody may be watching.
         db.set_status(agent.id, "waiting")
@@ -6815,8 +6840,6 @@ def _await_app_answer(db: DB, agent: Agent, holder, req, hold_until: float,
             ended = ("agent_exit" if _closed(db.get_agent(agent.id))
                      else "timeout" if time.time() >= hold_until else "daemon_lost")
             break
-    if ended in ANSWERS or ended in AS_ANSWER:
-        db.set_status(agent.id, "processing", only_if="waiting")
     return ended
 
 
@@ -7372,6 +7395,8 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
         if provider_health.is_notice(text):
             _note_health(provider_health.record_notice, agent.provider)
     elif event == "pre-tool":
+        if not _subagent_of(payload) and db.mark(agent_id, ANSWERED_PERMISSION_PANE):
+            db.set_mark(agent_id, ANSWERED_PERMISSION_PANE, None)
         # A tool call means a turn is running. The hooks can miss its start:
         # a turn that a finished background task or a queued message begins
         # runs no UserPromptSubmit after the last Stop set 'idle', and the
@@ -7781,8 +7806,7 @@ def agent_state(db: DB, agent: Agent, now: float | None = None, *, read_pane: bo
             from brindle import worker_prompts
 
             prompt = worker_prompts.current(db, agent, screen)
-            if (prompt is not None and prompt.kind == "permission"
-                    and not worker_prompts.permission_already_answered(db, agent, prompt)):
+            if prompt is not None and prompt.kind == "permission":
                 return "blocked"
         return "waiting"
     if agent.status == "waiting":

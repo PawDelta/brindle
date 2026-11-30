@@ -151,6 +151,28 @@ def test_the_supervisor_answers_before_the_person_sees_it(db, team, monkeypatch)
     assert history(db) == [("policy", "allow"), ("supervisor", "allow")]
 
 
+def test_supervisor_answer_retires_still_visible_menu_before_first_sweep(db, team, monkeypatch):
+    from brindle import worker_prompts
+
+    db.set_background_wait("w1", "build")
+    menu = "Bash command\nmake build\nDo you want to proceed?"
+    monkeypatch.setattr(agents.tmux, "capture", lambda *a, **k: menu)
+    during_hold = []
+
+    def boss_allows(holder):
+        during_hold.append(db.get_agent("w1"))
+        assert team.says("boss", holder.request_id, "allow")[0] == 200
+
+    waiting(monkeypatch, boss_allows)
+    assert ask(db, "make build") == "allow"
+    [stale] = during_hold
+    current = db.get_agent("w1")
+    assert agents.agent_state(db, current, screen=menu) == "waiting"
+    assert agents.reconcile(db, current, samples=1).status == "processing"
+    assert worker_prompts.route(db, stale, menu) is None
+    assert len(team.sent) == 1
+
+
 @pytest.mark.parametrize("escalated", [True, False])     # False: the boss doesn't answer in time
 def test_the_person_gets_what_the_supervisor_escalates_or_leaves(db, team, monkeypatch, escalated):
     set_local(team.ws.repo_root, "permission_supervisor_hold_seconds", 30)
