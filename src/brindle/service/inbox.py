@@ -499,12 +499,13 @@ def choose_answer(db: DB, agent_id: str, token: str, choice: str | None = None, 
 
         def authorize() -> None:
             # Before every write: the delivery lock doesn't hold sign-in changes back,
-            # so the same agent, pane and identity are checked again each time.
+            # so the same agent, pane and identity are checked again each time, the
+            # identity asked afresh (a cached answer can predate a switch moments ago).
             now = db.get_agent(fresh.id)
             if (now is None or now.tmux_window != fresh.tmux_window or agents.server_of(now) != server
                     or now.provider != fresh.provider):
                 raise ServiceError("conflict", "the agent's pane changed", 409)
-            identity_lock.ensure(now)
+            identity_lock.ensure(now, fresh=True)
 
         try:
             tmux.send_keys(fresh.tmux_window, key, server=server, authorize=authorize)

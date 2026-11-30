@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from brindle import agents, identity_lock, permissions, tmux
+from brindle import agents, permissions, signin_pause, tmux
 from brindle.config import set_local
 from brindle.daemon.holds import Holder
 from brindle.db import Agent
@@ -135,8 +135,12 @@ def test_question_menu_other_answer_stops_when_the_identity_changes_between_writ
             writes.append(args)
 
     monkeypatch.setattr(tmux, "_tmux", fake_tmux)
-    # Another account signs in once the custom entry's number key went in.
-    monkeypatch.setattr(identity_lock, "locked_by", lambda agent_id: "other@corp.test" if writes else None)
+    # Another org signs in once the custom entry's number key went in; a cached
+    # answer still names the old one (company_identity's probe cache).
+    was, now = "claude org Acme (org-a)", "claude org Other (org-b)"
+    monkeypatch.setattr(signin_pause, "recorded_identity", lambda agent_id: was)
+    monkeypatch.setattr(signin_pause, "check", lambda provider, cache=False: (
+        signin_pause.Check("ok", was if cache or not writes else now), False))
     snapshot = [{"id": ws.id, "branch": ws.branch, "agents": [{"id": a.id, "status": "waiting"}]}]
     [card] = [card for card in inbox.items(db, ws.repo_root, snapshot_rows=snapshot) if card.agent_id == a.id]
 
