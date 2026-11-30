@@ -3366,6 +3366,16 @@ class DB:
                                 (agent_id,)).fetchone()
         return _load(Agent, row) if row else None
 
+    def get_agents(self, agent_ids) -> dict[str, Agent]:
+        """The agents of ``agent_ids`` that exist, by id: one query per 500 ids, not one per agent."""
+        ids, found = list(dict.fromkeys(agent_ids)), {}
+        for at in range(0, len(ids), 500):
+            chunk = ids[at:at + 500]
+            rows = self.conn.execute("SELECT a.*, r.agent FROM agents a LEFT JOIN agent_roles r ON r.agent_id=a.id "
+                                     f"WHERE a.id IN ({','.join('?' * len(chunk))})", chunk)
+            found.update((row["id"], _load(Agent, row)) for row in rows)
+        return found
+
     def list_agents(self, workspace_id: str | None = None) -> list[Agent]:
         if workspace_id:
             rows = self.conn.execute(
