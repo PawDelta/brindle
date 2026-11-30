@@ -2904,6 +2904,15 @@ def pr(
 
     db = DB()
     ws = _ws(db, workspace)
+    if title is None:
+        from brindle.daemon.session_review import goal_pr_title
+
+        root = next((a for a in reversed(db.list_agents(ws.id))
+                     if a.profile == agents.SUPERVISOR and a.parent_id is None
+                     and a.dismissed_at is None), None)
+        if root:
+            title = goal_pr_title(db.get_autopilot(root.id)) or None
+
     def open_checked() -> str:
         with gates.pr_checked(db, ws, lambda text: typer.echo(text, err=True)) as sha:
             return workspaces.pull_request(ws, title, draft, sha=sha)

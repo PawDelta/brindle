@@ -310,7 +310,7 @@ def _record_drift(db: DB, ws: Workspace, default: str,
     Whether that age is too old is judged now, every time. Returns them."""
     ref = f"origin/{default}"
     if measured is None:
-        covered = [f"^{covers}" for _squash, covers in _verified_squashes(db, ws, ref)]
+        covered = [f"^{covers}" for _squash, covers in verified_squashes(db, ws, ref)]
         stamps = git.out(["log", "--no-merges", "--format=%ct", f"{ref}..HEAD", *covered], ws.path).splitlines()
         measured = (min(map(int, stamps)) if stamps else None,
                     len(git.paths(["diff", "--name-only", "--no-renames", ref, "HEAD"], ws.path)))
@@ -521,7 +521,7 @@ def record_squash(db: DB, ws: Workspace, squash_sha: str, covers_sha: str) -> bo
     return True
 
 
-def _verified_squashes(db: DB, ws: Workspace, ref: str) -> Iterator[tuple[str, str]]:
+def verified_squashes(db: DB, ws: Workspace, ref: str, head: str = "HEAD") -> Iterator[tuple[str, str]]:
     """Landings on ``ref`` proven to carry the recorded session history.
 
     A record alone isn't proof: edits on the forge may differ from the
@@ -532,7 +532,7 @@ def _verified_squashes(db: DB, ws: Workspace, ref: str) -> Iterator[tuple[str, s
     for row in rows:
         squash, covers = row["squash_sha"], row["covers_sha"]
         if (not git.ok(["merge-base", "--is-ancestor", squash, ref], ws.path)
-                or not git.ok(["merge-base", "--is-ancestor", covers, "HEAD"], ws.path)):
+                or not git.ok(["merge-base", "--is-ancestor", covers, head], ws.path)):
             continue
         merged = git.run(["merge-tree", "--write-tree", f"{squash}^1", covers], ws.path, check=False)
         if merged.returncode != 0 or merged.stdout.split()[:1] != [git.out(["rev-parse", f"{squash}^{{tree}}"], ws.path)]:
@@ -543,7 +543,7 @@ def _verified_squashes(db: DB, ws: Workspace, ref: str) -> Iterator[tuple[str, s
 def _replay_squashes(db: DB, ws: Workspace, ref: str) -> list[str]:
     """Merge each verified landing the branch lacks: its parent normally,
     then the squash with ``-s ours``. Return conflicting files, else []."""
-    for squash, covers in _verified_squashes(db, ws, ref):
+    for squash, covers in verified_squashes(db, ws, ref):
         if git.ok(["merge-base", "--is-ancestor", squash, "HEAD"], ws.path):
             continue
         _new, files = git.merge_local_base(ws.path, f"{squash}^1", no_ff=True)
