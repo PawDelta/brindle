@@ -1002,12 +1002,16 @@ def _observe_wrapper_record(state_path: str) -> tuple[bool, WrapperStatus | None
     except OSError:
         return True, None
     try:
-        with os.fdopen(fd, "rb") as f:
-            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
-                return True, None
-            raw = f.read()
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return True, None
+        chunks = []
+        while chunk := os.read(fd, 65536):
+            chunks.append(chunk)
+        raw = b"".join(chunks)
     except OSError:
         return True, None
+    finally:
+        os.close(fd)
     try:
         data = json.loads(raw.decode("utf-8"))
         return True, _parse_wrapper_state(data) if isinstance(data, dict) else None

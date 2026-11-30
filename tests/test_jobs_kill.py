@@ -539,9 +539,24 @@ def test_sweep_keeps_a_claim_the_wrapper_may_have_accepted(db, running_job, monk
         "an absent record only waits while starting; a running row without one is lost")),
     "record_not_utf8",
     "record_is_fifo",
+    "record_is_directory",
 ])
-def test_recovery_settles_unverifiable_survivors(db, running_job, gap):
+def test_recovery_settles_unverifiable_survivors(db, running_job, monkeypatch, gap):
     job, publish = running_job
+    opened, closed = [], set()
+    real_open, real_close = os.open, os.close
+
+    def tracked_open(*args, **kwargs):
+        fd = real_open(*args, **kwargs)
+        opened.append(fd)
+        return fd
+
+    def tracked_close(fd):
+        closed.add(fd)
+        real_close(fd)
+
+    monkeypatch.setattr(os, "open", tracked_open)
+    monkeypatch.setattr(os, "close", tracked_close)
     jobs.wait_for_job(db, job.owner_agent_id, job.id, now=1)
     if gap == "starting_log_replaced":
         db.update_job(job.id, lifecycle="starting", pgid=None, log_inode=None)
@@ -556,9 +571,12 @@ def test_recovery_settles_unverifiable_survivors(db, running_job, gap):
         if gap == "record_is_fifo":
             # No writer: a blocking open of the record would never return.
             os.mkfifo(job.wrapper_state_path)
+        elif gap == "record_is_directory":
+            os.mkdir(job.wrapper_state_path)
 
     settled, = jobs_executor.reconcile_completed_wrappers(db, now=5)
     assert settled.lifecycle == "lost"
+    assert set(opened) <= closed    # no record descriptor outlives the probe
     assert db.get_agent_wait(job.owner_agent_id) is None
     assert db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id=?", (job.owner_agent_id,)).fetchone()[0] == 1
 
