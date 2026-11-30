@@ -93,22 +93,30 @@ Enter to select · ↑/↓ to navigate · Esc to cancel
 """
 
 
-def test_question_menu_becomes_choices_and_a_choice_sends_its_number(db, supervisor, monkeypatch):
+@pytest.mark.parametrize("answer, keys, pasted", [
+    ({"choice": "2"}, ("2",), []),
+    ({"text": "Postgres"}, ("3",), ["Postgres"]),   # the person's own words go in Claude's "Type something." entry
+])
+def test_question_menu_becomes_choices_and_a_choice_sends_its_number(db, supervisor, monkeypatch, answer, keys, pasted):
     ws, a = supervisor
     db.set_status(a.id, "waiting")
-    monkeypatch.setattr(tmux, "capture", lambda *args, **kwargs: MENU)
-    sent = []
+    screen = [MENU]
+    monkeypatch.setattr(tmux, "capture", lambda *args, **kwargs: screen[0])
+    sent, typed = [], []
     monkeypatch.setattr(tmux, "send_keys", lambda target, *keys, **kwargs: sent.append((target, keys)))
+    monkeypatch.setattr(tmux, "paste", lambda target, text, **kwargs: typed.append(text))
     snapshot = [{"id": ws.id, "branch": ws.branch, "agents": [{"id": a.id, "status": "waiting"}]}]
 
     [card] = [card for card in inbox.items(db, ws.repo_root, snapshot_rows=snapshot) if card.agent_id == a.id]
     assert (card.kind, card.detail) == ("question", "Which database should the cache use?")
     assert [(c.id, c.label) for c in card.choices] == [("1", "Redis"), ("2", "SQLite")]
 
-    # A stale card (its label no longer that choice) answers nothing.
+    # A stale card: the pane now asks another question with the very same choices.
+    screen[0] = MENU.replace("Which database should the cache use?", "Which database should the queue use?")
     with pytest.raises(inbox.ServiceError):
-        inbox.choose_answer(db, a.id, "2", "Redis")
+        inbox.choose_answer(db, a.id, card.request_id, **answer)
     assert sent == []
-    inbox.choose_answer(db, a.id, "2", "SQLite")
-    assert sent == [("%boss", ("2",))]
+    screen[0] = MENU
+    inbox.choose_answer(db, a.id, card.request_id, **answer)
+    assert (sent, typed) == ([("%boss", keys)], pasted)
     assert db.get_agent(a.id).status == "processing"

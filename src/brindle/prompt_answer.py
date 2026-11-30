@@ -263,13 +263,26 @@ def _numbered_question(screen: str) -> bool:
 
 
 MENU_OPTION = re.compile(rf"^\s*(?:[{CURSOR}]\s*)?(\d+)\.\s+(\S.*?)\s*$")
-# Claude's own entries under a question's choices: free text and "chat" (the Inbox has its own text box).
+# Claude's own entries under a question's choices: free text, and "chat" (the Inbox has its own text box).
+MENU_OTHER = re.compile(r"(?i)^type something\.?$")
 MENU_EXTRA = re.compile(r"(?i)^(?:type something\.?|chat about this)$")
 MENU_CHECKBOX = re.compile(r"^\[[ x✔]?\]|^[☐☒✔]")    # a multi-select question: a number toggles, not answers
 MENU_HEADER = re.compile(r"^\s*(?:[←→☐☒✔]|[─━]{3,})")
 
 
-def question_menu(screen: str) -> tuple[str, list[tuple[str, str]]] | None:
+@dataclass(frozen=True)
+class QuestionMenu:
+    question: str
+    choices: list[tuple[str, str]]   # (number, label)
+    other: str | None                # the number of Claude's "Type something." entry, if shown
+
+    def token(self, since: float | None) -> str:
+        """Names this question in this spell of waiting: an answer must carry it."""
+        data = json.dumps([since, self.question, self.choices, self.other])
+        return hashlib.sha256(data.encode()).hexdigest()[:16]
+
+
+def question_menu(screen: str) -> QuestionMenu | None:
     """Claude's AskUserQuestion menu at the bottom of ``screen``: its question
     and its choices as (number, label), without Claude's "Type something." and
     "Chat about this" entries. None when the pane shows no such menu, or a
@@ -307,7 +320,8 @@ def question_menu(screen: str) -> tuple[str, list[tuple[str, str]]] | None:
     choices = [(n, label) for n, label in options if not MENU_EXTRA.match(label)]
     if not question or not choices:
         return None
-    return " ".join(question), choices
+    other = next((n for n, label in options if MENU_OTHER.match(label)), None)
+    return QuestionMenu(" ".join(question), choices, other)
 
 
 def _past_brief(screen: str, brief: str) -> str:
