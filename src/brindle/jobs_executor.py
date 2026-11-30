@@ -23,6 +23,7 @@ import re
 import secrets as stdlib_secrets
 import shlex
 import shutil
+import stat
 import sys
 import threading
 import time
@@ -993,16 +994,24 @@ def _observe_wrapper_record(state_path: str) -> tuple[bool, WrapperStatus | None
     if not state_path:
         return False, None
     try:
-        with open(state_path, encoding="utf-8") as f:
-            raw = f.read()
+        # Non-blocking, so a FIFO or device at the path can't stall recovery
+        # inside its transaction; only a regular file is a record.
+        fd = os.open(state_path, os.O_RDONLY | os.O_NONBLOCK)
     except FileNotFoundError:
         return False, None
     except OSError:
         return True, None
     try:
-        data = json.loads(raw)
+        with os.fdopen(fd, "rb") as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                return True, None
+            raw = f.read()
+    except OSError:
+        return True, None
+    try:
+        data = json.loads(raw.decode("utf-8"))
         return True, _parse_wrapper_state(data) if isinstance(data, dict) else None
-    except (TypeError, ValueError, OverflowError):
+    except (TypeError, ValueError, OverflowError):   # UnicodeDecodeError is a ValueError
         return True, None
 
 

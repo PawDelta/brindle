@@ -536,6 +536,8 @@ def test_sweep_keeps_a_claim_the_wrapper_may_have_accepted(db, running_job, monk
     pytest.param("running_log_missing", marks=pytest.mark.variant(
         "a running row's log can vanish after launch; starting rows are checked before RUNNING is written")),
     "running_record_missing",
+    "record_not_utf8",
+    "record_is_fifo",
 ])
 def test_recovery_settles_unverifiable_survivors(db, running_job, gap):
     job, publish = running_job
@@ -545,8 +547,14 @@ def test_recovery_settles_unverifiable_survivors(db, running_job, gap):
         publish(log_inode=job.log_inode + 1)
     elif gap == "running_log_missing":
         os.unlink(job.log_path)
+    elif gap == "record_not_utf8":
+        with open(job.wrapper_state_path, "wb") as record:
+            record.write(b'{"wrapper_id": "\xff"}')
     else:
         os.unlink(job.wrapper_state_path)
+        if gap == "record_is_fifo":
+            # No writer: a blocking open of the record would never return.
+            os.mkfifo(job.wrapper_state_path)
 
     settled, = jobs_executor.reconcile_completed_wrappers(db, now=5)
     assert settled.lifecycle == "lost"
