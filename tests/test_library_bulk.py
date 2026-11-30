@@ -50,6 +50,7 @@ def library(monkeypatch, tmp_path):
         return {}
 
     monkeypatch.setattr(local_library, "_path", lambda doc_id, store=None: tmp_path / f"{doc_id}.json")
+    monkeypatch.setattr(local_library, "account_key", lambda: "owner")
     monkeypatch.setattr(actions, "_docs_entitlement", lambda repo: SimpleNamespace(sub="owner"))
     monkeypatch.setattr(actions, "docs_api", api)
     return docs
@@ -84,7 +85,9 @@ def test_bulk_action_updates_each_doc(db, library, monkeypatch, action, options,
     assert library == {"one": expected, "two": expected}
     if action == "move":
         monkeypatch.setattr(reads, "docs_api", repo_api)
+        refreshes = local_library.KeptFolders()
         request = Request({"type": "http", "path_params": {"id": second},
+                           "app": SimpleNamespace(state=SimpleNamespace(kept_folders=refreshes)),
                            "query_string": urlencode({"repo": REPO}).encode()})
 
         def folder():
@@ -92,6 +95,7 @@ def test_bulk_action_updates_each_doc(db, library, monkeypatch, action, options,
 
         assert folder()["id"] == "new"
         library["two"]["folder"] = "moved-from-another-device"
+        refreshes.refresh()
         assert folder()["id"] == "moved-from-another-device"
 
         def unavailable(*args, **kwargs):
@@ -99,11 +103,14 @@ def test_bulk_action_updates_each_doc(db, library, monkeypatch, action, options,
 
         with monkeypatch.context() as offline:
             offline.setattr(reads, "docs_api", unavailable)
+            refreshes.refresh()
             assert folder()["id"] == "moved-from-another-device"
 
         library["two"]["folder"] = None
+        refreshes.refresh()
         assert folder() is None
         monkeypatch.setattr(reads, "docs_api", unavailable)
+        refreshes.refresh()
         assert folder() is None
 
 
@@ -135,10 +142,13 @@ def test_folder_refresh_cannot_restore_a_deleted_local_plan(db, library, monkeyp
         write(path, record)
 
     monkeypatch.setattr(local_library, "_write", delete_before_write)
+    refreshes = local_library.KeptFolders()
     request = Request({"type": "http", "path_params": {"id": doc_id},
+                       "app": SimpleNamespace(state=SimpleNamespace(kept_folders=refreshes)),
                        "query_string": urlencode({"repo": REPO}).encode()})
 
     reads.analysis_doc.__wrapped__(db, request)
+    refreshes.refresh()
 
     assert deleted and "two" not in library
     assert local_library.get(doc_id) is None

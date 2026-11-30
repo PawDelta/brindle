@@ -109,9 +109,18 @@ def _read_for_delivery(db, owner, doc, load):
         raise
 
 
-def deliver(db, owner, doc, send, load, *, item=None, read=False, legacy=False):
-    """Persist before sending. A reconnect uses the same account, revision and key."""
+def read_design(db, owner, doc, load):
+    """Read the Library's current design without waiting for queued writes."""
+    # Take the receipt snapshot first so a concurrent write cannot appear sent
+    # alongside a design fetched before that write reached the Library.
+    items = _items(db.conn, owner, doc)
+    return _read_for_delivery(db, owner, doc, load), items
+
+
+def deliver(db, owner, doc, send, load, *, item=None, legacy=False, observed=None):
+    """Persist before sending. A read can supply evidence keyed by its unconfirmed client IDs."""
     conn = db.conn
+    observed = observed or {}
     if item:
         client_id, tail, body, repo = item
         conn.execute(
@@ -120,17 +129,20 @@ def deliver(db, owner, doc, send, load, *, item=None, read=False, legacy=False):
             (owner, doc, client_id, tail, json.dumps(mask_data(body)), repo),
         )
     with _locks[hash((db.path, owner, doc)) % len(_locks)]:
-        view = _read_for_delivery(db, owner, doc, load) if read else None
-        features = view.get("features", []) if view is not None else None
+        view = features = None
         for row in conn.execute("SELECT * FROM plan_outbox WHERE owner=? AND doc=? AND state IN ('waiting','unconfirmed') ORDER BY seq",
                                 (owner, doc)).fetchall():
+            unconfirmed = row["state"] == "unconfirmed"
+            prior_read = observed.get(row["client_id"]) if unconfirmed else None
+            if unconfirmed and (row["keyed"] or (view is None and prior_read is None)):
+                continue
             body = mask_data(json.loads(row["payload"]))
             if row["repo"]:
                 config.load_repo_config(row["repo"])
             if airgap.enabled():
                 break
             tail = row["tail"]
-            if features is None and (row["attempted"] or tail in ("/comments", "/suggestions")):
+            if not unconfirmed and features is None and (row["attempted"] or tail in ("/comments", "/suggestions")):
                 try:
                     view = _read_for_delivery(db, owner, doc, load)
                 except Exception as exc:
@@ -138,6 +150,7 @@ def deliver(db, owner, doc, send, load, *, item=None, read=False, legacy=False):
                         break
                     raise
                 features = view.get("features") or []
+            evidence = prior_read if view is None else view
             try:
                 already_saved = False
                 prior_match = row["prior_match"]
@@ -146,9 +159,9 @@ def deliver(db, owner, doc, send, load, *, item=None, read=False, legacy=False):
                     feature = "comment_idempotency" if tail == "/comments" else "suggestion_idempotency"
                     keyed = bool(row["keyed"]) if row["attempted"] else feature in features
                     if not row["attempted"]:
-                        prior_match = max(_matching_ids(view, owner, tail, body), default=-1)
+                        prior_match = max(_matching_ids(evidence, owner, tail, body), default=-1)
                     elif not keyed:
-                        candidates = _unclaimed_matches(conn, owner, doc, tail, body, view, prior_match)
+                        candidates = _unclaimed_matches(conn, owner, doc, tail, body, evidence, prior_match)
                         if len(candidates) > 1:
                             conn.execute("UPDATE plan_outbox SET state='unconfirmed' WHERE seq=?", (row["seq"],))
                             continue
@@ -162,20 +175,22 @@ def deliver(db, owner, doc, send, load, *, item=None, read=False, legacy=False):
                         body["idempotency_key"] = row["client_id"]
                 elif row["attempted"] and tail == "/sign-offs":
                     already_saved = any(isinstance(s, dict) and s.get("sub") == owner and s.get("rev") == body["rev"]
-                                        for s in view.get("sign_offs") or [])
-                elif row["attempted"] and tail == "/votes" and view.get("rev") == body["rev"]:
+                                        for s in evidence.get("sign_offs") or [])
+                elif row["attempted"] and tail == "/votes" and evidence.get("rev") == body["rev"]:
                     already_saved = any(d.get("id") == body["decision"] and
                                         owner in (d.get("votes") or {}).get(body["option"], [])
-                                        for d in view.get("decisions") or [] if isinstance(d, dict))
-                if not already_saved and row["state"] == "unconfirmed":
+                                        for d in evidence.get("decisions") or [] if isinstance(d, dict))
+                if not already_saved and unconfirmed:
                     # The replay was refused. Later reads may still confirm the original POST.
                     continue
                 if not already_saved:
                     if not row["attempted"]:
                         # Record the replay evidence before the POST can reach the Library.
-                        conn.execute("UPDATE plan_outbox SET attempted=1, prior_match=?, keyed=? WHERE seq=?",
-                                     (prior_match, keyed, row["seq"]))
-                    view = send(tail, body)
+                        if not conn.execute("UPDATE plan_outbox SET attempted=1, prior_match=?, keyed=? "
+                                            "WHERE seq=? AND state='waiting'",
+                                            (prior_match, keyed, row["seq"])).rowcount:
+                            continue  # A concurrent access check refused this unsent change.
+                    view = evidence = send(tail, body)
             except Exception as exc:
                 if network_error(exc):
                     break
@@ -192,7 +207,7 @@ def deliver(db, owner, doc, send, load, *, item=None, read=False, legacy=False):
                 if tail in ("/comments", "/suggestions") and not (keyed and row["attempted"]):
                     # A keyed replay acknowledges this client ID, but its response is a whole
                     # design. An identical newer thread might have been written elsewhere.
-                    candidates = _unclaimed_matches(conn, owner, doc, tail, body, view, prior_match)
+                    candidates = _unclaimed_matches(conn, owner, doc, tail, body, evidence, prior_match)
                     if len(candidates) == 1:
                         target["thread_item"] = candidates.pop()
                 if tail in ("/votes", "/sign-offs"):
@@ -202,20 +217,24 @@ def deliver(db, owner, doc, send, load, *, item=None, read=False, legacy=False):
                                  (owner, doc, tail, row["seq"], body.get("decision"), body.get("rev")))
                 conn.execute("UPDATE plan_outbox SET state='sent', sent_at=NULL, payload=? WHERE seq=?",
                              (json.dumps(target), row["seq"]))
-        now = time.time()
-        rows = conn.execute("SELECT * FROM plan_outbox WHERE owner=? AND doc=? AND "
-                            "(state!='sent' OR sent_at IS NULL OR sent_at>?) ORDER BY seq", (owner, doc, now - 3))
-        items = []
-        for row in rows:
-            body = json.loads(row["payload"])
-            for field in ("text", "before", "after"):
-                if isinstance(body.get(field), str):
-                    body[field] = mask(body[field])
-            if isinstance(body.get("anchor"), dict):
-                body["anchor"] = {k: body["anchor"][k] for k in ("section", "decision") if k in body["anchor"]}
-            items.append({"client_id": row["client_id"], "tail": row["tail"], "state": row["state"],
-                          "code": row["code"], "body": body})
-        return view, items
+        return view, _items(conn, owner, doc)
+
+
+def _items(conn, owner, doc):
+    now = time.time()
+    rows = conn.execute("SELECT * FROM plan_outbox WHERE owner=? AND doc=? AND "
+                        "(state!='sent' OR sent_at IS NULL OR sent_at>?) ORDER BY seq", (owner, doc, now - 3))
+    items = []
+    for row in rows:
+        body = json.loads(row["payload"])
+        for field in ("text", "before", "after"):
+            if isinstance(body.get(field), str):
+                body[field] = mask(body[field])
+        if isinstance(body.get("anchor"), dict):
+            body["anchor"] = {k: body["anchor"][k] for k in ("section", "decision") if k in body["anchor"]}
+        items.append({"client_id": row["client_id"], "tail": row["tail"], "state": row["state"],
+                      "code": row["code"], "body": body})
+    return items
 
 
 def acknowledge(db, owner, doc, client_ids):

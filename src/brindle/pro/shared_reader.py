@@ -20,12 +20,14 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from typing import Any
 from urllib.parse import quote, urlencode
 
 from brindle import plan_docs, plans
+from brindle.db import DB
 from brindle.pro import analysis_docs as ad
 from brindle.pro import shared_docs as sd
 from brindle.redact import mask
@@ -215,15 +217,66 @@ def acknowledge_receipts(db, doc_id, owner, client_ids):
     return {}
 
 
+_drain_lock = threading.Lock()
+_draining: set[tuple[str, str, str]] = set()
+
+
+def _claim_drain(key: tuple[str, str, str]) -> bool:
+    with _drain_lock:
+        if key in _draining:
+            return False
+        _draining.add(key)
+        return True
+
+
+def _release_drain(key: tuple[str, str, str]) -> None:
+    with _drain_lock:
+        _draining.remove(key)
+
+
+def _spawn_delivery(work) -> None:
+    threading.Thread(target=work, name="brindle-plan-delivery", daemon=True).start()
+
+
+def _deliver_after_read(path, owner, doc, client, store, observed) -> None:
+    key = (path, owner, doc)
+    if not _claim_drain(key):
+        return
+
+    def work() -> None:
+        try:
+            if ad.require_entitlement(store).sub != owner:
+                return
+            db = DB(path)
+            try:
+                _deliver(db, owner, doc, client, store, observed=observed)
+            finally:
+                db.conn.close()
+        except Exception:
+            logging.getLogger(__name__).debug("Library plan delivery is still pending for %s", doc, exc_info=True)
+        finally:
+            _release_drain(key)
+
+    try:
+        _spawn_delivery(work)
+    except RuntimeError:
+        _release_drain(key)
+
+
 def drain_pending(db, owner, client, store):
     """Deliver a signed-in reviewer's changes on the daemon's shared-plan sync pass."""
     docs = db.conn.execute("SELECT doc FROM plan_outbox WHERE owner=? AND state='waiting' "
                            "GROUP BY doc ORDER BY min(seq)", (owner,)).fetchall()
     for row in docs:
+        key = (db.path, owner, row["doc"])
+        if not _claim_drain(key):
+            continue
         try:
             _deliver(db, owner, row["doc"], client, store)
         except RuntimeError:
             logging.getLogger(__name__).warning("Library plan delivery is still pending for %s", row["doc"])
+        finally:
+            _release_drain(key)
 
 
 def _ask(doc_id: str, method: str, tail: str, body: dict | None, client, store) -> dict:
@@ -266,20 +319,31 @@ def _text(text: Any) -> str:
 
 def read(doc_id: str, *, client=None, store=None, db=None) -> dict:
     """The design as this account may read it now."""
+    from brindle import plan_outbox
+
     client, store = ad._session(client, store)
     me = ad.require_entitlement(store).sub
+
+    def load():
+        return ad.api("GET", sd._path(doc_id), client=client, store=store)
+
     items = []
     with ThreadPoolExecutor(max_workers=1) as pool:
         title = pool.submit(copy_context().run, _title, doc_id, client, store)
         if db is None:
-            view = ad.api("GET", sd._path(doc_id), client=client, store=store)
+            view = load()
         else:
-            view, items = _deliver(db, me, doc_id, client, store, read=True)
+            view, items = plan_outbox.read_design(db, me, doc_id, load)
         # The design carries the current permission. The directory requires edit access.
         names = sd.member_names(doc_id, client=client, store=store) if _can(view, me, "can_edit") else None
         if not (isinstance(view.get("title"), str) and view["title"].strip()) and (name := title.result()):
             view = {**view, "title": name}
-    return {**_dto(doc_id, view, me, names=names), **({"outbox": items} if items else {})}
+    design = {**_dto(doc_id, view, me, names=names), **({"outbox": items} if items else {})}
+    if db is not None and any(item["state"] in ("waiting", "unconfirmed") for item in items):
+        # The receipt snapshot precedes this Library read. A later change needs its own evidence.
+        observed = {item["client_id"]: view for item in items if item["state"] == "unconfirmed"}
+        _deliver_after_read(db.path, me, doc_id, client, store, observed)
+    return design
 
 
 def request_access(doc_id: str, role: Any, sub: str | None = None, *, action: str = "grant", client=None, store=None) -> dict:

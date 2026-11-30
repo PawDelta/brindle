@@ -39,6 +39,7 @@ import re
 import secrets
 import stat
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Callable
@@ -82,6 +83,12 @@ def _account_dir_name(ent) -> str:
     if ent is None:
         return SIGNED_OUT
     return hashlib.sha256(f"{ent.org_id}\0{ent.sub}".encode()).hexdigest()[:32]
+
+
+def account_key() -> str | None:
+    """The current local library's identity, without contacting the server."""
+    ent = entitlement()
+    return _account_dir_name(ent) if ent is not None else None
 
 
 def _dir(store=None, create: bool = True, ent=...) -> Path | None:
@@ -361,6 +368,50 @@ def remember_server_folder(doc_id: str, server_id: str, folder: dict | None) -> 
             cache.unlink(missing_ok=True)
     except OSError:
         log.debug("Library folder placement could not be saved locally", exc_info=True)
+
+
+class KeptFolders:
+    """Refresh the placement of opened local docs on the daemon's watch loop."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._pending: dict[tuple[str, str, str, str | None], tuple[dict | None, Callable[[], dict]]] = {}
+
+    def queue(self, account: str, doc: str, server: str, repo: str | None, folder: dict | None,
+              load: Callable[[], dict]) -> None:
+        with self._lock:
+            self._pending.setdefault((account, doc, server, repo), (folder, load))
+
+    def pending(self) -> bool:
+        with self._lock:
+            return bool(self._pending)
+
+    def refresh(self) -> None:
+        from brindle.pro import credentials
+
+        with self._lock:
+            batch = list(self._pending.items())
+        for key, (old_folder, load) in batch:
+            account, doc, server, _ = key
+            try:
+                with credentials.reading():
+                    if account_key() != account:
+                        continue
+                    remote = load()
+                if account_key() != account:
+                    continue
+                design = remote.get("design")
+                folder = design.get("folder") if isinstance(design, dict) else None
+                kept = get(doc)
+                if folder != old_folder and kept and kept.get("server_id") == server:
+                    current = view(kept).get("design", {}).get("folder")
+                    if current == old_folder:
+                        remember_server_folder(doc, server, folder)
+            except Exception:  # The local copy remains usable if its placement cannot be refreshed.
+                log.debug("brindle: couldn't refresh a kept document's folder", exc_info=True)
+            finally:
+                with self._lock:
+                    self._pending.pop(key)
 
 
 # -- moving between here and the servers ---------------------------------------------------------------
