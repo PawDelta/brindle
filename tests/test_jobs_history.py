@@ -9,8 +9,7 @@ from brindle import jobs, jobs_progress
 from brindle.db import Agent, DB, Workspace
 
 
-@pytest.mark.xfail(strict=True, reason="task 3")
-def test_migrate_legacy_command_runs_and_estimate_owned_job_timing(tmp_path):
+def test_migrate_legacy_command_runs_and_estimate_owned_job_timing(tmp_path, monkeypatch):
     db_file = tmp_path / "legacy_runs.db"
     raw = sqlite3.connect(db_file)
     raw.executescript(
@@ -70,6 +69,20 @@ def test_migrate_legacy_command_runs_and_estimate_owned_job_timing(tmp_path):
         assert key_q.startswith(jobs.OWNED_JOB_KEY_PREFIX)
         assert key_q == key_vv
         assert key_q != key_filtered and key_q != key_other_cwd
+        assert key_q == jobs_progress.build_owned_command_key(
+            "/repo", ["pytest", str(tmp_path / "tests/test_api.py"), "-q"],
+            worktree_root=str(tmp_path), toolchain_group="python", secret_key=secret,
+        )[0]
+        _, display = jobs_progress.build_owned_command_key(
+            "/repo", ["npm", "install", "--token", "password-in-argv"], secret_key=secret,
+        )
+        assert "password-in-argv" not in display
+        argv = ["pytest", "tests/test_api.py"]
+        monkeypatch.setenv("BRINDLE_HOME", str(tmp_path / "home"))
+        local_key, _ = jobs_progress.build_owned_command_key("/repo", argv)
+        assert local_key == jobs_progress.build_owned_command_key("/repo", argv)[0]
+        monkeypatch.setenv("BRINDLE_HOME", str(tmp_path / "other-home"))
+        assert local_key != jobs_progress.build_owned_command_key("/repo", argv)[0]
 
         # Seed samples that must NOT influence key_q's estimate:
         # 1) Legacy row (3600s) already in DB;
@@ -91,6 +104,9 @@ def test_migrate_legacy_command_runs_and_estimate_owned_job_timing(tmp_path):
             finished_at=now - 95 * 86400,
             norm_command=key_q,
             max_progress_gap_seconds=500.0,
+        )
+        migrated.record_background_command_run(
+            "/repo", display_q, 2000.0, finished_at=now - 10.0, norm_command=key_q,
         )
         failed_job = jobs.add_job(
             migrated,
@@ -181,6 +197,7 @@ def test_migrate_legacy_command_runs_and_estimate_owned_job_timing(tmp_path):
                 ),
             )
             assert jobs.record_job_completion_history(migrated, done, now=now)
+            assert not jobs.record_job_completion_history(migrated, done, now=now)
 
         learned_est = jobs_progress.estimate_job_timing(
             migrated,
@@ -194,5 +211,97 @@ def test_migrate_legacy_command_runs_and_estimate_owned_job_timing(tmp_path):
         assert learned_est.sample_count == 6
         assert learned_est.expected_duration_seconds == pytest.approx(200.0)
         assert learned_est.progress_window_seconds == pytest.approx(150.0)
+        assert len(migrated.list_owned_command_runs("/repo", key_q)) == 6
+        assert migrated.background_command_durations("/repo", "pytest -q") == [3600.0]
+
+        # The two most recent outliers sit above nearest-rank p90. Older
+        # outliers and the earlier six samples sit outside the 20-run window.
+        for index, duration in enumerate([800, 900, *range(101, 119), 500, 600], 1):
+            migrated.record_background_command_run(
+                "/repo", display_q, duration, finished_at=now + index,
+                norm_command=key_q, max_progress_gap_seconds=0.0,
+            )
+        limited = jobs_progress.estimate_job_timing(migrated, "/repo", key_q, now=now + 22.0)
+        assert limited.sample_count == 20
+        assert limited.expected_duration_seconds == pytest.approx(118.0 * 1.25)
+
+        # A completed job's entirely silent log contributes its full duration.
+        # Missing capture for the same command must contribute no sample.
+        private_key, private_display = jobs_progress.build_owned_command_key(
+            "/repo",
+            ["npm", "install", "--passwd=short", "--auth", "--passwd", "quick", "--pwd", "tiny"],
+            secret_key=secret,
+        )
+        silent_log = tmp_path / "silent.log"
+        silent_log.touch()
+        for name, path in (("silent", silent_log), ("unobserved", tmp_path / "missing.log")):
+            done = jobs.add_job(
+                migrated,
+                jobs.Job(
+                    id=name,
+                    owner_agent_id=worker.id,
+                    workspace_id=ws.id,
+                    repo_root="/repo",
+                    request_key=name,
+                    command_key=private_key,
+                    command_display=private_display,
+                    cwd=".",
+                    log_path=str(path),
+                    created_at=now,
+                    started_at=now,
+                    finished_at=now + 125.0,
+                    exit_code=0,
+                    lifecycle=jobs.JobLifecycle.SUCCEEDED.value,
+                ),
+            )
+            assert jobs.record_job_completion_history(migrated, done, now=now + 128.0) == path.exists()
+        sample, = migrated.list_owned_command_runs("/repo", private_key)
+        assert sample.max_progress_gap_seconds == 125.0
+        assert all(value not in sample.raw_command for value in ("short", "quick", "tiny"))
     finally:
         migrated.conn.close()
+
+
+def test_owned_history_keys_preserve_opaque_arguments(tmp_path):
+    def command_key(*argv):
+        return jobs_progress.build_owned_command_key(str(tmp_path), argv, secret_key=b"history-test")[0]
+
+    assert command_key("printf", "./report") != command_key("printf", "report")
+    assert command_key("pytest", "-k", "./report") != command_key("pytest", "-k", "report")
+    assert command_key("pytest", "--plugin-option", "./report") != command_key(
+        "pytest", "--plugin-option", "report",
+    )
+    assert command_key("pytest", "--pyargs", "pkg.tests::test_case[a/b]") != command_key(
+        "pytest", "--pyargs", "./pkg.tests::test_case[a/b]",
+    )
+    assert command_key("pytest", "./-x", "report") != command_key("pytest", "-x", "report")
+    assert command_key("cargo", "test", "--", "--manifest-path=./Cargo.toml") != command_key(
+        "cargo", "test", "--", f"--manifest-path={tmp_path / 'Cargo.toml'}",
+    )
+    assert command_key("cargo", "extension", "--manifest-path=./Cargo.toml") != command_key(
+        "cargo", "extension", f"--manifest-path={tmp_path / 'Cargo.toml'}",
+    )
+    assert command_key("pytest", "--rootdir=./tests", "./tests/test_api.py") == command_key(
+        "pytest", f"--rootdir={tmp_path / 'tests'}", str(tmp_path / "tests/test_api.py"),
+    )
+
+
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [
+        (["pytest", "--lf", "-q"], ["pytest", "--lf", "-vv"]),
+        (["cargo", "test", "--manifest-path=./Cargo.toml"],
+         ["cargo", "test", "--manifest-path={root}/Cargo.toml"]),
+        (["npx", "vitest", "run", "--config", "./vitest.config.ts"],
+         ["npx", "vitest", "run", "--config", "{root}/vitest.config.ts"]),
+        (["pytest", "--pyargs", "pkg.tests", "./tests/test_jobs_progress.py", "./test_root.py"],
+         ["pytest", "--pyargs", "pkg.tests", "{root}/tests/test_jobs_progress.py", "{root}/test_root.py"]),
+    ],
+    ids=["pytest-built-in-flag", "cargo-manifest-path", "wrapped-vitest-config", "pytest-pyargs-paths"],
+)
+def test_owned_history_keys_share_equivalent_options(tmp_path, left, right):
+    def command_key(argv):
+        argv = [arg.format(root=tmp_path) for arg in argv]
+        return jobs_progress.build_owned_command_key(str(tmp_path), argv, secret_key=b"history-test")[0]
+
+    assert command_key(left) == command_key(right)

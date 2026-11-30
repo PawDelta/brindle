@@ -5127,7 +5127,7 @@ class DB:
         """Record a finished background command or owned job run in ``background_command_runs``."""
         now = time.time() if finished_at is None else float(finished_at)
         key = norm_command if norm_command is not None else normalize_background_command(command)
-        if not key:
+        if not key or (norm_command is None and key.startswith("job:")):
             return
         gap = max(0.0, float(max_progress_gap_seconds)) if max_progress_gap_seconds is not None else None
         with self.tx() as c:
@@ -5150,6 +5150,29 @@ class DB:
         ).fetchall()
         return [float(r["duration_seconds"]) for r in rows]
 
+    def record_owned_command_run(self, job, duration: float, gap: float, *, before: float) -> bool:
+        """Record a successful job once, even when completion is seen again after restart."""
+        with self.tx() as c:
+            # Keep the completion marker on the job so distinct runs with
+            # identical timing still yield separate samples.
+            claimed = c.execute(
+                "UPDATE jobs SET parser_state=json_set(COALESCE(parser_state, '{}'), '$.history_recorded', 1) "
+                "WHERE id=? AND source='owned' AND lifecycle='succeeded' AND exit_code=0 "
+                "AND term_signal IS NULL AND log_truncated=0 AND started_at=? AND finished_at=? "
+                "AND parser_state IS ? AND COALESCE(json_extract(parser_state, '$.history_recorded'), 0)=0",
+                (job.id, job.started_at, job.finished_at, job.parser_state),
+            )
+            if not claimed.rowcount:
+                return False
+            c.execute(
+                "INSERT INTO background_command_runs "
+                "(repo_root, norm_command, raw_command, duration_seconds, finished_at, max_progress_gap_seconds) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (job.repo_root, job.command_key, mask(job.command_display)[:500], duration, job.finished_at, gap),
+            )
+            self._prune_owned_command_runs(c, before, job.repo_root)
+        return True
+
     def list_owned_command_runs(
         self,
         repo_root: str,
@@ -5164,13 +5187,15 @@ class DB:
         if since is None:
             rows = self.conn.execute(
                 "SELECT * FROM background_command_runs "
-                "WHERE repo_root=? AND norm_command=? ORDER BY finished_at DESC, id DESC LIMIT ?",
+                "WHERE repo_root=? AND norm_command=? AND max_progress_gap_seconds IS NOT NULL "
+                "ORDER BY finished_at DESC, id DESC LIMIT ?",
                 (repo_root, command_key, limit),
             ).fetchall()
         else:
             rows = self.conn.execute(
                 "SELECT * FROM background_command_runs "
-                "WHERE repo_root=? AND norm_command=? AND finished_at>=? "
+                "WHERE repo_root=? AND norm_command=? AND max_progress_gap_seconds IS NOT NULL "
+                "AND finished_at>=? "
                 "ORDER BY finished_at DESC, id DESC LIMIT ?",
                 (repo_root, command_key, float(since), limit),
             ).fetchall()
@@ -5179,17 +5204,15 @@ class DB:
     def prune_owned_command_runs(self, before: float, *, repo_root: str | None = None) -> int:
         """Delete versioned owned-job history samples older than ``before``."""
         with self.tx() as c:
-            if repo_root is None:
-                cur = c.execute(
-                    "DELETE FROM background_command_runs WHERE norm_command LIKE ? AND finished_at<?",
-                    (f"{OWNED_JOB_KEY_PREFIX}%", float(before)),
-                )
-            else:
-                cur = c.execute(
-                    "DELETE FROM background_command_runs WHERE repo_root=? AND norm_command LIKE ? AND finished_at<?",
-                    (repo_root, f"{OWNED_JOB_KEY_PREFIX}%", float(before)),
-                )
-            return cur.rowcount
+            return self._prune_owned_command_runs(c, before, repo_root)
+
+    @staticmethod
+    def _prune_owned_command_runs(c: sqlite3.Connection, before: float, repo_root: str | None) -> int:
+        sql = "DELETE FROM background_command_runs WHERE norm_command GLOB ? AND finished_at<?"
+        params = (f"{OWNED_JOB_KEY_PREFIX}*", before)
+        if repo_root is not None:
+            return c.execute(sql + " AND repo_root=?", (*params, repo_root)).rowcount
+        return c.execute(sql, params).rowcount
 
     # -- jobs & job incidents (brindle.jobs) ----------------------------------
 
