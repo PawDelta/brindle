@@ -19,7 +19,7 @@
    marks it read on every machine. */
 
 import { useEffect, useLayoutEffect, useReducer, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
-import type { DaemonClient, LibraryPerson } from "../../api/client";
+import type { DaemonClient, InboxAction, LibraryPerson } from "../../api/client";
 import type { OpenUrl } from "../../api/open";
 import type { InboxItemDTO, PersonDTO, PlanThreadDTO, SharedDesignDTO } from "../../api/schema";
 import { BrindleAvatar } from "../../components/BrindleAvatar";
@@ -72,6 +72,8 @@ export interface InboxQueueProps {
 /* An agent's own wait: a square braid, its age orange past half an hour. */
 const AGENT_KINDS = ["question", "waiting", "handover", "provider_switch", "provider_switch_back", "plan_offer", "idle_stopped", "failed", "review", "merge_failed", "plan", "visual", "proposed_checks", "sync_conflict"];
 const STOPPED = ["question", "waiting"];
+/* A question asked through Claude's menu (its item carries `choices`): the card names no session. */
+const menuQuestion = (item: InboxItemDTO) => item.kind === "question" && !!item.choices?.length;
 /* Kinds whose one action goes somewhere other than the item's session (a doc, a plan, GitHub). */
 const ELSEWHERE = ["doc", "changes_requested", "signed_off", "pr_opened", "pr_failed"];
 const PR_KINDS = ["pr_ready", "pr_failed", "pr_opened"];
@@ -172,6 +174,8 @@ function metaOf(row: Row, ctx: QueueContext): ReactNode[] {
   const branch = ctx.branch(item);
   switch (row.kind) {
     case "question":
+      // A menu question's card names no session ("View in session ↗" is the way there).
+      if (menuQuestion(item)) return [<><b>{who ?? "An agent"}</b> asks</>, <span className="iq-wait">paused until you answer</span>];
       return [<><b>{who ?? "An agent"}</b> asks</>, session, branch && <span className="mono">{branch}</span>, <span className="iq-wait">paused until you answer</span>];
     case "waiting":
       return [<><b>{who ?? "An agent"}</b> waits at its prompt</>, session, branch && <span className="mono">{branch}</span>, <span className="iq-wait">paused until you answer</span>];
@@ -723,7 +727,8 @@ function RowBody(props: RowProps & { title: string }) {
   const openSession = go && <button type="button" className="btn btn-quiet text-xs" data-testid="open-session" onClick={go}>Open session ↗</button>;
   const nav = ctx.onNavigate;
 
-  if (row.kind === "question") return <div className="iq-body" data-testid="row-body"><AnswerBox {...props} openSession={openSession} triage={triage} /></div>;
+  // A menu question's draft and Other answer belong to that question: a newer one (a new token) starts afresh.
+  if (row.kind === "question") return <div className="iq-body" data-testid="row-body"><AnswerBox key={menuQuestion(item) ? `menu:${item.request_id}` : "text"} {...props} openSession={openSession} triage={triage} /></div>;
   if (row.kind === "shared_doc_comment") return <div className="iq-body" data-testid="row-body"><Threads {...props} triage={triage} /></div>;
 
   if (row.kind === "review_requested") {
@@ -816,7 +821,49 @@ function RowBody(props: RowProps & { title: string }) {
 /* The answer box: Enter sends it to the agent at once (Shift+Enter is a new line). Taken, the row settles to
    "Answered" and says the agent is working again; refused (the session closed meanwhile), the row stays open
    with the text and one line saying why. */
-function AnswerBox({ row, ctx, actions, settle, openSession, triage }: RowProps & { openSession: ReactNode; triage: ReactNode }) {
+function AnswerBox(props: RowProps & { openSession: ReactNode; triage: ReactNode }) {
+  const [other, setOther] = useState(false);
+  const item = props.row.items[0];
+  if (!menuQuestion(item)) return <AnswerText {...props} />;
+  const go = props.ctx.goTo(item);
+  const view = go && <button type="button" className="btn btn-quiet text-xs" data-testid="open-session" onClick={go}>View in session ↗</button>;
+  return other ? <AnswerText {...props} openSession={view} /> : <QuestionMenu {...props} view={view} onOther={() => setOther(true)} />;
+}
+
+/* What an answer to `item` settles to: a menu question's line and note name no session. */
+function answered(item: InboxItemDTO, ctx: QueueContext, text: string): [Omit<DoneEntry, "key" | "at">, string] {
+  const who = ctx.who(item) ?? "agent";
+  const where = menuQuestion(item) ? null : ctx.sessionTitle(item);
+  return [{ what: "Answered", text, where: where ?? "", back: false }, [`${who} is working again`, where].filter(Boolean).join(" · ")];
+}
+
+/* A question asked through Claude's menu: brindle's avatar beside the question, its choices one per line (a click
+   answers at once), and "Other answer…" for the text box. */
+function QuestionMenu({ row, ctx, actions, settle, triage, view, onOther }: RowProps & { triage: ReactNode; view: ReactNode; onOther(): void }) {
+  const item = row.items[0];
+  const busy = actions.busy.has(itemKey(item));
+  const choose = (c: { id: string; label: string }) => actions.run(item, "choose", { token: item.request_id, choice: c.id }, (ok) => {
+    if (ok) settle(...answered(item, ctx, c.label));
+  });
+  return (
+    <div className="iq-question" data-testid="question-card">
+      <div className="iq-msg"><BrindleAvatar /><p>{item.detail}</p></div>
+      <div className="iq-choices" role="menu" data-testid="question-choices">
+        {item.choices!.map((c) => (
+          <button key={c.id} type="button" role="menuitem" className="btn btn-secondary text-xs" data-testid="question-choice" data-choice={c.id}
+            disabled={busy} onClick={() => choose(c)}>{c.label}</button>
+        ))}
+        <button type="button" role="menuitem" className="btn btn-quiet text-xs" data-testid="question-other" disabled={busy} onClick={onOther}>Other answer…</button>
+      </div>
+      <div className="iq-acts">
+        {view}
+        {triage}
+      </div>
+    </div>
+  );
+}
+
+function AnswerText({ row, ctx, actions, settle, openSession, triage }: RowProps & { openSession: ReactNode; triage: ReactNode }) {
   const item = row.items[0];
   const [text, setText] = useState("");
   const busy = actions.busy.has(itemKey(item));
@@ -826,8 +873,10 @@ function AnswerBox({ row, ctx, actions, settle, openSession, triage }: RowProps 
     e?.preventDefault();
     const said = text.trim();
     if (!said || busy) return;
-    actions.run(item, "answer", { text: said }, (ok) => {
-      if (ok) settle({ what: "Answered", text: said, where: ctx.sessionTitle(item) ?? "", back: false }, [`${who} is working again`, ctx.sessionTitle(item)].filter(Boolean).join(" · "));
+    // A menu question takes the words in Claude's own "Type something." entry; a plain one as a message.
+    const [action, body]: [InboxAction, Record<string, unknown>] = menuQuestion(item) ? ["choose", { token: item.request_id, text: said }] : ["answer", { text: said }];
+    actions.run(item, action, body, (ok) => {
+      if (ok) settle(...answered(item, ctx, said));
     });
   };
   const onKey = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {

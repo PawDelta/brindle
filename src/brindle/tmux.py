@@ -1614,9 +1614,11 @@ def paste(target: str, text: str, submit: bool = True, lead: str | None = None,
             progress("submitted")
 
 
-def send_keys(target: str, *keys: str, server: object = _THIS_SERVER) -> None:
-    """``server`` as for capture."""
-    _tmux("send-keys", "-t", target, *keys, server=server)
+def send_keys(target: str, *keys: str, server: object = _THIS_SERVER,
+              authorize: Callable[[], None] | None = None) -> None:
+    """``server`` as for capture; ``authorize`` as for paste."""
+    options = {"authorize": authorize} if authorize is not None else {}
+    _tmux("send-keys", "-t", target, *keys, server=server, **options)
 
 
 # What tmux says when no server listens on the socket (it is missing, or

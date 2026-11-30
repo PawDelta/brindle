@@ -27,6 +27,7 @@ from brindle.db import DB, Agent, Workspace, request_subagent
 from brindle.providers import get_provider
 from brindle.service.dto import (
     InboxActionDTO,
+    InboxChoiceDTO,
     InboxItemDTO,
     PermissionChoiceDTO,
     PermissionDTO,
@@ -397,7 +398,14 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
             if (reason and not asking and a["status"] == "waiting"
                     and (permission_routing.waits_on_supervisor(db, row) or worker_prompts.withheld(db, row))):
                 reason = None
-            if reason and not asking:
+            menu = _pane_question(row) if reason and not asking and a["status"] == "waiting" else None
+            if menu:
+                # Claude's question menu: a question card with its choices (choose_answer picks one).
+                # request_id names this question: choose_answer takes it back as its token.
+                out.append(InboxItemDTO(kind="question", reason="has a question", **link, detail=menu.question,
+                                        request_id=menu.token(row.status_since),
+                                        choices=[InboxChoiceDTO(id=n, label=label) for n, label in menu.choices]))
+            elif reason and not asking:
                 kind = _kind(a, ws, reason)
                 asked = db.get_autopilot(row.id) if kind == "question" else None
                 out.append(InboxItemDTO(kind=kind, reason=reason, **link,
@@ -452,6 +460,61 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
     choosing = {i.root_id for i in shown_items if i.kind == "visual" and i.reason == "asks you to choose"}
     return [i.model_copy(update={"inbox_group": inbox_team.group(i.kind, i.share_role)})
             for i in shown_items if not (i.kind == "question" and i.root_id in choosing)]
+
+
+def _pane_question(agent: Agent) -> prompt_answer.QuestionMenu | None:
+    """The Claude question menu ``agent``'s pane shows, or None."""
+    if agent.provider != "claude" or not agent.tmux_window or _closed(agent):
+        return None
+    try:
+        screen = tmux.capture(agent.tmux_window, lines=60, server=agents.server_of(agent))
+    except tmux.TmuxError:
+        return None
+    return prompt_answer.question_menu(screen)
+
+
+def choose_answer(db: DB, agent_id: str, token: str, choice: str | None = None, text: str | None = None) -> dict:
+    """Answer the question menu ``agent_id``'s pane shows: choice ``choice``
+    (its number key), or ``text`` typed into Claude's own "Type something."
+    entry. ``token`` is the card's ``request_id``: the pane must still show
+    that very question in the same spell of waiting, so a stale card never
+    answers a newer question, even one with the same choices."""
+    if (choice is None) == (text is None or not text.strip()):
+        raise ServiceError("invalid", "give one of choice or text")
+    agent = db.get_agent(agent_id)
+    if agent is None:
+        raise ServiceError("not_found", f"no agent {agent_id}", 404)
+    with agents.delivery_lock(agent.id):
+        fresh = db.get_agent(agent.id)
+        if fresh is None:
+            raise ServiceError("not_found", f"no agent {agent_id}", 404)
+        identity_lock.ensure(fresh)   # another identity's session: never read or type into its pane
+        menu = _pane_question(fresh) if fresh.status == "waiting" else None
+        if menu is None or menu.token(fresh.status_since) != token:
+            raise ServiceError("conflict", "that question is no longer waiting for this answer", 409)
+        key = choice if choice is not None else menu.other
+        if key is None or (choice is not None and choice not in {n for n, _ in menu.choices}):
+            raise ServiceError("conflict", "the question doesn't offer that answer", 409)
+        server = agents.server_of(fresh)
+
+        def authorize() -> None:
+            # Before every write: the delivery lock doesn't hold sign-in changes back,
+            # so the same agent, pane and identity are checked again each time, the
+            # identity asked afresh (a cached answer can predate a switch moments ago).
+            now = db.get_agent(fresh.id)
+            if (now is None or now.tmux_window != fresh.tmux_window or agents.server_of(now) != server
+                    or now.provider != fresh.provider):
+                raise ServiceError("conflict", "the agent's pane changed", 409)
+            identity_lock.ensure(now, fresh=True)
+
+        try:
+            tmux.send_keys(fresh.tmux_window, key, server=server, authorize=authorize)
+            if text is not None:
+                tmux.paste(fresh.tmux_window, text.strip(), server=server, authorize=authorize)
+        except tmux.TmuxError as e:
+            raise ServiceError("conflict", "the agent's pane is gone", 409) from e
+        db.set_status(fresh.id, "processing", only_if="waiting")
+    return {"status": "chosen", "choice": key}
 
 
 def _idle_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
