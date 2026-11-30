@@ -319,49 +319,6 @@ def resolve_scope_roots(
     return tuple(roots), None
 
 
-def unscoped_worktree_paths(
-    worktree_root: str,
-    allowed_roots: tuple[str, ...] | list[str],
-) -> tuple[str, ...]:
-    """Return existing paths inside ``worktree_root`` that fall outside ``allowed_roots``.
-
-    Walks down ancestor directories of ``allowed_roots`` and collects sibling
-    entries (excluding ``.venv`` so the worktree interpreter stays executable)
-    that are not covered by any allowed root.
-    """
-    base = os.path.realpath(worktree_root)
-    allowed = tuple(dict.fromkeys(os.path.realpath(r) for r in allowed_roots))
-    if not allowed or base in allowed:
-        return ()
-    venv_dir = os.path.realpath(os.path.join(base, ".venv"))
-    ancestors: set[str] = {base}
-    for root in allowed:
-        if root.startswith(base + os.sep):
-            curr = os.path.dirname(root)
-            while curr and (curr == base or curr.startswith(base + os.sep)):
-                ancestors.add(curr)
-                if curr == base:
-                    break
-                curr = os.path.dirname(curr)
-    denied: list[str] = []
-    for folder in sorted(ancestors):
-        try:
-            entries = sorted(os.listdir(folder))
-        except OSError:
-            continue
-        for name in entries:
-            child = os.path.realpath(os.path.join(folder, name))
-            if child == venv_dir or child.startswith(venv_dir + os.sep):
-                continue
-            if any(child == r or child.startswith(r + os.sep) for r in allowed):
-                continue
-            if child in ancestors:
-                continue
-            if child not in denied:
-                denied.append(child)
-    return tuple(denied)
-
-
 __all__ = ["FEATURE", "KEYS", "entitled", "effective", "in_scope", "dir_covered", "relative",
            "scope_prompt", "hook_matcher", "tool_denial", "write_scope", "read_scope",
            "resolve_scope_roots", "unscoped_worktree_paths"]

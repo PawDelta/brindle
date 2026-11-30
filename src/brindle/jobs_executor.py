@@ -48,7 +48,7 @@ _SECRET_VALUE_ARG = re.compile(
     r"^(--?[A-Za-z0-9_-]*(?:token|secret|password|passwd|key|credential|auth)[A-Za-z0-9_-]*=)(.+)$",
     re.I,
 )
-_APPROVED_LAUNCH_TOKENS: set[tuple[str, str, str]] = set()
+_APPROVED_LAUNCH_TOKENS: set[tuple[object, ...]] = set()
 
 
 @dataclass(frozen=True)
@@ -292,13 +292,9 @@ def build_job_environment(
         if found:
             resolved_exe = found
 
-    resolved_argv = (
-        (resolved_exe, *(str(a) for a in argv[1:]))
-        if resolved_exe
-        else tuple(str(a) for a in argv)
-    )
+    caller_argv = tuple(str(a) for a in argv)
     toolchain = _classify_toolchain(raw_prog)
-    display = _redact_command_display(argv, worktree_root)
+    display = _redact_command_display(caller_argv, worktree_root)
     digest_payload = json.dumps(
         {
             "agent_id": agent.id,
@@ -307,9 +303,11 @@ def build_job_environment(
             "workspace_id": workspace.id,
             "worktree_root": worktree_root,
             "cwd": resolved_cwd,
+            "relative_cwd": relative_cwd,
             "executable": resolved_exe,
-            "argv": list(resolved_argv),
-            "path": clean_env.get("PATH", ""),
+            "executable_realpath": os.path.realpath(resolved_exe) if resolved_exe else "",
+            "argv": list(caller_argv),
+            "env": dict(sorted(clean_env.items())),
             "toolchain": toolchain,
         },
         sort_keys=True,
@@ -319,7 +317,7 @@ def build_job_environment(
         cwd=resolved_cwd,
         relative_cwd=relative_cwd,
         executable=resolved_exe,
-        argv=resolved_argv,
+        argv=caller_argv,
         env=clean_env,
         toolchain_group=toolchain,
         policy_digest=policy_digest,
@@ -346,34 +344,19 @@ def derive_sandbox_policy(
             enforceable=False,
             refusal_reason="worktree root does not exist; run this command in the worker's native shell",
         )
-    if platform == "darwin":
-        if not os.path.isfile("/usr/bin/sandbox-exec") or not os.access("/usr/bin/sandbox-exec", os.X_OK):
-            return SandboxPolicy(
-                provider=provider,
-                platform=platform,
-                worktree_root=worktree_root,
-                enforceable=False,
-                refusal_reason="macOS Seatbelt (/usr/bin/sandbox-exec) is unavailable; run in the worker's native shell",
-            )
-    elif platform.startswith("linux"):
-        if not shutil.which("bwrap"):
-            return SandboxPolicy(
-                provider=provider,
-                platform=platform,
-                worktree_root=worktree_root,
-                enforceable=False,
-                refusal_reason="Linux bubblewrap (bwrap) is unavailable; run in the worker's native shell",
-            )
-    else:
+    launcher, launcher_err = spawn.trusted_sandbox_launcher(platform)
+    if launcher is None:
         return SandboxPolicy(
             provider=provider,
             platform=platform,
             worktree_root=worktree_root,
             enforceable=False,
-            refusal_reason=f"platform {platform!r} has no supported OS sandbox; run in the worker's native shell",
+            refusal_reason=launcher_err,
         )
 
-    prov_ok, prov_reason = providers.job_provider_sandbox_enforceable(provider, worktree_root)
+    prov_ok, prov_reason, prov_read_denies = providers.job_provider_sandbox_policy(
+        provider, worktree_root, workspace.repo_root
+    )
     if not prov_ok:
         return SandboxPolicy(
             provider=provider,
@@ -435,6 +418,18 @@ def derive_sandbox_policy(
                 refusal_reason=f"{prot_err}; run in the worker's native shell",
             )
 
+    base_denies, deny_err = permissions.job_read_deny_paths(workspace.repo_root, worktree_root, profile)
+    if deny_err is not None:
+        return SandboxPolicy(
+            provider=provider,
+            platform=platform,
+            worktree_root=worktree_root,
+            write_roots=w_roots,
+            write_scope_globs=tuple(w_globs or ()),
+            enforceable=False,
+            refusal_reason=deny_err,
+        )
+
     cache_roots = providers.job_writable_cache_roots(worktree_root, workspace.repo_root)
     if w_globs is None:
         try:
@@ -443,9 +438,7 @@ def derive_sandbox_policy(
             git_dirs = ()
         cache_roots = tuple(dict.fromkeys([*cache_roots, *git_dirs]))
 
-    base_denies = permissions.job_read_deny_paths(workspace.repo_root, worktree_root, profile)
-    unscoped_denies = guardrails.unscoped_worktree_paths(worktree_root, r_roots) if r_globs is not None else ()
-    read_denies = tuple(dict.fromkeys([*base_denies, *unscoped_denies]))
+    read_denies = tuple(dict.fromkeys([*base_denies, *prov_read_denies]))
 
     return SandboxPolicy(
         provider=provider,
@@ -471,6 +464,7 @@ def _compute_admission_digest(env: JobEnvironment, sandbox: SandboxPolicy) -> st
             "write_roots": list(sandbox.write_roots),
             "write_scope_globs": list(sandbox.write_scope_globs),
             "cache_roots": list(sandbox.cache_roots),
+            "read_denies": list(sandbox.read_denies),
             "allow_network": sandbox.allow_network,
             "enforceable": sandbox.enforceable,
         },
@@ -500,8 +494,9 @@ def _evaluate_command_decisions(
     checks = list(cfg.checks or []) if cfg is not None else None
     session = autopilot.root_of(db, agent.id)
     repo_root = os.path.realpath(workspace.repo_root) if workspace.repo_root else ""
-    raw_cmd = " ".join(str(a) for a in raw_argv)
-    res_cmd = " ".join(env.argv)
+    exec_argv = (env.executable, *(str(a) for a in raw_argv[1:])) if env.executable else tuple(str(a) for a in raw_argv)
+    raw_cmd = permissions.lossless_job_command(tuple(str(a) for a in raw_argv))
+    res_cmd = permissions.lossless_job_command(exec_argv)
     req_raw = permissions.Request(
         agent.provider,
         "bash",
@@ -556,7 +551,7 @@ def authorize_job_launch(
             reason="caller agent or workspace ownership verification failed; run in the worker's native shell",
         )
 
-    argv_list = () if isinstance(argv, (str, bytes)) else tuple(argv)
+    argv_list = () if isinstance(argv, (str, bytes)) else tuple(str(a) for a in argv)
     if err := permissions.validate_job_argv(argv_list):
         return AdmissionResult(allowed=False, reason=err)
 
@@ -613,12 +608,14 @@ def authorize_job_launch(
     policy_digest = _compute_admission_digest(env, sandbox)
 
     if approval_id is not None:
-        raw_cmd = " ".join(str(a) for a in argv_list)
-        res_cmd = " ".join(env.argv)
-        valid_commands = {raw_cmd, shlex.join(str(a) for a in argv_list), res_cmd, shlex.join(env.argv)}
+        exec_argv = (env.executable, *argv_list[1:])
+        lossless_raw = permissions.lossless_job_command(argv_list)
+        lossless_res = permissions.lossless_job_command(exec_argv)
+        valid_commands = {lossless_raw, lossless_res}
+        real_repo_root = os.path.realpath(db_ws.repo_root) if db_ws.repo_root else ""
 
         def _matches_one_use(row) -> bool:
-            if row["tool_use_id"] != approval_id:
+            if row["agent_id"] != db_agent.id or row["tool_use_id"] != approval_id:
                 return False
             if row["channel"] != "answered" or row["answer"] not in (
                 "allow",
@@ -628,14 +625,41 @@ def authorize_job_launch(
             ):
                 return False
             try:
-                stored_req = permissions.Request.from_dict(json.loads(row["request"]))
+                raw_data = json.loads(row["request"])
+                if not isinstance(raw_data, dict):
+                    return False
+                stored_req = permissions.Request.from_dict(raw_data)
             except (ValueError, TypeError, KeyError):
                 return False
             if stored_req.kind != "bash" or stored_req.command not in valid_commands:
                 return False
-            if stored_req.cwd and os.path.realpath(stored_req.cwd) != env.cwd:
+            if not stored_req.cwd or os.path.realpath(stored_req.cwd) != env.cwd:
                 return False
-            if stored_req.agent and stored_req.agent != db_agent.id:
+            if stored_req.agent != db_agent.id:
+                return False
+            if not stored_req.worktree or os.path.realpath(stored_req.worktree) != sandbox.worktree_root:
+                return False
+            if real_repo_root and (
+                not stored_req.repo_root or os.path.realpath(stored_req.repo_root) != real_repo_root
+            ):
+                return False
+            if "argv" in raw_data:
+                if not isinstance(raw_data["argv"], list) or tuple(str(x) for x in raw_data["argv"]) not in (
+                    argv_list,
+                    exec_argv,
+                ):
+                    return False
+            if "env" not in raw_data and "policy_digest" not in raw_data:
+                return False
+            if "env" in raw_data:
+                if not isinstance(raw_data["env"], dict) or {
+                    str(k): str(v) for k, v in raw_data["env"].items()
+                } != dict(env.env):
+                    return False
+            if "policy_digest" in raw_data and str(raw_data["policy_digest"]) not in (
+                env.policy_digest,
+                policy_digest,
+            ):
                 return False
             return True
 
@@ -650,7 +674,18 @@ def authorize_job_launch(
                 environment=env,
                 sandbox=sandbox,
             )
-        _APPROVED_LAUNCH_TOKENS.add((db_agent.id, approval_id, policy_digest))
+        _APPROVED_LAUNCH_TOKENS.add(
+            (
+                db_agent.id,
+                db_ws.id,
+                approval_id,
+                env.argv,
+                env.executable,
+                env.cwd,
+                tuple(sorted(env.env.items())),
+                policy_digest,
+            )
+        )
         return AdmissionResult(
             allowed=True,
             reason="approved by one-use permission request",
@@ -671,7 +706,12 @@ def authorize_job_launch(
     chosen_dec = dec_raw if dec_raw.decision == "allow" else dec_res
     if chosen_dec.saved is not None:
         repo_root = os.path.realpath(db_ws.repo_root) if db_ws.repo_root else ""
-        chosen_cmd = " ".join(str(a) for a in argv_list) if dec_raw.decision == "allow" else " ".join(env.argv)
+        exec_argv = (env.executable, *argv_list[1:])
+        chosen_cmd = (
+            permissions.lossless_job_command(argv_list)
+            if dec_raw.decision == "allow"
+            else permissions.lossless_job_command(exec_argv)
+        )
         req_spend = permissions.Request(
             db_agent.provider,
             "bash",
@@ -767,17 +807,26 @@ def launch_confined_job(
         raise PermissionError("job working directory changed between admission and launch")
 
     live_env = build_job_environment(db, agent, workspace, admission.environment.argv, cwd=job.cwd)
-    if not live_env.executable or os.path.realpath(live_env.executable) != os.path.realpath(
-        admission.environment.executable
+    if (
+        not live_env.executable
+        or live_env.executable != admission.environment.executable
+        or os.path.realpath(live_env.executable) != os.path.realpath(admission.environment.executable)
+        or live_env.argv != admission.environment.argv
+        or dict(live_env.env) != dict(admission.environment.env)
+        or live_env.policy_digest != admission.environment.policy_digest
     ):
-        raise PermissionError("resolved job executable changed between admission and launch")
+        raise PermissionError("resolved job environment or executable changed between admission and launch")
 
     live_sandbox = derive_sandbox_policy(db, agent, workspace, live_env)
+    live_digest = _compute_admission_digest(live_env, live_sandbox)
     if (
         not live_sandbox.enforceable
         or live_sandbox.write_roots != admission.sandbox.write_roots
         or live_sandbox.write_scope_globs != admission.sandbox.write_scope_globs
+        or live_sandbox.cache_roots != admission.sandbox.cache_roots
+        or live_sandbox.read_denies != admission.sandbox.read_denies
         or live_sandbox.allow_network != admission.sandbox.allow_network
+        or live_digest != admission.policy_digest
     ):
         raise PermissionError(live_sandbox.refusal_reason or "sandbox policy changed or became unenforceable at launch")
 
@@ -789,7 +838,16 @@ def launch_confined_job(
         raise PermissionError(f"command denied at launch re-check: {deny_reason}")
 
     if admission.approval_request_id is not None:
-        token = (agent.id, admission.approval_request_id, admission.policy_digest)
+        token = (
+            agent.id,
+            workspace.id,
+            admission.approval_request_id,
+            live_env.argv,
+            live_env.executable,
+            live_env.cwd,
+            tuple(sorted(live_env.env.items())),
+            live_digest,
+        )
         if token not in _APPROVED_LAUNCH_TOKENS:
             raise PermissionError(
                 f"one-use approval {admission.approval_request_id!r} was not granted or was already consumed"
@@ -801,12 +859,10 @@ def launch_confined_job(
     profile = guardrails.effective(load_profile(agent.profile, workspace.repo_root))
     r_globs = guardrails.read_scope(profile)
     read_roots: tuple[str, ...] | None = None
-    unscoped_now: tuple[str, ...] = ()
     if r_globs is not None:
         read_roots, r_err = guardrails.resolve_scope_roots(live_sandbox.worktree_root, r_globs)
         if r_err is not None:
             raise PermissionError(r_err)
-        unscoped_now = guardrails.unscoped_worktree_paths(live_sandbox.worktree_root, read_roots)
 
     spool_root = (
         os.path.realpath(spool_dir)
@@ -823,9 +879,12 @@ def launch_confined_job(
         os.path.realpath(workspace.repo_root) if workspace.repo_root else "",
         spool_root,
     )
-    effective_read_denies = tuple(dict.fromkeys([*live_sandbox.read_denies, *unscoped_now, spool_root, wrapper_state_path]))
+    effective_read_denies = tuple(
+        dict.fromkeys([*live_sandbox.read_denies, spool_root, wrapper_state_path])
+    )
+    exec_argv = (live_env.executable, *live_env.argv[1:])
     sandboxed_argv = spawn.sandbox_command(
-        live_env.argv,
+        exec_argv,
         platform=live_sandbox.platform,
         worktree_root=live_sandbox.worktree_root,
         write_roots=live_sandbox.write_roots,
@@ -837,14 +896,25 @@ def launch_confined_job(
     )
 
     started_at = time.time()
-    info = spawn.start_job_wrapper(
-        sandboxed_argv,
-        wrapper_id=wrapper_id,
-        wrapper_state_path=wrapper_state_path,
-        log_path=log_path,
-        cwd=live_env.cwd,
-        env=live_env.env,
-    )
+    try:
+        info = spawn.start_job_wrapper(
+            sandboxed_argv,
+            wrapper_id=wrapper_id,
+            wrapper_state_path=wrapper_state_path,
+            log_path=log_path,
+            cwd=live_env.cwd,
+            env=live_env.env,
+        )
+    except Exception as exc:
+        if db.get_job(job.id) is not None:
+            db.update_job(
+                job.id,
+                policy_digest=admission.policy_digest,
+                lifecycle=JobLifecycle.REFUSED.value,
+                failure_reason=str(exc),
+                finished_at=time.time(),
+            )
+        raise
     launched = LaunchedProcess(
         wrapper_id=wrapper_id,
         wrapper_state_path=wrapper_state_path,

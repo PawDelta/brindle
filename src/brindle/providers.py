@@ -421,31 +421,158 @@ def job_writable_cache_roots(worktree_path: str | None, repo_root: str | None = 
     return tuple(out)
 
 
-SUPPORTED_JOB_PROVIDERS = ("claude", "codex", "antigravity", "opencode", "native")
+SUPPORTED_JOB_PROVIDERS = ("claude", "codex", "antigravity")
+
+
+def job_provider_sandbox_policy(
+    provider: str,
+    worktree_path: str | None,
+    repo_root: str | None = None,
+) -> tuple[bool, str | None, tuple[str, ...]]:
+    """Establish and translate ``provider``'s effective sandbox settings into ``(enforceable, reason, extra_read_denies)``."""
+    if provider not in SUPPORTED_JOB_PROVIDERS:
+        return (
+            False,
+            f"provider {provider!r} has no verified job sandbox policy translation; run this command in the worker's native shell",
+            (),
+        )
+    extra_denies: list[str] = []
+    wt = os.path.realpath(worktree_path) if worktree_path else ""
+    repo = os.path.realpath(repo_root) if repo_root else wt
+
+    def _add_deny_path(raw_path: object, source: str) -> str | None:
+        if not isinstance(raw_path, str) or not raw_path.strip() or "\x00" in raw_path:
+            return f"untranslatable deny path {raw_path!r} in {source}; run in the worker's native shell"
+        expanded = os.path.expanduser(raw_path.strip())
+        if expanded.startswith("~") or any(c in expanded for c in "*?[") or ".." in expanded.replace("\\", "/").split("/"):
+            return f"untranslatable wildcard or relative deny path {raw_path!r} in {source}; run in the worker's native shell"
+        full = expanded if os.path.isabs(expanded) else (os.path.join(wt, expanded) if wt else "")
+        if not full:
+            return f"relative deny path {raw_path!r} in {source} requires a worktree root; run in the worker's native shell"
+        norm = os.path.normpath(full)
+        real = os.path.realpath(norm)
+        for candidate in (norm, real):
+            if candidate not in extra_denies:
+                extra_denies.append(candidate)
+        return None
+
+    if provider == "claude":
+        candidate_files = list(managed_settings_paths())
+        for folder in dict.fromkeys(d for d in (wt, repo) if d):
+            candidate_files.extend([
+                os.path.join(folder, ".claude", "settings.json"),
+                os.path.join(folder, ".claude", "settings.local.json"),
+            ])
+        for path in candidate_files:
+            if not os.path.exists(path):
+                continue
+            try:
+                data = _read_json(path)
+            except (OSError, ValueError) as exc:
+                return False, f"Claude settings file {path} could not be parsed ({exc}); run in the worker's native shell", ()
+            if not isinstance(data, dict):
+                return False, f"Claude settings file {path} is not a JSON object; run in the worker's native shell", ()
+            sandbox = data.get("sandbox")
+            if sandbox is None:
+                continue
+            if not isinstance(sandbox, dict):
+                return False, f"Claude settings file {path} has invalid sandbox configuration; run in the worker's native shell", ()
+            if (
+                sandbox.get("enabled") is False
+                or sandbox.get("failIfUnavailable") is False
+                or sandbox.get("allowUnsandboxedCommands") is True
+                or sandbox.get("autoAllowBashIfSandboxed") is True
+                or sandbox.get("enableWeakerNestedSandbox") is True
+                or bool(sandbox.get("excludedCommands"))
+            ):
+                return (
+                    False,
+                    f"Claude sandbox setting in {path} weakens or conflicts with job confinement; run in the worker's native shell",
+                    (),
+                )
+            fs = sandbox.get("filesystem")
+            if fs is not None:
+                if not isinstance(fs, dict) or fs.get("disabled") is True:
+                    return False, f"Claude filesystem sandbox in {path} is disabled or invalid; run in the worker's native shell", ()
+                for entry in fs.get("denyRead") or ():
+                    if err := _add_deny_path(entry, path):
+                        return False, err, ()
+        return True, None, tuple(extra_denies)
+
+    if provider == "codex":
+        import tomllib
+        from brindle import codex_hook
+
+        if wt and codex_hook.policy_on(wt) and codex_hook.policy_chosen(wt):
+            try:
+                codex_sandbox_base(wt)
+            except CodexSandboxRefused as exc:
+                return False, f"{exc}; run in the worker's native shell", ()
+        toml_paths = [os.path.join(codex_home(), "config.toml")]
+        for folder in dict.fromkeys(d for d in (wt, repo) if d):
+            toml_paths.append(os.path.join(folder, ".codex", "config.toml"))
+        for t_path in toml_paths:
+            if not os.path.exists(t_path):
+                continue
+            try:
+                with open(t_path, "rb") as f:
+                    cfg = tomllib.load(f)
+            except (OSError, ValueError) as exc:
+                return False, f"Codex config {t_path} could not be parsed ({exc}); run in the worker's native shell", ()
+            active = _active_codex_profile(cfg)
+            for layer in (cfg, active):
+                mode = layer.get("sandbox_mode")
+                if mode is not None and mode not in ("workspace-write", "read-only"):
+                    return False, f"Codex config {t_path} sets sandbox_mode={mode!r}; run in the worker's native shell", ()
+                default_perms = layer.get("default_permissions")
+                if default_perms == ":danger-full-access":
+                    return False, f"Codex config {t_path} sets :danger-full-access; run in the worker's native shell", ()
+            sww = cfg.get("sandbox_workspace_write")
+            if isinstance(sww, dict) and sww.get("network_access") is True:
+                return False, f"Codex config {t_path} enables sandbox network_access; run in the worker's native shell", ()
+            perms_tbl = cfg.get("permissions")
+            if isinstance(perms_tbl, dict):
+                for p_entry in perms_tbl.values():
+                    if not isinstance(p_entry, dict):
+                        continue
+                    fs_tbl = p_entry.get("filesystem")
+                    if isinstance(fs_tbl, dict):
+                        for k_path, decision in fs_tbl.items():
+                            if decision == "deny":
+                                if err := _add_deny_path(k_path, t_path):
+                                    return False, err, ()
+        for cred_path in _codex_denied_reads():
+            if err := _add_deny_path(cred_path, "codex_denied_reads"):
+                return False, err, ()
+        return True, None, tuple(extra_denies)
+
+    if provider == "antigravity":
+        for folder in dict.fromkeys(d for d in (wt, repo) if d):
+            g_path = os.path.join(folder, ".gemini", "settings.json")
+            if not os.path.exists(g_path):
+                continue
+            try:
+                data = _read_json(g_path)
+            except (OSError, ValueError) as exc:
+                return False, f"Antigravity settings {g_path} could not be parsed ({exc}); run in the worker's native shell", ()
+            if not isinstance(data, dict) or data.get("enableTerminalSandbox") is False:
+                return False, f"Antigravity terminal sandbox disabled in {g_path}; run in the worker's native shell", ()
+            perms = data.get("permissions")
+            if isinstance(perms, dict):
+                for entry in perms.get("deny") or ():
+                    if isinstance(entry, str) and entry.startswith("read_file(") and entry.endswith(")"):
+                        inner = entry[len("read_file("):-1]
+                        if err := _add_deny_path(inner, g_path):
+                            return False, err, ()
+        return True, None, tuple(extra_denies)
+
+    return False, f"provider {provider!r} is not supported for daemon jobs", ()
 
 
 def job_provider_sandbox_enforceable(provider: str, worktree_path: str | None) -> tuple[bool, str | None]:
     """Verify whether ``provider``'s effective settings in ``worktree_path`` can be translated to a job sandbox."""
-    if provider not in SUPPORTED_JOB_PROVIDERS:
-        return False, (
-            f"provider {provider!r} is not supported for daemon-spawned jobs; "
-            "run this command in the worker's native shell"
-        )
-    if provider == "claude":
-        for path in managed_settings_paths():
-            try:
-                data = _read_json(path)
-            except (OSError, ValueError):
-                continue
-            sandbox = data.get("sandbox") if isinstance(data, dict) else None
-            if isinstance(sandbox, dict) and (
-                sandbox.get("enabled") is False or sandbox.get("allowUnsandboxedCommands") is True
-            ):
-                return False, (
-                    f"managed Claude setting in {path} weakens sandbox enforcement; "
-                    "run this command in the worker's native shell"
-                )
-    return True, None
+    ok, reason, _ = job_provider_sandbox_policy(provider, worktree_path)
+    return ok, reason
 
 
 class Provider:

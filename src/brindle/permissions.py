@@ -2924,12 +2924,113 @@ def validate_job_argv(argv: list[str] | tuple[str, ...]) -> str | None:
     return None
 
 
+def lossless_job_command(argv: list[str] | tuple[str, ...]) -> str:
+    """Lossless shell-quoted representation of ``argv`` where distinct argument boundaries never collide."""
+    return shlex.join(str(a) for a in argv)
+
+
+_SEEDED_CREDENTIAL_READ_RULES: dict[str, tuple[str, str]] = {
+    "d-ssh": ("glob", "~/.ssh*"),
+    "d-aws": ("glob", "~/.aws*"),
+    "d-gnupg": ("glob", "~/.gnupg*"),
+    "d-daemon": ("glob", "*/.brindle/daemon.json*"),
+    "d-env": ("glob", "*/.env*"),
+    "d-env-rel": ("glob", ".env*"),
+}
+
+
+def _translate_read_deny_pattern(
+    match: str,
+    match_type: str,
+    worktree_root: str | None,
+    repo_root: str | None,
+) -> tuple[list[str], str | None]:
+    from brindle import guardrails
+
+    raw = match.strip()
+    if not raw or "\x00" in raw:
+        return [], "empty or invalid read deny pattern cannot be translated to the OS sandbox"
+    parts = raw.replace("\\", "/").split("/")
+    if ".." in parts:
+        return [], f"read deny pattern {match!r} contains parent traversal and cannot be translated to the OS sandbox"
+    expanded = os.path.expanduser(raw)
+    if expanded.startswith("~"):
+        return [], f"read deny pattern {match!r} uses an unknown home directory and cannot be translated"
+
+    if match_type == "exact":
+        if any(c in expanded for c in "*?["):
+            return [], f"read exact deny rule {match!r} contains wildcard characters and cannot be translated"
+        if os.path.isabs(expanded):
+            return [expanded], None
+        roots = [r for r in (worktree_root, repo_root) if r]
+        if not roots:
+            return [], f"relative read deny rule {match!r} cannot be resolved without a worktree root"
+        return [os.path.join(r, expanded) for r in dict.fromkeys(roots)], None
+
+    if match_type == "prefix":
+        if any(c in expanded for c in "*?[") or not expanded.endswith(("/", os.sep)):
+            return [], (
+                f"read prefix deny rule {match!r} is not a directory boundary and cannot be enforced as an OS subpath; "
+                "run in the worker's native shell"
+            )
+        trimmed = expanded.rstrip("/\\")
+        if not trimmed:
+            return ["/"], None
+        if os.path.isabs(trimmed):
+            return [trimmed], None
+        roots = [r for r in (worktree_root, repo_root) if r]
+        if not roots:
+            return [], f"relative read prefix deny rule {match!r} cannot be resolved without a worktree root"
+        return [os.path.join(r, trimmed) for r in dict.fromkeys(roots)], None
+
+    if match_type == "glob":
+        if os.path.isabs(expanded):
+            prefix = guardrails._literal_prefix(expanded)
+            rest = expanded[len(prefix):]
+            if rest in ("*", "**") and (prefix == "/" or prefix.endswith("/")):
+                return [prefix.rstrip("/") or "/"], None
+            if rest == "" and not any(c in expanded for c in "*?["):
+                return [expanded.rstrip("/") or "/"], None
+            return [], (
+                f"read glob deny rule {match!r} cannot be expressed as safe OS directory denies; "
+                "run in the worker's native shell"
+            )
+        if not worktree_root:
+            return [], f"relative read glob deny rule {match!r} cannot be resolved without a worktree root"
+        resolved, err = guardrails.resolve_scope_roots(worktree_root, [raw])
+        if err is not None:
+            return [], (
+                f"read glob deny rule {match!r} cannot be expressed as safe OS directory denies ({err}); "
+                "run in the worker's native shell"
+            )
+        out = list(resolved)
+        if repo_root and os.path.realpath(repo_root) != os.path.realpath(worktree_root):
+            repo_res, repo_err = guardrails.resolve_scope_roots(repo_root, [raw])
+            if repo_err is None:
+                out.extend(r for r in repo_res if r not in out)
+        return out, None
+
+    return [], (
+        f"read deny rule with match_type {match_type!r} ({match!r}) cannot be translated to the OS sandbox; "
+        "run in the worker's native shell"
+    )
+
+
 def job_read_deny_paths(
     repo_root: str | None = None,
     worktree_root: str | None = None,
     profile=None,
-) -> tuple[str, ...]:
-    """Expanded and canonical paths that a sandboxed job must be denied reading."""
+) -> tuple[tuple[str, ...], str | None]:
+    """Return ``(denied_paths, refusal_reason)`` for a sandboxed job.
+
+    Fails closed when any read-deny rule or saved deny cannot be translated
+    into an enforceable OS sandbox boundary.
+    """
+    if profile is not None and invalid_profile_rules(profile):
+        return (), (
+            f"profile {getattr(profile, 'name', '')!r} has malformed permission_denies entries; "
+            "run in the worker's native shell"
+        )
     raw_paths = list(credential_paths())
     for env_key in (
         "GH_CONFIG_DIR",
@@ -2950,22 +3051,48 @@ def job_read_deny_paths(
         raw_paths.append(os.path.join(worktree_root, ".env"))
     if repo_root:
         raw_paths.append(os.path.join(repo_root, ".env"))
+
+    store = load_store()
+    if store.blocking_rules:
+        return (), "permission store contains unreadable blocking rules; run in the worker's native shell"
+
     rules = [*all_rules(repo_root), *(profile_rules(profile) if profile is not None else [])]
+    now = time.time()
     for rule in rules:
-        if rule.kind == "read" and rule.decision == "deny" and rule.match_type in ("exact", "prefix"):
-            m = os.path.expanduser(rule.match.strip())
-            if m and not any(c in m for c in "*?["):
-                if not os.path.isabs(m) and worktree_root:
-                    m = os.path.join(worktree_root, m)
-                if os.path.isabs(m):
-                    raw_paths.append(m)
+        if rule.kind != "read" or rule.decision != "deny" or rule.expired(now):
+            continue
+        if rule.repo_root and repo_root and os.path.realpath(rule.repo_root) != os.path.realpath(repo_root):
+            continue
+        if rule.exclusions:
+            return (), (
+                f"read deny rule {rule.describe()} has exclusions that cannot be translated to the OS sandbox; "
+                "run in the worker's native shell"
+            )
+        if _SEEDED_CREDENTIAL_READ_RULES.get(rule.id) == (rule.match_type, rule.match):
+            continue
+        translated, err = _translate_read_deny_pattern(rule.match, rule.match_type, worktree_root, repo_root)
+        if err is not None:
+            return (), err
+        raw_paths.extend(translated)
+
+    for saved in store.saved:
+        if saved.kind != "read" or saved.decision != "deny" or saved.expired(now):
+            continue
+        if saved.repo and repo_root and os.path.realpath(saved.repo) != os.path.realpath(repo_root):
+            continue
+        match_type = "glob" if any(c in saved.pattern for c in "*?[") else "exact"
+        translated, err = _translate_read_deny_pattern(saved.pattern, match_type, worktree_root, repo_root)
+        if err is not None:
+            return (), err
+        raw_paths.extend(translated)
+
     seen: dict[str, None] = {}
     for p in raw_paths:
         full = os.path.normpath(os.path.expanduser(str(p)))
         real = os.path.realpath(full)
         seen.setdefault(full, None)
         seen.setdefault(real, None)
-    return tuple(seen)
+    return tuple(seen), None
 
 
 def _credential_store(rel: str) -> bool:

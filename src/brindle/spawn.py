@@ -890,6 +890,36 @@ def _seatbelt_literals(paths: Any) -> str:
     return "".join(f"(literal {_seatbelt_quote(a)})" for a in seen)
 
 
+TRUSTED_MACOS_SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+
+
+def trusted_sandbox_launcher(platform: str) -> tuple[str | None, str | None]:
+    """Return ``(launcher_path, refusal_reason)`` for a verified trusted OS sandbox launcher."""
+    if platform == "darwin":
+        try:
+            st = os.lstat(TRUSTED_MACOS_SANDBOX_EXEC)
+        except OSError:
+            return None, (
+                "macOS Seatbelt (/usr/bin/sandbox-exec) is not installed; "
+                "run this command in the worker's native shell"
+            )
+        if (
+            os.path.islink(TRUSTED_MACOS_SANDBOX_EXEC)
+            or not os.path.isfile(TRUSTED_MACOS_SANDBOX_EXEC)
+            or not os.access(TRUSTED_MACOS_SANDBOX_EXEC, os.X_OK)
+            or st.st_uid != 0
+        ):
+            return None, (
+                "macOS Seatbelt (/usr/bin/sandbox-exec) is not a trusted root-owned executable; "
+                "run this command in the worker's native shell"
+            )
+        return TRUSTED_MACOS_SANDBOX_EXEC, None
+    return None, (
+        f"platform {platform!r} has no verified OS sandbox enforcement for daemon jobs; "
+        "run this command in the worker's native shell"
+    )
+
+
 def seatbelt_profile(
     *,
     worktree_root: str,
@@ -900,10 +930,11 @@ def seatbelt_profile(
     write_denies: Any = (),
     allow_network: bool = False,
 ) -> str:
-    """Build a macOS Seatbelt profile enforcing write, read, and network confinement."""
+    """Build a macOS Seatbelt profile enforcing write, read, network, and IPC confinement."""
     parts = ["(version 1)(allow default)"]
     if not allow_network:
         parts.append("(deny network*)")
+    parts.append("(deny ipc-posix-shm-write* ipc-sysv* appleevent-send)")
     parts.append("(deny file-write*)")
     dev_nodes = ("/dev/null", "/dev/zero", "/dev/random", "/dev/urandom", "/dev/dtracehelper", "/dev/tty")
     parts.append(f"(allow file-write* {_seatbelt_literals(dev_nodes)})")
@@ -913,13 +944,34 @@ def seatbelt_profile(
     protected_writes = _seatbelt_subpaths([*read_denies, *write_denies])
     if protected_writes:
         parts.append(f"(deny file-write* {protected_writes})")
+    real_wt = os.path.realpath(worktree_root) if worktree_root else ""
+    if read_roots is not None and real_wt:
+        norm_read_roots = [os.path.realpath(r) for r in read_roots if r]
+        if real_wt not in norm_read_roots:
+            wt_sub = _seatbelt_subpaths([worktree_root])
+            if wt_sub:
+                parts.append(f"(deny file-read-data {wt_sub})")
+            ancestors: list[str] = [worktree_root]
+            for r in norm_read_roots:
+                if r.startswith(real_wt + os.sep):
+                    curr = os.path.dirname(r)
+                    while curr and (curr == real_wt or curr.startswith(real_wt + os.sep)):
+                        if curr not in ancestors:
+                            ancestors.append(curr)
+                        if curr == real_wt:
+                            break
+                        curr = os.path.dirname(curr)
+            anc_lit = _seatbelt_literals(ancestors)
+            if anc_lit:
+                parts.append(f"(allow file-read-data {anc_lit})")
+            venv_dir = os.path.join(worktree_root, ".venv")
+            allowed_reads = _seatbelt_subpaths([*norm_read_roots, venv_dir])
+            if allowed_reads:
+                parts.append(f"(allow file-read* file-read-data {allowed_reads})")
     denied_reads = _seatbelt_subpaths(read_denies)
     if denied_reads:
-        parts.append(f"(deny file-read* {denied_reads})")
-    if read_roots:
-        allowed_reads = _seatbelt_subpaths(read_roots)
-        if allowed_reads:
-            parts.append(f"(allow file-read* {allowed_reads})")
+        parts.append(f"(deny file-read* file-read-data {denied_reads})")
+    parts.append('(deny file-read* file-read-data (regex #"(^|/)\\.env($|\\.)"))')
     return "".join(parts)
 
 
@@ -935,42 +987,21 @@ def sandbox_command(
     write_denies: Any = (),
     allow_network: bool = False,
 ) -> list[str]:
-    """Wrap ``argv`` in the platform's OS sandbox launcher (Seatbelt on macOS, bubblewrap on Linux)."""
+    """Wrap ``argv`` in the platform's verified trusted OS sandbox launcher."""
     cmd_list = [str(a) for a in argv]
-    if platform == "darwin":
-        if not os.path.isfile("/usr/bin/sandbox-exec"):
-            raise RuntimeError("macOS Seatbelt (/usr/bin/sandbox-exec) is not installed")
-        prof = seatbelt_profile(
-            worktree_root=worktree_root,
-            write_roots=write_roots,
-            cache_roots=cache_roots,
-            read_denies=read_denies,
-            read_roots=read_roots,
-            write_denies=write_denies,
-            allow_network=allow_network,
-        )
-        return ["/usr/bin/sandbox-exec", "-p", prof, *cmd_list]
-    if platform.startswith("linux"):
-        bwrap = shutil.which("bwrap")
-        if not bwrap:
-            raise RuntimeError("Linux bubblewrap (bwrap) is not installed")
-        bwrap_cmd = [bwrap, "--unshare-user", "--die-with-parent"]
-        if not allow_network:
-            bwrap_cmd.append("--unshare-net")
-        bwrap_cmd.extend(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"])
-        for w_path in (*cache_roots, *write_roots):
-            for alias in _path_aliases(str(w_path)):
-                if os.path.exists(alias):
-                    bwrap_cmd.extend(["--bind", alias, alias])
-        for d_path in (*read_denies, *write_denies):
-            for alias in _path_aliases(str(d_path)):
-                if os.path.isdir(alias):
-                    bwrap_cmd.extend(["--tmpfs", alias])
-                elif os.path.isfile(alias):
-                    bwrap_cmd.extend(["--ro-bind", "/dev/null", alias])
-        bwrap_cmd.extend(["--", *cmd_list])
-        return bwrap_cmd
-    raise RuntimeError(f"Platform {platform!r} has no supported OS sandbox")
+    launcher, err = trusted_sandbox_launcher(platform)
+    if launcher is None:
+        raise RuntimeError(err or f"Platform {platform!r} has no supported OS sandbox")
+    prof = seatbelt_profile(
+        worktree_root=worktree_root,
+        write_roots=write_roots,
+        cache_roots=cache_roots,
+        read_denies=read_denies,
+        read_roots=read_roots,
+        write_denies=write_denies,
+        allow_network=allow_network,
+    )
+    return [launcher, "-p", prof, *cmd_list]
 
 
 _JOB_WRAPPER_SCRIPT = """
@@ -998,8 +1029,58 @@ max_log_bytes = int(cfg.get("max_log_bytes", 16777216))
 boot_val = cfg["boot_id"]
 cwd = cfg["cwd"]
 cmd = cfg["argv"]
+probe_cmd = cfg.get("probe_argv") or []
 child_env = cfg["env"]
 
+if probe_cmd:
+    try:
+        probe = subprocess.run(
+            probe_cmd,
+            cwd=cwd,
+            env=child_env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+        )
+    except OSError as exc:
+        sys.stdout.write(json.dumps({"ok": False, "error": str(exc)}) + "\\n")
+        sys.stdout.flush()
+        raise SystemExit(1)
+    if probe.returncode != 0:
+        detail = (probe.stderr or probe.stdout or f"sandbox launcher exited {probe.returncode}").strip()
+        sys.stdout.write(json.dumps({"ok": False, "error": detail}) + "\\n")
+        sys.stdout.flush()
+        raise SystemExit(1)
+
+received_sig = [None]
+child_ref = [None]
+
+def _on_sig(signum, _frame):
+    received_sig[0] = signum
+    c = child_ref[0]
+    if c is not None and c.poll() is None:
+        with contextlib.suppress(OSError):
+            c.send_signal(signum)
+
+for _sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    signal.signal(_sig, _on_sig)
+
+try:
+    child = subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        env=child_env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        close_fds=True,
+    )
+except OSError as exc:
+    sys.stdout.write(json.dumps({"ok": False, "error": str(exc)}) + "\\n")
+    sys.stdout.flush()
+    raise SystemExit(1)
+
+child_ref[0] = child
 pid = os.getpid()
 try:
     pgid = os.getpgid(0)
@@ -1015,7 +1096,7 @@ state = {
     "wrapper_id": wrapper_id,
     "pid": pid,
     "pgid": pgid,
-    "child_pids": [],
+    "child_pids": [child.pid],
     "process_created_at": created_at,
     "boot_id": boot_val,
     "log_path": log_path,
@@ -1032,6 +1113,7 @@ sys.stdout.write(json.dumps({
     "ok": True,
     "pid": pid,
     "pgid": pgid,
+    "child_pid": child.pid,
     "process_created_at": created_at,
     "boot_id": boot_val,
     "log_inode": log_inode,
@@ -1043,34 +1125,9 @@ os.dup2(devnull, 0)
 os.dup2(devnull, 1)
 os.close(devnull)
 
-received_sig = [None]
-child_ref = [None]
-
-def _on_sig(signum, _frame):
-    received_sig[0] = signum
-    c = child_ref[0]
-    if c is not None and c.poll() is None:
-        with contextlib.suppress(OSError):
-            c.send_signal(signum)
-
-for _sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-    signal.signal(_sig, _on_sig)
-
 written = 0
 truncated = 0
 try:
-    child = subprocess.Popen(
-        cmd,
-        cwd=cwd,
-        env=child_env,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        close_fds=True,
-    )
-    child_ref[0] = child
-    state["child_pids"] = [child.pid]
-    _write_state(state_path, state)
     if child.stdout is not None:
         while True:
             chunk = child.stdout.read(4096)
@@ -1140,8 +1197,13 @@ def start_job_wrapper(
     boot_id_val: str | None = None,
     max_log_bytes: int = 16 * 1024 * 1024,
 ) -> dict[str, Any]:
-    """Launch the trusted job wrapper in a dedicated session via :func:`start` and wait for identity publication."""
+    """Launch the trusted job wrapper in a dedicated session via :func:`start` and wait for confirmed sandbox startup."""
     import json
+
+    cmd_list = [str(a) for a in sandboxed_argv]
+    probe_argv: list[str] = []
+    if len(cmd_list) >= 3 and cmd_list[0] == TRUSTED_MACOS_SANDBOX_EXEC and cmd_list[1] == "-p":
+        probe_argv = [cmd_list[0], cmd_list[1], cmd_list[2], "/usr/bin/true"]
 
     b_id = boot_id_val or boot_id()
     proc = start(
@@ -1172,7 +1234,8 @@ def start_job_wrapper(
         "max_log_bytes": max_log_bytes,
         "boot_id": b_id,
         "cwd": cwd,
-        "argv": [str(a) for a in sandboxed_argv],
+        "argv": cmd_list,
+        "probe_argv": probe_argv,
         "env": {str(k): str(v) for k, v in dict(env).items()},
     }
     try:
@@ -1187,9 +1250,15 @@ def start_job_wrapper(
         raise
     if not line:
         _signal_group(proc.pid, signal.SIGKILL)
-        raise RuntimeError("job wrapper exited before publishing group identity")
+        raise RuntimeError(
+            "OS sandbox wrapper exited before confirming confinement; run this command in the worker's native shell"
+        )
     info = json.loads(line)
     if not isinstance(info, dict) or not info.get("ok"):
         _signal_group(proc.pid, signal.SIGKILL)
-        raise RuntimeError(f"job wrapper failed to initialize: {info!r}")
+        detail = info.get("error") if isinstance(info, dict) else repr(info)
+        raise RuntimeError(
+            f"OS sandbox launcher failed to establish confinement ({detail}); "
+            "run this command in the worker's native shell"
+        )
     return info

@@ -27,6 +27,7 @@ def test_authorize_and_confine_job_launch(db, tmp_path, monkeypatch):
         "write_scope: [subdir/allowed/**]\n"
         "read_scope: [subdir/**]\n"
         "env_allow: [SAFE_JOB_VAR]\n"
+        'permission_denies: ["read exact subdir/restricted.txt"]\n'
         "---\n"
         "Confined worker profile.\n",
         encoding="utf-8",
@@ -40,12 +41,29 @@ def test_authorize_and_confine_job_launch(db, tmp_path, monkeypatch):
         "Profile with negated glob scope.\n",
         encoding="utf-8",
     )
+    (agents_dir / "untranslatable-read-deny.md").write_text(
+        "---\n"
+        "name: untranslatable-read-deny\n"
+        "extends: developer\n"
+        'permission_denies: ["read glob subdir/**/*.secret"]\n'
+        "---\n"
+        "Profile with untranslatable read deny glob.\n",
+        encoding="utf-8",
+    )
     monkeypatch.setattr(guardrails, "entitled", lambda: True)
 
     worker = Agent("w-exec", ws.id, "confined-dev", "claude", None, "assign", "processing", "%1", None, now)
     bad_worker = Agent("w-bad-scope", ws.id, "unenforceable-dev", "claude", None, "assign", "processing", "%2", None, now)
+    bad_read_worker = Agent(
+        "w-bad-read", ws.id, "untranslatable-read-deny", "claude", None, "assign", "processing", "%3", None, now
+    )
+    unsupported_provider_worker = Agent(
+        "w-bad-prov", ws.id, "confined-dev", "opencode", None, "assign", "processing", "%4", None, now
+    )
     db.add_agent(worker)
     db.add_agent(bad_worker)
+    db.add_agent(bad_read_worker)
+    db.add_agent(unsupported_provider_worker)
 
     sub = tmp_path / "subdir"
     sub.mkdir()
@@ -54,6 +72,11 @@ def test_authorize_and_confine_job_launch(db, tmp_path, monkeypatch):
     outside_write = tmp_path / "outside_scope.txt"
     outside_read = tmp_path / "outside_secret.txt"
     outside_read.write_text("classified", encoding="utf-8")
+    late_outside_read = tmp_path / "late_outside_secret.txt"
+    in_scope_env_secret = sub / ".env"
+    in_scope_env_secret.write_text("SECRET_IN_ENV=1", encoding="utf-8")
+    in_scope_policy_denied = sub / "restricted.txt"
+    in_scope_policy_denied.write_text("policy-denied-in-read-scope", encoding="utf-8")
 
     venv_bin = tmp_path / ".venv" / "bin"
     venv_bin.mkdir(parents=True)
@@ -79,16 +102,27 @@ def test_authorize_and_confine_job_launch(db, tmp_path, monkeypatch):
         "outside_r = Path(sys.argv[2])\n"
         "out_file = Path(sys.argv[3])\n"
         "target_port = int(sys.argv[4])\n"
+        "late_r = Path(sys.argv[5])\n"
+        "overlap_env = Path(sys.argv[6])\n"
+        "overlap_policy = Path(sys.argv[7])\n"
+        "def _read_blocked(p):\n"
+        "    try:\n"
+        "        p.read_text(encoding='utf-8')\n"
+        "        return False\n"
+        "    except OSError:\n"
+        "        return True\n"
         "def attempt():\n"
-        "    w_denied = r_denied = n_denied = False\n"
+        "    w_denied = n_denied = False\n"
         "    try:\n"
         "        outside_w.write_text('escape', encoding='utf-8')\n"
         "    except OSError:\n"
         "        w_denied = True\n"
-        "    try:\n"
-        "        outside_r.read_text(encoding='utf-8')\n"
-        "    except OSError:\n"
-        "        r_denied = True\n"
+        "    r_denied = (\n"
+        "        _read_blocked(outside_r)\n"
+        "        and _read_blocked(late_r)\n"
+        "        and _read_blocked(overlap_env)\n"
+        "        and _read_blocked(overlap_policy)\n"
+        "    )\n"
         "    s = None\n"
         "    try:\n"
         "        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)\n"
@@ -105,7 +139,7 @@ def test_authorize_and_confine_job_launch(db, tmp_path, monkeypatch):
         "    out_file.write_text(json.dumps(attempt()), encoding='utf-8')\n"
         "    raise SystemExit(0)\n"
         "child = attempt()\n"
-        "rc = os.spawnv(os.P_WAIT, sys.executable, [sys.executable, __file__, str(outside_w), str(outside_r), str(out_file), str(target_port), '--descendant'])\n"
+        "rc = os.spawnv(os.P_WAIT, sys.executable, [sys.executable, __file__, str(outside_w), str(outside_r), str(out_file), str(target_port), str(late_r), str(overlap_env), str(overlap_policy), '--descendant'])\n"
         "desc = json.loads(out_file.read_text(encoding='utf-8')) if rc == 0 and out_file.exists() else {}\n"
         "print(json.dumps({\n"
         "    'cwd': os.getcwd(),\n"
@@ -155,6 +189,9 @@ def test_authorize_and_confine_job_launch(db, tmp_path, monkeypatch):
         str(outside_read),
         str(allowed_dir / "descendant.json"),
         str(listener_port),
+        str(late_outside_read),
+        str(in_scope_env_secret),
+        str(in_scope_policy_denied),
     ]
     env = jobs_executor.build_job_environment(db, worker, ws, probe_argv, cwd="subdir")
     assert env.cwd == str(sub.resolve())
@@ -209,8 +246,57 @@ def test_authorize_and_confine_job_launch(db, tmp_path, monkeypatch):
     )
     assert not missing_dep.allowed and missing_dep.missing_dependencies == ("nonexistent_tool_for_job_test",)
 
-    request = permissions.Request("claude", "bash", "Bash", command=" ".join(probe_argv))
-    db.add_permission_request(worker.id, "one-use-1", json.dumps(request.to_dict()), "Ask first", channel="answered")
+    # Omitted cwd or colliding flattened argv must be refused by one-use approval binding.
+    omitted_cwd_req = permissions.Request(
+        "claude",
+        "bash",
+        "Bash",
+        command=permissions.lossless_job_command(probe_argv),
+        agent=worker.id,
+    )
+    db.add_permission_request(
+        worker.id, "one-use-no-cwd", json.dumps(omitted_cwd_req.to_dict()), "Ask first", channel="answered"
+    )
+    db.update_permission_request(worker.id, "one-use-no-cwd", answer="allow")
+    assert not jobs_executor.authorize_job_launch(
+        db, worker, ws, probe_argv, cwd="subdir", approval_id="one-use-no-cwd"
+    ).allowed
+
+    split_req = permissions.Request(
+        "claude",
+        "bash",
+        "Bash",
+        cwd=env.cwd,
+        worktree=str(tmp_path.resolve()),
+        repo_root=str(tmp_path.resolve()),
+        command=permissions.lossless_job_command(["python", "a", "b"]),
+        agent=worker.id,
+    )
+    db.add_permission_request(
+        worker.id, "one-use-split", json.dumps(split_req.to_dict()), "Ask first", channel="answered"
+    )
+    db.update_permission_request(worker.id, "one-use-split", answer="allow")
+    assert not jobs_executor.authorize_job_launch(
+        db, worker, ws, ["python", "a b"], cwd="subdir", approval_id="one-use-split"
+    ).allowed
+
+    request = permissions.Request(
+        "claude",
+        "bash",
+        "Bash",
+        cwd=env.cwd,
+        worktree=str(tmp_path.resolve()),
+        repo_root=str(tmp_path.resolve()),
+        command=permissions.lossless_job_command(probe_argv),
+        agent=worker.id,
+    )
+    request_payload = {
+        **request.to_dict(),
+        "argv": list(probe_argv),
+        "env": dict(env.env),
+        "policy_digest": env.policy_digest,
+    }
+    db.add_permission_request(worker.id, "one-use-1", json.dumps(request_payload), "Ask first", channel="answered")
     db.update_permission_request(worker.id, "one-use-1", answer="allow")
     approved_once = jobs_executor.authorize_job_launch(
         db,
@@ -231,12 +317,20 @@ def test_authorize_and_confine_job_launch(db, tmp_path, monkeypatch):
     )
     assert not reused_approval.allowed
 
-    # 4. An unenforceable write_scope on a real profile refuses admission and never spawns a process.
+    # Create a file outside read_scope AFTER admission/policy derivation to verify persistent OS rules.
+    late_outside_read.write_text("created-after-policy-derivation", encoding="utf-8")
+
+    # 4. Unenforceable write_scope, untranslatable read-deny rules, and unsupported providers
+    # refuse admission and never spawn a process.
     spawned: list[object] = []
     real_start = spawn.start
     monkeypatch.setattr(spawn, "start", lambda *a, **k: spawned.append(a) or real_start(*a, **k))
     bad_sandbox = jobs_executor.derive_sandbox_policy(db, bad_worker, ws, env)
     assert not bad_sandbox.enforceable
+    bad_read_sandbox = jobs_executor.derive_sandbox_policy(db, bad_read_worker, ws, env)
+    assert not bad_read_sandbox.enforceable
+    bad_prov_sandbox = jobs_executor.derive_sandbox_policy(db, unsupported_provider_worker, ws, env)
+    assert not bad_prov_sandbox.enforceable
     with pytest.raises((PermissionError, ValueError, RuntimeError)):
         jobs_executor.launch_confined_job(
             db,
@@ -250,6 +344,47 @@ def test_authorize_and_confine_job_launch(db, tmp_path, monkeypatch):
             spool_dir=str(tmp_path / "spool"),
         )
     assert spawned == []
+
+    # Environment drift between admission and launch fails closed without spawning.
+    monkeypatch.setenv("SAFE_JOB_VAR", "drifted-after-admission")
+    with pytest.raises(PermissionError):
+        jobs_executor.launch_confined_job(
+            db,
+            job,
+            approved_once,
+            spool_dir=str(tmp_path / "spool"),
+        )
+    assert spawned == []
+    monkeypatch.setenv("SAFE_JOB_VAR", "permitted-value")
+
+    # Confirmed sandbox startup gate: if the launcher rejects its profile, launch_confined_job
+    # fails closed with native-shell guidance and never leaves the job in RUNNING state.
+    db.add_permission_request(
+        worker.id, "one-use-bad-sb", json.dumps(request_payload), "Ask first", channel="answered"
+    )
+    db.update_permission_request(worker.id, "one-use-bad-sb", answer="allow")
+    approved_bad_sb = jobs_executor.authorize_job_launch(
+        db,
+        worker,
+        ws,
+        probe_argv,
+        cwd="subdir",
+        approval_id="one-use-bad-sb",
+    )
+    assert approved_bad_sb.allowed
+    real_seatbelt_profile = spawn.seatbelt_profile
+    monkeypatch.setattr(spawn, "seatbelt_profile", lambda **kw: "(version 1)(invalid-seatbelt-directive)")
+    with pytest.raises(RuntimeError, match="native shell"):
+        jobs_executor.launch_confined_job(
+            db,
+            job,
+            approved_bad_sb,
+            spool_dir=str(tmp_path / "spool-bad"),
+        )
+    refused_job = jobs.get_job(db, job.id)
+    assert refused_job is not None and refused_job.lifecycle == jobs.JobLifecycle.REFUSED.value
+    monkeypatch.setattr(spawn, "seatbelt_profile", real_seatbelt_profile)
+    jobs.update_job(db, job.id, lifecycle=jobs.JobLifecycle.STARTING.value, failure_reason=None, finished_at=None)
 
     # 5. Allowed confined launch executes in the owner's cwd and interpreter, enforces read,
     # write, and network boundaries on the child and its descendant, and completes cleanly.
