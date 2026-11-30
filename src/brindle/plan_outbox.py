@@ -118,8 +118,9 @@ def read_design(db, owner, doc, load):
 
 
 def deliver(db, owner, doc, send, load, *, item=None, legacy=False, observed=None):
-    """Persist before sending. A reconnect uses the same account, revision and key."""
+    """Persist before sending. A read can supply evidence keyed by its unconfirmed client IDs."""
     conn = db.conn
+    observed = observed or {}
     if item:
         client_id, tail, body, repo = item
         conn.execute(
@@ -132,7 +133,8 @@ def deliver(db, owner, doc, send, load, *, item=None, legacy=False, observed=Non
         for row in conn.execute("SELECT * FROM plan_outbox WHERE owner=? AND doc=? AND state IN ('waiting','unconfirmed') ORDER BY seq",
                                 (owner, doc)).fetchall():
             unconfirmed = row["state"] == "unconfirmed"
-            if unconfirmed and (row["keyed"] or (view is None and observed is None)):
+            prior_read = observed.get(row["client_id"]) if unconfirmed else None
+            if unconfirmed and (row["keyed"] or (view is None and prior_read is None)):
                 continue
             body = mask_data(json.loads(row["payload"]))
             if row["repo"]:
@@ -148,7 +150,7 @@ def deliver(db, owner, doc, send, load, *, item=None, legacy=False, observed=Non
                         break
                     raise
                 features = view.get("features") or []
-            evidence = observed if unconfirmed and view is None else view
+            evidence = prior_read if view is None else view
             try:
                 already_saved = False
                 prior_match = row["prior_match"]

@@ -340,7 +340,9 @@ def read(doc_id: str, *, client=None, store=None, db=None) -> dict:
             view = {**view, "title": name}
     design = {**_dto(doc_id, view, me, names=names), **({"outbox": items} if items else {})}
     if db is not None and any(item["state"] in ("waiting", "unconfirmed") for item in items):
-        _deliver_after_read(db.path, me, doc_id, client, store, view)
+        # The receipt snapshot precedes this Library read. A later change needs its own evidence.
+        observed = {item["client_id"]: view for item in items if item["state"] == "unconfirmed"}
+        _deliver_after_read(db.path, me, doc_id, client, store, observed)
     return design
 
 

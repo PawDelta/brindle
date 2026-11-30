@@ -67,6 +67,32 @@ def test_shared_plan_opens_before_queued_vote_is_delivered(app, lib, delivery_jo
     assert doc["outbox"][0]["state"] == "sent"
 
 
+@pytest.mark.variant("a read taken before a vote was attempted cannot confirm that vote")
+def test_shared_read_cannot_confirm_a_later_refused_vote(app, lib, delivery_jobs):
+    route = f"POST {DESIGN}/votes"
+
+    def offline(*_):
+        raise TransportError("offline", network="offline")
+
+    lib.votes["d1"] = {"a": ["user_1"]}
+    lib.calls.routes[route] = offline
+    body = {"client_id": "earlier", "rev": 1, "decision": "d1", "option": "b"}
+    assert app.post(f"{ROUTE}/votes", json=body).json()["outbox"][0]["state"] == "waiting"
+    assert app.get(ROUTE).json()["decisions"][0]["confirmed"] == "a"
+    job, = delivery_jobs
+
+    lib.votes["d1"] = {"b": ["user_1"]}
+    later = {**body, "client_id": "later", "option": "a"}
+    assert app.post(f"{ROUTE}/votes", json=later).json()["outbox"][-1]["state"] == "waiting"
+    lib.calls.routes[route] = lambda *_: (409, {"error": "stale"})
+    assert app.post(f"{ROUTE}/votes", json=later).json()["outbox"][-1]["state"] == "unconfirmed"
+
+    job()
+    doc = app.get(ROUTE).json()
+    assert doc["decisions"][0]["confirmed"] == "b"
+    assert doc["outbox"][-1]["state"] == "unconfirmed"
+
+
 def test_offline_comment_sent_once(app, lib, db, monkeypatch):
     now = 100.0
     monkeypatch.setattr(plan_outbox, "time", SimpleNamespace(time=lambda: now))

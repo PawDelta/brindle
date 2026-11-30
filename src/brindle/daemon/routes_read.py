@@ -1394,7 +1394,7 @@ def analysis_doc(db: DB, request: Request) -> Any:
     if kept is None:
         got = docs_api("GET", f"/analysis-docs/{quote(doc_id, safe='')}", repo=repo)
     else:
-        scope = own_scope()
+        scope = own_scope(repo)
         got = local_library.view(kept, scope)
         if server_id := kept.get("server_id"):
             task_doc_id = server_id
