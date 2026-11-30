@@ -16,12 +16,13 @@ from brindle.db import Agent, Workspace
 
 
 @pytest.mark.parametrize("profile, key_env, library_reads", [
-    ("developer", None, 0),
+    pytest.param("developer", None, 0, id="provider keys only",
+                 marks=pytest.mark.variant("a recovery that needs only provider keys reads no profile library")),
     # A profile naming a cloud selector as its key: the library is read, once for the
     # whole recovery, and every session gets the key's rotated stored value, but not
     # the stored value of another profile's key that is one of its identity settings.
-    ("cloudy", "GOOGLE_CLOUD_PROJECT", 1),
-], ids=["provider keys only", "profile's own key"])
+    pytest.param("cloudy", "GOOGLE_CLOUD_PROJECT", 1, id="profile's own key"),
+])
 def test_a_recovery_reads_the_profile_library_at_most_once_and_lists_no_project_folders(
         db, tmp_path, monkeypatch, profile, key_env, library_reads):
     here = tmux.current_server()
