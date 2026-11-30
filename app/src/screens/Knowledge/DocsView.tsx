@@ -8,8 +8,9 @@
    the designs. The foot says in one line what the docs did. A row or card opens the design's
    saved text beside its record (Reader). */
 
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, Profiler, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { DaemonError, type AnalysisDoc, type AnalysisDocDetail, type DaemonClient, type DocResults, type DocScope, type FolderGroup } from "../../api/client";
+import { libraryTiming, libraryTimingEnabled } from "../../api/libraryTiming";
 import type { PickFolder } from "../../api/open";
 import type { RepoDTO } from "../../api/schema";
 import { plain } from "../../api/wording";
@@ -29,6 +30,11 @@ import { LibraryBoard } from "../Library/LibraryBoard";
 export type DocsClient = Pick<DaemonClient, "docs" | "docScopes" | "doc" | "docResults" | "shareDoc" | "unshareDoc" | "deleteDoc"> & Partial<Pick<DaemonClient, "libraryFolders">> & ExportClient & SearchClient & BulkDocsClient;
 
 const ReaderMarkdown = memo(Markdown);
+
+function profileReader(label: "plan-render" | "design-render", reader: ReactNode) {
+  if (!libraryTimingEnabled()) return reader;
+  return <Profiler id={label} onRender={(_id, _phase, elapsed, _base, started) => libraryTiming(label, started, elapsed, 0, 0)}>{reader}</Profiler>;
+}
 
 function RecordAuthor({ author }: { author: string }) {
   if (author !== "supervisor") return <>{author}</>;
@@ -599,10 +605,12 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
 
   const listed = open ? docs.find((d) => d.id === open) : undefined;
   // The design's project: the repo picked in the sidebar, else the one its own folder is in.
-  if (open && designReader && (listed?.kind === "design" || (design && open === doc))) return designReader(open, listed?.title, () => setOpen(null), inRepo ?? placeOf(open)?.repo ?? undefined);
+  if (open && designReader && (listed?.kind === "design" || (design && open === doc))) {
+    return profileReader("design-render", designReader(open, listed?.title, () => setOpen(null), inRepo ?? placeOf(open)?.repo ?? undefined));
+  }
   if (open) {
     return scroll(
-      <Reader
+      profileReader("plan-render", <Reader
         key={JSON.stringify([open, repo])}
         client={client}
         repo={repo}
@@ -617,7 +625,7 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
           setOpen(null);
           reload();
         }}
-      />,
+      />),
     );
   }
 

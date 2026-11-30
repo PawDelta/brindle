@@ -79,6 +79,12 @@ fi
 LOG_DIR="${BRINDLE_HOME:-$HOME/.brindle}"
 LOG="$LOG_DIR/dev-daemon.log"
 mkdir -p "$LOG_DIR"
+if [[ "${BRINDLE_TIMING:-}" == 1 ]]; then
+  export VITE_BRINDLE_TIMING=1
+  TIMING_START=0
+  if [[ -f "$LOG" ]]; then TIMING_START=$(wc -l < "$LOG"); fi
+  echo "Library timings are local. Open the small doc twice and the large doc twice, then press Ctrl-C for daemon and Pro timings."
+fi
 
 "$BRINDLE" daemon stop || true
 
@@ -100,6 +106,9 @@ if ! "$BRINDLE" daemon status; then
 fi
 
 finish() {
+  if [[ "${BRINDLE_TIMING:-}" == 1 ]]; then
+    awk -v start="$TIMING_START" 'NR > start && /^brindle-library-timing /' "$LOG"
+  fi
   echo
   echo "dev.sh: the local daemon is still running (this checkout's engine)."
   echo "  To go back: brindle daemon stop, then open the installed app."

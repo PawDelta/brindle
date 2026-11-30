@@ -6,6 +6,7 @@
 
 import type { WebSocketFactory, WebSocketLike } from "./events";
 import { startupStep } from "./startup";
+import { libraryReadLabel, libraryTiming } from "./libraryTiming";
 import { activePing } from "./activePing";
 import type {
   AccountDTO,
@@ -3404,6 +3405,8 @@ export class DaemonClient {
   }
 
   private async request<T>(url: string, init: RequestInit): Promise<T> {
+    const label = libraryReadLabel(url, init.method);
+    const started = label ? performance.now() : 0;
     let response: Response;
     try {
       response = await this.fetchImpl(url, {
@@ -3411,9 +3414,12 @@ export class DaemonClient {
         headers: { ...init.headers, Authorization: `Bearer ${this.token}`, Accept: "application/json" },
       });
     } catch (e) {
+      if (label) libraryTiming(label, started, performance.now() - started, 0, 0);
       throw new DaemonError("unreachable", e instanceof Error ? e.message : String(e), 0);
     }
+    const fetched = label ? performance.now() : 0;
     const body: unknown = await response.json().catch(() => undefined);
+    if (label) libraryTiming(label, started, fetched - started, performance.now() - fetched, response.status);
     if (!response.ok) {
       const got = body as { error?: { code?: string; message?: string; refused_changes?: DaemonError["refusedChanges"];
         unconfirmed_changes?: DaemonError["unconfirmedChanges"] }; conflict?: SessionConflict; preflight?: PreflightDTO | PreflightItemDTO[]; reasons?: string[]; repo?: string } | undefined;
