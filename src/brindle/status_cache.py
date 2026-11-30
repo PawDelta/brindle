@@ -265,7 +265,7 @@ def _parse_config(data: bytes) -> tuple[bytes, dict[bytes, bytes]]:
     return _digest(rest), {name: _digest(kept) for name, kept in branches.items()}
 
 
-def _config_key(common: Path, branch: str | None) -> tuple:
+def _config_key(common: Path, branch: str | None, read: bool = True) -> tuple | None:
     """What of the repository's shared config can change ``git status`` in a
     checkout on ``branch``: its text without the ``[branch "x"]`` sections of
     other branches, as digests. Every worktree of a repo reads that one file,
@@ -274,7 +274,9 @@ def _config_key(common: Path, branch: str | None) -> tuple:
     ``git.set_base`` records the new branch's base): keyed by the file's
     time, one session's create left every other worktree's status stale at
     once. The file is read once per revision for all the worktrees that
-    share it; between revisions this is a stat."""
+    share it; between revisions this is a stat. ``read`` False reads
+    nothing: None when this revision hasn't been read yet (a read that must
+    answer at once, ``known``, leaves that to the count after it)."""
     config = common / "config"
     try:
         before = os.stat(config)
@@ -282,6 +284,8 @@ def _config_key(common: Path, branch: str | None) -> tuple:
         return (None,)
     stamp = (before.st_mtime_ns, before.st_ctime_ns, before.st_size, before.st_ino)
     hit = _config_keys.get(str(config))
+    if (hit is None or hit[0] != stamp) and not read:
+        return None
     if hit is None or hit[0] != stamp:
         try:
             data = config.read_bytes()
@@ -297,20 +301,26 @@ def _config_key(common: Path, branch: str | None) -> tuple:
     return ("config", hit[1], hit[2].get(want) if want is not None else None)
 
 
-def _refs_key(wt_gitdir: Path, common: Path, ref: str, upstream: str | None) -> tuple:
+def _refs_key(wt_gitdir: Path, common: Path, ref: str, upstream: str | None,
+              read_config: bool = True) -> tuple | None:
     """The commits HEAD, the base ``ref`` and the branch's ``upstream`` (as
     git last reported it) name, read from the git files, and what the
     config files that say which upstream a branch has say for this branch
     (``_config_key``; the worktree's own by its time). ahead/behind is a
-    function of the first two alone; the rest decides ``unpushed``."""
+    function of the first two alone; the rest decides ``unpushed``.
+    ``read_config`` False: None when the shared config's new revision hasn't
+    been read yet (see ``_config_key``)."""
     try:
         head_value = (wt_gitdir / "HEAD").read_text().strip()
     except OSError:
         head_value = ""
+    config = _config_key(common, _branch_of(head_value), read=read_config)
+    if config is None:
+        return None
     base = _resolve(wt_gitdir, common, "ref: " + str(_ref_file(Path(""), ref)))
     tracked = (upstream, _short_ref(wt_gitdir, common, upstream)) if upstream else None
     return (_resolve(wt_gitdir, common, head_value), base, tracked,
-            _config_key(common, _branch_of(head_value)), _mtime(wt_gitdir / "config.worktree"))
+            config, _mtime(wt_gitdir / "config.worktree"))
 
 
 def _hash_len(common: Path) -> int:
@@ -874,8 +884,11 @@ def known(path: str | Path, base: str | None, now: float | None = None) -> tuple
         if base_ref is None or base_ref[0] != _refs_fingerprint(common, base):
             fp = refs = None      # which ref is the base may have changed: git would decide
         else:
-            fp = _fingerprint(path, wt_gitdir, common, base_ref[1])
-            refs = _refs_key(wt_gitdir, common, base_ref[1], hit.upstream if hit is not None else None)
+            # The shared config's new revision (another worktree just made, say)
+            # is read by the count after this read, once for all its worktrees.
+            refs = _refs_key(wt_gitdir, common, base_ref[1], hit.upstream if hit is not None else None,
+                             read_config=False)
+            fp = None if refs is None else _fingerprint(path, wt_gitdir, common, base_ref[1])
     except OSError:
         fp = refs = None
     if failed is not None and fp is not None and failed[:2] == (fp, refs):
