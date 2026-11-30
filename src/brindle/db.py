@@ -1623,6 +1623,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     failure_reason TEXT,
     kill_requested_at REAL,
     kill_requested_by TEXT,
+    kill_claim_id TEXT,
+    wrapper_birth TEXT,
     UNIQUE (owner_agent_id, request_key)
 );
 CREATE INDEX IF NOT EXISTS idx_jobs_live_due ON jobs (lifecycle, due_at);
@@ -2533,6 +2535,12 @@ class DB:
     def _migrate(self) -> None:
         """Bring databases created by older versions up to the current schema."""
         self._migrate_agent_waits()
+        job_columns = {"kill_claim_id", "wrapper_birth"}
+        if not job_columns.issubset({row["name"] for row in self.conn.execute("PRAGMA table_info(jobs)")}):
+            with self.tx() as c:
+                existing = {row["name"] for row in c.execute("PRAGMA table_info(jobs)")}
+                for column in sorted(job_columns - existing):
+                    c.execute(f"ALTER TABLE jobs ADD COLUMN {column} TEXT")
         bg_run_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(background_command_runs)")}
         if bg_run_cols and "max_progress_gap_seconds" not in bg_run_cols:
             with self.tx() as c:
@@ -4755,7 +4763,7 @@ class DB:
     def finish_job_wait(self, job_id: str, message_head: str, now: float | None = None) -> bool:
         """Clear the matching terminal job wait and durably queue its wake-up."""
         now = time.time() if now is None else now
-        with self.tx() as c:
+        with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
             job = self.get_job(job_id)
             if job is None or not job.is_terminal:
                 return False
@@ -5303,7 +5311,7 @@ class DB:
         if unknown:
             raise ValueError(f"Unknown job columns: {', '.join(sorted(unknown))}")
         cols = ", ".join(f"{k}=?" for k in updates)
-        with self.tx() as c:
+        with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
             c.execute(f"UPDATE jobs SET {cols} WHERE id=?", (*updates.values(), job_id))
             row = c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
         return _load(Job, row) if row else None

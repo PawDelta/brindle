@@ -475,10 +475,12 @@ def _job_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
             root_id != job.owner_agent_id and identity_lock.locked_by(root_id)
         ):
             continue
+        supervisor = ("The supervisor did not resolve it." if incident.supervisor_delivered_at is not None
+                      else "The supervisor was unavailable.")
         out.append(InboxItemDTO(
             kind="job_incident",
             reason="Job needs attention",
-            detail=f"{job.command_display} ({job.id}) is {', '.join(incident.reason_list)}.",
+            detail=f"{job.command_display} ({job.id}) is {', '.join(incident.reason_list)}. {supervisor}",
             request_id=incident.person_delivery_key,
             workspace_id=ws.id,
             agent_id=job.owner_agent_id if owner is not None and not view.past_worker(owner) else None,

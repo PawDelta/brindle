@@ -560,6 +560,7 @@ def test_checks_verify_milestones_and_finish_the_goal(db, root, repo):
     assert autopilot.on_stop(db, agent, {}) is None
 
 
+@pytest.mark.slow("exercises selective milestone checks through real git merges, sync, and PR preparation")
 def test_check_milestone_rechecks_passed_only_before_pr(db, repo, monkeypatch):
     from typer.testing import CliRunner
     from brindle import cli, pipeline, session_sync

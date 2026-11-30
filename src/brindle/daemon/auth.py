@@ -30,7 +30,10 @@ caller itself:
   would have given it. Answered only to a process of the pane brindle recorded
   for the agent it names (the peer pid's ancestry, ``peer.caller_agents``, as
   for a hold), and only with that agent's own allowlisted settings. Nothing
-  else is readable through it, and it changes nothing."""
+  else is readable through it, and it changes nothing.
+
+The job kill route accepts only a verified Unix-socket agent. The job claim
+transaction checks that this agent owns or supervises the job."""
 
 from __future__ import annotations
 
@@ -81,6 +84,16 @@ def new_token() -> str:
     return secrets.token_urlsafe(32)
 
 
+JOB_KILL_CALLER = "brindle.job_kill_caller"
+
+
+def _job_kill(scope: Scope) -> bool:
+    parts = scope["path"].split("/")
+    return (scope["type"] == "http" and scope.get("method") == "POST"
+            and len(parts) == 5 and parts[1:3] == ["v1", "jobs"]
+            and bool(parts[3]) and parts[4] == "kill")
+
+
 class Guard:
     """ASGI middleware in front of every route."""
 
@@ -115,6 +128,18 @@ class Guard:
             else:
                 await _reject(send, 403, "forbidden", "this route is for brindle's own hooks and git helper, "
                                                       "on the Unix socket")
+            return
+        if _job_kill(scope):
+            pid = scope.get(peer.PEER_PID)
+            if type(pid) is not int or pid <= 0 or "origin" in headers:
+                await _reject(send, 403, "forbidden", "job kill requires a verified Unix-socket agent")
+                return
+            callers = await asyncio.to_thread(peer.caller_agents, pid)
+            if len(callers) != 1:
+                await _reject(send, 403, "forbidden", "ambiguous or unverified agent caller")
+                return
+            scope[JOB_KILL_CALLER] = next(iter(callers))
+            await self.app(scope, receive, send)
             return
         # Only the Unix socket names its caller: over TCP the token is all that keeps agents out.
         refused = await self._agent_caller(scope[peer.PEER_PID]) if peer.PEER_PID in scope else None

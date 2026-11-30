@@ -144,6 +144,8 @@ class Job:
     failure_reason: str | None = None
     kill_requested_at: float | None = None
     kill_requested_by: str | None = None
+    kill_claim_id: str | None = None
+    wrapper_birth: str | None = None
 
     @property
     def is_live(self) -> bool:
@@ -757,38 +759,50 @@ def start_reserved_job(db: DB, job_id: str, *, now: float | None = None) -> Job:
     policy_digest = admission.policy_digest or (
         admission.environment.policy_digest if admission.environment else claimed_job.policy_digest
     )
+    from brindle.spawn import JobWrapperLaunchUncertain
+
     try:
         launched = jobs_executor.launch_confined_job(db, claimed_job, admission)
+    except JobWrapperLaunchUncertain:
+        return db.get_job(job_id) or claimed_job
     except Exception as exc:  # noqa: BLE001
         term_lifecycle = JobLifecycle.REFUSED.value if isinstance(exc, PermissionError) else JobLifecycle.FAILED.value
-        failed = db.update_job(
-            job_id,
-            lifecycle=term_lifecycle,
-            policy_digest=policy_digest,
-            finished_at=ts,
-            failure_reason=str(exc) or type(exc).__name__,
-        )
+        with db.tx():
+            current = db.get_job(job_id)
+            if current is not None and current.is_terminal and current.lifecycle != JobLifecycle.REFUSED.value:
+                return current
+            failed = db.update_job(
+                job_id,
+                lifecycle=term_lifecycle,
+                policy_digest=policy_digest,
+                finished_at=ts,
+                failure_reason=str(exc) or type(exc).__name__,
+            )
         _notify_owner_job_failure(db, agent.id, failed or claimed_job)
         return failed or claimed_job
 
     started_at = float(launched.started_at) if launched.started_at is not None else ts
     due_at = started_at + min(claimed_job.progress_window_seconds, claimed_job.expected_duration_seconds)
-    running = db.update_job(
-        job_id,
-        lifecycle=JobLifecycle.RUNNING.value,
-        health=JobHealth.STARTING.value,
-        policy_digest=policy_digest,
-        wrapper_id=launched.wrapper_id,
-        wrapper_state_path=launched.wrapper_state_path,
-        pid=launched.pid,
-        pgid=launched.pgid,
-        process_created_at=launched.process_created_at,
-        boot_id=launched.boot_id,
-        log_path=launched.log_path,
-        log_inode=launched.log_inode,
-        started_at=started_at,
-        due_at=due_at,
-    )
+    with db.tx():
+        live = db.get_job(job_id)
+        if live is None or live.is_terminal:
+            return live or claimed_job
+        running = db.update_job(
+            job_id,
+            lifecycle=JobLifecycle.RUNNING.value,
+            health=JobHealth.STARTING.value,
+            policy_digest=policy_digest,
+            wrapper_id=launched.wrapper_id,
+            wrapper_state_path=launched.wrapper_state_path,
+            pid=launched.pid,
+            pgid=launched.pgid,
+            process_created_at=launched.process_created_at,
+            boot_id=launched.boot_id,
+            log_path=launched.log_path,
+            log_inode=launched.log_inode,
+            started_at=started_at,
+            due_at=due_at,
+        )
     return running or claimed_job
 
 
@@ -1205,6 +1219,8 @@ def _settle_job_rung(
         else:
             reasons = ", ".join(incident.reason_list)
             message = f"[brindle] Job {job.id} ({job.command_display}) is {reasons}. Check job_status for its progress."
+            if rung == IncidentRung.SUPERVISOR:
+                message += f" To stop it now, call kill_job with job_id {job.id}."
             message_id = db.conn.execute(
                 "INSERT INTO inbox (agent_id, sender_id, body, created_at) VALUES (?,NULL,?,?)",
                 (target.id, mask(message), now),
@@ -1240,11 +1256,12 @@ def resolve_job_incident(
 ) -> JobIncident | None:
     """Resolve an open incident and cancel future escalations."""
     import time
+    from contextlib import nullcontext
 
     from brindle import bus
 
     now = time.time() if now is None else now
-    with db.tx():
+    with (nullcontext() if db.conn.in_transaction else db.tx()):
         incident = db.get_open_job_incident(job_id)
         if incident is None:
             return None
@@ -1335,32 +1352,58 @@ def authorize_job_kill(
     caller_kind: str,
     caller_agent_id: str | None = None,
 ) -> bool:
-    """Check whether the caller (`person`, `owner`, or `supervisor`) is authorized to kill ``job``."""
-    raise NotImplementedError("task 6: authorize_job_kill")
+    """Check whether the calling agent owns or supervises the job."""
+    from brindle import identity_lock
+
+    owner = db.get_agent(job.owner_agent_id)
+    if owner is None or owner.workspace_id != job.workspace_id or identity_lock.locked_by(owner.id):
+        return False
+    if caller_kind not in {"agent", "owner", "supervisor"} or not caller_agent_id:
+        return False
+    caller = db.get_agent(caller_agent_id)
+    if (caller is None or caller.status in {"done", "failed", "paused", "rewound"}
+            or caller.dismissed_at is not None or identity_lock.locked_by(caller.id)):
+        return False
+    if caller.id == owner.id:
+        return caller_kind in {"agent", "owner"}
+    return caller_kind in {"agent", "supervisor"} and owner.parent_id == caller.id
 
 
 def kill_job(
     db: DB,
     job_id: str,
     *,
-    requested_by: str = "person",
+    requested_by: str,
     caller_agent_id: str | None = None,
     now: float | None = None,
 ) -> Job:
     """Execute one-step group termination on ``job_id`` after rechecking live ownership and group identity."""
-    raise NotImplementedError("task 6: kill_job")
+    from brindle import jobs_executor
+
+    job = db.get_job(job_id)
+    if job is None:
+        raise LookupError(job_id)
+    jobs_executor.terminate_job_group(
+        db, job, requested_by=requested_by, caller_agent_id=caller_agent_id, now=now,
+    )
+    return db.get_job(job_id)
 
 
 def kill_agent_wait(
     db: DB,
     agent_id: str,
     *,
-    requested_by: str = "person",
+    requested_by: str,
     caller_agent_id: str | None = None,
     now: float | None = None,
 ) -> Job | bool:
     """Terminate an agent's active wait, routing linked job waits exclusively through ``kill_job`` without legacy PID fallback."""
-    raise NotImplementedError("task 6: kill_agent_wait")
+    wait = db.get_agent_wait(agent_id)
+    if wait is None:
+        return False
+    if wait.kind != "job" or not wait.job_id:
+        raise RuntimeError("The wait has no verified job identity")
+    return kill_job(db, wait.job_id, requested_by=requested_by, caller_agent_id=caller_agent_id, now=now)
 
 
 def recover_jobs_on_startup(
@@ -1369,7 +1412,10 @@ def recover_jobs_on_startup(
     now: float | None = None,
 ) -> list[Job]:
     """Reconcile non-terminal jobs on daemon startup from verified wrapper records or mark them ``lost``."""
-    raise NotImplementedError("task 6: recover_jobs_on_startup")
+    from brindle import jobs_executor
+
+    expire_stale_reservations(db, now=now)
+    return jobs_executor.reconcile_completed_wrappers(db, now=now, startup=True)
 
 
 __all__ = [

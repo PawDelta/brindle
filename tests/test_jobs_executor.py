@@ -14,6 +14,7 @@ from brindle import guardrails, jobs, jobs_executor, permission_grants, permissi
 from brindle.db import Agent, Workspace
 
 
+@pytest.mark.slow("runs real macOS confinement probes and trusted job wrappers")
 def test_authorize_and_confine_job_launch(db, tmp_path, monkeypatch):
     now = time.time()
     ws = Workspace("ws-exec", str(tmp_path), "work", "main", "main", "main", str(tmp_path), None, "", now)
