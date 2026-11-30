@@ -217,7 +217,7 @@ def acknowledge_receipts(db, doc_id, owner, client_ids):
 
 def drain_pending(db, owner, client, store):
     """Deliver a signed-in reviewer's changes on the daemon's shared-plan sync pass."""
-    docs = db.conn.execute("SELECT doc FROM plan_outbox WHERE owner=? AND state='waiting' "
+    docs = db.conn.execute("SELECT doc FROM plan_outbox WHERE owner=? AND state IN ('waiting','unconfirmed') "
                            "GROUP BY doc ORDER BY min(seq)", (owner,)).fetchall()
     for row in docs:
         try:
@@ -266,15 +266,21 @@ def _text(text: Any) -> str:
 
 def read(doc_id: str, *, client=None, store=None, db=None) -> dict:
     """The design as this account may read it now."""
+    from brindle import plan_outbox
+
     client, store = ad._session(client, store)
     me = ad.require_entitlement(store).sub
+
+    def load():
+        return ad.api("GET", sd._path(doc_id), client=client, store=store)
+
     items = []
     with ThreadPoolExecutor(max_workers=1) as pool:
         title = pool.submit(copy_context().run, _title, doc_id, client, store)
         if db is None:
-            view = ad.api("GET", sd._path(doc_id), client=client, store=store)
+            view = load()
         else:
-            view, items = _deliver(db, me, doc_id, client, store, read=True)
+            view, items = plan_outbox.read_design(db, me, doc_id, load)
         # The design carries the current permission. The directory requires edit access.
         names = sd.member_names(doc_id, client=client, store=store) if _can(view, me, "can_edit") else None
         if not (isinstance(view.get("title"), str) and view["title"].strip()) and (name := title.result()):
