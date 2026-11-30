@@ -295,6 +295,8 @@ def group_title(ws: dict, count: int, needing: int, width: int, collapsed: bool,
 def render_agent(a: dict, ws: dict, now: float, width: int, spend: float | str | None = None) -> list[Line]:
     icon, label = STATUS_LABEL.get(a["status"], ("·", a["status"]))
     style = STATUS_STYLE.get(a["status"], "normal")
+    if a.get("waiting_on"):
+        label = a["waiting_on"]
     if a["status"] == "idle" and a.get("reported"):
         icon, label = "✓", "done"
     if (reason := needs_you(a, ws)):
@@ -309,7 +311,10 @@ def render_agent(a: dict, ws: dict, now: float, width: int, spend: float | str |
     lines = [Line(fit(f"  {icon} {name}", width), style, agent=a, workspace=ws,
                   needs=1 if reason else 0)]
     since = a.get("status_since")
-    detail = [label + (f" for {ago(now - since)}" if since else "")]
+    if a.get("waiting_on"):
+        detail = [label]
+    else:
+        detail = [label + (f" for {ago(now - since)}" if since else "")]
     if a.get("pending"):
         detail.append(f"{plural(a['pending'], 'message')} queued")
     if a.get("unread"):

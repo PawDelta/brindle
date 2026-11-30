@@ -154,11 +154,16 @@ def test_an_escalation_the_rules_cant_decide_reaches_the_person_as_a_sentence(db
     # Never the "block this host in the future" No: a deny is for this request only.
     ("network", "deny", "No, and tell Codex what to do differently (esc)"),
 ])
-def test_a_codex_approval_menu_is_its_supervisors_to_answer_with_answer_permission(db, codex, shape, choice, picked):
+def test_a_codex_approval_menu_is_its_supervisors_to_answer_with_answer_permission(
+    db, codex, shape, choice, picked,
+):
     pane_for, sent, _ = codex
     command = "/Users/dev/Projects/web/.venv/bin/python -m pytest -q -n 6 tests"
     pane = (pane_for(command, width=80) if shape == "wrapped"
             else pane_for("pip install", "Install the test dependencies", host="pypi.org"))
+    db.set_background_wait("w1", "tests")
+    db.update_agent("w1", hooks_off="disabled for this session")
+    visible = pane.render()
 
     cull.note_stuck(db, time.time(), {})
 
@@ -168,6 +173,17 @@ def test_a_codex_approval_menu_is_its_supervisors_to_answer_with_answer_permissi
     permission_routing.answer(db, {"boss"}, "w1", request_id, choice, "fine for this task")
     assert pane.answered == picked
     assert db.get_agent("w1").status == "processing"
+    if shape == "wrapped":
+        second = pane_for(command, width=80)
+        assert second.render() == visible
+        cull.read_busy_screens(db, {})
+        assert db.get_agent("w1").status == "waiting"
+        cull.note_stuck(db, time.time(), {})
+        assert len(sent) == 2
+        request_id = re.search(r'request_id="([^"]+)"', sent[-1])[1]
+        permission_routing.answer(db, {"boss"}, "w1", request_id, choice)
+        assert second.answered == picked
+        assert db.get_agent_wait("w1") is not None
 
 
 @pytest.mark.parametrize("before,command,reason,pressable", [

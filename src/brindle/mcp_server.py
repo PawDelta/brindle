@@ -667,36 +667,29 @@ def _stall_indicator(db: DB, a: Agent) -> str:
     back to pane activity when no transcript is available: spinner redraws
     must not hide a stalled turn. No signal means no claim about progress.
     """
-    from brindle import identity_lock, tmux, usage
+    from brindle import identity_lock
 
-    if (a.status not in ("processing", "starting", "unknown")
-            or a.result is not None or a.dismissed_at is not None):
+    if a.result is not None or a.dismissed_at is not None:
         return ""
     if identity_lock.locked_by(a.id):
         return ""
-    last = None
-    try:
-        paths = usage.agent_transcripts(db, a)
-    except OSError:
-        paths = []  # discovery can race with a session being removed
-    for path in paths:
-        try:
-            modified = path.stat().st_mtime
-        except OSError:
-            continue  # a transcript may disappear during cleanup
-        last = max(last or modified, modified)
-    if last is None and a.tmux_window and not a.headless:
-        try:
-            last = tmux.window_activity(a.tmux_window, server=agents.server_of(a))
-        except tmux.TmuxError:
-            pass  # an unavailable server is not evidence of a stalled worker
+    now = time.time()
+    state = agents.agent_state(db, a, now=now, read_pane=True)
+    if state == "waiting":
+        alert = agents.check_wait_ceiling(db, a, now=now)
+        return f" {alert}" if alert else ""
+    if state != "stuck" or a.status not in ("processing", "starting", "unknown"):
+        return ""
+    last = agents.last_turn_activity(db, a, read_pane=True)
     if last is None:
         return ""
-    # A resumed turn gets its own grace period even before its first output.
-    last = max(last, a.status_since or a.created_at)
-    quiet = time.time() - last
+    quiet = now - last
     if quiet < STALL_AFTER_SECONDS:
         return ""
+    try:
+        db.record_stall_alert(a.id, now=now, activity=last)
+    except Exception:  # noqa: BLE001
+        pass
     return f" no progress for {int(quiet // 60)} min"
 
 
@@ -1622,9 +1615,14 @@ def list_agents(repo: str | None = None) -> str:
                     usage_str = f" tokens={usage_mod.short_summary(u)}" if u and u.total else ""
                 except Exception:
                     pass
+                wait_str = ""
+                if agents.agent_state(db, a) == "waiting":
+                    w = db.get_agent_wait(a.id)
+                    if w is not None:
+                        wait_str = f" {autopilot.agent_wait_display(w, now=time.time())}"
                 lines.append(
                     f"{a.id}{me} {a.profile}/{a.provider} {a.status} mode={a.mode}{parent} "
-                    f"ws={ws.id} branch={ws.branch}{usage_str}{last_activity(a)}{_stall_indicator(db, a)}"
+                    f"ws={ws.id} branch={ws.branch}{usage_str}{last_activity(a)}{wait_str}{_stall_indicator(db, a)}"
                     + (f" review={state}" if piped is not None and a.id == piped.id else "")
                 )
         return "\n".join(lines) or "No agents."
@@ -2395,6 +2393,15 @@ def wait_on(pid: int | None = None, until: float | None = None, note: str = "",
     sends one completion nudge including note. A repeated call keeps the
     existing wait. Keep doing independent work meanwhile."""
     db = DB()
+    caller, caller_ws = _caller(db)
+    if caller is not None and caller.mode != "interactive" and agents.waiting_state_enabled(db, caller):
+        if path:
+            path = str((Path(caller_ws.path) / Path(path).expanduser()).resolve())
+        try:
+            autopilot.wait_on(db, caller.id, pid, until, note, path)
+        except autopilot.AutopilotError as e:
+            return str(e)
+        return autopilot.wait_summary(db.get_agent_wait(caller.id, kind="declared")) or "No outside wait."
     found = _session(db)
     if isinstance(found, str):
         return found

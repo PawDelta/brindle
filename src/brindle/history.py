@@ -360,3 +360,64 @@ def share_card(db: DB, root_id: str) -> str:
         lines.append(f"{format_tokens(total)} tokens")
     lines.append("Built with brindle: https://pawdelta.com/brindle/")
     return "\n".join(lines)
+
+
+def wait_stats_summary(
+    db: DB,
+    repo_root: str | None = None,
+    *,
+    days: float | None = None,
+    baseline_days: float | None = None,
+    now: float | None = None,
+) -> str:
+    """Format per-agent and aggregate waiting & reminder metrics from the DB.
+    When ``days`` and ``baseline_days`` are given (e.g. 7 vs 14), also includes
+    a window-vs-baseline comparison summary."""
+    now = time.time() if now is None else now
+    since = (now - days * 86400.0) if days is not None else None
+    rows = db.list_wait_metrics(repo_root=repo_root, since=since)
+    base_rows = None
+    if since is not None and baseline_days is not None:
+        base_rows = db.list_wait_metrics(
+            repo_root=repo_root, since=since - baseline_days * 86400.0, until=since,
+        )
+    if not rows and not base_rows:
+        return "no wait metrics"
+    lines = [
+        "agent       profile        rem(empty) rem(bg) spells   wait_time  ceiling  stall"
+    ]
+    tot_empty = tot_bg = tot_spells = tot_ceil = tot_stall = 0
+    tot_secs = 0.0
+    for r in rows:
+        tot_empty += r.reminders_bg_empty
+        tot_bg += r.reminders_bg_nonempty
+        tot_spells += r.wait_spells
+        tot_secs += r.wait_seconds
+        tot_ceil += r.ceiling_hits
+        tot_stall += r.stall_alerts
+        prof = (r.profile or "-")[:14]
+        lines.append(
+            f"{r.agent_id:<11} {prof:<14} {r.reminders_bg_empty:>10} {r.reminders_bg_nonempty:>7} "
+            f"{r.wait_spells:>6} {_duration(r.wait_seconds):>11} {r.ceiling_hits:>8} "
+            f"{r.stall_alerts:>6}"
+        )
+    lines.append(
+        f"total ({len(rows)} agent{'s' if len(rows) != 1 else ''}): "
+        f"reminders={tot_empty + tot_bg} (bg_empty={tot_empty}, bg_nonempty={tot_bg}) · "
+        f"wait_spells={tot_spells} ({_duration(tot_secs)}) · "
+        f"ceiling_hits={tot_ceil} · stall_alerts={tot_stall}"
+    )
+    if base_rows is not None:
+        b_empty = sum(r.reminders_bg_empty for r in base_rows)
+        b_bg = sum(r.reminders_bg_nonempty for r in base_rows)
+        b_spells = sum(r.wait_spells for r in base_rows)
+        b_secs = sum(r.wait_seconds for r in base_rows)
+        b_ceil = sum(r.ceiling_hits for r in base_rows)
+        b_stall = sum(r.stall_alerts for r in base_rows)
+        lines.append(
+            f"baseline ({baseline_days:g}d prior, {len(base_rows)} agent{'s' if len(base_rows) != 1 else ''}): "
+            f"reminders={b_empty + b_bg} (bg_empty={b_empty}, bg_nonempty={b_bg}) · "
+            f"wait_spells={b_spells} ({_duration(b_secs)}) · "
+            f"ceiling_hits={b_ceil} · stall_alerts={b_stall}"
+        )
+    return "\n".join(lines)

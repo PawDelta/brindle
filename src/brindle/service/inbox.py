@@ -83,7 +83,7 @@ def needs_you(agent: dict, ws: dict) -> str | None:
     prompt or dialog, it is a supervisor with an open need_user question, or
     it is a worker awaiting review in a session without autopilot (with
     autopilot on, the supervisor reviews it)."""
-    if agent["status"] == "waiting":
+    if agent["status"] == "waiting" and not agent.get("waiting_on"):
         return "needs you"
     if agent["status"] == "failed":
         if (agent.get("failed_why") or "").startswith("review: "):

@@ -1598,19 +1598,44 @@ def need_user(db: DB, root_id: str, question: str, ask: bool = False) -> None:
 
 def wait_on(db: DB, root_id: str, pid: int | None = None, until: float | None = None,
             note: str = "", path: str | None = None) -> None:
-    """Declare a session wait; any supplied completion condition ends it."""
+    """Declare a session or worker wait; any supplied completion condition ends it."""
     if pid is None and until is None and not path:
         raise AutopilotError("Give a pid, an until Unix timestamp, or a completion file path.")
     if pid is not None and not 0 < pid <= 2**31 - 1:
         raise AutopilotError("pid must be a positive process id.")
     if until is not None and (not math.isfinite(until) or until < 0):
         raise AutopilotError("until must be a finite Unix timestamp in seconds.")
-    db.set_external_wait(root_id, json.dumps({"pid": pid, "until": until,
-                                            "path": path or None, "note": note.strip()[:500]}))
+    raw = json.dumps({"pid": pid, "until": until, "path": path or None, "note": note.strip()[:500]})
+    created = db.set_declared_wait(root_id, note=note, pid=pid, until=until, path=path, raw_json=raw)
+    if created:
+        agent = db.get_agent(root_id)
+        if agent is not None and agent.mode != "interactive":
+            db.set_status(agent.id, "waiting")
+            if pid is None:
+                try:
+                    from brindle import tasks
+
+                    tasks.start_with_room(db)
+                except Exception:  # noqa: BLE001
+                    pass
 
 
-def wait_summary(ap: Autopilot) -> str | None:
-    if not ap.external_wait:
+def wait_summary(ap: object) -> str | None:
+    from brindle.db import AgentWait
+
+    if ap is None:
+        return None
+    if isinstance(ap, AgentWait):
+        parts = []
+        if ap.pid is not None:
+            parts.append(f"pid {ap.pid}")
+        if ap.until is not None:
+            parts.append(f"until {ap.until:g}")
+        if ap.path:
+            parts.append(f"file {ap.path}")
+        label = ap.command or ap.description or "outside job"
+        return f"waiting on {label} ({', '.join(parts)})" if parts else f"waiting on {label}"
+    if not getattr(ap, "external_wait", None):
         return None
     wait = json.loads(ap.external_wait)
     parts = []
@@ -1623,23 +1648,62 @@ def wait_summary(ap: Autopilot) -> str | None:
     return f"waiting on {wait['note'] or 'outside job'} ({', '.join(parts)})"
 
 
-def wait_ended(db: DB, ap: Autopilot, now: float | None = None) -> str | None:
-    """Queue one durable completion notice from either a Stop hook or sweep."""
-    from brindle import agents, identity_lock, procs
-
-    if not ap.external_wait:
+def agent_wait_display(wait: object, now: float | None = None) -> str | None:
+    """Format an active ``AgentWait`` as ``"waiting on <description> (N min)"``."""
+    if wait is None:
         return None
     now = time.time() if now is None else now
-    wait = json.loads(ap.external_wait)
-    ended = ((wait["until"] is not None and now >= wait["until"])
-             or (wait["path"] is not None and Path(wait["path"]).exists())
-             or (wait["pid"] is not None and not procs.alive(wait["pid"])))
+    mins = max(0, int((now - float(getattr(wait, "since", now))) // 60))
+    desc = getattr(wait, "description", None) or getattr(wait, "command", None) or "background task"
+    return f"waiting on {desc} ({mins} min)"
+
+
+def wait_ended(db: DB, ap: object, now: float | None = None) -> str | None:
+    """Queue one durable completion notice from either a Stop hook or sweep."""
+    from brindle import agents, identity_lock, procs
+    from brindle.db import AgentWait
+
+    now = time.time() if now is None else now
+    if isinstance(ap, Autopilot):
+        if not ap.external_wait:
+            return None
+        wait = json.loads(ap.external_wait)
+        ended = ((wait["until"] is not None and now >= wait["until"])
+                 or (wait["path"] is not None and Path(wait["path"]).exists())
+                 or (wait["pid"] is not None and not procs.alive(wait["pid"])))
+        if not ended:
+            return None
+        identity_lock.ensure(agents.get(db, ap.root_id))
+        note = f": {wait['note']}" if wait["note"] else ""
+        message = f"{WAIT_ENDED_HEAD}{note}. Continue with the next step."
+        return message if db.finish_external_wait(ap.root_id, ap.external_wait, now, message) else None
+
+    if isinstance(ap, AgentWait):
+        w = ap
+        agent_id = w.agent_id
+    elif isinstance(ap, Agent):
+        agent_id = ap.id
+        w = db.get_agent_wait(agent_id, kind="declared")
+    elif isinstance(ap, str):
+        agent_id = ap
+        w = db.get_agent_wait(agent_id, kind="declared")
+    else:
+        return None
+    if w is None or w.kind != "declared":
+        pilot_row = db.get_autopilot(agent_id)
+        if pilot_row is not None and pilot_row.external_wait:
+            return wait_ended(db, pilot_row, now=now)
+        return None
+    ended = ((w.until is not None and now >= w.until)
+             or (w.path is not None and Path(w.path).exists())
+             or (w.pid is not None and not procs.alive(w.pid)))
     if not ended:
         return None
-    identity_lock.ensure(agents.get(db, ap.root_id))
-    note = f": {wait['note']}" if wait["note"] else ""
+    identity_lock.ensure(agents.get(db, agent_id))
+    label = w.command if w.command is not None else w.description
+    note = f": {label}" if label else ""
     message = f"{WAIT_ENDED_HEAD}{note}. Continue with the next step."
-    return message if db.finish_external_wait(ap.root_id, ap.external_wait, now, message) else None
+    return message if db.finish_agent_wait(agent_id, w.since, now, message) else None
 
 
 def held(ap: Autopilot) -> bool:
@@ -3178,6 +3242,29 @@ def usage_sweep(db: DB, now: float | None = None) -> list[str]:
             line = usage_resume(db, root.id, now)
             if line:
                 done.append(line)
+    for worker in db.list_agents():
+        if worker.mode == "interactive" or worker.status in ("paused", "done") or worker.dismissed_at is not None:
+            continue
+        if not agents.waiting_state_enabled(db, worker):
+            continue
+        if db.get_agent_wait(worker.id, kind="declared") or db.outstanding(worker.id, WAIT_ENDED_HEAD):
+            sess_root = root_of(db, worker.id)
+            if login_pause.paused(db, sess_root):
+                continue
+            try:
+                message = wait_ended(db, worker, now)
+                if db.outstanding(worker.id, WAIT_ENDED_HEAD):
+                    identity_lock.ensure(worker)
+                    if agents.is_alive(worker):
+                        agents.flush(db, worker.id)
+                if message:
+                    done.append(message)
+            except (agents.AgentError, tmux.TmuxError):
+                log.debug("outside wait delivery deferred for worker %s", worker.id, exc_info=True)
+    try:
+        agents.check_wait_ceilings(db, now=now)
+    except Exception:  # noqa: BLE001
+        log.debug("active wait ceiling check failed", exc_info=True)
     return done
 
 

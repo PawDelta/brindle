@@ -33,7 +33,7 @@ from brindle import model_names
 from brindle import spawn as processes   # this module's own spawn() starts an agent
 from brindle.assembler import DECISIONS, DOCUMENT_CHUNKS, OTHER_SESSIONS, TASK_AND_RULES, Block, assemble
 from brindle.config import RepoConfig
-from brindle.db import DB, Agent, GoalArchiveError, Review, Workspace, request_subagent
+from brindle.db import ANSWERED_PERMISSION_PANE, DB, Agent, GoalArchiveError, Review, Workspace, request_subagent
 from brindle.model_availability import (
     ModelAvailabilityChecker, PROVISIONING_TIMEOUT, VERSION_DISCOVERY_PROVIDERS, provisioning_context,
 )
@@ -235,8 +235,9 @@ PERMISSION_GUIDANCE = (
     "pauses you for approval. This worktree is already your isolated copy: don't create "
     "or enter another one (no EnterWorktree, no `git worktree add`). Write files with your Edit and Write tools, never with "
     "shell heredocs or scripts, and don't write to /tmp.\n"
-    "Waiting: to wait on something (your supervisor, a long command), wait for brindle's "
-    "messages or use the Monitor tool; don't poll with short cron loops."
+    "Waiting: to wait on something (your supervisor, a long command or outside job), run long "
+    "commands in the background (run_in_background) or call wait_on (pid / until / path) and "
+    "wait for brindle's messages or use the Monitor tool; don't poll with short cron loops."
 )
 
 
@@ -286,7 +287,7 @@ REVIEWER_TOOLS = ("submit_review", "report_result", "workspace_diff", "read_mess
                   "decisions", "kb_search", "read_analysis_doc")
 LIGHT_WORKER_TOOLS = ("report_result", "handover_note", "submit_plan", "read_messages", "send_message", "workspace_diff",
                       "decisions", "kb_search", "who_is_working", "read_analysis_doc", "edit_analysis_doc",
-                      "record_decision", "publish_visual")
+                      "record_decision", "publish_visual", "wait_on")
 _WORKER_MODES = ("handoff", "handoff_detached", "assign")
 
 
@@ -3483,6 +3484,10 @@ def reconcile(db: DB, agent: Agent, samples: int = 2, gap: float = 0.7) -> Agent
     return agent
 
 
+def permission_pane_digest(screen: str) -> str:
+    return hashlib.sha256("\n".join(screen.splitlines()[-40:]).encode()).hexdigest()
+
+
 def screen_status(db: DB, agent: Agent, samples: int = 2, gap: float = 0.7) -> str | None:
     """``reconcile``, returning the status the screen showed consistently
     ('idle', 'processing' or 'waiting'), or None when it can't be read or
@@ -3508,11 +3513,15 @@ def screen_status(db: DB, agent: Agent, samples: int = 2, gap: float = 0.7) -> s
     if (agent.headless or not provider.uses_hooks
             or agent.status not in ("starting", "idle", "processing", "waiting")):
         return None  # a headless pane shows output, not a TUI to read
-    if agent.status == "waiting" and db.hook_permission_request(agent.id) is not None:
-        return None  # its hook holds a request for the app's answer: the pane still looks busy
+    if agent.status == "waiting" and (db.hook_permission_request(agent.id) is not None
+                                      or agent_state(db, agent) == "waiting"):
+        return None  # its hook holds a request or an active background/declared wait: the pane doesn't override it
     _sync_hooks_off(db, agent, provider.hooks_disabled(*_settings_scope(db, agent)))
     if agent.status == "idle" and samples < 2 and not agent.hooks_off:
         return None
+    # An answered hook can return before the CLI redraws the pane. In the
+    # processing spell it started, ignore that frame until the pane changes.
+    answered_pane = db.mark(agent.id, ANSWERED_PERMISSION_PANE) if agent.status == "processing" else None
     seen, ready = set(), True
     for i in range(samples):
         if i:
@@ -3521,6 +3530,12 @@ def screen_status(db: DB, agent: Agent, samples: int = 2, gap: float = 0.7) -> s
             screen = tmux.capture(agent.tmux_window, lines=40, server=server_of(agent))
         except tmux.TmuxError:
             return None
+        if answered_pane:
+            current_frame = json.dumps([agent.status_since, permission_pane_digest(screen)])
+            if answered_pane == current_frame:
+                return None
+            db.replace_mark(agent.id, ANSWERED_PERMISSION_PANE, answered_pane, "")
+            answered_pane = None
         if samples >= 2 and prompt_answer.decline_teach_auto_mode(db, agent, screen):
             db.set_status(agent.id, "waiting", only_if=agent.status)
             return "waiting"
@@ -4308,6 +4323,7 @@ def report_result(db: DB, agent_id: str, result: str, forward: bool = True,
     from brindle import open_items
 
     open_items.close(db, agent.id)   # it reported, so nothing waits on its supervisor any more
+    db.clear_agent_wait(agent.id)
     return _handle_report(db, agent, ws, row["payload"], first, forward, removed, outbox_id=row["id"])
 
 
@@ -4748,6 +4764,7 @@ def kill(db: DB, agent_id: str) -> None:
     except GoalArchiveError as e:
         raise AgentError(str(e)) from e
     _note_reviewer_end(db, agent)
+    db.clear_agent_wait(agent.id)
     _stop(db, agent)
     db.delete_agent(agent.id)
     bus.publish(db, "agent.closed", agent_id=agent.id, workspace_id=agent.workspace_id,
@@ -4771,6 +4788,7 @@ def close(db: DB, agent_id: str, panes: dict[str, bool] | None = None) -> Agent:
     again). Returns the agent as it was before closing."""
     agent = get(db, agent_id)
     _note_reviewer_end(db, agent)
+    db.clear_agent_wait(agent.id)
     if is_alive(agent, panes) and owns_pane(db, agent):
         _stop(db, agent)
         db.set_status(agent.id, "done" if agent.result is not None else "paused")
@@ -6721,8 +6739,20 @@ def _hold_for_app(db: DB, agent: Agent, req, reason: str, suggestions: list | No
             answer = ended if ended in ANSWERS or ended in permission_routing.AS_ANSWER else None
         finally:
             holder.end()
-            db.update_permission_request(agent.id, request_id, channel="answered" if answer else "prompt",
-                                         answer=answer)
+            pane_digest = None
+            if answer and not subagent and agent.tmux_window and not agent.headless:
+                if waiting_state_enabled(db, agent) and db.get_agent_wait(agent.id) is not None:
+                    from brindle import worker_prompts
+
+                    try:
+                        screen = tmux.capture(agent.tmux_window, lines=40, server=server_of(agent))
+                    except tmux.TmuxError:
+                        pass
+                    else:
+                        prompt = worker_prompts.current(db, agent, screen)
+                        if prompt is not None and prompt.kind == "permission" and prompt.target == req.target():
+                            pane_digest = permission_pane_digest(screen)
+            db.finish_hook_permission(agent.id, request_id, answer, pane_digest)
     else:
         # Nothing to hold it in: the CLI's own prompt asks the person, in a pane nobody may be watching.
         db.set_status(agent.id, "waiting")
@@ -6810,8 +6840,6 @@ def _await_app_answer(db: DB, agent: Agent, holder, req, hold_until: float,
             ended = ("agent_exit" if _closed(db.get_agent(agent.id))
                      else "timeout" if time.time() >= hold_until else "daemon_lost")
             break
-    if ended in ANSWERS or ended in AS_ANSWER:
-        db.set_status(agent.id, "processing", only_if="waiting")
     return ended
 
 
@@ -6899,6 +6927,21 @@ def _stop_decision(db: DB, agent: Agent, payload: dict, via_inbox: bool = False,
     then limited to one per NOTICE_TTL (DB.claim_stop_reminder). ``waiter``:
     the agent runs brindle's waiter (brindle.wake), which this Stop has just
     started: queued messages stay queued for it."""
+    has_bg_key = isinstance(payload, dict) and "background_tasks" in payload
+    raw_bg = payload.get("background_tasks") if has_bg_key else None
+    running_bg = [t for t in (raw_bg if isinstance(raw_bg, list) else [])
+                  if isinstance(t, dict) and t.get("status", "running") in ("running", "pending")]
+    if waiting_state_enabled(db, agent) and has_bg_key:
+        if running_bg:
+            _record_background_wait_from_stop(db, agent, running_bg)
+        else:
+            cleared = db.clear_agent_wait(agent.id, kind="background")
+            if cleared is not None:
+                db.update_agent(agent.id, status_since=time.time())
+    if agent.mode != "interactive" and not running_bg and agent_state(db, agent) == "waiting":
+        from brindle import autopilot as pilot
+
+        pilot.wait_ended(db, agent)
     if agent.mode == "interactive":
         # Every supervisor turn ends here: start any queued task a cut-off or
         # manual merge left waiting (its "Started" note is delivered below).
@@ -6919,6 +6962,11 @@ def _stop_decision(db: DB, agent: Agent, payload: dict, via_inbox: bool = False,
     if msg:
         db.set_status(agent.id, "processing")
         return {"decision": "block", "reason": msg.body}
+    if (agent.mode != "interactive" or running_bg) and agent_state(db, agent) == "waiting":
+        # If this Stop was already blocked once, leave its mail for pane delivery.
+        db.set_status(agent.id, "idle" if db.pending_count(agent.id) else "waiting")
+        db.update_agent(agent.id, stop_blocked=0)
+        return None
     if (agent.mode == "interactive" and db.unread_count(agent.id)
             and not payload.get("stop_hook_active")):
         # Stopping with mail unread, even moments after its notice went out:
@@ -6942,6 +6990,7 @@ def _stop_decision(db: DB, agent: Agent, payload: dict, via_inbox: bool = False,
                 "reason": "You haven't called the brindle `submit_review` tool yet. "
                 "Call it now with your verdict and findings.",
             }
+        db.record_wait_reminder(agent.id, bg_nonempty=isinstance(raw_bg, list) and bool(raw_bg))
         return {
             "decision": "block",
             "reason": "You haven't called the brindle `report_result` tool yet. "
@@ -7346,6 +7395,8 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
         if provider_health.is_notice(text):
             _note_health(provider_health.record_notice, agent.provider)
     elif event == "pre-tool":
+        if not _subagent_of(payload) and db.mark(agent_id, ANSWERED_PERMISSION_PANE):
+            db.set_mark(agent_id, ANSWERED_PERMISSION_PANE, None)
         # A tool call means a turn is running. The hooks can miss its start:
         # a turn that a finished background task or a queued message begins
         # runs no UserPromptSubmit after the last Stop set 'idle', and the
@@ -7355,7 +7406,8 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
     elif event == "permission-request":
         return permission_request_decision(db, agent, payload)
     elif event == "tool-done":
-        db.set_status(agent_id, "processing", only_if="waiting")
+        if agent_state(db, agent) != "waiting":
+            db.set_status(agent_id, "processing", only_if="waiting")
         db.set_status(agent_id, "processing", only_if="idle")  # see "pre-tool"
         note_permission_outcome(db, agent, payload)
         from brindle import launch_health
@@ -7695,6 +7747,196 @@ def command_running(db: DB, agent: Agent) -> bool:
         return False
 
 
+STALL_AFTER_SECONDS = 180.0
+
+
+def last_turn_activity(db: DB, a: Agent, *, read_pane: bool = False) -> float | None:
+    """Most recent transcript (or pane, when ``read_pane`` and no transcript exists) mtime for ``a``."""
+    from brindle import usage
+
+    last = None
+    try:
+        paths = usage.agent_transcripts(db, a)
+    except OSError:
+        paths = []
+    for path in paths:
+        try:
+            modified = path.stat().st_mtime
+        except OSError:
+            continue
+        last = max(last or modified, modified)
+    if last is None and read_pane and a.tmux_window and not a.headless:
+        try:
+            last = tmux.window_activity(a.tmux_window, server=server_of(a))
+        except tmux.TmuxError:
+            pass
+    if last is None:
+        return None
+    return max(last, a.status_since or a.created_at)
+
+
+def waiting_state_enabled(db: DB, agent: Agent | None) -> bool:
+    """Whether the repo's ``waiting_state`` feature flag is on for ``agent``."""
+    if agent is None:
+        return True
+    from brindle.config import load_repo_config
+
+    ws = db.get_workspace(agent.workspace_id)
+    if ws is None:
+        return True
+    try:
+        return bool(load_repo_config(ws.repo_root).waiting_state)
+    except ValueError:
+        return True
+
+
+def agent_state(db: DB, agent: Agent, now: float | None = None, *, read_pane: bool = False,
+                screen: str | None = None) -> str:
+    """First-class state of ``agent``: ``"working" | "waiting" | "blocked" | "stuck" | "done"``.
+    Computed from turns, waits, pending prompts and the report."""
+    now = time.time() if now is None else now
+    if agent.status == "done" or agent.dismissed_at is not None or finished_reporting(agent):
+        return "done"
+    if agent.plan_state == "proposed" or db.hook_permission_request(agent.id) is not None:
+        return "blocked"
+    if waiting_state_enabled(db, agent) and db.get_agent_wait(agent.id) is not None:
+        # A CLI can show its own permission menu after its hook releases the
+        # request. The pane tells us whether that menu is still actionable.
+        if agent.status == "waiting" and agent.tmux_window and not agent.headless:
+            from brindle import worker_prompts
+
+            prompt = worker_prompts.current(db, agent, screen)
+            if prompt is not None and prompt.kind == "permission":
+                return "blocked"
+        return "waiting"
+    if agent.status == "waiting":
+        return "blocked"
+    if agent.mode == "interactive":
+        ap = db.get_autopilot(agent.id)
+        if ap is not None and (ap.state == "blocked" or ap.question is not None or ap.proposal is not None):
+            return "blocked"
+    if agent.status in ("failed", "paused") or agent.unreported_noted is not None or agent.stuck_noted is not None:
+        return "stuck"
+    if agent.mode in REPORTING_MODES and agent.status == "idle" and agent.result is None:
+        return "stuck"
+    if agent.status in ("processing", "starting", "unknown"):
+        last = last_turn_activity(db, agent, read_pane=read_pane)
+        if last is not None and now - last >= STALL_AFTER_SECONDS:
+            return "stuck"
+    return "working"
+
+
+def counts_as_load(db: DB, agent: Agent, *, active_only: bool = True) -> bool:
+    """Whether worker ``agent`` counts toward scheduler/machine load.
+    A background-shell/monitor wait or declared pid wait counts as load;
+    a declared wait on until or path only does not."""
+    if not waiting_state_enabled(db, agent):
+        if active_only:
+            return agent.status in ("starting", "processing") and runs_process(agent)
+        return agent.status not in ("paused", "done") and agent.dismissed_at is None
+    state = agent_state(db, agent)
+    if state == "done" or agent.status == "paused":
+        return False
+    if active_only and not runs_process(agent):
+        return False
+    if state == "waiting":
+        wait = db.get_agent_wait(agent.id)
+        if wait is not None:
+            if wait.kind == "declared" and wait.pid is None:
+                return False
+            if wait.kind == "background" or (wait.kind == "declared" and wait.pid is not None):
+                return True
+    if active_only:
+        return agent.status in ("starting", "processing")
+    return True
+
+
+def _record_background_wait_from_stop(db: DB, agent: Agent, running_bg: list[dict]):
+    task_ids = [str(t["id"]) for t in running_bg if t.get("id") is not None]
+    task_types = [str(t.get("type") or "shell") for t in running_bg]
+    commands = [str(t["command"]).strip() for t in running_bg if t.get("command") and str(t["command"]).strip()]
+    command = commands[0] if commands else None
+    descs = [
+        str(t.get("description") or t.get("command") or t.get("type") or t.get("id") or "background task").strip()
+        for t in running_bg
+    ]
+    description = ", ".join(d for d in descs if d) or "background task"
+    pid = next(
+        (int(t["pid"]) for t in running_bg if isinstance(t, dict) and isinstance(t.get("pid"), int) and t["pid"] > 0),
+        None,
+    )
+    job_id = next(
+        (str(t["job_id"]) for t in running_bg if isinstance(t, dict) and t.get("job_id")),
+        None,
+    )
+    return db.set_background_wait(
+        agent.id,
+        description=description,
+        command=command,
+        task_ids=task_ids,
+        task_types=task_types,
+        pid=pid,
+        job_id=job_id,
+        now=time.time(),
+    )
+
+
+def _alert_parent_wait(db: DB, agent: Agent, message: str) -> None:
+    if not agent.parent_id:
+        return
+    try:
+        send_message(db, agent.parent_id, message, sender_id=None)
+    except (AgentError, tmux.TmuxError):
+        db.enqueue(agent.parent_id, message, None)
+
+
+def check_wait_ceiling(
+    db: DB,
+    agent: Agent,
+    wait=None,
+    now: float | None = None,
+) -> str | None:
+    """Temporary 60-min safety net while ``agent`` is in ``"waiting"`` state:
+    send a single ``"still waiting on <description> for N min"`` note to its
+    parent once ``wait_ceiling_minutes`` has elapsed."""
+    from brindle.config import RepoConfig, load_repo_config
+
+    now = time.time() if now is None else now
+    if agent_state(db, agent, now=now) != "waiting":
+        return None
+    wait = db.get_agent_wait(agent.id) if wait is None else wait
+    if wait is None:
+        return None
+    ws = db.get_workspace(agent.workspace_id)
+    try:
+        cfg = load_repo_config(ws.repo_root) if ws else RepoConfig()
+    except ValueError:
+        cfg = RepoConfig()
+    ceiling_s = cfg.wait_ceiling_minutes * 60.0
+    if now - wait.since < ceiling_s:
+        return None
+    mins = int((now - wait.since) // 60)
+    msg = f"worker {agent.id}: still waiting on {wait.description} for {mins} min"
+    if agent.parent_id and db.mark_wait_alerted(wait, now):
+        db.record_wait_ceiling_hit(agent.id, now)
+        _alert_parent_wait(db, agent, msg)
+    return msg
+
+
+def check_wait_ceilings(db: DB, now: float | None = None) -> list[str]:
+    """Check the wait ceiling on every agent currently in ``"waiting"`` state."""
+    now = time.time() if now is None else now
+    alerts: list[str] = []
+    for w in db.list_agent_waits():
+        agent = db.get_agent(w.agent_id)
+        if agent is None or not agent.parent_id:
+            continue
+        alert = check_wait_ceiling(db, agent, w, now=now)
+        if alert:
+            alerts.append(alert)
+    return alerts
+
+
 TRANSCRIPT_ACTIVE_SECONDS = 45
 REOPEN_VERDICT_PROMPT = (
     "Submit your verdict now: call the brindle `submit_review` tool with "
@@ -7882,7 +8124,7 @@ def tell_parent_unreported(db: DB, agent: Agent, *, remind: bool = False, now: f
             return False  # its verdict for the current commit is already recorded
     if agent.unreported_noted and not (remind and unreported_note_expired(agent)):
         return False  # the supervisor was told about this stop; cleared once it resumes
-    if command_running(db, agent) or (is_alive(agent) and transcript_active(agent)):
+    if agent_state(db, agent, now=now) == "waiting" or command_running(db, agent) or (is_alive(agent) and transcript_active(agent)):
         # Its turn ended while a long or background command (a test run) is
         # still going, or it is still writing to its transcript: it isn't
         # stopped. Not marked noted, so a real stop later still gets its alert.
