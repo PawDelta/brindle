@@ -43,17 +43,25 @@ def test_declared_and_background_waits_complete_independently(db, tmp_path, monk
     "hook",
     None,
     pytest.param("prompt", marks=pytest.mark.variant("A hook handback uses the prompt channel instead of NULL")),
+    "codex-no-row",
 ])
 def test_permission_prompt_routes_during_background_wait(db, tmp_path, monkeypatch, channel):
     now = time.time()
     _, boss, worker = _setup_workspace(db, tmp_path, now)
     db.set_background_wait(worker.id, "tests")
     db.set_status(worker.id, "waiting")
-    request = permissions.Request("claude", "bash", "Bash", command="make")
-    db.add_permission_request(worker.id, "call", json.dumps(request.to_dict()), "Ask first", channel=channel)
+    if channel == "codex-no-row":
+        db.update_agent(worker.id, provider="codex")
+        pane = ("Would you like to run the following command?\n\n  $ make\n\n"
+                "› 1. Yes, proceed\n  2. No, cancel\n\nPress enter to confirm or esc to cancel")
+        assert db.permission_requests_of(worker.id) == []
+    else:
+        request = permissions.Request("claude", "bash", "Bash", command="make")
+        db.add_permission_request(worker.id, "call", json.dumps(request.to_dict()), "Ask first", channel=channel)
+        pane = "" if channel == "hook" else "Bash command\nmake\nDo you want to proceed?"
     monkeypatch.setattr(agents, "is_alive", lambda *a, **k: True)
     monkeypatch.setattr(agents, "pane_owners", lambda *a, **k: {"%1": worker.id})
-    screen = ["" if channel == "hook" else "Bash command\nmake\nDo you want to proceed?"]
+    screen = [pane]
     monkeypatch.setattr(cull.tmux, "capture", lambda *a, **k: screen[0])
     sent = []
     monkeypatch.setattr(agents, "send_message", lambda db, to, body, **kw: sent.append((to, body)))
@@ -65,8 +73,8 @@ def test_permission_prompt_routes_during_background_wait(db, tmp_path, monkeypat
     if channel != "hook":
         screen[0] = ""
         assert agents.agent_state(db, db.get_agent(worker.id)) == "waiting"
+    if channel in (None, "prompt"):
         db.update_permission_request(worker.id, "call", channel="answered", answer="allow")
-        screen[0] = "Bash command\nmake\nDo you want to proceed?"
         assert agents.agent_state(db, db.get_agent(worker.id)) == "waiting"
 
 

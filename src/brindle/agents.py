@@ -7774,11 +7774,9 @@ def agent_state(db: DB, agent: Agent, now: float | None = None, *, read_pane: bo
     if agent.plan_state == "proposed" or db.hook_permission_request(agent.id) is not None:
         return "blocked"
     if waiting_state_enabled(db, agent) and db.get_agent_wait(agent.id) is not None:
-        # A terminal handback leaves a pairing row for PostToolUse even if the
-        # person cancels the menu. Require a live permission prompt in the pane.
-        if (agent.tmux_window and not agent.headless and any(
-                row["answer"] is None and row["channel"] in (None, "prompt")
-                for row in db.permission_requests_of(agent.id))):
+        # A CLI can show its own permission menu after its hook releases the
+        # request. The pane tells us whether that menu is still actionable.
+        if agent.status == "waiting" and agent.tmux_window and not agent.headless:
             from brindle import worker_prompts
 
             prompt = worker_prompts.current(db, agent)
