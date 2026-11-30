@@ -6279,6 +6279,9 @@ def _pre_tool_policy(db: DB, agent: Agent, ws: Workspace | None, payload: dict, 
     here, Autonomous's own asks (a person's "ask" for a group, which no rule
     makes) are forced too, and what can't be checked is denied. ``load`` loads
     the agent's profile. Never raises."""
+    if payload.get("tool_name") == "AskUserQuestion":
+        # Claude presents the question itself and denies the tool in worker panes.
+        return None
     unasked = _unasked(payload)
     try:
         if ws is None:
@@ -6424,6 +6427,9 @@ def permission_request_decision(db: DB, agent: Agent, payload: dict,
         return permissions.codex_output(doc_questions.codex_decision(payload))
     opencode_unasked = provider == "opencode" and os.environ.get(opencode.UNASKED_ENV) == "1"
     try:
+        if provider == "claude" and payload.get("tool_name") == "AskUserQuestion":
+            # Let Claude collect the person's answer directly in the pane.
+            return None
         from brindle import permissions
         from brindle.config import load_repo_config
         from brindle.profiles import profile_rules_for
