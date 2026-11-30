@@ -219,6 +219,23 @@ def test_stop_hook_background_tasks_lifecycle_and_config_flag(db, tmp_path, monk
     assert db.get_wait_metrics(worker.id).reminders_bg_empty == 1
 
     # 2. Stop with running background_tasks sets agent_waits (including job_id) and doesn't block.
+    from brindle import jobs
+
+    jobs.add_job(
+        db,
+        jobs.Job(
+            id="job-42",
+            owner_agent_id=worker.id,
+            workspace_id=ws.id,
+            repo_root=ws.repo_root,
+            request_key="bg1",
+            command_key="job:v1:bg1",
+            command_display="pytest -q",
+            cwd=".",
+            created_at=now[0],
+            lifecycle=jobs.JobLifecycle.RUNNING.value,
+        ),
+    )
     bg_payload = {
         "background_tasks": [
             {
@@ -387,3 +404,462 @@ def test_waiting_display_and_cli_stats(db, tmp_path, monkeypatch):
     assert "w1" in stats_res.output and "wait_spells=1" in stats_res.output and "baseline (14d prior" in stats_res.output
     hist_res = CliRunner().invoke(app, ["history", "--stats"])
     assert hist_res.exit_code == 0 and "stall_alerts=1" in hist_res.output
+
+
+def test_legacy_agent_waits_and_command_runs_migrate_with_referential_integrity_and_reopen_deletes(
+    tmp_path, monkeypatch
+):
+    import sqlite3
+    from brindle import jobs
+    from brindle.db import DB, normalize_background_command
+
+    # 1. Upgrade a 556d508c6-layout database (single-key agent_waits with legacy telemetry
+    # columns and no job_id, plus legacy background_command_runs without max_progress_gap_seconds).
+    db_file = tmp_path / "legacy_556d508c6.db"
+    raw = sqlite3.connect(db_file)
+    raw.executescript(
+        """
+        CREATE TABLE agent_waits (
+            agent_id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL,
+            description TEXT NOT NULL,
+            command TEXT,
+            task_ids TEXT,
+            task_types TEXT,
+            output_path TEXT,
+            pid INTEGER,
+            until_ts REAL,
+            path TEXT,
+            since REAL NOT NULL,
+            last_cpu REAL,
+            last_size INTEGER,
+            last_mtime REAL,
+            last_progress_at REAL NOT NULL,
+            last_output_at REAL NOT NULL,
+            exited_at REAL,
+            checked_at REAL,
+            alerted_at REAL
+        );
+        INSERT INTO agent_waits (
+            agent_id, kind, description, command, task_ids, task_types, output_path,
+            pid, since, last_cpu, last_size, last_mtime, last_progress_at, last_output_at,
+            checked_at, alerted_at
+        ) VALUES (
+            'w1', 'background', 'legacy pytest', 'pytest -q', '["t1"]', '["shell"]',
+            '/var/log/pytest.out', 4321, 50.0, 1.25, 2048, 49.0, 48.0, 49.0, 49.5, 49.75
+        );
+        CREATE TABLE background_command_runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            repo_root TEXT NOT NULL,
+            norm_command TEXT NOT NULL,
+            raw_command TEXT NOT NULL,
+            duration_seconds REAL NOT NULL,
+            finished_at REAL NOT NULL
+        );
+        INSERT INTO background_command_runs (repo_root, norm_command, raw_command, duration_seconds, finished_at)
+        VALUES ('/repo', 'pytest -q', 'uv run pytest tests/test_one.py -q', 12.0, 100.0);
+        """
+    )
+    raw.commit()
+    raw.close()
+
+    now = time.time()
+    migrated = DB(str(db_file))
+    try:
+        ws, _boss, worker = _setup_workspace(migrated, tmp_path, now)
+        pks = [r["name"] for r in migrated.conn.execute("PRAGMA table_info(agent_waits)") if r["pk"]]
+        assert pks == ["agent_id"]
+
+        legacy_wait = migrated.get_agent_wait(worker.id)
+        assert legacy_wait is not None
+        assert legacy_wait.kind == "background" and legacy_wait.job_id is None
+        assert legacy_wait.output_path == "/var/log/pytest.out" and legacy_wait.pid == 4321
+        assert legacy_wait.last_cpu == 1.25 and legacy_wait.last_size == 2048 and legacy_wait.last_mtime == 49.0
+        assert legacy_wait.last_progress_at == 48.0 and legacy_wait.last_output_at == 49.0
+        assert legacy_wait.checked_at == 49.5 and legacy_wait.alerted_at == 49.75
+
+        assert normalize_background_command("FOO=1 uv run pytest tests/test_one.py -k expr -q") == "pytest -q"
+        migrated.record_background_command_run("/repo", "python -m pytest tests/test_two.py -q", 18.0, finished_at=now)
+        assert migrated.background_command_durations("/repo", "pytest -q") == [18.0, 12.0]
+
+        owned_key = "job:v1:sample_hash"
+        migrated.record_background_command_run(
+            "/repo",
+            "pytest -q",
+            45.0,
+            finished_at=now - 100 * 86400,
+            norm_command=owned_key,
+            max_progress_gap_seconds=15.0,
+        )
+        migrated.record_background_command_run(
+            "/repo",
+            "pytest -q",
+            60.0,
+            finished_at=now,
+            norm_command=owned_key,
+            max_progress_gap_seconds=20.0,
+        )
+        assert len(jobs.list_owned_command_runs(migrated, "/repo", owned_key)) == 2
+        assert migrated.prune_owned_command_runs(now - 90 * 86400, repo_root="/repo") == 1
+        assert len(jobs.list_owned_command_runs(migrated, "/repo", owned_key, since=now - 86400)) == 1
+
+        # Foreign key integrity on agent_waits.job_id REFERENCES jobs(id):
+        # direct SQL insert with a dangling job_id is rejected by the FK constraint,
+        # while set_background_wait validates ownership and drops unknown job_ids gracefully.
+        with pytest.raises(sqlite3.IntegrityError):
+            with migrated.tx() as c:
+                c.execute(
+                    "UPDATE agent_waits SET job_id='missing-job' WHERE agent_id=?",
+                    (worker.id,),
+                )
+        unlinked_bg = migrated.set_background_wait(worker.id, "dangling", job_id="missing-job", now=now)
+        assert unlinked_bg.job_id is None
+
+        job1 = jobs.add_job(
+            migrated,
+            jobs.Job(
+                id="job-mig-1",
+                owner_agent_id=worker.id,
+                workspace_id=ws.id,
+                repo_root=str(tmp_path),
+                request_key="req-mig-1",
+                command_key="job:v1:m1",
+                command_display="pytest tests/test_one.py -q",
+                cwd=".",
+                created_at=now,
+                lifecycle=jobs.JobLifecycle.RUNNING.value,
+            ),
+        )
+        job2 = jobs.add_job(
+            migrated,
+            jobs.Job(
+                id="job-mig-2",
+                owner_agent_id=worker.id,
+                workspace_id=ws.id,
+                repo_root=str(tmp_path),
+                request_key="req-mig-2",
+                command_key="job:v1:m2",
+                command_display="pytest tests/test_two.py -q",
+                cwd=".",
+                created_at=now + 1.0,
+                lifecycle=jobs.JobLifecycle.RUNNING.value,
+            ),
+        )
+        assert [j.id for j in jobs.list_jobs(
+            migrated,
+            owner_agent_id=worker.id,
+            workspace_id=ws.id,
+            lifecycles=[jobs.JobLifecycle.RUNNING.value],
+        )] == [job1.id, job2.id]
+        updated_j1 = jobs.update_job(migrated, job1.id, pgid=43210)
+        assert updated_j1 is not None and updated_j1.pgid == 43210
+        inc = jobs.add_job_incident(
+            migrated,
+            jobs.JobIncident(
+                id=0,
+                job_id=job1.id,
+                generation=1,
+                reasons='["stale"]',
+                rung=jobs.IncidentRung.OWNER.value,
+                opened_at=now + 90.0,
+                due_at=now + 90.0,
+                recipient_id=worker.id,
+                delivery_keys='{"owner": "job-incident:job-mig-1:1:owner"}',
+            ),
+        )
+        assert not inc.is_resolved and inc.reason_list == ("stale",)
+        assert inc.delivery_key_map["owner"] == "job-incident:job-mig-1:1:owner"
+        assert jobs.get_job_incident(migrated, job1.id, generation=1) == inc
+        assert jobs.get_open_job_incident(migrated, job1.id) == inc
+        assert [i.id for i in jobs.list_job_incidents(migrated, job_id=job1.id, open_only=True, due_before=now + 100.0)] == [inc.id]
+        updated_inc = jobs.update_job_incident(migrated, inc.id, rung=jobs.IncidentRung.SUPERVISOR.value)
+        assert updated_inc is not None and updated_inc.rung == "supervisor"
+        assert jobs.delete_unreferenced_job(migrated, job2.id)
+
+        migrated.set_background_wait(worker.id, "linked", job_id=job1.id, now=now)
+        assert not jobs.delete_unreferenced_job(migrated, job1.id)
+        with pytest.raises(sqlite3.IntegrityError):
+            with migrated.tx() as c:
+                c.execute("DELETE FROM jobs WHERE id=?", (job1.id,))
+    finally:
+        migrated.conn.close()
+
+    # Reopen after migration and verify agent and workspace deletes succeed cleanly
+    # (triggers point to agent_waits, never agent_waits_old).
+    reopened = DB(str(db_file))
+    try:
+        reopened.delete_agent("w1")
+        assert reopened.get_agent("w1") is None
+        assert reopened.get_job("job-mig-1") is None
+        reopened.delete_workspace("ws")
+        assert reopened.get_workspace("ws") is None
+    finally:
+        reopened.conn.close()
+
+    # 2. Upgrade a composite-key (agent_id, kind) database that has both a declared
+    # and a background wait for the same agent, preserving both waits.
+    comp_file = tmp_path / "composite_waits.db"
+    raw_comp = sqlite3.connect(comp_file)
+    raw_comp.executescript(
+        """
+        CREATE TABLE agent_waits (
+            agent_id TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            description TEXT NOT NULL,
+            command TEXT,
+            task_ids TEXT,
+            task_types TEXT,
+            pid INTEGER,
+            until_ts REAL,
+            path TEXT,
+            since REAL NOT NULL,
+            alerted_at REAL,
+            job_id TEXT,
+            PRIMARY KEY (agent_id, kind)
+        );
+        INSERT INTO agent_waits (agent_id, kind, description, path, since)
+        VALUES ('w1', 'declared', 'wait file', '/tmp/artifact', 40.0);
+        INSERT INTO agent_waits (agent_id, kind, description, command, since, job_id)
+        VALUES ('w1', 'background', 'bg suite', 'pytest -q', 45.0, 'dangling-job-id');
+        """
+    )
+    raw_comp.commit()
+    raw_comp.close()
+
+    comp_db = DB(str(comp_file))
+    try:
+        ws_c, boss_c, worker_c = _setup_workspace(comp_db, tmp_path, now)
+        monkeypatch.setattr(agents, "snapshot_turn", lambda *a, **k: None)
+        monkeypatch.setattr(tasks, "warn_predicted_conflicts", lambda *a, **k: None)
+        assert [r["name"] for r in comp_db.conn.execute("PRAGMA table_info(agent_waits)") if r["pk"]] == ["agent_id"]
+        bg_w = comp_db.get_agent_wait("w1")
+        decl_w = comp_db.get_agent_wait("w1", kind="declared")
+        assert bg_w is not None and bg_w.kind == "background" and bg_w.description == "bg suite" and bg_w.job_id is None
+        assert decl_w is not None and decl_w.kind == "declared" and decl_w.path == "/tmp/artifact" and decl_w.job_id is None
+
+        # Clearing the primary background row restores the outstanding declared wait with a null job link.
+        cleared_bg = comp_db.clear_agent_wait("w1", kind="background", now=50.0)
+        assert cleared_bg is not None and cleared_bg.kind == "background"
+        restored_decl = comp_db.get_agent_wait("w1")
+        assert restored_decl is not None and restored_decl.kind == "declared" and restored_decl.job_id is None
+        comp_db.clear_agent_wait("w1", kind="declared", now=51.0)
+
+        # Unknown and foreign-owner job_ids on Stop hooks must not fail or link another owner's job.
+        boss_job = jobs.add_job(
+            comp_db,
+            jobs.Job(
+                id="job-boss-only",
+                owner_agent_id=boss_c.id,
+                workspace_id=ws_c.id,
+                repo_root=str(tmp_path),
+                request_key="req-boss-only",
+                command_key="job:v1:bossonly",
+                command_display="pytest -q",
+                cwd=".",
+                created_at=now,
+                lifecycle=jobs.JobLifecycle.RUNNING.value,
+            ),
+        )
+        worker_job = jobs.add_job(
+            comp_db,
+            jobs.Job(
+                id="job-worker-owned",
+                owner_agent_id=worker_c.id,
+                workspace_id=ws_c.id,
+                repo_root=str(tmp_path),
+                request_key="req-worker-owned",
+                command_key="job:v1:workerowned",
+                command_display="pytest tests/test_worker.py -q",
+                cwd=".",
+                created_at=now,
+                lifecycle=jobs.JobLifecycle.RUNNING.value,
+            ),
+        )
+        agents.handle_hook(
+            comp_db,
+            worker_c.id,
+            "stop",
+            {
+                "background_tasks": [
+                    {
+                        "id": "bg-unknown",
+                        "type": "shell",
+                        "status": "running",
+                        "command": "make check",
+                        "job_id": "nonexistent-job-id",
+                    }
+                ]
+            },
+        )
+        w_unknown = comp_db.get_agent_wait(worker_c.id)
+        assert w_unknown is not None and w_unknown.kind == "background" and w_unknown.job_id is None
+
+        agents.handle_hook(
+            comp_db,
+            worker_c.id,
+            "stop",
+            {
+                "background_tasks": [
+                    {
+                        "id": "bg-foreign",
+                        "type": "shell",
+                        "status": "running",
+                        "command": "make check",
+                        "job_id": boss_job.id,
+                    }
+                ]
+            },
+        )
+        w_foreign = comp_db.get_agent_wait(worker_c.id)
+        assert w_foreign is not None and w_foreign.kind == "background" and w_foreign.job_id is None
+
+        # A running-background Stop hook preserves an existing kind='job' wait atomically.
+        with comp_db.tx() as c:
+            c.execute(
+                "INSERT OR REPLACE INTO agent_waits "
+                "(agent_id, kind, description, command, since, last_progress_at, last_output_at, job_id) "
+                "VALUES (?, 'job', 'owned job wait', 'pytest tests/test_worker.py -q', ?, ?, ?, ?)",
+                (worker_c.id, now, now, now, worker_job.id),
+            )
+        agents.handle_hook(
+            comp_db,
+            worker_c.id,
+            "stop",
+            {
+                "background_tasks": [
+                    {
+                        "id": "bg-compete",
+                        "type": "shell",
+                        "status": "running",
+                        "command": "make check",
+                        "job_id": worker_job.id,
+                    }
+                ]
+            },
+        )
+        preserved = comp_db.get_agent_wait(worker_c.id)
+        assert preserved is not None and preserved.kind == "job" and preserved.job_id == worker_job.id
+    finally:
+        comp_db.conn.close()
+
+
+@pytest.mark.xfail(strict=True, reason="task 4")
+def test_job_wait_links_and_resolves_independently_of_other_owned_jobs(db, tmp_path, monkeypatch):
+    from brindle import jobs
+
+    now = time.time()
+    ws, _boss, worker = _setup_workspace(db, tmp_path, now)
+    monkeypatch.setattr(agents, "snapshot_turn", lambda *a, **k: None)
+    monkeypatch.setattr(tasks, "warn_predicted_conflicts", lambda *a, **k: None)
+
+    done_job = jobs.add_job(
+        db,
+        jobs.Job(
+            id="job-wait-done",
+            owner_agent_id=worker.id,
+            workspace_id=ws.id,
+            repo_root=str(tmp_path),
+            request_key="req-wait-done",
+            command_key="job:v1:wdone",
+            command_display="pytest tests/test_done.py -q",
+            cwd=".",
+            created_at=now - 20.0,
+            started_at=now - 19.0,
+            finished_at=now - 5.0,
+            exit_code=0,
+            lifecycle=jobs.JobLifecycle.SUCCEEDED.value,
+        ),
+    )
+    job1 = jobs.add_job(
+        db,
+        jobs.Job(
+            id="job-wait-1",
+            owner_agent_id=worker.id,
+            workspace_id=ws.id,
+            repo_root=str(tmp_path),
+            request_key="req-wait-1",
+            command_key="job:v1:w1",
+            command_display="pytest tests/test_one.py -q",
+            cwd=".",
+            created_at=now,
+            started_at=now,
+            lifecycle=jobs.JobLifecycle.RUNNING.value,
+        ),
+    )
+    job2 = jobs.add_job(
+        db,
+        jobs.Job(
+            id="job-wait-2",
+            owner_agent_id=worker.id,
+            workspace_id=ws.id,
+            repo_root=str(tmp_path),
+            request_key="req-wait-2",
+            command_key="job:v1:w2",
+            command_display="pytest tests/test_two.py -q",
+            cwd=".",
+            created_at=now + 1.0,
+            started_at=now + 1.0,
+            lifecycle=jobs.JobLifecycle.RUNNING.value,
+        ),
+    )
+
+    # 1. Terminal-before-registration returns the terminal job immediately without inserting a wait.
+    finished_job, finished_wait = jobs.wait_for_job(db, worker.id, done_job.id, now=now)
+    assert finished_job.id == done_job.id and finished_job.is_terminal and finished_wait is None
+    assert db.get_agent_wait(worker.id) is None
+
+    # 2. Registration-before-terminal inserts a kind='job' wait linked to job1 and reuses it on repeat.
+    _, active_wait = jobs.wait_for_job(db, worker.id, job1.id, now=now)
+    assert active_wait is not None and active_wait.kind == "job" and active_wait.job_id == job1.id
+    _, reused_wait = jobs.wait_for_job(db, worker.id, job1.id, now=now + 1.0)
+    assert reused_wait is not None and reused_wait.job_id == job1.id
+    assert "pytest tests/test_one.py -q" in (jobs.format_job_wait_display(db, active_wait, now=now + 60.0) or "")
+
+    # 3. Completing the other owned job (job2) and receiving repeated Stop hooks (both with a running
+    # background task and with an empty list) leave job1's linked kind='job' wait intact.
+    jobs.update_job(
+        db,
+        job2.id,
+        lifecycle=jobs.JobLifecycle.SUCCEEDED.value,
+        exit_code=0,
+        finished_at=now + 10.0,
+    )
+    assert not jobs.resolve_job_wait(db, job2.id, now=now + 10.0)
+    agents.handle_hook(
+        db,
+        worker.id,
+        "stop",
+        {
+            "background_tasks": [
+                {
+                    "id": "bg-running-1",
+                    "type": "shell",
+                    "status": "running",
+                    "command": "make test",
+                    "job_id": job2.id,
+                }
+            ]
+        },
+    )
+    still_waiting_running = db.get_agent_wait(worker.id)
+    assert (
+        still_waiting_running is not None
+        and still_waiting_running.kind == "job"
+        and still_waiting_running.job_id == job1.id
+    )
+    agents.handle_hook(db, worker.id, "stop", {"background_tasks": []})
+    still_waiting = db.get_agent_wait(worker.id)
+    assert still_waiting is not None and still_waiting.kind == "job" and still_waiting.job_id == job1.id
+
+    # 4. Completing the linked job (job1) resolves the wait, records metrics, and wakes the owner.
+    jobs.update_job(
+        db,
+        job1.id,
+        lifecycle=jobs.JobLifecycle.SUCCEEDED.value,
+        exit_code=0,
+        finished_at=now + 30.0,
+    )
+    assert jobs.resolve_job_wait(db, job1.id, now=now + 30.0)
+    assert db.get_agent_wait(worker.id) is None
+    assert db.get_wait_metrics(worker.id).wait_spells == 1
+    assert db.pending_count(worker.id) == 1
