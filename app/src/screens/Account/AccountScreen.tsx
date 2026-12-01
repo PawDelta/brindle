@@ -34,8 +34,8 @@ export interface AccountPanelProps {
   client: DaemonClient;
   /* Opens a page in the system browser (api/open.ts openExternal). */
   openUrl: OpenUrl;
-  /* Opens where a plan's feature is used: the Agents screen, or Settings' General tab. */
-  onNavigate?(screen: "agents" | "settings"): void;
+  /* Opens where a plan's feature is used. */
+  onNavigate?(screen: "agents" | "knowledge" | "settings"): void;
 }
 
 const message = (e: unknown) => plain(e instanceof Error ? e.message : String(e));
