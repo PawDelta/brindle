@@ -26,6 +26,8 @@ export interface AppState {
   account: AccountInfo | null;
   /* The newest bus event id applied: what a reconnect resumes from. */
   lastEventId: number;
+  /* The last event that may change the Library's list of local plans. */
+  libraryPlanEvent: number;
   workspaces: WorkspaceDTO[];
   inbox: InboxItemDTO[];
   /* Past ids also suppress independently fetched permission groups. A live
@@ -80,6 +82,7 @@ export const initialState: AppState = {
   lifecycleVersion: 0,
   account: null,
   lastEventId: 0,
+  libraryPlanEvent: 0,
   workspaces: [],
   inbox: [],
   pastWorkers: [],
@@ -185,11 +188,15 @@ function liveSnapshot(workspaces: WorkspaceDTO[], inbox: InboxItemDTO[], previou
 
 function applyMessage(state: AppState, m: StreamMessage): AppState {
   switch (m.type) {
-    case "event":
+    case "event": {
+      const changesLibrary = m.kind === "visual.plan_changed" || m.kind === "visual.published"
+        || (m.kind === "visual.answered" && m.payload.option === "approved");
       return applyEvent(
-        { ...state, lastEventId: Math.max(state.lastEventId, m.id), recent: [...state.recent, m].slice(-RECENT_EVENTS) },
+        { ...state, lastEventId: Math.max(state.lastEventId, m.id), recent: [...state.recent, m].slice(-RECENT_EVENTS),
+          libraryPlanEvent: changesLibrary ? Math.max(state.libraryPlanEvent, m.id) : state.libraryPlanEvent },
         m,
       );
+    }
     case "resnapshot":
       return { ...state, stale: true, eventLossGeneration: m.reason === "events_lost" ? state.connectionGeneration : state.eventLossGeneration };
     case "liveness": {

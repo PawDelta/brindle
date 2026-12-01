@@ -222,6 +222,16 @@ export const folderOf = (record?: Pick<DesignRecord, "design"> | null): string |
   return f && f.scope && f.id ? folderKey(f.scope, f.id) : null;
 };
 
+export function folderPlacement(folders: PlacedFolder[]) {
+  const byKey = new Map(folders.map((folder) => [folder.key, folder]));
+  // A first share goes into the owner's Designs folder. Prefer the repo's folder when it is known here.
+  const defaults = new Map(folders.filter((folder) => folder.scope.kind === "user" && folder.name === "Designs")
+    .map((folder) => [folder.repo, folder]));
+  return (doc: AnalysisDoc, record?: DesignRecord): PlacedFolder | undefined => doc.draft
+    ? defaults.get(doc.draft.repo) ?? defaults.get(null)
+    : byKey.get(folderOf(record) ?? "");
+}
+
 /* The repo's name as the app knows it, else its folder's last part. */
 export function repoName(root: string, repos?: Pick<RepoDTO, "name" | "repo_root">[] | null): string {
   return repos?.find((r) => r.repo_root === root)?.name ?? (root.replace(/\/+$/, "").split("/").pop() || root);
@@ -245,17 +255,17 @@ export interface FolderTree {
 export function folderTree(folders: PlacedFolder[], docs: AnalysisDoc[], records: Map<string, DesignRecord>, repos?: Pick<RepoDTO, "name" | "repo_root">[] | null): FolderTree[] {
   const inFolder = new Map<string, AnalysisDoc[]>();
   const trees = new Map<string, FolderTree & { latest: number }>();
+  const place = folderPlacement(folders);
   for (const d of docs) {
-    if (d.draft) {
+    const folder = place(d, records.get(d.id));
+    if (folder) inFolder.set(folder.key, [...(inFolder.get(folder.key) ?? []), d]);
+    if (d.draft && folder?.repo !== d.draft.repo) {
       const repo = d.draft.repo;
       const tree = trees.get(repo) ?? { key: repo, label: repoName(repo, repos), repo, count: 0, folders: [], latest: 0 };
       tree.count++;
       tree.latest = Math.max(tree.latest, changed(d));
       trees.set(repo, tree);
-      continue;
     }
-    const key = folderOf(records.get(d.id));
-    if (key) inFolder.set(key, [...(inFolder.get(key) ?? []), d]);
   }
   const latest = (f: PlacedFolder) => Math.max(f.created_at ?? 0, ...(inFolder.get(f.key) ?? []).map(changed));
   for (const f of folders) {
@@ -301,8 +311,8 @@ export function groupDocs(docs: AnalysisDoc[], by: GroupBy, queue: Queue, record
     if (rest.length) out.push({ key: "all", label: need.length ? "Everything else" : "", kind: "other", docs: rest, above: 0 });
     return out;
   }
-  const byKey = new Map(folders.map((f) => [f.key, f]));
   const groups = new Map<string, DocGroup & { all: number }>();
+  const place = folderPlacement(folders);
   for (const d of sorted) {
     const record = records.get(d.id);
     let key: string;
@@ -313,16 +323,12 @@ export function groupDocs(docs: AnalysisDoc[], by: GroupBy, queue: Queue, record
       const stage = stageOf(d.id, queue, record);
       key = stage;
       label = BOARD_STAGES.find((s) => s.id === stage)!.label;
-    } else if (d.draft) {
-      key = `repo:${d.draft.repo}`;
-      label = repoName(d.draft.repo, repos);
-      kind = "folder";
     } else {
-      const fk = folderOf(record);
-      folder = fk ? byKey.get(fk) : undefined;
-      key = folder?.key ?? "none";
-      label = folder ? (folder.repo ? `${repoName(folder.repo, repos)} / ${folder.name}` : folder.name) : "Not in a folder";
-      if (folder) kind = "folder";
+      folder = place(d, record);
+      const repo = folder ? folder.repo : d.draft?.repo;
+      key = folder?.key ?? (repo ? `repo:${repo}` : "none");
+      label = [repo && repoName(repo, repos), folder?.name].filter(Boolean).join(" / ") || "Not in a folder";
+      if (folder || repo) kind = "folder";
     }
     const group = groups.get(key) ?? { key, label, kind, folder, docs: [], above: 0, all: 0 };
     group.all++;
