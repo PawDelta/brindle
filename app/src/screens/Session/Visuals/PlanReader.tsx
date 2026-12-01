@@ -1588,8 +1588,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
         <div className="flex items-center gap-2">
           {requestChanges}
           {(teammate.rights.signOff || teammate.signedOff) && (
-            <LoadingButton className={teammate.signedOff ? button : main} busy={sending === "approve"} disabled={teammate.signedOff || !!historical || busy || reviewBlocked || left.length > 0} data-testid="plan-sign-off"
-              title={left.length ? "Pick an option in every decision first" : undefined} data-again="signoff" onClick={() => void signOff()}>Approve</LoadingButton>
+            <LoadingButton className={teammate.signedOff ? button : main} busy={sending === "approve"} disabled={teammate.signedOff || !!historical || busy || reviewBlocked} data-testid="plan-sign-off"
+              data-again="signoff" onClick={() => void signOff()}>Approve</LoadingButton>
           )}
         </div>
       </>
@@ -1837,7 +1837,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
             <div className="flex items-center gap-2">
               {requestChanges}
               {teammate.rights.signOff && !teammate.signedOff && (
-                <LoadingButton className={main} busy={sending === "approve"} disabled={!!next || !!historical || busy || reviewBlocked} data-testid="plan-sign-off" data-again="signoff" onClick={() => void signOff()}>Approve</LoadingButton>
+                <LoadingButton className={main} busy={sending === "approve"} disabled={!!historical || busy || reviewBlocked} data-testid="plan-sign-off" data-again="signoff" onClick={() => void signOff()}>Approve</LoadingButton>
               )}
             </div>
           </>

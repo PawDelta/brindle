@@ -126,6 +126,17 @@ it.each([
   if (!can_comment) expect(screen.queryByRole("button", { name: "Comment" })).toBeNull();
 });
 
+it("lets a reviewer approve without picking every decision: decisions are the author's to make", async () => {
+  const decision = { id: "skip", title: "When should the cleanup skip a night?", section: "proposed-design", mine: "a",
+    options: [{ id: "a", label: "A · Skip on weekends" }, { id: "b", label: "B · Never skip" }], answers: [], votes: {} };
+  const client: SharedDesignClient = {
+    sharedDesign: async () => ({ ...design, decisions: [decision] }),
+    writeSharedDesign: async () => design, libraryPeople: async () => ({ people: [] }),
+  };
+  await act(async () => { render(<SharedDesignReader client={client} docId="doc_1" onBack={() => {}} />); });
+  expect(screen.getByTestId("plan-sign-off").hasAttribute("disabled")).toBe(false);
+});
+
 it("shows a commenter's optional sign-off beside the required reviewer's", async () => {
   let doc: SharedDesign = {
     ...design, can_edit: false, can_suggest: false, sign_off: "optional",
