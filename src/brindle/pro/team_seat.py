@@ -214,7 +214,19 @@ def settle(client: auth.Client, store, orgs: list[dict], *, seen: dict, trigger:
     the list is only used, kept or acted on while the store still holds that
     sign-in and org. ``trigger``: ``login``, ``join``, ``refresh`` (switches
     only for a team that is new since the last look) or ``link`` (``target``:
-    the team a link named; nothing else is switched to)."""
+    the team a link named; nothing else is switched to). An answer that didn't
+    switch is checked against ``seen`` again on the way out: anything that
+    changed the stored sign-in or org meanwhile (while sessions were checked,
+    say) makes it ``stale``."""
+    got = _settle(client, store, orgs, seen=seen, trigger=trigger,
+                  sessions_running=sessions_running, target=target)
+    if got.switched is None and not got.stale and not still(store, seen):
+        return Outcome(stale=True)
+    return got
+
+
+def _settle(client: auth.Client, store, orgs: list[dict], *, seen: dict, trigger: str,
+            sessions_running: Callable[[], bool], target: str | None) -> Outcome:
     try:
         if not still(store, seen):
             return Outcome(stale=True)    # another sign-in or an org switch since the list was read

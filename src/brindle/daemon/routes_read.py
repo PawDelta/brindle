@@ -1139,7 +1139,10 @@ def account(db: DB, request: Request) -> Any:
         # Another sign-in (or an org switch) landed while reading: read again for the one stored
         # now, its entitlement included (clear_cache also empties _account_details).
         license.clear_cache()
-        ent = license.current(refresh=False)
+        try:
+            ent = license.current(refresh=False)
+        except license.LicenseError:      # signed out meanwhile
+            return AccountDTO(signed_in=False).to_json()
         details, answered, stale = _account_details(ent, license._disk_cache_generation(),
                                                      int(time.monotonic() // license.CACHE_SECONDS))
         if stale:      # changing again: answer the plan alone, never another sign-in's orgs

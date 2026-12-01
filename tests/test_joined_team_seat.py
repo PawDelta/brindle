@@ -139,24 +139,46 @@ def test_joined_team_seat_a_sign_in_replaced_after_the_org_list_is_left_alone(se
     assert "user_2" not in team_seat._read(private_dir() / team_seat.FILE)
 
 
-@pytest.mark.parametrize("route", ["refresh", "link"])
-def test_joined_team_seat_daemon_drops_an_org_list_read_for_a_replaced_sign_in(seat, route):
-    """A's org list comes back after B signed in: neither daemon reply answers from it."""
+@pytest.mark.parametrize("route, when", [
+    ("refresh", "orgs"),            # B signs in while A's org list is on its way
+    ("link", "orgs"),
+    ("refresh", "liveness-idle"),   # ... while sessions are checked: the switch is refused under the lock
+    ("link", "liveness-busy"),      # ... while sessions are checked, and one is running
+    ("refresh", "sign-out"),        # A signs out while the org list is on its way
+])
+def test_joined_team_seat_daemon_drops_an_org_list_read_for_a_replaced_sign_in(seat, monkeypatch, route, when):
+    """Neither daemon reply answers from what was read for A once the store holds another sign-in."""
     from brindle.daemon import routes_actions
     from brindle.service.errors import ServiceError
 
     app_account()
     seat.orgs.append(org(TEAM))
-    listed = seat.routes["GET /orgs"]
 
-    def then_b_signs_in(form, headers):
-        answer = listed(form, headers)          # A's list, with A's team
-        seat.routes["GET /orgs"] = listed
+    def b_signs_in():
         login(seat, claims(plan="free", sub="user_2"), signin="b")
-        seat.orgs.remove(org(TEAM))             # B isn't in it
-        return answer
+        seat.orgs.remove(org(TEAM))             # B isn't in A's team
 
-    seat.routes["GET /orgs"] = then_b_signs_in
+    if when in ("orgs", "sign-out"):
+        listed = seat.routes["GET /orgs"]
+
+        def then(form, headers):
+            answer = listed(form, headers)      # A's list, with A's team
+            seat.routes["GET /orgs"] = listed
+            b_signs_in() if when == "orgs" else seat.store.delete()
+            return answer
+
+        seat.routes["GET /orgs"] = then
+    else:
+        def checking_sessions():
+            monkeypatch.setattr(team_seat, "sessions_running", lambda: False)
+            b_signs_in()
+            return when == "liveness-busy"
+
+        monkeypatch.setattr(team_seat, "sessions_running", checking_sessions)
+    if when == "sign-out":
+        assert app_account() == {"signed_in": False, "name": None, "email": None, "plan": None,
+                                 "orgs": [], "team_offer": []}
+        return
     if route == "refresh":
         got = app_account()
         assert got["subject"] == "user_2"
