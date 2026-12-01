@@ -167,8 +167,10 @@ export function signOffs(design?: DesignReview | null): { people: { sub: string;
    design's own, under `design`, else a local plan's), and the open questions the server read from it. */
 export function openItems(doc: AnalysisDoc, record?: DesignRecord | null): { threads: number; decide: number; questions: number } {
   const threads = (record?.design?.threads ?? record?.threads ?? []).filter((t) => t.status !== "resolved").length;
+  // The extracted question list can include decisions from the plan text after approval.
+  if (record?.design?.ready || record?.verdict?.approved) return { threads, decide: 0, questions: 0 };
   const decisions = record?.design?.decisions ?? record?.decisions ?? [];
-  const decide = record?.verdict?.approved ? 0 : decisions.filter((d) => !d.confirmed).length;
+  const decide = decisions.filter((d) => !d.confirmed).length;
   return { threads, decide, questions: doc.open_questions?.length ?? 0 };
 }
 

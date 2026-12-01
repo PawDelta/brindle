@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { AnalysisDoc, FolderGroup } from "../../api/client";
-import { docQueue, folderTree, groupDocs, loadRecords, loadWorkItems, placedFolders, stageCounts, stageOf, type DesignRecord } from "./libraryStages";
+import { docQueue, folderTree, groupDocs, loadRecords, loadWorkItems, openItems, placedFolders, stageCounts, stageOf, type DesignRecord } from "./libraryStages";
 
 const task = (id: string, state: string) => ({ id, title: id, state });
 const TEAM = { kind: "group", id: "t1", name: "Founding Team" };
@@ -26,6 +26,18 @@ it("a design's stage is read from its review and its plan's tasks; Needs you mar
   expect(stages).toEqual({ draft: "drafting", review: "in-review", asked: "in-review", ready: "approved", plan: "approved", building: "building", shipped: "shipped" });
   const docs = [...records.keys()].map((id) => ({ id }));
   expect(stageCounts(docs, queue, records)).toEqual({ "needs-you": 2, drafting: 1, "in-review": 2, approved: 2, building: 1, shipped: 1 });
+});
+
+it("approval clears decision and extracted question counts for a shared plan with differing picks", () => {
+  const doc: AnalysisDoc = { id: "plan", kind: "design", open_questions: ["Where does the work run?", "How is it queued?"] };
+  const decisions = [
+    { id: "runner", confirmed: "daemon", votes: { daemon: ["author"], worker: ["reviewer"] } },
+    { id: "queue", confirmed: null },
+  ];
+  const design = { decisions, ready: false };
+
+  expect(openItems(doc, { design })).toEqual({ threads: 0, decide: 1, questions: 2 });
+  expect(openItems(doc, { design: { ...design, ready: true } })).toEqual({ threads: 0, decide: 0, questions: 0 });
 });
 
 it("the list pins Needs you on top and groups the rest by folder as repo / folder, newest first, saying how many are above", () => {
