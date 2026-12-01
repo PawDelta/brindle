@@ -138,6 +138,9 @@ export function Popover({ label, trigger, state, open, onClose, children }: { la
 
 type ReaderSection = { id: string; title: string };
 
+const sectionMenuWidth = "min-w-0 max-w-[46vw]";
+const sectionMenuButton = `${quiet} max-w-full !gap-1.5 !px-1.5 font-semibold !text-ink`;
+
 function SectionMenu({ title, sections, onJump, scrollPane }: {
   title: string;
   sections: readonly ReaderSection[];
@@ -191,9 +194,9 @@ function SectionMenu({ title, sections, onJump, scrollPane }: {
   }, [current, jump, sections]);
 
   return (
-    <div className="min-w-0 max-w-[46vw]">
+    <div className={sectionMenuWidth}>
       <Menu heading="h2" label={<><span className="min-w-0 truncate">{title}</span><span aria-hidden className="font-normal text-ink-2">▾</span></>} title="Go to a section"
-        buttonClass={`${quiet} max-w-full !gap-1.5 !px-1.5 font-semibold !text-ink ${open ? "bg-surface-2" : ""}`}
+        buttonClass={`${sectionMenuButton} ${open ? "bg-surface-2" : ""}`}
         place="down" panelClass="!right-auto left-0 w-[288px] max-w-[80vw] max-h-[60vh] overflow-auto !gap-px !p-1.5" open={open} onOpenChange={setOpen} testid="plan-sections-menu">
         <nav aria-label="Sections" className="grid gap-px">
           <div className="px-2 pb-1 pt-1 text-[11px] font-semibold uppercase leading-[1.45] tracking-[0.08em] text-ink-2">Sections</div>
@@ -210,11 +213,12 @@ function SectionMenu({ title, sections, onJump, scrollPane }: {
   );
 }
 
-export function ReaderBar({ lead, title, sections, onJump, scrollPane, version, badges, presence, markdown, queue, comments, modes, share, actions }: {
+export function ReaderBar({ lead, title, sections, pendingSections, onJump, scrollPane, version, badges, presence, markdown, queue, comments, modes, share, actions }: {
   /* Back and any controls before the title. Existing callers can include their title here. */
   lead: ReactNode;
   title?: string;
   sections?: readonly ReaderSection[];
+  pendingSections?: boolean;
   onJump?(id: string): void;
   scrollPane?: RefObject<HTMLElement | null>;
   /* "rev 3" or "Version 2". */
@@ -235,7 +239,14 @@ export function ReaderBar({ lead, title, sections, onJump, scrollPane, version, 
         {lead}
         {title !== undefined && (sections?.length && onJump
           ? <SectionMenu title={title} sections={sections} onJump={onJump} scrollPane={scrollPane} />
-          : <h2 title={title} className="min-w-0 truncate text-[13px] font-semibold">{title}</h2>)}
+          : pendingSections
+            ? <div className={sectionMenuWidth}>
+              <h2 title={title} className={`${sectionMenuButton} m-0 !cursor-default`}>
+                <span className="min-w-0 truncate">{title}</span>
+                <span aria-hidden className="invisible font-normal">▾</span>
+              </h2>
+            </div>
+            : <h2 title={title} className="min-w-0 truncate text-[13px] font-semibold">{title}</h2>)}
         {version}
         {badges}
       </div>

@@ -70,7 +70,7 @@ const writes = (plan: Plan): PlanDocClient => ({
   acceptPlanSuggestion: async () => plan, rejectPlanSuggestion: async () => plan, editPlan: async () => plan, confirmPlan: async () => plan,
 });
 
-it.each(["author", "teammate"] as const)("%s keeps the header while waiting for a spine plan", async (reader) => {
+it.each(["author", "teammate"] as const)("%s opens a spine plan in its final layout while the content loads", async (reader) => {
   const { design, client: shared } = teammateDoc(async () => {});
   let resolve!: (plan: SharedDesign) => void;
   const pending = new Promise<SharedDesign>((done) => { resolve = done; });
@@ -78,33 +78,27 @@ it.each(["author", "teammate"] as const)("%s keeps the header while waiting for 
   const { container } = render(reader === "author"
     ? <PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />
     : <SharedDesignReader client={{ ...shared, sharedDesign: () => pending }} docId={design.id} title={design.title} onBack={() => {}} />);
-  const loadingHeader = container.querySelector("header");
-  expect(loadingHeader).toBeTruthy();
-  expect(screen.getByRole("status").closest("[data-layout]")?.getAttribute("data-layout")).toBe("pending");
-  expect(screen.queryByTestId("plan-design-doc")).toBeNull();
+  const layout = () => container.querySelector<HTMLElement>("[data-layout]");
+  const chrome = () => [...(layout()?.children ?? [])].map((slot) => slot.className);
+  const region = (selector: string) => container.querySelector(selector)?.className;
+  const loadingLayout = layout()?.dataset.layout;
+  const loadingChrome = chrome();
+  const loadingHeader = region("header");
+  const loadingToolbar = region("[data-testid=plan-toolbar-trailing]");
+  const loadingFooter = region("footer");
+  const loadingPage = region("article");
   expect(screen.queryByTestId("plan-decision")).toBeNull();
 
   await act(async () => resolve(design));
 
   expect(screen.getAllByTestId("plan-decision").length).toBeGreaterThan(0);
-  expect(screen.queryByTestId("plan-design-doc")).toBeTruthy();
-  expect(container.querySelector("[data-layout=pending]")).toBeNull();
-  expect(loadingHeader?.className).toBe(container.querySelector("header")?.className);
-});
-
-it("stays neutral until a free-form plan's review rail is known", async () => {
-  const plan = spine({ sections: [{ id: "notes", title: "Notes", markdown: "A free-form plan." }], decisions: [], threads: [] });
-  let resolve!: (plan: Plan) => void;
-  const pending = new Promise<Plan>((done) => { resolve = done; });
-  const client = { ...visuals, ...writes(plan), plan: () => pending, decidePlan: async () => plan };
-  const { container } = render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
-  expect(container.querySelector("[data-layout=pending]")).toBeTruthy();
-  expect(screen.queryByTestId("plan-design-doc")).toBeNull();
-  expect(screen.queryByTestId("review-rail")).toBeNull();
-
-  await act(async () => resolve(plan));
-
-  expect(screen.getByTestId("review-rail")).toBeTruthy();
+  expect(layout()?.dataset.layout).toBe("planning-doc");
+  expect(loadingLayout).toBe(layout()?.dataset.layout);
+  expect(loadingChrome).toEqual(chrome());
+  expect(loadingHeader).toBe(region("header"));
+  expect(loadingToolbar).toBe(region("[data-testid=plan-toolbar-trailing]"));
+  expect(loadingFooter).toBe(region("footer"));
+  expect(loadingPage).toBe(region("article"));
 });
 
 it("reads a spine plan as the planning doc: numbered sections, each decision in its section, and Approve waits for every pick", async () => {
