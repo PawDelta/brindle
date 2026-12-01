@@ -51,7 +51,7 @@ def _readiness_reuses_unchanged_sessions(db, tmp_path, monkeypatch, gitlink, out
     monkeypatch.setattr(git, "dirty_files", lambda *a, **kw: reads.append("dirty") or (
         [] if tracked.read_text() == "original" else ["src/file.py"]))
     monkeypatch.setattr(git, "base_ref", lambda *a: "main")
-    monkeypatch.setattr(git, "ahead_behind", lambda *a: (0, 1))
+    monkeypatch.setattr(git, "has_pr_changes", lambda *a: True)
     monkeypatch.setattr(routes_actions, "prepare_pr", lambda *a: None)
     watch = review.ReadinessWatch()
     watch.sweep(db)

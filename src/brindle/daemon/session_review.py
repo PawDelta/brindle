@@ -134,7 +134,7 @@ def reasons(db: DB, root: Agent, ws: Workspace) -> list[str]:
         out.append("the session isn't on a branch with a base to open a PR against")
     elif status_cache.tracked_dirty(ws.path):
         out.append("the session's checkout has uncommitted changes")
-    elif not git.ahead_behind(ws.path, git.pr_base_ref(ws.path, ws.base_branch))[1]:
+    elif not has_pr_target(ws):
         out.append(f"the session's branch has no commits ahead of {ws.base_branch}")
     elif (pr := current_pr(db, root.id, ws)) is not None and pr["merged_at"]:
         out.append(f"the session's PR merged and {ws.branch} has no new commits since")
@@ -158,7 +158,7 @@ def phase_reasons(db: DB, root: Agent, ws: Workspace, phase: str, sha: str) -> l
         out.append("the session's checkout has uncommitted changes")
     elif not git.is_ancestor(ws.path, sha, "HEAD"):
         out.append(f"{sha[:12]}, the commit phase {phase!r} passed on, isn't on {ws.branch} any more")
-    elif not int(git.out(["rev-list", "--count", f"{git.pr_base_ref(ws.path, ws.base_branch)}..{sha}"], ws.path)):
+    elif not git.has_pr_changes(ws.path, git.pr_base_ref(ws.path, ws.base_branch), sha):
         out.append(f"{sha[:12]} has no commits ahead of {ws.base_branch}")
     return out
 
@@ -194,10 +194,10 @@ def needs_you(db: DB, root: Agent, ap) -> list[str]:
 
 def has_pr_target(ws: Workspace) -> bool:
     """Whether the session's branch could be opened as a PR: it is on a branch
-    with a base and has commits ahead of it (unlike ``reasons``, whatever
+    with a base and has changes to land (unlike ``reasons``, whatever
     only temporarily blocks a PR doesn't count)."""
-    return bool(ws.base_branch) and ws.branch not in ("", "HEAD") and bool(
-        git.ahead_behind(ws.path, git.pr_base_ref(ws.path, ws.base_branch))[1])
+    return bool(ws.base_branch) and ws.branch not in ("", "HEAD") and git.has_pr_changes(
+        ws.path, git.pr_base_ref(ws.path, ws.base_branch), git.head(ws.path))
 
 
 def new_since_merge(db: DB, ws: Workspace, pushed_sha: str | None) -> bool:
