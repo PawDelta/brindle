@@ -1,10 +1,10 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { ReaderChrome, SNAPSHOT_WAIT_MS } from "./VisualReader";
+import { ReaderChrome } from "./VisualReader";
 import type { VisualFrameProps } from "./frame";
 import type { ExportClient } from "../../Knowledge/ExportMenu";
 
-afterEach(() => { cleanup(); vi.useRealTimers(); });
+afterEach(cleanup);
 
 const client: ExportClient = {
   docPolicy: async () => ({ export_destinations: ["download"] }),
@@ -13,9 +13,8 @@ const client: ExportClient = {
   exportVisual: vi.fn(),
 };
 
-it("never leaves Export preparing for ever: a page that doesn't answer, or can't, shows Try again", async () => {
-  vi.useFakeTimers();
-  // The page as the shell relays it: it answers only when this test says so.
+it("shows a snapshot that can't come with Try again, and a late answer to an earlier ask never touches the newer one", async () => {
+  // The page as the shell relays it: it answers only when this test says so, for the ask it names.
   const page: { asks: number; say?: VisualFrameProps["onMessage"]; source?: VisualFrameProps["source"] } = { asks: 0 };
   function Page({ snapshotRequest = 0, onMessage, source }: VisualFrameProps) {
     page.asks = snapshotRequest;
@@ -24,26 +23,30 @@ it("never leaves Export preparing for ever: a page that doesn't answer, or can't
     return <article aria-label="Chart" />;
   }
   render(<ReaderChrome title="Chart" meta="r1" source={{ kind: "session", id: "v1", rev: 1 }} onBack={() => {}} exportClient={client} Frame={Page} />);
+  const say = (message: object) => act(() => page.say!(message, page.source!));
+  const failed = () => screen.queryByTestId("visual-export-failed");
 
-  // The page never answers (its post was refused): after the wait, the menu says so.
+  // Attempt A: the page can't post its snapshot and says so. Try again asks anew (attempt B).
   fireEvent.click(screen.getByTestId("visual-export"));
-  expect(page.asks).toBe(1);
-  expect(screen.queryByTestId("visual-export-failed")).toBeNull();
-  act(() => { vi.advanceTimersByTime(SNAPSHOT_WAIT_MS); });
-  expect(screen.getByTestId("visual-export-failed")).toBeTruthy();
-
-  // Try again asks the page anew; one that says it can't post shows failed at once, no wait.
+  const a = page.asks;
+  say({ type: "brindle.snapshot.failed", attempt: a });
+  expect(failed()).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-  expect(page.asks).toBe(2);
-  expect(screen.queryByTestId("visual-export-failed")).toBeNull();
-  act(() => page.say!({ type: "brindle.snapshot.failed" }, page.source!));
-  expect(screen.getByTestId("visual-export-failed")).toBeTruthy();
+  const b = page.asks;
+  expect(b).toBeGreaterThan(a);
+  expect(failed()).toBeNull();
 
-  // And one that answers in time gives the menu.
-  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-  expect(page.asks).toBe(3);
-  act(() => page.say!({ type: "brindle.snapshot", html: "<p>Chart</p>" }, page.source!));
-  act(() => { vi.advanceTimersByTime(SNAPSHOT_WAIT_MS); });
-  expect(screen.queryByTestId("visual-export-failed")).toBeNull();
+  // A's answers arriving late, while B is asked: neither a failure nor a snapshot of A stands for B.
+  say({ type: "brindle.snapshot.failed", attempt: a });
+  expect(failed()).toBeNull();
+  say({ type: "brindle.snapshot", attempt: a, html: "<p>A</p>" });
+  expect(screen.queryByTestId("export-menu")).toBeNull();
+  // Waiting, Esc still closes the menu.
+  fireEvent.keyDown(screen.getByTestId("visual-export"), { key: "Escape" });
+  expect(screen.getByTestId("visual-export").getAttribute("aria-expanded")).toBe("false");
+
+  // Asked again, the page's answer to this ask gives the menu.
+  fireEvent.click(screen.getByTestId("visual-export"));
+  say({ type: "brindle.snapshot", attempt: page.asks, html: "<p>Chart</p>" });
   expect(screen.getByTestId("export-menu")).toBeTruthy();
 });

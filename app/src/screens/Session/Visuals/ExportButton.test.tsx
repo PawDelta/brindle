@@ -10,7 +10,7 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 function Page({ covered, snapshotRequest, onMessage, source }: VisualFrameProps) {
   useEffect(() => {
-    if (snapshotRequest) onMessage({ type: "brindle.snapshot", html: "<p>Chart</p>" }, source);
+    if (snapshotRequest) onMessage({ type: "brindle.snapshot", attempt: snapshotRequest, html: "<p>Chart</p>" }, source);
   }, [snapshotRequest]);
   return <article hidden={covered} aria-label="Chart">Chart</article>;
 }

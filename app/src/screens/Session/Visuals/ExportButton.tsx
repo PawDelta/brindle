@@ -10,7 +10,8 @@ import { ExportMenu, exportPanel, type ExportClient, type ExportSource } from ".
 export function ExportButton({ client, source, snapshotFailed = false, repo, open, onOpenChange, onRequestSnapshot }: {
   client: ExportClient;
   source: ExportSource | null;
-  /* No source: the page's snapshot didn't come (failed, or not in time). Try again asks anew. */
+  /* No source: the page said its snapshot can't come (too big, or its post failed), or the shell
+     couldn't ask it. Try again asks anew. */
   snapshotFailed?: boolean;
   repo?: string;
   open: boolean;

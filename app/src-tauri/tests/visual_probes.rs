@@ -410,7 +410,7 @@ fn snapshot_of_a_big_page(app: &tauri::AppHandle, window: &tauri::Window, sandbo
     let mut outcome = if loaded { None } else { Some("the page never loaded".to_string()) };
     if outcome.is_none() {
         step("big_snapshot: asking for the snapshot");
-        if let Err(e) = visual_scheme::request_snapshot(app, sandbox, &label) {
+        if let Err(e) = visual_scheme::request_snapshot(app, sandbox, &label, 1) {
             outcome = Some(format!("couldn't ask: {e}"));
         }
     }

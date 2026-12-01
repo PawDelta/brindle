@@ -54,10 +54,10 @@ describe("ExportMenu", () => {
     if (mode === "reader") {
       fireEvent.click(screen.getByRole("button", { name: /Export/ }));
       expect(requested).toBeGreaterThan(0);
-      act(() => post({ type: "brindle.snapshot", html: "wrong" }, { kind: "session", id: "other", rev: 1 }));
-      act(() => post({ type: "brindle.snapshot", html: "old" }, { kind: "session", id: "v1", rev: 0 }));
+      act(() => post({ type: "brindle.snapshot", attempt: requested, html: "wrong" }, { kind: "session", id: "other", rev: 1 }));
+      act(() => post({ type: "brindle.snapshot", attempt: requested, html: "old" }, { kind: "session", id: "v1", rev: 0 }));
       expect(screen.queryByRole("button", { name: "Download" })).toBeNull();
-      act(() => post({ type: "brindle.snapshot", html: content }, { kind: "session", id: "v1", rev: 1 }));
+      act(() => post({ type: "brindle.snapshot", attempt: requested, html: content }, { kind: "session", id: "v1", rev: 1 }));
     }
     expect(screen.getByRole("button", { name: "Download" })).toBeTruthy();
     if (!stale) {

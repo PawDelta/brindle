@@ -18,10 +18,13 @@
     } catch (_) { fail(); }
   };
   // The host asks for the rendered DOM; the daemon sanitises what comes back. One that can't be
-  // posted says so, so the host's Export shows why instead of waiting on it.
+  // posted says so, so the host's Export shows why instead of waiting on it. Either answer carries
+  // the ask's attempt: the shell and the host drop one that answers an earlier ask.
   window.addEventListener("message", (event) => {
     if (event.origin !== "brindle://host" || !event.data || event.data.type !== "brindle.snapshot.request") return;
-    send({ type: "brindle.snapshot", html: document.documentElement.outerHTML }, () => send({ type: "brindle.snapshot.failed" }));
+    const attempt = event.data.attempt;
+    send({ type: "brindle.snapshot", attempt, html: document.documentElement.outerHTML },
+      () => send({ type: "brindle.snapshot.failed", attempt }));
   });
   return send;
 }

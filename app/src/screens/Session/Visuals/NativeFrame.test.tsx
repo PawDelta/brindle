@@ -15,15 +15,15 @@ const MAX = 2 * 1024 * 1024;
 /* The bridge in a page, posting through a fetch that behaves as WebKit's: a keepalive request
    over 64 KiB is refused ("Load failed"). What reached the shell, by message type. */
 function page(refused?: string) {
-  const posted: { type: string; size: number }[] = [];
+  const posted: { type: string; attempt: number; size: number }[] = [];
   const fetch = vi.fn(async (_url: string, init: { keepalive: boolean; body: string }) => {
-    const { type } = JSON.parse(init.body) as { type: string };
+    const { type, attempt } = JSON.parse(init.body) as { type: string; attempt: number };
     if (type === refused || (init.keepalive && init.body.length > 64 * 1024)) throw new TypeError("Load failed");
-    posted.push({ type, size: init.body.length });
+    posted.push({ type, attempt, size: init.body.length });
   });
   new Function("window", "document", "fetch", `return (${bridgeScript.trim()})("brindle-visual://localhost/v_1/r1/message", ${MAX})`)(window, document, fetch);
   const ask = async () => {
-    window.dispatchEvent(new MessageEvent("message", { data: { type: "brindle.snapshot.request" }, origin: "brindle://host" }));
+    window.dispatchEvent(new MessageEvent("message", { data: { type: "brindle.snapshot.request", attempt: 7 }, origin: "brindle://host" }));
     await act(async () => {});
   };
   return { posted, ask };
@@ -34,18 +34,19 @@ it("posts a big page's snapshot whole, and says so when one can't go", async () 
   document.body.innerHTML = `<img src="data:image/jpeg;base64,${"A".repeat(730 * 1024)}">`;
   const big = page();
   await big.ask();
-  expect(big.posted).toEqual([{ type: "brindle.snapshot", size: expect.any(Number) }]);
+  // Each answer carries the ask's attempt.
+  expect(big.posted).toEqual([{ type: "brindle.snapshot", attempt: 7, size: expect.any(Number) }]);
   expect(big.posted[0].size).toBeGreaterThan(730 * 1024);
 
   // Over what the shell takes, or a post that fails: the host hears the snapshot can't come.
   document.body.innerHTML = `<p>${"A".repeat(MAX)}</p>`;
   const huge = page();
   await huge.ask();
-  expect(huge.posted.map((m) => m.type)).toEqual(["brindle.snapshot.failed"]);
+  expect(huge.posted.map((m) => [m.type, m.attempt])).toEqual([["brindle.snapshot.failed", 7]]);
   document.body.innerHTML = "<p>small</p>";
   const refused = page("brindle.snapshot");
   await refused.ask();
-  expect(refused.posted.map((m) => m.type)).toEqual(["brindle.snapshot.failed"]);
+  expect(refused.posted.map((m) => [m.type, m.attempt])).toEqual([["brindle.snapshot.failed", 7]]);
 });
 
 it("tells the reader the snapshot failed when the shell can't ask the page", async () => {
@@ -60,5 +61,5 @@ it("tells the reader the snapshot failed when the shell can't ask the page", asy
   const view = render(<NativeFrame source={source} title="Chart" onMessage={(data) => got.push(data)} />);
   await waitFor(() => expect(native.invoke).toHaveBeenCalledWith("visual_open", expect.anything()));
   view.rerender(<NativeFrame source={source} title="Chart" onMessage={(data) => got.push(data)} snapshotRequest={1} />);
-  await waitFor(() => expect(got).toEqual([{ type: "brindle.snapshot.failed" }]));
+  await waitFor(() => expect(got).toEqual([{ type: "brindle.snapshot.failed", attempt: 1 }]));
 });
