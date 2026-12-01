@@ -29,7 +29,9 @@
 
 import { Suspense, lazy, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MouseEvent, type ReactNode, type TextareaHTMLAttributes } from "react";
 import { LoroDoc } from "loro-crdt";
-import { DaemonError, fromBase64, type DaemonClient, type DocRevisionComparison, type DocScope, type LibraryPerson, type LiveDocState, type Plan, type PlanAnchor, type PlanChange, type SharedDesign, type VisualDTO } from "../../../api/client";
+import { DaemonError, fromBase64, type AccountInfo, type DaemonClient, type DocRevisionComparison, type DocScope, type LibraryPerson, type LiveDocState, type Plan, type PlanAnchor, type PlanChange, type SharedDesign, type VisualDTO } from "../../../api/client";
+import { DaemonContext } from "../../../api/context";
+import { openExternal } from "../../../api/open";
 import { liveReviewGate } from "../../../api/liveReview";
 import type { PlanDecisionDTO, PlanSectionDTO, PlanThreadDTO } from "../../../api/schema";
 import { DocReference } from "../../../components/DocReference";
@@ -38,11 +40,12 @@ import { LoadingButton } from "../../../components/LoadingButton";
 import { ago } from "../../../components/ProviderConnect";
 import { planReviewMessage } from "../../../api/wording";
 import { button, danger, field, label, main, quiet } from "../../../components/ui";
+import { PRICING_URL } from "../../Account/account";
 import { CloudLoginStatus, useCloudLogin } from "../../Inbox/CloudSignIn";
 import type { ExportClient } from "../../Knowledge/ExportMenu";
 import type { PlanDocClient, PlanShareLinkClient, PlanSharingClient, PlansClient, VisualsClient } from "./client";
 import { BackButton, KeepButton, message, useEscBack } from "./chrome";
-import { CommentsButton, ReaderBar, useCommentsHidden } from "./DocBar";
+import { CommentsButton, Popover, ReaderBar, useCommentsHidden } from "./DocBar";
 import { BAR, PlanBar, PlanLeft, ReviewRail, ReviewRevisions, useBarHeight, useRailWidth } from "./ReviewRail";
 import { Diagram } from "./DocDiagram";
 import { FormatBar, FormatProvider, textareaTarget, useFormatTarget } from "./DocFormat";
@@ -379,14 +382,53 @@ const show = (el: Element | null | undefined, block: ScrollLogicalPosition = "st
 type Picked = { x: number; y: number } & ({ kind: "text"; section: string; start: number; quote: string } | { kind: "diagram"; section: string });
 
 /* brindle's own sign-in, for a plan the Library can't confirm until it is renewed. */
-function LibrarySignIn() {
+function LibrarySignIn({ onSignedIn }: { onSignedIn?(): void } = {}) {
   const login = useCloudLogin();
+  const done = login.job?.status === "done";
+  useEffect(() => {
+    if (done) onSignedIn?.();
+  }, [done, onSignedIn]);
   return (
     <span className="grid justify-items-start gap-1">
-      <button type="button" className={`${quiet} -my-0.5 text-xs`} disabled={login.busy} onClick={login.start}>Sign in</button>
+      <button type="button" className={onSignedIn ? `${button} text-xs` : `${quiet} -my-0.5 text-xs`} disabled={login.busy} onClick={login.start}>
+        {onSignedIn ? "Sign in with your browser" : "Sign in"}
+      </button>
       <CloudLoginStatus job={login.job} compact />
     </span>
   );
+}
+
+function SwitchSharingOrg({ orgs, client, onSwitched }: {
+  orgs: NonNullable<AccountInfo["orgs"]>;
+  client: DaemonClient;
+  onSwitched(): Promise<void>;
+}) {
+  const [selected, setSelected] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const org = orgs.find((choice) => choice.id === selected) ?? orgs[0];
+  const changeOrg = async () => {
+    if (busy || !org) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await client.switchOrg(org.id);
+      await onSwitched();
+    } catch (e) {
+      setError(refusal(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return <>
+    <div className="flex flex-wrap justify-end gap-2">
+      {orgs.length > 1 && <select aria-label="Org" className={field} disabled={busy} value={org.id} onChange={(e) => setSelected(e.target.value)}>
+        {orgs.map((choice) => <option key={choice.id} value={choice.id}>{choice.name || choice.id}</option>)}
+      </select>}
+      <LoadingButton className={`${button} text-xs`} busy={busy} onClick={() => void changeOrg()}>Switch org</LoadingButton>
+    </div>
+    {error && <span role="alert" className="text-sap">{error}</span>}
+  </>;
 }
 
 /* Someone reviewing a design another person shared: what the Library lets them do, and who wrote it.
@@ -434,7 +476,7 @@ export function DesignDoc({ source, author, teammate: receivedTeammate, plan: re
   );
 }
 
-function DesignDocBody({ source, author, teammate: receivedTeammate, plan: receivedPlan, mode: chosenMode, writes, liveClient, chrome, top, history, workItems, workItem: receivedWorkItem, work, shareLink }: {
+function DesignDocBody({ source, author, teammate: receivedTeammate, plan: receivedPlan, mode: chosenMode, writes, liveClient, chrome, top, history, workItems, workItem: receivedWorkItem, work, shareLink: linkTarget }: {
   work?: Work;
   shareLink?: ShareLinkTarget;
   source: DocSource;
@@ -480,13 +522,24 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   // channel for the version again, so its sign-offs are the Library's now.
   const [refreshes, setRefreshes] = useState(0);
   const [raw, setRaw] = useState(false);
+  const account = useAccount();
+  const accountKey = JSON.stringify([account?.signed_in, account?.subject ?? account?.email,
+    account?.org_id ?? account?.orgs?.find((o) => o.current)?.id]);
+  const shareIdentity = useMemo(() => ({ accountKey, source }), [accountKey, source]);
+  const currentShareIdentity = useRef(shareIdentity);
+  useLayoutEffect(() => { currentShareIdentity.current = shareIdentity; }, [shareIdentity]);
+  const shareIsCurrent = useCallback(() => currentShareIdentity.current === shareIdentity, [shareIdentity]);
+  const shareLink = linkTarget && { ...linkTarget, key: JSON.stringify([linkTarget.key, accountKey]) };
   const [sharingOpen, setSharingOpen] = useState(false);
+  const closeShare = useCallback(() => setSharingOpen(false), []);
+  const [scopeReads, setScopeReads] = useState(0);
+  const readScopes = useCallback(() => setScopeReads((n) => n + 1), []);
   // Asked again as the menu opens, once the plan is shared (sharing is what puts it in the Library),
   // and after Stop sharing for everyone, which turns the link off.
   const [unshared, setUnshared] = useState(0);
   // Stop sharing and build stopped sharing but built nothing: the personal doc reads differently.
   const [personalDiffers, setPersonalDiffers] = useState(false);
-  const link = useShareLink(shareLink, `${sharingOpen}:${!!receivedPlan.gate}:${unshared}`);
+  const link = useShareLink(shareLink, `${sharingOpen}:${!!receivedPlan.gate}:${unshared}:${scopeReads}`);
   const [briefOpen, setBriefOpen] = useState(false);
   const [stripHost, setStripHost] = useState<HTMLDivElement | null>(null);
   const [historyRev, setHistoryRev] = useState<number | null>(null);
@@ -564,21 +617,50 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       alive.current = false;
     };
   }, []);
-  // Team review: who can be asked, and where the doc can be shared. Absent (not on a Team plan,
-  // or offline), the doc simply offers no sharing.
+  // Team review: who can be asked and where the doc can be shared.
   const sharing: PlanSharingClient | undefined = client?.sharePlan && client.setPlanReviewers && client.syncPlan && client.signOffPlan && client.overridePlanPolicy && client.libraryPeople && client.docScopes ? (client as PlanSharingClient) : undefined;
   const [authorDirectory, setDirectory] = useState<LibraryPerson[]>([]);
   const directory = teammate?.directory ?? authorDirectory;
-  const account = useAccount();
+  const daemon = useContext(DaemonContext);
+  const store = useContext(StoreContext);
   const [adminOrg, setAdminOrg] = useState<string | null>(null);
   const [me, setMe] = useState<string | null>(null);
-  const [scopes, setScopes] = useState<DocScope[]>([]);
+  const refreshAccount = useCallback(async () => {
+    const before = store?.getState().account;
+    const next = await daemon?.account?.().catch(() => null);
+    if (store && store.getState().account === before && next?.signed_in) store.dispatch({ type: "account", account: next });
+    else readScopes();
+  }, [daemon, readScopes, store]);
+  const scopeIdentity = useMemo(() => ({ accountKey, sharing }), [accountKey, sharing]);
+  const scopeRequest = useMemo(() => ({ identity: scopeIdentity, account, scopeReads }), [scopeIdentity, account, scopeReads]);
+  const [scopeResult, setScopeResult] = useState<{
+    request: typeof scopeRequest;
+    scopes?: DocScope[];
+    failure?: { error: unknown; signedOut: boolean };
+  } | null>(null);
   useEffect(() => {
     if (!sharing) return;
-    sharing.libraryPeople().then((got) => { if (alive.current) { setDirectory(got.people); setAdminOrg(got.admin_org ?? null); setMe(got.me ?? null); } }, () => {});
-    sharing.docScopes().then((got) => { if (alive.current) setScopes(got.scopes); }, () => {});
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- once for this doc: the reader is keyed by plan
-  }, []);
+    let current = true;
+    setDirectory([]);
+    setAdminOrg(null);
+    setMe(null);
+    sharing.libraryPeople().then((got) => {
+      if (current) { setDirectory(got.people); setAdminOrg(got.admin_org ?? null); setMe(got.me ?? null); }
+    }, () => {});
+    sharing.docScopes().then((got) => {
+      if (current) setScopeResult({ request: scopeRequest, scopes: got.scopes });
+    }, async (error: unknown) => {
+      const code = error instanceof DaemonError ? error.code : null;
+      // The entitlement check can return not_entitled before the Library sees the request.
+      const latest = code === "not_entitled" ? await daemon?.account?.().catch(() => null) : null;
+      const signedOut = code === "signed_out" || (code === "not_entitled" && (latest ?? account)?.signed_in === false);
+      if (current) setScopeResult({ request: scopeRequest, failure: { error, signedOut } });
+    });
+    return () => { current = false; };
+  }, [account, daemon, scopeRequest, sharing]);
+  // Keep the last answer while refreshing the same org so the panel can finish its writes.
+  const scopeRead = scopeResult?.request.identity === scopeIdentity ? scopeResult : null;
+  const scopes = scopeRead?.scopes ?? [];
   const gate = plan.gate ?? null;
   const shared = !!gate;
   const sharePeople = (!teammate || plan.can_edit) && plan.state !== "approved" ? source.people : undefined;
@@ -1224,19 +1306,59 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     <button type="button" className={button} disabled={busy || !!historical || !!draft} onClick={startRequest}>Request changes</button>);
 
   // The first share happens in the panel too: adding a person or a team shares the plan.
-  const canShare = !!gate || (!!sharing && !!sharePeople && plan.state !== "approved" && scopes.some((s) => s.kind !== "user" && s.can_share !== false));
+  const teamPlan = account?.plan === "team" || account?.plan === "enterprise";
+  const canShare = !!gate || (!!sharing && !!sharePeople && !!scopeRead?.scopes &&
+    (teamPlan || scopes.some((s) => s.kind !== "user" && s.can_share !== false)));
   const previewRules = useMemo(() => sharing?.previewPlanPolicies && (() => sharing.previewPlanPolicies!(plan.id).then((r) => r.policies)),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the client is fixed for this doc
     [plan.id]);
   // The link: Pro and up (the daemon says `available`), for whoever may edit the design.
-  const canOpenShare = canShare || (!!shareLink && (!!link.state?.available || !!link.blocked));
-  const shareMenu = canOpenShare && <button type="button" aria-label="Share" title="Share" className={`${button} size-7 shrink-0 !p-1.5 ${sharingOpen ? "!border-transparent bg-branch-soft text-branch" : ""}`}
-    aria-expanded={sharingOpen} onClick={() => setSharingOpen((o) => !o)}><svg className="size-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden><circle cx="6" cy="5" r="2.5" /><path d="M1.5 14v-2a4.5 4.5 0 019 0v2M11 3a2.5 2.5 0 010 5m2 6v-2a4 4 0 00-1-2.5" /></svg></button>;
+  const scopeError = scopeRead?.failure?.error;
+  const orgChoices = account?.orgs?.filter((o) => !o.current && !o.personal && (o.plan === "team" || o.plan === "enterprise")) ?? [];
+  const shareReason = historical ? "historical"
+    : teammate && !plan.can_edit ? "viewer"
+    : canShare || link.state?.available ? null
+    : plan.state === "approved" ? "building"
+    : scopeRead?.failure?.signedOut || (!sharing && account?.signed_in === false) ? "signed_out"
+    : libraryNetwork(scopeError) || link.blocked?.network ? "library_offline"
+    : link.blocked ? null
+    : (sharing && !scopeRead) || (link.pending && !link.state) ? "checking"
+    : scopeRead?.failure && !(scopeError instanceof DaemonError && scopeError.code === "not_entitled") ? "unavailable"
+    : "personal";
+  const shareReasons = {
+    historical: "Return to the current revision to share this plan.",
+    viewer: `Only ${approver ?? "the author"}, or someone who can edit this plan, can share it.`,
+    building: "This plan started building before it was shared. Share plans before starting the build.",
+    signed_out: "Sign in to share this plan.",
+    library_offline: "brindle can't reach the Library, so it can't tell who you can share with.",
+    checking: "Checking who you can share with…",
+    unavailable: scopeRead?.failure ? refusal(scopeError) : "",
+    personal: account?.orgs?.some((o) => o.current && o.personal)
+      ? "You're working under your personal org. Sharing needs a Team or Enterprise org."
+      : "Sharing a plan needs a Team or Enterprise org.",
+  };
+  const shareMenu = <Popover label="Share" state={shareReason} open={sharingOpen && !!shareReason} onClose={closeShare}
+    trigger={<button type="button" aria-label="Share" title="Share" className={`${button} size-7 shrink-0 !p-1.5 ${sharingOpen ? "!border-transparent bg-branch-soft text-branch" : ""}`}
+      aria-expanded={sharingOpen} aria-haspopup={shareReason ? "dialog" : undefined} onClick={() => setSharingOpen((o) => !o)}><svg className="size-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden><circle cx="6" cy="5" r="2.5" /><path d="M1.5 14v-2a4.5 4.5 0 019 0v2M11 3a2.5 2.5 0 010 5m2 6v-2a4 4 0 00-1-2.5" /></svg></button>}>
+    <h2 className="font-semibold text-ink">Share</h2>
+    {shareReason && <p className="text-ink-2" role="status">{shareReasons[shareReason]}</p>}
+    {historical && <button type="button" className={`${button} justify-self-end text-xs`} onClick={() => { closeShare(); historical.close(); }}>
+      Current revision
+    </button>}
+    {shareReason === "signed_out" && daemon && store && <div className="justify-self-end"><LibrarySignIn onSignedIn={refreshAccount} /></div>}
+    {(shareReason === "library_offline" || shareReason === "unavailable") &&
+      <button type="button" className={`${button} justify-self-end text-xs`} disabled={!!link.blocked?.reading || (!!sharing && scopeRead?.request !== scopeRequest)}
+        onClick={readScopes}>Try again</button>}
+    {shareReason === "personal" && (orgChoices.length > 0 && daemon?.switchOrg
+      ? <SwitchSharingOrg orgs={orgChoices} client={daemon} onSwitched={refreshAccount} />
+      : <button type="button" className={`${button} justify-self-end text-xs`} onClick={() => void openExternal(PRICING_URL).catch(() => {})}>Pricing ↗</button>)}
+  </Popover>;
+  const sharePanelOpen = sharingOpen && !shareReason;
   const ownReviewer = signers.find((r) => r.you && r.status !== "signed_off");
-  const sharePanel = canOpenShare && <SharePanel plan={plan} target={sharePeople}
+  const sharePanel = !shareReason && <SharePanel key={accountKey} plan={plan} target={sharePeople} isCurrent={shareIsCurrent}
     signOff={sharing && ownReviewer && plan.state !== "approved" ? { sub: ownReviewer.sub!, disabled: busy || reviewBlocked,
       run: () => void reviewWrite(() => sharing.signOffPlan(plan.id, plan.rev, reviewVersion)) } : undefined}
-    nameOf={nameOf} writes={writes} onBusy={setBusy} visible={sharingOpen && !historical} onClose={() => setSharingOpen(false)}
+    nameOf={nameOf} writes={writes} onBusy={setBusy} visible={sharePanelOpen} onClose={closeShare}
     teams={scopes} owned={!teammate} previewRules={gate ? undefined : previewRules} onStopAll={() => setUnshared((n) => n + 1)}>
     {!!gate?.policies?.length && <section className="sec"><Policies plan={plan} client={sharing} directory={directory} adminOrg={adminOrg} me={me} busy={busy} nameOf={nameOf} write={reviewWrite} /></section>}
     {shareLink && <ShareLinkSection target={shareLink} link={link} />}
@@ -1490,7 +1612,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
           <ReaderBar lead={chrome.lead} title={chrome.title} sections={raw || historical ? undefined : parts.map((p) => p.section)} scrollPane={doc}
             onJump={(id) => show(doc.current?.querySelector(quoted(`plan-${id}`)))} version={versionMenu} presence={presence} actions={toolbarActions} queue={<QueueCount items={plan.outbox} />} comments={commentsButton}
             modes={{ current: mode, picker: <ModeMenu modes={chrome.modes} current={mode} allowed={(m) => (locked ? m === "viewing" : chrome.allowed(m))} onPick={chrome.onMode} markdown={{ pressed: raw, toggle: () => setRaw(!raw) }} /> }}
-            share={!historical && shareMenu} />
+            share={shareMenu} />
         )}
         {!chrome && presence && <div className="hidden">{presence}</div>}
         <div ref={setStripHost} className="contents" />
@@ -1622,7 +1744,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
           presence={presence}
           markdown={{ pressed: raw, onToggle: () => setRaw((r) => !r) }}
           modes={{ current: mode, picker: <ModePicker modes={chrome.modes} current={mode} allowed={(m) => (locked ? m === "viewing" : chrome.allowed(m))} onPick={chrome.onMode} /> }}
-          share={!historical && shareMenu} />
+          share={shareMenu} />
       )}
       {!chrome && presence && <div className="hidden">{presence}</div>}
       {(teammate || plan.state === "approved") && top}
@@ -1680,7 +1802,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
             })}
             </>}
           </article>}
-        {!sharingOpen && (columnOpen ? (
+        {!sharePanelOpen && (columnOpen ? (
           <Review plan={plan} inlineThreads={inlineThreads} tab={draft ? "comments" : tab} onTab={setTab} todo={todo} decided={decided} onJump={jump} where={where} draft={railDraft ? null : draft} draftStale={draftStale} busy={busy}
             draftText={drafting?.text ?? ""} onDraftText={setDraftReason}
             onDraftSend={(text) => void sendDraft(text)} onDraftCancel={() => setDrafting(null)} draftChange={draftChange}
