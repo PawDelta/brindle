@@ -580,21 +580,37 @@ def set_switch(on: bool, *, name: str = "store", client=None, store=None) -> dic
     return api("PUT", "/me/analysis-docs/settings", {"switches": switches}, client=client, store=store)
 
 
-def own_switch_back_on(name: str, *, client=None, store=None) -> bool:
+def _locked_off(name: str, ent, client, store) -> bool:
+    """Whether an admin locks switch ``name`` off anywhere the person's Library
+    reaches, read fresh from the Library (never the cache): the org's own
+    switches, which it weighs on Enterprise, or any of the person's teams'."""
+    if "analysis_docs_team" not in ent.features:
+        return False
+    policy = analysis_policy.fetch(ent.org_id, client, store)
+    values = [policy["switches"].get(name)] if "analysis_docs_enterprise" in ent.features else []
+    values += [((policy["groups"].get(g) or {}).get("switches") or {}).get(name) for g in _group_scopes(client, store)]
+    return "enforced_off" in values
+
+
+def own_switch_back_on(name: str, *, client=None, store=None) -> dict | None:
     """Turn the person's own ``name`` switch on when it is set off (as moving
     their plans to this Mac leaves it), for an action they just asked for that
-    the Library refused because of it. One their org or team locks off is left
-    alone, and an admin's own switches are never written. Returns whether it
-    was turned on."""
-    from brindle.pro import local_library
-
+    the Library refused because of it. Nothing is written when an admin locks
+    it off anywhere their Library reaches, and an admin's switches never are.
+    Returns the person's switches as they were, to put back with
+    :func:`put_switches` if the action is still refused; None when nothing was
+    changed. Raises when the settings or the policy can't be read."""
     client, store = _session(client, store)
     ent = require_entitlement(store)
     switches = fetch_switches(client, store)
-    if switches.get(name) != "off" or local_library._enforced(name, ent, store) == "enforced_off":
-        return False
-    api("PUT", "/me/analysis-docs/settings", {"switches": {**switches, name: "on"}}, client=client, store=store)
-    return True
+    if switches.get(name) != "off" or _locked_off(name, ent, client, store):
+        return None
+    put_switches({**switches, name: "on"}, client=client, store=store)
+    return switches
+
+
+def put_switches(switches: dict, *, client=None, store=None) -> None:
+    api("PUT", "/me/analysis-docs/settings", {"switches": switches}, client=client, store=store)
 
 
 # -- shared editing ----------------------------------------------------------------------------------

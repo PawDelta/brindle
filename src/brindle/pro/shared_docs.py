@@ -566,16 +566,33 @@ def ensure_doc(db: DB, p: dict, team: str | None, folder: Any, *, client, store,
             _creating.discard(p["id"])
 
 
-def _own_share_back_on(client, store) -> bool:
-    """:func:`analysis_docs.own_switch_back_on` for ``share``; False when its settings can't be read or
-    written, so the share's own refusal is what the person sees."""
+def _share_switch_off(e: Exception) -> bool:
+    """A refusal of the share because a share switch is off (the Library names the switch), not
+    because of the store switch or anything else."""
+    return (isinstance(e, ad.Refused) and (e.status, e.code) == (403, "switch_off")
+            and "share switch" in (e.reason or ""))
+
+
+def _own_share_back_on(client, store) -> dict | None:
+    """:func:`analysis_docs.own_switch_back_on` for ``share``: the switches to put back, or None when
+    nothing was changed, also when its settings or policy can't be read, so the share's own refusal
+    is what the person sees."""
     from brindle.pro import auth
 
     try:
         return ad.own_switch_back_on("share", client=client, store=store)
     except (RuntimeError, auth.AuthError):
         log.info("brindle: the person's share switch couldn't be turned back on", exc_info=True)
-        return False
+        return None
+
+
+def _put_back(switches: dict, client, store) -> None:
+    from brindle.pro import auth
+
+    try:
+        ad.put_switches(switches, client=client, store=store)
+    except (RuntimeError, auth.AuthError):
+        log.warning("brindle: the person's share switch couldn't be put back after a refused share", exc_info=True)
 
 
 def share(db: DB, plan_id: str, scope: Any, *, reviewers: Any = None, permissions: dict | None = None,
@@ -603,10 +620,16 @@ def share(db: DB, plan_id: str, scope: Any, *, reviewers: Any = None, permission
         send()
     except ad.Refused as e:
         # The person's own share switch is off (moving their plans to this Mac turns it off): they just
-        # asked to share, so it goes back on, unless their org or team locks it off, and the share is asked once more.
-        if (e.status, e.code) != (403, "switch_off") or not _own_share_back_on(client, store):
+        # asked to share, so it goes back on, unless an admin locks it off anywhere, and the share is
+        # asked once more. Still refused, their own setting is put back as it was.
+        before = _own_share_back_on(client, store) if _share_switch_off(e) else None
+        if before is None:
             raise
-        send()
+        try:
+            send()
+        except BaseException:
+            _put_back(before, client, store)
+            raise
     doc_templates.set_team(db, p["id"], team)       # its gates follow that team's format from now on
     if people or permissions:
         _grant(db, p, doc_id, people or [], permissions, client, store)

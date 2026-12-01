@@ -566,10 +566,11 @@ def set_location(target: str, *, client=None, store=None) -> dict:
                                    "for everyone")
     value = "on" if target == SERVER else "off"
     # A switch the org or team locks keeps the person's own value, except that moving to the servers
-    # turns on one locked on too: the Library weighs a team's lock only where it reaches (not, say, the
-    # person's own scope under another team), and there an "off" left from this Mac refuses their share.
+    # turns on share when it is locked on: the Library weighs a team's lock only where it reaches (not,
+    # say, the person's own scope under another team), and there an "off" left from this Mac refuses
+    # the person's own shares.
     follow = {name: value for name in NEEDS_SERVER
-              if _enforced(name, ent, store) in (None, "enforced_on" if value == "on" else None)}
+              if _enforced(name, ent, store) in (None, "enforced_on" if value == "on" and name == "share" else None)}
     try:                                        # the server's switches say the same, in one update
         switches = {**analysis_docs.fetch_switches(client, store), **follow, SWITCH: value}
         analysis_docs.api("PUT", "/me/analysis-docs/settings", {"switches": switches}, client=client, store=store)
