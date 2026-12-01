@@ -97,7 +97,7 @@ def update(*, notice_seen: bool = False, enabled: bool | None = None) -> None:
 
 
 def cli_trigger(show_notice, launch) -> None:
-    """Print and record a new notice, or dispatch the day's send in the background."""
+    """Show and record any new notice before dispatching the day's send."""
     try:
         if not enabled():
             return
@@ -109,8 +109,7 @@ def cli_trigger(show_notice, launch) -> None:
                 if state.get("notice_seen") != POLICY_VERSION and show_notice(NOTICE):
                     state["notice_seen"] = POLICY_VERSION
                     config._replace_json(path, state)
-            return
-        if state.get("last_sent", "") < date.today().isoformat():
+        if _due(state, date.today().isoformat()):
             launch()
     except Exception:
         pass
