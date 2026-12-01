@@ -800,6 +800,17 @@ def _pull_votes(c, plan_id: str, owner: str, rev: int, decisions: list, now: flo
     c.execute("DELETE FROM plan_votes WHERE plan_id=? AND voter LIKE ?", (plan_id, pattern))
     c.executemany("INSERT INTO plan_votes (plan_id, decision_id, voter, option_id, rev, at) VALUES (?,?,?,?,?,?)",
                   [(plan_id, d, voter, option, rev, now) for (d, voter), option in wanted.items()])
+    # A teammate's new or changed pick goes on the plan's history, where the author sees who picked
+    # what and when, after an approval too (a pick doesn't take one back: decisions stay the author's).
+    # Votes are read before this sync's review is kept (_pull), so the review held now says who had
+    # already approved the head revision: a pick they change since is marked as changed after it.
+    review = c.execute("SELECT review FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone()
+    approved = plans._signed(json.loads(review["review"] or "{}")) if review is not None else {}
+    for (d, voter), option in wanted.items():
+        if held.get((d, voter)) != option and visuals.OPTION_ID.fullmatch(d) and visuals.OPTION_ID.fullmatch(option):
+            after = voter[len(plan_docs.TEAMMATE):] in approved
+            plan_docs.record_event(c, plan_id, plan_docs.pick_key(d, option, voter, now, after=after), plan_docs.PICK,
+                                   voter, now, rev=rev)
     return 1
 
 
@@ -1627,17 +1638,32 @@ def why_unconfirmed(db: DB, plan_id: str, e: Exception, store=None) -> str:
     except Exception:  # noqa: BLE001 - no entitlement to read
         return _no_entitlement_why(store)
     share_ = link(db, plan_id)
-    if share_ is not None and (ent.sub != share_["owner"] or share_["org_id"] not in (None, ent.org_id)):
+    return (share_ is not None and _not_its_sharer(share_, ent)) or (plans.OFFLINE if ent.in_grace else plans.LIBRARY_ERROR)
+
+
+def _not_its_sharer(share_: dict, ent) -> str | None:
+    """Why the account signed in (``ent``) can't act on this share, as _own
+    refuses it: another account, or this one in another org; None if it can."""
+    if ent.sub != share_["owner"]:
         return plans.OTHER_ACCOUNT
-    return plans.OFFLINE if ent.in_grace else plans.LIBRARY_ERROR
+    if share_["org_id"] not in (None, ent.org_id):
+        return plans.OTHER_ORG
+    return None
 
 
-def _note_unconfirmed(db: DB, plan_id: str, e: Exception, store) -> None:
-    """A background pass failed on a plan someone tried to approve: keep the reason on screen current."""
-    if db.conn.execute("SELECT 1 FROM plan_shares WHERE plan_id=? AND (unconfirmed IS NOT NULL OR approve_wanted"
-                       " IS NOT NULL)", (plan_id,)).fetchone() is None:
+def _note_unconfirmed(db: DB, plan_id: str, e: Exception, store, ent=None) -> None:
+    """A background pass failed on a plan: keep the reason on screen current
+    for one someone tried to approve. One the signed-in account (``ent``)
+    can't act on at all is noted whoever waits: until it is, every sync,
+    access read and reviewer change refuses it before asking the Library, and
+    its review would only read as it last stood."""
+    share_ = link(db, plan_id)
+    mismatch = _not_its_sharer(share_, ent) if share_ is not None and ent is not None else None
+    if mismatch is None and db.conn.execute(
+            "SELECT 1 FROM plan_shares WHERE plan_id=? AND (unconfirmed IS NOT NULL OR approve_wanted"
+            " IS NOT NULL)", (plan_id,)).fetchone() is None:
         return                  # nobody is waiting on it: not worth asking the sign-in why
-    why = why_unconfirmed(db, plan_id, e, store)
+    why = mismatch or why_unconfirmed(db, plan_id, e, store)
     with db.tx() as c:
         changed = c.execute("UPDATE plan_shares SET unconfirmed=? WHERE plan_id=? AND unconfirmed IS NOT ?",
                             (why, plan_id, why)).rowcount
@@ -1827,7 +1853,7 @@ def sync_open(db: DB, *, client=None, store=None) -> int:
             done += 1
         except Exception as e:  # noqa: BLE001 - offline, another account's plan: the next pass tries again
             log.debug("brindle: couldn't sync shared plan %s", row["plan_id"], exc_info=True)
-            _note_unconfirmed(db, row["plan_id"], e, store)
+            _note_unconfirmed(db, row["plan_id"], e, store, ent)
             continue
         try:
             plans.settle_held_approval(db, row["plan_id"])

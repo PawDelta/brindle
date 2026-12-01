@@ -553,7 +553,9 @@ class PlanGateRowDTO(_DTO):
     """One row of a plan's build gate: a reviewer (``sub``) or an org review
     rule no one on the list meets (``name``). ``meets``: the rules this
     reviewer's sign-off also counts for. ``met_by``: who met a rule.
-    ``changes_by``: the rule's signers who have since asked for changes."""
+    ``changes_by``: the rule's signers who have since asked for changes.
+    ``picked_after``: a reviewer who approved, then changed a decision pick on
+    this revision (the approval stands)."""
 
     sub: str | None = None
     name: str | None = None
@@ -563,6 +565,7 @@ class PlanGateRowDTO(_DTO):
     changes_by: list[str] = []
     meets: list[str] = []
     you: bool = False
+    picked_after: bool = False
 
 
 class PlanPolicyWaiverDTO(_DTO):
@@ -626,7 +629,8 @@ class PlanUnconfirmedDTO(_DTO):
     ``can_edit_reviewers``: they may change who reviews it (the Library refused
     the share, ``access_refused``, or the review can't be confirmed)."""
 
-    reason: Literal["offline", "sign_in", "key_unavailable", "library_error", "other_account", "access_refused"]
+    reason: Literal["offline", "sign_in", "key_unavailable", "library_error", "other_account", "other_org",
+                    "access_refused"]
     message: str
     approval_held: bool = False
     can_stop_sharing: bool = False
@@ -642,7 +646,9 @@ class PlanGateDTO(_DTO):
     """A shared plan's build gate (brindle.plans.gate). ``reason``: why it
     can't build now; ``signed`` of ``required`` sign-offs are in. ``policies``:
     every org review rule covering it, including those a listed reviewer meets.
-    ``approval_refused``: why an Approve held for the Library wasn't applied."""
+    ``approval_refused``: why an Approve held for the Library wasn't applied.
+    ``live``: the Library holds a live draft of it, so approvals go to its
+    frozen versions; otherwise sign-offs on the head revision count."""
 
     state: Literal["waiting", "changes_requested", "conflict", "ready", "closed"]
     reason: str | None = None
@@ -655,6 +661,7 @@ class PlanGateDTO(_DTO):
     approval_refused: str | None = None
     can_hold_approval: bool = False
     approval_held: HeldApprovalDTO | None = None
+    live: bool = False
 
 
 class LibraryFolderDTO(_DTO):

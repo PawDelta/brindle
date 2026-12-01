@@ -563,7 +563,7 @@ export interface PlanChange {
 
 export interface DocHistoryEntry {
   id: string;
-  kind: "revision" | "freeze" | "reopen" | "sign_off" | "changes";
+  kind: "revision" | "freeze" | "reopen" | "sign_off" | "changes" | "pick";
   actor: string;
   at: number;
   rev: number | null;
@@ -571,6 +571,10 @@ export interface DocHistoryEntry {
   source?: string;
   changed?: string[];
   observed?: boolean;
+  /* A pick's decision and the option (or own answer) picked; made after its picker approved. */
+  decision?: string;
+  option?: string;
+  after_approval?: boolean;
 }
 
 export type DocRevision = Pick<Plan, "rev" | "lede" | "sections" | "markdown" | "decisions" | "split" | "ask">;
