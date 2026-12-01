@@ -71,7 +71,11 @@ def test_local_mode_approval_is_listed_and_nothing_is_sent(db, session, remote, 
     remote.routes[MINE] = [(200, {"docs": []})]
     with db.tx() as c:
         c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner) VALUES (?, ?, ?)", (p["id"], "shared", "user_1"))
-    assert _get(path, AUTH, "drafts=true")[1]["docs"] == []
+    # Shared, then signed in to an org with no Library (personal, before the switch to the team): its author keeps it, from here.
+    sign_in(remote, features=())
+    assert [(d["doc_id"], d["draft"]) for d in _get(path, AUTH, "drafts=true")[1]["docs"]] == [
+        (p["id"], {"repo": repo, "session": boss.id, "shared": True})]
+    sign_in(remote)
     # Shared, the plan is no draft: the Library lists it (with the reader's grants a design alone gets,
     # and its reader model's kind) as a design, which the app opens in the author's reader.
     linked_doc = {"doc_id": "shared", "kind": "feature", "can_edit": True, "can_comment": True}

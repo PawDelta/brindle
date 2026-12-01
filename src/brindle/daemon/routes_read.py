@@ -1232,22 +1232,27 @@ def _all_docs(request: Request, query: dict[str, str], *, plan_repos: bool = Fal
                                                for d in got.get("docs") or []], plan_repos=plan_repos)
 
 
-def _local_plan_drafts(db: DB, session: str | None) -> list[dict]:
+def _local_plan_drafts(db: DB, session: str | None, listed: set) -> list[dict]:
+    """This Mac's plans still being written or reviewed, opened from the
+    session they belong to. A plan shared from here is the Library's doc
+    ``listed`` there; one the Library didn't list (the org signed in now has
+    no Library, or isn't the one it was shared from) stays listed from here,
+    ``draft.shared``, rather than vanishing from its author's Library."""
     from brindle import identity_lock, visuals
 
     if not visuals.enabled():
         return []
     rows = db.conn.execute(
-        "SELECT p.id, p.root_id, p.created_at, p.updated_at, v.title, v.repo_root"
+        "SELECT p.id, p.root_id, p.created_at, p.updated_at, v.title, v.repo_root, s.doc_id AS shared"
         " FROM plans p JOIN visuals v ON v.id=p.id"
+        " LEFT JOIN plan_shares s ON s.plan_id=p.id AND s.doc_id IS NOT NULL"
         " WHERE p.state IN ('writing', 'open', 'redirected')"
-        " AND NOT EXISTS (SELECT 1 FROM plan_shares s WHERE s.plan_id=p.id AND s.doc_id IS NOT NULL)"
         + (" AND p.root_id=?" if session else ""), (session,) if session else (),
     ).fetchall()
     return [{"doc_id": r["id"], "kind": "design", "title": r["title"],
              "created_at": r["created_at"], "updated_at": r["updated_at"],
-             "draft": {"repo": r["repo_root"], "session": r["root_id"]}}
-            for r in rows if not identity_lock.locked_by(r["root_id"])]
+             "draft": {"repo": r["repo_root"], "session": r["root_id"], **({"shared": True} if r["shared"] else {})}}
+            for r in rows if (not r["shared"] or r["shared"] not in listed) and not identity_lock.locked_by(r["root_id"])]
 
 
 def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
@@ -1324,7 +1329,8 @@ def analysis_docs(db: DB, request: Request) -> Any:
             raise
         error = e
         docs = []
-    drafts = _local_plan_drafts(db, query.get("session")) if include_drafts else []
+    listed = {d.get("doc_id") for d in docs if isinstance(d, dict)}
+    drafts = _local_plan_drafts(db, query.get("session"), listed) if include_drafts else []
     if error and not drafts:
         raise error
     docs = _designs_marked(docs)

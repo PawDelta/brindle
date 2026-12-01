@@ -1474,6 +1474,22 @@ describe("visuals", () => {
     expect(openingB.at(-1)?.current).toBe(true);
   });
 
+  it("opens a plan shared from here, which the org signed in now can't list, in its author's reader with the switch back", async () => {
+    const plan: Plan = {
+      id: "v_shared", session: "sup1", title: "Hello world", rev: 1, state: "open", markdown: "Hi", created_at: now, queued: 0,
+      lede: "", split: [], decisions: [], sections: [{ id: "only", title: "Summary", markdown: "Say hello." }],
+    };
+    const team = { id: "org_team", name: "Acme", plan: "team", personal: false, current: false, role: "owner" };
+    const account = { signed_in: true, org_id: "org_personal", orgs: [team], role: "owner" };
+    const daemon = new FakeDaemon({ account, orgs: { [team.id]: { account: { ...account, org_id: team.id }, costEntitled: true } } });
+    daemon.visualRows = [{ ...visual, id: plan.id, session: plan.session, kind: "plan", title: plan.title, unread: false }];
+    const client = daemon.client();
+    vi.spyOn(client, "plan").mockResolvedValue(plan);
+    render(<LibraryDesign client={client} docId={plan.id} draft={{ repo: REPO, session: plan.session, shared: true }} onBack={() => {}} />);
+    expect(within(await screen.findByTestId("org-switch-prompt")).getByRole("button")).toBeTruthy();
+    await waitFor(() => expect(document.querySelector("#plan-only")).not.toBeNull());
+  });
+
   it("counts unsent picks, sends them back, and drops a read older than the verdict", async () => {
     const plan: Plan = {
       id: "v_p1", session: "sup1", title: "Org presets", rev: 1, state: "open", markdown: "…", created_at: now, queued: 2,
