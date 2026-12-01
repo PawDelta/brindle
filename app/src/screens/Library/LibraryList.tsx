@@ -28,7 +28,7 @@ function openLine(doc: AnalysisDoc, record?: DesignRecord | null): string {
   return parts.length ? parts.join(" · ") : "—";
 }
 
-function Row({ doc, record, queue, scopes, match, check, failure, stacked, onOpen }: { doc: AnalysisDoc; record?: DesignRecord | null; queue: Queue; scopes: DocScope[]; match?: string | null; check: ReactNode; failure?: BulkDocResult; stacked: boolean; onOpen(): void }) {
+function Row({ doc, record, queue, scopes, match, check, failure, stacked, onOpen, onShare }: { doc: AnalysisDoc; record?: DesignRecord | null; queue: Queue; scopes: DocScope[]; match?: string | null; check: ReactNode; failure?: BulkDocResult; stacked: boolean; onOpen(): void; onShare?(): void }) {
   const stage = stageOf(doc.id, queue, record);
   const need = needsYou(doc.id, queue);
   const work = record?.work_item ?? doc.work_item;
@@ -41,6 +41,11 @@ function Row({ doc, record, queue, scopes, match, check, failure, stacked, onOpe
       {changedAgo(doc.updated_at ?? doc.created_at)}
     </span>
   );
+  const sharedWith = (
+    <span data-field="shared-with" className={`text-xs text-ink-2 ${stacked ? "wrap-anywhere" : ""}`}>
+      {scopeLabel(doc.scope, scopes)}{access && <span className="block text-ink-3">{access}</span>}
+    </span>
+  );
   const metadata = (
     <>
       <span data-field="stage" className={stacked ? "flex flex-wrap items-center gap-x-s1 gap-y-1" : "grid justify-items-start gap-1"}>
@@ -49,27 +54,39 @@ function Row({ doc, record, queue, scopes, match, check, failure, stacked, onOpe
       </span>
       <span data-field="sign-offs" className={stacked ? undefined : "contents"}><SignOffs record={record} /></span>
       <span data-field="open" className={`text-xs text-ink-3 ${stacked ? "wrap-anywhere" : "truncate"}`}>{openLine(doc, record)}</span>
-      <span data-field="shared-with" className={`text-xs text-ink-2 ${stacked ? "wrap-anywhere" : ""}`}>
-        {scopeLabel(doc.scope, scopes)}{access && <span className="block text-ink-3">{access}</span>}
-      </span>
+      {onShare ? (
+        <span className="flex items-center gap-2">
+          {sharedWith}
+          <button type="button" className={`${button} relative z-1 !px-2 !py-0.5 text-xs`} onClick={onShare}>Share</button>
+        </span>
+      ) : sharedWith}
     </>
   );
+  const rowClass = `${stacked ? "grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-s2 gap-y-1 px-8" : COLUMNS} w-full py-[9px] text-left hover:bg-surface-2`;
+  const title = (
+    <span data-field="title" className="block min-w-0">
+      <span data-plan-title className={`block text-[13.5px] font-semibold text-ink ${stacked ? "wrap-anywhere" : "truncate"}`}>{doc.title || doc.id}</span>
+      {(match || doc.summary) && <span className="block truncate text-[12.5px] text-ink-3">{match || doc.summary}</span>}
+    </span>
+  );
+  const details = stacked ? (
+    <>
+      {changed}
+      <span data-field="metadata" className="col-span-2 flex min-w-0 flex-wrap items-center gap-x-s2 gap-y-1">{metadata}</span>
+    </>
+  ) : <>{metadata}{changed}</>;
   return (
     <li className="group border-b border-line" data-doc={doc.id} data-layout={stacked ? "stacked" : "table"} data-stage={stage} data-needs-you={need ?? undefined} data-to-decide={openItems(doc, record).decide}>
       <div className="relative">
         {check}
-        <button type="button" className={`${stacked ? "grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-s2 gap-y-1 px-8" : COLUMNS} w-full py-[9px] text-left hover:bg-surface-2`} onClick={onOpen}>
-          <span data-field="title" className="min-w-0">
-            <span data-plan-title className={`block text-[13.5px] font-semibold text-ink ${stacked ? "wrap-anywhere" : "truncate"}`}>{doc.title || doc.id}</span>
-            {(match || doc.summary) && <span className="block truncate text-[12.5px] text-ink-3">{match || doc.summary}</span>}
-          </span>
-          {stacked ? (
-            <>
-              {changed}
-              <span data-field="metadata" className="col-span-2 flex min-w-0 flex-wrap items-center gap-x-s2 gap-y-1">{metadata}</span>
-            </>
-          ) : <>{metadata}{changed}</>}
-        </button>
+        {onShare ? (
+          <div className={rowClass}>
+            <button type="button" className="min-w-0 text-left before:absolute before:inset-0" onClick={onOpen}>{title}</button>
+            {details}
+          </div>
+        ) : (
+          <button type="button" className={rowClass} onClick={onOpen}>{title}{details}</button>
+        )}
       </div>
       {failure && (
         <p role="alert" data-code={failure.code} className="px-8 pb-2 text-xs text-sap">
@@ -119,7 +136,7 @@ interface LibraryListProps {
   folders: PlacedFolder[];
   repos?: Pick<RepoDTO, "name" | "repo_root">[] | null;
   matches?: Map<string, string | null>;
-  onOpen(id: string): void;
+  onOpen(id: string, share?: boolean): void;
 }
 
 type Action = BulkDocsRequest["action"] | "download";
@@ -157,7 +174,7 @@ export function LibraryList({ client, repo, groups, queue, records, scopes, fold
     return () => observer.disconnect();
   }, [visible]);
 
-  const rows = groups.flatMap((group) => group.docs);
+  const rows = groups.flatMap((group) => group.docs.filter((doc) => !doc.draft));
   const picked = rows.filter((doc) => selected.has(doc.id));
   const ids = picked.map((doc) => doc.id);
   const hasSelection = ids.length > 0;
@@ -201,14 +218,16 @@ export function LibraryList({ client, repo, groups, queue, records, scopes, fold
   }
 
   function groupCheck(group: DocGroup) {
-    const count = group.docs.filter(({ id }) => selected.has(id)).length;
+    const selectable = group.docs.filter((doc) => !doc.draft);
+    if (!selectable.length) return null;
+    const count = selectable.filter(({ id }) => selected.has(id)).length;
     return (
-      <input type="checkbox" className={checkbox} checked={count === group.docs.length} disabled={busy}
+      <input type="checkbox" className={checkbox} checked={count === selectable.length} disabled={busy}
         aria-label={`Select all in ${group.label || "Plans"}`}
-        ref={(node) => { if (node) node.indeterminate = count > 0 && count < group.docs.length; }}
+        ref={(node) => { if (node) node.indeterminate = count > 0 && count < selectable.length; }}
         onChange={(event) => {
           anchor.current = null;
-          select(group.docs, event.currentTarget.checked);
+          select(selectable, event.currentTarget.checked);
         }} />
     );
   }
@@ -306,7 +325,7 @@ export function LibraryList({ client, repo, groups, queue, records, scopes, fold
             {menu === "move" && !hasLocalOnly && (
               <div className={`${card} flex flex-col gap-1 px-s2 py-s1 text-sm`} role="group" aria-label="Move to folder">
                 {!folders.length && <span className="text-ink-2">There are no Library folders yet.</span>}
-                {folderTree(folders, rows, records, repos).map((tree) => (
+                {folderTree(folders, rows, records, repos, false).map((tree) => (
                   <div key={tree.key} className="flex flex-wrap items-center gap-1">
                     <span className="mr-1 text-xs text-ink-3">{tree.label}</span>
                     {tree.folders.map((folder) => (
@@ -351,7 +370,8 @@ export function LibraryList({ client, repo, groups, queue, records, scopes, fold
           <ul className="flex flex-col">
             {group.docs.map((d) => (
               <Row key={d.id} doc={d} record={records.get(d.id)} queue={queue} scopes={scopes} match={matches?.get(d.id)} failure={failures.get(d.id)} stacked={stacked} onOpen={() => onOpen(d.id)}
-                check={<input type="checkbox" aria-label={`Select ${d.title || d.id}`} checked={selected.has(d.id)} disabled={busy}
+                onShare={d.draft ? () => onOpen(d.id, true) : undefined}
+                check={!d.draft && <input type="checkbox" aria-label={`Select ${d.title || d.id}`} checked={selected.has(d.id)} disabled={busy}
                   className={`${checkbox} ${hasSelection ? "" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"}`}
                   onChange={(event) => selectRow(d, event.currentTarget.checked, (event.nativeEvent as MouseEvent).shiftKey)} />} />
             ))}

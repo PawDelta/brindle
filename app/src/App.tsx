@@ -75,7 +75,7 @@ import { SessionsProvider, useCloseSession, useSessions } from "./store/sessions
 import { OpenSessionContext, PanesReadyContext, type PanesReady } from "./store/panes";
 import { ProvidersProvider } from "./store/providers";
 import { UsageProvider } from "./store/usage";
-import { snapshotTicket, type AppState, type AppStore } from "./store/store";
+import { accountTicket, snapshotTicket, type AppState, type AppStore } from "./store/store";
 import { StoreContext, useAppState, useStore } from "./store/useStore";
 
 export interface AppProps {
@@ -166,6 +166,7 @@ function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickF
   });
   const closeSession = useCloseSession(navigate);
   const docsFrom = route.screen === "knowledge" ? route.from : undefined;
+  const openAccount = () => navigate({ screen: "account" });
   switch (route.screen) {
     case "knowledge":
       return (
@@ -180,6 +181,8 @@ function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickF
           onView={(view) => navigate({ ...route, view })}
           onCounts={onLibraryCounts}
           onReading={onLibraryReading}
+          onOpenAccount={openAccount}
+          refresh={refresh}
           doc={route.doc}
           design={route.design}
           session={route.session}
@@ -188,12 +191,12 @@ function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickF
         />
       );
     case "shared-design":
-      return <InboxDesign key={route.doc} client={client} docId={route.doc} title={route.title} repo={route.repo} sessionRoot={route.sessionRoot} onBack={() => navigate({ screen: "inbox" })} />;
+      return <InboxDesign key={route.doc} client={client} docId={route.doc} title={route.title} repo={route.repo} sessionRoot={route.sessionRoot} onBack={() => navigate({ screen: "inbox" })} onOpenAccount={openAccount} refresh={refresh} />;
     case "plan-link":
       // A plan's brindle:// link (lib/deeplink.ts): read through the link, in the doc reader.
       // A design also shared with this account opens as the Library opens it, with its own rights.
       return <SharedLinkReader key={route.link?.token ?? ""} client={client} link={route.link} onBack={() => navigate(route.from ?? HOME)}
-        member={(design) => <LibraryDesign key={design.id} client={client} docId={design.id} title={design.title} onBack={() => navigate(route.from ?? HOME)} backLabel="Back" />} />;
+        member={(design) => <LibraryDesign key={design.id} client={client} docId={design.id} title={design.title} onBack={() => navigate(route.from ?? HOME)} onOpenAccount={openAccount} refresh={refresh} backLabel="Back" />} />;
     case "agents":
       return <AgentsScreen client={client} onNavigate={(to) => navigate(to === "providers" ? { screen: "settings", section: "providers", ask: ++providerAsks } : { screen: "knowledge" })} />;
     /* One Settings, in tabs: the older Account and Project settings routes open it on their tab. */
@@ -981,12 +984,13 @@ function SignInGate({ client, openUrl = openExternal, onAgentRefused, children }
   useEffect(() => {
     if (!client || !checking) return;
     let live = true;
+    const began = accountTicket();
     client.account().then(
       (a) => {
         if (!live) return;
         void sendActivePingWhenReady(client);
         // The store's copy first: the sidebar and the sign-out watch below read it.
-        store.dispatch({ type: "account", account: a });
+        store.dispatch({ type: "account", account: a, began });
         setSigned(a.signed_in ? { kind: "in" } : { kind: "out" });
       },
       (e: unknown) => {

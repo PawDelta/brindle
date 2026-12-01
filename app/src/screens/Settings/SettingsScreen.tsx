@@ -169,8 +169,8 @@ export interface SettingsScreenProps {
   current?: string;
   /* Opens a page in the system browser (the Account tab's billing, plans and sign-in). */
   openUrl?: OpenUrl;
-  /* Opens the Agents screen, where some of a plan's features are used (the Account tab). */
-  onNavigate?(screen: "agents"): void;
+  /* Opens Agents or the Library from the Account tab. */
+  onNavigate?(screen: "agents" | "knowledge"): void;
 }
 
 export const message = (e: unknown) => plain(e instanceof Error ? e.message : String(e));

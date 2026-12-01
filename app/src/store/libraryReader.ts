@@ -2,7 +2,8 @@
    current as the person opens a row or a connected doc and goes back, and the Library rail
    reads it to know which design "Move here" moves. */
 
-import { useSyncExternalStore } from "react";
+import { useContext, useSyncExternalStore } from "react";
+import { StoreContext } from "./useStore";
 
 let current: string | null = null;
 const listeners = new Set<() => void>();
@@ -59,3 +60,15 @@ export const useLibraryChanges = (): number =>
     },
     () => changes,
   );
+
+const noSubscribe = () => () => {};
+
+/* Readers and background sharing can change a draft while either Library view is open. */
+export function useLibraryPlanChanges(active: boolean): string {
+  const store = useContext(StoreContext);
+  const current = active ? store : null;
+  return useSyncExternalStore(current?.subscribe ?? noSubscribe, () => {
+    const state = current?.getState();
+    return state ? `${state.eventLossGeneration}:${state.libraryPlanEvent}` : "";
+  });
+}

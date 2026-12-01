@@ -2,7 +2,7 @@
    the one it has, and copies it; Revoke link turns it off. Pro and up only: below Pro the daemon says
    `available: false` and the menu shows neither. An org's link policy refusing keeps its own reason. */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { DaemonError, type DesignShareLink, type DocScope, type ShareLinkScope } from "../../../api/client";
 import { ShareChevron } from "./SharePanel";
 import { message } from "./chrome";
@@ -41,49 +41,49 @@ export function planLinkTarget(client: Partial<PlanShareLinkClient>, planId: str
    after a busy sign-in. Only the newest answer counts: a copy or revoke the person made (`setState`)
    outdates every read still out, which saw the link before it. */
 export function useShareLink(target: ShareLinkTarget | undefined, fresh?: unknown) {
-  const [state, setRead] = useState<DesignShareLink | null>(null);
-  const [blocked, setBlocked] = useState<{ reason: string; reading: boolean; network?: LibraryNetwork } | null>(null);
+  const key = target?.key;
+  const identity = useMemo(() => ({ key }), [key]);
+  const [result, setResult] = useState<{
+    identity: typeof identity;
+    state: DesignShareLink | null;
+    blocked: { reason: string; reading: boolean; network?: LibraryNetwork } | null;
+    pending: boolean;
+  } | null>(null);
+  const current = result?.identity === identity ? result : null;
   const [reads, setReads] = useState(0);
-  /* A read is out (the first one included): a slow one says so. */
-  const [pending, setPending] = useState(false);
   const latest = useRef(target);
   latest.current = target;
   const generation = useRef(0);
-  const key = target?.key;
-  useEffect(() => {
-    generation.current++;
-    setRead(null);
-    setBlocked(null);
-    setPending(false);
-  }, [key]);
+  const active = useRef(identity);
+  useLayoutEffect(() => { active.current = identity; }, [identity]);
   useEffect(() => {
     const t = latest.current;
     if (!t) return;
     const asked = ++generation.current;
-    setPending(true);
-    setBlocked((current) => current && { ...current, reading: true });
+    setResult((previous) => ({
+      identity, pending: true,
+      state: previous?.identity === identity ? previous.state : null,
+      blocked: previous?.identity === identity && previous.blocked ? { ...previous.blocked, reading: true } : null,
+    }));
     t.read().then((got) => {
-      if (generation.current !== asked) return;
-      setPending(false);
-      setRead(got);
-      setBlocked(null);
+      if (active.current !== identity || generation.current !== asked) return;
+      setResult({ identity, state: got, blocked: null, pending: false });
     }, (e: unknown) => {
-      if (generation.current !== asked) return;
-      setPending(false);
+      if (active.current !== identity || generation.current !== asked) return;
       const network = libraryNetwork(e);
-      if (e instanceof DaemonError && (e.code === "busy" || network)) {
-        setBlocked({ reason: e.message, reading: false, network: network ?? undefined });
-      } else setBlocked(null);
+      const blocked = e instanceof DaemonError && (e.code === "busy" || network)
+        ? { reason: e.message, reading: false, network: network ?? undefined } : null;
+      setResult((previous) => ({ identity, state: previous?.identity === identity ? previous.state : null, blocked, pending: false }));
     });
     return () => { if (generation.current === asked) generation.current++; };
-  }, [key, fresh, reads]);
+  }, [identity, fresh, reads]);
   const setState = useCallback((next: DesignShareLink) => {
+    if (active.current !== identity) return;
     generation.current++;
-    setRead(next);
-    setBlocked(null);
-    setPending(false);
-  }, []);
-  return { state, setState, blocked, pending, readAgain: () => setReads((n) => n + 1) };
+    setResult({ identity, state: next, blocked: null, pending: false });
+  }, [identity]);
+  return { state: current?.state ?? null, blocked: current?.blocked ?? null, pending: current?.pending ?? false,
+    setState, readAgain: () => setReads((n) => n + 1) };
 }
 
 export function ShareLinkSection({ target, link }: { target: ShareLinkTarget; link: ReturnType<typeof useShareLink> }) {
@@ -96,7 +96,7 @@ export function ShareLinkSection({ target, link }: { target: ShareLinkTarget; li
         : <div className="msg bad" role="alert"><span className="grow">{link.blocked.reason}</span>
           <button type="button" className="sp-btn q end" disabled={link.blocked.reading} onClick={link.readAgain}>Try again</button></div>}
     </section>}
-    {link.state?.available && <ShareLinkPanel target={target} state={link.state} onState={link.setState} />}
+    {link.state?.available && <ShareLinkPanel key={target.key} target={target} state={link.state} onState={link.setState} />}
   </>;
 }
 
@@ -143,7 +143,7 @@ export function ShareLinkPanel({ target, state, onState }: {
   // Whose answer this is: a design switched under an open menu drops the earlier one's.
   const asked = useRef(target.key);
   asked.current = target.key;
-  useEffect(() => {
+  useLayoutEffect(() => {
     asked.current = target.key;
     return () => { asked.current = ""; };
   }, [target.key]);

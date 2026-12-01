@@ -26,7 +26,7 @@ function setup() {
     accountAfterLogin: pro,
     orgs: {
       // A team org whose plan lapsed: no cost feature, hosted learning off.
-      org_acme: { account: { ...pro, org_id: "org_acme", plan: "team", status: "past_due", features: ["team"], seats: 12, role: "member", learning: false, learning_note: null, orgs: listed }, costEntitled: false },
+      org_acme: { account: { ...pro, org_id: "org_acme", plan: "team", status: "past_due", features: ["team", "analysis_docs_team"], seats: 12, role: "member", learning: false, learning_note: null, orgs: listed }, costEntitled: false },
       org_sam: { account: pro, costEntitled: true },
     },
     cost: { days: 30, total: { dollars: 12.5, tokens: 1_200_000, unknown: 0, free: 200_000 }, by_model: { sonnet: { dollars: 12.5, tokens: 1_000_000, unknown: 0, free: 0 }, "qwen3-coder:30b": { dollars: 0, tokens: 200_000, unknown: 0, free: 200_000 } } },
@@ -266,7 +266,7 @@ describe("account screen", () => {
     expect([...picker.options].map((o) => o.textContent)).toEqual(["Sam · personal · owner", "Acme · team · member (current)"]);
     expect(picker.value).toBe("org_acme");
     expect(within(form).getByRole("button", { name: "Switch org" })).toHaveProperty("disabled", true);
-    // Its entitlement has "team" only: the plan's other lines read unavailable, quietly, and so do Pro's below.
+    // Its entitlement is partial: unavailable lines are dimmed, including Pro's below.
     const lines = screen.getByTestId("plan-features");
     expect(lines.querySelector('li[data-feature="team"]')!.getAttribute("data-available")).toBe("true");
     expect(lines.querySelector('li[data-feature="federation"]')!.getAttribute("data-available")).toBe("false");
@@ -279,6 +279,8 @@ describe("account screen", () => {
     expect(within(lines).queryByRole("button", { name: /Org-wide federation/ })).toBeNull();
     fireEvent.click(within(lines).getByRole("button", { name: "Org policy and required review" }));
     expect(onNavigate).toHaveBeenLastCalledWith("agents");
+    fireEvent.click(within(lines).getByRole("button", { name: "Shared team library" }));
+    expect(onNavigate).toHaveBeenLastCalledWith("knowledge");
     // And back, from the picker: the report is fetched afresh and shows again.
     fireEvent.change(picker, { target: { value: "org_sam" } });
     fireEvent.click(within(form).getByRole("button", { name: "Switch org" }));
