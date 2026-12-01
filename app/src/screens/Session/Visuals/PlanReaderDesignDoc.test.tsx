@@ -70,35 +70,56 @@ const writes = (plan: Plan): PlanDocClient => ({
   acceptPlanSuggestion: async () => plan, rejectPlanSuggestion: async () => plan, editPlan: async () => plan, confirmPlan: async () => plan,
 });
 
-it.each(["author", "teammate"] as const)("%s opens a spine plan in its final layout while the content loads", async (reader) => {
+it.each(["author", "teammate"] as const)("%s keeps the folded spine toolbar, page and action rows while a plan loads", async (reader) => {
   const { design, client: shared } = teammateDoc(async () => {});
+  const plan: SharedDesign = {
+    ...design,
+    decisions: design.decisions.map((decision) => ({
+      ...decision, title: `Where should we keep ${decision.title} when a provider is unavailable and delivery resumes later?`,
+    })),
+    outbox: [{ client_id: "queued-comment", tail: "/comments", body: { rev: design.rev, text: "Check delivery state" }, state: "waiting" }],
+  };
   let resolve!: (plan: SharedDesign) => void;
   const pending = new Promise<SharedDesign>((done) => { resolve = done; });
-  const client = { ...visuals, ...writes(design), plan: () => pending, decidePlan: async () => design };
-  const { container } = render(reader === "author"
-    ? <PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />
-    : <SharedDesignReader client={{ ...shared, sharedDesign: () => pending }} docId={design.id} title={design.title} onBack={() => {}} />);
-  const layout = () => container.querySelector<HTMLElement>("[data-layout]");
-  const chrome = () => [...(layout()?.children ?? [])].map((slot) => slot.className);
-  const region = (selector: string) => container.querySelector(selector)?.className;
-  const loadingLayout = layout()?.dataset.layout;
-  const loadingChrome = chrome();
-  const loadingHeader = region("header");
-  const loadingToolbar = region("[data-testid=plan-toolbar-trailing]");
-  const loadingFooter = region("footer");
-  const loadingPage = region("article");
-  expect(screen.queryByTestId("plan-decision")).toBeNull();
+  const history = async () => ({ events: [] });
+  const changes = async () => ({ revision: plan, previous: null, changes: [] });
+  const client = { ...visuals, ...writes(plan), plan: () => pending, decidePlan: async () => plan, planHistory: history, planRevisionChanges: changes };
+  const sharedClient = { ...shared, sharedDesign: () => pending, sharedDesignHistory: history, sharedDesignRevisionChanges: changes };
+  const width = vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(390);
+  try {
+    const { container } = render(reader === "author"
+      ? <PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />
+      : <SharedDesignReader client={sharedClient} docId={plan.id} title={plan.title} onBack={() => {}} />);
+    const slots = (element: Element) => [...element.children].map((child) => [child.tagName, child.className]);
+    const structure = () => {
+      const layout = container.querySelector<HTMLElement>('[data-layout="planning-doc"][data-folded="true"]')!;
+      const header = container.querySelector("header")!;
+      const toolbar = screen.getByTestId("plan-toolbar-trailing");
+      const footer = layout.querySelector("footer")!;
+      const page = layout.querySelector("article")!;
+      expect(layout.children).toHaveLength(2); // Scrolling page, then the bar.
+      expect(toolbar.children).toHaveLength(3); // Presence and queue, review controls, then actions.
+      expect(footer.firstElementChild?.children).toHaveLength(2); // Status before actions.
+      return {
+        frame: slots(layout),
+        header: [header.className, slots(header), slots(header.firstElementChild!), slots(toolbar)],
+        page: [page.className, page.parentElement?.className],
+        footer: [footer.className, slots(footer), slots(footer.firstElementChild!)],
+      };
+    };
+    const loading = structure();
+    expect(screen.queryByTestId("plan-decision")).toBeNull();
 
-  await act(async () => resolve(design));
+    await act(async () => resolve(plan));
 
-  expect(screen.getAllByTestId("plan-decision").length).toBeGreaterThan(0);
-  expect(layout()?.dataset.layout).toBe("planning-doc");
-  expect(loadingLayout).toBe(layout()?.dataset.layout);
-  expect(loadingChrome).toEqual(chrome());
-  expect(loadingHeader).toBe(region("header"));
-  expect(loadingToolbar).toBe(region("[data-testid=plan-toolbar-trailing]"));
-  expect(loadingFooter).toBe(region("footer"));
-  expect(loadingPage).toBe(region("article"));
+    expect(screen.getAllByTestId("plan-decision").length).toBeGreaterThan(0);
+    expect(screen.getByTestId("plan-history-menu")).toBeTruthy();
+    expect(within(screen.getByTestId("plan-doc")).getByTestId("rail-queue")).toBeTruthy();
+    expect(within(screen.getByTestId("plan-verdict")).getByTestId("plan-next-decision")).toBeTruthy();
+    expect(structure()).toEqual(loading);
+  } finally {
+    width.mockRestore();
+  }
 });
 
 it("reads a spine plan as the planning doc: numbered sections, each decision in its section, and Approve waits for every pick", async () => {
