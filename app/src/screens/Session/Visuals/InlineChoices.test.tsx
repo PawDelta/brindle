@@ -54,10 +54,10 @@ function openChoices(row = visual, theme = "--canvas: #fff; --ink: #263831;") {
   return doc;
 }
 
-it("uses the light page card's colors for choices in a dark app", () => {
-  const doc = openChoices({
-    ...visual,
-    inline_html: `
+it.each([
+  {
+    surface: "a light page card",
+    html: `
       <style>
         body { background: #333; }
         article { background: #fff; color: #232323; }
@@ -69,11 +69,21 @@ it("uses the light page card's colors for choices in a dark app", () => {
           </fieldset>
         </div>
       </article>`,
-  }, "--canvas: #18181a; --ink: #f4f4f5;");
+    background: "rgb(255, 255, 255)",
+    ink: "rgb(35, 35, 35)",
+  },
+  {
+    surface: "an unstyled page",
+    html: '<fieldset data-choice="first"><button data-option="A">Option A</button></fieldset>',
+    background: "rgb(24, 24, 26)",
+    ink: "rgb(244, 244, 245)",
+  },
+])("uses a matching ground and ink on $surface in a dark app", ({ html, background, ink }) => {
+  const doc = openChoices({ ...visual, inline_html: html }, "--canvas: #18181a; --ink: #f4f4f5;");
   const option = doc.querySelector('[data-option="A"]')!;
   const style = doc.defaultView!.getComputedStyle(option);
-  expect(style.backgroundColor).toBe("rgb(255, 255, 255)");
-  expect(style.color).toBe("rgb(35, 35, 35)");
+  expect(style.backgroundColor).toBe(background);
+  expect(style.color).toBe(ink);
 });
 
 it("marks only the user's pick when the page highlights a different option", () => {

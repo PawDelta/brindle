@@ -153,8 +153,9 @@ export function InlineChoices({ visual, picks, onPick, zoom, snapshotRequest, on
       if (!field) continue;
       field.setAttribute("role", "radiogroup");
       field.setAttribute("aria-label", group.question);
-      const ground = choiceGround(field, view) ?? appGround;
-      const ink = view.getComputedStyle(field).color || appInk;
+      const pageGround = choiceGround(field, view);
+      const ground = pageGround ?? appGround;
+      const ink = pageGround ? view.getComputedStyle(field).color || appInk : appInk;
       const tint = (amount: number) => `color-mix(in srgb, ${ink} ${amount}%, ${ground})`;
       const line = tint(28);
       const ring = tint(55);
