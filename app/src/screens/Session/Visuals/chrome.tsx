@@ -11,8 +11,9 @@ import { button } from "../../../components/ui";
 import { useEscapeOwner } from "../../../escape";
 import type { VisualsClient } from "./client";
 
-export function VisualAuthor({ visual }: { visual: Pick<VisualDTO, "by" | "session"> }) {
+export function VisualAuthor({ visual, showAvatar = true }: { visual: Pick<VisualDTO, "by" | "session">; showAvatar?: boolean }) {
   if (visual.by !== visual.session && visual.by !== "supervisor") return <>{visual.by}</>;
+  if (!showAvatar) return <>brindle</>;
   return <span className="inline-flex items-center gap-1 align-middle"><BrindleAvatar small />brindle</span>;
 }
 

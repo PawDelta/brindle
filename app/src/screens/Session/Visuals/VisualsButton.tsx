@@ -93,7 +93,7 @@ function Row({ v, onPick }: { v: VisualDTO; onPick(id: string): void }) {
       <span className="flex min-w-0 flex-1 flex-col">
         <span className={`truncate text-sm ${v.unread ? "font-semibold text-ink" : "text-ink-2"}`}>{v.title}</span>
         <span className="truncate text-xs text-ink-3">
-          <VisualAuthor visual={v} /> · {formatAge(Math.max(0, Date.now() / 1000 - v.created_at))}
+          <VisualAuthor visual={v} showAvatar={false} /> · {formatAge(Math.max(0, Date.now() / 1000 - v.created_at))}
           {picked && ` · ${picked.label}`}
           {v.answered_in_chat && " · answered in chat"}
           {v.kept && " · kept"}
