@@ -2,6 +2,8 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, expect, it, vi } from "vitest";
 import { DaemonError, toBase64, type DesignShareLink, type SharedDesign } from "../../../api/client";
 import { FakeDaemon } from "../../../test/fakeDaemon";
+import { connectDaemon, inTestContext } from "../../../test/harness";
+import { InboxDesign } from "../../Inbox/InboxDesign";
 import type { ShareLinkClient, SharedDesignClient } from "./client";
 import { SharedDesignReader } from "./SharedDesignReader";
 import { AccessRequest } from "./AccessRequest";
@@ -16,6 +18,51 @@ const design: SharedDesign = {
   decisions: [], split: [], queued: 0, created_at: 1, me: "u_me", author: "u_author", can_comment: true, can_suggest: true, can_sign_off: true, signed_off: false,
   gate: { state: "waiting", required: 1, signed: 0, waiting_on: ["u_me"], reviewers: [{ sub: "u_me", required: true, status: "waiting", you: true }] },
 };
+
+it.each(["reader", "inbox"])("opens the same shared plan after switching to the team from the %s error", async (surface) => {
+  const team = { id: "org_acme", name: "Acme Robotics", plan: "enterprise", personal: false, current: false, role: "member" };
+  const daemon = new FakeDaemon({
+    account: { signed_in: true, org_id: "org_personal", orgs: [team] },
+    orgs: { [team.id]: { account: { signed_in: true, org_id: team.id, orgs: [{ ...team, current: true }] }, costEntitled: true } },
+    libraryDocs: [{ doc_id: design.id, title: design.title }],
+  });
+  const client = daemon.client();
+  const switchOrg = client.switchOrg.bind(client);
+  let finishSwitch!: () => void;
+  const switching = new Promise<void>(resolve => { finishSwitch = resolve; });
+  client.switchOrg = async (org) => { await switching; return switchOrg(org); };
+  const requireTeam = () => {
+    if (!daemon.orgSwitches.includes(team.id)) throw new DaemonError("not_entitled", "Library unavailable", 403);
+  };
+  const readDoc = client.doc.bind(client);
+  client.doc = async (...args) => {
+    requireTeam();
+    return readDoc(...args);
+  };
+  client.sharedDesign = async () => {
+    requireTeam();
+    return design;
+  };
+  if (surface === "inbox") {
+    render(inTestContext(<InboxDesign client={client} docId={design.id} onBack={() => {}} />,
+      connectDaemon(daemon, client), { sessions: true }));
+  } else {
+    render(<SharedDesignReader client={client} docId={design.id} onBack={() => {}} />);
+  }
+
+  const prompt = await screen.findByTestId("org-switch-prompt");
+  const button = within(prompt).getByRole("button");
+  const label = button.textContent;
+  fireEvent.click(button);
+  expect(button).toHaveProperty("disabled", true);
+  expect(button.textContent).toBe(label);
+  expect(within(prompt).getByRole("status")).toBeTruthy();
+
+  await act(async () => finishSwitch());
+  expect(daemon.orgSwitches).toEqual([team.id]);
+  expect(await screen.findByRole("tab", { selected: true })).toBeTruthy();
+  expect(screen.queryByTestId("org-switch-prompt")).toBeNull();
+});
 
 it.each([
   [false, false, "You can view"], [false, true, "You can comment"], [true, true, "You can edit"],

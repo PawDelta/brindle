@@ -24,6 +24,7 @@ import type { OpenUrl } from "../../api/open";
 import type { InboxItemDTO, PersonDTO, PlanThreadDTO, SharedDesignDTO } from "../../api/schema";
 import { BrindleAvatar } from "../../components/BrindleAvatar";
 import { CheckIcon, ChevronRightIcon, ClockIcon, FileIcon, GearIcon, LockIcon } from "../../components/icons";
+import { OrgSwitchPrompt } from "../../components/OrgSwitchPrompt";
 import type { Route } from "../../routes";
 import { displayName } from "../Session/Visuals/PlanCards";
 import { isBrindleAuthor } from "../Session/Visuals/Mentions";
@@ -461,13 +462,17 @@ export function InboxQueue({ items: receivedItems, synced, fresh, actions, clien
       )}
       <div className="iq" ref={container} data-testid="inbox-queue">
         {clear ? (
-          <div className="iq-clear" data-testid="all-clear">
-            <b><CheckIcon />All clear</b>
-            <span>
-              Nothing is waiting on you and there is nothing new from the team.
-              {ctx.working.agents > 0 ? ` ${ctx.working.agents} agent${ctx.working.agents === 1 ? " is" : "s are"} working in ${ctx.working.sessions} session${ctx.working.sessions === 1 ? "" : "s"}; what` : " What"} needs you shows up here and on the sidebar's Inbox.
-            </span>
-          </div>
+          <>
+            <div className="iq-clear" data-testid="all-clear">
+              <b><CheckIcon />All clear</b>
+              <span>
+                Nothing is waiting on you and there is nothing new from the team.
+                {ctx.working.agents > 0 ? ` ${ctx.working.agents} agent${ctx.working.agents === 1 ? " is" : "s are"} working in ${ctx.working.sessions} session${ctx.working.sessions === 1 ? "" : "s"}; what` : " What"} needs you shows up here and on the sidebar's Inbox.
+              </span>
+            </div>
+            <OrgSwitchPrompt client={client} surface="inbox" className="mt-s2 px-[10px]"
+              onSwitched={() => void refresh()} onOpenAccount={ctx.onNavigate && (() => ctx.onNavigate?.({ screen: "account" }))} />
+          </>
         ) : (
           <>
             <section aria-label="Waiting on you" data-testid="inbox-waiting">
