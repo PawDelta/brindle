@@ -79,6 +79,21 @@ describe("joined a team", () => {
     stop();
   });
 
+  it("a link's offer goes once the person switches org themselves, and doesn't come back", async () => {
+    const { daemon, stop } = joinedTeam({ link: { member: true, offer: ["org_acme"] } });
+    await screen.findByTestId("team-offer");
+    const form = screen.getByRole("form", { name: "Switch org" });
+    for (const org of ["org_acme", "org_sam"]) {
+      fireEvent.change(within(form).getByTestId("org-picker"), { target: { value: org } });
+      fireEvent.click(within(form).getByRole("button", { name: "Switch org" }));
+      await waitFor(() => expect((within(form).getByTestId("org-picker") as HTMLSelectElement).value).toBe(org));
+    }
+    expect(daemon.orgSwitches).toEqual(["org_acme", "org_sam"]);
+    expect(screen.queryByTestId("team-offer")).toBeNull();
+    expect(screen.queryByTestId("org-link")).toBeNull();
+    stop();
+  });
+
   it("the engine's offer lets the person stay on personal, which picks the personal org explicitly", async () => {
     const { daemon, stop } = joinedTeam({ teamOffer: ["org_acme"] });
     fireEvent.click(await screen.findByTestId("team-offer-stay"));

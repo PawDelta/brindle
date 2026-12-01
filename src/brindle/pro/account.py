@@ -456,29 +456,36 @@ class _OrgCommands:
     def cmd_org_use(self, base: str | None, org_id: str) -> int:
         target = None if org_id == "personal" else org_id
         client = self._client(base)
+        # Kept before switching: an automatic switch decided meanwhile checks it under the
+        # refresh lock (team_seat.settle), so this choice can't be overridden.
+        kept = self._remember_personal(base, target)
         ent = auth.switch_org(client, self.store, target)
         self._say(f"Now using org {ent.org_id} as {ent.role or 'member'} (plan {ent.plan}).")
-        self._remember_choice(base, target, ent)
+        if not kept:
+            self._say("brindle couldn't keep this choice: after you join a team it may "
+                      "switch to it on its own.")
         self._company_login(client)
         return 0
 
-    def _remember_choice(self, base: str | None, target: str | None, ent: license.Entitlement) -> None:
-        """Keep an explicit pick so joining a team never overrides it. The app
-        names the personal org by its id; when the orgs can't be listed to
-        tell, the pick counts as personal (auto-switching stays off)."""
+    def _remember_personal(self, base: str | None, target: str | None) -> bool:
+        """Keep an explicit pick of the personal org so joining a team never
+        overrides it; False when that couldn't be kept. The app names the
+        personal org by its id; when the orgs can't be listed to tell, the pick
+        counts as personal (auto-switching stays off)."""
         personal = target is None
         if not personal:
             try:
                 personal = any(o["id"] == target and o["personal"] for o in self.orgs(base))
             except Exception:  # noqa: BLE001 - can't tell: keep brindle from switching on its own
                 personal = True
+        if not personal:
+            return True
         try:
-            team_seat.remember(ent.sub, personal)
-        except Exception:  # noqa: BLE001 - the switch itself happened
+            team_seat.remember_personal(team_seat.signed_in_sub(self.store))
+        except Exception:  # noqa: BLE001 - the switch still goes ahead
             log.debug("couldn't keep the org choice", exc_info=True)
-            if personal:
-                self._say("brindle couldn't keep this choice: after you join a team it may "
-                          "switch to it on its own.")
+            return False
+        return True
 
     def cmd_org_policy(self, base: str | None) -> int:
         from brindle.pro import team_policy

@@ -586,27 +586,43 @@ export function AccountPanel({ client, openUrl, onNavigate, orgLink }: AccountPa
 
   /* A brindle://org link (lib/deeplink.ts), answered once per link, once signed in: the engine
      switches when that's safe, else its team is offered; an org this account isn't in changes nothing. */
-  const [linked, setLinked] = useState<{ org: string; result?: OrgLinkDTO; error?: string } | null>(null);
+  /* Its answer belongs to the account it was asked for and lasts until the person acts: another
+     route, an org switch, a sign-out or sign-in drops it, and an answer still on its way then too. */
+  const [linked, setLinked] = useState<{ org: string; subject?: string; result?: OrgLinkDTO; error?: string } | null>(null);
   const signedIn = account?.signed_in === true;
+  const subject = signedIn ? account?.subject : undefined;
   const linkOrg = orgLink?.org;
   const linkAsk = orgLink?.ask;
   const handled = useRef<number | null>(null);
+  const epoch = useRef(0);
+  const dropLink = useCallback(() => {
+    epoch.current += 1;
+    setLinked(null);
+  }, []);
+  useEffect(() => {
+    if (!linkOrg) dropLink(); // the route no longer names an org
+  }, [linkOrg, dropLink]);
   useEffect(() => {
     if (!linkOrg || linkAsk == null || !signedIn || handled.current === linkAsk) return;
     handled.current = linkAsk;
-    const ask = linkAsk;
+    const asked = epoch.current;
     client.orgLink(linkOrg).then(
       (result) => {
-        if (handled.current !== ask) return; // a newer link came meanwhile
-        setLinked({ org: linkOrg, result });
+        if (epoch.current !== asked || handled.current !== linkAsk) return; // dropped, or a newer link
+        setLinked({ org: linkOrg, subject, result });
         if (result.switched) void load();
       },
       (e: unknown) => {
-        if (handled.current === ask) setLinked({ org: linkOrg, error: message(e) });
+        if (epoch.current === asked && handled.current === linkAsk) setLinked({ org: linkOrg, subject, error: message(e) });
       },
     );
-  }, [client, linkOrg, linkAsk, signedIn, load]);
-  const linkState = !linked ? null : linked.error ? "error" : !linked.result?.member ? "not-member" : linked.result.switched ? "switched" : linked.result.current ? "current" : "offered";
+  }, [client, linkOrg, linkAsk, signedIn, subject, load]);
+  const changed = () => {
+    dropLink();
+    void load();
+  };
+  const shown = linked && signedIn && linked.subject === subject ? linked : null;
+  const linkState = !shown ? null : shown.error ? "error" : !shown.result?.member ? "not-member" : shown.result.switched ? "switched" : shown.result.current ? "current" : "offered";
 
   const plan = planOf(account?.plan);
   const paying = account?.signed_in === true && paid(plan);
@@ -633,12 +649,12 @@ export function AccountPanel({ client, openUrl, onNavigate, orgLink }: AccountPa
           </button>
         </div>
       )}
-      {linked && linkState && (
+      {shown && linkState && (
         <p role={linkState === "error" ? "alert" : "status"} className={linkState === "error" ? alert : notice} data-testid="org-link" data-state={linkState}>
-          {linkState === "error" && `Couldn't open the link to ${linked.org}: ${linked.error}`}
-          {linkState === "not-member" && `This account isn't in ${linked.org}, so nothing changed.`}
-          {linkState === "switched" && `Now working under ${linked.org}.`}
-          {linkState === "current" && `You already work under ${linked.org}.`}
+          {linkState === "error" && `Couldn't open the link to ${shown.org}: ${shown.error}`}
+          {linkState === "not-member" && `This account isn't in ${shown.org}, so nothing changed.`}
+          {linkState === "switched" && `Now working under ${shown.org}.`}
+          {linkState === "current" && `You already work under ${shown.org}.`}
           {linkState === "offered" && "brindle didn't switch on its own: switch below when you're ready."}
         </p>
       )}
@@ -646,9 +662,9 @@ export function AccountPanel({ client, openUrl, onNavigate, orgLink }: AccountPa
         <>
           <div className="grid gap-s2 lg:grid-cols-[3fr_2fr] lg:items-start">
             {account.signed_in ? (
-              <PlanCard account={account} client={client} openUrl={openUrl} onChanged={() => void load()} linkOffer={linked?.result?.offer} />
+              <PlanCard account={account} client={client} openUrl={openUrl} onChanged={changed} linkOffer={shown?.result?.offer} />
             ) : (
-              <SignIn client={client} openUrl={openUrl} onDone={() => void load()} />
+              <SignIn client={client} openUrl={openUrl} onDone={changed} />
             )}
             <div ref={spend} className="contents">
               <Spend client={client} openUrl={openUrl} signedIn={account.signed_in} paying={paying} revision={revision} />

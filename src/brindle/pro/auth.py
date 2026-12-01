@@ -765,6 +765,9 @@ def login(client: Client, store, *, show: Callable[[str], None] = print,
         creds = poll_device_token(client, auth, sleep=sleep, clock=clock)
         _polling_for.set(None)
     creds["base_url"] = client.base
+    # This sign-in's own id: refreshes and org switches keep it, a new sign-in gets another
+    # (brindle.pro.team_seat switches only the sign-in it decided for).
+    creds["signin"] = os.urandom(8).hex()
     with refresh_lock():
         try:
             _check(watch)
@@ -991,10 +994,11 @@ def refresh_after_provider_update() -> None:
 
 
 def switch_org(client: Client, store, org_id: str | None, *,
-               now: float | None = None) -> license.Entitlement:
+               now: float | None = None, expect: Callable[[dict], bool] | None = None) -> license.Entitlement:
     """Make ``org_id`` (None: the personal org) the org whose entitlement is
     stored and used. Nothing changes unless the backend issues a valid
-    entitlement for it."""
+    entitlement for it. ``expect``: checked against the stored credentials
+    under the refresh lock first; False changes nothing (``record_changed``)."""
     if org_id is not None and not ORG_ID_RE.match(org_id):
         raise AuthError("invalid org id", code="bad_request")
     with refresh_lock():
@@ -1003,6 +1007,8 @@ def switch_org(client: Client, store, org_id: str | None, *,
         if not cur.get("refresh_token"):
             raise AuthError("not logged in to brindle Pro (run `brindle account login`)",
                             code="not_logged_in")
+        if expect is not None and not expect(cur):
+            raise AuthError("the stored sign-in changed", code="record_changed")
         if float(cur.get("access_expires_at") or 0) <= t + ACCESS_SLACK:
             cur = _rotate(client, store, cur, t)
         got = _fetch_entitlement(client, cur["access_token"], now, org_id)

@@ -96,13 +96,13 @@ def _record(data: dict, sub: str) -> dict:
     return dict(rec) if isinstance(rec, dict) else {}
 
 
-def remember(sub: str, personal: bool) -> None:
-    """Keep an explicit choice: ``personal`` stops auto-switching for this
-    account until they explicitly pick a team again."""
+def remember_personal(sub: str) -> None:
+    """Keep an explicit choice of personal: auto-switching never overrides it,
+    a later explicit pick of a team included (the offer still shows)."""
     with _locked() as path:
         data = _read(path)
         rec = _record(data, sub)
-        rec["personal"] = personal
+        rec["personal"] = True
         data[sub] = rec
         _write(path, data)
 
@@ -118,27 +118,31 @@ def chose_personal(sub: str) -> bool:
 
 
 def _note_teams(sub: str, teams: list[str]) -> set[str]:
-    """Record the account's teams; return the ones not seen before. The first
-    look on a machine only records them: a team someone has long been in is
-    not one they just joined."""
+    """Keep the account's teams as this complete list says; return those the
+    last one didn't have (so a team left and joined again is new again). The
+    first look on a machine only keeps them: a team someone has long been in
+    is not one they just joined."""
     with _locked() as path:
         data = _read(path)
         rec = _record(data, sub)
         first = not isinstance(rec.get("teams"), list)
-        seen = set() if first else {str(t) for t in rec["teams"]}
-        new = set() if first else set(teams) - seen
-        if first or new:
-            rec["teams"] = sorted(seen | set(teams))
+        last = set() if first else {str(t) for t in rec["teams"]}
+        new = set() if first else set(teams) - last
+        if first or last != set(teams):
+            rec["teams"] = sorted(set(teams))
             data[sub] = rec
             _write(path, data)
         return new
 
 
-def signed_in_sub(store) -> str:
-    """The signed-in account's id, from its stored entitlement."""
-    creds = store.load() or {}
+def _sub_of(creds: dict) -> str:
     return license.verify(creds.get("entitlement") or "", issuer=auth.base_url(creds.get("base_url")),
                           grace=license.MAX_GRACE).sub
+
+
+def signed_in_sub(store) -> str:
+    """The signed-in account's id, from its stored entitlement."""
+    return _sub_of(store.load() or {})
 
 
 def _paid_personal(store, personal: dict) -> bool:
@@ -169,7 +173,8 @@ def settle(client: auth.Client, store, orgs: list[dict], *, trigger: str,
     ``refresh`` (switches only for a team that is new since the last look) or
     ``link`` (``target``: the team a link named; nothing else is switched to)."""
     try:
-        sub = signed_in_sub(store)
+        seen = store.load() or {}
+        sub = _sub_of(seen)
         current = next((o for o in orgs if o.get("current")), None)
         teams = [o["id"] for o in orgs if not o.get("personal") and o.get("id")]
         new = _note_teams(sub, teams)
@@ -179,9 +184,10 @@ def settle(client: auth.Client, store, orgs: list[dict], *, trigger: str,
         if current is None or not current.get("personal") or not teams:
             # A link still offers its team; on a team org nothing else is offered.
             return offer if target is not None else Outcome()
+        if seen.get("org_id") not in (None, current["id"]):
+            return offer          # an explicit switch since the org list was read
         if chose_personal(sub):
-            # Their choice stands; a link they followed may still offer its team.
-            return offer if target is not None else Outcome()
+            return offer          # their choice stands; switching by hand is still offered
     except Exception:  # noqa: BLE001 - fail closed: stay where they are, offer nothing
         log.debug("couldn't decide whether to switch to the team", exc_info=True)
         return Outcome()
@@ -189,10 +195,17 @@ def settle(client: auth.Client, store, orgs: list[dict], *, trigger: str,
         return offer
     if target is not None and teams != [target]:
         return offer
+
+    def unchanged(cur: dict) -> bool:
+        """Under the refresh lock, just before switching: still the sign-in and the org this
+        decided for, and no explicit personal choice since (``org use`` writes it first)."""
+        return cur.get("signin") == seen.get("signin") and cur.get("org_id") == seen.get("org_id") \
+            and _sub_of(cur) == sub and not chose_personal(sub)
+
     try:
         if len(teams) != 1 or _paid_personal(store, current) or sessions_running():
             return offer
-        return Outcome(switched=auth.switch_org(client, store, teams[0]))
+        return Outcome(switched=auth.switch_org(client, store, teams[0], expect=unchanged))
     except Exception:  # noqa: BLE001 - fail closed: the switch didn't happen, offer it instead
         log.debug("couldn't switch to the team", exc_info=True)
         return offer

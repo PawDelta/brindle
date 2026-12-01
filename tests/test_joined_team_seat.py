@@ -101,14 +101,37 @@ def test_joined_team_seat_switches_on_refresh_when_a_new_team_appears(seat):
     first = app_account()                    # the first look only records the teams there are
     assert first["org_id"] == PERSONAL and first["team_offer"] == []
     seat.orgs.append(org(TEAM))              # joined on the web meanwhile
+    listed = seat.routes["GET /orgs"]
+    # Once switched, the org list can't be had: the answer still follows the switch.
+    seat.routes["GET /orgs"] = lambda f, h: (503, {"error": "unavailable"}) if working_org(seat) else listed(f, h)
     got = app_account()
     assert working_org(seat) == TEAM
-    assert got["org_id"] == TEAM and [o["id"] for o in got["orgs"] if o["current"]] == [TEAM]
+    assert (got["org_id"], got["plan"]) == (TEAM, "team")
+    assert [o["id"] for o in got["orgs"] if o["current"]] == [TEAM]
 
 
-def test_joined_team_seat_refresh_offers_a_team_it_already_knew(seat):
+def test_joined_team_seat_refresh_offers_a_team_it_already_knew_until_left_and_rejoined(seat):
     seat.orgs.append(org(TEAM))
     assert app_account()["team_offer"] == [TEAM]     # a team they've long had: offered, not switched
+    assert working_org(seat) is None
+    seat.orgs.remove(org(TEAM))                      # left it ...
+    app_account()
+    seat.orgs.append(org(TEAM))                      # ... and joined it again: new again
+    app_account()
+    assert working_org(seat) == TEAM
+
+
+def test_joined_team_seat_explicit_choice_made_while_deciding_wins(seat, monkeypatch):
+    """`org use personal` lands after the refresh decided to switch, before it switched."""
+    app_account()
+    seat.orgs.append(org(TEAM))
+
+    def chooses_personal_now():                        # the last check before the switch
+        run(seat, "org", "use", "personal")
+        return False
+
+    monkeypatch.setattr(team_seat, "sessions_running", chooses_personal_now)
+    app_account()
     assert working_org(seat) is None
 
 
@@ -139,10 +162,10 @@ def test_joined_team_seat_explicit_personal_choice_persists(seat):
     run(seat, "org", "use", PERSONAL)         # the app's picker names the personal org by its id
     sign_in(seat)                             # signing in again lands on personal ...
     assert working_org(seat) is None          # ... and stays there
-    assert app_account()["team_offer"] == []
-    run(seat, "org", "use", TEAM)             # picking the team again lets it switch once more
+    assert app_account()["team_offer"] == [TEAM]   # switching by hand is still offered
+    run(seat, "org", "use", TEAM)             # a later pick of the team doesn't undo the choice
     sign_in(seat)
-    assert working_org(seat) == TEAM
+    assert working_org(seat) is None
 
 
 @pytest.mark.parametrize("member", [True, False])

@@ -1079,10 +1079,13 @@ def cloud_options(db: DB, request: Request) -> Any:
 
 
 @lru_cache(maxsize=1)
-def _account_details(ent: license.Entitlement, generation: int | None, period: int) -> AccountDTO:
+def _account_details(ent: license.Entitlement, generation: int | None,
+                     period: int) -> tuple[AccountDTO, license.Entitlement]:
     """Identity and orgs share a read, including offline misses. Entitlement,
     credential generation and a bounded period keep it scoped to this login.
-    Repo-specific learning state is resolved separately on every request."""
+    Repo-specific learning state is resolved separately on every request.
+    Also returns the entitlement the answer is for: the team's, when this read
+    found one brindle switched to (brindle.pro.team_seat)."""
     from brindle.pro import auth
     from brindle.pro.account import ProAccount
 
@@ -1104,12 +1107,11 @@ def _account_details(ent: license.Entitlement, generation: int | None, period: i
         seat = account.settle_team_seat(account._client(None), "refresh", orgs=orgs)
         offer = seat.offer
         if seat.switched is not None:
-            try:
-                orgs = account.orgs(None)
-            except Exception:  # noqa: BLE001 - the next read lists them
-                orgs = []
+            # The switch's own entitlement is the answer: the list read before it, now current there.
+            ent = seat.switched
+            orgs = [{**o, "current": o["id"] == ent.org_id} for o in orgs]
     return AccountDTO(signed_in=True, name=who.get("name"), email=who.get("email"), plan=ent.plan, orgs=orgs,
-                      team_offer=list(offer))
+                      team_offer=list(offer)), ent
 
 
 license._clear_hooks.append(_account_details.cache_clear)
@@ -1121,12 +1123,8 @@ def account(db: DB, request: Request) -> Any:
         ent = license.current(refresh=False)
     except license.LicenseError:
         return AccountDTO(signed_in=False).to_json()
-    details = _account_details(ent, license._disk_cache_generation(), int(time.monotonic() // license.CACHE_SECONDS))
-    if any(o.current and o.id != ent.org_id for o in details.orgs):
-        # brindle switched to a team it found in that read: answer for the org it works under now.
-        ent = license.current(refresh=False)
-        details = _account_details(ent, license._disk_cache_generation(),
-                                   int(time.monotonic() // license.CACHE_SECONDS))
+    details, ent = _account_details(ent, license._disk_cache_generation(),
+                                    int(time.monotonic() // license.CACHE_SECONDS))
     # Signed in, the DTO carries more: the org, status, features, seats, role,
     # expiry and grace; whether hosted learning is entitled, whether it is
     # effectively on for `repo` (its setting resolved as the engine does), and
