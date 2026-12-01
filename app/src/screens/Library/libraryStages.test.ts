@@ -29,15 +29,30 @@ it("a design's stage is read from its review and its plan's tasks; Needs you mar
 });
 
 it("approval clears decision and extracted question counts for a shared plan with differing picks", () => {
-  const doc: AnalysisDoc = { id: "plan", kind: "design", open_questions: ["Where does the work run?", "How is it queued?"] };
+  const doc: AnalysisDoc = { id: "plan", kind: "design", created_by: "author", open_questions: ["Where does the work run?", "How is it queued?"] };
   const decisions = [
     { id: "runner", confirmed: "daemon", votes: { daemon: ["author"], worker: ["reviewer"] } },
     { id: "queue", confirmed: null },
   ];
   const design = { decisions, ready: false };
 
-  expect(openItems(doc, { design })).toEqual({ threads: 0, decide: 1, questions: 2 });
+  expect(openItems(doc, { design })).toEqual({ threads: 0, decide: 1, questions: 0 });
   expect(openItems(doc, { design: { ...design, ready: true } })).toEqual({ threads: 0, decide: 0, questions: 0 });
+  expect(openItems(doc, { verdict: { approved: true } }).questions).toBe(0);
+});
+
+it("uses a shared plan author's picks for the Library count while the plan is still in review", () => {
+  const questions = ["Where does the work run?", "How is it queued?", "What gets logged?", "Who is alerted?", "When is it archived?"];
+  const doc: AnalysisDoc = { id: "plan", kind: "design", created_by: "author", open_questions: questions };
+  const decisions = questions.map((title, id) => ({ id: String(id), title, confirmed: null, votes: { a: ["author"] } }));
+  const design = { ready: false, decisions };
+
+  const asAuthor = decisions.map((d) => ({ ...d, confirmed: "a" }));
+  expect(openItems(doc, { design: { ...design, decisions: asAuthor } })).toEqual({ threads: 0, decide: 0, questions: 0 });
+  expect(openItems(doc, { design })).toEqual({ threads: 0, decide: 0, questions: 0 });
+  const reviewerOnly = { ...decisions[0], confirmed: "b", votes: { b: ["reviewer"] } };
+  expect(openItems(doc, { design: { ...design, decisions: [reviewerOnly, ...decisions.slice(1)] } }))
+    .toEqual({ threads: 0, decide: 1, questions: 0 });
 });
 
 it("the list pins Needs you on top and groups the rest by folder as repo / folder, newest first, saying how many are above", () => {
