@@ -538,12 +538,16 @@ def ensure_doc(db: DB, p: dict, team: str | None, folder: Any, *, client, store,
     the plan must meet (doc_templates.SHARE)."""
     from brindle.pro import library_folders
 
+    # Validate the requested sharing scope before authorizing its Library writes.
+    sections = plan_docs.current(db, p)["sections"]
+    doc_templates.require(db, p["id"], doc_templates.SHARE, sections, team,
+                          folder if isinstance(folder, dict) else None)
     ent = _require_team(store)
     destination = library_folders.plan_folder(
         db, ent.sub, p["visual"]["repo_root"], api=lambda method, path: ad.api(method, path, client=client, store=store),
     ) if folder is None and not (link(db, p["id"]) or {}).get("doc_id") else None
-    doc_templates.require(db, p["id"], doc_templates.SHARE, plan_docs.current(db, p)["sections"], team,
-                          folder if isinstance(folder, dict) else destination)
+    if destination:
+        doc_templates.require(db, p["id"], doc_templates.SHARE, sections, team, destination)
     cur = plan_docs.revision(db, p["id"])
     content = _content(cur)          # a plan the API would refuse takes no claim
     with _creating_lock:
