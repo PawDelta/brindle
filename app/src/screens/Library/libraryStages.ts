@@ -163,21 +163,24 @@ export function signOffs(design?: DesignReview | null): { people: { sub: string;
   return { people, signed: required.filter((p) => p.signed).length, required: required.length };
 }
 
-/* Use live decisions when available. Extracted questions are a fallback for unstructured docs. */
+const questionKey = (text: string) => text.trim().toLowerCase().replace(/[?.!]+$/, "").trimEnd().replace(/\s+/g, " ");
+
+/* Count a question represented by a structured decision through that decision's live state. */
 export function openItems(doc: AnalysisDoc, record?: DesignRecord | null): { threads: number; decide: number; questions: number } {
   const threads = (record?.design?.threads ?? record?.threads ?? []).filter((t) => t.status !== "resolved").length;
-  // The extracted question list can include decisions from the plan text after approval.
-  if (record?.design?.ready || record?.verdict?.approved) return { threads, decide: 0, questions: 0 };
-  const author = doc.created_by;
   const sharedDecisions = record?.design?.decisions;
   const decisions = sharedDecisions ?? record?.decisions ?? [];
+  const decisionTitles = new Set(decisions.map((d) => questionKey(d.title ?? "")).filter(Boolean));
+  const questions = (doc.open_questions ?? []).filter((q) => !decisionTitles.has(questionKey(q))).length;
+  if (record?.design?.ready || record?.verdict?.approved) return { threads, decide: 0, questions };
+  const author = doc.created_by;
   const decide = sharedDecisions
     ? sharedDecisions.filter((d) => {
       if (!d.votes) return !d.confirmed;
       return !author || !Object.values(d.votes).some((voters) => voters.includes(author));
     }).length
     : decisions.filter((d) => !d.confirmed).length;
-  return { threads, decide, questions: decisions.length ? 0 : doc.open_questions?.length ?? 0 };
+  return { threads, decide, questions };
 }
 
 /* ---------- Folders ---------- */

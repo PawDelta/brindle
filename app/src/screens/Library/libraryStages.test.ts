@@ -31,14 +31,23 @@ it("a design's stage is read from its review and its plan's tasks; Needs you mar
 it("approval clears decision and extracted question counts for a shared plan with differing picks", () => {
   const doc: AnalysisDoc = { id: "plan", kind: "design", created_by: "author", open_questions: ["Where does the work run?", "How is it queued?"] };
   const decisions = [
-    { id: "runner", confirmed: "daemon", votes: { daemon: ["author"], worker: ["reviewer"] } },
-    { id: "queue", confirmed: null },
+    { id: "runner", title: "Where does the work run?", confirmed: "daemon", votes: { daemon: ["author"], worker: ["reviewer"] } },
+    { id: "queue", title: "How is it queued?", confirmed: null },
   ];
   const design = { decisions, ready: false };
 
   expect(openItems(doc, { design })).toEqual({ threads: 0, decide: 1, questions: 0 });
   expect(openItems(doc, { design: { ...design, ready: true } })).toEqual({ threads: 0, decide: 0, questions: 0 });
-  expect(openItems(doc, { verdict: { approved: true } }).questions).toBe(0);
+});
+
+it("keeps independent questions alongside structured decisions and after approval", () => {
+  const doc: AnalysisDoc = { id: "plan", kind: "design", created_by: "author",
+    open_questions: ["Where do  jobs run?", "Where do jobs log errors?"] };
+  const design = { ready: false, decisions: [{ id: "runner", title: "Where do jobs run", votes: { daemon: ["author"] } }] };
+
+  expect(openItems(doc, { design })).toEqual({ threads: 0, decide: 0, questions: 1 });
+  expect(openItems(doc, { design: { ...design, ready: true } })).toEqual({ threads: 0, decide: 0, questions: 1 });
+  expect(openItems(doc, { verdict: { approved: true } }).questions).toBe(2);
 });
 
 it("uses a shared plan author's picks for the Library count while the plan is still in review", () => {
