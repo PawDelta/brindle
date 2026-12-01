@@ -45,7 +45,7 @@ import { PRICING_URL } from "../../Account/account";
 import { CloudLoginStatus, useCloudLogin } from "../../Inbox/CloudSignIn";
 import type { ExportClient } from "../../Knowledge/ExportMenu";
 import type { PlanSharingClient } from "./client";
-import { ReaderClientContext, useReaderClient, type PlanReaderClient, type ReaderClient } from "./readerClient";
+import { ReaderClientContext, reviewChannel, useReaderClient, type PlanReaderClient, type ReaderClient } from "./readerClient";
 import { BackButton, KeepButton, message, useEscBack } from "./chrome";
 import { CommentsButton, Popover, ReaderBar, useCommentsHidden } from "./DocBar";
 import { BAR, PlanBar, PlanLeft, ReviewRail, ReviewRevisions, useBarHeight, useRailWidth } from "./ReviewRail";
@@ -502,15 +502,16 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
 }) {
   const client = author?.client;
   const workItem = work?.state?.epic ?? (receivedWorkItem && { ...receivedWorkItem, display: receivedWorkItem.key });
-  const docLive =liveClient ?? (receivedPlan.gate && client?.visualLive ? (client as LiveClient) : null);
+  // The live review: the app's live channel, or the host's review without the text (readerClient.ts).
+  const docLive: LiveClient | null = liveClient ?? (receivedPlan.gate ? reviewChannel(client) : null);
   const [liveState, setLiveState] = useState<LiveDocState | null>(null);
   const [liveCapability, setLiveCapability] = useState<LiveCapability>("unknown");
   const useLiveReview = !!docLive && liveCapability !== "unsupported";
   // The host's account calls (sign in, switch org) and "Open in brindle": through the reader's
   // client (readerClient.ts), whichever server it reaches.
   const host = useReaderClient();
-  // A host whose live channel carries the review but not the co-edited text: no Editing there.
-  const noCoEditing = useLiveReview && !!host?.liveReviewOnly;
+  // A host with the live review but not the app's live channel can't co-edit: no Editing there.
+  const noCoEditing = useLiveReview && !(host ?? client)?.visualLive;
   // A version frozen for sign-off can't change in any view: the reader only reads (and comments).
   const locked = useLiveReview && liveState?.lock === "sign_off";
   const mode: Mode = locked || (noCoEditing && chosenMode === "editing") ? "viewing" : chosenMode;

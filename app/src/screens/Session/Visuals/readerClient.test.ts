@@ -1,13 +1,12 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { createElement } from "react";
 import { afterEach, expect, it } from "vitest";
-import type { DaemonClient, Plan, ShareAccess, VisualDTO } from "../../../api/client";
+import type { DaemonClient, LiveDocState, Plan, ShareAccess, VisualDTO } from "../../../api/client";
 import { DaemonContext } from "../../../api/context";
 import { createAppStore } from "../../../store/store";
-import { FakeDaemon } from "../../../test/fakeDaemon";
 import { inTestStore } from "../../../test/harness";
 import { PlanReader } from "./PlanReader";
-import type { PlanReaderClient } from "./readerClient";
+import type { LiveReviewHandlers, PlanReaderClient } from "./readerClient";
 import planReaderSource from "./PlanReader.tsx?raw";
 import sharedReaderSource from "./SharedDesignReader.tsx?raw";
 import linkReaderSource from "./SharedLinkReader.tsx?raw";
@@ -15,6 +14,8 @@ import sharePanelSource from "./SharePanel.tsx?raw";
 import docBarSource from "./DocBar.tsx?raw";
 import docSourceSource from "./docSource.ts?raw";
 import readerClientSource from "./readerClient.ts?raw";
+import docPresenceSource from "./DocPresence.tsx?raw";
+import docEditorSource from "./DocEditor.tsx?raw";
 
 afterEach(cleanup);
 
@@ -98,20 +99,35 @@ it("renders the reader on a host without the app: comments, sharing and Approve 
   expect(touched).toEqual([]);
 });
 
-it("freezes a version and approves it on a host whose live channel carries the review without co-editing", async () => {
-  const daemon = new FakeDaemon();
-  const live = daemon.client();
+it("freezes a version and approves it through the host's live review, with no live channel and no co-editing", async () => {
   const plan: Plan = { id: visual.id, session: "boss", title: "Review", rev: 7, state: "open", markdown: "Text", lede: "Text", sections: [], decisions: [], split: [], queued: 0, created_at: 1,
     gate: { state: "waiting", required: 1, signed: 0, waiting_on: ["Bo"], reviewers: [{ sub: "Bo", you: true, required: true, status: "waiting" }] } };
-  daemon.seedLive(visual.id, { lede: "Text" }, { plan, me: "Bo", author: "Ann" });
+  // The Library's review as a web host would give it: its state, and Freeze (POST /freeze).
+  let review: LiveDocState = { author: "Ann", lock: null, version: null };
+  let tell: LiveReviewHandlers | null = null;
   const approvals: (number | undefined)[] = [];
+  const now = async () => plan;
   const host: PlanReaderClient = {
-    visualLive: live.visualLive.bind(live), liveReviewOnly: true, plan: live.plan.bind(live), syncPlan: live.syncPlan.bind(live),
-    commentPlan: async () => plan, replyPlan: async () => plan, resolvePlanThread: async () => plan, suggestPlan: async () => plan, acceptPlanSuggestion: async () => plan, rejectPlanSuggestion: async () => plan, editPlan: async () => plan, confirmPlan: async () => plan,
-    sharePlan: async () => plan, setPlanReviewers: async () => plan, overridePlanPolicy: async () => plan,
+    liveReview: (_id, handlers) => {
+      tell = handlers;
+      handlers.onState(review);
+      return {
+        freeze: () => { review = { ...review, lock: "sign_off", version: { id: 3, writers: [], signOffs: [], snapshot: "" } }; tell?.onState(review); },
+        reopen: () => {},
+        refresh: () => tell?.onState(review),
+        close: () => { tell = null; },
+      };
+    },
+    plan: now, syncPlan: now, commentPlan: now, replyPlan: now, resolvePlanThread: now, suggestPlan: now, acceptPlanSuggestion: now, rejectPlanSuggestion: now, editPlan: now, confirmPlan: now,
+    sharePlan: now, setPlanReviewers: now, overridePlanPolicy: now,
     docScopes: async () => ({ scopes: [] }), libraryPeople: async () => ({ people: [], me: "Bo" }), planPeople: async () => ({ people: [] }),
-    signOffPlan: (id, rev, version) => { approvals.push(version); return live.signOffPlan(id, rev, version); },
+    signOffPlan: async (_id, _rev, version) => {
+      approvals.push(version);
+      review = { ...review, version: { ...review.version!, signOffs: ["Bo"] } };
+      return plan;
+    },
   };
+  expect(host.visualLive).toBeUndefined();
   const touched = renderReader(host);
   await settle();
   // No co-editing on this host: the text is never typed live.
@@ -119,13 +135,11 @@ it("freezes a version and approves it on a host whose live channel carries the r
   fireEvent.click(screen.getByRole("button", { name: "Share" }));
   const ownApprove = () => within(screen.getByTestId("share-person-Bo")).getByRole<HTMLButtonElement>("button", { name: "Approve" });
   expect(ownApprove().disabled).toBe(true);
-  fireEvent.click(screen.getByRole("button", { name: "Freeze for approval" }));
-  await settle();
-  const frozen = daemon.liveState(visual.id).version!.id;
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Freeze for approval" })));
   expect(ownApprove().disabled).toBe(false);
-  fireEvent.click(ownApprove());
+  await act(async () => fireEvent.click(ownApprove()));
   await settle();
-  expect(approvals).toEqual([frozen]);
+  expect(approvals).toEqual([3]);
   expect(screen.getByTestId("share-person-Bo").dataset.state).toBe("signed_off");
   expect(touched).toEqual([]);
 });
@@ -143,7 +157,9 @@ it("offers the host's Open in brindle in the planning doc's Viewing menu", async
 });
 
 it("the reader's files take their server from the reader client: no daemon context, and only types from the daemon client", () => {
-  for (const source of [planReaderSource, sharedReaderSource, linkReaderSource, sharePanelSource, docBarSource, docSourceSource, readerClientSource]) {
+  // The reader's own files, and the live review and suggestion editor it loads.
+  for (const source of [planReaderSource, sharedReaderSource, linkReaderSource, sharePanelSource, docBarSource, docSourceSource, readerClientSource,
+    docPresenceSource, docEditorSource]) {
     expect(source).not.toMatch(/api\/context|useDaemon|DaemonContext/);
     // Only `import type` may name api/client: nothing of the daemon's client module runs in the reader.
     expect(source).not.toMatch(/import\s+(?!type\b)[^;]*from\s+"[./]*api\/client"/);

@@ -8,11 +8,11 @@
    is checked against this list at compile time. Most groups are optional: a reader shows what its
    host offers. The app-only capabilities (Build and Send back, Keep, the session's workers, live
    co-editing) are optional too; a host without them offers "Open in brindle" (`openInApp`) where
-   the app would act. Freeze and the frozen version's approval are not app-only: they come with
-   the live review channel (`visualLive`), with or without co-editing (`liveReviewOnly`). */
+   the app would act. Freeze and the frozen version's approval are not app-only: a host gives them
+   with `liveReview`, without co-editing; the app's live channel carries them with the text. */
 
 import { createContext, useContext } from "react";
-import type { DaemonClient } from "../../../api/client";
+import type { DaemonClient, LiveDocState, LiveRefusal } from "../../../api/client";
 
 type Call<K extends keyof DaemonClient> = DaemonClient[K];
 
@@ -104,27 +104,77 @@ export interface ReaderClient extends Partial<PlanCalls>, Partial<SharedDesignCa
   switchOrg?: Call<"switchOrg">;
   accountLogin?: Call<"accountLogin">;
 
-  /* The live review of a shared doc: its state (the version frozen for sign-off, who signed it,
-     its gate), Freeze and Reopen (the channel's freeze() and reopen(), the Library's POST /freeze),
-     and who is in the doc. Approve then names the frozen version (signOffPlan's `version`). In
-     the app the same channel also carries the co-edited text. */
-  visualLive?: Call<"visualLive">;
+  /* The live review of a shared doc, without its text: the review's state as it changes (the
+     version frozen for sign-off, who signed it, its gate) and Freeze and Reopen (the Library's
+     POST /freeze). Approve then names the frozen version (signOffPlan's `version`). A host with
+     the app's live channel (`visualLive`) needs none: that channel carries the review too
+     (reviewChannel below). */
+  liveReview?(id: string, handlers: LiveReviewHandlers): LiveReview;
 
   /* App-only. Build and Send back (the verdict to the session's supervisor), closing or
-     withdrawing a build, the session's workers alongside the plan, and Keep. */
+     withdrawing a build, the session's workers alongside the plan, Keep, and the live channel
+     the daemon relays: co-editing (Editing a doc under live review), who is in the doc, and the
+     review with it. */
   decidePlan?: Call<"decidePlan">;
   cancelPlan?: Call<"cancelPlan">;
   withdrawPlanApproval?: Call<"withdrawPlanApproval">;
   stopAlongside?: Call<"stopAlongside">;
   keepVisual?: Call<"keepVisual">;
   unkeepVisual?: Call<"unkeepVisual">;
-  /* Co-editing (typing in the live text with everyone) is the app's too: a host whose live
-     channel carries the review only sets this, and Editing a doc under live review isn't offered
-     there. Freeze, Reopen and approving the frozen version still are. */
-  liveReviewOnly?: boolean;
+  visualLive?: Call<"visualLive">;
   /* A host without the app opens the doc there instead: where Build would be, and in the
      Viewing menu. The app itself has no such action. */
   openInApp?(): void;
+}
+
+/* What the review tells the reader: its state each time it changes, a Freeze or Reopen that
+   didn't happen and why, and the end of it (4404: the doc has no live review). */
+export interface LiveReviewHandlers {
+  onState(state: LiveDocState): void;
+  onRefused?(refused: LiveRefusal): void;
+  onClose?(code: number): void;
+}
+/* An open review: the author's Freeze and Reopen, and `refresh` after this person's sign-off
+   (the review's state is sent again, its sign-offs as the Library has them now). */
+export interface LiveReview {
+  freeze(): void;
+  reopen(): void;
+  refresh(): void;
+  close(): void;
+}
+
+/* The channel the reader's review runs on (DocPresence): the app's live channel, which carries the
+   review with the text, or else the host's review alone, as a channel with no text: no updates,
+   no presence, nothing to type in. The same object for the same client, so the review stays open
+   across renders. null: the host has no live review. */
+type ReviewChannel = Pick<DaemonClient, "visualLive">;
+const adapted = new WeakMap<ReaderClient, ReviewChannel>();
+export function reviewChannel(client: ReaderClient | null | undefined): ReviewChannel | null {
+  if (!client) return null;
+  if (client.visualLive) return client as ReviewChannel;
+  if (!client.liveReview) return null;
+  let channel = adapted.get(client);
+  if (!channel) {
+    channel = {
+      visualLive: (id, handlers) => {
+        const review = client.liveReview!(id, {
+          onState: (state) => handlers.onState?.(state),
+          onRefused: (refused) => handlers.onRefused?.(refused),
+          onClose: (code) => handlers.onClose?.(code),
+        });
+        return {
+          sendUpdate: () => {},
+          sendAwareness: () => {},
+          freeze: () => review.freeze(),
+          reopen: () => review.reopen(),
+          refresh: () => review.refresh(),
+          close: () => review.close(),
+        };
+      },
+    };
+    adapted.set(client, channel);
+  }
+  return channel;
 }
 
 /* The reader on the author's own plan; on someone else's design. */

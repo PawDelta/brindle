@@ -10,8 +10,7 @@ import type { LibraryPerson, PlanDeliveryItem, SharedDesign } from "../../../api
 import { DaemonError } from "../../../api/errors";
 import { OrgSwitchPrompt } from "../../../components/OrgSwitchPrompt";
 import { designLinkTarget } from "./ShareLink";
-import type { LiveClient } from "./DocEditor";
-import { ReaderClientContext, type DesignReaderClient } from "./readerClient";
+import { ReaderClientContext, reviewChannel, type DesignReaderClient } from "./readerClient";
 import { BackButton, useEscBack } from "./chrome";
 import { sharedSource } from "./docSource";
 import { ReaderBar } from "./DocBar";
@@ -118,7 +117,7 @@ export function SharedDesignReader({ client, docId, title, repo, onBack, onOpenA
     return { ...named(current, directory), title: title ?? doc.title };
   }, [doc, directory, title, sending]);
   // Editing is the live text, typed with everyone: only on a host that co-edits (readerClient.ts).
-  const coEdits = !!client.visualLive && !client.liveReviewOnly;
+  const coEdits = !!client.visualLive;
   const allowed = (m: Mode) => m === "viewing" || (!!shown?.can_suggest && m === "suggesting") || (m === "editing" && !!shown?.can_edit && coEdits);
   const current = allowed(mode) ? mode : "viewing";
   const teammate: Teammate | undefined = shown ? {
@@ -144,7 +143,7 @@ export function SharedDesignReader({ client, docId, title, repo, onBack, onOpenA
       {doc && shown && teammate ? (
         <PlanDeliveryProvider key={shown.id} rev={shown.rev} items={shown.outbox ?? []}><DesignDoc source={source} teammate={teammate} plan={shown} mode={current} writes={writes} work={work}
           shareLink={shown.can_edit ? designLinkTarget(client, docId, repo) : undefined}
-          liveClient={client.visualLive ? client as LiveClient : undefined}
+          liveClient={reviewChannel(client) ?? undefined}
           chrome={{ lead, title: heading, actions: <AccessRequest key={docId} client={client} doc={doc} repo={repo} />, modes: (coEdits ? MODES : COLUMN_MODES).map((m) => m.id === "viewing" && !shown.can_comment ? { ...m, hint: "Read this plan" } : m), allowed, onMode: setMode }} /></PlanDeliveryProvider>
       ) : (
         <>

@@ -10,6 +10,7 @@ import { libraryReadLabel, libraryTiming } from "./libraryTiming";
 import { activePing } from "./activePing";
 import { fromBase64, toBase64 } from "./base64";
 import { DaemonError } from "./errors";
+import { LIVE_RELOAD } from "./liveProtocol";
 import type {
   AccountDTO,
   AgentDTO,
@@ -1800,9 +1801,8 @@ export interface LiveHandlers {
   onClose?(code: number): void;
 }
 
-/* The live channel's close code when the daemon replaced the doc's text with the server relay's:
-   whatever was loaded is gone, so open the channel again (pro/live_docs.py RELOAD). */
-export const LIVE_RELOAD = 4205;
+/* The live channel's close code when the daemon replaced the doc's text (api/liveProtocol.ts). */
+export { LIVE_RELOAD };
 
 export interface LiveChannel {
   /* A local change, as LoroDoc.subscribeLocalUpdates hands it over. */
