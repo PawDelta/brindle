@@ -188,3 +188,26 @@ describe.each(Object.entries(ROWS))("%s", (_name, row) => {
     return ptyCell(await row.mount(), start, to);
   });
 });
+
+it("keeps the session cursor readable in both themes when tmux sends a cursor colour", async () => {
+  const sheet = appThemeSheet();
+  try {
+    document.documentElement.dataset.theme = "light";
+    const { written, fromTmux } = await providerPane("codex");
+    await fromTmux(ATTACH);
+    for (const theme of ["light", "dark"] as const) {
+      if (theme === "dark") {
+        document.documentElement.dataset.theme = theme;
+        await waitFor(() => expect(written.at(-1)).toBe(REPORT.dark));
+      }
+      await fromTmux(`\x1b]12;${PTY[theme].ground}\x1b\\\x1b]12;?\x1b\\`);
+      const cursor = written.at(-1)!.match(/\]12;rgb:([\da-f]{2})[\da-f]{2}\/([\da-f]{2})[\da-f]{2}\/([\da-f]{2})[\da-f]{2}/i);
+      expect(cursor).not.toBeNull();
+      expect(contrast(`#${cursor!.slice(1).join("")}`, PTY[theme].ground)).toBeGreaterThanOrEqual(3);
+      await fromTmux(ASK);
+      expect(written.at(-1)).toBe(asGround(PTY[theme].ground));
+    }
+  } finally {
+    sheet.remove();
+  }
+});
