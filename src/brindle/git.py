@@ -1185,14 +1185,20 @@ def pr_base_ref(path: str | Path, base: str) -> str:
 
 def has_pr_changes(path: str | Path, base: str, head: str) -> bool:
     """Whether a PR at the pinned head has a patch that still needs to land."""
-    target = out(["rev-parse", "--verify", f"{base}^{{commit}}"], path)
-    diff = run(["diff", "--quiet", f"{target}...{head}", "--"], path, check=False)
-    if diff.returncode == 0:
-        return False
-    if diff.returncode != 1:
-        raise GitError(f"couldn't compare {head[:12]} against {base}")
+    shas = resolve(path, base, head)
+    target, tip = shas or (out(["rev-parse", "--verify", f"{base}^{{commit}}"], path), head)
+    # Compare the committed trees independently of local diff drivers and submodule settings.
+    args = ["diff", "--quiet", "--no-ext-diff", "--ignore-submodules=none", f"{target}...{tip}", "--"]
+
+    def has_patch() -> bool:
+        code = run(args, path, check=False).returncode
+        if code not in (0, 1):
+            raise GitError(f"couldn't compare {tip[:12]} against {base}")
+        return code == 1
+
+    patch = once(path, args, has_patch) if shas else has_patch()
     # A squash can leave a three-dot patch until the session syncs with the base.
-    return _merged_cheap(path, head, target) is not True
+    return patch and _merged_cheap(path, tip, target) is not True
 
 
 def unlanded_pr_commits(path: str | Path, target: str, head: str,
