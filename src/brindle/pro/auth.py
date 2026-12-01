@@ -1229,7 +1229,16 @@ def create_invite(client: Client, store, org_id: str, email: str, role: str = "m
                           JSONBody({"email": email, "role": role}))
     if status != 200:
         raise _error(status, body)
-    return {k: _sanitize(body.get(k, ""), 320) for k in ("invite_code", "org_id", "email", "role")}
+    invite: dict[str, str | bool] = {
+        k: _sanitize(body.get(k, ""), 320) for k in ("invite_code", "org_id", "email", "role")
+    }
+    join_url = body.get("join_url")
+    if isinstance(join_url, str):
+        invite["join_url"] = _sanitize(join_url, 2048)
+    email_sent = body.get("email_sent")
+    if isinstance(email_sent, bool):
+        invite["email_sent"] = email_sent
+    return invite
 
 
 def set_seats(client: Client, store, org_id: str, seats: int) -> tuple[int, dict]:

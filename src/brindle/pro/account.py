@@ -212,8 +212,18 @@ class _OrgCommands:
         inv = auth.create_invite(self._client(base), self.store, org_id, email,
                                  "admin" if admin else "member")
         self._say(f"Invited {inv['email']} to {inv['org_id']} as {inv['role']}.")
-        self._say(f"Send them this command (the code is shown once): "
-                  f"brindle account org join {inv['invite_code']}")
+        join_command = f"brindle account org join {inv['invite_code']}"
+        email_sent = inv.get("email_sent")
+        if email_sent is None:
+            self._say(f"Send them this command (the code is shown once): {join_command}")
+            return 0
+        if email_sent:
+            self._say("Email sent.")
+        else:
+            join_url = inv.get("join_url")
+            message = "The email couldn't be sent"
+            self._say(f"{message}: share this link: {join_url}" if join_url else f"{message}.")
+        self._say(f"Using the CLI? They run: {join_command}")
         return 0
 
     def cmd_org_join(self, base: str | None, code: str) -> int:
