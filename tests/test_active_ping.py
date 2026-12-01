@@ -295,7 +295,7 @@ def test_the_cli_helper_keeps_the_launchers_isolation(tmp_path):
     assert launched.stdout.split() == ["1", "1"], launched.stderr
 
 
-def test_staff_install_is_excluded_without_claiming_the_day(ping, monkeypatch):
+def test_staff_install_posts_staff_flag(ping, monkeypatch):
     route = "/v1/active-ping"
     credentials = {"refresh_token": "staff-refresh", "access_token": "staff-access",
                    "access_expires_at": time.time() + 3600}
@@ -308,12 +308,10 @@ def test_staff_install_is_excluded_without_claiming_the_day(ping, monkeypatch):
     ping.command()
     ping.app.post(route + "/send")
     ping.drain()
-    assert ping.requests == []
-
-    credentials.clear()
-    ping.app.post(route + "/send")
-    ping.drain()
-    assert len(ping.requests) == 1
+    [(_, _, _, body, _)] = ping.requests
+    payload = json.loads(body)
+    assert payload.pop("staff") is True
+    assert payload == {"install": config._read_json(active_ping._state_path())["install"]}
 
 
 @pytest.mark.variant("an unknown staff status must not claim the day or send as a non-staff install")

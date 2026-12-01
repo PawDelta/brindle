@@ -115,9 +115,12 @@ def cli_trigger(show_notice, launch) -> None:
         pass
 
 
-def _post(install: str) -> None:
+def _post(install: str, *, staff: bool) -> None:
     from brindle.pro import auth
 
+    body: dict[str, str | bool] = {"install": install}
+    if staff:
+        body["staff"] = True
     url = auth.check_url(auth.base_url())
     path = url.path.rstrip("/")
     if not path.endswith("/v1"):
@@ -125,7 +128,7 @@ def _post(install: str) -> None:
     connection = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
     client = connection(url.hostname, url.port, timeout=NETWORK_DEADLINE)
     try:
-        client.request("POST", path + "/active", json.dumps({"install": install}),
+        client.request("POST", path + "/active", json.dumps(body),
                        {"Content-Type": "application/json", "User-Agent": "brindle"})
         client.getresponse().close()
     finally:
@@ -160,7 +163,8 @@ def _send_claimed(path: Path) -> None:
         return
     # The staff check can contact the account backend. Keep it off the
     # command path and outside the state lock. An unknown result can wait.
-    if debuglog.staff() is not False:
+    staff = debuglog.staff()
+    if staff is None:
         return
     with _locked(path):
         if not enabled():
@@ -175,7 +179,7 @@ def _send_claimed(path: Path) -> None:
         state.update(install=install, last_sent=today)
         config._replace_json(path, state)
     if enabled():
-        _post(install)
+        _post(install, staff=staff)
 
 
 def send_in_background() -> None:
