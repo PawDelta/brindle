@@ -1,11 +1,9 @@
 # brindle:// links
 
 The desktop app registers the `brindle://` URL scheme on macOS, Windows and
-Linux, so a link outside the app can open something in it. There are two
-kinds: a shared plan, whose web page on the plans host
-(`https://plans.pawdelta.com/...`) offers **Open in brindle**, which follows
-the matching `brindle://plan/...` link; and an org, from the website's welcome
-page after joining a team (see [Org links](#org-links)).
+Linux. The **Open in brindle** banner on a shared plan or Library document
+opens its desktop reader. The website's welcome page can also link to an org
+after someone joins a team.
 
 ## Org links
 
@@ -38,6 +36,21 @@ The app link is `brindle://plan/` followed by the web link's path, unchanged.
   empty, `.` or `..` segment, and no more than four segments after `plan/`. One
   trailing `/` is ignored. Links over 512 characters are dropped by the app's
   shell before the page sees them.
+
+## Library document links
+
+| Document | Web path | App link |
+| --- | --- | --- |
+| A shared plan or design in the Library | `/account/docs/{doc_id}` | `brindle://doc/{doc_id}` or `brindle://doc/{doc_id}?org={org_id}` |
+
+A document id is 1 to 128 characters and an org id is 1 to 64 characters.
+Both accept letters, digits, `-` and `_`. The only query allowed is one
+`org` parameter. Fragments, escapes and extra path segments are refused.
+
+The link waits for sign-in, then opens the same reader as the Library, with
+the signed-in account's Library permissions. If the link names a different
+org, the app waits for the person to confirm the switch before opening
+the document.
 
 ## What the app does with one
 

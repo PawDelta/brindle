@@ -9,6 +9,7 @@
      brindle://org/<org id>                      an org the account may have joined (the website's
                                                  welcome page): Settings › Account switches to it when
                                                  that's safe, else offers it (brindle.pro.team_seat)
+     brindle://doc/<doc id>[?org=<org id>]       a Library design, with an explicit switch if needed
 
    As on the web, the token alone opens the plan: the other segments are slugs for people to read
    and are never sent anywhere. The plan is read through the link as the account signed in
@@ -34,12 +35,21 @@ export interface OrgLink {
   org: string;
 }
 
-export type DeepLink = PlanLink | OrgLink;
+export interface DocLink {
+  kind: "doc";
+  doc: string;
+  org: string | null;
+}
+
+export type DeepLink = PlanLink | OrgLink | DocLink;
 
 const PREFIX = "brindle://plan/";
 const ORG_PREFIX = "brindle://org/";
+const DOC_PREFIX = "brindle://doc/";
 /* An org id, as the engine takes one (brindle.pro.auth ORG_ID_RE). */
-const ORG_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const ORG_ID = /^[A-Za-z0-9_-]{1,64}(?![\s\S])/;
+/* A Library design id (brindle.pro.shared_reader.DOC_ID). */
+const DOC_ID = /^[A-Za-z0-9_-]{1,128}(?![\s\S])/;
 /* The longest link looked at: a plan link is well under it (the shell keeps none longer). */
 const MAX_LENGTH = 512;
 /* A share link's token: dsl_ and 43 URL-safe characters (256 bits). */
@@ -54,6 +64,16 @@ export function parseOrgLink(raw: unknown): OrgLink | null {
   // Some systems hand a link over with a slash added.
   const org = raw.slice(ORG_PREFIX.length).replace(/\/$/, "");
   return ORG_ID.test(org) ? { kind: "org", org } : null;
+}
+
+function parseDocLink(raw: unknown): DocLink | null {
+  if (typeof raw !== "string" || raw.length > MAX_LENGTH || !raw.startsWith(DOC_PREFIX)) return null;
+  const [doc, query, extra] = raw.slice(DOC_PREFIX.length).split("?");
+  if (extra !== undefined || !DOC_ID.test(doc)) return null;
+  if (query === undefined) return { kind: "doc", doc, org: null };
+  if (!query.startsWith("org=")) return null;
+  const org = query.slice("org=".length);
+  return ORG_ID.test(org) ? { kind: "doc", doc, org } : null;
 }
 
 /* The plan a brindle:// link names, or null for anything else (another scheme, another kind of
@@ -76,13 +96,15 @@ let orgLinks = 0;
 
 /* Where a link opens: an org link, Settings › Account, which switches to that team when it's safe
    and otherwise offers it (`ask` counts the links, so the same one followed again acts again); a
-   plan link, the plan's reader; anything else (null), the page that says the link couldn't be
+   plan or document link, its reader; anything else (null), the page that says the link couldn't be
    opened. `from`: where Back goes. */
 export function deepLinkRoute(raw: unknown, from: Route | null): Route {
   const org = parseOrgLink(raw);
   if (org) return { screen: "account", org: org.org, ask: ++orgLinks };
   // From one link's page to the next: Back still goes to where the person was before either.
-  const back = from?.screen === "plan-link" ? from.from : from ?? undefined;
+  const back = from?.screen === "plan-link" || from?.screen === "doc-link" ? from.from : from ?? undefined;
+  const doc = parseDocLink(raw);
+  if (doc) return { screen: "doc-link", link: doc, from: back };
   return { screen: "plan-link", link: parseDeepLink(raw), from: back };
 }
 
