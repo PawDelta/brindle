@@ -588,8 +588,9 @@ describe("visuals", () => {
     document.documentElement.style.setProperty("--canvas", "#abcdef");
     await waitFor(() => expect(native.invoke).toHaveBeenCalledWith("visual_post", { label: delivery.label, message: expect.objectContaining({ vars: expect.objectContaining({ "--canvas": "#abcdef" }) }) }));
     fireEvent.click(screen.getByRole("button", { name: "Export" }));
-    await waitFor(() => expect(native.invoke).toHaveBeenCalledWith("visual_snapshot", { label: delivery.label }));
-    deliver("visual:message", { ...delivery, message: { type: "brindle.snapshot", html: "<html><body>Flow</body></html>" } });
+    await waitFor(() => expect(native.invoke).toHaveBeenCalledWith("visual_snapshot", { label: delivery.label, attempt: expect.any(Number) }));
+    const { attempt } = native.invoke.mock.calls.find(([command]) => command === "visual_snapshot")![1] as { attempt: number };
+    deliver("visual:message", { ...delivery, message: { type: "brindle.snapshot", attempt, html: "<html><body>Flow</body></html>" } });
     const menu = await screen.findByRole("group", { name: "Export as" });
     // The menu is an overlay: its wrapper is absolutely positioned under the Export button. The layout box is checked in the browser (app/shots/visuals-shots.mjs), since jsdom has no layout.
     expect(menu.closest(".absolute")).not.toBeNull();
@@ -615,7 +616,7 @@ describe("visuals", () => {
     view.rerender(<VisualFrame source={kept} title="Kept" onMessage={() => {}} />);
     await waitFor(() => expect(native.invoke).toHaveBeenCalledWith("visual_open", { id: "k_1", rev: null, bounds }));
     view.rerender(<VisualFrame source={kept} title="Kept" onMessage={() => {}} snapshotRequest={1} />);
-    await waitFor(() => expect(native.invoke).toHaveBeenCalledWith("visual_snapshot", { label: "visual:kept:k_1" }));
+    await waitFor(() => expect(native.invoke).toHaveBeenCalledWith("visual_snapshot", { label: "visual:kept:k_1", attempt: 1 }));
     native.invoke.mockClear();
     let closed!: () => void;
     native.invoke.mockImplementation((command) => command === "visual_close" ? new Promise<void>((resolve) => { closed = resolve; }) : Promise.resolve());
@@ -1724,9 +1725,9 @@ describe("export snapshot", () => {
     const second: VisualSource = { kind: "session", id: "v_2", rev: 1 };
     const view = render(<VisualFrame source={first} title="One" onMessage={(m, from) => got.push([m, from])} />);
     await waitFor(() => expect(native.invoke).toHaveBeenCalledWith("visual_open", expect.objectContaining({ id: "v_1" })));
-    const snapshot = (id: string, html: string) => ({ payload: { label: `visual:${id}:r1`, visual: { kind: "revision", id, rev: 1 }, message: { type: "brindle.snapshot", html } } });
+    const snapshot = (id: string, html: string) => ({ payload: { label: `visual:${id}:r1`, visual: { kind: "revision", id, rev: 1 }, message: { type: "brindle.snapshot", attempt: 1, html } } });
     await act(async () => native.events.get("visual:message")!(snapshot("v_1", "<p>one</p>")));
-    await waitFor(() => expect(got).toEqual([[{ type: "brindle.snapshot", html: "<p>one</p>" }, first]]));
+    await waitFor(() => expect(got).toEqual([[{ type: "brindle.snapshot", attempt: 1, html: "<p>one</p>" }, first]]));
     // Asked for, then the reader moved to another visual while the frame was still rendering it.
     act(() => {
       native.events.get("visual:message")!(snapshot("v_1", "<p>stale</p>"));
@@ -1735,7 +1736,7 @@ describe("export snapshot", () => {
     await waitFor(() => expect(native.invoke).toHaveBeenCalledWith("visual_open", expect.objectContaining({ id: "v_2" })));
     await act(async () => native.events.get("visual:message")!(snapshot("v_2", "<p>two</p>")));
     await waitFor(() => expect(got).toHaveLength(2));
-    expect(got[1]).toEqual([{ type: "brindle.snapshot", html: "<p>two</p>" }, second]);
+    expect(got[1]).toEqual([{ type: "brindle.snapshot", attempt: 1, html: "<p>two</p>" }, second]);
     expect(document.querySelectorAll("iframe")).toHaveLength(0);
   });
 

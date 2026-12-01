@@ -22,6 +22,13 @@ import { ExportButton } from "./ExportButton";
 import type { ExportClient } from "../../Knowledge/ExportMenu";
 import { InlineChoices } from "./InlineChoices";
 
+/* Snapshot attempts are numbered across every reader, not per reader: a reader that goes parks its
+   page (NativeFrame), and the next reader of that revision gets the same page and the shell's same
+   ask slot back, so a late reply to the old reader's ask must not carry the new reader's number.
+   Started from the clock so a reload of the app's page doesn't count from the start again either. */
+let lastSnapshotAttempt = Date.now();
+const nextSnapshotAttempt = () => ++lastSnapshotAttempt;
+
 /* The reader's frame and chrome, the session's and Knowledge's (read-only) alike. */
 export function ReaderChrome({ title, source, missing, meta, actions, onBack, backLabel = "Back", asking, onChoice, footer, Frame = VisualFrame, exportClient, repo, bleed, inline }: {
   inline?: (zoom: number, snapshotRequest: number, onSnapshot: (html: string) => void) => ReactNode;
@@ -45,18 +52,25 @@ export function ReaderChrome({ title, source, missing, meta, actions, onBack, ba
   footer?: ReactNode;
   Frame?: ComponentType<VisualFrameProps>;
 }) {
-  const [snapshot, setSnapshot] = useState<{ source: VisualSource; html: string } | null>(null);
+  // A snapshot answers one ask (its attempt, the snapshotRequest it was made for): a late answer to
+  // an earlier ask never stands in for, or fails, the one Export is waiting on now.
+  type Snapshot = { source: VisualSource; attempt: number } & ({ html: string } | { failed: true });
+  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [snapshotRequest, setSnapshotRequest] = useState(0);
+  const asked = useRef(0);
   const back = useEscBack(onBack);
   const [exporting, setExporting] = useState(false);
+  const answered = (next: Snapshot) => { if (next.attempt === asked.current) setSnapshot(next); };
   const posted = (data: unknown, from: VisualSource) => {
     if (!source || !sameSource(from, source)) return;
     const m = frameMessage(data);
     if (m?.type === "brindle.esc") back.current();
     else if (m?.type === "choice") onChoice?.(m.option);
     else if (m?.type === "brindle.zoom") step({ dir: m.dir, factor: m.factor, x: m.x, y: m.y });
-    else if (m?.type === "brindle.snapshot") setSnapshot({ source: from, html: m.html });
+    else if (m?.type === "brindle.snapshot") answered({ source: from, attempt: m.attempt, html: m.html });
+    else if (m?.type === "brindle.snapshot.failed") answered({ source: from, attempt: m.attempt, failed: true });
   };
+  const current = snapshot && source && sameSource(snapshot.source, source) && snapshot.attempt === snapshotRequest ? snapshot : null;
   const { zoom, anchor, step } = useZoom();
   // Pinch and ⌘-scroll over the reader's own DOM (React's onWheel is passive, so a native listener).
   const sandbox = useRef<HTMLDivElement>(null);
@@ -94,8 +108,9 @@ export function ReaderChrome({ title, source, missing, meta, actions, onBack, ba
         {actions}
         {exportClient && source?.kind === "session" && <ExportButton key={`${source.id}:${source.rev}`} client={exportClient} repo={repo}
           open={exporting} onOpenChange={setExporting}
-          source={snapshot && sameSource(snapshot.source, source) ? { kind: "visual", id: source.id, rev: source.rev, html: snapshot.html } : null}
-          onRequestSnapshot={() => { setSnapshot(null); setSnapshotRequest((n) => n + 1); }} />}
+          source={current && "html" in current ? { kind: "visual", id: source.id, rev: source.rev, html: current.html } : null}
+          snapshotFailed={!!current && "failed" in current}
+          onRequestSnapshot={() => { asked.current = nextSnapshotAttempt(); setSnapshot(null); setSnapshotRequest(asked.current); }} />}
       </header>
       <div className={`flex min-h-0 flex-1 flex-col ${bleed ? "" : "p-s2"}`}>
         <div className={`flex min-h-0 flex-1 flex-col overflow-hidden ${bleed ? "border-t border-line" : "rounded-lg border border-line-strong"}`} data-testid="visual-sandbox" ref={sandbox}>
@@ -106,7 +121,7 @@ export function ReaderChrome({ title, source, missing, meta, actions, onBack, ba
               {source && <ZoomControls zoom={zoom} onZoom={step} />}
             </span>
           </div>
-          {inline ? inline(zoom, snapshotRequest, html => { if (source) setSnapshot({ source, html }); }) : source ? <Frame key={JSON.stringify(source)} source={source} title={title} zoom={zoom} zoomAnchor={anchor} onMessage={posted} snapshotRequest={snapshotRequest} covered={exporting} /> : <p className="p-s3 text-sm text-ink-3">{missing ?? "This doc isn't here any more."}</p>}
+          {inline ? inline(zoom, snapshotRequest, html => { if (source) answered({ source, attempt: snapshotRequest, html }); }) : source ? <Frame key={JSON.stringify(source)} source={source} title={title} zoom={zoom} zoomAnchor={anchor} onMessage={posted} snapshotRequest={snapshotRequest} covered={exporting} /> : <p className="p-s3 text-sm text-ink-3">{missing ?? "This doc isn't here any more."}</p>}
         </div>
       </div>
       {footer}
