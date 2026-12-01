@@ -50,6 +50,7 @@ class Limits:
     hide_dollars: bool = False   # the org hides this person's org spend and limits: words, not dollars
 
     org_caps: dict = field(default_factory=dict)   # the org's own value per limit key, before a repo tightened it
+    org_unavailable: str | None = None
 
     def any(self) -> bool:
         return any(getattr(self, k) is not None for k in KEYS)
@@ -139,16 +140,17 @@ def limits(cfg, repo_root: str | None = None) -> Limits | None:
     """The budget in force for ``cfg``: the repo's (needs the ``cost`` feature)
     and, for an org member with ``org_budgets``, the org's. A repo may tighten
     the org's limits but never loosen them: each limit is the smaller of the
-    two. None when there is none. An org budget that can't be read is
-    ``month_usd = 0``: nothing fits until it can."""
+    two. None when there is none. When the org budget can't be read,
+    ``org_unavailable`` holds the reason and blocks new work."""
     lim = parse(getattr(cfg, "budget", None))
     if not entitled():
         lim = Limits()
     try:
         org = org_limits(repo_root)
     except OrgBudgetUnavailable as e:
-        log.warning("brindle: the org budget can't be read (%s); treating it as exhausted", e)
-        org = Limits(month_usd=0.0, goal_usd=0.0)
+        log.warning("brindle: the org budget can't be read (%s); blocking new work", e)
+        lim.org_unavailable = str(e) or "unknown error"
+        org = None
     if org is not None:
         lim.org = True
         lim.task_usd = _tighter(lim.task_usd, org.task_usd)
@@ -162,7 +164,7 @@ def limits(cfg, repo_root: str | None = None) -> Limits | None:
         lim.month_usd += approved
         if lim.org_caps.get("month_usd") is not None:
             lim.org_caps["month_usd"] += approved
-    return lim if lim.any() else None
+    return lim if lim.org_unavailable is not None or lim.any() else None
 
 
 def _approved_month() -> float:
@@ -232,6 +234,12 @@ class Gate:
     def active(self) -> bool:
         return self.lim is not None
 
+    @property
+    def unavailable_reason(self) -> str | None:
+        if self.lim is None or self.lim.org_unavailable is None:
+            return None
+        return f"the org's budget couldn't be read ({self.lim.org_unavailable}); try again shortly"
+
     def month_spend(self) -> float:
         if self._month is None:
             from brindle import cost
@@ -287,8 +295,9 @@ class Gate:
 
     def why_not(self, profile: str, weight: str | None) -> str | None:
         """Why ``profile`` doesn't fit the budget, or None when it does."""
-        if self.lim is None:
-            return None
+        unavailable = self.unavailable_reason
+        if unavailable or self.lim is None:
+            return unavailable
         est = estimate(self.db, self.repo_root, profile, weight, self.extra)
         lim = self.lim
         if est is None:

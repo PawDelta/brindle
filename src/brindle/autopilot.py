@@ -1456,11 +1456,15 @@ def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None
             from brindle import budget
 
             gate = budget.Gate(db, cfg, repo_root, caller_id)
-            picked, learned, note = _route_by_weight(db, cfg, repo_root, weight, task, files, routed, gate,
-                                                     ceiling=ceiling, policy=ctx,
-                                                     agent=who, **options)
-            if routed.get("over_budget"):
-                message = budget.refusal(routed["over_budget"])
+            unavailable = gate.unavailable_reason
+            if unavailable:
+                picked, learned, note = None, False, ""
+            else:
+                picked, learned, note = _route_by_weight(db, cfg, repo_root, weight, task, files, routed, gate,
+                                                         ceiling=ceiling, policy=ctx,
+                                                         agent=who, **options)
+            if unavailable or routed.get("over_budget"):
+                message = f"Not started: {unavailable}." if unavailable else budget.refusal(routed["over_budget"])
                 try:
                     need_user(db, root_of(db, caller_id), message)
                 except Exception:  # noqa: BLE001 - no autopilot session: the refusal is the answer
