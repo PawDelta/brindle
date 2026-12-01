@@ -8,7 +8,7 @@ import { WorkItemChip } from "./WorkPanel";
 
 const heading = "flex justify-between text-[11px] uppercase font-semibold tracking-[0.08em] text-ink-2";
 
-function QueuedItems({ plan }: { plan: Plan }) {
+export function QueuedItems({ plan }: { plan: Plan }) {
   const items = useContext(PlanDelivery).filter(item => item.state === "waiting" || item.state === "sending");
   const title = useId();
   if (!items.length) return null;
@@ -206,19 +206,18 @@ export function useBarHeight() {
 
 /* The planning doc's one bar: the next step in words and its buttons, from the left column's right
    edge to the window's, in the column's tone. `panel` (Request changes' note) opens over it. */
-export function PlanBar({ plan, folded, panel, barRef, children }: {
-  plan?: Plan; folded: boolean; panel?: ReactNode; barRef?(el: HTMLDivElement | null): void; children: ReactNode;
+export function PlanBar({ loading, folded, panel, barRef, children }: {
+  loading?: boolean; folded: boolean; panel?: ReactNode; barRef?(el: HTMLDivElement | null): void; children: ReactNode;
 }) {
   return (
-    <div ref={barRef} data-testid={plan ? "plan-bar" : undefined} data-folded={folded}
-      className={`relative flex min-w-0 shrink-0 flex-col bg-canvas-2 font-sans shadow-[inset_0_1px_var(--line)] ${folded ? "" : "col-start-2 row-start-2"}`}>
+    <div ref={barRef} data-testid={loading ? undefined : "plan-bar"} data-folded={folded}
+      className={`@container/plan-footer relative flex min-w-0 shrink-0 flex-col bg-canvas-2 font-sans shadow-[inset_0_1px_var(--line)] ${folded ? "" : "col-start-2 row-start-2"}`}>
       {panel && (
         <div role="dialog" aria-label="Request changes" data-testid="request-changes-panel"
           className="absolute bottom-[calc(100%+8px)] right-5 z-30 w-[340px] max-w-[calc(100%-40px)] rounded-md border border-line-strong bg-canvas p-3.5 text-[12.5px] text-ink-2 shadow-lg">
           {panel}
         </div>
       )}
-      {folded && plan && <div className="max-h-24 overflow-auto px-4"><QueuedItems plan={plan} /></div>}
       {children}
     </div>
   );

@@ -161,7 +161,7 @@ export function SharedDesignReader({ client, docId, title, repo, onBack, onOpenA
           </div>
         </>
       ) : (
-        <PlanLoading lead={lead} title={heading} />
+        <PlanLoading lead={lead} title={heading} history={!!source.history} />
       )}
     </div>
   );

@@ -46,8 +46,8 @@ import type { ExportClient } from "../../Knowledge/ExportMenu";
 import type { PlanDocClient, PlanShareLinkClient, PlanSharingClient, PlansClient, VisualsClient } from "./client";
 import { BackButton, KeepButton, message, useEscBack } from "./chrome";
 import { CommentsButton, Popover, ReaderBar, useCommentsHidden } from "./DocBar";
-import { PlanBar, PlanLeft, ReviewRail, ReviewRevisions, useBarHeight, useRailWidth } from "./ReviewRail";
-import { PLANNING_DOC_FOLD, PlanLoading, PlanningDocFrame, planBodyClass, planFooterClass, planMarginClass, planPageClass, planPageColumns, planScrollPane, planTextColumn, planTextMeasure } from "./PlanLoading";
+import { PlanBar, PlanLeft, QueuedItems, ReviewRail, ReviewRevisions, useBarHeight, useRailWidth } from "./ReviewRail";
+import { PLANNING_DOC_FOLD, PlanFooterRow, PlanLoading, PlanningDocFrame, planBodyClass, planFooterClass, planFooterStatusClass, planMarginClass, planPageClass, planPageColumns, planScrollPane, planTextColumn, planTextMeasure } from "./PlanLoading";
 import { Diagram } from "./DocDiagram";
 import { FormatBar, FormatProvider, textareaTarget, useFormatTarget } from "./DocFormat";
 import { DocumentHistory, DocHistoryComparison, type HistoryEvent, type WorkItem } from "./DocHistory";
@@ -369,7 +369,7 @@ export function PlanReader({ client, visual, repo, onBack, asking, onChanged, ba
           <p role="alert" className="p-s3 text-sm text-ink-3">{error}</p>
         </>
       ) : (
-        <PlanLoading lead={lead} title={visual.title} version={visual.rev} actions={actions} />
+        <PlanLoading lead={lead} title={visual.title} version={visual.rev} history={!!source.history} actions={actions} />
       )}
     </div>
   );
@@ -1254,7 +1254,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const sheet = <SignOffSheet version={frozen ? `version ${frozen.id}` : `rev ${plan.rev}`} rows={sheetRows} count={gate} />;
   const alongside = <><Alongside rows={plan.alongside ?? []} onStop={chrome?.onStopAlongside} />{designDoc && plan.state === "approved" && top}</>;
   const gateHolds = !!gate && gate.state !== "ready" && !gate.can_hold_approval;
-  const withdraw = held && !teammate && client?.withdrawPlanApproval && <a href="#withdraw-build" className="text-xs font-normal text-ink-2 underline aria-disabled:opacity-50" aria-disabled={busy || !!historical}
+  const withdraw = held && !teammate && client?.withdrawPlanApproval && <a href="#withdraw-build" className="shrink-0 text-xs font-normal text-ink-2 underline aria-disabled:opacity-50" aria-disabled={busy || !!historical}
     onClick={e => { e.preventDefault(); if (!busy && !historical) void send(() => client.withdrawPlanApproval!(plan.id, plan.rev)); }}>Withdraw</a>;
   // A required reviewer who asked for changes still has to approve.
   const waitingRows = sheetRows.filter(r => r.required && (r.state === "waiting" || r.state === "changes"));
@@ -1264,7 +1264,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const whenApproved = approvers.length
     ? `when ${names(approvers)} ${approvers.length > 1 || approvers[0] === "you" ? "approve" : "approves"}`
     : "once the Library confirms approval";
-  const buildSentence = held ? <>Build queued. It starts {whenApproved}. {withdraw}</>
+  const queuedSentence = `Build queued. It starts ${whenApproved}.`;
+  const buildSentence = held ? <>{queuedSentence} {withdraw}</>
     : gate?.state === "waiting" && gate.can_hold_approval && !reviewBlocked ? `Press Build now and it starts ${whenApproved}.`
     : gate && gate.state !== "ready" ? gateWhy || summary : "Ready to build.";
   const approveClass = held ? button : main;
@@ -1279,6 +1280,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     <span data-waiting={outstanding.length}>Approvals · {gate?.signed ?? 0} of {gate?.required ?? 0} required{outstanding.length > 0 && ` · waiting on ${names(outstanding)}`}</span>
     {alongside}
     <ReviewRevisions plan={plan} compact />
+    {designDoc && <QueuedItems plan={plan} />}
   </div>;
   const railDraft = draft?.kind === "comment" && draft.rail;
   const reviewerDraft = teammate && canComment && open && railDraft &&
@@ -1572,7 +1574,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     };
     const nextUp = left.length > 0 && <span className="text-[13px] text-ink">
       {plural(left.length, "decision")} left. Next:{" "}
-      <a href={`#plan-decision-${left[0].id}`} data-testid="plan-next-decision" className="text-ink underline" onClick={e => { e.preventDefault(); jump(left[0].id); }}>{left[0].title} ↓</a>
+      <a href={`#plan-decision-${left[0].id}`} title={left[0].title} data-testid="plan-next-decision" className="text-ink underline" onClick={e => { e.preventDefault(); jump(left[0].id); }}>{left[0].title} ↓</a>
     </span>;
     const status = <div className="mt-3.5 grid gap-1.5">
       <DocStatus stage={stage} presentation={closed ? "closed" : undefined} tone={plan.state === "approved" ? "pass" : "sap"}
@@ -1580,22 +1582,21 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       {gateNotes}
     </div>;
     const teammateBar = teammate && (
-      <>
-        <div role="status" className="grid gap-px" data-testid="plan-next" data-state={left.length ? "open" : teammate.signedOff ? "signed" : "ready"} data-left={left.length}>
+      <PlanFooterRow status={
+        <div role="status" className={planFooterStatusClass} data-testid="plan-next" data-state={left.length ? "open" : teammate.signedOff ? "signed" : "ready"} data-left={left.length}>
           {left.length ? nextUp : <span className="text-[13px] text-ink">{
             plan.state === "approved" ? "The build started." : teammate.signedOff ? `You approved rev ${plan.rev}.`
               : held ? `${authorName} queued the build. It starts ${whenApproved}.`
               : reviewBlocked ? reviewPrompt : teammate.rights.signOff ? `${authorName} can build once you approve.` : accessLine
           }</span>}
         </div>
-        <div className="flex items-center gap-2">
+      }>
           {requestChanges}
           {(teammate.rights.signOff || teammate.signedOff) && (
             <LoadingButton className={teammate.signedOff ? button : main} busy={sending === "approve"} disabled={teammate.signedOff || !!historical || busy || reviewBlocked} data-testid="plan-sign-off"
               data-again="signoff" onClick={() => void signOff()}>Approve</LoadingButton>
           )}
-        </div>
-      </>
+      </PlanFooterRow>
     );
     // Who the build waits on, at the foot of the left column.
     const approvalsSummary = gate && <span data-waiting={outstanding.length}>
@@ -1615,7 +1616,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       <>
         {chrome && (
           // The Markdown view and a past revision have no section anchors to go to: the title is plain there.
-          <ReaderBar lead={chrome.lead} title={chrome.title} sections={raw || historical ? undefined : parts.map((p) => p.section)} scrollPane={doc}
+          <ReaderBar planningDoc lead={chrome.lead} title={chrome.title} sections={raw || historical ? undefined : parts.map((p) => p.section)} scrollPane={doc}
             onJump={(id) => show(doc.current?.querySelector(quoted(`plan-${id}`)))} version={versionMenu} presence={presence} actions={toolbarActions} queue={<QueueCount items={plan.outbox} />} comments={commentsButton}
             modes={{ current: mode, picker: <ModeMenu modes={chrome.modes} current={mode} allowed={(m) => (locked ? m === "viewing" : chrome.allowed(m))} onPick={chrome.onMode} markdown={{ pressed: raw, toggle: () => setRaw(!raw) }} /> }}
             share={shareMenu} />
@@ -1687,30 +1688,35 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
           </div>
           {sharePanel}
           </div>
-          <PlanBar plan={plan} folded={railWidth.folded} panel={reviewerDraft} barRef={barHeight.setBar}>
+          <PlanBar folded={railWidth.folded} panel={reviewerDraft} barRef={barHeight.setBar}>
         {teammate && <SignOffDelivery rev={frozen?.id ?? plan.rev} />}
         {footerNotes("px-6")}
         <footer className={planFooterClass} data-testid="plan-verdict" ref={verdict}>
           {draft?.kind === "suggest" ? suggestingBar : live && (editing || raw) ? editingBar : teammate ? teammateBar : open ? (
-            <>
-              <div role="status" className="grid min-w-0 gap-px empty:hidden" data-testid="plan-next" data-state={left.length ? "open" : "ready"} data-left={left.length}>
-                {left.length && !held ? nextUp : buildSentence && <span className="text-[13px] text-ink">{buildSentence}</span>}
+            <PlanFooterRow status={
+              <div role="status" className={`${planFooterStatusClass} empty:hidden`} data-testid="plan-next" data-state={left.length ? "open" : "ready"} data-left={left.length}>
+                {left.length && !held ? nextUp : held ? (
+                  <div className="flex min-w-0 items-center gap-1.5 text-[13px] text-ink">
+                    <span className="truncate" title={queuedSentence}>{queuedSentence}</span>
+                    {withdraw}
+                  </div>
+                ) : typeof buildSentence === "string" && buildSentence && <span className="text-[13px] text-ink" title={buildSentence}>{buildSentence}</span>}
               </div>
-              <div className="flex flex-none items-center gap-2">
+            }>
                 {sendBack}
                 <LoadingButton className={approveClass} busy={sending === "approve"} disabled={held || approveBlocked} data-testid="plan-build" data-state={held ? "queued" : sending === "approve" ? "pressed" : approveBlocked ? "blocked" : "ready"} data-gate={gate?.state}
                   title={left.length ? "Pick an option in every decision first" : gateHolds ? gateWhy : undefined} data-again="approve" onClick={() => void decide(true)}>
                   Build
                 </LoadingButton>
-              </div>
-            </>
+            </PlanFooterRow>
           ) : plan.state === "approved" ? (
-            <>
-              <div role="status" className="grid gap-px" data-testid="plan-next" data-state="approved">
+            <PlanFooterRow status={
+              <div role="status" className={planFooterStatusClass} data-testid="plan-next" data-state="approved">
                 <span className="text-[13px] text-ink">Follow the work in the session.</span>
               </div>
+            }>
               {chrome?.onBack && <button type="button" className={button} onClick={chrome.onBack}>Back to the session</button>}
-            </>
+            </PlanFooterRow>
           ) : <div className="grid w-full gap-2">{decidedBar}</div>}
           {error && !net && <p role="alert" className="m-0 basis-full text-right text-xs text-sap">{error}</p>}
         </footer>

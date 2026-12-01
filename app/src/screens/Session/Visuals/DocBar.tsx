@@ -213,11 +213,12 @@ function SectionMenu({ title, sections, onJump, scrollPane }: {
   );
 }
 
-export function ReaderBar({ lead, title, sections, pendingSections, onJump, scrollPane, version, badges, presence, markdown, queue, comments, modes, share, actions }: {
+export function ReaderBar({ lead, title, sections, planningDoc, pendingSections, onJump, scrollPane, version, badges, presence, markdown, queue, comments, modes, share, actions }: {
   /* Back and any controls before the title. Existing callers can include their title here. */
   lead: ReactNode;
   title?: string;
   sections?: readonly ReaderSection[];
+  planningDoc?: boolean;
   pendingSections?: boolean;
   onJump?(id: string): void;
   scrollPane?: RefObject<HTMLElement | null>;
@@ -233,34 +234,50 @@ export function ReaderBar({ lead, title, sections, pendingSections, onJump, scro
   share?: ReactNode;
   actions?: ReactNode;
 }) {
-  return (
-    <header className="flex min-h-[45px] flex-wrap items-center gap-x-2 gap-y-1 border-b border-line px-s2 py-2">
-      <div className="flex min-w-[min(230px,100%)] flex-1 items-center gap-2">
-        {lead}
-        {title !== undefined && (sections?.length && onJump
-          ? <SectionMenu title={title} sections={sections} onJump={onJump} scrollPane={scrollPane} />
-          : pendingSections
-            ? <div className={sectionMenuWidth}>
-              <h2 title={title} className={`${sectionMenuButton} m-0 !cursor-default`}>
-                <span className="min-w-0 truncate">{title}</span>
-                <span aria-hidden className="invisible font-normal">▾</span>
-              </h2>
-            </div>
-            : <h2 title={title} className="min-w-0 truncate text-[13px] font-semibold">{title}</h2>)}
-        {version}
-        {badges}
+  const titleControl = title === undefined ? null : sections?.length && onJump
+    ? <SectionMenu title={title} sections={sections} onJump={onJump} scrollPane={scrollPane} />
+    : pendingSections
+      ? <div className={sectionMenuWidth}>
+        <h2 title={title} className={`${sectionMenuButton} m-0 !cursor-default`}>
+          <span className="min-w-0 truncate">{title}</span>
+          <span aria-hidden className="invisible font-normal">▾</span>
+        </h2>
       </div>
-      {(presence || markdown || queue || comments || modes || share || actions) && (
-        <div data-testid="plan-toolbar-trailing" className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-2 gap-y-1">
-          {presence}
-          {markdown && <MarkdownButton pressed={markdown.pressed} onToggle={markdown.onToggle} />}
-          {queue}
-          {comments}
-          {modes?.picker}
-          {share}
-          {actions}
+      : <h2 title={title} className="min-w-0 truncate text-[13px] font-semibold">{title}</h2>;
+  const editingControls = <>{comments}{modes?.picker}{share}</>;
+  return (
+    <header className={planningDoc
+      ? "@container/plan-toolbar shrink-0 border-b border-line"
+      : "flex min-h-[45px] flex-wrap items-center gap-x-2 gap-y-1 border-b border-line px-s2 py-2"}>
+      <div className={planningDoc
+        ? "grid grid-cols-[minmax(0,1fr)] items-center gap-x-2 gap-y-1 px-s2 py-2 @min-[760px]/plan-toolbar:grid-cols-[minmax(230px,1fr)_minmax(0,max-content)]"
+        : "contents"}>
+        <div className={`flex flex-1 items-center gap-2 ${planningDoc ? "h-7 min-w-0" : "min-w-[min(230px,100%)]"}`}>
+          {lead}
+          {titleControl}
+          {version}
+          {badges}
         </div>
-      )}
+        {/* Reserve the same compact rows before the reader knows which controls it can offer. */}
+        {planningDoc ? (
+          <div data-testid="plan-toolbar-trailing" className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 @min-[520px]/plan-toolbar:flex @min-[520px]/plan-toolbar:justify-end">
+            <div className="flex min-w-0 items-center gap-2 overflow-hidden [&>ul]:min-w-0 [&>ul]:overflow-hidden">
+              {presence}
+              {queue}
+            </div>
+            <div className="flex h-7 shrink-0 items-center justify-end gap-2">{editingControls}</div>
+            <div className="col-span-2 flex min-h-7 min-w-0 items-center justify-end [&>div]:min-w-0 [&>div]:flex-nowrap [&>div]:!py-0 [&>div>button]:min-w-0">{actions}</div>
+          </div>
+        ) : (presence || markdown || queue || comments || modes || share || actions) && (
+          <div data-testid="plan-toolbar-trailing" className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-2 gap-y-1">
+            {presence}
+            {markdown && <MarkdownButton pressed={markdown.pressed} onToggle={markdown.onToggle} />}
+            {queue}
+            {editingControls}
+            {actions}
+          </div>
+        )}
+      </div>
     </header>
   );
 }
