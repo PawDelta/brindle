@@ -437,17 +437,20 @@ class Refused(RuntimeError):
     """The Library answered with a non-200 status. ``status`` and ``code`` let a
     route pass a 4xx on (a stale version stays a 409) instead of calling it a 502."""
 
-    def __init__(self, message: str, status: int, code: str | None = None):
+    def __init__(self, message: str, status: int, code: str | None = None, reason: str | None = None):
         super().__init__(message)
         self.status = status
         self.code = code
+        self.reason = reason            # the Library's own error_description, when it gave one
         self.firewall_message: str | None = None
 
     @classmethod
     def from_response(cls, status: int, resp: dict, body: dict | None = None) -> Refused:
         code = resp.get("error")
         code = code if isinstance(code, str) and code else None
-        error = cls(code or why_refused(status, resp, body), status, code)
+        reason = resp.get("error_description")
+        error = cls(code or why_refused(status, resp, body), status, code,
+                    reason if isinstance(reason, str) and reason.strip() else None)
         if status == 403 and code is None:
             error.firewall_message = str(error)
         return error
@@ -575,6 +578,23 @@ def set_switch(on: bool, *, name: str = "store", client=None, store=None) -> dic
                                           client=client, store=store)
     switches = {**fetch_switches(client, store), name: "on" if on else "off"}
     return api("PUT", "/me/analysis-docs/settings", {"switches": switches}, client=client, store=store)
+
+
+def own_switch_back_on(name: str, *, client=None, store=None) -> bool:
+    """Turn the person's own ``name`` switch on when it is set off (as moving
+    their plans to this Mac leaves it), for an action they just asked for that
+    the Library refused because of it. One their org or team locks off is left
+    alone, and an admin's own switches are never written. Returns whether it
+    was turned on."""
+    from brindle.pro import local_library
+
+    client, store = _session(client, store)
+    ent = require_entitlement(store)
+    switches = fetch_switches(client, store)
+    if switches.get(name) != "off" or local_library._enforced(name, ent, store) == "enforced_off":
+        return False
+    api("PUT", "/me/analysis-docs/settings", {"switches": {**switches, name: "on"}}, client=client, store=store)
+    return True
 
 
 # -- shared editing ----------------------------------------------------------------------------------

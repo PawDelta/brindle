@@ -531,13 +531,14 @@ def _to_local(sub: str, client, store) -> tuple[int, int]:
     return moved, left
 
 
-def _enforced(name: str, ent, store=None) -> bool:
-    """Whether the person's org or team enforces switch ``name`` (cached policy)."""
+def _enforced(name: str, ent, store=None) -> str | None:
+    """The value the person's org or team enforces for switch ``name``
+    (cached policy), or None."""
     policy = analysis_policy.load_cached(ent.org_id)
     group = _account(store).get("group")
     team = ((policy.get("groups") or {}).get(group) or {}).get("switches") or {} if group else {}
-    return any(v in ("enforced_on", "enforced_off") for v in ((policy.get("switches") or {}).get(name),
-                                                              team.get(name)))
+    return next((v for v in ((policy.get("switches") or {}).get(name), team.get(name))
+                 if v in ("enforced_on", "enforced_off")), None)
 
 
 def set_location(target: str, *, client=None, store=None) -> dict:
@@ -564,7 +565,11 @@ def set_location(target: str, *, client=None, store=None) -> dict:
         raise analysis_docs.Locked(f"your organization keeps plans {'on brindle servers' if on else 'on this Mac'} "
                                    "for everyone")
     value = "on" if target == SERVER else "off"
-    follow = {name: value for name in NEEDS_SERVER if not _enforced(name, ent, store)}
+    # A switch the org or team locks keeps the person's own value, except that moving to the servers
+    # turns on one locked on too: the Library weighs a team's lock only where it reaches (not, say, the
+    # person's own scope under another team), and there an "off" left from this Mac refuses their share.
+    follow = {name: value for name in NEEDS_SERVER
+              if _enforced(name, ent, store) in (None, "enforced_on" if value == "on" else None)}
     try:                                        # the server's switches say the same, in one update
         switches = {**analysis_docs.fetch_switches(client, store), **follow, SWITCH: value}
         analysis_docs.api("PUT", "/me/analysis-docs/settings", {"switches": switches}, client=client, store=store)

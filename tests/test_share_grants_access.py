@@ -148,3 +148,45 @@ def test_reviewer_invite_does_not_restore_an_interleaved_revoked_edit(access, ta
     reviewer = app.get(f"/v1/shared-designs/{DOC}").json()
     assert reviewer["can_comment"] and reviewer["can_sign_off"]
     assert not reviewer["gate"]["reviewers"][0]["required"]
+
+
+SETTINGS = "/me/analysis-docs/settings"
+SWITCHED_OFF = "the share switch is off for this scope"
+
+
+@pytest.mark.parametrize("lock", [None, pytest.param("enforced_off", marks=pytest.mark.variant(
+    "an org's lock is never undone: the refusal stands, with the Library's own reason"))])
+def test_a_members_first_share_turns_their_own_share_switch_back_on(access, backend, monkeypatch, lock):
+    """A Team member whose plans were kept on this Mac has their own share switch
+    off, and the Library refuses their first share of their own plan (403
+    switch_off on the person's scope) though their team's switch is on."""
+    from brindle.pro import analysis_policy
+
+    pid, library, app = access
+    entitlement = ad.require_entitlement(None)
+    monkeypatch.setattr(ad, "require_entitlement", lambda store: replace(entitlement, role="member"))
+    if lock:
+        analysis_policy.save_cached(entitlement.org_id, {"switches": {"share": lock}, "groups": {}})
+    switches = {"store": "on", "share": "off"}
+
+    def put_settings(form, headers):
+        switches.clear()
+        switches.update(form["switches"])
+        return 200, {"switches": dict(switches)}
+
+    def share(form, headers):
+        if switches["share"] != "on":
+            return 403, {"error": "switch_off", "error_description": SWITCHED_OFF}
+        return library.share(form, headers)
+
+    backend.routes.update({f"GET {SETTINGS}": lambda f, h: (200, {"switches": dict(switches)}),
+                           f"PUT {SETTINGS}": put_settings, f"POST {BASE}/share": share})
+    shared = app.post(f"/v1/plans/{pid}/share", json={"scope": TEAM})
+    if lock:
+        refused = shared.json()["error"]
+        assert shared.status_code == 403 and refused["code"] == "switch_off"
+        assert SWITCHED_OFF in refused["message"]
+        assert switches == {"store": "on", "share": "off"}
+    else:
+        assert shared.status_code == 200, shared.json()
+        assert switches == {"store": "on", "share": "on"} and TEAM in library.scopes
