@@ -2,7 +2,7 @@ import { inTestStore } from "../../../test/harness";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { EditorView } from "@codemirror/view";
 import { afterEach, expect, it, vi } from "vitest";
-import { DaemonError, type DaemonClient, type DocRevisionComparison, type LibraryPerson, type Plan, type VisualDTO } from "../../../api/client";
+import { DaemonError, type AccountInfo, type DaemonClient, type DocRevisionComparison, type LibraryPerson, type Plan, type VisualDTO } from "../../../api/client";
 import { DaemonContext } from "../../../api/context";
 import type { PlanReplyDTO } from "../../../api/schema";
 import { createAppStore } from "../../../store/store";
@@ -86,9 +86,9 @@ it("shows an author's local comment waiting until the shared plan syncs", async 
 /* Who reviews the doc, and sharing it, open over the page from the toolbar's Share. */
 const openShare = async () => fireEvent.click(await screen.findByRole("button", { name: "Share" }));
 
-it("uses the signed-in account for a read-only reviewer's own avatar without a directory entry", async () => {
+it.each([true, false])("shows the appropriate Share surface for a reviewer with can_edit=%s", async (canEdit) => {
   const me = "63a34f9d";
-  const plan = { ...doc(1, "Read this"), me, can_edit: false,
+  const plan = { ...doc(1, "Read this"), me, can_edit: canEdit,
     gate: { state: "waiting" as const, required: 1, signed: 0, waiting_on: [me], reviewers: [{ sub: me, required: true, status: "waiting" as const }] } };
   const client = { sharedDesign: async () => plan, writeSharedDesign: async () => plan, libraryPeople: async () => ({ people: [] }) };
   const store = createAppStore();
@@ -96,6 +96,13 @@ it("uses the signed-in account for a read-only reviewer's own avatar without a d
   store.dispatch({ type: "account", account });
   render(inTestStore(<SharedDesignReader client={client} docId={plan.id} onBack={() => {}} />, store));
   await openShare();
+  if (!canEdit) {
+    expect(screen.getByRole("dialog", { name: "Share" }).dataset.state).toBe("viewer");
+    expect(screen.queryByRole("complementary", { name: "Share" })).toBeNull();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Share" })).toBeNull();
+    return;
+  }
   const row = screen.getByTestId(`share-person-${me}`);
   expect(row.querySelector(".av")?.textContent).toBe("DJ");
   expect(row.dataset.state).toBe("waiting");
@@ -505,6 +512,15 @@ it("design doc reader", async () => {
 const doc = (rev: number, text: string, more: Partial<Plan> = {}): Plan => ({ id: visual.id, session: "boss", title: "Cloud workers", rev, state: "open", markdown: "…", lede: "", queued: 0, created_at: 1, split: [],
   sections: [{ id: "summary", title: "Summary", markdown: text }], decisions: [], threads: [], ...more });
 
+const unsharedClient = (plan: Plan) => ({
+  ...visuals, ...docWrites(() => plan), plan: async () => plan, decidePlan: async () => plan,
+  sharePlan: async () => plan, setPlanReviewers: async () => plan, syncPlan: async () => plan,
+  signOffPlan: async () => plan, overridePlanPolicy: async () => plan, libraryPeople: async () => ({ people: [] }),
+  planPeople: async () => ({ people: [] }), planAccess: async () => ({ shared: false, kept_here: true, scopes: [], people: [] }),
+  invitePlanPerson: async () => plan, setPlanPersonAccess: async () => plan, setPlanPersonSignOff: async () => plan,
+  removePlanPerson: async () => plan, removePlanScope: async () => plan,
+});
+
 it.each([
   doc(1, "Workers run on your machine.", { state: "redirected", verdict: { approved: false, at: 13, rev: 1 } }),
   doc(0, "", { state: "writing", sections: [] }),
@@ -832,7 +848,7 @@ it("keeps the Build label when a build request is held and withdrawn", async () 
   expect(approve.dataset.state).toBe("ready");
 });
 
-it("the author's plan opened in its session offers its Library link by plan id, and none when it isn't in the Library", async () => {
+it("explains why a personal plan can't be shared, then opens Share when it has a Library link", async () => {
   const url = "https://pawdelta.com/api/brindle/v1/share-links/dsl_p";
   let plan = doc(1, "Workers run on your machine.");
   let inLibrary = false;
@@ -848,7 +864,10 @@ it("the author's plan opened in its session offers its Library link by plan id, 
   render(inTestStore(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />, store));
   await screen.findByTestId("plan-build");
   await act(async () => {});
-  expect(screen.queryByRole("button", { name: "Share" })).toBeNull();        // not in the Library: no link
+  await openShare();
+  expect(screen.getByRole("dialog", { name: "Share" }).dataset.state).toBe("personal");
+  fireEvent.mouseDown(screen.getByTestId("plan-doc"));
+  expect(screen.queryByRole("dialog", { name: "Share" })).toBeNull();
 
   // Shared for review in this same reader: the plan now has its Library doc, and the menu its link.
   inLibrary = true;
@@ -857,7 +876,7 @@ it("the author's plan opened in its session offers its Library link by plan id, 
     store.dispatch({ type: "stream", message: { type: "event", id: 1, ts: 1, kind: "visual.plan_changed", root_id: "boss", repo_root: null, agent_id: "boss", workspace_id: null, task_id: null, payload: { visual: plan.id } } });
   });
   await openShare();
-  const panel = screen.getByTestId("plan-share");
+  const panel = screen.getByRole("complementary", { name: "Share" });
   expect(panel.parentElement).toBe(screen.getByTestId("plan-doc").parentElement);
   expect(screen.queryByTestId("plan-review")).toBeNull();
   fireEvent.mouseDown(screen.getByTestId("plan-doc"));
@@ -867,6 +886,62 @@ it("the author's plan opened in its session offers its Library link by plan id, 
   expect((within(screen.getByTestId("share-link")).getByRole("textbox") as HTMLInputElement).value).toBe(url);
   fireEvent.click(screen.getByRole("button", { name: "Close share" }));
   expect(panel.hidden).toBe(true);
+});
+
+it.each([
+  ["signed_out", 402, "signed_out"],
+  ["not_entitled", 402, "signed_out"],
+  ["library_offline", 503, "library_offline"],
+] as const)("keeps Share available when the scopes read fails with %s", async (code, status, reason) => {
+  const plan = doc(1, "Read this");
+  let available = false;
+  const client = {
+    ...unsharedClient(plan),
+    docScopes: async () => {
+      if (!available) throw new DaemonError(code, "Scopes unavailable", status);
+      return { scopes: [{ kind: "group" as const, id: "core", name: "Core", can_share: true }] };
+    },
+    account: async () => ({ signed_in: false }),
+  };
+  render(inTestStore(<DaemonContext.Provider value={client as unknown as DaemonClient}>
+    <PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />
+  </DaemonContext.Provider>, createAppStore()));
+  await openShare();
+  const popover = screen.getByRole("dialog", { name: "Share" });
+  await waitFor(() => expect(popover.dataset.state).toBe(reason));
+  const action = within(popover).getByRole("button");
+  if (reason === "library_offline") {
+    available = true;
+    fireEvent.click(action);
+    expect(await screen.findByRole("complementary", { name: "Share" })).toBeTruthy();
+  }
+});
+
+it("switches from a personal org and opens Share even when the new org has no groups", async () => {
+  const store = createAppStore();
+  const personal = { id: "user", name: "Personal", personal: true, current: true, plan: "pro", role: "owner" };
+  const team = { id: "work", name: "Work", personal: false, current: false, plan: "team", role: "owner" };
+  let account: AccountInfo = { signed_in: true, plan: personal.plan, org_id: personal.id, orgs: [personal, team] };
+  store.dispatch({ type: "account", account });
+  const client = {
+    ...unsharedClient(doc(1, "Read this")),
+    docScopes: async () => ({ scopes: [] }),
+    account: async () => account,
+    switchOrg: async (org: string) => {
+      if (org === team.id) account = { ...account, plan: team.plan, org_id: org,
+        orgs: [{ ...personal, current: false }, { ...team, current: true }] };
+      return { messages: [] };
+    },
+  };
+  render(inTestStore(<DaemonContext.Provider value={client as unknown as DaemonClient}>
+    <PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />
+  </DaemonContext.Provider>, store));
+  await openShare();
+  const popover = screen.getByRole("dialog", { name: "Share" });
+  await waitFor(() => expect(popover.dataset.state).toBe("personal"));
+  fireEvent.click(within(popover).getByRole("button"));
+  expect(await screen.findByRole("complementary", { name: "Share" })).toBeTruthy();
+  expect(store.getState().account?.org_id).toBe(team.id);
 });
 
 it("a doc the Library can't confirm says why in plain words, with Sign in, and Stop sharing goes on to build", async () => {
