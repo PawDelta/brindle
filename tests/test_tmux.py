@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import doctor, tmux
+from brindle import doctor, tmux, updates
 
 
 def test_dead_pane_exits_are_read_as_tmux_prints_them(monkeypatch):
@@ -64,8 +64,41 @@ def test_theme_leaves_the_pane_background_to_the_terminal(tmp_path):
     tmux._tmux("set-option", "-w", "-t", "brindle_theme_bg:", "window-style", "bg=#0d0d0f")
     tmux.apply_theme("brindle_theme_bg")
     for opt in ("window-style", "window-active-style"):
-        out = tmux._tmux("show-options", "-wv", "-t", "brindle_theme_bg:", opt).stdout
-        assert "bg=default" in out and "#0d0d0f" not in out
+        out = tmux._tmux("show-options", "-wv", "-t", "brindle_theme_bg:", opt).stdout.strip()
+        assert out in {"fg=terminal,bg=terminal", "bg=default"}
+
+
+@pytest.mark.parametrize("reject_terminal_style", [False, True])
+def test_theme_uses_client_palette_with_fallback_for_older_tmux(monkeypatch, reject_terminal_style):
+    options = {("@1", "window-style"): "bg=black", ("@1", "window-active-style"): "bg=black"}
+
+    def run_commands(*args, **kwargs):
+        if args[0] == "list-windows":
+            return SimpleNamespace(returncode=0, stdout="@1\n")
+        commands = [[]]
+        for arg in args:
+            if arg == ";":
+                commands.append([])
+            else:
+                commands[-1].append(arg)
+        for command in commands:
+            if command[:3] != ["set-option", "-w", "-t"]:
+                continue
+            _, _, _, target, name, value = command
+            if reject_terminal_style and value == "fg=terminal,bg=terminal":
+                return SimpleNamespace(returncode=1)
+            options[target, name] = value
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(tmux, "_tmux", run_commands)
+    monkeypatch.setattr(updates, "notice", lambda **kwargs: None)
+    tmux.apply_theme("agents")
+
+    styles = {"window-style", "window-active-style"}
+    assert {options["@1", name] for name in styles} == {
+        "bg=default" if reject_terminal_style else "fg=terminal,bg=terminal"
+    }
+    assert ("@1", "pane-border-style") in options
 
 
 def test_daemon_start_rethemes_running_brindle_sessions_only(tmp_path, monkeypatch):
@@ -124,7 +157,7 @@ def test_daemon_start_rethemes_running_brindle_sessions_only(tmp_path, monkeypat
     def style(name):
         return tmux._tmux("show-options", "-wv", "-t", f"{name}:", "window-style").stdout.strip()
 
-    assert style("brindle_retheme") == "bg=default"
+    assert style("brindle_retheme") in {"fg=terminal,bg=terminal", "bg=default"}
     assert style("persons_plain") == old
 
 
