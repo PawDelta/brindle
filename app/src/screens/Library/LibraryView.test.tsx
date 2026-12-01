@@ -113,6 +113,42 @@ it("lists designs with Needs you pinned and the rest by folder, and Board shows 
   expect(all.querySelector('[data-doc="cloud"]')!.getAttribute("data-needs-you")).toBe("review");
 });
 
+it("shows a personally filed team share on the team board for its author and teammate", async () => {
+  const team = { kind: "group", id: "forecasting", name: "Demand Forecasting" };
+  const owner = { kind: "user", id: "u1" };
+  const shared = { id: "forecast", title: "Forecast plan", scope: owner };
+
+  for (const viewer of [owner, { kind: "user", id: "u2" }]) {
+    const isAuthor = viewer.id === owner.id;
+    const own = { id: "private", title: "Private plan", scope: viewer };
+    // The author's Library can represent the share by its local id, while the team listing uses the server id.
+    const listed = isAuthor ? { ...shared, id: "kept-forecast" } : shared;
+    const client: DocsClient = {
+      ...library(),
+      docs: async ({ scope } = {}) => ({
+        docs: scope === "user" ? (isAuthor ? [own, listed] : [own]) : scope === "team:forecasting" ? [shared] : [own, listed],
+      }),
+      docScopes: async () => ({ scopes: [viewer, team] }),
+      doc: async (id) => ({
+        ...(id === own.id ? own : { ...shared, id }), files: [], mentions: [],
+        design: { folder: { scope: id === own.id ? viewer : owner, id: "designs" } },
+        shared_with: id === own.id ? [] : [{ kind: team.kind, id: team.id }],
+      }),
+    };
+    render(<DocsView client={client} />);
+    fireEvent.click(within(screen.getByRole("group", { name: "View" })).getByRole("button", { name: "Board" }));
+    await screen.findByTestId("library-board");
+    const scopes = within(screen.getByRole("group", { name: "Scope" }));
+    const cards = () => [...(screen.queryByTestId("library-board")?.querySelectorAll("[data-doc]") ?? [])].map((card) => card.getAttribute("data-doc"));
+    fireEvent.click(scopes.getByRole("button", { name: "Mine" }));
+    await waitFor(() => expect(cards()).toEqual([own.id]));
+    fireEvent.click(await scopes.findByRole("button", { name: team.name }));
+    await waitFor(() => expect(cards()).toEqual([listed.id]));
+    cleanup();
+    localStorage.clear();
+  }
+});
+
 type LibraryRoute = Extract<Route, { screen: "knowledge" }>;
 /* The sidebar's rail and the designs side by side, as the app has them, over one daemon. */
 function Library({ client }: { client: DocsClient & DaemonClient }) {
