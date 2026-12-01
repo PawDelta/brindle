@@ -227,17 +227,25 @@ class _OrgCommands:
         return 0
 
     def settle_team_seat(self, client: auth.Client, trigger: str,
-                         target: str | None = None, orgs: list[dict] | None = None) -> team_seat.Outcome:
+                         target: str | None = None,
+                         read: tuple[dict, list[dict]] | None = None) -> team_seat.Outcome:
         """Switch to the person's team when that's safe (:mod:`brindle.pro.team_seat`).
-        ``orgs``: :meth:`orgs` when the caller has just read it."""
-        if orgs is None:
+        ``read``: :meth:`read_orgs` when the caller has just made it."""
+        if read is None:
             try:
-                orgs = self.orgs(client.base)
+                read = self.read_orgs(client.base)
             except Exception:  # noqa: BLE001 - fail closed: offline or refused, stay where they are
                 log.debug("couldn't list the orgs to settle the team seat", exc_info=True)
                 return team_seat.Outcome()
-        return team_seat.settle(client, self.store, orgs, trigger=trigger, target=target,
+        seen, orgs = read
+        return team_seat.settle(client, self.store, orgs, seen=seen, trigger=trigger, target=target,
                                 sessions_running=self.sessions_running)
+
+    def read_orgs(self, base: str | None) -> tuple[dict, list[dict]]:
+        """:meth:`orgs`, with the sign-in it was read for (taken first): what
+        :func:`team_seat.settle` checks the list still belongs to."""
+        seen = team_seat.snapshot(self.store)
+        return seen, self.orgs(base)
 
     def _say_switched(self, ent: license.Entitlement) -> None:
         self._say(f"Now working under your team {ent.org_id} as {ent.role or 'member'} (plan {ent.plan}); "

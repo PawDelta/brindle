@@ -46,7 +46,7 @@ def seat(backend, monkeypatch):
         return 200, {"org_id": TEAM, "role": "member"}
 
     backend.routes["POST /invites/accept"] = guarded(accept)
-    login(backend, claims(plan="free"))
+    login(backend, claims(plan="free"), signin="a")
 
     def approved(client, store, **kw):     # a sign-in always lands on the personal org
         login(backend, claims(plan=backend.plan))
@@ -119,6 +119,24 @@ def test_joined_team_seat_refresh_offers_a_team_it_already_knew_until_left_and_r
     seat.orgs.append(org(TEAM))                      # ... and joined it again: new again
     app_account()
     assert working_org(seat) == TEAM
+
+
+def test_joined_team_seat_a_sign_in_replaced_after_the_org_list_is_left_alone(seat):
+    """Another account signs in after A's org list was read: A's list is neither acted on nor kept for B."""
+    from brindle.pro._files import private_dir
+
+    listed = seat.routes["GET /orgs"]
+
+    def then_b_signs_in(form, headers):
+        answer = listed(form, headers)
+        seat.routes["GET /orgs"] = listed
+        login(seat, claims(plan="free", sub="user_2"), signin="b")
+        return answer
+
+    seat.routes["GET /orgs"] = then_b_signs_in
+    run(seat, "org", "join", "invite-code")
+    assert working_org(seat) is None
+    assert "user_2" not in team_seat._read(private_dir() / team_seat.FILE)
 
 
 def test_joined_team_seat_explicit_choice_made_while_deciding_wins(seat, monkeypatch):

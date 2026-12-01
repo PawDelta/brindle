@@ -1097,14 +1097,14 @@ def _account_details(ent: license.Entitlement, generation: int | None,
         log.debug("brindle: daemon couldn't read the account's identity", exc_info=True)
     try:
         # For the app's org picker; the plan still shows when the org list can't be had.
-        orgs = account.orgs(None)
+        seen, orgs = account.read_orgs(None)
     except Exception:  # noqa: BLE001 - offline, or the backend refused
         log.debug("brindle: daemon couldn't list the account's orgs", exc_info=True)
-        orgs = []
+        seen, orgs = {}, []
     offer: tuple[str, ...] = ()
     if orgs:
         # A team that appeared since the last look: switch to it when that's safe, else offer it.
-        seat = account.settle_team_seat(account._client(None), "refresh", orgs=orgs)
+        seat = account.settle_team_seat(account._client(None), "refresh", read=(seen, orgs))
         offer = seat.offer
         if seat.switched is not None:
             # The switch's own entitlement is the answer: the list read before it, now current there.

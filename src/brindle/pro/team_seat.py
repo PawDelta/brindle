@@ -145,9 +145,9 @@ def signed_in_sub(store) -> str:
     return _sub_of(store.load() or {})
 
 
-def _paid_personal(store, personal: dict) -> bool:
+def _paid_personal(seen: dict, personal: dict) -> bool:
     """While on the personal org, the stored entitlement is the personal org's."""
-    return license.paid((store.load() or {}).get("entitlement")) or \
+    return license.paid(seen.get("entitlement")) or \
         personal.get("plan", "") not in ("", "free")
 
 
@@ -165,16 +165,31 @@ def sessions_running() -> bool:
     return any(agents.is_alive(a, panes) for a in chats)
 
 
-def settle(client: auth.Client, store, orgs: list[dict], *, trigger: str,
+def _same_signin(cur: dict, seen: dict, sub: str) -> bool:
+    """Still the sign-in, account and org ``seen`` held."""
+    return cur.get("signin") == seen.get("signin") and cur.get("org_id") == seen.get("org_id") \
+        and _sub_of(cur) == sub
+
+
+def snapshot(store) -> dict:
+    """The stored credentials, read before the org list that :func:`settle` is given."""
+    return store.load() or {}
+
+
+def settle(client: auth.Client, store, orgs: list[dict], *, seen: dict, trigger: str,
            sessions_running: Callable[[], bool] = sessions_running,
            target: str | None = None) -> Outcome:
     """Switch to the person's team if that's safe, else say what to offer.
-    ``orgs``: :meth:`ProAccount.orgs`. ``trigger``: ``login``, ``join``,
-    ``refresh`` (switches only for a team that is new since the last look) or
-    ``link`` (``target``: the team a link named; nothing else is switched to)."""
+    ``orgs``: :meth:`ProAccount.orgs`, read after ``seen`` (:func:`snapshot`):
+    the list is only used, kept or acted on while the store still holds that
+    sign-in and org. ``trigger``: ``login``, ``join``, ``refresh`` (switches
+    only for a team that is new since the last look) or ``link`` (``target``:
+    the team a link named; nothing else is switched to)."""
     try:
-        seen = store.load() or {}
         sub = _sub_of(seen)
+        if not _same_signin(store.load() or {}, seen, sub):
+            return Outcome()      # another sign-in or an org switch since the list was read
+
         current = next((o for o in orgs if o.get("current")), None)
         teams = [o["id"] for o in orgs if not o.get("personal") and o.get("id")]
         new = _note_teams(sub, teams)
@@ -199,11 +214,10 @@ def settle(client: auth.Client, store, orgs: list[dict], *, trigger: str,
     def unchanged(cur: dict) -> bool:
         """Under the refresh lock, just before switching: still the sign-in and the org this
         decided for, and no explicit personal choice since (``org use`` writes it first)."""
-        return cur.get("signin") == seen.get("signin") and cur.get("org_id") == seen.get("org_id") \
-            and _sub_of(cur) == sub and not chose_personal(sub)
+        return _same_signin(cur, seen, sub) and not chose_personal(sub)
 
     try:
-        if len(teams) != 1 or _paid_personal(store, current) or sessions_running():
+        if len(teams) != 1 or _paid_personal(seen, current) or sessions_running():
             return offer
         return Outcome(switched=auth.switch_org(client, store, teams[0], expect=unchanged))
     except Exception:  # noqa: BLE001 - fail closed: the switch didn't happen, offer it instead

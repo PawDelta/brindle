@@ -586,11 +586,22 @@ export function AccountPanel({ client, openUrl, onNavigate, orgLink }: AccountPa
 
   /* A brindle://org link (lib/deeplink.ts), answered once per link, once signed in: the engine
      switches when that's safe, else its team is offered; an org this account isn't in changes nothing. */
-  /* Its answer belongs to the account it was asked for and lasts until the person acts: another
-     route, an org switch, a sign-out or sign-in drops it, and an answer still on its way then too. */
-  const [linked, setLinked] = useState<{ org: string; subject?: string; result?: OrgLinkDTO; error?: string } | null>(null);
+  /* Its answer belongs to the link and to the account state it was asked in (signed in, who, which
+     org), and lasts until that changes: another link or route, an org switch or sign-out here, or
+     one the engine reports on a reload (the CLI's) drops it, and an answer still on its way then too.
+     A switch the answer itself made is the one change it expects. */
+  type Linked = { org: string; ask: number; key: string; result?: OrgLinkDTO; error?: string };
+  const [linked, setLinkedState] = useState<Linked | null>(null);
+  const linkedRef = useRef<Linked | null>(null);
+  const setLinked = useCallback((v: Linked | null) => {
+    linkedRef.current = v;
+    setLinkedState(v);
+  }, []);
   const signedIn = account?.signed_in === true;
-  const subject = signedIn ? account?.subject : undefined;
+  const keyOf = (signed: boolean, subject: string | undefined, org: string | undefined) => `${signed}|${subject ?? ""}|${org ?? ""}`;
+  const accountKey = account ? keyOf(account.signed_in, account.subject, account.org_id) : null;
+  const keyRef = useRef(accountKey);
+  keyRef.current = accountKey;
   const linkOrg = orgLink?.org;
   const linkAsk = orgLink?.ask;
   const handled = useRef<number | null>(null);
@@ -598,30 +609,41 @@ export function AccountPanel({ client, openUrl, onNavigate, orgLink }: AccountPa
   const dropLink = useCallback(() => {
     epoch.current += 1;
     setLinked(null);
-  }, []);
+  }, [setLinked]);
   useEffect(() => {
     if (!linkOrg) dropLink(); // the route no longer names an org
   }, [linkOrg, dropLink]);
+  const lastKey = useRef<string | null>(null);
+  useEffect(() => {
+    const was = lastKey.current;
+    lastKey.current = accountKey;
+    if (was !== null && accountKey !== was && linkedRef.current?.key !== accountKey) dropLink();
+  }, [accountKey, dropLink]);
   useEffect(() => {
     if (!linkOrg || linkAsk == null || !signedIn || handled.current === linkAsk) return;
     handled.current = linkAsk;
+    dropLink(); // an earlier link's answer goes now, not when this one's arrives
     const asked = epoch.current;
+    const askedKey = keyRef.current;
+    const still = () => epoch.current === asked && handled.current === linkAsk && keyRef.current === askedKey;
     client.orgLink(linkOrg).then(
       (result) => {
-        if (epoch.current !== asked || handled.current !== linkAsk) return; // dropped, or a newer link
-        setLinked({ org: linkOrg, subject, result });
+        if (!still()) return; // dropped, a newer link, or the account changed meanwhile
+        const subject = account?.subject;
+        setLinked({ org: linkOrg, ask: linkAsk, key: result.switched ? keyOf(true, subject, linkOrg) : askedKey ?? "", result });
         if (result.switched) void load();
       },
       (e: unknown) => {
-        if (epoch.current === asked && handled.current === linkAsk) setLinked({ org: linkOrg, subject, error: message(e) });
+        if (still()) setLinked({ org: linkOrg, ask: linkAsk, key: askedKey ?? "", error: message(e) });
       },
     );
-  }, [client, linkOrg, linkAsk, signedIn, subject, load]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client, linkOrg, linkAsk, signedIn, load, dropLink, setLinked]);
   const changed = () => {
     dropLink();
     void load();
   };
-  const shown = linked && signedIn && linked.subject === subject ? linked : null;
+  const shown = linked && linked.ask === linkAsk && linked.key === accountKey ? linked : null;
   const linkState = !shown ? null : shown.error ? "error" : !shown.result?.member ? "not-member" : shown.result.switched ? "switched" : shown.result.current ? "current" : "offered";
 
   const plan = planOf(account?.plan);

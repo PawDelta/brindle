@@ -2513,11 +2513,11 @@ def account_org_link(db: DB, params: dict, body: Body) -> Any:
     if not auth.ORG_ID_RE.match(org):
         raise ServiceError("invalid", "org isn't an org id")
     account = _pro_account()
-    orgs = account.orgs(None)
+    seen, orgs = account.read_orgs(None)
     mine = next((o for o in orgs if o["id"] == org), None)
     if mine is None:
         return OrgLinkDTO(member=False).to_json()
-    seat = account.settle_team_seat(account._client(None), "link", target=org, orgs=orgs)
+    seat = account.settle_team_seat(account._client(None), "link", target=org, read=(seen, orgs))
     return OrgLinkDTO(member=True, current=mine["current"] or seat.switched is not None,
                       switched=seat.switched is not None, offer=list(seat.offer)).to_json()
 
