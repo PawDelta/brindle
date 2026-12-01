@@ -137,15 +137,22 @@ def test_a_repo_question_is_asked_once_however_many_sessions_are_at_work(db, rep
         daemon()
         at_work()
     main_moves("new.txt")                       # once
-    names = {sh("git rev-parse main", repo): "main", sh("git rev-parse origin/main", repo): "origin/main"}
+    target = sh("git rev-parse origin/main", repo)
+    names = {sh("git rev-parse main", repo): "main", target: "origin/main"}
+    heads = [git.head(sessions[branch].path) for branch in ("one", "two")]
     started, real = [], subprocess.Popen.__init__
     monkeypatch.setattr(subprocess.Popen, "__init__", lambda self, args, *a, **k: (
         started.append((args, str(k.get("cwd")))), real(self, args, *a, **k))[1])
     daemon()
     asked = Counter(q for argv, _cwd in started if (q := _repo_question(argv, names)))
     assert asked == {"merge-base main origin/main": 1}      # which is ahead: git's to say, once
-    # What a merge commit adds doesn't change with main: known since the first sweep that asked.
-    assert [argv for argv, _cwd in started if argv[-1].endswith("^{tree}") or "merge-tree" in argv] == []
+    # Readiness compares each active session with the new target once.
+    patches = Counter(argv[-2] for argv, _cwd in started if argv[1:3] == ["diff", "--quiet"]
+                      and argv[-2].startswith(f"{target}..."))
+    assert patches == {f"{target}...{head}": 1 for head in heads}
+    # What the sync merge itself adds still stands. Only comparisons with the new target may read trees.
+    assert all(target in argv or f"{target}^{{tree}}" in argv for argv, _cwd in started
+               if argv[-1].endswith("^{tree}") or "merge-tree" in argv)
     at_work()
     started.clear()
     daemon()
