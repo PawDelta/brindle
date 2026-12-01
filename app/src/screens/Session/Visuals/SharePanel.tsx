@@ -65,11 +65,11 @@ const list = (names: string[]) => names.length < 2 ? names.join("") : `${names.s
    refused (failed), with why, or one not confirmed (its `receipt` not sent back): the person's to send or discard. */
 type Person = { sub: string; name: string; access: ShareAccessLevel | null; signOff: "required" | "optional" | null;
   sent?: ShareQueued["state"] | "unconfirmed"; op?: ShareQueued["op"]; why?: string | null; receipt?: string | null; rev?: number };
-type Work = { key: string; label: string; run(): Promise<Plan> };
+type Work = { key: string; label: string; run(target: SharePeopleTarget): Promise<Plan> };
 /* A write out now, or one the Library refused, kept so Try again sends the same one. */
 type Busy = Record<string, { state: "saving" | "failed"; refused?: Work; why?: string; net?: LibraryNetwork | null }>;
 
-export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onClose, children, signOff, teams = [], owned = false, previewRules, onStopAll }: {
+export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onClose, children, signOff, teams = [], owned = false, previewRules, onStopAll, isCurrent }: {
   plan: Plan; target?: SharePeopleTarget; nameOf(sub: string): string; writes: Writes;
   onBusy(busy: boolean): void; visible: boolean; onClose(): void; children?: ReactNode;
   signOff?: { sub: string; disabled: boolean; run(): void };
@@ -81,6 +81,8 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
   previewRules?: () => Promise<PolicyPreviewRow[]>;
   /* Stop sharing for everyone landed: it turned the share link off too, so its section reads it again. */
   onStopAll?(): void;
+  /* Queued writes and write replies belong to the account that opened this panel. */
+  isCurrent?(): boolean;
 }) {
   const shared = !!plan.gate;
   const [access, setAccess] = useState<ShareAccess | null>(null);
@@ -116,17 +118,16 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
   const mounted = useRef(true);
   const accessGeneration = useRef(0);
   const wasShared = useRef(shared);
-  const latest = useRef({ target, writes, onBusy, onStopAll });
-  latest.current = { target, writes, onBusy, onStopAll };
+  const latest = useRef({ target, writes, onBusy, onStopAll, isCurrent });
+  latest.current = { target, writes, onBusy, onStopAll, isCurrent };
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; accessGeneration.current++; invitesGeneration.current++; }; }, []);
   // The daemon sends a change only once the receipt its answer carried comes back: the panel sends it
   // for each answer it gets, and for an unconfirmed one when the person chooses Send. A receipt that
   // couldn't be sent leaves the change unconfirmed, with Send to try again.
   const [confirming, setConfirming] = useState<Record<string, true>>({});
-  const confirm = (receipt: string) => {
-    const ack = latest.current.target?.ack;
+  const confirm = (receipt: string, ack = latest.current.target?.ack) => {
     if (!ack) return;
-    setConfirming((old) => ({ ...old, [receipt]: true }));
+    if (mounted.current) setConfirming((old) => ({ ...old, [receipt]: true }));
     const settled = (ok: boolean) => {
       if (!mounted.current) return;
       setConfirming((old) => { const next = { ...old }; delete next[receipt]; return next; });
@@ -252,7 +253,8 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
   const run = (work: Work) => {
     const current = latest.current;
     // A second change to the same person or scope while one is out would race it: it waits its turn.
-    if (!current.target || flight.current.has(work.key)) return;
+    const target = current.target;
+    if (!target || flight.current.has(work.key)) return;
     if (out.current === 0) {
       if (!current.writes.begin()) return;
       current.onBusy(true);
@@ -263,9 +265,10 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
     setMenu(null);
     queue.current = queue.current.then(async () => {
       try {
-        answered.current = await work.run();
+        if (current.isCurrent?.() === false) return;
+        answered.current = await work.run(target);
         if (mounted.current) setBusy((old) => { const next = { ...old }; delete next[work.key]; return next; });
-        if (work.key === "all") latest.current.onStopAll?.();
+        if (work.key === "all" && current.isCurrent?.() !== false) current.onStopAll?.();
       } catch (e) {
         const why = e instanceof Error ? e.message : "";
         if (mounted.current) setBusy((old) => ({ ...old, [work.key]: { state: "failed", refused: work, why, net: libraryNetwork(e) } }));
@@ -274,9 +277,10 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
         out.current--;
         if (out.current === 0) {
           // The last answer the Library gave, whichever write it came from.
-          current.writes.end(answered.current);
+          current.writes.end(current.isCurrent?.() === false ? null : answered.current);
           answered.current = null;
-          if (mounted.current) { current.onBusy(false); setReload((n) => n + 1); }
+          current.onBusy(false);
+          if (mounted.current) setReload((n) => n + 1);
         }
       }
     });
@@ -284,17 +288,18 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
   // A person's write answers with the change the daemon now sends for them, or none: shown at once,
   // whatever a read already out says (it is dropped).
   const personWork = (sub: string, label: string, call: (t: SharePeopleTarget) => Promise<Answer>): Work =>
-    ({ key: `person:${sub}`, label, run: async () => {
-      const got = await call(latest.current.target!);
+    ({ key: `person:${sub}`, label, run: async (target) => {
+      const got = await call(target);
       if (mounted.current) {
         invitesGeneration.current++;
         setQueued((old) => { const next = { ...old }; if (got.invite) next[sub] = got.invite; else delete next[sub]; return next; });
-        if (got.invite?.receipt) confirm(got.invite.receipt);      // this answer arrived: its change may go
       }
+      // Receiving the answer permits delivery even if the sharing surface changed.
+      if (got.invite?.receipt && target.ack) confirm(got.invite.receipt, target.ack);
       return got;
     } });
   const scopeWork = (s: Scope, label: string, call: (t: SharePeopleTarget) => Promise<Plan>): Work =>
-    ({ key: `scope:${scopeKey(s)}`, label, run: () => call(latest.current.target!) });
+    ({ key: `scope:${scopeKey(s)}`, label, run: call });
 
   const open = (p: LibraryPerson) => {
     if (!accessReady) return;
@@ -476,7 +481,7 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
         {buildNote && <p className="hint">{buildNote}</p>}
         {listed && target?.stopAll && (people.length > 0 || scopes.length > 0) && (stopping
           ? <div className="msg" data-testid="share-stop-confirm"><span className="grow">Stop sharing with everyone? Only you will be able to open it.</span>
-            <button className="sp-btn s" onClick={() => { setStopping(false); run({ key: "all", label: "Couldn't stop sharing", run: () => latest.current.target!.stopAll!() }); }}>Stop sharing</button>
+            <button className="sp-btn s" onClick={() => { setStopping(false); run({ key: "all", label: "Couldn't stop sharing", run: (target) => target.stopAll!() }); }}>Stop sharing</button>
             <button className="sp-btn q end" onClick={() => setStopping(false)}>Cancel</button></div>
           : <div className="line">{status("all", "Couldn't stop sharing") ?? <button className="sp-btn q stop" data-testid="share-stop-all" onClick={() => setStopping(true)}>Stop sharing</button>}</div>)}
       </>}

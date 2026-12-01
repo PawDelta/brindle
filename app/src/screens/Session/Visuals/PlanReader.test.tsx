@@ -2,7 +2,7 @@ import { inTestStore } from "../../../test/harness";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { EditorView } from "@codemirror/view";
 import { afterEach, expect, it, vi } from "vitest";
-import { DaemonError, type AccountInfo, type DaemonClient, type DocRevisionComparison, type LibraryPerson, type Plan, type VisualDTO } from "../../../api/client";
+import { DaemonError, type AccountInfo, type DaemonClient, type DesignShareLink, type DocRevisionComparison, type DocScope, type LibraryPerson, type Plan, type ShareQueued, type VisualDTO } from "../../../api/client";
 import { DaemonContext } from "../../../api/context";
 import type { PlanReplyDTO } from "../../../api/schema";
 import { createAppStore } from "../../../store/store";
@@ -942,6 +942,71 @@ it("switches from a personal org and opens Share even when the new org has no gr
   fireEvent.click(within(popover).getByRole("button"));
   expect(await screen.findByRole("complementary", { name: "Share" })).toBeTruthy();
   expect(store.getState().account?.org_id).toBe(team.id);
+});
+
+it("drops the previous org's link and an in-flight copy when the next org's link read fails", async () => {
+  const store = createAppStore();
+  const account = { signed_in: true, subject: "me", org_id: "one" };
+  store.dispatch({ type: "account", account });
+  const plan = doc(1, "Read this");
+  const link: DesignShareLink = { available: true, link: { url: "https://example.test/one", created_at: 1, access: "anyone" } };
+  let failRead!: (error: unknown) => void;
+  let finishCopy!: (result: DesignShareLink) => void;
+  const nextRead = new Promise<DesignShareLink>((_, reject) => { failRead = reject; });
+  const copy = new Promise<DesignShareLink>((resolve) => { finishCopy = resolve; });
+  const copied = vi.fn(async () => {});
+  Object.assign(navigator, { clipboard: { writeText: copied } });
+  const client = {
+    ...visuals, ...docWrites(() => plan), plan: async () => plan, decidePlan: async () => plan,
+    planShareLink: async () => store.getState().account?.org_id === "one" ? link : nextRead,
+    copyPlanShareLink: () => copy, revokePlanShareLink: async () => ({ available: true, link: null }),
+  };
+  render(inTestStore(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />, store));
+  await openShare();
+  const linkPanel = await screen.findByTestId("share-link");
+  fireEvent.click(within(linkPanel).getByRole("button", { name: "Copy link" }));
+  expect(linkPanel.dataset.state).toBe("saving");
+  await act(async () => store.dispatch({ type: "account", account: { ...account, org_id: "two" } }));
+  expect(screen.queryByTestId("share-link")).toBeNull();
+  await act(async () => finishCopy(link));
+  expect(copied).not.toHaveBeenCalled();
+  await act(async () => failRead(new DaemonError("library_offline", "Library unavailable", 503)));
+  expect(screen.getByRole("dialog", { name: "Share" }).dataset.state).toBe("library_offline");
+  expect(screen.queryByRole("complementary", { name: "Share" })).toBeNull();
+});
+
+it("keeps an invite through an account refresh and settles it if the Share surface changes", async () => {
+  const store = createAppStore();
+  const account = { signed_in: true, subject: "me", org_id: "work", plan: "team" };
+  store.dispatch({ type: "account", account });
+  const plan = doc(1, "Read this");
+  let failScopes!: (error: unknown) => void;
+  let finishInvite!: (result: Plan & { invite: ShareQueued }) => void;
+  const scopesRead = new Promise<{ scopes: DocScope[] }>((_, reject) => { failScopes = reject; });
+  const invite = new Promise<Plan & { invite: ShareQueued }>((resolve) => { finishInvite = resolve; });
+  const receipts: string[] = [];
+  const client = {
+    ...unsharedClient(plan),
+    libraryPeople: async () => ({ people: [{ sub: "sam", email: "sam@example.test" }] }),
+    docScopes: async () => store.getState().account === account ? { scopes: [] } : scopesRead,
+    invitePlanPerson: () => invite,
+    ackPlanInvites: async (_id: string, ids: string[]) => { receipts.push(...ids); return { acknowledged: ids.length }; },
+  };
+  render(inTestStore(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />, store));
+  await openShare();
+  fireEvent.focus(await screen.findByTestId("share-search"));
+  fireEvent.click(await within(await screen.findByTestId("share-result-sam")).findByRole("button"));
+  await act(async () => fireEvent.click(screen.getByTestId("share-add-confirm")));
+  expect(screen.getByTestId("share-person-sam").dataset.state).toBe("saving");
+  await act(async () => store.dispatch({ type: "account", account: { ...account, name: "Updated" } }));
+  expect(screen.getByRole("complementary", { name: "Share" })).toBeTruthy();
+  expect(screen.getByTestId("share-person-sam").dataset.state).toBe("saving");
+  await act(async () => failScopes(new DaemonError("library_offline", "Library unavailable", 503)));
+  expect(screen.getByRole("dialog", { name: "Share" }).dataset.state).toBe("library_offline");
+  await act(async () => finishInvite({ ...plan, invite: { sub: "sam", name: null, access: "comment", sign_off: null,
+    op: "invite", state: "sharing", error: null, receipt: "invite-receipt", rev: plan.rev } }));
+  expect(receipts).toEqual(["invite-receipt"]);
+  expect(screen.getByTestId("plan-build")).toHaveProperty("disabled", false);
 });
 
 it("a doc the Library can't confirm says why in plain words, with Sign in, and Stop sharing goes on to build", async () => {

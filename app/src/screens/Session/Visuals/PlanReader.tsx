@@ -476,7 +476,7 @@ export function DesignDoc({ source, author, teammate: receivedTeammate, plan: re
   );
 }
 
-function DesignDocBody({ source, author, teammate: receivedTeammate, plan: receivedPlan, mode: chosenMode, writes, liveClient, chrome, top, history, workItems, workItem: receivedWorkItem, work, shareLink }: {
+function DesignDocBody({ source, author, teammate: receivedTeammate, plan: receivedPlan, mode: chosenMode, writes, liveClient, chrome, top, history, workItems, workItem: receivedWorkItem, work, shareLink: linkTarget }: {
   work?: Work;
   shareLink?: ShareLinkTarget;
   source: DocSource;
@@ -523,6 +523,13 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const [refreshes, setRefreshes] = useState(0);
   const [raw, setRaw] = useState(false);
   const account = useAccount();
+  const accountKey = JSON.stringify([account?.signed_in, account?.subject ?? account?.email,
+    account?.org_id ?? account?.orgs?.find((o) => o.current)?.id]);
+  const shareIdentity = useMemo(() => ({ accountKey, source }), [accountKey, source]);
+  const currentShareIdentity = useRef(shareIdentity);
+  useLayoutEffect(() => { currentShareIdentity.current = shareIdentity; }, [shareIdentity]);
+  const shareIsCurrent = useCallback(() => currentShareIdentity.current === shareIdentity, [shareIdentity]);
+  const shareLink = linkTarget && { ...linkTarget, key: JSON.stringify([linkTarget.key, accountKey]) };
   const [sharingOpen, setSharingOpen] = useState(false);
   const closeShare = useCallback(() => setSharingOpen(false), []);
   const [scopeReads, setScopeReads] = useState(0);
@@ -532,7 +539,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const [unshared, setUnshared] = useState(0);
   // Stop sharing and build stopped sharing but built nothing: the personal doc reads differently.
   const [personalDiffers, setPersonalDiffers] = useState(false);
-  const link = useShareLink(shareLink, `${sharingOpen}:${!!receivedPlan.gate}:${unshared}:${account?.org_id ?? ""}:${account?.subject ?? ""}:${account?.signed_in}:${scopeReads}`);
+  const link = useShareLink(shareLink, `${sharingOpen}:${!!receivedPlan.gate}:${unshared}:${scopeReads}`);
   const [briefOpen, setBriefOpen] = useState(false);
   const [stripHost, setStripHost] = useState<HTMLDivElement | null>(null);
   const [historyRev, setHistoryRev] = useState<number | null>(null);
@@ -624,7 +631,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     if (store && store.getState().account === before && next?.signed_in) store.dispatch({ type: "account", account: next });
     else readScopes();
   }, [daemon, readScopes, store]);
-  const scopeRequest = useMemo(() => ({ sharing, account, scopeReads }), [sharing, account, scopeReads]);
+  const scopeIdentity = useMemo(() => ({ accountKey, sharing }), [accountKey, sharing]);
+  const scopeRequest = useMemo(() => ({ identity: scopeIdentity, account, scopeReads }), [scopeIdentity, account, scopeReads]);
   const [scopeResult, setScopeResult] = useState<{
     request: typeof scopeRequest;
     scopes?: DocScope[];
@@ -650,7 +658,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     });
     return () => { current = false; };
   }, [account, daemon, scopeRequest, sharing]);
-  const scopeRead = scopeResult?.request === scopeRequest ? scopeResult : null;
+  // Keep the last answer while refreshing the same org so the panel can finish its writes.
+  const scopeRead = scopeResult?.request.identity === scopeIdentity ? scopeResult : null;
   const scopes = scopeRead?.scopes ?? [];
   const gate = plan.gate ?? null;
   const shared = !!gate;
@@ -1313,7 +1322,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     : scopeRead?.failure?.signedOut || (!sharing && account?.signed_in === false) ? "signed_out"
     : libraryNetwork(scopeError) || link.blocked?.network ? "library_offline"
     : link.blocked ? null
-    : sharing && !scopeRead ? "checking"
+    : (sharing && !scopeRead) || (link.pending && !link.state) ? "checking"
     : scopeRead?.failure && !(scopeError instanceof DaemonError && scopeError.code === "not_entitled") ? "unavailable"
     : "personal";
   const shareReasons = {
@@ -1338,7 +1347,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     </button>}
     {shareReason === "signed_out" && daemon && store && <div className="justify-self-end"><LibrarySignIn onSignedIn={refreshAccount} /></div>}
     {(shareReason === "library_offline" || shareReason === "unavailable") &&
-      <button type="button" className={`${button} justify-self-end text-xs`} disabled={!!link.blocked?.reading || (!!sharing && !scopeRead)}
+      <button type="button" className={`${button} justify-self-end text-xs`} disabled={!!link.blocked?.reading || (!!sharing && scopeRead?.request !== scopeRequest)}
         onClick={readScopes}>Try again</button>}
     {shareReason === "personal" && (orgChoices.length > 0 && daemon?.switchOrg
       ? <SwitchSharingOrg orgs={orgChoices} client={daemon} onSwitched={refreshAccount} />
@@ -1346,7 +1355,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   </Popover>;
   const sharePanelOpen = sharingOpen && !shareReason;
   const ownReviewer = signers.find((r) => r.you && r.status !== "signed_off");
-  const sharePanel = !shareReason && <SharePanel plan={plan} target={sharePeople}
+  const sharePanel = !shareReason && <SharePanel key={accountKey} plan={plan} target={sharePeople} isCurrent={shareIsCurrent}
     signOff={sharing && ownReviewer && plan.state !== "approved" ? { sub: ownReviewer.sub!, disabled: busy || reviewBlocked,
       run: () => void reviewWrite(() => sharing.signOffPlan(plan.id, plan.rev, reviewVersion)) } : undefined}
     nameOf={nameOf} writes={writes} onBusy={setBusy} visible={sharePanelOpen} onClose={closeShare}
