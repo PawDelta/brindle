@@ -705,7 +705,17 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
         </div>
       )}
       {listing.state === "loading" && <p className="px-8 text-sm text-ink-3">Loading…</p>}
-      {listing.state === "loaded" && docs.length === 0 && sourceHits.length === 0 && !search.searching && !q && <div data-testid="library-empty" className={`${card} mx-8 flex flex-col gap-s1 py-s3`}><h2 className={h2}>No plans saved yet</h2><p className="text-sm text-ink-2">Plans you approve or share are saved here, with the record of what was agreed and why.</p><ol className="list-decimal pl-s2 text-sm text-ink-2"><li>Ask for a plan in a session.</li><li>Review it and approve the plan.</li><li>Find it here when you need it again.</li></ol></div>}
+      {listing.state === "loaded" && docs.length === 0 && sourceHits.length === 0 && !search.searching && !q && (
+        <div data-testid="library-empty" className={`${card} mx-8 flex flex-col gap-s1 py-s3`}>
+          <h2 className={h2}>No plans saved yet</h2>
+          <p className="text-sm text-ink-2">Plans you approve or share are saved here, with the record of what was agreed and why.</p>
+          <ol className="list-decimal pl-s2 text-sm text-ink-2">
+            <li>Ask for a plan in a session.</li>
+            <li>Open it and press Share to get comments and approvals.</li>
+            <li>Press Build when it's ready.</li>
+          </ol>
+        </div>
+      )}
       {listing.state === "loaded" && (docs.length > 0 || q) && shown.length === 0 && sourceHits.length === 0 && !search.searching && <p className="px-8 text-sm text-ink-2">No plan matches.</p>}
       {layout === "list" && (
         <LibraryList
