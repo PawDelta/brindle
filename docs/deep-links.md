@@ -54,10 +54,11 @@ the document.
 
 ## What the app does with one
 
-1. The shell (`app/src-tauri/src/deep_links.rs`) receives the link: macOS
-   hands it to the running app; on Windows and Linux a second launch passes it
-   to the running one and exits. The shell keeps `brindle://` links only, in a
-   short queue, and tells the page some are waiting. It acts on none of them.
+1. The shell (`app/src-tauri/src/deep_links.rs`) receives the original link
+   text from a macOS Apple event or a Windows or Linux launch argument. On
+   Windows and Linux a second launch forwards the argument to the running
+   app and exits. The shell checks document links before URL normalization
+   can remove path segments and queues the result for the page.
 2. The page (`app/src/lib/deeplink.ts`) takes them and checks each one against
    the format above. A link that doesn't match opens a calm "Couldn't open this
    link" page and does nothing else: nothing in it is run, fetched or followed.
