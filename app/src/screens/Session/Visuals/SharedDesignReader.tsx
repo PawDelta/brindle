@@ -15,6 +15,7 @@ import type { LiveClient } from "./DocEditor";
 import { BackButton, useEscBack } from "./chrome";
 import { sharedSource } from "./docSource";
 import { ReaderBar } from "./DocBar";
+import { PlanLoading } from "./PlanLoading";
 import { DesignDoc, MODES, useDoc, type Mode, type Teammate } from "./PlanReader";
 import type { Work } from "./WorkPanel";
 import { displayName } from "./PlanCards";
@@ -142,7 +143,7 @@ export function SharedDesignReader({ client, docId, title, repo, onBack, onOpenA
           shareLink={shown.can_edit ? designLinkTarget(client, docId, repo) : undefined}
           liveClient={client.visualLive ? client as LiveClient : undefined}
           chrome={{ lead, title: heading, actions: <AccessRequest key={docId} client={client} doc={doc} repo={repo} />, modes: (client.visualLive ? MODES : COLUMN_MODES).map((m) => m.id === "viewing" && !shown.can_comment ? { ...m, hint: "Read this plan" } : m), allowed, onMode: setMode }} /></PlanDeliveryProvider>
-      ) : (
+      ) : error ? (
         <>
           <ReaderBar lead={lead} title={heading} />
           {error && failure?.source === source && failure.error.refusedChanges?.map(item =>
@@ -153,14 +154,14 @@ export function SharedDesignReader({ client, docId, title, repo, onBack, onOpenA
             <p key={item.client_id} data-state="unconfirmed" className="px-s3 text-sm text-ink-2">
               <strong>Delivery unconfirmed</strong> · {changeNames[item.tail]} · Revision {item.rev}. Delivery will be checked when access returns.
             </p>)}
-          {error ? (
-            <div className="mx-s3 max-w-[780px] pt-8">
-              <p className="pb-s3 text-sm text-ink-3" role="alert">{error}</p>
-              <OrgSwitchPrompt key={docId} client={client} surface="plan" refresh={refresh}
-                onOpenAccount={onOpenAccount} onSwitched={() => setOrgVersion(version => version + 1)} />
-            </div>
-          ) : <p className="p-s3 text-sm text-ink-3">Loading…</p>}
+          <div className="mx-s3 max-w-[780px] pt-8">
+            <p className="pb-s3 text-sm text-ink-3" role="alert">{error}</p>
+            <OrgSwitchPrompt key={docId} client={client} surface="plan" refresh={refresh}
+              onOpenAccount={onOpenAccount} onSwitched={() => setOrgVersion(version => version + 1)} />
+          </div>
         </>
+      ) : (
+        <PlanLoading lead={lead} title={heading} />
       )}
     </div>
   );

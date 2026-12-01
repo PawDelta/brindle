@@ -70,6 +70,30 @@ const writes = (plan: Plan): PlanDocClient => ({
   acceptPlanSuggestion: async () => plan, rejectPlanSuggestion: async () => plan, editPlan: async () => plan, confirmPlan: async () => plan,
 });
 
+it.each(["author", "teammate"] as const)("%s opens a spine plan in its final layout while the content loads", async (reader) => {
+  const { design, client: shared } = teammateDoc(async () => {});
+  let resolve!: (plan: SharedDesign) => void;
+  const pending = new Promise<SharedDesign>((done) => { resolve = done; });
+  const client = { ...visuals, ...writes(design), plan: () => pending, decidePlan: async () => design };
+  const { container } = render(reader === "author"
+    ? <PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />
+    : <SharedDesignReader client={{ ...shared, sharedDesign: () => pending }} docId={design.id} title={design.title} onBack={() => {}} />);
+  const layout = () => container.querySelector<HTMLElement>("[data-layout]");
+  const chrome = () => [...(layout()?.children ?? [])].map((slot) => slot.className);
+  const loadingLayout = layout()?.dataset.layout;
+  const loadingChrome = chrome();
+  const loadingHeader = container.querySelector("header")?.className;
+  expect(screen.queryByTestId("plan-decision")).toBeNull();
+
+  await act(async () => resolve(design));
+
+  expect(screen.getAllByTestId("plan-decision").length).toBeGreaterThan(0);
+  expect(layout()?.dataset.layout).toBe("planning-doc");
+  expect(loadingLayout).toBe(layout()?.dataset.layout);
+  expect(loadingChrome).toEqual(chrome());
+  expect(loadingHeader).toBe(container.querySelector("header")?.className);
+});
+
 it("reads a spine plan as the planning doc: numbered sections, each decision in its section, and Approve waits for every pick", async () => {
   const plan = spine();
   const verdicts: unknown[] = [];

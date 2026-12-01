@@ -799,10 +799,15 @@ it("a plan being written offers no sign-off, the same plan can be signed once pr
   expect((await screen.findByTestId("plan-decided")).dataset.state).toBe("writing");
   expect(screen.queryByTestId("plan-build")).toBeNull();
 
-  plan = doc(1, "Workers run on your machine.");     // its first proposal fills the same plan
+  const hasReviewRail = () => screen.queryByTestId("review-rail") !== null;
+  const draftHasReviewRail = hasReviewRail();
+  plan = doc(1, "Workers run on your machine.", {
+    sections: [{ id: "context", title: "Context", markdown: "Workers run on your machine." }],
+  });
   await act(async () => view.rerender(reader({ ...visual, rev: 2 })));
   await screen.findByTestId("plan-build");
   expect(screen.queryByTestId("plan-decided")).toBeNull();
+  expect(draftHasReviewRail).toBe(hasReviewRail());
 
   plan = { ...plan, state: "superseded" };
   await act(async () => view.rerender(reader({ ...visual, rev: 3 })));
