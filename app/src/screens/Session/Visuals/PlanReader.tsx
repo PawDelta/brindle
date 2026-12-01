@@ -29,7 +29,9 @@
 
 import { Suspense, lazy, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MouseEvent, type ReactNode, type TextareaHTMLAttributes } from "react";
 import { LoroDoc } from "loro-crdt";
-import { DaemonError, fromBase64, type AccountInfo, type DocRevisionComparison, type DocScope, type Job, type LibraryPerson, type LiveDocState, type Plan, type PlanAnchor, type PlanChange, type SharedDesign, type VisualDTO } from "../../../api/client";
+import type { AccountInfo, DocRevisionComparison, DocScope, Job, LibraryPerson, LiveDocState, Plan, PlanAnchor, PlanChange, SharedDesign, VisualDTO } from "../../../api/client";
+import { fromBase64 } from "../../../api/base64";
+import { DaemonError } from "../../../api/errors";
 import { openExternal } from "../../../api/open";
 import { liveReviewGate } from "../../../api/liveReview";
 import type { PlanDecisionDTO, PlanSectionDTO, PlanThreadDTO } from "../../../api/schema";
@@ -504,9 +506,14 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const [liveState, setLiveState] = useState<LiveDocState | null>(null);
   const [liveCapability, setLiveCapability] = useState<LiveCapability>("unknown");
   const useLiveReview = !!docLive && liveCapability !== "unsupported";
+  // The host's account calls (sign in, switch org) and "Open in brindle": through the reader's
+  // client (readerClient.ts), whichever server it reaches.
+  const host = useReaderClient();
+  // A host whose live channel carries the review but not the co-edited text: no Editing there.
+  const noCoEditing = useLiveReview && !!host?.liveReviewOnly;
   // A version frozen for sign-off can't change in any view: the reader only reads (and comments).
   const locked = useLiveReview && liveState?.lock === "sign_off";
-  const mode: Mode = locked ? "viewing" : chosenMode;
+  const mode: Mode = locked || (noCoEditing && chosenMode === "editing") ? "viewing" : chosenMode;
   const frozen = useLiveReview && liveState?.lock === "sign_off" ? liveState.version : null;
   // A frozen version reads as its own text (its snapshot), which may have moved on from the
   // revision's: what is signed is what is shown, on the page and in the Markdown view.
@@ -627,10 +634,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const sharing: PlanSharingClient | undefined = client?.sharePlan && client.setPlanReviewers && client.syncPlan && client.signOffPlan && client.overridePlanPolicy && client.libraryPeople && client.docScopes ? (client as PlanSharingClient) : undefined;
   const [authorDirectory, setDirectory] = useState<LibraryPerson[]>([]);
   const directory = teammate?.directory ?? authorDirectory;
-  // The host's account calls (sign in, switch org) and "Open in brindle": through the reader's
-  // client (readerClient.ts), whichever server it reaches.
-  const host = useReaderClient();
-  const signIn = host?.accountLogin && (() => host.accountLogin!(false));
+  const signIn =host?.accountLogin && (() => host.accountLogin!(false));
   // Build and Send back are the app's: a host without them opens the plan in brindle instead.
   const builds = !!client?.decidePlan;
   const openInApp = host?.openInApp && (
@@ -1625,7 +1629,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
           // The Markdown view and a past revision have no section anchors to go to: the title is plain there.
           <ReaderBar lead={chrome.lead} title={chrome.title} sections={raw || historical ? undefined : parts.map((p) => p.section)} scrollPane={doc}
             onJump={(id) => show(doc.current?.querySelector(quoted(`plan-${id}`)))} version={versionMenu} presence={presence} actions={toolbarActions} queue={<QueueCount items={plan.outbox} />} comments={commentsButton}
-            modes={{ current: mode, picker: <ModeMenu modes={chrome.modes} current={mode} allowed={(m) => (locked ? m === "viewing" : chrome.allowed(m))} onPick={chrome.onMode} markdown={{ pressed: raw, toggle: () => setRaw(!raw) }}
+            modes={{ current: mode, picker: <ModeMenu modes={chrome.modes} current={mode} allowed={(m) => (locked ? m === "viewing" : chrome.allowed(m) && !(noCoEditing && m === "editing"))} onPick={chrome.onMode} markdown={{ pressed: raw, toggle: () => setRaw(!raw) }}
               openInApp={host?.openInApp && (() => host.openInApp!())} /> }}
             share={shareMenu} />
         )}
@@ -1760,7 +1764,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
           version={<span className="whitespace-nowrap text-xs text-ink-3" title={`${plan.id} · rendered by brindle from the plan's own text${frozen ? ` · rev ${plan.rev}` : ""}`} data-testid="plan-rev">{versionLabel}</span>}
           presence={presence}
           markdown={{ pressed: raw, onToggle: () => setRaw((r) => !r) }}
-          modes={{ current: mode, picker: <ModePicker modes={chrome.modes} current={mode} allowed={(m) => (locked ? m === "viewing" : chrome.allowed(m))} onPick={chrome.onMode} /> }}
+          modes={{ current: mode, picker: <ModePicker modes={chrome.modes} current={mode} allowed={(m) => (locked ? m === "viewing" : chrome.allowed(m) && !(noCoEditing && m === "editing"))} onPick={chrome.onMode} /> }}
           share={shareMenu} />
       )}
       {!chrome && presence && <div className="hidden">{presence}</div>}

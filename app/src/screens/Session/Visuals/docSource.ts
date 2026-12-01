@@ -2,7 +2,8 @@
    interface, so the screen doesn't care which it is. Two sources today: the author's plan on this
    machine, and a design someone else shared, read from the Library by its doc id. */
 
-import { DaemonError, type Plan, type PlanAnchor, type PlanChange, type SharedDesign } from "../../../api/client";
+import type { Plan, PlanAnchor, PlanChange, SharedDesign } from "../../../api/client";
+import { DaemonError } from "../../../api/errors";
 import { libraryChanged } from "../../../store/libraryReader";
 import type { ShareLinkDesignClient, SharedDesignClient } from "./client";
 import type { PlanReaderClient } from "./readerClient";

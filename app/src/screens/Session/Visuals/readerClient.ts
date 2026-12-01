@@ -8,7 +8,8 @@
    is checked against this list at compile time. Most groups are optional: a reader shows what its
    host offers. The app-only capabilities (Build and Send back, Keep, the session's workers, live
    co-editing) are optional too; a host without them offers "Open in brindle" (`openInApp`) where
-   the app would act. */
+   the app would act. Freeze and the frozen version's approval are not app-only: they come with
+   the live review channel (`visualLive`), with or without co-editing (`liveReviewOnly`). */
 
 import { createContext, useContext } from "react";
 import type { DaemonClient } from "../../../api/client";
@@ -103,16 +104,24 @@ export interface ReaderClient extends Partial<PlanCalls>, Partial<SharedDesignCa
   switchOrg?: Call<"switchOrg">;
   accountLogin?: Call<"accountLogin">;
 
+  /* The live review of a shared doc: its state (the version frozen for sign-off, who signed it,
+     its gate), Freeze and Reopen (the channel's freeze() and reopen(), the Library's POST /freeze),
+     and who is in the doc. Approve then names the frozen version (signOffPlan's `version`). In
+     the app the same channel also carries the co-edited text. */
+  visualLive?: Call<"visualLive">;
+
   /* App-only. Build and Send back (the verdict to the session's supervisor), closing or
-     withdrawing a build, the session's workers alongside the plan, Keep, and the live text
-     (co-editing, and the version frozen for sign-off) the daemon relays. */
+     withdrawing a build, the session's workers alongside the plan, and Keep. */
   decidePlan?: Call<"decidePlan">;
   cancelPlan?: Call<"cancelPlan">;
   withdrawPlanApproval?: Call<"withdrawPlanApproval">;
   stopAlongside?: Call<"stopAlongside">;
   keepVisual?: Call<"keepVisual">;
   unkeepVisual?: Call<"unkeepVisual">;
-  visualLive?: Call<"visualLive">;
+  /* Co-editing (typing in the live text with everyone) is the app's too: a host whose live
+     channel carries the review only sets this, and Editing a doc under live review isn't offered
+     there. Freeze, Reopen and approving the frozen version still are. */
+  liveReviewOnly?: boolean;
   /* A host without the app opens the doc there instead: where Build would be, and in the
      Viewing menu. The app itself has no such action. */
   openInApp?(): void;

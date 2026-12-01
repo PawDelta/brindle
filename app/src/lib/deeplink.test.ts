@@ -188,8 +188,8 @@ it("signed out, or the sign-in lost while the plan is open, asks the person to s
   });
   let jobs = 0;
   const { store, tree } = withApp(
-    createElement(SharedLinkReader, { client: { shareLinkDesign: read }, link: parseDeepLink(`brindle://plan/b/${TOKEN}`), onBack: () => {} }),
-    { accountLogin: async () => ({ job: `j${++jobs}` }) as never },
+    createElement(SharedLinkReader, { client: { shareLinkDesign: read, accountLogin: async () => ({ job: `j${++jobs}`, kind: "account.login" }) },
+      link: parseDeepLink(`brindle://plan/b/${TOKEN}`), onBack: () => {} }),
   );
   const signIn = async () => {
     expect(screen.getByTestId("deep-link-sign-in")).toBeTruthy();
@@ -220,8 +220,8 @@ it("a late 402 from an obsolete read undoes neither a newer read nor a sign-in s
     calls.push({ ok: () => resolve(plan), signedOut: () => reject(new DaemonError("signed_out", "sign in", 402)) });
   }));
   const { store, tree } = withApp(
-    createElement(SharedLinkReader, { client: { shareLinkDesign: read }, link: parseDeepLink(`brindle://plan/b/${TOKEN}`), onBack: () => {} }),
-    { accountLogin: async () => ({ job: "j1" }) as never },
+    createElement(SharedLinkReader, { client: { shareLinkDesign: read, accountLogin: async () => ({ job: "j1", kind: "account.login" }) },
+      link: parseDeepLink(`brindle://plan/b/${TOKEN}`), onBack: () => {} }),
   );
   const poll = () => act(async () => { vi.advanceTimersByTime(30_000); });
   const shown = () => !!screen.queryByText("Workers run here.");
