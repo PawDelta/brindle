@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, expect, it, vi } from "vitest";
 import { DaemonError, toBase64, type DesignShareLink, type SharedDesign } from "../../../api/client";
 import { FakeDaemon } from "../../../test/fakeDaemon";
+import { REPO } from "../../../test/fixtures";
 import { connectDaemon, inTestContext } from "../../../test/harness";
 import { AccountPanel } from "../../Account";
 import { InboxDesign } from "../../Inbox/InboxDesign";
@@ -23,11 +24,13 @@ const design: SharedDesign = {
 it.each([
   ["reader", "before"],
   ["inbox", "after"],
-])("switches from the %s error with the stale Account response arriving %s the fresh read", async (surface, staleResponse) => {
+  ["reader", "before-switch"],
+])("switches from the %s error across Account read ordering (%s)", async (surface, staleResponse) => {
   const team = { id: "org_acme", name: "Acme Robotics", plan: "enterprise", personal: false, current: false, role: "admin" };
   const account = { signed_in: true, org_id: "org_personal", orgs: [team], role: "member" };
   const daemon = new FakeDaemon({
     account,
+    repos: staleResponse === "before-switch" ? [{ repo_root: REPO, name: "proj" }] : [],
     orgs: { [team.id]: { account: { ...account, org_id: team.id, role: team.role, orgs: [{ ...team, current: true }] }, costEntitled: true } },
     libraryDocs: [{ doc_id: design.id, title: design.title }],
   });
@@ -70,10 +73,16 @@ it.each([
   expect(within(prompt).getByRole("status")).toBeTruthy();
 
   const readAccount = client.account.bind(client);
+  const learningNote = "Kept settings for this repo";
   let finishSettingsRead: (() => void) | undefined;
   let finishSwitchedRead: (() => void) | undefined;
   client.account = async (...args) => {
     const next = await readAccount(...args);
+    if (staleResponse === "before-switch") {
+      if (next.org_id === team.id && args[0] === REPO) return { ...next, learning: true, learning_note: learningNote };
+      if (next.org_id === account.org_id && !args[0]) return next;
+    }
+    if (next.org_id === team.id && finishSwitchedRead) return next;
     await new Promise<void>(resolve => {
       if (next.org_id === team.id) finishSwitchedRead = resolve;
       else finishSettingsRead = resolve;
@@ -82,6 +91,11 @@ it.each([
   };
   render(inTestContext(<AccountPanel client={client} openUrl={async () => {}} />, harness, { sessions: true }));
   await waitFor(() => expect(finishSettingsRead).toBeDefined());
+  if (staleResponse === "before-switch") {
+    await act(async () => finishSettingsRead!());
+    expect(await screen.findByTestId("spend-locked")).toBeTruthy();
+    expect(within(screen.getByTestId("entitlement")).getByText(account.org_id)).toBeTruthy();
+  }
   await act(async () => finishSwitch());
   await waitFor(() => expect(finishSwitchedRead).toBeDefined());
   if (staleResponse === "before") await act(async () => finishSettingsRead!());
@@ -90,8 +104,12 @@ it.each([
 
   expect(daemon.orgSwitches).toEqual([team.id]);
   expect(await screen.findByRole("tab", { selected: true })).toBeTruthy();
-  await waitFor(() => expect(harness.store.getState().account).toMatchObject({ org_id: team.id, role: "admin" }));
+  await waitFor(() => expect(harness.store.getState().account).toMatchObject({ signed_in: true, org_id: team.id, role: "admin" }));
   expect(within(screen.getByTestId("entitlement")).getByText(team.id)).toBeTruthy();
+  if (staleResponse === "before-switch") {
+    expect(await screen.findByTestId("spend-total")).toBeTruthy();
+    expect(within(screen.getByTestId("learning")).getByText(learningNote)).toBeTruthy();
+  }
   await waitFor(() => expect(harness.store.getState().inbox.map(item => item.doc)).toEqual([design.id]));
   expect(screen.queryByTestId("org-switch-prompt")).toBeNull();
 });
