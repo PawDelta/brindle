@@ -9,7 +9,7 @@
    saved text beside its record (Reader). */
 
 import { memo, Profiler, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { DaemonError, type AnalysisDoc, type AnalysisDocDetail, type DaemonClient, type DocResults, type DocScope, type FolderGroup } from "../../api/client";
+import { DaemonError, type AnalysisDoc, type AnalysisDocDetail, type DaemonClient, type DocResults, type DocScope, type FolderGroup, type LocalPlanDraft } from "../../api/client";
 import { libraryTiming, libraryTimingEnabled } from "../../api/libraryTiming";
 import type { PickFolder } from "../../api/open";
 import type { RepoDTO } from "../../api/schema";
@@ -21,9 +21,9 @@ import { ExportMenu, type ExportClient } from "./ExportMenu";
 import { Markdown } from "./Markdown";
 import { docMatch, useLibrarySearch, type LibraryHit, type SearchClient } from "./librarySearch";
 import { ReaderChrome } from "../Session/Visuals/VisualReader";
-import { libraryChanged, setReaderDoc, useLibraryChanges, useLibraryPicks } from "../../store/libraryReader";
+import { libraryChanged, setReaderDoc, useLibraryChanges, useLibraryPicks, useLibraryPlanChanges } from "../../store/libraryReader";
 import { LIBRARY_STAGES, type LibraryStage } from "../../routes";
-import { atStage, folderOf, groupDocs, loadRecords, placedFolders, repoName, scopeName, scopeSpec, signOffRows, withScopes, type DesignRecord, type GroupBy, type Queue } from "../Library/libraryStages";
+import { atStage, folderOf, folderPlacement, groupDocs, loadRecords, placedFolders, repoName, scopeName, scopeSpec, signOffRows, withScopes, type DesignRecord, type GroupBy, type Queue } from "../Library/libraryStages";
 import { LibraryList, type BulkDocsClient } from "../Library/LibraryList";
 import { LibraryBoard } from "../Library/LibraryBoard";
 
@@ -72,7 +72,7 @@ export interface DocsViewProps {
   onBack?(): void;
   /* A design opens in the design reader (Session/Visuals/SharedDesignReader), here in the Library:
      Back comes back to this list as it was. `design`: `doc` is one, before the list says so. */
-  designReader?(id: string, title: string | undefined, onBack: () => void, repo: string | undefined): ReactNode;
+  designReader?(id: string, title: string | undefined, onBack: () => void, repo: string | undefined, options?: { draft: LocalPlanDraft; initialShare: boolean }): ReactNode;
   design?: boolean;
 }
 
@@ -472,7 +472,9 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
   const [listing, setListing] = useState<Listing>({ state: "loading" });
   const [results, setResults] = useState<DocResults | null>(null);
   const [resultsError, setResultsError] = useState<string | null>(null);
-  const [open, setOpen] = useState<string | null>(doc ?? null);
+  const [opened, setOpened] = useState<{ id: string; draft?: LocalPlanDraft; initialShare?: boolean } | null>(doc ? { id: doc } : null);
+  const open = opened?.id ?? null;
+  const setOpen = useCallback((id: string | null) => setOpened(id ? { id } : null), []);
   // A row picked in the sidebar (a stage, a repo, a folder, All designs, even the one already picked)
   // closes whatever is open here and shows what was picked; the search and filters stay. Going to
   // Settings and back is not a pick: the design stays open.
@@ -485,8 +487,8 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
   }
   // The Library rail moves the design that is open here, so it is told which, and when none.
   useEffect(() => {
-    setReaderDoc(sourceOpen ? null : open);
-  }, [open, sourceOpen]);
+    setReaderDoc(sourceOpen || opened?.draft ? null : open);
+  }, [open, opened?.draft, sourceOpen]);
   useEffect(() => () => setReaderDoc(null), []);
   /* The scopes the person reads (GET /analysis-docs/scopes: theirs, their teams', their
      org's, named, with can_share), plus any other a listed or opened doc is in; a chip
@@ -501,9 +503,10 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
     );
   }, [client, repo, learn]);
 
+  const includeDrafts = !!designReader;
   const load = useCallback(() => {
     let live = true;
-    client.docs({ repo, scope: scope || undefined, session }).then(
+    client.docs({ repo, scope: scope || undefined, session, drafts: includeDrafts || undefined }).then(
       (got) => {
         if (!live) return;
         setListing({ state: "loaded", docs: got.docs });
@@ -514,13 +517,14 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
     return () => {
       live = false;
     };
-  }, [client, repo, scope, session]);
+  }, [client, repo, scope, session, includeDrafts]);
 
   /* The folders, for the groups' names and the folder or repo the sidebar picked; read again with
      every design's record when the sidebar makes a folder or moves a design (libraryChanged). */
   const changes = useLibraryChanges();
+  const planChanges = useLibraryPlanChanges(includeDrafts);
   useEffect(() => setListing({ state: "loading" }), [load]);
-  useEffect(load, [load, changes]);
+  useEffect(load, [load, changes, planChanges]);
   const reload = () => {
     setListing({ state: "loading" });
     libraryChanged();
@@ -569,10 +573,10 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
     };
   }, [client, docs, repo, changes]);
   const placed = useMemo(() => placedFolders(folderGroups), [folderGroups]);
-  const placeOf = useCallback((id: string) => {
-    const key = folderOf(records.get(id));
-    return key ? placed.find((f) => f.key === key) : undefined;
-  }, [records, placed]);
+  const placements = useMemo(() => {
+    const place = folderPlacement(placed);
+    return new Map(docs.map((d) => [d.id, place(d, records.get(d.id))]));
+  }, [docs, records, placed]);
   const [reviewer, setReviewer] = useState("");
   const reviewers = [...new Set([...records.values()].flatMap((r) => (r.design?.reviewers ?? []).map((x) => x.sub)))];
   const q = query.trim().toLowerCase();
@@ -581,7 +585,10 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
   const search = useLibrarySearch(client, docs, repo, q, !narrowed && !!q);
   const authors = [...new Set(docs.flatMap((d) => d.created_by ? [d.created_by] : []))];
   const recent = (at: number | undefined) => !changed || (at !== undefined && at >= Date.now() / 1000 - Number(changed) * 86400);
-  const inPlace = (d: AnalysisDoc) => (folder ? folderOf(records.get(d.id)) === folder : !inRepo || placeOf(d.id)?.repo === inRepo);
+  const docRepo = (d: AnalysisDoc) => placements.get(d.id)?.repo ?? d.draft?.repo ?? d.plan_repo;
+  const drafts = new Map(docs.flatMap((d) => d.draft ? [[d.id, d.draft] as const] : []));
+  const inPlace = (d: AnalysisDoc) => (!folder || (placements.get(d.id)?.key ?? folderOf(records.get(d.id))) === folder)
+    && (!inRepo || docRepo(d) === inRepo);
   const matches = new Map(docs.map((d) => [d.id, docMatch(d, search.details?.get(d.id), q)]));
   const shown = docs.filter((d) => (!author || d.created_by === author) && (!stage || atStage(stage, d.id, queue, records.get(d.id))) && (!reviewer || !!records.get(d.id)?.design?.reviewers?.some((r) => r.sub === reviewer)) && recent(d.updated_at ?? d.created_at) && inPlace(d) && matches.get(d.id) !== null);
   // Decisions, imported passages and kept visuals show only for a search, over the whole Library.
@@ -593,8 +600,9 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
 
   const picked = folder ? placed.find((f) => f.key === folder) : undefined;
   const heading = picked ? picked.name : inRepo ? repoName(inRepo, repos) : stage ? LIBRARY_STAGES.find((s) => s.id === stage)!.label : "All plans";
-  const repoCount = new Set(shown.flatMap((d) => placeOf(d.id)?.repo ?? [])).size;
+  const repoCount = new Set(shown.flatMap((d) => docRepo(d) ?? [])).size;
   const counted = `${shown.length}${repoCount > 1 ? ` in ${repoCount} repos` : ""}`;
+  const openListed = (id: string, initialShare = false) => setOpened({ id, draft: drafts.get(id), initialShare });
 
   // ⌘K (Ctrl+K) finds: it goes to the search box.
   const box = useRef<HTMLInputElement>(null);
@@ -614,9 +622,15 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
   if (sourceOpen) return scroll(<Reader client={client} repo={repo} id={sourceOpen.id} targets={[]} titles={new Map()} local={{ title: sourceOpen.title, markdown: sourceOpen.text }} onBack={() => setSourceOpen(null)} onDeleted={() => undefined} onOpen={setOpen} onScopes={learn} />);
 
   const listed = open ? docs.find((d) => d.id === open) : undefined;
+  const draft = opened?.draft ?? listed?.draft;
   // The design's project: the repo picked in the sidebar, else the one its own folder is in.
-  if (open && designReader && (listed?.kind === "design" || (design && open === doc))) {
-    return profileReader(open, "design-render", designReader(open, listed?.title, () => setOpen(null), inRepo ?? placeOf(open)?.repo ?? undefined));
+  if (open && designReader && (draft || listed?.kind === "design" || (design && open === doc))) {
+    const back = () => {
+      setOpen(null);
+      if (draft) libraryChanged();
+    };
+    return profileReader(open, "design-render", designReader(open, listed?.title, back,
+      draft?.repo ?? inRepo ?? placements.get(open)?.repo ?? undefined, draft && { draft, initialShare: !!opened?.initialShare }));
   }
   if (open) {
     return scroll(
@@ -729,13 +743,15 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
           folders={placed}
           repos={repos}
           matches={q ? matches : undefined}
-          onOpen={setOpen}
+          onOpen={openListed}
         />
       )}
       {shown.length > 0 && layout === "board" && (
-        <LibraryBoard docs={shown} queue={queue} records={records} onOpen={setOpen} folderOf={(id) => {
-          const f = placeOf(id);
-          return f && { label: f.repo ? `${repoName(f.repo, repos)} / ${f.name}` : f.name, private: f.private };
+        <LibraryBoard docs={shown} queue={queue} records={records} onOpen={openListed} folderOf={(id) => {
+          const f = placements.get(id);
+          if (f) return { label: f.repo ? `${repoName(f.repo, repos)} / ${f.name}` : f.name, private: f.private };
+          const draft = drafts.get(id);
+          return draft && { label: repoName(draft.repo, repos), private: true };
         }} />
       )}
       {sourceHits.length > 0 && (

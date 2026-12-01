@@ -16,6 +16,7 @@ Api = Callable[..., dict]
 SCOPE_KINDS = ("user", "group", "org")
 VISIBILITIES = ("private", "shared")
 CAN_ADD = ("owner", "members")
+DESIGNS = "Designs"
 
 
 def _default_api(method: str, path: str, body: dict | None = None) -> dict:
@@ -107,6 +108,21 @@ def with_repos(db, groups: list[dict]) -> list[dict]:
                 continue    # a folder the server sent without a name is left out, not shown raw
         out.append(dict(g, folders=folders))
     return out
+
+
+def plan_folder(db, owner: str, repo: str, *, api: Api = _default_api) -> dict | None:
+    """The repo's personal Designs folder, if one is recorded and still exists.
+
+    Without one, leaving the folder unset uses the Library's personal Designs
+    folder. The desktop presents that same folder within each plan's repo.
+    """
+    known = {r["folder_id"] for r in db.conn.execute(
+        "SELECT folder_id FROM library_folder_repos WHERE scope_kind='user' AND scope_id=? AND repo=?", (owner, repo),
+    )}
+    if not known:
+        return None
+    matching = [f["id"] for f in list_folders("user", owner, api=api) if f["id"] in known and f.get("name") == DESIGNS]
+    return {"scope": {"kind": "user", "id": owner}, "id": matching[-1]} if matching else None
 
 
 def move_doc(doc_id: str, kind: str, scope_id: str, folder_id: str, *, api: Api = _default_api) -> dict:

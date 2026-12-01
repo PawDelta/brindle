@@ -542,9 +542,25 @@ def test_ask_the_supervisor_on_a_local_doc(db, parts):
     assert plans.to_dto(db, plans.get(db, pid))["threads"][-1]["replies"][0]["author"] == "system"
 
 
-def test_required_reviewers_share_sign_off_and_build_through_the_daemon_routes(db, parts, monkeypatch):
+def test_required_reviewers_share_sign_off_and_build_through_the_daemon_routes(db, parts, backend, monkeypatch):
     """Sharing, editing reviewers, a teammate's sign-off and the build, as the app drives them."""
+    from brindle.pro import library_folders
+
     pid, lib, net = parts
+    owner = {"kind": "user", "id": "user_1"}
+    destination = {"scope": owner, "id": "repo-designs"}
+    library_folders.remember_repo(db, "user", "user_1", destination["id"], plans.get(db, pid)["visual"]["repo_root"])
+    backend.routes["GET /analysis-folders?scope_kind=user&scope_id=user_1"] = [(200, {"folders": [
+        {"id": "account-designs", "name": "Designs"}, {"id": destination["id"], "name": "Designs"},
+    ]})]
+    placement = None
+
+    def place(form, _headers):
+        nonlocal placement
+        placement = form["folder"]
+        return 200, {"folder": placement}
+
+    backend.routes[f"PUT {DESIGN}/folder"] = place
     monkeypatch.setattr(ad, "_session", lambda client=None, store=None: (net["client"], net["store"]))
     uploads = []
     monkeypatch.setattr(ad, "on_merged", lambda *a: uploads.append(a))
@@ -555,6 +571,7 @@ def test_required_reviewers_share_sign_off_and_build_through_the_daemon_routes(d
         post = lambda tail, **body: app.post(f"/v1/plans/{pid}/{tail}", json=body)  # noqa: E731
         got = post("share", scope=TEAM, reviewers=[{"sub": "u_a", "required": True}, {"sub": "user_1", "required": True}])
         assert got.status_code == 200, got.json()
+        assert placement == destination
         assert (got.json()["gate"]["state"], got.json()["gate"]["required"]) == ("waiting", 2)
         assert post("decide", rev=1, approved=True).json()["error"]["code"] == "gate_closed"
 

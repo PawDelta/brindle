@@ -263,10 +263,11 @@ export function ModePicker({ modes, current, allowed, onPick }: { modes: typeof 
   );
 }
 
-export function PlanReader({ client, visual, repo, onBack, asking, onChanged, backLabel, hideSidebar = false, work }: {
+export function PlanReader({ client, visual, repo, onBack, asking, onChanged, backLabel, hideSidebar = false, work, initialShare }: {
   client: Client;
   /* The design's work items, when it was opened from the Library. */
   work?: Work;
+  initialShare?: boolean;
   visual: VisualDTO;
   repo?: string;
   onBack(): void;
@@ -354,7 +355,7 @@ export function PlanReader({ client, visual, repo, onBack, asking, onChanged, ba
     <div className={`flex min-h-0 min-w-0 flex-1 flex-col ${hideSidebar ? "w-full" : ""}`} data-testid="plan-reader">
       {shown ? (
         <PlanDeliveryProvider key={shown.id} rev={shown.rev} items={shown.outbox ?? []}><DesignDoc source={source} author={{ client }} plan={shown} mode={current} writes={writes} work={work}
-          shareLink={planLinkTarget(client, shown.id, repo)}
+          shareLink={planLinkTarget(client, shown.id, repo)} initialShare={initialShare}
           chrome={{ lead, title: visual.title, badges, actions, modes: MODES, allowed, onMode: setMode, onBack, onStopAlongside: stopAlongside }}
           top={shown.state === "approved" ? (
             <section aria-label="Plan board" className="flex min-w-0 flex-col gap-3.5">
@@ -443,10 +444,11 @@ export interface Teammate {
   directory: LibraryPerson[];
 }
 
-export function DesignDoc({ source, author, teammate: receivedTeammate, plan: receivedPlan, mode: chosenMode, writes, liveClient, chrome, top, history = null, workItems = null, workItem = null, work, shareLink }: {
+export function DesignDoc({ source, author, teammate: receivedTeammate, plan: receivedPlan, mode: chosenMode, writes, liveClient, chrome, top, history = null, workItems = null, workItem = null, work, shareLink, initialShare = false }: {
   source: DocSource;
   /* The design in the Library, for someone who may edit it: the Share menu's Copy link and Revoke link. */
   shareLink?: ShareLinkTarget;
+  initialShare?: boolean;
   /* The design's work items in the tracker, from the Library: the Tasks tab, the status line, "Create work item". */
   work?: Work;
   /* The doc's author, on this machine: sharing, the verdict and the build. */
@@ -470,15 +472,16 @@ export function DesignDoc({ source, author, teammate: receivedTeammate, plan: re
   return (
     <PlanDraftScope.Provider key={scope} value={scope}>
       <FormatProvider>
-        <DesignDocBody source={source} author={author} teammate={receivedTeammate} plan={receivedPlan} mode={chosenMode} writes={writes} liveClient={liveClient} chrome={chrome} top={top} history={history} workItems={workItems} workItem={workItem} work={work} shareLink={shareLink} />
+        <DesignDocBody source={source} author={author} teammate={receivedTeammate} plan={receivedPlan} mode={chosenMode} writes={writes} liveClient={liveClient} chrome={chrome} top={top} history={history} workItems={workItems} workItem={workItem} work={work} shareLink={shareLink} initialShare={initialShare} />
       </FormatProvider>
     </PlanDraftScope.Provider>
   );
 }
 
-function DesignDocBody({ source, author, teammate: receivedTeammate, plan: receivedPlan, mode: chosenMode, writes, liveClient, chrome, top, history, workItems, workItem: receivedWorkItem, work, shareLink: linkTarget }: {
+function DesignDocBody({ source, author, teammate: receivedTeammate, plan: receivedPlan, mode: chosenMode, writes, liveClient, chrome, top, history, workItems, workItem: receivedWorkItem, work, shareLink: linkTarget, initialShare }: {
   work?: Work;
   shareLink?: ShareLinkTarget;
+  initialShare: boolean;
   source: DocSource;
   author?: { client: Client };
   teammate?: Teammate;
@@ -530,7 +533,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   useLayoutEffect(() => { currentShareIdentity.current = shareIdentity; }, [shareIdentity]);
   const shareIsCurrent = useCallback(() => currentShareIdentity.current === shareIdentity, [shareIdentity]);
   const shareLink = linkTarget && { ...linkTarget, key: JSON.stringify([linkTarget.key, accountKey]) };
-  const [sharingOpen, setSharingOpen] = useState(false);
+  const [sharingOpen, setSharingOpen] = useState(initialShare);
   const closeShare = useCallback(() => setSharingOpen(false), []);
   const [scopeReads, setScopeReads] = useState(0);
   const readScopes = useCallback(() => setScopeReads((n) => n + 1), []);

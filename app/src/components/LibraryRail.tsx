@@ -205,9 +205,9 @@ export function LibraryRail({ route, counts = {}, folders = [], docs = NO_DOCS, 
             {t.folders.map((f) => (
               <div key={f.key} className="group flex items-center">
                 <div className="min-w-0 flex-1">
-                  <Row inset label={f.name} count={f.count} locked={f.private} title={f.private ? "Only you see this folder" : undefined} on={designs && route.folder === f.key} onClick={() => go({ folder: f.key, repo: f.repo ?? undefined })} />
+                  <Row inset label={f.name} count={f.count} locked={f.private} title={f.private ? "Only you see this folder" : undefined} on={designs && route.folder === f.key && route.repo === (f.repo ?? undefined)} onClick={() => go({ folder: f.key, repo: f.repo ?? undefined })} />
                 </div>
-                {readerDoc && onMoveDoc && (
+                {readerDoc && onMoveDoc && !f.repoView && (
                   <button type="button" aria-label={`Move here: ${f.name}`} className="shrink-0 px-1 text-[11px] text-branch hover:underline" onClick={() => void move(f.id, f.spec)}>
                     Move here
                   </button>
