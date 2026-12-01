@@ -13,7 +13,7 @@
    its tabs) are the pages behind the profile button's rail. There is
    no home board: the sidebar is the overview. */
 
-import type { PlanLink } from "./lib/deeplink";
+import type { DocLink, PlanLink } from "./lib/deeplink";
 
 export interface SessionRef {
   /* The session's root agent id. */
@@ -69,6 +69,7 @@ export type Route =
   /* A plan opened from a brindle:// link (lib/deeplink.ts): `link`, null when it didn't parse;
      `from`, where Back goes. */
   | { screen: "plan-link"; link: PlanLink | null; from?: Route }
+  | { screen: "doc-link"; link: DocLink; from?: Route }
   | { screen: "agents" }
   /* Settings, one place with tabs (settingsTab below). `tab`: the tab to open on;
      `section`: the tab it lives on, scrolled to on opening (a provider's problem opens
