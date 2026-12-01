@@ -75,7 +75,8 @@ def test_local_mode_approval_is_listed_and_nothing_is_sent(db, session, remote, 
     sign_in(remote, features=())
     assert [(d["doc_id"], d["draft"]) for d in _get(path, AUTH, "drafts=true")[1]["docs"]] == [
         (p["id"], {"repo": repo, "session": boss.id, "shared": True})]
-    sign_in(remote)
+    sign_in(remote)     # an org whose Library reads, but doesn't list the shared doc: still kept from here
+    assert [d["draft"].get("shared") for d in _get(path, AUTH, "drafts=true")[1]["docs"]] == [True]
     # Shared, the plan is no draft: the Library lists it (with the reader's grants a design alone gets,
     # and its reader model's kind) as a design, which the app opens in the author's reader.
     linked_doc = {"doc_id": "shared", "kind": "feature", "can_edit": True, "can_comment": True}
