@@ -193,7 +193,7 @@ class AnalysisDocs:
 
     def _store_on(self) -> bool:
         """Whether the library is on brindle's servers (:func:`local_library.location`).
-        Failing to read the person's choice leaves it on this Mac."""
+        Failing to read the required settings leaves it on this Mac."""
         from brindle.pro import local_library
 
         client, store = self._deps()
@@ -434,8 +434,12 @@ def api(method: str, path: str, body: dict | None = None, *, client=None, store=
 
 
 def fetch_switches(client=None, store=None) -> dict:
+    from brindle.pro import auth
+
     sw = api("GET", "/me/analysis-docs/settings", client=client, store=store).get("switches")
-    return sw if isinstance(sw, dict) else {}
+    if not isinstance(sw, dict):
+        raise auth.AuthError("missing library switches", code="bad_response")
+    return sw
 
 
 class Locked(RuntimeError):
@@ -447,7 +451,11 @@ ENFORCED = ("enforced_on", "enforced_off")
 
 def _group_scopes(client, store) -> set[str]:
     """The ids of the group scopes the person reads."""
-    listed = api("GET", "/analysis-docs/scopes", client=client, store=store).get("scopes") or []
+    from brindle.pro import auth
+
+    listed = api("GET", "/analysis-docs/scopes", client=client, store=store).get("scopes")
+    if not isinstance(listed, list):
+        raise auth.AuthError("missing library scopes", code="bad_response")
     return {s["id"] for s in listed if isinstance(s, dict) and s.get("kind") == "group" and isinstance(s.get("id"), str)}
 
 

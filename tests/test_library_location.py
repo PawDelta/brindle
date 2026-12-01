@@ -18,11 +18,11 @@ MINE = "GET /analysis-docs?scope_kind=user&scope_id=user_1"
 SHARED = [{"kind": "user", "id": "user_1"}, {"kind": "group", "id": "team_1"}]
 
 
-def sign_in(backend, sub="user_1", features=("analysis_docs",)):
+def sign_in(backend, sub="user_1", features=("analysis_docs",), *, plan="pro"):
     t = backend.issue()
     credentials.default_store().save({
         "access_token": t["access_token"], "refresh_token": t["refresh_token"], "access_expires_at": time.time() + 900,
-        "base_url": BASE, "entitlement": sign(backend.key, claims(sub=sub, features=list(features)))})
+        "base_url": BASE, "entitlement": sign(backend.key, claims(sub=sub, plan=plan, features=list(features)))})
     license.clear_cache()
 
 
@@ -62,6 +62,41 @@ def test_local_mode_approval_is_listed_and_nothing_is_sent(tmp_path, remote, mon
     code, doc = _get(f"/v1/analysis-docs/{body['docs'][0]['doc_id']}", AUTH)
     assert code == 200 and "Shorten the TTL." in doc["files"][0]["md"]
     assert sent(remote) == []       # nothing uploaded
+
+
+@pytest.mark.parametrize("unavailable", [
+    None,
+    pytest.param("settings", marks=pytest.mark.variant("an unread personal opt-out must prevent upload")),
+    pytest.param("policy", marks=pytest.mark.variant("an unread org policy must prevent upload even with a remembered team")),
+    pytest.param("scopes", marks=pytest.mark.variant("an unread group membership must prevent upload even with a policy")),
+    pytest.param("invalid-settings", marks=pytest.mark.variant("a missing switches object is different from an empty one")),
+    pytest.param("invalid-scopes", marks=pytest.mark.variant("a missing scopes list is different from an empty one")),
+])
+def test_team_plan_upload_requires_available_settings(unavailable, tmp_path, remote):
+    sign_in(remote, plan="team", features=("analysis_docs", "analysis_docs_team"))
+    remote.switches = {}
+    paths = {"settings": "GET /me/analysis-docs/settings", "policy": "GET /orgs/org_1/analysis-docs/policy",
+             "scopes": "GET /analysis-docs/scopes"}
+    remote.routes[paths["policy"]] = [(200, {"switches": {}, "groups": {}})]
+    remote.routes[paths["scopes"]] = [(200, {"scopes": SHARED})]
+    if unavailable in ("invalid-settings", "invalid-scopes"):
+        remote.routes[paths[unavailable.removeprefix("invalid-")]] = [(200, {})]
+    elif unavailable is not None:
+        remote.routes[paths[unavailable]] = [(503, {"error": "unavailable"})]
+    if unavailable == "policy":
+        local_library.remember_group("team_1")
+    up = ad.AnalysisDocs(str(tmp_path), identity=lambda: "a" * 40, start_thread=False)
+    files = [{"name": "plan.md", "md": "# Plan"}]
+
+    up.submit([ad.Doc(files=files, source={"kind": "goal"}, plan=True)])
+    assert up.flush()
+
+    if unavailable is None:
+        assert [doc["files"] for doc in remote.uploads] == [files]
+        assert local_library.records() == []
+    else:
+        assert remote.uploads == []
+        assert [doc["files"] for doc in local_library.records()] == [files]
 
 
 def test_another_account_never_lists_or_uploads_the_plans(remote):

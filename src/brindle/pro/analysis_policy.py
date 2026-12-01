@@ -46,9 +46,14 @@ def save_cached(org: str, policy: dict) -> None:
             os.unlink(temporary)
 
 
-def load_cached(org: str) -> dict:
+def read_cached(org: str) -> dict | None:
+    """Return the cached policy, or None until one has been saved."""
     raw = read_private(cache_path(org), MAX_CACHE)
-    return _policy(json.loads(raw)) if raw is not None else {"switches": {}, "groups": {}}
+    return _policy(json.loads(raw)) if raw is not None else None
+
+
+def load_cached(org: str) -> dict:
+    return read_cached(org) or {"switches": {}, "groups": {}}
 
 
 def request(client, store, method: str, path: str, body: dict | None = None) -> dict:
