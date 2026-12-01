@@ -37,9 +37,10 @@ export function useLibrarySearch(client: SearchClient & Pick<DaemonClient, "doc"
   useEffect(() => {
     if (!query || !docs.length) return;
     let live = true;
-    Promise.allSettled(docs.map((d) => client.doc(d.id, repo))).then((got) => {
+    const saved = docs.filter((d) => !d.draft);
+    Promise.allSettled(saved.map((d) => client.doc(d.id, repo))).then((got) => {
       if (!live) return;
-      setDetails({ docs, values: new Map(got.flatMap((r, i) => r.status === "fulfilled" ? [[docs[i].id, r.value] as const] : [])) });
+      setDetails({ docs, values: new Map(got.flatMap((r, i) => r.status === "fulfilled" ? [[saved[i].id, r.value] as const] : [])) });
       setFailedDocs(got.some((r) => r.status === "rejected") ? docs : undefined);
     });
     return () => { live = false; };

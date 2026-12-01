@@ -6,6 +6,7 @@
 import { useEffect, useState } from "react";
 import type { AnalysisDoc, DaemonClient } from "../api/client";
 import { loadRecords, type DesignRecord } from "../screens/Library/libraryStages";
+import { useLibraryPlanChanges } from "../store/libraryReader";
 
 export interface LibraryDocs {
   docs: AnalysisDoc[];
@@ -16,11 +17,12 @@ const NONE: LibraryDocs = { docs: [], records: new Map() };
 /* `again`: bumped to read them again (libraryReader.libraryChanged: a folder made, a design moved). */
 export function useLibraryDocs(client: DaemonClient | null | undefined, active: boolean, again = 0): LibraryDocs {
   const [got, setGot] = useState<LibraryDocs>(NONE);
+  const planChanges = useLibraryPlanChanges(active);
   useEffect(() => {
     if (!active || !client) return;
     let live = true;
     client
-      .docs()
+      .docs({ drafts: true })
       .then(async ({ docs }) => ({ docs, records: await loadRecords(client, docs) }))
       .then(
         (next) => live && setGot(next),
@@ -29,6 +31,6 @@ export function useLibraryDocs(client: DaemonClient | null | undefined, active: 
     return () => {
       live = false;
     };
-  }, [client, active, again]);
+  }, [client, active, again, planChanges]);
   return got;
 }

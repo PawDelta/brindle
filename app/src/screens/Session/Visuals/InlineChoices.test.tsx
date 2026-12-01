@@ -10,7 +10,7 @@ const visual: VisualDTO = {
   title: "Two choices", answer: null, kept: false, unread: false, created_at: 0,
   inline_html: `
     <style>
-      body { background: #18181a; }
+      body { background: #18181a; color: #ececee; }
       #recommendation {
         border: 2px solid purple !important;
         background: lavender linear-gradient(lavender, purple) !important;
@@ -37,22 +37,54 @@ const visual: VisualDTO = {
   ],
 };
 
-function openChoices() {
+function openChoices(row = visual, theme = "--canvas: #fff; --ink: #263831;") {
   const client = {
     visuals: vi.fn(), answerVisual: vi.fn(), dismissVisual: vi.fn(),
     keepVisual: vi.fn(), unkeepVisual: vi.fn(), markVisualRead: vi.fn(),
   };
   render(<>
-    <style>{":root { --canvas: #fff; --ink: #263831; --ink-3: #4c615e; --line: #dee6e1; --line-strong: #bac8bf; --pass: #28734c; --pass-soft: rgba(40, 115, 76, 0.1); }"}</style>
-    <VisualReader client={client} visual={visual} onBack={() => {}} onAnswered={() => {}} />
+    <style>{`:root { ${theme} }`}</style>
+    <VisualReader client={client} visual={row} onBack={() => {}} onAnswered={() => {}} />
   </>);
-  const frame = screen.getByTitle<HTMLIFrameElement>(visual.title);
+  const frame = screen.getByTitle<HTMLIFrameElement>(row.title);
   const doc = frame.contentDocument!;
   // jsdom does not load srcdoc into the frame.
   doc.documentElement.innerHTML = new DOMParser().parseFromString(frame.srcdoc, "text/html").documentElement.innerHTML;
   fireEvent.load(frame);
   return doc;
 }
+
+it.each([
+  {
+    surface: "a light page card",
+    html: `
+      <style>
+        body { background: #333; }
+        article { background: #fff; color: #232323; }
+      </style>
+      <article>
+        <div>
+          <fieldset data-choice="first">
+            <button data-option="A">Option A</button>
+          </fieldset>
+        </div>
+      </article>`,
+    background: "rgb(255, 255, 255)",
+    ink: "rgb(35, 35, 35)",
+  },
+  {
+    surface: "an unstyled page",
+    html: '<fieldset data-choice="first"><button data-option="A">Option A</button></fieldset>',
+    background: "rgb(24, 24, 26)",
+    ink: "rgb(244, 244, 245)",
+  },
+])("uses a matching ground and ink on $surface in a dark app", ({ html, background, ink }) => {
+  const doc = openChoices({ ...visual, inline_html: html }, "--canvas: #18181a; --ink: #f4f4f5;");
+  const option = doc.querySelector('[data-option="A"]')!;
+  const style = doc.defaultView!.getComputedStyle(option);
+  expect(style.backgroundColor).toBe(background);
+  expect(style.color).toBe(ink);
+});
 
 it("marks only the user's pick when the page highlights a different option", () => {
   const doc = openChoices();

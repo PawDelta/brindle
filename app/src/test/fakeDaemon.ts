@@ -16,6 +16,7 @@ import { WS_UNAUTHORIZED } from "../api/events";
 import type { PtyStatus, PtyViewHandlers, PtyViewOpener, PtyViews, PtyViewTarget } from "../api/ptyView";
 import type {
   AccountDTO,
+  OrgLinkDTO,
   AgentDTO,
   AskDTO,
   AskGroupDTO,
@@ -77,6 +78,9 @@ export interface DaemonData {
      becomes under each org; an org not listed is refused as the engine
      refuses one the person isn't a member of. */
   orgs: Record<string, { account: AccountInfo; costEntitled: boolean }>;
+  /* POST /account/org-link: the engine's answer per org (brindle.pro.team_seat); an org not
+     listed is one the account isn't in. A `switched` answer also switches, as switch-org does. */
+  orgLinks: Record<string, OrgLinkDTO>;
   /* The pane of each agent (by id), as its window shows it; an agent with none has no window to view. */
   terminals: Record<string, Pane>;
   /* Agents closed with `brindle close`: left out of the snapshot (their
@@ -757,6 +761,8 @@ export class FakeDaemon {
   readonly permissionRules: PermissionRule[] = [];
   /* The orgs POST /account/switch-org was asked for, in order. */
   readonly orgSwitches: string[] = [];
+  /* The orgs POST /account/org-link was asked about, in order. */
+  readonly orgLinkAsks: string[] = [];
   /* The views the app's tmux client opened on panes (ptyViews()), in order, and what tmux copied onto the app's clipboard. */
   readonly views: FakeView[] = [];
   readonly copied: string[] = [];
@@ -895,6 +901,7 @@ export class FakeDaemon {
       kbHits: [],
       profileDetails: {},
       orgs: {},
+      orgLinks: {},
       config: { user: {}, repo: {}, local: {}, keys: [] },
       userSettings: { claude_permission_mode: "default", opencode_permission_mode: "ask" },
       debug: { staff: false, enabled: false },
@@ -2983,6 +2990,18 @@ export class FakeDaemon {
         d.costEntitled = org.costEntitled;
         this.orgSwitches.push(fields.org);
         return json({ messages: [`Switched to org ${fields.org}.`] });
+      }
+      if (path === "/account/org-link") {
+        if (typeof fields.org !== "string") return error("invalid", "org is required", 400);
+        if (!d.account.signed_in) return error("signed_out", "not logged in", 401);
+        this.orgLinkAsks.push(fields.org);
+        const answer = d.orgLinks[fields.org] ?? { member: false, current: false, switched: false, offer: [] };
+        const org = d.orgs[fields.org];
+        if (answer.switched && org) {
+          d.account = org.account;
+          d.costEntitled = org.costEntitled;
+        }
+        return json(answer);
       }
       if ((m = path.match(/^\/visuals\/([^/]+)\/dismiss$/))) {
         const row = this.visualRows.find((v) => v.id === m![1]);

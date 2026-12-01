@@ -36,10 +36,11 @@ function mount(inbox: InboxItemDTO[], data: ConstructorParameters<typeof FakeDae
   const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root, worker], inbox, ...data });
   const { client, store, sync } = connectDaemon(daemon, wrap ? wrap(daemon, daemon.client()) : daemon.client());
   const onOpen = vi.fn();
+  const onNavigate = vi.fn();
   const openUrl = vi.fn(async () => {});
-  const view = () => render(inTestContext(<InboxScreen client={client} refresh={sync.refresh} onOpen={onOpen} onNavigate={vi.fn()} openUrl={openUrl} />, { client, store }, { daemon: true, sessions: true }));
+  const view = () => render(inTestContext(<InboxScreen client={client} refresh={sync.refresh} onOpen={onOpen} onNavigate={onNavigate} openUrl={openUrl} />, { client, store }, { daemon: true, sessions: true }));
   view();
-  return { daemon, client, sync, view, onOpen, openUrl };
+  return { daemon, client, sync, view, onOpen, onNavigate, openUrl };
 }
 
 const row = (kind: string) => document.querySelector<HTMLElement>(`[data-testid="inbox-row"][data-kind="${kind}"]`)!;
@@ -52,6 +53,41 @@ const opened = async (kind: string) => {
 const posts = (daemon: FakeDaemon, path: string) => daemon.requests.filter((r) => r.method === "POST" && r.path === path);
 
 describe("the Inbox queue", () => {
+  it("switches to the team from an empty Inbox", async () => {
+    const personal = { id: "org_personal", name: "Personal", plan: "free", personal: true, current: true, role: "owner" };
+    const team = { id: "org_acme", name: "Acme Robotics", plan: "team", personal: false, current: false, role: "member" };
+    const { daemon } = mount([], {
+      account: { signed_in: true, org_id: personal.id, orgs: [personal, team] },
+      orgs: { [team.id]: { account: { signed_in: true, org_id: team.id, orgs: [
+        { ...personal, current: false }, { ...team, current: true },
+      ] }, costEntitled: true } },
+    }, (daemon, client) => {
+      client.inbox = async () => daemon.orgSwitches.includes(team.id) ? [review] : [];
+      return client;
+    });
+    expect(await screen.findByTestId("all-clear")).toBeTruthy();
+    const prompt = await screen.findByTestId("org-switch-prompt");
+    await act(async () => fireEvent.click(within(prompt).getByRole("button")));
+
+    expect(daemon.orgSwitches).toEqual([team.id]);
+    expect(screen.queryByTestId("org-switch-prompt")).toBeNull();
+    expect((await screen.findByTestId("inbox-row")).dataset.kind).toBe("review_requested");
+  });
+
+  it("opens Account when there is more than one team org", async () => {
+    const { daemon, onNavigate } = mount([], {
+      account: { signed_in: true, org_id: "org_personal", orgs: [
+        { id: "org_acme", name: "Acme", plan: "team", personal: false, current: false, role: "member" },
+        { id: "org_paw", name: "Paw", plan: "enterprise", personal: false, current: false, role: "member" },
+      ] },
+    });
+    const prompt = await screen.findByTestId("org-switch-prompt");
+    expect(within(prompt).queryByRole("button")).toBeNull();
+    fireEvent.click(within(prompt).getByRole("link"));
+    expect(onNavigate).toHaveBeenCalledWith({ screen: "account" });
+    expect(daemon.orgSwitches).toEqual([]);
+  });
+
   it("gives the title its own line before the action in a narrow queue", async () => {
     let resize: ((width: number) => void) | undefined;
     vi.stubGlobal("ResizeObserver", class {

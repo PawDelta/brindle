@@ -103,17 +103,18 @@ export function CommentsButton({ count, requests, hidden, onToggle, planHeading 
 }
 
 /* A toolbar button with its panel over the page under it. Escape or a click outside closes it. */
-export function Popover({ label, open, onOpenChange, children, testid }: { label: string; open: boolean; onOpenChange(open: boolean): void; children: ReactNode; testid?: string }) {
+export function Popover({ label, trigger, state, open, onClose, children }: { label: string; trigger: ReactNode; state: string | null; open: boolean; onClose(): void; children: ReactNode }) {
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
     const away = (e: MouseEvent) => {
-      if (box.current && !box.current.contains(e.target as Node)) onOpenChange(false);
+      if (box.current && !box.current.contains(e.target as Node)) onClose();
     };
     const esc = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.stopPropagation();
-        onOpenChange(false);
+        onClose();
+        box.current?.querySelector("button")?.focus();
       }
     };
     document.addEventListener("mousedown", away);
@@ -122,12 +123,12 @@ export function Popover({ label, open, onOpenChange, children, testid }: { label
       document.removeEventListener("mousedown", away);
       window.removeEventListener("keydown", esc, true);
     };
-  }, [open, onOpenChange]);
+  }, [open, onClose]);
   return (
     <div ref={box} className="relative">
-      <button type="button" className={`${button} text-xs`} aria-expanded={open} onClick={() => onOpenChange(!open)}>{label}</button>
-      {open && (
-        <div role="dialog" aria-label={label} data-testid={testid} className="absolute right-0 top-[calc(100%+6px)] z-30 grid w-[440px] max-w-[80vw] gap-2 rounded-lg border border-line-strong bg-canvas-2 p-3.5 text-[12.5px] shadow-[0_16px_40px_-16px_rgba(0,0,0,.6)]">
+      {trigger}
+      {state && (
+        <div role="dialog" aria-label={label} data-state={state} hidden={!open} className={open ? "absolute right-0 top-[calc(100%+6px)] z-30 grid w-[280px] max-w-[65vw] gap-2 rounded-md border border-line-strong bg-canvas-2 p-3 text-[12.5px] shadow-[0_16px_40px_-16px_rgba(0,0,0,.6)]" : "hidden"}>
           {children}
         </div>
       )}

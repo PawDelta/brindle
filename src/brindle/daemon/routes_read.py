@@ -1079,14 +1079,23 @@ def cloud_options(db: DB, request: Request) -> Any:
 
 
 @lru_cache(maxsize=1)
-def _account_details(ent: license.Entitlement, generation: int | None, period: int) -> AccountDTO:
+def _account_details(ent: license.Entitlement, generation: int | None,
+                     period: int) -> tuple[AccountDTO, license.Entitlement, bool]:
     """Identity and orgs share a read, including offline misses. Entitlement,
     credential generation and a bounded period keep it scoped to this login.
-    Repo-specific learning state is resolved separately on every request."""
-    from brindle.pro import auth
+    Repo-specific learning state is resolved separately on every request.
+    Also returns the entitlement the answer is for (the team's, when this read
+    found one brindle switched to: brindle.pro.team_seat), and whether the
+    read is stale: made for a sign-in or org other than ``ent``'s or the one
+    stored by the end, so nothing it read may be answered."""
+    from brindle.pro import auth, team_seat
     from brindle.pro.account import ProAccount
 
     account = ProAccount()
+    stale = (AccountDTO(signed_in=True, plan=ent.plan), ent, True)
+    seen = team_seat.snapshot(account.store)      # what everything below is read for
+    if not team_seat.holds(seen, ent):
+        return stale
     who = {}
     try:
         who = auth.me(account._client(None), account.store)
@@ -1098,7 +1107,21 @@ def _account_details(ent: license.Entitlement, generation: int | None, period: i
     except Exception:  # noqa: BLE001 - offline, or the backend refused
         log.debug("brindle: daemon couldn't list the account's orgs", exc_info=True)
         orgs = []
-    return AccountDTO(signed_in=True, name=who.get("name"), email=who.get("email"), plan=ent.plan, orgs=orgs)
+    if not team_seat.still(account.store, seen):
+        return stale
+    offer: tuple[str, ...] = ()
+    if orgs:
+        # A team that appeared since the last look: switch to it when that's safe, else offer it.
+        seat = account.settle_team_seat(account._client(None), "refresh", read=(seen, orgs))
+        if seat.stale:
+            return stale
+        offer = seat.offer
+        if seat.switched is not None:
+            # The switch's own entitlement is the answer: the list read before it, now current there.
+            ent = seat.switched
+            orgs = [{**o, "current": o["id"] == ent.org_id} for o in orgs]
+    return AccountDTO(signed_in=True, name=who.get("name"), email=who.get("email"), plan=ent.plan, orgs=orgs,
+                      team_offer=list(offer)), ent, False
 
 
 license._clear_hooks.append(_account_details.cache_clear)
@@ -1110,7 +1133,21 @@ def account(db: DB, request: Request) -> Any:
         ent = license.current(refresh=False)
     except license.LicenseError:
         return AccountDTO(signed_in=False).to_json()
-    details = _account_details(ent, license._disk_cache_generation(), int(time.monotonic() // license.CACHE_SECONDS))
+    details, answered, stale = _account_details(ent, license._disk_cache_generation(),
+                                                 int(time.monotonic() // license.CACHE_SECONDS))
+    if stale:
+        # Another sign-in (or an org switch) landed while reading: read again for the one stored
+        # now, its entitlement included (clear_cache also empties _account_details).
+        license.clear_cache()
+        try:
+            ent = license.current(refresh=False)
+        except license.LicenseError:      # signed out meanwhile
+            return AccountDTO(signed_in=False).to_json()
+        details, answered, stale = _account_details(ent, license._disk_cache_generation(),
+                                                     int(time.monotonic() // license.CACHE_SECONDS))
+        if stale:      # changing again: answer the plan alone, never another sign-in's orgs
+            _account_details.cache_clear()
+    ent = answered
     # Signed in, the DTO carries more: the org, status, features, seats, role,
     # expiry and grace; whether hosted learning is entitled, whether it is
     # effectively on for `repo` (its setting resolved as the engine does), and
@@ -1155,7 +1192,7 @@ def get_cost(db: DB, request: Request) -> Any:
             "by_model": {m: bucket(b) for m, b in s.by_model.items()}}
 
 
-def _with_kept(request: Request, query: dict[str, str], ask: Callable[[], list[dict]]) -> list[dict]:
+def _with_kept(request: Request, query: dict[str, str], ask: Callable[[], list[dict]], *, plan_repos: bool = False) -> list[dict]:
     """The docs kept on this Mac (local_library) with the server's ``ask()``
     answers, each doc once (a kept doc's shared server copy is the kept
     one), newest first. With the library on this Mac, a server out of reach
@@ -1165,6 +1202,11 @@ def _with_kept(request: Request, query: dict[str, str], ask: Callable[[], list[d
     repo = _repo(request)
     kept = local_library.records()
     seen: dict[str, dict] = {d["doc_id"]: d for d in local_library.listed(query, own_scope(repo))} if kept else {}
+    if plan_repos:
+        for r in kept:
+            if ((r.get("source") or {}).get("kind") == "goal" and isinstance(r.get("repo_root"), str)
+                    and r["doc_id"] in seen):
+                seen[r["doc_id"]]["plan_repo"] = r["repo_root"]
     held = {r["server_id"] for r in kept if r.get("server_id")}
     try:
         got = ask()
@@ -1178,16 +1220,72 @@ def _with_kept(request: Request, query: dict[str, str], ask: Callable[[], list[d
     return sorted(seen.values(), key=lambda d: -float(d.get("created_at") or 0))
 
 
-def _own_docs(request: Request, query: dict[str, str]) -> list[dict]:
+def _own_docs(request: Request, query: dict[str, str], *, plan_repos: bool = False) -> list[dict]:
     """The person's own docs: those kept on this Mac and those on the servers."""
     return _with_kept(request, query, lambda: docs_api("GET", "/analysis-docs", repo=_repo(request), scope="user",
-                                                       query=query).get("docs") or [])
+                                                       query=query).get("docs") or [], plan_repos=plan_repos)
 
 
-def _all_docs(request: Request, query: dict[str, str]) -> list[dict]:
+def _all_docs(request: Request, query: dict[str, str], *, plan_repos: bool = False) -> list[dict]:
     """The docs of every scope of docs_scopes and those kept on this Mac, each doc once, newest first."""
     return _with_kept(request, query, lambda: [d for got in docs_everywhere("/analysis-docs", _repo(request), query)
-                                               for d in got.get("docs") or []])
+                                               for d in got.get("docs") or []], plan_repos=plan_repos)
+
+
+def _local_plan_drafts(db: DB, session: str | None) -> list[dict]:
+    from brindle import identity_lock, visuals
+
+    if not visuals.enabled():
+        return []
+    rows = db.conn.execute(
+        "SELECT p.id, p.root_id, p.created_at, p.updated_at, v.title, v.repo_root"
+        " FROM plans p JOIN visuals v ON v.id=p.id"
+        " WHERE p.state IN ('writing', 'open', 'redirected')"
+        " AND NOT EXISTS (SELECT 1 FROM plan_shares s WHERE s.plan_id=p.id AND s.doc_id IS NOT NULL)"
+        + (" AND p.root_id=?" if session else ""), (session,) if session else (),
+    ).fetchall()
+    return [{"doc_id": r["id"], "kind": "design", "title": r["title"],
+             "created_at": r["created_at"], "updated_at": r["updated_at"],
+             "draft": {"repo": r["repo_root"], "session": r["root_id"]}}
+            for r in rows if not identity_lock.locked_by(r["root_id"])]
+
+
+def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
+    """Keep a local plan's repo after approval or a share from this Mac."""
+    from brindle import identity_lock
+
+    if not docs:
+        return docs
+    sources = {d["doc_id"]: (s["ref"], s["session"]) for d in docs
+               if isinstance(s := d.get("source"), dict) and s.get("kind") == "goal"
+               and isinstance(s.get("ref"), str) and isinstance(s.get("session"), str)}
+    rows = db.conn.execute(
+        "SELECT p.id, p.root_id, p.state, v.repo_root, s.doc_id AS shared_id, s.owner, s.access_refused FROM plans p"
+        " JOIN visuals v ON v.id=p.id LEFT JOIN plan_shares s ON s.plan_id=p.id"
+        " WHERE s.doc_id IN (SELECT value FROM json_each(?))"
+        " OR (p.state='approved' AND p.id IN (SELECT value FROM json_each(?)))",
+        (json.dumps([d["doc_id"] for d in docs]), json.dumps(list({ref for ref, _ in sources.values()}))),
+    ).fetchall()
+    approved = {(r["id"], r["root_id"]): r for r in rows if r["state"] == "approved"}
+    links = [r for r in rows if r["shared_id"] and not r["access_refused"]]
+    owner = None
+    if links:
+        try:
+            owner = own_scope(repo)["id"]
+        except ServiceError:
+            pass
+    shared = {r["shared_id"]: r for r in links if r["owner"] == owner}
+    placed = []
+    for d in docs:
+        doc_id = d["doc_id"]
+        row = approved.get(sources.get(doc_id))
+        if row and row["shared_id"] == doc_id:
+            row = None
+        origin = shared.get(doc_id)
+        if origin:
+            row = origin
+        placed.append(dict(d, plan_repo=row["repo_root"]) if row and not identity_lock.locked_by(row["root_id"]) else d)
+    return placed
 
 
 @_json
@@ -1195,14 +1293,33 @@ def analysis_docs(db: DB, request: Request) -> Any:
     """The library's docs (``{"docs": [...]}``, each as the server lists it),
     filtered by ``scope`` (user, team:<id> or org:<id>; none: every scope the
     person reads, see docs_scopes), ``topic``, ``kind`` and ``session``.
-    The person's own may be kept on this Mac (see _own_docs)."""
+    The Library list can also request local plan drafts with ``drafts=true``."""
     q = request.query_params
     query = {k: q[k] for k in ("topic", "kind", "session") if q.get(k)}
-    if q.get("scope") == "user":
-        return {"docs": _own_docs(request, query)}
-    if q.get("scope"):
-        return docs_api("GET", "/analysis-docs", repo=_repo(request), scope=q["scope"], query=query)
-    return {"docs": _all_docs(request, query)}
+    scope = q.get("scope")
+    if scope and scope != "user":
+        return docs_api("GET", "/analysis-docs", repo=_repo(request), scope=scope, query=query)
+    include_drafts = q.get("drafts") == "true" and not query.get("topic") and query.get("kind", "design") == "design"
+    error = None
+    try:
+        docs = (_own_docs if scope == "user" else _all_docs)(request, query, plan_repos=include_drafts)
+    except ServiceError as e:
+        if not include_drafts:
+            raise
+        error = e
+        docs = []
+    drafts = _local_plan_drafts(db, query.get("session")) if include_drafts else []
+    if error and not drafts:
+        raise error
+    if include_drafts:
+        docs = _with_plan_repos(db, docs, _repo(request))
+    if drafts:
+        # A saved copy may still be visible after its local share link has been removed.
+        saved = {source.get("ref") for d in docs if isinstance(source := d.get("source"), dict)
+                 and source.get("kind") == "goal" and isinstance(source.get("ref"), str)}
+        docs = sorted([*docs, *(d for d in drafts if d["doc_id"] not in saved)],
+                      key=lambda d: -float(d.get("updated_at") or d.get("created_at") or 0))
+    return {"docs": docs}
 
 
 def _topic_counts(docs: list[dict]) -> dict:

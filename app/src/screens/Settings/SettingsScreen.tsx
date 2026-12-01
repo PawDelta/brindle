@@ -161,14 +161,16 @@ export interface SettingsScreenProps {
   ask?: number;
   /* A permission rule to open in its editor (the Inbox's "Open the deny rule"). */
   rule?: string;
+  /* An org a brindle://org link named, for the Account tab (with `ask`: each link acts once). */
+  org?: string;
   /* The repo the Project tab shows (the sidebar's repo header, the old project-settings route). */
   repo?: string;
   /* The current session's repo: the one the Project tab starts on when no route names one. */
   current?: string;
   /* Opens a page in the system browser (the Account tab's billing, plans and sign-in). */
   openUrl?: OpenUrl;
-  /* Opens the Agents screen, where some of a plan's features are used (the Account tab). */
-  onNavigate?(screen: "agents"): void;
+  /* Opens Agents or the Library from the Account tab. */
+  onNavigate?(screen: "agents" | "knowledge"): void;
 }
 
 export const message = (e: unknown) => plain(e instanceof Error ? e.message : String(e));
@@ -1177,7 +1179,7 @@ function HealthRow({ c, busy, onFix }: { c: DoctorCheck; busy: boolean; onFix(fi
   );
 }
 
-export function SettingsScreen({ client, installCli, appUpdater, appUpdates, releaseBuildUpdater, readAbout, tab: routedTab, visit, section, ask, rule, repo: routed, current, openUrl = openExternal, onNavigate, onTab }: SettingsScreenProps) {
+export function SettingsScreen({ client, installCli, appUpdater, appUpdates, releaseBuildUpdater, readAbout, tab: routedTab, visit, section, ask, rule, org, repo: routed, current, openUrl = openExternal, onNavigate, onTab }: SettingsScreenProps) {
   const store = useContext(StoreContext);
   if (!store) throw new Error("SettingsScreen needs a <StoreContext.Provider>");
   const connection = useAppState((state) => state.connection);
@@ -1431,7 +1433,7 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
         </div>
       )}
       <Pane id="account" {...panes}>
-        <AccountPanel client={client} openUrl={openUrl} onNavigate={(to) => (to === "settings" ? (onTab ? onTab("general") : setTab("general")) : onNavigate?.(to))} />
+        <AccountPanel client={client} openUrl={openUrl} orgLink={org ? { org, ask: ask ?? 0 } : undefined} onNavigate={(to) => (to === "settings" ? (onTab ? onTab("general") : setTab("general")) : onNavigate?.(to))} />
       </Pane>
       <Pane id="usage" {...panes}>
         <UsagePanel ask={ask} />

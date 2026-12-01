@@ -81,8 +81,9 @@ export type Route =
      overrides of the person's settings (from its sidebar heading): the Project tab. */
   | { screen: "project-settings"; repo?: string }
   /* The plan, sign-in and spend (the sidebar's initials button): the Account tab; `section`
-     "usage" (the sidebar's usage reading) the Usage tab. */
-  | { screen: "account"; section?: "usage"; ask?: number }
+     "usage" (the sidebar's usage reading) the Usage tab. `org`: an org a brindle://org link
+     named (lib/deeplink.ts), to switch to when that's safe or else offer. */
+  | { screen: "account"; section?: "usage"; ask?: number; org?: string }
   | ({
       screen: "session";
       agent?: string;

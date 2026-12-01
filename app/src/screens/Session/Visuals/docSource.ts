@@ -3,6 +3,7 @@
    machine, and a design someone else shared, read from the Library by its doc id. */
 
 import { DaemonError, type Plan, type PlanAnchor, type PlanChange, type SharedDesign } from "../../../api/client";
+import { libraryChanged } from "../../../store/libraryReader";
 import type { PlanDocClient, PlansClient, PlanSharingClient, ShareLinkDesignClient, SharedDesignClient } from "./client";
 import type { SharePeopleTarget } from "./SharePanel";
 import type { HistoryClient } from "./DocHistory";
@@ -49,7 +50,11 @@ export function planSource(client: PlansClient & PlanDocClient & Partial<PlanSha
       signOff: (sub, must) => client.setPlanPersonSignOff!(id, sub, must),
       revoke: (sub) => client.removePlanPerson!(id, sub),
       revokeScope: (scope) => client.removePlanScope!(id, scope),
-      shareScope: client.sharePlan && ((scope) => client.sharePlan!(id, scope)),
+      shareScope: client.sharePlan && (async (scope) => {
+        const plan = await client.sharePlan!(id, scope);
+        libraryChanged();
+        return plan;
+      }),
       stopAll: client.unsharePlan && (() => client.unsharePlan!(id)),
       invites: client.planInvites && (() => client.planInvites!(id)),
       ack: client.ackPlanInvites && ((receipts) => client.ackPlanInvites!(id, receipts)),
