@@ -1,10 +1,23 @@
 # brindle:// links
 
 The desktop app registers the `brindle://` URL scheme on macOS, Windows and
-Linux, so a link outside the app can open something in it. Today there is one
-kind: a shared plan. Its web page on the plans host
+Linux, so a link outside the app can open something in it. There are two
+kinds: a shared plan, whose web page on the plans host
 (`https://plans.pawdelta.com/...`) offers **Open in brindle**, which follows
-the matching `brindle://plan/...` link.
+the matching `brindle://plan/...` link; and an org, from the website's welcome
+page after joining a team (see [Org links](#org-links)).
+
+## Org links
+
+`brindle://org/{org_id}` opens Settings › Account for that org. `{org_id}` is
+an org id (letters, digits, `-` and `_`, at most 64 characters); anything else
+opens the "Couldn't open this link" page. The app asks the daemon
+(`POST /v1/account/org-link`), which applies the same rule as after joining a
+team: it switches to that team only when the person is on their personal org,
+never explicitly chose personal, is in exactly one team, has no paid personal
+plan and has no session running. Otherwise the Account tab offers the switch.
+An org the account isn't in changes nothing and says so. Following a link
+while signed out waits until sign-in.
 
 ## Plan links
 

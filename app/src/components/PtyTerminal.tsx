@@ -334,6 +334,9 @@ export function PtyTerminal({ at, open, copy, paste, attachments, openUrl, onVie
       minimumContrastRatio: contrasted.current,
       linkHandler: { activate: follow },
     });
+    // tmux can forward a pane's cursor colour. Keep the app's themed cursor
+    // and let xterm answer cursor colour queries.
+    term.parser.registerOscHandler(12, (data) => data.split(";", 1)[0] !== "?");
     const fit = new FitAddon();
     term.loadAddon(fit);
     // Unicode 11 widths, as Claude Code and tmux measure: emoji such as ✅ take 2 columns (xterm.js defaults to 6).

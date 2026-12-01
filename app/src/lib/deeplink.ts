@@ -6,6 +6,9 @@
      brindle://plan/b/<token>                    a Pro account's own plan
      brindle://plan/<org>/<plan>/<token>         a plan an org holds
      brindle://plan/<org>/<team>/<plan>/<token>  one whose link is kept to a team
+     brindle://org/<org id>                      an org the account may have joined (the website's
+                                                 welcome page): Settings › Account switches to it when
+                                                 that's safe, else offers it (brindle.pro.team_seat)
 
    As on the web, the token alone opens the plan: the other segments are slugs for people to read
    and are never sent anywhere. The plan is read through the link as the account signed in
@@ -25,9 +28,18 @@ export interface PlanLink {
   plan: string | null;
 }
 
-export type DeepLink = PlanLink;
+/* An org a link names (the website's "Switch to <Team> in brindle"): brindle://org/<org id>. */
+export interface OrgLink {
+  kind: "org";
+  org: string;
+}
+
+export type DeepLink = PlanLink | OrgLink;
 
 const PREFIX = "brindle://plan/";
+const ORG_PREFIX = "brindle://org/";
+/* An org id, as the engine takes one (brindle.pro.auth ORG_ID_RE). */
+const ORG_ID = /^[A-Za-z0-9_-]{1,64}$/;
 /* The longest link looked at: a plan link is well under it (the shell keeps none longer). */
 const MAX_LENGTH = 512;
 /* A share link's token: dsl_ and 43 URL-safe characters (256 bits). */
@@ -35,9 +47,18 @@ const TOKEN = /^dsl_[A-Za-z0-9_-]{43}$/;
 /* A slug: letters, digits, - and _, as the plans host's own paths. No dot, slash, %, ? or #. */
 const SLUG = /^[A-Za-z0-9_-]{1,100}$/;
 
+/* The org a brindle://org/<id> link names, or null for anything else (another segment, a query or
+   fragment, an escaped character: anything that isn't an org id). */
+export function parseOrgLink(raw: unknown): OrgLink | null {
+  if (typeof raw !== "string" || raw.length > MAX_LENGTH || !raw.startsWith(ORG_PREFIX)) return null;
+  // Some systems hand a link over with a slash added.
+  const org = raw.slice(ORG_PREFIX.length).replace(/\/$/, "");
+  return ORG_ID.test(org) ? { kind: "org", org } : null;
+}
+
 /* The plan a brindle:// link names, or null for anything else (another scheme, another kind of
    link, a query or fragment, an escaped character, a malformed token). */
-export function parseDeepLink(raw: unknown): DeepLink | null {
+export function parseDeepLink(raw: unknown): PlanLink | null {
   if (typeof raw !== "string" || raw.length > MAX_LENGTH || !raw.startsWith(PREFIX)) return null;
   // Some systems hand a link over with a slash added.
   const rest = raw.slice(PREFIX.length).replace(/\/$/, "");
@@ -51,9 +72,15 @@ export function parseDeepLink(raw: unknown): DeepLink | null {
   return { kind: "plan", token, org, team: named.length === 2 ? named[0] : null, plan };
 }
 
-/* Where a link opens: the plan's reader, or (null) the page that says the link couldn't be opened.
-   `from`: where Back goes. */
+let orgLinks = 0;
+
+/* Where a link opens: an org link, Settings › Account, which switches to that team when it's safe
+   and otherwise offers it (`ask` counts the links, so the same one followed again acts again); a
+   plan link, the plan's reader; anything else (null), the page that says the link couldn't be
+   opened. `from`: where Back goes. */
 export function deepLinkRoute(raw: unknown, from: Route | null): Route {
+  const org = parseOrgLink(raw);
+  if (org) return { screen: "account", org: org.org, ask: ++orgLinks };
   // From one link's page to the next: Back still goes to where the person was before either.
   const back = from?.screen === "plan-link" ? from.from : from ?? undefined;
   return { screen: "plan-link", link: parseDeepLink(raw), from: back };
