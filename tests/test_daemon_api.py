@@ -412,7 +412,8 @@ def seeded(db, repo, monkeypatch):
     ("/v1/workspaces/{ws}/diff", lambda b, s: b["base"] == "main" and b["diff"] == ""),
     ("/v1/decisions", lambda b, s: [(d["topic"], d["author_session"]) for d in b] == [("storage", "r1")]),
     ("/v1/profiles", lambda b, s: "developer" in [p["name"] for p in b] and "env" not in b[0]),
-    ("/v1/account", lambda b, s: b == {"signed_in": False, "name": None, "email": None, "plan": None, "orgs": []}),
+    ("/v1/account", lambda b, s: b == {"signed_in": False, "name": None, "email": None, "plan": None, "orgs": [],
+                                    "team_offer": []}),
     ("/v1/cost", lambda b, s: b["days"] == 30 and b["total"]["dollars"] == 0),
 ], ids=["inbox", "goal", "agent-locked", "agent-missing", "diff",
         "knowledge-decisions", "profiles", "account", "cost"])

@@ -7,6 +7,13 @@ function choiceButtons(field: Element) {
     .filter(button => button.closest("fieldset[data-choice]") === field);
 }
 
+function choiceGround(field: Element, view: Window) {
+  for (let element: Element | null = field; element; element = element.parentElement) {
+    const color = view.getComputedStyle(element).backgroundColor;
+    if (color && color !== "transparent" && !/^(?:rgba\(.*,\s*0\)|.*\/\s*0\))$/.test(color)) return color;
+  }
+}
+
 function resetOptionAppearance(button: HTMLButtonElement) {
   const { style } = button;
   // Remove competing inline shorthands and logical properties before setting the app's styles.
@@ -15,7 +22,7 @@ function resetOptionAppearance(button: HTMLButtonElement) {
       style.removeProperty(property);
     }
   }
-  // Pair CanvasText with an opaque Canvas even when the page uses a custom background.
+  // Use system colors until the loaded frame's page colors are available.
   style.setProperty("background-color", "Canvas", "important");
   style.setProperty("background-image", "none", "important");
   style.setProperty("background-clip", "border-box", "important");
@@ -132,19 +139,13 @@ export function InlineChoices({ visual, picks, onPick, zoom, snapshotRequest, on
   }, [visual.inline_html, visual.choices]);
   const refresh = (loaded = false) => {
     const doc = frame.current?.contentDocument;
-    if (!doc?.body) return;
+    const view = doc?.defaultView;
+    if (!doc?.body || !view) return;
     doc.documentElement.style.setProperty("zoom", String(current.current.zoom));
     const theme = getComputedStyle(document.documentElement);
     const token = (name: string, fallback: string) => theme.getPropertyValue(name).trim() || fallback;
-    const ground = token("--canvas", "Canvas");
-    const ink = token("--ink", "CanvasText");
-    const muted = token("--ink-3", "GrayText");
-    const line = token("--line", "GrayText");
-    const ring = token("--line-strong", line);
-    const pass = token("--pass", "Highlight");
-    const passSoft = token("--pass-soft", "color-mix(in srgb, Highlight 12%, transparent)");
-    const passLine = `color-mix(in srgb, ${pass} 40%, transparent)`;
-    const wash = `color-mix(in srgb, ${pass} 7%, transparent)`;
+    const appGround = token("--canvas", "Canvas");
+    const appInk = token("--ink", "CanvasText");
     const { visual: row, picks: selected } = current.current;
     const closed = !!row.answer || !!row.answered_in_chat;
     for (const group of row.choices ?? []) {
@@ -152,6 +153,19 @@ export function InlineChoices({ visual, picks, onPick, zoom, snapshotRequest, on
       if (!field) continue;
       field.setAttribute("role", "radiogroup");
       field.setAttribute("aria-label", group.question);
+      const pageGround = choiceGround(field, view);
+      const ground = pageGround ?? appGround;
+      const ink = pageGround ? view.getComputedStyle(field).color || appInk : appInk;
+      const tint = (amount: number) => `color-mix(in srgb, ${ink} ${amount}%, ${ground})`;
+      const line = tint(28);
+      const ring = tint(55);
+      const muted = tint(78);
+      const wash = tint(7);
+      const legend = field.querySelector<HTMLElement>(":scope > legend");
+      if (legend) {
+        legend.style.setProperty("background-color", ground, "important");
+        legend.style.setProperty("color", ink, "important");
+      }
       const pick = selected[group.id];
       const status = Array.from(field.querySelectorAll<HTMLElement>("[data-choice-status]"))
         .find(el => el.closest("fieldset[data-choice]") === field);
@@ -175,16 +189,16 @@ export function InlineChoices({ visual, picks, onPick, zoom, snapshotRequest, on
         if (checked) item.dataset.choiceState = "soft-tint";
         else delete item.dataset.choiceState;
         item.style.setProperty("background-color", ground, "important");
-        item.style.setProperty("border-color", checked ? passLine : line, "important");
+        item.style.setProperty("border-color", checked ? ring : line, "important");
         item.style.setProperty("background-image", checked ? `linear-gradient(${wash}, ${wash})` : "none", "important");
         item.style.setProperty("color", item.disabled && !checked ? muted : ink, "important");
         const mark = item.querySelector<HTMLElement>(":scope > [data-choice-mark]");
         if (mark) {
           mark.dataset.choiceMark = checked ? "selected" : "empty";
-          mark.style.setProperty("background-color", checked ? passSoft : "transparent", "important");
+          mark.style.setProperty("background-color", checked ? tint(18) : "transparent", "important");
           mark.style.setProperty("box-shadow", checked ? "none" : `inset 0 0 0 1.5px ${ring}`, "important");
           mark.querySelector<HTMLElement>(":scope > [data-choice-tick]")?.style
-            .setProperty("border-color", checked ? pass : "transparent", "important");
+            .setProperty("border-color", checked ? ink : "transparent", "important");
         }
         // Read rendered text after loading so hidden preview text doesn't replace the label.
         if (loaded && option && !(item.innerText ?? item.textContent)?.trim()) {
