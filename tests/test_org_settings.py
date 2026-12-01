@@ -94,6 +94,9 @@ def test_org_edit_refuses_unauthorised_or_outdated_form(library, case, expected)
         assert code == 200 and saved["policy"]["groups"]["g"]["switches"]["assist"] == "enforced_on"
         assert not saved["policy"]["switches"]
         assert not library.changes[0].get("switches")
+        code, saved = _send("PUT", "/v1/org-settings", {**body, "group": "g", "name": "store",
+                                                        "previous": "default_on", "value": "off"})
+        assert code == 200 and saved["policy"]["groups"]["g"]["switches"]["store"] == "off"
 
 
 @pytest.mark.variant("a member refused org settings must still be bound by the org's CLI-update lock")
