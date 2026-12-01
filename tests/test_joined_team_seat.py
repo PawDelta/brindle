@@ -85,6 +85,7 @@ def sign_in(backend):
     return run(backend, "login")
 
 
+@pytest.mark.variant("sign-in is its own entry point: a missing call there leaves a new member on personal")
 def test_joined_team_seat_switches_at_sign_in(seat):
     seat.orgs.append(org(TEAM))
     sign_in(seat)
@@ -97,6 +98,7 @@ def test_joined_team_seat_switches_at_join(seat):
     assert working_org(seat) == TEAM
 
 
+@pytest.mark.variant("refresh is its own entry point: a team joined on the web must switch without a sign-in")
 def test_joined_team_seat_switches_on_refresh_when_a_new_team_appears(seat):
     first = app_account()                    # the first look only records the teams there are
     assert first["org_id"] == PERSONAL and first["team_offer"] == []
@@ -140,7 +142,7 @@ def test_joined_team_seat_a_sign_in_replaced_after_the_org_list_is_left_alone(se
 
 
 @pytest.mark.parametrize("route, when", [
-    ("refresh", "orgs"),            # B signs in while A's org list is on its way
+    pytest.param("refresh", "orgs", marks=pytest.mark.variant("the refresh route has its own read; the link row does not cover it")),  # B signs in while A's org list is on its way
     ("link", "orgs"),
     ("refresh", "liveness-idle"),   # ... while sessions are checked: the switch is refused under the lock
     ("link", "liveness-busy"),      # ... while sessions are checked, and one is running
@@ -189,6 +191,7 @@ def test_joined_team_seat_daemon_drops_an_org_list_read_for_a_replaced_sign_in(s
     assert working_org(seat) is None
 
 
+@pytest.mark.variant("race: a paid personal plan saved after the decision must still block the switch")
 def test_joined_team_seat_a_personal_plan_paid_while_deciding_stays(seat, monkeypatch):
     """A refresh saves a paid personal entitlement after the decision, before the switch."""
     app_account()
@@ -204,6 +207,7 @@ def test_joined_team_seat_a_personal_plan_paid_while_deciding_stays(seat, monkey
     assert working_org(seat) is None
 
 
+@pytest.mark.variant("race: an explicit personal choice saved after the decision must still win")
 def test_joined_team_seat_explicit_choice_made_while_deciding_wins(seat, monkeypatch):
     """`org use personal` lands after the refresh decided to switch, before it switched."""
     app_account()
@@ -225,6 +229,7 @@ def _chose_personal(backend):
     backend.orgs.remove(org(TEAM))
 
 
+@pytest.mark.variant("each row is a separate safety condition; dropping any one check switches a seat unsafely")
 @pytest.mark.parametrize("unsafe", [
     _chose_personal,
     lambda b: b.orgs.append(org(OTHER)),                                       # a second team

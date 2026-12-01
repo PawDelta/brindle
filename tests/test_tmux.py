@@ -68,6 +68,7 @@ def test_theme_leaves_the_pane_background_to_the_terminal(tmp_path):
         assert out in {"fg=terminal,bg=terminal", "bg=default"}
 
 
+@pytest.mark.variant("pins both palette paths whatever tmux CI has: the real-tmux test only reaches one")
 @pytest.mark.parametrize("reject_terminal_style", [False, True])
 def test_theme_uses_client_palette_with_fallback_for_older_tmux(monkeypatch, reject_terminal_style):
     options = {("@1", "window-style"): "bg=black", ("@1", "window-active-style"): "bg=black"}
