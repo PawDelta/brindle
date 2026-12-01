@@ -27,7 +27,7 @@
    live board; Send back sends the person's picks and threads back to the supervisor,
    who publishes a new revision. A write names the revision on screen: a newer one is a 409. */
 
-import { Suspense, lazy, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode, type TextareaHTMLAttributes } from "react";
+import { Suspense, lazy, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MouseEvent, type ReactNode, type TextareaHTMLAttributes } from "react";
 import { LoroDoc } from "loro-crdt";
 import { DaemonError, fromBase64, type AccountInfo, type DaemonClient, type DocRevisionComparison, type DocScope, type LibraryPerson, type LiveDocState, type Plan, type PlanAnchor, type PlanChange, type SharedDesign, type VisualDTO } from "../../../api/client";
 import { DaemonContext } from "../../../api/context";
@@ -46,8 +46,8 @@ import type { ExportClient } from "../../Knowledge/ExportMenu";
 import type { PlanDocClient, PlanShareLinkClient, PlanSharingClient, PlansClient, VisualsClient } from "./client";
 import { BackButton, KeepButton, message, useEscBack } from "./chrome";
 import { CommentsButton, Popover, ReaderBar, useCommentsHidden } from "./DocBar";
-import { PlanBar, PlanLeft, ReviewRail, ReviewRevisions, useBarHeight, useRailWidth } from "./ReviewRail";
-import { PLANNING_DOC_FOLD, PlanLoading, PlanningDocFrame, planBodyClass, planFooterClass, planMarginClass, planPageClass, planPageColumns, planScrollPane, planTextColumn, planTextMeasure } from "./PlanLoading";
+import { BAR, PlanBar, PlanLeft, ReviewRail, ReviewRevisions, useBarHeight, useRailWidth } from "./ReviewRail";
+import { PlanLoading } from "./PlanLoading";
 import { Diagram } from "./DocDiagram";
 import { FormatBar, FormatProvider, textareaTarget, useFormatTarget } from "./DocFormat";
 import { DocumentHistory, DocHistoryComparison, type HistoryEvent, type WorkItem } from "./DocHistory";
@@ -607,7 +607,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const holdAt = useRef<{ el: Element; top: number } | null>(null);
   // A comment started while the margin was hidden: its draft is scrolled to once placed.
   const [revealDraft, setRevealDraft] = useState(false);
-  const railWidth = useRailWidth(designDoc ? PLANNING_DOC_FOLD : 900);
+  const railWidth = useRailWidth(designDoc ? 1040 : 900);
   const barHeight = useBarHeight();
   const [historyOpen, setHistoryOpen] = useState(false);
   const pendingNotes = usePendingNotes();
@@ -1623,25 +1623,29 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
         {!chrome && presence && <div className="hidden">{presence}</div>}
         <div ref={setStripHost} className="contents" />
         {typing && !historical && <FormatBar />}
-        <PlanningDocFrame setHost={railWidth.setHost} folded={railWidth.folded}>
+        {/* The left column and the bar are one L in the column's tone around the page; narrow, the
+            column folds to a few lines under the title and the bar runs the full width. */}
+        <div ref={railWidth.setHost} data-testid="plan-design-doc" data-folded={railWidth.folded}
+          className={railWidth.folded ? "flex min-h-0 flex-1 flex-col bg-canvas" : "grid min-h-0 flex-1 grid-cols-[272px_minmax(0,1fr)] grid-rows-[minmax(0,1fr)_auto] bg-canvas"}>
           {!railWidth.folded && (
             <PlanLeft plan={plan} settled={settled} chosen={chosen} jump={jump} rows={sheetRows} version={frozen ? `version ${frozen.id}` : `rev ${plan.rev}`}
               summary={approvalsSummary} alongside={alongside} workItem={workItem} />
           )}
-          <div className={planBodyClass(railWidth.folded)}>
-          <div ref={doc} className={planScrollPane(railWidth.folded)} data-testid="plan-doc" data-mode={historical ? "viewing" : mode}
+          <div className={`flex min-h-0 min-w-0 ${railWidth.folded ? "flex-1" : "col-start-2 row-start-1"}`}>
+          <div ref={doc} className={`@container relative min-h-0 min-w-0 flex-1 overflow-auto ${railWidth.folded ? "" : "border-l border-line"}`} data-testid="plan-doc" data-mode={historical ? "viewing" : mode}
             onMouseUp={historical ? undefined : pick} onKeyUp={historical ? undefined : pick} onClick={historical ? undefined : followAnchor}>
             {historical ? <DocHistoryComparison key={historical.comparison.revision.rev} comparison={historical.comparison} onClose={historical.close} /> : (
               // The page ends one bar's height above the bar, so its end reads as the end.
               // The text column and its margin of notes, which narrows with the text in a narrow window.
               // Paragraphs stop at 78ch (lines of up to 98 characters) beside the comments, 86ch (109)
               // with them hidden; everything else uses the column.
-              <article className={planPageClass} data-testid="plan-page" data-comments={marginHidden ? "hidden" : "shown"}
+              <article className="px-14 pb-12 pt-12 @max-[900px]:pl-12 @max-[900px]:pr-5 max-[900px]:pt-8" data-testid="plan-page" data-comments={marginHidden ? "hidden" : "shown"}
                 style={barHeight.height ? { paddingBottom: barHeight.height } : undefined}>
                 <ThreadHover>
-                <div className={planPageColumns(marginHidden)}>
+                <div className={`mx-auto flex max-w-[948px] ${marginHidden ? "" : "gap-7 @max-[900px]:gap-6"}`}>
                 {/* A code block or table with no note beside it (data-wide, set by MarginNotes) runs across the gap and the margin. */}
-                <div ref={page} data-testid="plan-column" className={planTextColumn(marginHidden)} style={planTextMeasure(marginHidden)}>
+                <div ref={page} data-testid="plan-column" className={`min-w-0 flex-1 font-serif text-[15.5px] leading-[1.68] text-ink-2 ${marginHidden ? "" : "[&_[data-wide]]:mr-[calc(-1*var(--margin-run,0px))]"}`}
+                  style={{ "--measure": marginHidden ? "86ch" : "78ch" } as CSSProperties}>
                   <h1 ref={planHeading} data-plan-title className="m-0 min-w-0 [overflow-wrap:anywhere] font-serif text-[31px] font-semibold leading-[1.16] tracking-[-0.012em] text-ink [text-wrap:balance]">{plan.title}</h1>
                   {status}
                   {compactReview}
@@ -1678,7 +1682,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
                   </>}
                 </div>
                 {/* Notes at most 248px, so the wider paragraphs fit beside them in a wide window. */}
-                {!marginHidden && <MarginNotes page={page} items={marginItems} reveal={revealDraft && draft ? "draft" : undefined} onRevealed={() => setRevealDraft(false)} className={planMarginClass} />}
+                {!marginHidden && <MarginNotes page={page} items={marginItems} reveal={revealDraft && draft ? "draft" : undefined} onRevealed={() => setRevealDraft(false)} className="w-[clamp(140px,26cqw,248px)] shrink-0 @max-[900px]:w-[clamp(140px,26cqw,208px)]" />}
                 </div>
                 </ThreadHover>
               </article>
@@ -1690,7 +1694,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
           <PlanBar plan={plan} folded={railWidth.folded} panel={reviewerDraft} barRef={barHeight.setBar}>
         {teammate && <SignOffDelivery rev={frozen?.id ?? plan.rev} />}
         {footerNotes("px-6")}
-        <footer className={planFooterClass} data-testid="plan-verdict" ref={verdict}>
+        <footer className={`flex ${BAR} shrink-0 flex-wrap items-center justify-end gap-x-4 gap-y-1 py-2 pl-6 pr-5`} data-testid="plan-verdict" ref={verdict}>
           {draft?.kind === "suggest" ? suggestingBar : live && (editing || raw) ? editingBar : teammate ? teammateBar : open ? (
             <>
               <div role="status" className="grid min-w-0 gap-px empty:hidden" data-testid="plan-next" data-state={left.length ? "open" : "ready"} data-left={left.length}>
@@ -1715,7 +1719,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
           {error && !net && <p role="alert" className="m-0 basis-full text-right text-xs text-sap">{error}</p>}
         </footer>
           </PlanBar>
-        </PlanningDocFrame>
+        </div>
       </>
     );
   }
