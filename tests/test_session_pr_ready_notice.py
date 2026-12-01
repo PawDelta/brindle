@@ -4,10 +4,35 @@ from concurrent.futures import Future
 from contextlib import contextmanager
 from types import SimpleNamespace
 
+from conftest import sh
 from brindle import bus, gates, git, spawn, status_cache, workspaces
 from brindle.daemon import routes_actions, session_review as review
 from brindle.db import Agent, Workspace
 from brindle.service import inbox
+
+
+def test_session_pr_ready_ignores_sync_merge_without_changes(db, repo):
+    sh("git branch session", repo)
+    (repo / "app.py").write_text("print('updated on main')\n")
+    sh("git commit -qam update-main", repo)
+    sh("git push -q origin main", repo)
+    sh("git checkout -q session", repo)
+    sh("git merge -q --no-ff --no-edit origin/main", repo)
+
+    ws = Workspace("home", str(repo), "session", "worktree", "session", "main",
+                   str(repo), None, "session", 0)
+    root = Agent("root", ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, 0)
+    db.add_workspace(ws)
+    db.add_agent(root)
+    head = git.head(repo)
+    db.add_autopilot(root.id)
+    db.set_milestones(root.id, [("Delivered", None, None, None, "delivery")])
+    db.record_check(db.milestones(root.id)[0].id, True, "", head)
+    db.update_autopilot(root.id, state="done", audit_sha=head, audit_ok=1)
+
+    assert review.reasons(db, root, ws)
+    assert review.has_pr_target(ws) is False
+    assert review.phase_reasons(db, root, ws, "delivery", head)
 
 
 def test_closed_recorded_pr_does_not_hide_ready_session(db, tmp_path, monkeypatch):
@@ -57,7 +82,7 @@ def test_closed_recorded_pr_does_not_hide_ready_session(db, tmp_path, monkeypatc
     monkeypatch.setattr(git, "run", lambda *args, **kwargs: SimpleNamespace(stdout="", returncode=0))
     monkeypatch.setattr(git, "out", lambda args, path: head if args[0] == "rev-parse" else "1")
     monkeypatch.setattr(git, "base_ref", lambda *args: "main")
-    monkeypatch.setattr(git, "ahead_behind", lambda *args: (0, 1))
+    monkeypatch.setattr(git, "has_pr_changes", lambda *args: True)
     monkeypatch.setattr(git, "head", lambda *args: head)
     monkeypatch.setattr(git, "is_ancestor", lambda *args: False)
     monkeypatch.setattr(status_cache, "tracked_dirty", lambda *args: False)
