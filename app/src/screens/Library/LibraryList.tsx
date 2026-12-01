@@ -37,8 +37,13 @@ function Row({ doc, record, queue, scopes, match, check, failure, stacked, onOpe
   const access = grants?.can_edit ? "you can edit" : grants?.can_comment ? "you can comment"
     : grants?.can_edit === false && grants.can_comment === false ? "you can view" : null;
   const changed = (
-    <span data-field="changed" className={`text-right text-xs text-ink-3 ${stacked ? "whitespace-nowrap" : ""} ${onShare && !stacked ? "pb-7" : ""}`}>
+    <span data-field="changed" className={`text-right text-xs text-ink-3 ${stacked ? "whitespace-nowrap" : ""}`}>
       {changedAgo(doc.updated_at ?? doc.created_at)}
+    </span>
+  );
+  const sharedWith = (
+    <span data-field="shared-with" className={`text-xs text-ink-2 ${stacked ? "wrap-anywhere" : ""}`}>
+      {scopeLabel(doc.scope, scopes)}{access && <span className="block text-ink-3">{access}</span>}
     </span>
   );
   const metadata = (
@@ -49,28 +54,39 @@ function Row({ doc, record, queue, scopes, match, check, failure, stacked, onOpe
       </span>
       <span data-field="sign-offs" className={stacked ? undefined : "contents"}><SignOffs record={record} /></span>
       <span data-field="open" className={`text-xs text-ink-3 ${stacked ? "wrap-anywhere" : "truncate"}`}>{openLine(doc, record)}</span>
-      <span data-field="shared-with" className={`text-xs text-ink-2 ${stacked ? "wrap-anywhere" : ""}`}>
-        {scopeLabel(doc.scope, scopes)}{access && <span className="block text-ink-3">{access}</span>}
-      </span>
+      {onShare ? (
+        <span className="flex items-center gap-2">
+          {sharedWith}
+          <button type="button" className={`${button} relative z-1 !px-2 !py-0.5 text-xs`} onClick={onShare}>Share</button>
+        </span>
+      ) : sharedWith}
     </>
   );
+  const rowClass = `${stacked ? "grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-s2 gap-y-1 px-8" : COLUMNS} w-full py-[9px] text-left hover:bg-surface-2`;
+  const title = (
+    <span data-field="title" className="block min-w-0">
+      <span data-plan-title className={`block text-[13.5px] font-semibold text-ink ${stacked ? "wrap-anywhere" : "truncate"}`}>{doc.title || doc.id}</span>
+      {(match || doc.summary) && <span className="block truncate text-[12.5px] text-ink-3">{match || doc.summary}</span>}
+    </span>
+  );
+  const details = stacked ? (
+    <>
+      {changed}
+      <span data-field="metadata" className="col-span-2 flex min-w-0 flex-wrap items-center gap-x-s2 gap-y-1">{metadata}</span>
+    </>
+  ) : <>{metadata}{changed}</>;
   return (
     <li className="group border-b border-line" data-doc={doc.id} data-layout={stacked ? "stacked" : "table"} data-stage={stage} data-needs-you={need ?? undefined} data-to-decide={openItems(doc, record).decide}>
       <div className="relative">
         {check}
-        <button type="button" className={`${stacked ? "grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-s2 gap-y-1 px-8" : COLUMNS} w-full py-[9px] text-left hover:bg-surface-2`} onClick={onOpen}>
-          <span data-field="title" className="min-w-0">
-            <span data-plan-title className={`block text-[13.5px] font-semibold text-ink ${stacked ? "wrap-anywhere" : "truncate"}`}>{doc.title || doc.id}</span>
-            {(match || doc.summary) && <span className="block truncate text-[12.5px] text-ink-3">{match || doc.summary}</span>}
-          </span>
-          {stacked ? (
-            <>
-              {changed}
-              <span data-field="metadata" className={`col-span-2 flex min-w-0 flex-wrap items-center gap-x-s2 gap-y-1 ${onShare ? "pr-16" : ""}`}>{metadata}</span>
-            </>
-          ) : <>{metadata}{changed}</>}
-        </button>
-        {onShare && <button type="button" className={`${button} absolute bottom-1 right-8 !px-2 !py-0.5 text-xs`} onClick={onShare}>Share</button>}
+        {onShare ? (
+          <div className={rowClass}>
+            <button type="button" className="min-w-0 text-left before:absolute before:inset-0" onClick={onOpen}>{title}</button>
+            {details}
+          </div>
+        ) : (
+          <button type="button" className={rowClass} onClick={onOpen}>{title}{details}</button>
+        )}
       </div>
       {failure && (
         <p role="alert" data-code={failure.code} className="px-8 pb-2 text-xs text-sap">

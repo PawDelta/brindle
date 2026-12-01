@@ -1331,7 +1331,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const shareReasons = {
     historical: "Return to the current revision to share this plan.",
     viewer: `Only ${approver ?? "the author"}, or someone who can edit this plan, can share it.`,
-    building: "This plan started building before it was shared. Share plans before starting the build.",
+    building: "This plan is building. Only a plan that isn't built yet can be shared.",
     signed_out: "Sign in to share this plan.",
     library_offline: "brindle can't reach the Library, so it can't tell who you can share with.",
     checking: "Checking who you can share with…",

@@ -153,11 +153,13 @@ export function SharedDesignReader({ client, docId, title, repo, onBack, onOpenA
             <p key={item.client_id} data-state="unconfirmed" className="px-s3 text-sm text-ink-2">
               <strong>Delivery unconfirmed</strong> · {changeNames[item.tail]} · Revision {item.rev}. Delivery will be checked when access returns.
             </p>)}
-          <p className="p-s3 text-sm text-ink-3" role={error ? "alert" : undefined}>{error ?? "Loading…"}</p>
-          {error && (
-            <OrgSwitchPrompt key={docId} client={client} surface="plan" className="mx-s3 max-w-[640px]" refresh={refresh}
-              onOpenAccount={onOpenAccount} onSwitched={() => setOrgVersion(version => version + 1)} />
-          )}
+          {error ? (
+            <div className="mx-s3 max-w-[780px] pt-8">
+              <p className="pb-s3 text-sm text-ink-3" role="alert">{error}</p>
+              <OrgSwitchPrompt key={docId} client={client} surface="plan" refresh={refresh}
+                onOpenAccount={onOpenAccount} onSwitched={() => setOrgVersion(version => version + 1)} />
+            </div>
+          ) : <p className="p-s3 text-sm text-ink-3">Loading…</p>}
         </>
       )}
     </div>
