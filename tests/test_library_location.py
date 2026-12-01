@@ -71,16 +71,24 @@ def test_local_mode_approval_is_listed_and_nothing_is_sent(tmp_path, remote, mon
     pytest.param("scopes", marks=pytest.mark.variant("an unread group membership must prevent upload even with a policy")),
     pytest.param("invalid-settings", marks=pytest.mark.variant("a missing switches object is different from an empty one")),
     pytest.param("invalid-scopes", marks=pytest.mark.variant("a missing scopes list is different from an empty one")),
+    pytest.param("invalid-store", marks=pytest.mark.variant("an invalid store value cannot stand in for an unset choice")),
+    pytest.param("invalid-group", marks=pytest.mark.variant("a group with no id may be subject to a storage lock")),
 ])
 def test_team_plan_upload_requires_available_settings(unavailable, tmp_path, remote):
     sign_in(remote, plan="team", features=("analysis_docs", "analysis_docs_team"))
     remote.switches = {}
     paths = {"settings": "GET /me/analysis-docs/settings", "policy": "GET /orgs/org_1/analysis-docs/policy",
              "scopes": "GET /analysis-docs/scopes"}
-    remote.routes[paths["policy"]] = [(200, {"switches": {}, "groups": {}})]
-    remote.routes[paths["scopes"]] = [(200, {"scopes": SHARED})]
-    if unavailable in ("invalid-settings", "invalid-scopes"):
-        remote.routes[paths[unavailable.removeprefix("invalid-")]] = [(200, {})]
+    remote.routes[paths["policy"]] = [(200, {"switches": {}, "groups": {
+        "team_1": {"switches": {"store": "enforced_off"}},
+    }})]
+    remote.routes[paths["scopes"]] = [(200, {"scopes": []})]
+    malformed = {"invalid-settings": ("settings", {}), "invalid-scopes": ("scopes", {}),
+                 "invalid-store": ("settings", {"switches": {"store": "OFF"}}),
+                 "invalid-group": ("scopes", {"scopes": [{"kind": "group"}]})}
+    if unavailable in malformed:
+        endpoint, response = malformed[unavailable]
+        remote.routes[paths[endpoint]] = [(200, response)]
     elif unavailable is not None:
         remote.routes[paths[unavailable]] = [(503, {"error": "unavailable"})]
     if unavailable == "policy":

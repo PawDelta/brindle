@@ -206,9 +206,14 @@ def person_choice(fetch: Callable[[], dict] | None = None, store=None) -> str | 
     got = choice(store)
     if got is not None or fetch is None:
         return got
-    server = fetch().get(SWITCH)
-    if server not in ("on", "off"):
+    switches = fetch()
+    if SWITCH not in switches:
         return None
+    server = switches[SWITCH]
+    if server not in ("on", "off"):
+        from brindle.pro import auth
+
+        raise auth.AuthError("invalid library store switch", code="bad_response")
     got = SERVER if server == "on" else LOCAL
     try:
         remember(got, store)

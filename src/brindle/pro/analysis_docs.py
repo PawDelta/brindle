@@ -456,7 +456,16 @@ def _group_scopes(client, store) -> set[str]:
     listed = api("GET", "/analysis-docs/scopes", client=client, store=store).get("scopes")
     if not isinstance(listed, list):
         raise auth.AuthError("missing library scopes", code="bad_response")
-    return {s["id"] for s in listed if isinstance(s, dict) and s.get("kind") == "group" and isinstance(s.get("id"), str)}
+    groups = set()
+    for scope in listed:
+        if not isinstance(scope, dict) or not isinstance(scope.get("kind"), str) or not scope["kind"]:
+            raise auth.AuthError("invalid library scope", code="bad_response")
+        if scope["kind"] == "group":
+            group_id = scope.get("id")
+            if not isinstance(group_id, str) or not group_id.strip():
+                raise auth.AuthError("invalid library group scope", code="bad_response")
+            groups.add(group_id)
+    return groups
 
 
 def _own_group(policy: dict, mine: set[str]) -> str | None:
