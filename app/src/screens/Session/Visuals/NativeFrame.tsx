@@ -225,7 +225,9 @@ export function NativeFrame({ source, title, onMessage, zoom = 1, zoomAnchor = n
         if (message?.type !== "brindle.snapshot") return posted.current(payload.message, from);
         // Variables, @media and complex selectors resolve to literal values before export. The
         // reader may have moved on while the frame rendered: a stale snapshot is dropped.
+        // If the frame can't render it at all, the snapshot goes as it came, as computedSnapshot's own fallback.
         void computedSnapshot(message.html, element.getBoundingClientRect())
+          .catch(() => message.html)
           .then((html) => { if (matches(payload)) posted.current({ ...message, html }, from); });
       }),
       listen<Delivery>("visual:loaded", ({ payload }) => { if (matches(payload)) theme(); }),
@@ -255,7 +257,14 @@ export function NativeFrame({ source, title, onMessage, zoom = 1, zoomAnchor = n
     const layout = () => send("visual_set_bounds", { bounds: bounds() });
     relayout.current = layout;
     function theme() { send("visual_post", { message: themeMessage() }); }
-    snapshot.current = () => send("visual_snapshot");
+    // A shell that can't ask the page says so as the page would: the reader's Export shows it failed.
+    snapshot.current = () => {
+      sends = sends.then(() => opened).then((label) => {
+        if (disposed) return;
+        if (failed || !label) throw new Error("the visual isn't open");
+        return invoke("visual_snapshot", { label });
+      }).catch(() => { if (!disposed) posted.current({ type: "brindle.snapshot.failed" }, from); });
+    };
     zoomed.current = (level, anchor) => {
       if (level === sentZoom) return;
       sentZoom = level;

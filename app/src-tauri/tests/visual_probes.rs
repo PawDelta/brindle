@@ -92,6 +92,15 @@ const PAGES: &[&str] = &[
 const REDIRECT_REV: u32 = PAGES.len() as u32 + 1;
 /// The revision that spins forever.
 const BUSY_REV: u32 = PAGES.len() as u32 + 2;
+/// The revision that is a big page (inline base64 images), whose snapshot the host asks for.
+const BIG_REV: u32 = PAGES.len() as u32 + 3;
+
+/// A self-contained page of about 730 KB, most of it inline base64 JPEGs: the size of the
+/// owner's page whose Export hung (a snapshot far over a keepalive request's 64 KiB).
+fn big_page() -> Vec<u8> {
+    let image = format!("<img alt=\"\" src=\"data:image/jpeg;base64,/9j/{}\">", "A".repeat(120 * 1024));
+    format!("<!doctype html><html><head><title>Big</title></head><body><h1>Big page</h1>{}</body></html>", image.repeat(6)).into_bytes()
+}
 
 /// What arrived at the listener: one line per connection or datagram.
 type Hits = Arc<Mutex<Vec<String>>>;
@@ -370,9 +379,67 @@ fn run_probes(app: tauri::AppHandle, rx: Receiver<Delivery>, listener: Listener)
     step("busy_loop: closing the visual");
     let _ = visual_scheme::close(&app, &sandbox, &busy.label());
 
+    snapshot_of_a_big_page(&app, &window, &sandbox, &rx, &mut failures);
+
     step("placement");
     placement_on_linux(&app, &window, &sandbox, &mut failures);
     failures
+}
+
+/// Export's snapshot of a big page reaches the host whole: the host asks (as the reader's Export
+/// does), and the page's rendered DOM comes back through the bridge, not dropped on the way.
+fn snapshot_of_a_big_page(app: &tauri::AppHandle, window: &tauri::Window, sandbox: &Sandbox, rx: &Receiver<Delivery>, failures: &mut Vec<String>) {
+    let visual = VisualRef::Revision { id: "probe".into(), rev: BIG_REV };
+    let label = visual.label();
+    step("big_snapshot: opening the visual");
+    if let Err(e) = visual_scheme::open(window, sandbox, visual.clone(), BOUNDS) {
+        failures.push(format!("big_snapshot: couldn't open: {e}"));
+        return;
+    }
+    step("big_snapshot: waiting for the page");
+    let own_url = visual.url().to_string();
+    let next = |start: Instant| DEADLINE.checked_sub(start.elapsed()).and_then(|left| rx.recv_timeout(left).ok());
+    let start = Instant::now();
+    let mut loaded = false;
+    while let Some(delivery) = next(start) {
+        if matches!(&delivery, Delivery::Loaded { label: from, url, .. } if *from == label && *url == own_url) {
+            loaded = true;
+            break;
+        }
+    }
+    let mut outcome = if loaded { None } else { Some("the page never loaded".to_string()) };
+    if outcome.is_none() {
+        step("big_snapshot: asking for the snapshot");
+        if let Err(e) = visual_scheme::request_snapshot(app, sandbox, &label) {
+            outcome = Some(format!("couldn't ask: {e}"));
+        }
+    }
+    let start = Instant::now();
+    while outcome.is_none() {
+        let Some(delivery) = next(start) else {
+            outcome = Some("no snapshot came back: the page's post never reached the shell".into());
+            break;
+        };
+        let Delivery::Message { label: from, message, .. } = delivery else { continue };
+        if from != label {
+            continue;
+        }
+        let html = message.get("html").and_then(|h| h.as_str()).unwrap_or("");
+        outcome = Some(match message.get("type").and_then(|t| t.as_str()) {
+            Some("brindle.snapshot") if html.len() >= 700 * 1024 => String::new(),
+            Some("brindle.snapshot") => format!("the snapshot came back cut short: {} bytes", html.len()),
+            other => format!("the page answered {other:?}, not its snapshot"),
+        });
+    }
+    match outcome.unwrap_or_default() {
+        why if why.is_empty() => println!("ok    big_snapshot: a 730 KB page's snapshot reached the host whole"),
+        why => {
+            println!("FAIL  big_snapshot: {why}");
+            failures.push(format!("big_snapshot: {why}"));
+        }
+    }
+    step("big_snapshot: closing the visual");
+    let _ = visual_scheme::close(app, sandbox, &label);
 }
 
 /// Print the outcome; the process's exit code.
@@ -468,6 +535,7 @@ fn main() {
             status: 302,
             body: format!("<a href=\"http://127.0.0.1:{port}/redirected\">moved</a>").into_bytes(),
         }),
+        VisualRef::Revision { id, rev } if id == "probe" && *rev == BIG_REV => Ok(Upstream { status: 200, body: big_page() }),
         VisualRef::Revision { id, rev } if id == "probe" && *rev == BUSY_REV => {
             Ok(Upstream { status: 200, body: pages.last().cloned().unwrap_or_default() })
         }

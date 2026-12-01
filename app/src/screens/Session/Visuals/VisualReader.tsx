@@ -22,6 +22,10 @@ import { ExportButton } from "./ExportButton";
 import type { ExportClient } from "../../Knowledge/ExportMenu";
 import { InlineChoices } from "./InlineChoices";
 
+/* How long Export waits for the page's snapshot before saying it failed. A big page's snapshot is
+   rendered and inlined in the host first, which takes a few seconds at most. */
+export const SNAPSHOT_WAIT_MS = 20_000;
+
 /* The reader's frame and chrome, the session's and Knowledge's (read-only) alike. */
 export function ReaderChrome({ title, source, missing, meta, actions, onBack, backLabel = "Back", asking, onChoice, footer, Frame = VisualFrame, exportClient, repo, bleed, inline }: {
   inline?: (zoom: number, snapshotRequest: number, onSnapshot: (html: string) => void) => ReactNode;
@@ -45,7 +49,7 @@ export function ReaderChrome({ title, source, missing, meta, actions, onBack, ba
   footer?: ReactNode;
   Frame?: ComponentType<VisualFrameProps>;
 }) {
-  const [snapshot, setSnapshot] = useState<{ source: VisualSource; html: string } | null>(null);
+  const [snapshot, setSnapshot] = useState<{ source: VisualSource; html: string } | { source: VisualSource; failed: true } | null>(null);
   const [snapshotRequest, setSnapshotRequest] = useState(0);
   const back = useEscBack(onBack);
   const [exporting, setExporting] = useState(false);
@@ -56,7 +60,18 @@ export function ReaderChrome({ title, source, missing, meta, actions, onBack, ba
     else if (m?.type === "choice") onChoice?.(m.option);
     else if (m?.type === "brindle.zoom") step({ dir: m.dir, factor: m.factor, x: m.x, y: m.y });
     else if (m?.type === "brindle.snapshot") setSnapshot({ source: from, html: m.html });
+    else if (m?.type === "brindle.snapshot.failed") setSnapshot({ source: from, failed: true });
   };
+  const current = snapshot && source && sameSource(snapshot.source, source) ? snapshot : null;
+  // The Export menu never waits for ever: a page that doesn't answer (hung, or a reply that never
+  // came) shows as failed after SNAPSHOT_WAIT_MS, with Try again. A page that can't post says so at once.
+  const asked = exporting && source && !current ? JSON.stringify(source) : null;
+  useEffect(() => {
+    if (!asked) return;
+    const from = JSON.parse(asked) as VisualSource;
+    const wait = setTimeout(() => setSnapshot({ source: from, failed: true }), SNAPSHOT_WAIT_MS);
+    return () => clearTimeout(wait);
+  }, [asked, snapshotRequest]);
   const { zoom, anchor, step } = useZoom();
   // Pinch and ⌘-scroll over the reader's own DOM (React's onWheel is passive, so a native listener).
   const sandbox = useRef<HTMLDivElement>(null);
@@ -94,7 +109,8 @@ export function ReaderChrome({ title, source, missing, meta, actions, onBack, ba
         {actions}
         {exportClient && source?.kind === "session" && <ExportButton key={`${source.id}:${source.rev}`} client={exportClient} repo={repo}
           open={exporting} onOpenChange={setExporting}
-          source={snapshot && sameSource(snapshot.source, source) ? { kind: "visual", id: source.id, rev: source.rev, html: snapshot.html } : null}
+          source={current && "html" in current ? { kind: "visual", id: source.id, rev: source.rev, html: current.html } : null}
+          snapshotFailed={!!current && "failed" in current}
           onRequestSnapshot={() => { setSnapshot(null); setSnapshotRequest((n) => n + 1); }} />}
       </header>
       <div className={`flex min-h-0 flex-1 flex-col ${bleed ? "" : "p-s2"}`}>

@@ -23,7 +23,9 @@ export const sameSource = (a: VisualSource, b: VisualSource): boolean =>
   a.kind === b.kind && a.id === b.id && (a.kind === "kept" || (b.kind === "session" && a.rev === b.rev));
 
 /* What a page may post to the host (the wave-1 contract's frame → host). A snapshot is worker 5's (export). */
-export type FrameMessage = { type: "choice"; option: string } | { type: "brindle.esc" } | { type: "brindle.snapshot"; html: string } | ({ type: "brindle.zoom" } & ZoomAsk);
+export type FrameMessage = { type: "choice"; option: string } | { type: "brindle.esc" } | { type: "brindle.snapshot"; html: string }
+  /* The snapshot asked for can't come: too big to post, or the post failed. */
+  | { type: "brindle.snapshot.failed" } | ({ type: "brindle.zoom" } & ZoomAsk);
 
 export function frameMessage(data: unknown): FrameMessage | null {
   if (!data || typeof data !== "object") return null;
@@ -33,6 +35,7 @@ export function frameMessage(data: unknown): FrameMessage | null {
     return { type: "brindle.zoom", dir: m.dir, factor: num(m.factor), x: num(m.x), y: num(m.y) };
   }
   if (m.type === "brindle.snapshot" && typeof m.html === "string") return { type: "brindle.snapshot", html: m.html };
+  if (m.type === "brindle.snapshot.failed") return { type: "brindle.snapshot.failed" };
   if (m.type === "brindle.esc") return { type: "brindle.esc" };
   if (m.type === "choice" && typeof m.option === "string") return { type: "choice", option: m.option };
   return null;
