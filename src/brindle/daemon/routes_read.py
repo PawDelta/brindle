@@ -1155,7 +1155,7 @@ def get_cost(db: DB, request: Request) -> Any:
             "by_model": {m: bucket(b) for m, b in s.by_model.items()}}
 
 
-def _with_kept(request: Request, query: dict[str, str], ask: Callable[[], list[dict]]) -> list[dict]:
+def _with_kept(request: Request, query: dict[str, str], ask: Callable[[], list[dict]], *, plan_repos: bool = False) -> list[dict]:
     """The docs kept on this Mac (local_library) with the server's ``ask()``
     answers, each doc once (a kept doc's shared server copy is the kept
     one), newest first. With the library on this Mac, a server out of reach
@@ -1165,6 +1165,11 @@ def _with_kept(request: Request, query: dict[str, str], ask: Callable[[], list[d
     repo = _repo(request)
     kept = local_library.records()
     seen: dict[str, dict] = {d["doc_id"]: d for d in local_library.listed(query, own_scope(repo))} if kept else {}
+    if plan_repos:
+        for r in kept:
+            if ((r.get("source") or {}).get("kind") == "goal" and isinstance(r.get("repo_root"), str)
+                    and r["doc_id"] in seen):
+                seen[r["doc_id"]]["plan_repo"] = r["repo_root"]
     held = {r["server_id"] for r in kept if r.get("server_id")}
     try:
         got = ask()
@@ -1178,16 +1183,16 @@ def _with_kept(request: Request, query: dict[str, str], ask: Callable[[], list[d
     return sorted(seen.values(), key=lambda d: -float(d.get("created_at") or 0))
 
 
-def _own_docs(request: Request, query: dict[str, str]) -> list[dict]:
+def _own_docs(request: Request, query: dict[str, str], *, plan_repos: bool = False) -> list[dict]:
     """The person's own docs: those kept on this Mac and those on the servers."""
     return _with_kept(request, query, lambda: docs_api("GET", "/analysis-docs", repo=_repo(request), scope="user",
-                                                       query=query).get("docs") or [])
+                                                       query=query).get("docs") or [], plan_repos=plan_repos)
 
 
-def _all_docs(request: Request, query: dict[str, str]) -> list[dict]:
+def _all_docs(request: Request, query: dict[str, str], *, plan_repos: bool = False) -> list[dict]:
     """The docs of every scope of docs_scopes and those kept on this Mac, each doc once, newest first."""
     return _with_kept(request, query, lambda: [d for got in docs_everywhere("/analysis-docs", _repo(request), query)
-                                               for d in got.get("docs") or []])
+                                               for d in got.get("docs") or []], plan_repos=plan_repos)
 
 
 def _local_plan_drafts(db: DB, session: str | None) -> list[dict]:
@@ -1208,6 +1213,27 @@ def _local_plan_drafts(db: DB, session: str | None) -> list[dict]:
             for r in rows if not identity_lock.locked_by(r["root_id"])]
 
 
+def _with_plan_repos(db: DB, docs: list[dict]) -> list[dict]:
+    """Restore the repo of plans filed by approval, including records kept on this Mac."""
+    sources = {d["doc_id"]: (s["ref"], s["session"]) for d in docs
+               if isinstance(s := d.get("source"), dict) and s.get("kind") == "goal"
+               and isinstance(s.get("ref"), str) and isinstance(s.get("session"), str)}
+    if not sources:
+        return docs
+    repos = {(r["id"], r["root_id"]): (r["repo_root"], r["shared_id"]) for r in db.conn.execute(
+        "SELECT p.id, p.root_id, v.repo_root, s.doc_id AS shared_id FROM plans p"
+        " JOIN visuals v ON v.id=p.id LEFT JOIN plan_shares s ON s.plan_id=p.id"
+        " WHERE p.state='approved' AND p.id IN (SELECT value FROM json_each(?))",
+        (json.dumps(list({ref for ref, _ in sources.values()})),),
+    )}
+    placed = []
+    for d in docs:
+        doc_id = d["doc_id"]
+        repo, shared_id = repos.get(sources.get(doc_id), (None, None))
+        placed.append(dict(d, plan_repo=repo) if repo and shared_id != doc_id else d)
+    return placed
+
+
 @_json
 def analysis_docs(db: DB, request: Request) -> Any:
     """The library's docs (``{"docs": [...]}``, each as the server lists it),
@@ -1222,7 +1248,7 @@ def analysis_docs(db: DB, request: Request) -> Any:
     include_drafts = q.get("drafts") == "true" and not query.get("topic") and query.get("kind", "design") == "design"
     error = None
     try:
-        docs = (_own_docs if scope == "user" else _all_docs)(request, query)
+        docs = (_own_docs if scope == "user" else _all_docs)(request, query, plan_repos=include_drafts)
     except ServiceError as e:
         if not include_drafts:
             raise
@@ -1231,6 +1257,8 @@ def analysis_docs(db: DB, request: Request) -> Any:
     drafts = _local_plan_drafts(db, query.get("session")) if include_drafts else []
     if error and not drafts:
         raise error
+    if include_drafts:
+        docs = _with_plan_repos(db, docs)
     if drafts:
         # A saved copy may still be visible after its local share link has been removed.
         saved = {source.get("ref") for d in docs if isinstance(source := d.get("source"), dict)

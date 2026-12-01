@@ -33,22 +33,26 @@ it.each(["approval", "team share"])("shows a draft in its destination folder and
   };
   const visual: VisualDTO = { id: plan.id, title: plan.title, session: plan.session, kind: "plan", by: "boss", rev: 1, kept: false, unread: false, created_at: 1 };
   let filed = false;
-  const filedDoc = { doc_id: "filed", title: plan.title, kind: "design" };
+  let draftingPlan = true;
+  const filedDoc = { doc_id: "filed", title: plan.title, kind: "design", plan_repo: repo };
   const client = new DaemonClient({ baseUrl: "http://daemon.test", token: "t", fetch: async (input) => {
     const url = new URL(String(input));
     switch (url.pathname) {
       case "/v1/analysis-docs":
         return Response.json({ docs: [saved, ...(filed ? [filedDoc] : []), ...(url.searchParams.get("drafts") === "true" ? [
-          ...(!filed ? [{ doc_id: plan.id, kind: "design", title: plan.title, draft: { repo, session: plan.session } }] : []),
+          ...(draftingPlan ? [{ doc_id: plan.id, kind: "design", title: plan.title, draft: { repo, session: plan.session } }] : []),
           { doc_id: "v_other", kind: "design", title: "Another draft", draft: { repo: "/src/another", session: "other" } },
         ] : [])] });
       case "/v1/analysis-docs/saved":
+        return Response.json({ id: saved.doc_id, design: { folder: { id: destination.id, scope: owner }, ready: true } });
       case "/v1/analysis-docs/filed":
-        return Response.json({ id: url.pathname.split("/").at(-1), design: { folder: { id: destination.id, scope: owner }, ready: true } });
+        return Response.json({ id: filedDoc.doc_id, verdict: { approved: true }, ...(transition === "team share"
+          ? { design: { folder: { id: destination.id, scope: owner } } } : {}) });
       case "/v1/sessions/boss/visuals": return Response.json([visual]);
       case `/v1/plans/${plan.id}`: return Response.json(plan);
       case `/v1/plans/${plan.id}/access`: return Response.json({ shared: false, people: [], scopes: [] });
       case `/v1/plans/${plan.id}/share`:
+        draftingPlan = false;
         filed = true;
         return Response.json(plan);
       case "/v1/analysis-docs/scopes": return Response.json({ scopes: [team] });
@@ -93,7 +97,7 @@ it.each(["approval", "team share"])("shows a draft in its destination folder and
   expect(within(reader).getByRole("button", { name: "Share", expanded: true })).toBeTruthy();
 
   if (transition === "approval") {
-    filed = true;
+    draftingPlan = false;
     act(() => store.dispatch({ type: "stream", message: { type: "event", id: 1, kind: "visual.answered", ts: 1,
       repo_root: repo, root_id: plan.session, agent_id: null, workspace_id: null, task_id: null,
       payload: { visual: plan.id, option: "approved" } } }));
@@ -105,6 +109,14 @@ it.each(["approval", "team share"])("shows a draft in its destination folder and
   await waitFor(() => expect(within(rail.getByRole("button", { name: /Drafting/ })).getByText("1")).toBeTruthy());
   fireEvent.click(folderButton());
   expect(screen.queryByTestId("plan-reader")).toBeNull();
+  if (transition === "approval") {
+    await waitFor(() => expect(screen.getByRole("region", { name: "Payments / Designs" }).querySelector(`[data-doc="${plan.id}"]`)).toBeNull());
+    expect(within(folderButton()).getByText("1")).toBeTruthy();
+    filed = true;
+    act(() => store.dispatch({ type: "stream", message: { type: "event", id: 2, kind: "library.plan_filed", ts: 2,
+      repo_root: repo, root_id: plan.session, agent_id: null, workspace_id: null, task_id: null, payload: {} } }));
+  }
   await waitFor(() => expect(screen.getByRole("region", { name: "Payments / Designs" }).querySelector(`[data-doc="${filedDoc.doc_id}"]`)).toBeTruthy());
+  await waitFor(() => expect(within(folderButton()).getByText("2")).toBeTruthy());
   expect(screen.getByRole("region", { name: "Payments / Designs" }).querySelector(`[data-doc="${plan.id}"]`)).toBeNull();
 });

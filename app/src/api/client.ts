@@ -811,6 +811,7 @@ interface WireMentions {
 interface WireListedDoc {
   doc_id: string;
   draft?: LocalPlanDraft;
+  plan_repo?: string;
   local_only?: boolean;
   version?: number;
   title?: string;
@@ -846,6 +847,8 @@ export interface LocalPlanDraft {
 export interface AnalysisDoc {
   id: string;
   draft?: LocalPlanDraft;
+  /* Origin of a personal plan filed by approval on this Mac. */
+  plan_repo?: string;
   /* The plan is kept on this device and has no server copy to put in a folder. */
   local_only?: boolean;
   /* The caller's effective grants, computed by the Library. */

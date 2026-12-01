@@ -7,7 +7,7 @@ from urllib.parse import urlencode
 
 import pytest
 
-from brindle import airgap, plans, visual_offers
+from brindle import airgap, bus, plans, visual_offers
 from brindle.pro import analysis_docs as ad
 from brindle.pro import auth, credentials, license, local_library
 from pro_fixtures import BASE, backend, claims, pro_env, sign, signing_key  # noqa: F401 - fixtures
@@ -76,10 +76,15 @@ def test_local_mode_approval_is_listed_and_nothing_is_sent(db, session, remote, 
         c.execute("DELETE FROM plan_shares WHERE plan_id=?", (p["id"],))
         c.execute("UPDATE plans SET state='approved' WHERE id=?", (p["id"],))
     plans._to_library(p, {}, [], None, {})
+    assert _get(path, AUTH, "drafts=true")[1]["docs"] == []
+    assert bus.tail(db, kinds=("library.plan_filed",)) == []
     assert up.flush()
 
     code, body = _get(path, AUTH, "drafts=true")
     assert code == 200 and [d["title"] for d in body["docs"]] == ["Cache plan"]
+    assert body["docs"][0]["plan_repo"] == repo
+    [event] = bus.tail(db, kinds=("library.plan_filed",))
+    assert (event["repo_root"], event["root_id"]) == (repo, boss.id)
     code, doc = _get(f"/v1/analysis-docs/{body['docs'][0]['doc_id']}", AUTH)
     assert code == 200 and "Shorten the TTL." in doc["files"][0]["md"]
     assert sent(remote) == []       # nothing uploaded
@@ -214,8 +219,9 @@ def test_move_to_servers_keeps_a_plan_whose_server_copy_is_unconfirmed(status, r
     "a team's enforced store beats the person's saved choice, learned by the daemon's own read")),
                                    pytest.param("org", marks=pytest.mark.variant(
     "an Enterprise org's own enforced value applies when its team's switches are empty"))])
-def test_enforced_location_beats_the_persons_choice(level, tmp_path, remote):
+def test_enforced_location_beats_the_persons_choice(level, db, tmp_path, remote):
     from brindle.daemon import routes_actions
+    from brindle.pro import library_folders
 
     sign_in(remote, features=("analysis_docs", "analysis_docs_team", "analysis_docs_enterprise"))
     enforced = {"store": "enforced_on"}
@@ -230,10 +236,24 @@ def test_enforced_location_beats_the_persons_choice(level, tmp_path, remote):
     with pytest.raises(ad.Locked):
         local_library.set_location("local")
     assert sent(remote) == []
+    library_folders.remember_repo(db, "user", "user_1", "repo-designs", str(tmp_path))
+    remote.routes["GET /analysis-folders?scope_kind=user&scope_id=user_1"] = [(200, {"folders": [
+        {"id": "account-designs", "name": "Designs"}, {"id": "repo-designs", "name": "Designs"},
+    ]})]
+    placement = {}
+
+    def place(form, _headers):
+        placement.update(form["folder"])
+        return 200, {"folder": placement}
+
+    remote.routes["PUT /analysis-docs/uploaded/design/folder"] = place
     up = ad.AnalysisDocs(str(tmp_path), identity=lambda: "a" * 40, start_thread=False)
     up.submit([ad.Doc(files=[{"name": "plan.md", "md": "# Plan"}], source={"kind": "goal"}, plan=True)])
     assert up.flush()
     assert len(remote.uploads) == 1 and local_library.records() == []  # stored on the servers
+    assert placement == {"scope": {"kind": "user", "id": "user_1"}, "id": "repo-designs"}
+    [event] = bus.tail(db, kinds=("library.plan_filed",))
+    assert event["repo_root"] == str(tmp_path)
 
 
 @pytest.mark.parametrize("admin", [None, pytest.param("share", marks=pytest.mark.variant(

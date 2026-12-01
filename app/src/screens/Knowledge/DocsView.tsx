@@ -585,7 +585,7 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
   const search = useLibrarySearch(client, docs, repo, q, !narrowed && !!q);
   const authors = [...new Set(docs.flatMap((d) => d.created_by ? [d.created_by] : []))];
   const recent = (at: number | undefined) => !changed || (at !== undefined && at >= Date.now() / 1000 - Number(changed) * 86400);
-  const docRepo = (d: AnalysisDoc) => d.draft?.repo ?? placements.get(d.id)?.repo;
+  const docRepo = (d: AnalysisDoc) => placements.get(d.id)?.repo ?? d.draft?.repo ?? d.plan_repo;
   const drafts = new Map(docs.flatMap((d) => d.draft ? [[d.id, d.draft] as const] : []));
   const inPlace = (d: AnalysisDoc) => (folder ? (placements.get(d.id)?.key ?? folderOf(records.get(d.id))) === folder : !inRepo || docRepo(d) === inRepo);
   const matches = new Map(docs.map((d) => [d.id, docMatch(d, search.details?.get(d.id), q)]));

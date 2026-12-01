@@ -485,7 +485,8 @@ def _linked(db: DB, claim: dict, doc_id: str, remote_rev: int, local_rev: int) -
     return doc_id
 
 
-def _create(db: DB, p: dict, claim: dict, cur: dict, content: dict, resumed: bool | None, client, store) -> str:
+def _create(db: DB, p: dict, claim: dict, cur: dict, content: dict, resumed: bool | None, client, store,
+            folder: dict | None) -> str:
     """The plan's document in ``owner``'s Library: the one an interrupted
     create already made (at the revision it sent, the Library's first), else
     a new one. Only a refusal gives the claim up. When the outcome is unknown
@@ -494,6 +495,7 @@ def _create(db: DB, p: dict, claim: dict, cur: dict, content: dict, resumed: boo
     owner = claim["owner"]
     found = _find(owner, p, client, store) if resumed is not False else None
     if found is not None:
+        _file_in_repo(found, folder, client, store)
         return _linked(db, claim, found, FIRST_REVISION, claim["local_rev"])
     if resumed is None:
         raise CreateInFlight("this plan is already being shared: its upload hasn't reached your Library yet")
@@ -513,6 +515,7 @@ def _create(db: DB, p: dict, claim: dict, cur: dict, content: dict, resumed: boo
         if status == 200:
             _no_decision_section.add(_server_key(client))
     if status == 200:
+        _file_in_repo(made["id"], folder, client, store)
         return _linked(db, claim, made["id"], made["version"], cur["rev"])
     if status < 500:
         with db.tx() as c:
@@ -521,13 +524,26 @@ def _create(db: DB, p: dict, claim: dict, cur: dict, content: dict, resumed: boo
     raise ad.Refused.from_response(status, made, body)
 
 
+def _file_in_repo(doc_id: str, folder: dict | None, client, store) -> None:
+    if folder is not None:
+        from brindle.pro import library_folders
+
+        library_folders.move_doc(doc_id, "user", folder["scope"]["id"], folder["id"],
+                                 api=lambda method, path, body=None: ad.api(method, path, body, client=client, store=store))
+
+
 def ensure_doc(db: DB, p: dict, team: str | None, folder: Any, *, client, store, now: float | None = None) -> str:
     """The plan's Library document, saved there first if it has none: the
     upload a first share makes. ``team`` and ``folder`` choose the format
     the plan must meet (doc_templates.SHARE)."""
-    doc_templates.require(db, p["id"], doc_templates.SHARE, plan_docs.current(db, p)["sections"], team,
-                          folder if isinstance(folder, dict) else None)
+    from brindle.pro import library_folders
+
     ent = _require_team(store)
+    destination = library_folders.plan_folder(
+        db, ent.sub, p["visual"]["repo_root"], api=lambda method, path: ad.api(method, path, client=client, store=store),
+    ) if folder is None and not (link(db, p["id"]) or {}).get("doc_id") else None
+    doc_templates.require(db, p["id"], doc_templates.SHARE, plan_docs.current(db, p)["sections"], team,
+                          folder if isinstance(folder, dict) else destination)
     cur = plan_docs.revision(db, p["id"])
     content = _content(cur)          # a plan the API would refuse takes no claim
     with _creating_lock:
@@ -540,7 +556,7 @@ def ensure_doc(db: DB, p: dict, team: str | None, folder: Any, *, client, store,
             return row["doc_id"]
         _creating.add(p["id"])
     try:
-        return _create(db, p, row, cur, content, resumed, client, store)
+        return _create(db, p, row, cur, content, resumed, client, store, destination)
     finally:
         with _creating_lock:
             _creating.discard(p["id"])

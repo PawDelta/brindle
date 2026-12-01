@@ -227,9 +227,12 @@ export function folderPlacement(folders: PlacedFolder[]) {
   // A first share goes into the owner's Designs folder. Prefer the repo's folder when it is known here.
   const defaults = new Map(folders.filter((folder) => folder.scope.kind === "user" && folder.name === "Designs")
     .map((folder) => [folder.repo, folder]));
-  return (doc: AnalysisDoc, record?: DesignRecord): PlacedFolder | undefined => doc.draft
-    ? defaults.get(doc.draft.repo) ?? defaults.get(null)
-    : byKey.get(folderOf(record) ?? "");
+  return (doc: AnalysisDoc, record?: DesignRecord): PlacedFolder | undefined => {
+    const filed = folderOf(record);
+    if (filed) return byKey.get(filed);
+    const repo = doc.draft?.repo ?? doc.plan_repo;
+    return repo ? defaults.get(repo) ?? defaults.get(null) : undefined;
+  };
 }
 
 /* The repo's name as the app knows it, else its folder's last part. */
@@ -259,8 +262,8 @@ export function folderTree(folders: PlacedFolder[], docs: AnalysisDoc[], records
   for (const d of docs) {
     const folder = place(d, records.get(d.id));
     if (folder) inFolder.set(folder.key, [...(inFolder.get(folder.key) ?? []), d]);
-    if (d.draft && folder?.repo !== d.draft.repo) {
-      const repo = d.draft.repo;
+    const repo = d.draft?.repo ?? d.plan_repo;
+    if (repo && !folder?.repo) {
       const tree = trees.get(repo) ?? { key: repo, label: repoName(repo, repos), repo, count: 0, folders: [], latest: 0 };
       tree.count++;
       tree.latest = Math.max(tree.latest, changed(d));
@@ -325,7 +328,7 @@ export function groupDocs(docs: AnalysisDoc[], by: GroupBy, queue: Queue, record
       label = BOARD_STAGES.find((s) => s.id === stage)!.label;
     } else {
       folder = place(d, record);
-      const repo = folder ? folder.repo : d.draft?.repo;
+      const repo = folder ? folder.repo : d.draft?.repo ?? d.plan_repo;
       key = folder?.key ?? (repo ? `repo:${repo}` : "none");
       label = [repo && repoName(repo, repos), folder?.name].filter(Boolean).join(" / ") || "Not in a folder";
       if (folder || repo) kind = "folder";
