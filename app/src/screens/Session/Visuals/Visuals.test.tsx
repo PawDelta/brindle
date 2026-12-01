@@ -588,8 +588,9 @@ describe("visuals", () => {
     document.documentElement.style.setProperty("--canvas", "#abcdef");
     await waitFor(() => expect(native.invoke).toHaveBeenCalledWith("visual_post", { label: delivery.label, message: expect.objectContaining({ vars: expect.objectContaining({ "--canvas": "#abcdef" }) }) }));
     fireEvent.click(screen.getByRole("button", { name: "Export" }));
-    await waitFor(() => expect(native.invoke).toHaveBeenCalledWith("visual_snapshot", { label: delivery.label, attempt: 1 }));
-    deliver("visual:message", { ...delivery, message: { type: "brindle.snapshot", attempt: 1, html: "<html><body>Flow</body></html>" } });
+    await waitFor(() => expect(native.invoke).toHaveBeenCalledWith("visual_snapshot", { label: delivery.label, attempt: expect.any(Number) }));
+    const { attempt } = native.invoke.mock.calls.find(([command]) => command === "visual_snapshot")![1] as { attempt: number };
+    deliver("visual:message", { ...delivery, message: { type: "brindle.snapshot", attempt, html: "<html><body>Flow</body></html>" } });
     const menu = await screen.findByRole("group", { name: "Export as" });
     // The menu is an overlay: its wrapper is absolutely positioned under the Export button. The layout box is checked in the browser (app/shots/visuals-shots.mjs), since jsdom has no layout.
     expect(menu.closest(".absolute")).not.toBeNull();

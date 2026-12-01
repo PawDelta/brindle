@@ -22,6 +22,13 @@ import { ExportButton } from "./ExportButton";
 import type { ExportClient } from "../../Knowledge/ExportMenu";
 import { InlineChoices } from "./InlineChoices";
 
+/* Snapshot attempts are numbered across every reader, not per reader: a reader that goes parks its
+   page (NativeFrame), and the next reader of that revision gets the same page and the shell's same
+   ask slot back, so a late reply to the old reader's ask must not carry the new reader's number.
+   Started from the clock so a reload of the app's page doesn't count from the start again either. */
+let lastSnapshotAttempt = Date.now();
+const nextSnapshotAttempt = () => ++lastSnapshotAttempt;
+
 /* The reader's frame and chrome, the session's and Knowledge's (read-only) alike. */
 export function ReaderChrome({ title, source, missing, meta, actions, onBack, backLabel = "Back", asking, onChoice, footer, Frame = VisualFrame, exportClient, repo, bleed, inline }: {
   inline?: (zoom: number, snapshotRequest: number, onSnapshot: (html: string) => void) => ReactNode;
@@ -103,7 +110,7 @@ export function ReaderChrome({ title, source, missing, meta, actions, onBack, ba
           open={exporting} onOpenChange={setExporting}
           source={current && "html" in current ? { kind: "visual", id: source.id, rev: source.rev, html: current.html } : null}
           snapshotFailed={!!current && "failed" in current}
-          onRequestSnapshot={() => { asked.current += 1; setSnapshot(null); setSnapshotRequest(asked.current); }} />}
+          onRequestSnapshot={() => { asked.current = nextSnapshotAttempt(); setSnapshot(null); setSnapshotRequest(asked.current); }} />}
       </header>
       <div className={`flex min-h-0 flex-1 flex-col ${bleed ? "" : "p-s2"}`}>
         <div className={`flex min-h-0 flex-1 flex-col overflow-hidden ${bleed ? "border-t border-line" : "rounded-lg border border-line-strong"}`} data-testid="visual-sandbox" ref={sandbox}>

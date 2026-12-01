@@ -49,4 +49,15 @@ it("shows a snapshot that can't come with Try again, and a late answer to an ear
   fireEvent.click(screen.getByTestId("visual-export"));
   say({ type: "brindle.snapshot", attempt: page.asks, html: "<p>Chart</p>" });
   expect(screen.getByTestId("export-menu")).toBeTruthy();
+
+  // The reader goes (its page parked) and comes back on the same page: its first ask is not the
+  // old reader's first ask, so the old reader's late reply never stands for the new one's.
+  cleanup();
+  render(<ReaderChrome title="Chart" meta="r1" source={{ kind: "session", id: "v1", rev: 1 }} onBack={() => {}} exportClient={client} Frame={Page} />);
+  fireEvent.click(screen.getByTestId("visual-export"));
+  expect(page.asks).not.toBe(a);
+  say({ type: "brindle.snapshot.failed", attempt: a });
+  expect(failed()).toBeNull();
+  say({ type: "brindle.snapshot", attempt: page.asks, html: "<p>Chart</p>" });
+  expect(screen.getByTestId("export-menu")).toBeTruthy();
 });
