@@ -45,6 +45,14 @@ describe("VisualsButton", () => {
     expect(screen.getByTestId("visuals-dot").getAttribute("aria-label")).toBe("holding");
   });
 
+  it("renders the Docs list without author avatars", () => {
+    renderButton([plan(), doc({ id: "v_open" }), doc({ id: "v_done", answered_in_chat: true, by: "sup1" })]);
+    const panel = openPanel();
+    fireEvent.click(within(panel).getByTestId("visuals-decided"));
+    expect(within(panel).getByTestId("visual-row-v_done")).toBeTruthy();
+    expect(within(panel).queryAllByRole("img", { hidden: true })).toHaveLength(0);
+  });
+
   it("clears the dot once the plan stops holding", () => {
     const { rerender } = renderButton([plan({ holding: 3 })]);
     rerender(<VisualsButton visuals={[plan({ holding: 0 })]} onOpen={() => {}} />);

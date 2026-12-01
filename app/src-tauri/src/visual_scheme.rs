@@ -53,7 +53,10 @@ pub const SCHEME: &str = "brindle-visual";
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 
 /// The message types a page may send the host. Anything else is dropped.
-const FORWARDED: [&str; 4] = ["choice", "brindle.esc", "brindle.snapshot", "brindle.zoom"];
+/// `brindle.snapshot.failed` is the page saying the snapshot asked for can't be posted.
+const FORWARDED: [&str; 5] = ["choice", "brindle.esc", "brindle.snapshot", "brindle.snapshot.failed", "brindle.zoom"];
+/// The messages that answer the host's ask for a snapshot, and only once it asked.
+const SNAPSHOT_ANSWERS: [&str; 2] = ["brindle.snapshot", "brindle.snapshot.failed"];
 
 /// The event the main webview gets for each message a visual sends.
 pub const MESSAGE_EVENT: &str = "visual:message";
@@ -263,6 +266,7 @@ pub fn prelude(own: &VisualRef) -> String {
     let message_url = serde_json::to_string(&format!("{}/message", own.url())).expect("a JSON string");
     let zoom_script = include_str!("visual_zoom.js").trim();
     let theme_script = include_str!("visual_theme.js").trim();
+    let bridge_script = include_str!("visual_bridge.js").trim();
     format!(
         r#"(() => {{
   "use strict";
@@ -273,11 +277,9 @@ pub fn prelude(own: &VisualRef) -> String {
     try {{ Object.defineProperty(window, name, {{ value: undefined, writable: false, configurable: false, enumerable: false }}); }} catch (_) {{}}
   }}
   if (window !== window.top) return;
-  const MESSAGE = {message_url};
   const FORWARD = new Set(["choice", "brindle.esc", "brindle.snapshot", "brindle.zoom"]);
-  const send = (payload) => {{
-    try {{ fetch(MESSAGE, {{ method: "POST", mode: "no-cors", keepalive: true, body: JSON.stringify(payload) }}).catch(() => {{}}); }} catch (_) {{}}
-  }};
+  // The POST to the shell, and the answer to the host's snapshot request (visual_bridge.js).
+  const send = ({bridge_script})({message_url}, {max_bytes});
   // A visual answers as an iframe would, parent.postMessage({{type: "choice", option}}, "*"):
   // top-level, its parent is itself, so the message lands here. The host's own
   // deliveries (post) have no source and aren't echoed back.
@@ -293,12 +295,8 @@ pub fn prelude(own: &VisualRef) -> String {
   ({zoom_script})(send);
   // The app's light or dark, not the system's: the host's brindle.theme says which (visual_theme.js).
   ({theme_script})();
-  // The host asks for the rendered DOM; the daemon sanitises what comes back.
-  window.addEventListener("message", (event) => {{
-    if (event.origin !== "brindle://host" || !event.data || event.data.type !== "brindle.snapshot.request") return;
-    send({{ type: "brindle.snapshot", html: document.documentElement.outerHTML }});
-  }});
-}})();"#
+}})();"#,
+        max_bytes = MAX_BYTES
     )
 }
 
@@ -339,9 +337,10 @@ pub struct Sandbox {
 
 struct Bound {
     visual: VisualRef,
-    /// A snapshot the host asked for and hasn't received yet. Unasked
-    /// snapshots (a page dispatching the request to itself) are dropped.
-    snapshot_wanted: bool,
+    /// The attempt of the snapshot the host asked for and hasn't received yet.
+    /// Unasked snapshots (a page dispatching the request to itself) and those
+    /// answering an older attempt are dropped.
+    snapshot_wanted: Option<u64>,
 }
 
 impl Sandbox {
@@ -354,7 +353,7 @@ impl Sandbox {
         if bound.contains_key(label) {
             return Err(format!("{} is already open", visual.path()));
         }
-        bound.insert(label.to_string(), Bound { visual: visual.clone(), snapshot_wanted: false });
+        bound.insert(label.to_string(), Bound { visual: visual.clone(), snapshot_wanted: None });
         Ok(())
     }
 
@@ -417,10 +416,14 @@ impl Sandbox {
                 if !FORWARDED.contains(&kind) {
                     return refuse(StatusCode::BAD_REQUEST, "not a message type the host takes");
                 }
-                // Only a valid snapshot consumes the host's ask: an answer or an Esc
-                // arriving meanwhile (each request has its own thread) leaves it standing.
-                if kind == "brindle.snapshot" && !self.take_snapshot_ask(label) {
-                    return refuse(StatusCode::FORBIDDEN, "the host asked for no snapshot");
+                // Only a valid answer to the standing attempt consumes the host's ask: an
+                // answer or an Esc arriving meanwhile (each request has its own thread), or a
+                // late reply to an earlier attempt, leaves it standing.
+                if SNAPSHOT_ANSWERS.contains(&kind) {
+                    let attempt = message.get("attempt").and_then(Value::as_u64);
+                    if !attempt.is_some_and(|attempt| self.take_snapshot_ask(label, attempt)) {
+                        return refuse(StatusCode::FORBIDDEN, "the host asked for no such snapshot");
+                    }
                 }
                 self.deliver(Delivery::Message { label: label.to_string(), visual: target, message });
                 hardened(Response::builder().status(StatusCode::NO_CONTENT)).body(Vec::new()).expect("a response")
@@ -428,20 +431,24 @@ impl Sandbox {
         }
     }
 
-    /// Note that the host wants one snapshot from the webview `label`.
-    pub fn want_snapshot(&self, label: &str) -> Result<(), String> {
+    /// Note that the host wants one snapshot from the webview `label`, for
+    /// `attempt`: it replaces any earlier attempt's ask.
+    pub fn want_snapshot(&self, label: &str, attempt: u64) -> Result<(), String> {
         let mut bound = self.bound.lock().map_err(|e| e.to_string())?;
         let open = bound.get_mut(label).ok_or_else(|| format!("{label} is not an open visual"))?;
-        open.snapshot_wanted = true;
+        open.snapshot_wanted = Some(attempt);
         Ok(())
     }
 
-    /// Consume the host's ask for a snapshot, if one stands.
-    fn take_snapshot_ask(&self, label: &str) -> bool {
+    /// Consume the host's ask for a snapshot, if one stands for `attempt`.
+    fn take_snapshot_ask(&self, label: &str, attempt: u64) -> bool {
         let Ok(mut bound) = self.bound.lock() else { return false };
         match bound.get_mut(label) {
-            Some(open) => std::mem::replace(&mut open.snapshot_wanted, false),
-            None => false,
+            Some(open) if open.snapshot_wanted == Some(attempt) => {
+                open.snapshot_wanted = None;
+                true
+            }
+            _ => false,
         }
     }
 }
@@ -655,11 +662,12 @@ pub fn post<R: Runtime>(app: &AppHandle<R>, sandbox: &Sandbox, label: &str, mess
         .map_err(|e| e.to_string())
 }
 
-/// Ask the page for its rendered DOM: one `brindle.snapshot` message will be
-/// relayed; any other is dropped.
-pub fn request_snapshot<R: Runtime>(app: &AppHandle<R>, sandbox: &Sandbox, label: &str) -> Result<(), String> {
-    sandbox.want_snapshot(label)?;
-    post(app, sandbox, label, &serde_json::json!({ "type": "brindle.snapshot.request" }))
+/// Ask the page for its rendered DOM: one `brindle.snapshot` (or
+/// `brindle.snapshot.failed`) message carrying `attempt` will be relayed; any
+/// other is dropped.
+pub fn request_snapshot<R: Runtime>(app: &AppHandle<R>, sandbox: &Sandbox, label: &str, attempt: u64) -> Result<(), String> {
+    sandbox.want_snapshot(label, attempt)?;
+    post(app, sandbox, label, &serde_json::json!({ "type": "brindle.snapshot.request", "attempt": attempt }))
 }
 
 /// What arming the blocker came to: the page may load, or it must not.
@@ -823,8 +831,8 @@ pub fn visual_set_zoom<R: Runtime>(app: AppHandle<R>, sandbox: State<'_, Sandbox
 }
 
 #[tauri::command]
-pub fn visual_snapshot<R: Runtime>(app: AppHandle<R>, sandbox: State<'_, Sandbox>, label: String) -> Result<(), String> {
-    request_snapshot(&app, &sandbox, &label)
+pub fn visual_snapshot<R: Runtime>(app: AppHandle<R>, sandbox: State<'_, Sandbox>, label: String, attempt: u64) -> Result<(), String> {
+    request_snapshot(&app, &sandbox, &label, attempt)
 }
 
 // ---- the platform blockers ----
@@ -1562,16 +1570,28 @@ mod tests {
         let post = |body: &str| sandbox.handle(app.handle(), &label, request("POST", "/v_1/r1/message", body), &no_pages).status();
 
         // Unasked: dropped, whatever the page dispatched to itself.
-        assert_eq!(post(r#"{"type":"brindle.snapshot","html":"<p>unasked</p>"}"#), StatusCode::FORBIDDEN);
-        sandbox.want_snapshot(&label).unwrap();
+        assert_eq!(post(r#"{"type":"brindle.snapshot","attempt":1,"html":"<p>unasked</p>"}"#), StatusCode::FORBIDDEN);
+        sandbox.want_snapshot(&label, 1).unwrap();
         // An answer, an Esc and a malformed POST arrive first: the ask stands.
         assert_eq!(post(r#"{"type":"choice","option":"B"}"#), StatusCode::NO_CONTENT);
         assert_eq!(post(r#"{"type":"brindle.esc"}"#), StatusCode::NO_CONTENT);
         assert_eq!(post("not json"), StatusCode::BAD_REQUEST);
         assert_eq!(post(r#"{"type":"brindle.exec","cmd":"rm"}"#), StatusCode::BAD_REQUEST);
-        assert_eq!(post(r#"{"type":"brindle.snapshot","html":"<p>asked</p>"}"#), StatusCode::NO_CONTENT);
+        assert_eq!(post(r#"{"type":"brindle.snapshot","attempt":1,"html":"<p>asked</p>"}"#), StatusCode::NO_CONTENT);
         // Once.
-        assert_eq!(post(r#"{"type":"brindle.snapshot","html":"<p>again</p>"}"#), StatusCode::FORBIDDEN);
+        assert_eq!(post(r#"{"type":"brindle.snapshot","attempt":1,"html":"<p>again</p>"}"#), StatusCode::FORBIDDEN);
+        // A page saying its snapshot couldn't be posted reaches the host only as the answer to an ask,
+        // and is that answer: a late snapshot after it is dropped.
+        assert_eq!(post(r#"{"type":"brindle.snapshot.failed","attempt":2}"#), StatusCode::FORBIDDEN);
+        sandbox.want_snapshot(&label, 2).unwrap();
+        assert_eq!(post(r#"{"type":"brindle.snapshot.failed","attempt":2}"#), StatusCode::NO_CONTENT);
+        assert_eq!(post(r#"{"type":"brindle.snapshot","attempt":2,"html":"<p>late</p>"}"#), StatusCode::FORBIDDEN);
+        // Attempt A's reply arriving late, while attempt B stands: dropped, and B's ask still stands.
+        sandbox.want_snapshot(&label, 3).unwrap();
+        sandbox.want_snapshot(&label, 4).unwrap();
+        assert_eq!(post(r#"{"type":"brindle.snapshot.failed","attempt":3}"#), StatusCode::FORBIDDEN);
+        assert_eq!(post(r#"{"type":"brindle.snapshot","html":"<p>no attempt</p>"}"#), StatusCode::FORBIDDEN);
+        assert_eq!(post(r#"{"type":"brindle.snapshot","attempt":4,"html":"<p>B</p>"}"#), StatusCode::NO_CONTENT);
         // Another webview (the app's own) asking for this visual's page, or this webview for another's: refused before any fetch.
         let page = |from: &str, path: &str| sandbox.handle(app.handle(), from, request("GET", path, ""), &no_pages).status();
         assert_eq!(page("main", "/v_1/r1"), StatusCode::FORBIDDEN);
@@ -1588,7 +1608,7 @@ mod tests {
                 other => format!("{other:?}"),
             })
             .collect();
-        assert_eq!(kinds, ["choice", "brindle.esc", "brindle.snapshot"]);
+        assert_eq!(kinds, ["choice", "brindle.esc", "brindle.snapshot", "brindle.snapshot.failed", "brindle.snapshot"]);
     }
 
     #[test]

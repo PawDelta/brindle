@@ -7,9 +7,12 @@ import { ChevronDownIcon, ShareIcon } from "../../../components/icons";
 import { button } from "../../../components/ui";
 import { ExportMenu, exportPanel, type ExportClient, type ExportSource } from "../../Knowledge/ExportMenu";
 
-export function ExportButton({ client, source, repo, open, onOpenChange, onRequestSnapshot }: {
+export function ExportButton({ client, source, snapshotFailed = false, repo, open, onOpenChange, onRequestSnapshot }: {
   client: ExportClient;
   source: ExportSource | null;
+  /* No source: the page said its snapshot can't come (too big, or its post failed), or the shell
+     couldn't ask it. Try again asks anew. */
+  snapshotFailed?: boolean;
   repo?: string;
   open: boolean;
   onOpenChange(open: boolean): void;
@@ -40,6 +43,11 @@ export function ExportButton({ client, source, repo, open, onOpenChange, onReque
           {source ? (
             <ExportMenu key={`${source.kind}:${source.id}:${"rev" in source ? source.rev : ""}`} client={client} source={source} repo={repo} onSaid={setSaid} status={said}
               onComplete={() => { onOpenChange(false); }} />
+          ) : snapshotFailed ? (
+            <div role="alert" className={`${exportPanel} items-start gap-2 px-3 py-3 text-sm text-ink-2`} data-testid="visual-export-failed">
+              <p>Couldn't take a snapshot of the page.</p>
+              {onRequestSnapshot && <button type="button" className={`${button} px-2 text-xs`} onClick={onRequestSnapshot}>Try again</button>}
+            </div>
           ) : (
             <p role="status" className={`${exportPanel} flex-row items-center gap-2 px-3 py-3 text-sm text-ink-2`}>
               <span className="size-3 animate-spin rounded-full border-[1.5px] border-line-strong border-t-branch" aria-hidden />

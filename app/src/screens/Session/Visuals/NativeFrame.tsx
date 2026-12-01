@@ -159,7 +159,7 @@ export function NativeFrame({ source, title, onMessage, zoom = 1, zoomAnchor = n
   const host = useRef<HTMLDivElement>(null);
   const posted = useRef(onMessage);
   posted.current = onMessage;
-  const snapshot = useRef<(() => void) | null>(null);
+  const snapshot = useRef<((attempt: number) => void) | null>(null);
   const relayout = useRef<(() => void) | null>(null);
   // The webview's own zoom: its content scales and scrolls inside it, so nothing is clipped.
   const zoomed = useRef<((level: number, anchor?: { x: number; y: number; ratio: number } | null) => void) | null>(null);
@@ -225,7 +225,9 @@ export function NativeFrame({ source, title, onMessage, zoom = 1, zoomAnchor = n
         if (message?.type !== "brindle.snapshot") return posted.current(payload.message, from);
         // Variables, @media and complex selectors resolve to literal values before export. The
         // reader may have moved on while the frame rendered: a stale snapshot is dropped.
+        // If the frame can't render it at all, the snapshot goes as it came, as computedSnapshot's own fallback.
         void computedSnapshot(message.html, element.getBoundingClientRect())
+          .catch(() => message.html)
           .then((html) => { if (matches(payload)) posted.current({ ...message, html }, from); });
       }),
       listen<Delivery>("visual:loaded", ({ payload }) => { if (matches(payload)) theme(); }),
@@ -255,7 +257,15 @@ export function NativeFrame({ source, title, onMessage, zoom = 1, zoomAnchor = n
     const layout = () => send("visual_set_bounds", { bounds: bounds() });
     relayout.current = layout;
     function theme() { send("visual_post", { message: themeMessage() }); }
-    snapshot.current = () => send("visual_snapshot");
+    // A shell that can't ask the page says so as the page would: the reader's Export shows it failed.
+    // The attempt is the request's number: the page's answer carries it back.
+    snapshot.current = (attempt) => {
+      sends = sends.then(() => opened).then((label) => {
+        if (disposed) return;
+        if (failed || !label) throw new Error("the visual isn't open");
+        return invoke("visual_snapshot", { label, attempt });
+      }).catch(() => { if (!disposed) posted.current({ type: "brindle.snapshot.failed", attempt }, from); });
+    };
     zoomed.current = (level, anchor) => {
       if (level === sentZoom) return;
       sentZoom = level;
@@ -288,7 +298,7 @@ export function NativeFrame({ source, title, onMessage, zoom = 1, zoomAnchor = n
       void close().catch(() => {});
     };
   }, [kind, id, rev]);
-  useEffect(() => { if (snapshotRequest > 0) snapshot.current?.(); }, [snapshotRequest]);
+  useEffect(() => { if (snapshotRequest > 0) snapshot.current?.(snapshotRequest); }, [snapshotRequest]);
   useEffect(() => { relayout.current?.(); }, [covered]);
   const anchorNow = useRef(zoomAnchor);
   anchorNow.current = zoomAnchor;

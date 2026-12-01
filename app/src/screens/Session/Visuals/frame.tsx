@@ -23,16 +23,21 @@ export const sameSource = (a: VisualSource, b: VisualSource): boolean =>
   a.kind === b.kind && a.id === b.id && (a.kind === "kept" || (b.kind === "session" && a.rev === b.rev));
 
 /* What a page may post to the host (the wave-1 contract's frame → host). A snapshot is worker 5's (export). */
-export type FrameMessage = { type: "choice"; option: string } | { type: "brindle.esc" } | { type: "brindle.snapshot"; html: string } | ({ type: "brindle.zoom" } & ZoomAsk);
+/* A snapshot, or word that it can't come (too big to post, or the post failed), answers the host's
+   ask numbered `attempt` (the frame's snapshotRequest). */
+export type FrameMessage = { type: "choice"; option: string } | { type: "brindle.esc" } | { type: "brindle.snapshot"; attempt: number; html: string }
+  | { type: "brindle.snapshot.failed"; attempt: number } | ({ type: "brindle.zoom" } & ZoomAsk);
 
 export function frameMessage(data: unknown): FrameMessage | null {
   if (!data || typeof data !== "object") return null;
-  const m = data as { type?: unknown; option?: unknown; html?: unknown; dir?: unknown; factor?: unknown; x?: unknown; y?: unknown };
+  const m = data as { type?: unknown; option?: unknown; html?: unknown; attempt?: unknown; dir?: unknown; factor?: unknown; x?: unknown; y?: unknown };
+  const attempt = typeof m.attempt === "number" && Number.isInteger(m.attempt) ? m.attempt : null;
   if (m.type === "brindle.zoom" && (m.dir === "in" || m.dir === "out" || m.dir === "reset")) {
     const num = (v: unknown) => typeof v === "number" && Number.isFinite(v) ? v : undefined;
     return { type: "brindle.zoom", dir: m.dir, factor: num(m.factor), x: num(m.x), y: num(m.y) };
   }
-  if (m.type === "brindle.snapshot" && typeof m.html === "string") return { type: "brindle.snapshot", html: m.html };
+  if (m.type === "brindle.snapshot" && attempt !== null && typeof m.html === "string") return { type: "brindle.snapshot", attempt, html: m.html };
+  if (m.type === "brindle.snapshot.failed" && attempt !== null) return { type: "brindle.snapshot.failed", attempt };
   if (m.type === "brindle.esc") return { type: "brindle.esc" };
   if (m.type === "choice" && typeof m.option === "string") return { type: "choice", option: m.option };
   return null;
