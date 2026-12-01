@@ -573,26 +573,18 @@ def _share_switch_off(e: Exception) -> bool:
             and "share switch" in (e.reason or ""))
 
 
-def _own_share_back_on(client, store) -> dict | None:
-    """:func:`analysis_docs.own_switch_back_on` for ``share``: the switches to put back, or None when
-    nothing was changed, also when its settings or policy can't be read, so the share's own refusal
-    is what the person sees."""
+def _own_share_back_on(scope: dict, client, store) -> bool:
+    """:func:`analysis_docs.own_switch_back_on` for a share to a team; False for any other scope, and
+    when its settings or policy can't be read, so the share's own refusal is what the person sees."""
     from brindle.pro import auth
 
+    if scope.get("kind") != "group":
+        return False
     try:
-        return ad.own_switch_back_on("share", client=client, store=store)
+        return ad.own_switch_back_on("share", scope["id"], client=client, store=store)
     except (RuntimeError, auth.AuthError):
         log.info("brindle: the person's share switch couldn't be turned back on", exc_info=True)
-        return None
-
-
-def _put_back(switches: dict, client, store) -> None:
-    from brindle.pro import auth
-
-    try:
-        ad.put_switches(switches, client=client, store=store)
-    except (RuntimeError, auth.AuthError):
-        log.warning("brindle: the person's share switch couldn't be put back after a refused share", exc_info=True)
+        return False
 
 
 def share(db: DB, plan_id: str, scope: Any, *, reviewers: Any = None, permissions: dict | None = None,
@@ -619,17 +611,12 @@ def share(db: DB, plan_id: str, scope: Any, *, reviewers: Any = None, permission
     try:
         send()
     except ad.Refused as e:
-        # The person's own share switch is off (moving their plans to this Mac turns it off): they just
-        # asked to share, so it goes back on, unless an admin locks it off anywhere, and the share is
-        # asked once more. Still refused, their own setting is put back as it was.
-        before = _own_share_back_on(client, store) if _share_switch_off(e) else None
-        if before is None:
+        # The person's own share switch is off (moving their plans to this Mac turns it off) and it
+        # alone refused this share: they just asked to share, so it goes back on and the share is asked
+        # once more. Whenever that can't be established, nothing is written and the refusal stands.
+        if not (_share_switch_off(e) and _own_share_back_on(scope, client, store)):
             raise
-        try:
-            send()
-        except BaseException:
-            _put_back(before, client, store)
-            raise
+        send()
     doc_templates.set_team(db, p["id"], team)       # its gates follow that team's format from now on
     if people or permissions:
         _grant(db, p, doc_id, people or [], permissions, client, store)

@@ -160,8 +160,10 @@ SWITCHED_OFF = "the {} switch is off for this scope"
         "a lock only the Library's live policy has (none cached here) is never undone; the Library's reason shows")),
     pytest.param("store_refused", marks=pytest.mark.variant(
         "a refusal by another switch never writes the person's share choice")),
-    pytest.param("still_refused", marks=pytest.mark.variant(
-        "a share refused again after the switch went on leaves the person's choice as it was")),
+    pytest.param("other_org", marks=pytest.mark.variant(
+        "a team the active org's policy doesn't name (another org's, whose lock isn't known) never writes")),
+    pytest.param("team_locks_on", marks=pytest.mark.variant(
+        "under a lock on, the person's own choice can't be what refused, so it is never written")),
 ])
 def test_a_members_first_share_turns_their_own_share_switch_back_on(access, backend, monkeypatch, case):
     """A Team member whose plans were kept on this Mac has their own share switch
@@ -170,7 +172,8 @@ def test_a_members_first_share_turns_their_own_share_switch_back_on(access, back
     pid, library, app = access
     entitlement = ad.require_entitlement(None)
     monkeypatch.setattr(ad, "require_entitlement", lambda store: replace(entitlement, role="member"))
-    lock = "enforced_off" if case == "team_locks_off" else "enforced_on"
+    lock = {"team_locks_off": "enforced_off", "team_locks_on": "enforced_on"}.get(case, "default_on")
+    groups = {} if case == "other_org" else {TEAM["id"]: {"switches": {"share": lock}}}
     switches, writes = {"store": "on", "share": "off"}, []
 
     def put_settings(form, headers):
@@ -182,16 +185,14 @@ def test_a_members_first_share_turns_their_own_share_switch_back_on(access, back
     def share(form, headers):
         if case == "store_refused":
             return 403, {"error": "switch_off", "error_description": SWITCHED_OFF.format("store")}
-        if switches["share"] != "on" or case == "still_refused":
+        if switches["share"] != "on" or case in ("other_org", "team_locks_on"):
             return 403, {"error": "switch_off", "error_description": SWITCHED_OFF.format("share")}
         return library.share(form, headers)
 
     backend.routes.update({
         f"GET {SETTINGS}": lambda f, h: (200, {"switches": dict(switches)}), f"PUT {SETTINGS}": put_settings,
         f"POST {BASE}/share": share,
-        f"GET /orgs/{entitlement.org_id}/analysis-docs/policy": lambda f, h: (
-            200, {"switches": {}, "groups": {TEAM["id"]: {"switches": {"share": lock}}}}),
-        "GET /analysis-docs/scopes": lambda f, h: (200, {"scopes": [{"kind": "user", "id": entitlement.sub}, TEAM]}),
+        f"GET /orgs/{entitlement.org_id}/analysis-docs/policy": lambda f, h: (200, {"switches": {}, "groups": groups}),
     })
     shared = app.post(f"/v1/plans/{pid}/share", json={"scope": TEAM})
     if case == "own_off":
@@ -200,7 +201,6 @@ def test_a_members_first_share_turns_their_own_share_switch_back_on(access, back
         return
     refused = shared.json()["error"]
     assert shared.status_code == 403 and refused["code"] == "switch_off"
-    assert switches == {"store": "on", "share": "off"} and TEAM not in library.scopes
-    assert (writes != []) is (case == "still_refused")     # only a switch it turned on is ever put back
+    assert writes == [] and TEAM not in library.scopes
     if case == "team_locks_off":
         assert SWITCHED_OFF.format("share") in refused["message"]

@@ -580,37 +580,38 @@ def set_switch(on: bool, *, name: str = "store", client=None, store=None) -> dic
     return api("PUT", "/me/analysis-docs/settings", {"switches": switches}, client=client, store=store)
 
 
-def _locked_off(name: str, ent, client, store) -> bool:
-    """Whether an admin locks switch ``name`` off anywhere the person's Library
-    reaches, read fresh from the Library (never the cache): the org's own
-    switches, which it weighs on Enterprise, or any of the person's teams'."""
+def _own_choice_decides(name: str, team: str, ent, client, store) -> bool:
+    """Whether the person's own ``name`` switch alone decides a share from
+    their own scope to their ``team``, as the Library weighs it, read fresh
+    (never the cache). Only a team the active org's policy names counts: a
+    person holds one team per org, so it is then also the team the Library
+    weighs for their own scope, and both checks come out the same. Then no
+    enforced value, of the org's own (Enterprise) or the team's, may apply.
+    Any other team (another org's, one its policy doesn't name) is not known
+    here: False."""
     if "analysis_docs_team" not in ent.features:
         return False
     policy = analysis_policy.fetch(ent.org_id, client, store)
-    values = [policy["switches"].get(name)] if "analysis_docs_enterprise" in ent.features else []
-    values += [((policy["groups"].get(g) or {}).get("switches") or {}).get(name) for g in _group_scopes(client, store)]
-    return "enforced_off" in values
+    if team not in policy["groups"]:
+        return False
+    values = [((policy["groups"][team] or {}).get("switches") or {}).get(name)]
+    if "analysis_docs_enterprise" in ent.features:
+        values.append(policy["switches"].get(name))
+    return not any(v in ("enforced_on", "enforced_off") for v in values)
 
 
-def own_switch_back_on(name: str, *, client=None, store=None) -> dict | None:
-    """Turn the person's own ``name`` switch on when it is set off (as moving
-    their plans to this Mac leaves it), for an action they just asked for that
-    the Library refused because of it. Nothing is written when an admin locks
-    it off anywhere their Library reaches, and an admin's switches never are.
-    Returns the person's switches as they were, to put back with
-    :func:`put_switches` if the action is still refused; None when nothing was
-    changed. Raises when the settings or the policy can't be read."""
+def own_switch_back_on(name: str, team: str, *, client=None, store=None) -> bool:
+    """Turn the person's own ``name`` switch on when it is off (as moving their
+    plans to this Mac leaves it) and it alone refused their share to ``team``
+    (see :func:`_own_choice_decides`); otherwise write nothing. Returns whether
+    it was turned on. Raises when the settings or the policy can't be read."""
     client, store = _session(client, store)
     ent = require_entitlement(store)
     switches = fetch_switches(client, store)
-    if switches.get(name) != "off" or _locked_off(name, ent, client, store):
-        return None
-    put_switches({**switches, name: "on"}, client=client, store=store)
-    return switches
-
-
-def put_switches(switches: dict, *, client=None, store=None) -> None:
-    api("PUT", "/me/analysis-docs/settings", {"switches": switches}, client=client, store=store)
+    if switches.get(name) != "off" or not _own_choice_decides(name, team, ent, client, store):
+        return False
+    api("PUT", "/me/analysis-docs/settings", {"switches": {**switches, name: "on"}}, client=client, store=store)
+    return True
 
 
 # -- shared editing ----------------------------------------------------------------------------------
