@@ -18,6 +18,7 @@
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { DaemonError, type AccountInfo, type Cost, type DaemonClient } from "../../api/client";
+import type { OrgLinkDTO } from "../../api/schema";
 import type { OpenUrl } from "../../api/open";
 import { plain } from "../../api/wording";
 import { RepoSelect, useRepo } from "../../components/RepoSelect";
@@ -35,6 +36,8 @@ export interface AccountPanelProps {
   openUrl: OpenUrl;
   /* Opens where a plan's feature is used: the Agents screen, or Settings' General tab. */
   onNavigate?(screen: "agents" | "settings"): void;
+  /* An org a brindle://org link named; `ask` counts the links, so each one acts once. */
+  orgLink?: { org: string; ask: number };
 }
 
 const message = (e: unknown) => plain(e instanceof Error ? e.message : String(e));
@@ -120,10 +123,15 @@ function SignIn({ client, openUrl, onDone }: { client: DaemonClient; openUrl: Op
   );
 }
 
-function PlanCard({ account, client, openUrl, onChanged }: { account: AccountInfo; client: DaemonClient; openUrl: OpenUrl; onChanged(): void }) {
+function PlanCard({ account, client, openUrl, onChanged, linkOffer = [] }: { account: AccountInfo; client: DaemonClient; openUrl: OpenUrl; onChanged(): void; linkOffer?: string[] }) {
   const plan = planOf(account.plan);
   const [org, setOrg] = useState("");
   const orgs = account.orgs ?? [];
+  // Teams brindle didn't switch to on its own (the engine's team_offer, and a brindle://org link's).
+  const current = orgs.find((o) => o.current)?.id;
+  const offers = [...new Set([...(account.team_offer ?? []), ...linkOffer])].filter((id) => id !== current);
+  const personal = orgs.find((o) => o.personal);
+  const orgName = (id: string) => orgs.find((o) => o.id === id)?.name || id;
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -226,6 +234,25 @@ function PlanCard({ account, client, openUrl, onChanged }: { account: AccountInf
         </div>
         <span className="text-xs text-ink-3">The plan and policies follow the org you work under.{orgs.length === 0 && " The engine couldn't list your orgs: give the id."}</span>
       </form>
+      {offers.length > 0 && (
+        // brindle didn't switch on its own (a session running, more than one team, a paid personal
+        // plan): offer it. Staying on personal is remembered, and the offer goes away.
+        <div className={`${notice} flex flex-col gap-1`} data-testid="team-offer">
+          {offers.map((id) => (
+            <div key={id} className="flex flex-wrap items-center gap-s1" data-org={id}>
+              <span className="flex-1">You're in {orgName(id)}. Work under it?</span>
+              <button type="button" className={button} disabled={busy} onClick={() => void run(() => client.switchOrg(id))} data-testid="team-offer-switch">
+                Switch to {orgName(id)}
+              </button>
+            </div>
+          ))}
+          {personal && current === personal.id && (
+            <button type="button" className={`${quiet} self-start`} disabled={busy} onClick={() => void run(() => client.switchOrg(personal.id))} data-testid="team-offer-stay">
+              Stay on personal
+            </button>
+          )}
+        </div>
+      )}
       {said.length > 0 && (
         <ul role="status" className={notice}>
           {said.map((line, i) => (
@@ -520,7 +547,7 @@ export function UsagePanel({ ask }: { ask?: number }) {
 }
 
 /* Settings › Account: the plan (or sign-in), the spend and what the plan includes. */
-export function AccountPanel({ client, openUrl, onNavigate }: AccountPanelProps) {
+export function AccountPanel({ client, openUrl, onNavigate, orgLink }: AccountPanelProps) {
   const store = useStore();
   const spend = useRef<HTMLDivElement>(null);
   const [account, setAccount] = useState<AccountInfo | null>(null);
@@ -557,6 +584,68 @@ export function AccountPanel({ client, openUrl, onNavigate }: AccountPanelProps)
     if (connection === "open" || connection === "idle") void load();
   }, [load, connection]);
 
+  /* A brindle://org link (lib/deeplink.ts), answered once per link, once signed in: the engine
+     switches when that's safe, else its team is offered; an org this account isn't in changes nothing. */
+  /* Its answer belongs to the link and to the account state it was asked in (signed in, who, which
+     org), and lasts until that changes: another link or route, an org switch or sign-out here, or
+     one the engine reports on a reload (the CLI's) drops it, and an answer still on its way then too.
+     A switch the answer itself made is the one change it expects. */
+  type Linked = { org: string; ask: number; key: string; result?: OrgLinkDTO; error?: string };
+  const [linked, setLinkedState] = useState<Linked | null>(null);
+  const linkedRef = useRef<Linked | null>(null);
+  const setLinked = useCallback((v: Linked | null) => {
+    linkedRef.current = v;
+    setLinkedState(v);
+  }, []);
+  const signedIn = account?.signed_in === true;
+  const keyOf = (signed: boolean, subject: string | undefined, org: string | undefined) => `${signed}|${subject ?? ""}|${org ?? ""}`;
+  const accountKey = account ? keyOf(account.signed_in, account.subject, account.org_id) : null;
+  const keyRef = useRef(accountKey);
+  keyRef.current = accountKey;
+  const linkOrg = orgLink?.org;
+  const linkAsk = orgLink?.ask;
+  const handled = useRef<number | null>(null);
+  const epoch = useRef(0);
+  const dropLink = useCallback(() => {
+    epoch.current += 1;
+    setLinked(null);
+  }, [setLinked]);
+  useEffect(() => {
+    if (!linkOrg) dropLink(); // the route no longer names an org
+  }, [linkOrg, dropLink]);
+  const lastKey = useRef<string | null>(null);
+  useEffect(() => {
+    const was = lastKey.current;
+    lastKey.current = accountKey;
+    if (was !== null && accountKey !== was && linkedRef.current?.key !== accountKey) dropLink();
+  }, [accountKey, dropLink]);
+  useEffect(() => {
+    if (!linkOrg || linkAsk == null || !signedIn || handled.current === linkAsk) return;
+    handled.current = linkAsk;
+    dropLink(); // an earlier link's answer goes now, not when this one's arrives
+    const asked = epoch.current;
+    const askedKey = keyRef.current;
+    const still = () => epoch.current === asked && handled.current === linkAsk && keyRef.current === askedKey;
+    client.orgLink(linkOrg).then(
+      (result) => {
+        if (!still()) return; // dropped, a newer link, or the account changed meanwhile
+        const subject = account?.subject;
+        setLinked({ org: linkOrg, ask: linkAsk, key: result.switched ? keyOf(true, subject, linkOrg) : askedKey ?? "", result });
+        if (result.switched) void load();
+      },
+      (e: unknown) => {
+        if (still()) setLinked({ org: linkOrg, ask: linkAsk, key: askedKey ?? "", error: message(e) });
+      },
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client, linkOrg, linkAsk, signedIn, load, dropLink, setLinked]);
+  const changed = () => {
+    dropLink();
+    void load();
+  };
+  const shown = linked && linked.ask === linkAsk && linked.key === accountKey ? linked : null;
+  const linkState = !shown ? null : shown.error ? "error" : !shown.result?.member ? "not-member" : shown.result.switched ? "switched" : shown.result.current ? "current" : "offered";
+
   const plan = planOf(account?.plan);
   const paying = account?.signed_in === true && paid(plan);
   const lede = !account
@@ -582,13 +671,22 @@ export function AccountPanel({ client, openUrl, onNavigate }: AccountPanelProps)
           </button>
         </div>
       )}
+      {shown && linkState && (
+        <p role={linkState === "error" ? "alert" : "status"} className={linkState === "error" ? alert : notice} data-testid="org-link" data-state={linkState}>
+          {linkState === "error" && `Couldn't open the link to ${shown.org}: ${shown.error}`}
+          {linkState === "not-member" && `This account isn't in ${shown.org}, so nothing changed.`}
+          {linkState === "switched" && `Now working under ${shown.org}.`}
+          {linkState === "current" && `You already work under ${shown.org}.`}
+          {linkState === "offered" && "brindle didn't switch on its own: switch below when you're ready."}
+        </p>
+      )}
       {account && (
         <>
           <div className="grid gap-s2 lg:grid-cols-[3fr_2fr] lg:items-start">
             {account.signed_in ? (
-              <PlanCard account={account} client={client} openUrl={openUrl} onChanged={() => void load()} />
+              <PlanCard account={account} client={client} openUrl={openUrl} onChanged={changed} linkOffer={shown?.result?.offer} />
             ) : (
-              <SignIn client={client} openUrl={openUrl} onDone={() => void load()} />
+              <SignIn client={client} openUrl={openUrl} onDone={changed} />
             )}
             <div ref={spend} className="contents">
               <Spend client={client} openUrl={openUrl} signedIn={account.signed_in} paying={paying} revision={revision} />

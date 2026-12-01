@@ -10,7 +10,7 @@ import time
 from datetime import datetime, timezone
 
 from brindle import cloud_credential
-from brindle.pro import auth, credentials, license, loopback
+from brindle.pro import auth, credentials, license, loopback, team_seat
 
 log = logging.getLogger(__name__)
 
@@ -226,10 +226,41 @@ class _OrgCommands:
         self._say(f"Using the CLI? They run: {join_command}")
         return 0
 
+    def settle_team_seat(self, client: auth.Client, trigger: str,
+                         target: str | None = None,
+                         read: tuple[dict, list[dict]] | None = None) -> team_seat.Outcome:
+        """Switch to the person's team when that's safe (:mod:`brindle.pro.team_seat`).
+        ``read``: :meth:`read_orgs` when the caller has just made it."""
+        if read is None:
+            try:
+                read = self.read_orgs(client.base)
+            except Exception:  # noqa: BLE001 - fail closed: offline or refused, stay where they are
+                log.debug("couldn't list the orgs to settle the team seat", exc_info=True)
+                return team_seat.Outcome()
+        seen, orgs = read
+        return team_seat.settle(client, self.store, orgs, seen=seen, trigger=trigger, target=target,
+                                sessions_running=self.sessions_running)
+
+    def read_orgs(self, base: str | None) -> tuple[dict, list[dict]]:
+        """:meth:`orgs`, with the sign-in it was read for (taken first): what
+        :func:`team_seat.settle` checks the list still belongs to."""
+        seen = team_seat.snapshot(self.store)
+        return seen, self.orgs(base)
+
+    def _say_switched(self, ent: license.Entitlement) -> None:
+        self._say(f"Now working under your team {ent.org_id} as {ent.role or 'member'} (plan {ent.plan}); "
+                  "`brindle account org use personal` goes back.")
+
     def cmd_org_join(self, base: str | None, code: str) -> int:
-        got = auth.accept_invite(self._client(base), self.store, code.strip())
-        self._say(f"Joined {got['org_id']} as {got['role']}. "
-                  f"Run `brindle account org use {got['org_id']}` to work as a member.")
+        client = self._client(base)
+        got = auth.accept_invite(client, self.store, code.strip())
+        self._say(f"Joined {got['org_id']} as {got['role']}.")
+        seat = self.settle_team_seat(client, "join")
+        if seat.switched is not None:
+            self._say_switched(seat.switched)
+            self._company_login(client)
+        else:
+            self._say(f"Run `brindle account org use {got['org_id']}` to work as a member.")
         return 0
 
     def cmd_org_ci_token(self, base: str | None, action: str, *rest: str, org: str | None = None) -> int:
@@ -433,10 +464,36 @@ class _OrgCommands:
     def cmd_org_use(self, base: str | None, org_id: str) -> int:
         target = None if org_id == "personal" else org_id
         client = self._client(base)
+        # Kept before switching: an automatic switch decided meanwhile checks it under the
+        # refresh lock (team_seat.settle), so this choice can't be overridden.
+        kept = self._remember_personal(base, target)
         ent = auth.switch_org(client, self.store, target)
         self._say(f"Now using org {ent.org_id} as {ent.role or 'member'} (plan {ent.plan}).")
+        if not kept:
+            self._say("brindle couldn't keep this choice: after you join a team it may "
+                      "switch to it on its own.")
         self._company_login(client)
         return 0
+
+    def _remember_personal(self, base: str | None, target: str | None) -> bool:
+        """Keep an explicit pick of the personal org so joining a team never
+        overrides it; False when that couldn't be kept. The app names the
+        personal org by its id; when the orgs can't be listed to tell, the pick
+        counts as personal (auto-switching stays off)."""
+        personal = target is None
+        if not personal:
+            try:
+                personal = any(o["id"] == target and o["personal"] for o in self.orgs(base))
+            except Exception:  # noqa: BLE001 - can't tell: keep brindle from switching on its own
+                personal = True
+        if not personal:
+            return True
+        try:
+            team_seat.remember_personal(team_seat.signed_in_sub(self.store))
+        except Exception:  # noqa: BLE001 - the switch still goes ahead
+            log.debug("couldn't keep the org choice", exc_info=True)
+            return False
+        return True
 
     def cmd_org_policy(self, base: str | None) -> int:
         from brindle.pro import team_policy
@@ -513,9 +570,11 @@ class _OrgCommands:
 
 class ProAccount(_OrgCommands):
     def __init__(self, repo_root: str | None = None, store=None, transport=None,
-                 out=None, err=None) -> None:
+                 out=None, err=None, sessions_running=None) -> None:
         self.repo_root = repo_root
         self._store, self.transport = store, transport
+        # Whether a session is running, which keeps brindle from switching org on its own.
+        self.sessions_running = sessions_running or team_seat.sessions_running
         self.out, self.err = out or sys.stdout, err or sys.stderr
 
     @property
@@ -771,18 +830,27 @@ class ProAccount(_OrgCommands):
         ent = auth.login(client, self.store, show=self._say, browser=browser, open_url=open_url,
                          watch=watch)
         back = cloud_credential.take_reauth()   # a federated org's sign-in expired: return to it
+        returned = False
         if back and back != ent.org_id:
             try:
                 if back in auth.member_orgs(client, self.store):    # else stay in the default org
                     ent = auth.switch_org(client, self.store, back)
+                    returned = True
             except auth.AuthError:
                 log.debug("couldn't return to %s after login", back, exc_info=True)
+        seat = team_seat.Outcome() if returned else self.settle_team_seat(client, "login")
+        if seat.switched is not None:
+            ent = seat.switched
         try:
             who = auth.me(client, self.store)
         except auth.AuthError:
             who = {}
         display_name = who.get("name") or who.get("email") or ent.sub
         self._say(f"Logged in as {display_name} ({ent.org_id}), plan {ent.plan}.")
+        if seat.switched is not None:
+            self._say_switched(ent)
+        for org in seat.offer:
+            self._say(f"You're in team {org}: `brindle account org use {org}` works as a member.")
         self._say("See what your plan includes: `brindle account`"
                   + ("" if ent.features else "; get brindle Pro: `brindle account upgrade`"))
         self._company_login(client)

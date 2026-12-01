@@ -1069,6 +1069,19 @@ class AccountDTO(_DTO):
     email: str | None = None
     plan: str | None = None
     orgs: list[AccountOrgDTO] = []
+    # Team org ids to offer switching to: on the personal org, not chosen explicitly, and
+    # brindle didn't switch on its own (brindle.pro.team_seat).
+    team_offer: list[str] = []
+
+
+class OrgLinkDTO(_DTO):
+    """A ``brindle://org/<id>`` link, answered (POST /v1/account/org-link): ``member``, whether
+    the account is in that org; ``current``, whether it works under it now (after any switch);
+    ``switched``, whether brindle switched to it; ``offer``, the team to offer switching to."""
+    member: bool
+    current: bool = False
+    switched: bool = False
+    offer: list[str] = []
 
 
 class GitHubConnectionDTO(_DTO):
