@@ -8,6 +8,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { LibraryPerson, PlanDeliveryItem, SharedDesign } from "../../../api/client";
 import { DaemonError } from "../../../api/client";
+import { OrgSwitchPrompt, type OrgSwitchClient } from "../../../components/OrgSwitchPrompt";
 import type { ShareLinkClient, SharedDesignClient } from "./client";
 import { designLinkTarget } from "./ShareLink";
 import type { LiveClient } from "./DocEditor";
@@ -68,8 +69,8 @@ function named(doc: SharedDesign, directory: LibraryPerson[]): SharedDesign {
   };
 }
 
-export function SharedDesignReader({ client, docId, title, repo, onBack, backLabel, hideSidebar = false, work }: {
-  client: SharedDesignClient & Partial<LiveClient> & Partial<ShareLinkClient>;
+export function SharedDesignReader({ client, docId, title, repo, onBack, onOpenAccount, refresh, backLabel, hideSidebar = false, work }: {
+  client: SharedDesignClient & Partial<LiveClient & ShareLinkClient & OrgSwitchClient>;
   /* The design's work items, when it was opened from the Library. */
   work?: Work;
   docId: string;
@@ -77,6 +78,8 @@ export function SharedDesignReader({ client, docId, title, repo, onBack, backLab
   title?: string;
   repo?: string;
   onBack(): void;
+  onOpenAccount?(): void;
+  refresh?(): Promise<void>;
   /* Where Back goes, in words ("Library"). */
   backLabel?: string;
   /* Use the full page width when the route hides the app sidebar. */
@@ -91,13 +94,14 @@ export function SharedDesignReader({ client, docId, title, repo, onBack, backLab
   }), [client, docId, repo]);
   const [mode, setMode] = useState<Mode>("viewing");
   const [directory, setDirectory] = useState<LibraryPerson[]>([]);
+  const [orgVersion, setOrgVersion] = useState(0);
   useEffect(() => {
     let live = true;
     client.libraryPeople().then((got) => { if (live) setDirectory(got.people); }, () => {});
     return () => { live = false; };
-  }, [client]);
+  }, [client, orgVersion]);
   const [failure, setFailure] = useState<{ source: typeof source; error: DaemonError } | null>(null);
-  const { doc, error, writes } = useDoc(source, undefined, e => {
+  const { doc, error, writes } = useDoc(source, orgVersion, e => {
     setFailure(e instanceof DaemonError ? { source, error: e } : null);
   }, observeVisibleReads);
   account.current = doc?.me;
@@ -150,6 +154,10 @@ export function SharedDesignReader({ client, docId, title, repo, onBack, backLab
               <strong>Delivery unconfirmed</strong> · {changeNames[item.tail]} · Revision {item.rev}. Delivery will be checked when access returns.
             </p>)}
           <p className="p-s3 text-sm text-ink-3" role={error ? "alert" : undefined}>{error ?? "Loading…"}</p>
+          {error && (
+            <OrgSwitchPrompt key={docId} client={client} surface="plan" className="mx-s3 max-w-[640px]" refresh={refresh}
+              onOpenAccount={onOpenAccount} onSwitched={() => setOrgVersion(version => version + 1)} />
+          )}
         </>
       )}
     </div>
