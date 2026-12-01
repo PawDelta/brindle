@@ -11,7 +11,7 @@ def read(repo=None):
     policy = docs_org_api("GET", "policy", repo=repo, admin=True, org_id=ent.org_id)
     analysis_policy.save_cached(ent.org_id, policy)
     provider_updates.record_org_policy(ent, request, policy)
-    return {"org_id": ent.org_id, "actor_sub": ent.sub, "policy": policy,
+    return {"org_id": ent.org_id, "actor_sub": ent.sub, "plan": ent.plan, "policy": policy,
             "can_edit_org": ent.plan == "enterprise" and "analysis_docs_enterprise" in ent.features,
             "can_edit_groups": "analysis_docs_team" in ent.features}
 
@@ -60,7 +60,7 @@ def _save_row(ent, repo, org, actor, name, value, group, previous):
             raise ServiceError("upstream", "The account server did not save the provider update setting.", 502)
         analysis_policy.save_cached(org, saved)
         provider_updates.record_org_policy(ent, request, saved)
-        return {"org_id": org, "actor_sub": actor, "policy": saved,
+        return {"org_id": org, "actor_sub": actor, "plan": ent.plan, "policy": saved,
                 "can_edit_org": ent.plan == "enterprise" and "analysis_docs_enterprise" in ent.features,
                 "can_edit_groups": "analysis_docs_team" in ent.features}
 
@@ -76,8 +76,10 @@ def _changed_policy(current, ent, name, value, group, previous):
     # Refuse an edit of an out-of-date row, preserving unrelated fields and groups.
     if name == provider_updates.SETTING:
         actual = provider_updates.org_setting(current)
+    elif name == "share_links":
+        actual = current.get("share_links", "org")
     else:
-        actual = current.get("share_links", "org") if name == "share_links" else switches.get(name, "off")
+        actual = switches.get(name, "default_on" if analysis_policy.plan_default_on(name, ent.plan) else "off")
     if previous != actual:
         raise ServiceError("policy_changed", "This setting changed; reload before saving.", 409)
     policy = {k: v for k, v in current.items() if k not in ("version", "updated_at", "updated_by")}

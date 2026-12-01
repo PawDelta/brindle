@@ -2927,7 +2927,7 @@ export class DaemonClient {
   setOrgSetting(state: OrgSettings, name: OrgSettingName, value: string | ProviderUpdatePolicy, group?: string) {
     const switches = group ? state.policy.groups[group].switches : state.policy.switches;
     const previous = name === "provider_cli_updates" ? state.policy.provider_cli_updates ?? { mode: "automatic", locked: false }
-      : name === "share_links" ? state.policy.share_links ?? "org" : switches[name] ?? "off";
+      : name === "share_links" ? state.policy.share_links ?? "org" : switches[name] ?? ((name === "store" || name === "share") && "plan" in state && (state.plan === "team" || state.plan === "enterprise") ? "default_on" : "off");
     return this.put<OrgSettings>("/org-settings", { org_id: state.org_id, actor_sub: state.actor_sub, name, value, previous, group });
   }
 

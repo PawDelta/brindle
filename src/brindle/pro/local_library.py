@@ -201,18 +201,19 @@ def _switch(location: str | None) -> dict | None:
 
 def person_choice(fetch: Callable[[], dict] | None = None, store=None) -> str | None:
     """:func:`choice`, or, while unknown, the server's ``store`` switch as
-    ``fetch`` reads it (remembered when it says on or off). Failing to read
-    it leaves the choice unknown."""
+    ``fetch`` reads it (remembered when it says on or off). Read errors
+    propagate so callers can distinguish them from an unset switch."""
     got = choice(store)
     if got is not None or fetch is None:
         return got
-    try:
-        server = (fetch() or {}).get(SWITCH)
-    except Exception:  # noqa: BLE001 - unknown: the defaults decide
-        log.info("library location not read from the server", exc_info=True)
+    switches = fetch()
+    if SWITCH not in switches:
         return None
+    server = switches[SWITCH]
     if server not in ("on", "off"):
-        return None
+        from brindle.pro import auth
+
+        raise auth.AuthError("invalid library store switch", code="bad_response")
     got = SERVER if server == "on" else LOCAL
     try:
         remember(got, store)
@@ -221,32 +222,40 @@ def person_choice(fetch: Callable[[], dict] | None = None, store=None) -> str | 
     return got
 
 
-def effective(user: dict | None, store=None, *, group=...) -> bool:
+def effective(user: dict | None, store=None, *, group=...,
+              learn: Callable[[], str | None] | None = None) -> bool:
     """Whether ``store`` resolves on for this account with ``user``'s choice:
     the cached org policy and its team's (``group``: the remembered one,
-    which Settings records, by default). Storage and moves both read it."""
+    which Settings records, by default). With ``learn``, establish missing
+    group membership and policy before resolving storage."""
     ent = entitlement(store)
     if ent is None:
         return analysis_policy.resolve_switch(SWITCH, user, policy={"switches": {}, "groups": {}},
                                               org="", plan="free")
-    group = _account(store).get("group") if group is ... else group
+    group = _account(store).get("group", ...) if group is ... else group
+    policy = analysis_policy.read_cached(ent.org_id)
+    if learn is not None and "analysis_docs_team" in ent.features and (group is ... or policy is None):
+        group = learn()
+        policy = analysis_policy.read_cached(ent.org_id)
+        if policy is None:
+            return False
     # Every cached enforcement counts (fail closed), the team's included.
-    return analysis_policy.resolve_switch(SWITCH, user, group=group, policy=analysis_policy.load_cached(ent.org_id),
+    return analysis_policy.resolve_switch(SWITCH, user, group=None if group is ... else group, policy=policy or {},
                                           org=ent.org_id, plan=ent.plan, store=store)
 
 
 def location(store=None, *, fetch: Callable[[], dict] | None = None,
-             learn: Callable[[], object] | None = None) -> str:
+             learn: Callable[[], str | None] | None = None) -> str:
     """Where this account's plans live now: an enforced org or team value,
-    else the person's choice, else the defaults (this Mac). Uses cached
-    policy; ``fetch`` (the server's switches) and ``learn`` (the person's
-    team, :func:`learn_group`) are asked only while unknown here."""
-    if learn is not None and "group" not in _account(store) and entitlement(store) is not None:
-        try:
-            learn()
-        except Exception:  # noqa: BLE001 - no team known: the org's values still apply
-            log.info("library team not learned", exc_info=True)
-    on = effective(_switch(person_choice(fetch, store)), store)
+    else the person's choice, else the defaults (brindle servers for Team
+    and Enterprise, this Mac for other plans). Uses cached
+    policy; ``fetch`` and ``learn`` fill in unknown settings. If a required
+    read fails, plans stay on this Mac."""
+    try:
+        on = effective(_switch(person_choice(fetch, store)), store, learn=learn)
+    except Exception as error:  # noqa: BLE001 - incomplete settings must not send plans
+        log.info("library location could not be determined (%s)", type(error).__name__)
+        return LOCAL
     return SERVER if on else LOCAL
 
 
