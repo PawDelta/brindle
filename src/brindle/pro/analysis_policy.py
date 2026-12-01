@@ -10,7 +10,7 @@ from brindle.pro._files import private_dir, read_private
 
 SWITCHES = ("store", "share", "assist", "prompt_analysis", "import_upload")
 STATES = ("off", "default_on", "enforced_on", "enforced_off")
-PLAN_DEFAULT_ON = frozenset()   # analysis-doc switches are opt-in unless an org enforces them
+PLAN_DEFAULT_ON = frozenset({"store", "share"})
 MAX_CACHE = 1024 * 1024
 
 
@@ -75,6 +75,10 @@ def update(org: str, client, store, policy: dict) -> dict:
     return got
 
 
+def plan_default_on(name: str, plan: str) -> bool:
+    return name in PLAN_DEFAULT_ON and plan in ("team", "enterprise")
+
+
 def resolve_switch(name: str, user: dict | None = None, *, group: str | None = None,
                    policy: dict | None = None, org: str | None = None,
                    plan: str | None = None, store=None) -> bool:
@@ -103,4 +107,4 @@ def resolve_switch(name: str, user: dict | None = None, *, group: str | None = N
     for value in (team, enterprise):
         if value in ("default_on", "off"):
             return value == "default_on"
-    return name in PLAN_DEFAULT_ON and plan in ("pro", "team", "enterprise")
+    return plan_default_on(name, plan)

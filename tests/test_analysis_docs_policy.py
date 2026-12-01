@@ -34,9 +34,28 @@ def test_precedence(enterprise, group_state, user, group, name, expected):
                              org=ORG, plan="pro") is expected
 
 
-def test_fresh_analysis_docs_settings_are_off_but_explicit_on_is_kept():
-    assert ap.resolve_switch("store", {}, org=None, plan="pro") is False
-    assert ap.resolve_switch("store", {"store": "on"}, org=None, plan="pro") is True
+@pytest.mark.parametrize("plan,choice,policy_value,expected", [
+    ("team", None, None, True),
+    pytest.param("enterprise", None, None, True,
+                 marks=pytest.mark.variant("Enterprise also starts with storage and sharing on")),
+    pytest.param("pro", None, None, False,
+                 marks=pytest.mark.variant("a paid personal plan does not start with server storage or sharing")),
+    pytest.param("free", None, None, False,
+                 marks=pytest.mark.variant("a Free plan does not start with server storage or sharing")),
+    pytest.param("team", "off", None, False,
+                 marks=pytest.mark.variant("the person can opt out of Team defaults")),
+    pytest.param("team", None, "off", False,
+                 marks=pytest.mark.variant("org policy off overrides Team defaults")),
+    pytest.param("enterprise", "on", "enforced_off", False,
+                 marks=pytest.mark.variant("an enforced policy overrides an explicit opt-in")),
+    pytest.param("pro", "on", None, True,
+                 marks=pytest.mark.variant("a Pro user can opt in to storage and sharing")),
+])
+def test_analysis_docs_settings_respect_plan_and_overrides(plan, choice, policy_value, expected):
+    for name in ("store", "share"):
+        policy = {"switches": {name: policy_value} if policy_value else {}, "groups": {}}
+        user = {name: choice} if choice else {}
+        assert ap.resolve_switch(name, user, org=ORG, plan=plan, policy=policy) is expected
 
 
 def test_enforced_off_keeps_upload_local(tmp_path, remote, fixed_identity):
@@ -100,7 +119,7 @@ def test_org_docs_shows_caches_and_updates_policy(team, monkeypatch):
     policy["switches"].pop("store")
     team.routes["GET /me/analysis-docs/settings"] = lambda f, h: (200, {"switches": {}})
     code, out, err = run(team, "org", "docs", "--org", ORG)
-    assert code == 0 and not err and "store: off" in out
+    assert code == 0 and not err and "store: on" in out  # the requested Team org sets the default
 
 
 def test_non_admin_put_refusal_is_shown(team):

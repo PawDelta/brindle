@@ -16,7 +16,9 @@ const ROWS: { id: OrgSettingName; name: string; help: string }[] = [
 
 function valueOf(state: OrgSettings, id: OrgSettingName) {
   if (id === "provider_cli_updates") return state.can_edit_org ? state.policy.provider_cli_updates?.mode ?? "automatic" : "automatic";
-  return id === "share_links" ? state.policy.share_links ?? "org" : state.policy.switches[id] ?? "off";
+  if (id === "share_links") return state.policy.share_links ?? "org";
+  const teamPlan = "plan" in state && (state.plan === "team" || state.plan === "enterprise");
+  return state.policy.switches[id] ?? (teamPlan && (id === "store" || id === "share") ? "default_on" : "off");
 }
 function fixed(state: OrgSettings, id: OrgSettingName) {
   if (id === "provider_cli_updates") return state.can_edit_org && (state.policy.provider_cli_updates?.locked ?? false);

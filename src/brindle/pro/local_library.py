@@ -238,7 +238,8 @@ def effective(user: dict | None, store=None, *, group=...) -> bool:
 def location(store=None, *, fetch: Callable[[], dict] | None = None,
              learn: Callable[[], object] | None = None) -> str:
     """Where this account's plans live now: an enforced org or team value,
-    else the person's choice, else the defaults (this Mac). Uses cached
+    else the person's choice, else the defaults (brindle servers for Team
+    and Enterprise, this Mac for other plans). Uses cached
     policy; ``fetch`` (the server's switches) and ``learn`` (the person's
     team, :func:`learn_group`) are asked only while unknown here."""
     if learn is not None and "group" not in _account(store) and entitlement(store) is not None:
