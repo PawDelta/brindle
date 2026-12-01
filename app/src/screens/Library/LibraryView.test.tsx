@@ -126,6 +126,16 @@ function Library({ client }: { client: DocsClient & DaemonClient }) {
   );
 }
 
+it("a design in review opens from In review in the design reader the Inbox uses, not the plain doc reader", async () => {
+  // The Library lists "cloud" with its reader model's kind (none here) and no grants: its record's review state says it is a design.
+  const designReader = vi.fn((id: string) => <div data-testid="design-reader" data-doc={id} />);
+  render(<DocsView client={library()} stage="in-review" queue={new Map()} repos={repos} designReader={designReader} />);
+  await waitFor(() => expect(rows()).toContain("cloud"));
+  fireEvent.click(within(row("cloud")).getByRole("button"));
+  expect((await screen.findByTestId("design-reader")).dataset.doc).toBe("cloud");
+  expect(screen.queryByTestId("reader")).toBeNull();
+});
+
 it("a folder made and a design moved there from the reader show in that folder at once, and picking a sidebar row closes the reader", async () => {
   render(<Library client={library()} />);
   await waitFor(() => expect(rows()).toHaveLength(4));

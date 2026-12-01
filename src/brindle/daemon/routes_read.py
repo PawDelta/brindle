@@ -1288,17 +1288,33 @@ def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
     return placed
 
 
+DESIGN_GRANTS = ("can_edit", "can_comment")
+
+
+def _designs_marked(docs: list) -> list:
+    """The Library lists a shared design with this reader's grants on it
+    (``can_edit``, ``can_comment``: it gives no other doc those) and with its
+    reader model's kind (feature, bugfix, ...), never "design". The app opens
+    what is listed as ``kind: "design"`` in the design reader (the author's
+    plan, or a reviewer's Approve and comments); anything else in the plain
+    doc reader, with no review actions. So a design is listed as one."""
+    return [dict(d, kind="design") if isinstance(d, dict) and any(g in d for g in DESIGN_GRANTS) else d
+            for d in docs]
+
+
 @_json
 def analysis_docs(db: DB, request: Request) -> Any:
-    """The library's docs (``{"docs": [...]}``, each as the server lists it),
-    filtered by ``scope`` (user, team:<id> or org:<id>; none: every scope the
-    person reads, see docs_scopes), ``topic``, ``kind`` and ``session``.
+    """The library's docs (``{"docs": [...]}``, each as the server lists it,
+    a design marked ``kind: "design"``), filtered by ``scope`` (user,
+    team:<id> or org:<id>; none: every scope the person reads, see
+    docs_scopes), ``topic``, ``kind`` and ``session``.
     The Library list can also request local plan drafts with ``drafts=true``."""
     q = request.query_params
     query = {k: q[k] for k in ("topic", "kind", "session") if q.get(k)}
     scope = q.get("scope")
     if scope and scope != "user":
-        return docs_api("GET", "/analysis-docs", repo=_repo(request), scope=scope, query=query)
+        got = docs_api("GET", "/analysis-docs", repo=_repo(request), scope=scope, query=query)
+        return dict(got, docs=_designs_marked(got["docs"])) if isinstance(got.get("docs"), list) else got
     include_drafts = q.get("drafts") == "true" and not query.get("topic") and query.get("kind", "design") == "design"
     error = None
     try:
@@ -1311,6 +1327,7 @@ def analysis_docs(db: DB, request: Request) -> Any:
     drafts = _local_plan_drafts(db, query.get("session")) if include_drafts else []
     if error and not drafts:
         raise error
+    docs = _designs_marked(docs)
     if include_drafts:
         docs = _with_plan_repos(db, docs, _repo(request))
     if drafts:

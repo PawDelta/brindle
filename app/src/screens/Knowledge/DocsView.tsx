@@ -100,6 +100,14 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 
 const notEntitled = (e: unknown) => e instanceof DaemonError && e.code === "not_entitled";
 
+/* Whether a listed doc is a design, which opens in the design reader (the author's plan, a
+   reviewer's Approve, comments and decisions), the same one the Inbox opens it in: the daemon
+   marks it, the Library gives this reader's grants on designs alone, and a design's record carries
+   its review state (`ready`). Anything else opens in the doc reader, which has no review actions. */
+function isDesign(doc: AnalysisDoc | undefined, record: DesignRecord | null | undefined): boolean {
+  return doc?.kind === "design" || doc?.can_edit !== undefined || doc?.can_comment !== undefined || typeof record?.design?.ready === "boolean";
+}
+
 /* The results panel: what the docs did, or that there isn't enough to say yet. */
 export function ResultsPanel({ results, error, docs }: { results: DocResults | null; error: string | null; docs: AnalysisDoc[] }) {
   const top = docs
@@ -624,7 +632,7 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
   const listed = open ? docs.find((d) => d.id === open) : undefined;
   const draft = opened?.draft ?? listed?.draft;
   // The design's project: the repo picked in the sidebar, else the one its own folder is in.
-  if (open && designReader && (draft || listed?.kind === "design" || (design && open === doc))) {
+  if (open && designReader && (draft || isDesign(listed, records.get(open)) || (design && open === doc))) {
     const back = () => {
       setOpen(null);
       if (draft) libraryChanged();

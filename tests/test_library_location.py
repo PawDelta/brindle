@@ -72,12 +72,14 @@ def test_local_mode_approval_is_listed_and_nothing_is_sent(db, session, remote, 
     with db.tx() as c:
         c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner) VALUES (?, ?, ?)", (p["id"], "shared", "user_1"))
     assert _get(path, AUTH, "drafts=true")[1]["docs"] == []
-    linked_doc = {"doc_id": "shared"}
+    # Shared, the plan is no draft: the Library lists it (with the reader's grants a design alone gets,
+    # and its reader model's kind) as a design, which the app opens in the author's reader.
+    linked_doc = {"doc_id": "shared", "kind": "feature", "can_edit": True, "can_comment": True}
     remote.routes[MINE] = [(200, {"docs": [linked_doc]})]
-    assert _get(path, AUTH, "drafts=true")[1]["docs"] == [dict(linked_doc, plan_repo=repo)]
+    assert _get(path, AUTH, "drafts=true")[1]["docs"] == [dict(linked_doc, kind="design", plan_repo=repo)]
     with db.tx() as c:
         c.execute("UPDATE plan_shares SET owner='other' WHERE plan_id=?", (p["id"],))
-    assert _get(path, AUTH, "drafts=true")[1]["docs"] == [linked_doc]
+    assert _get(path, AUTH, "drafts=true")[1]["docs"] == [dict(linked_doc, kind="design")]
     remote.routes[MINE] = [(200, {"docs": []})]
     with db.tx() as c:
         c.execute("DELETE FROM plan_shares WHERE plan_id=?", (p["id"],))
