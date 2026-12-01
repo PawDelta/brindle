@@ -59,9 +59,13 @@ export function InboxDesign({ client, docId, title, repo, sessionRoot, onBack, o
   return (
     <div className="p-s3">
       <BackButton onBack={onBack} label="Inbox" />
-      <p className="text-sm text-ink-3" role={error ? "alert" : "status"}>{error ? `Couldn't open this plan: ${error}` : "Opening…"}</p>
-      {error && <OrgSwitchPrompt key={docId} client={client} surface="plan" className="mt-s1 max-w-[640px]" refresh={refresh}
-        onOpenAccount={onOpenAccount} onSwitched={() => setOrgVersion(version => version + 1)} />}
+      {error ? (
+        <div className="mt-9 max-w-[780px]">
+          <p className="text-sm text-ink-3" role="alert">{`Couldn't open this plan: ${error}`}</p>
+          <OrgSwitchPrompt key={docId} client={client} surface="plan" className="mt-s1" refresh={refresh}
+            onOpenAccount={onOpenAccount} onSwitched={() => setOrgVersion(version => version + 1)} />
+        </div>
+      ) : <p className="text-sm text-ink-3" role="status">Opening…</p>}
     </div>
   );
 }
