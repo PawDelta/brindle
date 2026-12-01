@@ -544,7 +544,8 @@ def doc_question(db: DB, params: dict, body: dict) -> Any:
 def plan_resolve(db: DB, params: dict, body: dict) -> Any:
     from brindle import plan_docs
 
-    plan_docs.resolve(db, params["id"], params["tid"], _get(body, "resolved", bool, default=True))
+    plan_docs.resolve(db, params["id"], params["tid"], _get(body, "resolved", bool, default=True),
+                      author=plan_docs.PERSON)
     return _plan_now(db, params["id"])
 
 
