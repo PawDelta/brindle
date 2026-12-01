@@ -28,7 +28,7 @@ function openLine(doc: AnalysisDoc, record?: DesignRecord | null): string {
   return parts.length ? parts.join(" · ") : "—";
 }
 
-function Row({ doc, record, queue, scopes, match, check, failure, stacked, onOpen }: { doc: AnalysisDoc; record?: DesignRecord | null; queue: Queue; scopes: DocScope[]; match?: string | null; check: ReactNode; failure?: BulkDocResult; stacked: boolean; onOpen(): void }) {
+function Row({ doc, record, queue, scopes, match, check, failure, stacked, onOpen, onShare }: { doc: AnalysisDoc; record?: DesignRecord | null; queue: Queue; scopes: DocScope[]; match?: string | null; check: ReactNode; failure?: BulkDocResult; stacked: boolean; onOpen(): void; onShare?(): void }) {
   const stage = stageOf(doc.id, queue, record);
   const need = needsYou(doc.id, queue);
   const work = record?.work_item ?? doc.work_item;
@@ -37,7 +37,7 @@ function Row({ doc, record, queue, scopes, match, check, failure, stacked, onOpe
   const access = grants?.can_edit ? "you can edit" : grants?.can_comment ? "you can comment"
     : grants?.can_edit === false && grants.can_comment === false ? "you can view" : null;
   const changed = (
-    <span data-field="changed" className={`text-right text-xs text-ink-3 ${stacked ? "whitespace-nowrap" : ""}`}>
+    <span data-field="changed" className={`text-right text-xs text-ink-3 ${stacked ? "whitespace-nowrap" : ""} ${onShare && !stacked ? "pb-7" : ""}`}>
       {changedAgo(doc.updated_at ?? doc.created_at)}
     </span>
   );
@@ -66,10 +66,11 @@ function Row({ doc, record, queue, scopes, match, check, failure, stacked, onOpe
           {stacked ? (
             <>
               {changed}
-              <span data-field="metadata" className="col-span-2 flex min-w-0 flex-wrap items-center gap-x-s2 gap-y-1">{metadata}</span>
+              <span data-field="metadata" className={`col-span-2 flex min-w-0 flex-wrap items-center gap-x-s2 gap-y-1 ${onShare ? "pr-16" : ""}`}>{metadata}</span>
             </>
           ) : <>{metadata}{changed}</>}
         </button>
+        {onShare && <button type="button" className={`${button} absolute bottom-1 right-8 !px-2 !py-0.5 text-xs`} onClick={onShare}>Share</button>}
       </div>
       {failure && (
         <p role="alert" data-code={failure.code} className="px-8 pb-2 text-xs text-sap">
@@ -119,7 +120,7 @@ interface LibraryListProps {
   folders: PlacedFolder[];
   repos?: Pick<RepoDTO, "name" | "repo_root">[] | null;
   matches?: Map<string, string | null>;
-  onOpen(id: string): void;
+  onOpen(id: string, share?: boolean): void;
 }
 
 type Action = BulkDocsRequest["action"] | "download";
@@ -157,7 +158,7 @@ export function LibraryList({ client, repo, groups, queue, records, scopes, fold
     return () => observer.disconnect();
   }, [visible]);
 
-  const rows = groups.flatMap((group) => group.docs);
+  const rows = groups.flatMap((group) => group.docs.filter((doc) => !doc.draft));
   const picked = rows.filter((doc) => selected.has(doc.id));
   const ids = picked.map((doc) => doc.id);
   const hasSelection = ids.length > 0;
@@ -201,14 +202,16 @@ export function LibraryList({ client, repo, groups, queue, records, scopes, fold
   }
 
   function groupCheck(group: DocGroup) {
-    const count = group.docs.filter(({ id }) => selected.has(id)).length;
+    const selectable = group.docs.filter((doc) => !doc.draft);
+    if (!selectable.length) return null;
+    const count = selectable.filter(({ id }) => selected.has(id)).length;
     return (
-      <input type="checkbox" className={checkbox} checked={count === group.docs.length} disabled={busy}
+      <input type="checkbox" className={checkbox} checked={count === selectable.length} disabled={busy}
         aria-label={`Select all in ${group.label || "Plans"}`}
-        ref={(node) => { if (node) node.indeterminate = count > 0 && count < group.docs.length; }}
+        ref={(node) => { if (node) node.indeterminate = count > 0 && count < selectable.length; }}
         onChange={(event) => {
           anchor.current = null;
-          select(group.docs, event.currentTarget.checked);
+          select(selectable, event.currentTarget.checked);
         }} />
     );
   }
@@ -351,7 +354,8 @@ export function LibraryList({ client, repo, groups, queue, records, scopes, fold
           <ul className="flex flex-col">
             {group.docs.map((d) => (
               <Row key={d.id} doc={d} record={records.get(d.id)} queue={queue} scopes={scopes} match={matches?.get(d.id)} failure={failures.get(d.id)} stacked={stacked} onOpen={() => onOpen(d.id)}
-                check={<input type="checkbox" aria-label={`Select ${d.title || d.id}`} checked={selected.has(d.id)} disabled={busy}
+                onShare={d.draft ? () => onOpen(d.id, true) : undefined}
+                check={!d.draft && <input type="checkbox" aria-label={`Select ${d.title || d.id}`} checked={selected.has(d.id)} disabled={busy}
                   className={`${checkbox} ${hasSelection ? "" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"}`}
                   onChange={(event) => selectRow(d, event.currentTarget.checked, (event.nativeEvent as MouseEvent).shiftKey)} />} />
             ))}

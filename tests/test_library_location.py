@@ -7,12 +7,13 @@ from urllib.parse import urlencode
 
 import pytest
 
-from brindle import airgap, plans
+from brindle import airgap, plans, visual_offers
 from brindle.pro import analysis_docs as ad
 from brindle.pro import auth, credentials, license, local_library
 from pro_fixtures import BASE, backend, claims, pro_env, sign, signing_key  # noqa: F401 - fixtures
 from test_daemon_actions import _send
 from test_daemon_api import AUTH, _get
+from test_plans import session  # noqa: F401 - fixture
 
 MINE = "GET /analysis-docs?scope_kind=user&scope_id=user_1"
 SHARED = [{"kind": "user", "id": "user_1"}, {"kind": "group", "id": "team_1"}]
@@ -46,18 +47,38 @@ def sent(remote):
     return [c for c in remote.paths() if not c.startswith("GET ")]
 
 
-def test_local_mode_approval_is_listed_and_nothing_is_sent(tmp_path, remote, monkeypatch):
+def test_local_mode_approval_is_listed_and_nothing_is_sent(db, session, remote, monkeypatch):
     remote.routes["GET /analysis-docs/scopes"] = [(200, {"scopes": [{"kind": "user", "id": "user_1"}]})]
     remote.routes[MINE] = [(200, {"docs": []})]
-    up = ad.AnalysisDocs(str(tmp_path), identity=lambda: "a" * 40, start_thread=False)
-    monkeypatch.setitem(ad._instances, str(tmp_path), up)
-    p = {"id": "pl1", "root_id": "sup", "rev": 1, "markdown": "# Cache plan\n\nShorten the TTL.",
-         "decisions": [], "split": [], "visual": {"repo_root": str(tmp_path)}}
+    remote.routes["GET /analysis-docs?session=another&scope_kind=user&scope_id=user_1"] = [(200, {"docs": []})]
+    boss, _ = session
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    p = plans.propose(db, boss, "# Cache plan\n\n## Summary\n\nShorten the TTL.")
+    repo = p["visual"]["repo_root"]
+    up = ad.AnalysisDocs(repo, identity=lambda: "a" * 40, start_thread=False)
+    monkeypatch.setitem(ad._instances, repo, up)
 
+    path = "/v1/analysis-docs"
+    code, body = _get(path, AUTH, "drafts=true")
+    assert code == 200
+    assert [(d["doc_id"], d["draft"]) for d in body["docs"]] == [(p["id"], {"repo": repo, "session": boss.id})]
+    assert _get(path, AUTH, "drafts=true&session=another")[1]["docs"] == []
+    assert _get(path, AUTH)[1]["docs"] == []
+
+    saved = {"doc_id": "shared", "source": {"kind": "goal", "ref": p["id"], "session": boss.id}}
+    remote.routes[MINE] = [(200, {"docs": [saved]})]
+    assert _get(path, AUTH, "drafts=true")[1]["docs"] == [saved]
+    remote.routes[MINE] = [(200, {"docs": []})]
+    with db.tx() as c:
+        c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner) VALUES (?, ?, ?)", (p["id"], "shared", "user_1"))
+    assert _get(path, AUTH, "drafts=true")[1]["docs"] == []
+    with db.tx() as c:
+        c.execute("DELETE FROM plan_shares WHERE plan_id=?", (p["id"],))
+        c.execute("UPDATE plans SET state='approved' WHERE id=?", (p["id"],))
     plans._to_library(p, {}, [], None, {})
     assert up.flush()
 
-    code, body = _get("/v1/analysis-docs", AUTH)
+    code, body = _get(path, AUTH, "drafts=true")
     assert code == 200 and [d["title"] for d in body["docs"]] == ["Cache plan"]
     code, doc = _get(f"/v1/analysis-docs/{body['docs'][0]['doc_id']}", AUTH)
     assert code == 200 and "Shorten the TTL." in doc["files"][0]["md"]

@@ -79,13 +79,14 @@ export function stageCounts(docs: AnalysisDoc[], queue: Queue, records: Map<stri
 
 /* Each listed design's record (from its detail). A failed read is skipped: the design shows as Drafting. */
 export async function loadRecords(client: Pick<DaemonClient, "doc"> & Partial<Pick<DaemonClient, "libraryWorkItems">>, docs: AnalysisDoc[], repo?: string): Promise<Map<string, DesignRecord>> {
+  const saved = docs.filter((d) => !d.draft);
   const [got, work] = await Promise.all([
-    Promise.all(docs.map((d) => client.doc(d.id, repo).then((x): DesignRecord => ({ design: x.design, tasks: x.tasks, threads: x.threads, decisions: x.decisions, verdict: x.verdict, work_item: x.work_item, can_edit: x.can_edit, can_comment: x.can_comment, shared_with: x.shared_with }), () => null))),
+    Promise.all(saved.map((d) => client.doc(d.id, repo).then((x): DesignRecord => ({ design: x.design, tasks: x.tasks, threads: x.threads, decisions: x.decisions, verdict: x.verdict, work_item: x.work_item, can_edit: x.can_edit, can_comment: x.can_comment, shared_with: x.shared_with }), () => null))),
     // The linked work item is a nicety: a failed or refused read leaves the column empty, never the list.
-    client.libraryWorkItems ? loadWorkItems(client.libraryWorkItems.bind(client), docs.map((d) => d.id), repo) : Promise.resolve({}),
+    client.libraryWorkItems ? loadWorkItems(client.libraryWorkItems.bind(client), saved.map((d) => d.id), repo) : Promise.resolve({}),
   ]);
   const records = new Map<string, DesignRecord>();
-  docs.forEach((d, i) => {
+  saved.forEach((d, i) => {
     const record = got[i];
     if (!record) return;
     const mine = (work as Record<string, WorkSummary>)[d.id];
@@ -243,12 +244,20 @@ export interface FolderTree {
 
 export function folderTree(folders: PlacedFolder[], docs: AnalysisDoc[], records: Map<string, DesignRecord>, repos?: Pick<RepoDTO, "name" | "repo_root">[] | null): FolderTree[] {
   const inFolder = new Map<string, AnalysisDoc[]>();
+  const trees = new Map<string, FolderTree & { latest: number }>();
   for (const d of docs) {
+    if (d.draft) {
+      const repo = d.draft.repo;
+      const tree = trees.get(repo) ?? { key: repo, label: repoName(repo, repos), repo, count: 0, folders: [], latest: 0 };
+      tree.count++;
+      tree.latest = Math.max(tree.latest, changed(d));
+      trees.set(repo, tree);
+      continue;
+    }
     const key = folderOf(records.get(d.id));
     if (key) inFolder.set(key, [...(inFolder.get(key) ?? []), d]);
   }
   const latest = (f: PlacedFolder) => Math.max(f.created_at ?? 0, ...(inFolder.get(f.key) ?? []).map(changed));
-  const trees = new Map<string, FolderTree & { latest: number }>();
   for (const f of folders) {
     const key = f.repo ?? f.spec;
     const label = f.repo ? repoName(f.repo, repos) : f.scope.kind === "user" ? "My folders" : f.scope.name || (f.scope.kind === "org" ? "Organization" : "Team");
@@ -299,17 +308,23 @@ export function groupDocs(docs: AnalysisDoc[], by: GroupBy, queue: Queue, record
     let key: string;
     let label: string;
     let folder: PlacedFolder | undefined;
+    let kind: DocGroup["kind"] = "other";
     if (by === "stage") {
       const stage = stageOf(d.id, queue, record);
       key = stage;
       label = BOARD_STAGES.find((s) => s.id === stage)!.label;
+    } else if (d.draft) {
+      key = `repo:${d.draft.repo}`;
+      label = repoName(d.draft.repo, repos);
+      kind = "folder";
     } else {
       const fk = folderOf(record);
       folder = fk ? byKey.get(fk) : undefined;
       key = folder?.key ?? "none";
       label = folder ? (folder.repo ? `${repoName(folder.repo, repos)} / ${folder.name}` : folder.name) : "Not in a folder";
+      if (folder) kind = "folder";
     }
-    const group = groups.get(key) ?? { key, label, kind: folder ? "folder" : "other", folder, docs: [], above: 0, all: 0 };
+    const group = groups.get(key) ?? { key, label, kind, folder, docs: [], above: 0, all: 0 };
     group.all++;
     if (pinned.has(d.id)) group.above++;
     else group.docs.push(d);

@@ -20,7 +20,7 @@ export function useLibraryDocs(client: DaemonClient | null | undefined, active: 
     if (!active || !client) return;
     let live = true;
     client
-      .docs()
+      .docs({ drafts: true })
       .then(async ({ docs }) => ({ docs, records: await loadRecords(client, docs) }))
       .then(
         (next) => live && setGot(next),

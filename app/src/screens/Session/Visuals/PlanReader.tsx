@@ -260,10 +260,11 @@ export function ModePicker({ modes, current, allowed, onPick }: { modes: typeof 
   );
 }
 
-export function PlanReader({ client, visual, repo, onBack, asking, onChanged, backLabel, hideSidebar = false, work }: {
+export function PlanReader({ client, visual, repo, onBack, asking, onChanged, backLabel, hideSidebar = false, work, initialShare }: {
   client: Client;
   /* The design's work items, when it was opened from the Library. */
   work?: Work;
+  initialShare?: boolean;
   visual: VisualDTO;
   repo?: string;
   onBack(): void;
@@ -351,7 +352,7 @@ export function PlanReader({ client, visual, repo, onBack, asking, onChanged, ba
     <div className={`flex min-h-0 min-w-0 flex-1 flex-col ${hideSidebar ? "w-full" : ""}`} data-testid="plan-reader">
       {shown ? (
         <PlanDeliveryProvider key={shown.id} rev={shown.rev} items={shown.outbox ?? []}><DesignDoc source={source} author={{ client }} plan={shown} mode={current} writes={writes} work={work}
-          shareLink={planLinkTarget(client, shown.id, repo)}
+          shareLink={planLinkTarget(client, shown.id, repo)} initialShare={initialShare}
           chrome={{ lead, title: visual.title, badges, actions, modes: MODES, allowed, onMode: setMode, onBack, onStopAlongside: stopAlongside }}
           top={shown.state === "approved" ? (
             <section aria-label="Plan board" className="flex min-w-0 flex-col gap-3.5">
@@ -401,10 +402,11 @@ export interface Teammate {
   directory: LibraryPerson[];
 }
 
-export function DesignDoc({ source, author, teammate: receivedTeammate, plan: receivedPlan, mode: chosenMode, writes, liveClient, chrome, top, history = null, workItems = null, workItem = null, work, shareLink }: {
+export function DesignDoc({ source, author, teammate: receivedTeammate, plan: receivedPlan, mode: chosenMode, writes, liveClient, chrome, top, history = null, workItems = null, workItem = null, work, shareLink, initialShare = false }: {
   source: DocSource;
   /* The design in the Library, for someone who may edit it: the Share menu's Copy link and Revoke link. */
   shareLink?: ShareLinkTarget;
+  initialShare?: boolean;
   /* The design's work items in the tracker, from the Library: the Tasks tab, the status line, "Create work item". */
   work?: Work;
   /* The doc's author, on this machine: sharing, the verdict and the build. */
@@ -428,15 +430,16 @@ export function DesignDoc({ source, author, teammate: receivedTeammate, plan: re
   return (
     <PlanDraftScope.Provider key={scope} value={scope}>
       <FormatProvider>
-        <DesignDocBody source={source} author={author} teammate={receivedTeammate} plan={receivedPlan} mode={chosenMode} writes={writes} liveClient={liveClient} chrome={chrome} top={top} history={history} workItems={workItems} workItem={workItem} work={work} shareLink={shareLink} />
+        <DesignDocBody source={source} author={author} teammate={receivedTeammate} plan={receivedPlan} mode={chosenMode} writes={writes} liveClient={liveClient} chrome={chrome} top={top} history={history} workItems={workItems} workItem={workItem} work={work} shareLink={shareLink} initialShare={initialShare} />
       </FormatProvider>
     </PlanDraftScope.Provider>
   );
 }
 
-function DesignDocBody({ source, author, teammate: receivedTeammate, plan: receivedPlan, mode: chosenMode, writes, liveClient, chrome, top, history, workItems, workItem: receivedWorkItem, work, shareLink }: {
+function DesignDocBody({ source, author, teammate: receivedTeammate, plan: receivedPlan, mode: chosenMode, writes, liveClient, chrome, top, history, workItems, workItem: receivedWorkItem, work, shareLink, initialShare }: {
   work?: Work;
   shareLink?: ShareLinkTarget;
+  initialShare: boolean;
   source: DocSource;
   author?: { client: Client };
   teammate?: Teammate;
@@ -480,7 +483,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   // channel for the version again, so its sign-offs are the Library's now.
   const [refreshes, setRefreshes] = useState(0);
   const [raw, setRaw] = useState(false);
-  const [sharingOpen, setSharingOpen] = useState(false);
+  const [sharingOpen, setSharingOpen] = useState(initialShare);
   // Asked again as the menu opens, once the plan is shared (sharing is what puts it in the Library),
   // and after Stop sharing for everyone, which turns the link off.
   const [unshared, setUnshared] = useState(0);
@@ -1229,7 +1232,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the client is fixed for this doc
     [plan.id]);
   // The link: Pro and up (the daemon says `available`), for whoever may edit the design.
-  const canOpenShare = canShare || (!!shareLink && (!!link.state?.available || !!link.blocked));
+  const canOpenShare = initialShare || canShare || (!!shareLink && (!!link.state?.available || !!link.blocked));
   const shareMenu = canOpenShare && <button type="button" aria-label="Share" title="Share" className={`${button} size-7 shrink-0 !p-1.5 ${sharingOpen ? "!border-transparent bg-branch-soft text-branch" : ""}`}
     aria-expanded={sharingOpen} onClick={() => setSharingOpen((o) => !o)}><svg className="size-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden><circle cx="6" cy="5" r="2.5" /><path d="M1.5 14v-2a4.5 4.5 0 019 0v2M11 3a2.5 2.5 0 010 5m2 6v-2a4 4 0 00-1-2.5" /></svg></button>;
   const ownReviewer = signers.find((r) => r.you && r.status !== "signed_off");

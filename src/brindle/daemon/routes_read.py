@@ -1190,19 +1190,54 @@ def _all_docs(request: Request, query: dict[str, str]) -> list[dict]:
                                                for d in got.get("docs") or []])
 
 
+def _local_plan_drafts(db: DB, session: str | None) -> list[dict]:
+    from brindle import identity_lock, visuals
+
+    if not visuals.enabled():
+        return []
+    rows = db.conn.execute(
+        "SELECT p.id, p.root_id, p.created_at, p.updated_at, v.title, v.repo_root"
+        " FROM plans p JOIN visuals v ON v.id=p.id"
+        " WHERE p.state IN ('writing', 'open', 'redirected')"
+        " AND NOT EXISTS (SELECT 1 FROM plan_shares s WHERE s.plan_id=p.id AND s.doc_id IS NOT NULL)"
+        + (" AND p.root_id=?" if session else ""), (session,) if session else (),
+    ).fetchall()
+    return [{"doc_id": r["id"], "kind": "design", "title": r["title"],
+             "created_at": r["created_at"], "updated_at": r["updated_at"],
+             "draft": {"repo": r["repo_root"], "session": r["root_id"]}}
+            for r in rows if not identity_lock.locked_by(r["root_id"])]
+
+
 @_json
 def analysis_docs(db: DB, request: Request) -> Any:
     """The library's docs (``{"docs": [...]}``, each as the server lists it),
     filtered by ``scope`` (user, team:<id> or org:<id>; none: every scope the
     person reads, see docs_scopes), ``topic``, ``kind`` and ``session``.
-    The person's own may be kept on this Mac (see _own_docs)."""
+    The Library list can also request local plan drafts with ``drafts=true``."""
     q = request.query_params
     query = {k: q[k] for k in ("topic", "kind", "session") if q.get(k)}
-    if q.get("scope") == "user":
-        return {"docs": _own_docs(request, query)}
-    if q.get("scope"):
-        return docs_api("GET", "/analysis-docs", repo=_repo(request), scope=q["scope"], query=query)
-    return {"docs": _all_docs(request, query)}
+    scope = q.get("scope")
+    if scope and scope != "user":
+        return docs_api("GET", "/analysis-docs", repo=_repo(request), scope=scope, query=query)
+    include_drafts = q.get("drafts") == "true" and not query.get("topic") and query.get("kind", "design") == "design"
+    error = None
+    try:
+        docs = (_own_docs if scope == "user" else _all_docs)(request, query)
+    except ServiceError as e:
+        if not include_drafts:
+            raise
+        error = e
+        docs = []
+    drafts = _local_plan_drafts(db, query.get("session")) if include_drafts else []
+    if error and not drafts:
+        raise error
+    if drafts:
+        # A saved copy may still be visible after its local share link has been removed.
+        saved = {source.get("ref") for d in docs if isinstance(source := d.get("source"), dict)
+                 and source.get("kind") == "goal" and isinstance(source.get("ref"), str)}
+        docs = sorted([*docs, *(d for d in drafts if d["doc_id"] not in saved)],
+                      key=lambda d: -float(d.get("updated_at") or d.get("created_at") or 0))
+    return {"docs": docs}
 
 
 def _topic_counts(docs: list[dict]) -> dict:
