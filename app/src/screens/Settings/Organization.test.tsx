@@ -50,7 +50,7 @@ it("reads the admin rows, edits one at a time and saves an enforced value", asyn
 });
 
 it("keeps Team organization rows read-only while allowing group settings", async () => {
-  const state: OrgSettings = { org_id: "org_team", actor_sub: "u_admin", can_edit_org: false, can_edit_groups: true,
+  const state: OrgSettings & { plan: string } = { org_id: "org_team", actor_sub: "u_admin", can_edit_org: false, can_edit_groups: true, plan: "team",
     policy: { switches: {}, groups: { engineering: { switches: { assist: "default_on" } } }, share_links: "org" } };
   const client = { orgSettings: vi.fn().mockResolvedValue(state), setOrgSetting: vi.fn(async (_state, name, value, group) => {
     state.policy.groups[group].switches[name as "assist"] = value;
@@ -58,6 +58,8 @@ it("keeps Team organization rows read-only while allowing group settings", async
   }) };
   render(<Organization client={client} />);
   await screen.findByTestId("org-setting-share");
+  expect(within(screen.getByTestId("org-setting-store")).getByText(/brindle servers/i, { selector: "span" })).toBeTruthy();
+  expect(within(screen.getByTestId("org-setting-share")).getByText(/people, teams/i, { selector: "span" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: /^Change / })).toBeNull();
   fireEvent.change(screen.getByRole("combobox", { name: "Settings for" }), { target: { value: "engineering" } });
   fireEvent.click(screen.getByRole("button", { name: "Change Briefs" }));

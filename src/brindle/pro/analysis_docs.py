@@ -193,7 +193,7 @@ class AnalysisDocs:
 
     def _store_on(self) -> bool:
         """Whether the library is on brindle's servers (:func:`local_library.location`).
-        Failing to read the person's choice leaves it on this Mac."""
+        Failing to read the required settings leaves it on this Mac."""
         from brindle.pro import local_library
 
         client, store = self._deps()
@@ -209,6 +209,7 @@ class AnalysisDocs:
         try:
             local_library.add(doc.files, doc.source, repo_root=self.repo_root, identity=self._identity(),
                               store=self._store)
+            self._plan_filed(doc)
         except Exception:  # noqa: BLE001 - never raises into an approval
             log.info("plan not kept in the local library", exc_info=True)
 
@@ -220,8 +221,21 @@ class AnalysisDocs:
                 return
             if self.upload(doc, notice=True) is not None:
                 _delete_local(doc)
+                self._plan_filed(doc)
         except Exception as e:  # noqa: BLE001
             log.info("analysis doc not sent (%s)", type(e).__name__)
+
+    def _plan_filed(self, doc: Doc) -> None:
+        if not doc.plan:
+            return
+        from brindle import bus
+        from brindle.db import DB
+
+        db = DB()
+        try:
+            bus.publish(db, "library.plan_filed", repo_root=self.repo_root, root_id=doc.source.get("session"))
+        finally:
+            db.conn.close()
 
     def upload(self, doc: Doc, *, notice: bool = False, repo_key: str | None = None) -> str | None:
         """Store ``doc`` in the person's library on the server, whatever the
@@ -249,6 +263,8 @@ class AnalysisDocs:
             return None
         session = doc.source.get("session")
         doc_id = (resp.get("doc_id") or resp.get("id")) if isinstance(resp, dict) else None
+        if doc.plan and isinstance(doc_id, str) and doc_id:
+            self._place_uploaded_plan(doc_id, ent.sub, client, store)
         if isinstance(session, str) and session and isinstance(doc_id, str):
             from brindle import knowledge
             from brindle.db import DB
@@ -259,6 +275,24 @@ class AnalysisDocs:
             finally:
                 db.conn.close()
         return doc_id if isinstance(doc_id, str) else ""     # stored, even without an id to name it
+
+    def _place_uploaded_plan(self, doc_id: str, owner: str, client, store) -> None:
+        from brindle.db import DB
+        from brindle.pro import library_folders
+
+        def call(method: str, path: str, body: dict | None = None) -> dict:
+            return api(method, path, body, client=client, store=store)
+
+        try:
+            db = DB()
+            try:
+                folder = library_folders.plan_folder(db, owner, self.repo_root, api=call)
+            finally:
+                db.conn.close()
+            if folder:
+                library_folders.move_doc(doc_id, "user", owner, folder["id"], api=call)
+        except Exception:  # noqa: BLE001 - the plan was saved even if folder placement is unavailable
+            log.info("approved plan folder placement unavailable")
 
     def _first_notice(self) -> None:
         from brindle.pro._files import private_dir, write_private
@@ -434,8 +468,12 @@ def api(method: str, path: str, body: dict | None = None, *, client=None, store=
 
 
 def fetch_switches(client=None, store=None) -> dict:
+    from brindle.pro import auth
+
     sw = api("GET", "/me/analysis-docs/settings", client=client, store=store).get("switches")
-    return sw if isinstance(sw, dict) else {}
+    if not isinstance(sw, dict):
+        raise auth.AuthError("missing library switches", code="bad_response")
+    return sw
 
 
 class Locked(RuntimeError):
@@ -447,8 +485,21 @@ ENFORCED = ("enforced_on", "enforced_off")
 
 def _group_scopes(client, store) -> set[str]:
     """The ids of the group scopes the person reads."""
-    listed = api("GET", "/analysis-docs/scopes", client=client, store=store).get("scopes") or []
-    return {s["id"] for s in listed if isinstance(s, dict) and s.get("kind") == "group" and isinstance(s.get("id"), str)}
+    from brindle.pro import auth
+
+    listed = api("GET", "/analysis-docs/scopes", client=client, store=store).get("scopes")
+    if not isinstance(listed, list):
+        raise auth.AuthError("missing library scopes", code="bad_response")
+    groups = set()
+    for scope in listed:
+        if not isinstance(scope, dict) or not isinstance(scope.get("kind"), str) or not scope["kind"]:
+            raise auth.AuthError("invalid library scope", code="bad_response")
+        if scope["kind"] == "group":
+            group_id = scope.get("id")
+            if not isinstance(group_id, str) or not group_id.strip():
+                raise auth.AuthError("invalid library group scope", code="bad_response")
+            groups.add(group_id)
+    return groups
 
 
 def _own_group(policy: dict, mine: set[str]) -> str | None:

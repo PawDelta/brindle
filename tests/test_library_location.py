@@ -7,22 +7,23 @@ from urllib.parse import urlencode
 
 import pytest
 
-from brindle import airgap, plans
+from brindle import airgap, bus, plans, visual_offers
 from brindle.pro import analysis_docs as ad
 from brindle.pro import auth, credentials, license, local_library
 from pro_fixtures import BASE, backend, claims, pro_env, sign, signing_key  # noqa: F401 - fixtures
 from test_daemon_actions import _send
 from test_daemon_api import AUTH, _get
+from test_plans import session  # noqa: F401 - fixture
 
 MINE = "GET /analysis-docs?scope_kind=user&scope_id=user_1"
 SHARED = [{"kind": "user", "id": "user_1"}, {"kind": "group", "id": "team_1"}]
 
 
-def sign_in(backend, sub="user_1", features=("analysis_docs",)):
+def sign_in(backend, sub="user_1", features=("analysis_docs",), *, plan="pro"):
     t = backend.issue()
     credentials.default_store().save({
         "access_token": t["access_token"], "refresh_token": t["refresh_token"], "access_expires_at": time.time() + 900,
-        "base_url": BASE, "entitlement": sign(backend.key, claims(sub=sub, features=list(features)))})
+        "base_url": BASE, "entitlement": sign(backend.key, claims(sub=sub, plan=plan, features=list(features)))})
     license.clear_cache()
 
 
@@ -46,22 +47,97 @@ def sent(remote):
     return [c for c in remote.paths() if not c.startswith("GET ")]
 
 
-def test_local_mode_approval_is_listed_and_nothing_is_sent(tmp_path, remote, monkeypatch):
+def test_local_mode_approval_is_listed_and_nothing_is_sent(db, session, remote, monkeypatch):
     remote.routes["GET /analysis-docs/scopes"] = [(200, {"scopes": [{"kind": "user", "id": "user_1"}]})]
     remote.routes[MINE] = [(200, {"docs": []})]
-    up = ad.AnalysisDocs(str(tmp_path), identity=lambda: "a" * 40, start_thread=False)
-    monkeypatch.setitem(ad._instances, str(tmp_path), up)
-    p = {"id": "pl1", "root_id": "sup", "rev": 1, "markdown": "# Cache plan\n\nShorten the TTL.",
-         "decisions": [], "split": [], "visual": {"repo_root": str(tmp_path)}}
+    remote.routes["GET /analysis-docs?session=another&scope_kind=user&scope_id=user_1"] = [(200, {"docs": []})]
+    boss, _ = session
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    p = plans.propose(db, boss, "# Cache plan\n\n## Summary\n\nShorten the TTL.")
+    repo = p["visual"]["repo_root"]
+    up = ad.AnalysisDocs(repo, identity=lambda: "a" * 40, start_thread=False)
+    monkeypatch.setitem(ad._instances, repo, up)
 
+    path = "/v1/analysis-docs"
+    code, body = _get(path, AUTH, "drafts=true")
+    assert code == 200
+    assert [(d["doc_id"], d["draft"]) for d in body["docs"]] == [(p["id"], {"repo": repo, "session": boss.id})]
+    assert _get(path, AUTH, "drafts=true&session=another")[1]["docs"] == []
+    assert _get(path, AUTH)[1]["docs"] == []
+
+    saved = {"doc_id": "shared", "source": {"kind": "goal", "ref": p["id"], "session": boss.id}}
+    remote.routes[MINE] = [(200, {"docs": [saved]})]
+    assert _get(path, AUTH, "drafts=true")[1]["docs"] == [saved]
+    remote.routes[MINE] = [(200, {"docs": []})]
+    with db.tx() as c:
+        c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner) VALUES (?, ?, ?)", (p["id"], "shared", "user_1"))
+    assert _get(path, AUTH, "drafts=true")[1]["docs"] == []
+    linked_doc = {"doc_id": "shared"}
+    remote.routes[MINE] = [(200, {"docs": [linked_doc]})]
+    assert _get(path, AUTH, "drafts=true")[1]["docs"] == [dict(linked_doc, plan_repo=repo)]
+    with db.tx() as c:
+        c.execute("UPDATE plan_shares SET owner='other' WHERE plan_id=?", (p["id"],))
+    assert _get(path, AUTH, "drafts=true")[1]["docs"] == [linked_doc]
+    remote.routes[MINE] = [(200, {"docs": []})]
+    with db.tx() as c:
+        c.execute("DELETE FROM plan_shares WHERE plan_id=?", (p["id"],))
+        c.execute("UPDATE plans SET state='approved' WHERE id=?", (p["id"],))
     plans._to_library(p, {}, [], None, {})
+    assert _get(path, AUTH, "drafts=true")[1]["docs"] == []
+    assert bus.tail(db, kinds=("library.plan_filed",)) == []
     assert up.flush()
 
-    code, body = _get("/v1/analysis-docs", AUTH)
+    code, body = _get(path, AUTH, "drafts=true")
     assert code == 200 and [d["title"] for d in body["docs"]] == ["Cache plan"]
+    assert body["docs"][0]["plan_repo"] == repo
+    [event] = bus.tail(db, kinds=("library.plan_filed",))
+    assert (event["repo_root"], event["root_id"]) == (repo, boss.id)
     code, doc = _get(f"/v1/analysis-docs/{body['docs'][0]['doc_id']}", AUTH)
     assert code == 200 and "Shorten the TTL." in doc["files"][0]["md"]
     assert sent(remote) == []       # nothing uploaded
+
+
+@pytest.mark.parametrize("unavailable", [
+    None,
+    pytest.param("settings", marks=pytest.mark.variant("an unread personal opt-out must prevent upload")),
+    pytest.param("policy", marks=pytest.mark.variant("an unread org policy must prevent upload even with a remembered team")),
+    pytest.param("scopes", marks=pytest.mark.variant("an unread group membership must prevent upload even with a policy")),
+    pytest.param("invalid-settings", marks=pytest.mark.variant("a missing switches object is different from an empty one")),
+    pytest.param("invalid-scopes", marks=pytest.mark.variant("a missing scopes list is different from an empty one")),
+    pytest.param("invalid-store", marks=pytest.mark.variant("an invalid store value cannot stand in for an unset choice")),
+    pytest.param("invalid-group", marks=pytest.mark.variant("a group with no id may be subject to a storage lock")),
+])
+def test_team_plan_upload_requires_available_settings(unavailable, tmp_path, remote):
+    sign_in(remote, plan="team", features=("analysis_docs", "analysis_docs_team"))
+    remote.switches = {}
+    paths = {"settings": "GET /me/analysis-docs/settings", "policy": "GET /orgs/org_1/analysis-docs/policy",
+             "scopes": "GET /analysis-docs/scopes"}
+    remote.routes[paths["policy"]] = [(200, {"switches": {}, "groups": {
+        "team_1": {"switches": {"store": "enforced_off"}},
+    }})]
+    remote.routes[paths["scopes"]] = [(200, {"scopes": []})]
+    malformed = {"invalid-settings": ("settings", {}), "invalid-scopes": ("scopes", {}),
+                 "invalid-store": ("settings", {"switches": {"store": "OFF"}}),
+                 "invalid-group": ("scopes", {"scopes": [{"kind": "group"}]})}
+    if unavailable in malformed:
+        endpoint, response = malformed[unavailable]
+        remote.routes[paths[endpoint]] = [(200, response)]
+    elif unavailable is not None:
+        remote.routes[paths[unavailable]] = [(503, {"error": "unavailable"})]
+    if unavailable == "policy":
+        local_library.remember_group("team_1")
+    up = ad.AnalysisDocs(str(tmp_path), identity=lambda: "a" * 40, start_thread=False)
+    files = [{"name": "plan.md", "md": "# Plan"}]
+
+    up.submit([ad.Doc(files=files, source={"kind": "goal"}, plan=True)])
+    assert up.flush()
+
+    if unavailable is None:
+        assert [doc["files"] for doc in remote.uploads] == [files]
+        assert local_library.records() == []
+    else:
+        assert remote.uploads == []
+        assert [doc["files"] for doc in local_library.records()] == [files]
 
 
 def test_another_account_never_lists_or_uploads_the_plans(remote):
@@ -193,8 +269,9 @@ def test_move_to_servers_keeps_a_plan_whose_server_copy_is_unconfirmed(status, r
     "a team's enforced store beats the person's saved choice, learned by the daemon's own read")),
                                    pytest.param("org", marks=pytest.mark.variant(
     "an Enterprise org's own enforced value applies when its team's switches are empty"))])
-def test_enforced_location_beats_the_persons_choice(level, tmp_path, remote):
+def test_enforced_location_beats_the_persons_choice(level, db, tmp_path, remote):
     from brindle.daemon import routes_actions
+    from brindle.pro import library_folders
 
     sign_in(remote, features=("analysis_docs", "analysis_docs_team", "analysis_docs_enterprise"))
     enforced = {"store": "enforced_on"}
@@ -209,10 +286,24 @@ def test_enforced_location_beats_the_persons_choice(level, tmp_path, remote):
     with pytest.raises(ad.Locked):
         local_library.set_location("local")
     assert sent(remote) == []
+    library_folders.remember_repo(db, "user", "user_1", "repo-designs", str(tmp_path))
+    remote.routes["GET /analysis-folders?scope_kind=user&scope_id=user_1"] = [(200, {"folders": [
+        {"id": "account-designs", "name": "Designs"}, {"id": "repo-designs", "name": "Designs"},
+    ]})]
+    placement = {}
+
+    def place(form, _headers):
+        placement.update(form["folder"])
+        return 200, {"folder": placement}
+
+    remote.routes["PUT /analysis-docs/uploaded/design/folder"] = place
     up = ad.AnalysisDocs(str(tmp_path), identity=lambda: "a" * 40, start_thread=False)
     up.submit([ad.Doc(files=[{"name": "plan.md", "md": "# Plan"}], source={"kind": "goal"}, plan=True)])
     assert up.flush()
     assert len(remote.uploads) == 1 and local_library.records() == []  # stored on the servers
+    assert placement == {"scope": {"kind": "user", "id": "user_1"}, "id": "repo-designs"}
+    [event] = bus.tail(db, kinds=("library.plan_filed",))
+    assert event["repo_root"] == str(tmp_path)
 
 
 @pytest.mark.parametrize("admin", [None, pytest.param("share", marks=pytest.mark.variant(

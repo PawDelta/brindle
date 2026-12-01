@@ -51,6 +51,7 @@ import { planWindows, providerName, WARN } from "../screens/Account/usage";
 import { useSessions } from "../store/sessions";
 import { useUsage, weeklyReading, type WeeklyReading } from "../store/usage";
 import { useAppState, useStore } from "../store/useStore";
+import { accountTicket } from "../store/store";
 import Logo from "./Logo";
 import { BrindleAvatar } from "./BrindleAvatar";
 import { Preflight } from "./Preflight";
@@ -108,12 +109,11 @@ function AccountButton({ route, navigate, reading, warning, failed, checking }: 
   const account = useAppState((s) => s.account);
   useEffect(() => {
     let current = true;
-    const previous = store.getState().account;
     if (client && (connection === "open" || connection === "idle")) {
+      const began = accountTicket();
       void client.account().then(
         (next) => {
-          // An Account-page reload may have superseded this initial read.
-          if (current && store.getState().account === previous) store.dispatch({ type: "account", account: next });
+          if (current) store.dispatch({ type: "account", account: next, began });
         },
         () => undefined,
       );

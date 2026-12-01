@@ -810,6 +810,8 @@ interface WireMentions {
 
 interface WireListedDoc {
   doc_id: string;
+  draft?: LocalPlanDraft;
+  plan_repo?: string;
   local_only?: boolean;
   version?: number;
   title?: string;
@@ -826,6 +828,7 @@ interface WireListedDoc {
   stale?: boolean;
   used_in_briefs?: number;
   created_at?: number;
+  updated_at?: number;
   scope?: DocScope;
 }
 
@@ -836,8 +839,16 @@ interface WireDoc extends Omit<WireListedDoc, "doc_id"> {
   scopes?: DocScope[];
 }
 
+export interface LocalPlanDraft {
+  repo: string;
+  session: string;
+}
+
 export interface AnalysisDoc {
   id: string;
+  draft?: LocalPlanDraft;
+  /* Origin of a plan filed or shared from this Mac. */
+  plan_repo?: string;
   /* The plan is kept on this device and has no server copy to put in a folder. */
   local_only?: boolean;
   /* The caller's effective grants, computed by the Library. */
@@ -1203,6 +1214,7 @@ export interface DocsQuery {
   topic?: string;
   kind?: string;
   session?: string;
+  drafts?: boolean;
 }
 
 /* GET /profiles/{name} (routes_read.get_profile): a profile as `brindle
@@ -2798,10 +2810,9 @@ export class DaemonClient {
     return this.get<KeptVisualDTO>(`/kept-visuals/${encodeURIComponent(id)}`);
   }
 
-  /* The Library of approved plans (brindle Pro), through the daemon; nothing is kept on disk.
-     A plan without it throws DaemonError "not_entitled". */
-  async docs(query: DocsQuery = {}): Promise<{ docs: AnalysisDoc[] }> {
-    const got = await this.get<{ docs?: WireListedDoc[] }>("/analysis-docs", { ...query });
+  /* The Library's saved plans, with local session drafts when requested. */
+  async docs({ drafts, ...query }: DocsQuery = {}): Promise<{ docs: AnalysisDoc[] }> {
+    const got = await this.get<{ docs?: WireListedDoc[] }>("/analysis-docs", { ...query, drafts: drafts ? "true" : undefined });
     return { docs: (got.docs ?? []).map(listedDoc) };
   }
 
@@ -2927,7 +2938,7 @@ export class DaemonClient {
   setOrgSetting(state: OrgSettings, name: OrgSettingName, value: string | ProviderUpdatePolicy, group?: string) {
     const switches = group ? state.policy.groups[group].switches : state.policy.switches;
     const previous = name === "provider_cli_updates" ? state.policy.provider_cli_updates ?? { mode: "automatic", locked: false }
-      : name === "share_links" ? state.policy.share_links ?? "org" : switches[name] ?? "off";
+      : name === "share_links" ? state.policy.share_links ?? "org" : switches[name] ?? ((name === "store" || name === "share") && "plan" in state && (state.plan === "team" || state.plan === "enterprise") ? "default_on" : "off");
     return this.put<OrgSettings>("/org-settings", { org_id: state.org_id, actor_sub: state.actor_sub, name, value, previous, group });
   }
 

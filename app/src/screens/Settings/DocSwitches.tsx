@@ -24,7 +24,7 @@ const ABOUT: Record<DocSwitchName, { name: string; help: string }> = {
 /* The two Library locations: the store switch off and on. */
 const LOCATIONS: { on: boolean; label: string; help: string }[] = [
   { on: false, label: "This Mac", help: "Private to you. When you share a plan, only that plan goes to brindle servers." },
-  { on: true, label: "brindle servers", help: "Keep your Library on brindle servers. Turns on Sharing, Briefs, Imported folders and Prompt analysis, unless set by your organization." },
+  { on: true, label: "brindle servers", help: "Keep your Library on brindle servers. You can turn on Sharing, Briefs, Imported folders and Prompt analysis, unless set by your organization." },
 ];
 
 const message = (e: unknown) => plain(e instanceof Error ? e.message : String(e));

@@ -22,7 +22,7 @@ export const GETTING_STARTED_URL = "https://pawdelta.com/brindle/getting-started
 /* Where a paying customer uses a feature: a screen of the app, the Spend
    card on the Account screen, or a page of the site (docs, the account
    dashboard, the enterprise page) in the system browser. */
-export type FeatureUse = { screen: "agents" | "settings" | "spend" } | { url: string };
+export type FeatureUse = { screen: "agents" | "knowledge" | "settings" | "spend" } | { url: string };
 
 /* One line of a plan's card, the entitlement feature (pro/license.py
    features) that turns it on (none for what every brindle has), and where
@@ -87,7 +87,7 @@ export const TIERS: Tier[] = [
     audience: "Teams running agents on shared code and in their pipelines.",
     lead: "Everything in Pro, plus",
     features: [
-      { what: "Shared team library", key: "analysis_docs_team" },
+      { what: "Shared team library", key: "analysis_docs_team", use: { screen: "knowledge" } },
       { what: "Org policy and required review", key: "team", use: { screen: "agents" } },
       { what: "Org-wide federation", key: "federation", use: { url: `${DOCS_URL}commands/#paid-commands` } },
       { what: "Budgets, alerts and throttles", key: "org_budgets", use: { screen: "spend" } },
