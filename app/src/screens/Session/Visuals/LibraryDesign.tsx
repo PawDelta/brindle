@@ -12,12 +12,14 @@ import { useWork } from "./WorkPanel";
 
 type Whose = { kind: "asking" } | { kind: "author"; visual: VisualDTO } | { kind: "teammate" } | { kind: "failed"; error: string };
 
-export function LibraryDesign({ client, docId, title, repo, onBack, backLabel = "Library", hideSidebar = false }: {
+export function LibraryDesign({ client, docId, title, repo, onBack, onOpenAccount, refresh, backLabel = "Library", hideSidebar = false }: {
   client: DaemonClient;
   docId: string;
   title?: string;
   repo?: string;
   onBack(): void;
+  onOpenAccount?(): void;
+  refresh?(): Promise<void>;
   /* Where Back goes, in words. */
   backLabel?: string;
   /* Use the full page width when the route hides the app sidebar. */
@@ -39,6 +41,6 @@ export function LibraryDesign({ client, docId, title, repo, onBack, backLabel = 
   if (whose.kind === "author") {
     return <PlanReader client={client} visual={whose.visual} repo={repo} onBack={onBack} backLabel={backLabel} hideSidebar={hideSidebar} work={work} onChanged={(visual) => setLoaded({ id: docId, whose: { kind: "author", visual } })} />;
   }
-  if (whose.kind === "teammate") return <SharedDesignReader client={client} docId={docId} title={title} repo={repo} onBack={onBack} backLabel={backLabel} hideSidebar={hideSidebar} work={work} />;
+  if (whose.kind === "teammate") return <SharedDesignReader client={client} docId={docId} title={title} repo={repo} onBack={onBack} onOpenAccount={onOpenAccount} refresh={refresh} backLabel={backLabel} hideSidebar={hideSidebar} work={work} />;
   return <p className="p-s3 text-sm text-ink-3" role={whose.kind === "failed" ? "alert" : "status"}>{whose.kind === "failed" ? `Couldn't open this plan: ${whose.error}` : "Opening…"}</p>;
 }

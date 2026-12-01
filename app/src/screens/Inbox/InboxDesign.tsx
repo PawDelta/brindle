@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { DaemonClient } from "../../api/client";
+import { OrgSwitchPrompt } from "../../components/OrgSwitchPrompt";
 import { useSessions } from "../../store/sessions";
 import { folderOf, placedFolders } from "../Library/libraryStages";
 import { BackButton, message } from "../Session/Visuals/chrome";
@@ -7,19 +8,22 @@ import { LibraryDesign } from "../Session/Visuals/LibraryDesign";
 
 type Resolution = { kind: "ready"; repo?: string } | { kind: "failed"; error: string };
 
-export function InboxDesign({ client, docId, title, repo, sessionRoot, onBack }: {
+export function InboxDesign({ client, docId, title, repo, sessionRoot, onBack, onOpenAccount, refresh }: {
   client: DaemonClient;
   docId: string;
   title?: string;
   repo?: string;
   sessionRoot?: string;
   onBack(): void;
+  onOpenAccount?(): void;
+  refresh?(): Promise<void>;
 }) {
   const { repos, repoOf, error: feedError } = useSessions();
   const linkedRepo = repo ?? (sessionRoot ? repoOf(sessionRoot) : null);
   const waitingForSession = !!sessionRoot && repos === null && feedError === null;
   const sessionError = sessionRoot && repos === null ? feedError : null;
   const [resolved, setResolved] = useState<{ client: DaemonClient; docId: string; result: Resolution }>();
+  const [orgVersion, setOrgVersion] = useState(0);
   const result = resolved?.client === client && resolved.docId === docId ? resolved.result : undefined;
   const ready = result?.kind === "ready";
   useEffect(() => {
@@ -46,16 +50,18 @@ export function InboxDesign({ client, docId, title, repo, sessionRoot, onBack }:
       (error) => { if (live) setResolved({ client, docId, result: { kind: "failed", error: message(error) } }); },
     );
     return () => { live = false; };
-  }, [client, docId, linkedRepo, ready, sessionError, waitingForSession]);
+  }, [client, docId, linkedRepo, ready, sessionError, waitingForSession, orgVersion]);
 
   if (result?.kind === "ready") {
-    return <LibraryDesign client={client} docId={docId} title={title} repo={result.repo} onBack={onBack} backLabel="Inbox" hideSidebar />;
+    return <LibraryDesign client={client} docId={docId} title={title} repo={result.repo} onBack={onBack} onOpenAccount={onOpenAccount} refresh={refresh} backLabel="Inbox" hideSidebar />;
   }
   const error = result?.kind === "failed" ? result.error : null;
   return (
     <div className="p-s3">
       <BackButton onBack={onBack} label="Inbox" />
       <p className="text-sm text-ink-3" role={error ? "alert" : "status"}>{error ? `Couldn't open this plan: ${error}` : "Opening…"}</p>
+      {error && <OrgSwitchPrompt key={docId} client={client} surface="plan" className="mt-s1 max-w-[640px]" refresh={refresh}
+        onOpenAccount={onOpenAccount} onSwitched={() => setOrgVersion(version => version + 1)} />}
     </div>
   );
 }

@@ -23,6 +23,7 @@ import { plain } from "../../api/wording";
 import { RepoSelect, useRepo } from "../../components/RepoSelect";
 import { alert, button, card, chip, field, h2, label, main, mono, notice, pill, quiet } from "../../components/ui";
 import { useSessions } from "../../store/sessions";
+import { accountTicket } from "../../store/store";
 import { useUsage } from "../../store/usage";
 import { useAppState, useStore } from "../../store/useStore";
 import { useJob } from "../Branch/useJob";
@@ -523,7 +524,15 @@ export function UsagePanel({ ask }: { ask?: number }) {
 export function AccountPanel({ client, openUrl, onNavigate }: AccountPanelProps) {
   const store = useStore();
   const spend = useRef<HTMLDivElement>(null);
-  const [account, setAccount] = useState<AccountInfo | null>(null);
+  const [loaded, setLoaded] = useState<AccountInfo | null>(null);
+  const shared = useAppState((s) => s.account);
+  const sharedOrg = shared?.org_id;
+  const sharedSubject = shared?.subject;
+  const sharedSignedIn = shared?.signed_in;
+  const identityChanged = loaded !== null && shared !== null
+    && (loaded.org_id !== sharedOrg || loaded.subject !== sharedSubject || loaded.signed_in !== sharedSignedIn);
+  // Keep the repo-specific details while the panel's read matches the active identity.
+  const account = identityChanged ? shared : loaded;
   /* Where a plan's feature is used: a screen, the Spend card, or the site. */
   const use: UseFeature = (where) => {
     if ("url" in where) void openUrl(where.url).catch(() => undefined);
@@ -538,24 +547,35 @@ export function AccountPanel({ client, openUrl, onNavigate }: AccountPanelProps)
   const { repos } = useSessions();
   // The learner's kept note is per repo: the first repo's, as the Spend card starts on it.
   const repo = repos?.[0]?.repo_root;
+  const latestAccountRead = useRef(0);
 
   const load = useCallback(
-    () =>
-      client.account(repo).then(
+    () => {
+      const began = accountTicket();
+      latestAccountRead.current = began;
+      return client.account(repo).then(
         (a) => {
-          setAccount(a);
-          store.dispatch({ type: "account", account: a });
+          if (latestAccountRead.current !== began) return;
+          setLoaded(a);
+          store.dispatch({ type: "account", account: a, began });
           setRevision((n) => n + 1);
           setLoadError(null);
         },
-        (e: unknown) => setLoadError(message(e)),
-      ),
+        (e: unknown) => {
+          if (latestAccountRead.current === began) setLoadError(message(e));
+        },
+      );
+    },
     [client, repo, store],
   );
   // On start, and again when the stream (re)opens: a sign-in from the CLI changes it too.
   useEffect(() => {
     if (connection === "open" || connection === "idle") void load();
   }, [load, connection]);
+  // An org switch outside Settings changes the shared identity before this panel's details.
+  useEffect(() => {
+    if (identityChanged) void load();
+  }, [identityChanged, sharedOrg, sharedSubject, sharedSignedIn, load]);
 
   const plan = planOf(account?.plan);
   const paying = account?.signed_in === true && paid(plan);

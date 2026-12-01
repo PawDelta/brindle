@@ -1,0 +1,101 @@
+import { useContext, useLayoutEffect, useRef, useState } from "react";
+import type { AccountInfo, DaemonClient } from "../api/client";
+import { accountTicket } from "../store/store";
+import { StoreContext } from "../store/useStore";
+import { button } from "./ui";
+
+export type OrgSwitchClient = Pick<DaemonClient, "account" | "switchOrg">;
+
+export function OrgSwitchPrompt({ client, surface, refresh, onSwitched, onOpenAccount, className = "" }: {
+  client: Partial<OrgSwitchClient>;
+  surface: "inbox" | "plan";
+  refresh?(): Promise<void>;
+  onSwitched?(): void;
+  onOpenAccount?(): void;
+  className?: string;
+}) {
+  const store = useContext(StoreContext);
+  const [loaded, setLoaded] = useState<{ client: Partial<OrgSwitchClient>; account: AccountInfo } | null>(null);
+  const scope = useRef<{ busy: boolean } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  useLayoutEffect(() => {
+    if (!client.account || !client.switchOrg) return;
+    const current = { busy: false };
+    scope.current = current;
+    setLoaded(null);
+    setBusy(false);
+    setFailed(false);
+    void client.account().then(account => {
+      if (scope.current === current) setLoaded({ client, account });
+    }, () => {});
+    return () => { scope.current = null; };
+  }, [client]);
+
+  const account = loaded?.client === client ? loaded.account : null;
+  if (!account?.signed_in) return null;
+  const orgs = account.orgs ?? [];
+  const active = orgs.find(org => org.id === account.org_id || org.current);
+  const teams = orgs.filter(org => !org.personal && (org.plan === "team" || org.plan === "enterprise"));
+  if (!teams.some(org => !org.current && org.id !== account.org_id)) return null;
+  const team = teams.length === 1 ? teams[0] : undefined;
+  if (!team && !onOpenAccount) return null;
+
+  const switchTo = async (org: string) => {
+    const current = scope.current;
+    if (!current || current.busy || !client.switchOrg) return;
+    current.busy = true;
+    setBusy(true);
+    setFailed(false);
+    try {
+      await client.switchOrg(org);
+    } catch {
+      if (scope.current === current) setFailed(true);
+      return;
+    } finally {
+      if (scope.current === current) {
+        current.busy = false;
+        setBusy(false);
+      }
+    }
+    // The daemon's active org changed even if the person left this screen.
+    if (store && client.account) {
+      const began = accountTicket();
+      void client.account().then(account => {
+        store.dispatch({ type: "account", account, began });
+      }, () => {});
+    }
+    void refresh?.().catch(() => {});
+    if (scope.current === current) {
+      setLoaded(null);
+      onSwitched?.();
+    }
+  };
+
+  const name = team?.name || team?.id;
+  return (
+    <div className={`flex flex-wrap items-center justify-between gap-x-s2 gap-y-1 border-y border-line py-s1 text-sm text-ink-2 ${className}`} data-testid="org-switch-prompt">
+      <p className="min-w-0 flex-1 basis-64">
+        {active?.personal && <>You're working under your <strong className="font-medium text-ink">personal</strong> org. </>}
+        {name
+          ? surface === "inbox"
+            ? <>What {name} shares with you doesn't show here.</>
+            : <>Plans shared with you by {name} open under {name}.</>
+          : <>You can choose a team org in Account.</>}
+      </p>
+      {team ? (
+        <div className="flex flex-wrap items-center gap-s1">
+          <button type="button" className={button} disabled={busy} onClick={() => void switchTo(team.id)}>Switch org</button>
+          {busy && <span className="text-xs" role="status">Switching…</span>}
+          {failed && <span className="text-xs text-sap" role="alert">Couldn't switch org.</span>}
+        </div>
+      ) : (
+        <a href="#account" className="text-pass underline underline-offset-2" onClick={event => {
+          event.preventDefault();
+          onOpenAccount?.();
+        }}>Open Account</a>
+      )}
+    </div>
+  );
+}
