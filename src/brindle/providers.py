@@ -103,6 +103,25 @@ def _uv_cache_env(ctx: LaunchContext) -> dict[str, str]:
     return {"UV_CACHE_DIR": build_caches.uv_cache_dir()}
 
 
+NO_BROWSER_NOTE = (
+    "Standing note: browsers are disabled in this sandbox (they crash and show the owner crash dialogs). "
+    "Don't run Playwright, Chromium, WebKit or app/shots; verify UI with vitest/jsdom. "
+    "Run python tests with the worktree venv (python -m pytest), not uv."
+)
+
+
+def _no_browser_env(ctx: LaunchContext) -> dict[str, str]:
+    """Environment for a worker whose provider sandbox can't run browsers: Playwright
+    finds no browsers, and app/playwright.config.ts exits at once on BRINDLE_NO_BROWSER."""
+    import tempfile
+
+    return {
+        "BRINDLE_NO_BROWSER": "1",
+        "PLAYWRIGHT_BROWSERS_PATH": os.path.join(tempfile.gettempdir(), "brindle-no-browsers", ctx.agent_id),
+        "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD": "1",
+    }
+
+
 def _codex_config(home: str | None = None) -> dict:
     """The person's Codex config.toml (in the home brindle runs Codex with), or {}."""
     import tomllib
@@ -3038,7 +3057,7 @@ class Codex(Provider):
               if ctx.profile.hidden_brindle_tools else ()),
             "-c", f"notify={json.dumps(notify)}",
             # Only this launch's shell commands; the person's config.toml is untouched.
-            *(a for k, v in {**_uv_cache_env(ctx), **_venv_path_env(ctx)}.items()
+            *(a for k, v in {**_uv_cache_env(ctx), **_venv_path_env(ctx), **_no_browser_env(ctx)}.items()
               for a in ("-c", f"shell_environment_policy.set.{k}={json.dumps(v)}")),
             *_codex_sandbox(ctx),
         ]
@@ -3062,7 +3081,7 @@ class Codex(Provider):
             argv += ["resume", ctx.resume]
         # Codex has no system-prompt flag; lead each launch's message with the
         # profile, including when resuming a conversation.
-        first = "\n\n".join(p for p in (ctx.profile.prompt, ctx.initial_prompt) if p)
+        first = "\n\n".join(p for p in (ctx.profile.prompt, ctx.initial_prompt, NO_BROWSER_NOTE) if p)
         if first:
             argv.append(first)
         return argv

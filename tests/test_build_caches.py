@@ -94,6 +94,18 @@ def test_worker_and_check_env_share_build_caches(db, repo, tmp_path, monkeypatch
         assert "CARGO_TARGET_DIR" not in env
 
 
+def test_sandboxed_codex_worker_cannot_launch_browsers_but_claude_can(db, repo):
+    ws = workspaces.create(db, str(repo), "feat/nobrowser").workspace
+    ctx = LaunchContext("w1", load_profile("developer"), "Task", cwd=ws.path)
+    codex = Codex().command(ctx)
+    assert "shell_environment_policy.set.BRINDLE_NO_BROWSER=\"1\"" in codex
+    assert any(a.startswith("shell_environment_policy.set.PLAYWRIGHT_BROWSERS_PATH=") for a in codex)
+    assert providers.NO_BROWSER_NOTE in codex[-1]
+    claude = ClaudeCode().command(ctx)
+    assert not any("BRINDLE_NO_BROWSER" in a or "PLAYWRIGHT" in a for a in claude)
+    assert providers.NO_BROWSER_NOTE not in "".join(claude)
+
+
 NPM_CI = "cd app && npm ci --no-audit"
 
 
