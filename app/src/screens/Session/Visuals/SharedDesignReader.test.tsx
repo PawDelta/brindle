@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { DaemonError, toBase64, type DesignShareLink, type SharedDesign } from "../../../api/client";
 import { FakeDaemon } from "../../../test/fakeDaemon";
 import { connectDaemon, inTestContext } from "../../../test/harness";
+import { AccountPanel } from "../../Account";
 import { InboxDesign } from "../../Inbox/InboxDesign";
 import type { ShareLinkClient, SharedDesignClient } from "./client";
 import { SharedDesignReader } from "./SharedDesignReader";
@@ -19,7 +20,10 @@ const design: SharedDesign = {
   gate: { state: "waiting", required: 1, signed: 0, waiting_on: ["u_me"], reviewers: [{ sub: "u_me", required: true, status: "waiting", you: true }] },
 };
 
-it.each(["reader", "inbox"])("opens the same shared plan after switching to the team from the %s error", async (surface) => {
+it.each([
+  ["reader", "before"],
+  ["inbox", "after"],
+])("switches from the %s error with the stale Account response arriving %s the fresh read", async (surface, staleResponse) => {
   const team = { id: "org_acme", name: "Acme Robotics", plan: "enterprise", personal: false, current: false, role: "admin" };
   const account = { signed_in: true, org_id: "org_personal", orgs: [team], role: "member" };
   const daemon = new FakeDaemon({
@@ -65,10 +69,29 @@ it.each(["reader", "inbox"])("opens the same shared plan after switching to the 
   expect(button.textContent).toBe(label);
   expect(within(prompt).getByRole("status")).toBeTruthy();
 
+  const readAccount = client.account.bind(client);
+  let finishSettingsRead: (() => void) | undefined;
+  let finishSwitchedRead: (() => void) | undefined;
+  client.account = async (...args) => {
+    const next = await readAccount(...args);
+    await new Promise<void>(resolve => {
+      if (next.org_id === team.id) finishSwitchedRead = resolve;
+      else finishSettingsRead = resolve;
+    });
+    return next;
+  };
+  render(inTestContext(<AccountPanel client={client} openUrl={async () => {}} />, harness, { sessions: true }));
+  await waitFor(() => expect(finishSettingsRead).toBeDefined());
   await act(async () => finishSwitch());
+  await waitFor(() => expect(finishSwitchedRead).toBeDefined());
+  if (staleResponse === "before") await act(async () => finishSettingsRead!());
+  await act(async () => finishSwitchedRead!());
+  if (staleResponse === "after") await act(async () => finishSettingsRead!());
+
   expect(daemon.orgSwitches).toEqual([team.id]);
   expect(await screen.findByRole("tab", { selected: true })).toBeTruthy();
   await waitFor(() => expect(harness.store.getState().account).toMatchObject({ org_id: team.id, role: "admin" }));
+  expect(within(screen.getByTestId("entitlement")).getByText(team.id)).toBeTruthy();
   await waitFor(() => expect(harness.store.getState().inbox.map(item => item.doc)).toEqual([design.id]));
   expect(screen.queryByTestId("org-switch-prompt")).toBeNull();
 });

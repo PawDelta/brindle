@@ -75,7 +75,7 @@ import { SessionsProvider, useCloseSession, useSessions } from "./store/sessions
 import { OpenSessionContext, PanesReadyContext, type PanesReady } from "./store/panes";
 import { ProvidersProvider } from "./store/providers";
 import { UsageProvider } from "./store/usage";
-import { snapshotTicket, type AppState, type AppStore } from "./store/store";
+import { accountTicket, snapshotTicket, type AppState, type AppStore } from "./store/store";
 import { StoreContext, useAppState, useStore } from "./store/useStore";
 
 export interface AppProps {
@@ -983,12 +983,13 @@ function SignInGate({ client, openUrl = openExternal, onAgentRefused, children }
   useEffect(() => {
     if (!client || !checking) return;
     let live = true;
+    const began = accountTicket();
     client.account().then(
       (a) => {
         if (!live) return;
         void sendActivePingWhenReady(client);
         // The store's copy first: the sidebar and the sign-out watch below read it.
-        store.dispatch({ type: "account", account: a });
+        store.dispatch({ type: "account", account: a, began });
         setSigned(a.signed_in ? { kind: "in" } : { kind: "out" });
       },
       (e: unknown) => {

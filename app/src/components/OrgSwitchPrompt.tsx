@@ -1,5 +1,6 @@
 import { useContext, useLayoutEffect, useRef, useState } from "react";
 import type { AccountInfo, DaemonClient } from "../api/client";
+import { accountTicket } from "../store/store";
 import { StoreContext } from "../store/useStore";
 import { button } from "./ui";
 
@@ -60,9 +61,9 @@ export function OrgSwitchPrompt({ client, surface, refresh, onSwitched, onOpenAc
     }
     // The daemon's active org changed even if the person left this screen.
     if (store && client.account) {
-      const previous = store.getState().account;
+      const began = accountTicket();
       void client.account().then(account => {
-        if (store.getState().account === previous) store.dispatch({ type: "account", account });
+        store.dispatch({ type: "account", account, began });
       }, () => {});
     }
     void refresh?.().catch(() => {});

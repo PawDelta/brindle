@@ -23,6 +23,7 @@ import { plain } from "../../api/wording";
 import { RepoSelect, useRepo } from "../../components/RepoSelect";
 import { alert, button, card, chip, field, h2, label, main, mono, notice, pill, quiet } from "../../components/ui";
 import { useSessions } from "../../store/sessions";
+import { accountTicket } from "../../store/store";
 import { useUsage } from "../../store/usage";
 import { useAppState, useStore } from "../../store/useStore";
 import { useJob } from "../Branch/useJob";
@@ -523,7 +524,11 @@ export function UsagePanel({ ask }: { ask?: number }) {
 export function AccountPanel({ client, openUrl, onNavigate }: AccountPanelProps) {
   const store = useStore();
   const spend = useRef<HTMLDivElement>(null);
-  const [account, setAccount] = useState<AccountInfo | null>(null);
+  const [loaded, setLoaded] = useState<AccountInfo | null>(null);
+  const shared = useAppState((s) => s.account);
+  // Keep the repo-specific details while the panel's read matches the active identity.
+  const account = loaded && shared && (loaded.org_id !== shared.org_id || loaded.subject !== shared.subject || loaded.signed_in !== shared.signed_in)
+    ? shared : loaded;
   /* Where a plan's feature is used: a screen, the Spend card, or the site. */
   const use: UseFeature = (where) => {
     if ("url" in where) void openUrl(where.url).catch(() => undefined);
@@ -540,16 +545,18 @@ export function AccountPanel({ client, openUrl, onNavigate }: AccountPanelProps)
   const repo = repos?.[0]?.repo_root;
 
   const load = useCallback(
-    () =>
-      client.account(repo).then(
+    () => {
+      const began = accountTicket();
+      return client.account(repo).then(
         (a) => {
-          setAccount(a);
-          store.dispatch({ type: "account", account: a });
+          setLoaded(a);
+          store.dispatch({ type: "account", account: a, began });
           setRevision((n) => n + 1);
           setLoadError(null);
         },
         (e: unknown) => setLoadError(message(e)),
-      ),
+      );
+    },
     [client, repo, store],
   );
   // On start, and again when the stream (re)opens: a sign-in from the CLI changes it too.
