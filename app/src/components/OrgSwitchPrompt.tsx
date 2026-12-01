@@ -1,16 +1,19 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useContext, useLayoutEffect, useRef, useState } from "react";
 import type { AccountInfo, DaemonClient } from "../api/client";
+import { StoreContext } from "../store/useStore";
 import { button } from "./ui";
 
 export type OrgSwitchClient = Pick<DaemonClient, "account" | "switchOrg">;
 
-export function OrgSwitchPrompt({ client, surface, onSwitched, onOpenAccount, className = "" }: {
+export function OrgSwitchPrompt({ client, surface, refresh, onSwitched, onOpenAccount, className = "" }: {
   client: Partial<OrgSwitchClient>;
   surface: "inbox" | "plan";
-  onSwitched(): void;
+  refresh?(): Promise<void>;
+  onSwitched?(): void;
   onOpenAccount?(): void;
   className?: string;
 }) {
+  const store = useContext(StoreContext);
   const [loaded, setLoaded] = useState<{ client: Partial<OrgSwitchClient>; account: AccountInfo } | null>(null);
   const scope = useRef<{ busy: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -55,9 +58,17 @@ export function OrgSwitchPrompt({ client, surface, onSwitched, onOpenAccount, cl
         setBusy(false);
       }
     }
+    // The daemon's active org changed even if the person left this screen.
+    if (store && client.account) {
+      const previous = store.getState().account;
+      void client.account().then(account => {
+        if (store.getState().account === previous) store.dispatch({ type: "account", account });
+      }, () => {});
+    }
+    void refresh?.().catch(() => {});
     if (scope.current === current) {
       setLoaded(null);
-      onSwitched();
+      onSwitched?.();
     }
   };
 

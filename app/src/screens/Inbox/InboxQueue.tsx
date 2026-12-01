@@ -470,8 +470,8 @@ export function InboxQueue({ items: receivedItems, synced, fresh, actions, clien
                 {ctx.working.agents > 0 ? ` ${ctx.working.agents} agent${ctx.working.agents === 1 ? " is" : "s are"} working in ${ctx.working.sessions} session${ctx.working.sessions === 1 ? "" : "s"}; what` : " What"} needs you shows up here and on the sidebar's Inbox.
               </span>
             </div>
-            <OrgSwitchPrompt client={client} surface="inbox" className="mt-s2 px-[10px]"
-              onSwitched={() => void refresh()} onOpenAccount={ctx.onNavigate && (() => ctx.onNavigate?.({ screen: "account" }))} />
+            <OrgSwitchPrompt client={client} surface="inbox" className="mt-s2 px-[10px]" refresh={refresh}
+              onOpenAccount={ctx.onNavigate && (() => ctx.onNavigate?.({ screen: "account" }))} />
           </>
         ) : (
           <>

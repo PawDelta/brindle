@@ -63,6 +63,7 @@ export interface KnowledgeScreenProps {
   /* A kept visual is open: the page around the Library drops its padding for it. */
   onReading?(reading: boolean): void;
   onOpenAccount?(): void;
+  refresh?(): Promise<void>;
   /* A library doc (its id) to open in the reader, or an imported one (its number). */
   doc?: number | string;
   /* `doc` is a design: it opens in the design reader. */
@@ -412,7 +413,7 @@ function EmptyState({ onRecord, onAddFolder }: { onRecord(): void; onAddFolder()
   );
 }
 
-export function KnowledgeScreen({ client, pickFolder, view, stage, folder, inRepo, onView, onCounts, onReading, onOpenAccount, doc, design, session, onBackToSession, fromRepo }: KnowledgeScreenProps) {
+export function KnowledgeScreen({ client, pickFolder, view, stage, folder, inRepo, onView, onCounts, onReading, onOpenAccount, refresh, doc, design, session, onBackToSession, fromRepo }: KnowledgeScreenProps) {
   const pick = useRepo(fromRepo);
   const { repo, repos } = pick;
   const [tab, setTab] = useState<KnowledgeView>(view ?? (typeof doc === "number" ? "imported" : "docs"));
@@ -591,7 +592,7 @@ export function KnowledgeScreen({ client, pickFolder, view, stage, folder, inRep
             // question to the supervisor goes): the one the person came with (a review card's, a
             // session's), else the design's own (the repo picked, or its folder's), else this page's.
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-              <LibraryDesign key={id} client={client} docId={id} title={title} repo={fromRepo ?? place ?? repo ?? undefined} onBack={back} onOpenAccount={onOpenAccount} />
+              <LibraryDesign key={id} client={client} docId={id} title={title} repo={fromRepo ?? place ?? repo ?? undefined} onBack={back} onOpenAccount={onOpenAccount} refresh={refresh} />
             </div>
           )} />
       </section>

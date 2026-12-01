@@ -182,6 +182,7 @@ function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickF
           onCounts={onLibraryCounts}
           onReading={onLibraryReading}
           onOpenAccount={openAccount}
+          refresh={refresh}
           doc={route.doc}
           design={route.design}
           session={route.session}
@@ -190,12 +191,12 @@ function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickF
         />
       );
     case "shared-design":
-      return <InboxDesign key={route.doc} client={client} docId={route.doc} title={route.title} repo={route.repo} sessionRoot={route.sessionRoot} onBack={() => navigate({ screen: "inbox" })} onOpenAccount={openAccount} />;
+      return <InboxDesign key={route.doc} client={client} docId={route.doc} title={route.title} repo={route.repo} sessionRoot={route.sessionRoot} onBack={() => navigate({ screen: "inbox" })} onOpenAccount={openAccount} refresh={refresh} />;
     case "plan-link":
       // A plan's brindle:// link (lib/deeplink.ts): read through the link, in the doc reader.
       // A design also shared with this account opens as the Library opens it, with its own rights.
       return <SharedLinkReader key={route.link?.token ?? ""} client={client} link={route.link} onBack={() => navigate(route.from ?? HOME)}
-        member={(design) => <LibraryDesign key={design.id} client={client} docId={design.id} title={design.title} onBack={() => navigate(route.from ?? HOME)} onOpenAccount={openAccount} backLabel="Back" />} />;
+        member={(design) => <LibraryDesign key={design.id} client={client} docId={design.id} title={design.title} onBack={() => navigate(route.from ?? HOME)} onOpenAccount={openAccount} refresh={refresh} backLabel="Back" />} />;
     case "agents":
       return <AgentsScreen client={client} onNavigate={(to) => navigate(to === "providers" ? { screen: "settings", section: "providers", ask: ++providerAsks } : { screen: "knowledge" })} />;
     /* One Settings, in tabs: the older Account and Project settings routes open it on their tab. */

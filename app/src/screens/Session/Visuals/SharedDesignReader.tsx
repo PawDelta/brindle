@@ -69,7 +69,7 @@ function named(doc: SharedDesign, directory: LibraryPerson[]): SharedDesign {
   };
 }
 
-export function SharedDesignReader({ client, docId, title, repo, onBack, onOpenAccount, backLabel, hideSidebar = false, work }: {
+export function SharedDesignReader({ client, docId, title, repo, onBack, onOpenAccount, refresh, backLabel, hideSidebar = false, work }: {
   client: SharedDesignClient & Partial<LiveClient & ShareLinkClient & OrgSwitchClient>;
   /* The design's work items, when it was opened from the Library. */
   work?: Work;
@@ -79,6 +79,7 @@ export function SharedDesignReader({ client, docId, title, repo, onBack, onOpenA
   repo?: string;
   onBack(): void;
   onOpenAccount?(): void;
+  refresh?(): Promise<void>;
   /* Where Back goes, in words ("Library"). */
   backLabel?: string;
   /* Use the full page width when the route hides the app sidebar. */
@@ -154,7 +155,7 @@ export function SharedDesignReader({ client, docId, title, repo, onBack, onOpenA
             </p>)}
           <p className="p-s3 text-sm text-ink-3" role={error ? "alert" : undefined}>{error ?? "Loading…"}</p>
           {error && (
-            <OrgSwitchPrompt key={docId} client={client} surface="plan" className="mx-s3 max-w-[640px]"
+            <OrgSwitchPrompt key={docId} client={client} surface="plan" className="mx-s3 max-w-[640px]" refresh={refresh}
               onOpenAccount={onOpenAccount} onSwitched={() => setOrgVersion(version => version + 1)} />
           )}
         </>

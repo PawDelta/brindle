@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { DaemonError, toBase64, type DesignShareLink, type SharedDesign } from "../../../api/client";
 import { FakeDaemon } from "../../../test/fakeDaemon";
@@ -20,10 +20,11 @@ const design: SharedDesign = {
 };
 
 it.each(["reader", "inbox"])("opens the same shared plan after switching to the team from the %s error", async (surface) => {
-  const team = { id: "org_acme", name: "Acme Robotics", plan: "enterprise", personal: false, current: false, role: "member" };
+  const team = { id: "org_acme", name: "Acme Robotics", plan: "enterprise", personal: false, current: false, role: "admin" };
+  const account = { signed_in: true, org_id: "org_personal", orgs: [team], role: "member" };
   const daemon = new FakeDaemon({
-    account: { signed_in: true, org_id: "org_personal", orgs: [team] },
-    orgs: { [team.id]: { account: { signed_in: true, org_id: team.id, orgs: [{ ...team, current: true }] }, costEntitled: true } },
+    account,
+    orgs: { [team.id]: { account: { ...account, org_id: team.id, role: team.role, orgs: [{ ...team, current: true }] }, costEntitled: true } },
     libraryDocs: [{ doc_id: design.id, title: design.title }],
   });
   const client = daemon.client();
@@ -43,14 +44,20 @@ it.each(["reader", "inbox"])("opens the same shared plan after switching to the 
     requireTeam();
     return design;
   };
+  client.inbox = async () => daemon.orgSwitches.includes(team.id)
+    ? [{ kind: "review_requested", doc: design.id, reason: "Review requested" }]
+    : [];
+  const harness = connectDaemon(daemon, client);
+  harness.store.dispatch({ type: "account", account });
   if (surface === "inbox") {
-    render(inTestContext(<InboxDesign client={client} docId={design.id} onBack={() => {}} />,
-      connectDaemon(daemon, client), { sessions: true }));
+    render(inTestContext(<InboxDesign client={client} docId={design.id} onBack={() => {}} refresh={harness.sync.refresh} />,
+      harness, { sessions: true }));
   } else {
-    render(<SharedDesignReader client={client} docId={design.id} onBack={() => {}} />);
+    render(inTestContext(<SharedDesignReader client={client} docId={design.id} onBack={() => {}} refresh={harness.sync.refresh} />, harness));
   }
 
   const prompt = await screen.findByTestId("org-switch-prompt");
+  expect(harness.store.getState().inbox).toEqual([]);
   const button = within(prompt).getByRole("button");
   const label = button.textContent;
   fireEvent.click(button);
@@ -61,6 +68,8 @@ it.each(["reader", "inbox"])("opens the same shared plan after switching to the 
   await act(async () => finishSwitch());
   expect(daemon.orgSwitches).toEqual([team.id]);
   expect(await screen.findByRole("tab", { selected: true })).toBeTruthy();
+  await waitFor(() => expect(harness.store.getState().account).toMatchObject({ org_id: team.id, role: "admin" }));
+  await waitFor(() => expect(harness.store.getState().inbox.map(item => item.doc)).toEqual([design.id]));
   expect(screen.queryByTestId("org-switch-prompt")).toBeNull();
 });
 

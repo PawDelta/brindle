@@ -8,7 +8,7 @@ import { LibraryDesign } from "../Session/Visuals/LibraryDesign";
 
 type Resolution = { kind: "ready"; repo?: string } | { kind: "failed"; error: string };
 
-export function InboxDesign({ client, docId, title, repo, sessionRoot, onBack, onOpenAccount }: {
+export function InboxDesign({ client, docId, title, repo, sessionRoot, onBack, onOpenAccount, refresh }: {
   client: DaemonClient;
   docId: string;
   title?: string;
@@ -16,6 +16,7 @@ export function InboxDesign({ client, docId, title, repo, sessionRoot, onBack, o
   sessionRoot?: string;
   onBack(): void;
   onOpenAccount?(): void;
+  refresh?(): Promise<void>;
 }) {
   const { repos, repoOf, error: feedError } = useSessions();
   const linkedRepo = repo ?? (sessionRoot ? repoOf(sessionRoot) : null);
@@ -52,14 +53,14 @@ export function InboxDesign({ client, docId, title, repo, sessionRoot, onBack, o
   }, [client, docId, linkedRepo, ready, sessionError, waitingForSession, orgVersion]);
 
   if (result?.kind === "ready") {
-    return <LibraryDesign client={client} docId={docId} title={title} repo={result.repo} onBack={onBack} onOpenAccount={onOpenAccount} backLabel="Inbox" hideSidebar />;
+    return <LibraryDesign client={client} docId={docId} title={title} repo={result.repo} onBack={onBack} onOpenAccount={onOpenAccount} refresh={refresh} backLabel="Inbox" hideSidebar />;
   }
   const error = result?.kind === "failed" ? result.error : null;
   return (
     <div className="p-s3">
       <BackButton onBack={onBack} label="Inbox" />
       <p className="text-sm text-ink-3" role={error ? "alert" : "status"}>{error ? `Couldn't open this plan: ${error}` : "Opening…"}</p>
-      {error && <OrgSwitchPrompt key={docId} client={client} surface="plan" className="mt-s1 max-w-[640px]"
+      {error && <OrgSwitchPrompt key={docId} client={client} surface="plan" className="mt-s1 max-w-[640px]" refresh={refresh}
         onOpenAccount={onOpenAccount} onSwitched={() => setOrgVersion(version => version + 1)} />}
     </div>
   );
