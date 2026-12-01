@@ -201,15 +201,20 @@ def _chain(cmds: list[list[str]]) -> list[str]:
     return args
 
 
-def _tmux_batch(cmds: list[list[str]]) -> None:
+def _tmux_batch(cmds: list[list[str]], *,
+                fallbacks: dict[tuple[str, ...], list[str]] | None = None) -> None:
     """Run several tmux commands in one process (``cmd ; cmd``) instead of one
     process each. Best effort like ``check=False``. tmux stops a sequence at the
     first command it rejects (an option an older tmux lacks), so on failure each
-    command is run on its own and only the rejected ones are skipped."""
+    command is run on its own. A rejected command can have a fallback."""
     args = _chain(cmds)
     if args and _tmux(*args, check=False).returncode != 0:
         for cmd in cmds:
-            _tmux(*cmd, check=False)
+            result = _tmux(*cmd, check=False)
+            if fallbacks and result.returncode != 0:
+                fallback = fallbacks.get(tuple(cmd))
+                if fallback:
+                    _tmux(*fallback, check=False)
 
 
 def has_session(session: str) -> bool:
@@ -642,10 +647,6 @@ def apply_theme(session: str) -> None:
         "pane-border-style": f"fg={t['line']}",
         "pane-active-border-style": f"fg={t['accent']}",
         "pane-border-lines": "single",
-        # No fixed pane colour: the attached terminal's own background (light or
-        # dark) shows, so light-mode text isn't painted onto a black pane.
-        "window-style": "bg=default",
-        "window-active-style": "bg=default",
         "message-style": f"bg={t['accent']},fg={t['on_accent']}",
         "mode-style": f"bg={t['accent']},fg={t['on_accent']}",
         # Wheel scrolling and click-to-focus between the sidebar and the chat.
@@ -658,13 +659,21 @@ def apply_theme(session: str) -> None:
     cmds += [["set-option", "-t", session, key, value] for key, value in opts.items()]
     # window options: set on every window of the session
     wins = _tmux("list-windows", "-t", f"={session}", "-F", "#{window_id}", check=False).stdout.split()
-    for key in ("window-style", "window-active-style", "pane-border-style",
-                "pane-active-border-style", "pane-border-lines", "mode-style",
+    for key in ("pane-border-style", "pane-active-border-style", "pane-border-lines", "mode-style",
                 "window-status-format", "window-status-current-format"):
         cmds += [["set-option", "-w", "-t", win, key, opts[key]] for win in wins]
-    # The hooks and key bindings in the same tmux process (each still applied
-    # on its own when an older tmux rejects one of them: _tmux_batch).
-    _tmux_batch([*cmds, *_follow_hook_cmds(session), *_session_key_cmds(session)])
+    # Pane defaults set by OSC 10/11 survive a style of bg=default. Ask tmux
+    # for each client's own palette so its default cells follow live switches.
+    palette_cmds = [
+        ["set-option", "-w", "-t", win, key, "fg=terminal,bg=terminal"]
+        for win in wins or [session]
+        for key in ("window-style", "window-active-style")
+    ]
+    fallbacks = {tuple(cmd): [*cmd[:-1], "bg=default"] for cmd in palette_cmds}
+    # Put the palette commands last. If tmux rejects the batch, each command
+    # runs on its own and only a rejected palette command uses its fallback.
+    _tmux_batch([*cmds, *_follow_hook_cmds(session), *_session_key_cmds(session), *palette_cmds],
+                fallbacks=fallbacks)
 
 
 # Fired whenever a brindle session's active window changes (picking a different
