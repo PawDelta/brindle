@@ -1213,24 +1213,41 @@ def _local_plan_drafts(db: DB, session: str | None) -> list[dict]:
             for r in rows if not identity_lock.locked_by(r["root_id"])]
 
 
-def _with_plan_repos(db: DB, docs: list[dict]) -> list[dict]:
-    """Restore the repo of plans filed by approval, including records kept on this Mac."""
+def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
+    """Keep a local plan's repo after approval or a share from this Mac."""
+    from brindle import identity_lock
+
+    if not docs:
+        return docs
     sources = {d["doc_id"]: (s["ref"], s["session"]) for d in docs
                if isinstance(s := d.get("source"), dict) and s.get("kind") == "goal"
                and isinstance(s.get("ref"), str) and isinstance(s.get("session"), str)}
-    if not sources:
-        return docs
-    repos = {(r["id"], r["root_id"]): (r["repo_root"], r["shared_id"]) for r in db.conn.execute(
-        "SELECT p.id, p.root_id, v.repo_root, s.doc_id AS shared_id FROM plans p"
+    rows = db.conn.execute(
+        "SELECT p.id, p.root_id, p.state, v.repo_root, s.doc_id AS shared_id, s.owner, s.access_refused FROM plans p"
         " JOIN visuals v ON v.id=p.id LEFT JOIN plan_shares s ON s.plan_id=p.id"
-        " WHERE p.state='approved' AND p.id IN (SELECT value FROM json_each(?))",
-        (json.dumps(list({ref for ref, _ in sources.values()})),),
-    )}
+        " WHERE s.doc_id IN (SELECT value FROM json_each(?))"
+        " OR (p.state='approved' AND p.id IN (SELECT value FROM json_each(?)))",
+        (json.dumps([d["doc_id"] for d in docs]), json.dumps(list({ref for ref, _ in sources.values()}))),
+    ).fetchall()
+    approved = {(r["id"], r["root_id"]): r for r in rows if r["state"] == "approved"}
+    links = [r for r in rows if r["shared_id"] and not r["access_refused"]]
+    owner = None
+    if links:
+        try:
+            owner = own_scope(repo)["id"]
+        except ServiceError:
+            pass
+    shared = {r["shared_id"]: r for r in links if r["owner"] == owner}
     placed = []
     for d in docs:
         doc_id = d["doc_id"]
-        repo, shared_id = repos.get(sources.get(doc_id), (None, None))
-        placed.append(dict(d, plan_repo=repo) if repo and shared_id != doc_id else d)
+        row = approved.get(sources.get(doc_id))
+        if row and row["shared_id"] == doc_id:
+            row = None
+        origin = shared.get(doc_id)
+        if origin:
+            row = origin
+        placed.append(dict(d, plan_repo=row["repo_root"]) if row and not identity_lock.locked_by(row["root_id"]) else d)
     return placed
 
 
@@ -1258,7 +1275,7 @@ def analysis_docs(db: DB, request: Request) -> Any:
     if error and not drafts:
         raise error
     if include_drafts:
-        docs = _with_plan_repos(db, docs)
+        docs = _with_plan_repos(db, docs, _repo(request))
     if drafts:
         # A saved copy may still be visible after its local share link has been removed.
         saved = {source.get("ref") for d in docs if isinstance(source := d.get("source"), dict)

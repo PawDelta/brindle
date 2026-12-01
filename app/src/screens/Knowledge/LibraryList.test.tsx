@@ -23,9 +23,9 @@ it.each(["approval", "team share"])("shows a draft in its destination folder and
   const repos = [{ name: "Payments", repo_root: repo }];
   const owner = { kind: "user", id: "owner" } as const;
   const team = { kind: "group", id: "team", name: "Payments team", can_share: true } as const;
-  const destination = { id: "payments-designs", name: "Designs", repo, visibility: "private" } as const;
-  const folders: FolderGroup[] = [{ scope: owner, folders: [destination, { ...destination, id: "different-designs", repo: "/src/another" }] }];
-  const saved = { doc_id: "saved", title: "Saved plan", kind: "design" };
+  const destination = { id: "designs", name: "Designs", repo: transition === "team share" ? null : repo, visibility: "private" } as const;
+  const folders: FolderGroup[] = [{ scope: owner, folders: [destination] }];
+  const saved = { doc_id: "saved", title: "Saved plan", kind: "design", plan_repo: repo };
   const plan: Plan = {
     id: "v_checkout", title: "Checkout rollout", session: "boss", rev: 1, state: "open",
     created_at: 1, queued: 0, markdown: "", lede: "Update the checkout flow.", decisions: [], split: [],

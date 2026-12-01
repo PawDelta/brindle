@@ -113,7 +113,8 @@ def with_repos(db, groups: list[dict]) -> list[dict]:
 def plan_folder(db, owner: str, repo: str, *, api: Api = _default_api) -> dict | None:
     """The repo's personal Designs folder, if one is recorded and still exists.
 
-    Without one, leaving the folder unset uses the Library's personal default.
+    Without one, leaving the folder unset uses the Library's personal Designs
+    folder. The desktop presents that same folder within each plan's repo.
     """
     known = {r["folder_id"] for r in db.conn.execute(
         "SELECT folder_id FROM library_folder_repos WHERE scope_kind='user' AND scope_id=? AND repo=?", (owner, repo),

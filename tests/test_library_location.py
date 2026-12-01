@@ -72,6 +72,13 @@ def test_local_mode_approval_is_listed_and_nothing_is_sent(db, session, remote, 
     with db.tx() as c:
         c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner) VALUES (?, ?, ?)", (p["id"], "shared", "user_1"))
     assert _get(path, AUTH, "drafts=true")[1]["docs"] == []
+    linked_doc = {"doc_id": "shared"}
+    remote.routes[MINE] = [(200, {"docs": [linked_doc]})]
+    assert _get(path, AUTH, "drafts=true")[1]["docs"] == [dict(linked_doc, plan_repo=repo)]
+    with db.tx() as c:
+        c.execute("UPDATE plan_shares SET owner='other' WHERE plan_id=?", (p["id"],))
+    assert _get(path, AUTH, "drafts=true")[1]["docs"] == [linked_doc]
+    remote.routes[MINE] = [(200, {"docs": []})]
     with db.tx() as c:
         c.execute("DELETE FROM plan_shares WHERE plan_id=?", (p["id"],))
         c.execute("UPDATE plans SET state='approved' WHERE id=?", (p["id"],))

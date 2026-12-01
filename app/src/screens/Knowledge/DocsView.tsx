@@ -587,7 +587,8 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
   const recent = (at: number | undefined) => !changed || (at !== undefined && at >= Date.now() / 1000 - Number(changed) * 86400);
   const docRepo = (d: AnalysisDoc) => placements.get(d.id)?.repo ?? d.draft?.repo ?? d.plan_repo;
   const drafts = new Map(docs.flatMap((d) => d.draft ? [[d.id, d.draft] as const] : []));
-  const inPlace = (d: AnalysisDoc) => (folder ? (placements.get(d.id)?.key ?? folderOf(records.get(d.id))) === folder : !inRepo || docRepo(d) === inRepo);
+  const inPlace = (d: AnalysisDoc) => (!folder || (placements.get(d.id)?.key ?? folderOf(records.get(d.id))) === folder)
+    && (!inRepo || docRepo(d) === inRepo);
   const matches = new Map(docs.map((d) => [d.id, docMatch(d, search.details?.get(d.id), q)]));
   const shown = docs.filter((d) => (!author || d.created_by === author) && (!stage || atStage(stage, d.id, queue, records.get(d.id))) && (!reviewer || !!records.get(d.id)?.design?.reviewers?.some((r) => r.sub === reviewer)) && recent(d.updated_at ?? d.created_at) && inPlace(d) && matches.get(d.id) !== null);
   // Decisions, imported passages and kept visuals show only for a search, over the whole Library.

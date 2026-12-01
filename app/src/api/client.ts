@@ -847,7 +847,7 @@ export interface LocalPlanDraft {
 export interface AnalysisDoc {
   id: string;
   draft?: LocalPlanDraft;
-  /* Origin of a personal plan filed by approval on this Mac. */
+  /* Origin of a plan filed or shared from this Mac. */
   plan_repo?: string;
   /* The plan is kept on this device and has no server copy to put in a folder. */
   local_only?: boolean;

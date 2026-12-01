@@ -309,7 +309,7 @@ export function LibraryList({ client, repo, groups, queue, records, scopes, fold
             {menu === "move" && !hasLocalOnly && (
               <div className={`${card} flex flex-col gap-1 px-s2 py-s1 text-sm`} role="group" aria-label="Move to folder">
                 {!folders.length && <span className="text-ink-2">There are no Library folders yet.</span>}
-                {folderTree(folders, rows, records, repos).map((tree) => (
+                {folderTree(folders, rows, records, repos, false).map((tree) => (
                   <div key={tree.key} className="flex flex-wrap items-center gap-1">
                     <span className="mr-1 text-xs text-ink-3">{tree.label}</span>
                     {tree.folders.map((folder) => (
