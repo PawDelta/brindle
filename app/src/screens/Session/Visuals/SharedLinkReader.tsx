@@ -19,6 +19,7 @@ import type { ShareLinkDesignClient } from "./client";
 import { linkSource } from "./docSource";
 import { ReaderBar } from "./DocBar";
 import { DesignDoc, MODES, useDoc, type Mode, type Teammate } from "./PlanReader";
+import { ReaderClientContext, type ReaderClient } from "./readerClient";
 
 /* How often a plan open here is read again, so losing access takes it off the screen. */
 const READ_EVERY_MS = 30_000;
@@ -41,7 +42,7 @@ function why(e: unknown): First {
 }
 
 export function SharedLinkReader({ client, link, onBack, backLabel, member }: {
-  client: ShareLinkDesignClient;
+  client: ShareLinkDesignClient & ReaderClient;
   link: PlanLink | null;
   onBack(): void;
   backLabel?: string;
@@ -115,7 +116,7 @@ function SignInFirst({ onSignedIn }: { onSignedIn(): void }) {
 }
 
 function LinkDoc({ client, token, id, lead, signedOut }: {
-  client: ShareLinkDesignClient;
+  client: ShareLinkDesignClient & ReaderClient;
   token: string;
   id: string;
   lead: ReactNode;
@@ -143,8 +144,10 @@ function LinkDoc({ client, token, id, lead, signedOut }: {
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="shared-link-reader">
       {doc && teammate ? (
-        <DesignDoc key={doc.id} source={source} teammate={teammate} plan={doc} mode="viewing" writes={writes}
-          chrome={{ lead, title: doc.title, modes: VIEWING, allowed: viewing, onMode: () => {} }} />
+        <ReaderClientContext.Provider value={client}>
+          <DesignDoc key={doc.id} source={source} teammate={teammate} plan={doc} mode="viewing" writes={writes}
+            chrome={{ lead, title: doc.title, modes: VIEWING, allowed: viewing, onMode: () => {} }} />
+        </ReaderClientContext.Provider>
       ) : (
         <>
           <ReaderBar lead={lead} title={SHARED_PLAN} />

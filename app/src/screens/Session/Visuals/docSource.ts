@@ -4,7 +4,8 @@
 
 import { DaemonError, type Plan, type PlanAnchor, type PlanChange, type SharedDesign } from "../../../api/client";
 import { libraryChanged } from "../../../store/libraryReader";
-import type { PlanDocClient, PlansClient, PlanSharingClient, ShareLinkDesignClient, SharedDesignClient } from "./client";
+import type { ShareLinkDesignClient, SharedDesignClient } from "./client";
+import type { PlanReaderClient } from "./readerClient";
 import type { SharePeopleTarget } from "./SharePanel";
 import type { HistoryClient } from "./DocHistory";
 import type { PlanDeliveryItem as Delivery } from "../../../api/client";
@@ -34,7 +35,7 @@ export interface DocSource<P extends Plan = Plan> {
   lost?(e: unknown): boolean;
 }
 
-export function planSource(client: PlansClient & PlanDocClient & Partial<PlanSharingClient>, id: string): DocSource {
+export function planSource(client: PlanReaderClient, id: string): DocSource {
   return {
     id,
     people: client.libraryPeople && client.planAccess && client.invitePlanPerson && client.setPlanPersonAccess && client.setPlanPersonSignOff
