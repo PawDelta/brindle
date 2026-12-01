@@ -2513,11 +2513,19 @@ def account_org_link(db: DB, params: dict, body: Body) -> Any:
     if not auth.ORG_ID_RE.match(org):
         raise ServiceError("invalid", "org isn't an org id")
     account = _pro_account()
+    from brindle.pro import team_seat
+
+    stale = ServiceError("conflict", "The sign-in changed while brindle read your orgs: "
+                                     "open the link again.", 409)
     seen, orgs = account.read_orgs(None)
+    if not team_seat.still(account.store, seen):
+        raise stale       # the list is an earlier sign-in's (or org's): nothing from it is answered
     mine = next((o for o in orgs if o["id"] == org), None)
     if mine is None:
         return OrgLinkDTO(member=False).to_json()
     seat = account.settle_team_seat(account._client(None), "link", target=org, read=(seen, orgs))
+    if seat.stale:
+        raise stale
     return OrgLinkDTO(member=True, current=mine["current"] or seat.switched is not None,
                       switched=seat.switched is not None, offer=list(seat.offer)).to_json()
 

@@ -139,6 +139,49 @@ def test_joined_team_seat_a_sign_in_replaced_after_the_org_list_is_left_alone(se
     assert "user_2" not in team_seat._read(private_dir() / team_seat.FILE)
 
 
+@pytest.mark.parametrize("route", ["refresh", "link"])
+def test_joined_team_seat_daemon_drops_an_org_list_read_for_a_replaced_sign_in(seat, route):
+    """A's org list comes back after B signed in: neither daemon reply answers from it."""
+    from brindle.daemon import routes_actions
+    from brindle.service.errors import ServiceError
+
+    app_account()
+    seat.orgs.append(org(TEAM))
+    listed = seat.routes["GET /orgs"]
+
+    def then_b_signs_in(form, headers):
+        answer = listed(form, headers)          # A's list, with A's team
+        seat.routes["GET /orgs"] = listed
+        login(seat, claims(plan="free", sub="user_2"), signin="b")
+        seat.orgs.remove(org(TEAM))             # B isn't in it
+        return answer
+
+    seat.routes["GET /orgs"] = then_b_signs_in
+    if route == "refresh":
+        got = app_account()
+        assert got["subject"] == "user_2"
+        assert TEAM not in [o["id"] for o in got["orgs"]] and got["team_offer"] == []
+    else:
+        with pytest.raises(ServiceError):
+            routes_actions.account_org_link(None, {}, {"org": TEAM})
+    assert working_org(seat) is None
+
+
+def test_joined_team_seat_a_personal_plan_paid_while_deciding_stays(seat, monkeypatch):
+    """A refresh saves a paid personal entitlement after the decision, before the switch."""
+    app_account()
+    seat.orgs.append(org(TEAM))
+
+    def paid_meanwhile():                              # the last check before the switch
+        cur = seat.store.load()
+        seat.store.save({**cur, "entitlement": sign(seat.key, claims(plan="pro"))})
+        return False
+
+    monkeypatch.setattr(team_seat, "sessions_running", paid_meanwhile)
+    app_account()
+    assert working_org(seat) is None
+
+
 def test_joined_team_seat_explicit_choice_made_while_deciding_wins(seat, monkeypatch):
     """`org use personal` lands after the refresh decided to switch, before it switched."""
     app_account()

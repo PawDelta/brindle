@@ -47,9 +47,12 @@ _LOCK = threading.Lock()     # threads of one process; the flock below covers ot
 class Outcome:
     """``switched``: the team's entitlement when brindle switched to it.
     ``offer``: the team org ids to offer switching to instead (none once the
-    person explicitly chose personal, or when they aren't on their personal org)."""
+    person explicitly chose personal, or when they aren't on their personal org).
+    ``stale``: the org list was read for a sign-in or org the store no longer
+    holds; the caller discards it (and anything else read with it)."""
     switched: license.Entitlement | None = None
     offer: tuple[str, ...] = ()
+    stale: bool = False
 
 
 @contextlib.contextmanager
@@ -176,6 +179,33 @@ def snapshot(store) -> dict:
     return store.load() or {}
 
 
+def holds(seen: dict, ent: license.Entitlement) -> bool:
+    """Whether ``seen`` (a :func:`snapshot`) is the sign-in and org ``ent`` was issued for.
+    No sign-in stored (an offline license): nothing to tell apart, and :func:`still`
+    then catches one that lands while reading."""
+    if not seen:
+        return True
+    try:
+        got = license.verify(seen.get("entitlement") or "", issuer=auth.base_url(seen.get("base_url")),
+                             grace=license.MAX_GRACE)
+    except Exception:  # noqa: BLE001 - fail closed
+        return False
+    return (got.sub, got.org_id) == (ent.sub, ent.org_id)
+
+
+def still(store, seen: dict) -> bool:
+    """Whether the store still holds the sign-in and org of ``seen`` (a :func:`snapshot`):
+    False means what was read for it belongs to an earlier state and must be discarded.
+    Unreadable: False."""
+    try:
+        cur = store.load() or {}
+        if not seen:
+            return not cur
+        return _same_signin(cur, seen, _sub_of(seen))
+    except Exception:  # noqa: BLE001 - fail closed
+        return False
+
+
 def settle(client: auth.Client, store, orgs: list[dict], *, seen: dict, trigger: str,
            sessions_running: Callable[[], bool] = sessions_running,
            target: str | None = None) -> Outcome:
@@ -186,10 +216,9 @@ def settle(client: auth.Client, store, orgs: list[dict], *, seen: dict, trigger:
     only for a team that is new since the last look) or ``link`` (``target``:
     the team a link named; nothing else is switched to)."""
     try:
+        if not still(store, seen):
+            return Outcome(stale=True)    # another sign-in or an org switch since the list was read
         sub = _sub_of(seen)
-        if not _same_signin(store.load() or {}, seen, sub):
-            return Outcome()      # another sign-in or an org switch since the list was read
-
         current = next((o for o in orgs if o.get("current")), None)
         teams = [o["id"] for o in orgs if not o.get("personal") and o.get("id")]
         new = _note_teams(sub, teams)
@@ -213,8 +242,11 @@ def settle(client: auth.Client, store, orgs: list[dict], *, seen: dict, trigger:
 
     def unchanged(cur: dict) -> bool:
         """Under the refresh lock, just before switching: still the sign-in and the org this
-        decided for, and no explicit personal choice since (``org use`` writes it first)."""
-        return _same_signin(cur, seen, sub) and not chose_personal(sub)
+        decided for, its personal entitlement as stored now still unpaid (a refresh may have
+        saved a newer one meanwhile), and no explicit personal choice since (``org use``
+        writes it first)."""
+        return _same_signin(cur, seen, sub) and not license.paid(cur.get("entitlement")) \
+            and not chose_personal(sub)
 
     try:
         if len(teams) != 1 or _paid_personal(seen, current) or sessions_running():

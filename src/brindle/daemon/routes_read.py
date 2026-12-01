@@ -1080,16 +1080,22 @@ def cloud_options(db: DB, request: Request) -> Any:
 
 @lru_cache(maxsize=1)
 def _account_details(ent: license.Entitlement, generation: int | None,
-                     period: int) -> tuple[AccountDTO, license.Entitlement]:
+                     period: int) -> tuple[AccountDTO, license.Entitlement, bool]:
     """Identity and orgs share a read, including offline misses. Entitlement,
     credential generation and a bounded period keep it scoped to this login.
     Repo-specific learning state is resolved separately on every request.
-    Also returns the entitlement the answer is for: the team's, when this read
-    found one brindle switched to (brindle.pro.team_seat)."""
-    from brindle.pro import auth
+    Also returns the entitlement the answer is for (the team's, when this read
+    found one brindle switched to: brindle.pro.team_seat), and whether the
+    read is stale: made for a sign-in or org other than ``ent``'s or the one
+    stored by the end, so nothing it read may be answered."""
+    from brindle.pro import auth, team_seat
     from brindle.pro.account import ProAccount
 
     account = ProAccount()
+    stale = (AccountDTO(signed_in=True, plan=ent.plan), ent, True)
+    seen = team_seat.snapshot(account.store)      # what everything below is read for
+    if not team_seat.holds(seen, ent):
+        return stale
     who = {}
     try:
         who = auth.me(account._client(None), account.store)
@@ -1097,21 +1103,25 @@ def _account_details(ent: license.Entitlement, generation: int | None,
         log.debug("brindle: daemon couldn't read the account's identity", exc_info=True)
     try:
         # For the app's org picker; the plan still shows when the org list can't be had.
-        seen, orgs = account.read_orgs(None)
+        orgs = account.orgs(None)
     except Exception:  # noqa: BLE001 - offline, or the backend refused
         log.debug("brindle: daemon couldn't list the account's orgs", exc_info=True)
-        seen, orgs = {}, []
+        orgs = []
+    if not team_seat.still(account.store, seen):
+        return stale
     offer: tuple[str, ...] = ()
     if orgs:
         # A team that appeared since the last look: switch to it when that's safe, else offer it.
         seat = account.settle_team_seat(account._client(None), "refresh", read=(seen, orgs))
+        if seat.stale:
+            return stale
         offer = seat.offer
         if seat.switched is not None:
             # The switch's own entitlement is the answer: the list read before it, now current there.
             ent = seat.switched
             orgs = [{**o, "current": o["id"] == ent.org_id} for o in orgs]
     return AccountDTO(signed_in=True, name=who.get("name"), email=who.get("email"), plan=ent.plan, orgs=orgs,
-                      team_offer=list(offer)), ent
+                      team_offer=list(offer)), ent, False
 
 
 license._clear_hooks.append(_account_details.cache_clear)
@@ -1123,8 +1133,18 @@ def account(db: DB, request: Request) -> Any:
         ent = license.current(refresh=False)
     except license.LicenseError:
         return AccountDTO(signed_in=False).to_json()
-    details, ent = _account_details(ent, license._disk_cache_generation(),
-                                    int(time.monotonic() // license.CACHE_SECONDS))
+    details, answered, stale = _account_details(ent, license._disk_cache_generation(),
+                                                 int(time.monotonic() // license.CACHE_SECONDS))
+    if stale:
+        # Another sign-in (or an org switch) landed while reading: read again for the one stored
+        # now, its entitlement included (clear_cache also empties _account_details).
+        license.clear_cache()
+        ent = license.current(refresh=False)
+        details, answered, stale = _account_details(ent, license._disk_cache_generation(),
+                                                     int(time.monotonic() // license.CACHE_SECONDS))
+        if stale:      # changing again: answer the plan alone, never another sign-in's orgs
+            _account_details.cache_clear()
+    ent = answered
     # Signed in, the DTO carries more: the org, status, features, seats, role,
     # expiry and grace; whether hosted learning is entitled, whether it is
     # effectively on for `repo` (its setting resolved as the engine does), and
