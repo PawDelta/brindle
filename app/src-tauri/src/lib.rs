@@ -316,7 +316,11 @@ fn run_app() {
     // One brindle at a time on Windows and Linux too: a second launch (a brindle:// link clicked
     // while the app runs) hands its link to this one and exits. First, as the plugin requires.
     #[cfg(any(target_os = "windows", target_os = "linux"))]
-    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| show_main_window(app)));
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+        if !deep_links::from_args(app, argv) {
+            show_main_window(app);
+        }
+    }));
     let builder = builder
         // brindle:// links from outside the app (deep_links).
         .plugin(tauri_plugin_deep_link::init())
@@ -347,7 +351,7 @@ fn run_app() {
         let (status, body) = app.state::<daemon::Engine>().get(&visual.daemon_route())?;
         Ok(visual_scheme::Upstream { status, body: body.into_bytes() })
     });
-    builder
+    let app = builder
         .invoke_handler(invoke_handler())
         .setup(move |app| {
             let _ = visuals_app.set(app.handle().clone());
@@ -368,22 +372,28 @@ fn run_app() {
             }
             tray.build(app)?;
             updates::check_in_background(app.handle(), &daemon::brindle_home());
-            deep_links::listen(app);
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
+            {
+                deep_links::register(app);
+                deep_links::from_args(app.handle(), std::env::args());
+            }
             Ok(())
         })
         .build(context)
-        .expect("error while building the brindle app")
-        .run(|app, event| {
-            // The app quits: each pane view's session goes with it (a crash
-            // takes them too: their clients die with their ptys).
-            if let tauri::RunEvent::Exit = event {
-                app.state::<pty_view::PtyViews>().close_all();
-                // A daemon the app runs as its own child (Allow in the Background
-                // switched off) stops with it, pausing its sessions.
-                #[cfg(target_os = "macos")]
-                daemon::stop_app_daemon();
-            }
-        });
+        .expect("error while building the brindle app");
+    #[cfg(target_os = "macos")]
+    let _deep_link_listener = deep_links::macos::listen(app.handle());
+    app.run(|app, event| {
+        // The app quits: each pane view's session goes with it (a crash
+        // takes them too: their clients die with their ptys).
+        if let tauri::RunEvent::Exit = event {
+            app.state::<pty_view::PtyViews>().close_all();
+            // A daemon the app runs as its own child (Allow in the Background
+            // switched off) stops with it, pausing its sessions.
+            #[cfg(target_os = "macos")]
+            daemon::stop_app_daemon();
+        }
+    });
 }
 
 #[cfg(test)]

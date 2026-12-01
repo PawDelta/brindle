@@ -6,12 +6,13 @@ import { button } from "./ui";
 
 export type OrgSwitchClient = Pick<DaemonClient, "account" | "switchOrg">;
 
-export function OrgSwitchPrompt({ client, surface, refresh, onSwitched, onOpenAccount, className = "" }: {
+export function OrgSwitchPrompt({ client, surface, refresh, onSwitched, onOpenAccount, target, className = "" }: {
   client: Partial<OrgSwitchClient>;
   surface: "inbox" | "plan";
   refresh?(): Promise<void>;
   onSwitched?(): void;
   onOpenAccount?(): void;
+  target?: { org: string; account: AccountInfo };
   className?: string;
 }) {
   const store = useContext(StoreContext);
@@ -19,6 +20,7 @@ export function OrgSwitchPrompt({ client, surface, refresh, onSwitched, onOpenAc
   const scope = useRef<{ busy: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
+  const targetOrg = target?.org;
 
   useLayoutEffect(() => {
     if (!client.account || !client.switchOrg) return;
@@ -27,20 +29,26 @@ export function OrgSwitchPrompt({ client, surface, refresh, onSwitched, onOpenAc
     setLoaded(null);
     setBusy(false);
     setFailed(false);
-    void client.account().then(account => {
-      if (scope.current === current) setLoaded({ client, account });
-    }, () => {});
+    if (!targetOrg) {
+      void client.account().then(account => {
+        if (scope.current === current) setLoaded({ client, account });
+      }, () => {});
+    }
     return () => { scope.current = null; };
-  }, [client]);
+  }, [client, targetOrg]);
 
-  const account = loaded?.client === client ? loaded.account : null;
+  const account = target?.account ?? (loaded?.client === client ? loaded.account : null);
   if (!account?.signed_in) return null;
   const orgs = account.orgs ?? [];
   const active = orgs.find(org => org.id === account.org_id || org.current);
   const teams = orgs.filter(org => !org.personal && (org.plan === "team" || org.plan === "enterprise"));
-  if (!teams.some(org => !org.current && org.id !== account.org_id)) return null;
+  if (!targetOrg && !teams.some(org => !org.current && org.id !== account.org_id)) return null;
   const team = teams.length === 1 ? teams[0] : undefined;
-  if (!team && !onOpenAccount) return null;
+  if (!targetOrg && !team && !onOpenAccount) return null;
+  const namedOrg = orgs.find(org => org.id === targetOrg);
+  if (targetOrg && !namedOrg && orgs.length > 0) {
+    return <p className="text-sm text-ink-2" role="status">This account isn't in {targetOrg}.</p>;
+  }
 
   const switchTo = async (org: string) => {
     const current = scope.current;
@@ -50,43 +58,51 @@ export function OrgSwitchPrompt({ client, surface, refresh, onSwitched, onOpenAc
     setFailed(false);
     try {
       await client.switchOrg(org);
+      // Refresh the shared account even if the person left this screen during the switch.
+      if (store && client.account) {
+        const began = accountTicket();
+        const reading = client.account().then(account => {
+          store.dispatch({ type: "account", account, began });
+          return account;
+        });
+        if (targetOrg) {
+          const account = await reading;
+          if (scope.current === current && account.org_id !== org) setFailed(true);
+        } else {
+          void reading.catch(() => {});
+        }
+      }
+      if (scope.current === current && !targetOrg) {
+        setLoaded(null);
+        onSwitched?.();
+      }
+      void refresh?.().catch(() => {});
     } catch {
       if (scope.current === current) setFailed(true);
-      return;
     } finally {
       if (scope.current === current) {
         current.busy = false;
         setBusy(false);
       }
     }
-    // The daemon's active org changed even if the person left this screen.
-    if (store && client.account) {
-      const began = accountTicket();
-      void client.account().then(account => {
-        store.dispatch({ type: "account", account, began });
-      }, () => {});
-    }
-    void refresh?.().catch(() => {});
-    if (scope.current === current) {
-      setLoaded(null);
-      onSwitched?.();
-    }
   };
 
   const name = team?.name || team?.id;
+  const switchOrg = targetOrg ?? team?.id;
+  const targetName = namedOrg?.name || targetOrg;
   return (
     <div className={`flex flex-wrap items-center justify-between gap-x-s2 gap-y-1 border-y border-line py-s1 text-sm text-ink-2 ${className}`} data-testid="org-switch-prompt">
       <p className="min-w-0 flex-1 basis-64">
-        {active?.personal && <>You're working under your <strong className="font-medium text-ink">personal</strong> org. </>}
-        {name
+        {!targetOrg && active?.personal && <>You're working under your <strong className="font-medium text-ink">personal</strong> org. </>}
+        {targetOrg ? <>Open this document under {targetName}.</> : name
           ? surface === "inbox"
             ? <>What {name} shares with you doesn't show here.</>
             : <>Plans shared with you by {name} open under {name}.</>
           : <>You can choose a team org in Account.</>}
       </p>
-      {team ? (
+      {switchOrg ? (
         <div className="flex flex-wrap items-center gap-s1">
-          <button type="button" className={button} disabled={busy} onClick={() => void switchTo(team.id)}>Switch org</button>
+          <button type="button" className={button} disabled={busy} onClick={() => void switchTo(switchOrg)}>{targetOrg ? `Switch to ${targetName}` : "Switch org"}</button>
           {busy && <span className="text-xs" role="status">Switching…</span>}
           {failed && <span className="text-xs text-sap" role="alert">Couldn't switch org.</span>}
         </div>
