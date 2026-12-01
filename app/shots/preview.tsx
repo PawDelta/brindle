@@ -363,7 +363,16 @@ if (scene === "pty") {
   const held = window as unknown as { clipboard: string };
   const probed = params.get("probe") === "1" ? probeSocket(installProbe()) : undefined;
   if (probed) Object.assign(window, { swipe, swipeDeltas });
-  views = { status: { kind: "ready", tmux: "e2e" }, open: wsPtyView(params.get("bridge") ?? "", params.get("bridgeToken") ?? "", probed), copy: (text) => void copied.push((held.clipboard = text)), paste: () => Promise.resolve(held.clipboard), recheck() {} };
+  views = {
+    status: { kind: "ready", tmux: "e2e" },
+    open: wsPtyView(params.get("bridge") ?? "", params.get("bridgeToken") ?? "", probed),
+    copy: async (text) => {
+      held.clipboard = text;
+      copied.push(text);
+    },
+    paste: () => Promise.resolve(held.clipboard),
+    recheck() {},
+  };
   // &shell=<session:window>: a shell on the same server, what the Terminal's POST /terminals/shell starts (e2e/terminal.e2e.ts).
   const shell = params.get("shell");
   if (shell) daemon.shellPanes.push({ server: params.get("server"), target: shell });

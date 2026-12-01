@@ -50,6 +50,7 @@ export interface ApiSchema {
   OrgControlViewDTO: OrgControlViewDTO;
   OrgGrantPolicyDTO: OrgGrantPolicyDTO;
   OrgIdentityDTO: OrgIdentityDTO;
+  OrgLinkDTO: OrgLinkDTO;
   OrgMemberDTO: OrgMemberDTO;
   OrgPermissionsDTO: OrgPermissionsDTO;
   OrgPolicyRequestDTO: OrgPolicyRequestDTO;
@@ -133,6 +134,7 @@ export interface AccountDTO {
   orgs?: AccountOrgDTO[];
   plan?: string | null;
   signed_in: boolean;
+  team_offer?: string[];
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
@@ -908,6 +910,20 @@ export interface OrgIdentityDTO {
   policy_role: string | null;
   role: string | null;
   sub: string;
+}
+/**
+ * A ``brindle://org/<id>`` link, answered (POST /v1/account/org-link): ``member``, whether
+ * the account is in that org; ``current``, whether it works under it now (after any switch);
+ * ``switched``, whether brindle switched to it; ``offer``, the team to offer switching to.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "OrgLinkDTO".
+ */
+export interface OrgLinkDTO {
+  current?: boolean;
+  member: boolean;
+  offer?: string[];
+  switched?: boolean;
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema

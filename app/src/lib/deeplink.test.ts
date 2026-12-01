@@ -48,6 +48,24 @@ it.each([
   expect(parseDeepLink(raw)).toBeNull();
 });
 
+it("an org link opens Settings › Account on that org, and the same link followed again acts again", () => {
+  const first = deepLinkRoute("brindle://org/org_team-1/", null);
+  const again = deepLinkRoute("brindle://org/org_team-1", null);
+  expect(first).toMatchObject({ screen: "account", org: "org_team-1" });
+  expect(again).toMatchObject({ screen: "account", org: "org_team-1" });
+  expect(again.screen === "account" && first.screen === "account" && again.ask !== first.ask).toBe(true);
+});
+
+it.each([
+  ["no id", "brindle://org/"],
+  ["a second segment", "brindle://org/acme/x"],
+  ["a query", "brindle://org/acme?switch=1"],
+  ["an escaped character", "brindle://org/ac%2Fme"],
+  ["a path that climbs", "brindle://org/../acme"],
+])("an org link with %s opens the calm page, never Account", (_why, raw) => {
+  expect(deepLinkRoute(raw, null)).toEqual({ screen: "plan-link", link: null, from: undefined });
+});
+
 /* The shell's queue, as api/tauri.ts reads it: links waiting, and a nudge for the next ones once
    it listens (`listening`: when that registration finishes; at once by default). */
 function shell(waiting: string[], listening: Promise<void> = Promise.resolve()) {

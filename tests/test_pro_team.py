@@ -548,6 +548,25 @@ def test_org_list_use_and_policy(team, monkeypatch):
     assert f"{ORG} (member)" in out
 
 
+@pytest.mark.parametrize("email_sent", [True, False])
+def test_org_invite_email(team, email_sent):
+    email = "invitee@example.com"
+    invite_code = "team-invite"
+    join_url = f"https://example.com/join/{invite_code}"
+    team.routes[f"POST /orgs/{ORG}/invites"] = lambda form, headers: (200, {
+        "invite_code": invite_code, "org_id": ORG, "email": email, "role": "member",
+        "email_sent": email_sent, "join_url": join_url,
+    })
+
+    code, out, err = run(team, "org", "invite", email, "--org", ORG)
+
+    assert code == 0, err
+    invited, delivery, cli = out.splitlines()
+    assert email in invited
+    assert (join_url in delivery) is (not email_sent)
+    assert invite_code in cli
+
+
 def test_org_policy_prints_every_role_override(team):
     login(team, team_claims())
     grants = {"allow": True, "kinds": ["bash", "write"], "overridable": ["env"], "max_minutes": 60, "max_uses": 5}
