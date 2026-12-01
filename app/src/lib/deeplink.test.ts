@@ -1,14 +1,18 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { StrictMode, createElement, type ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
+import App from "../App";
 import { DaemonError, type DaemonClient, type SharedDesign } from "../api/client";
 import { DaemonContext } from "../api/context";
+import { ONBOARDED_KEY } from "../api/providers";
 import type { Route } from "../routes";
 import type { ShareLinkDesignClient } from "../screens/Session/Visuals/client";
 import { LibraryDesign } from "../screens/Session/Visuals/LibraryDesign";
 import { SharedLinkReader } from "../screens/Session/Visuals/SharedLinkReader";
 import { createAppStore } from "../store/store";
 import { StoreContext } from "../store/useStore";
+import { FakeDaemon } from "../test/fakeDaemon";
+import { connectDaemon, renderApp } from "../test/harness";
 import { DeepLinkInbox, deepLinkRoute, parseDeepLink, useDeepLinks, type DeepLinkSource } from "./deeplink";
 
 afterEach(() => {
@@ -62,8 +66,18 @@ it.each([
   ["a query", "brindle://org/acme?switch=1"],
   ["an escaped character", "brindle://org/ac%2Fme"],
   ["a path that climbs", "brindle://org/../acme"],
-])("an org link with %s opens the calm page, never Account", (_why, raw) => {
+  ["an escaped document id", "brindle://doc/doc%2Fother"],
+  ["an escaped org id on a document link", "brindle://doc/doc_1?org=org%2Facme"],
+  ["two org parameters on a document link", "brindle://doc/doc_1?org=acme&org=other"],
+  ["a line break in a document id", "brindle://doc/doc_1\n"],
+])("a link with %s opens the invalid-link page", (_why, raw) => {
   expect(deepLinkRoute(raw, null)).toEqual({ screen: "plan-link", link: null, from: undefined });
+});
+
+it("a document link without an org opens the document directly", () => {
+  expect(deepLinkRoute("brindle://doc/doc_1", null)).toMatchObject({
+    screen: "doc-link", link: { doc: "doc_1", org: null },
+  });
 });
 
 /* The shell's queue, as api/tauri.ts reads it: links waiting, and a nudge for the next ones once
@@ -107,6 +121,47 @@ function withApp(children: ReactNode, client: Partial<DaemonClient> = {}) {
     createElement(DaemonContext.Provider, { value: client as DaemonClient }, children));
   return { store, tree };
 }
+
+it("signs in, offers the named org, and opens the Library reader after an explicit switch", async () => {
+  const doc = "doc_1";
+  const orgs = (current: string) => [
+    { id: "org_sam", name: "Sam", plan: "pro", role: "owner", personal: true, current: current === "org_sam" },
+    { id: "org_acme", name: "Acme", plan: "team", role: "member", personal: false, current: current === "org_acme" },
+    { id: "org_other", name: "Other", plan: "team", role: "member", personal: false, current: false },
+  ];
+  const personal = { signed_in: true, plan: "pro", org_id: "org_sam", orgs: orgs("org_sam") };
+  const team = { ...personal, plan: "team", org_id: "org_acme", orgs: orgs("org_acme") };
+  const daemon = new FakeDaemon({
+    account: { signed_in: false },
+    accountAfterLogin: personal,
+    orgs: { org_acme: { account: team, costEntitled: false } },
+  });
+  daemon.seedLive(doc, { lede: plan.lede }, { plan: { ...plan, id: doc }, me: "u_me", author: "u_author" });
+  daemon.deferLogin = true;
+  const { client, store, sync } = connectDaemon(daemon);
+  const { inbox, waiting } = shell([`brindle://doc/${doc}?org=org_acme`]);
+  const openUrl = vi.fn(async () => {});
+  localStorage.setItem(ONBOARDED_KEY, "1");
+  try {
+    renderApp(createElement(App, { client, store, refresh: sync.refresh, deepLinks: inbox, openUrl }));
+    await screen.findByTestId("signin-gate");
+    expect(waiting).toHaveLength(1);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Sign in with your browser" })));
+    expect(openUrl).toHaveBeenCalled();
+    await act(async () => daemon.completeLogin());
+
+    const prompt = await screen.findByTestId("org-switch-prompt");
+    expect(daemon.orgSwitches).toEqual([]);
+    expect(daemon.orgLinkAsks).toEqual([]);
+    expect(daemon.requests.some(({ path }) => path === `/library/designs/${doc}/plan`)).toBe(false);
+    fireEvent.click(within(prompt).getByRole("button"));
+    expect(await screen.findByText("Workers run here.")).toBeTruthy();
+    expect(screen.getByTestId("shared-design-reader")).toBeTruthy();
+    expect(daemon.orgSwitches).toEqual(["org_acme"]);
+  } finally {
+    localStorage.removeItem(ONBOARDED_KEY);
+  }
+});
 
 it("rejects an invalid link without side effects: the calm page, and nothing read, fetched or opened", async () => {
   const fetching = vi.spyOn(globalThis, "fetch");
