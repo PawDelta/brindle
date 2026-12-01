@@ -334,11 +334,6 @@ export function PtyTerminal({ at, open, copy, paste, attachments, openUrl, onVie
       minimumContrastRatio: contrasted.current,
       linkHandler: { activate: follow },
     });
-    // The app owns the default text, background and cursor colours. Keep OSC
-    // colour queries working so tmux and its panes can detect the app's theme.
-    for (const command of [10, 11, 12]) {
-      term.parser.registerOscHandler(command, (data) => data.split(";").some((value) => value !== "?"));
-    }
     const fit = new FitAddon();
     term.loadAddon(fit);
     // Unicode 11 widths, as Claude Code and tmux measure: emoji such as ✅ take 2 columns (xterm.js defaults to 6).

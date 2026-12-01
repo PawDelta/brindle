@@ -188,29 +188,3 @@ describe.each(Object.entries(ROWS))("%s", (_name, row) => {
     return ptyCell(await row.mount(), start, to);
   });
 });
-
-it("keeps the live session's app background when terminal output sets a default background", async () => {
-  const sheet = appThemeSheet();
-  try {
-    document.documentElement.dataset.theme = "light";
-    const { term, written, fromTmux } = await providerPane("codex");
-    await fromTmux(ATTACH);
-    await fromTmux("\x1b]11;#000000\x1b\\plain");
-    const expectPalette = async (theme: Theme) => {
-      await fromTmux(ASK);
-      expect(written.at(-1)).toBe(asGround(PTY[theme].ground));
-      const [drawn] = drawnColours(term, 0);
-      expect(drawn.ground).toBe(PTY[theme].ground);
-      expect(contrast(drawn.css, drawn.ground)).toBeGreaterThanOrEqual(4.5);
-    };
-    await expectPalette("light");
-
-    document.documentElement.dataset.theme = "dark";
-    await waitFor(() => expect(written.at(-1)).toBe(REPORT.dark));
-    // OSC 10 can set foreground and background in a single command.
-    await fromTmux("\x1b]10;#000000;#ffffff\x1b\\");
-    await expectPalette("dark");
-  } finally {
-    sheet.remove();
-  }
-});
