@@ -1,0 +1,156 @@
+"""After joining a team, brindle switches to it on its own only when that's safe
+(brindle.pro.team_seat): at sign-in, at ``org join``, when the app's org list
+refresh finds a new team, and from a ``brindle://org/<id>`` link."""
+import io
+import json
+
+import pytest
+from starlette.requests import Request
+
+from brindle.pro import account, auth, credentials, license, team_seat
+from pro_fixtures import BASE, backend, claims, pro_env, sign, signing_key  # noqa: F401 - fixtures
+from test_pro_team import login
+
+TEAM = "org_team1"
+OTHER = "org_team2"
+PERSONAL = "org_1"           # the personal org of pro_fixtures' entitlements
+
+
+def org(org_id, personal=False, plan="team"):
+    return {"org_id": org_id, "name": org_id, "personal": personal, "role": "member", "plan": plan}
+
+
+@pytest.fixture
+def seat(backend, monkeypatch):
+    """A signed-in account on its free personal org; ``seat.orgs`` is what GET /orgs lists."""
+    backend.plan = "free"
+    backend.store = credentials.default_store()
+    backend.orgs = [org(PERSONAL, personal=True, plan="free")]
+    backend.running = False
+
+    def guarded(fn):
+        def route(form, headers):
+            return fn(form, headers) if backend._bearer(headers) else (401, {"error": "invalid_token"})
+        return route
+
+    backend.routes["GET /orgs"] = guarded(lambda f, h: (200, {"orgs": list(backend.orgs)}))
+    for team in (TEAM, OTHER):
+        backend.routes[f"GET /entitlement?org_id={team}"] = guarded(
+            lambda f, h, team=team: (200, {"entitlement": sign(backend.key, claims(
+                org_id=team, plan="team", features=["team"], role="member"))}))
+    backend.routes[f"GET /entitlement?org_id={PERSONAL}"] = guarded(
+        lambda f, h: (200, {"entitlement": sign(backend.key, claims(plan=backend.plan))}))
+
+    def accept(form, headers):
+        backend.orgs.append(org(TEAM))
+        return 200, {"org_id": TEAM, "role": "member"}
+
+    backend.routes["POST /invites/accept"] = guarded(accept)
+    login(backend, claims(plan="free"))
+
+    def approved(client, store, **kw):     # a sign-in always lands on the personal org
+        login(backend, claims(plan=backend.plan))
+        return license.verify(store.load()["entitlement"], issuer=BASE)
+
+    monkeypatch.setattr(auth, "login", approved)
+    # The daemon's account read builds its own ProAccount: same backend, same fake sessions.
+    monkeypatch.setattr(account.ProAccount, "_client", lambda self, base: auth.Client(BASE, transport=backend))
+    monkeypatch.setattr(team_seat, "sessions_running", lambda: backend.running)
+    return backend
+
+
+def run(backend, *args):
+    out = io.StringIO()
+    code = account.ProAccount("/repo", store=backend.store, transport=backend, out=out,
+                              sessions_running=lambda: backend.running).run(list(args))
+    assert code == 0, out.getvalue()
+    return out.getvalue()
+
+
+def working_org(backend):
+    return backend.store.load().get("org_id")
+
+
+def app_account():
+    from brindle.daemon import routes_read
+
+    routes_read._account_details.cache_clear()
+    request = Request({"type": "http", "method": "GET", "path": "/v1/account", "query_string": b"",
+                       "headers": []})
+    return json.loads(routes_read.account(request).body)
+
+
+def sign_in(backend):
+    """`brindle account login` (its browser or device flow faked in ``seat``)."""
+    return run(backend, "login")
+
+
+def test_joined_team_seat_switches_at_sign_in(seat):
+    seat.orgs.append(org(TEAM))
+    sign_in(seat)
+    assert working_org(seat) == TEAM
+    assert license.current(refresh=False, store=seat.store).org_id == TEAM
+
+
+def test_joined_team_seat_switches_at_join(seat):
+    run(seat, "org", "join", "invite-code")
+    assert working_org(seat) == TEAM
+
+
+def test_joined_team_seat_switches_on_refresh_when_a_new_team_appears(seat):
+    first = app_account()                    # the first look only records the teams there are
+    assert first["org_id"] == PERSONAL and first["team_offer"] == []
+    seat.orgs.append(org(TEAM))              # joined on the web meanwhile
+    got = app_account()
+    assert working_org(seat) == TEAM
+    assert got["org_id"] == TEAM and [o["id"] for o in got["orgs"] if o["current"]] == [TEAM]
+
+
+def test_joined_team_seat_refresh_offers_a_team_it_already_knew(seat):
+    seat.orgs.append(org(TEAM))
+    assert app_account()["team_offer"] == [TEAM]     # a team they've long had: offered, not switched
+    assert working_org(seat) is None
+
+
+def _chose_personal(backend):
+    backend.orgs.append(org(TEAM))
+    run(backend, "org", "use", TEAM)
+    run(backend, "org", "use", "personal")
+    backend.orgs.remove(org(TEAM))
+
+
+@pytest.mark.parametrize("unsafe", [
+    _chose_personal,
+    lambda b: b.orgs.append(org(OTHER)),                                       # a second team
+    lambda b: setattr(b, "running", True),                                     # a session is running
+    lambda b: (setattr(b, "plan", "pro"), login(b, claims(plan="pro"))),       # paid personal plan
+], ids=["explicit-personal", "two-teams", "sessions-running", "paid-personal"])
+def test_joined_team_seat_stays_put_when_unsafe(seat, unsafe):
+    unsafe(seat)
+    out = run(seat, "org", "join", "invite-code")
+    assert working_org(seat) is None
+    assert f"org use {TEAM}" in out           # the step to switch, printed instead
+
+
+def test_joined_team_seat_explicit_personal_choice_persists(seat):
+    seat.orgs.append(org(TEAM))
+    sign_in(seat)
+    assert working_org(seat) == TEAM
+    run(seat, "org", "use", PERSONAL)         # the app's picker names the personal org by its id
+    sign_in(seat)                             # signing in again lands on personal ...
+    assert working_org(seat) is None          # ... and stays there
+    assert app_account()["team_offer"] == []
+    run(seat, "org", "use", TEAM)             # picking the team again lets it switch once more
+    sign_in(seat)
+    assert working_org(seat) == TEAM
+
+
+@pytest.mark.parametrize("member", [True, False])
+def test_joined_team_seat_org_link(seat, member):
+    from brindle.daemon import routes_actions
+
+    if member:
+        seat.orgs.append(org(TEAM))
+    got = routes_actions.account_org_link(None, {}, {"org": TEAM})
+    assert got == {"member": member, "current": member, "switched": member, "offer": []}
+    assert working_org(seat) == (TEAM if member else None)

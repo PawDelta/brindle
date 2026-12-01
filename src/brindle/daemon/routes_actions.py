@@ -2502,6 +2502,26 @@ def account_switch_org(db: DB, params: dict, body: Body) -> Any:
     return {"messages": _said(account)}
 
 
+def account_org_link(db: DB, params: dict, body: Body) -> Any:
+    """A ``brindle://org/<id>`` link (the website's "Switch to <Team> in brindle"):
+    switch to that team when it's safe (brindle.pro.team_seat), else say what to
+    offer. An org the account isn't in changes nothing."""
+    from brindle.pro import auth
+    from brindle.service.dto import OrgLinkDTO
+
+    org = _get(body, "org", required=True)
+    if not auth.ORG_ID_RE.match(org):
+        raise ServiceError("invalid", "org isn't an org id")
+    account = _pro_account()
+    orgs = account.orgs(None)
+    mine = next((o for o in orgs if o["id"] == org), None)
+    if mine is None:
+        return OrgLinkDTO(member=False).to_json()
+    seat = account.settle_team_seat(account._client(None), "link", target=org, orgs=orgs)
+    return OrgLinkDTO(member=True, current=mine["current"] or seat.switched is not None,
+                      switched=seat.switched is not None, offer=list(seat.offer)).to_json()
+
+
 # -- library: brindle Pro, proxied (the reads are in routes_read) ----
 # Answers pass through as the server gave them, held in memory only; a file
 # reaches disk only on an export to a folder the person picked.
@@ -3834,6 +3854,7 @@ ROUTES = [
     _post("/account/login", account_login),
     _post("/account/logout", account_logout),
     _post("/account/switch-org", account_switch_org),
+    _post("/account/org-link", account_org_link),
     # GET on these paths reads (routes_read).
     # Before /analysis-docs/{id}.
     Route("/v1/analysis-docs/destination", _endpoint(put_doc_destination), methods=["PUT"]),

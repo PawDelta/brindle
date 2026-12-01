@@ -25,6 +25,7 @@ import type {
   OrgApprovalPolicyDTO,
   OrgAssignmentDTO,
   OrgAssignmentRequestDTO,
+  OrgLinkDTO,
   OrgPermissionsDTO,
   OrgPolicyRequestDTO,
   PermissionLimitsDTO,
@@ -3118,6 +3119,11 @@ export class DaemonClient {
 
   switchOrg(org: string) {
     return this.post<AccountSaid>("/account/switch-org", { org });
+  }
+
+  /* A brindle://org/<id> link: the engine switches to that team when it's safe, else says to offer it. */
+  orgLink(org: string) {
+    return this.post<OrgLinkDTO>("/account/org-link", { org });
   }
 
   profiles(repo?: string) {

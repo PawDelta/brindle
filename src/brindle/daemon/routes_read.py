@@ -1098,7 +1098,18 @@ def _account_details(ent: license.Entitlement, generation: int | None, period: i
     except Exception:  # noqa: BLE001 - offline, or the backend refused
         log.debug("brindle: daemon couldn't list the account's orgs", exc_info=True)
         orgs = []
-    return AccountDTO(signed_in=True, name=who.get("name"), email=who.get("email"), plan=ent.plan, orgs=orgs)
+    offer: tuple[str, ...] = ()
+    if orgs:
+        # A team that appeared since the last look: switch to it when that's safe, else offer it.
+        seat = account.settle_team_seat(account._client(None), "refresh", orgs=orgs)
+        offer = seat.offer
+        if seat.switched is not None:
+            try:
+                orgs = account.orgs(None)
+            except Exception:  # noqa: BLE001 - the next read lists them
+                orgs = []
+    return AccountDTO(signed_in=True, name=who.get("name"), email=who.get("email"), plan=ent.plan, orgs=orgs,
+                      team_offer=list(offer))
 
 
 license._clear_hooks.append(_account_details.cache_clear)
@@ -1111,6 +1122,11 @@ def account(db: DB, request: Request) -> Any:
     except license.LicenseError:
         return AccountDTO(signed_in=False).to_json()
     details = _account_details(ent, license._disk_cache_generation(), int(time.monotonic() // license.CACHE_SECONDS))
+    if any(o.current and o.id != ent.org_id for o in details.orgs):
+        # brindle switched to a team it found in that read: answer for the org it works under now.
+        ent = license.current(refresh=False)
+        details = _account_details(ent, license._disk_cache_generation(),
+                                   int(time.monotonic() // license.CACHE_SECONDS))
     # Signed in, the DTO carries more: the org, status, features, seats, role,
     # expiry and grace; whether hosted learning is entitled, whether it is
     # effectively on for `repo` (its setting resolved as the engine does), and

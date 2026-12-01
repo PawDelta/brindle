@@ -41,6 +41,54 @@ function setup() {
 
 const posts = (daemon: FakeDaemon, path: string) => daemon.requests.filter((r) => r.method === "POST" && r.path === path);
 
+/* Signed in on the personal org, in one team (Acme); `link`: a brindle://org link's answer. */
+function joinedTeam({ teamOffer = [] as string[], link }: { teamOffer?: string[]; link?: { member: boolean; current?: boolean; switched?: boolean; offer?: string[] } } = {}) {
+  const orgs = (current: string) => [
+    { id: "org_sam", name: "Sam", role: "owner", plan: "free", personal: true, current: current === "org_sam" },
+    { id: "org_acme", name: "Acme", role: "member", plan: "team", personal: false, current: current === "org_acme" },
+  ];
+  const personal = { signed_in: true, name: "sam@example.com", plan: "free", org_id: "org_sam", status: "active", features: [], seats: 1, role: "owner", orgs: orgs("org_sam"), team_offer: teamOffer };
+  const team = { ...personal, plan: "team", org_id: "org_acme", features: ["team"], role: "member", orgs: orgs("org_acme"), team_offer: [] };
+  const daemon = new FakeDaemon({
+    repos: [{ repo_root: REPO, name: "proj" }],
+    account: personal,
+    orgs: { org_acme: { account: team, costEntitled: false }, org_sam: { account: { ...personal, team_offer: [] }, costEntitled: false } },
+    orgLinks: link ? { org_acme: { current: false, switched: false, offer: [], ...link } } : {},
+  });
+  const { client, store, sync } = connectDaemon(daemon);
+  render(inTestContext(<AccountPanel client={client} openUrl={vi.fn()} orgLink={link ? { org: "org_acme", ask: 1 } : undefined} />, { client, store }, { sessions: true }));
+  return { daemon, stop: () => sync.stop() };
+}
+
+describe("joined a team", () => {
+  it.each([
+    ["switched", { member: true, current: true, switched: true }, "org_acme"],
+    ["offered", { member: true, offer: ["org_acme"] }, "org_sam"],
+    ["not-member", { member: false }, "org_sam"],
+  ])("a brindle://org link the engine answers %s", async (state, link, working) => {
+    const { daemon, stop } = joinedTeam({ link });
+    await waitFor(() => expect(screen.getByTestId("org-link").getAttribute("data-state")).toBe(state));
+    expect(daemon.orgLinkAsks).toEqual(["org_acme"]);
+    await waitFor(() => expect((screen.getByTestId("org-picker") as HTMLSelectElement).value).toBe(working));
+    // Only an offer shows the switch; switching from it goes through the engine's switch-org.
+    expect(screen.queryByTestId("team-offer") !== null).toBe(state === "offered");
+    if (state === "offered") {
+      fireEvent.click(screen.getByTestId("team-offer-switch"));
+      await waitFor(() => expect(daemon.orgSwitches).toEqual(["org_acme"]));
+    }
+    stop();
+  });
+
+  it("the engine's offer lets the person stay on personal, which picks the personal org explicitly", async () => {
+    const { daemon, stop } = joinedTeam({ teamOffer: ["org_acme"] });
+    fireEvent.click(await screen.findByTestId("team-offer-stay"));
+    await waitFor(() => expect(daemon.orgSwitches).toEqual(["org_sam"]));
+    await waitFor(() => expect(screen.queryByTestId("team-offer")).toBeNull());
+    expect(daemon.orgLinkAsks).toEqual([]);
+    stop();
+  });
+});
+
 describe("account screen", () => {
   it("renders Antigravity model quotas with the same meters as Claude windows", () => {
     const now = Date.now() / 1000;

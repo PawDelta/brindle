@@ -216,6 +216,7 @@ function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickF
           section={route.screen === "settings" ? route.section : undefined}
           ask={route.screen === "project-settings" ? undefined : route.ask}
           rule={route.screen === "settings" ? route.rule : undefined}
+          org={route.screen === "account" ? route.org : undefined}
           repo={route.screen === "project-settings" || route.screen === "settings" ? route.repo : undefined}
           current={readLastSession()?.repo}
         />

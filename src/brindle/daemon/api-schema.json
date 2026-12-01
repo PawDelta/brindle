@@ -90,6 +90,14 @@
         "signed_in": {
           "title": "Signed In",
           "type": "boolean"
+        },
+        "team_offer": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Team Offer",
+          "type": "array"
         }
       },
       "required": [
@@ -4801,6 +4809,38 @@
         "policy_role"
       ],
       "title": "OrgIdentityDTO",
+      "type": "object"
+    },
+    "OrgLinkDTO": {
+      "description": "A ``brindle://org/<id>`` link, answered (POST /v1/account/org-link): ``member``, whether\nthe account is in that org; ``current``, whether it works under it now (after any switch);\n``switched``, whether brindle switched to it; ``offer``, the team to offer switching to.",
+      "properties": {
+        "current": {
+          "default": false,
+          "title": "Current",
+          "type": "boolean"
+        },
+        "member": {
+          "title": "Member",
+          "type": "boolean"
+        },
+        "offer": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Offer",
+          "type": "array"
+        },
+        "switched": {
+          "default": false,
+          "title": "Switched",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "member"
+      ],
+      "title": "OrgLinkDTO",
       "type": "object"
     },
     "OrgMemberDTO": {
@@ -16130,6 +16170,10 @@
     {
       "method": "POST",
       "path": "/v1/account/logout"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/account/org-link"
     },
     {
       "method": "POST",
