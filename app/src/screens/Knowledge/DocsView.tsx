@@ -284,7 +284,7 @@ export function Reader({ client, repo, id, targets, titles, pickFolder, onBack, 
   }) : [];
 
   return (
-    <div ref={zoom.root} className="contents">
+    <div {...zoom.rootProps} className="outline-none">
     <section className="flex flex-col gap-s2" aria-label="Plan" data-testid="reader">
       <div className="flex flex-wrap items-center justify-between gap-s1">
         <button type="button" className={quiet} onClick={onBack}>

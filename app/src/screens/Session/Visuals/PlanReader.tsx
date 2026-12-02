@@ -1673,7 +1673,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
           <div className={planBodyClass(railWidth.folded)}>
           <div ref={doc} className={planScrollPane(railWidth.folded)} data-testid="plan-doc" data-mode={historical ? "viewing" : mode}
             onMouseUp={historical ? undefined : pick} onKeyUp={historical ? undefined : pick} onClick={historical ? undefined : followAnchor}>
-            {historical ? <DocHistoryComparison key={historical.comparison.revision.rev} comparison={historical.comparison} onClose={historical.close} /> : (
+            {historical ? <div data-zoom={docZoom.zoom} style={docZoom.bodyStyle}><DocHistoryComparison key={historical.comparison.revision.rev} comparison={historical.comparison} onClose={historical.close} /></div> : (
               // The page ends one bar's height above the bar, so its end reads as the end.
               // The text column and its margin of notes, which narrows with the text in a narrow window.
               // Paragraphs stop at 78ch (lines of up to 98 characters) beside the comments, 86ch (109)
@@ -1774,7 +1774,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     );
   }
   const earlierRefusals = <EarlierRefusals rev={plan.rev} signOffVersion={reviewVersion ?? plan.rev} />;
-  if (designDoc) return <Mentions.Provider value={mentionScope}><ShowPlanChanges.Provider value={() => setHistoryOpen(true)}><div ref={docZoom.root} className="contents">{earlierRefusals}{planningDoc()}</div></ShowPlanChanges.Provider></Mentions.Provider>;
+  if (designDoc) return <Mentions.Provider value={mentionScope}><ShowPlanChanges.Provider value={() => setHistoryOpen(true)}><div {...docZoom.rootProps} className="flex min-h-0 min-w-0 flex-1 flex-col outline-none">{earlierRefusals}{planningDoc()}</div></ShowPlanChanges.Provider></Mentions.Provider>;
 
   const visibleSections = new Set(plan.sections.map(s => s.id));
   if (textPlan.lede) visibleSections.add(LEDE);
@@ -1793,7 +1793,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   return (
     <Mentions.Provider value={mentionScope}>
     <ShowPlanChanges.Provider value={() => { collapse(false); setTab("history"); }}>
-      <div ref={docZoom.root} className="contents">
+      <div {...docZoom.rootProps} className="flex min-h-0 min-w-0 flex-1 flex-col outline-none">
       {earlierRefusals}
       {chrome && (
         <ReaderBar lead={chrome.lead} title={chrome.title} badges={chrome.badges} zoom={docZoom.controls} actions={toolbarActions} queue={<QueueCount items={plan.outbox} />}
@@ -1809,7 +1809,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       {typing && !historical && <FormatBar hint={raw ? "The buttons write the Markdown for you: Bold wraps the selection in **." : undefined} />}
       <div ref={railWidth.setHost} className={`flex min-h-0 flex-1 ${railWidth.folded ? "flex-col" : ""}`}>
         <div ref={doc} className="relative min-h-0 min-w-0 flex-1 overflow-auto" data-testid="plan-doc" data-mode={historical ? "viewing" : mode} onMouseUp={historical ? undefined : pick} onKeyUp={historical ? undefined : pick} onClick={historical ? undefined : followAnchor}>
-          {historical ? <DocHistoryComparison key={historical.comparison.revision.rev} comparison={historical.comparison} onClose={historical.close} /> : <article className="flex flex-col gap-5 pb-10 pl-14 pr-12 pt-7 font-serif text-[15px] leading-[1.65] text-ink-2" data-zoom={docZoom.zoom} style={docZoom.bodyStyle}>
+          {historical ? <div data-zoom={docZoom.zoom} style={docZoom.bodyStyle}><DocHistoryComparison key={historical.comparison.revision.rev} comparison={historical.comparison} onClose={historical.close} /></div> : <article className="flex flex-col gap-5 pb-10 pl-14 pr-12 pt-7 font-serif text-[15px] leading-[1.65] text-ink-2" data-zoom={docZoom.zoom} style={docZoom.bodyStyle}>
             <div className="grid gap-3 font-sans">
               <h1 className="m-0 min-w-0 [overflow-wrap:anywhere] font-serif text-[28px] font-semibold leading-[1.2] tracking-[-0.01em] text-ink">
                 {plan.title} {!reviewed && <DocReference reference={plan.reference} className="ml-1 font-sans" />}

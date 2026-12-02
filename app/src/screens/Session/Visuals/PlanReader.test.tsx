@@ -176,6 +176,11 @@ it.each(["author", "shared"])("opens %s history through the reader and shows the
   expect(shown.querySelector("ins")?.textContent).toBe("Revised");
   expect(within(pane).queryByText("Latest passage.")).toBeNull();
   expect(within(pane).queryByRole("button", { name: "Edit Summary" })).toBeNull();
+  // Zoom scales the comparison too, not just the live text.
+  fireEvent.keyDown(pane, { key: "=", metaKey: true });
+  expect(shown.parentElement!.dataset.zoom).toBe("1.25");
+  fireEvent.keyDown(pane, { key: "0", metaKey: true });
+  expect(shown.parentElement!.dataset.zoom).toBe("1");
   await act(async () => fireEvent.click(verdictButton()));
   expect(verdicts).toEqual([]);
   expect(verdictButton().disabled).toBe(true);
@@ -1255,6 +1260,11 @@ it("zooms the plan's body with the keys and the control, and remembers the level
   const view = open();
   expect(await zoom()).toBe(1);
   fireEvent.keyDown(await screen.findByTestId("plan-doc"), { key: "=", metaKey: true });
+  expect(await zoom()).toBe(1.25);
+  // A shortcut from outside the reader is the page's own, not the reader's.
+  const outside = new KeyboardEvent("keydown", { key: "=", metaKey: true, bubbles: true, cancelable: true });
+  document.body.dispatchEvent(outside);
+  expect(outside.defaultPrevented).toBe(false);
   expect(await zoom()).toBe(1.25);
   expect(screen.getByTestId("visual-zoom-reset").textContent).toContain("125");
   fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
