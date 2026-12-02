@@ -9,6 +9,7 @@
    has exited. */
 
 import { EphemeralStore, LoroDoc, decodeImportBlobMeta } from "loro-crdt";
+import { needsCountConsent, type ActivePingStatus } from "../api/activePing";
 import { DaemonClient, fromBase64, toBase64, type GithubConnection, type LiveDocState, type Plan, type RoutingGoalDTO, type RoutingWeights } from "../api/client";
 import { liveReviewGate } from "../api/liveReview";
 import type { BusEvent, StreamMessage, WebSocketLike } from "../api/events";
@@ -51,6 +52,7 @@ export const BASE_URL = "http://127.0.0.1:47321";
 export const TOKEN = "test-token";
 
 export interface DaemonData {
+  activePing?: ActivePingStatus;
   meta: Meta;
   repos: Repo[];
   sessions: SessionDTO[];
@@ -2881,6 +2883,33 @@ export class FakeDaemon {
     const auth = new Headers(init?.headers).get("authorization") ?? "";
     if (auth !== `Bearer ${this.token}`) {
       return error("unauthorized", "missing or wrong token (see ~/.brindle/daemon.json)", 401);
+    }
+    const activePing = this.data.activePing;
+    if (activePing && path === "/active-ping") {
+      if (method === "POST") {
+        const update = body as Record<string, unknown>;
+        if (activePing.consent_required === undefined && Object.keys(update).some((key) =>
+          key !== "enabled" && key !== "notice_seen" && key !== "policy_version")) {
+          return error("invalid", "Unsupported privacy setting", 400);
+        }
+        if (typeof update.enabled === "boolean") {
+          if (activePing.active_ping !== undefined) activePing.active_ping = update.enabled;
+          if (activePing.consent_required) activePing.consent = update.enabled ? "granted" : null;
+          activePing.enabled = update.enabled && !activePing.off_reason;
+        }
+        if (activePing.consent_required !== undefined && typeof update.usage_stats === "boolean") {
+          activePing.usage_stats_setting = update.usage_stats;
+        }
+        if (update.notice_seen === true) {
+          if (update.policy_version !== activePing.policy_version) return error("conflict", "Policy changed", 409);
+          activePing.notice_seen = true;
+        }
+        if (activePing.consent_required !== undefined) {
+          activePing.usage_stats = activePing.enabled && !needsCountConsent(activePing)
+            && (activePing.usage_stats_setting ?? !activePing.consent_required);
+        }
+      }
+      return json(activePing);
     }
     const liveReview = this.liveReviewRoute(method, path, (body ?? {}) as Record<string, unknown>);
     if (liveReview) return liveReview;

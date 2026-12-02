@@ -5,11 +5,37 @@ import type { ActivePingStatusDTO } from "./schema";
 // A daemon found on PATH can predate the saved settings and blocker fields.
 type OptionalStatusFields = "active_ping" | "environment_opt_out" | "usage_stats_setting" | "forget_pending";
 export type ActivePingStatus = Omit<ActivePingStatusDTO, OptionalStatusFields> &
-  Partial<Pick<ActivePingStatusDTO, OptionalStatusFields>>;
+  Partial<Pick<ActivePingStatusDTO, Exclude<OptionalStatusFields, "usage_stats_setting">>> & {
+    consent_required?: boolean;
+    consent?: "granted" | null;
+    usage_stats_setting?: boolean | null;
+    forget_blocked?: "login_profile_unread" | null;
+  };
 
 /* notice_seen goes with the policy_version of the notice actually shown: the
    daemon refuses (409) one that isn't its current policy. */
-type ActivePingUpdate = { notice_seen: true; policy_version: string } | { active_ping: boolean } | { usage_stats: boolean };
+type ActivePingSettings = { enabled: boolean } | { usage_stats: boolean };
+type ActivePingUpdate = { notice_seen: true; policy_version: string } | ActivePingSettings;
+
+export function needsCountConsent(status: ActivePingStatus): boolean {
+  return status.consent_required === true && status.consent !== "granted";
+}
+
+type SettingsListener = (status: ActivePingStatus) => void;
+const settingsListeners = new WeakMap<DaemonClient, Set<SettingsListener>>();
+
+export function subscribeToActivePingSettings(client: DaemonClient, listener: SettingsListener): () => void {
+  const listeners = settingsListeners.get(client) ?? new Set<SettingsListener>();
+  settingsListeners.set(client, listeners);
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
+export async function saveActivePingSettings(client: DaemonClient, update: ActivePingSettings): Promise<ActivePingStatus> {
+  const status = await client.activePing().update(update);
+  settingsListeners.get(client)?.forEach((listener) => listener(status));
+  return status;
+}
 export type FunnelStep = "opened" | "sign_in_shown" | "signed_in" | "first_session";
 type ActivePingBody = ActivePingUpdate | { surface: "app"; version: string } | { step: FunnelStep };
 

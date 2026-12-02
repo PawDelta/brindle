@@ -9,8 +9,11 @@ export const activePingStatus: ActivePingStatus = {
   active_ping: true,
   off_reason: null,
   forget_pending: false,
-  usage_stats: false,
-  usage_stats_setting: false,
+  consent_required: false,
+  consent: null,
+  forget_blocked: null,
+  usage_stats: true,
+  usage_stats_setting: null,
   environment_opt_out: false,
   policy_url: "https://pawdelta.com/brindle/privacy/",
   policy_version: "2026-12-07", // The engine's POLICY_VERSION.

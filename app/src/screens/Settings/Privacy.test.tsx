@@ -1,6 +1,7 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
 import { DaemonClient } from "../../api/client";
+import { FakeDaemon } from "../../test/fakeDaemon";
 import { activePingStatus } from "../../test/fixtures";
 import { Privacy } from "./Privacy";
 
@@ -12,7 +13,7 @@ it.each(["ci", "login_shell_unread", "repo_airgap"])("shows blocked sending whil
     baseUrl: "http://daemon.test",
     token: "test",
     fetch: async (_input, init) => {
-      if (init?.method === "POST") savedSetting = JSON.parse(String(init.body)).active_ping;
+      if (init?.method === "POST") savedSetting = JSON.parse(String(init.body)).enabled;
       return Response.json({
         ...activePingStatus,
         enabled: false,
@@ -33,30 +34,48 @@ it.each(["ci", "login_shell_unread", "repo_airgap"])("shows blocked sending whil
   expect(screen.getByRole("status").dataset.state).toBe("off");
 });
 
-it("can explicitly disable reporting when an older daemon only returns effective state", async () => {
-  let savedSetting = true;
-  const client = new DaemonClient({
-    baseUrl: "http://daemon.test",
-    token: "test",
-    fetch: async (input, init) => {
-      if (new URL(String(input)).pathname !== "/v1/active-ping") return new Response(null, { status: 404 });
-      if (init?.method === "POST") savedSetting = JSON.parse(String(init.body)).active_ping;
-      return Response.json({
-        enabled: false,
-        environment_opt_out: true,
-        notice_seen: true,
-        policy_url: activePingStatus.policy_url,
-        policy_version: activePingStatus.policy_version,
-        usage_stats: false,
-      });
-    },
-  });
-  render(<Privacy client={client} />);
+it("can change reporting when an old engine accepts only the enabled setting", async () => {
+  const status = {
+    enabled: true, environment_opt_out: false, notice_seen: true, usage_stats: false,
+    policy_url: activePingStatus.policy_url, policy_version: activePingStatus.policy_version,
+  };
+  const fake = new FakeDaemon({ activePing: status });
+  render(<Privacy client={fake.client()} />);
   const disable = await screen.findByRole("button", { name: "Turn off active-install count" });
   expect(screen.queryByRole("switch", { name: "Active-install count" })).toBeNull();
   fireEvent.click(disable);
-  await waitFor(() => expect(disable).toHaveProperty("disabled", false));
-  expect(savedSetting).toBe(false);
+  const enable = await screen.findByRole("button", { name: "Turn on active-install count" });
+  expect(status.enabled).toBe(false);
+  fireEvent.click(enable);
+  await screen.findByRole("button", { name: "Turn off active-install count" });
+  expect(status.enabled).toBe(true);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("explains how to finish a forget_blocked request in a terminal", async () => {
+  const fake = new FakeDaemon({
+    activePing: { ...activePingStatus, forget_pending: true, forget_blocked: "login_profile_unread" },
+  });
+  render(<Privacy client={fake.client()} />);
+  await screen.findByRole("switch", { name: "Active-install count" });
+  const blocked = screen.getAllByRole("status").find((item) => item.dataset.state === "forget-blocked")!;
+  expect(within(blocked).getByText("brindle privacy forget", { selector: "code" })).toBeTruthy();
+});
+
+it("keeps usage sharing off until its own opt_in after count consent", async () => {
+  const fake = new FakeDaemon({
+    activePing: { ...activePingStatus, enabled: false, active_ping: false, consent_required: true, usage_stats: false },
+  });
+  render(<Privacy client={fake.client()} />);
+  const name = "Share usage counts";
+  const usage = await screen.findByRole("switch", { name, checked: false });
+  expect(usage).toHaveProperty("disabled", true);
+  fireEvent.click(screen.getByRole("switch", { name: "Active-install count", checked: false }));
+  await screen.findByRole("switch", { name: "Active-install count", checked: true });
+  expect(screen.getByRole("switch", { name, checked: false })).toHaveProperty("disabled", false);
+  fireEvent.click(usage);
+  await screen.findByRole("switch", { name, checked: true });
+  expect(fake.data.activePing?.usage_stats).toBe(true);
 });
 
 it("saves and withdraws usage sharing while the background service is paused", async () => {
@@ -70,7 +89,7 @@ it("saves and withdraws usage sharing while the background service is paused", a
       if (init?.method === "POST") {
         const update = JSON.parse(String(init.body));
         if (typeof update.usage_stats === "boolean") usageStats = update.usage_stats;
-        if (typeof update.active_ping === "boolean") activePing = update.active_ping;
+        if (typeof update.enabled === "boolean") activePing = update.enabled;
       }
       return Response.json({
         ...activePingStatus, enabled: false, active_ping: activePing,
