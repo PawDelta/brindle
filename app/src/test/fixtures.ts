@@ -6,6 +6,7 @@ import type { InboxItemDTO, WorkspaceDTO } from "../api/schema";
 export const activePingStatus: ActivePingStatus = {
   notice_seen: false,
   enabled: true,
+  environment_opt_out: false,
   policy_url: "https://pawdelta.com/brindle/privacy/",
   policy_version: "2026-12-02", // The engine's POLICY_VERSION.
 };

@@ -236,7 +236,7 @@ tool() {
   p="$(command -v "$name" 2>/dev/null)" || p=
   v=
   if [ -z "$p" ]; then :
-  elif [ "$probe" = brindle ]; then v="$(t env BRINDLE_NO_ACTIVE_PING=1 "$p" "$@" </dev/null 2>/dev/null | tail -n 1 | tr '\t' ' ')"
+  elif [ "$probe" = brindle ]; then v="$(t env BRINDLE_PROBE=1 "$p" "$@" </dev/null 2>/dev/null | tail -n 1 | tr '\t' ' ')"
   else v="$(t "$p" "$@" </dev/null 2>&1 | tail -n 1 | tr '\t' ' ')"
   fi
   printf 'tool\t%s\t%s\t%s\n' "$name" "$p" "$v"
@@ -312,7 +312,7 @@ fn probe(bin: &Path, args: &[&str], path: &OsStr, how: Probe, timeout: Duration)
     cmd.args(args).env("PATH", path).stdin(Stdio::null()).stdout(Stdio::piped());
     match how {
         Probe::Stderr => cmd.stderr(Stdio::piped()),
-        Probe::Brindle => cmd.stderr(Stdio::null()).env("BRINDLE_NO_ACTIVE_PING", "1"),
+        Probe::Brindle => cmd.stderr(Stdio::null()).env("BRINDLE_PROBE", "1"),
     };
     let mut child = cmd.spawn().ok()?;
     let deadline = Instant::now() + timeout;
@@ -402,7 +402,7 @@ case ":$PATH:" in
   *) PATH="$bin_dir:$PATH"; export PATH ;;
 esac
 
-step "brindle $(BRINDLE_NO_ACTIVE_PING=1 brindle --version 2>/dev/null | cut -d' ' -f2) is installed."
+step "brindle $(BRINDLE_PROBE=1 brindle --version 2>/dev/null | cut -d' ' -f2) is installed."
 "#;
 
 fn install_command(path: &OsStr) -> Command {
@@ -1001,7 +1001,7 @@ mod tests {
             ("uv", "echo 'uv 0.9.1'"),
             ("claude", r#"[ "$1" = auth ] && echo '{"loggedIn": true}' || echo '2.1.0 (Claude Code)'"#),
             // A first-run notice on stderr, after the version: never read, and the ping is off.
-            ("brindle", r#"echo "brindle ping=${BRINDLE_NO_ACTIVE_PING:-on}"; echo 'privacy notice' >&2"#),
+            ("brindle", r#"echo "brindle ping=${BRINDLE_PROBE:-on}"; echo 'privacy notice' >&2"#),
         ] {
             let file = dir.join(name);
             std::fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();

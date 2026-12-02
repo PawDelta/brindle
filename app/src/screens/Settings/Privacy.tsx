@@ -48,9 +48,12 @@ export function Privacy({ client, openUrl, policyOpenRequest }: { client: Daemon
             <div>
               <div className="text-sm font-medium">Anonymous usage ping</div>
               <p className="text-sm text-ink-3" id="active-ping-description">Sends an anonymous random install id, once a day. An install signed in to a brindle staff account also sends that it is staff.</p>
+              {status.environment_opt_out && (
+                <p className="text-sm text-ink-3" data-state="environment-opt-out">Turned off by DO_NOT_TRACK or BRINDLE_NO_ACTIVE_PING. To turn it back on, run <code>brindle privacy on</code> in a terminal.</p>
+              )}
             </div>
             <button type="button" role="switch" aria-label="Anonymous usage ping" aria-describedby="active-ping-description"
-              aria-checked={status.enabled} disabled={saving} className={button} onClick={() => void toggle()}>
+              aria-checked={status.enabled} disabled={saving || status.environment_opt_out === true} className={button} onClick={() => void toggle()}>
               {status.enabled ? "On" : "Off"}
             </button>
           </div>

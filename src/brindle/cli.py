@@ -984,9 +984,12 @@ def _active_ping_command() -> None:
 # reasons (every hidden `_` command), and `privacy`, which sets or shows the
 # ping: none of them is a person using brindle, so none shows the notice or sends.
 _NO_ACTIVE_PING = frozenset({"mcp", "daemon", "privacy", "ci", "cloud-credential"})
-# Nor is any command an agent runs in its pane (agents.agent_env), or the
-# sidebar brindle starts beside a session (`watch --sidebar`, restarts too).
-_NO_ACTIVE_PING_ENV = ("BRINDLE_AGENT_ID", "BRINDLE_SIDEBAR_ROOT")
+# Nor is any command an agent runs in its pane (agents.agent_env), the
+# sidebar brindle starts beside a session (`watch --sidebar`, restarts too),
+# or a tool's probe (BRINDLE_PROBE=1: the desktop app's setup checks, the
+# installer). A probe isn't the person's opt-out (BRINDLE_NO_ACTIVE_PING,
+# which is kept for good once seen): it only leaves this one run out.
+_NO_ACTIVE_PING_ENV = ("BRINDLE_AGENT_ID", "BRINDLE_SIDEBAR_ROOT", "BRINDLE_PROBE")
 
 
 def _person_command(name: str | None) -> bool:
@@ -1482,9 +1485,14 @@ def privacy(action: Annotated[str, typer.Argument(metavar="{on|off|status}")]) -
     if action not in ("on", "off", "status"):
         raise typer.BadParameter("expected on, off or status")
     if action != "status":
-        active_ping.update(enabled=action == "on")
+        # On also clears an opt-out kept from DO_NOT_TRACK or BRINDLE_NO_ACTIVE_PING.
+        active_ping.update(enabled=action == "on", clear_environment_opt_out=action == "on")
     status = active_ping.status()
     typer.echo(f"Install activity ping is {'on' if status['enabled'] else 'off'}.")
+    if status["environment_opt_out"]:
+        typer.echo("It was turned off by DO_NOT_TRACK or BRINDLE_NO_ACTIVE_PING. "
+                   + ("Unset it, then run `brindle privacy on`." if action == "on"
+                      else "Run `brindle privacy on` to turn it back on."))
     typer.echo("The ping sends a random install ID, up to once per calendar day. An install signed in "
                "to a brindle staff account also sends that it is staff. Nothing else is sent.")
     typer.echo(f"Privacy policy: {status['policy_url']}")

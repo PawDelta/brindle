@@ -1182,8 +1182,25 @@ def me(client: Client, store) -> dict:
     status, body = authed(client, store, "GET", "/me")
     if status != 200:
         raise _error(status, body)
+    _remember_staff(client, store, body)
     return {k: _sanitize(body[k]) for k in ("sub", "email", "name", "first_name", "last_name", "org_id", "plan", "status", "seats")
             if body.get(k) is not None}
+
+
+def _remember_staff(client: Client, store, body: dict) -> None:
+    """Keep ``/me``'s staff answer for the daily ping, which never asks
+    (debuglog.cached_staff), when the stored sign-in is still the one that
+    was asked about: same backend, and the entitlement's subject is /me's."""
+    from brindle import debuglog
+
+    try:
+        creds = store.load() or {}
+        if (not creds.get("refresh_token") or base_url(creds.get("base_url")) != client.base
+                or body.get("sub") != debuglog.entitlement_sub(creds)):
+            return
+    except Exception:  # noqa: BLE001 - unreadable: nothing kept
+        return
+    debuglog.remember_staff(client.base, creds, body.get("staff") is True)
 
 
 def member_orgs(client: Client, store) -> set[str]:

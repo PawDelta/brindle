@@ -221,19 +221,85 @@ def _staff_failure_path() -> Path:
     return config.brindle_home() / "staff-check.json"
 
 
-def staff_backing_off(account: str | None = None) -> bool:
-    """Whether a failed ``/me`` ask, in this process or another, was less
-    than :data:`STAFF_BACKOFF_S` ago: until then :func:`staff` answers None
-    without asking. ``account`` (an :func:`_identity`): only a failure of
-    that account counts. Without one (the CLI, which doesn't read the
-    credentials on its way), any recorded failure does: a sign-in, sign-out
-    or account switch clears the record (:func:`forget_staff_failure`)."""
+def _staff_answer_path() -> Path:
+    return config.brindle_home() / "staff.json"
+
+
+def entitlement_sub(creds: dict) -> str | None:
+    """The subject of ``creds``' entitlement, read without checking its
+    signature (only to tell sign-ins apart), or None."""
+    try:
+        from brindle.pro import license
+
+        payload = str(creds.get("entitlement") or "").split(".")[1]
+        sub = license._json_object(license._b64decode(payload)).get("sub")
+    except Exception:  # noqa: BLE001 - no readable entitlement
+        return None
+    return sub if isinstance(sub, str) and sub else None
+
+
+def _signin_key(base: str, creds: dict) -> str | None:
+    """Which sign-in on which backend ``creds`` are, kept across token
+    refreshes and org switches: the sign-in's own id, or (credentials saved
+    before sign-ins had one) the entitlement's subject. None when neither is
+    there."""
+    who = creds.get("signin")
+    if not isinstance(who, str) or not who:
+        sub = entitlement_sub(creds)
+        if sub is None:
+            return None
+        who = f"sub:{sub}"
+    return hashlib.sha256(f"{base}\0{who}".encode()).hexdigest()
+
+
+def remember_staff(base: str, creds: dict, value: bool) -> None:
+    """Keep ``/me``'s answer for ``creds``' sign-in (on ``base``), for
+    :func:`cached_staff`. Only an answer is kept: a failed ask never is."""
+    key = _signin_key(base, creds)
+    if key is None:
+        return
+    path = _staff_answer_path()
+    try:
+        if config._read_json(path) != (record := {"signin": key, "staff": value is True}):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            config._replace_json(path, record)
+    except (OSError, ValueError):
+        pass
+
+
+def cached_staff() -> bool | None:
+    """Whether the signed-in account is staff, from the answer kept the last
+    time ``/me`` answered for this sign-in, without asking anything: False
+    when signed out, None when the credentials can't be read or no answer was
+    kept for this sign-in (another account's never counts). The daily ping
+    uses this, so no call made with the account's tokens goes out with it."""
+    from brindle.pro import auth
+
+    try:
+        store, _ = _account()
+        creds = store.load() or {}
+        if not (creds.get("refresh_token") or creds.get("entitlement")):
+            return False
+        key = _signin_key(auth.base_url(creds.get("base_url")), creds)
+        record = config._read_json(_staff_answer_path())
+    except Exception:  # noqa: BLE001 - unreadable: unknown
+        return None
+    if key is None or record.get("signin") != key or not isinstance(record.get("staff"), bool):
+        return None
+    return record["staff"]
+
+
+def staff_backing_off(account: str) -> bool:
+    """Whether a failed ``/me`` ask for ``account`` (its sign-in, see
+    :func:`staff`), in this process or another, was less than
+    :data:`STAFF_BACKOFF_S` ago: until then :func:`staff` answers None
+    without asking. A failure recorded for another account never counts."""
     try:
         record = config._read_json(_staff_failure_path())
         failed = float(record.get("failed_at") or 0)
     except (OSError, ValueError, TypeError):
         return False
-    if account is not None and record.get("account") != account:
+    if record.get("account") != account:
         return False
     return 0 <= time.time() - failed < STAFF_BACKOFF_S
 
@@ -247,9 +313,8 @@ def _note_staff_failure(at: float, account: str) -> None:
         pass
 
 
-def forget_staff_failure() -> None:
-    """Clear a failed ask's record: the next ask goes ahead. After an answer,
-    and whenever the login's credentials are saved or deleted."""
+def _forget_staff_failure() -> None:
+    """Clear a failed ask's record after an ask that answered."""
     try:
         _staff_failure_path().unlink(missing_ok=True)
     except OSError:
@@ -270,10 +335,12 @@ def staff(refresh: bool = False) -> bool | None:
         client, snap, store = _snapshot()
     except Exception:  # noqa: BLE001 - no credential store: not staff
         return False
-    account = _identity(client, snap)
-    got = _staff.get(account)
+    got = _staff.get(_identity(client, snap))
     if not refresh and got and now - got[1] < STAFF_TTL_S:
         return got[0]
+    # The back-off's own key: the sign-in, kept across token refreshes, so an
+    # ask that fails for one account never holds off another (or a sign-out).
+    account = _signin_key(client.base, snap) or _identity(client, snap)
     # Signed out there is nothing to ask, whatever an earlier account's ask did.
     if not refresh and snap.get("refresh_token") and staff_backing_off(account):
         return None
@@ -295,7 +362,9 @@ def staff(refresh: bool = False) -> bool | None:
     if value is None:
         _note_staff_failure(now, account)
     else:
-        forget_staff_failure()
+        _forget_staff_failure()
+        if snap:
+            remember_staff(client.base, snap, value)
     _staff.clear()      # only the current account's answer is kept
     _staff[_identity(client, snap or {})] = (value, now)
     return value
@@ -498,6 +567,8 @@ def upload_once() -> int:
         if snap is None:
             return 0
         is_staff = _ask_staff(client, snap)
+        if is_staff is not None:
+            remember_staff(client.base, snap, is_staff)
         if is_staff is False:
             config.set_user(SETTING, False)
         if is_staff is not True:

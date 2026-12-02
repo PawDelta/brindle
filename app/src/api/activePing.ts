@@ -3,6 +3,8 @@ import type { DaemonClient } from "./client";
 export interface ActivePingStatus {
   notice_seen: boolean;
   enabled: boolean;
+  /* Turned off by DO_NOT_TRACK or BRINDLE_NO_ACTIVE_PING, kept until `brindle privacy on`. */
+  environment_opt_out?: boolean;
   policy_url: string;
   policy_version: string;
 }
