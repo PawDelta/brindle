@@ -486,6 +486,64 @@ it("marks the latest open plan-level note from a reviewer requesting changes", a
   expect(comments.dataset.request).toBe("true");
 });
 
+it("groups resolved threads at each section heading and returns a reopened thread to the margin", async () => {
+  const [first, second] = spine().threads!;
+  let plan = spine({ threads: [
+    { ...first, status: "resolved", resolved_by: "person", resolved_at: 2, author: "teammate:maya" },
+    { ...first, id: 5, status: "resolved" },
+    { ...second, status: "resolved" },
+  ] });
+  const client = {
+    ...visuals, ...writes(plan), plan: async () => plan, decidePlan: async () => plan,
+    resolvePlanThread: async (_id: string, thread: number, resolved: boolean) => {
+      plan = { ...plan, threads: plan.threads!.map((t) => t.id === thread ? { ...t, status: resolved ? "resolved" : "open" } : t) };
+      return plan;
+    },
+  };
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  const margin = await screen.findByTestId("plan-margin");
+  const groups = within(margin).getAllByRole("button", { expanded: false });
+  expect(groups.map((group) => group.closest("aside")?.dataset.anchor)).toEqual([
+    '[id="plan-title-proposed-design"]', '[id="plan-title-alternatives"]',
+  ]);
+  expect(within(margin).queryAllByRole("note")).toHaveLength(0);
+  fireEvent.click(groups[0]);
+  expect(groups[0].getAttribute("aria-expanded")).toBe("true");
+  expect(within(margin).getAllByRole("note").map((note) => note.dataset.status)).toEqual(["resolved", "resolved"]);
+  const thread = within(margin).getByTestId("thread-1");
+  fireEvent.click(within(thread).getByRole("button", { expanded: false }));
+  expect(thread.querySelector("blockquote")).toBeTruthy();
+  fireEvent.click(within(thread).getByRole("button", { name: "Reopen" }));
+  await waitFor(() => expect(within(margin).getByTestId("thread-1").dataset.status).toBe("open"));
+  expect(within(margin).queryByTestId("thread-2")).toBeNull();
+});
+
+it.each([
+  { role: "viewer", comment: false },
+  { role: "commenter", comment: true },
+])("a shared $role can read resolved threads with Reopen governed by access and authorship", async ({ comment }) => {
+  const { client, design } = teammateDoc(async () => {});
+  const [thread] = spine().threads!;
+  design.can_comment = comment;
+  design.can_suggest = comment;
+  design.threads = [
+    { ...thread, status: "resolved" },
+    { ...thread, id: 5, author: "u_author", status: "resolved", resolved_by: "u_resolver", resolved_by_name: "Maya Okafor" },
+  ];
+  render(<SharedDesignReader client={client} docId={design.id} onBack={() => {}} />);
+  const margin = await screen.findByTestId("plan-margin");
+  fireEvent.click(within(margin).getByRole("button", { expanded: false }));
+  const own = within(within(margin).getByTestId("thread-1"));
+  const other = within(within(margin).getByTestId("thread-5"));
+  fireEvent.click(own.getByRole("button", { expanded: false }));
+  fireEvent.click(other.getByRole("button", { expanded: false }));
+  expect(own.getByRole("button", { expanded: true })).toBeTruthy();
+  expect(other.getByRole("button", { expanded: true })).toBeTruthy();
+  expect(other.getByText("Maya Okafor")).toBeTruthy();
+  expect(!!own.queryByRole("button", { name: "Reopen" })).toBe(comment);
+  expect(other.queryByRole("button", { name: "Reopen" })).toBeNull();
+});
+
 it("the comments button hides the margin and widens the text, remembered across reopening, until underlined words bring it back", async () => {
   localStorage.removeItem(COMMENTS_HIDDEN_KEY);
   try {

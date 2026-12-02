@@ -253,7 +253,7 @@ export function DraftCard({ draft, number, stale, busy, text, onText, onSend, on
 
 const TABS: [ReviewTab, string][] = [["comments", "Comments"], ["decisions", "Decisions"], ["history", "History"], ["tasks", "Tasks"]];
 
-export function Review({ plan, tab, onTab, todo, decided, onJump, where, draft, draftStale, busy, draftText, onDraftText, onDraftSend, onDraftCancel, draftChange, actions, limits, onShow, shared, onCollapse, active, judge, history, historyRev, onHistoryPick, historyPanel, workItems, work, canLink, inlineThreads }: {
+export function Review({ plan, tab, onTab, todo, decided, onJump, where, draft, draftStale, busy, draftText, onDraftText, onDraftSend, onDraftCancel, draftChange, actions, limits, onShow, shared, onCollapse, active, judge, history, historyRev, onHistoryPick, historyPanel, workItems, work, canLink, inlineThreads, resolvedInMargin }: {
   plan: Plan;
   /* The design's items in the tracker, with what can be done to them (WorkPanel); replaces `workItems`. */
   work?: Work;
@@ -292,11 +292,12 @@ export function Review({ plan, tab, onTab, todo, decided, onJump, where, draft, 
   onHistoryPick?(rev: number): void;
   workItems?: WorkItem[] | null;
   inlineThreads: ReadonlySet<number>;
+  resolvedInMargin: boolean;
 }) {
   const threads = plan.threads ?? [];
   const pendingNotes = usePendingNotes();
   const open = threads.filter((t) => t.status === "open");
-  const answered = threads.filter((t) => t.status !== "open");
+  const answered = threads.filter((t) => t.status !== "open" && (t.kind === "suggestion" || !resolvedInMargin));
   const counts: Record<ReviewTab, string | null> = { comments: String(open.length), decisions: todo.length ? `${decided}/${todo.length}` : null, history: null, tasks: null };
   const nextNumber = Math.max(0, ...threads.map((t) => t.id)) + 1;
   const { repliesReach } = useContext(Mentions);

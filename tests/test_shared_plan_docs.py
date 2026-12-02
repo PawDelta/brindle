@@ -762,11 +762,21 @@ def test_a_shared_plan_goes_to_the_library_and_what_teammates_write_comes_back(d
     assert (got["decisions"][0]["votes"], got["decisions"][0]["confirmed"]) == ({"repo": ["teammate:u_c"]}, None)
     assert sd.link(db, pid)["review"]["pending_reviewers"] == ["u_a"]
 
-    lib.threads[0]["status"] = "resolved"
+    lib.threads[0].update(status="resolved", resolved_at=7.0)
     sd.sync(db, pid, **net)
-    assert plan_docs.fields(db, plans.get(db, pid))["threads"][0]["status"] == "resolved"
+    resolved = plan_docs.fields(db, plans.get(db, pid))["threads"][0]
+    assert (resolved["status"], resolved["resolved_by"], resolved["resolved_at"]) == ("resolved", None, 7.0)
+
+    lib.threads[0].update(resolved_by="u_a", resolved_by_name="  Maya Okafor  ")
+    sd.sync(db, pid, **net)
+    resolved = plan_docs.fields(db, plans.get(db, pid))["threads"][0]
+    assert (resolved["status"], resolved["resolved_by"], resolved["resolved_at"]) == ("resolved", "teammate:u_a", 7.0)
+    assert resolved["resolved_by_name"] == "Maya Okafor"
     lib.threads[0]["status"] = "open"
     sd.sync(db, pid, **net)
+    reopened = plan_docs.fields(db, plans.get(db, pid))["threads"][0]
+    assert (reopened["status"], reopened["resolved_by"], reopened["resolved_at"]) == ("open", None, None)
+    assert reopened["resolved_by_name"] is None
 
     # The person takes a teammate's insertion: the Library's own accept makes the revision and closes
     # the thread, and in that one sync the old revision's imported votes go, the person's own staying.

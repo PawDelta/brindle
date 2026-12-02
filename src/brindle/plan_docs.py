@@ -703,9 +703,14 @@ def resolve(db: DB, plan_id: str, thread_id: Any, resolved: bool = True, *, auth
     thread = _thread(db, p, thread_id)
     if thread["kind"] != "comment":
         raise ServiceError("invalid", "only a comment thread is resolved; a suggestion is accepted or rejected", 400)
+    at = time.time()
     with db.tx() as c:
-        c.execute("UPDATE plan_threads SET status=?, updated_at=? WHERE id=? AND status IN ('open','resolved')",
-                  ("resolved" if resolved else "open", time.time(), thread["id"]))
+        c.execute(
+            "UPDATE plan_threads SET status=?, updated_at=?, resolved_by=?, resolved_by_name=NULL, resolved_at=?"
+            " WHERE id=? AND status=?",
+            ("resolved" if resolved else "open", at, author if resolved else None, at if resolved else None,
+             thread["id"], "open" if resolved else "resolved"),
+        )
     _changed(db, p, p["rev"])
 
 
@@ -1114,6 +1119,7 @@ def _thread_dto(t: dict, cur: dict, replies: list[dict], replica=None) -> dict:
            "anchor": _where(cur, _followed(replica, json.loads(t["anchor"]), span=True)), "attachments": [f["name"] for f in
                                                                           json.loads(t["attachments"])],
            "status": t["status"], "sent": t["sent_rev"] is not None, "at": t["created_at"],
+           "resolved_by": t["resolved_by"], "resolved_by_name": t["resolved_by_name"], "resolved_at": t["resolved_at"],
            "question": bool(t["question"]),
            "replies": [{"id": r["id"], "author": r["author"], "text": r["body"], "at": r["created_at"],
                         "author_name": r.get("author_name") or ("A teammate" if r["author"].startswith(TEAMMATE) else None),

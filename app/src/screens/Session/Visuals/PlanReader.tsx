@@ -67,7 +67,7 @@ import { DocText, changeBetween, selectedRange, toPoints, toUnits, type Mark } f
 import { ExportButton } from "./ExportButton";
 import { ShareLinkSection, planLinkTarget, useShareLink, type ShareLinkTarget } from "./ShareLink";
 import { Alongside, Decision, Tasks, displayName, overlaps, passChip, personName, shortName, useAccount } from "./PlanCards";
-import { Annotated, DecisionCard, type MarginItem, MarginNote, MarginNotes, type OwnAnswers, Menu, ModeMenu, SectionText, ThreadHover, decisionsInOrder, docLayout, menuRow, menuTitle, onSpine, placeDecisions, spineParts } from "./PlanDesignDoc";
+import { Annotated, DecisionCard, type MarginItem, MarginNote, MarginNotes, ResolvedMarginNotes, type OwnAnswers, Menu, ModeMenu, SectionText, ThreadHover, decisionsInOrder, docLayout, menuRow, menuTitle, onSpine, placeDecisions, spineParts } from "./PlanDesignDoc";
 import type { Work } from "./WorkPanel";
 import { planSource, type DocSource } from "./docSource";
 import { LibraryNetworkNote, SlowConnectionNote, libraryNetwork, useSlowPending, type LibraryNetwork } from "./LibraryNetwork";
@@ -580,6 +580,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const teammate = receivedTeammate && { ...receivedTeammate, signedOff: !!pendingSignOff || (!!signedOff && !requestedChanges) };
   const reviewBlocked = useLiveReview && reviewVersion === undefined;
   const canComment = !teammate || teammate.rights.comment;
+  const canResolve = (thread: PlanThreadDTO) => canComment && (!teammate ||
+    teammate.author === "person" || (!!teammate.me && teammate.author === teammate.me) || thread.author === "person");
   const canSuggest = !teammate || teammate.rights.suggest;
   // Picks are the person's to make: a teammate's is a vote, which the Library ties to commenting.
   const open = plan.state === "open";
@@ -1532,6 +1534,32 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       {!designDoc && verdictNotes}
     </div>
   );
+  const quoted = (id: string) => `[id=${JSON.stringify(id)}]`;
+  const TITLE = "[data-plan-title]";
+  function resolvedMargin(decisionSections: ReadonlyMap<string, string>): MarginItem[] {
+    const shownSections = new Set(textPlan.sections.map((s) => s.id));
+    const resolvedBySection = new Map<string, PlanThreadDTO[]>();
+    for (const t of threads) {
+      if (t.kind !== "comment" || t.status !== "resolved") continue;
+      const { anchor } = t;
+      const section = anchor.kind === "decision" ? decisionSections.get(anchor.decision ?? "")
+        : anchor.section?.startsWith("decision:") ? decisionSections.get(anchor.section.slice(9)) : anchor.section;
+      const key = section && shownSections.has(section) ? section : "";
+      const group = resolvedBySection.get(key);
+      if (group) group.push(t);
+      else resolvedBySection.set(key, [t]);
+    }
+    const resolverOf = (t: PlanThreadDTO) => {
+      if (t.resolved_by === "person") return "you";
+      const name = t.resolved_by && nameOf(t.resolved_by);
+      return name && name !== "A teammate" ? name : t.resolved_by_name ?? undefined;
+    };
+    return [...resolvedBySection].map(([section, resolved]) => ({
+      key: `resolved:${section}`, anchor: section ? quoted(`plan-title-${section}`) : TITLE,
+      node: <ResolvedMarginNotes threads={resolved} resolverOf={resolverOf} canReopen={canResolve}
+        busy={busy || !!historical} onReopen={(id) => void actions.resolve(id, false)} />,
+    }));
+  }
   /* The planning doc (design: plan-doc-redesign.html): the outline, the serif page with each
      decision inline at its section and the comments in the margin, and one bar along the bottom. */
   function planningDoc() {
@@ -1541,10 +1569,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     const waiting = (d: PlanDecisionDTO) => open && !settled(d);
     const left = canPick ? ordered.filter(waiting) : [];
     const sectionIds = new Set(plan.sections.map((s) => s.id));
-    // What a note sits beside in the page: its words, its decision's card, its section's title, or
-    // the plan's title (a note on the whole plan or the overview).
-    const quoted = (id: string) => `[id=${JSON.stringify(id)}]`;
-    const TITLE = "[data-plan-title]";
+    const decisionSections = new Map([...placed].flatMap(([section, decisions]) => decisions.map((d) => [d.id, section] as const)));
+    // Open notes sit beside their words, their decision's card, their section's title, or the plan's title.
     const home = (a: PlanAnchor | PlanThreadDTO["anchor"], thread?: number): { anchor: string; words?: boolean } => {
       const section = "section" in a ? a.section ?? "" : "";
       if (a.kind === "decision") return { anchor: quoted(`plan-decision-${a.decision}`) };
@@ -1580,6 +1606,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     );
     // No note sits in the reading column: every one is in the page's margin, level with what it is on.
     const marginItems: MarginItem[] = raw ? [] : [
+      ...resolvedMargin(decisionSections),
       ...pendingNotes.map((item) => {
         const { body } = item;
         const section = body.section ?? body.anchor?.section ?? "";
@@ -1592,7 +1619,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
         key: `t${t.id}`, thread: t.id, lit: followed?.thread === String(t.id), ...home(t.anchor, t.id),
         // A teammate's suggestions are the author's to judge, and a teammate resolves only their own comments.
         node: <div onClick={() => setFollowed({ thread: String(t.id) })}>
-          <MarginNote thread={t} busy={busy} canJudge={!teammate && plan.state === "open"} canReply={canComment} canResolve={!teammate || (canComment && t.author === "person")} actions={actions} lit={followed?.thread === String(t.id)}
+          <MarginNote thread={t} busy={busy} canJudge={!teammate && plan.state === "open"} canReply={canComment} canResolve={canResolve(t)} actions={actions} lit={followed?.thread === String(t.id)}
             request={requestNotes.get(t.author) === t} supervisorReplying={isSupervisorReplying(t, plan, mentionScope.repliesReach)} />
         </div>,
       })),
@@ -1780,6 +1807,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const earlierRefusals = <EarlierRefusals rev={plan.rev} signOffVersion={reviewVersion ?? plan.rev} />;
   if (designDoc) return <Mentions.Provider value={mentionScope}><ShowPlanChanges.Provider value={() => setHistoryOpen(true)}><div {...docZoom.rootProps} className="flex min-h-0 min-w-0 flex-1 flex-col outline-none">{earlierRefusals}{planningDoc()}</div></ShowPlanChanges.Provider></Mentions.Provider>;
 
+  const resolvedNotes = raw || historical ? [] : resolvedMargin(new Map(plan.decisions.map((d) => [d.id, d.section ?? ""])));
   const visibleSections = new Set(plan.sections.map(s => s.id));
   if (textPlan.lede) visibleSections.add(LEDE);
   const anchored = raw || historical ? [] : openThreads.filter(t => t.anchor.section && visibleSections.has(t.anchor.section) && t.anchor.state !== "detached");
@@ -1788,7 +1816,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     const notes = anchored.filter(t => t.anchor.section === sectionId).map(t => ({
       key: String(t.id), anchor: t.anchor.kind === "text" ? `[data-threads~="${t.id}"]` : null,
       node: <Thread thread={t} where={where(t)} busy={busy} can={open} actions={actions} onShow={() => showThread(t)}
-        limits={teammate ? { reply: canComment, resolve: thread => canComment && thread.author === "person" } : undefined}
+        limits={teammate ? { reply: canComment, resolve: canResolve } : undefined}
         active={followed?.thread === String(t.id)} judge={teammate ? authorName : undefined} supervisorReplying={isSupervisorReplying(t, plan, mentionScope.repliesReach)} />,
     }));
     return <Annotated notes={notes}>{children}</Annotated>;
@@ -1813,9 +1841,12 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       {typing && !historical && <FormatBar hint={raw ? "The buttons write the Markdown for you: Bold wraps the selection in **." : undefined} />}
       <div ref={railWidth.setHost} className={`flex min-h-0 flex-1 ${railWidth.folded ? "flex-col" : ""}`}>
         <div ref={doc} className="relative min-h-0 min-w-0 flex-1 overflow-auto" data-testid="plan-doc" data-mode={historical ? "viewing" : mode} onMouseUp={historical ? undefined : pick} onKeyUp={historical ? undefined : pick} onClick={historical ? undefined : followAnchor}>
-          {historical ? <DocHistoryComparison key={historical.comparison.revision.rev} comparison={historical.comparison} onClose={historical.close} zoom={{ level: docZoom.zoom, style: docZoom.bodyStyle }} /> : <article className="flex flex-col gap-5 pb-10 pl-14 pr-12 pt-7 font-serif text-[15px] leading-[1.65] text-ink-2" data-zoom={docZoom.zoom} style={docZoom.bodyStyle}>
+          {historical ? <DocHistoryComparison key={historical.comparison.revision.rev} comparison={historical.comparison} onClose={historical.close} zoom={{ level: docZoom.zoom, style: docZoom.bodyStyle }} /> : (
+            <article data-zoom={docZoom.zoom} className={resolvedNotes.length ? "flex gap-5 pr-5 max-[600px]:gap-3 max-[600px]:pr-3" : undefined}>
+            <div ref={page} className={`flex min-w-0 flex-1 flex-col gap-5 pb-10 pl-14 pt-7 font-serif text-[15px] leading-[1.65] text-ink-2 ${resolvedNotes.length ? "max-[600px]:pl-8" : "pr-12"}`}
+              style={docZoom.bodyStyle}>
             <div className="grid gap-3 font-sans">
-              <h1 className="m-0 min-w-0 [overflow-wrap:anywhere] font-serif text-[28px] font-semibold leading-[1.2] tracking-[-0.01em] text-ink">
+              <h1 data-plan-title className="m-0 min-w-0 [overflow-wrap:anywhere] font-serif text-[28px] font-semibold leading-[1.2] tracking-[-0.01em] text-ink">
                 {plan.title} {!reviewed && <DocReference reference={plan.reference} className="ml-1 font-sans" />}
               </h1>
               {compactReview}
@@ -1862,12 +1893,15 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
               );
             })}
             </>}
-          </article>}
+            </div>
+              {resolvedNotes.length > 0 && <MarginNotes page={page} items={resolvedNotes} className={planMarginClass} />}
+            </article>
+          )}
         {!sharePanelOpen && (columnOpen ? (
-          <Review plan={plan} inlineThreads={inlineThreads} tab={draft ? "comments" : tab} onTab={setTab} todo={todo} decided={decided} onJump={jump} where={where} draft={railDraft ? null : draft} draftStale={draftStale} busy={busy}
+          <Review plan={plan} inlineThreads={inlineThreads} resolvedInMargin={resolvedNotes.length > 0} tab={draft ? "comments" : tab} onTab={setTab} todo={todo} decided={decided} onJump={jump} where={where} draft={railDraft ? null : draft} draftStale={draftStale} busy={busy}
             draftText={drafting?.text ?? ""} onDraftText={setDraftReason}
             onDraftSend={(text) => void sendDraft(text)} onDraftCancel={() => setDrafting(null)} draftChange={draftChange}
-            actions={actions} limits={teammate ? { reply: canComment, resolve: (t) => canComment && t.author === "person" } : undefined} onShow={showThread} shared={sharedFiles} onCollapse={() => { setDrafting(null); collapse(true); }}
+            actions={actions} limits={teammate ? { reply: canComment, resolve: canResolve } : undefined} onShow={showThread} shared={sharedFiles} onCollapse={() => { setDrafting(null); collapse(true); }}
             active={followed ? Number(followed.thread) : null} judge={teammate ? authorName : undefined}
             historyPanel={source.history && <DocumentHistory client={source.history} planId={plan.id} refresh={historyVersion} nameOf={nameOf} choiceOf={choiceOf}
               onCompare={(comparison, close) => setHistorical(comparison ? { comparison, close } : null)} />}
