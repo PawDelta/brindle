@@ -68,6 +68,9 @@ def test_a_new_session_logs_its_ready_detail_once_the_app_has_attached(db, repo,
     svc.note_ready(db)
     assert "ready detail" not in caplog.text        # its CLI is up, the app's terminal not attached yet
     app = TestClient(build_app(TOKEN), headers={"Authorization": f"Bearer {TOKEN}"})
+    # Not an object, or a time that isn't one: refused, and the session's line still waits for a real word.
+    for bad in ("[1]", '{"root": "%s", "at": NaN}' % root):
+        assert app.post("/v1/sessions/attached", content=bad, headers={"Content-Type": "application/json"}).status_code == 400
     word = {"root": root, "at": time.time(), "clicked": clicked}
     assert app.post("/v1/sessions/attached", json=word).json() == {"followed": True}
     assert app.post("/v1/sessions/attached", json=word).json() == {"followed": False}

@@ -1856,6 +1856,8 @@ export class DaemonClient {
   private inboxAcknowledgements = 0;
   /* Sessions this client started whose terminal hasn't attached yet (sessionAttached): when each was asked for. */
   private readonly starting = new Map<string, number>();
+  /* The last start, when it met a conflict (sessions running in its repo): its click, for the start answering it. */
+  private conflicted: { repo: string; clicked: number; sessions: string[] } | null = null;
 
   /* Sync reads begun before an action settled cannot restore its old card.
      Ordinary stream traffic leaves this generation alone. */
@@ -1933,8 +1935,19 @@ export class DaemonClient {
   /* Throws a DaemonError with `conflict` set when sessions already run in the
      repo: ask, then call again with `choice` and `session_id`. */
   async startSession(body: StartSession) {
-    const clicked = Date.now() / 1000;
-    const started = await this.post<StartResult>("/sessions", body);
+    // An answer to the conflict the last start met (a session it named) carries that start on: its click stands.
+    const asked = this.conflicted;
+    this.conflicted = null;
+    const answers = asked !== null && asked.repo === body.repo && !!body.session_id && asked.sessions.includes(body.session_id);
+    const clicked = answers ? asked.clicked : Date.now() / 1000;
+    let started: StartResult;
+    try {
+      started = await this.post<StartResult>("/sessions", body);
+    } catch (e) {
+      const conflict = e instanceof DaemonError ? e.conflict : undefined;
+      if (conflict) this.conflicted = { repo: body.repo, clicked, sessions: conflict.sessions.map((s) => s.id) };
+      throw e;
+    }
     if (!("opened" in started)) this.starting.set(started.id, clicked);
     return started;
   }

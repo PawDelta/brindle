@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import os
 import shutil
 
@@ -85,11 +86,15 @@ async def session_attached(request: Request) -> JSONResponse:
     from brindle.db import DB
     from brindle.service import sessions as svc_sessions
 
-    body = await request.json()
-    root, at, clicked = body.get("root"), body.get("at"), body.get("clicked")
-    number = (int, float)
-    if not isinstance(root, str) or not root or not isinstance(at, number) or isinstance(at, bool) \
-            or not (clicked is None or isinstance(clicked, number) and not isinstance(clicked, bool)):
+    def seconds(v: object) -> bool:     # a finite number (JSON allows NaN and Infinity through Python's parser)
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    root, at, clicked = (body.get("root"), body.get("at"), body.get("clicked")) if isinstance(body, dict) else (None,) * 3
+    if not isinstance(root, str) or not root or not seconds(at) or not (clicked is None or seconds(clicked)):
         return JSONResponse({"error": "root must be a session id, at and clicked epoch seconds"}, status_code=400)
     if not svc_sessions.following(root):
         return JSONResponse({"followed": False})

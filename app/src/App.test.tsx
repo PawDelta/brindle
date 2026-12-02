@@ -1273,6 +1273,52 @@ describe("App", () => {
     }
   });
 
+  it("tells the engine once when a new session's terminal attaches, with the click that started it", async () => {
+    // A session runs here that the composer hasn't heard of: its start meets a conflict, answered at once
+    // with a new session in its own worktree (the fake's: its checkout listed already).
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [],
+      workspaces: [{ ...root, agents: [] }, { ...root, id: "proj/session-2", agents: [] }] });
+    const fetchThrough = daemon.fetch;
+    let release!: () => void;
+    const answered = new Promise<void>((resolve) => { release = resolve; });
+    let firstAsked!: () => void;
+    const asked = new Promise<void>((resolve) => { firstAsked = resolve; });
+    let starts = 0;
+    // The first start's answer waits, so its retry (the conflict's answer) comes at a later time than the click.
+    const client = new DaemonClient({ baseUrl: BASE_URL, token: TOKEN, connect: daemon.connect, fetch: async (input, init) => {
+      if (init?.method === "POST" && new URL(String(input)).pathname === "/v1/sessions" && starts++ === 0) {
+        firstAsked();
+        await answered;
+      }
+      return fetchThrough(input, init);
+    } });
+    const { store, sync } = connectDaemon(daemon, client);
+    renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "new", repo: REPO }} />);
+    const prompt = await screen.findByLabelText("What should brindle work on?");
+    await act(async () => { await sync.idle(); });
+    daemon.data.sessions = [session];
+    const attachedWords = () => daemon.requests.filter((r) => r.method === "POST" && r.path === "/sessions/attached").map((r) => r.body);
+    try {
+      fireEvent.change(prompt, { target: { value: "Fix the flaky test" } });
+      const clock = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      await asked;
+      clock.mockRestore();
+      release();
+      const pane = () => within(screen.getByRole("region", { name: "Session" }));
+      await waitFor(() => expect(pane().getByTestId("terminal").textContent).toBe("new1"));
+      expect(daemon.requests.filter((r) => r.method === "POST" && r.path === "/sessions")).toHaveLength(2);
+      expect(attachedWords()).toEqual([]);
+      fireEvent.click(pane().getByTestId("terminal-attached"));
+      fireEvent.click(pane().getByTestId("terminal-attached"));
+      await waitFor(() => expect(attachedWords()).toHaveLength(1));
+      expect(attachedWords()[0]).toMatchObject({ root: "new1", clicked: 1000 });
+    } finally {
+      release();
+      sync.stop();
+    }
+  });
+
   it.each(["running", "exited"])("keeps a newly launched pane starting until its own window arrives (%s)", async (registered) => {
     const daemon = new FakeDaemon({
       repos: [{ repo_root: REPO, name: "proj" }, { repo_root: OTHER, name: "other" }],

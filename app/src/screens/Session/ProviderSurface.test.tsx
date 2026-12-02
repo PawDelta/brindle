@@ -14,8 +14,8 @@ vi.mock("@xterm/xterm", async (original) => {
 it("typed_words_reach_the_engine", async () => {
   vi.stubGlobal("matchMedia", () => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }));
   const agent = { id: "sup1", provider: "claude", status: "idle", window: "s:@1", tmux_server: "brindle" } as AgentDTO;
-  const vouched: [string | null, boolean][] = [], written: string[] = [];
-  const client = { meta: async () => ({ visuals: true }), agent: async () => agent, sessionAttached() {},
+  const vouched: [string | null, boolean][] = [], written: string[] = [], attached: string[] = [];
+  const client = { meta: async () => ({ visuals: true }), agent: async () => agent, sessionAttached: (id: string) => attached.push(id),
     transcript: async () => ({ cursor: "history:3", reset: true, messages: [
       { role: "user", text: "Keep my earlier request", history: true },
       { role: "restart", text: "", history: true },
@@ -39,6 +39,8 @@ it("typed_words_reach_the_engine", async () => {
   const attach = "\x1b[?1049h\x1b[?2004h\x1b[?996n\x1b[c\x1b[>c\x1b[>q\x1b[?2026$p\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b[18t\x1b[14t";
   await act(() => new Promise<void>((done) => { handlers!.onData(new TextEncoder().encode(attach)); term.write("", done); }));
   expect(written).toEqual(["\x1b[?1;2c", "\x1b[>0;276;0c", "\x1b[?2026;2$y", "\x1b]10;rgb:ffff/ffff/ffff\x1b\\", "\x1b]11;rgb:0000/0000/0000\x1b\\"]);
+  // tmux took the terminal (its alternate screen): the client hears it once, for the engine's ready line.
+  expect(attached).toEqual(["sup1"]);
   for (const key of "test it now\r") act(() => term.input(key, true));
   await waitFor(() => expect(written.at(-1)).toBe("\r"));
   // The gate is no wider: what's pasted is still not the person's typing (reported as not typed, no words).
