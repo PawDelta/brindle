@@ -4,14 +4,22 @@ import type { LiveDocState, Plan } from "./client";
    gate includes org policy checks; without one, only explicit current signers can count. */
 export function liveReviewGate(gate: Plan["gate"], state: LiveDocState | null): Plan["gate"] {
   if (!gate) return gate;
-  if (state?.version && state.gate) return { ...state.gate, approval_held: gate.approval_held,
-    can_hold_approval: gate.can_hold_approval && state.gate.state === "waiting" };
+  // The relay's gate says who approved the frozen version. What only the daemon knows still shows:
+  // a reviewer who changed a pick after approving, and why this account can't confirm the review.
+  if (state?.version && state.gate) {
+    const repicked = new Set(gate.reviewers?.filter((row) => row.picked_after && row.sub).map((row) => row.sub));
+    return { ...state.gate, approval_held: gate.approval_held,
+      can_hold_approval: gate.can_hold_approval && state.gate.state === "waiting",
+      reviewers: state.gate.reviewers?.map((row) => row.sub && repicked.has(row.sub) && row.status === "signed_off" ? { ...row, picked_after: true } : row),
+      unconfirmed: gate.unconfirmed ? { ...gate.unconfirmed, approval_held: false } : state.gate.unconfirmed };
+  }
   const signed = new Set(state?.version?.signOffs ?? []);
   const reviewers = gate.reviewers?.map((row) => {
     if (row.status === "changes_requested") return row;
     const met_by = row.met_by?.filter((sub) => signed.has(sub));
     const met = row.sub ? signed.has(row.sub) : !!met_by?.length && met_by.length === row.met_by?.length;
-    return { ...row, met_by, status: row.status === "waived" ? row.status : met ? "signed_off" as const : "waiting" as const, changes_by: [] };
+    return { ...row, met_by, status: row.status === "waived" ? row.status : met ? "signed_off" as const : "waiting" as const, changes_by: [],
+      picked_after: met && row.picked_after };
   });
   const policies = gate.policies?.map((row) => {
     if (row.status === "changes_requested") return row;

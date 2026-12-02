@@ -783,10 +783,11 @@ def _pull_thread(c, plan_id: str, rev: int, cur: dict | None, known: dict, t: An
     return changes
 
 
-def _pull_votes(c, plan_id: str, owner: str, rev: int, decisions: list, now: float) -> int:
+def _pull_votes(c, plan_id: str, owner: str, rev: int, decisions: list, now: float, remote_rev: object = None) -> int:
     """Make the teammates' votes the Library's current ones (it answers with
     the head revision's only, so a vote from an older revision goes). The
-    owner's vote on a decision the person picked here is that pick coming back."""
+    owner's vote on a decision the person picked here is that pick coming back.
+    ``remote_rev``: the Library revision these votes are on."""
     mine = {r["decision_id"] for r in c.execute("SELECT decision_id FROM plan_votes WHERE plan_id=? AND voter=?",
                                                 (plan_id, plan_docs.PERSON))}
     wanted = {(d["id"], plan_docs.TEAMMATE + sub): option for d in decisions
@@ -803,9 +804,12 @@ def _pull_votes(c, plan_id: str, owner: str, rev: int, decisions: list, now: flo
     # A teammate's new or changed pick goes on the plan's history, where the author sees who picked
     # what and when, after an approval too (a pick doesn't take one back: decisions stay the author's).
     # Votes are read before this sync's review is kept (_pull), so the review held now says who had
-    # already approved the head revision: a pick they change since is marked as changed after it.
+    # already approved: a pick they change since is marked as changed after it. Only an approval of
+    # the revision these votes are on counts (one of r1 says nothing about a pick on r2). A pick and an
+    # approval that arrive in the same sync can't be ordered, so that pick is recorded plainly.
     review = c.execute("SELECT review FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone()
-    approved = plans._signed(json.loads(review["review"] or "{}")) if review is not None else {}
+    kept = json.loads(review["review"] or "{}") if review is not None else {}
+    approved = plans._signed(kept) if type(remote_rev) is int and kept.get("rev") == remote_rev else {}
     for (d, voter), option in wanted.items():
         if held.get((d, voter)) != option and visuals.OPTION_ID.fullmatch(d) and visuals.OPTION_ID.fullmatch(option):
             after = voter[len(plan_docs.TEAMMATE):] in approved
@@ -883,7 +887,7 @@ def _pull(db: DB, p: dict, share_: dict, view: dict, *, doc_id: str, owner: str)
         _link_own(c, p["id"], share_["owner"], known, view.get("threads"))
         for t in view.get("threads") or []:
             changes += _pull_thread(c, p["id"], rev, cur, known, t, now)
-        changes += _pull_votes(c, p["id"], share_["owner"], rev, view.get("decisions") or [], now)
+        changes += _pull_votes(c, p["id"], share_["owner"], rev, view.get("decisions") or [], now, view.get("rev"))
         from brindle import plan_answers
 
         changes += plan_answers.pull(c, p["id"], share_["owner"], view, now)
@@ -1288,7 +1292,8 @@ def _send(db: DB, p: dict, view: dict, client, store, now: float, acked: dict | 
         if head.rev != view.get("rev"):        # a new head: votes on the old one no longer count
             local_rev = link(db, p["id"])["local_rev"]
             with db.tx() as c:
-                _pull_votes(c, p["id"], share_["owner"], local_rev, head.view.get("decisions") or [], now)
+                _pull_votes(c, p["id"], share_["owner"], local_rev, head.view.get("decisions") or [], now,
+                            head.view.get("rev"))
         if head.view is not view and not head.refused:      # an answer older than a refusal can't clear it
             _remember(db, p["id"], head.view)
         return pushed
