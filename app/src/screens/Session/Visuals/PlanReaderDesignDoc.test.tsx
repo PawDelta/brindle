@@ -757,6 +757,31 @@ it("enables restore on a live draft when the Library offers live_restore", async
   expect(restored).toEqual([[2, 1]]);
 });
 
+it("a Library editor who isn't the author can restore into a live draft that offers live_restore", async () => {
+  const { design } = teammateDoc(async () => {});
+  const live: SharedDesign = { ...design, rev: 2, decisions: [], threads: [], can_edit: true,
+    gate: { state: "waiting", reason: null, live: true, live_restore: true, required: 0, signed: 0, waiting_on: [] } };
+  const restored: unknown[] = [];
+  const client: SharedDesignClient = {
+    sharedDesign: async () => live, writeSharedDesign: async () => live, libraryPeople: async () => ({ people: [] }),
+    sharedDesignHistory: async () => ({ events: [{ id: "r1", kind: "revision" as const, actor: "supervisor", at: 1, rev: 1, version: null }] }),
+    sharedDesignRevisionChanges: async () => ({ revision: { ...live, rev: 1 }, previous: null, changes: [] }),
+    restoreSharedDesign: async (_id: string, rev: number, from: number) => { restored.push([rev, from]); return live; },
+  };
+  render(<SharedDesignReader client={client} docId={live.id} onBack={() => {}} />);
+  await screen.findByTestId("plan-design-doc");
+  fireEvent.click(screen.getByTestId("plan-rev").closest("button")!);
+  await act(async () => {});
+
+  const history = screen.getByTestId("plan-history-menu");
+  const [, restore] = within(history).getAllByRole<HTMLButtonElement>("button");
+  expect(restore.disabled).toBe(false);
+  fireEvent.click(restore);
+  const dialog = within(history).getByRole("dialog");
+  await act(async () => fireEvent.click(within(dialog).getAllByRole("button").at(-1)!));
+  expect(restored).toEqual([[2, 1]]);
+});
+
 it("a suggestion typed before opening a past revision isn't sent from that revision's view", async () => {
   const plan = spine({ decisions: [], threads: [], rev: 2 });
   const sent: unknown[] = [];
