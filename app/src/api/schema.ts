@@ -522,7 +522,7 @@ export interface DesignAccessRequestDTO {
 export interface DesignLinkDTO {
   access: "anyone" | "org" | "off";
   created_at?: number | null;
-  permission?: "view" | "edit";
+  permission?: "view" | "comment" | "edit";
   scope?: DesignLinkScopeDTO | null;
   url: string;
 }
@@ -1798,7 +1798,7 @@ export interface SessionDTO {
  * via the `definition` "ShareLinkSettingsDTO".
  */
 export interface ShareLinkSettingsDTO {
-  permission?: "view" | "edit";
+  permission?: "view" | "comment" | "edit";
   scope?: ("org" | "team") | null;
   team?: string | null;
 }

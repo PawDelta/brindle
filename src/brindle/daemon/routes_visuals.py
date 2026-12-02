@@ -636,7 +636,9 @@ def _library(db: DB, plan_id: str, work: Callable[[Any], Any]) -> Any:
 def plan_share(db: DB, params: dict, body: dict) -> Any:
     return _library(db, params["id"], lambda sd: sd.share(db, params["id"], body.get("scope"),
                                                           reviewers=body.get("reviewers"),
-                                                          permissions=_get(body, "permissions", dict)))
+                                                          permissions=_get(body, "permissions", dict),
+                                                          access=_get(body, "access"),
+                                                          only_if_exists=_get(body, "only_if_exists", bool, default=False)))
 
 
 def plan_reviewers(db: DB, params: dict, body: dict) -> Any:

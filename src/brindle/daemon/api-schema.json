@@ -2336,6 +2336,7 @@
           "default": "view",
           "enum": [
             "view",
+            "comment",
             "edit"
           ],
           "title": "Permission",
@@ -2427,6 +2428,7 @@
               "default": "view",
               "enum": [
                 "view",
+                "comment",
                 "edit"
               ],
               "title": "Permission",
@@ -13406,9 +13408,10 @@
     "ShareLinkSettingsDTO": {
       "properties": {
         "permission": {
-          "default": "view",
+          "default": "comment",
           "enum": [
             "view",
+            "comment",
             "edit"
           ],
           "title": "Permission",
