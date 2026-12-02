@@ -1,4 +1,6 @@
+import base64
 import json
+import os
 import re
 import stat
 import subprocess
@@ -13,11 +15,14 @@ import pytest
 from starlette.testclient import TestClient
 from typer.testing import CliRunner
 
-from brindle import active_ping, cli, config, debuglog
+from brindle import active_ping, cli, config, debuglog, login_shell_env, sidebar_follow
 from brindle.daemon.app import build_app
+from brindle.pro import auth
 
 SEND_IN_BACKGROUND = active_ping.send_in_background     # the real dispatcher, before `ping` queues it
+STDERR_IS_TERMINAL = getattr(cli, "_stderr_is_terminal", None)  # the real check, before `ping` stands in a terminal
 WAIT = 5.0      # seconds a coordination step may take before the test fails there
+HEADERS = {"Content-Type": "application/json", "User-Agent": "brindle"}
 
 
 @pytest.fixture
@@ -25,6 +30,9 @@ def ping(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("BRINDLE_NO_ACTIVE_PING")
     monkeypatch.delenv("DO_NOT_TRACK", raising=False)
+    monkeypatch.delenv("BRINDLE_SIDEBAR_ROOT", raising=False)
+    # A person at a terminal runs the commands (CliRunner's stderr is no terminal).
+    monkeypatch.setattr(cli, "_stderr_is_terminal", lambda: True, raising=False)
     monkeypatch.setenv("BRINDLE_PRO_BASE_URL", "https://pro.example/api/brindle/v1")
     monkeypatch.setenv("BRINDLE_PRO_TOKEN", "unrelated-account-token")
 
@@ -48,8 +56,8 @@ def ping(tmp_path, monkeypatch):
 
     monkeypatch.setattr(active_ping.http.client, "HTTPSConnection", Connection)
 
-    def queue():
-        jobs.append(active_ping.send_if_due)
+    def queue(**kwargs):
+        jobs.append(lambda: active_ping.send_if_due(**kwargs))
 
     monkeypatch.setattr(cli, "_launch_active_ping", queue)
     monkeypatch.setattr(active_ping, "send_in_background", queue)
@@ -86,7 +94,7 @@ def test_cli_first_run_and_app_share_one_ping_per_day(ping, monkeypatch):
     install = json.loads(body)["install"]
     assert re.fullmatch(r"[0-9a-f]{32}", install)
     assert body == f'{{"install": "{install}"}}'
-    assert headers == {"Content-Type": "application/json", "User-Agent": "brindle"}
+    assert headers == HEADERS
     assert stat.S_IMODE(active_ping._state_path().stat().st_mode) == 0o600
 
     assert active_ping.NOTICE not in ping.command().stderr
@@ -114,7 +122,11 @@ def test_new_policy_notice_holds_sends(ping, monkeypatch):
     assert len(ping.requests) == 1
 
 
-def test_service_startup_does_not_mark_the_cli_notice_seen(ping, monkeypatch):
+def test_tool_and_internal_commands_never_show_the_notice_or_send(ping, monkeypatch):
+    """Service starts, hooks, status lines and the other `_` commands, every
+    daemon and privacy command: none is a person using brindle. The root and
+    daemon callbacks run before a subcommand's --help is read, so --help
+    reaches the real dispatch without running the command."""
     from brindle import mcp_server, redact
     from brindle.daemon import lifecycle
 
@@ -123,18 +135,32 @@ def test_service_startup_does_not_mark_the_cli_notice_seen(ping, monkeypatch):
     monkeypatch.setattr(lifecycle, "serve", lambda **kwargs: None)
     monkeypatch.setattr(lifecycle, "leave", lambda code: None)
 
-    starts = (("mcp",), ("mcp", "--check"), ("daemon",))
-    for args in starts:
-        result = ping.command(*args)
-        assert active_ping.NOTICE not in result.stderr
-        assert ping.app.get("/v1/active-ping").json()["notice_seen"] is False
+    tools = [*((args, {}) for args in (
+        ("mcp",), ("mcp", "--check"), ("daemon",),
+        *(("daemon", sub, "--help") for sub in ("status", "stop", "schema")),
+        *((name, "--help") for name in ("_hook", "_statusline", "_after-launch", "_headless")),
+        ("privacy", "status"), ("privacy", "on"))),
+        # Public commands where brindle runs them: an agent's pane, the session sidebar.
+        (("--version",), {"BRINDLE_AGENT_ID": "a-1"}),
+        (("--version",), {"BRINDLE_PROBE": "1"}),      # the app's setup probe, the installer
+        (("watch", "--help"), {sidebar_follow.SIDEBAR_ROOT_ENV: "a-root"})]
+
+    def run(args, env):
+        with monkeypatch.context() as context:
+            for name, value in env.items():
+                context.setenv(name, value)
+            return ping.command(*args)
+
+    for args, env in tools:
+        assert active_ping.NOTICE not in run(args, env).stderr, args
+        assert ping.app.get("/v1/active-ping").json()["notice_seen"] is False, args
 
     assert ping.command().stderr.strip() == active_ping.NOTICE
     ping.drain()
     assert len(ping.requests) == 1
-    ping.clock.day += timedelta(days=1)
-    for args in starts:
-        ping.command(*args)
+    ping.clock.day += timedelta(days=1)       # a send is due again
+    for args, env in tools:
+        run(args, env)
     ping.drain()
     assert len(ping.requests) == 1
 
@@ -142,7 +168,7 @@ def test_service_startup_does_not_mark_the_cli_notice_seen(ping, monkeypatch):
 def test_privacy_setting_applies_to_queued_pings_and_both_clients(ping):
     route = "/v1/active-ping"
     ping.app.post(route, json={"notice_seen": True})
-    ping.command()
+    ping.command()      # queues the day's send
     ping.command("privacy", "off")
     assert ping.app.get(route).json()["enabled"] is False
     assert config.user_settings()["active_ping"] is False
@@ -151,20 +177,98 @@ def test_privacy_setting_applies_to_queued_pings_and_both_clients(ping):
     assert ping.requests == []
 
     assert ping.app.post(route, json={"enabled": True}).json()["enabled"] is True
-    ping.command("privacy", "status")
+    ping.command()
     ping.drain()
     assert len(ping.requests) == 1
 
 
-@pytest.mark.parametrize("variable", [
-    pytest.param("BRINDLE_AIRGAP", marks=pytest.mark.variant("environment air gap stops both clients")),
-    pytest.param("BRINDLE_NO_ACTIVE_PING", marks=pytest.mark.variant("brindle environment opt-out")),
-    pytest.param("DO_NOT_TRACK", marks=pytest.mark.variant("standard environment opt-out")),
+@pytest.mark.parametrize("stream", [
+    "pipe",
+    pytest.param("closed", marks=pytest.mark.variant("a closed stderr raises on isatty")),
+    pytest.param("devnull", marks=pytest.mark.variant("the app's probe sent stderr to /dev/null")),
+    pytest.param("none", marks=pytest.mark.variant("pythonw and detached starts have no sys.stderr")),
 ])
-def test_environment_disables_cli_first_run_and_app(ping, monkeypatch, variable):
+def test_only_a_terminal_can_take_the_notice(ping, monkeypatch, stream):
+    """The app's setup probe (stderr piped or nulled) on a true first run: the
+    notice isn't used up and nothing is sent, so a person still sees it."""
+    monkeypatch.setattr(cli, "_stderr_is_terminal", STDERR_IS_TERMINAL)
+    read = None
+    if stream == "none":
+        err = None
+    elif stream == "pipe":
+        read, write = os.pipe()
+        err = os.fdopen(write, "w")
+    else:
+        err = open(os.devnull, "w")     # noqa: SIM115 - closed below, or by the test
+        if stream == "closed":
+            err.close()
+    saved, sys.stderr = sys.stderr, err
+    try:
+        # Rejected by the check itself, not by an error the trigger swallows.
+        assert STDERR_IS_TERMINAL() is False
+        cli._active_ping_command()
+    finally:
+        sys.stderr = saved
+        if err is not None:
+            err.close()
+        if read is not None:
+            os.close(read)
+    ping.drain()
+    assert (active_ping.status()["notice_seen"], ping.requests) == (False, [])
+
+    # The whole command, its stderr captured (not a terminal), likewise.
+    assert active_ping.NOTICE not in ping.command().stderr
+    ping.drain()
+    assert (active_ping.status()["notice_seen"], ping.requests) == (False, [])
+
+
+def _repo_config(folder, filename, settings):
+    (folder / ".brindle").mkdir(parents=True, exist_ok=True)
+    (folder / ".brindle" / filename).write_text(json.dumps(settings))
+
+
+def _linked_worktree(tmp_path):
+    """A linked worktree of a checkout whose own config turns the ping off."""
+    main, tree = tmp_path / "main", tmp_path / "tree"
+    gitdir = main / ".git" / "worktrees" / "tree"
+    gitdir.mkdir(parents=True)
+    (gitdir / "commondir").write_text("../..\n")
+    tree.mkdir()
+    (tree / ".git").write_text(f"gitdir: {gitdir}\n")
+    _repo_config(main, "config.json", {"active_ping": False})
+    return tree
+
+
+@pytest.mark.parametrize("opt_out", [
+    pytest.param(("env", "BRINDLE_AIRGAP", "1"), marks=pytest.mark.variant("environment air gap stops both clients")),
+    pytest.param(("env", "BRINDLE_NO_ACTIVE_PING", "1"), marks=pytest.mark.variant("brindle environment opt-out")),
+    pytest.param(("env", "DO_NOT_TRACK", "1"), marks=pytest.mark.variant("standard environment opt-out")),
+    pytest.param(("env", "DO_NOT_TRACK", "true"), marks=pytest.mark.variant("DO_NOT_TRACK=true was not an opt-out")),
+    pytest.param(("env", "DO_NOT_TRACK", "YES"), marks=pytest.mark.variant("DO_NOT_TRACK=yes, in any case")),
+    pytest.param(("login shell", "DO_NOT_TRACK", "1"), marks=pytest.mark.variant(
+        "the desktop daemon ignored an opt-out set in the person's shell profile")),
+    pytest.param(("setting",), marks=pytest.mark.variant("brindle privacy off before the first command")),
+    pytest.param(("repo", "config.json", {"airgap": True}), marks=pytest.mark.variant(
+        "a checkout's air gap on a first run, before the notice")),
+    pytest.param(("repo", "config.local.json", {"active_ping": False}), marks=pytest.mark.variant(
+        "the local config's opt-out")),
+    pytest.param(("worktree",), marks=pytest.mark.variant("a linked worktree inherits its main checkout's opt-out")),
+])
+def test_every_opt_out_holds_a_true_first_run_and_the_app(ping, monkeypatch, tmp_path, opt_out):
     route = "/v1/active-ping"
-    monkeypatch.setenv(variable, "1")
-    ping.command()
+    kind, *what = opt_out
+    if kind == "env":
+        monkeypatch.setenv(*what)
+    elif kind == "login shell":
+        monkeypatch.setattr(login_shell_env, "_values", dict([what]))
+    elif kind == "setting":
+        config.set_user("active_ping", False)
+    elif kind == "repo":
+        (tmp_path / ".git").mkdir()
+        _repo_config(tmp_path, *what)
+    else:
+        monkeypatch.chdir(_linked_worktree(tmp_path))
+    assert active_ping.NOTICE not in ping.command().stderr
     ping.drain()
     assert ping.requests == []
     assert ping.app.get(route).json()["notice_seen"] is False
@@ -217,14 +321,14 @@ def test_a_send_in_flight_holds_off_another_trigger(ping, monkeypatch):
     monkeypatch.setattr(active_ping, "send_in_background", SEND_IN_BACKGROUND)
     looking_up, release, lookups = threading.Event(), threading.Event(), []
 
-    def staff(refresh=False):
+    def staff():
         lookups.append(threading.current_thread())
         if len(lookups) == 1:       # the first send holds here, mid-lookup
             looking_up.set()
             release.wait()
         return False
 
-    monkeypatch.setattr(debuglog, "staff", staff)
+    monkeypatch.setattr(debuglog, "cached_staff", staff)
 
     def sends():
         return [t for t in threading.enumerate() if t.name == "brindle-active-ping"]
@@ -255,7 +359,7 @@ def test_a_trigger_that_read_before_another_sent_rechecks_under_the_send(ping, m
     route = "/v1/active-ping"
     ping.app.post(route, json={"notice_seen": True})
     lookups, injected = [], []
-    monkeypatch.setattr(debuglog, "staff", lambda refresh=False: lookups.append(1) or False)
+    monkeypatch.setattr(debuglog, "cached_staff", lambda: lookups.append(1) or False)
     locked = active_ping._locked
 
     @contextmanager
@@ -295,33 +399,251 @@ def test_the_cli_helper_keeps_the_launchers_isolation(tmp_path):
     assert launched.stdout.split() == ["1", "1"], launched.stderr
 
 
-def test_staff_install_posts_staff_flag(ping, monkeypatch):
-    route = "/v1/active-ping"
-    credentials = {"refresh_token": "staff-refresh", "access_token": "staff-access",
-                   "access_expires_at": time.time() + 3600}
-    store = SimpleNamespace(load=lambda: dict(credentials))
-    transport = SimpleNamespace(request=lambda *args: (200, {"staff": True}))
-    monkeypatch.setattr(debuglog, "_account", lambda: (store, transport))
-    monkeypatch.setattr(debuglog, "_staff", {})
+@pytest.fixture
+def account(ping, monkeypatch):
+    """A real login store (the file backend) and a backend that records every
+    call and answers /me with ``me["reply"]`` (a refresh gets a 503), under a
+    fake clock."""
+    from brindle.pro import credentials
 
+    now = SimpleNamespace(t=1_000_000.0)
+    monkeypatch.setattr(debuglog, "time", SimpleNamespace(time=lambda: now.t))
+    monkeypatch.setattr(debuglog, "_staff", {})
+    store = credentials.FileStore()
+    asked, me = [], {"reply": (200, {"staff": True})}
+
+    def request(method, url, form, headers):
+        asked.append(url.rsplit("/", 1)[1])
+        if url.endswith("/token/refresh"):
+            return 503, {"error": "temporarily_unavailable"}
+        reply = me["reply"]() if callable(me["reply"]) else me["reply"]
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    transport = SimpleNamespace(request=request)
+    monkeypatch.setattr(debuglog, "_account", lambda: (store, transport))
+    ping.app.post("/v1/active-ping", json={"notice_seen": True})
+
+    def sign_in(name, expires_in=3600.0, **more):
+        store.save({"signin": name, "refresh_token": f"r-{name}", "access_token": name,
+                    "access_expires_at": now.t + expires_in, **more})
+
+    return SimpleNamespace(store=store, asked=asked, me=me, now=now, sign_in=sign_in, transport=transport)
+
+
+def _sent(ping):
+    """Each ping's body without its install id."""
+    return [{k: v for k, v in json.loads(body).items() if k != "install"} for *_, body, _ in ping.requests]
+
+
+@pytest.mark.parametrize("reply", [
+    (200, {"staff": True}), (503, {}),
+    pytest.param((403, {}), marks=pytest.mark.variant("a refusal other than 401 isn't a non-staff answer"))])
+def test_the_ping_never_asks_the_account_and_uses_the_answer_kept_from_ordinary_use(ping, account, reply):
+    """No call with the account's tokens goes out at send time: with no
+    answer kept for this sign-in the day is skipped. The app's ordinary staff
+    check keeps /me's answer for the next day's ping; a failed one keeps
+    nothing, so it never marks the install staff or not staff."""
+    account.sign_in("s1")
+    account.me["reply"] = reply
+    ping.command()
+    ping.drain()
+    assert (account.asked, ping.requests) == ([], [])
+
+    ping.app.get("/v1/debug")       # Settings and the app's launch ask whether the account is staff
+    assert account.asked == ["me"]
+    ping.command()      # the same day: it was skipped, not left due for when staff is known
+    ping.app.post("/v1/active-ping/send")
+    ping.drain()
+    assert ping.requests == []
+    ping.clock.day += timedelta(days=1)
+    ping.command()
+    ping.app.post("/v1/active-ping/send")
+    ping.drain()
+    assert account.asked == ["me"]
+    if reply[0] == 200:
+        assert _sent(ping) == [{"staff": True}]
+        assert ping.requests[0][4] == HEADERS
+    else:
+        assert ping.requests == []
+
+
+@pytest.mark.parametrize("change", [
+    "signed out", "another sign-in",
+    pytest.param("token refreshed", marks=pytest.mark.variant("a refresh keeps the sign-in, and its answer"))])
+def test_a_kept_staff_answer_counts_only_for_its_own_sign_in(ping, account, change):
+    account.sign_in("s1")
+    ping.app.get("/v1/debug")
+    if change == "signed out":
+        account.store.delete()
+    elif change == "another sign-in":
+        account.sign_in("s2")
+    else:
+        account.store.save({**account.store.load(), "refresh_token": "r-next", "access_token": "next"})
+    ping.command()
+    ping.drain()
+    assert _sent(ping) == {"signed out": [{}], "another sign-in": [], "token refreshed": [{"staff": True}]}[change]
+
+
+def test_account_reads_keep_the_staff_answer_only_for_the_stored_sign_in(ping, account):
+    """/me read for `brindle account` or the app's account panel keeps its
+    answer, unless the stored sign-in changed to another person meanwhile."""
+    payload = base64.urlsafe_b64encode(json.dumps({"sub": "user_1"}).encode()).decode().rstrip("=")
+    account.store.save({"refresh_token": "r", "access_token": "a", "access_expires_at": time.time() + 3600,
+                        "entitlement": f"h.{payload}.s"})
+    client = auth.Client(None, transport=account.transport)
+    for sub, kept in (("someone_else", None), ("user_1", True)):
+        account.me["reply"] = (200, {"sub": sub, "staff": True})
+        auth.me(client, account.store)
+        assert debuglog.cached_staff() is kept
+
+
+@pytest.mark.parametrize("then", [
+    "an hour on", "tokens refreshed",
+    pytest.param("another account", marks=pytest.mark.variant("a switch, not a sign-out")),
+    "signed out"])
+def test_a_failed_staff_check_backs_off_an_hour_for_its_own_account(ping, account, then):
+    account.sign_in("a", expires_in=10 * 3600)
+
+    def slow_failure():     # the hour counts from the failure, not from the ask
+        account.now.t += 600
+        return auth.TransportError("offline")
+
+    account.me["reply"] = slow_failure
+    assert debuglog.staff() is None
+    debuglog._staff.clear()     # another process: nothing in memory
+    account.now.t += 3600 - 1
+    assert debuglog.staff() is None
+    assert account.asked == ["me"]
+
+    account.me["reply"] = (200, {"staff": False})
+    if then == "an hour on":
+        account.now.t += 1
+    elif then == "tokens refreshed":    # the same sign-in: still held off
+        account.store.save({**account.store.load(), "refresh_token": "r-next", "access_token": "next"})
+    elif then == "another account":
+        account.sign_in("b")
+    else:
+        account.store.delete()
+    assert debuglog.staff() is {"tokens refreshed": None}.get(then, False)
+    assert account.asked == (["me", "me"] if then in ("an hour on", "another account") else ["me"])
+
+
+@pytest.mark.parametrize("change", [
+    "signed out", pytest.param("another account", marks=pytest.mark.variant("a switch, not a sign-out"))])
+def test_a_check_that_fails_after_an_account_change_holds_off_only_its_own_account(ping, account, change):
+    """A's /me is in flight when the person signs out or switches to B, and
+    fails after: neither B's check nor the day's ping is held off by it."""
+    account.sign_in("a")
+
+    def change_then_fail():
+        account.me["reply"] = (200, {"staff": False})
+        if change == "signed out":
+            account.store.delete()
+        else:
+            account.sign_in("b")
+        return auth.TransportError("offline")
+
+    account.me["reply"] = change_then_fail
+    assert debuglog.staff() is None
+    debuglog._staff.clear()     # the next command is another process
+    ping.command()
+    ping.drain()
+    # Signed out, the day's ping goes; B has no answer kept yet, so its day is skipped.
+    assert _sent(ping) == {"signed out": [{}], "another account": []}[change]
+    assert debuglog.staff() is False
+    assert account.asked == (["me"] if change == "signed out" else ["me", "me"])
+
+
+@pytest.mark.parametrize("b, a", [
+    ("failed", "succeeds"),
+    pytest.param("failed", "fails", marks=pytest.mark.variant("A's late failure replaced B's own")),
+    ("answered", "succeeds")])
+def test_a_late_result_for_one_sign_in_leaves_anothers_records_alone(ping, account, b, a):
+    """A's /me is in flight while the person switches to B and B's own check
+    finishes; A's result lands last: B's back-off and B's answer stand."""
+    account.sign_in("a")
+
+    def b_checks_first():
+        account.sign_in("b")
+        account.me["reply"] = auth.TransportError("offline") if b == "failed" else (200, {"staff": False})
+        debuglog._staff.clear()
+        assert debuglog.staff() is (None if b == "failed" else False)
+        return auth.TransportError("offline") if a == "fails" else (200, {"staff": True})
+
+    account.me["reply"] = b_checks_first
+    debuglog.staff()        # A's ask, which finishes after B's
+    debuglog._staff.clear()
+    if b == "failed":
+        assert debuglog.staff() is None
+        assert account.asked == ["me", "me"]       # B is still held off: no third ask
+    else:
+        assert debuglog.cached_staff() is False
+
+
+def test_a_refresh_outage_is_not_a_non_staff_answer(ping, account):
+    """An expired access token and a 503 from /token/refresh: the account
+    may be staff, so the answer is unknown and backed off, never False."""
+    account.sign_in("staff", expires_in=-1)
+    assert debuglog.staff() is None
+    assert account.asked == ["refresh"]
+    debuglog._staff.clear()
+    assert debuglog.staff() is None
+    assert account.asked == ["refresh"]
+
+
+@pytest.mark.parametrize("seen_by", [
+    "command", "internal command",
+    pytest.param("daemon", marks=pytest.mark.variant("the daemon saw it in the login shell"))])
+def test_an_environment_opt_out_is_kept_until_privacy_on(ping, monkeypatch, seen_by):
+    """DO_NOT_TRACK seen once, by any command (one that never sends
+    included) or by the daemon in the login shell, holds every sender off
+    after it is gone; the app's switch can't undo it, only `brindle privacy on`."""
+    route = "/v1/active-ping"
+    with monkeypatch.context() as env:
+        if seen_by != "daemon":
+            assert not config.brindle_home().exists()       # a fresh install: nothing made the home yet
+            env.setenv("DO_NOT_TRACK", "1")
+            ping.command(*(("daemon", "status", "--help") if seen_by == "internal command" else ()))
+        else:
+            env.setattr(login_shell_env, "_values", {"DO_NOT_TRACK": "yes"})
+            assert ping.app.get(route).json()["environment_opt_out"] is True
     ping.app.post(route, json={"notice_seen": True})
     ping.command()
     ping.app.post(route + "/send")
     ping.drain()
-    [(_, _, _, body, _)] = ping.requests
-    payload = json.loads(body)
-    assert payload.pop("staff") is True
-    assert payload == {"install": config._read_json(active_ping._state_path())["install"]}
-
-
-@pytest.mark.variant("an unknown staff status must not claim the day or send as a non-staff install")
-def test_unknown_staff_status_leaves_the_day_unclaimed(ping, monkeypatch):
-    monkeypatch.setattr(debuglog, "staff", lambda: None)
-    ping.command()
-    ping.drain()
     assert ping.requests == []
+    assert ping.app.post(route, json={"enabled": True}).json()["enabled"] is False
 
-    monkeypatch.setattr(debuglog, "staff", lambda: False)
+    ping.command("privacy", "on")
     ping.command()
     ping.drain()
     assert len(ping.requests) == 1
+
+
+@pytest.mark.parametrize("repo", [
+    ("config.json", {"airgap": True}),
+    pytest.param(("config.local.json", {"active_ping": False}), marks=pytest.mark.variant("the local config's opt-out")),
+    pytest.param("worktree", marks=pytest.mark.variant("a linked worktree's main checkout's opt-out"))])
+def test_the_apps_sends_honour_every_known_repo(ping, tmp_path, repo):
+    """The app has no current folder: before its first send, an air gap or
+    opt-out in any repo brindle knows turns its sends off."""
+    from brindle.db import DB
+
+    if repo == "worktree":
+        root = _linked_worktree(tmp_path)
+    else:
+        root = tmp_path / "repo"
+        (root / ".git").mkdir(parents=True)
+        _repo_config(root, *repo)
+    db = DB()
+    db.conn.execute("INSERT INTO workspaces (id, repo_root, name, kind, branch, path, tmux_session, created_at) "
+                    "VALUES ('w1', ?, 'main', 'main', 'main', ?, 'brindle', 0)", (str(root), str(root)))
+    db.conn.close()
+    route = "/v1/active-ping"
+    ping.app.post(route, json={"notice_seen": True})
+    assert ping.app.get(route).json()["enabled"] is False
+    ping.app.post(route + "/send")
+    ping.drain()
+    assert ping.requests == []

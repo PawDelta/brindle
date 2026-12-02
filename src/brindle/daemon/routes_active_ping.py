@@ -6,10 +6,11 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 
-def get_status(request: Request) -> JSONResponse:
+async def get_status(request: Request) -> JSONResponse:
     from brindle import active_ping
 
-    return JSONResponse(active_ping.status())
+    # Off the event loop: it reads every known repo's config and can wait for the login shell.
+    return JSONResponse(await run_in_threadpool(active_ping.status, app=True))
 
 
 async def update(request: Request) -> JSONResponse:
@@ -25,13 +26,14 @@ async def update(request: Request) -> JSONResponse:
         return JSONResponse({"error": "Expected notice_seen: true and/or a boolean enabled"},
                             status_code=400)
     await run_in_threadpool(active_ping.update, **data)
-    return JSONResponse(active_ping.status())
+    # status() can wait for the daemon's login-shell read (its opt-outs): off the event loop.
+    return JSONResponse(await run_in_threadpool(active_ping.status, app=True))
 
 
 async def send(request: Request) -> JSONResponse:
     from brindle import active_ping
 
-    active_ping.send_in_background()
+    active_ping.send_in_background(app=True)
     return JSONResponse({"ok": True})
 
 

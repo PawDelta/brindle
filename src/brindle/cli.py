@@ -948,14 +948,19 @@ def handover(
         _attach(h.workspace, h.agent.tmux_window)
 
 
-def _show_privacy_notice(notice: str) -> bool:
-    # The app probes --version with stderr connected to /dev/null. That
-    # invocation cannot acknowledge the notice on the person's behalf.
+def _stderr_is_terminal() -> bool:
     try:
-        if os.path.samestat(os.fstat(2), os.stat(os.devnull)):
-            return False
-    except OSError:
-        pass
+        return sys.stderr is not None and sys.stderr.isatty()
+    except (ValueError, OSError):   # closed
+        return False
+
+
+def _show_privacy_notice(notice: str) -> bool:
+    # Only a person at a terminal reads the notice. Error output that is a
+    # pipe, a file, /dev/null or closed (the app's setup probe, a script)
+    # can't acknowledge it on their behalf, and the first send waits.
+    if not _stderr_is_terminal():
+        return False
     typer.echo(notice, err=True)
     return True
 
@@ -969,11 +974,34 @@ def _launch_active_ping() -> None:
 
 
 def _active_ping_command() -> None:
-    if os.environ.get("BRINDLE_NO_ACTIVE_PING") == "1":
-        return
     from brindle.active_ping import cli_trigger
 
     cli_trigger(_show_privacy_notice, _launch_active_ping)
+
+
+# Commands that tools run (hooks, status lines, the MCP server, the app's
+# daemon, CI, cloud credential helpers) or that brindle runs for its own
+# reasons (every hidden `_` command), and `privacy`, which sets or shows the
+# ping: none of them is a person using brindle, so none shows the notice or sends.
+_NO_ACTIVE_PING = frozenset({"mcp", "daemon", "privacy", "ci", "cloud-credential"})
+# Nor is any command an agent runs in its pane (agents.agent_env), the
+# sidebar brindle starts beside a session (`watch --sidebar`, restarts too),
+# or a tool's probe (BRINDLE_PROBE=1: the desktop app's setup checks, the
+# installer). A probe isn't the person's opt-out (BRINDLE_NO_ACTIVE_PING,
+# which is kept for good once seen): it only leaves this one run out.
+_NO_ACTIVE_PING_ENV = ("BRINDLE_AGENT_ID", "BRINDLE_SIDEBAR_ROOT", "BRINDLE_PROBE")
+
+
+def _person_command(name: str | None) -> bool:
+    if any(os.environ.get(v) for v in _NO_ACTIVE_PING_ENV):
+        return False
+    return not (name and (name.startswith("_") or name in _NO_ACTIVE_PING))
+
+
+def _brindle_home_exists() -> bool:
+    from brindle.config import brindle_home
+
+    return brindle_home().exists()
 
 
 @app.callback(invoke_without_command=True)
@@ -989,8 +1017,19 @@ def default(
     provider_alias: Annotated[Optional[str], typer.Option("--provider", hidden=True)] = None,
 ) -> None:
     """Bare `brindle`: a fresh supervisor chat here (a scratch session outside git)."""
-    # MCP starts and reload probes belong to the agent's stdio connection.
-    if ctx.invoked_subcommand not in ("mcp", "daemon", "privacy"):
+    # An opt-out in the environment is kept whatever runs: a hook or a daemon
+    # command sees the person's environment as much as a command they type.
+    # A fresh install keeps it too. Only a detached `_` helper, which brindle
+    # starts from a process that already saw the same environment, skips a
+    # home that is gone: it never makes it again.
+    name = ctx.invoked_subcommand or ""
+    person = _person_command(name)
+    if (any(os.environ.get(var) for var in ("DO_NOT_TRACK", "BRINDLE_NO_ACTIVE_PING"))
+            and (not name.startswith("_") or _brindle_home_exists())):
+        from brindle.active_ping import note_environment_opt_out
+
+        note_environment_opt_out()
+    if person:
         _active_ping_command()
     provider = provider or provider_alias
     global _group_supervisor
@@ -1464,11 +1503,16 @@ def privacy(action: Annotated[str, typer.Argument(metavar="{on|off|status}")]) -
     if action not in ("on", "off", "status"):
         raise typer.BadParameter("expected on, off or status")
     if action != "status":
-        active_ping.update(enabled=action == "on")
-    _active_ping_command()
+        # On also clears an opt-out kept from DO_NOT_TRACK or BRINDLE_NO_ACTIVE_PING.
+        active_ping.update(enabled=action == "on", clear_environment_opt_out=action == "on")
     status = active_ping.status()
     typer.echo(f"Install activity ping is {'on' if status['enabled'] else 'off'}.")
-    typer.echo("The ping sends only a random install ID, up to once per calendar day.")
+    if status["environment_opt_out"]:
+        typer.echo("It was turned off by DO_NOT_TRACK or BRINDLE_NO_ACTIVE_PING. "
+                   + ("Unset it, then run `brindle privacy on`." if action == "on"
+                      else "Run `brindle privacy on` to turn it back on."))
+    typer.echo("The ping sends a random install ID, up to once per calendar day. An install signed in "
+               "to a brindle staff account also sends that it is staff. Nothing else is sent.")
     typer.echo(f"Privacy policy: {status['policy_url']}")
 
 
@@ -1492,7 +1536,6 @@ def daemon_cmd(
              "inside WSL, daemon.json's \\\\wsl$ path for a Windows app), then exit."),
 ) -> None:
     if ctx.invoked_subcommand:
-        _active_ping_command()
         return
     from brindle.daemon import lifecycle
 

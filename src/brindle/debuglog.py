@@ -46,6 +46,9 @@ MAX_ENTRY = 32 * 1024           # an entry's encoded size; a bigger detail is re
 MAX_BATCH = 500                 # entries per upload
 INTERVAL_S = 180.0
 STAFF_TTL_S = 300.0
+# After ``/me`` couldn't be asked (offline, a server error), no process asks
+# again for this long: an offline install doesn't try on every command.
+STAFF_BACKOFF_S = 3600.0
 LEVELS = ("debug", "info", "warning", "error")
 
 _lock = threading.Lock()
@@ -206,19 +209,152 @@ def _fresh(client, store, snap: dict) -> dict | None:
 
 
 def _ask_staff(client, snap: dict) -> bool | None:
-    """``/me`` on the snapshot's backend with its access token: True or False,
-    None when the backend can't say (a server error, or the token was refused)."""
+    """``/me`` on the snapshot's backend with its access token: True or False
+    when it answered, None for any other reply (a server error, a refused
+    token, a 403 or 429): only an answer says whether the account is staff."""
     status, body = client.call("GET", "/me", token=snap["access_token"])
-    if status >= 500 or status == 401:
+    if status != 200:
         return None
-    return status == 200 and body.get("staff") is True
+    return body.get("staff") is True
+
+
+# Per sign-in records, each file one map {sign-in key: entry}: what one sign-in
+# writes never touches another's. The oldest go past this many.
+MAX_SIGNINS = 16
+
+
+def _staff_failure_path() -> Path:
+    return config.brindle_home() / "staff-check.json"      # {"failures": {key: when it failed}}
+
+
+def _staff_answer_path() -> Path:
+    return config.brindle_home() / "staff.json"            # {"answers": {key: staff}}
+
+
+def _records(path: Path, field: str) -> dict:
+    try:
+        got = config._read_json(path).get(field)
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+@contextlib.contextmanager
+def _staff_records_locked():
+    path = config.brindle_home() / "staff.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _set_record(path: Path, field: str, key: str, value) -> None:
+    """Set ``key``'s entry (None: remove it), leaving every other sign-in's as it is."""
+    try:
+        with _staff_records_locked():
+            entries = dict(_records(path, field))
+            if value is None:
+                if entries.pop(key, None) is None:
+                    return
+            else:
+                if entries.get(key) == value:
+                    return
+                entries.pop(key, None)
+                entries[key] = value
+                while len(entries) > MAX_SIGNINS:
+                    del entries[next(iter(entries))]
+            config._replace_json(path, {field: entries})
+    except (OSError, ValueError):
+        pass
+
+
+def entitlement_sub(creds: dict) -> str | None:
+    """The subject of ``creds``' entitlement, read without checking its
+    signature (only to tell sign-ins apart), or None."""
+    try:
+        from brindle.pro import license
+
+        payload = str(creds.get("entitlement") or "").split(".")[1]
+        sub = license._json_object(license._b64decode(payload)).get("sub")
+    except Exception:  # noqa: BLE001 - no readable entitlement
+        return None
+    return sub if isinstance(sub, str) and sub else None
+
+
+def _signin_key(base: str, creds: dict) -> str | None:
+    """Which sign-in on which backend ``creds`` are, kept across token
+    refreshes and org switches: the sign-in's own id, or (credentials saved
+    before sign-ins had one) the entitlement's subject. None when neither is
+    there."""
+    who = creds.get("signin")
+    if not isinstance(who, str) or not who:
+        sub = entitlement_sub(creds)
+        if sub is None:
+            return None
+        who = f"sub:{sub}"
+    return hashlib.sha256(f"{base}\0{who}".encode()).hexdigest()
+
+
+def remember_staff(base: str, creds: dict, value: bool) -> None:
+    """Keep ``/me``'s answer for ``creds``' sign-in (on ``base``), for
+    :func:`cached_staff`. Only an answer is kept: a failed ask never is."""
+    key = _signin_key(base, creds)
+    if key is not None:
+        _set_record(_staff_answer_path(), "answers", key, value is True)
+
+
+def cached_staff() -> bool | None:
+    """Whether the signed-in account is staff, from the answer kept the last
+    time ``/me`` answered for this sign-in, without asking anything: False
+    when signed out, None when the credentials can't be read or no answer was
+    kept for this sign-in (another account's never counts). The daily ping
+    uses this, so no call made with the account's tokens goes out with it."""
+    from brindle.pro import auth
+
+    try:
+        store, _ = _account()
+        creds = store.load() or {}
+        if not (creds.get("refresh_token") or creds.get("entitlement")):
+            return False
+        key = _signin_key(auth.base_url(creds.get("base_url")), creds)
+    except Exception:  # noqa: BLE001 - unreadable: unknown
+        return None
+    value = _records(_staff_answer_path(), "answers").get(key) if key is not None else None
+    return value if isinstance(value, bool) else None
+
+
+def staff_backing_off(account: str) -> bool:
+    """Whether a failed ``/me`` ask for ``account`` (its sign-in, see
+    :func:`staff`), in this process or another, was seen less than
+    :data:`STAFF_BACKOFF_S` ago: until then :func:`staff` answers None
+    without asking. Another account's failure never counts."""
+    try:
+        failed = float(_records(_staff_failure_path(), "failures").get(account) or 0)
+    except (TypeError, ValueError):
+        return False
+    return 0 <= time.time() - failed < STAFF_BACKOFF_S
+
+
+def _note_staff_failure(account: str) -> None:
+    # The hour counts from when the failure was seen, not from when the ask began.
+    _set_record(_staff_failure_path(), "failures", account, time.time())
+
+
+def _forget_staff_failure(account: str) -> None:
+    """Clear ``account``'s failed ask after an ask of its own that answered."""
+    _set_record(_staff_failure_path(), "failures", account, None)
 
 
 def staff(refresh: bool = False) -> bool | None:
     """Whether the signed-in account is brindle staff: True, False (the server
-    said no, or no account), or None when it can't be asked (offline). Asked
-    with one snapshot of the credentials (never reloaded), and kept for
-    :data:`STAFF_TTL_S` under that snapshot's account."""
+    said no, the session was revoked, or no account), or None when it can't
+    be asked (offline, a server error, a refresh that failed). Asked with one
+    snapshot of the credentials (never reloaded), and kept for
+    :data:`STAFF_TTL_S` under that snapshot's account. After an ask for this
+    account that failed, no ask (but a ``refresh``) for :data:`STAFF_BACKOFF_S`."""
     from brindle.pro import auth
 
     now = time.time()
@@ -229,13 +365,33 @@ def staff(refresh: bool = False) -> bool | None:
     got = _staff.get(_identity(client, snap))
     if not refresh and got and now - got[1] < STAFF_TTL_S:
         return got[0]
+    # The back-off's own key: the sign-in, kept across token refreshes, so an
+    # ask that fails for one account never holds off another (or a sign-out).
+    account = _signin_key(client.base, snap) or _identity(client, snap)
+    # Signed out there is nothing to ask, whatever an earlier account's ask did.
+    if not refresh and snap.get("refresh_token") and staff_backing_off(account):
+        return None
     try:
         snap = _fresh(client, store, snap)
         value = False if snap is None else _ask_staff(client, snap)
-    except (auth.TransportError, _Changed):
+    except _Changed:
         return None
-    except Exception:  # noqa: BLE001 - the session was revoked: not staff
-        snap, value = None, False
+    except auth.AuthError as e:
+        if e.code == "record_changed":      # another account signed in meanwhile: its turn next
+            return None
+        if not e.revoked:       # offline, or the backend failed (a refresh's 503 included)
+            _note_staff_failure(account)
+            return None
+        snap, value = None, False       # the session was revoked: not staff
+    except Exception:  # noqa: BLE001 - unknown: neither staff nor not, and not asked again soon
+        _note_staff_failure(account)
+        return None
+    if value is None:
+        _note_staff_failure(account)
+    else:
+        _forget_staff_failure(account)
+        if snap:
+            remember_staff(client.base, snap, value)
     _staff.clear()      # only the current account's answer is kept
     _staff[_identity(client, snap or {})] = (value, now)
     return value
@@ -438,6 +594,8 @@ def upload_once() -> int:
         if snap is None:
             return 0
         is_staff = _ask_staff(client, snap)
+        if is_staff is not None:
+            remember_staff(client.base, snap, is_staff)
         if is_staff is False:
             config.set_user(SETTING, False)
         if is_staff is not True:

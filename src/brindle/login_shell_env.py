@@ -64,10 +64,13 @@ HOST_LISTS = ("NO_PROXY", "no_proxy")
 PATHS = ("NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
          "CLAUDE_CODE_CLIENT_CERT", "CLAUDE_CODE_CLIENT_KEY")
 PASSPHRASE = "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE"
+# The activity ping's opt-outs (brindle.active_ping), set in a shell profile:
+# the desktop app's daemon honours them too, and so do the CLIs it launches.
+OPT_OUTS = ("BRINDLE_NO_ACTIVE_PING", "DO_NOT_TRACK")
 # Claude Code's client certificate: no other provider's CLI is handed it.
 CLAUDE_ONLY = frozenset({"CLAUDE_CODE_CLIENT_CERT", "CLAUDE_CODE_CLIENT_KEY", PASSPHRASE})
 # Every name that is ever read. Nothing is added by config, a profile or the shell.
-ALLOWED = frozenset({*PROXIES, *HOST_LISTS, *PATHS, PASSPHRASE})
+ALLOWED = frozenset({*PROXIES, *HOST_LISTS, *PATHS, PASSPHRASE, *OPT_OUTS})
 
 _PROXY_SCHEMES = frozenset({"http", "https", "socks", "socks4", "socks4a", "socks5", "socks5h"})
 # One NO_PROXY entry: a host, a domain (".corp.example", "*.corp.example"), an
@@ -126,14 +129,15 @@ def _path(name: str, value: str) -> bool:
 def valid(name: str, value: str) -> bool:
     """Whether ``value`` is what ``name`` is for: a proxy an http(s) or socks
     URL, NO_PROXY a list of hosts, a certificate, key or bundle a file or
-    directory that exists. The passphrase is only checked for being text."""
+    directory that exists. The passphrase and the opt-outs are only checked
+    for being text."""
     if name not in ALLOWED or not _plain(value):
         return False
     if name in PROXIES:
         return _proxy(value)
     if name in HOST_LISTS:
         return _host_list(value)
-    return name == PASSPHRASE or _path(name, value)
+    return name == PASSPHRASE or name in OPT_OUTS or _path(name, value)
 
 
 def parse(output: bytes) -> dict[str, str]:
@@ -215,6 +219,14 @@ def load_in_background() -> None:
     _reader = True
     _loading = threading.Thread(target=load, name="brindle-login-shell-env", daemon=True)
     _loading.start()
+
+
+def read_value(name: str) -> str | None:
+    """What the daemon's read of the login shell found for ``name`` (waiting
+    for that read, at most the shell's limit); None in any other process."""
+    if _loading is not None:
+        _loading.join()
+    return _values.get(name)
 
 
 def for_launch(provider: str, present: Mapping[str, str] | frozenset[str] = frozenset(),
