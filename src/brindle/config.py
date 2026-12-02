@@ -14,7 +14,7 @@ import os
 import sys
 import tempfile
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -653,7 +653,64 @@ TEMPLATE = {
 
 
 def user_settings() -> dict:
-    return _read_json(user_config_path())
+    """The person's settings, with every sticky opt-out (OPT_OUT_KEYS) read
+    off whatever the file says: a writer that read the file before the
+    opt-out and replaced it with its stale copy can't turn it back on."""
+    data = _read_json(user_config_path())
+    for key in opted_out_keys():
+        data[key] = False
+    return data
+
+
+# Telemetry switches whose opt-out is kept in a file of its own beside the
+# settings (opt_out_path): written without the settings' locks, so neither
+# a stalled writer in this process nor another process's stale copy of
+# config.json can hold it up or undo it. Only an explicit turn-on (``brindle
+# privacy on`` or ``usage-stats on``, the app's switch) clears it.
+OPT_OUT_KEYS = ("active_ping", "usage_stats")
+
+
+def opt_out_path(key: str) -> Path:
+    return brindle_home() / "opt-outs" / key
+
+
+def opted_out_keys() -> list[str]:
+    """The OPT_OUT_KEYS whose sticky opt-out is set; one that can't be
+    looked at counts as set (off)."""
+    found = []
+    for key in OPT_OUT_KEYS:
+        try:
+            os.stat(opt_out_path(key))
+        except FileNotFoundError:
+            continue
+        except OSError:
+            pass
+        found.append(key)
+    return found
+
+
+def mark_opted_out(key: str) -> None:
+    """Keep ``key``'s opt-out in its own file, written through a unique
+    temp file replaced into place, taking no lock; never raises (the
+    settings write that follows records the opt-out too)."""
+    path = opt_out_path(key)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=key + ".", suffix=".tmp")
+        try:
+            os.close(fd)
+            os.replace(tmp, path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+    except OSError:
+        pass
+
+
+def clear_opt_out(key: str) -> None:
+    """An explicit turn-on of ``key``: its sticky opt-out goes. Called
+    before the turn-on is written, so an opt-out made meanwhile stands."""
+    opt_out_path(key).unlink(missing_ok=True)
 
 
 _ON = ("1", "true", "yes", "on")
@@ -768,13 +825,26 @@ def update_user(key: str, change, *, opt_out: bool = False) -> Path:
     ``KEEP_SETTING`` from ``change`` to leave the file untouched.
     ``opt_out``: a telemetry setting being turned off (active_ping.update),
     which is written from an agent's CLI call too: an opt-out always
-    persists, while a turn-on there changes nothing."""
+    persists, while a turn-on there changes nothing. A telemetry opt-out
+    (OPT_OUT_KEYS) is kept first in its own file (mark_opted_out), which no
+    lock holds up; the settings file follows, unless this process's writer
+    lock isn't let go within FILE_LOCK_WAIT."""
     path = user_config_path()
     if os.environ.get("BRINDLE_AGENT_ID") and not opt_out:
         # A brindle agent's CLI call must not change the person's own settings.
         print("brindle: running as an agent, so ~/.brindle/config.json was not changed", file=sys.stderr)
         return path
-    if _update_setting(path, key, change, lock=_USER_WRITE):
+    if opt_out and key in OPT_OUT_KEYS:
+        mark_opted_out(key)
+        if not _USER_WRITE.acquire(timeout=FILE_LOCK_WAIT):
+            return path     # a writer here holds it: the opt-out's own file carries it
+        try:
+            changed = _update_setting(path, key, change, lock=nullcontext())
+        finally:
+            _USER_WRITE.release()
+    else:
+        changed = _update_setting(path, key, change, lock=_USER_WRITE)
+    if changed:
         _sync_setting(key)
     return path
 
@@ -802,12 +872,16 @@ def forget_user(key: str, *, matches=None) -> bool:
     CLI call (``brindle doctor`` from a session). When given, ``matches``
     checks the current value under the writer lock before removing it."""
     path = user_config_path()
-    with _USER_WRITE, file_lock(path):
-        data = _read_json(path)
+
+    def remove(data):
         if key not in data or (matches is not None and not matches(data[key])):
-            return False
+            return KEEP_SETTING
         del data[key]
-        _replace_json(path, data)
+
+    # _change_json: read again if another writer replaced the file meanwhile,
+    # so a stale copy never replaces an opt-out written past the lock.
+    if not _change_json(path, remove, lock=_USER_WRITE):
+        return False
     _sync_setting(key)
     return key not in _read_json(path)
 

@@ -252,7 +252,7 @@ AGENT_EXECUTABLES = frozenset({"claude", "codex", "gemini", "cursor-agent", "ope
 _CLAUDE_BUILD = re.compile(r"/claude/versions/[^/]+$")
 # Interpreters an agent CLI installed with npm or pip runs under (node
 # .../bin/claude, python .../bin/aider): their script names the agent.
-_INTERPRETER = re.compile(r"(?:node|nodejs|bun|deno|python[0-9.]*|pypy[0-9.]*)")
+_INTERPRETER = re.compile(r"(node|nodejs|bun|deno|python[0-9.]*|pypy[0-9.]*)")
 # The packages agent CLIs come in, as a script's path shows them.
 AGENT_PACKAGES = ("@anthropic-ai/claude-code", "@google/gemini-cli", "@openai/codex", "opencode-ai",
                   "@qwen-code/", "@sourcegraph/amp", "aider-chat", "/aider/")
@@ -288,28 +288,129 @@ def _agent_executable(pid: int) -> str | None:
         return "claude"
     if name in AGENT_EXECUTABLES:
         return name
-    if _INTERPRETER.fullmatch(name):
-        return _agent_script(process_probe.arguments(pid) or [])
+    if (kind := _INTERPRETER.fullmatch(name)) is not None:
+        return _agent_script(process_probe.arguments(pid) or [], kind.group(1))
     return None
 
 
-def _agent_script(argv: list[str]) -> str | None:
-    """The agent an interpreter's command line runs: its script (the first
-    argument that isn't an option) or ``-m`` module, by its name
-    (AGENT_EXECUTABLES) or the package its path is in (AGENT_PACKAGES)."""
-    args = iter(argv[1:])
+# The interpreters' options that take the next argument as their value (an
+# option given as --name=value holds its own), so that value is never taken
+# for the script: python's -W and -X (and -c, -m, handled apart, which may
+# also hold it: -Wignore, -mfoo, -Bm foo), node's, bun's and deno's.
+_PYTHON_VALUE = frozenset("cmWX")
+_PYTHON_LONG_VALUE = frozenset({"--check-hash-based-pycs"})
+_NODE_VALUE = frozenset({
+    "-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions", "--input-type",
+    "--title", "--env-file", "--env-file-if-exists", "--inspect-port", "--debug-port", "--diagnostic-dir",
+    "--disable-warning", "--icu-data-dir", "--openssl-config", "--redirect-warnings", "--report-dir",
+    "--report-directory", "--report-filename", "--report-signal", "--secure-heap", "--secure-heap-min",
+    "--snapshot-blob", "--test-name-pattern", "--test-reporter", "--test-reporter-destination",
+    "--test-shard", "--test-skip-pattern", "--trace-event-categories", "--trace-event-file-pattern",
+    "--unhandled-rejections", "--use-largepages", "--watch-path", "--experimental-config-file",
+    "--heapsnapshot-signal", "--heapsnapshot-near-heap-limit", "--cpu-prof-dir", "--cpu-prof-name",
+    "--cpu-prof-interval", "--heap-prof-dir", "--heap-prof-name", "--heap-prof-interval",
+    "--localstorage-file", "--experimental-sea-config", "--max-http-header-size", "--experimental-policy",
+    "--policy-integrity", "--tls-cipher-list", "--tls-keylog", "--dns-result-order", "--watch-kill-signal",
+    "--allow-fs-read", "--allow-fs-write", "--stack-trace-limit"})
+_BUN_VALUE = frozenset({
+    "-r", "--require", "--preload", "--import", "--cwd", "-c", "--config", "--env-file", "--tsconfig-override",
+    "-d", "--define", "-l", "--loader", "--main-fields", "--conditions", "--jsx-factory", "--jsx-fragment",
+    "--jsx-import-source", "--jsx-runtime", "--port", "--install", "-F", "--filter", "--elide-lines",
+    "--console-depth", "--shell", "--fetch-preconnect", "--max-http-header-size", "--dns-result-order",
+    "--unhandled-rejections", "--title", "--user-agent", "--inspect", "--inspect-wait", "--inspect-brk"})
+_DENO_VALUE = frozenset({
+    "-c", "--config", "--import-map", "--lock", "--cert", "--location", "--seed", "--ext", "-L", "--log-level",
+    "--preload", "--require", "--minimum-dependency-age", "--tunnel"})
+# Code given on the command line, not a file (-e, --eval, -p, --print): no script.
+_EVAL = frozenset({"-e", "--eval", "-p", "--print"})
+# Subcommands the script comes after (bun run x.js, bun x pkg, deno run x.ts);
+# any other subcommand runs no script of the caller's.
+_RUNS_A_SCRIPT = {"bun": frozenset({"run", "x"}), "deno": frozenset({"run", "serve", "x"})}
+_DENO_SUBCOMMANDS = frozenset({
+    "add", "approve-scripts", "audit", "bench", "bundle", "cache", "check", "clean", "compile", "completions",
+    "coverage", "deploy", "doc", "eval", "fmt", "help", "info", "init", "install", "jupyter", "lint", "lsp",
+    "outdated", "publish", "remove", "repl", "run", "sandbox", "serve", "task", "test", "types", "uninstall",
+    "update", "upgrade", "vendor", "x"})
+_BUN_SUBCOMMANDS = frozenset({
+    "run", "test", "x", "repl", "exec", "install", "i", "add", "a", "remove", "rm", "update", "outdated",
+    "audit", "link", "unlink", "publish", "patch", "patch-commit", "pm", "info", "why", "build", "init",
+    "create", "c", "upgrade", "help", "completions", "discord", "feedback"})
+
+
+def _python_target(args) -> tuple[str, str] | None:
+    """What python's command line runs: ("module", name) for -m, ("script",
+    path), or None (-c, stdin, nothing)."""
     for arg in args:
-        if arg == "-m":
-            module = next(args, "").split(".")[0]
-            return module if module in AGENT_EXECUTABLES else None
-        if arg.startswith("-"):
+        if arg == "--":
+            return ("script", next(args, ""))
+        if arg in _PYTHON_LONG_VALUE:
+            next(args, None)
             continue
-        name = _base(arg)
-        name = name.rsplit(".", 1)[0] if name.endswith((".js", ".mjs", ".cjs", ".py")) else name
-        if name in AGENT_EXECUTABLES:
-            return name
-        return next((package.strip("/@") for package in AGENT_PACKAGES if package in arg), None)
+        if arg.startswith("--"):
+            continue
+        if arg == "-":
+            return None
+        if not arg.startswith("-"):
+            return ("script", arg)
+        for at, flag in enumerate(arg[1:], 2):     # -Bm foo, -Wignore, -X dev
+            if flag in _PYTHON_VALUE:
+                operand = arg[at:] or next(args, "")
+                if flag == "c":
+                    return None
+                if flag == "m":
+                    return ("module", operand)
+                break
     return None
+
+
+def _js_target(args, interpreter: str) -> tuple[str, str] | None:
+    """What node's, bun's or deno's command line runs: ("script", its path,
+    a package or a specifier holding one), or None (code given inline, a
+    subcommand that runs no script, nothing)."""
+    value = {"node": _NODE_VALUE, "bun": _BUN_VALUE, "deno": _DENO_VALUE}[interpreter]
+    subcommands = {"bun": _BUN_SUBCOMMANDS, "deno": _DENO_SUBCOMMANDS}.get(interpreter, frozenset())
+    first = True
+    for arg in args:
+        if arg == "--":
+            return ("script", next(args, ""))
+        if arg.startswith("-") and arg != "-":
+            option = arg.split("=", 1)[0]
+            if option in _EVAL:
+                return None
+            if "=" not in arg and option in value:
+                next(args, None)
+            continue
+        if arg == "-":
+            return None
+        if first and arg in subcommands:
+            first = False
+            if arg in _RUNS_A_SCRIPT.get(interpreter, ()):
+                continue
+            return None
+        return ("script", arg)
+    return None
+
+
+def _agent_script(argv: list[str], interpreter: str) -> str | None:
+    """The agent an interpreter's command line (``argv``, its own name
+    first) runs: its script or ``-m`` module, found past the options (and
+    their values) and a runner's subcommand, by its name (AGENT_EXECUTABLES)
+    or the package its path is in (AGENT_PACKAGES)."""
+    args = iter(argv[1:])
+    family = "python" if interpreter.startswith(("python", "pypy")) else (
+        "node" if interpreter.startswith("node") else interpreter)
+    target = _python_target(args) if family == "python" else _js_target(args, family)
+    if target is None:
+        return None
+    kind, arg = target
+    if kind == "module":
+        module = arg.split(".")[0]
+        return module if module in AGENT_EXECUTABLES else None
+    name = _base(arg)
+    name = name.rsplit(".", 1)[0] if name.endswith((".js", ".mjs", ".cjs", ".ts", ".py")) else name
+    if name in AGENT_EXECUTABLES:
+        return name
+    return next((package.strip("/@") for package in AGENT_PACKAGES if package in arg), None)
 
 
 def _session_origin(top: int, chain: list[int]) -> bool:

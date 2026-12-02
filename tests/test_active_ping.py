@@ -2424,6 +2424,27 @@ def _fake_kernel(monkeypatch, chain, platform):
                             _mine("/bin/zsh"), _mine("/opt/homebrew/bin/tmux")], {}, False,
                  id="a pip-installed agent run as a module", marks=pytest.mark.variant(
                      "an agent run with python -m passed the executable check")),
+    # Re-review 2, blocker 2: an option's value was taken for the script.
+    pytest.param("darwin", [_mine("/bin/zsh"), _mine("/usr/bin/python3.12", argv=[
+        "python3", "-X", "dev", "-Wignore", "-Bm", "aider"]), _mine("/bin/zsh"), _mine("/opt/homebrew/bin/tmux")],
+                 {}, False, id="python -X dev -Bm aider", marks=pytest.mark.variant(
+                     "python's -X value was taken for the script, and the module behind it went unseen")),
+    pytest.param("darwin", [_mine("/bin/zsh"), _mine("/usr/local/bin/node", argv=[
+        "node", "--require", "/u/hook.js", "--max-old-space-size=4096",
+        "/usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js"]),
+        _mine("/bin/zsh"), _mine("/opt/homebrew/bin/tmux")], {}, False,
+                 id="node --require hook.js claude-code", marks=pytest.mark.variant(
+                     "node's --require value was taken for the script")),
+    pytest.param("darwin", [_mine("/bin/zsh"), _mine("/Users/u/.bun/bin/bun", argv=[
+        "bun", "--cwd", "/u", "run", "/u/.bun/install/global/node_modules/@google/gemini-cli/dist/index.js"]),
+        _mine("/bin/zsh"), _mine("/opt/homebrew/bin/tmux")], {}, False,
+                 id="bun --cwd /u run gemini-cli", marks=pytest.mark.variant(
+                     "bun's run subcommand was taken for the script")),
+    pytest.param("darwin", [_mine("/bin/zsh"), _mine("/Users/u/.deno/bin/deno", argv=[
+        "deno", "run", "-A", "--config", "deno.json", "npm:@openai/codex"]),
+        _mine("/bin/zsh"), _mine("/opt/homebrew/bin/tmux")], {}, False,
+                 id="deno run --config deno.json npm:codex", marks=pytest.mark.variant(
+                     "deno's --config value was taken for the script")),
     # Review round 1: an ancestor gone was taken for another user's.
     pytest.param("darwin", [_mine("/bin/zsh"), LOGIN, GONE], {}, False,
                  id="an ancestor gone", marks=pytest.mark.variant(
