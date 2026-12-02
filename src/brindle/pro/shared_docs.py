@@ -610,6 +610,14 @@ def _own_share_back_on(scope: dict, client, store) -> bool:
         return False
 
 
+def _scope_exists(db: DB, p: dict, doc_id: str, scope: dict, client, store) -> bool | None:
+    meta = review_policies.ask(db, p, "GET", ad._doc_path(doc_id), document=True, client=client, store=store)
+    scopes = meta.get("scopes")
+    if not isinstance(scopes, list):
+        return None
+    return any(isinstance(s, dict) and s.get("kind") == scope["kind"] and s.get("id") == scope["id"] for s in scopes)
+
+
 def _doc_with_scope(db: DB, p: dict, scope: dict, client, store) -> str | None:
     """Find an existing scope on the plan's Library document."""
     current = link(db, p["id"])
@@ -617,11 +625,7 @@ def _doc_with_scope(db: DB, p: dict, scope: dict, client, store) -> str | None:
         return None
     _own(current, _require_team(store))
     doc_id = current["doc_id"]
-    meta = review_policies.ask(db, p, "GET", ad._doc_path(doc_id), document=True, client=client, store=store)
-    if any(isinstance(s, dict) and s.get("kind") == scope["kind"] and s.get("id") == scope["id"]
-           for s in meta.get("scopes") or []):
-        return doc_id
-    return None
+    return doc_id if _scope_exists(db, p, doc_id, scope, client, store) else None
 
 
 def share(db: DB, plan_id: str, scope: Any, *, reviewers: Any = None, permissions: dict | None = None,
@@ -664,9 +668,11 @@ def share(db: DB, plan_id: str, scope: Any, *, reviewers: Any = None, permission
             review_policies.ask(db, p, "POST", ad._doc_path(doc_id, "/share"), body, document=False,
                                 client=client, store=store)
         except ad.Refused as e:
-            # The panel reloads access after this write. The Library may have removed the scope
-            # since we read it, so show its current access and leave the share as the Library has it.
+            # The Library also reports concurrent design changes as conflicts. A confirmed
+            # removal can complete quietly because the panel reloads access after the write.
             if existing_doc is None or (e.status, e.code) != (409, "conflict"):
+                raise
+            if _scope_exists(db, p, doc_id, scope, client, store) is not False:
                 raise
 
     try:

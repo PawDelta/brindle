@@ -19,6 +19,7 @@ class Library:
         self.link = None
         self.scopes = []
         self.revoke_on_share = False
+        self.conflict_on_share = False
         self.fail = "b"
         self.people = [{"id": sub, "display_name": sub.upper(), "email": f"{sub}@example.com",
                         "teams": [{"id": "core", "name": "Core"}], "role": "member",
@@ -53,6 +54,9 @@ class Library:
             present = False
         if form.get("only_if_exists") and not present:
             return 409, {"error": "conflict", "error_description": "the scope is no longer shared"}
+        if self.conflict_on_share:
+            self.conflict_on_share = False
+            return 409, {"error": "conflict", "error_description": "the design changed concurrently; read it again"}
         self.scopes = others
         self.scopes.append({**scope, "access": form.get("access", "comment")})
         return 200, {"id": "doc_1", "scopes": self.scopes, "design": self.view()}
@@ -109,6 +113,11 @@ def test_share_panel_proxies_preserve_other_people_on_failure_and_update_link_ac
             {**infra, "access": "comment"}, {**core, "access": "edit"},
         ]
         assert doc_templates.format_for(db, pid)["blocks"] == ["sign_off"]
+
+        library.conflict_on_share = True
+        conflict = app.post(f"/v1/plans/{pid}/share", json={"scope": core, "access": "comment", "only_if_exists": True})
+        assert conflict.status_code == 409 and conflict.json()["error"]["code"] == "conflict"
+        assert {**core, "access": "edit"} in app.get(f"/v1/plans/{pid}/access").json()["scopes"]
 
         library.revoke_on_share = True
         for settings in ({}, {"only_if_exists": True}):  # revoked at commit, then already gone
