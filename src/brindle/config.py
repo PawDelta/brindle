@@ -754,13 +754,16 @@ def _after_telemetry_write(path: Path, key: str, repo_root: str | Path | None = 
         active_ping.purge_after_disable(key, repo_root)
 
 
-def update_user(key: str, change) -> Path:
+def update_user(key: str, change, *, opt_out: bool = False) -> Path:
     """Set one key in ``~/.brindle/config.json`` to ``change(its value now)``,
     read and written under the one writer lock, so a change to part of a
     nested setting never loses another made at the same time. Return
-    ``KEEP_SETTING`` from ``change`` to leave the file untouched."""
+    ``KEEP_SETTING`` from ``change`` to leave the file untouched.
+    ``opt_out``: a telemetry setting being turned off (active_ping.update),
+    which is written from an agent's CLI call too: an opt-out always
+    persists, while a turn-on there changes nothing."""
     path = user_config_path()
-    if os.environ.get("BRINDLE_AGENT_ID"):
+    if os.environ.get("BRINDLE_AGENT_ID") and not opt_out:
         # A brindle agent's CLI call must not change the person's own settings.
         print("brindle: running as an agent, so ~/.brindle/config.json was not changed", file=sys.stderr)
         return path

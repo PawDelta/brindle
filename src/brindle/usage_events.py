@@ -160,6 +160,31 @@ def purge_locked() -> None:
     spool_path().unlink(missing_ok=True)
 
 
+def purge_disabled_locked(*, keep_veto: bool = False) -> None:
+    """A user-level disable of usage or the ping: delete the whole spool and
+    the repo roots kept for their air gap (AIRGAP_ROOTS), the last record of
+    which repos counted. ``keep_veto``: a forget request waits or follows,
+    so the roots among them air-gapped now are first kept with it
+    (active_ping.FORGET_VETO), which goes when no forget waits. Call with
+    the state's lock held."""
+    path = active_ping._state_path()
+    state = config._read_json(path)
+    changed = {k: v for k, v in state.items() if k != AIRGAP_ROOTS}
+    if keep_veto:
+        try:
+            roots = spool_roots()
+        except Exception:  # noqa: BLE001 - spool_roots reads what it can
+            roots = set(_retained())
+        kept = changed.get(active_ping.FORGET_VETO)
+        kept = [r for r in kept if isinstance(r, str)] if isinstance(kept, list) else []
+        add = [root for root in sorted(roots) if root not in kept and _root_airgapped(root)]
+        if add:
+            changed[active_ping.FORGET_VETO] = [*kept, *add]
+    if changed != state:
+        config._replace_json(path, changed)
+    spool_path().unlink(missing_ok=True)
+
+
 def purge_root_locked(root: str) -> None:
     """Delete one repo root's entries from the spool (a repo-level disable).
     Call with the state's lock held."""
@@ -244,7 +269,9 @@ def flush(*, app: bool = False) -> bool:
     1. the user-level settings again (opted out: the spool is deleted), the
        triggering repo or, for the app's daemon, every known repo (no send),
        and each entry's repo (an entry whose repo now forces usage off, is
-       gone, or can't be read is deleted, not sent);
+       gone, or can't be read is deleted, not sent); and a ping of the
+       current id answered with a 2xx (active_ping.pinged), else the
+       counts wait;
     2. the shared UTC-day claim: one batch per install per UTC day;
     3. days older than KEEP_DAYS dropped, then the oldest finished days, at
        most MAX_DAYS, summed across repos and taken out of the spool;
@@ -301,7 +328,10 @@ def _flush_locked(app: bool) -> bool:
     utc_today = _utc_today()
     staff = active_ping._kept_staff(state) is True     # unknown: sent without it
     days = sorted(d for d in spool if d < today)[:MAX_DAYS]
-    if state.get(SENT_UTC) == utc_today or not days:
+    # A batch only for an id a ping has claimed a send for (one a forget or a
+    # yearly rotation just made waits for its ping): the counts wait too.
+    pinged = active_ping.pinged(active_ping._prepare(dict(state), today))
+    if state.get(SENT_UTC) == utc_today or not days or not pinged:
         _write_spool(spool)
         return False
 
@@ -317,7 +347,9 @@ def _flush_locked(app: bool) -> bool:
     if not totals:
         return False
     active_ping._prepare(state, today)
-    install = active_ping._ensure_install(state, today)
+    install = state["install"]
+    base = active_ping._base()
+    active_ping._note_sent_to(state, install, base)
     state[SENT_UTC] = utc_today
     config._replace_json(path, state)
     items = [{"event": event, "count": min(n, MAX_COUNT), "day": day}
@@ -325,5 +357,5 @@ def _flush_locked(app: bool) -> bool:
     body: dict[str, object] = {"install": install, "events": items}
     if staff:
         body["staff"] = True
-    active_ping.post("/usage", body)
+    active_ping.post("/usage", body, base=base)
     return True
