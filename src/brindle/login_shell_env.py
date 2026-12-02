@@ -327,13 +327,14 @@ def opt_outs_known(*, wait: bool = True) -> bool:
 
 def proxies_known(*, wait: bool = True) -> bool:
     """Whether the proxies the daemon's own requests go by are known: in any
-    process but the daemon (which reads no shell), with the reads turned
-    off, or once the daemon's read answered. A read that failed or hasn't
-    answered leaves them unknown: the ping then sends nothing rather than
-    go direct past a proxy the shell may name."""
+    process but the daemon (which reads no shell), or once the daemon's read
+    answered. A read that failed, hasn't answered or is turned off
+    (``login_shell_env: off``: the profile may still name a proxy) leaves
+    them unknown: the ping, its forget included, then sends nothing rather
+    than go direct past a proxy the shell may name."""
     if wait:
         wait_loaded()
-    return not _reader or not enabled() or _opt_outs_read is True
+    return not _reader or (enabled() and _opt_outs_read is True)
 
 
 def proxy_settings(*, wait: bool = True) -> dict[str, str]:

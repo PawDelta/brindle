@@ -1336,12 +1336,33 @@ def status(*, app: bool = False) -> dict:
             "usage_stats": on and usage_events.opted_in(),
             "usage_stats_setting": usage_events.opted_in(),
             "forget_pending": forgetting,
-            # Why the daemon can't send a waiting forget: its read of the
-            # login profile failed, so a proxy it may name is unknown and
-            # nothing goes around it (_proxy_settings). `brindle privacy
-            # forget` in a terminal goes by that terminal's own environment.
-            "forget_blocked": "login_profile_unread" if forgetting and app and not _proxies_known() else None,
+            # Why a waiting forget can't be sent from here (FORGET_BLOCKS).
+            "forget_blocked": _forget_blocked(app) if forgetting else None,
             "policy_url": POLICY_URL, "policy_version": POLICY_VERSION}
+
+
+# Why a waiting forget can't go from where status() is asked (send_forgets):
+# a CI job (only `brindle privacy forget` run there sends it), air-gap mode,
+# or, for the daemon, a proxy its login profile may name that is unknown
+# because the read failed ("login_profile_unread") or is turned off
+# (login_shell_env: off): nothing goes around one (_proxy_settings). `brindle
+# privacy forget` in a terminal goes by that terminal's own environment.
+FORGET_BLOCKS = ("ci", "airgap", "login_profile_unread", "login_profile_off")
+
+
+def _forget_blocked(app: bool) -> str | None:
+    from brindle import login_shell_env
+
+    try:
+        if in_ci():
+            return "ci"
+        if _airgapped(app):
+            return "airgap"
+        if app and not _proxies_known():
+            return "login_profile_unread" if login_shell_env.enabled() else "login_profile_off"
+    except Exception:  # noqa: BLE001 - can't tell: say nothing rather than fail the status
+        return None
+    return None
 
 
 def _proxies_known() -> bool:

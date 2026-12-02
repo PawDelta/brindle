@@ -97,14 +97,22 @@ it("requests a fresh send after Settings grants consent when the notice was alre
   await waitFor(() => expect(allowedAtSend).toEqual([false, true]));
 });
 
-it("explains how to finish a forget_blocked request in a terminal", async () => {
+/* Final privacy review, finding 5: only an unread login profile was reported;
+   air-gap, CI and a login-profile read turned off held the forget silently. */
+it.each([
+  ["login_profile_unread", true],
+  ["login_profile_off", true],
+  ["ci", true],
+  ["airgap", false],
+] as const)("says why a forget request is held (%s) and how to finish it", async (reason, inTerminal) => {
   const fake = new FakeDaemon({
-    activePing: { ...activePingStatus, forget_pending: true, forget_blocked: "login_profile_unread" },
+    activePing: { ...activePingStatus, forget_pending: true, forget_blocked: reason },
   });
   render(<Privacy client={fake.client()} />);
   await screen.findByRole("switch", { name: "Active-install count" });
   const blocked = screen.getAllByRole("status").find((item) => item.dataset.state === "forget-blocked")!;
-  expect(within(blocked).getByText("brindle privacy forget", { selector: "code" })).toBeTruthy();
+  expect(blocked.dataset.reason).toBe(reason);
+  expect(within(blocked).queryByText("brindle privacy forget", { selector: "code" }) !== null).toBe(inTerminal);
 });
 
 it("keeps usage sharing off until its own opt_in after count consent", async () => {

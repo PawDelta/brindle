@@ -18,6 +18,16 @@ const offReasons: Readonly<Record<string, string>> = {
 
 const serviceOnlyReasons = new Set(["login_shell_unread", "repo_airgap", "repo_unreachable"]);
 
+/* Why a waiting forget request can't be sent from the background service
+   (active_ping.FORGET_BLOCKS), and what sends it. */
+const forgetBlocks: Readonly<Record<string, string>> = {
+  ci: "The forget request is waiting because this is a continuous integration (CI) job.",
+  airgap: "The forget request is waiting because air-gap mode is on. It is sent once air-gap mode is off.",
+  login_profile_unread: "The forget request is waiting because brindle couldn’t read your login profile.",
+  login_profile_off: "The forget request is waiting because reading your login profile is turned off, so a proxy it may set is unknown.",
+};
+const forgetInTerminal = new Set(["ci", "login_profile_unread", "login_profile_off"]);
+
 export function Privacy({ client, openUrl, policyOpenRequest }: { client: DaemonClient; openUrl?: OpenUrl; policyOpenRequest?: number }) {
   const [status, setStatus] = useState<ActivePingStatus | null>(null);
   const [saving, setSaving] = useState(false);
@@ -87,10 +97,12 @@ export function Privacy({ client, openUrl, policyOpenRequest }: { client: Daemon
                   <> The command line can still send under its own privacy checks. Turn off the active-install count to stop both.</>
                 )}
               </p>
-              {status.forget_blocked === "login_profile_unread" ? (
-                <p role="status" className="text-sm text-ink-3" data-state="forget-blocked">
-                  The forget request is waiting because brindle couldn’t read your login profile.
-                  Run <code>brindle privacy forget</code> in a terminal to send it.
+              {status.forget_pending && status.forget_blocked ? (
+                <p role="status" className="text-sm text-ink-3" data-state="forget-blocked" data-reason={status.forget_blocked}>
+                  {forgetBlocks[status.forget_blocked] ?? "The forget request is waiting."}
+                  {forgetInTerminal.has(status.forget_blocked) && (
+                    <> Run <code>brindle privacy forget</code> in a terminal to send it.</>
+                  )}
                 </p>
               ) : status.forget_pending && (
                 <p role="status" className="text-sm text-ink-3" data-state="forget-pending">A request to forget a previous install ID is pending.</p>

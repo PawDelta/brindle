@@ -261,10 +261,16 @@ def test_tool_and_internal_commands_never_show_the_notice_or_send(ping, monkeypa
     from brindle import mcp_server, redact
     from brindle.daemon import lifecycle
 
+    import typer.testing
+
     monkeypatch.setattr(mcp_server, "main", lambda: None)
     monkeypatch.setattr(redact, "guard_std", lambda: None)
     monkeypatch.setattr(lifecycle, "serve", lambda **kwargs: None)
     monkeypatch.setattr(lifecycle, "leave", lambda code: None)
+    # The CLI's click command built once, not for each of the 34 runs below
+    # (most of this test's time, past the 10s guard on a loaded machine).
+    built = typer.main.get_command(cli.app)
+    monkeypatch.setattr(typer.testing, "_get_command", lambda app: built)
 
     tools = [*((args, {}) for args in (
         ("mcp",), ("mcp", "--check"), ("daemon",),
@@ -1963,32 +1969,48 @@ def test_first_session_is_recorded_from_the_start_that_made_it(ping, tmp_path, m
     assert [body["step"] for body in _bodies(ping, "/funnel")] == ["first_session"]
 
 
-@pytest.mark.variant("an unread login shell held the forget the person asked for, and its second try at launch")
-def test_the_apps_switch_off_forgets_even_when_the_login_shell_is_unread(ping, monkeypatch):
+@pytest.mark.parametrize("hold", [
+    pytest.param("login_profile_unread", marks=pytest.mark.variant(
+        "an unread login shell held the forget the person asked for, and its second try at launch")),
+    # Final privacy review, finding 5: these held it (or let it go direct) unreported.
+    pytest.param("login_profile_off", marks=pytest.mark.variant(
+        "with `login_shell_env: off` the daemon's forget went direct past a proxy the profile may name")),
+    pytest.param("ci", marks=pytest.mark.variant("a CI job's hold of the daemon's forget wasn't reported")),
+    pytest.param("airgap", marks=pytest.mark.variant("an air gap's hold of the forget wasn't reported")),
+])
+def test_the_apps_switch_off_forgets_even_when_the_login_shell_is_unread(ping, monkeypatch, hold):
     """The forget the person asked for in Settings waits, never sent around
-    a proxy the daemon's failed read of the login profile may have named;
-    the daemon's status says why (forget_blocked), and `brindle privacy
-    forget` in a terminal, which goes by its own environment, sends it."""
+    a proxy the daemon's failed (or turned off) read of the login profile
+    may have named, nor from CI or air-gap mode; the daemon's status says
+    why (forget_blocked), and `brindle privacy forget` in a terminal, which
+    goes by its own environment, sends it (but under an air gap)."""
     route = "/v1/active-ping"
     ping.app.post(route, json=seen())
     ping.command()
     ping.drain()
     old = _bodies(ping)[0]["install"]
     assert ping.app.get(route).json()["forget_blocked"] is None
-    # The daemon (the one process that reads the login shell), its read failed.
+    # The daemon (the one process that reads the login shell).
     monkeypatch.setattr(login_shell_env, "_reader", True)
-    monkeypatch.setattr(login_shell_env, "_opt_outs_read", False)
-    monkeypatch.setattr(login_shell_env, "enabled", lambda: True)
+    monkeypatch.setattr(login_shell_env, "_opt_outs_read", hold != "login_profile_unread")
+    monkeypatch.setattr(login_shell_env, "enabled", lambda: hold != "login_profile_off")
+    if hold == "ci":
+        monkeypatch.setenv("CI", "true")
+    elif hold == "airgap":
+        config.set_user("airgap", True)
     status = ping.app.post(route, json={"active_ping": False}).json()
     assert _bodies(ping, "/forget") == []
-    assert (status["forget_pending"], status["forget_blocked"]) == (True, "login_profile_unread")
+    assert (status["forget_pending"], status["forget_blocked"]) == (True, hold)
     ping.clock.day += timedelta(days=1)
     ping.app.post(route + "/send")      # the app's next launch: still held
     ping.drain()
     assert _bodies(ping, "/forget") == []
     monkeypatch.setattr(login_shell_env, "_reader", False)      # a command in the person's terminal
     ping.command("privacy", "forget")
-    assert _bodies(ping, "/forget") == [{"install": old}] and "forget_pending" not in _state()
+    if hold == "airgap":
+        assert _bodies(ping, "/forget") == [] and _state()["forget_pending"]
+    else:
+        assert _bodies(ping, "/forget") == [{"install": old}] and "forget_pending" not in _state()
 
 
 @pytest.mark.parametrize("by", [
