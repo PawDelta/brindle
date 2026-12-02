@@ -26,6 +26,7 @@ from brindle.pro import auth
 SEND_IN_BACKGROUND = active_ping.send_in_background     # the real dispatcher, before `ping` queues it
 SCHEDULE_FUNNEL = active_ping.schedule_funnel           # the funnel's real sender thread, likewise
 STDERR_IS_TERMINAL = getattr(cli, "_stderr_is_terminal", None)  # the real check, before `ping` stands in a terminal
+STDOUT_IS_TERMINAL = getattr(cli, "_stdout_is_terminal", None)
 WAIT = 5.0      # seconds a coordination step may take before the test fails there
 HEADERS = {"Content-Type": "application/json", "User-Agent": "brindle"}
 BASE = "https://pro.example/api/brindle/v1"     # the backend the ping fixture's sends go to
@@ -77,8 +78,9 @@ def ping(tmp_path, monkeypatch):
         monkeypatch.delenv(name)
     monkeypatch.setenv("TERM", "xterm-256color")
     monkeypatch.setattr(login_shell_env, "_values", {})
-    # A person at a terminal runs the commands (CliRunner's stderr is no terminal).
+    # A person at a terminal runs the commands (CliRunner captures both streams).
     monkeypatch.setattr(cli, "_stderr_is_terminal", lambda: True, raising=False)
+    monkeypatch.setattr(cli, "_stdout_is_terminal", lambda: True, raising=False)
     monkeypatch.setenv("BRINDLE_PRO_BASE_URL", "https://pro.example/api/brindle/v1")
     monkeypatch.setenv("BRINDLE_PRO_TOKEN", "unrelated-account-token")
     # The daemon read the login shell's opt-outs, and it set none.
@@ -292,6 +294,26 @@ def test_privacy_setting_applies_to_queued_pings_and_both_clients(ping):
     assert len(ping.requests) == 1
 
 
+def test_bare_privacy_shows_status(ping):
+    result = ping.command("privacy")
+    assert result.exit_code == 0
+    assert result.stdout == ping.command("privacy", "status").stdout
+
+
+def test_cli_forget_reports_the_air_gap_holding_the_request(ping, monkeypatch):
+    ping.command()
+    ping.drain()
+    old = _bodies(ping)[0]["install"]
+    monkeypatch.setenv("BRINDLE_AIRGAP", "1")
+
+    result = ping.command("privacy", "forget")
+
+    assert result.exit_code == 0
+    assert active_ping.status()["forget_pending"]
+    assert _state()["install"] != old and _bodies(ping, "/forget") == []
+    assert "never sent while air-gap" in result.stdout and "later" not in result.stdout
+
+
 @pytest.mark.parametrize("stream", [
     "pipe",
     pytest.param("closed", marks=pytest.mark.variant("a closed stderr raises on isatty")),
@@ -349,6 +371,14 @@ def test_only_a_terminal_can_take_the_notice(ping, monkeypatch, stream):
 def _repo_config(folder, filename, settings):
     (folder / ".brindle").mkdir(parents=True, exist_ok=True)
     (folder / ".brindle" / filename).write_text(json.dumps(settings))
+
+
+def test_stdout_pipe_does_not_acknowledge_the_notice(ping, monkeypatch):
+    # CliRunner pipes stdout, while the fixture stands in for terminal stderr.
+    monkeypatch.setattr(cli, "_stdout_is_terminal", STDOUT_IS_TERMINAL)
+    assert active_ping.NOTICE not in ping.command().stderr
+    ping.drain()
+    assert (active_ping.status()["notice_seen"], ping.requests) == (False, [])
 
 
 def _linked_worktree(tmp_path, settings=None):
