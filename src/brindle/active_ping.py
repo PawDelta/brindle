@@ -311,6 +311,27 @@ def _may_send(app: bool) -> bool:
     return enabled(app=app) and (not app or login_shell_env.opt_outs_known())
 
 
+def _retire_cleared_roots_locked(app: bool) -> None:
+    """For the daemon's sends, before each is weighed under the state's lock:
+    retire the repos kept known only for an air gap (usage_events) whose air
+    gap has cleared or whose folder is gone, so that no later repo at the
+    same path inherits their veto. A failure keeps them (fails closed)."""
+    if not app:
+        return
+    from brindle import usage_events
+
+    try:
+        usage_events.prune_retained_locked()
+    except Exception:  # noqa: BLE001 - kept: they go on counting as known
+        pass
+
+
+def _may_send_locked(app: bool) -> bool:
+    """:func:`_may_send` for a send that holds the state's lock."""
+    _retire_cleared_roots_locked(app)
+    return _may_send(app)
+
+
 def status(*, app: bool = False) -> dict:
     from brindle import usage_events
 
@@ -658,9 +679,17 @@ def send_if_due(*, app: bool = False, version: str | None = None) -> None:
     send_forgets(app=app)
     try:
         note_environment_opt_out()
+        path = _state_path()
+        if app:
+            # The launch ping may stop at the first check below, before any
+            # locked send: a cleared air gap's repo is retired here too.
+            try:
+                with _locked(path):
+                    _retire_cleared_roots_locked(app)
+            except OSError:     # another sender holds the state: it retires them
+                pass
         if not _may_send(app):
             return
-        path = _state_path()
         if _due(config._read_json(path), _today(), "app" if app else "cli"):
             # One send at a time per install: a trigger that finds one in flight
             # (another request's thread, another command's helper) leaves it be.
@@ -695,7 +724,7 @@ def _send_claimed(path: Path, *, app: bool, version: str | None = None) -> None:
     with auth.refresh_lock(), _locked(path):
         # Read again now that this trigger holds the send: the first read may be
         # from before another trigger sent, or before the person opted out.
-        if not _may_send(app):
+        if not _may_send_locked(app):
             return
         state = config._read_json(path)
         today = _today()
@@ -723,7 +752,7 @@ def _send_claimed(path: Path, *, app: bool, version: str | None = None) -> None:
             # kept for the sign-in in place now; with none, the ping goes
             # without them (an unknown answer is never staff, and never
             # holds a send).
-            if not _may_send(app):
+            if not _may_send_locked(app):
                 return
             state = config._read_json(path)
             if state.get("install") != install:
@@ -776,7 +805,7 @@ def send_funnel() -> int:
     path = _state_path()
     try:
         with _locked(path):
-            if not _may_send(True):
+            if not _may_send_locked(True):
                 return 0
             state = config._read_json(path)
             if state.get("notice_seen") != POLICY_VERSION:
@@ -813,6 +842,12 @@ def _airgapped(app: bool = False) -> bool:
         return any(_folder_airgapped(folder) for folder in _config_dirs(Path.cwd()))
     except Exception:  # noqa: BLE001 - can't tell: don't send
         return True
+
+
+def _airgapped_locked(app: bool = False) -> bool:
+    """:func:`_airgapped` for a send that holds the state's lock."""
+    _retire_cleared_roots_locked(app)
+    return _airgapped(app)
 
 
 def _forget_due(state: dict, today: str) -> bool:
@@ -875,7 +910,7 @@ def send_forgets(*, force: bool = False, app: bool = False) -> bool:
                 today = _today()
                 if not pending:
                     return True
-                if (not force and state.get(FORGET_TRIED) == today) or _airgapped(app):
+                if (not force and state.get(FORGET_TRIED) == today) or _airgapped_locked(app):
                     return False
                 state[FORGET_TRIED] = today
                 config._replace_json(path, state)
@@ -885,7 +920,7 @@ def send_forgets(*, force: bool = False, app: bool = False) -> bool:
                 # effect since the claim (while connecting, between two ids)
                 # leaves this id and the rest waiting.
                 try:
-                    status = post("/forget", {"install": old}, allowed=lambda: not _airgapped(app))
+                    status = post("/forget", {"install": old}, allowed=lambda: not _airgapped_locked(app))
                 except _Held:
                     break
                 if status in (204, 400):

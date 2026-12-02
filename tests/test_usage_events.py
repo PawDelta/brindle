@@ -146,7 +146,9 @@ def test_a_repo_known_only_by_its_counts_keeps_its_air_gap_once_they_are_purged(
     """Repo A is known to the daemon only because it counted; an air gap
     written to it purges its counts, and still turns every daemon send off:
     the app's ping, a funnel step, B's usage batch. Once A's air gap clears,
-    the daemon's sends go again and A is no longer kept."""
+    the first of the daemon's sends (a funnel step on its own, before any
+    flush) goes and retires A: an unrelated repo later air-gapped at A's
+    path (outside the registry) no longer holds the daemon's sends."""
     a, b = _repo(tmp_path, "a"), _repo(tmp_path, "b")
     usage.app.post(ROUTE, json={"usage_stats": True})
     usage_events.count("worker_started", a)
@@ -161,10 +163,13 @@ def test_a_repo_known_only_by_its_counts_keeps_its_air_gap_once_they_are_purged(
     assert usage.requests == []
 
     config.set_local(a, "airgap", False)
+    assert usage.app.post(ROUTE + "/funnel", json={"step": "opened"}).json() == {"recorded": True}
+    assert [path.rsplit("/", 1)[1] for _, _, path, _, _ in usage.requests] == ["funnel"]
+    assert usage_events.spool_roots() == {str(b)}
+    _repo_config(a, "config.json", {"airgap": True})
     usage.app.post(ROUTE + "/send")
     usage.drain()
-    assert sorted(path.rsplit("/", 1)[1] for _, _, path, _, _ in usage.requests) == ["active", "usage"]
-    assert usage_events.spool_roots() == set()
+    assert sorted(path.rsplit("/", 1)[1] for _, _, path, _, _ in usage.requests) == ["active", "funnel", "usage"]
 
 
 @pytest.mark.variant("every repo that ever counted stayed known to the daemon, so a later air gap at its path held every send")
