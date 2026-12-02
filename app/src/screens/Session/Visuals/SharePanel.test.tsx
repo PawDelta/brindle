@@ -46,9 +46,11 @@ function library(start: Partial<ShareAccess> = {}, signed: string[] = []) {
     signOff: (sub, must) => write(`signOff ${sub} ${must}`, sub, () => { person(sub).sign_off = must ? "required" : null; }),
     revoke: (sub) => write(`revoke ${sub}`, sub, () => { state.people = state.people.filter((p) => p.sub !== sub); }),
     revokeScope: (scope) => write(`revokeScope ${scope.kind}:${scope.id}`, scope.id, () => { state.scopes = state.scopes.filter((s) => s.id !== scope.id); }),
-    shareScope: (scope, access?: ShareAccessLevel) => write(`shareScope ${scope.kind}:${scope.id}`, scope.id, () => {
+    shareScope: (scope, access?: ShareAccessLevel, onlyIfExists?: boolean) => write(`shareScope ${scope.kind}:${scope.id}`, scope.id, () => {
+      const matches = (s: ShareAccess["scopes"][number]) => s.kind === scope.kind && s.id === scope.id;
+      if (onlyIfExists && !state.scopes.some(matches)) return;
       state.shared = true;
-      state.scopes = [...state.scopes.filter((s) => s.kind !== scope.kind || s.id !== scope.id), { ...scope, access: access ?? "view" }];
+      state.scopes = [...state.scopes.filter((s) => !matches(s)), { ...scope, access: access ?? "view" }];
     }),
     stopAll: () => write("stopAll", "all", () => { state.people = []; state.scopes = []; }),
     // What the daemon is still sending, from this Mac: none unless a test queues some.
@@ -329,6 +331,17 @@ it("shares with a team as commenters and changes the saved access from its row",
   expect(menu.getByRole("menuitemradio", { name: /^Comment/ }).getAttribute("aria-checked")).toBe("true");
   await act(async () => fireEvent.click(menu.getByRole("menuitemradio", { name: /^View/ })));
   expect(team.dataset.access).toBe("view");
+
+  // A different editor removes the team while its new role is being saved.
+  const share = lib.target.shareScope;
+  lib.target.shareScope = (scope, ...settings) => {
+    lib.state.scopes = [];
+    return share(scope, ...settings);
+  };
+  fireEvent.click(within(team).getByRole("button", { name: /can do$/ }));
+  await act(async () => fireEvent.click(within(screen.getByTestId("share-menu-group-platform")).getByRole("menuitemradio", { name: /^Edit/ })));
+  expect(screen.queryByTestId("share-scope-group-platform")).toBeNull();
+  expect(screen.queryByTestId("share-try-scope:group:platform")).toBeNull();
 });
 
 it("marks a write the network stopped as slow, and Try again sends the same write", async () => {

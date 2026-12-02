@@ -625,7 +625,8 @@ def _doc_with_scope(db: DB, p: dict, scope: dict, client, store) -> str | None:
 
 
 def share(db: DB, plan_id: str, scope: Any, *, reviewers: Any = None, permissions: dict | None = None,
-          access: str | None = None, folder: dict | None = None, client=None, store=None, now: float | None = None) -> dict:
+          access: str | None = None, only_if_exists: bool = False, folder: dict | None = None,
+          client=None, store=None, now: float | None = None) -> dict | None:
     """Save the plan to the Library and share it with ``scope`` (a team or
     the org). Safe to run again: a plan keeps its one document, so this also
     adds a scope or finishes a share that failed partway. ``reviewers``:
@@ -634,7 +635,8 @@ def share(db: DB, plan_id: str, scope: Any, *, reviewers: Any = None, permission
     of the default ``Designs`` folder. ``access`` sets the scope's role. When
     omitted the Library keeps an existing role or defaults a new share to
     comment. A role-only update to an existing scope keeps the plan's format
-    team. Returns the link."""
+    team. ``only_if_exists`` also prevents a stale role edit from sharing
+    again if the scope is already gone. Returns the current link."""
     p = plan_docs._plan(db, plan_id)
     if reviewers is not None:
         _review_open(p)
@@ -647,13 +649,25 @@ def share(db: DB, plan_id: str, scope: Any, *, reviewers: Any = None, permission
     team = scope["id"] if scope["kind"] == "group" else None
     client, store = ad._session(client, store)
     people = None if reviewers is None else _reviewers(reviewers)
-    existing_doc = (_doc_with_scope(db, p, scope, client, store)
-                    if access is not None and people is None and not permissions and folder is None else None)
+    role_only = access is not None and people is None and not permissions and folder is None
+    if only_if_exists and not role_only:
+        raise ServiceError("invalid", "an update-only share needs a scope access change", 400)
+    existing_doc = _doc_with_scope(db, p, scope, client, store) if role_only else None
+    if existing_doc is not None:
+        body["only_if_exists"] = True
+    elif only_if_exists:
+        return link(db, p["id"])
     doc_id = existing_doc or ensure_doc(db, p, team, folder, client=client, store=store, now=now)
 
     def send() -> None:
-        review_policies.ask(db, p, "POST", ad._doc_path(doc_id, "/share"), body, document=False,
-                            client=client, store=store)
+        try:
+            review_policies.ask(db, p, "POST", ad._doc_path(doc_id, "/share"), body, document=False,
+                                client=client, store=store)
+        except ad.Refused as e:
+            # The panel reloads access after this write. The Library may have removed the scope
+            # since we read it, so show its current access and leave the share as the Library has it.
+            if existing_doc is None or (e.status, e.code) != (409, "conflict"):
+                raise
 
     try:
         send()

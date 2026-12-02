@@ -31,7 +31,7 @@ export interface SharePeopleTarget {
   revoke(sub: string): Promise<Answer>;
   revokeScope(scope: Scope): Promise<Plan>;
   /* The author's plan only: share with a team or the org, and stop sharing with everyone. */
-  shareScope?(scope: Scope, access: ShareAccessLevel): Promise<Plan>;
+  shareScope?(scope: Scope, access: ShareAccessLevel, onlyIfExists?: boolean): Promise<Plan>;
   stopAll?(): Promise<Plan>;
   /* The author's plan only: the changes still being sent, from this Mac (shown while the Library
      can't be reached), and letting a refused one go. */
@@ -309,8 +309,9 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
     } });
   const scopeWork = (s: Scope, label: string, call: (t: SharePeopleTarget) => Promise<Plan>): Work =>
     ({ key: `scope:${scopeKey(s)}`, label, run: call });
-  const shareScope = (s: Scope, level: ShareAccessLevel, label: string) =>
-    run(scopeWork(s, label, (t) => t.shareScope!({ kind: s.kind, id: s.id }, level)));
+  const shareScope = (s: Scope, level: ShareAccessLevel, onlyIfExists?: boolean) =>
+    run(scopeWork(s, onlyIfExists ? "Couldn't change" : "Couldn't share",
+      (t) => t.shareScope!({ kind: s.kind, id: s.id }, level, onlyIfExists)));
 
   const open = (p: LibraryPerson) => {
     if (!accessReady) return;
@@ -425,7 +426,7 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
       </div>
       {menu === key && <div className="menu" role="menu" data-testid={`share-menu-${s.kind}-${s.id}`}>
         {target?.shareScope && <><div className="ml">{name} can</div>
-          <AccessOptions level={level} onSelect={(next) => level !== next && shareScope(s, next, "Couldn't change")} /></>}
+          <AccessOptions level={level} onSelect={(next) => level !== next && shareScope(s, next, true)} /></>}
         <button className="mi sep" role="menuitem" onClick={() => run(scopeWork(s, "Couldn't stop sharing", (t) => t.revokeScope(s)))}>Stop sharing</button>
       </div>}
     </Fragment>;
@@ -442,7 +443,7 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
         {status(key, "Couldn't share") ?? (target?.shareScope && <>
           <button className="sel" aria-haspopup="menu" aria-expanded={menu === key} aria-label={`What ${name} can do`} onClick={() => setMenu(menu === key ? null : key)}>{CAN[level]}<ShareChevron /></button>
           <button className="sp-btn s" disabled={!accessReady} onClick={() => {
-            shareScope(t, level, "Couldn't share");
+            shareScope(t, level);
             setScopeChoices((old) => { const next = { ...old }; delete next[key]; return next; });
           }}>Share</button>
         </>)}

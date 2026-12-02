@@ -18,6 +18,7 @@ class Library:
         self.permissions = {}
         self.link = None
         self.scopes = []
+        self.revoke_on_share = False
         self.fail = "b"
         self.people = [{"id": sub, "display_name": sub.upper(), "email": f"{sub}@example.com",
                         "teams": [{"id": "core", "name": "Core"}], "role": "member",
@@ -44,7 +45,15 @@ class Library:
 
     def share(self, form, headers):
         scope = form["scope"]
-        self.scopes = [s for s in self.scopes if (s["kind"], s["id"]) != (scope["kind"], scope["id"])]
+        others = [s for s in self.scopes if (s["kind"], s["id"]) != (scope["kind"], scope["id"])]
+        present = len(others) != len(self.scopes)
+        if self.revoke_on_share:
+            self.revoke_on_share = False
+            self.scopes = others
+            present = False
+        if form.get("only_if_exists") and not present:
+            return 409, {"error": "conflict", "error_description": "the scope is no longer shared"}
+        self.scopes = others
         self.scopes.append({**scope, "access": form.get("access", "comment")})
         return 200, {"id": "doc_1", "scopes": self.scopes, "design": self.view()}
 
@@ -100,6 +109,12 @@ def test_share_panel_proxies_preserve_other_people_on_failure_and_update_link_ac
             {**infra, "access": "comment"}, {**core, "access": "edit"},
         ]
         assert doc_templates.format_for(db, pid)["blocks"] == ["sign_off"]
+
+        library.revoke_on_share = True
+        for settings in ({}, {"only_if_exists": True}):  # revoked at commit, then already gone
+            changed = app.post(f"/v1/plans/{pid}/share", json={"scope": core, "access": "comment", **settings})
+            assert changed.status_code == 200, changed.json()
+            assert app.get(f"/v1/plans/{pid}/access").json()["scopes"] == [{**infra, "access": "comment"}]
         for base in ("/v1/library/designs/doc_1", f"/v1/plans/{pid}"):
             got = app.get(f"{base}/people?q=a&team=core&role=member&on_plan=false")
             assert got.status_code == 200 and got.json()["people"] == library.people[:1]

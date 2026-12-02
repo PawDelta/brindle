@@ -2506,8 +2506,8 @@ export class DaemonClient {
   }
 
   /* Team review through the Library (brindle/pro/shared_docs.py): each answers with the plan, its build gate included. */
-  sharePlan(id: string, scope: { kind: string; id: string }, reviewers?: PlanReviewerChoice[], access?: ShareAccessLevel) {
-    return this.post<Plan>(`/plans/${encodeURIComponent(id)}/share`, { scope, reviewers, access });
+  sharePlan(id: string, scope: { kind: string; id: string }, reviewers?: PlanReviewerChoice[], access?: ShareAccessLevel, onlyIfExists?: boolean) {
+    return this.post<Plan>(`/plans/${encodeURIComponent(id)}/share`, { scope, reviewers, access, only_if_exists: onlyIfExists });
   }
 
   setPlanReviewers(id: string, reviewers: PlanReviewerChoice[]) {
