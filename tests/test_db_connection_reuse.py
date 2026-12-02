@@ -12,14 +12,13 @@ from brindle.db import DB
 
 @pytest.fixture
 def connects(monkeypatch):
-    """Every connection sqlite3.connect opens, in order."""
+    """The database files sqlite3.connect opens, in order (coverage.py opens its own too)."""
     opened = []
     connect = sqlite3.connect
 
-    def counting(*args, **kwargs):
-        conn = connect(*args, **kwargs)
-        opened.append(conn)
-        return conn
+    def counting(database, *args, **kwargs):
+        opened.append(str(database))
+        return connect(database, *args, **kwargs)
 
     monkeypatch.setattr(sqlite3, "connect", counting)
     return opened
@@ -31,7 +30,7 @@ def test_repeated_dbs_on_one_thread_open_one_connection(tmp_path, connects):
         db = DB(path)
         assert db.conn.execute("SELECT count(*) FROM workspaces").fetchone()[0] == 0
         db.conn.close()
-    assert len(connects) == 1
+    assert connects.count(path) == 1
     with pytest.raises(sqlite3.ProgrammingError):   # closed still means closed to its old holder
         db.conn.execute("SELECT 1")
 
