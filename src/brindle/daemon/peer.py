@@ -198,6 +198,32 @@ def agent_caller(pid: int) -> str | None:
     return next((f"the caller runs under brindle agent {aid}" for aid in sorted(owners)), None)
 
 
+def coding_agent_marker(pid: int) -> str | None:
+    """The coding-agent marker (active_ping.agent_marker: CLAUDECODE,
+    CODEX_*, ...) in the environment of process ``pid`` or one of its
+    ancestors up to this one, as far as their environments can be read:
+    None when none shows one, or none can be read. A caller that is this
+    process is read from its environment as it is now."""
+    from brindle import active_ping
+
+    if pid == os.getpid():
+        return active_ping.agent_marker(os.environ)
+    seen: set[int] = set()
+    try:
+        while pid > 1 and pid not in seen and pid != os.getpid():
+            seen.add(pid)
+            found = process_probe.environment(pid)
+            if found is None:
+                return None
+            ppid, environ = found
+            if (marker := active_ping.agent_marker(environ)) is not None:
+                return marker
+            pid = ppid
+    except Exception:  # noqa: BLE001 - an environment that can't be read shows no marker
+        return None
+    return None
+
+
 def _pane_owners(chain: set[int], *, fresh_only: bool = False,
                  parents: set[int] | None = None) -> set[str]:
     """The agents one of whose pane processes is in ``chain``.

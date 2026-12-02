@@ -1120,6 +1120,36 @@ def _write_marker() -> None:
         raise
 
 
+def signin_generation(marker: Path | None = None) -> str:
+    """Which sign-in is stored, as every reader that holds something for one
+    compares it (the ping's staff answer, the warm token): the marker's
+    content and the fallback generation kept in the refresh lock's file
+    beside it (_bump_lock_generation), "" for either not there yet. Raises
+    OSError when one can't be read."""
+    marker = signin_marker() if marker is None else marker
+    parts = []
+    for path in (marker, marker.with_name("refresh.lock")):
+        try:
+            parts.append(path.read_text(encoding="utf-8", errors="replace"))
+        except FileNotFoundError:
+            parts.append("")
+    return "\0".join(parts)
+
+
+def _bump_lock_generation() -> None:
+    # The fallback when the marker can't be replaced (its folder can't be
+    # written to): the refresh lock's own file, which every caller here holds
+    # open for writing (refresh_lock), gets a fresh generation, written in
+    # place at a fixed length.
+    import secrets
+
+    fd = os.open(lock_path(), os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        os.pwrite(fd, secrets.token_hex(8).encode(), 0)
+    finally:
+        os.close(fd)
+
+
 def _note_signin() -> None:
     """Mark the sign-in replaced (login, logout, org switch). Call with the refresh lock held."""
     try:
@@ -1134,13 +1164,26 @@ def _invalidate_signin() -> None:
     being replaced (the daily ping's staff answer, active_ping) stops counting
     before anything of the new one is stored, however the change ends. The
     marker is as wide as the sign-in (the OS user's for the keychain, every
-    $BRINDLE_HOME's answer included). Raises when it can't be replaced: the
-    caller then changes nothing, a logout included, since nothing else that
-    wide could say the sign-in changed."""
+    $BRINDLE_HOME's answer included). Best effort: a marker that can't be
+    replaced never fails a login, logout or org switch. The generation in
+    the refresh lock's file, as wide as the marker and read with it by
+    every reader (signin_generation), is bumped instead; and what this home
+    kept for the ping is dropped too (active_ping.drop_staff)."""
     try:
         _write_marker()
-    except OSError as e:
-        raise AuthError("couldn't mark the sign-in as changing", code="marker_unwritable") from e
+        return
+    except OSError:
+        log.debug("couldn't mark the sign-in as changing")
+    try:
+        _bump_lock_generation()
+    except OSError:
+        log.debug("couldn't bump the sign-in generation either")
+    try:
+        from brindle import active_ping
+
+        active_ping.drop_staff()
+    except Exception:  # noqa: BLE001 - the ping's own bookkeeping never fails a sign-in change
+        pass
 
 
 def authed(client: Client, store, method: str, path: str, form: dict | None = None,
@@ -1196,8 +1239,7 @@ def _revoke_quietly(client: Client | None, token: str | None) -> None:
 def logout(client: Client | None, store) -> None:
     """Best-effort server-side revocation (which ends the whole session),
     then always forget local credentials, once the sign-in marker says the
-    sign-in changed: a marker that can't be replaced fails the logout
-    (marker_unwritable) before anything is revoked or forgotten."""
+    sign-in changed (best effort: _invalidate_signin)."""
     with refresh_lock():
         _invalidate_signin()
         try:

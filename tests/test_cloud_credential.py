@@ -226,10 +226,9 @@ def test_azure_refresh_rewrites_the_file_only_below_30_percent(fed, backend, sto
 
 
 def test_reauth_required_still_asks_for_a_login_when_the_sign_out_cant_be_marked(fed, backend, store):
-    """The sign-in marker's folder can't be written to, so the logout after a
-    revoked credential request changes nothing: the command still ends with
-    the login line (not the logout's error), and the stored sign-in, shared
-    with other brindles, is left as it was."""
+    """The sign-in marker's folder can't be written to: the logout after a
+    revoked credential request still goes ahead (the marker is best effort)
+    and the command ends with the login line, not an error."""
     call(fed, backend, store, "aws")
     with auth.refresh_lock():       # its folder exists, as it does once anyone has signed in
         pass
@@ -241,7 +240,7 @@ def test_reauth_required_still_asks_for_a_login_when_the_sign_out_cant_be_marked
     finally:
         os.chmod(folder, 0o700)
     assert (rc, out) == (1, "") and "brindle account login" in err
-    assert store.load()["refresh_token"] and cc.take_reauth() == ORG
+    assert not store.load() and cc.take_reauth() == ORG
 
 
 def test_reauth_required_deletes_the_store_and_prints_the_login_line(fed, backend, store):

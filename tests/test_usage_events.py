@@ -511,8 +511,237 @@ def test_a_registered_repo_that_doesnt_answer_holds_every_app_send(usage, tmp_pa
     finally:
         unblock.set()
     assert usage.requests == []
-    assert (status["enabled"], status["active_ping"], status["off_reason"]) == (False, True, "repo_airgap")
+    assert (status["enabled"], status["active_ping"], status["off_reason"]) == (False, True, "repo_unreachable")
     assert config._read_json(active_ping._state_path())["forget_pending"]
+
+
+@pytest.mark.parametrize("kept", [
+    "read",
+    pytest.param("an older form", marks=pytest.mark.variant(
+        "a verdict kept as a bare true (before reads carried their order) was taken for no air gap")),
+    pytest.param("read over a clock-ordered no", marks=pytest.mark.variant(
+        "a no kept under the wall clock's order outranked the newer read that saw the air gap")),
+])
+def test_a_registered_repo_whose_folder_is_gone_keeps_its_last_air_gap(usage, tmp_path, kept):
+    """A registered repo read as air-gapped whose folder then goes away (an
+    unmounted volume) still holds the app's sends: its last verdict is kept,
+    in whichever form it was kept, never taken for "no air gap"."""
+    from brindle.db import DB
+    from test_active_ping import KNOWN_BY
+
+    gapped = _repo(tmp_path, "gapped")
+    db = DB()
+    db.conn.execute("PRAGMA foreign_keys = OFF")
+    db.conn.execute(KNOWN_BY["workspaces"], (str(gapped),))
+    db.conn.commit()
+    db.conn.close()
+    if kept == "an older form":
+        config._replace_json(active_ping._kept_airgaps_path(), {str(gapped): True})
+    else:
+        if kept != "read":      # kept by the earlier form, ordered by the wall clock's nanoseconds
+            config._replace_json(active_ping._kept_airgaps_path(),
+                                 {str(gapped): {"airgap": False, "read_at": 1_800_000_000_000_000_000}})
+        _repo_config(gapped, "config.json", {"airgap": True})
+        assert usage.app.get(ROUTE).json()["off_reason"] == "repo_airgap"
+    shutil.move(gapped, tmp_path / "unmounted")
+    active_ping.forget_repo_verdicts()
+    sent = len(usage.requests)
+    usage.app.post(ROUTE + "/send")
+    usage.drain()
+    assert usage.requests[sent:] == []
+    assert usage.app.get(ROUTE).json()["off_reason"] == "repo_airgap"
+
+
+def test_an_older_read_finishing_late_never_replaces_the_kept_air_gap(usage, tmp_path, monkeypatch):
+    """Two reads of a repo overlap: the older one saw no air gap but finishes
+    only after a newer one saw the air gap set meanwhile. The verdict kept
+    for when the folder is gone is the newer read's."""
+    root = _repo(tmp_path, "repo")
+    real = active_ping._folder_airgapped
+    observed, finish = threading.Event(), threading.Event()
+
+    def airgapped(folder):
+        verdict = real(folder)
+        if threading.current_thread() is older:
+            observed.set()
+            assert finish.wait(WAIT), "the test never let the older read finish"
+        return verdict
+
+    monkeypatch.setattr(active_ping, "_folder_airgapped", airgapped)
+    older = threading.Thread(target=active_ping._root_airgapped, args=(root,))
+    older.start()
+    try:
+        assert observed.wait(WAIT), "the older read never looked"
+        _repo_config(root, "config.json", {"airgap": True})
+        assert active_ping._root_airgapped(root) is True
+    finally:
+        finish.set()
+        older.join(WAIT)
+    shutil.move(root, tmp_path / "unmounted")
+    assert active_ping._root_airgapped(root) is True
+
+
+def test_a_read_after_the_clock_went_back_still_replaces_the_kept_air_gap(tmp_path, monkeypatch):
+    """The wall clock goes back between two reads of a repo (an NTP step): the
+    later read, which saw the air gap set, is still the one kept for when the
+    folder is gone."""
+    root = _repo(tmp_path, "repo")
+    wall = iter([2_000_000_000_000_000_000] + [1_000_000_000_000_000_000] * 2)
+    monkeypatch.setattr(active_ping.time, "time_ns", lambda: next(wall))
+    assert active_ping._root_airgapped(root) is False
+    _repo_config(root, "config.json", {"airgap": True})
+    assert active_ping._root_airgapped(root) is True
+    shutil.move(root, tmp_path / "unmounted")
+    assert active_ping._root_airgapped(root) is True
+
+
+@pytest.mark.parametrize("limit", [
+    "full",
+    pytest.param("the request's budget", marks=pytest.mark.variant(
+        "a read cut short by its request's deadline wasn't stuck until the full limit, so another started")),
+])
+def test_a_repo_read_still_stuck_starts_no_other_for_that_repo(monkeypatch, limit):
+    """A repo read past its limit (a mount that doesn't answer), the full one
+    or what was left of its request's deadline, is left running; while it is,
+    a later read of that repo is Unreachable at once, with no thread of its
+    own: requests never pile up a thread each."""
+    clock = _Clock(active_ping.time)
+    monkeypatch.setattr(active_ping, "time", clock)
+    if limit == "full":
+        monkeypatch.setattr(active_ping, "REPO_READ_LIMIT", 0.05)
+    calls, unblock = [], threading.Event()
+
+    def read(root):
+        calls.append(root)
+        unblock.wait(WAIT)
+        return False
+
+    try:
+        if limit != "full":
+            active_ping._held.read_until = clock.monotonic() + 0.05
+        try:
+            with pytest.raises(active_ping.Unreachable):
+                active_ping._read_repo(read, "/Volumes/gone")
+        finally:
+            active_ping._held.read_until = None
+        clock.ahead += 0.5      # well within the full limit, well past the request's
+        with pytest.raises(active_ping.Unreachable):
+            active_ping._read_repo(read, "/Volumes/gone")
+    finally:
+        unblock.set()
+        for thread in threading.enumerate():
+            if thread.name == "brindle-repo-read":
+                thread.join(WAIT)
+    assert calls == ["/Volumes/gone"]
+
+
+def _on_lock(monkeypatch, dispatch=None, state=None):
+    """Run ``dispatch`` as the send asks for the dispatch lock, and ``state``
+    as it asks for the state's lock while holding that one (never the
+    claim's, taken before)."""
+    real_locked = active_ping._locked
+    holding = []
+
+    @contextmanager
+    def locked(path, **kwargs):
+        if path == active_ping._dispatch_path():
+            if dispatch is not None:
+                dispatch()      # while this send waits for it
+            holding.append(path)
+        elif path == active_ping._state_path() and holding and state is not None:
+            state()             # while this send, holding the dispatch lock, waits for it
+        try:
+            with real_locked(path, **kwargs):
+                yield
+        finally:
+            if path == active_ping._dispatch_path():
+                holding.pop()
+
+    monkeypatch.setattr(active_ping, "_locked", locked)
+    return holding
+
+
+@pytest.mark.parametrize("when", [
+    "connect",
+    pytest.param("dispatch lock", marks=pytest.mark.variant(
+        "a repo that turned usage off while the batch waited for the dispatch lock (after its last read)")),
+    pytest.param("state lock", marks=pytest.mark.variant(
+        "a repo that turned usage off while the batch waited for the state's lock (after the dispatch lock's read)")),
+])
+def test_a_repo_that_turns_usage_off_while_the_batch_goes_keeps_it_home(usage, tmp_path, monkeypatch, when):
+    """Each repo the batch's counts came from is read again once connected,
+    and once more holding the dispatch and the state's locks, just before the
+    check: one whose config turned usage off meanwhile (while it connected,
+    or while it waited behind another send for either lock) keeps the whole
+    batch home."""
+    repo = _repo(tmp_path, "a")
+    usage.command("usage-stats", "on")
+    usage_events.count("worker_started", repo)
+    _next_day(usage)
+
+    def opt_out():
+        _repo_config(repo, "config.local.json", {"usage_stats": False})
+
+    if when == "connect":
+        usage.hooks["connect"] = opt_out
+    elif when == "dispatch lock":
+        _on_lock(monkeypatch, dispatch=opt_out)
+    else:
+        _on_lock(monkeypatch, state=opt_out)
+    usage_events.flush()
+    assert _batches(usage) == []
+
+
+class _Clock:
+    """The time module, with a monotonic clock a test can move on."""
+
+    def __init__(self, real):
+        self.real, self.ahead = real, 0.0
+
+    def monotonic(self):
+        return self.real.monotonic() + self.ahead
+
+    def __getattr__(self, name):
+        return getattr(self.real, name)
+
+
+@pytest.mark.parametrize("first", [
+    "refuses",
+    pytest.param("spends the deadline", marks=pytest.mark.variant(
+        "the last check gave each repo a full read limit past the request's own deadline")),
+])
+def test_the_batchs_last_check_stops_at_the_first_repo_that_refuses_or_runs_out_of_time(
+        usage, tmp_path, monkeypatch, first):
+    """Under the locks, the batch's repos are read in turn within what is
+    left of the request's deadline: the first that refuses, or one read
+    once that deadline is spent, holds the batch, and the rest are never
+    read (no slow repo after another keeps a disable waiting)."""
+    a, b = _repo(tmp_path, "a"), _repo(tmp_path, "b")
+    usage.command("usage-stats", "on")
+    usage_events.count("worker_started", a)
+    usage_events.count("worker_started", b)
+    _next_day(usage)
+    clock = _Clock(active_ping.time)
+    monkeypatch.setattr(active_ping, "time", clock)
+    real_read = usage_events._repo_allows
+    read_last = []
+
+    def read(root):
+        if holding:
+            read_last.append(Path(root).name)
+            if first == "spends the deadline":
+                clock.ahead += 2 * active_ping.NETWORK_DEADLINE     # this one read took it all
+        return real_read(root)
+
+    monkeypatch.setattr(usage_events, "_repo_allows", read)
+
+    def opt_out():
+        if first == "refuses":
+            _repo_config(a, "config.local.json", {"usage_stats": False})
+
+    holding = _on_lock(monkeypatch, dispatch=opt_out)
+    usage_events.flush()
+    assert (_batches(usage), read_last) == ([], ["a"])
 
 
 def test_a_count_under_a_repo_that_doesnt_answer_is_lost_not_waited_for(usage, tmp_path, monkeypatch):

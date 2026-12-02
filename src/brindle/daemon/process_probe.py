@@ -50,16 +50,11 @@ def _procargs(pid: int) -> tuple[bytes, bytes]:
     return raw[start:offset], raw[offset:]
 
 
-def process(pid: int, *, environment: bool = False, command: bool = False) -> Proc | None:
-    """Read one of this user's processes, never enumerate other processes.
-
-    ``command`` and ``environment`` add its command line and environment to
-    ``text``, in that order, as :func:`brindle.procs.table` does; without
-    them it carries only the parent and owner. No subprocess or full
-    command/environment table is involved.
-    None means the process is gone or belongs to another user. Other probe
-    failures propagate so the guard does not cache them as identity refusals.
-    """
+def _read(pid: int, *, environment: bool, command: bool) -> tuple[int, bytes, bytes] | None:
+    """(parent, command line, environment) of one of this user's processes,
+    the last two as the kernel keeps them (NUL-terminated fields), each
+    empty unless asked for; None when it is gone or another user's. Other
+    probe failures propagate."""
     if pid <= 0:
         return None
     try:
@@ -74,20 +69,53 @@ def process(pid: int, *, environment: bool = False, command: bool = False) -> Pr
             if found != pid or uid != os.getuid():
                 return None
             args, env = _procargs(pid) if environment or command else (b"", b"")
-        else:
-            path = Path("/proc") / str(pid)
-            if path.stat().st_uid != os.getuid():
-                return None
-            stat = (path / "stat").read_text()
-            ppid = int(stat.rsplit(")", 1)[1].split()[1])
-            args = (path / "cmdline").read_bytes() if command else b""
-            env = (path / "environ").read_bytes() if environment else b""
-        parts = ([args] if command else []) + ([env] if environment else [])
-        return Proc(pid, ppid, " ".join(p.replace(b"\0", b" ").decode(errors="replace") for p in parts))
+            return ppid, args if command else b"", env if environment else b""
+        path = Path("/proc") / str(pid)
+        if path.stat().st_uid != os.getuid():
+            return None
+        stat = (path / "stat").read_text()
+        ppid = int(stat.rsplit(")", 1)[1].split()[1])
+        args = (path / "cmdline").read_bytes() if command else b""
+        env = (path / "environ").read_bytes() if environment else b""
+        return ppid, args, env
     except OSError as exc:
         if exc.errno in (errno.ESRCH, errno.ENOENT):
             return None
         raise
+
+
+def process(pid: int, *, environment: bool = False, command: bool = False) -> Proc | None:
+    """Read one of this user's processes, never enumerate other processes.
+
+    ``command`` and ``environment`` add its command line and environment to
+    ``text``, in that order, as :func:`brindle.procs.table` does; without
+    them it carries only the parent and owner. No subprocess or full
+    command/environment table is involved.
+    None means the process is gone or belongs to another user. Other probe
+    failures propagate so the guard does not cache them as identity refusals.
+    """
+    found = _read(pid, environment=environment, command=command)
+    if found is None:
+        return None
+    ppid, args, env = found
+    parts = ([args] if command else []) + ([env] if environment else [])
+    return Proc(pid, ppid, " ".join(p.replace(b"\0", b" ").decode(errors="replace") for p in parts))
+
+
+def environment(pid: int) -> tuple[int, dict[str, str]] | None:
+    """(parent, environment) of one of this user's processes, each variable
+    split at the kernel's own field boundaries (never at whitespace, which a
+    value may hold), or None when it is gone or another user's."""
+    found = _read(pid, environment=True, command=False)
+    if found is None:
+        return None
+    ppid, _, raw = found
+    variables: dict[str, str] = {}
+    for field in raw.split(b"\0"):
+        name, eq, value = field.decode(errors="replace").partition("=")
+        if eq and name and name not in variables:
+            variables[name] = value
+    return ppid, variables
 
 
 def executable(pid: int) -> str | None:

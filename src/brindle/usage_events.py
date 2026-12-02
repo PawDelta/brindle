@@ -197,7 +197,8 @@ def _retain_airgapped_locked(roots, known: dict[str, bool] | None = None) -> Non
 
 def prune_retained() -> None:
     """Retire the roots kept for their air gap once it no longer applies:
-    the folder is gone, or its config no longer says air gap. Each is read
+    its config no longer says air gap (a folder that isn't there now goes by
+    its last verdict: active_ping._root_airgapped). Each is read
     (within active_ping.REPO_READ_LIMIT) before the state's lock is taken,
     never with it held, so a slow mount never holds up a count or a disable;
     under the lock only those still kept and read as cleared are retired (a
@@ -394,15 +395,26 @@ def flush(*, app: bool = False) -> bool:
         return False
     if claimed is None:
         return False
-    body, base = claimed
+    body, base, roots = claimed
+
+    def reads() -> bool:
+        # Each repo the batch's counts came from, read again once connected
+        # (holding no lock) and once more under the dispatch and the state's
+        # locks (active_ping._recheck): False at the first that refuses,
+        # without reading the rest.
+        return all(repo_allows(root) for root in roots)
 
     def allowed() -> bool:
+        # Under the dispatch and the state's locks, just before the POST: a
+        # repo whose config turned usage off (or went unreadable) while this
+        # connected keeps the whole batch home.
         state = config._read_json(path)
         return (user_allows() and active_ping._may_send_locked(app) and state.get("install") == body["install"]
-                and state.get("notice_seen") == active_ping.POLICY_VERSION and not active_ping._quiet_locked(state, app))
+                and state.get("notice_seen") == active_ping.POLICY_VERSION and not active_ping._quiet_locked(state, app)
+                and all(repo_allows(root) for root in roots))
 
     try:
-        active_ping.post("/usage", body, base=base, allowed=allowed, app=app)
+        active_ping.post("/usage", body, base=base, allowed=allowed, app=app, reads=reads)
     except active_ping._Held:   # turned off since the claim: the batch stays home, dropped
         return False
     except Exception:  # noqa: BLE001 - not sent
@@ -410,9 +422,10 @@ def flush(*, app: bool = False) -> bool:
     return True
 
 
-def _flush_locked(app: bool) -> tuple[dict, str] | None:
-    """Steps 1 to 3, with the state's lock held: the batch to send and its
-    backend, claimed (taken out of the spool, the UTC day written), or None."""
+def _flush_locked(app: bool) -> tuple[dict, str, list[str]] | None:
+    """Steps 1 to 3, with the state's lock held: the batch to send, its
+    backend and the repo roots its counts came from, claimed (taken out of
+    the spool, the UTC day written), or None."""
     try:
         spool = _read_spool()
     except ValueError:      # unreadable: nothing in it can be trusted to send
@@ -459,13 +472,16 @@ def _flush_locked(app: bool) -> tuple[dict, str] | None:
         return None
 
     totals: dict[tuple[str, str], int] = {}
+    roots: set[str] = set()
     for day in days:
-        for events in spool.pop(day).values():
+        for root, events in spool.pop(day).items():
             if not isinstance(events, dict):
                 continue
             for event, n in events.items():
                 if event in USAGE_EVENTS and isinstance(n, int) and not isinstance(n, bool) and n > 0:
                     totals[(day, event)] = totals.get((day, event), 0) + n
+                    if root:
+                        roots.add(root)
     _write_spool(spool)
     if not totals:
         return None
@@ -480,4 +496,4 @@ def _flush_locked(app: bool) -> tuple[dict, str] | None:
     body: dict[str, object] = {"install": install, "events": items}
     if staff:
         body["staff"] = True
-    return body, base
+    return body, base, sorted(roots)
