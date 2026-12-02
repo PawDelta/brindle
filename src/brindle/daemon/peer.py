@@ -251,8 +251,10 @@ def coding_agent_refusal(pid: int, *, fail_closed: bool) -> str | None:
     no marker, so the walk goes on past it. ``fail_closed`` (a turn-on: the
     ping, usage counts, the notice): a caller detached from whoever started
     it (``pid`` 1, launchd or init), gone, or whose processes can't be read
-    is refused, saying why; else (a send) only a caller shown to be an
-    agent's is. A caller that is this process is read from its environment."""
+    is refused, saying why, and so is one whose walk stops at an ancestor
+    that is gone rather than at another user's; else (a send) only a caller
+    shown to be an agent's is. A caller that is this process is read from
+    its environment."""
     from brindle import active_ping
 
     unknown = "who ran it can't be checked (it exited, was detached from its terminal, or isn't this user's)"
@@ -270,8 +272,12 @@ def coding_agent_refusal(pid: int, *, fail_closed: bool) -> str | None:
                 return f"it runs under a coding agent ({name})"
             found = process_probe.environment(pid)
             if found is None:
-                # Another user's: the top of what this user runs. The caller itself: unknown.
-                return unknown if first and fail_closed else None
+                # Another user's (such as root's login): the top of what this
+                # user runs, so the walk is done. One gone (or the caller
+                # itself unreadable): the walk is incomplete.
+                uid = None if first else process_probe.owner(pid)
+                verified = uid is not None and uid != os.getuid()
+                return unknown if fail_closed and not verified else None
             ppid, environ = found
             if (marker := active_ping.agent_marker(environ)) is not None:
                 return f"it runs under a coding agent ({marker} is set)"

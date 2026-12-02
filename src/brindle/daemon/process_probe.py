@@ -50,6 +50,34 @@ def _procargs(pid: int) -> tuple[bytes, bytes]:
     return raw[start:offset], raw[offset:]
 
 
+def _shortinfo(pid: int) -> tuple[int, int, int]:
+    """macOS proc_bsdshortinfo (sys/proc_info.h) of ``pid``: (its pid as
+    found, parent, owner uid); four uint32s, comm[16], flags, uid, gid,
+    ruid, rgid, svuid, svgid and a reserved uint32. Raises OSError (ESRCH
+    when it is gone)."""
+    info = ctypes.create_string_buffer(64)
+    if _libproc().proc_pidinfo(pid, 13, 0, info, len(info)) != len(info):
+        raise OSError(ctypes.get_errno(), "process probe failed")
+    found, ppid = struct.unpack_from("II", info.raw)
+    return found, ppid, struct.unpack_from("I", info.raw, 36)[0]
+
+
+def owner(pid: int) -> int | None:
+    """The uid that owns process ``pid`` (any user's), or None when it is
+    gone. Other probe failures propagate."""
+    if pid <= 0:
+        return None
+    try:
+        if sys.platform == "darwin":
+            found, _, uid = _shortinfo(pid)
+            return uid if found == pid else None
+        return (Path("/proc") / str(pid)).stat().st_uid
+    except OSError as exc:
+        if exc.errno in (errno.ESRCH, errno.ENOENT):
+            return None
+        raise
+
+
 def _read(pid: int, *, environment: bool, command: bool) -> tuple[int, bytes, bytes] | None:
     """(parent, command line, environment) of one of this user's processes,
     the last two as the kernel keeps them (NUL-terminated fields), each
@@ -59,13 +87,7 @@ def _read(pid: int, *, environment: bool, command: bool) -> tuple[int, bytes, by
         return None
     try:
         if sys.platform == "darwin":
-            # proc_bsdshortinfo (sys/proc_info.h): four uint32s, comm[16],
-            # flags, uid, gid, ruid, rgid, svuid, svgid and a reserved uint32.
-            info = ctypes.create_string_buffer(64)
-            if _libproc().proc_pidinfo(pid, 13, 0, info, len(info)) != len(info):
-                raise OSError(ctypes.get_errno(), "process probe failed")
-            found, ppid = struct.unpack_from("II", info.raw)
-            uid = struct.unpack_from("I", info.raw, 36)[0]
+            found, ppid, uid = _shortinfo(pid)
             if found != pid or uid != os.getuid():
                 return None
             args, env = _procargs(pid) if environment or command else (b"", b"")

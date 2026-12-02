@@ -252,8 +252,9 @@ def _windows_value(key: str, name: str, *, machine: bool = False) -> str | None:
 def consent_required() -> bool:
     """Whether telemetry here waits for an explicit opt-in (see the module).
     Both TZ and the system's own zone are read: either one in a consent
-    country requires it, and one of them must name a place outside them.
-    A read that fails counts as unknown."""
+    country requires it, and the system's own zone must name a place
+    outside them (a TZ can't stand in for one that is unreadable or
+    placeless). A read that fails counts as unknown."""
     try:
         regions = [r for r in map(locale_region, _locale_names()) if r] + _bare_regions()
     except Exception:  # noqa: BLE001 - unreadable: unknown
@@ -266,4 +267,5 @@ def consent_required() -> bool:
             read.append((None, False))
     if any(decide(country, True, regions) for country, _ in read):
         return True     # a consent country's zone or locale
-    return not any(known for _, known in read)
+    _, system_known = read[1]
+    return not system_known

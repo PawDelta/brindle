@@ -149,28 +149,37 @@ def test_region_a_tz_naming_no_real_zone_never_hides_the_system_zone(monkeypatch
     # Second reviewer (B), p3_region.py: TZ replaced the system's EU zone.
     pytest.param({"TZ": "America/New_York"}, "Europe/Berlin", True, marks=pytest.mark.variant(
         "a TZ naming a place outside the EU hid the system's EU zone")),
-    # Final review, finding 3: tzdata's posix/ and right/ trees.
-    pytest.param({"LANG": "en_US.UTF-8"}, "posix/Europe/Berlin", True, marks=pytest.mark.variant(
+    # Review round 1: a TZ standing in for a system zone that names no place
+    # (a copied /etc/localtime, here Berlin's, with no /etc/timezone).
+    pytest.param({"TZ": "America/New_York", "LANG": "en_US.UTF-8"}, None, True, marks=pytest.mark.variant(
+        "a TZ naming a place outside the EU turned the count on over an unknown system zone")),
+    # Final review, finding 3: tzdata's posix/ and right/ trees, read as their zone
+    # (unread, the zone names no place and an opt-in is asked for).
+    pytest.param({"LANG": "en_US.UTF-8"}, "posix/America/New_York", False, marks=pytest.mark.variant(
         "an /etc/localtime link under zoneinfo/posix/ not read as its zone")),
-    pytest.param({"LANG": "en_US.UTF-8"}, "right/Europe/Paris", True, marks=pytest.mark.variant(
+    pytest.param({"LANG": "en_US.UTF-8"}, "right/America/New_York", False, marks=pytest.mark.variant(
         "an /etc/localtime link under zoneinfo/right/ not read as its zone")),
     # Second reviewer (B): only LC_ALL and LANG were read.
     pytest.param({"LANG": "en_US.UTF-8", "LC_TIME": "de_DE.UTF-8"}, "America/New_York", True,
                  marks=pytest.mark.variant("an EU LC_TIME (or another LC_ category) not read")),
 ])
 def test_region_reads_every_zone_and_locale_category(monkeypatch, tmp_path, env, system, required):
-    """The system's zone as /etc/localtime's link names it, TZ and the
-    locale categories as the environment gives them."""
+    """The system's zone as /etc/localtime's link names it (``system``; None:
+    a copy, not a link), TZ and the locale categories as the environment
+    gives them."""
     monkeypatch.setenv("HOME", str(tmp_path))       # no AppleLocale
     for name in [n for n in os.environ if n.startswith("LC_") or n in ("LANG", "LANGUAGE", "TZ")]:
         monkeypatch.delenv(name)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
-    target = tmp_path / "zoneinfo" / system
-    target.parent.mkdir(parents=True)
-    target.write_bytes(b"")
     link = tmp_path / "localtime"
-    link.symlink_to(target)
+    if system is None:
+        link.write_bytes(b"TZif")
+    else:
+        target = tmp_path / "zoneinfo" / system
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"")
+        link.symlink_to(target)
     monkeypatch.setattr(region, "LOCALTIME", link)
     monkeypatch.setattr(region, "TIMEZONE_FILE", tmp_path / "no-timezone")
     monkeypatch.setattr(region, "_bare_regions", lambda: [])

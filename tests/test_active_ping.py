@@ -563,12 +563,12 @@ def _submodule(tmp_path):
     pytest.param(("env", "DO_NOT_TRACK", "1"), marks=pytest.mark.variant("standard environment opt-out")),
     pytest.param(("env", "DO_NOT_TRACK", "true"), marks=pytest.mark.variant("DO_NOT_TRACK=true was not an opt-out")),
     pytest.param(("env", "DO_NOT_TRACK", "YES"), marks=pytest.mark.variant("DO_NOT_TRACK=yes, in any case")),
-    # Second reviewer (D), p4.sh: any value but a plain "no" is an opt-out.
+    # Second reviewer (D), p4.sh: any value set but "0" or "false" is an opt-out.
     pytest.param(("env", "DO_NOT_TRACK", "2"), marks=pytest.mark.variant("DO_NOT_TRACK=2 was not an opt-out")),
-    pytest.param(("env", "BRINDLE_NO_ACTIVE_PING", "enabled"), marks=pytest.mark.variant(
-        "BRINDLE_NO_ACTIVE_PING=enabled was not an opt-out")),
-    pytest.param(("ping's shell view", "DO_NOT_TRACK", "y"), marks=pytest.mark.variant(
-        "the login shell's DO_NOT_TRACK=y was not an opt-out for the app's sends")),
+    pytest.param(("env", "BRINDLE_NO_ACTIVE_PING", "off"), marks=pytest.mark.variant(
+        "BRINDLE_NO_ACTIVE_PING=off (or enabled) was not an opt-out")),
+    pytest.param(("ping's shell view", "DO_NOT_TRACK", "no"), marks=pytest.mark.variant(
+        "the login shell's DO_NOT_TRACK=no (or y) was not an opt-out for the app's sends")),
     pytest.param(("login shell", "DO_NOT_TRACK", "1"), marks=pytest.mark.variant(
         "the desktop daemon ignored an opt-out set in the person's shell profile")),
     pytest.param(("ping's shell view", "BRINDLE_AIRGAP", "on"), marks=pytest.mark.variant(
@@ -1976,7 +1976,9 @@ def test_first_session_is_recorded_from_the_start_that_made_it(ping, tmp_path, m
     pytest.param("login_profile_off", marks=pytest.mark.variant(
         "with `login_shell_env: off` the daemon's forget went direct past a proxy the profile may name")),
     pytest.param("ci", marks=pytest.mark.variant("a CI job's hold of the daemon's forget wasn't reported")),
-    pytest.param("airgap", marks=pytest.mark.variant("an air gap's hold of the forget wasn't reported")),
+    pytest.param("airgap, in ci", marks=pytest.mark.variant(
+        "an air gap's hold of the forget wasn't reported, or was reported as CI's: Settings then said to "
+        "run a command the air gap blocks too")),
 ])
 def test_the_apps_switch_off_forgets_even_when_the_login_shell_is_unread(ping, monkeypatch, hold):
     """The forget the person asked for in Settings waits, never sent around
@@ -1994,20 +1996,20 @@ def test_the_apps_switch_off_forgets_even_when_the_login_shell_is_unread(ping, m
     monkeypatch.setattr(login_shell_env, "_reader", True)
     monkeypatch.setattr(login_shell_env, "_opt_outs_read", hold != "login_profile_unread")
     monkeypatch.setattr(login_shell_env, "enabled", lambda: hold != "login_profile_off")
-    if hold == "ci":
+    if "ci" in hold:
         monkeypatch.setenv("CI", "true")
-    elif hold == "airgap":
+    if "airgap" in hold:
         config.set_user("airgap", True)
     status = ping.app.post(route, json={"active_ping": False}).json()
     assert _bodies(ping, "/forget") == []
-    assert (status["forget_pending"], status["forget_blocked"]) == (True, hold)
+    assert (status["forget_pending"], status["forget_blocked"]) == (True, hold.split(",")[0])
     ping.clock.day += timedelta(days=1)
     ping.app.post(route + "/send")      # the app's next launch: still held
     ping.drain()
     assert _bodies(ping, "/forget") == []
     monkeypatch.setattr(login_shell_env, "_reader", False)      # a command in the person's terminal
     ping.command("privacy", "forget")
-    if hold == "airgap":
+    if "airgap" in hold:
         assert _bodies(ping, "/forget") == [] and _state()["forget_pending"]
     else:
         assert _bodies(ping, "/forget") == [{"install": old}] and "forget_pending" not in _state()
@@ -2303,20 +2305,31 @@ def test_an_agents_call_persists_an_opt_out_but_never_turns_anything_on(ping, mo
     assert ping.app.get(route).json()["environment_opt_out"] is True
 
 
-def test_a_persons_terminal_turns_the_ping_on_through_a_shell_macos_hides(ping, monkeypatch):
-    """The check above must not lock the person out: their shell (/bin/zsh,
-    whose environment macOS hides: it reads as empty) under ``login``
-    (root's, unreadable: where this user's processes start)."""
+@pytest.mark.parametrize("above_the_shell, turned_on", [
+    # The control: the walk must not lock the person out.
+    ("root's login", True),
+    # Review round 1: an ancestor gone was taken for another user's.
+    pytest.param("gone", False, marks=pytest.mark.variant(
+        "a walk cut short by an ancestor that exited let a turn-on through")),
+])
+def test_a_shell_macos_hides_turns_the_ping_on_only_under_another_users_process(ping, monkeypatch,
+                                                                                above_the_shell, turned_on):
+    """A command from the person's shell (/bin/zsh, whose environment macOS
+    hides: it reads as empty): the walk ends at ``login`` (root's: where
+    this user's processes start), a verified end, and the ping turns on;
+    stopped by an ancestor that is gone, it can't tell, and refuses."""
     from brindle.daemon import process_probe
 
     shell, login = os.getppid(), 4240
     monkeypatch.setattr(cli, "_coding_agent_ancestor", CODING_AGENT_ANCESTOR)
     monkeypatch.setattr(process_probe, "_read", lambda pid, *, environment, command: (
         (login, b"", b"") if pid == shell else None))
-    monkeypatch.setattr(process_probe, "executable", lambda pid: "/bin/zsh" if pid == shell else "/usr/bin/login")
+    monkeypatch.setattr(process_probe, "executable", lambda pid: "/bin/zsh" if pid == shell else None)
+    monkeypatch.setattr(process_probe, "owner", lambda pid: (
+        os.getuid() if pid == shell else 0 if above_the_shell == "root's login" else None))
     config.set_user("active_ping", False)
-    assert CliRunner().invoke(cli.app, ("privacy", "on")).exit_code == 0
-    assert config.user_settings()["active_ping"] is True
+    result = CliRunner().invoke(cli.app, ("privacy", "on"))
+    assert (result.exit_code == 0, config.user_settings()["active_ping"]) == (turned_on, turned_on)
 
 
 def test_a_funnel_step_goes_only_with_the_apps_delayed_send(ping):

@@ -1017,16 +1017,25 @@ def _environment_says_off() -> bool:
 
     for name in OPT_OUTS:
         for value in (os.environ.get(name), login_shell_env.read_value(name, wait=_shell_wait())):
-            if says_off(value):
+            if says_off(value, name):
                 return True
     return bool(config.user_settings().get("airgap"))
 
 
-def says_off(value: str | None) -> bool:
-    """Whether an opt-out variable's ``value`` turns the ping off: any value
-    set but one that plainly means unset ("0", "false", "no", "off"), so
-    DO_NOT_TRACK=2 or =enabled is honoured, not taken for "no opt-out"."""
-    return value is not None and value.strip().lower() not in _NOT_SET
+# What DO_NOT_TRACK and BRINDLE_NO_ACTIVE_PING may be set to without opting out.
+_NO_OPT_OUT = frozenset({"", "0", "false"})
+
+
+def says_off(value: str | None, name: str) -> bool:
+    """Whether opt-out variable ``name`` set to ``value`` turns the ping off.
+    DO_NOT_TRACK and BRINDLE_NO_ACTIVE_PING: any value set but "0" or
+    "false", so =2, =enabled or even =no is honoured, not taken for "no
+    opt-out". BRINDLE_AIRGAP is read as air-gap mode reads it."""
+    if value is None:
+        return False
+    if name == airgap.ENV:
+        return value.strip().lower() in airgap._TRUE
+    return value.strip().lower() not in _NO_OPT_OUT
 
 
 def note_environment_opt_out() -> None:
@@ -1354,10 +1363,11 @@ def _forget_blocked(app: bool) -> str | None:
     from brindle import login_shell_env
 
     try:
-        if in_ci():
-            return "ci"
+        # An air gap first: it blocks the terminal's `brindle privacy forget` too.
         if _airgapped(app):
             return "airgap"
+        if in_ci():
+            return "ci"
         if app and not _proxies_known():
             return "login_profile_unread" if login_shell_env.enabled() else "login_profile_off"
     except Exception:  # noqa: BLE001 - can't tell: say nothing rather than fail the status
