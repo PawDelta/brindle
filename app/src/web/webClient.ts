@@ -8,6 +8,7 @@
    isn't here: the reader offers "Open in brindle" in its place (openInApp), a brindle://doc link. */
 
 import { DaemonError } from "../api/errors";
+import { LIVE_RELOAD } from "../api/liveProtocol";
 import type { DesignShareLink, LibraryPerson, PeopleQuery, ShareAccess, ShareAccessLevel, ShareLinkScope, SharedDesign } from "../api/client";
 import type { DesignReaderClient, LiveReview, LiveReviewHandlers } from "../screens/Session/Visuals/readerClient";
 import { can, content, PERSON, sharedDesign, type View } from "./libraryView";
@@ -91,9 +92,34 @@ export function webReaderClient(config: WebReaderConfig, doc: string): WebReader
     return sharedDesign(id, titled, me, await names(id, view));
   }
 
-  const read = async (id: string) => shown(id, await call("GET", design(id)));
-  /* A write whose answer is the design view; read again when it isn't one (an older Library). */
-  const viewAfter = async (id: string, answer: View) => shown(id, typeof answer.rev === "number" ? answer : await call("GET", design(id)));
+  /* The doc's open live reviews (review below), told of each view of it this page reads, newest
+     first: a read that started before the last one told them answers too late to count. */
+  const watchers = new Map<string, Set<(view: View) => void>>();
+  const order = new Map<string, { started: number; told: number }>();
+  const ticket = (id: string) => {
+    const seen = order.get(id) ?? { started: 0, told: 0 };
+    order.set(id, seen);
+    return { seen, n: ++seen.started };
+  };
+  const tell = (id: string, view: View, at: { seen: { told: number }; n: number }) => {
+    if (at.n <= at.seen.told) return;
+    at.seen.told = at.n;
+    for (const watch of [...(watchers.get(id) ?? [])]) watch(view);
+  };
+  async function readView(id: string): Promise<View> {
+    const at = ticket(id);
+    const view = await call("GET", design(id));
+    tell(id, view, at);
+    return view;
+  }
+
+  const read = async (id: string) => shown(id, await readView(id));
+  /* A write whose answer is the design view (the doc as of now); read again when it isn't one (an older Library). */
+  const viewAfter = async (id: string, answer: View) => {
+    if (typeof answer.rev !== "number") return shown(id, await readView(id));
+    tell(id, answer, ticket(id));
+    return shown(id, answer);
+  };
 
   async function people(id: string, query: PeopleQuery) {
     const params = new URLSearchParams(Object.entries(query).filter((e): e is [string, string] => str(e[1]) && ["q", "team", "role", "on_plan", "include_unshared"].includes(e[0])));
@@ -115,7 +141,7 @@ export function webReaderClient(config: WebReaderConfig, doc: string): WebReader
 
   /* Who has the design (share_access.summary): its teams and org, and each person given it or asked to sign. */
   async function access(id: string): Promise<ShareAccess> {
-    const [meta, view] = await Promise.all([call("GET", doc_(id)), call("GET", design(id))]);
+    const [meta, view] = await Promise.all([call("GET", doc_(id)), readView(id)]);
     const directory = await names(id, { ...view, can_edit: true }).catch(() => null);
     const owner = isObj(meta.scope) ? meta.scope : {};
     const leftOut = new Set([owner.kind === "user" ? owner.id : undefined, view.author]);
@@ -142,7 +168,11 @@ export function webReaderClient(config: WebReaderConfig, doc: string): WebReader
     return raw as ShareAccessLevel;
   }
 
-  const answered = (id: string, answer: View) => (isObj(answer.design) ? answer.design : call("GET", design(id)));
+  const answered = async (id: string, answer: View) => {
+    if (!isObj(answer.design)) return readView(id);
+    tell(id, answer.design, ticket(id));
+    return answer.design;
+  };
   const person = (id: string, sub: string) => design(id, `/permissions/${q(sub)}`);
 
   /* A design's share link (share_links._link): none, or one this page can't read, is null. */
@@ -211,9 +241,9 @@ export function webReaderClient(config: WebReaderConfig, doc: string): WebReader
       } as LibraryPerson] : []);
       return { people, me };
     },
-    sharedDesignHistory: async (id) => timeline(await call("GET", design(id)), me),
+    sharedDesignHistory: async (id) => timeline(await readView(id), me),
     sharedDesignRevisionChanges: async (id, rev) => {
-      const view = await call("GET", design(id));
+      const view = await readView(id);
       const older = (Array.isArray(view.revisions) ? view.revisions : []).flatMap((r) => isObj(r) && typeof r.rev === "number" && r.rev < rev ? [r.rev] : []);
       const [current, previous] = await Promise.all([revision(id, rev), older.length ? revision(id, Math.max(...older)) : null]);
       return compare(current, previous);
@@ -255,57 +285,85 @@ export function webReaderClient(config: WebReaderConfig, doc: string): WebReader
     openInApp: () => (config.open ?? ((url: string) => window.location.assign(url)))(appLink(doc, config.org)),
   };
 
-  /* The live review over plain HTTP: the draft's state read when it opens and after each change
-     this page makes (Freeze, Reopen, a sign-off), and the author's Freeze and Reopen (POST /freeze,
-     /reopen). The text itself is typed in the app. */
+  /* The live review over plain HTTP. It follows the design as this page reads it: every read of the
+     view (the reader's own reads as it reads the design again, each write's answer, and its own
+     after a sign-off, Freeze or Reopen) tells the open reviews of that doc, so a Freeze or Reopen
+     made elsewhere shows at the reader's next read. A view names the draft (its base revision and
+     the version frozen, if any); its text, writers and snapshot come from GET /draft, taken only
+     when it names that same draft, with the approvals of the version it froze. A read that fails
+     changes nothing: the next one brings the review. The text itself is typed in the app. */
   function review(id: string, handlers: LiveReviewHandlers): LiveReview {
     let closed = false;
     let rev = 0;
     let frozen: number | null = null;
-    const state = async () => {
-      const view = await call("GET", design(id));
+    // A review state was shown: if the draft then ends, the reader opens the review again to find the next.
+    let live = false;
+    // The latest view this review took: an older one's draft read that answers later is dropped.
+    let latest = 0;
+    // The draft moved between a view and its draft read: the view is read again, once, for a coherent pair.
+    let settling = false;
+    const stop = () => {
+      closed = true;
+      watchers.get(id)?.delete(take);
+    };
+    async function take(view: View) {
       if (closed) return;
+      const n = ++latest;
       rev = typeof view.rev === "number" ? view.rev : rev;
-      if (!isObj(view.draft)) {
-        closed = true;
-        handlers.onClose?.(4404);
+      const named = isObj(view.draft) ? view.draft : null;
+      if (!named) {
+        // No live draft: nothing to show until there is one (the reader approves the head revision).
+        frozen = null;
+        if (live) {
+          stop();
+          handlers.onClose?.(LIVE_RELOAD);
+        }
         return;
       }
-      frozen = typeof view.draft.frozen === "number" ? view.draft.frozen : null;
-      const draft = await call("GET", design(id, "/draft"));
-      if (closed) return;
+      const pinned = typeof named.frozen === "number" ? named.frozen : null;
+      let draft: View;
+      try {
+        draft = await call("GET", design(id, "/draft"));
+      } catch {
+        return;
+      }
+      if (closed || n !== latest) return;
+      const drafted = typeof draft.frozen === "number" ? draft.frozen : null;
+      if (drafted !== pinned || (named.base_rev !== undefined && draft.base_rev !== named.base_rev)) {
+        if (!settling) {
+          settling = true;
+          refresh();
+        }
+        return;
+      }
+      settling = false;
+      frozen = pinned;
+      live = true;
       const history = Array.isArray(view.revisions) ? view.revisions.filter(isObj) : [];
       const author = history[0]?.author ?? view.author;
       const writers = (Array.isArray(draft.writers) ? draft.writers : []).flatMap((w) => isObj(w) && str(w.sub) ? [w.sub === me ? PERSON : w.sub] : []);
-      const signs = (Array.isArray(view.sign_offs) ? view.sign_offs : []).filter((s): s is View => isObj(s) && s.rev === frozen && str(s.sub));
+      const signs = (Array.isArray(view.sign_offs) ? view.sign_offs : []).filter((s): s is View => isObj(s) && s.rev === pinned && str(s.sub));
       handlers.onState({
         author: author === me ? PERSON : String(author ?? ""),
-        lock: frozen !== null ? "sign_off" : isObj(draft.author_offline) ? "author_offline" : null,
-        version: frozen === null ? null : {
-          id: frozen, writers, snapshot: str(draft.snapshot) ? draft.snapshot : "",
+        lock: pinned !== null ? "sign_off" : draft.author_offline ? "author_offline" : null,
+        version: pinned === null ? null : {
+          id: pinned, writers, snapshot: str(draft.snapshot) ? draft.snapshot : "",
           signOffs: signs.filter((s) => !s.optional).map((s) => (s.sub === me ? PERSON : s.sub as string)),
           optionalSignOffs: signs.filter((s) => s.optional).map((s) => (s.sub === me ? PERSON : s.sub as string)),
         },
       });
-    };
+    }
     const refresh = () => {
-      state().catch(() => {
-        if (closed) return;
-        closed = true;
-        handlers.onClose?.(1006);
-      });
+      if (!closed) readView(id).catch(() => {});
     };
     const act = (action: "freeze" | "reopen") => {
       call("POST", design(id, `/${action}`), { rev: action === "reopen" && frozen !== null ? frozen : rev })
         .then(refresh, (e: unknown) => handlers.onRefused?.({ action, reason: e instanceof Error ? e.message : String(e) }));
     };
+    if (!watchers.has(id)) watchers.set(id, new Set());
+    watchers.get(id)!.add(take);
     refresh();
-    return {
-      freeze: () => act("freeze"),
-      reopen: () => act("reopen"),
-      refresh,
-      close: () => { closed = true; },
-    };
+    return { freeze: () => act("freeze"), reopen: () => act("reopen"), refresh, close: stop };
   }
 
   return client;

@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
+import { LoroDoc } from "loro-crdt";
 import { sharedDesign } from "./libraryView";
 import { CSRF_HEADER, webReaderClient } from "./webClient";
 import { WebReader } from "./WebReader";
@@ -19,14 +20,19 @@ const view = (author: string, extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 
-/* The website's server: answers by method and path, and keeps every request it was sent. */
-function server(design: Record<string, unknown>) {
+/* The website's server: answers by method and path from `at` (which a test changes, as another
+   window would), and keeps every request it was sent. `draftFails`: that many draft reads fail first. */
+function server(at: { design: Record<string, unknown>; draft?: Record<string, unknown>; draftFails?: number }) {
   const sent: { method: string; url: string; init: RequestInit }[] = [];
   const fetch = async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = String(input), method = init.method ?? "GET";
     sent.push({ method, url, init });
     const path = url.slice(API.length).split("?")[0];
-    const answer = method !== "GET" || path === `/analysis-docs/${DOC}/design` ? design
+    if (path.endsWith("/design/draft") && (at.draftFails ?? 0) > 0) {
+      at.draftFails!--;
+      return new Response(JSON.stringify({ error: "upstream" }), { status: 502 });
+    }
+    const answer = path.endsWith("/design/draft") ? at.draft ?? null : method !== "GET" || path === `/analysis-docs/${DOC}/design` ? at.design
       : path.endsWith("/people") ? { people: [] } : path.endsWith("/members") ? { members: [] } : null;
     return new Response(JSON.stringify(answer ?? { error: "not_found" }), { status: answer ? 200 : 404 });
   };
@@ -34,7 +40,7 @@ function server(design: Record<string, unknown>) {
 }
 
 it("sends a review write to its Library route with the sign-in cookie and the site's CSRF token", async () => {
-  const site = server(view("u_sam"));
+  const site = server({ design: view("u_sam") });
   const client = webReaderClient({ api: API, csrf: "tok_1", me: ME, org: "org_1", fetch: site.fetch }, DOC);
 
   const shown = await client.writeSharedDesign(DOC, "comments", { rev: 2, anchor: { kind: "section", section: "context" }, text: "Why here?", client_id: "c1", repo: "/r" });
@@ -61,7 +67,7 @@ it("counts a required reviewer's open comment after their approval as changes re
 });
 
 it("offers the author's app-only action as a brindle://doc link, in the bar and in the Viewing menu", async () => {
-  const site = server(view(ME));
+  const site = server({ design: view(ME) });
   const opened: string[] = [];
   render(<WebReader doc={DOC} org="org_1" me={ME} api={API} csrf="tok_1" back="/brindle/account/docs" fetch={site.fetch} open={(url) => opened.push(url)} />);
 
@@ -73,4 +79,63 @@ it("offers the author's app-only action as a brindle://doc link, in the bar and 
   fireEvent.click(await screen.findByTestId("doc-open-in-app"));
   expect(opened).toEqual([`brindle://doc/${DOC}?org=org_1`, `brindle://doc/${DOC}?org=org_1`]);
   await act(async () => {});
+});
+
+/* The version frozen for sign-off, as GET /design/draft sends it: its text as a Loro snapshot. */
+function frozenDraft(rev: number, text: string) {
+  const doc = new LoroDoc();
+  doc.getText("context").insert(0, text);
+  return { base_rev: rev, rev, frozen: rev, seq: 1, version: rev, writers: [{ sub: "u_sam", supervisor: false }], snapshot: Buffer.from(doc.export({ mode: "snapshot" })).toString("base64") };
+}
+const reviewing = (extra: Record<string, unknown>) => view("u_sam", { reviewers: [{ sub: ME, required: true }], ...extra });
+/* The reader reads the design again as it comes back into view (SharedDesignReader). */
+const readAgain = () => act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+
+it("follows the author's Freeze and Reopen in another window at the reader's next read", async () => {
+  const at = { design: reviewing({ draft: { base_rev: 2, frozen: null } }), draft: { base_rev: 2, rev: 2, frozen: null, writers: [] } as Record<string, unknown> };
+  const site = server(at);
+  render(<WebReader doc={DOC} me={ME} api={API} csrf="tok_1" back="/docs" fetch={site.fetch} />);
+  // The text is live and nothing is frozen: there is no version to approve yet.
+  await expect.poll(() => (screen.queryByTestId("plan-sign-off") as HTMLButtonElement | null)?.disabled).toBe(true);
+
+  at.design = reviewing({ draft: { base_rev: 2, frozen: 2 } });
+  at.draft = frozenDraft(2, "The words frozen for sign-off.");
+  await readAgain();
+  await expect.poll(() => (screen.getByTestId("plan-sign-off") as HTMLButtonElement).disabled).toBe(false);
+  expect(screen.queryAllByText(/The words frozen for sign-off/).length).toBeGreaterThan(0);
+
+  at.design = reviewing({ draft: { base_rev: 2, frozen: null } });
+  at.draft = { base_rev: 2, rev: 2, frozen: null, writers: [] };
+  await readAgain();
+  await expect.poll(() => screen.queryAllByText(/The words frozen for sign-off/).length).toBe(0);
+  expect((screen.getByTestId("plan-sign-off") as HTMLButtonElement).disabled).toBe(true);
+});
+
+it("keeps the review open through a doc with no draft yet and a failed draft read, then approves the frozen version", async () => {
+  const at: Parameters<typeof server>[0] = { design: reviewing({ rev: 3, draft: null }) };
+  const site = server(at);
+  render(<WebReader doc={DOC} me={ME} api={API} csrf="tok_1" back="/docs" fetch={site.fetch} />);
+  await screen.findByTestId("plan-sign-off");
+
+  at.design = reviewing({ rev: 3, draft: { base_rev: 2, frozen: 2 } });
+  at.draft = frozenDraft(2, "Frozen at two.");
+  at.draftFails = 1;
+  await readAgain();
+  await readAgain();
+  await expect.poll(() => screen.queryAllByText(/Frozen at two/).length).toBeGreaterThan(0);
+
+  fireEvent.click(screen.getByTestId("plan-sign-off"));
+  await expect.poll(() => site.sent.find((r) => r.url.endsWith("/design/sign-offs"))).toBeTruthy();
+  expect(JSON.parse(site.sent.find((r) => r.url.endsWith("/design/sign-offs"))!.init.body as string).rev).toBe(2);
+});
+
+it("masks secrets in what it shows, as the daemon does", () => {
+  const token = ["gh", "p_", "Q".repeat(12), "7".repeat(12), "z".repeat(12)].join("");
+  const shown = sharedDesign(DOC, view("u_sam", {
+    sections: [{ id: "context", title: "Context", markdown: `Deploy with ${token}.` }],
+    threads: [{ id: 7, kind: "comment", status: "open", author: "u_kai", text: `use ${token}`, at: 20, rev: 2, anchor: { kind: "section", section: "context" } }],
+  }), ME);
+
+  expect(JSON.stringify(shown)).not.toContain(token);
+  expect(shown.sections[0].markdown).toContain("Deploy with");
 });

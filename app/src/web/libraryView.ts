@@ -6,6 +6,7 @@
 
 import type { SharedDesign } from "../api/client";
 import type { PlanDecisionDTO, PlanGateDTO, PlanSectionDTO, PlanThreadDTO } from "../api/schema";
+import { mask, maskData } from "./redact";
 
 export type View = Record<string, unknown>;
 export const PERSON = "person";
@@ -29,7 +30,9 @@ const who = (sub: unknown, me: string): string => (sub === me ? PERSON : String(
 
 function anchor(raw: unknown): Record<string, unknown> | null {
   if (!isObj(raw) || !ANCHOR_KINDS.includes(raw.kind as string)) return null;
-  return Object.fromEntries(ANCHOR_FIELDS.filter((k) => raw[k] !== undefined && raw[k] !== null).map((k) => [k, raw[k]]));
+  const out = Object.fromEntries(ANCHOR_FIELDS.filter((k) => raw[k] !== undefined && raw[k] !== null).map((k) => [k, raw[k]]));
+  if ("quote" in out) out.quote = mask(out.quote);
+  return out;
 }
 
 function thread(t: unknown, me: string): PlanThreadDTO | null {
@@ -37,11 +40,11 @@ function thread(t: unknown, me: string): PlanThreadDTO | null {
   const where = anchor(t.anchor);
   if (!where) return null;
   const replies = list(t.replies).flatMap((r) => isObj(r) && isInt(r.id) && str(r.author)
-    ? [{ id: r.id, author: who(r.author, me), text: str(r.text) ? r.text : "", at: at(r.at), from_supervisor: r.from_supervisor === true }] : []);
+    ? [{ id: r.id, author: who(r.author, me), text: str(r.text) ? mask(r.text) : "", at: at(r.at), from_supervisor: r.from_supervisor === true }] : []);
   return {
-    id: t.id, kind: t.kind, rev: isInt(t.rev) ? t.rev : 0, author: who(t.author, me), text: str(t.text) ? t.text : "",
+    id: t.id, kind: t.kind, rev: isInt(t.rev) ? t.rev : 0, author: who(t.author, me), text: str(t.text) ? mask(t.text) : "",
     anchor: where, status: t.status, at: at(t.at), question: t.question === true, replies,
-    ...(t.kind === "suggestion" ? { before: str(where.quote) ? where.quote : "", after: str(t.after) ? t.after : "" } : {}),
+    ...(t.kind === "suggestion" ? { before: str(where.quote) ? where.quote : "", after: str(t.after) ? mask(t.after) : "" } : {}),
   } as unknown as PlanThreadDTO;
 }
 
@@ -184,8 +187,10 @@ export function render(lede: string, parts: PlanSectionDTO[]): string {
   return out.join("\n\n").trimEnd();
 }
 
-/* A revision's content (the view, or GET /revisions/{rev}): lede, sections, decisions with their anchors. */
-export function content(view: View) {
+/* A revision's content (the view, or GET /revisions/{rev}): lede, sections, decisions with their
+   anchors, with secrets masked as the daemon masks them (shared_docs._readable). */
+export function content(raw: View) {
+  const view: View = maskData({ lede: raw.lede, sections: raw.sections, decisions: raw.decisions, ask: raw.ask });
   const lede = str(view.lede) ? view.lede.trim() : "";
   const parts = sections(view.sections);
   const ids = new Set(parts.map((s) => s.id));
@@ -203,7 +208,7 @@ export function content(view: View) {
 function answers(view: View, decision: string, cast: Map<string, string[]>, me: string) {
   return list(view.decisions).flatMap((d) => isObj(d) && d.id === decision ? list(d.answers) : [])
     .flatMap((a) => isObj(a) && str(a.id) && ANSWER_ID.test(a.id) && str(a.text) && str(a.author)
-      ? [{ id: a.id, text: a.text.slice(0, 500), author: who(a.author, me), at: at(a.at), locked: (cast.get(a.id) ?? []).some((s) => s !== a.author) }] : []);
+      ? [{ id: a.id, text: mask(a.text).slice(0, 500), author: who(a.author, me), at: at(a.at), locked: (cast.get(a.id) ?? []).some((s) => s !== a.author) }] : []);
 }
 
 /* The design as the reader shows it (shared_reader._dto). `names`: the directory's, for an editor. */
@@ -230,10 +235,10 @@ export function sharedDesign(docId: string, view: View, me: string, names?: Reco
     ? [{ sub: s.sub, rev: s.rev, at: at(s.at), optional: (s.optional ?? null) as boolean | null }] : []);
   const signOff = view.sign_off === "required" || view.sign_off === "optional" ? view.sign_off : null;
   return {
-    id: docId, session: "", title: named(view.title) ? view.title : UNTITLED, rev: view.rev, state: "open", ask: body.ask,
+    id: docId, session: "", title: named(view.title) && view.title.trim() ? mask(view.title) : UNTITLED, rev: view.rev, state: "open", ask: body.ask,
     markdown: body.markdown, lede: body.lede, sections: body.sections, decisions, split: [], queued: 0,
-    created_at: history.length ? at(history[0].at) : 0, reference: str(view.reference) ? view.reference : null,
-    revisions: history.map((r) => ({ rev: r.rev as number, author: who(r.author, me), source: r.source, title: str(r.title) ? r.title : null, changed: list(r.changed), at: at(r.at) })),
+    created_at: history.length ? at(history[0].at) : 0, reference: str(view.reference) ? mask(view.reference) : null,
+    revisions: history.map((r) => ({ rev: r.rev as number, author: who(r.author, me), source: r.source, title: str(r.title) ? mask(r.title) : null, changed: list(r.changed), at: at(r.at) })),
     threads, teammate_names: names ?? {}, gate: gate(view, me), me,
     author: str(author) ? who(author, me) : null,
     can_edit: can(view, me, "can_edit"), can_comment: can(view, me, "can_comment"), can_suggest: can(view, me, "can_suggest"),
