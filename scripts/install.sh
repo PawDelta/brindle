@@ -73,7 +73,7 @@ fi
 say ""
 brindle doctor || true
 say ""
-step "brindle $(brindle --version 2>/dev/null | cut -d' ' -f2) is installed. Next:"
+step "brindle $(BRINDLE_NO_ACTIVE_PING=1 brindle --version 2>/dev/null | cut -d' ' -f2) is installed. Next:"
 say "    cd your/repo"
 say "    brindle init     # detects your setup and test commands"
 say "    brindle          # opens the supervisor; tell it what to build"

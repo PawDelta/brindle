@@ -14,10 +14,15 @@ from pathlib import Path
 
 from brindle import airgap, config
 
-POLICY_VERSION = "2026-11-28"
+POLICY_VERSION = "2026-12-02"
 POLICY_URL = "https://pawdelta.com/brindle/privacy/"
-NOTICE = f"brindle: we've updated our privacy policy: {POLICY_URL}"
+NOTICE = (f"brindle sends an anonymous daily install count (see {POLICY_URL}). "
+          "Turn it off: brindle privacy off")
 NETWORK_DEADLINE = 5.0
+# Either one set to any of these turns the ping off, in the environment or
+# in the login shell the desktop app's daemon reads (login_shell_env).
+OPT_OUTS = ("BRINDLE_NO_ACTIVE_PING", "DO_NOT_TRACK")
+_YES = frozenset({"1", "true", "yes"})
 
 
 def _state_path() -> Path:
@@ -62,12 +67,21 @@ def _repo_allows_ping() -> bool:
     return True
 
 
+def opted_out_by_environment() -> bool:
+    from brindle import login_shell_env
+
+    for name in OPT_OUTS:
+        for value in (os.environ.get(name), login_shell_env.read_value(name)):
+            if value is not None and value.strip().lower() in _YES:
+                return True
+    return False
+
+
 def enabled() -> bool:
     try:
         return (
             not airgap.enabled()
-            and os.environ.get("BRINDLE_NO_ACTIVE_PING") != "1"
-            and os.environ.get("DO_NOT_TRACK") != "1"
+            and not opted_out_by_environment()
             and config.active_ping_setting()
             and _repo_allows_ping()
         )
@@ -110,7 +124,12 @@ def cli_trigger(show_notice, launch) -> None:
                     state["notice_seen"] = POLICY_VERSION
                     config._replace_json(path, state)
         if _due(state, date.today().isoformat()):
-            launch()
+            from brindle import debuglog
+
+            # Offline, the helper's account check would fail again: no helper
+            # on every command until the check's back-off is over.
+            if not debuglog.staff_backing_off():
+                launch()
     except Exception:
         pass
 

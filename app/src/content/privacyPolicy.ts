@@ -18,8 +18,8 @@ export const privacyPolicy: {
   sections: readonly PolicySection[];
 } = {
   title: "Privacy policy",
-  lastUpdated: "November 28, 2026",
-  version: "2026-11-28",
+  lastUpdated: "December 2, 2026",
+  version: "2026-12-02",
   webUrl: "https://pawdelta.com/brindle/privacy/",
   introduction: [
     "What brindle sends to PawDelta, what we keep, and how it's protected. Free brindle without an account sends us only a once-a-day anonymous install count; signed in, it refreshes the signed license about every ten minutes, naming the agent CLIs you are signed in to. On your machine, the paid plans send counts, keyed hashes, profile and model names, allowlisted synced settings, Enterprise repo owner/name for cost centers, and any org profiles or rule packs an admin publishes. Local sessions do not upload repositories, diffs or commits, but code can reach us in task text, analysis documents, or admin-published profiles and rule packs. Task text and file paths are sent only for the analysis-doc features, whose client switches start off unless you or team/org policy enable them (see ",
@@ -49,7 +49,7 @@ export const privacyPolicy: {
       id: "active-install",
       heading: "Active-install count",
       blocks: [
-        { paragraph: "So we know how many people use brindle, the desktop app (when it opens) and the command line (when you run a command) send one request at most once a day per install. It carries a random install id: 32 characters made on your machine and kept in ~/.brindle. If the install is signed in to a brindle staff account, the request also indicates that it is a staff install. The id isn't tied to your account, email, repositories or anything you do. The request carries no version, operating system, account identifier, usage, paths, prompts or code." },
+        { paragraph: "So we know how many people use brindle, the desktop app (when it opens) and the command line (when you run a command) send one request at most once a day per install. It carries a random install id: 32 characters made on your machine and kept in ~/.brindle. Installations signed in to a brindle staff account also send that they are staff. The id isn't tied to your account, email, repositories or anything you do. The request carries no other data, including version, operating system, account, usage, paths, prompts or code." },
         { paragraph: "The server treats it like the site's other unique counts: it computes a keyed hash of the hour, day, week, month or year with the id in memory, keeps only a bucket number from 0 to 65535, and discards the rest. The id and your IP address are not written to the analytics store or to our request logs. Hourly counts expire after 14 days; other counts and estimates expire after 25 months. Like every request to pawdelta.com, it passes through Amazon's web firewall, which can keep a small sample of requests, including the IP address, for up to three hours to spot attacks." },
         { paragraph: "Before the first request, brindle shows a short notice linking this page, and shows it again whenever this page changes. Turn the count off in Settings › Privacy, with brindle privacy off, or by setting BRINDLE_NO_ACTIVE_PING=1 or DO_NOT_TRACK=1. Air-gap mode turns it off too." },
       ],
@@ -244,6 +244,7 @@ export const privacyPolicy: {
       heading: "Changes to this page",
       blocks: [
         { paragraph: "When this page changes in a way that matters, we update the date above, and for material changes affecting active paid subscriptions we email the account owner." },
+        { paragraph: "What changed on December 2, 2026: installations signed in to a brindle staff account now mark the active-install count as staff, and the first count is sent right after the notice is shown." },
         { paragraph: "What changed on November 28, 2026: brindle now sends an anonymous active-install count once a day at most: a random install id and nothing else, so we can tell how many people use it. You see a notice before the first one, and you can turn it off. The site's anonymous counts and unique estimates are now also kept per hour, month and year: hourly counts expire after 14 days, and other counts and estimates after 25 months instead of 90 days." },
         { paragraph: "What changed on November 15, 2026: corrected how analysis briefs and documents work: their client switches start off unless you or your team or org policy enable them, and we now say what each sends and when. We also clarified that signed-in Free brindle refreshes its license about every ten minutes, and that local sessions do not upload repositories, diffs or commits although code can reach us in task text, analysis documents, or admin-published profiles and rule packs." },
         { paragraph: "What changed on November 6, 2026: brindle's own sign-up, sign-in, confirm-code and forgot-password pages, where they are in use, load Google reCAPTCHA, which sets Google's own cookies; those pages set three short-lived cookies of their own; and the sign-up page has an unticked box for product update emails." },

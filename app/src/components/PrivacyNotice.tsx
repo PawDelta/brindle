@@ -38,7 +38,7 @@ export function PrivacyNotice({ client, onOpenPolicy }: { client: DaemonClient; 
           }}
         >
           privacy policy
-        </a>. By continuing to use brindle, you agree to the updated policy.
+        </a>: brindle sends an anonymous daily install count. Turn it off in Settings › Privacy.
       </span>
       <button
         type="button"

@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { StrictMode } from "react";
 import { afterEach, expect, it } from "vitest";
-import { sendActivePingOnOpen, type ActivePingStatus } from "../api/activePing";
+import { sendActivePingOnOpen, sendActivePingWhenReady, type ActivePingStatus } from "../api/activePing";
 import { DaemonClient } from "../api/client";
 import { Privacy } from "../screens/Settings/Privacy";
 import { activePingStatus } from "../test/fixtures";
@@ -36,17 +37,21 @@ function daemon(noticeSeen: boolean) {
   return { client, status, noticeSeenAtSend, displayedOnRecord: () => displayedOnRecord };
 }
 
-it("sends again after recording a displayed notice and hides it on dismissal", async () => {
+it("sends again after recording a displayed notice, once, and hides it on dismissal", async () => {
   const { client, status, noticeSeenAtSend, displayedOnRecord } = daemon(false);
   await Promise.all([sendActivePingOnOpen(client), sendActivePingOnOpen(client)]);
   expect(noticeSeenAtSend).toEqual([false]);
 
-  render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />);
+  // Strict Mode replays the notice's effects, as the app's development build does.
+  render(<StrictMode><PrivacyNotice client={client} onOpenPolicy={() => {}} /></StrictMode>);
 
   const dismiss = await screen.findByRole("button", { name: "Dismiss" });
   await waitFor(() => expect(status.notice_seen).toBe(true));
   await waitFor(() => expect(noticeSeenAtSend).toEqual([false, true]));
   expect(displayedOnRecord()).toBe(true);
+  // Settled: the account answering later reuses the launch's send, and nothing sends a third time.
+  await act(async () => { await sendActivePingWhenReady(client); });
+  expect(noticeSeenAtSend).toEqual([false, true]);
   fireEvent.click(dismiss);
   expect(screen.queryByRole("status")).toBeNull();
 });

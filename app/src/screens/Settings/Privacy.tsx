@@ -47,7 +47,7 @@ export function Privacy({ client, openUrl, policyOpenRequest }: { client: Daemon
           <div className="flex items-center justify-between gap-s3">
             <div>
               <div className="text-sm font-medium">Anonymous usage ping</div>
-              <p className="text-sm text-ink-3" id="active-ping-description">Sends an anonymous random install id, once a day.</p>
+              <p className="text-sm text-ink-3" id="active-ping-description">Sends an anonymous random install id, once a day. An install signed in to a brindle staff account also sends that it is staff.</p>
             </div>
             <button type="button" role="switch" aria-label="Anonymous usage ping" aria-describedby="active-ping-description"
               aria-checked={status.enabled} disabled={saving} className={button} onClick={() => void toggle()}>

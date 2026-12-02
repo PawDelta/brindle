@@ -73,7 +73,9 @@ def test_only_allowed_valid_settings_are_read_from_the_login_shell(tmp_path, cap
     good = {"HTTPS_PROXY": PROXY, "all_proxy": "socks5h://127.0.0.1:1080",
             "NO_PROXY": "localhost, .corp.example,10.0.0.0/8,[::1]:8443",
             "NODE_EXTRA_CA_CERTS": str(cert), "SSL_CERT_DIR": f"{tmp_path}:{tmp_path}",
-            "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE": PASSPHRASE}
+            "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE": PASSPHRASE,
+            # The activity ping's opt-outs, set in the profile: the daemon honours them.
+            "DO_NOT_TRACK": "true", "BRINDLE_NO_ACTIVE_PING": "1"}
     run = shell({**extra, **good}, fault)
     caplog.set_level(logging.DEBUG)
     environ = {"SHELL": "/bin/zsh", "HOME": "/Users/p", "BRINDLE_PRO_TOKEN": "FAKE_PRO_TOKEN"}

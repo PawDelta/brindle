@@ -46,6 +46,9 @@ MAX_ENTRY = 32 * 1024           # an entry's encoded size; a bigger detail is re
 MAX_BATCH = 500                 # entries per upload
 INTERVAL_S = 180.0
 STAFF_TTL_S = 300.0
+# After ``/me`` couldn't be asked (offline, a server error), no process asks
+# again for this long: an offline install doesn't try on every command.
+STAFF_BACKOFF_S = 3600.0
 LEVELS = ("debug", "info", "warning", "error")
 
 _lock = threading.Lock()
@@ -214,11 +217,40 @@ def _ask_staff(client, snap: dict) -> bool | None:
     return status == 200 and body.get("staff") is True
 
 
+def _staff_failure_path() -> Path:
+    return config.brindle_home() / "staff-check.json"
+
+
+def staff_backing_off() -> bool:
+    """Whether a failed ``/me`` ask, in this process or another, was less
+    than :data:`STAFF_BACKOFF_S` ago: until then :func:`staff` answers None
+    without asking."""
+    try:
+        failed = float(config._read_json(_staff_failure_path()).get("failed_at") or 0)
+    except (OSError, ValueError, TypeError):
+        return False
+    return 0 <= time.time() - failed < STAFF_BACKOFF_S
+
+
+def _note_staff_failure(at: float | None) -> None:
+    """Record a failed ask at ``at``, or clear the record (None) after one that answered."""
+    path = _staff_failure_path()
+    try:
+        if at is not None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            config._replace_json(path, {"failed_at": at})
+        else:
+            path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def staff(refresh: bool = False) -> bool | None:
     """Whether the signed-in account is brindle staff: True, False (the server
     said no, or no account), or None when it can't be asked (offline). Asked
     with one snapshot of the credentials (never reloaded), and kept for
-    :data:`STAFF_TTL_S` under that snapshot's account."""
+    :data:`STAFF_TTL_S` under that snapshot's account. After an ask that
+    failed, no ask (but a ``refresh``) for :data:`STAFF_BACKOFF_S`."""
     from brindle.pro import auth
 
     now = time.time()
@@ -229,13 +261,19 @@ def staff(refresh: bool = False) -> bool | None:
     got = _staff.get(_identity(client, snap))
     if not refresh and got and now - got[1] < STAFF_TTL_S:
         return got[0]
+    if not refresh and staff_backing_off():
+        return None
     try:
         snap = _fresh(client, store, snap)
         value = False if snap is None else _ask_staff(client, snap)
-    except (auth.TransportError, _Changed):
+    except auth.TransportError:
+        _note_staff_failure(now)
+        return None
+    except _Changed:
         return None
     except Exception:  # noqa: BLE001 - the session was revoked: not staff
         snap, value = None, False
+    _note_staff_failure(now if value is None else None)
     _staff.clear()      # only the current account's answer is kept
     _staff[_identity(client, snap or {})] = (value, now)
     return value

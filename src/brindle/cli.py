@@ -948,14 +948,19 @@ def handover(
         _attach(h.workspace, h.agent.tmux_window)
 
 
-def _show_privacy_notice(notice: str) -> bool:
-    # The app probes --version with stderr connected to /dev/null. That
-    # invocation cannot acknowledge the notice on the person's behalf.
+def _stderr_is_terminal() -> bool:
     try:
-        if os.path.samestat(os.fstat(2), os.stat(os.devnull)):
-            return False
-    except OSError:
-        pass
+        return sys.stderr is not None and sys.stderr.isatty()
+    except (ValueError, OSError):   # closed
+        return False
+
+
+def _show_privacy_notice(notice: str) -> bool:
+    # Only a person at a terminal reads the notice. Error output that is a
+    # pipe, a file, /dev/null or closed (the app's setup probe, a script)
+    # can't acknowledge it on their behalf, and the first send waits.
+    if not _stderr_is_terminal():
+        return False
     typer.echo(notice, err=True)
     return True
 
@@ -969,11 +974,20 @@ def _launch_active_ping() -> None:
 
 
 def _active_ping_command() -> None:
-    if os.environ.get("BRINDLE_NO_ACTIVE_PING") == "1":
-        return
     from brindle.active_ping import cli_trigger
 
     cli_trigger(_show_privacy_notice, _launch_active_ping)
+
+
+# Commands that tools run (hooks, status lines, the MCP server, the app's
+# daemon, CI, cloud credential helpers) or that brindle runs for its own
+# reasons (every hidden `_` command), and `privacy`, which sets or shows the
+# ping: none of them is a person using brindle, so none shows the notice or sends.
+_NO_ACTIVE_PING = frozenset({"mcp", "daemon", "privacy", "ci", "cloud-credential"})
+
+
+def _person_command(name: str | None) -> bool:
+    return not (name and (name.startswith("_") or name in _NO_ACTIVE_PING))
 
 
 @app.callback(invoke_without_command=True)
@@ -989,8 +1003,7 @@ def default(
     provider_alias: Annotated[Optional[str], typer.Option("--provider", hidden=True)] = None,
 ) -> None:
     """Bare `brindle`: a fresh supervisor chat here (a scratch session outside git)."""
-    # MCP starts and reload probes belong to the agent's stdio connection.
-    if ctx.invoked_subcommand not in ("mcp", "daemon", "privacy"):
+    if _person_command(ctx.invoked_subcommand):
         _active_ping_command()
     provider = provider or provider_alias
     global _group_supervisor
@@ -1465,10 +1478,10 @@ def privacy(action: Annotated[str, typer.Argument(metavar="{on|off|status}")]) -
         raise typer.BadParameter("expected on, off or status")
     if action != "status":
         active_ping.update(enabled=action == "on")
-    _active_ping_command()
     status = active_ping.status()
     typer.echo(f"Install activity ping is {'on' if status['enabled'] else 'off'}.")
-    typer.echo("The ping sends only a random install ID, up to once per calendar day.")
+    typer.echo("The ping sends a random install ID, up to once per calendar day. An install signed in "
+               "to a brindle staff account also sends that it is staff. Nothing else is sent.")
     typer.echo(f"Privacy policy: {status['policy_url']}")
 
 
@@ -1492,7 +1505,6 @@ def daemon_cmd(
              "inside WSL, daemon.json's \\\\wsl$ path for a Windows app), then exit."),
 ) -> None:
     if ctx.invoked_subcommand:
-        _active_ping_command()
         return
     from brindle.daemon import lifecycle
 

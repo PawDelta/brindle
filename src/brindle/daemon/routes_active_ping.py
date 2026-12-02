@@ -25,7 +25,8 @@ async def update(request: Request) -> JSONResponse:
         return JSONResponse({"error": "Expected notice_seen: true and/or a boolean enabled"},
                             status_code=400)
     await run_in_threadpool(active_ping.update, **data)
-    return JSONResponse(active_ping.status())
+    # status() can wait for the daemon's login-shell read (its opt-outs): off the event loop.
+    return JSONResponse(await run_in_threadpool(active_ping.status))
 
 
 async def send(request: Request) -> JSONResponse:
