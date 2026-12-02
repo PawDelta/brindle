@@ -566,6 +566,27 @@ def ensure_doc(db: DB, p: dict, team: str | None, folder: Any, *, client, store,
             _creating.discard(p["id"])
 
 
+def _share_switch_off(e: Exception) -> bool:
+    """A refusal of the share because a share switch is off (the Library names the switch), not
+    because of the store switch or anything else."""
+    return (isinstance(e, ad.Refused) and (e.status, e.code) == (403, "switch_off")
+            and "share switch" in (e.reason or ""))
+
+
+def _own_share_back_on(scope: dict, client, store) -> bool:
+    """:func:`analysis_docs.own_switch_back_on` for a share to a team; False for any other scope, and
+    when its settings or policy can't be read, so the share's own refusal is what the person sees."""
+    from brindle.pro import auth
+
+    if scope.get("kind") != "group":
+        return False
+    try:
+        return ad.own_switch_back_on("share", scope["id"], client=client, store=store)
+    except (RuntimeError, auth.AuthError):
+        log.info("brindle: the person's share switch couldn't be turned back on", exc_info=True)
+        return False
+
+
 def share(db: DB, plan_id: str, scope: Any, *, reviewers: Any = None, permissions: dict | None = None,
           folder: dict | None = None, client=None, store=None, now: float | None = None) -> dict:
     """Save the plan to the Library and share it with ``scope`` (a team or
@@ -582,8 +603,20 @@ def share(db: DB, plan_id: str, scope: Any, *, reviewers: Any = None, permission
     client, store = ad._session(client, store)
     people = None if reviewers is None else _reviewers(reviewers)
     doc_id = ensure_doc(db, p, team, folder, client=client, store=store, now=now)
-    review_policies.ask(db, p, "POST", ad._doc_path(doc_id, "/share"), {"scope": scope}, document=False,
-                        client=client, store=store)
+
+    def send() -> None:
+        review_policies.ask(db, p, "POST", ad._doc_path(doc_id, "/share"), {"scope": scope}, document=False,
+                            client=client, store=store)
+
+    try:
+        send()
+    except ad.Refused as e:
+        # The person's own share switch is off (moving their plans to this Mac turns it off) and it
+        # alone refused this share: they just asked to share, so it goes back on and the share is asked
+        # once more. Whenever that can't be established, nothing is written and the refusal stands.
+        if not (_share_switch_off(e) and _own_share_back_on(scope, client, store)):
+            raise
+        send()
     doc_templates.set_team(db, p["id"], team)       # its gates follow that team's format from now on
     if people or permissions:
         _grant(db, p, doc_id, people or [], permissions, client, store)
