@@ -224,33 +224,42 @@ def read(run: Callable | None = None, environ: Mapping[str, str] | None = None) 
     return parse(proc.stdout)
 
 
-def read_opt_outs(run: Callable | None = None, environ: Mapping[str, str] | None = None) -> dict[str, str] | None:
+_YES = frozenset({"1", "true", "yes", "on"})
+
+
+def _yes(value: str) -> bool:
+    # As the ping reads a value (active_ping.opted_out_by_environment).
+    return value.strip().lower() in _YES
+
+
+def read_opt_outs(run: Callable | None = None,
+                  environ: Mapping[str, str] | None = None) -> tuple[dict[str, str], bool]:
     """The ping's opt-outs (PING_OPT_OUTS) as an interactive login shell sets
-    them, ~/.zshrc and ~/.bashrc included: {} when it sets none. Its stdin is
-    closed and its output and errors are captured (no terminal to read or
-    write: it runs in a session of its own). None when it can't be run, runs
-    past OPT_OUT_LIMIT, exits non-zero or is cut short: no information, which
-    the ping never takes for "no opt-out"."""
+    them, ~/.zshrc and ~/.bashrc included, and whether every read answered.
+    Its stdin is closed and its output and errors are captured (no terminal
+    to read or write: it runs in a session of its own). A read that can't be
+    run, runs past OPT_OUT_LIMIT, exits non-zero or is cut short gives no
+    information: the second value is then False, which the ping never takes
+    for "no opt-out", while an opt-out another read found is still returned."""
     environ = os.environ if environ is None else environ
     shell = _login_shell(environ)
     if shell is None:
-        return None
+        return {}, False
     # Bash as a login shell reads ~/.bashrc only if a login file sources it:
     # an interactive non-login bash reads it, so bash is asked both ways.
     modes = [["-i", "-l"], ["-i"]] if os.path.basename(shell).startswith("bash") else [["-i", "-l"]]
     found: dict[str, str] = {}
+    complete = True
     for flags in modes:
         read_now = _read_opt_outs_once(run, [shell, *flags], environ)
         if read_now is None:
-            return None
+            complete = False
+            continue
         for name, value in read_now.items():
             # A yes from either read wins: never taken back by the other's no.
-            if name not in found or value.lower() in _YES:
+            if name not in found or (_yes(value) and not _yes(found[name])):
                 found[name] = value
-    return found
-
-
-_YES = frozenset({"1", "true", "yes", "on"})
+    return found, complete
 
 
 def _read_opt_outs_once(run: Callable | None, argv: list[str], environ: Mapping[str, str]) -> dict[str, str] | None:
@@ -286,8 +295,14 @@ def load(run: Callable | None = None) -> None:
     global _values, _opt_outs, _opt_outs_read, _reader
     _reader = True
     _values = read(run) if enabled() else {}
-    found = read_opt_outs(run)
-    _opt_outs, _opt_outs_read = found or {}, found is not None
+    # An opt-out found is kept even when another read failed, and kept for
+    # good at once, so a command's send honours it too; only a complete read
+    # tells the app's send "none".
+    _opt_outs, _opt_outs_read = read_opt_outs(run)
+    if any(_yes(value) for value in _opt_outs.values()):
+        from brindle import active_ping
+
+        active_ping.note_environment_opt_out()
 
 
 def load_in_background() -> None:
@@ -304,7 +319,7 @@ def read_value(name: str) -> str | None:
     for them, at most the shells' limits): the interactive shell's, which
     runs ~/.zshrc after the login profile, else the plain login shell's.
     None in any other process."""
-    if _loading is not None:
+    if _loading is not None and _loading is not threading.current_thread():
         _loading.join()
     return _opt_outs.get(name, _values.get(name))
 
@@ -315,7 +330,7 @@ def opt_outs_known() -> bool:
     shell turned on: False when the read failed, ran over or never ran, or
     the person turned the reads off, so the app's send stays home. (With
     them off the opt-out read still runs, so an opt-out it finds is kept.)"""
-    if _loading is not None:
+    if _loading is not None and _loading is not threading.current_thread():
         _loading.join()
     return _opt_outs_read and enabled()
 
@@ -329,7 +344,7 @@ def for_launch(provider: str, present: Mapping[str, str] | frozenset[str] = froz
     only. Nothing in a process that read nothing (any but the daemon)."""
     if not enabled():
         return {}
-    if _loading is not None:
+    if _loading is not None and _loading is not threading.current_thread():
         _loading.join()
     environ = os.environ if environ is None else environ
     return {n: v for n, v in _values.items()

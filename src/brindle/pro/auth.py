@@ -1110,6 +1110,14 @@ def _note_signin() -> None:
         path.write_text(secrets.token_hex(8))
     except OSError:
         log.debug("couldn't mark the sign-in changed")
+        # The daily ping goes by the marker to tell sign-ins apart: with it
+        # unchanged, drop the staff answer kept for the old sign-in instead.
+        from brindle import active_ping
+
+        try:
+            active_ping.forget_staff()
+        except Exception:  # noqa: BLE001 - its state is unwritable too: its send can't claim a day
+            log.debug("couldn't forget the ping's staff answer")
     finally:
         os.umask(old)
 

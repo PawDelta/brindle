@@ -75,7 +75,7 @@ def ping(tmp_path, monkeypatch):
 
     monkeypatch.setattr(active_ping.http.client, "HTTPSConnection", Connection)
 
-    def queue(**kwargs):
+    def queue(*owned, **kwargs):    # a command's helper is handed its reservation (owned)
         jobs.append(lambda: active_ping.send_if_due(**kwargs))
 
     monkeypatch.setattr(cli, "_launch_active_ping", queue)
@@ -105,7 +105,7 @@ def test_cli_first_run_and_app_share_one_ping_per_day(ping, monkeypatch):
     # Let the helper send as soon as it is launched to check the notice
     # has already been saved and the state lock released.
     with monkeypatch.context() as launch:
-        launch.setattr(cli, "_launch_active_ping", active_ping.send_if_due)
+        launch.setattr(cli, "_launch_active_ping", lambda owned: active_ping.send_if_due())
         ping.command()
     assert ping.app.get(route).json()["notice_seen"] is True
     [(host, method, path, body, headers)] = ping.requests
@@ -418,7 +418,7 @@ def test_the_cli_helper_waits_a_while_before_it_sends(ping, monkeypatch):
     monkeypatch.setattr(active_ping, "_wait", lambda seconds: waits.append((seconds, list(ping.requests))))
     ping.app.post("/v1/active-ping", json=seen())
     with monkeypatch.context() as launch:
-        launch.setattr(cli, "_launch_active_ping", active_ping.send_later)
+        launch.setattr(cli, "_launch_active_ping", lambda owned: active_ping.send_pending(os.dup(owned)))
         ping.command()
     [(delay, sent_before)] = waits
     assert active_ping.CLI_DELAY[0] <= delay <= active_ping.CLI_DELAY[1]
@@ -465,7 +465,7 @@ def test_the_cli_helper_keeps_the_launchers_isolation(tmp_path):
         "from brindle import cli",
         "popen, argv = subprocess.Popen, []",
         "subprocess.Popen = lambda args, **kwargs: argv.extend(args)",
-        "cli._launch_active_ping()",
+        "cli._launch_active_ping(3)",
         "subprocess.Popen = popen",
         "probe = argv[:argv.index('-m')] + ['-c', 'import sys; print(sys.flags.isolated, sys.flags.dont_write_bytecode)']",
         "print(subprocess.run(probe, capture_output=True, text=True).stdout)",
@@ -815,43 +815,104 @@ def test_an_answer_kept_for_another_backend_says_nothing_of_the_pings(ping, acco
     assert debuglog.cached_staff() is None
 
 
-def test_a_command_leaves_the_pending_send_to_the_helper_already_waiting(ping, monkeypatch):
-    """Commands run while a helper waits to send start no other helper (one
-    started anyway leaves at once); once that helper is gone, the next due
-    day's command starts one again."""
-    import threading
+@pytest.mark.parametrize("marker", [
+    "replaced",
+    pytest.param("unwritable", marks=pytest.mark.variant(
+        "a marker the change couldn't replace left the old sign-in's answer standing"))])
+def test_a_send_waits_out_a_sign_in_change_half_made(ping, account, monkeypatch, marker):
+    """A queued send that comes while another account's sign-in is being put
+    in place (as a login does under the refresh lock: its credentials saved,
+    the marker not yet replaced) waits for the change, and then never sends
+    the old sign-in's non-staff answer for the new one."""
+    account.me["reply"] = (200, {"staff": False})
+    account.sign_in("s1")
+    ping.app.get("/v1/debug")       # s1 isn't staff: kept for the send
+    ping.command()                  # its send is queued
+    reached = threading.Event()     # the send asked for the refresh lock, or ran to its end without it
+    real_lock = auth.refresh_lock
 
+    @contextmanager
+    def asked_lock(*args, **kwargs):
+        reached.set()
+        with real_lock(*args, **kwargs):
+            yield
+
+    def send():
+        try:
+            ping.drain()
+        finally:
+            reached.set()
+
+    monkeypatch.setattr(auth, "refresh_lock", asked_lock)
+    sender = threading.Thread(target=send)
+    with real_lock():
+        account.store.save({"signin": "s2", "refresh_token": "r-s2", "access_token": "s2",
+                            "access_expires_at": account.now.t + 3600})
+        sender.start()
+        reached.wait()
+        if marker == "unwritable":
+            os.chmod(auth.signin_marker(), 0o400)
+        auth._note_signin()
+    sender.join()
+    assert ping.requests == []
+
+
+def test_an_opt_out_one_of_bashs_reads_found_is_kept_when_the_other_failed(ping, monkeypatch):
+    """The daemon's bash read as a login shell finds DO_NOT_TRACK, its
+    non-login read fails: the app can't count on the reads, and the opt-out
+    is kept for good at once, so a command (another process, which never
+    read the shell) sends nothing either."""
+    from test_login_shell_env import shell
+
+    monkeypatch.setenv("SHELL", "/bin/bash")
+    login, plain = shell({"DO_NOT_TRACK": "1"}), shell({}, "hang")
+    login_shell_env.load(lambda argv, **kw: (login if "-l" in argv else plain)(argv, **kw))
+    assert not login_shell_env.opt_outs_known()
+    monkeypatch.setattr(login_shell_env, "_values", {})
+    monkeypatch.setattr(login_shell_env, "_opt_outs", {})
     ping.app.post("/v1/active-ping", json=seen())
-    waits, helpers = [], []
-    waiting, release = threading.Event(), threading.Event()
+    ping.command()
+    ping.drain()
+    assert ping.requests == []
 
-    def wait(seconds):
-        waits.append(seconds)
-        if len(waits) == 1:     # the first helper is held in its delay
-            waiting.set()
-            release.wait()
 
-    def launch():
-        helper = threading.Thread(target=active_ping.send_pending)
-        helpers.append(helper)
-        helper.start()
+def test_a_command_leaves_the_pending_send_to_the_helper_already_started(ping, monkeypatch):
+    """The command reserves the pending send before it starts its helper, and
+    hands the reservation over: a later command, even one run before that
+    helper got going, starts no other. A launch that fails leaves nothing
+    reserved, and nor does a helper that has ended."""
+    ping.app.post("/v1/active-ping", json=seen())
+    started, failing = [], []       # each helper's inherited copy of its reservation, not yet running
 
-    monkeypatch.setattr(active_ping, "_wait", wait)
+    def launch(owned):
+        if failing:
+            raise OSError("no room for a process")
+        started.append(os.dup(owned))       # as a child inherits it across exec
+
     monkeypatch.setattr(cli, "_launch_active_ping", launch)
-    ping.command()
-    assert waiting.wait(10)
-    ping.command()
-    ping.command()
-    assert len(helpers) == 1
-    active_ping.send_pending()      # two commands raced past the check: the second helper leaves
-    assert len(waits) == 1
-    release.set()
-    helpers[0].join()
+    monkeypatch.setattr(active_ping, "_wait", lambda seconds: None)
+    try:
+        ping.command()      # its helper is launched, but hasn't started Python yet
+        ping.command()
+        ping.command()
+        assert len(started) == 1
+        helper = threading.Thread(target=active_ping.send_pending, args=(started.pop(),))
+        helper.start()
+    finally:
+        for owned in started:
+            os.close(owned)
+    helper.join()
     assert len(ping.requests) == 1
     ping.clock.day += timedelta(days=1)
+    failing.append(True)
+    ping.command()      # the launch fails: the reservation goes with it
+    failing.clear()
     ping.command()
-    helpers[-1].join()
-    assert (len(helpers), len(ping.requests)) == (2, 2)
+    try:
+        assert len(started) == 1
+    finally:
+        for owned in started:
+            os.close(owned)
 
 
 @pytest.mark.variant("the app's tests kept an old policy version after a bump")

@@ -302,6 +302,18 @@ def learn_staff() -> None:
         pass
 
 
+def forget_staff() -> None:
+    """Drop the kept staff answer: a sign-in change that couldn't replace the
+    marker calls it (auth._note_signin), under the refresh lock, so the old
+    sign-in's answer can't stand for the new one. If even this fails, the
+    send can't write its claim to the same file either, so it sends nothing."""
+    path = _state_path()
+    with _locked(path, blocking=True):
+        state = config._read_json(path)
+        if STAFF in state:
+            config._replace_json(path, {k: v for k, v in state.items() if k != STAFF})
+
+
 def _kept_staff(state: dict) -> bool | None:
     """The staff answer kept for the backend the ping goes to and the sign-in
     the marker names now, or None: a login, logout or org switch since it was
@@ -340,10 +352,11 @@ def cli_trigger(show_notice, launch) -> None:
                     config._replace_json(path, state)
         if _due(state, date.today().isoformat()):
             learn_staff()
-            # A helper an earlier command started is still waiting: it reads
-            # everything afresh when it sends, so it is left to it.
-            if not _helper_pending():
-                launch()
+            with _reserved_pending() as owned:
+                # None: a helper an earlier command started still owns the
+                # pending send (it reads everything afresh when it sends).
+                if owned is not None:
+                    launch(owned)
     except Exception:
         pass
 
@@ -416,7 +429,13 @@ def _send_claimed(path: Path, *, app: bool) -> None:
     # on /me). It goes out a random while after its trigger (APP_DELAY,
     # CLI_DELAY), so not right beside the account calls the app's launch or the
     # command made; another process's account call can still land near it by chance.
-    with _locked(path):
+    from brindle.pro import auth
+
+    # Under the lock every sign-in change holds while it replaces the
+    # credentials and the marker (login, org switch, logout): the kept answer
+    # is weighed against a sign-in wholly in place, never one half replaced.
+    # Taken before the state's lock, as a sign-in change does (forget_staff).
+    with auth.refresh_lock(), _locked(path):
         # Read again now that this trigger holds the send: the first read may be
         # from before another trigger sent, or before the person opted out.
         if not _may_send(app):
@@ -452,25 +471,45 @@ def _pending_path() -> Path:
     return _state_path().with_name("active-ping-pending.json")
 
 
-def send_pending() -> None:
-    """A command's detached helper: own this install's one pending send while
-    it waits and sends. One that finds another helper owning it leaves at
-    once. The lock goes with the process, so a helper that dies leaves the
-    send to the next command's."""
+@contextmanager
+def _reserved_pending():
+    """Reserve this install's one pending send for the helper a command is
+    about to start: the open, locked file (an fd for the helper to inherit,
+    send_pending), or None when another helper holds it. On leaving, this
+    process lets go of its own copy: the lock stays with the helper while it
+    lives, and a launch that failed leaves nothing held."""
+    path = _pending_path().with_suffix(".lock")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            fd_owned = None
+        else:
+            fd_owned = fd
+        yield fd_owned
+    finally:
+        os.close(fd)
+
+
+def send_pending(owned: int | None = None) -> None:
+    """A command's detached helper: wait and send, owning this install's one
+    pending send. ``owned``: the locked fd the command reserved it with
+    (_reserved_pending), held until this helper is done, or ends. Without
+    one, it takes the lock itself, and leaves at once if another helper
+    holds it."""
+    if owned is not None:
+        try:
+            send_later()
+        finally:
+            os.close(owned)
+        return
     try:
         with _locked(_pending_path()):
             send_later()
     except OSError:     # another helper owns it
         pass
-
-
-def _helper_pending() -> bool:
-    """Whether a command's helper owns the pending send (send_pending)."""
-    try:
-        with _locked(_pending_path()):
-            return False
-    except OSError:
-        return True
 
 
 # The one send this process has waiting or in flight (send_in_background).
@@ -496,4 +535,6 @@ def send_in_background(*, app: bool = False) -> None:
 
 
 if __name__ == "__main__":
-    send_pending()
+    import sys
+
+    send_pending(int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else None)
