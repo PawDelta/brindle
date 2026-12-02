@@ -64,8 +64,8 @@ def test_a_restored_shared_plan_syncs_as_a_new_revision_and_needs_new_sign_offs(
 
     plan_docs.restore(db, pid, 2, 1, **net)
     assert plans.gate(db, plans.get(db, pid))["signed"] == 0
-    assert shared_docs.sync(db, pid, **net)["pushed"]
     assert (library.rev, library.content) == (3, first)
+    assert not shared_docs.sync(db, pid, **net)["pushed"]
     assert plans.gate(db, plans.get(db, pid))["signed"] == 0
 
 
@@ -83,17 +83,49 @@ def test_restore_refuses_a_library_freeze_that_hasnt_arrived_locally(db, parts, 
     assert plan_docs.revision(db, pid)["rev"] == 2
 
 
-def test_sync_preserves_a_restore_if_a_library_live_draft_opened_before_it_was_sent(db, parts):
+def test_restore_racing_a_library_draft_keeps_both_histories_and_can_be_reconfirmed(db, parts, backend):
     pid, library, net = parts
     shared_docs.share(db, pid, TEAM, **net)
+    original = copy.deepcopy(library.content)
     plan_docs.edit(db, pid, 1, "summary", 0, "Workers", "Hosts")
     shared_docs.sync(db, pid, **net)
-    restored = plan_docs.restore(db, pid, 2, 1, **net)
+    retained = [plan_docs.revision(db, pid, n) for n in (1, 2)]
+    path = f"POST {DESIGN}/revisions"
 
-    library.open_draft()
-    assert not shared_docs.sync(db, pid, **net)["pushed"]
-    assert plan_docs.revision(db, pid) == restored
+    def open_draft(form, headers):
+        library.open_draft()
+        return library.revise(form, headers)
+
+    backend.routes[path] = open_draft
+    with pytest.raises(ServiceError) as refused:
+        plan_docs.restore(db, pid, 2, 1, **net)
+    assert (refused.value.http_status, refused.value.code) == (409, "live_draft")
+    assert plan_docs.revision(db, pid) == retained[1]
+
+    library.draft.insert("summary", 0, "Edited in Library: ")
+    library.freeze()
+    frozen_content = copy.deepcopy(library.content)
+    get_path = f"GET {DESIGN}"
+    read_design = backend.routes[get_path]
+    backend.routes[get_path] = lambda _body, _headers: (
+        200, {**library.view(), "draft": {"base_rev": 2, "frozen": library.rev}})
+    shared_docs.sync(db, pid, **net)
+    frozen = plan_docs.revision(db, pid)
+    assert frozen["rev"] == 3
+    assert frozen["sections"][0]["markdown"] == frozen_content["sections"][0]["markdown"]
+    assert any(event["kind"] == "freeze" and event["version"] == 3
+               for event in plan_docs.timeline(db, pid)["events"])
     assert not plans.to_dto(db, plans.get(db, pid))["threads"]
+
+    library.draft = None
+    backend.routes[get_path] = read_design
+    backend.routes[path] = library.revise
+    shared_docs.sync(db, pid, **net)
+    assert not plans.gate(db, plans.get(db, pid))["live"]
+    restored = plan_docs.restore(db, pid, 3, 1, **net)
+    assert (restored["rev"], library.rev, library.content) == (4, 4, original)
+    assert [plan_docs.revision(db, pid, n) for n in (1, 2, 3)] == [*retained, frozen]
+    assert plans.to_dto(db, plans.get(db, pid))["sections"] == restored["sections"]
 
 
 def test_only_a_library_editor_can_restore_someone_elses_plan(db, parts, backend):

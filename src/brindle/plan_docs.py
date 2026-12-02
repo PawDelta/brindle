@@ -363,6 +363,10 @@ def draft(db: DB, p: dict):
     if row is None or row["local_rev"] != p["rev"] or shared_docs.lapse_stands(row, p) or not db.conn.execute(
             "SELECT 1 FROM plan_drafts WHERE doc_id=?", (row["doc_id"],)).fetchone():
         return None
+    review = json.loads(row["review"] or "{}")
+    # A confirmed closure archives the replica. Its text no longer overlays revision reads.
+    if "draft" in review and review["draft"] is None:
+        return None
     return plan_drafts.DraftReplica.open(db, row["doc_id"])
 
 
@@ -786,14 +790,16 @@ def restore(db: DB, plan_id: str, rev: Any, from_rev: Any, *, client=None, store
     _editable(p)
     _on_screen(p, rev)
     from_rev = restore_source(rev, from_rev)
-    share_identity = shared_docs.restore_head(db, p, check_library=True, client=client, store=store)
+    old = revision(db, plan_id, from_rev)
+    share = shared_docs.restore_link(db, p)
+    published = shared_docs.restore_revision(db, p, share, old, client=client, store=store) if share else None
     with db.tx() as c:
         p = _plan(db, plan_id)
         _editable(p)
         _on_screen(p, rev)
-        if shared_docs.restore_head(db, p) != share_identity:
-            raise ServiceError("stale", "The plan's Library revision changed. Read the plan again.", 409)
-        cur, old = revision(db, plan_id, rev), revision(db, plan_id, from_rev)
+        if share is None and shared_docs.restore_link(db, p) is not None:
+            raise ServiceError("stale", "The plan was shared. Read it again before restoring.", 409)
+        cur = revision(db, plan_id, rev)
         before = {s["id"]: s for s in cur["sections"]}
         after = {s["id"]: s for s in old["sections"]}
         changed = [sid for sid in dict.fromkeys([*before, *after]) if before.get(sid) != after.get(sid)]
@@ -807,6 +813,8 @@ def restore(db: DB, plan_id: str, rev: Any, from_rev: Any, *, client=None, store
         c.execute("UPDATE visuals SET title=? WHERE id=?", (title, plan_id))
         insert_revision(c, plan_id, new_rev, PERSON, "restore", old["lede"], old["sections"], old["markdown"],
                         old["decisions"], old["split"], old["ask"], changed, now, title=title)
+        if share is not None and published is not None:
+            shared_docs.record_restore(db, c, plan_id, share, published, new_rev)
     _changed(db, p, new_rev)
     return revision(db, plan_id, new_rev)
 

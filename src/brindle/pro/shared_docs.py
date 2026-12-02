@@ -159,21 +159,15 @@ def _own(share: dict, ent) -> None:
                            f"{share['org_id']} to change its share")
 
 
-def restore_head(db: DB, p: dict, *, check_library: bool = False, client=None, store=None) -> tuple | None:
-    """Identify the share checked for restore, and fail closed while it has a live draft."""
+def restore_link(db: DB, p: dict) -> dict | None:
+    """The active share of a plan to restore, if its cached review permits it."""
     share = link(db, p["id"])
-    if share is None or not share["doc_id"] or lapse_stands(share, p):
+    if share is None or lapse_stands(share, p):
         return None
+    if not share["doc_id"]:
+        raise ServiceError("stale", "The plan is still being shared. Read it again before restoring.", 409)
     plan_docs.require_revision_write((share["review"] or {}).get("draft"))
-    if check_library:
-        client, store = ad._session(client, store)
-        _own(share, _require_team(store))
-        view = review_policies.ask(db, p, "GET", _path(share["doc_id"]), document=True, design=True,
-                                   client=client, store=store)
-        plan_docs.require_revision_write(view.get("draft"))
-        if view["rev"] != share["remote_rev"]:
-            raise ServiceError("stale", "The Library has moved on. Read the plan again before restoring.", 409)
-    return share["doc_id"], share["owner"], share["org_id"], share["remote_rev"], share["local_rev"]
+    return share
 
 
 def _issued(client, store):
@@ -353,13 +347,15 @@ def _remember(db: DB, plan_id: str, view: dict, *, connection=None) -> bool:
         if share_ is not None:
             # A Library read can observe a freeze/reopen made in another window or on another
             # machine. Keep the observation time; the draft API doesn't provide an action time.
-            old = json.loads(share_["review"] or "{}").get("draft")
+            old = json.loads(share_["review"] or "{}")
             draft = view.get("draft")
             if isinstance(draft, dict) and "frozen" in draft:
                 kept["draft"] = {"frozen": draft["frozen"]}
                 _observe_frozen(c, plan_id, share_, draft["frozen"], view.get("author"), time.time())
-            elif old is not None:
-                kept["draft"] = old
+            elif "draft" in view and draft is None:
+                kept["draft"] = None
+            elif "draft" in old:
+                kept["draft"] = old["draft"]
             _record_signatures(c, plan_id, share_, view)
         review = json.dumps(kept, sort_keys=True)
         c.execute("UPDATE plan_shares SET unconfirmed=NULL, access_refused=CASE WHEN ? THEN NULL ELSE access_refused"
@@ -1176,6 +1172,37 @@ def _write_revision(write, content: dict, client) -> tuple[int, dict, dict]:
     return status, resp, sent
 
 
+def restore_revision(db: DB, p: dict, share: dict, old: dict, *, client=None, store=None) -> dict:
+    """Publish the restored content on the confirmed Library head before changing the local plan."""
+    client, store = ad._session(client, store)
+    _own(share, _require_team(store))
+    doc_id = share["doc_id"]
+    view = review_policies.ask(db, p, "GET", _path(doc_id), document=True, design=True,
+                               client=client, store=store)
+    plan_docs.require_revision_write(view.get("draft"))
+    if view["rev"] != share["remote_rev"] or share["local_rev"] != p["rev"]:
+        raise ServiceError("stale", "The plan and Library must be in sync before restoring. Read the plan again.", 409)
+    with db.snapshot() as c:
+        current = plan_docs._plan(db, p["id"])
+        plan_docs._editable(current)
+        plan_docs._on_screen(current, p["rev"])
+        _require_share_head(c, p["id"], share)
+    head = _Head(db, p, doc_id, view, client, store)
+    status, result, sent = _write_revision(head.write, old, client)
+    if status == 409 and result.get("error") in ("frozen", "live_draft"):
+        plan_docs.require_revision_write({"frozen": result["error"] == "frozen"})
+    if status != 200:
+        raise ad.Refused.from_response(status, result, {"rev": view["rev"], **sent})
+    return result
+
+
+def record_restore(db: DB, c, plan_id: str, share: dict, view: dict, rev: int) -> None:
+    """Advance the share and its approval state in the transaction appending the local revision."""
+    _require_share_head(c, plan_id, share)
+    _set_head(c, plan_id, view["rev"], rev)
+    _remember(db, plan_id, view, connection=c)
+
+
 def _send_revision(db: DB, plan_id: str, head: _Head, rev: int) -> bool:
     """Put local revision ``rev`` on the Library's head. False if it moved since the read."""
     content = plan_docs.revision(db, plan_id, rev)
@@ -1474,11 +1501,6 @@ def _carry_over(db: DB, p: dict, share_: dict, view: dict, replica: DraftReplica
     revisions never reached the Library: they are open again. Claimed from
     the revision read here, in one transaction. Returns 1 if it ran."""
     if replica is None or p["state"] != "open" or share_["local_rev"] == p["rev"]:
-        return 0
-    # If a draft opened while a restore was going up, keep the whole revision
-    # pending. Its structural changes cannot be carried into the draft as suggestions.
-    if db.conn.execute("SELECT 1 FROM plan_revisions WHERE plan_id=? AND rev>? AND source='restore'",
-                       (p["id"], share_["local_rev"])).fetchone():
         return 0
     ours = plan_docs.revision(db, p["id"])
     new = _readable(view, ours)
