@@ -10,6 +10,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
 import { createServer } from "vite";
+import { runPass, unknownGroups } from "./releaseShotsRun.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -17,10 +18,6 @@ const opt = (name, fallback) => (args.includes(`--${name}`) ? args[args.indexOf(
 const out = resolve(opt("out", ""));
 const only = opt("only", "") ? opt("only", "").split(",") : null;
 mkdirSync(out, { recursive: true });
-
-const problems = [];
-
-const frames = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
 
 /* A scene: its url (the flags), and what to do on the page, with `snap(name, locator?)` taking a picture. */
 const groups = {
@@ -196,7 +193,7 @@ async function openPlan(page) {
   await page.waitForSelector('[data-testid="plan-bar"], [data-testid="plan-verdict"]');
 }
 
-const unknown = (only ?? []).filter((g) => !(g in groups));
+const unknown = unknownGroups(only, groups);
 if (unknown.length) {
   console.error(`Unknown group(s): ${unknown.join(", ")}. Groups: ${Object.keys(groups).join(", ")}`);
   process.exit(2);
@@ -207,39 +204,4 @@ await server.listen();
 const base = server.resolvedUrls.local[0].replace(/\/$/, "");
 const browser = await chromium.launch(opt("channel", "") ? { channel: opt("channel", "") } : {});
 
-try {
-  for (const theme of ["light", "dark"]) {
-    for (const [group, scenes] of Object.entries(groups)) {
-      if (only && !only.includes(group)) continue;
-      for (const [flags, run] of scenes) {
-        const context = await browser.newContext({ viewport: { width: 1440, height: 960 }, colorScheme: theme });
-        const page = await context.newPage();
-        page.on("pageerror", (e) => problems.push(`${group} ${flags} ${theme}: ${e.message}`));
-        const snap = async (name, locator) => {
-          await page.evaluate(frames);
-          const file = `${name}-${theme}.png`;
-          if (locator) await locator.screenshot({ path: resolve(out, file), animations: "disabled" });
-          else await page.screenshot({ path: resolve(out, file), animations: "disabled" });
-          console.log(file);
-        };
-        try {
-          const url = flags === "scene" ? `${base}/shots/preview.html?scene=inbox-clear&theme=${theme}` : `${base}/shots/visuals.html?theme=${theme}&${flags}`;
-          await page.goto(url);
-          await page.waitForSelector("html[data-ready]");
-          await run(page, snap);
-        } catch (e) {
-          problems.push(`${group} ${flags} ${theme}: ${String(e.message).split("\n")[0]}`);
-          await page.screenshot({ path: resolve(out, `FAILED-${group}-${flags.replace(/[^a-z0-9]+/gi, "_")}-${theme}.png`) }).catch(() => {});
-        }
-        await context.close();
-      }
-    }
-  }
-} finally {
-  await browser.close();
-  await server.close();
-}
-if (problems.length) {
-  console.log(`\nPROBLEMS\n${problems.join("\n")}`);
-  process.exitCode = 1;
-}
+process.exitCode = await runPass({ groups, only, browser, server, base, out });
