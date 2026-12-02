@@ -1,9 +1,12 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, expect, it } from "vitest";
+import { version } from "../../package.json";
 import { sendActivePingOnOpen, sendActivePingWhenReady, type ActivePingStatus } from "../api/activePing";
 import { DaemonClient } from "../api/client";
+import { privacyPolicy } from "../content/privacyPolicy";
 import { Privacy } from "../screens/Settings/Privacy";
+import { PrivacyPolicy } from "../screens/Settings/PrivacyPolicy";
 import { activePingStatus } from "../test/fixtures";
 import { PrivacyNotice } from "./PrivacyNotice";
 
@@ -23,6 +26,8 @@ function daemon(noticeSeen: boolean, more: Partial<ActivePingStatus> = {}) {
     fetch: async (input, init) => {
       const { pathname } = new URL(String(input));
       if (pathname === "/v1/active-ping/send" && init?.method === "POST") {
+        const body = JSON.parse(String(init.body));
+        if (body.surface !== "app" || body.version !== version) return new Response(null, { status: 400 });
         noticeSeenAtSend.push(status.notice_seen);
         return new Response(null, { status: 204 });
       }
@@ -37,7 +42,7 @@ function daemon(noticeSeen: boolean, more: Partial<ActivePingStatus> = {}) {
           displayedOnRecord = screen.queryByRole("status") !== null;
           status.notice_seen = true;
         }
-        if (typeof update.enabled === "boolean") status.enabled = update.enabled && !status.environment_opt_out;
+        if (typeof update.active_ping === "boolean") status.enabled = update.active_ping && !status.environment_opt_out;
       }
       return Response.json(status);
     },
@@ -112,18 +117,40 @@ it("turning off the Settings switch disables the ping in the daemon", async () =
   const toggle = await screen.findByRole("switch", { checked: true });
   fireEvent.click(toggle);
 
-  await screen.findByRole("switch", { checked: false });
+  await screen.findByRole("switch", { name: "Active-install count", checked: false });
   expect(status.enabled).toBe(false);
 });
 
 it("the Settings switch shows what the daemon kept, not what was asked", async () => {
   const { client, status } = daemon(true, { enabled: false, environment_opt_out: false });
   render(<Privacy client={client} />);
-  const toggle = await screen.findByRole("switch", { checked: false });
+  const toggle = await screen.findByRole("switch", { name: "Active-install count", checked: false });
   // DO_NOT_TRACK is seen between the read and the click: the daemon keeps the ping off.
   status.environment_opt_out = true;
   fireEvent.click(toggle);
 
-  await waitFor(() => expect(screen.getByRole("switch").hasAttribute("disabled")).toBe(true));
-  expect(screen.getByRole("switch").getAttribute("aria-checked")).toBe("false");
+  await waitFor(() => expect(toggle).toHaveProperty("disabled", false));
+  expect(document.querySelector('[data-state="environment-opt-out"]')).toBeTruthy();
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  expect(screen.getByRole("switch", { name: "Share usage counts" })).toHaveProperty("disabled", true);
+});
+
+it("shows the disclosures for the new policy alongside its notice", async () => {
+  const { client, recorded } = daemon(false);
+  render(<><PrivacyNotice client={client} onOpenPolicy={() => {}} /><PrivacyPolicy initiallyOpen /></>);
+  await waitFor(() => expect(recorded).toEqual([privacyPolicy.version]));
+
+  const facts = {
+    "Active-install count": [/once a day per install/, /mac, linux, windows or other/, /major\.minor\.patch/, /first-use steps once each/, /deletes unsent steps/, /marked as staff/, /12 months/, /separate id/, /legitimate interest/, /DO_NOT_TRACK=1/, /worktrees/],
+    "Install records": [/pseudonymous/, /keyed hash/, /ISO week/, /random token \(rev\)/, /two separate days/, /25 months/, /35 days/, /42 days/, /reapply_forgets\.py/, /individual contributions cannot be removed/],
+    "Usage counts": [/off unless you turn them on/, /brindle usage-stats on/, /sessions started, workers started, reviews run, branches merged, plans proposed and milestone checks run/, /two days of use/, /deduplication marker/, /12 days/, /deletes the local counts/, /20,000 sketch writes/, /Sec-Fetch-Site/, /<5/, /fewest nonzero contributors/, /numerator or denominator/, /version counts are hidden/],
+    "Server logs": [/IP address, path and status for 90 days/, /omit the query string and user agent/, /mask share-link tokens/, /first-use step, usage and forget/, /legitimate interest/, /duplicate forwarding headers/, /us-east-1/, /controlled the address/, /only counts/, /own networks/, /AWS WAF/, /up to three hours/],
+  };
+  for (const [heading, expected] of Object.entries(facts)) {
+    const section = screen.getByText(heading, { selector: "summary" });
+    const text = section.closest("details")?.textContent;
+    for (const fact of expected) expect(text, heading).toMatch(fact);
+  }
+  const changes = screen.getByText("Changes to this page", { selector: "summary" }).closest("details")!;
+  expect(within(changes).getByText(/What changed on December 2, 2026.*updated notice again/)).toBeTruthy();
 });

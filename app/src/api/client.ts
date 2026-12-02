@@ -7,7 +7,7 @@
 import type { WebSocketFactory, WebSocketLike } from "./events";
 import { startupStep } from "./startup";
 import { libraryReadLabel, libraryTiming } from "./libraryTiming";
-import { activePing } from "./activePing";
+import { activePing, reportFunnelStep } from "./activePing";
 import { fromBase64, toBase64 } from "./base64";
 import { DaemonError } from "./errors";
 import { LIVE_RELOAD } from "./liveProtocol";
@@ -608,6 +608,8 @@ export interface Diff {
 export interface Job {
   job: string;
   kind: string;
+  /* Client-side action to run after the daemon emits job.done. */
+  onCompleted?: () => void;
 }
 
 export interface ReviewStarted {
@@ -1929,8 +1931,10 @@ export class DaemonClient {
 
   /* Throws a DaemonError with `conflict` set when sessions already run in the
      repo: ask, then call again with `choice` and `session_id`. */
-  startSession(body: StartSession) {
-    return this.post<StartResult>("/sessions", body);
+  async startSession(body: StartSession) {
+    const result = await this.post<StartResult>("/sessions", body);
+    if (!("opened" in result)) void reportFunnelStep(this, "first_session");
+    return result;
   }
 
   setRepoGitIdentity(repo: string, name: string, email: string) {
@@ -1941,8 +1945,10 @@ export class DaemonClient {
      and a session started there, on the CLI this Mac is signed in to. Throws a DaemonError with
      `preflight` set as startSession does, and `repo` the practice repo kept for it (the next
      start launches there), and code "airgap" in air-gap mode. */
-  startDemo() {
-    return this.post<DemoResult>("/demo", {});
+  async startDemo() {
+    const result = await this.post<DemoResult>("/demo", {});
+    void reportFunnelStep(this, "first_session");
+    return result;
   }
 
   /* DELETE /demo: the practice repo a held demo kept goes (the person didn't go on with it). */
@@ -3096,8 +3102,9 @@ export class DaemonClient {
      in the system browser (or, with `device`, the code to type); job.done
      means the daemon stored the tokens. */
   /* `restart`: a sign-in still running is ended and a fresh one started (Try again). */
-  accountLogin(device = false, restart = false) {
-    return this.post<Job>("/account/login", restart ? { device, restart } : { device });
+  async accountLogin(device = false, restart = false): Promise<Job> {
+    const job = await this.post<Job>("/account/login", restart ? { device, restart } : { device });
+    return { ...job, onCompleted: () => void reportFunnelStep(this, "signed_in") };
   }
 
   accountLogout() {

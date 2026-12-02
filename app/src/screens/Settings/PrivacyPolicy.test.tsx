@@ -55,7 +55,7 @@ it("opens Settings on the expanded policy from the notice and matches the daemon
   const summary = within(settings).getByText(privacyPolicy.title, { selector: "summary" });
   expect(summary.closest("details")?.open).toBe(true);
   expect(within(settings).getByRole("link", { name: "also on the web" }).getAttribute("href")).toBe(activePingStatus.policy_url);
-  await within(settings).findByRole("switch");
+  await within(settings).findByRole("switch", { name: "Active-install count" });
   expect(privacyPolicy.version).toBe((await client.activePing().read()).policy_version);
 
   fireEvent.click(summary);

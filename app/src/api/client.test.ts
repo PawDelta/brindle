@@ -1,9 +1,52 @@
 import { describe, expect, it } from "vitest";
+import { reportFunnelStep, type FunnelStep } from "./activePing";
 import { DaemonClient, DaemonError } from "./client";
 import { BASE_URL, FakeDaemon, freshProviders } from "../test/fakeDaemon";
 import { REPO, root, worker } from "../test/fixtures";
 
 describe("DaemonClient", () => {
+  it("posts each milestone name once for simultaneous reports of the same step", async () => {
+    const steps: FunnelStep[] = ["opened", "sign_in_shown", "signed_in", "first_session"];
+    const attempts: FunnelStep[] = [];
+    const client = new DaemonClient({
+      baseUrl: BASE_URL,
+      token: "test",
+      fetch: async (input, init) => {
+        if (new URL(String(input)).pathname !== "/v1/active-ping/funnel" || init?.method !== "POST") {
+          return new Response(null, { status: 404 });
+        }
+        const { step } = JSON.parse(String(init.body)) as { step: FunnelStep };
+        attempts.push(step);
+        return Response.json({ recorded: true });
+      },
+    });
+    await Promise.all(steps.flatMap((step) => [reportFunnelStep(client, step), reportFunnelStep(client, step)]));
+    expect(attempts).toEqual(steps);
+  });
+
+  it("reports a first session when the daemon starts one instead of opening an existing session", async () => {
+    let existing = true;
+    const steps: FunnelStep[] = [];
+    const client = new DaemonClient({
+      baseUrl: BASE_URL,
+      token: "test",
+      fetch: async (input, init) => {
+        const path = new URL(String(input)).pathname;
+        if (path === "/v1/sessions") return Response.json(existing ? { opened: root } : { ...root, notes: [] });
+        if (path === "/v1/active-ping/funnel") {
+          steps.push(JSON.parse(String(init?.body)).step);
+          return Response.json({ recorded: true });
+        }
+        return new Response(null, { status: 404 });
+      },
+    });
+    await client.startSession({ repo: REPO });
+    expect(steps).toEqual([]);
+    existing = false;
+    await client.startSession({ repo: REPO });
+    expect(steps).toEqual(["first_session"]);
+  });
+
   it("sends the token and the repo, and returns the route's JSON", async () => {
     const daemon = new FakeDaemon({ workspaces: [root, worker, { ...root, id: "other", path: "/elsewhere" }] });
     const snapshot = await daemon.client().snapshot(REPO);
