@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
 import { LoroDoc } from "loro-crdt";
 import { sharedDesign } from "./libraryView";
@@ -34,7 +34,9 @@ function server(at: { design: Record<string, unknown>; draft?: Record<string, un
       return new Response(JSON.stringify({ error: "upstream" }), { status: 502 });
     }
     const answer = path.endsWith("/design/draft") ? at.draft ?? null : method !== "GET" || path === `/analysis-docs/${DOC}/design` ? at.design
-      : path.endsWith("/people") ? { people: [] } : path.endsWith("/members") ? { members: [] } : null;
+      : path.endsWith("/people") ? { people: [{ id: "u_kai", display_name: "Kai", email: "kai@x.io", teams: [{ id: "platform", name: "Platform" }] }] }
+        : path.endsWith("/members") ? { members: [] }
+        : path === `/analysis-docs/${DOC}` ? { scope: { kind: "user", id: "u_sam" }, scopes: [{ kind: "group", id: "platform" }, { kind: "user", id: "u_kai" }] } : null;
     return new Response(JSON.stringify(answer ?? { error: "not_found" }), { status: answer ? 200 : 404 });
   };
   return { sent, fetch: fetch as typeof globalThis.fetch };
@@ -174,4 +176,40 @@ it("takes a write's late answer as no newer than a read that started after it", 
   await act(async () => {});
   expect(states.at(-1)?.version?.signOffs).toEqual(["u_kai"]);
   review.close();
+});
+
+
+it("gives the author on the web the author's bar and Share panel, with Build's place opening brindle", async () => {
+  const site = server({ design: view(ME) });
+  render(<WebReader doc={DOC} org="org_1" me={ME} api={API} csrf="tok_1" back="/docs" fetch={site.fetch} />);
+
+  // Send back stays; Build's slot is Open in brindle; the reviewer's Approve is not offered.
+  await screen.findByTestId("plan-open-in-app");
+  expect(screen.getByTestId("plan-send-back")).toBeTruthy();
+  expect(screen.queryByTestId("plan-sign-off")).toBeNull();
+  expect(screen.queryByTestId("plan-build")).toBeNull();
+
+  // Share lists the author's own row, the team by name, and Stop sharing.
+  fireEvent.click(screen.getByRole("button", { name: "Share" }));
+  await screen.findByTestId("share-owner");
+  expect(await screen.findByText("Platform")).toBeTruthy();
+  fireEvent.click(await screen.findByTestId("share-stop-all"));
+  fireEvent.click(within(await screen.findByTestId("share-stop-confirm")).getByRole("button", { name: "Stop sharing" }));
+  await expect.poll(() => site.sent.filter((r) => r.method === "DELETE").map((r) => r.url.slice(API.length))).toEqual([
+    `/analysis-docs/${DOC}/share/group/platform`, `/analysis-docs/${DOC}/share/user/u_kai`,
+  ]);
+  await act(async () => {});
+});
+
+it("keeps a reviewer's bar and Share panel as they were", async () => {
+  const site = server({ design: view("u_sam", { can_edit: true, reviewers: [{ sub: ME, required: true }] }) });
+  render(<WebReader doc={DOC} org="org_1" me={ME} api={API} csrf="tok_1" back="/docs" fetch={site.fetch} />);
+
+  await screen.findByTestId("plan-sign-off");
+  expect(screen.queryByTestId("plan-send-back")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Share" }));
+  await screen.findByText("Who has access");
+  expect(screen.queryByTestId("share-owner")).toBeNull();
+  expect(screen.queryByTestId("share-stop-all")).toBeNull();
+  await act(async () => {});
 });

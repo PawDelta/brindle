@@ -652,6 +652,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const openInApp = host?.openInApp && (
     <button type="button" className={main} data-testid="plan-open-in-app" onClick={() => host.openInApp!()}>Open in brindle</button>
   );
+  // The author on a host without the app (the website): the author's bar and Share panel, with Build's place opening the doc in brindle.
+  const ownerHere = teammate?.author === "person" && !!host?.openInApp;
   const store = useContext(StoreContext);
   const [adminOrg, setAdminOrg] = useState<string | null>(null);
   const [me, setMe] = useState<string | null>(null);
@@ -693,7 +695,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const scopes = scopeRead?.scopes ?? [];
   const gate = plan.gate ?? null;
   const shared = !!gate;
-  const sharePeople = (!teammate || plan.can_edit) && plan.state !== "approved" ? source.people : undefined;
+  const sharePeople = (!teammate || plan.can_edit) && plan.state !== "approved" ? (!teammate || ownerHere ? source.people : source.people && { ...source.people, stopAll: undefined }) : undefined;
   const wasShared = useRef(shared);
   // Opening a doc in review brings back what teammates wrote; what changed arrives as an event.
   // Failing says nothing new: the gate shows what was last heard, and an approval asks again.
@@ -1399,7 +1401,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     signOff={sharing && ownReviewer && plan.state !== "approved" ? { sub: ownReviewer.sub!, disabled: busy || reviewBlocked,
       run: () => void reviewWrite(() => sharing.signOffPlan(plan.id, plan.rev, reviewVersion)) } : undefined}
     nameOf={nameOf} writes={writes} onBusy={setBusy} visible={sharePanelOpen} onClose={closeShare}
-    teams={scopes} owned={!teammate} previewRules={gate ? undefined : previewRules} onStopAll={() => setUnshared((n) => n + 1)}>
+    teams={scopes} owned={!teammate || ownerHere} previewRules={gate ? undefined : previewRules} onStopAll={() => setUnshared((n) => n + 1)}>
     {!!gate?.policies?.length && <section className="sec"><Policies plan={plan} client={sharing} directory={directory} adminOrg={adminOrg} me={me} busy={busy} nameOf={nameOf} write={reviewWrite} /></section>}
     {shareLink && <ShareLinkSection target={shareLink} link={link} />}
   </SharePanel>;
@@ -1495,7 +1497,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   </>;
   const sendBack = (
     <>
-      <LoadingButton className={button} busy={sending === "changes"} disabled={!!historical || busy || feedbackCount === 0}
+      <LoadingButton className={button} busy={sending === "changes"} disabled={!builds || !!historical || busy || feedbackCount === 0}
         data-testid="plan-send-back" data-again="changes" onClick={() => decide(false)}>
         Send back
       </LoadingButton>
@@ -1773,7 +1775,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
         {teammate && <SignOffDelivery rev={frozen?.id ?? plan.rev} />}
         {footerNotes("px-6")}
         <footer className={planFooterClass} data-testid="plan-verdict" ref={verdict}>
-          {draft?.kind === "suggest" ? suggestingBar : live && (editing || raw) ? editingBar : teammate ? teammateBar : open ? (
+          {draft?.kind === "suggest" ? suggestingBar : live && (editing || raw) ? editingBar : teammate && !ownerHere ? teammateBar : open ? (
             <PlanFooterRow status={
               <div role="status" className={`${planFooterStatusClass} empty:hidden`} data-testid="plan-next" data-state={left.length ? "open" : "ready"} data-left={left.length}>
                 {left.length && !held ? nextUp : held ? (
@@ -1790,7 +1792,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
                   title={left.length ? "Pick an option in every decision first" : gateHolds ? gateWhy : undefined} data-again="approve" onClick={() => void decide(true)}>
                   Build
                 </LoadingButton>
-              </> : openInApp}
+              </> : <>{ownerHere && sendBack}{openInApp}</>}
             </PlanFooterRow>
           ) : plan.state === "approved" ? (
             <PlanFooterRow status={
@@ -1918,7 +1920,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       {teammate && <SignOffDelivery rev={frozen?.id ?? plan.rev} />}
       {footerNotes("px-4")}
       <footer className="grid shrink-0 gap-2 bg-canvas-2 px-4 py-3 [&_.flex]:flex-wrap" data-testid="plan-verdict" ref={verdict}>
-        {draft?.kind === "suggest" ? suggestingBar : live && (editing || raw) ? editingBar : reviewerDraft || (teammate ? (
+        {draft?.kind === "suggest" ? suggestingBar : live && (editing || raw) ? editingBar : reviewerDraft || (teammate && !ownerHere ? (
           <>
             <div className="grid min-w-0 gap-0.5" data-testid="plan-next">
               {(teammate.rights.signOff || teammate.signedOff || next) && <span className="text-xs text-ink-3">{accessLine}</span>}
@@ -1950,7 +1952,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
               </span>
             </div>
             <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-1.5">
-              {builds ? sendBack : openInApp}
+              {builds ? sendBack : <>{ownerHere && sendBack}{openInApp}</>}
               {/* The person's selections and verdict travel together. */}
               {builds && (
                 <LoadingButton wrapClassName="col-start-3" className={approveClass} busy={sending === "approve"} disabled={held || !!historical || busy || !!next || reviewBlocked || gateHolds} title={next ? "Choose every decision first" : gateHolds ? gateWhy : undefined}

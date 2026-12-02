@@ -13,7 +13,7 @@ import { PolicyPreview } from "./DocPolicies";
 import { LibraryNetworkLabel, LibraryNetworkNote, SlowConnectionNote, libraryNetwork, useSlowPending, type LibraryNetwork } from "./LibraryNetwork";
 import "./SharePanel.css";
 
-type Scope = { kind: string; id: string };
+type Scope = { kind: string; id: string; name?: string };
 
 export interface SharePeopleTarget {
   /* The org directory, loaded on open and filtered here. */
@@ -242,7 +242,7 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
     people = had ? people.map((p) => p.sub === q.sub ? row : p) : [...people, row];
   }
   const scopes = access?.scopes ?? [];
-  const scopeName = (s: Scope) => teams.find((t) => t.kind === s.kind && t.id === s.id)?.name ?? (s.kind === "org" ? "Your organization" : "A team");
+  const scopeName = (s: Scope) => teams.find((t) => t.kind === s.kind && t.id === s.id)?.name ?? s.name ?? (s.kind === "org" ? "Your organization" : "A team");
   const offered = teams.filter((t) => (t.kind === "group" || t.kind === "org") && t.can_share !== false && !scopes.some((s) => scopeKey(s) === scopeKey(t)));
   const teamHits = offered.filter((t) => query && (t.name ?? "").toLowerCase().includes(query));
   const onPlan = new Set(people.map((p) => p.sub));

@@ -942,7 +942,8 @@ export type ShareAccessLevel = "view" | "comment" | "edit";
 export interface ShareAccess {
   shared: boolean;
   kept_here: boolean | null;
-  scopes: { kind: string; id: string }[];
+  /* `name`: the team's or org's, when the host knows it. */
+  scopes: { kind: string; id: string; name?: string }[];
   people: ({ sub: string; name: string | null; access: ShareAccessLevel; sign_off: "required" | "optional" | null }
     & Partial<Pick<ShareQueued, "op" | "state" | "error">>)[];
 }

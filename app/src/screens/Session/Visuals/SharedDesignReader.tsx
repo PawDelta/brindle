@@ -17,7 +17,7 @@ import { ReaderBar } from "./DocBar";
 import { PlanLoading } from "./PlanLoading";
 import { DesignDoc, MODES, useDoc, type Mode, type Teammate } from "./PlanReader";
 import type { Work } from "./WorkPanel";
-import { displayName } from "./PlanCards";
+import { displayName, OwnName } from "./PlanCards";
 import { AccessRequest } from "./AccessRequest";
 import { PlanDeliveryProvider, UnattachedSentNotes } from "./PlanDelivery";
 
@@ -44,7 +44,6 @@ function observeVisibleReads(read: () => void) {
   };
 }
 
-const COLUMN_MODES = MODES.filter((m) => m.id !== "editing");
 const changeNames: Record<string, string> = { "/votes": "Pick", "/comments": "Comment", "/suggestions": "Suggestion", "/sign-offs": "Approval" };
 
 /* Who wrote and voted, by name where the org's directory knows them. */
@@ -82,11 +81,11 @@ export function SharedDesignReader({ client, docId, title, repo, onBack, onOpenA
   onOpenAccount?(): void;
   refresh?(): Promise<void>;
   /* Where Back goes, in words ("Library"). */
-  backLabel?: string;
+  backLabel?: string | ((doc: SharedDesign | null) => string);
   /* Use the full page width when the route hides the app sidebar. */
   hideSidebar?: boolean;
   /* The host's own toolbar actions, after the reader's (the website's Export). */
-  actions?: ReactNode;
+  actions?: ReactNode | ((doc: SharedDesign) => ReactNode);
 }) {
   useEscBack(onBack);
   const account = useRef<string | undefined>(undefined);
@@ -134,7 +133,7 @@ export function SharedDesignReader({ client, docId, title, repo, onBack, onOpenA
   } : undefined;
   const lead = (
     <>
-      <BackButton onBack={onBack} label={backLabel} />
+      <BackButton onBack={onBack} label={typeof backLabel === "function" ? backLabel(shown) : backLabel} />
       <UnattachedSentNotes />
       <span className="mx-1 h-5 w-px bg-line" aria-hidden />
     </>
@@ -142,12 +141,13 @@ export function SharedDesignReader({ client, docId, title, repo, onBack, onOpenA
   const heading = title ?? shown?.title ?? "Plan";
   return (
     <ReaderClientContext.Provider value={client}>
+    <OwnName.Provider value={(shown?.me && shown.teammate_names?.[shown.me] !== "A teammate" && shown.teammate_names?.[shown.me]) || ""}>
     <div className={`flex min-h-0 min-w-0 flex-1 flex-col ${hideSidebar ? "w-full" : ""}`} data-testid="shared-design-reader">
       {doc && shown && teammate ? (
         <PlanDeliveryProvider key={shown.id} rev={shown.rev} items={shown.outbox ?? []}><DesignDoc source={source} teammate={teammate} plan={shown} mode={current} writes={writes} work={work}
           shareLink={shown.can_edit ? designLinkTarget(client, docId, repo) : undefined}
           liveClient={reviewChannel(client) ?? undefined}
-          chrome={{ lead, title: heading, actions: <><AccessRequest key={docId} client={client} doc={doc} repo={repo} />{actions}</>, modes: (coEdits ? MODES : COLUMN_MODES).map((m) => m.id === "viewing" && !shown.can_comment ? { ...m, hint: "Read this plan" } : m), allowed, onMode: setMode }} /></PlanDeliveryProvider>
+          chrome={{ lead, title: heading, actions: <><AccessRequest key={docId} client={client} doc={doc} repo={repo} />{typeof actions === "function" ? actions(shown) : actions}</>, modes: MODES.map((m) => m.id === "viewing" && !shown.can_comment ? { ...m, hint: "Read this plan" } : m), allowed, onMode: setMode }} /></PlanDeliveryProvider>
       ) : error ? (
         <>
           <ReaderBar lead={lead} title={heading} />
@@ -169,6 +169,7 @@ export function SharedDesignReader({ client, docId, title, repo, onBack, onOpenA
         <PlanLoading lead={lead} title={heading} history={!!source.history} />
       )}
     </div>
+    </OwnName.Provider>
     </ReaderClientContext.Provider>
   );
 }

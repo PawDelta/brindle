@@ -6,7 +6,7 @@ import type { Plan } from "../../../api/client";
 import type { PlanAlongsideDTO, PlanDecisionDTO, PlanWorkerDTO } from "../../../api/schema";
 import { BrindleAvatar } from "../../../components/BrindleAvatar";
 import { alert, chip, pill, quiet } from "../../../components/ui";
-import { useContext, useState, useSyncExternalStore } from "react";
+import { createContext, useContext, useState, useSyncExternalStore } from "react";
 import { StoreContext } from "../../../store/useStore";
 import { message } from "./chrome";
 import { peerClass } from "./docAwareness";
@@ -54,6 +54,9 @@ export const initials = (who: string) => {
 
 const noSubscribe = () => () => {};
 /* The signed-in account; a reader rendered without the app's store (a test, a preview) has none. */
+/* This person's own name where the app has no signed-in account to read it from (the website's reader). */
+export const OwnName = createContext("");
+
 export function useAccount() {
   const store = useContext(StoreContext);
   return useSyncExternalStore(store?.subscribe ?? noSubscribe, () => store?.getState().account ?? null);
@@ -62,11 +65,12 @@ export function useAccount() {
 /* Everyone has a colour of their own, the same as their caret's in a live doc (docAwareness.ts). */
 export function Avatar({ who, small, ring }: { who: string; small?: boolean; ring?: "wait" | "done" | "dim" }) {
   const account = useAccount();
+  const own = useContext(OwnName);
   if (who === "supervisor") return <span role="img" aria-label="brindle" title="brindle" className="inline-flex flex-none"><BrindleAvatar small={small} /></span>;
   const colour = who === "person" ? "var(--branch)" : `var(--group-${Number(peerClass(who).slice("loro-peer-".length)) + 2})`;
   const rings = ring === "wait" ? "shadow-[0_0_0_1.5px_var(--canvas),0_0_0_3px_var(--sap)]" : ring === "done" ? "shadow-[0_0_0_1.5px_var(--canvas),0_0_0_3px_var(--pass)]" : ring === "dim" ? "opacity-[var(--dim)]" : "";
   /* A name's initials ("Maya Chen" → MC). An email with no name behind it gives its first letter only. */
-  const name = account?.signed_in ? displayName(account) : "";
+  const name = account?.signed_in ? displayName(account) : own;
   const letters = who === "person" ? (name ? initials(name) : "Y") : initials(who);
   return (
     <span title={personName(who)} style={{ backgroundColor: colour }} className={`inline-grid flex-none place-items-center rounded-full font-mono font-semibold leading-none text-canvas ${small ? "size-4 text-[7.5px]" : "size-5 text-[9px]"} ${rings}`}>
