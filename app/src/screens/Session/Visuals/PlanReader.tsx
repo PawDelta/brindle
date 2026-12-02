@@ -1571,7 +1571,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
      decision inline at its section and the comments in the margin, and one bar along the bottom. */
   const restoreBlocked = locked
     ? `Locked while ${frozen ? `version ${frozen.id}` : "a version"} is frozen for approval.`
-    : receivedPlan.gate?.live ? "The Library has a live draft and cannot restore a whole revision." : undefined;
+    : receivedPlan.gate?.live && !receivedPlan.gate.live_restore ? "The Library has a live draft and cannot restore a whole revision." : undefined;
   const restoreRevision = source.restore && open && (teammate ? plan.can_edit : !!author)
     ? { blocked: restoreBlocked, busy, run: (rev: number, from: number) => write(() => source.restore!(rev, from)) }
     : undefined;

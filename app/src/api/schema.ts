@@ -1194,6 +1194,8 @@ export interface PlanOptionDTO {
  * ``approval_refused``: why an Approve held for the Library wasn't applied.
  * ``live``: the Library holds a live draft of it, so approvals go to its
  * frozen versions; otherwise sign-offs on the head revision count.
+ * ``live_restore``: with a live draft, the Library also takes a restore of
+ * an earlier revision into it.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "PlanGateDTO".
@@ -1203,6 +1205,7 @@ export interface PlanGateDTO {
   approval_refused?: string | null;
   can_hold_approval?: boolean;
   live?: boolean;
+  live_restore?: boolean;
   policies?: PlanGatePolicyDTO[];
   reason?: string | null;
   required: number;

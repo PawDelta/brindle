@@ -7097,7 +7097,7 @@
           "type": "object"
         },
         "PlanGateDTO": {
-          "description": "A shared plan's build gate (brindle.plans.gate). ``reason``: why it\ncan't build now; ``signed`` of ``required`` sign-offs are in. ``policies``:\nevery org review rule covering it, including those a listed reviewer meets.\n``approval_refused``: why an Approve held for the Library wasn't applied.\n``live``: the Library holds a live draft of it, so approvals go to its\nfrozen versions; otherwise sign-offs on the head revision count.",
+          "description": "A shared plan's build gate (brindle.plans.gate). ``reason``: why it\ncan't build now; ``signed`` of ``required`` sign-offs are in. ``policies``:\nevery org review rule covering it, including those a listed reviewer meets.\n``approval_refused``: why an Approve held for the Library wasn't applied.\n``live``: the Library holds a live draft of it, so approvals go to its\nfrozen versions; otherwise sign-offs on the head revision count.\n``live_restore``: with a live draft, the Library also takes a restore of\nan earlier revision into it.",
           "properties": {
             "approval_held": {
               "anyOf": [
@@ -7130,6 +7130,11 @@
             "live": {
               "default": false,
               "title": "Live",
+              "type": "boolean"
+            },
+            "live_restore": {
+              "default": false,
+              "title": "Live Restore",
               "type": "boolean"
             },
             "policies": {
@@ -9067,7 +9072,7 @@
           "type": "object"
         }
       },
-      "description": "A shared plan's build gate (brindle.plans.gate). ``reason``: why it\ncan't build now; ``signed`` of ``required`` sign-offs are in. ``policies``:\nevery org review rule covering it, including those a listed reviewer meets.\n``approval_refused``: why an Approve held for the Library wasn't applied.\n``live``: the Library holds a live draft of it, so approvals go to its\nfrozen versions; otherwise sign-offs on the head revision count.",
+      "description": "A shared plan's build gate (brindle.plans.gate). ``reason``: why it\ncan't build now; ``signed`` of ``required`` sign-offs are in. ``policies``:\nevery org review rule covering it, including those a listed reviewer meets.\n``approval_refused``: why an Approve held for the Library wasn't applied.\n``live``: the Library holds a live draft of it, so approvals go to its\nfrozen versions; otherwise sign-offs on the head revision count.\n``live_restore``: with a live draft, the Library also takes a restore of\nan earlier revision into it.",
       "properties": {
         "approval_held": {
           "anyOf": [
@@ -9100,6 +9105,11 @@
         "live": {
           "default": false,
           "title": "Live",
+          "type": "boolean"
+        },
+        "live_restore": {
+          "default": false,
+          "title": "Live Restore",
           "type": "boolean"
         },
         "policies": {
@@ -14032,7 +14042,7 @@
           "type": "object"
         },
         "PlanGateDTO": {
-          "description": "A shared plan's build gate (brindle.plans.gate). ``reason``: why it\ncan't build now; ``signed`` of ``required`` sign-offs are in. ``policies``:\nevery org review rule covering it, including those a listed reviewer meets.\n``approval_refused``: why an Approve held for the Library wasn't applied.\n``live``: the Library holds a live draft of it, so approvals go to its\nfrozen versions; otherwise sign-offs on the head revision count.",
+          "description": "A shared plan's build gate (brindle.plans.gate). ``reason``: why it\ncan't build now; ``signed`` of ``required`` sign-offs are in. ``policies``:\nevery org review rule covering it, including those a listed reviewer meets.\n``approval_refused``: why an Approve held for the Library wasn't applied.\n``live``: the Library holds a live draft of it, so approvals go to its\nfrozen versions; otherwise sign-offs on the head revision count.\n``live_restore``: with a live draft, the Library also takes a restore of\nan earlier revision into it.",
           "properties": {
             "approval_held": {
               "anyOf": [
@@ -14065,6 +14075,11 @@
             "live": {
               "default": false,
               "title": "Live",
+              "type": "boolean"
+            },
+            "live_restore": {
+              "default": false,
+              "title": "Live Restore",
               "type": "boolean"
             },
             "policies": {

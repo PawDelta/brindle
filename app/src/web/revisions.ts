@@ -29,7 +29,17 @@ export function timeline(view: View, me: string): { events: DocHistoryEntry[] } 
     ...signatures,
   ];
 
-  // The Library stores a change request as an overview comment. Match the newest open
+  // The Library records every "Request changes" as a durable event that resolving the thread, a new
+  // revision or an approval never removes: those are the rows, however the review gate stands now.
+  if (Array.isArray(view.change_requests)) {
+    for (const e of view.change_requests) {
+      if (!isObj(e) || typeof e.by !== "string" || !Number.isInteger(e.rev) || !Number.isInteger(e.thread)) continue;
+      events.push({ id: `changes:${e.thread}`, kind: "changes", actor: who(e.by, me), rev: e.rev as number, version: null, at: at(e.at) });
+    }
+    return { events: events.sort((a, b) => b.at - a.at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0)) };
+  }
+
+  // An older Library has no such events: its request is an overview comment. Match the newest open
   // overview comment from each reviewer whose review gate records a change request.
   const requesting = new Set(gate(view, me).reviewers?.flatMap((r) =>
     r.status === "changes_requested" ? r.sub ? [r.sub] : r.changes_by ?? [] : []));

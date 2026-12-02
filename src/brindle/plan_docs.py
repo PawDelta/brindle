@@ -801,10 +801,18 @@ def restore_source(rev: int, from_rev: Any) -> int:
     return from_rev
 
 
-def require_revision_write(draft_state: Any) -> None:
+def live_restore(view: dict) -> bool:
+    """Whether the Library takes ``POST /restore`` into an open live draft (``features`` of its design view)."""
+    features = view.get("features")
+    return isinstance(features, list) and "live_restore" in features
+
+
+def require_revision_write(draft_state: Any, *, restoring_live: bool = False) -> None:
+    """Refuse a whole-revision write the Library can't take: always while frozen, and with a
+    live draft unless it is a restore into it (``restoring_live``: the server offers live_restore)."""
     if isinstance(draft_state, dict) and draft_state.get("frozen"):
         raise ServiceError("frozen", "This version is frozen for approval. Reopen it before changing the plan.", 409)
-    if isinstance(draft_state, dict):
+    if isinstance(draft_state, dict) and not restoring_live:
         raise ServiceError("live_draft", "The Library has a live draft and cannot restore a whole revision.", 409)
 
 
@@ -824,7 +832,8 @@ def _restore(db: DB, plan_id: str, rev: Any, from_rev: Any, *, client, store) ->
     from_rev = restore_source(rev, from_rev)
     old = revision(db, plan_id, from_rev)
     share = shared_docs.restore_link(db, p)
-    published = shared_docs.restore_revision(db, p, share, old, client=client, store=store) if share else None
+    published = shared_docs.restore_revision(db, p, share, old, from_rev=from_rev, client=client, store=store) \
+        if share else None
     with db.tx() as c:
         p = _plan(db, plan_id)
         # Dismissing a session leaves its Library copy in place. Record a revision

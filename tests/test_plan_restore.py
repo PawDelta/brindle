@@ -7,11 +7,12 @@ from starlette.testclient import TestClient
 from brindle import agents, plan_docs, plans, procs, visual_offers
 from brindle.daemon.app import build_app
 from brindle.db import DB
+from brindle.pro import analysis_docs as ad
 from brindle.pro import shared_docs, shared_reader
 from brindle.service.errors import ServiceError
 from pro_fixtures import backend, fixed_identity, pro_env, signing_key  # noqa: F401 - fixtures
 from test_plans import AUTH, DECISIONS, TOKEN, session  # noqa: F401 - fixture
-from test_shared_plan_docs import DESIGN, DOC, TEAM, parts  # noqa: F401 - fixture
+from test_shared_plan_docs import DESIGN, DOC, TEAM, parts, sent  # noqa: F401 - fixture
 
 
 def test_restore_appends_a_copy_and_keeps_the_history_and_comments(db, session):
@@ -128,6 +129,61 @@ def test_restore_racing_a_library_draft_keeps_both_histories_and_can_be_reconfir
     assert (restored["rev"], library.rev, library.content) == (4, 4, original)
     assert [plan_docs.revision(db, pid, n) for n in (1, 2, 3)] == [*retained, frozen]
     assert plans.to_dto(db, plans.get(db, pid))["sections"] == restored["sections"]
+
+
+def test_restore_into_an_open_live_draft_goes_through_post_restore_when_offered(db, parts, backend):
+    pid, library, net = parts
+    shared_docs.share(db, pid, TEAM, **net)
+    first = copy.deepcopy(library.content)
+    plan_docs.edit(db, pid, 1, "summary", 0, "Workers", "Hosts")
+    shared_docs.sync(db, pid, **net)
+    library.open_draft()
+    features = ["live_restore"]
+    posted, moved = [], []
+    backend.routes[f"GET {DESIGN}"] = lambda _body, _headers: (200, {**library.view(), "features": features})
+
+    def restore(form, _headers):
+        posted.append(form)
+        if moved:
+            return 409, {"error": "stale", "rev": library.rev}
+        library.rev, library.content = library.rev + 1, copy.deepcopy(first)
+        return 200, {**library.view(), "features": features}
+
+    backend.routes[f"POST {DESIGN}/restore"] = restore
+    shared_docs.sync(db, pid, **net)
+    assert plans.to_dto(db, plans.get(db, pid))["gate"]["live_restore"]
+
+    moved.append(True)        # the Library moved on: reread, nothing changes here, and the user can try again
+    with pytest.raises(ad.Refused) as stale:
+        plan_docs.restore(db, pid, 2, 1, **net)
+    assert (stale.value.status, stale.value.code) == (409, "stale")
+    assert plan_docs.revision(db, pid)["rev"] == 2
+
+    moved.clear()
+    restored = plan_docs.restore(db, pid, 2, 1, **net)
+    assert (restored["rev"], library.rev, library.content) == (3, 3, first)
+    assert posted[-1] == {"rev": 2, "from_rev": 1}
+    assert library.draft is not None            # the draft stays open: no revision was posted over it
+    assert not sent(backend, f"POST {DESIGN}/revisions")[1:]
+
+    features.clear()                             # a server without live_restore keeps the refusal
+    with pytest.raises(ServiceError) as refused:
+        plan_docs.restore(db, pid, 3, 1, **net)
+    assert (refused.value.http_status, refused.value.code) == (409, "live_draft")
+
+
+def test_change_requests_stay_in_history_from_the_librarys_durable_events(db, parts, backend):
+    pid, library, net = parts
+    shared_docs.share(db, pid, TEAM, **net)
+    library.permissions["user_1"] = {"can_edit": True, "can_comment": True}
+    # The request's thread is resolved and nobody is waiting on changes any more: only the event remains.
+    asked = {"rev": 1, "by": "u_kai", "at": 7.0, "thread": 4}
+    backend.routes[f"GET {DESIGN}"] = lambda _body, _headers: (200, {**library.view(), "change_requests": [asked]})
+    shared_docs.sync(db, pid, **net)
+    [row] = [e for e in plan_docs.timeline(db, pid)["events"] if e["kind"] == "changes"]
+    assert (row["actor"], row["rev"], row["at"]) == (plan_docs.TEAMMATE + "u_kai", 1, 7.0)
+    [read] = [e for e in shared_reader.timeline(DOC, **net)["events"] if e["kind"] == "changes"]
+    assert (read["actor"], read["rev"], read["at"]) == ("u_kai", 1, 7.0)
 
 
 def test_only_a_library_editor_can_restore_someone_elses_plan(db, parts, backend):

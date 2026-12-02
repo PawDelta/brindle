@@ -153,7 +153,8 @@ export function gate(view: View, me: string): PlanGateDTO {
     : changes.length ? [CHANGES, `Changes requested by ${changes.join(", ")}.`]
     : unmet.length ? [WAITING, `Waiting on ${unmet.join(", ")} (${met} of ${required.length} required sign-offs).`]
     : ["ready", null];
-  return { state, reason, required: required.length, signed: met, waiting_on: unmet, reviewers: rows, policies, live: !!view.draft } as PlanGateDTO;
+  return { state, reason, required: required.length, signed: met, waiting_on: unmet, reviewers: rows, policies, live: !!view.draft,
+    live_restore: isObj(view.draft) && !view.draft.frozen && Array.isArray(view.features) && view.features.includes("live_restore") } as PlanGateDTO;
 }
 
 /* What the Library says this account may do: its own flag, else its row of the grants (_can). */

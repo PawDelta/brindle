@@ -258,11 +258,14 @@ export function webReaderClient(config: WebReaderConfig, doc: string): WebReader
     }
     const view = await readView(id);
     if (!can(view, me, "can_edit")) throw new DaemonError("forbidden", "Editing access is required to restore a revision.", 403);
+    // A live draft takes a restore through POST /restore, on servers that offer live_restore.
+    const live = isObj(view.draft) && Array.isArray(view.features) && view.features.includes("live_restore");
     if (isObj(view.draft)) {
       if (view.draft.frozen) throw new DaemonError("frozen", "This version is frozen for approval. Reopen it before changing the plan.", 409);
-      throw new DaemonError("live_draft", "The Library has a live draft and cannot restore a whole revision.", 409);
+      if (!live) throw new DaemonError("live_draft", "The Library has a live draft and cannot restore a whole revision.", 409);
     }
     if (view.rev !== rev) throw new DaemonError("stale", "The Library has moved on. Read the plan again before restoring.", 409);
+    if (live) return viewAfter(id, await call("POST", design(id, "/restore"), { rev, from_rev: from }));
     // Send the archived content, preserving fields that the reading projection masks or omits.
     const { lede, sections, decisions, split, ask } = await readRevision(id, from);
     return viewAfter(id, await call("POST", design(id, "/revisions"), { rev, lede, sections, decisions, split, ask }));
