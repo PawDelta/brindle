@@ -254,9 +254,13 @@ def _shared_panes(db: DB) -> tuple[Any, dict[str, str]]:
     with view.lock:
         now = time.monotonic()
         if view.owners is None or view.event != newest or now - view.at >= PANE_VIEW_MAX_AGE:
-            panes = tmux.list_panes()
+            if PANE_VIEW_MAX_AGE <= 0 or (view.owners is not None and view.event != newest):
+                panes = tmux.list_panes()
+            else:
+                panes = tmux.shared_panes()
             view.owners = agents.pane_owners(db, panes)
-            view.panes, view.event, view.at = panes, newest, now
+            read_at = getattr(panes, "read_at", None)
+            view.panes, view.event, view.at = panes, newest, now if read_at is None else read_at
         return view.panes, view.owners
 
 
@@ -428,7 +432,7 @@ def agent(db: DB, request: Request) -> Any:
         a = agents.get(db, request.path_params["id"])
     except agents.AgentError as e:
         raise ServiceError("not_found", str(e), 404) from e
-    return AgentDTO.model_validate(view.agent_entry(db, a, detail=True, panes=tmux.list_panes())).to_json()
+    return AgentDTO.model_validate(view.agent_entry(db, a, detail=True, panes=tmux.shared_panes())).to_json()
 
 
 @_json
