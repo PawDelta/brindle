@@ -23,10 +23,12 @@ const serviceOnlyReasons = new Set(["login_shell_unread", "repo_airgap", "repo_u
 const forgetBlocks: Readonly<Record<string, string>> = {
   ci: "The forget request is waiting because this is a continuous integration (CI) job.",
   airgap: "The forget request is waiting because air-gap mode is on. It is sent once air-gap mode is off.",
+  repo_unreadable: "The forget request is waiting because a repository brindle knows didn’t answer, so whether air-gap mode is on there is unknown.",
+  unreadable: "The forget request is waiting because brindle couldn’t read its settings, so whether air-gap mode is on is unknown.",
   login_profile_unread: "The forget request is waiting because brindle couldn’t read your login profile.",
   login_profile_off: "The forget request is waiting because reading your login profile is turned off, so a proxy it may set is unknown.",
 };
-const forgetInTerminal = new Set(["ci", "login_profile_unread", "login_profile_off"]);
+const forgetInTerminal = new Set(["ci", "repo_unreadable", "login_profile_unread", "login_profile_off"]);
 
 export function Privacy({ client, openUrl, policyOpenRequest }: { client: DaemonClient; openUrl?: OpenUrl; policyOpenRequest?: number }) {
   const [status, setStatus] = useState<ActivePingStatus | null>(null);

@@ -708,11 +708,13 @@ def test_a_registered_repo_that_doesnt_answer_holds_every_app_send(usage, tmp_pa
         usage.app.post(ROUTE + "/send")
         usage.drain()
         status = usage.app.get(ROUTE).json()
-        usage.app.post(ROUTE, json={"active_ping": False})
+        off = usage.app.post(ROUTE, json={"active_ping": False}).json()
     finally:
         unblock.set()
     assert usage.requests == []
     assert (status["enabled"], status["active_ping"], status["off_reason"]) == (False, True, "repo_unreachable")
+    # Held by a repo that didn't answer, not by an air gap it was read to have.
+    assert (off["forget_pending"], off["forget_blocked"]) == (True, "repo_unreadable")
     assert config._read_json(active_ping._state_path())["forget_pending"]
 
 

@@ -2279,7 +2279,9 @@ def test_an_agents_call_persists_an_opt_out_but_never_turns_anything_on(ping, mo
             kernel = {}
         monkeypatch.setattr(process_probe, "_read", lambda pid, *, environment, command: (
             (kernel[pid][0], b"", kernel[pid][1] if environment else b"") if pid in kernel else None))
-        build = "/Users/u/.local/share/claude/versions/2.1.334" if agent == "stripped" else "/bin/zsh"
+        monkeypatch.setattr(process_probe, "identity", lambda pid: (
+            (kernel[pid][0], (os.getuid(),) * 3) if pid in kernel else None))
+        build ="/Users/u/.local/share/claude/versions/2.1.334" if agent == "stripped" else "/bin/zsh"
         monkeypatch.setattr(process_probe, "executable", lambda pid: build if pid == grandparent else "/bin/zsh")
         if agent == "brindle ancestry":
             monkeypatch.setattr(peer, "agent_caller", lambda pid: "the caller runs under brindle agent a-1")
@@ -2305,58 +2307,149 @@ def test_an_agents_call_persists_an_opt_out_but_never_turns_anything_on(ping, mo
     assert ping.app.get(route).json()["environment_opt_out"] is True
 
 
-@pytest.mark.parametrize("above_the_shell, turned_on", [
-    # The control: the walk must not lock the person out.
-    ("root's login", True),
-    # Review round 1: an ancestor gone was taken for another user's.
-    pytest.param("gone", False, marks=pytest.mark.variant(
-        "a walk cut short by an ancestor that exited let a turn-on through")),
-    # Review round 2: Linux shows a nondumpable process's /proc entry as root's.
-    pytest.param("this user's, nondumpable", False, marks=pytest.mark.variant(
-        "one of this user's processes whose /proc entry shows as root's was taken for another user's")),
-])
-def test_a_shell_whose_environment_is_hidden_turns_the_ping_on_only_under_another_users_process(
-        ping, monkeypatch, tmp_path, above_the_shell, turned_on):
-    """A command from the person's shell, whose environment reads as empty
-    (macOS hides /bin/zsh's): the walk ends at ``login`` (root's: where this
-    user's processes start), a verified end, and the ping turns on; stopped
-    by an ancestor that is gone, or by one of this user's that can't be read
-    (its /proc entry root's, its credentials this user's), it refuses. The
-    kernel is Linux's, its /proc in ``tmp_path``."""
-    from types import SimpleNamespace
+ME = 501       # this user in a faked process table (whoever runs the tests, root included)
+TERMINAL = "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal"
+CLAUDE_BUILD = "/Users/u/.local/share/claude/versions/2.1.334"
 
+
+def _mine(exe, env=None, argv=None, linux=False):
+    """One of this user's processes; its environment ``env`` ({}: one macOS hides reads as empty)."""
+    return {"uids": (ME,) * (4 if linux else 3), "exe": exe, "env": env or {}, "argv": argv or [exe]}
+
+
+def _roots(exe=None, comm=None, real=0, linux=False):
+    """Root's (``real``: login's real uid, this user's, its effective and saved root's).
+    On Linux another user's file can't be read: only its ``comm`` names it."""
+    uids = (0, real, 0, 0) if linux else (0, real, 0)
+    return {"uids": uids, "exe": exe, "comm": comm or (exe or "").rsplit("/", 1)[-1]}
+
+
+def _nondumpable(comm):
+    """Linux: this user's, but its environment and its file are kept from this user (sshd's session)."""
+    return {"uids": (ME,) * 4, "exe": None, "comm": comm, "nondumpable": True}
+
+
+GONE = None     # an ancestor that exited while the walk read the one below it
+LOGIN = _roots("/usr/bin/login", real=ME)     # how Terminal.app and iTerm2 start a shell
+
+
+def _fake_kernel(monkeypatch, chain, platform):
+    """The process table the real walk (peer.turn_on_refusal) reads through
+    process_probe's own probes: ``chain`` is the shell that runs the
+    command (this process's parent), then each ancestor in turn; the last
+    one's parent is launchd or init. Every other probe is the real one."""
     from brindle.daemon import process_probe
 
-    shell, login = os.getppid(), 4240
+    pids = [os.getppid()] + list(range(7001, 7000 + len(chain)))
+    table = {pid: {**p, "ppid": pids[i + 1] if i + 1 < len(pids) else 1}
+             for i, (pid, p) in enumerate(zip(pids, chain)) if p is not GONE}
+
+    def read(pid, *, environment, command):
+        p = table.get(pid)
+        if p is None or p["uids"][0] != ME:
+            return None
+        if p.get("nondumpable"):
+            raise PermissionError(13, "Permission denied")
+        env = b"".join(f"{k}={v}\0".encode() for k, v in p["env"].items())
+        return p["ppid"], b"\0".join(a.encode() for a in p["argv"]) if command else b"", env if environment else b""
+
+    monkeypatch.setattr(os, "getuid", lambda: ME)
+    monkeypatch.setattr(process_probe, "_read", read)
+    monkeypatch.setattr(process_probe, "identity", lambda pid: (
+        (table[pid]["ppid"], table[pid]["uids"]) if pid in table else None))
+    monkeypatch.setattr(process_probe, "executable", lambda pid: table.get(pid, {}).get("exe"))
+    monkeypatch.setattr(process_probe, "name", lambda pid: (
+        os.path.basename(table[pid]["exe"]) if table.get(pid, {}).get("exe") else table.get(pid, {}).get("comm")))
+    monkeypatch.setattr(peer, "sys", SimpleNamespace(platform=platform))
+    # No brindle agent's pane anywhere (the walk past them is what is tested).
+    monkeypatch.setattr(peer, "_agent_panes", peer._Panes)
+    monkeypatch.setattr(peer, "_pane_cache", None)
+    monkeypatch.setattr(peer, "_pane_refresh", None)
+
+
+@pytest.mark.parametrize("platform, chain, environ, turned_on", [
+    # Re-review blocker B1 (p_login.sh, a1_login.sh): macOS starts a terminal's
+    # shell through login, root's for this user (euid 0, ruid this user's).
+    pytest.param("darwin", [_mine("/bin/zsh"), LOGIN, _mine(TERMINAL)], {}, True,
+                 id="Terminal.app, through login"),
+    pytest.param("darwin", [_mine("/bin/zsh"), LOGIN,
+                            _mine("/Users/u/Library/Application Support/iTerm2/iTermServer-3.5.10")], {}, True,
+                 id="iTerm2, through login under its session server", marks=pytest.mark.variant(
+                     "iTerm2 holds its shells in a session server outside its app bundle")),
+    pytest.param("darwin", [_mine("/bin/zsh", {"TERM_PROGRAM": "vscode"}), _mine(
+        "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Plugin).app/Contents/MacOS/"
+        "Code Helper (Plugin)"), _mine("/Applications/Visual Studio Code.app/Contents/MacOS/Code")], {}, True,
+                 id="VS Code's terminal", marks=pytest.mark.variant("an IDE's pty host under its app")),
+    pytest.param("darwin", [_mine("/bin/zsh", {"TMUX": "/tmp/tmux-501/default,1,0"}),
+                            _mine("/opt/homebrew/bin/tmux")], {}, True,
+                 id="tmux", marks=pytest.mark.variant("tmux's server detaches to launchd")),
+    # Fable, a2_linux_ssh.py: sshd's per-session process is nondumpable.
+    pytest.param("linux", [_mine("/usr/bin/bash", {"SSH_TTY": "/dev/pts/0"}, linux=True),
+                           _nondumpable("sshd-session"), _roots(comm="sshd-session", linux=True),
+                           _roots(comm="sshd", linux=True)], {}, True,
+                 id="Linux, over ssh", marks=pytest.mark.variant(
+                     "an unreadable sshd-session of this user's ended the walk unverified")),
+    pytest.param("linux", [_mine("/usr/bin/bash", linux=True), _mine("/usr/libexec/gnome-terminal-server", linux=True),
+                           _mine("/usr/lib/systemd/systemd", linux=True)], {}, True,
+                 id="Linux desktop terminal", marks=pytest.mark.variant(
+                     "a terminal emulator under the user's service manager")),
+    pytest.param("linux", [_mine("/usr/bin/brindle-desktop", linux=True), _mine("/usr/bin/gnome-shell", linux=True),
+                           _mine("/usr/lib/systemd/systemd", linux=True)], {}, True,
+                 id="brindle's app on Linux", marks=pytest.mark.variant(
+                     "the app's own turn-on, which the daemon walks the same way")),
+    # Re-review minor 5: a person's own variables are no agent's.
+    pytest.param("darwin", [_mine("/bin/zsh", {"CODEX_HOME": "/u/.codex"}), LOGIN, _mine(TERMINAL)],
+                 {"CODEX_HOME": "/u/.codex", "TERM": "dumb"}, True,
+                 id="a person's CODEX_HOME and TERM=dumb", marks=pytest.mark.variant(
+                     "CODEX_HOME in a profile, or Emacs's TERM=dumb, refused every terminal")),
+    # The agent shapes, still refused.
+    pytest.param("darwin", [_mine("/bin/bash"), LOGIN, _mine("/usr/bin/script"), _mine("/bin/zsh"),
+                            _mine(CLAUDE_BUILD), _mine(TERMINAL)], {}, False,
+                 id="an agent's own login -pf", marks=pytest.mark.variant(
+                     "the walk ended at login and never reached the agent above it")),
+    # Fable B2a, a4_detached.sh and p_detach.sh: a subshell whose parent exited.
+    pytest.param("darwin", [_mine("/bin/sh")], {}, False,
+                 id="detached: a shell launchd took over", marks=pytest.mark.variant(
+                     "a stripped, detached subshell turned the ping on")),
+    pytest.param("darwin", [_mine("/bin/bash"), LOGIN, _mine("/usr/bin/script")], {}, False,
+                 id="detached, then login -pf", marks=pytest.mark.variant(
+                     "login anywhere in the walk was taken for a person's session")),
+    # Fable B2b, a5_node_agent.sh: npm and pip agents run under node and python.
+    pytest.param("darwin", [_mine("/bin/zsh"), _mine("/opt/homebrew/Cellar/node/23.1.0/bin/node",
+                                                      argv=["node", "--no-warnings", "/opt/homebrew/bin/gemini"]),
+                            _mine("/bin/zsh"), _mine("/opt/homebrew/bin/tmux")], {}, False,
+                 id="an npm-installed agent under node", marks=pytest.mark.variant(
+                     "an agent CLI run by node passed the executable check")),
+    pytest.param("darwin", [_mine("/bin/zsh"), _mine("/usr/bin/python3.12", argv=["python3", "-m", "aider"]),
+                            _mine("/bin/zsh"), _mine("/opt/homebrew/bin/tmux")], {}, False,
+                 id="a pip-installed agent run as a module", marks=pytest.mark.variant(
+                     "an agent run with python -m passed the executable check")),
+    # Review round 1: an ancestor gone was taken for another user's.
+    pytest.param("darwin", [_mine("/bin/zsh"), LOGIN, GONE], {}, False,
+                 id="an ancestor gone", marks=pytest.mark.variant(
+                     "a walk cut short by an ancestor that exited let a turn-on through")),
+    pytest.param("linux", [_mine("/bin/sh", linux=True), _roots(comm="cron", linux=True)], {}, False,
+                 id="a crontab's job", marks=pytest.mark.variant("a root scheduler taken for a person's login")),
+    # Review round 2: one of this user's that can't be read isn't another user's.
+    pytest.param("linux", [_mine("/usr/bin/bash", linux=True), _nondumpable("sshd-session")], {}, False,
+                 id="Linux, this user's nondumpable process on top", marks=pytest.mark.variant(
+                     "one of this user's processes whose /proc entry shows as root's was taken for another user's")),
+])
+def test_a_turn_on_walks_the_callers_whole_ancestry(ping, monkeypatch, platform, chain, environ, turned_on):
+    """`brindle privacy on` from a person's terminal turns the ping on: the
+    walk (peer.turn_on_refusal, run for real on a faked process table)
+    climbs past what it can't read (login, root's for this user; Linux's
+    nondumpable sshd session) to launchd or init, and finds a person's
+    session there (a terminal, an IDE, tmux, sshd). Under an agent's CLI
+    (by its file, or the script node or python runs), from a shell launchd
+    took over, or with an ancestor gone, it refuses."""
     monkeypatch.setattr(cli, "_coding_agent_ancestor", CODING_AGENT_ANCESTOR)
-    monkeypatch.setattr(process_probe, "sys", SimpleNamespace(platform="linux"))
-    monkeypatch.setattr(process_probe, "PROC", tmp_path)
-    # The environment probe: the shell's reads as empty, the one above as another user's.
-    monkeypatch.setattr(process_probe, "_read", lambda pid, *, environment, command: (
-        (login, b"", b"") if pid == shell else None))
-    monkeypatch.setattr(process_probe, "executable", lambda pid: "/bin/zsh" if pid == shell else None)
-    me = 1000       # this user, whoever runs the test (root included)
-    monkeypatch.setattr(os, "getuid", lambda: me)
-    if above_the_shell != "gone":
-        uid = 0 if above_the_shell == "root's login" else me
-        entry = tmp_path / str(login)
-        entry.mkdir()
-        (entry / "status").write_text(f"Name:\tlogin\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n")
-        # Its /proc entry shows as root's either way (as the kernel shows a
-        # nondumpable process's): only its credentials tell them apart.
-        stat = Path.stat
-
-        def entry_stat(path, *args, **kwargs):
-            got = stat(path, *args, **kwargs)
-            if path != entry:
-                return got
-            return os.stat_result((got.st_mode, got.st_ino, got.st_dev, got.st_nlink, 0, 0, *got[6:10]))
-
-        monkeypatch.setattr(Path, "stat", entry_stat)
-        assert entry.stat().st_uid == 0
+    for name, value in environ.items():
+        monkeypatch.setenv(name, value)
+    _fake_kernel(monkeypatch, chain, platform)
     config.set_user("active_ping", False)
     result = CliRunner().invoke(cli.app, ("privacy", "on"))
-    assert (result.exit_code == 0, config.user_settings()["active_ping"]) == (turned_on, turned_on)
+    assert (result.exit_code == 0, config.user_settings()["active_ping"]) == (turned_on, turned_on), result.output
 
 
 def test_a_funnel_step_goes_only_with_the_apps_delayed_send(ping):
@@ -2399,6 +2492,7 @@ def test_nothing_goes_from_ci_but_a_privacy_commands_forget(ping, monkeypatch):
     ping.clock.day += timedelta(days=1)
     monkeypatch.setenv("CI", "true")
     ping.app.post(route + "/funnel", json={"step": "opened"})
+    assert "opened" not in (_state().get("funnel") or {})     # not kept for a later send either
     ping.command()
     ping.app.post(route + "/send")
     ping.drain()
@@ -2502,7 +2596,12 @@ def test_a_caller_under_a_coding_agent_never_records_the_notice(ping, monkeypatc
         monkeypatch.setenv("CLAUDECODE", "1")
         app = ping.app
     else:
-        kernel = {4242: (4241, b"node\0", b"PATH=/usr/bin\0"), 4241: (1, b"claude\0", parent_env)}
+        # A person's session at the top (tmux's server), as a turn-on's walk needs.
+        kernel = {4242: (4241, b"node\0", b"PATH=/usr/bin\0"), 4241: (4240, b"claude\0", parent_env),
+                  4240: (1, b"tmux\0", b"")}
+        monkeypatch.setattr(process_probe, "identity", lambda pid: (
+            (kernel[pid][0], (os.getuid(),) * 3) if pid in kernel else None))
+        monkeypatch.setattr(process_probe, "name", lambda pid: "tmux" if pid == 4240 else "env")
 
         def read(pid, *, environment, command):
             ppid, args, env = kernel[pid]

@@ -139,18 +139,34 @@ def _claude_daemon(p: procs.Proc) -> bool:
     return exe == binary or os.path.dirname(exe) == os.path.dirname(binary)
 
 
-def _ancestry(pid: int, identity: bool) -> Iterator[procs.Proc]:
+def _ancestry(pid: int, identity: bool, *, climb: bool = False) -> Iterator[procs.Proc]:
     """``pid`` and then every one of its ancestors, read one process at a
     time: nothing when ``pid`` can't be read. ``identity`` reads each one's
     command line and environment too. Never cut short by what a process
-    says of itself: an agent can write anything into a command line."""
+    says of itself: an agent can write anything into a command line.
+    ``climb``: an ancestor that can't be read (``login``, root's for this
+    user; a nondumpable ``sshd-session``; another user's) is passed, with
+    nothing said of it, to its parent, which the kernel gives for any
+    process; else the walk ends there."""
     seen: set[int] = set()
     current = process_probe.process(pid, environment=identity, command=identity)
     while current is not None and current.pid not in seen:
         yield current
         seen.add(current.pid)
-        current = (process_probe.process(current.ppid, environment=identity, command=identity)
-                   if current.ppid > 1 else None)
+        current = _ancestor(current.ppid, identity, climb) if current.ppid > 1 else None
+
+
+def _ancestor(pid: int, identity: bool, climb: bool) -> procs.Proc | None:
+    try:
+        found = process_probe.process(pid, environment=identity, command=identity)
+    except OSError:
+        if not climb:
+            raise
+        found = None
+    if found is not None or not climb:
+        return found
+    parent = process_probe.identity(pid)
+    return None if parent is None else procs.Proc(pid, parent[0], "")
 
 
 def _launched_by(p: procs.Proc) -> str | None:
@@ -183,7 +199,7 @@ def agent_caller(pid: int) -> str | None:
     chain: set[int] = set()
     parents: set[int] = set()
     mine = False
-    for i, p in enumerate(_ancestry(pid, identity=True)):
+    for i, p in enumerate(_ancestry(pid, identity=True, climb=True)):
         chain.add(p.pid)
         parents.add(p.ppid)
         if mine or (i and p.pid == os.getpid()):
@@ -200,7 +216,7 @@ def agent_caller(pid: int) -> str | None:
 
 def coding_agent_marker(pid: int) -> str | None:
     """The coding-agent marker (active_ping.agent_marker: CLAUDECODE,
-    CODEX_*, ...) in the environment of process ``pid`` or one of its
+    CODEX_SANDBOX, ...) in the environment of process ``pid`` or one of its
     ancestors up to this one, as far as their environments can be read:
     None when none shows one, or none can be read. A caller that is this
     process is read from its environment as it is now."""
@@ -228,31 +244,114 @@ def coding_agent_marker(pid: int) -> str | None:
 # builds live under .../claude/versions/<version>): what a caller still runs
 # under when it stripped the markers from its environment (env -i), and
 # what shows through a shell whose environment macOS hides (a system
-# binary's, /bin/zsh's and /bin/bash's included, reads as empty).
+# binary's, /bin/zsh's and /bin/bash's included, reads as empty). An IDE
+# (Antigravity, VS Code, Cursor) isn't one: a person's terminal in it runs
+# under it just as its agent's commands do.
 AGENT_EXECUTABLES = frozenset({"claude", "codex", "gemini", "cursor-agent", "opencode", "qwen", "agy",
-                               "antigravity", "aider", "goose", "amp"})
+                               "aider", "goose", "amp"})
 _CLAUDE_BUILD = re.compile(r"/claude/versions/[^/]+$")
+# Interpreters an agent CLI installed with npm or pip runs under (node
+# .../bin/claude, python .../bin/aider): their script names the agent.
+_INTERPRETER = re.compile(r"(?:node|nodejs|bun|deno|python[0-9.]*|pypy[0-9.]*)")
+# The packages agent CLIs come in, as a script's path shows them.
+AGENT_PACKAGES = ("@anthropic-ai/claude-code", "@google/gemini-cli", "@openai/codex", "opencode-ai",
+                  "@qwen-code/", "@sourcegraph/amp", "aider-chat", "/aider/")
+# What a person's session starts from, by the file it runs: a terminal
+# multiplexer's server (it detaches to launchd or init), and on Linux the
+# terminal emulators, IDEs and brindle's own app a desktop starts (below the
+# user's service manager or the desktop's shell). On macOS a terminal, an
+# IDE or brindle's app is an app bundle launchd started.
+MULTIPLEXERS = frozenset({"tmux", "screen"})
+LINUX_TERMINALS = frozenset({
+    "gnome-terminal-server", "kgx", "ptyxis", "ptyxis-agent", "konsole", "xfce4-terminal", "mate-terminal",
+    "lxterminal", "qterminal", "tilix", "terminator", "terminology", "xterm", "uxterm", "urxvt", "rxvt",
+    "kitty", "alacritty", "wezterm-gui", "foot", "st", "ghostty", "code", "code-oss", "codium", "cursor",
+    "zed", "zed-editor", "brindle-desktop"})
+# Root daemons that start a job of this user's for whoever scheduled it
+# (an agent can write a crontab): never where a person's session starts.
+SCHEDULERS = frozenset({"cron", "crond", "atd", "atrun", "anacron", "fcron"})
+
+
+def _base(exe: str) -> str:
+    name = os.path.basename(exe)
+    return name[:-4] if name.lower().endswith(".exe") else name
 
 
 def _agent_executable(pid: int) -> str | None:
+    """The coding agent whose CLI process ``pid`` is: by the file it runs,
+    or for an interpreter (node, python), by the script it was given."""
     exe = process_probe.executable(pid)
     if not exe:
         return None
-    name = os.path.splitext(os.path.basename(exe))[0]
-    return name if name in AGENT_EXECUTABLES or _CLAUDE_BUILD.search(exe) else None
+    name = _base(exe)
+    if _CLAUDE_BUILD.search(exe):
+        return "claude"
+    if name in AGENT_EXECUTABLES:
+        return name
+    if _INTERPRETER.fullmatch(name):
+        return _agent_script(process_probe.arguments(pid) or [])
+    return None
+
+
+def _agent_script(argv: list[str]) -> str | None:
+    """The agent an interpreter's command line runs: its script (the first
+    argument that isn't an option) or ``-m`` module, by its name
+    (AGENT_EXECUTABLES) or the package its path is in (AGENT_PACKAGES)."""
+    args = iter(argv[1:])
+    for arg in args:
+        if arg == "-m":
+            module = next(args, "").split(".")[0]
+            return module if module in AGENT_EXECUTABLES else None
+        if arg.startswith("-"):
+            continue
+        name = _base(arg)
+        name = name.rsplit(".", 1)[0] if name.endswith((".js", ".mjs", ".cjs", ".py")) else name
+        if name in AGENT_EXECUTABLES:
+            return name
+        return next((package.strip("/@") for package in AGENT_PACKAGES if package in arg), None)
+    return None
+
+
+def _session_origin(top: int, chain: list[int]) -> bool:
+    """Whether the walk up from a caller to launchd or init (``chain``, the
+    caller first, ``top`` the last, launchd's or init's own child) shows a
+    person's session: it starts from a system daemon (``top`` none of whose
+    credentials is this user's: sshd, a console's login; not a scheduler),
+    a terminal multiplexer's server, or on macOS an app (a terminal, an
+    IDE); on Linux a terminal emulator or an IDE is in it. A shell or a
+    script launchd or init took over when its parent exited (detached:
+    ``(brindle privacy on &)``) is none of these."""
+    found = process_probe.identity(top)
+    if found is None:
+        return False
+    exe = process_probe.executable(top) or ""
+    name = _base(process_probe.name(top) or "")
+    if os.getuid() not in found[1]:
+        return bool(name) and name not in SCHEDULERS
+    # iTerm2's session server (iTermServer-<version>, in its Application
+    # Support folder) holds its shells under launchd, apart from the app.
+    if name in MULTIPLEXERS or name.startswith("iTermServer"):
+        return True
+    if sys.platform == "darwin":
+        return ".app/Contents/MacOS/" in exe
+    return any(_base(process_probe.name(pid) or "") in LINUX_TERMINALS for pid in chain)
 
 
 def coding_agent_refusal(pid: int, *, fail_closed: bool) -> str | None:
     """Why process ``pid`` counts as a coding agent's: a marker (CLAUDECODE,
-    CODEX_*, ...) in its environment or an ancestor's, or a coding agent's
-    CLI among them (AGENT_EXECUTABLES), up to this user's processes (one of
-    another user's, such as ``login``, is where a terminal starts). An
-    environment that reads as empty (macOS hides a system binary's) shows
-    no marker, so the walk goes on past it. ``fail_closed`` (a turn-on: the
-    ping, usage counts, the notice): a caller detached from whoever started
-    it (``pid`` 1, launchd or init), gone, or whose processes can't be read
-    is refused, saying why, and so is one whose walk stops at an ancestor
-    that is gone rather than at another user's; else (a send) only a caller
+    CODEX_SANDBOX, ...) in its environment or an ancestor's, or a coding
+    agent's CLI among them (AGENT_EXECUTABLES, or an interpreter running
+    one's script), all the way up to launchd or init. An ancestor whose
+    environment can't be read (``login``, which runs as root for this user;
+    Linux's nondumpable ``sshd-session: user@pts/0``; another user's
+    process) is climbed past by its parent, which the kernel gives for any
+    process, its CLI still checked; one whose environment reads as empty
+    (macOS hides a system binary's) shows no marker. ``fail_closed`` (a
+    turn-on: the ping, usage counts, the notice): a caller detached from
+    whoever started it (``pid`` 1, launchd or init), gone, or whose
+    ancestry can't be read is refused, saying why, and so is one whose
+    ancestry doesn't start from a person's session (_session_origin: a
+    shell launchd or init took over is none); else (a send) only a caller
     shown to be an agent's is. A caller that is this process is read from
     its environment."""
     from brindle import active_ping
@@ -263,28 +362,33 @@ def coding_agent_refusal(pid: int, *, fail_closed: bool) -> str | None:
         return None if marker is None else f"it runs under a coding agent ({marker} is set)"
     if pid <= 1:
         return unknown if fail_closed else None
-    seen: set[int] = set()
-    first = True
+    chain: list[int] = []
     try:
-        while pid > 1 and pid not in seen and pid != os.getpid():
-            seen.add(pid)
+        while pid > 1 and pid not in chain:
+            if pid == os.getpid():
+                return None     # started by this process (the daemon), which checked its own caller
+            chain.append(pid)
             if (name := _agent_executable(pid)) is not None:
                 return f"it runs under a coding agent ({name})"
-            found = process_probe.environment(pid)
+            try:
+                found = process_probe.environment(pid)
+            except OSError:     # this user's, but its environment is kept from us (nondumpable)
+                found = None
             if found is None:
-                # Wholly another user's (such as root's login): the top of
-                # what this user runs, so the walk is done. One gone, one of
-                # this user's that can't be read (nondumpable, setuid), or
-                # the caller itself unreadable: the walk is incomplete.
-                verified = not first and process_probe.foreign(pid) is True
-                return unknown if fail_closed and not verified else None
+                parent = process_probe.identity(pid)
+                if parent is None:      # gone: the walk can't be finished
+                    return unknown if fail_closed else None
+                pid = parent[0]
+                continue
             ppid, environ = found
             if (marker := active_ping.agent_marker(environ)) is not None:
                 return f"it runs under a coding agent ({marker} is set)"
-            pid, first = ppid, False
+            pid = ppid
+        if not fail_closed or (pid <= 1 and _session_origin(chain[-1], chain)):
+            return None
     except Exception:  # noqa: BLE001 - can't be read
-        return unknown if fail_closed else None
-    return None
+        pass
+    return unknown if fail_closed else None
 
 
 def turn_on_refusal(pid: int) -> str | None:

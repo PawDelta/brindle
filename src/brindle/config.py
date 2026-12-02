@@ -827,6 +827,48 @@ def _sync_setting(key: str) -> None:
 _REPO_WRITE = threading.Lock()
 
 
+# Seconds a settings write waits for another process's hold of the file's
+# lock (file_lock): one held for good (a process stopped with Ctrl-Z mid-write,
+# a lock taken twice in one process) never holds an opt-out up for long.
+FILE_LOCK_WAIT = 2.0
+
+
+def _flock_within(fd: int, seconds: float) -> bool:
+    """Take ``fd``'s lock within ``seconds``: True once held, False past
+    that. The wait is a thread's of its own, on a descriptor of its own that
+    shares ``fd``'s open file (so the lock it takes is ``fd``'s); a lock it
+    gets after the caller gave up is let go at once."""
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        pass
+    mine = os.dup(fd)
+    got, guard, late = threading.Event(), threading.Lock(), []
+
+    def take() -> None:
+        try:
+            fcntl.flock(mine, fcntl.LOCK_EX)
+            with guard:
+                if late:
+                    fcntl.flock(mine, fcntl.LOCK_UN)
+                else:
+                    got.set()
+        except OSError:
+            pass
+        finally:
+            os.close(mine)
+
+    threading.Thread(target=take, daemon=True, name="brindle-settings-lock").start()
+    if got.wait(seconds):
+        return True
+    with guard:
+        if got.is_set():
+            return True
+        late.append(True)
+    return False
+
+
 @contextmanager
 def file_lock(path: Path):
     """Hold the lock every process takes to read, change and replace the
@@ -835,7 +877,9 @@ def file_lock(path: Path):
     that read the file before another's change replaced it with its stale
     copy, and an opt-out written meanwhile (``active_ping: false``) was lost.
     Held for a read and a write only. When the lock can't be taken (no flock,
-    an unwritable home) the write still goes ahead: a turn-off never fails."""
+    an unwritable home) or isn't let go within FILE_LOCK_WAIT, the write
+    still goes ahead (a turn-off never fails or hangs), and _change_json
+    keeps a holder that resumes later from replacing it with a stale copy."""
     fd = None
     if fcntl is not None:
         try:
@@ -843,7 +887,8 @@ def file_lock(path: Path):
             locks.mkdir(parents=True, exist_ok=True)
             name = hashlib.sha256(str(Path(path).resolve()).encode()).hexdigest()[:24]
             fd = os.open(locks / f"{name}.lock", os.O_CREAT | os.O_RDWR, 0o600)
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            if not _flock_within(fd, FILE_LOCK_WAIT):
+                raise BlockingIOError("the settings lock is held")
         except OSError:
             if fd is not None:
                 os.close(fd)
@@ -855,17 +900,32 @@ def file_lock(path: Path):
             os.close(fd)     # closing drops the flock
 
 
+def _file_identity(path: Path) -> tuple[int, int, int] | None:
+    try:
+        found = os.stat(path)
+    except OSError:
+        return None
+    return found.st_ino, found.st_mtime_ns, found.st_size
+
+
 def _change_json(path: Path, change, *, lock=None) -> bool:
     """Read ``path``, apply ``change`` to its dict and replace the file, one at a
     time (daemon actions run in threads; other processes take file_lock) through a unique temp file in the same
     directory, so a reader never sees half a file and no write is lost. The
     repo lock is looked up when called (not bound as a default), so the module's
-    current ``_REPO_WRITE`` is the one every writer shares."""
+    current ``_REPO_WRITE`` is the one every writer shares.
+    A writer that went ahead without the file's lock (file_lock: its holder
+    let it wait too long) may have replaced the file since this one read it:
+    then it is read and changed again, so that write (an opt-out) stands."""
     with (lock if lock is not None else _REPO_WRITE), file_lock(path):
-        data = _read_json(path)
-        if change(data) is KEEP_SETTING:
-            return False
-        path.parent.mkdir(parents=True, exist_ok=True)
+        for _ in range(4):
+            read_as = _file_identity(path)
+            data = _read_json(path)
+            if change(data) is KEEP_SETTING:
+                return False
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if _file_identity(path) == read_as:
+                break
         _replace_json(path, data)
         return True
 

@@ -87,6 +87,44 @@ def test_an_opt_out_survives_another_process_saving_a_stale_copy(brindle_home, m
     assert json.loads(path.read_text()) == {"active_ping": False, "visuals": "on"}
 
 
+def test_an_opt_out_never_waits_for_good_on_a_held_settings_lock(brindle_home, monkeypatch):
+    """Re-review, minor 2 (p_lock_hold.py, l1_lock.py): a writer that holds
+    the settings lock and stops between its read and its write (Ctrl-Z) held
+    an opt-out up for as long as it stayed stopped. The opt-out waits
+    FILE_LOCK_WAIT, then is written, and the stopped writer, once resumed,
+    reads the file again rather than replacing the opt-out with its copy."""
+    import json
+    import threading
+
+    path = config.user_config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"active_ping": True}))
+    monkeypatch.setattr(config, "FILE_LOCK_WAIT", 0.05)
+    have_read, resume, reads = threading.Event(), threading.Event(), []
+
+    def stopped_writer(data):
+        reads.append(dict(data))
+        data["visuals"] = "on"
+        if len(reads) == 1:
+            have_read.set()
+            resume.wait(30)     # stopped, holding the lock, its read in hand
+
+    holder = threading.Thread(target=config._change_json, args=(path, stopped_writer),
+                              kwargs={"lock": threading.Lock()}, daemon=True)
+    holder.start()
+    assert have_read.wait(30)
+    opt_out = threading.Thread(target=config.update_user, args=("active_ping", lambda _: False),
+                               kwargs={"opt_out": True}, daemon=True)
+    opt_out.start()
+    opt_out.join(5)
+    stuck = opt_out.is_alive()
+    resume.set()
+    holder.join(30)
+    assert not stuck, "the opt-out waited on the held settings lock"
+    assert json.loads(path.read_text()) == {"active_ping": False, "visuals": "on"}
+    assert reads[-1] == {"active_ping": False}
+
+
 @pytest.mark.variant("the only assertion that repeated reads of one commit run `git show` once; other tests run these lines without counting git calls")
 def test_branch_config_read_is_cached(tmp_path, monkeypatch):
     sh("git init -q -b main && git config user.email a@b.c && git config user.name n", tmp_path)

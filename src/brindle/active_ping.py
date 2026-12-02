@@ -67,13 +67,14 @@ REPO_SNAPSHOT_AGE = 60.0
 # state's lock (count, record_funnel, note_environment_opt_out): past it, the
 # count or step is let go and the opt-out is queued (OPT_OUT_QUEUED).
 LOCK_WAIT = 2.0
-# Signs that a coding agent or a terminal wrapper, not a person, runs this
-# command (agent_terminal): the notice isn't shown or recorded then. Any
-# variable named here or starting with a prefix here, set to anything but
-# an empty value, counts; and TERM=dumb.
+# Signs that a coding agent, not a person, runs this command (agent_marker):
+# the variables only an agent sets for the commands it runs, set to anything
+# but an empty value (never one a person sets for it, such as CODEX_HOME,
+# which a profile may export to every terminal). The notice isn't shown or
+# recorded then, nor shown under a terminal wrapper (TERM=dumb: agent_terminal).
 AGENT_ENV = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CURSOR_AGENT", "AI_AGENT", "GEMINI_CLI", "QWEN_CODE",
-             "OPENCODE")
-AGENT_ENV_PREFIXES = ("CODEX_",)
+             "OPENCODE", "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED", "CODEX_MANAGED_BY_NPM",
+             "CODEX_MANAGED_BY_BUN", "CODEX_THREAD_ID")
 # Ping v2's closed value sets (the contract's telemetry.SURFACES, OSES, AGES).
 SURFACES = ("app", "cli")
 OSES = {"Darwin": "mac", "Linux": "linux", "Windows": "windows"}
@@ -174,15 +175,15 @@ FORGET_AFTER = "forget_after"
 
 
 def agent_marker(environ) -> str | None:
-    """The first coding-agent marker (AGENT_ENV, AGENT_ENV_PREFIXES) set to a
-    value in ``environ``, or None."""
-    return next((name for name, value in environ.items()
-                 if value.strip() and (name in AGENT_ENV or name.startswith(AGENT_ENV_PREFIXES))), None)
+    """The first coding-agent marker (AGENT_ENV) set to a value in
+    ``environ``, or None."""
+    return next((name for name, value in environ.items() if value.strip() and name in AGENT_ENV), None)
 
 
 def agent_terminal() -> bool:
     """Whether a coding agent or a terminal wrapper (TERM=dumb) seems to run
-    this process: then nobody is there to read the notice."""
+    this process: then nobody is there to read the notice. A turn-on asks
+    only agent_marker: a person's TERM=dumb (Emacs's shell) refuses none."""
     if (os.environ.get("TERM") or "").strip().lower() == "dumb":
         return True
     return agent_marker(os.environ) is not None
@@ -1352,11 +1353,47 @@ def status(*, app: bool = False) -> dict:
 
 # Why a waiting forget can't go from where status() is asked (send_forgets):
 # a CI job (only `brindle privacy forget` run there sends it), air-gap mode,
+# a repo whose air gap is unknown because it doesn't answer or can't be read
+# ("repo_unreadable"), brindle's own settings unreadable ("unreadable"),
 # or, for the daemon, a proxy its login profile may name that is unknown
 # because the read failed ("login_profile_unread") or is turned off
 # (login_shell_env: off): nothing goes around one (_proxy_settings). `brindle
 # privacy forget` in a terminal goes by that terminal's own environment.
-FORGET_BLOCKS = ("ci", "airgap", "login_profile_unread", "login_profile_off")
+FORGET_BLOCKS = ("ci", "airgap", "repo_unreadable", "unreadable", "login_profile_unread", "login_profile_off")
+
+
+def _forget_airgap(app: bool) -> str | None:
+    """What of _airgapped holds a forget, said as it is: "airgap" for an air
+    gap read to be set, "repo_unreadable" for a repo that holds it only
+    because it doesn't answer or can't be read (its air gap unknown), and
+    "unreadable" when the settings (or the air gap's own check) can't be read."""
+    from brindle import login_shell_env
+
+    try:
+        if airgap.enabled() or config.user_settings().get("airgap"):
+            return "airgap"
+        shell = login_shell_env.read_value(airgap.ENV, wait=_shell_wait())
+        if shell is not None and shell.strip().lower() in _YES:
+            return "airgap"
+    except Exception:  # noqa: BLE001 - can't be read: held, and said so
+        return "unreadable"
+    if not _airgapped(app):
+        return None
+    try:
+        if app:
+            from brindle import usage_events
+
+            kept = config._read_json(_state_path()).get(FORGET_VETO)
+            roots = _known_repo_roots() | usage_events.spool_roots() | (
+                {r for r in kept if isinstance(r, str) and r} if isinstance(kept, list) else set())
+            holding = {("airgap", str(root)) for root in roots if _root_verdict(root)}
+        else:
+            holding = {("airgap-here", str(Path.cwd()))}
+        with _verdicts_guard:
+            unanswered = bool(holding) and holding <= _unreachable
+        return "repo_unreadable" if unanswered else "airgap"
+    except Exception:  # noqa: BLE001 - the repo list or this folder can't be read
+        return "repo_unreadable"
 
 
 def _forget_blocked(app: bool) -> str | None:
@@ -1364,8 +1401,8 @@ def _forget_blocked(app: bool) -> str | None:
 
     try:
         # An air gap first: it blocks the terminal's `brindle privacy forget` too.
-        if _airgapped(app):
-            return "airgap"
+        if (held := _forget_airgap(app)) is not None:
+            return held
         if in_ci():
             return "ci"
         if app and not _proxies_known():
@@ -1435,14 +1472,14 @@ def update(*, notice_seen: bool = False, enabled: bool | None = None,
     turning the ping off turns ``usage_stats`` off too. A disable first
     waits for a request in flight (_disabling), so none goes after it.
     An opt-out is written whoever asks; a turn-on from a brindle agent's call (with
-    BRINDLE_AGENT_ID) or from a process a coding agent runs (agent_terminal)
+    BRINDLE_AGENT_ID) or from a process a coding agent runs (agent_marker)
     raises PermissionError and changes nothing. ``caller_checked``: the
     daemon's, which identified the person who asked (its own environment
     says nothing of them)."""
     from brindle import usage_events
 
     if (enabled or usage_stats or clear_environment_opt_out) and (
-            os.environ.get("BRINDLE_AGENT_ID") or (not caller_checked and agent_terminal())):
+            os.environ.get("BRINDLE_AGENT_ID") or (not caller_checked and agent_marker(os.environ))):
         raise PermissionError("an agent can't turn the activity ping or usage counts on")
     if not notice_seen and enabled is None and usage_stats is None and not clear_environment_opt_out:
         return      # nothing to write: no lock to wait for
@@ -2519,6 +2556,8 @@ def session_started(repo_root: str | Path) -> None:
 
 
 def _record_step(step: str, allowed) -> bool:
+    if in_ci():
+        return False    # a CI job records no step, to be sent later or anywhere
     note_environment_opt_out()
     _new_pass()
     if not allowed():   # the repo verdicts are read here, before the lock

@@ -9,7 +9,7 @@ export type ActivePingStatus = Omit<ActivePingStatusDTO, OptionalStatusFields> &
     consent_required?: boolean;
     consent?: "granted" | null;
     usage_stats_setting?: boolean | null;
-    forget_blocked?: "ci" | "airgap" | "login_profile_unread" | "login_profile_off" | null;
+    forget_blocked?: "ci" | "airgap" | "repo_unreadable" | "unreadable" | "login_profile_unread" | "login_profile_off" | null;
   };
 
 /* notice_seen goes with the policy_version of the notice actually shown: the
