@@ -2,6 +2,7 @@
 the daemon's routes, against the fake Library."""
 
 import copy
+from types import SimpleNamespace
 
 import pytest
 from starlette.testclient import TestClient
@@ -117,6 +118,7 @@ def test_teammate_reads_writes_as_themselves_and_nothing_is_kept(db, lib, app):
 
 
 def test_change_request_reaches_the_authors_inbox_without_a_local_plan(db, lib, app, monkeypatch):
+    lib.reviewers = [{"sub": "user_1", "required": False}]
     # The Library sends a change request to the author only for a flagged top-level comment.
     notices = []
 
@@ -132,10 +134,17 @@ def test_change_request_reaches_the_authors_inbox_without_a_local_plan(db, lib, 
 
     lib.calls.routes[f"POST {DESIGN}/comments"] = record_comment
     assert app.post(f"{ROUTE}/comments", json={"rev": 1, "anchor": SECTION, "text": "Which VM?"}).is_success
+
+    def author_read():
+        with monkeypatch.context() as context:
+            context.setattr(ad, "require_entitlement", lambda _: SimpleNamespace(sub=lib.author))
+            return app.get(ROUTE).json()
+
+    assert not author_read()["gate"].get("change_request_threads")
     response = app.post(f"{ROUTE}/comments", json={"rev": 1, "anchor": SECTION, "text": "Cover rollback.",
                                                     "request_changes": True})
     assert response.status_code == 200
-    assert response.json()["gate"]["state"] == "changes_requested"
+    assert response.json()["gate"]["state"] == "ready"
 
     # On the author's account the notice reaches the Inbox even without a local plan.
     monkeypatch.setattr(inbox_team, "_seen", {})
@@ -146,6 +155,12 @@ def test_change_request_reaches_the_authors_inbox_without_a_local_plan(db, lib, 
     [item] = [i for i in app.get("/v1/inbox").json() if i["kind"] == "changes_requested"]
     assert (item["doc"], item["item_key"], item["thread_id"], item["from_person"]["sub"], item["excerpt"]) == (
         DOC, f"changes:{DOC}:2", 2, "user_1", "Cover rollback.")
+    read = author_read()
+    assert read["me"] == lib.author
+    assert read["gate"]["state"] == "ready"
+    assert read["gate"]["change_request_threads"] == [item["thread_id"]]
+    lib.sign_offs.append({"rev": 1, "sub": "user_1", "at": 11})
+    assert author_read()["gate"]["change_request_threads"] == []
 
 
 @pytest.mark.variant("the Library's resolver name must pass through with secrets masked")

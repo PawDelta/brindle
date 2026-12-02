@@ -92,8 +92,8 @@ def _gate(view: dict, me: str) -> dict:
     for t in view.get("threads") or []:
         if isinstance(t, dict) and t.get("status") == "open" and not t.get("question") and isinstance(t.get("author"), str):
             asked[t["author"]] = max(asked.get(t["author"], 0.0), _at(t.get("at")))
-    rows, policies, required, met, unmet, changes = plans.tally(people, rules, plans._signed(view), asked,
-                                                                read is not None, me)
+    signed = plans._signed(view)
+    rows, policies, required, met, unmet, changes = plans.tally(people, rules, signed, asked, read is not None, me)
     if read is None:
         state, reason = "waiting", "brindle can't read this plan's review state."
     elif changes:
@@ -104,6 +104,7 @@ def _gate(view: dict, me: str) -> dict:
         state, reason = "ready", None
     return {"state": state, "reason": reason, "required": len(required), "signed": met, "waiting_on": unmet,
             "reviewers": rows, "policies": policies, "live": bool(view.get("draft")),
+            "change_request_threads": sd.active_change_requests(view, signed),
             "live_restore": isinstance(view.get("draft"), dict) and not view["draft"].get("frozen")
             and plan_docs.live_restore(view)}
 

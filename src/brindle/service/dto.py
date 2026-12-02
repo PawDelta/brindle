@@ -660,6 +660,8 @@ class PlanGateDTO(_DTO):
     required: int
     signed: int
     waiting_on: list[str] = []
+    # Active explicit requests, by reader thread ID, including requests from optional reviewers.
+    change_request_threads: list[int] = []
     reviewers: list[PlanGateRowDTO] = []
     policies: list[PlanGatePolicyDTO] = []
     unconfirmed: PlanUnconfirmedDTO | None = None

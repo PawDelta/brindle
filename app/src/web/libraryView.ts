@@ -120,6 +120,10 @@ export function gate(view: View, me: string): PlanGateDTO {
     if (isObj(t) && t.status === "open" && !t.question && str(t.author)) asked.set(t.author, Math.max(asked.get(t.author) ?? 0, at(t.at)));
   }
   const signs = signed(view);
+  const withdrawn = list(view.revisions).some(r => isObj(r) && r.rev === view.rev && r.withdrawn === true);
+  const change_request_threads = withdrawn ? [] : list(view.threads).flatMap(t =>
+    isObj(t) && isInt(t.id) && t.kind === "comment" && t.request === true && t.status === "open" && t.rev === view.rev
+      && str(t.author) && typeof t.at === "number" && (signs.get(t.author) ?? -1) <= t.at ? [t.id] : []);
   const current = read !== null;
   const askedSince = (sub: string) => asked.has(sub) && asked.get(sub)! > (signs.get(sub) ?? -1);
   const status = (sub: string) => (askedSince(sub) ? CHANGES : signs.has(sub) ? SIGNED : WAITING);
@@ -153,7 +157,7 @@ export function gate(view: View, me: string): PlanGateDTO {
     : changes.length ? [CHANGES, `Changes requested by ${changes.join(", ")}.`]
     : unmet.length ? [WAITING, `Waiting on ${unmet.join(", ")} (${met} of ${required.length} required sign-offs).`]
     : ["ready", null];
-  return { state, reason, required: required.length, signed: met, waiting_on: unmet, reviewers: rows, policies, live: !!view.draft,
+  return { state, reason, required: required.length, signed: met, waiting_on: unmet, reviewers: rows, policies, change_request_threads, live: !!view.draft,
     live_restore: isObj(view.draft) && !view.draft.frozen && Array.isArray(view.features) && view.features.includes("live_restore") } as PlanGateDTO;
 }
 

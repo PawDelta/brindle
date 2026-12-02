@@ -338,10 +338,22 @@ def _reviewers(raw: Any) -> list[dict]:
     return [{"sub": r["sub"], "required": bool(r.get("required", True))} for r in raw]
 
 
+def active_change_requests(view: dict, signed: dict[str, float]) -> list[int]:
+    """The Library thread IDs of explicit requests still open on its current revision."""
+    rev = view.get("rev")
+    if type(rev) is not int or any(isinstance(r, dict) and r.get("rev") == rev and r.get("withdrawn")
+                                   for r in view.get("revisions") or []):
+        return []
+    return [t["id"] for t in view.get("threads") or []
+            if isinstance(t, dict) and type(t.get("id")) is int and t.get("kind") == "comment" and t.get("request") is True
+            and t.get("status") == "open" and t.get("rev") == rev and isinstance(t.get("author"), str)
+            and type(t.get("at")) in (int, float) and signed.get(t["author"], -1) <= t["at"]]
+
+
 def _remember(db: DB, plan_id: str, view: dict, *, connection=None) -> bool:
     """Keep the review state the Library answered with. True if it changed."""
     kept = {k: view.get(k) for k in REVIEW}
-    review = json.dumps(kept, sort_keys=True)
+    kept["change_request_threads"] = active_change_requests(view, plans._signed(view))
     whole = plans._review_rows(kept) is not None        # only a whole answer takes back an access refusal
     with (db.tx() if connection is None else nullcontext(connection)) as c:
         share_ = c.execute("SELECT owner, remote_rev, local_rev, review FROM plan_shares WHERE plan_id=?",

@@ -144,8 +144,10 @@ it("records a required change note against the whole plan on a frozen revision",
       if (tail !== "comments" || body.request_changes !== true || body.parent || typeof body.text !== "string" || anchor?.kind !== "section" || !anchor.section) {
         throw new Error("Expected a plan-level review comment");
       }
-      plan = { ...plan, threads: [{ id: 1, at: 2, rev: plan.rev, author: plan.me, kind: "comment", status: "open",
-        question: !!body.question, text: body.text, anchor: { kind: anchor.kind, section: anchor.section } }], gate: { ...gate!, state: "changes_requested", reviewers: gate!.reviewers!.map(r =>
+      plan = { ...plan, threads: [{ id: 1, at: 2, rev: plan.rev, author: "person", kind: "comment", status: "open",
+        question: !!body.question, text: body.text, anchor: { kind: anchor.kind, section: anchor.section } }],
+        outbox: [{ client_id: "request", tail: "/comments", state: "sent", body: { rev: plan.rev, request_changes: true, thread_item: 1 } }],
+        gate: { ...gate!, state: "changes_requested", change_request_threads: [1], reviewers: gate!.reviewers!.map(r =>
         r.sub === plan.me ? { ...r, status: "changes_requested" } : r) } };
       return plan;
     } };
@@ -163,6 +165,12 @@ it("records a required change note against the whole plan on a frozen revision",
   expect(screen.getByTestId("signoff-alice").dataset.state).toBe("changes");
   expect(footer.getByTestId("plan-next").dataset.state).toBe("changes_requested");
   expect(footer.getByTestId("plan-sign-off")).toHaveProperty("disabled", false);
+
+  // The author resolves the request on the same revision. A receipt for the write may still be visible.
+  plan = { ...plan, gate, threads: plan.threads!.map(t => ({ ...t, status: "resolved" })) };
+  await act(async () => window.dispatchEvent(new Event("online")));
+  expect(screen.getByTestId("plan-status").querySelector('[data-stage="changes-requested"]')).toBeNull();
+  expect(footer.getByTestId("plan-next").dataset.state).toBe("signed");
 });
 
 it("opens the Inbox reviewer in the full-width reader and returns through its back target", async () => {

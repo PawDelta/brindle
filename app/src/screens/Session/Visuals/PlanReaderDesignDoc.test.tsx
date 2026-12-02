@@ -463,16 +463,16 @@ it("hovering an unfollowed margin note connects its words without lighting them 
   expect(words(2).dataset.hovered).toBe("true");
 });
 
-it("marks the latest open plan-level note from a reviewer requesting changes", async () => {
+it("marks the explicit change request from an optional reviewer on the author's plan", async () => {
   const plan = spine();
   const overview = { ...plan.threads![0], anchor: { kind: "section" as const, section: "lede" } };
   await openSpine({ ...plan,
-    gate: { state: "changes_requested", required: 2, signed: 0, reviewers: [
-      { sub: "maya", required: true, status: "changes_requested" },
+    gate: { state: "waiting", required: 1, signed: 0, change_request_threads: [2], reviewers: [
+      { sub: "maya", required: false, status: "changes_requested" },
       { sub: "priya", required: true, status: "waiting" },
     ] },
     threads: [
-      { ...overview, id: 1, author: "teammate:maya" },
+      { ...overview, id: 1, author: "teammate:maya", at: 4 },
       { ...overview, id: 2, author: "teammate:maya", at: 2 },
       { ...plan.threads![0], id: 3, author: "teammate:maya", at: 3 },
       { ...overview, id: 4, author: "teammate:priya", at: 4 },

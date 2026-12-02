@@ -7127,6 +7127,14 @@
               "title": "Can Hold Approval",
               "type": "boolean"
             },
+            "change_request_threads": {
+              "default": [],
+              "items": {
+                "type": "integer"
+              },
+              "title": "Change Request Threads",
+              "type": "array"
+            },
             "live": {
               "default": false,
               "title": "Live",
@@ -9101,6 +9109,14 @@
           "default": false,
           "title": "Can Hold Approval",
           "type": "boolean"
+        },
+        "change_request_threads": {
+          "default": [],
+          "items": {
+            "type": "integer"
+          },
+          "title": "Change Request Threads",
+          "type": "array"
         },
         "live": {
           "default": false,
@@ -14071,6 +14087,14 @@
               "default": false,
               "title": "Can Hold Approval",
               "type": "boolean"
+            },
+            "change_request_threads": {
+              "default": [],
+              "items": {
+                "type": "integer"
+              },
+              "title": "Change Request Threads",
+              "type": "array"
             },
             "live": {
               "default": false,
