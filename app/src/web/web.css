@@ -1,0 +1,10 @@
+/* The app's look, for the reader on the website: its tokens are the site's own (styles.css). The
+   mount node takes the height the page leaves under its header, and the reader fills it. */
+@import "../styles.css";
+
+[data-brindle-reader] {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+}

@@ -1,0 +1,312 @@
+/* The doc reader's client in a browser on the website (readerClient.ts): the same Library routes the
+   daemon calls for the app (brindle/pro/shared_reader.py, share_access.py, share_links.py;
+   docs/shared-designs-api.md in pawdelta-web), sent from the page with the website's sign-in cookie
+   (credentials: "include") and the site's CSRF token on every write. The Library makes every check,
+   as it does for the daemon: this client offers nothing the server wouldn't let this account do.
+
+   What only the app can do (Build, Send back, Keep, the session's workers, typing in the live text)
+   isn't here: the reader offers "Open in brindle" in its place (openInApp), a brindle://doc link. */
+
+import { DaemonError } from "../api/errors";
+import type { DesignShareLink, LibraryPerson, PeopleQuery, ShareAccess, ShareAccessLevel, ShareLinkScope, SharedDesign } from "../api/client";
+import type { DesignReaderClient, LiveReview, LiveReviewHandlers } from "../screens/Session/Visuals/readerClient";
+import { can, content, PERSON, sharedDesign, type View } from "./libraryView";
+import { compare, timeline } from "./revisions";
+
+/* The header the site's CSRF token travels in, on every request that writes. */
+export const CSRF_HEADER = "X-CSRF-Token";
+
+export interface WebReaderConfig {
+  /* Where the Library's routes are served to this page: the prefix before /analysis-docs. */
+  api: string;
+  /* The site's CSRF token for this page. */
+  csrf: string;
+  /* The signed-in account's id: the Library's `sub`. */
+  me: string;
+  /* The organization the page was opened for (?org_id=), when it names one. */
+  org?: string;
+  fetch?: typeof fetch;
+  /* Goes to a link (Open in brindle): the page's own location by default. */
+  open?(url: string): void;
+}
+
+/* The app's own link to a doc: brindle://doc/{id}?org=… (lib/deeplink.ts). */
+export function appLink(doc: string, org?: string): string {
+  return `brindle://doc/${encodeURIComponent(doc)}${org ? `?org=${encodeURIComponent(org)}` : ""}`;
+}
+
+const q = encodeURIComponent;
+const isObj = (raw: unknown): raw is View => typeof raw === "object" && raw !== null && !Array.isArray(raw);
+const str = (raw: unknown): raw is string => typeof raw === "string";
+const LEVELS: ShareAccessLevel[] = ["view", "comment", "edit"];
+const ON_PLAN_ROLES = ["author", "required", "optional", "editor", "suggester", "commenter"];
+const LINK_ACCESS = ["anyone", "org", "team", "off"];
+
+type Method = "GET" | "POST" | "PUT" | "DELETE";
+export type WebReaderClient = DesignReaderClient & Required<Pick<DesignReaderClient,
+  "sharedDesignHistory" | "sharedDesignRevisionChanges" | "designPeople" | "designAccess"
+  | "inviteDesignPerson" | "setDesignPersonAccess" | "setDesignPersonSignOff" | "removeDesignPerson" | "removeDesignScope"
+  | "designShareLink" | "copyDesignShareLink" | "updateDesignShareLink" | "revokeDesignShareLink" | "liveReview" | "openInApp">>;
+
+export function webReaderClient(config: WebReaderConfig, doc: string): WebReaderClient {
+  const send = config.fetch ?? ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
+  const base = config.api.replace(/\/+$/, "");
+  const me = config.me;
+
+  async function call<T = View>(method: Method, path: string, body?: unknown): Promise<T> {
+    const headers: Record<string, string> = { Accept: "application/json" };
+    if (method !== "GET") headers[CSRF_HEADER] = config.csrf;
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    let response: Response;
+    try {
+      response = await send(base + path, { method, headers, credentials: "include", body: body === undefined ? undefined : JSON.stringify(body) });
+    } catch {
+      throw new DaemonError("unreachable", "Can't reach brindle right now. Check your connection and try again.", 0);
+    }
+    const got: unknown = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const error = isObj(got) && str(got.error) ? got.error : "http";
+      const why = isObj(got) && str(got.error_description) && got.error_description.trim() ? got.error_description
+        : response.status === 401 ? "Sign in again to keep reading this plan." : `The server answered ${response.status}.`;
+      throw new DaemonError(error, why, response.status);
+    }
+    return (isObj(got) ? got : {}) as T;
+  }
+
+  const doc_ = (id: string, tail = "") => `/analysis-docs/${q(id)}${tail}`;
+  const design = (id: string, tail = "") => doc_(id, `/design${tail}`);
+
+  /* The directory's names, for an editor (the people search is editors' only). */
+  const names = async (id: string, view: View) => (can(view, me, "can_edit")
+    ? people(id, {}).then((got) => Object.fromEntries(got.people.map((p) => [p.id, p.display_name.trim() || p.email.trim() || "A teammate"])), () => null)
+    : null);
+
+  /* The design as `view` leaves it, titled from the doc's own entry when the view has none. */
+  async function shown(id: string, view: View): Promise<SharedDesign> {
+    let titled = view;
+    if (!(str(view.title) && view.title.trim())) {
+      const meta = await call("GET", doc_(id)).catch(() => ({} as View));
+      if (str(meta.title) && meta.title.trim()) titled = { ...view, title: meta.title };
+    }
+    return sharedDesign(id, titled, me, await names(id, view));
+  }
+
+  const read = async (id: string) => shown(id, await call("GET", design(id)));
+  /* A write whose answer is the design view; read again when it isn't one (an older Library). */
+  const viewAfter = async (id: string, answer: View) => shown(id, typeof answer.rev === "number" ? answer : await call("GET", design(id)));
+
+  async function people(id: string, query: PeopleQuery) {
+    const params = new URLSearchParams(Object.entries(query).filter((e): e is [string, string] => str(e[1]) && ["q", "team", "role", "on_plan", "include_unshared"].includes(e[0])));
+    const got = await call("GET", design(id, "/people") + (params.toString() ? `?${params}` : ""));
+    const rows = Array.isArray(got.people) ? got.people : [];
+    return {
+      people: rows.flatMap((raw) => {
+        if (!isObj(raw) || !str(raw.id) || !raw.id) return [];
+        const email = str(raw.email) ? raw.email : "", role = raw.on_plan_role;
+        return [{
+          id: raw.id, display_name: (str(raw.display_name) ? raw.display_name.trim() : "") || email || raw.id, email,
+          teams: (Array.isArray(raw.teams) ? raw.teams : []).flatMap((t) => isObj(t) && str(t.id) && t.id ? [{ id: t.id, name: (str(t.name) && t.name) || t.id }] : []),
+          role: str(raw.role) ? raw.role : "", on_plan: typeof raw.on_plan === "boolean" ? raw.on_plan : !!role,
+          on_plan_role: ON_PLAN_ROLES.includes(role as string) ? role : null,
+        }];
+      }),
+    } as { people: { id: string; display_name: string; email: string; on_plan: boolean; on_plan_role: string | null; role: string; teams: { id: string; name: string }[] }[] };
+  }
+
+  /* Who has the design (share_access.summary): its teams and org, and each person given it or asked to sign. */
+  async function access(id: string): Promise<ShareAccess> {
+    const [meta, view] = await Promise.all([call("GET", doc_(id)), call("GET", design(id))]);
+    const directory = await names(id, { ...view, can_edit: true }).catch(() => null);
+    const owner = isObj(meta.scope) ? meta.scope : {};
+    const leftOut = new Set([owner.kind === "user" ? owner.id : undefined, view.author]);
+    const scopes = (Array.isArray(meta.scopes) ? meta.scopes : []).filter((s): s is View => isObj(s) && str(s.id));
+    const grants = isObj(view.permissions) ? view.permissions : {};
+    const reviewers = new Map((Array.isArray(view.reviewers) ? view.reviewers : []).flatMap((r) => isObj(r) && str(r.sub) ? [[r.sub, r] as const] : []));
+    const subs = [...new Set([...scopes.filter((s) => s.kind === "user").map((s) => s.id as string), ...Object.keys(grants), ...reviewers.keys()])];
+    return {
+      shared: true, kept_here: null,
+      scopes: scopes.filter((s) => s.kind === "group" || s.kind === "org").map((s) => ({ kind: s.kind as string, id: s.id as string })),
+      people: subs.filter((sub) => !leftOut.has(sub)).map((sub) => {
+        const grant = isObj(grants[sub]) ? grants[sub] as View : {};
+        const signer = reviewers.get(sub);
+        return {
+          sub, name: directory?.[sub] ?? null, access: grant.can_edit ? "edit" : grant.can_comment ? "comment" : "view",
+          sign_off: signer === undefined ? null : signer.required ?? true ? "required" : "optional",
+        };
+      }),
+    };
+  }
+
+  function level(raw: unknown): ShareAccessLevel {
+    if (!LEVELS.includes(raw as ShareAccessLevel)) throw new DaemonError("invalid", "access is view, comment or edit", 400);
+    return raw as ShareAccessLevel;
+  }
+
+  const answered = (id: string, answer: View) => (isObj(answer.design) ? answer.design : call("GET", design(id)));
+  const person = (id: string, sub: string) => design(id, `/permissions/${q(sub)}`);
+
+  /* A design's share link (share_links._link): none, or one this page can't read, is null. */
+  function link(raw: unknown) {
+    if (!isObj(raw) || !str(raw.url) || !raw.url.startsWith("https://")) return null;
+    return {
+      url: raw.url, created_at: typeof raw.created_at === "number" ? raw.created_at : null,
+      access: LINK_ACCESS.includes(raw.access as string) ? raw.access : "anyone",
+      permission: raw.permission === "edit" ? "edit" : "view", scope: isObj(raw.scope) ? raw.scope : null,
+    } as DesignShareLink["link"];
+  }
+  async function linkCall(method: Method, id: string, body?: unknown) {
+    return link((await call(method, design(id, "/share-link"), body)).link);
+  }
+  async function readLink(id: string): Promise<DesignShareLink> {
+    try {
+      const got = await linkCall("GET", id);
+      return (got?.access === "off" ? { available: true, link: got, access: "off" } : { available: true, link: got }) as DesignShareLink;
+    } catch (e) {
+      // No share links on this account's plan (below Pro): nothing to offer.
+      if (e instanceof DaemonError && e.status === 402) return { available: false, link: null } as DesignShareLink;
+      if (e instanceof DaemonError && e.status === 404 && e.code === "not_found") return { available: true, link: null } as DesignShareLink;
+      throw e;
+    }
+  }
+
+  /* A review change to the design, as the reader writes it (docSource.sharedSource): `tail` under
+     /design, the body the Library takes (client_id travels as its idempotency key). */
+  async function write(id: string, tail: string, body: Record<string, unknown>): Promise<SharedDesign> {
+    const { client_id, repo: _repo, ...rest } = body;
+    const key = str(client_id) ? { idempotency_key: client_id } : {};
+    if (tail === "comments" || tail === "suggestions") return viewAfter(id, await call("POST", design(id, `/${tail}`), { ...rest, ...key }));
+    if (tail === "sign-offs") {
+      const { version, ...signed } = rest;
+      return viewAfter(id, await call("POST", design(id, "/sign-offs"), typeof version === "number" ? { ...signed, rev: version } : signed));
+    }
+    if (tail === "answers") {
+      const answer = `own-${[...crypto.getRandomValues(new Uint8Array(6))].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+      await call("POST", design(id, "/answers"), { rev: rest.rev, decision: rest.decision, id: answer, text: rest.text });
+      return viewAfter(id, await call("POST", design(id, "/votes"), { rev: rest.rev, decision: rest.decision, option: answer }));
+    }
+    if (tail.startsWith("answers/")) {
+      return viewAfter(id, rest.remove === true
+        ? await call("DELETE", design(id, `/${tail}?${new URLSearchParams({ rev: String(rest.rev) })}`))
+        : await call("PUT", design(id, `/${tail}`), { rev: rest.rev, text: rest.text }));
+    }
+    if (tail === "votes" || tail.startsWith("threads/") || tail.startsWith("access-requests")) {
+      return viewAfter(id, await call("POST", design(id, `/${tail}`), rest));
+    }
+    throw new DaemonError("invalid", "This change can't be made here.", 400);
+  }
+
+  async function revision(id: string, rev: number) {
+    return { rev, ...content(await call("GET", design(id, `/revisions/${rev}`))) };
+  }
+
+  const client: WebReaderClient = {
+    sharedDesign: (id) => read(id),
+    writeSharedDesign: (id, tail, body) => write(id, tail, body),
+    libraryPeople: async () => {
+      if (!config.org) return { people: [], me };
+      const got = await call("GET", `/orgs/${q(config.org)}/members`);
+      const people: LibraryPerson[] = (Array.isArray(got.members) ? got.members : []).flatMap((m) => isObj(m) && str(m.sub) && m.sub !== me ? [{
+        sub: m.sub, email: str(m.email) ? m.email : "",
+        ...Object.fromEntries(["display_name", "first_name", "last_name", "name"].filter((k) => str(m[k])).map((k) => [k, m[k]])),
+      } as LibraryPerson] : []);
+      return { people, me };
+    },
+    sharedDesignHistory: async (id) => timeline(await call("GET", design(id)), me),
+    sharedDesignRevisionChanges: async (id, rev) => {
+      const view = await call("GET", design(id));
+      const older = (Array.isArray(view.revisions) ? view.revisions : []).flatMap((r) => isObj(r) && typeof r.rev === "number" && r.rev < rev ? [r.rev] : []);
+      const [current, previous] = await Promise.all([revision(id, rev), older.length ? revision(id, Math.max(...older)) : null]);
+      return compare(current, previous);
+    },
+    designPeople: (id, query = {}) => people(id, query) as never,
+    designAccess: (id) => access(id),
+    inviteDesignPerson: async (id, sub, accessLevel, signOff) => shown(id, await answered(id, await call("POST", doc_(id, "/share"),
+      { scope: { kind: "user", id: sub }, access: level(accessLevel), sign_off: signOff ? "required" : "none" }))),
+    setDesignPersonAccess: async (id, sub, accessLevel) => viewAfter(id, await call("PUT", person(id, sub), { access: level(accessLevel) })),
+    setDesignPersonSignOff: async (id, sub, must) => viewAfter(id, await call("PUT", person(id, sub), { sign_off: must ? "required" : "none" })),
+    removeDesignPerson: async (id, sub) => shown(id, await answered(id, await call("DELETE", doc_(id, `/share/user/${q(sub)}`)))),
+    removeDesignScope: async (id, scope) => {
+      if ((scope.kind !== "group" && scope.kind !== "org") || !scope.id) throw new DaemonError("invalid", "a scope is a team (group) or the org, by id", 400);
+      await call("DELETE", doc_(id, `/share/${scope.kind}/${q(scope.id)}`));
+      return read(id);
+    },
+    designShareLink: (id) => readLink(id),
+    copyDesignShareLink: async (id, _repo, scope?: ShareLinkScope) => {
+      const state = await readLink(id);
+      if (!state.available) throw new DaemonError("not_entitled", "Share links come with brindle Pro.", 402);
+      const body = { ...(scope?.scope ? { scope: scope.scope } : {}), ...(scope?.team ? { team: scope.team } : {}), ...(scope?.permission ? { permission: scope.permission } : {}) };
+      const existing = (state.link?.scope ?? {}) as { kind?: string; team?: string };
+      let made = state.link;
+      if (!made || (scope?.scope != null && (existing.kind !== scope.scope || (existing.team ?? null) !== (scope.team ?? null)))) made = await linkCall("POST", id, Object.keys(body).length ? body : undefined);
+      else if (scope?.permission && made.permission !== scope.permission) made = await linkCall("PUT", id, body);
+      if (!made) throw new DaemonError("upstream", "The Library made no link.", 502);
+      return { ...state, link: made };
+    },
+    updateDesignShareLink: async (id, settings) => {
+      const state = await readLink(id);
+      const body = Object.fromEntries(Object.entries(settings).filter(([k]) => ["scope", "team", "permission"].includes(k)));
+      return { ...state, link: await linkCall("PUT", id, body) };
+    },
+    revokeDesignShareLink: async (id) => {
+      await call("DELETE", design(id, "/share-link"));
+      return { available: true, link: null } as DesignShareLink;
+    },
+    liveReview: (id, handlers) => review(id, handlers),
+    openInApp: () => (config.open ?? ((url: string) => window.location.assign(url)))(appLink(doc, config.org)),
+  };
+
+  /* The live review over plain HTTP: the draft's state read when it opens and after each change
+     this page makes (Freeze, Reopen, a sign-off), and the author's Freeze and Reopen (POST /freeze,
+     /reopen). The text itself is typed in the app. */
+  function review(id: string, handlers: LiveReviewHandlers): LiveReview {
+    let closed = false;
+    let rev = 0;
+    let frozen: number | null = null;
+    const state = async () => {
+      const view = await call("GET", design(id));
+      if (closed) return;
+      rev = typeof view.rev === "number" ? view.rev : rev;
+      if (!isObj(view.draft)) {
+        closed = true;
+        handlers.onClose?.(4404);
+        return;
+      }
+      frozen = typeof view.draft.frozen === "number" ? view.draft.frozen : null;
+      const draft = await call("GET", design(id, "/draft"));
+      if (closed) return;
+      const history = Array.isArray(view.revisions) ? view.revisions.filter(isObj) : [];
+      const author = history[0]?.author ?? view.author;
+      const writers = (Array.isArray(draft.writers) ? draft.writers : []).flatMap((w) => isObj(w) && str(w.sub) ? [w.sub === me ? PERSON : w.sub] : []);
+      const signs = (Array.isArray(view.sign_offs) ? view.sign_offs : []).filter((s): s is View => isObj(s) && s.rev === frozen && str(s.sub));
+      handlers.onState({
+        author: author === me ? PERSON : String(author ?? ""),
+        lock: frozen !== null ? "sign_off" : isObj(draft.author_offline) ? "author_offline" : null,
+        version: frozen === null ? null : {
+          id: frozen, writers, snapshot: str(draft.snapshot) ? draft.snapshot : "",
+          signOffs: signs.filter((s) => !s.optional).map((s) => (s.sub === me ? PERSON : s.sub as string)),
+          optionalSignOffs: signs.filter((s) => s.optional).map((s) => (s.sub === me ? PERSON : s.sub as string)),
+        },
+      });
+    };
+    const refresh = () => {
+      state().catch(() => {
+        if (closed) return;
+        closed = true;
+        handlers.onClose?.(1006);
+      });
+    };
+    const act = (action: "freeze" | "reopen") => {
+      call("POST", design(id, `/${action}`), { rev: action === "reopen" && frozen !== null ? frozen : rev })
+        .then(refresh, (e: unknown) => handlers.onRefused?.({ action, reason: e instanceof Error ? e.message : String(e) }));
+    };
+    refresh();
+    return {
+      freeze: () => act("freeze"),
+      reopen: () => act("reopen"),
+      refresh,
+      close: () => { closed = true; },
+    };
+  }
+
+  return client;
+}

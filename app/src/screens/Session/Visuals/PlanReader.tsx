@@ -1402,7 +1402,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     {shareLink && <ShareLinkSection target={shareLink} link={link} />}
   </SharePanel>;
   const presence = docLive && (
-    <DocPresence client={docLive} visual={plan.id} isAuthor={!!author} name={myName} onState={setLiveState} onCapability={setLiveCapability} onText={setLiveTexts} refreshes={refreshes}
+    <DocPresence client={docLive} visual={plan.id} isAuthor={!!author || (teammate?.author === "person" && !!host?.openInApp)} name={myName} onState={setLiveState} onCapability={setLiveCapability} onText={setLiveTexts} refreshes={refreshes}
       mode={mode} stripHost={stripHost} reviewers={reviewerNames} onHistory={designDoc ? () => setHistoryOpen(true) : () => { if (collapsed) collapse(false); setTab("history"); }} />
   );
   // What the Library has yet to confirm about a shared plan, under its status line.
@@ -1629,6 +1629,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
           }</span>}
         </div>
       }>
+          {/* The author on a host without the app: Build is the app's, so its place opens the doc there. */}
+          {teammate.author === "person" && openInApp}
           {requestChanges}
           {(teammate.rights.signOff || teammate.signedOff) && (
             <LoadingButton className={teammate.signedOff ? button : main} busy={sending === "approve"} disabled={teammate.signedOff || !!historical || busy || reviewBlocked} data-testid="plan-sign-off"
@@ -1886,6 +1888,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
               <span className="text-xs text-ink-3">{summary}</span>
             </div>
             <div className="flex items-center gap-2">
+              {/* The author on a host without the app: Build is the app's, so its place opens the doc there. */}
+              {teammate.author === "person" && openInApp}
               {requestChanges}
               {teammate.rights.signOff && !teammate.signedOff && (
                 <LoadingButton className={main} busy={sending === "approve"} disabled={!!historical || busy || reviewBlocked} data-testid="plan-sign-off" data-again="signoff" onClick={() => void signOff()}>Approve</LoadingButton>
