@@ -218,7 +218,8 @@ describe("a design opened in the Library", () => {
     await settle();
     fireEvent.click(screen.getByRole("button", { name: "Freeze for approval" }));
     await settle();
-    expect(screen.getByTestId("doc-version").textContent).toContain("Version 1 is locked");
+    expect(screen.getByTestId("doc-lock-strip").dataset.state).toBe("sign_off");
+    expect(screen.getByTestId("doc-version").dataset.version).toBe("1");
     expect(daemon.liveText("v_plan", "summary")).toBe("Our Workers run here.");
     fireEvent.click(screen.getByTestId("visual-back"));
     await waitFor(() => expect(screen.getByTestId("docs").querySelector('li[data-doc="lib-1"]')).toBeTruthy());

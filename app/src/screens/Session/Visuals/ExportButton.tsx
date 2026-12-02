@@ -39,7 +39,7 @@ export function ExportButton({ client, source, snapshotFailed = false, repo, ope
       </button>
       {!open && said && <p role="status" className="max-w-80 break-words text-xs text-ink-2">{said}</p>}
       {open && (
-        <div className="absolute right-0 top-full z-20 pt-1.5" onKeyDown={esc}>
+        <div data-popover className="absolute right-0 top-full z-20 pt-1.5" onKeyDown={esc}>
           {source ? (
             <ExportMenu key={`${source.kind}:${source.id}:${"rev" in source ? source.rev : ""}`} client={client} source={source} repo={repo} onSaid={setSaid} status={said}
               onComplete={() => { onOpenChange(false); }} />

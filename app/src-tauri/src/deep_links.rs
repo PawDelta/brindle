@@ -78,15 +78,22 @@ impl DeepLinks {
 }
 
 /// Links arrived: kept for the page, which is told and brought to the front.
-fn arrived<R: Runtime>(app: &AppHandle<R>, urls: impl IntoIterator<Item = String>) -> bool {
+fn arrived<R: Runtime>(
+    app: &AppHandle<R>,
+    urls: impl IntoIterator<Item = String>,
+    #[cfg(target_os = "macos")] request_activation: impl FnOnce(bool),
+) -> bool {
     if !app.state::<DeepLinks>().keep(urls) {
         return false;
     }
-    if let Some(window) = app.get_webview_window("main") {
+    let window = app.get_webview_window("main");
+    if let Some(window) = &window {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
     }
+    #[cfg(target_os = "macos")]
+    request_activation(window.is_some());
     // The app's page only: a visual's child webview never hears of a link.
     let _ = app.emit_to("main", EVENT, ());
     true
@@ -118,8 +125,11 @@ pub fn from_args<R: Runtime>(app: &AppHandle<R>, args: impl IntoIterator<Item = 
 
 #[cfg(target_os = "macos")]
 pub mod macos {
+    use std::cell::Cell;
+
     use objc2::rc::Retained;
-    use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
+    use objc2::runtime::{AnyObject, Bool};
+    use objc2::{class, define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
     use objc2_foundation::{
         ns_string, NSAppleEventDescriptor, NSAppleEventManager, NSNotification, NSNotificationCenter, NSObject,
     };
@@ -136,11 +146,29 @@ pub mod macos {
         text?.stringValue().map(|text| text.to_string())
     }
 
+    fn activate_app(_mtm: MainThreadMarker) {
+        // SAFETY: AppKit is called on the main thread with the declared selectors and types.
+        unsafe {
+            let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
+            let supports_activate: Bool = msg_send![&*app, respondsToSelector: sel!(activate)];
+            if supports_activate.as_bool() {
+                let _: () = msg_send![&*app, activate];
+            } else {
+                let _: () = msg_send![&*app, activateIgnoringOtherApps: Bool::YES];
+            }
+        }
+    }
+
+    pub struct ListenerState {
+        app: AppHandle,
+        activation_pending: Cell<bool>,
+    }
+
     define_class!(
         // SAFETY: NSObject has no subclassing requirements and Listener has no Drop implementation.
         #[unsafe(super = NSObject)]
         #[thread_kind = MainThreadOnly]
-        #[ivars = AppHandle]
+        #[ivars = ListenerState]
         pub struct Listener;
 
         impl Listener {
@@ -156,16 +184,34 @@ pub mod macos {
 
             #[unsafe(method(brindleGetUrl:reply:))]
             fn get_url(&self, event: &NSAppleEventDescriptor, _reply: Option<&NSAppleEventDescriptor>) {
-                super::arrived(self.ivars(), url_text(event));
+                let state = self.ivars();
+                super::arrived(&state.app, url_text(event), |has_window| {
+                    // The launch Apple event can arrive before Tauri creates the main window.
+                    state.activation_pending.set(!has_window);
+                    if has_window {
+                        activate_app(self.mtm());
+                    }
+                });
             }
         }
     );
+
+    impl Listener {
+        pub fn activate_if_pending(&self) {
+            if self.ivars().activation_pending.replace(false) {
+                activate_app(self.mtm());
+            }
+        }
+    }
 
     /// Observe AppKit's will-finish notification before running the event loop. At that point
     /// AppKit's default handlers are installed, and the cold-start URL is still waiting.
     pub fn listen(app: &AppHandle) -> Retained<Listener> {
         let mtm = MainThreadMarker::new().expect("macOS launches the app on the main thread");
-        let listener = Listener::alloc(mtm).set_ivars(app.clone());
+        let listener = Listener::alloc(mtm).set_ivars(ListenerState {
+            app: app.clone(),
+            activation_pending: Cell::new(false),
+        });
         // SAFETY: NSObject's initializer and the notification selector have their declared signatures.
         unsafe {
             let listener: Retained<Listener> = msg_send![super(listener), init];
@@ -200,6 +246,20 @@ pub mod macos {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_link_arrival_requests_app_activation_before_the_main_window_exists() {
+        let app = tauri::test::mock_builder()
+            .manage(DeepLinks::default())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let mut activation_window = None;
+        assert!(arrived(app.handle(), ["brindle://org/org_acme".into()], |has_window| {
+            activation_window = Some(has_window);
+        }));
+        assert_eq!(activation_window, Some(false));
+    }
 
     #[test]
     fn only_brindle_links_of_a_plain_size_are_kept_and_taken_once() {

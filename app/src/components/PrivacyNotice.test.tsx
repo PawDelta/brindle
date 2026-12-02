@@ -7,11 +7,13 @@ import { DaemonClient } from "../api/client";
 import { privacyPolicy } from "../content/privacyPolicy";
 import { Privacy } from "../screens/Settings/Privacy";
 import { PrivacyPolicy } from "../screens/Settings/PrivacyPolicy";
+import { FakeDaemon } from "../test/fakeDaemon";
 import { activePingStatus } from "../test/fixtures";
 import { PrivacyNotice } from "./PrivacyNotice";
 import { Sheet } from "./Sheet";
 
 beforeEach(() => {
+  localStorage.clear();
   vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
 });
@@ -56,9 +58,10 @@ function daemon(noticeSeen: boolean, more: Partial<ActivePingStatus> = {}) {
           displayedOnRecord = screen.queryByRole("status") !== null;
           status.notice_seen = true;
         }
-        if (typeof update.active_ping === "boolean") {
-          status.active_ping = update.active_ping;
-          status.enabled = update.active_ping && !status.off_reason;
+        if (typeof update.enabled === "boolean") {
+          status.active_ping = update.enabled;
+          status.enabled = update.enabled && !status.off_reason;
+          if (status.consent_required) status.consent = update.enabled ? "granted" : null;
         }
       }
       return Response.json(status);
@@ -102,6 +105,41 @@ it("shows nothing and records nothing while the ping is off", async () => {
   expect([recorded, noticeSeenAtSend]).toEqual([[], []]);
 });
 
+it("requires explicit consent on a fresh regional install before recording and sending", async () => {
+  const { client, status, recorded, noticeSeenAtSend } = daemon(false, {
+    enabled: false, active_ping: false, consent_required: true, consent: null, usage_stats: false,
+  });
+  render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />);
+  const turnOn = await screen.findByRole("button", { name: "Turn on" });
+  await advanceFrames();
+  expect(status.consent).toBeNull();
+  expect([recorded, noticeSeenAtSend]).toEqual([[], []]);
+
+  await act(async () => { fireEvent.click(turnOn); });
+  expect(status.consent).toBe("granted");
+  await advanceFrames();
+  expect(noticeSeenAtSend).toEqual([true]);
+});
+
+it("remembers a declined opt_in across launches until the daemon policy changes", async () => {
+  const status = { ...activePingStatus, enabled: false, consent_required: true, consent: null };
+  const fake = new FakeDaemon({ activePing: status });
+  const notice = () => <PrivacyNotice client={fake.client()} onOpenPolicy={() => {}} />;
+  const first = render(notice());
+  fireEvent.click(await screen.findByRole("button", { name: "No thanks" }));
+  first.unmount();
+
+  const second = render(notice());
+  await act(async () => {});
+  expect(screen.queryByRole("status")).toBeNull();
+  expect(status.consent).toBeNull();
+  second.unmount();
+
+  status.policy_version = "2027-01-15";
+  render(notice());
+  expect(await screen.findByRole("button", { name: "Turn on" })).toBeTruthy();
+});
+
 it("records the notice and sends only once nothing covers it", async () => {
   const { client, recorded, noticeSeenAtSend } = daemon(false);
   const view = render(<PrivacyNotice client={client} covered onOpenPolicy={() => {}} />);
@@ -116,11 +154,15 @@ it("records the notice and sends only once nothing covers it", async () => {
   expect(recorded).toEqual([activePingStatus.policy_version]);
 });
 
-it("restarts notice exposure after an open sheet closes", async () => {
+it.each(["sheet", "menu", "popover"])("restarts notice exposure after an open %s closes", async (overlay) => {
   const { client, recorded } = daemon(false);
+  const bounds = new DOMRect(0, 0, 100, 100);
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(bounds);
   const layout = (open: boolean) => <>
     <PrivacyNotice client={client} onOpenPolicy={() => {}} />
-    {open && <Sheet fixed label="Details" title="Details" onClose={() => {}}>Details</Sheet>}
+    {open && (overlay === "sheet"
+      ? <Sheet fixed label="Details" title="Details" onClose={() => {}}>Details</Sheet>
+      : <div role={overlay === "menu" ? "menu" : undefined} data-popover={overlay === "popover" ? "" : undefined}>Details</div>)}
   </>;
   const view = render(layout(false));
   await screen.findByRole("status");
@@ -176,15 +218,18 @@ it("requires a continuous exposure while the app window is visible and focused",
   expect(status.notice_seen).toBe(true);
 });
 
-it("turning off the Settings switch disables the ping in the daemon", async () => {
-  const { client, status } = daemon(true);
-  render(<Privacy client={client} />);
+it.each([
+  ["Active-install count", false],
+  ["Share usage counts", true],
+] as const)("turning off %s stops usage reporting outside opt-in regions", async (name, countStillEnabled) => {
+  const status = { ...activePingStatus, notice_seen: true };
+  const fake = new FakeDaemon({ activePing: status });
+  render(<Privacy client={fake.client()} />);
 
-  const toggle = await screen.findByRole("switch", { checked: true });
-  fireEvent.click(toggle);
-
-  await screen.findByRole("switch", { name: "Active-install count", checked: false });
-  expect(status.enabled).toBe(false);
+  fireEvent.click(await screen.findByRole("switch", { name, checked: true }));
+  await screen.findByRole("switch", { name, checked: false });
+  expect(status.enabled).toBe(countStillEnabled);
+  expect(status.usage_stats).toBe(false);
 });
 
 it.each(["environment_opt_out", "repo_airgap"])("turns the count off while %s blocks sending", async (offReason) => {
@@ -209,7 +254,7 @@ it("shows the disclosures for the new policy alongside its notice", async () => 
   const facts = {
     "Active-install count": [/once a day per install/, /mac, linux, windows or other/, /major\.minor\.patch/, /first-use steps once each/, /deletes unsent steps/, /marked as staff/, /12 months/, /separate id/, /legitimate interest/, /DO_NOT_TRACK=1/, /worktrees/],
     "Install records": [/pseudonymous/, /keyed hash/, /ISO week/, /random token \(rev\)/, /two separate days/, /25 months/, /35 days/, /42 to 43 days/, /reapply_forgets\.py/, /individual contributions cannot be removed/],
-    "Usage counts": [/off unless you turn them on/, /brindle usage-stats on/, /sessions started, workers started, reviews run, branches merged, plans proposed and milestone checks run/, /two days of use/, /deduplication marker/, /12 days/, /deletes the local counts/, /150,000 sketch writes/, /Sec-Fetch-Site/, /<5/, /fewest nonzero contributors/, /numerator or denominator/],
+    "Usage counts": [/on by default after the notice/, /brindle usage-stats on/, /sessions started, workers started, reviews run, branches merged, plans proposed and milestone checks run/, /two days of use/, /deduplication marker/, /12 days/, /deletes the local counts/, /150,000 sketch writes/, /Sec-Fetch-Site/, /<5/, /fewest nonzero contributors/, /numerator or denominator/],
     "Server logs": [/IP address, path and status for 90 days/, /omit the query string and user agent/, /mask share-link tokens/, /first-use step, usage and forget/, /legitimate interest/, /duplicate forwarding headers/, /us-east-1/, /controlled the address/, /only counts/, /own networks/, /AWS WAF/, /up to three hours/],
   };
   for (const [heading, expected] of Object.entries(facts)) {

@@ -85,7 +85,7 @@ export function LockStrip({ version, author, writers, isAuthor, connected, refus
   return (
     <section aria-label="Live plan" data-state="sign_off" data-testid="doc-lock-strip" className={`${strip} bg-branch-soft`}>
       <LockIcon className="text-branch" />
-      <b className="font-semibold" data-testid="doc-version" data-version={version.id}>{`Version ${version.id} is locked for approval`}</b>
+      <b className="font-semibold" data-testid="doc-version" data-version={version.id}>{`rev ${version.id} is locked for approval`}</b>
       <span className="text-ink-2">
         {`Frozen by ${author || "the author"} · written by `}
         <ul aria-label="Credited writers" className="m-0 inline list-none p-0">
