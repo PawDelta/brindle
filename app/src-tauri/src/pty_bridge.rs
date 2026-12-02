@@ -11,7 +11,7 @@
 //! examples/pty_ws.rs's. Down: binary, the client's bytes; text
 //! `{"crop": {cols, left, width}}`, `{"exit": code}` or `{"error": message}`.
 //! Up: text `{"type": "input", "data"}`, `{"type": "resize", "cols", "rows"}`
-//! or `{"type": "focus"}`.
+//! `{"type": "focus"}` or `{"type": "look"}`.
 //!
 //! The engine says it serves views with `"pty_view": true` in `/v1/meta`
 //! (`status_of`). What builds, parses and relays is compiled everywhere, so
@@ -67,6 +67,7 @@ enum Up {
     Input { data: String },
     Resize { cols: u16, rows: u16 },
     Focus,
+    Look,
     /// Not a frame: the reader has ended, and everything accepted before it (`Intake`) has been handled.
     #[serde(skip)]
     ReaderEnded,
@@ -301,6 +302,11 @@ impl PtyView {
     pub fn window_taker(&self) -> WindowTaker {
         WindowTaker { intake: self.intake.clone() }
     }
+
+    /// The page's cursor left the columns shown: the daemon looks at the crop once.
+    pub fn look(&self) {
+        self.intake.send(Up::Look);
+    }
 }
 
 impl WindowTaker {
@@ -397,7 +403,7 @@ mod tests {
     fn a_view_relays_the_daemons_frames_both_ways() {
         let (port, got) = fake_daemon(vec![
             (
-                3,
+                4,
                 vec![
                     Message::text(r#"{"crop": {"cols": 31, "left": 0, "width": null}}"#),
                     Message::binary(b"hi".to_vec()),
@@ -419,6 +425,7 @@ mod tests {
         view.write("é\r".as_bytes());
         view.resize(100, 30).unwrap();
         view.window_taker().take().unwrap();
+        view.look();
         let ups: Vec<serde_json::Value> = got.recv().unwrap().iter().map(|f| serde_json::from_str(f).unwrap()).collect();
         assert_eq!(
             ups,
@@ -426,6 +433,7 @@ mod tests {
                 serde_json::json!({ "type": "input", "data": "é\r" }),
                 serde_json::json!({ "type": "resize", "cols": 100, "rows": 30 }),
                 serde_json::json!({ "type": "focus" }),
+                serde_json::json!({ "type": "look" }),
             ]
         );
         // Every event until the socket ends, and nothing after the exit.

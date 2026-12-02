@@ -208,7 +208,7 @@ describe("a design opened in the Library", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: /Workers/ }));
     await screen.findByTestId("plan-reader");
-    expect(screen.getByTestId("visual-back").textContent).toContain("Library");
+    expect(screen.getByTestId("visual-back").textContent).toContain("Back");
     await settle();
     fireEvent.click(screen.getByRole("radio", { name: "Editing" }));
     fireEvent.click(screen.getByRole("button", { name: "Edit Summary" }));

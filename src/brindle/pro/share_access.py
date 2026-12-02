@@ -58,7 +58,7 @@ def _level(grant: Any) -> str:
 
 
 def summary(meta: dict, view: dict, names: dict[str, str] | None = None) -> dict:
-    """``{scopes: [{kind, id}], people: [{sub, name, access, sign_off}]}``:
+    """``{scopes: [{kind, id, access?}], people: [{sub, name, access, sign_off}]}``:
     the teams and org it is shared into, and each person given it or asked to
     sign off. ``sign_off`` is required, optional or null; the owner isn't listed."""
     owner = meta.get("scope") if isinstance(meta.get("scope"), dict) else {}
@@ -75,7 +75,9 @@ def summary(meta: dict, view: dict, names: dict[str, str] | None = None) -> dict
         signer = reviewers.get(sub)
         people.append({"sub": sub, "name": (names or {}).get(sub), "access": _level(grants.get(sub)),
                        "sign_off": None if signer is None else "required" if signer.get("required", True) else "optional"})
-    return {"scopes": [{"kind": s["kind"], "id": s["id"]} for s in scopes if s.get("kind") in SCOPES],
+    return {"scopes": [{"kind": s["kind"], "id": s["id"],
+                        **({"access": s["access"]} if s.get("access") in ACCESS else {})}
+                       for s in scopes if s.get("kind") in SCOPES],
             "people": people}
 
 

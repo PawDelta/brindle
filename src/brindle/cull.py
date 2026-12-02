@@ -24,7 +24,8 @@ It also stops the Ollama server brindle started once no running session uses
 it (see brindle.native.serve.stop_unused), and reaps what outlived its work
 (see brindle.reap): orphan and finished workers' tmux sessions, empty shells,
 supervisors idle for days (paused, resumable), old coordinator rows, and
-workers whose branch already landed.
+workers whose branch already landed. It also closes sidebars left behind
+after their chats stopped.
 
 Interactive agents (supervisor chats) are never closed here; only their
 leftover processes are stopped.
@@ -51,7 +52,7 @@ import time
 from contextlib import ExitStack
 from pathlib import Path
 
-from brindle import agents, config, git, procs, status_cache, tmux
+from brindle import agents, config, git, procs, status_cache, sweep_timing, tmux
 from brindle.config import CONFIG_DIR, WORKTREES_DIR, brindle_home, load_repo_config, worktrees_dir
 from brindle.db import DB, Agent, GoalArchiveError, Workspace
 from brindle.pro import route_health
@@ -125,6 +126,7 @@ def _usage_paused(db: DB, a: Agent) -> bool:
     return ap is not None and ap.state == "usage_paused"
 
 
+@sweep_timing.timed("cull")
 def sweep(db: DB, now: float | None = None) -> list[str]:
     """One pass. Returns what it did, one line each."""
     now = time.time() if now is None else now
@@ -406,6 +408,7 @@ def sweep(db: DB, now: float | None = None) -> list[str]:
     # shells, idle supervisors, old coordinator rows, superseded workers.
     from brindle import reap
 
+    done.extend(reap.reconcile_sidebars(db, now, panes))
     done.extend(reap.run(db, now))
     return done
 
@@ -1770,4 +1773,4 @@ def sweep_quietly(db: DB) -> None:
             pass
     from brindle import disk
 
-    disk.now_and_then(db)   # old backups, aged archive, big logs, merged worktrees: at most hourly
+    sweep_timing.run("disk_retention", disk.now_and_then, db)

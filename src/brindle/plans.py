@@ -433,8 +433,9 @@ def _gate(c, p: dict) -> dict | None:
     read = _review_rows(review)
     people, rules = read or ({}, [])
     refusal = review.get(review_policies.REFUSED)
-    current = (read is not None and not refusal and row["doc_id"] is not None and row["local_rev"] == p["rev"]
-               and review.get("rev") == row["remote_rev"])
+    same_revision = (row["doc_id"] is not None and row["local_rev"] == p["rev"]
+                     and review.get("rev") == row["remote_rev"])
+    current = read is not None and not refusal and same_revision
     signed = _signed(review) if current else {}
     # Pre-sharing notes stay private. Missing or in-flight links still count:
     # an objection awaiting upload must not leave the build gate open.
@@ -497,7 +498,15 @@ def _gate(c, p: dict) -> dict | None:
     wanted = json.loads(row["approve_wanted"] or "{}")
     can_hold = (is_open and current and state == WAITING and bool(unmet) and held is None
                 and all(policy["status"] in _MET for policy in policies))
+    requests = review.get("change_request_threads") if is_open and same_revision and not refusal else None
+    change_threads = [t["id"] for t in c.execute(
+        "SELECT t.id FROM plan_share_threads s JOIN plan_threads t ON t.id=s.local_id"
+        " WHERE s.plan_id=? AND s.remote_id IN (SELECT value FROM json_each(?)) AND t.status='open' ORDER BY t.id",
+        (p["id"], json.dumps(requests)),
+    )] if requests else []
     return {"state": state, "reason": reason, "required": len(required), "signed": met, "waiting_on": unmet,
+            "change_request_threads": change_threads,
+            "has_sign_off": bool(signed),
             "can_hold_approval": can_hold, "approval_held": {"rev": wanted["rev"], "waiting_on": unmet}
             if wanted.get("signoffs") and is_open else None,
             "reviewers": rows, "policies": policies, "unconfirmed": unconfirmed,

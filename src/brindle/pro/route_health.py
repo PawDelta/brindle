@@ -35,7 +35,7 @@ import re
 import threading
 import time
 
-from brindle import events
+from brindle import events, sweep_timing
 from brindle.events import Event
 
 log = logging.getLogger(__name__)
@@ -215,6 +215,7 @@ def _config(repo_root: str):
         return RepoConfig()
 
 
+@sweep_timing.timed("route_health_flush")
 def flush(at_exit: bool = False) -> int:
     """Close the window: one event per key to the repo's events plugins.
     Returns how many events went out. ``at_exit`` also asks the plugins that

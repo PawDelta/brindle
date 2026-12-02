@@ -234,6 +234,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         pty_view::pty_view_write,
         pty_view::pty_view_resize,
         pty_view::pty_view_focus,
+        pty_view::pty_view_look,
         pty_view::pty_view_close,
         updates::app_update_install,
         updates::app_release_build_install,

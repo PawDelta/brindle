@@ -60,11 +60,12 @@ import ssl
 import time
 from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
-from contextvars import copy_context
+from contextlib import contextmanager
+from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from brindle import plan_drafts
+from brindle import plan_drafts, sweep_timing
 from brindle.crdt import CrdtError, SharedDoc, merge_versions, update_version
 from brindle.db import DB
 from brindle.plan_drafts import matched, retype
@@ -74,6 +75,8 @@ log = logging.getLogger(__name__)
 PING_EVERY = 30.0           # the relay's protocol: a daemon pings every 30 s
 SWEEP_EVERY = 15.0          # how often docs with unsent edits are looked for
 BACKOFF = (1.0, 2.0, 5.0, 15.0, 30.0)   # between connection attempts, in turn
+_RECONNECT_TIMING = "live_docs_reconnect"
+_reconnecting = ContextVar("live_docs_reconnecting", default=False)
 MAX_CLAIMS = 8              # analysis_live.MAX_REPLICAS: numbers one connection may claim
 MAX_REGISTER = 2            # analysis_live: "register" lists at most two marks
 SPARE_WINDOWS = 1           # numbers kept free, so a window opened offline can still type
@@ -228,6 +231,7 @@ def unsent(db: DB, doc_id: str) -> bool:
     return not replica.holds(row["relay_version"])
 
 
+@sweep_timing.timed("live_docs_unsent")
 def docs_with_unsent(db: DB) -> list[str]:
     return [r["doc_id"] for r in db.conn.execute("SELECT doc_id FROM live_docs ORDER BY doc_id")
             if unsent(db, r["doc_id"])]
@@ -484,6 +488,7 @@ def _forget_offline(db: DB, n: int) -> None:
         c.execute("DELETE FROM live_doc_offline WHERE n=?", (n,))
 
 
+@sweep_timing.timed("live_docs_file_offline")
 def _file_offline(db: DB, doc_id: str) -> int:
     """File the edits ``live_doc_offline`` keeps for ``doc_id`` onto its plan;
     each is forgotten only once all of it stands there. One that can't be
@@ -507,6 +512,7 @@ def _file_offline(db: DB, doc_id: str) -> int:
     return left
 
 
+@sweep_timing.timed("live_docs_offline")
 def docs_with_offline(db: DB) -> list[str]:
     return [r["doc_id"] for r in db.conn.execute("SELECT DISTINCT doc_id FROM live_doc_offline ORDER BY doc_id")]
 
@@ -551,6 +557,16 @@ def _unb64(value: Any) -> bytes:
     if not isinstance(value, str):
         raise ValueError("expected base64")
     return base64.b64decode(value, validate=True)
+
+
+@contextmanager
+def _reconnect_work():
+    """Label synchronous work across awaits without charging the waits."""
+    token = _reconnecting.set(True)
+    try:
+        yield
+    finally:
+        _reconnecting.reset(token)
 
 
 @dataclass(eq=False)
@@ -656,15 +672,15 @@ class DocLink:
     async def connect(self) -> None:
         """Join the doc's room: claim this account's numbers, register what
         is missing, bring the replica up to the relay's draft, then send the outbox."""
-        async with self.lock:
-            # A join registers one mark: the supervisor's number takes a second, straight after.
-            # Only then is the draft taken, so anything re-typed already has both numbers to go under.
-            later = not self.reader and await self.manager.work(_missing_supervisor, self.doc_id)
-            await self._join(take=not later)
-            if later and self.conn is not None:
-                await self.close()
-                await self._join()
-        await self.flush()
+        with _reconnect_work():
+            async with self.lock:
+                # Register the supervisor's number in a second join, before taking the draft.
+                later = not self.reader and await self.manager.work(_missing_supervisor, self.doc_id)
+                await self._join(take=not later)
+                if later and self.conn is not None:
+                    await self.close()
+                    await self._join()
+            await self.flush()
 
     async def _join(self, take: bool = True) -> None:
         in_use = {w.peer for w in self.windows if w.peer is not None}
@@ -856,7 +872,8 @@ class DocLink:
                 log.info("brindle: the live relay link for %s broke: %s", self.doc_id, e)
             except Exception:  # noqa: BLE001 - a link must not take the daemon down
                 log.warning("brindle: the live relay link for %s failed", self.doc_id, exc_info=True)
-            self._unsent = await self.manager.work(unsent, self.doc_id)
+            with _reconnect_work():
+                self._unsent = await self.manager.work(unsent, self.doc_id)
             if self.wanted() and not self.manager.stopping and not self.rebase:
                 await self.manager.wait(BACKOFF[min(attempt, len(BACKOFF) - 1)])
                 attempt += 1
@@ -910,7 +927,11 @@ class Manager:
                 self._db = self._db_factory()
             return fn(self._db, *args)
 
-        return await asyncio.get_running_loop().run_in_executor(self._pool, copy_context().run, call)
+        loop = asyncio.get_running_loop()
+        context = copy_context()
+        if _reconnecting.get():
+            return await loop.run_in_executor(self._pool, context.run, sweep_timing.run, _RECONNECT_TIMING, call)
+        return await loop.run_in_executor(self._pool, context.run, call)
 
     def link(self, doc_id: str) -> DocLink:
         if doc_id not in self.links:
@@ -1109,6 +1130,7 @@ def _library_freeze(doc_id: str, reopen: bool) -> Any:
     return ask("GET", "/draft").get("frozen")
 
 
+@sweep_timing.timed("live_docs_availability")
 def _signed_in_to_a_team() -> bool:
     from brindle.pro import shared_docs
 
@@ -1155,7 +1177,7 @@ class RelayTransport:
         from brindle.pro import analysis_docs as ad
         from brindle.pro import auth
 
-        base, token = await asyncio.to_thread(self._bearer)
+        base, token = await asyncio.to_thread(sweep_timing.run, _RECONNECT_TIMING, self._bearer)
         url = base + ad._doc_path(doc_id, "/design/live")
         auth.check_url(url)
         airgap.guard(url, "the live relay")
@@ -1163,7 +1185,7 @@ class RelayTransport:
         secure = parts.scheme == "https"
         context = None
         if secure:
-            context = ssl.create_default_context()
+            context = sweep_timing.run(_RECONNECT_TIMING, ssl.create_default_context)
             context.minimum_version = ssl.TLSVersion.TLSv1_2
         port = parts.port or (443 if secure else 80)
         reader, writer = await asyncio.open_connection(parts.hostname, port, ssl=context)
