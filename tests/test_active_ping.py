@@ -134,7 +134,7 @@ def ping(tmp_path, monkeypatch):
     # steps), and none is left from another test.
     monkeypatch.setattr(active_ping, "REPO_CACHE_SECONDS", 0.0, raising=False)
     monkeypatch.setattr(active_ping, "_verdicts", {}, raising=False)
-    monkeypatch.setattr(active_ping._held, "seen", {}, raising=False)
+    monkeypatch.setattr(active_ping._held, "pass_", None, raising=False)
     # Work a request leaves to a thread of its own (a session's first_session step) runs in drain.
     monkeypatch.setattr(active_ping, "_detach", lambda target, *args: jobs.append(lambda: target(*args)),
                         raising=False)
@@ -2348,6 +2348,51 @@ def test_an_older_read_finishing_late_never_hides_the_air_gap_a_send_saw(ping, t
         older_go.set()
         older.join(WAIT)
     assert connected.is_set() and ping.requests[sent:] == []
+
+
+@pytest.mark.variant("a locked check took a repo verdict from an earlier pass the last one never reached")
+def test_a_repo_unregistered_after_the_last_read_never_lifts_the_air_gap_it_found(ping, tmp_path, monkeypatch):
+    """The app's ping reads the known repos A and B at its claim (neither
+    air-gapped). While it connects both are air-gapped; its last read stops
+    at A. Before its locks, A leaves the registry: B, which that last read
+    never reached, fails closed (an earlier read's allow doesn't count), and
+    A's air gap, found by that read, holds. The ping stays home."""
+    from brindle.db import DB
+
+    roots = [tmp_path / "a", tmp_path / "b"]
+    db = DB()
+    db.conn.execute("PRAGMA foreign_keys = OFF")
+    for n, root in enumerate(roots):
+        (root / ".git").mkdir(parents=True)
+        db.conn.execute(KNOWN_BY["workspaces"].replace("'w1'", f"'w{n}'"), (str(root),))
+    db.conn.commit()
+    route = "/v1/active-ping"
+    ping.app.post(route, json=seen())
+    ping.command()
+    ping.drain()
+    sent = len(ping.requests)
+    real_locked = active_ping._locked
+    connected = []
+
+    def connect():
+        for root in roots:
+            _repo_config(root, "config.json", {"airgap": True})
+        connected.append(True)
+
+    @contextmanager
+    def locked(path, **kwargs):
+        if connected and path == active_ping._dispatch_path():
+            db.conn.execute("DELETE FROM workspaces WHERE repo_root = ?", (str(roots[0]),))
+            db.conn.commit()
+        with real_locked(path, **kwargs):
+            yield
+
+    ping.hooks["connect"] = connect
+    monkeypatch.setattr(active_ping, "_locked", locked)
+    ping.app.post(route + "/send")
+    ping.drain()
+    db.conn.close()
+    assert connected and ping.requests[sent:] == []
 
 
 @pytest.mark.parametrize("request_kind", [

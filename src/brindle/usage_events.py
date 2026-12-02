@@ -137,7 +137,9 @@ def _root_airgapped(root: str) -> bool:
 def snapshot_roots() -> None:
     """Read, holding no lock, the air gap of every repo root the spool makes
     known (spool_roots), for a purge made under the state's lock to keep
-    (purge_disabled_locked, _retain_airgapped_locked)."""
+    (purge_disabled_locked, _retain_airgapped_locked). A pass of its own
+    (active_ping._new_pass), unless a lock is held already."""
+    active_ping._new_pass()
     try:
         roots = spool_roots()
     except Exception:  # noqa: BLE001 - unreadable: each fails closed under the lock

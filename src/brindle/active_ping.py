@@ -499,13 +499,28 @@ def _repo_verdict(kind: str, path: str | Path, read, *, closed: bool) -> bool:
     return verdict
 
 
+def _pass() -> dict:
+    """This thread's current pass of repo reads (_new_pass): ``seen``, its
+    own verdicts (_repo_verdict), each with when its read started, and
+    ``veto``, whether it found the known repos air-gapped or couldn't list
+    them (_known_repos_airgapped). What its checks under a lock go by."""
+    current = getattr(_held, "pass_", None)
+    if current is None:
+        current = _held.pass_ = {"seen": {}, "veto": False}
+    return current
+
+
+def _new_pass() -> None:
+    """Start a new pass of repo reads on this thread, holding no lock: the
+    checks it then makes under a lock go by this pass alone, never by a
+    verdict an earlier one read (a repo this pass didn't reach fails closed),
+    and keep the veto this pass found."""
+    if not _guarded():
+        _held.pass_ = {"seen": {}, "veto": False}
+
+
 def _seen() -> dict[tuple[str, str], tuple[bool, float]]:
-    """This thread's own repo verdicts (_repo_verdict), each with when its
-    read started: what its checks under a lock go by."""
-    seen = getattr(_held, "seen", None)
-    if seen is None:
-        seen = _held.seen = {}
-    return seen
+    return _pass()["seen"]
 
 
 def forget_repo_verdicts() -> None:
@@ -530,6 +545,7 @@ def _snapshot_repos(app: bool, *, fresh: bool = False) -> None:
     gone unreachable) while it connected."""
     if _guarded():
         return
+    _new_pass()
     _held.fresh = fresh
     try:
         if app:
@@ -611,15 +627,24 @@ def _known_repos_airgapped() -> bool:
     repo whose config can't be read or doesn't answer within REPO_READ_LIMIT
     (a network mount: its air gap is unknown, so it fails closed). A root
     that no longer exists isn't. Read under the state's or the dispatch lock,
-    each repo's verdict is the one read before it was taken (_repo_verdict)."""
+    each repo's verdict is the one this thread's pass read before it was
+    taken (_repo_verdict, _new_pass), and an air gap (or an unreadable list)
+    that pass found holds whatever the list says now."""
     from brindle import usage_events
 
+    guarded = _guarded()
+    if guarded and _pass()["veto"]:
+        return True
     try:
         # The repos whose usage counts wait in the spool count as known too.
         roots = _known_repo_roots() | usage_events.spool_roots()
     except Exception:  # noqa: BLE001 - can't tell which repos to honour: don't send
-        return True
-    return any(_root_verdict(root) for root in sorted(roots))
+        vetoed = True
+    else:
+        vetoed = any(_root_verdict(root) for root in sorted(roots))
+    if vetoed and not guarded:
+        _pass()["veto"] = True
+    return vetoed
 
 
 def _environment_says_off() -> bool:
@@ -1898,6 +1923,7 @@ def session_started(repo_root: str | Path) -> None:
 
 def _record_step(step: str, allowed) -> bool:
     note_environment_opt_out()
+    _new_pass()
     if not allowed():   # the repo verdicts are read here, before the lock
         return False
     path = _state_path()
