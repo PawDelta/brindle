@@ -286,7 +286,7 @@ def test_the_open_sessions_chat_is_read_while_a_snapshot_renders(db, tmp_path, m
     try:
         assert rendering.wait(5)
         route = next(r for r in routes_read.ROUTES if r.path == "/v1/sessions/{root:path}/view")
-        got = json.loads(route.endpoint(request(root="ag-chat")).body)
+        got = json.loads(route.endpoint.__wrapped__(request(root="ag-chat")).body)   # its thread's work
         rendered_meanwhile = slow.is_alive()
     finally:
         held.set()

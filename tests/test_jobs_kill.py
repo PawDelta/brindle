@@ -412,7 +412,7 @@ def test_daemon_startup_reconciles_jobs(db, running_job, monkeypatch, idle_exit)
 
     for name in ("_app_parent", "_raise_file_limit", "_reset_window_sizes", "_upgrade_sweep",
                  "_keep_codex_hook", "_retheme_sessions", "expect_on_start", "cleanup",
-                 "start_live_docs", "done_pausing"):
+                 "start_live_docs", "done_pausing", "tune_gc"):
         monkeypatch.setattr(lifecycle, name, noop)
     for name in ("_watch", "stop_live_docs"):
         monkeypatch.setattr(lifecycle, name, no_async)

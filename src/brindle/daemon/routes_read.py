@@ -1637,13 +1637,34 @@ def get_usage(db: DB, request: Request) -> Any:
             "codex_usage_scope": codex_scope.identity if codex_scope else None}
 
 
+class LocalReadLane:
+    """The threads the app's local renders run on (the sidebar, session and
+    inbox reads it fires together), at most ``capacity`` at once; the rest
+    wait their turn. They are Python and SQLite work on one GIL (SQLite hands
+    it back on every row): a live sample during an app read burst had 15
+    handler threads each mostly waiting for it, every reply late together.
+    Reads that wait on the network stay on Starlette's own pool, so a slow
+    server never holds these up."""
+
+    def __init__(self, capacity: int = 6):
+        self.workers = anyio.CapacityLimiter(capacity)
+
+
+def _local_read(handler: Callable[[Request], JSONResponse]) -> Callable[[Request], Awaitable[JSONResponse]]:
+    @wraps(handler)
+    async def endpoint(request: Request) -> JSONResponse:
+        lane: LocalReadLane = request.app.state.local_read_lane
+        return await anyio.to_thread.run_sync(handler, request, limiter=lane.workers)
+    return endpoint
+
+
 ROUTES = [
-    Route("/v1/repos", repos),
-    Route("/v1/sessions", list_sessions),
-    Route("/v1/snapshot", snapshot),
-    Route("/v1/goal", goal),
-    Route("/v1/inbox", inbox_),
-    Route("/v1/agents/{id}", agent),
+    Route("/v1/repos", _local_read(repos)),
+    Route("/v1/sessions", _local_read(list_sessions)),
+    Route("/v1/snapshot", _local_read(snapshot)),
+    Route("/v1/goal", _local_read(goal)),
+    Route("/v1/inbox", _local_read(inbox_)),
+    Route("/v1/agents/{id}", _local_read(agent)),
     Route("/v1/agents/{id}/transcript", agent_transcript),
     Route("/v1/workspaces/{id:path}/diff", diff),
     # PUT on the same path is the edit (routes_actions); agent callers are refused by the guard.
@@ -1654,8 +1675,8 @@ ROUTES = [
     # PUT and DELETE on the same path edit (routes_actions).
     Route("/v1/sessions/{root:path}/file", session_file),
     Route("/v1/sessions/{root:path}/tree", session_tree),
-    Route("/v1/sessions/{root:path}/view", session_view),
-    Route("/v1/decisions", decisions),
+    Route("/v1/sessions/{root:path}/view", _local_read(session_view)),
+    Route("/v1/decisions", _local_read(decisions)),
     Route("/v1/kb/sources", kb_sources),
     Route("/v1/kb/search", kb_search),
     Route("/v1/kb/docs/{id}", kb_doc),

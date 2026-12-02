@@ -135,7 +135,7 @@ def test_daemon_start_rethemes_running_brindle_sessions_only(tmp_path, monkeypat
     # serve() with everything but the startup sweeps stubbed out
     monkeypatch.setattr(lifecycle, "_retheme_sessions", sweep, raising=False)
     for fn in ("_raise_file_limit", "_reset_window_sizes", "_upgrade_sweep", "_keep_codex_hook",
-               "done_pausing", "cleanup"):
+               "done_pausing", "cleanup", "tune_gc"):
         monkeypatch.setattr(lifecycle, fn, lambda *a, **k: None)
     monkeypatch.setattr(lifecycle, "_app_parent", lambda: None)
     monkeypatch.setattr(lifecycle, "prepare", lambda *a, **k: ([], {"port": 0}))
