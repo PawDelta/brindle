@@ -221,36 +221,48 @@ def _staff_failure_path() -> Path:
     return config.brindle_home() / "staff-check.json"
 
 
-def staff_backing_off() -> bool:
+def staff_backing_off(account: str | None = None) -> bool:
     """Whether a failed ``/me`` ask, in this process or another, was less
     than :data:`STAFF_BACKOFF_S` ago: until then :func:`staff` answers None
-    without asking."""
+    without asking. ``account`` (an :func:`_identity`): only a failure of
+    that account counts. Without one (the CLI, which doesn't read the
+    credentials on its way), any recorded failure does: a sign-in, sign-out
+    or account switch clears the record (:func:`forget_staff_failure`)."""
     try:
-        failed = float(config._read_json(_staff_failure_path()).get("failed_at") or 0)
+        record = config._read_json(_staff_failure_path())
+        failed = float(record.get("failed_at") or 0)
     except (OSError, ValueError, TypeError):
+        return False
+    if account is not None and record.get("account") != account:
         return False
     return 0 <= time.time() - failed < STAFF_BACKOFF_S
 
 
-def _note_staff_failure(at: float | None) -> None:
-    """Record a failed ask at ``at``, or clear the record (None) after one that answered."""
+def _note_staff_failure(at: float, account: str) -> None:
     path = _staff_failure_path()
     try:
-        if at is not None:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            config._replace_json(path, {"failed_at": at})
-        else:
-            path.unlink(missing_ok=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        config._replace_json(path, {"failed_at": at, "account": account})
+    except OSError:
+        pass
+
+
+def forget_staff_failure() -> None:
+    """Clear a failed ask's record: the next ask goes ahead. After an answer,
+    and whenever the login's credentials are saved or deleted."""
+    try:
+        _staff_failure_path().unlink(missing_ok=True)
     except OSError:
         pass
 
 
 def staff(refresh: bool = False) -> bool | None:
     """Whether the signed-in account is brindle staff: True, False (the server
-    said no, or no account), or None when it can't be asked (offline). Asked
-    with one snapshot of the credentials (never reloaded), and kept for
-    :data:`STAFF_TTL_S` under that snapshot's account. After an ask that
-    failed, no ask (but a ``refresh``) for :data:`STAFF_BACKOFF_S`."""
+    said no, the session was revoked, or no account), or None when it can't
+    be asked (offline, a server error, a refresh that failed). Asked with one
+    snapshot of the credentials (never reloaded), and kept for
+    :data:`STAFF_TTL_S` under that snapshot's account. After an ask for this
+    account that failed, no ask (but a ``refresh``) for :data:`STAFF_BACKOFF_S`."""
     from brindle.pro import auth
 
     now = time.time()
@@ -258,22 +270,32 @@ def staff(refresh: bool = False) -> bool | None:
         client, snap, store = _snapshot()
     except Exception:  # noqa: BLE001 - no credential store: not staff
         return False
-    got = _staff.get(_identity(client, snap))
+    account = _identity(client, snap)
+    got = _staff.get(account)
     if not refresh and got and now - got[1] < STAFF_TTL_S:
         return got[0]
-    if not refresh and staff_backing_off():
+    # Signed out there is nothing to ask, whatever an earlier account's ask did.
+    if not refresh and snap.get("refresh_token") and staff_backing_off(account):
         return None
     try:
         snap = _fresh(client, store, snap)
         value = False if snap is None else _ask_staff(client, snap)
-    except auth.TransportError:
-        _note_staff_failure(now)
-        return None
     except _Changed:
         return None
-    except Exception:  # noqa: BLE001 - the session was revoked: not staff
-        snap, value = None, False
-    _note_staff_failure(now if value is None else None)
+    except auth.AuthError as e:
+        if e.code == "record_changed":      # another account signed in meanwhile: its turn next
+            return None
+        if not e.revoked:       # offline, or the backend failed (a refresh's 503 included)
+            _note_staff_failure(now, account)
+            return None
+        snap, value = None, False       # the session was revoked: not staff
+    except Exception:  # noqa: BLE001 - unknown: neither staff nor not, and not asked again soon
+        _note_staff_failure(now, account)
+        return None
+    if value is None:
+        _note_staff_failure(now, account)
+    else:
+        forget_staff_failure()
     _staff.clear()      # only the current account's answer is kept
     _staff[_identity(client, snap or {})] = (value, now)
     return value

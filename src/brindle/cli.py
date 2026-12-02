@@ -984,9 +984,14 @@ def _active_ping_command() -> None:
 # reasons (every hidden `_` command), and `privacy`, which sets or shows the
 # ping: none of them is a person using brindle, so none shows the notice or sends.
 _NO_ACTIVE_PING = frozenset({"mcp", "daemon", "privacy", "ci", "cloud-credential"})
+# Nor is any command an agent runs in its pane (agents.agent_env), or the
+# sidebar brindle starts beside a session (`watch --sidebar`, restarts too).
+_NO_ACTIVE_PING_ENV = ("BRINDLE_AGENT_ID", "BRINDLE_SIDEBAR_ROOT")
 
 
 def _person_command(name: str | None) -> bool:
+    if any(os.environ.get(v) for v in _NO_ACTIVE_PING_ENV):
+        return False
     return not (name and (name.startswith("_") or name in _NO_ACTIVE_PING))
 
 

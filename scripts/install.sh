@@ -71,7 +71,7 @@ if ! have claude; then
 fi
 
 say ""
-brindle doctor || true
+BRINDLE_NO_ACTIVE_PING=1 brindle doctor || true
 say ""
 step "brindle $(BRINDLE_NO_ACTIVE_PING=1 brindle --version 2>/dev/null | cut -d' ' -f2) is installed. Next:"
 say "    cd your/repo"

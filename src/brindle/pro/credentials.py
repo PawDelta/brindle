@@ -22,14 +22,42 @@ SERVICE = "brindle-pro"
 LABEL = "brindle Pro"
 
 
-class KeychainStore(keystore.KeychainStore):
-    def __init__(self, service: str = SERVICE, account: str = ACCOUNT) -> None:
-        super().__init__(service, account, LABEL)
+class _LoginStore:
+    """A save or delete of the login's credentials is a new sign-in state
+    (signed in, out, or as another account): a staff check that failed for
+    the old one no longer holds the next one off (debuglog.staff_backing_off)."""
+
+    _login = False
+
+    def save(self, creds: dict) -> None:
+        try:
+            super().save(creds)
+        finally:
+            self._signed_in_state_changed()
+
+    def delete(self) -> None:
+        try:
+            super().delete()
+        finally:
+            self._signed_in_state_changed()
+
+    def _signed_in_state_changed(self) -> None:
+        if self._login:
+            from brindle import debuglog
+
+            debuglog.forget_staff_failure()
 
 
-class SecretServiceStore(keystore.SecretServiceStore):
+class KeychainStore(_LoginStore, keystore.KeychainStore):
     def __init__(self, service: str = SERVICE, account: str = ACCOUNT) -> None:
         super().__init__(service, account, LABEL)
+        self._login = account == ACCOUNT
+
+
+class SecretServiceStore(_LoginStore, keystore.SecretServiceStore):
+    def __init__(self, service: str = SERVICE, account: str = ACCOUNT) -> None:
+        super().__init__(service, account, LABEL)
+        self._login = account == ACCOUNT
 
 
 def file_store_dir() -> Path:
@@ -39,10 +67,11 @@ def file_store_dir() -> Path:
     return brindle_home() / "pro"
 
 
-class FileStore(keystore.FileStore):
+class FileStore(_LoginStore, keystore.FileStore):
     def __init__(self, directory: Path | None = None, account: str = ACCOUNT) -> None:
         super().__init__(directory if directory is not None else file_store_dir(),
                          "credentials" if account == ACCOUNT else account)
+        self._login = account == ACCOUNT
 
 
 LEARNING_SECRET = "learning-secret"

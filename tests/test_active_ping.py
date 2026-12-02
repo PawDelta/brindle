@@ -14,7 +14,7 @@ import pytest
 from starlette.testclient import TestClient
 from typer.testing import CliRunner
 
-from brindle import active_ping, cli, config, debuglog, login_shell_env
+from brindle import active_ping, cli, config, debuglog, login_shell_env, sidebar_follow
 from brindle.daemon.app import build_app
 from brindle.pro import auth
 
@@ -29,6 +29,7 @@ def ping(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("BRINDLE_NO_ACTIVE_PING")
     monkeypatch.delenv("DO_NOT_TRACK", raising=False)
+    monkeypatch.delenv("BRINDLE_SIDEBAR_ROOT", raising=False)
     # A person at a terminal runs the commands (CliRunner's stderr is no terminal).
     monkeypatch.setattr(cli, "_stderr_is_terminal", lambda: True, raising=False)
     monkeypatch.setenv("BRINDLE_PRO_BASE_URL", "https://pro.example/api/brindle/v1")
@@ -133,20 +134,31 @@ def test_tool_and_internal_commands_never_show_the_notice_or_send(ping, monkeypa
     monkeypatch.setattr(lifecycle, "serve", lambda **kwargs: None)
     monkeypatch.setattr(lifecycle, "leave", lambda code: None)
 
-    tools = [("mcp",), ("mcp", "--check"), ("daemon",),
-             *(("daemon", sub, "--help") for sub in ("status", "stop", "schema")),
-             *((name, "--help") for name in ("_hook", "_statusline", "_after-launch", "_headless")),
-             ("privacy", "status"), ("privacy", "on")]
-    for args in tools:
-        assert active_ping.NOTICE not in ping.command(*args).stderr, args
+    tools = [*((args, {}) for args in (
+        ("mcp",), ("mcp", "--check"), ("daemon",),
+        *(("daemon", sub, "--help") for sub in ("status", "stop", "schema")),
+        *((name, "--help") for name in ("_hook", "_statusline", "_after-launch", "_headless")),
+        ("privacy", "status"), ("privacy", "on"))),
+        # Public commands where brindle runs them: an agent's pane, the session sidebar.
+        (("--version",), {"BRINDLE_AGENT_ID": "a-1"}),
+        (("watch", "--help"), {sidebar_follow.SIDEBAR_ROOT_ENV: "a-root"})]
+
+    def run(args, env):
+        with monkeypatch.context() as context:
+            for name, value in env.items():
+                context.setenv(name, value)
+            return ping.command(*args)
+
+    for args, env in tools:
+        assert active_ping.NOTICE not in run(args, env).stderr, args
         assert ping.app.get("/v1/active-ping").json()["notice_seen"] is False, args
 
     assert ping.command().stderr.strip() == active_ping.NOTICE
     ping.drain()
     assert len(ping.requests) == 1
     ping.clock.day += timedelta(days=1)       # a send is due again
-    for args in tools:
-        ping.command(*args)
+    for args, env in tools:
+        run(args, env)
     ping.drain()
     assert len(ping.requests) == 1
 
@@ -190,6 +202,8 @@ def test_only_a_terminal_can_take_the_notice(ping, monkeypatch, stream):
             err.close()
     saved, sys.stderr = sys.stderr, err
     try:
+        # Rejected by the check itself, not by an error the trigger swallows.
+        assert STDERR_IS_TERMINAL() is False
         cli._active_ping_command()
     finally:
         sys.stderr = saved
@@ -435,6 +449,63 @@ def test_an_offline_staff_check_holds_off_helpers_for_an_hour(ping, monkeypatch)
     now.t += 1      # an hour on
     ping.command()
     assert (len(launched), len(asked), len(ping.requests)) == (2, 2, 1)
+
+
+@pytest.fixture
+def signed_in(ping, monkeypatch):
+    """A real login store (the file backend) and a backend that fails for
+    account A, under a fake clock."""
+    from brindle.pro import credentials
+
+    now = SimpleNamespace(t=1_000_000.0)
+    monkeypatch.setattr(debuglog, "time", SimpleNamespace(time=lambda: now.t))
+    monkeypatch.setattr(debuglog, "_staff", {})
+    store = credentials.FileStore()
+    asked = []
+
+    def request(method, url, form, headers):
+        asked.append(url)
+        if url.endswith("/token/refresh"):
+            return 503, {"error": "temporarily_unavailable"}
+        if headers.get("Authorization") == "Bearer a":
+            raise auth.TransportError("offline")
+        return 200, {"staff": False}
+
+    monkeypatch.setattr(debuglog, "_account", lambda: (store, SimpleNamespace(request=request)))
+    ping.app.post("/v1/active-ping", json={"notice_seen": True})
+
+    def account(name, expires_in=3600.0):
+        return {"refresh_token": f"r-{name}", "access_token": name, "access_expires_at": now.t + expires_in}
+
+    return SimpleNamespace(store=store, asked=asked, account=account)
+
+
+@pytest.mark.parametrize("change", [
+    "signed out", pytest.param("another account", marks=pytest.mark.variant("a switch, not a sign-out"))])
+def test_a_failed_staff_check_holds_off_only_its_own_account(ping, signed_in, change):
+    signed_in.store.save(signed_in.account("a"))
+    ping.command()
+    ping.drain()
+    assert (len(signed_in.asked), ping.requests) == (1, [])
+    if change == "signed out":
+        signed_in.store.delete()
+    else:
+        signed_in.store.save(signed_in.account("b"))
+    ping.command()      # within the hour of A's failure
+    ping.drain()
+    assert len(ping.requests) == 1
+
+
+def test_a_refresh_outage_is_not_a_non_staff_answer(ping, signed_in):
+    """An expired access token and a 503 from /token/refresh: the install may
+    be staff, so the day stays unclaimed and nothing is sent until it can tell."""
+    signed_in.store.save(signed_in.account("staff", expires_in=-1))
+    ping.command()
+    ping.drain()
+    assert [url.rsplit("/", 1)[1] for url in signed_in.asked] == ["refresh"]
+    assert ping.requests == []
+    assert "last_sent" not in config._read_json(active_ping._state_path())
+    assert debuglog.staff_backing_off()
 
 
 @pytest.mark.variant("an unknown staff status must not claim the day or send as a non-staff install")
