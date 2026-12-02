@@ -32,7 +32,7 @@ import type { DaemonClient } from "../api/client";
 import { DaemonContext } from "../api/context";
 import { openExternal, type OpenUrl } from "../api/open";
 import type { AgentDTO, GoalDTO, SessionDTO } from "../api/schema";
-import { inLibrary, inProfileRail, railPage, readLastSession, routeSession, settingsTab, type Route, type SessionRef } from "../routes";
+import { HOME, inProfileRail, railPage, readLastSession, routeSession, settingsTab, type Route, type SessionRef } from "../routes";
 import { GearIcon, InboxIcon, LibraryIcon } from "./icons";
 import { LibraryRail, type LibraryCounts } from "./LibraryRail";
 import { useLibraryFolders } from "./useLibraryFolders";
@@ -750,13 +750,19 @@ const sheetOnly = (a: Extract<Route, { screen: "session" }>, b: Extract<Route, {
 export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings, onToggleLibrary, libraryCounts }: SidebarProps) {
   const tab = settingsTab(route);
   const railOpen = inProfileRail(route);
-  const libraryOpen = inLibrary(route);
-  const back = useCallback(() => (onBackFromSettings ? onBackFromSettings() : navigate({ screen: "new" })), [onBackFromSettings, navigate]);
+  const linkBack = route.screen === "doc-link" || (route.screen === "plan-link" && route.link) ? route.from ?? HOME : null;
+  const libraryRoute = route.screen === "knowledge" ? route : linkBack ? { screen: "knowledge" } as const : null;
+  const libraryOpen = libraryRoute !== null;
+  const back = useCallback(() => {
+    if (linkBack) navigate(linkBack);
+    else if (onBackFromSettings) onBackFromSettings();
+    else navigate(HOME);
+  }, [linkBack, onBackFromSettings, navigate]);
   const toggleLibrary = useCallback(() => {
-    if (onToggleLibrary) onToggleLibrary();
+    if (onToggleLibrary && !linkBack) onToggleLibrary();
     else if (libraryOpen) back();
     else navigate({ screen: "knowledge" });
-  }, [onToggleLibrary, libraryOpen, back, navigate]);
+  }, [linkBack, onToggleLibrary, libraryOpen, back, navigate]);
   // The Library's folders (see useLibraryFolders); a daemon that can't say shows none.
   const folderClient = useContext(DaemonContext);
   const { folders, create: createFolder, move: moveDoc } = useLibraryFolders(folderClient, libraryOpen);
@@ -944,7 +950,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
         </button>
       </div>
       {railOpen && <SettingsRail tab={tab} page={railPage(route)} onBack={back} onTab={(tab) => navigate({ screen: "settings", tab, repo: "repo" in route ? route.repo : undefined })} onPage={(page) => navigate({ screen: page })} />}
-      {route.screen === "knowledge" && <LibraryRail route={route} counts={{ ...libraryCounts, all: libraryDocs.docs.length, stages: docStageCounts }} folders={folders} docs={libraryDocs.docs} records={libraryDocs.records} repos={repos} onCreateFolder={folderClient ? createFolder : undefined} onMoveDoc={folderClient ? moveDoc : undefined} navigate={navigate} onBack={back} />}
+      {libraryRoute && <LibraryRail route={libraryRoute} counts={{ ...libraryCounts, all: libraryDocs.docs.length, stages: docStageCounts }} folders={folders} docs={libraryDocs.docs} records={libraryDocs.records} repos={repos} onCreateFolder={folderClient ? createFolder : undefined} onMoveDoc={folderClient ? moveDoc : undefined} navigate={navigate} onBack={back} />}
       <div hidden={railOpen || libraryOpen} className={railOpen || libraryOpen ? "hidden" : "contents"}>
       <InboxEntry route={route} navigate={navigate} />
       <div className="mx-2 h-px shrink-0 bg-line" role="separator" data-testid="inbox-divider" />
