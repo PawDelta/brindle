@@ -197,9 +197,11 @@ test("a kept Library visual opens large, and zooms by the host's wheel and pinch
   // Measured in the engine: the reader runs down the content area (the old one was a fixed 70vh) and
   // its frame takes what the toolbar and border leave.
   const box = (await reader.boundingBox())!;
-  // Edge to edge: from the sidebar's right edge to the viewport's right and bottom, no gutter.
-  const side = (await page.getByRole("complementary", { name: "Sidebar" }).boundingBox())!;
-  expect(Math.abs(box.x - (side.x + side.width))).toBeLessThanOrEqual(1);
+  // Edge to edge: the reader takes the whole window (the sidebar and its folder list step aside),
+  // from the viewport's left, below the logo row that shows over it, to the right and bottom, no gutter.
+  await expect(page.getByRole("complementary", { name: "Sidebar" })).toBeHidden();
+  expect(Math.abs(box.x)).toBeLessThanOrEqual(1);
+  expect(box.y).toBeGreaterThan(0);
   expect(Math.abs(box.x + box.width - viewport.width)).toBeLessThanOrEqual(1);
   expect(Math.abs(box.y + box.height - viewport.height)).toBeLessThanOrEqual(1);
   expect((await frame.boundingBox())!.height).toBeGreaterThan(viewport.height * 0.6);
