@@ -255,8 +255,11 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
     // A second change to the same person or scope while one is out would race it: it waits its turn.
     const target = current.target;
     if (!target || flight.current.has(work.key)) return;
+    // Nothing asked for is dropped without a word: when it can't go now (another change to the plan,
+    // a pick or a reply, is still out) or its answer can't be shown, its row keeps it with Try again.
+    const unsent = () => { if (mounted.current) setBusy((old) => ({ ...old, [work.key]: { state: "failed", refused: work } })); };
     if (out.current === 0) {
-      if (!current.writes.begin()) return;
+      if (!current.writes.begin()) { unsent(); setMenu(null); return; }
       current.onBusy(true);
     }
     out.current++;
@@ -265,7 +268,7 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
     setMenu(null);
     queue.current = queue.current.then(async () => {
       try {
-        if (current.isCurrent?.() === false) return;
+        if (current.isCurrent?.() === false) { unsent(); return; }
         answered.current = await work.run(target);
         if (mounted.current) setBusy((old) => { const next = { ...old }; delete next[work.key]; return next; });
         if (work.key === "all" && current.isCurrent?.() !== false) current.onStopAll?.();
@@ -362,8 +365,10 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
     // A refused removal is tried again as a removal, never as an add: they may only lose access here.
     // One not confirmed (its answer may never have reached the app, or its receipt couldn't be sent)
     // is never sent by itself: Send confirms it, Discard lets it go.
+    // One still being shared can be taken back meanwhile: the removal goes after it (share_invites.withdraw).
     const sentStatus = () => p.sent === "sharing" || p.sent === "removing"
-      ? <span className="st" title={p.why ?? undefined}><i className="spin" />{p.sent === "sharing" ? "Sharing…" : "Removing…"}</span>
+      ? <><span className="st" title={p.why ?? undefined}><i className="spin" />{p.sent === "sharing" ? "Sharing…" : "Removing…"}</span>
+        {p.sent === "sharing" && <button className="sp-btn q end" data-testid={`share-cancel-${key}`} onClick={() => run(personWork(p.sub, "Couldn't stop sharing", (t) => t.revoke(p.sub)))}>Cancel</button>}</>
       : p.sent === "unconfirmed" ? <><span className="st">{p.op === "remove" ? "Not stopped yet" : "Not sent yet"}</span>
         {target?.ack && p.receipt && <button className="sp-btn q" data-testid={`share-send-${key}`} onClick={() => confirm(p.receipt!)}>Send</button>}
         {target?.dismiss && p.rev !== undefined && <button className="sp-btn q end" onClick={() => run(personWork(p.sub, "Couldn't discard", (t) => t.dismiss!(p.sub, p.rev!)))}>Discard</button>}</>
@@ -383,13 +388,15 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
             : note && <span className={`note ${note.tone}`}>{note.tone === "ok" && <ShareCheck />}{note.text}</span>}</span>
         {status(key, "Couldn't save", pending && !p.sent ? () => drop(p.sub) : undefined) ?? sentStatus() ?? (signOff?.sub === p.sub && r?.status !== "signed_off"
           ? <button className="sp-btn q end" disabled={signOff.disabled} onClick={signOff.run}>Approve</button> : null)}
-        {pending ? !busy[key] && level && <span className="st">{CAN[level]}</span> : target && level ? <button className="sel" aria-haspopup="menu" aria-expanded={menu === key} aria-label={`What ${p.name} can do`} disabled={busy[key]?.state === "saving"} onClick={() => setMenu(menu === key ? null : key)}>{CAN[level]}<ShareChevron /></button>
+        {pending ? !busy[key] && level && <span className="st">{CAN[level]}</span> : target && (level || r) ? <button className="sel" aria-haspopup="menu" aria-expanded={menu === key} aria-label={`What ${p.name} can do`} disabled={busy[key]?.state === "saving"} onClick={() => setMenu(menu === key ? null : key)}>{level ? CAN[level] : "Reviewer"}<ShareChevron /></button>
           : level && <span className="st">{CAN[level]}</span>}
       </div>
-      {menu === key && target && level && !pending && <div className="menu" role="menu" data-testid={`share-menu-${p.sub}`}>
-        <div className="ml">{firstWord(p.name)} can</div>
+      {/* A reviewer the Library's access list doesn't carry (or couldn't be read for) can still be
+          removed, or no longer asked to approve: what they can do is the only thing left unknown. */}
+      {menu === key && target && (level || r) && !pending && <div className="menu" role="menu" data-testid={`share-menu-${p.sub}`}>
+        {level && <><div className="ml">{firstWord(p.name)} can</div>
         {LEVELS.map((l) => <button key={l.id} className="mi" role="menuitemradio" aria-checked={level === l.id}
-          onClick={() => level !== l.id && run(personWork(p.sub, "Couldn't change", (t) => t.change(p.sub, l.id)))}>{l.name}<span className="mx">{l.hint}{level === l.id && <ShareCheck />}</span></button>)}
+          onClick={() => level !== l.id && run(personWork(p.sub, "Couldn't change", (t) => t.change(p.sub, l.id)))}>{l.name}<span className="mx">{l.hint}{level === l.id && <ShareCheck />}</span></button>)}</>}
         <button className="mi box" role="menuitemcheckbox" aria-checked={must} onClick={() => run(personWork(p.sub, "Couldn't change", (t) => t.signOff(p.sub, !must)))}>
           <i className={`bx ${must ? "on" : ""}`} aria-hidden>{must && <ShareCheck />}</i><span className="grow">Must approve<span className="mx"> · the build waits for {firstWord(p.name)}</span></span></button>
         <button className="mi sep" role="menuitem" onClick={() => run(personWork(p.sub, "Couldn't stop sharing", (t) => t.revoke(p.sub)))}>Stop sharing</button>

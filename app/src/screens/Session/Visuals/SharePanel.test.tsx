@@ -178,6 +178,21 @@ it("stops sharing with one person, one team, or everyone", async () => {
   expect(screen.queryByTestId("share-scope-org-o1")).toBeNull();
 });
 
+it("removes a reviewer who approved even when the Library's access list doesn't carry them", async () => {
+  const lib = library();
+  const plan: Plan = { ...empty, gate: { state: "ready", required: 1, signed: 1, waiting_on: [],
+    reviewers: [{ sub: "mikhail", required: true, status: "signed_off" }] } };
+  let otherWriteOut = true;   // a pick or a reply still out: the removal can't go yet
+  await act(async () => render(<SharePanel plan={plan} target={lib.target} nameOf={(s) => s} onBusy={() => {}} owned
+    teams={teams} writes={{ begin: () => !otherWriteOut, end: () => {} }} visible onClose={() => {}} />));
+  expect(row("mikhail").dataset.state).toBe("signed_off");
+  await choose("mikhail", "Stop sharing");
+  expect([lib.calls, row("mikhail").dataset.state]).toEqual([[], "failed"]);
+  otherWriteOut = false;
+  await act(async () => fireEvent.click(screen.getByTestId("share-try-person:mikhail")));
+  expect(lib.calls).toEqual(["revoke mikhail"]);
+});
+
 it("shares a plan nobody has yet from the same panel, saying it uploads a plan kept on this Mac", async () => {
   const lib = library({ shared: false, kept_here: true });
   lib.target.members = async () => ({ people: [{ sub: "lena", email: "lena@example.com", first_name: "Lena", last_name: "Ortiz" }] });

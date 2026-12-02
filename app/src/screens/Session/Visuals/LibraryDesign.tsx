@@ -6,7 +6,8 @@
 import { useEffect, useState } from "react";
 import { DaemonError, type DaemonClient, type LocalPlanDraft, type VisualDTO } from "../../../api/client";
 import { OrgSwitchPrompt } from "../../../components/OrgSwitchPrompt";
-import { message } from "./chrome";
+import { BackButton, message } from "./chrome";
+import { PlanLoading } from "./PlanLoading";
 import { PlanReader } from "./PlanReader";
 import { SharedDesignReader } from "./SharedDesignReader";
 import { appReaderClient } from "./readerClient";
@@ -61,5 +62,13 @@ export function LibraryDesign({ client, docId, title, repo, draft, initialShare,
     );
   }
   if (whose.kind === "teammate") return <SharedDesignReader client={appReaderClient(client)} docId={docId} title={title} repo={repo} onBack={onBack} onOpenAccount={onOpenAccount} refresh={refresh} backLabel={backLabel} hideSidebar={hideSidebar} work={work} />;
-  return <p className="p-s3 text-sm text-ink-3" role={whose.kind === "failed" ? "alert" : "status"}>{whose.kind === "failed" ? `Couldn't open this plan: ${whose.error}` : "Opening…"}</p>;
+  if (whose.kind === "failed") return <p className="p-s3 text-sm text-ink-3" role="alert">{`Couldn't open this plan: ${whose.error}`}</p>;
+  return (
+    <div className={`flex min-h-0 min-w-0 flex-1 flex-col ${hideSidebar ? "w-full" : ""}`}>
+      <PlanLoading title={title ?? "Plan"} lead={<>
+        <BackButton onBack={onBack} label={backLabel} />
+        <span className="mx-1 h-5 w-px bg-line" aria-hidden />
+      </>} />
+    </div>
+  );
 }

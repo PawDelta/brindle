@@ -1700,6 +1700,55 @@ def test_nothing_is_sent_without_team_or_from_another_account(db, parts, backend
     assert not sent(backend, f"GET {DESIGN}")
 
 
+def test_a_reviewers_changed_pick_after_approving_reaches_the_authors_history(db, parts):
+    pid, lib, net = parts
+    sd.share(db, pid, TEAM, reviewers=[{"sub": "u_a", "required": True}], **net)
+
+    def picks():
+        return sorted((e["actor"], e["option"], e["rev"], e["after_approval"])
+                      for e in plan_docs.timeline(db, pid)["events"] if e["kind"] == "pick" and e["decision"] == "d1")
+
+    def row():
+        return [(r["sub"], r["status"], r["picked_after"]) for r in plans.to_dto(db, plans.get(db, pid))["gate"]["reviewers"]]
+
+    lib.votes = {"d1": {"repo": ["u_a"]}}
+    sd.sync(db, pid, **net)
+    # The approval and a changed pick reach this Mac in one sync: they can't be ordered, so a plain pick.
+    lib.votes = {"d1": {"org": ["u_a"]}}
+    lib.sign_offs.append({"rev": lib.rev, "sub": "u_a", "at": 9.0})
+    sd.sync(db, pid, **net)
+    assert row() == [("u_a", "signed_off", None)]
+    # Changed again once that approval was known here: changed after approving, and the approval stands.
+    lib.votes = {"d1": {"repo": ["u_a"]}}
+    sd.sync(db, pid, **net)
+    sd.sync(db, pid, **net)                                         # once, however often it runs
+    assert picks() == [("teammate:u_a", "org", 1, False), ("teammate:u_a", "repo", 1, False), ("teammate:u_a", "repo", 1, True)]
+    gate = plans.to_dto(db, plans.get(db, pid))["gate"]
+    assert gate["state"] == "ready" and row() == [("u_a", "signed_off", 1)]     # on the Library revision approved
+
+    # A teammate's edit makes r2. A pick on it, before u_a approves r2, isn't after an approval:
+    # theirs of r1 says nothing about r2.
+    lib.rev += 1
+    lib.content["sections"][0]["markdown"] = "Workers run anywhere."
+    lib.votes = {"d1": {"org": ["u_a"]}}
+    sd.sync(db, pid, **net)
+    assert plans.get(db, pid)["rev"] == 2
+    assert [p for p in picks() if p[2] == 2] == [("teammate:u_a", "org", 2, False)]
+    assert row() == [("u_a", "waiting", None)]
+
+
+def test_a_share_from_this_account_in_another_org_says_so_instead_of_a_stale_review(db, parts, backend):
+    # The author's account moved to another org (a joined team seat): every sync is refused here
+    # before the Library is asked, so the review must say why, not keep reading as it last stood.
+    pid, lib, net = parts
+    sd.share(db, pid, TEAM, reviewers=[{"sub": "u_a", "required": True}], **net)
+    _signed_in(backend, net["store"], features=list(TEAM_LOGIN), org_id="org_2")
+    _server_says(backend, features=list(TEAM_LOGIN), org_id="org_2")
+    sd.sync_open(db, **net)
+    gate = plans.to_dto(db, plans.get(db, pid))["gate"]
+    assert gate["unconfirmed"]["reason"] == plans.OTHER_ORG and not gate["unconfirmed"]["approval_held"]
+
+
 def test_a_plan_with_no_sections_is_refused_before_anything_is_created(db, session, tmp_path, backend):
     boss, _ = session
     store = credentials.FileStore(tmp_path / "pro")
