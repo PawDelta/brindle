@@ -87,7 +87,12 @@ async def session_attached(request: Request) -> JSONResponse:
     from brindle.service import sessions as svc_sessions
 
     def seconds(v: object) -> bool:     # a finite number (JSON allows NaN and Infinity through Python's parser)
-        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+        if not isinstance(v, (int, float)) or isinstance(v, bool):
+            return False
+        try:
+            return math.isfinite(float(v))
+        except OverflowError:           # an integer past any float
+            return False
 
     try:
         body = await request.json()
