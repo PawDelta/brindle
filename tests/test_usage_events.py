@@ -350,6 +350,73 @@ def test_a_switch_off_forget_waits_while_a_repo_known_only_by_its_counts_is_air_
     assert not {"forget_pending", active_ping.FORGET_VETO} & set(config._read_json(active_ping._state_path()))
 
 
+def test_an_older_forget_finishing_during_a_switch_off_keeps_the_air_gap_kept_for_it(usage, tmp_path, monkeypatch):
+    """An older id's forget request is out, its answer held up, when the
+    switch-off purges a repo known only by its counts (A, air-gapped) and
+    queues the current id's forget. That older dispatch finishing in
+    between must not drop the air gap kept for the new request: it waits."""
+    a = _repo(tmp_path, "a")
+    usage.app.post(ROUTE, json={"usage_stats": True})
+    first = config._read_json(active_ping._state_path())["install"]
+    usage.replies["/forget"] = 503
+    usage.command("privacy", "forget")          # the first id's forget waits
+    usage.app.post(ROUTE + "/send")             # the new id's ping
+    usage.drain()
+    second = config._read_json(active_ping._state_path())["install"]
+    _next_day(usage)
+    usage.replies["/forget"] = 204
+    posted, answer = threading.Event(), threading.Event()
+
+    def response():
+        if not posted.is_set():
+            posted.set()
+            assert answer.wait(WAIT), "the test never let the older forget's answer come"
+
+    usage.hooks["response"] = response
+    older = threading.Thread(target=active_ping.send_forgets, kwargs={"app": True})
+    older.start()
+    assert posted.wait(WAIT), "the older forget never went"
+    usage_events.count("worker_started", a)
+    config.set_local(a, "airgap", True)
+
+    # The older answer comes right after the switch-off's purge: as soon as
+    # the switch-off thread holds no lock, the older dispatch finishes first.
+    purged = []
+    real_purge, real_today, real_pending = active_ping._purge_usage, active_ping._today, active_ping._pending_forgets
+
+    def purge(*args, **kwargs):
+        real_purge(*args, **kwargs)
+        purged.append(True)
+
+    def checkpoint():
+        if threading.current_thread() is off and purged and not answer.is_set():
+            answer.set()
+            if not active_ping._holding():
+                older.join(WAIT)
+
+    def today():
+        checkpoint()
+        return real_today()
+
+    def pending(state):
+        checkpoint()
+        return real_pending(state)
+
+    monkeypatch.setattr(active_ping, "_purge_usage", purge)
+    monkeypatch.setattr(active_ping, "_today", today)
+    monkeypatch.setattr(active_ping, "_pending_forgets", pending)
+    off = threading.Thread(target=active_ping.forget, kwargs={"turn_off": True, "app": True})
+    off.start()
+    off.join(WAIT)
+    answer.set()
+    older.join(WAIT)
+    assert not off.is_alive() and not older.is_alive()
+    state = config._read_json(active_ping._state_path())
+    assert _forgets(usage) == [{"install": first}] * 2      # the 503, then the older dispatch's
+    assert state["forget_pending"] == [{"install": second, "base": BASE}]
+    assert state[active_ping.FORGET_VETO] == [str(a)]
+
+
 @pytest.mark.parametrize("disable", [
     pytest.param(("usage-stats", "off"), marks=pytest.mark.variant(
         "a usage disable kept the air-gapped repo roots")),

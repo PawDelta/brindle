@@ -455,29 +455,39 @@ def update(*, notice_seen: bool = False, enabled: bool | None = None,
     BRINDLE_AGENT_ID) raises PermissionError and changes nothing."""
     if os.environ.get("BRINDLE_AGENT_ID") and (enabled or usage_stats or clear_environment_opt_out):
         raise PermissionError("a brindle agent can't turn the activity ping or usage counts on")
+    with _locked(_state_path(), blocking=True):
+        _update_locked(notice_seen=notice_seen, enabled=enabled,
+                       clear_environment_opt_out=clear_environment_opt_out, usage_stats=usage_stats)
+
+
+def _update_locked(*, notice_seen: bool = False, enabled: bool | None = None,
+                   clear_environment_opt_out: bool = False, usage_stats: bool | None = None) -> None:
+    """:func:`update`'s writes, with the state's lock held (forget's
+    switch-off makes them in the same transaction as its forget request)."""
     path = _state_path()
-    with _locked(path, blocking=True):
-        # update_user, not set_user: set_user's own purge (purge_after_disable)
-        # takes this lock, which is held here and purges below.
-        if enabled is not None:
-            config.update_user("active_ping", lambda _: enabled, opt_out=enabled is False)
-        if usage_stats is not None:
-            config.update_user("usage_stats", lambda _: usage_stats, opt_out=usage_stats is False)
-        if enabled is False:
-            _usage_off_locked()
-        state = config._read_json(path)
-        changed = dict(state)
-        if notice_seen and changed.get("notice_seen") != POLICY_VERSION:
-            _acknowledge(changed)
-        if clear_environment_opt_out:
-            changed.pop(ENV_OPT_OUT, None)
-        if enabled is False:
-            changed = _without_unsent_steps(changed)
-        if changed != state:
-            config._replace_json(path, changed)
-        if enabled is False or usage_stats is False:
-            # The ping's switch-off is forget(turn_off): its forget follows.
-            _purge_usage(forget_follows=enabled is False)
+    # update_user, not set_user: set_user's own purge (purge_after_disable)
+    # takes this lock, which is held here and purges below.
+    if enabled is not None:
+        config.update_user("active_ping", lambda _: enabled, opt_out=enabled is False)
+    if usage_stats is not None:
+        config.update_user("usage_stats", lambda _: usage_stats, opt_out=usage_stats is False)
+    if enabled is False:
+        _usage_off_locked()
+    state = config._read_json(path)
+    changed = dict(state)
+    if notice_seen and changed.get("notice_seen") != POLICY_VERSION:
+        _acknowledge(changed)
+    if clear_environment_opt_out:
+        changed.pop(ENV_OPT_OUT, None)
+    if enabled is False:
+        changed = _without_unsent_steps(changed)
+    if changed != state:
+        config._replace_json(path, changed)
+    if enabled is False or usage_stats is False:
+        # The ping's switch-off is forget(turn_off): its forget request is
+        # queued in this same transaction, so a forget dispatch finishing
+        # meanwhile can't drop the air gap kept for it (FORGET_VETO).
+        _purge_usage(forget_follows=enabled is False)
 
 
 def _today() -> str:
@@ -1112,11 +1122,13 @@ def forget(*, turn_off: bool = False, app: bool = False) -> str:
     written its request yet sends nothing (_send_claimed). Returns
     "forgotten", "pending" (it couldn't be sent now) or "nothing" (the id
     was never sent, and no older one waits)."""
-    if turn_off:
-        update(enabled=False)
     path = _state_path()
     today = _today()
     with _locked(path, blocking=True):
+        # The switch-off (its purge, and the air gap it keeps for the forget)
+        # and the forget request it queues: one transaction.
+        if turn_off:
+            _update_locked(enabled=False)
         state = config._read_json(path)
         old = state.get("install")
         targets = _forget_targets(state, old) if old else []

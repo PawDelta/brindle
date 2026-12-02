@@ -1378,8 +1378,8 @@ def test_a_send_waiting_for_the_login_shell_read_never_holds_the_lock_that_read_
 
 def test_each_funnel_step_waits_its_own_while_and_one_recorded_during_a_send_still_goes(ping, monkeypatch):
     """The real funnel sender: each step goes a random while (APP_DELAY)
-    after it was recorded, its own; a step recorded while another is being
-    posted isn't left behind by the sender that is finishing."""
+    after it was recorded, its own; a step recorded while the sender is
+    finishing a dispatch (so no second sender starts) isn't left behind."""
     route = "/v1/active-ping"
     monkeypatch.setattr(active_ping, "schedule_funnel", SCHEDULE_FUNNEL)
     monkeypatch.setattr(active_ping, "_funnel_scheduled", None)
@@ -1391,26 +1391,28 @@ def test_each_funnel_step_waits_its_own_while_and_one_recorded_during_a_send_sti
 
     monkeypatch.setattr(active_ping, "_wait", wait)
     ping.app.post(route, json=seen())
-    posting, release, second = threading.Event(), threading.Event(), threading.Event()
+    # The sender is held right after its first send (the state's lock let
+    # go), before it decides whether to stop: the late step is recorded and
+    # asks for the sender then, while the first one still runs.
+    sent_one, recorded = threading.Event(), threading.Event()
+    real_send = active_ping.send_funnel
 
-    def request():
-        if posting.is_set():
-            second.set()
-            return
-        posting.set()
-        assert release.wait(WAIT), "the test never let the first step go"
+    def send_funnel(**kwargs):
+        count = real_send(**kwargs)
+        if not sent_one.is_set():
+            sent_one.set()
+            assert recorded.wait(WAIT), "the test never recorded the late step"
+        return count
 
-    ping.hooks["request"] = request
+    monkeypatch.setattr(active_ping, "send_funnel", send_funnel)
     assert ping.app.post(route + "/funnel", json={"step": "opened"}).json() == {"recorded": True}
-    assert posting.wait(WAIT), "the first step never went"
-    late = threading.Thread(target=ping.app.post, args=(route + "/funnel",), kwargs={"json": {"step": "signed_in"}})
-    late.start()
-    release.set()
-    late.join(WAIT)
-    assert second.wait(WAIT), "the step recorded during the send never went"
-    for thread in threading.enumerate():
-        if thread.name == "brindle-active-ping-funnel":
-            thread.join(WAIT)
+    assert sent_one.wait(WAIT), "the first step never went"
+    sender = active_ping._funnel_scheduled
+    assert ping.app.post(route + "/funnel", json={"step": "signed_in"}).json() == {"recorded": True}
+    assert active_ping._funnel_scheduled is sender and sender.is_alive()    # no second sender started
+    recorded.set()
+    sender.join(WAIT)
+    assert not sender.is_alive()
     assert [body["step"] for body in _bodies(ping, "/funnel")] == ["opened", "signed_in"]
     assert len(waits) == 2 and all(active_ping.APP_DELAY[0] <= w <= active_ping.APP_DELAY[1] for w in waits)
 
