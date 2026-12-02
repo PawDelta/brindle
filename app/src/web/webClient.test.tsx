@@ -214,11 +214,11 @@ it("shows an approval of the frozen version once the Library has it: this accoun
   }) as typeof globalThis.fetch;
   render(<WebReader doc={DOC} me={ME} api={API} csrf="tok_1" back="/docs" fetch={fetch} />);
   await expect.poll(() => (screen.queryByTestId("plan-sign-off") as HTMLButtonElement | null)?.disabled).toBe(false);
-  expect(screen.getByTestId("signoff-u_kai").dataset.state).toBe("signed");
 
   await act(async () => fireEvent.click(screen.getByTestId("plan-sign-off")));
   await expect.poll(() => screen.getByTestId(`signoff-${ME}`).dataset.state).toBe("signed");
   expect((screen.getByTestId("plan-sign-off") as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByTestId("signoff-u_kai").dataset.state).toBe("signed");
 });
 
 it("masks secrets in what it shows, the frozen version's own text included, as the daemon does", async () => {
