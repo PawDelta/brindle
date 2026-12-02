@@ -201,7 +201,11 @@ test("a kept Library visual opens large, and zooms by the host's wheel and pinch
   // from the viewport's left, below the logo row that shows over it, to the right and bottom, no gutter.
   await expect(page.getByRole("complementary", { name: "Sidebar" })).toBeHidden();
   expect(Math.abs(box.x)).toBeLessThanOrEqual(1);
-  expect(box.y).toBeGreaterThan(0);
+  // (the sidebar's own Home button is hidden, so only the row over the reader counts)
+  const logoRow = page.locator("button[aria-label=Home]:visible").locator("..");
+  const row = (await logoRow.count()) > 0 ? await logoRow.first().boundingBox() : null;
+  expect(row).not.toBeNull(); // the logo row is the app's, so the reader must clear it
+  expect(Math.abs(box.y - (row ? row.y + row.height : 0))).toBeLessThanOrEqual(1);
   expect(Math.abs(box.x + box.width - viewport.width)).toBeLessThanOrEqual(1);
   expect(Math.abs(box.y + box.height - viewport.height)).toBeLessThanOrEqual(1);
   expect((await frame.boundingBox())!.height).toBeGreaterThan(viewport.height * 0.6);
