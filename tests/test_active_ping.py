@@ -1987,3 +1987,88 @@ def test_a_request_waits_for_a_lock_only_until_its_deadline(ping, monkeypatch, r
         sending.join(WAIT)
     assert took < 0.3 + 1.0
     assert ping.requests == []
+
+
+def test_a_notice_recorded_while_a_send_sets_up_its_wait_is_seen(ping, monkeypatch):
+    """The notice is recorded right as the app's send sets up its wait (its
+    FIFO made, its ends not yet open): the wake doesn't take that waiter for
+    one whose process ended and remove it from under it; the send goes at
+    the app's earliest send after the notice, nothing a second before."""
+    start = ping.clock.seconds
+    delays = {"app": [1800.0, 300.0], "cli": [60.0]}
+    monkeypatch.setattr(active_ping, "_delay", lambda app: (delays["app" if app else "cli"] or [60.0]).pop(0))
+    waits = threading.Semaphore(0)
+
+    def wait(seconds):      # the real wait, each one counted
+        waits.release()
+        REAL_WAIT(seconds)
+
+    real_mkfifo, recorded = os.mkfifo, []
+
+    def mkfifo(path, *args, **kwargs):
+        real_mkfifo(path, *args, **kwargs)
+        if not recorded:    # the daemon records the notice now
+            recorded.append(True)
+            ping.clock.seconds = start + 120
+            active_ping.update(notice_seen=True)
+
+    monkeypatch.setattr(active_ping, "_wait", wait)
+    monkeypatch.setattr(os, "mkfifo", mkfifo)
+    monkeypatch.setattr(active_ping, "send_in_background", SEND_IN_BACKGROUND)
+    monkeypatch.setattr(active_ping, "_scheduled", None)
+    sent_at = []
+    ping.hooks["request"] = lambda: sent_at.append(ping.clock.seconds - start)
+
+    def at(seconds):
+        ping.clock.seconds = start + seconds
+        active_ping._wake_waiting_sends()
+
+    ping.app.post("/v1/active-ping/send")       # the launch
+    [sender] = [t for t in threading.enumerate() if t.name == "brindle-active-ping"]
+    try:
+        assert waits.acquire(timeout=WAIT), "the send stopped waiting"
+        at(419)
+        assert waits.acquire(timeout=WAIT), "the send stopped waiting"
+        assert ping.requests == []
+        at(420)
+        sender.join(WAIT)
+    finally:
+        at(10 ** 6)
+        sender.join(WAIT)
+    assert recorded and sent_at == [420]
+
+
+def test_a_waiter_on_a_descriptor_past_selects_limit_waits_and_wakes(ping, monkeypatch):
+    """A long-lived daemon can hand a waiter's FIFO a descriptor past
+    select()'s limit (FD_SETSIZE, 1024): its wait still works, and wakes."""
+    import resource
+
+    high = 1500
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if hard != resource.RLIM_INFINITY and hard <= high:
+        pytest.skip("this system's descriptor limit is below select()'s")
+    if soft != resource.RLIM_INFINITY and soft <= high:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (high + 64, hard))
+    real_open = os.open
+
+    def open_high(path, flags, *args, **kwargs):
+        fd = real_open(path, flags, *args, **kwargs)
+        if Path(path).parent == active_ping._state_path().with_name("active-ping-waiters") and (
+                flags & os.O_ACCMODE) == os.O_RDONLY:
+            os.dup2(fd, high)
+            os.close(fd)
+            return high
+        return fd
+
+    monkeypatch.setattr(os, "open", open_high)
+    try:
+        waiter = active_ping._Waiter()
+        try:
+            active_ping._wake_waiting_sends()
+            started = time.monotonic()
+            waiter.wait(WAIT)
+            assert time.monotonic() - started < WAIT / 2
+        finally:
+            waiter.close()
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))

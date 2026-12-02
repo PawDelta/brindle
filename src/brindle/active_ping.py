@@ -13,7 +13,7 @@ import platform
 import random
 import re
 import secrets
-import select
+import selectors
 import socket
 import stat
 import threading
@@ -171,23 +171,40 @@ class _Waiter:
     blocks until a byte comes; one left by a process that ended has no
     reader, and the next wake removes it). _wake_waiting_sends writes a byte
     to each: the daemon's sends, a command's detached helper and this
-    process's threads alike learn that the notice was recorded."""
+    process's threads alike learn that the notice was recorded.
+
+    The FIFO is made under a hidden name (a leading dot, which wakes pass
+    over), its ends opened, and only then renamed into place: a wake never
+    finds it without its reader and takes it for a stale one. The wait is a
+    selector's (kqueue, epoll), which takes any descriptor, however high."""
 
     def __init__(self) -> None:
         folder = _waiters_dir()
         folder.mkdir(parents=True, exist_ok=True)
-        self.path = folder / f"{os.getpid()}-{threading.get_ident()}-{secrets.token_hex(4)}"
-        os.mkfifo(self.path, 0o600)
+        name = f"{os.getpid()}-{threading.get_ident()}-{secrets.token_hex(4)}"
+        hidden, self.path = folder / f".{name}", folder / name
+        os.mkfifo(hidden, 0o600)
+        opened: list[int] = []
+        self._selector: selectors.BaseSelector | None = None
         try:
-            self._read = os.open(self.path, os.O_RDONLY | os.O_NONBLOCK)
-            self._write = os.open(self.path, os.O_WRONLY | os.O_NONBLOCK)
+            opened.append(os.open(hidden, os.O_RDONLY | os.O_NONBLOCK))
+            opened.append(os.open(hidden, os.O_WRONLY | os.O_NONBLOCK))
+            self._read, self._write = opened
+            self._selector = selectors.DefaultSelector()
+            self._selector.register(self._read, selectors.EVENT_READ)
+            os.rename(hidden, self.path)
         except BaseException:
-            self.path.unlink(missing_ok=True)
+            hidden.unlink(missing_ok=True)
+            if self._selector is not None:
+                self._selector.close()
+            for fd in opened:
+                os.close(fd)
             raise
 
     def wait(self, seconds: float) -> None:
         """Until a wake comes (every byte waiting is taken) or ``seconds`` pass."""
-        if select.select([self._read], [], [], max(0.0, seconds))[0]:
+        assert self._selector is not None
+        if self._selector.select(max(0.0, seconds)):
             try:
                 while os.read(self._read, 4096):
                     pass
@@ -196,8 +213,23 @@ class _Waiter:
 
     def close(self) -> None:
         self.path.unlink(missing_ok=True)
+        if self._selector is not None:
+            self._selector.close()
         os.close(self._write)
         os.close(self._read)
+
+
+class _Unwoken:
+    """A wait no wake reaches (a waiter couldn't be set up): it ends on time."""
+
+    def __init__(self) -> None:
+        self._never = threading.Event()
+
+    def wait(self, seconds: float) -> None:
+        self._never.wait(max(0.0, seconds))
+
+    def close(self) -> None:
+        pass
 
 
 def _waiters_dir() -> Path:
@@ -219,7 +251,10 @@ def _wait_for(ready, until: float) -> None:
     _now() reaches ``until``. The waiter is in place before ``ready`` is
     first checked, so a notice recorded (in this process or another) between
     a check and the wait wakes the wait at once: it can't go unseen."""
-    waiter = _Waiter()
+    try:
+        waiter: _Waiter | _Unwoken = _Waiter()
+    except OSError:     # no FIFO here: the wait still ends on time, unwoken
+        waiter = _Unwoken()
     _waiting.waiter = waiter
     try:
         while not ready():
@@ -1572,6 +1607,8 @@ def _wake_waiting_sends() -> None:
     except OSError:
         return
     for entry in entries:
+        if entry.name.startswith("."):     # a waiter still opening its ends (_Waiter)
+            continue
         try:
             fd = os.open(entry, os.O_WRONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
         except OSError as failed:

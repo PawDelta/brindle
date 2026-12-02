@@ -170,10 +170,15 @@ def _spooled_roots(spool: dict) -> set[str]:
 
 def purge_locked(*, known: dict[str, bool] | None = None) -> None:
     """Delete the whole spool. ``known``: the spooled roots' air gaps, read
-    before the lock was taken (_retain_airgapped_locked). Call with the
-    state's lock held."""
+    before the lock was taken (_retain_airgapped_locked); given, a root
+    spooled since is kept as air-gapped (fails closed) rather than read with
+    the lock held, until a flush finds out (prune_retained_locked). Call with
+    the state's lock held."""
     try:
-        _retain_airgapped_locked(_spooled_roots(_read_spool()), known)
+        roots = _spooled_roots(_read_spool())
+        if known is not None:
+            known = {**{root: True for root in roots}, **known}
+        _retain_airgapped_locked(roots, known)
     except (OSError, ValueError):
         pass
     spool_path().unlink(missing_ok=True)
