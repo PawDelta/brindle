@@ -2,8 +2,8 @@
 
 After the guard has taken the token (the socket's first frame), the client gets
 every bus event above ``?since=<id>`` (replayed, then tailed every 250 ms),
-plus what no process publishes: a liveness sweep every 2 s, a git sweep every
-5 s per workspace, and the Pro status poller's bar text and org notices. When
+plus what no process publishes: a liveness sweep every 2 s, a shared git sweep
+every 5 s, and the Pro status poller's bar text and org notices. When
 the client's ``since`` can't be honoured (events pruned, or from another
 database) it is told to ``resnapshot``: fetch the snapshot and inbox afresh."""
 
@@ -13,6 +13,7 @@ import asyncio
 import dataclasses
 import logging
 from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 from pathlib import Path
 from threading import Lock
 from weakref import WeakValueDictionary
@@ -26,6 +27,9 @@ log = logging.getLogger(__name__)
 TAIL_SECONDS = 0.25
 LIVENESS_SECONDS = 2.0
 GIT_SECONDS = 5.0
+# Working-tree edits need not touch Git's metadata. Check live workspaces
+# every sweep, and periodically recheck the rest.
+GIT_IDLE_SECONDS = 60.0
 # A checkout whose status can't be read (its folder or git files gone: a
 # benchmark's temp repo the OS cleaned up, say) is looked at again after twice
 # as long each time it fails, up to this, and at once when its .git changes.
@@ -37,30 +41,89 @@ PAGE = 500
 connected = 0       # open /v1/events clients: with none, nobody is there to answer a held request
 
 
+def _stamp(path: Path) -> tuple | None:
+    try:
+        s = path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    return (s.st_ctime_ns, s.st_mtime_ns, s.st_size, s.st_ino)
+
+
+@dataclasses.dataclass(frozen=True)
+class _CheckoutMarker:
+    index: tuple | None
+    files: tuple
+
+
 @dataclasses.dataclass(frozen=True)
 class _Failing:
     look_at: float      # the sweep clock's time of its next look
     delay: float        # the wait that set look_at: doubled on the next failure
-    marker: tuple       # its .git as it was when the look failed (_checkout_marker)
+    marker: _CheckoutMarker | None
 
 
-def _checkout_marker(path: str) -> tuple:
-    """``path``'s .git and the HEAD inside it, stat'ed (no git): a checkout
-    recreated or repaired since its status failed is looked at again at once."""
-    out = []
-    for p in (Path(path) / ".git", Path(path) / ".git" / "HEAD"):
-        try:
-            s = p.stat()
-            out.append((s.st_ino, s.st_mtime_ns, s.st_size))
-        except OSError:
-            out.append(None)
-    return tuple(out)
+@lru_cache(maxsize=512)
+def _symbolic_target(path: Path, stamp: tuple) -> str | None:
+    # The stamp invalidates the cached text when a symbolic ref is rewritten.
+    value = path.read_text().removesuffix("\n")
+    return value[5:] if value.startswith("ref: ") else None
+
+
+def _ref_stamps(private: Path, common: Path, refs: tuple[str, ...]) -> tuple:
+    from brindle import status_cache
+
+    stamps = {}
+    pending = list(refs)
+    while pending:
+        path = status_cache._loose_ref_path(private, common, pending.pop())
+        if path is None:
+            raise ValueError("invalid Git ref")
+        if path in stamps:
+            continue
+        stamp = stamps[path] = _stamp(path)
+        if stamp is not None and (target := _symbolic_target(path, stamp)) is not None:
+            pending.append(target)
+    return tuple(stamps.items())
+
+
+def _checkout_marker(path: str, base: str | None, upstream: tuple[str, ...]) -> _CheckoutMarker | None:
+    from brindle import status_cache
+
+    try:
+        checkout = Path(path)
+        dotgit = _stamp(checkout / ".git")
+        private = status_cache._worktree_gitdir(checkout)
+        common = status_cache._common_gitdir(private)
+        head = private / "HEAD"
+        head_stamp = _stamp(head)
+        target = _symbolic_target(head, head_stamp) if head_stamp is not None else None
+        refs = (target,) if target is not None else ()
+        if base:
+            refs += (f"refs/heads/{base}", f"refs/remotes/origin/{base}")
+        files = (private, common, base, dotgit, head_stamp, _stamp(private / "logs" / "HEAD"),
+                 _stamp(common / "packed-refs"), _stamp(common / "config"), _stamp(private / "config.worktree"),
+                 _ref_stamps(private, common, (*refs, *upstream)))
+        return _CheckoutMarker(_stamp(private / "index"), files)
+    except (OSError, ValueError, IndexError, RuntimeError):
+        return None
+
+
+@dataclasses.dataclass(frozen=True)
+class _GitObservation:
+    marker: _CheckoutMarker | None
+    checked_at: float
+    roots: tuple[str, ...]
+    status: dict
+    settled: bool
 
 
 class _SessionChanges:
     def __init__(self) -> None:
         self.lock = Lock()
         self.signatures: dict[str, tuple] = {}
+        self.git_due = 0.0
+        self.git: dict[str, tuple[str, dict]] = {}
+        self.observed: dict[str, _GitObservation] = {}
         # Workspaces whose status read failed, by id: shared by every feed on
         # this database, so N clients don't each ask git about a broken checkout again.
         self.failing: dict[str, _Failing] = {}
@@ -94,10 +157,12 @@ class Feed:
         self._panes = panes
         self._git_status = git_status
         self._alive: dict[str, bool] | None = None
-        self._git: dict[str, dict] = {}
         self._changes = _session_changes(db)
+        self._git: dict[str, dict] = {}
+        self._git_seen: dict[str, tuple[str, dict]] | None = None
+        self._last_panes = {}
         self._bar: object = False        # nothing sent yet (None is a real "no bar")
-        self._due = {"live": 0.0, "git": 0.0}
+        self._live_due = 0.0
 
     def start(self) -> list[dict]:
         """The replay: events above ``since``. A ``since`` that is ahead of the
@@ -131,11 +196,10 @@ class Feed:
     @sweep_timing.timed("event_feed")
     def tick(self, now: float) -> list[dict]:
         out = self.events()
-        if now >= self._due["live"]:
-            self._due["live"] = now + LIVENESS_SECONDS
+        if now >= self._live_due:
+            self._live_due = now + LIVENESS_SECONDS
             out += self._liveness()
-        if now >= self._due["git"]:
-            self._due["git"] = now + GIT_SECONDS
+        if now >= self._changes.git_due or self._git_seen is not self._changes.git:
             out += self._git_sweep(now)
         out += self._status()
         return out
@@ -145,6 +209,7 @@ class Feed:
         from brindle import agents, tmux
 
         panes = self._panes() if self._panes else tmux.list_panes()
+        self._last_panes = panes
         alive = {a.id: agents.is_alive(a, panes) for a in self.db.list_agents()
                  if a.status != "done"
                  and (self.repo_root is None or self._repo_of(a.workspace_id) == self.repo_root)}
@@ -161,16 +226,24 @@ class Feed:
 
     @sweep_timing.timed("event_git_status")
     def _git_sweep(self, now: float) -> list[dict]:
-        # Serialize observation as well as publication: a feed must not compare
-        # an older read after another feed has published a newer signature.
-        with self._changes.lock:
-            return self._sweep_git(now)
+        shared = self._changes
+        with shared.lock:
+            if now >= shared.git_due:
+                shared.git = self._sweep_git(now)
+                shared.git_due = now + GIT_SECONDS
+            snapshot = shared.git
+        self._git_seen = snapshot
+        out = []
+        for ws_id, (repo_root, st) in snapshot.items():
+            if (self.repo_root is None or self.repo_root == repo_root) and self._git.get(ws_id) != st:
+                self._git[ws_id] = st
+                out.append({"type": "git", "workspace_id": ws_id, "status": st})
+        return out
 
-    def _read_status(self, status, ws, now: float) -> dict | None:
+    def _read_status(self, status, ws, now: float, marker: _CheckoutMarker | None) -> dict | None:
         """``ws``'s status as a dict, or None when it can't be read now: it
         failed, or failed before and its next look isn't due (see GIT_BACKOFF_MAX)."""
         failing = self._changes.failing
-        marker = _checkout_marker(ws.path)
         held = failing.get(ws.id)
         if held is not None and now < held.look_at and held.marker == marker:
             return None
@@ -183,45 +256,60 @@ class Feed:
         failing.pop(ws.id, None)
         return st
 
-    def _sweep_git(self, now: float) -> list[dict]:
-        from brindle import status_cache
+    def _sweep_git(self, now: float) -> dict[str, tuple[str, dict]]:
+        from brindle import agents, status_cache
 
-        status = self._git_status or status_cache.cached_any_status    # no git for an unchanged checkout
-        out = []
+        shared = self._changes
+        status = self._git_status or status_cache.cached_any_status
+        snapshot = {}
         changed = []
         roots = {}
+        candidates = {}
         for agent in self.db.list_agents():
             if agent.parent_id is None:
                 roots.setdefault(agent.workspace_id, []).append(agent.id)
+            if agent.status != "done":
+                candidates.setdefault(agent.workspace_id, []).append(agent)
+        observed = {}
+        alive = self._alive or {}
         for ws in self.db.find_workspaces():
-            if self.repo_root is not None and ws.repo_root != self.repo_root:
+            previous = shared.observed.get(ws.id)
+            root_ids = tuple(roots.get(ws.id, ()))
+            upstream = status_cache.upstream_ref_names(ws.path)
+            marker = _checkout_marker(ws.path, ws.base_branch, upstream)
+            if (marker is not None and previous is not None and previous.settled
+                    and previous.marker == marker and previous.roots == root_ids
+                    and ws.id not in shared.failing and now - previous.checked_at < GIT_IDLE_SECONDS
+                    and not any(alive[agent.id] if agent.id in alive else agents.is_alive(agent, self._last_panes)
+                                for agent in candidates.get(ws.id, ()))):
+                observed[ws.id] = previous
+                snapshot[ws.id] = (ws.repo_root, previous.status)
                 continue
-            st = self._read_status(status, ws, now)
+            st = self._read_status(status, ws, now, marker)
             if st is None:
+                if previous is not None:
+                    observed[ws.id] = previous
                 continue
-            if self._git.get(ws.id) != st:
-                self._git[ws.id] = st
-                out.append({"type": "git", "workspace_id": ws.id, "status": st})
+            if previous is None or previous.status != st:
                 changed.append(ws)
-            if ws.id not in roots:
+            else:
+                st = previous.status
+            # A newly reported upstream has no pre-read stamp. Observe its
+            # refs before sampling again on the next sweep.
+            settled = status_cache.upstream_ref_names(ws.path) == upstream
+            observed[ws.id] = _GitObservation(marker, now, root_ids, st, settled)
+            snapshot[ws.id] = (ws.repo_root, st)
+            if not root_ids or marker is None:
                 continue
-            try:
-                index = status_cache._worktree_gitdir(Path(ws.path)) / "index"
-                try:
-                    info = index.stat()
-                    index_state = (info.st_mtime_ns, info.st_size, info.st_ino)
-                except FileNotFoundError:
-                    index_state = None
-                # Counts miss an amend, reset, or staging a different patch in
-                # an already dirty file. Read HEAD through linked/packed refs.
-                signature = (status_cache.read_head(ws.path), index_state, st)
-            except (OSError, ValueError, IndexError):
-                continue
-            for root in roots[ws.id]:
-                before = self._changes.signatures.get(root)
+            # Counts miss an amend, reset, or staging a different patch in an
+            # already dirty file. Read HEAD through linked/packed refs.
+            signature = (status_cache.read_head(ws.path), marker.index, st)
+            for root in root_ids:
+                before = shared.signatures.get(root)
                 if before is not None and before != signature:
                     bus.publish_ws(self.db, "session.changed", ws, root_id=root)
-                self._changes.signatures[root] = signature
+                shared.signatures[root] = signature
+        shared.observed = observed
         if changed:
             from brindle import view
 
@@ -229,7 +317,7 @@ class Feed:
                 view.store_counts(self.db, changed)    # what the next daemon shows before it has counted
             except Exception:  # noqa: BLE001 - a display extra: never stops the feed
                 log.exception("brindle: couldn't store git counts")
-        return out
+        return snapshot
 
     def _status(self) -> list[dict]:
         saved = getattr(self.poller, "saved", None)
