@@ -723,8 +723,8 @@ def conflict(db: DB, repo_root: str, branch: str) -> tuple[str, list[str]] | Non
     if row is None:
         return None
     if git.ok(["merge-base", "--is-ancestor", row["upstream_sha"], f"refs/heads/{branch}"], repo_root):
-        db.conn.execute("UPDATE session_sync SET state = 'synced', files = NULL WHERE repo_root = ?"
-                        " AND branch = ?", (repo_root, branch))
+        db.writer.conn.execute("UPDATE session_sync SET state = 'synced', files = NULL WHERE repo_root = ?"
+                               " AND branch = ?", (repo_root, branch))
         return None
     return row["upstream_sha"], json.loads(row["files"] or "[]")
 

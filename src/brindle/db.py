@@ -17,7 +17,6 @@ import sqlite3
 import threading
 import time
 import uuid
-import weakref
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, fields
 from typing import Callable, Iterator
@@ -2388,264 +2387,13 @@ class _Connection(sqlite3.Connection):
     recorded warning for its session) keeps it open: its fds, and SQLite's
     parked fds of every other connection closed on the same file since.
     Opened with ``check_same_thread=False``: the thread that drops it (a
-    request's DB made on a worker thread) must be able to close it.
-
-    A DB holds it through a ``_Lease``, and closing the lease parks it for
-    reuse once DB has set it up (``_pool_key``), unless it is ``_tainted``:
-    see ``_release``."""
-
-    _pool_key: tuple | None = None   # (real path, device, inode) of its file, once DB set it up
-    _tainted = False    # its own state may differ from a new connection's, or it was handed out: never reused
+    request's DB made on a worker thread) must be able to close it."""
 
     def __del__(self) -> None:
         try:
             self.close()
         except sqlite3.Error:
             super().__del__()   # sqlite3's own finalizer still closes it
-
-
-class _Lease:
-    """A DB's hold on its connection: what ``DB.conn`` is. It passes every
-    use on to the connection until ``close()``, which closes the lease and
-    every cursor made through it, and parks the connection with the closing
-    thread's idle ones for that thread's next DB() of the same file (or
-    closes it, when it can't be reused): a new connection makes SQLite parse
-    the whole schema again, and threads doing that at once queue on SQLite's
-    allocator mutex. A closed lease is a closed database to whoever still
-    holds it, its cursors too, and a second close() changes nothing, though
-    another DB now uses the connection it had.
-
-    The connection itself never leaves the lease while it can be reused: a
-    cursor's ``connection`` is the lease, and the methods a lease hands out
-    (``commit``, ``rollback``, ``set_trace_callback``) call through it. Any
-    other attribute may hand out the connection or change its state, so
-    asking for one marks the connection never to be reused: it closes with
-    the lease, as every connection did before reuse."""
-
-    __slots__ = ("_conn", "_cursors")
-
-    def __init__(self, conn: sqlite3.Connection) -> None:
-        object.__setattr__(self, "_conn", conn)
-        object.__setattr__(self, "_cursors", weakref.WeakSet())
-
-    def _live(self) -> sqlite3.Connection:
-        conn = self._conn
-        if conn is None:
-            raise sqlite3.ProgrammingError("Cannot operate on a closed database.")
-        return conn
-
-    def __getattr__(self, name: str):
-        if name in _Lease.__slots__:
-            raise AttributeError(name)
-        conn = self._live()
-        if name in _LEASE_CALLS:
-            def call(*args, **kwargs):
-                return getattr(self._live(), name)(*args, **kwargs)
-            return call
-        if name not in _LEASE_VALUES:
-            _taint(conn)
-        return getattr(conn, name)
-
-    def __setattr__(self, name: str, value) -> None:
-        conn = self._live()
-        if name not in _LEASE_SETTABLE:
-            _taint(conn)
-        setattr(conn, name, value)
-
-    def _cursor(self) -> sqlite3.Cursor:
-        cursor = self._live().cursor(lambda conn: _LeaseCursor(conn, self))
-        self._cursors.add(cursor)
-        return cursor
-
-    def execute(self, *args, **kwargs) -> sqlite3.Cursor:
-        return self._cursor().execute(*args, **kwargs)
-
-    def executemany(self, *args, **kwargs) -> sqlite3.Cursor:
-        return self._cursor().executemany(*args, **kwargs)
-
-    def executescript(self, *args, **kwargs) -> sqlite3.Cursor:
-        return self._cursor().executescript(*args, **kwargs)
-
-    def cursor(self, *args, **kwargs) -> sqlite3.Cursor:
-        if not args and not kwargs:
-            return self._cursor()
-        conn = self._live()
-        _taint(conn)    # another cursor factory: its cursors may hand out the connection
-        cursor = conn.cursor(*args, **kwargs)
-        self._cursors.add(cursor)
-        return cursor
-
-    def __enter__(self) -> "_Lease":
-        self._live().__enter__()
-        return self
-
-    def __exit__(self, *exc):
-        return self._live().__exit__(*exc)
-
-    def close(self) -> None:
-        conn = self._conn
-        if conn is None:
-            return
-        object.__setattr__(self, "_conn", None)
-        for cursor in list(self._cursors):
-            cursor.close()      # and with it any statement still reading: no snapshot stays pinned
-        _release(conn)
-
-
-# What a lease passes on without letting the connection out: values, settings
-# every DB() sets again, and methods it wraps so they act through the lease.
-_LEASE_VALUES = frozenset({"in_transaction", "total_changes", "isolation_level", "row_factory"})
-_LEASE_SETTABLE = frozenset({"isolation_level", "row_factory"})
-_LEASE_CALLS = frozenset({"commit", "rollback", "set_trace_callback"})
-
-
-class _LeaseCursor(sqlite3.Cursor):
-    """A cursor whose ``connection`` is the lease that made it, not the
-    connection a later DB may hold."""
-
-    def __init__(self, conn: sqlite3.Connection, lease: _Lease) -> None:
-        super().__init__(conn)
-        self._lease = lease
-
-    @property
-    def connection(self) -> _Lease:  # type: ignore[override]
-        return self._lease
-
-
-def _taint(conn: sqlite3.Connection) -> None:
-    if isinstance(conn, _Connection):
-        conn._tainted = True
-
-
-# Pragmas a pooled connection may run with an argument: reads (table_info(t)),
-# settings of the file rather than the connection, and settings every DB() sets
-# again (foreign_keys in _prepare, busy_timeout in _restore_defaults). Setting
-# any other pragma (query_only, synchronous, cache_size, ...) taints it.
-_POOLED_PRAGMAS = frozenset({
-    "table_info", "table_xinfo", "index_list", "index_info", "index_xinfo", "foreign_key_list",
-    "foreign_key_check", "integrity_check", "quick_check", "user_version", "foreign_keys", "busy_timeout",
-})
-_TAINTING_ACTIONS = frozenset({
-    sqlite3.SQLITE_ATTACH, sqlite3.SQLITE_DETACH, sqlite3.SQLITE_CREATE_TEMP_INDEX,
-    sqlite3.SQLITE_CREATE_TEMP_TABLE, sqlite3.SQLITE_CREATE_TEMP_TRIGGER, sqlite3.SQLITE_CREATE_TEMP_VIEW,
-    # A write, even one that fails and rolls back its rows, leaves changes()
-    # and last_insert_rowid() set, and nothing resets them.
-    sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE,
-})
-
-
-def _watch(conn: _Connection) -> None:
-    """Have SQLite tell us, as it prepares each statement, of any that changes
-    the connection's own state (a pragma setting, an attached database, a
-    temporary table, the write counters), and taint the connection then. A
-    tainted connection is never reused, so its cached statements are never
-    run again without being prepared, and checked, here."""
-    ref = weakref.ref(conn)     # the callback must not keep a dropped connection open
-
-    def authorize(action: int, arg1: str | None, arg2: str | None, _db: str | None, _source: str | None) -> int:
-        if action == sqlite3.SQLITE_PRAGMA:
-            name = (arg1 or "").lower()
-            tainting = (arg2 is not None and name not in _POOLED_PRAGMAS
-                        and not (name == "journal_mode" and arg2.lower() == "wal"))
-        else:
-            tainting = action in _TAINTING_ACTIONS
-        if tainting:
-            held = ref()
-            if held is not None:
-                held._tainted = True
-        return sqlite3.SQLITE_OK
-
-    conn.set_authorizer(authorize)
-
-
-# Each thread's parked connections, most recently closed last. A thread's own:
-# a connection one thread parks only that thread takes again, so two threads
-# never use one at once, and a thread's parked connections close when it ends.
-_IDLE_PER_THREAD = 2     # a request's DB and one nested DB() of its helpers
-_idle = threading.local()
-_forked_away: list[_Connection] = []    # a fork child's inherited ones: neither used nor closed there
-
-
-def _parked() -> list[_Connection]:
-    pid = os.getpid()
-    if getattr(_idle, "pid", None) != pid:
-        _forked_away.extend(getattr(_idle, "conns", ()))
-        _idle.pid, _idle.conns = pid, []
-    return _idle.conns
-
-
-def _release(conn: sqlite3.Connection) -> None:
-    """A closed lease's connection: parked for reuse if DB set it up, nothing
-    tainted it, it holds no transaction (closing it rolls that back, as it
-    always did) and it never wrote, else closed. A connection's
-    total_changes, changes() and last_insert_rowid() can't be reset, so one
-    that wrote, or tried to (``_watch``), would show the next DB its writes:
-    only one that still reads as a new connection does is reused (read
-    requests, most of them)."""
-    try:
-        reusable = (isinstance(conn, _Connection) and conn._pool_key is not None and not conn._tainted
-                    and not conn.in_transaction)
-    except sqlite3.Error:
-        reusable = False
-    if reusable:
-        _park(conn)     # type: ignore[arg-type]
-    else:
-        conn.close()
-
-
-def _park(conn: _Connection) -> None:
-    parked = _parked()
-    parked.append(conn)
-    while len(parked) > _IDLE_PER_THREAD:
-        _discard(parked.pop(0))
-
-
-def _discard(conn: _Connection) -> None:
-    conn._pool_key = None
-    conn.close()
-
-
-_BUSY_WAIT_MS = int(_BUSY_WAIT * 1000)
-
-
-def _restore_defaults(conn: _Connection) -> None:
-    """Undo what an earlier holder could change without tainting the
-    connection, so each DB() starts from what a new connection has."""
-    conn.isolation_level = None
-    conn.set_trace_callback(None)
-    conn.execute(f"PRAGMA busy_timeout={_BUSY_WAIT_MS}")
-
-
-def _file_key(path: str) -> tuple | None:
-    """What identifies the file at ``path`` now: its real path, and its device
-    and inode, so a connection to a file since deleted or replaced is not
-    taken for one to the file there now."""
-    try:
-        st = os.stat(path)
-    except OSError:
-        return None
-    return (os.path.realpath(path), st.st_dev, st.st_ino)
-
-
-def _unpark(path: str) -> _Connection | None:
-    """This thread's parked connection to the file at ``path``, if it has one."""
-    key = _file_key(path)
-    if key is None:
-        return None
-    parked = _parked()
-    for conn in reversed(parked):
-        if conn._pool_key == key:
-            parked.remove(conn)
-            try:
-                _restore_defaults(conn)
-            except sqlite3.Error:
-                _discard(conn)
-                return None
-            return conn
-    for conn in [c for c in parked if c._pool_key is not None and c._pool_key[0] == key[0]]:
-        parked.remove(conn)     # the same path, an older file: not worth keeping
-        _discard(conn)
-    return None
 
 
 def adopt_visual_grants(c: sqlite3.Connection, root: str | None = None) -> None:
@@ -2664,7 +2412,78 @@ def adopt_visual_grants(c: sqlite3.Connection, root: str | None = None) -> None:
         c.execute("UPDATE visual_person_words SET source=? WHERE root_id=? AND source='grant'", (source, row["root_id"]))
 
 
+# Each thread's read-only connections (DB.reader), by file: {path: ((device, inode), connection)}.
+# A thread's own, so two threads never share one; they close when their thread ends.
+_readers = threading.local()
+
+
+def _file_id(path: str) -> tuple[int, int] | None:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_dev, st.st_ino
+
+
 class DB:
+    _reads_only = False         # a DB.reader(): its connection refuses writes
+    _writer: "DB | None" = None   # the plain DB a reader's writes went to, until done()
+
+    @classmethod
+    def reader(cls, path: str | None = None) -> "DB":
+        """This thread's read-only connection to the database at ``path``,
+        as a DB: opened (and set up, as any DB() is) the first time the
+        thread asks, then the same connection every time after, so SQLite
+        parses the schema once per thread instead of once per request.
+        ``PRAGMA query_only`` makes SQLite refuse any write on it: what a
+        read path writes goes through ``writer``. Each statement commits on
+        its own (no transaction is left open between calls), so every read
+        sees what was committed before it. Never close its connection: call
+        ``done()`` when the request ends, which closes only the writer."""
+        p = str(path) if path is not None else str(db_path())
+        if p in (":memory:", ""):      # "" is a temporary database: no file, so no identity to check
+            raise ValueError("a reader needs a database file")
+        if getattr(_readers, "pid", None) != os.getpid():
+            _readers.pid, _readers.conns = os.getpid(), {}  # a fork child's inherited ones aren't its own
+        held = _readers.conns.get(p)
+        if held is None or held[0] != _file_id(p):  # first use, or the file there was replaced
+            held = _readers.conns[p] = cls._open_reader(p)
+        db = object.__new__(cls)
+        db.path, db.conn, db._reads_only = p, held[1], True
+        return db
+
+    @classmethod
+    def _open_reader(cls, p: str) -> tuple[tuple[int, int] | None, sqlite3.Connection]:
+        """A new read-only connection to the file at ``p``, with that file's
+        identity. A file replaced while the connection opened could be either
+        one, so that connection is closed and another opened. So is one that
+        made the file: the file it made may have been replaced already, and
+        the next open has an identity to check."""
+        while True:
+            before = _file_id(p)
+            conn = cls(p).conn
+            if before is not None and before == _file_id(p):
+                conn.execute("PRAGMA query_only=ON")
+                return before, conn
+            conn.close()
+
+    @property
+    def writer(self) -> "DB":
+        """Where this DB's writes go: itself, or for a reader a plain DB()
+        opened at its first write and closed by ``done()``."""
+        if not self._reads_only:
+            return self
+        if self._writer is None:
+            self._writer = DB(self.path)
+        return self._writer
+
+    def done(self) -> None:
+        """A reader's request has ended: close the DB its writes opened. Its
+        own connection stays open for the thread's next reader()."""
+        writer, self._writer = self._writer, None
+        if writer is not None:
+            writer.conn.close()
+
     def __init__(self, path: str | None = None) -> None:
         p = str(path) if path is not None else str(db_path())
         if p != ":memory:":
@@ -2672,45 +2491,33 @@ class DB:
 
             Path(p).parent.mkdir(parents=True, exist_ok=True)
         self.path = p
-        reused = _unpark(p) if p != ":memory:" else None
-        if reused is None:
-            conn = sqlite3.connect(p, timeout=_BUSY_WAIT, isolation_level=None, check_same_thread=False,
-                                   factory=_Connection)
-            if isinstance(conn, _Connection) and p != ":memory:":
-                _watch(conn)
-        else:
-            conn = reused
-        conn.row_factory = sqlite3.Row
-        self.conn = _Lease(conn)
+        self.conn = sqlite3.connect(p, timeout=_BUSY_WAIT, isolation_level=None, check_same_thread=False,
+                                    factory=_Connection)
+        self.conn.row_factory = sqlite3.Row
         try:
-            self._prepare(p)
+            version = self.conn.execute("PRAGMA user_version").fetchone()[0]
+            if version > SCHEMA_VERSION:
+                raise RuntimeError(
+                    "This database was written by a newer brindle. Update brindle."
+                )
+            if (version == SCHEMA_VERSION and p in _set_up
+                    and self.conn.execute("PRAGMA schema_version").fetchone()[0] == _set_up[p]):
+                self.conn.execute("PRAGMA foreign_keys=ON")     # a connection's own setting
+                self._enforce_permissions()     # SQLite makes its -wal and -shm files afresh
+                return
+            self.conn.execute("PRAGMA journal_mode=WAL")
+            self.conn.execute("PRAGMA foreign_keys=ON")
+            self.conn.executescript(SCHEMA)
+            self._enforce_permissions()
+            self._migrate()
+            # Mark the upgrade only after all required migrations succeed.
+            if version < SCHEMA_VERSION:
+                self.conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+            if p != ":memory:":
+                _set_up[p] = self.conn.execute("PRAGMA schema_version").fetchone()[0]
         except BaseException:
-            conn.close()
+            self.conn.close()
             raise
-        if reused is None and isinstance(conn, _Connection) and p != ":memory:":
-            conn._pool_key = _file_key(p)
-
-    def _prepare(self, p: str) -> None:
-        version = self.conn.execute("PRAGMA user_version").fetchone()[0]
-        if version > SCHEMA_VERSION:
-            raise RuntimeError(
-                "This database was written by a newer brindle. Update brindle."
-            )
-        if (version == SCHEMA_VERSION and p in _set_up
-                and self.conn.execute("PRAGMA schema_version").fetchone()[0] == _set_up[p]):
-            self.conn.execute("PRAGMA foreign_keys=ON")     # a connection's own setting
-            self._enforce_permissions()     # SQLite makes its -wal and -shm files afresh
-            return
-        self.conn.execute("PRAGMA journal_mode=WAL")
-        self.conn.execute("PRAGMA foreign_keys=ON")
-        self.conn.executescript(SCHEMA)
-        self._enforce_permissions()
-        self._migrate()
-        # Mark the upgrade only after all required migrations succeed.
-        if version < SCHEMA_VERSION:
-            self.conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
-        if p != ":memory:":
-            _set_up[p] = self.conn.execute("PRAGMA schema_version").fetchone()[0]
 
     def _enforce_permissions(self) -> None:
         if self.path == ":memory:":
@@ -4774,7 +4581,7 @@ class DB:
             root = self.get_agent(root_id)
             if root and root.parent_id is None and root.mode == "interactive" \
                     and root.status not in ("paused", "done"):
-                self.conn.execute(
+                self.writer.conn.execute(
                     "INSERT OR IGNORE INTO autopilot (root_id, enabled, created_at) "
                     "SELECT id, 1, ? FROM agents WHERE id=? AND parent_id IS NULL "
                     "AND mode='interactive' AND status NOT IN ('paused', 'done')",
