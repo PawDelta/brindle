@@ -471,6 +471,10 @@ def revision_guard(db: DB, plan_id: str, *, restoring: bool = False):
     guards = _guard_dir(db)
     guards.mkdir(mode=0o700, exist_ok=True)
     with (guards / plan_id).open("a+b") as guard:
+        # Opening creates the file, so a plan deleted meanwhile must not leave a new one behind.
+        if db.conn.execute("SELECT 1 FROM plans WHERE id=?", (plan_id,)).fetchone() is None:
+            forget_guards(db, [plan_id])
+            raise ServiceError("not_found", "no such plan", 404)
         operation = fcntl.LOCK_EX if restoring else fcntl.LOCK_SH
         try:
             fcntl.flock(guard, operation | fcntl.LOCK_NB)
@@ -501,7 +505,10 @@ def forget_guards(db: DB, plan_ids: list[str]) -> None:
     guards = _guard_dir(db)
     for plan_id in plan_ids:
         if isinstance(plan_id, str) and visuals.ID.fullmatch(plan_id):
-            (guards / plan_id).unlink(missing_ok=True)
+            try:
+                (guards / plan_id).unlink(missing_ok=True)
+            except OSError:     # a stray empty lock file must never abort the deletion that called us
+                pass
 
 
 def _anchor(p: dict, cur: dict, raw: Any) -> dict:

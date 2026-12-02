@@ -365,3 +365,29 @@ def test_forgetting_a_session_removes_its_plans_lock_files(db, parts, tmp_path):
     assert lock.exists()
     visuals.forget_sessions(db, str(tmp_path), [plans.get(db, pid)["root_id"]])
     assert not lock.exists()
+
+
+def test_a_late_restore_of_a_deleted_plan_leaves_no_lock_file(db, parts, tmp_path):
+    pid, _, net = parts
+    path = Path(db.path).resolve()
+    lock = path.with_name(f".{path.name}.plan-revisions") / pid
+    visuals.forget_sessions(db, str(tmp_path), [plans.get(db, pid)["root_id"]])
+    with pytest.raises(ServiceError) as gone:
+        plan_docs.restore(db, pid, 1, 1, **net)
+    assert gone.value.http_status == 404
+    assert not lock.exists()
+
+
+@pytest.mark.variant("lock cleanup failing after the rows are gone must not abort the rest of the deletion")
+def test_a_lock_file_that_cannot_be_removed_does_not_stop_the_session_going(db, parts, tmp_path, monkeypatch):
+    pid, _, _ = parts
+    with plan_docs.revision_guard(db, pid):
+        pass
+    root_id = plans.get(db, pid)["root_id"]
+
+    def refuse(self, missing_ok=False):
+        raise PermissionError("no")
+
+    monkeypatch.setattr(Path, "unlink", refuse)
+    visuals.forget_sessions(db, str(tmp_path), [root_id])
+    assert db.conn.execute("SELECT 1 FROM plans WHERE id=?", (pid,)).fetchone() is None
