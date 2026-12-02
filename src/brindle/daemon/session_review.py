@@ -47,7 +47,7 @@ from uuid import uuid4
 from brindle import agents, autopilot, bus, gates, git, knowledge, pipeline, session_sync, spawn, status_cache, tasks, workspaces
 from brindle import sweep_timing
 from brindle.config import brindle_home, load_repo_config
-from brindle.db import DB, Agent, Autopilot, Workspace
+from brindle.db import DB, Agent, Autopilot, Task, Workspace
 from brindle.service.errors import ServiceError
 
 log = logging.getLogger(__name__)
@@ -102,7 +102,7 @@ def _only_review_edits_since(db: DB, ws: Workspace, sha: str) -> bool:
     return set(listed.split()) <= recorded
 
 
-def reasons(db: DB, root: Agent, ws: Workspace) -> list[str]:
+def reasons(db: DB, root: Agent, ws: Workspace, *, queued_tasks: list[Task] | None = None) -> list[str]:
     """What keeps the session from being ready for a PR; none when it is.
     Its checkout's uncommitted files come from ``status_cache.tracked_dirty``
     (git only when the checkout moved): a sweep judges a session again
@@ -126,7 +126,9 @@ def reasons(db: DB, root: Agent, ws: Workspace) -> list[str]:
         out.append("the session has no goal reached yet")
     if live := autopilot.active_workers(db, root.id):
         out.append(f"{len(live)} worker(s) still running: {', '.join(a.id for a in live)}")
-    queued = [t for t in tasks.queued(db)       # held by the coordinator too: still work to come
+    if queued_tasks is None:
+        queued_tasks = tasks.queued(db)
+    queued = [t for t in queued_tasks           # held by the coordinator too: still work to come
               if t.caller_id and autopilot.root_of(db, t.caller_id) == root.id]
     if queued:
         out.append(f"{len(queued)} task(s) queued")
@@ -1524,6 +1526,34 @@ class ReadinessWatch:
         self.sync_seen = session_sync.Seen()   # idle sync and drift: sessions whose refs haven't moved
         self._tracked: dict[str, tuple[tuple[str, int], list[str] | None]] = {}
         self.announce: set[str] = set()    # became ready while GitHub's first look at its PR was pending
+        self._swept_roots: tuple[tuple, ...] | None = None
+
+    def _pr_work_pending(self, db: DB) -> bool:
+        if self.ready is None or self.announce or self.fingerprints or any(self.ready.values()):
+            return True
+        with _pr_lock:
+            if _head_changed or _pr_changed:
+                return True
+        if any(key[0] == str(db.path) for key in tuple(_merge_checks)):
+            return True
+        # Open and landing PRs depend on the forge; a ready goal depends on
+        # checkout edits and PR preparation's independent in-flight state.
+        # Keep inspecting these even when the database hasn't changed.
+        return bool(db.conn.execute("""
+            SELECT EXISTS (SELECT 1 FROM session_prs WHERE url IS NOT NULL AND merged_at IS NULL)
+                OR EXISTS (SELECT 1 FROM session_pr_landings)
+                OR EXISTS (SELECT 1 FROM phase_prs WHERE state = 'pending')
+                OR EXISTS (SELECT 1 FROM session_pr_prep p JOIN autopilot ap ON ap.root_id = p.root_id)
+                OR EXISTS (
+                    SELECT 1 FROM autopilot ap JOIN agents a ON a.id = ap.root_id
+                    JOIN workspaces w ON w.id = a.workspace_id
+                    WHERE w.base_branch IS NOT NULL AND w.base_branch != '' AND w.branch NOT IN ('', 'HEAD')
+                    AND (ap.state = 'done'
+                        OR (EXISTS (SELECT 1 FROM milestones m WHERE m.root_id = ap.root_id)
+                            AND NOT EXISTS (SELECT 1 FROM milestones m WHERE m.root_id = ap.root_id
+                                            AND m.status IS NOT 'passed')))
+                )
+        """).fetchone()[0])
 
     def _working_tree(self, ws: Workspace, fp: _Fingerprint) -> tuple | None:
         """Stat only tracked paths, including files below nested directories.
@@ -1560,7 +1590,7 @@ class ReadinessWatch:
         except OSError:
             return None
 
-    def _state(self, db: DB, root_id: str, ap, ms) -> tuple | None:
+    def _state(self, db: DB, root_id: str, ap, ms, queue_state: str) -> tuple | None:
         """Readiness's git, working-tree and DB inputs.
 
         Worker, queue and login changes matter even when HEAD hasn't moved.
@@ -1580,23 +1610,24 @@ class ReadinessWatch:
         tree = agents.tree(db, root_id)
         return (fp, working, repr(ws), repr(ap), repr(ms), repr(tree),
                 repr([db.get_workspace(a.workspace_id) for a in tree]),
-                repr(tasks.queued(db)), repr(db.get_login_state(root_id)),
+                queue_state, repr(db.get_login_state(root_id)),
                 repr(load_repo_config(ws.repo_root)),
                 # its PR merging (or the next one opening) changes readiness without a new commit
                 repr([tuple(r) for r in db.conn.execute("SELECT branch, url, merged_at FROM session_prs"
                                                         " WHERE root_id = ?", (root_id,))]))
 
-    def sweep(self, db: DB) -> list[str]:
+    def sweep(self, db: DB, *, sync_pending: bool = True) -> list[str]:
         """The sessions that just became ready (each announced on the bus)."""
-        try:
-            sweep_timing.run("sync_idle_sessions", session_sync.refresh_idle_sessions, db,
-                             self.idle_fetched_at, self.sync_seen)
-        except Exception:  # noqa: BLE001 - one missed sync never stops the sweep
-            log.exception("brindle: couldn't sync idle sessions")
-        try:
-            sweep_timing.run("refresh_session_drift", session_sync.refresh_drift_flags, db, self.sync_seen)
-        except Exception:  # noqa: BLE001 - one missed measurement never stops the sweep
-            log.exception("brindle: couldn't refresh session drift flags")
+        if sync_pending:
+            try:
+                sweep_timing.run("sync_idle_sessions", session_sync.refresh_idle_sessions, db,
+                                 self.idle_fetched_at, self.sync_seen)
+            except Exception:  # noqa: BLE001 - one missed sync never stops the sweep
+                log.exception("brindle: couldn't sync idle sessions")
+            try:
+                sweep_timing.run("refresh_session_drift", session_sync.refresh_drift_flags, db, self.sync_seen)
+            except Exception:  # noqa: BLE001 - one missed measurement never stops the sweep
+                log.exception("brindle: couldn't refresh session drift flags")
         if spawn.room() < 1:
             return []
         poll_merged(db)
@@ -1604,10 +1635,11 @@ class ReadinessWatch:
             refresh_pr_states(db)
         except Exception:  # noqa: BLE001 - a missed refresh never stops the sweep
             log.exception("brindle: couldn't refresh session PR checks")
-        try:
-            session_sync.tell_refused_fetches(db)
-        except Exception:  # noqa: BLE001 - a missed notice never stops the sweep
-            log.exception("brindle: couldn't tell a supervisor about a refused fetch")
+        if sync_pending:
+            try:
+                session_sync.tell_refused_fetches(db)
+            except Exception:  # noqa: BLE001 - a missed notice never stops the sweep
+                log.exception("brindle: couldn't tell a supervisor about a refused fetch")
         from brindle.daemon import routes_actions
 
         try:
@@ -1616,6 +1648,8 @@ class ReadinessWatch:
             log.exception("brindle: couldn't land a goal phase's PR")
         now: dict[str, bool] = {}
         fingerprints: dict[str, tuple] = {}
+        queued_tasks = None
+        queue_state = ""
         for (root_id,) in db.conn.execute("SELECT root_id FROM autopilot").fetchall():
             ap, ms = db.get_autopilot(root_id), db.milestones(root_id)
             # Only a reached goal (or one whose every milestone passes) can be ready: skip the git work otherwise.
@@ -1630,13 +1664,16 @@ class ReadinessWatch:
                 now[root_id] = False
                 continue
             try:
-                state = self._state(db, root_id, ap, ms)
+                if queued_tasks is None:
+                    queued_tasks = tasks.queued(db)
+                    queue_state = repr(queued_tasks)
+                state = self._state(db, root_id, ap, ms, queue_state)
                 if state is not None:
                     fingerprints[root_id] = state
                     if self.fingerprints.get(root_id) == state and self.ready is not None:
                         now[root_id] = self.ready.get(root_id, False)
                         continue
-                now[root_id] = not reasons(db, *session(db, root_id))
+                now[root_id] = not reasons(db, *session(db, root_id), queued_tasks=queued_tasks)
             except (ServiceError, git.GitError, workspaces.WorkspaceError):
                 fingerprints.pop(root_id, None)
                 now[root_id] = False
@@ -1668,8 +1705,17 @@ class ReadinessWatch:
     def sweep_safely(self) -> None:
         db = DB()
         try:
-            self.sweep(db)
+            roots = tuple(tuple(row) for row in db.conn.execute(
+                "SELECT id, workspace_id, status FROM agents"
+                " WHERE parent_id IS NULL AND status != 'done' AND dismissed_at IS NULL ORDER BY id"))
+            sync_pending = (roots != self._swept_roots
+                            or session_sync.sweep_pending(db, self.idle_fetched_at, self.sync_seen))
+            if not sync_pending and not self._pr_work_pending(db):
+                return
+            self.sweep(db, sync_pending=sync_pending)
+            self._swept_roots = roots
         except Exception:  # noqa: BLE001 - a missed notice never stops the daemon
+            self._swept_roots = None
             log.exception("brindle: the PR readiness sweep failed")
         finally:
             db.conn.close()

@@ -6594,12 +6594,17 @@ class DB:
         row = self.conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
         return _load(Task, row) if row else None
 
-    def list_tasks(self, repo_root: str | None = None, state: str | None = None) -> list[Task]:
+    def list_tasks(self, repo_root: str | None = None, state: str | tuple[str, ...] | None = None) -> list[Task]:
         clauses, args = [], []
         if repo_root:
             clauses.append("repo_root=?")
             args.append(repo_root)
-        if state:
+        if isinstance(state, tuple):
+            if not state:
+                return []
+            clauses.append(f"state IN ({','.join('?' for _ in state)})")
+            args.extend(state)
+        elif state:
             clauses.append("state=?")
             args.append(state)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""

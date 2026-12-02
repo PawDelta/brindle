@@ -1343,9 +1343,8 @@ QUEUED = ("pending", "held")
 
 
 def queued(db: DB, repo_root: str | None = None) -> list[Task]:
-    """Pending and held tasks, oldest first."""
-    return sorted(db.list_tasks(repo_root, state="pending") + db.list_tasks(repo_root, state="held"),
-                  key=lambda t: t.created_at)
+    """Pending and held tasks, oldest first, with pending first at equal timestamps."""
+    return sorted(db.list_tasks(repo_root, state=QUEUED), key=lambda t: (t.created_at, t.state == "held"))
 
 
 def move(db: DB, task_id: str, from_state: str, to_state: str) -> bool:
