@@ -1634,7 +1634,7 @@ def test_a_session_in_a_repo_with_the_ping_off_records_no_first_session(ping, tm
     assert [body["step"] for body in _bodies(ping, "/funnel")] == ["first_session"]
 
 
-@pytest.mark.variant("an unread login shell held the forget the person asked for, and its retry at launch")
+@pytest.mark.variant("an unread login shell held the forget the person asked for, and its second try at launch")
 def test_the_apps_switch_off_forgets_even_when_the_login_shell_is_unread(ping, monkeypatch):
     """The forget the person asked for in Settings goes unless an air gap
     known to hold stops it: a login shell the daemon couldn't read (its
