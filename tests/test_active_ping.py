@@ -261,10 +261,16 @@ def test_tool_and_internal_commands_never_show_the_notice_or_send(ping, monkeypa
     from brindle import mcp_server, redact
     from brindle.daemon import lifecycle
 
+    import typer.testing
+
     monkeypatch.setattr(mcp_server, "main", lambda: None)
     monkeypatch.setattr(redact, "guard_std", lambda: None)
     monkeypatch.setattr(lifecycle, "serve", lambda **kwargs: None)
     monkeypatch.setattr(lifecycle, "leave", lambda code: None)
+    # The CLI's click command built once, not for each of the 34 runs below
+    # (most of this test's time, past the 10s guard on a loaded machine).
+    built = typer.main.get_command(cli.app)
+    monkeypatch.setattr(typer.testing, "_get_command", lambda app: built)
 
     tools = [*((args, {}) for args in (
         ("mcp",), ("mcp", "--check"), ("daemon",),
@@ -363,6 +369,34 @@ def test_in_a_consent_region_nothing_goes_after_the_notice_until_privacy_on(ping
     ping.drain()
     [body] = _bodies(ping)
     assert body["new"] is True and body["surface"] == "cli"
+
+
+def test_after_privacy_on_a_consent_region_shows_the_notice_of_what_is_sent(ping, request, monkeypatch):
+    """Final privacy review, finding 1 (probes/p1_eu_consent_notice.py): turned
+    on before any command, the next one said "the install count is off" and
+    then sent the ping."""
+    _region(request, monkeypatch, "Europe/Paris", ["fr_FR.UTF-8"])
+    ping.command("privacy", "on")
+    assert ping.command().stderr.strip() == active_ping.NOTICE
+    ping.drain()
+    assert len(_bodies(ping)) == 1
+
+
+def test_the_opt_in_notice_seen_is_no_notice_where_a_later_process_reads_no_opt_in(ping, request, monkeypatch):
+    """Second reviewer (C), p2_eu.py: the opt-in notice ("nothing is sent")
+    was recorded as the notice seen; a later process that read the region as
+    outside the opt-in (a TZ of its own) then sent without telling of it."""
+    route = "/v1/active-ping"
+    _region(request, monkeypatch, "Europe/Berlin", ["de_DE.UTF-8"])
+    assert ping.command().stderr.strip() == active_ping.NOTICE_OPT_IN
+    _region(request, monkeypatch, "America/New_York", ["en_US.UTF-8"])
+    assert ping.app.get(route).json()["notice_due"] is True
+    ping.app.post(route + "/send", json={"surface": "app", "version": "0.7.0"})
+    ping.drain()
+    assert ping.requests == []
+    assert ping.command().stderr.strip() == active_ping.NOTICE
+    ping.drain()
+    assert len(_bodies(ping)) == 1
 
 
 @pytest.mark.variant("a US zone and locale were held for an opt-in, or shown the opt-in notice")
@@ -529,6 +563,12 @@ def _submodule(tmp_path):
     pytest.param(("env", "DO_NOT_TRACK", "1"), marks=pytest.mark.variant("standard environment opt-out")),
     pytest.param(("env", "DO_NOT_TRACK", "true"), marks=pytest.mark.variant("DO_NOT_TRACK=true was not an opt-out")),
     pytest.param(("env", "DO_NOT_TRACK", "YES"), marks=pytest.mark.variant("DO_NOT_TRACK=yes, in any case")),
+    # Second reviewer (D), p4.sh: any value set but "0" or "false" is an opt-out.
+    pytest.param(("env", "DO_NOT_TRACK", "2"), marks=pytest.mark.variant("DO_NOT_TRACK=2 was not an opt-out")),
+    pytest.param(("env", "BRINDLE_NO_ACTIVE_PING", "off"), marks=pytest.mark.variant(
+        "BRINDLE_NO_ACTIVE_PING=off (or enabled) was not an opt-out")),
+    pytest.param(("ping's shell view", "DO_NOT_TRACK", "no"), marks=pytest.mark.variant(
+        "the login shell's DO_NOT_TRACK=no (or y) was not an opt-out for the app's sends")),
     pytest.param(("login shell", "DO_NOT_TRACK", "1"), marks=pytest.mark.variant(
         "the desktop daemon ignored an opt-out set in the person's shell profile")),
     pytest.param(("ping's shell view", "BRINDLE_AIRGAP", "on"), marks=pytest.mark.variant(
@@ -1929,32 +1969,50 @@ def test_first_session_is_recorded_from_the_start_that_made_it(ping, tmp_path, m
     assert [body["step"] for body in _bodies(ping, "/funnel")] == ["first_session"]
 
 
-@pytest.mark.variant("an unread login shell held the forget the person asked for, and its second try at launch")
-def test_the_apps_switch_off_forgets_even_when_the_login_shell_is_unread(ping, monkeypatch):
+@pytest.mark.parametrize("hold", [
+    pytest.param("login_profile_unread", marks=pytest.mark.variant(
+        "an unread login shell held the forget the person asked for, and its second try at launch")),
+    # Final privacy review, finding 5: these held it (or let it go direct) unreported.
+    pytest.param("login_profile_off", marks=pytest.mark.variant(
+        "with `login_shell_env: off` the daemon's forget went direct past a proxy the profile may name")),
+    pytest.param("ci", marks=pytest.mark.variant("a CI job's hold of the daemon's forget wasn't reported")),
+    pytest.param("airgap, in ci", marks=pytest.mark.variant(
+        "an air gap's hold of the forget wasn't reported, or was reported as CI's: Settings then said to "
+        "run a command the air gap blocks too")),
+])
+def test_the_apps_switch_off_forgets_even_when_the_login_shell_is_unread(ping, monkeypatch, hold):
     """The forget the person asked for in Settings waits, never sent around
-    a proxy the daemon's failed read of the login profile may have named;
-    the daemon's status says why (forget_blocked), and `brindle privacy
-    forget` in a terminal, which goes by its own environment, sends it."""
+    a proxy the daemon's failed (or turned off) read of the login profile
+    may have named, nor from CI or air-gap mode; the daemon's status says
+    why (forget_blocked), and `brindle privacy forget` in a terminal, which
+    goes by its own environment, sends it (but under an air gap)."""
     route = "/v1/active-ping"
     ping.app.post(route, json=seen())
     ping.command()
     ping.drain()
     old = _bodies(ping)[0]["install"]
     assert ping.app.get(route).json()["forget_blocked"] is None
-    # The daemon (the one process that reads the login shell), its read failed.
+    # The daemon (the one process that reads the login shell).
     monkeypatch.setattr(login_shell_env, "_reader", True)
-    monkeypatch.setattr(login_shell_env, "_opt_outs_read", False)
-    monkeypatch.setattr(login_shell_env, "enabled", lambda: True)
+    monkeypatch.setattr(login_shell_env, "_opt_outs_read", hold != "login_profile_unread")
+    monkeypatch.setattr(login_shell_env, "enabled", lambda: hold != "login_profile_off")
+    if "ci" in hold:
+        monkeypatch.setenv("CI", "true")
+    if "airgap" in hold:
+        config.set_user("airgap", True)
     status = ping.app.post(route, json={"active_ping": False}).json()
     assert _bodies(ping, "/forget") == []
-    assert (status["forget_pending"], status["forget_blocked"]) == (True, "login_profile_unread")
+    assert (status["forget_pending"], status["forget_blocked"]) == (True, hold.split(",")[0])
     ping.clock.day += timedelta(days=1)
     ping.app.post(route + "/send")      # the app's next launch: still held
     ping.drain()
     assert _bodies(ping, "/forget") == []
     monkeypatch.setattr(login_shell_env, "_reader", False)      # a command in the person's terminal
     ping.command("privacy", "forget")
-    assert _bodies(ping, "/forget") == [{"install": old}] and "forget_pending" not in _state()
+    if "airgap" in hold:
+        assert _bodies(ping, "/forget") == [] and _state()["forget_pending"]
+    else:
+        assert _bodies(ping, "/forget") == [{"install": old}] and "forget_pending" not in _state()
 
 
 @pytest.mark.parametrize("by", [
@@ -2189,7 +2247,17 @@ def test_a_step_recorded_before_the_notice_goes_a_while_after_it_is_seen(ping, m
     pytest.param(("CLAUDECODE", "1"), id="coding agent", marks=pytest.mark.variant(
         "a coding agent without BRINDLE_AGENT_ID could turn the ping and usage counts on")),
     pytest.param("parent", id="coding agent's child", marks=pytest.mark.variant(
-        "a command whose marker is only on the agent that ran it (its parent) turned them on"))])
+        "a command whose marker is only on the agent that ran it (its parent) turned them on")),
+    # Second reviewer (A), p8_agent.sh: markers stripped with env -i.
+    pytest.param("stripped", id="stripped, under the agent's CLI", marks=pytest.mark.variant(
+        "env -i under Claude Code, through a shell whose environment macOS hides, turned them on")),
+    pytest.param("brindle ancestry", id="stripped, a brindle agent's", marks=pytest.mark.variant(
+        "a brindle agent's command with its markers stripped: the CLI never checked the ancestry")),
+    # Final review, finding 4 (probes/p6_agent_on.py): who ran it can't be checked.
+    pytest.param("detached", id="detached", marks=pytest.mark.variant(
+        "a command detached from the agent that ran it (parent launchd) turned them on")),
+    pytest.param("gone", id="parent unreadable", marks=pytest.mark.variant(
+        "a command whose parent can't be read was taken for a person's"))])
 def test_an_agents_call_persists_an_opt_out_but_never_turns_anything_on(ping, monkeypatch, agent):
     """A command an agent runs (a brindle agent's BRINDLE_AGENT_ID, any
     coding agent's terminal: agent_terminal, or a process under one: its
@@ -2202,12 +2270,21 @@ def test_an_agents_call_persists_an_opt_out_but_never_turns_anything_on(ping, mo
     route = "/v1/active-ping"
     ping.app.post(route, json=seen())
     ping.command("usage-stats", "on")
-    if agent == "parent":
-        parent = os.getppid()
+    if isinstance(agent, str):
+        parent, grandparent = os.getppid(), 4241
         monkeypatch.setattr(cli, "_coding_agent_ancestor", CODING_AGENT_ANCESTOR)
+        kernel = {parent: (1, b"HOME=/u\0CLAUDECODE=1\0")} if agent == "parent" else {
+            parent: (grandparent, b""), grandparent: (1, b"HOME=/u\0")}     # a shell macOS hides: empty
+        if agent == "gone":
+            kernel = {}
         monkeypatch.setattr(process_probe, "_read", lambda pid, *, environment, command: (
-            (1, b"claude\0" if command else b"", b"HOME=/u\0CLAUDECODE=1\0" if environment else b"")
-            if pid == parent else None))
+            (kernel[pid][0], b"", kernel[pid][1] if environment else b"") if pid in kernel else None))
+        build = "/Users/u/.local/share/claude/versions/2.1.334" if agent == "stripped" else "/bin/zsh"
+        monkeypatch.setattr(process_probe, "executable", lambda pid: build if pid == grandparent else "/bin/zsh")
+        if agent == "brindle ancestry":
+            monkeypatch.setattr(peer, "agent_caller", lambda pid: "the caller runs under brindle agent a-1")
+        elif agent == "detached":
+            monkeypatch.setattr(cli.os, "getppid", lambda: 1)
     else:
         monkeypatch.setenv(*agent)
     ping.command("usage-stats", "off")
@@ -2221,11 +2298,65 @@ def test_an_agents_call_persists_an_opt_out_but_never_turns_anything_on(ping, mo
     for args in (("privacy", "on"), ("usage-stats", "on")):
         assert CliRunner().invoke(cli.app, args).exit_code != 0, args
     for turn_on in ({"enabled": True, "clear_environment_opt_out": True}, {"usage_stats": True}):
-        if agent != "parent":   # its own environment shows no agent: the command checked the ancestry
+        if not isinstance(agent, str):   # its own environment shows no agent: the command checked the ancestry
             with pytest.raises(PermissionError):
                 active_ping.update(**turn_on)
     assert (config.user_settings(), _state()) == before
     assert ping.app.get(route).json()["environment_opt_out"] is True
+
+
+@pytest.mark.parametrize("above_the_shell, turned_on", [
+    # The control: the walk must not lock the person out.
+    ("root's login", True),
+    # Review round 1: an ancestor gone was taken for another user's.
+    pytest.param("gone", False, marks=pytest.mark.variant(
+        "a walk cut short by an ancestor that exited let a turn-on through")),
+    # Review round 2: Linux shows a nondumpable process's /proc entry as root's.
+    pytest.param("this user's, nondumpable", False, marks=pytest.mark.variant(
+        "one of this user's processes whose /proc entry shows as root's was taken for another user's")),
+])
+def test_a_shell_whose_environment_is_hidden_turns_the_ping_on_only_under_another_users_process(
+        ping, monkeypatch, tmp_path, above_the_shell, turned_on):
+    """A command from the person's shell, whose environment reads as empty
+    (macOS hides /bin/zsh's): the walk ends at ``login`` (root's: where this
+    user's processes start), a verified end, and the ping turns on; stopped
+    by an ancestor that is gone, or by one of this user's that can't be read
+    (its /proc entry root's, its credentials this user's), it refuses. The
+    kernel is Linux's, its /proc in ``tmp_path``."""
+    from types import SimpleNamespace
+
+    from brindle.daemon import process_probe
+
+    shell, login = os.getppid(), 4240
+    monkeypatch.setattr(cli, "_coding_agent_ancestor", CODING_AGENT_ANCESTOR)
+    monkeypatch.setattr(process_probe, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(process_probe, "PROC", tmp_path)
+    # The environment probe: the shell's reads as empty, the one above as another user's.
+    monkeypatch.setattr(process_probe, "_read", lambda pid, *, environment, command: (
+        (login, b"", b"") if pid == shell else None))
+    monkeypatch.setattr(process_probe, "executable", lambda pid: "/bin/zsh" if pid == shell else None)
+    me = 1000       # this user, whoever runs the test (root included)
+    monkeypatch.setattr(os, "getuid", lambda: me)
+    if above_the_shell != "gone":
+        uid = 0 if above_the_shell == "root's login" else me
+        entry = tmp_path / str(login)
+        entry.mkdir()
+        (entry / "status").write_text(f"Name:\tlogin\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n")
+        # Its /proc entry shows as root's either way (as the kernel shows a
+        # nondumpable process's): only its credentials tell them apart.
+        stat = Path.stat
+
+        def entry_stat(path, *args, **kwargs):
+            got = stat(path, *args, **kwargs)
+            if path != entry:
+                return got
+            return os.stat_result((got.st_mode, got.st_ino, got.st_dev, got.st_nlink, 0, 0, *got[6:10]))
+
+        monkeypatch.setattr(Path, "stat", entry_stat)
+        assert entry.stat().st_uid == 0
+    config.set_user("active_ping", False)
+    result = CliRunner().invoke(cli.app, ("privacy", "on"))
+    assert (result.exit_code == 0, config.user_settings()["active_ping"]) == (turned_on, turned_on)
 
 
 def test_a_funnel_step_goes_only_with_the_apps_delayed_send(ping):
@@ -2354,6 +2485,9 @@ def _daemon_on_tcp():
         "a value holding the marker's text (split at whitespace) refused a person")),
     pytest.param("ancestor", b"HOME=/u\0CLAUDECODE= 1\0", True, marks=pytest.mark.variant(
         "a marker whose value starts with a space (split at whitespace) was missed")),
+    # Second reviewer (A): an agent that strips its markers (env -i) still runs under its CLI.
+    pytest.param("stripped", b"HOME=/u\0", True, marks=pytest.mark.variant(
+        "a caller under Claude Code's CLI, its markers stripped, turned the ping on")),
 ])
 def test_a_caller_under_a_coding_agent_never_records_the_notice(ping, monkeypatch, where, parent_env, refused):
     """A caller whose environment, or an ancestor's, shows a coding agent's
@@ -2375,6 +2509,8 @@ def test_a_caller_under_a_coding_agent_never_records_the_notice(ping, monkeypatc
             return ppid, args if command else b"", env if environment else b""
 
         monkeypatch.setattr(process_probe, "_read", read)
+        build = "/Users/u/.local/share/claude/versions/2.1.334" if where == "stripped" else "/usr/bin/env"
+        monkeypatch.setattr(process_probe, "executable", lambda pid: {4242: "/usr/local/bin/node"}.get(pid, build))
 
         async def as_4242(scope, receive, send):
             if scope["type"] in ("http", "websocket"):

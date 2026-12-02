@@ -173,9 +173,11 @@ export interface ActionTerminalDTO {
  * ``off_reason`` why the sends are off while their switch is on (one of
  * brindle.active_ping.OFF_REASONS). ``forget_pending``: a request to
  * forget an old id is still waiting to be sent; ``forget_blocked``, why
- * the daemon can't send it ("login_profile_unread": its read of the login
- * profile failed, so the person runs `brindle privacy forget` in a
- * terminal), else None. ``notice_due``: the app
+ * it can't be sent from here (brindle.active_ping.FORGET_BLOCKS): "ci",
+ * "airgap", or the daemon's read of the login profile failed
+ * ("login_profile_unread") or is turned off ("login_profile_off"), so
+ * the person runs `brindle privacy forget` in a terminal; else None.
+ * ``notice_due``: the app
  * shows the notice (unseen, and only the region's opt-in, if anything,
  * holds the sends). ``consent_required``:
  * this machine's region sends nothing without an explicit opt-in (then

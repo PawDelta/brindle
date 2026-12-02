@@ -71,10 +71,12 @@ async def _agent_refusal(request: Request, *, identified_only: bool = False) -> 
     can't name a TCP peer, a lookup that finds nobody) is refused. Then,
     on either transport, a caller whose environment (or an ancestor's)
     shows a coding agent's marker (CLAUDECODE, CODEX_*, ...: what keeps a
-    command from showing the notice, active_ping.agent_terminal) is
-    refused too, where that environment can be read. ``identified_only``:
-    a caller that can't be identified goes through (a send or a funnel
-    step, which needs no person's say: only an agent's own call is refused)."""
+    command from showing the notice, active_ping.agent_terminal), or that
+    runs under a coding agent's CLI, is refused too; for a turn-on, so is
+    one whose processes can't be read (peer.coding_agent_refusal).
+    ``identified_only``: a caller that can't be identified goes through (a
+    send or a funnel step, which needs no person's say: only an agent's own
+    call is refused)."""
     from brindle.daemon import peer
 
     unknown = None if identified_only else "the caller can't be identified"
@@ -89,8 +91,9 @@ async def _agent_refusal(request: Request, *, identified_only: bool = False) -> 
         refused = await run_in_threadpool(peer.agent_caller, pid)
         if refused:
             return refused
-    marker = await run_in_threadpool(peer.coding_agent_marker, pid)
-    return None if marker is None else f"the caller runs under a coding agent ({marker} is set)"
+    # A turn-on fails closed: a caller whose processes can't be read is refused too.
+    why = await run_in_threadpool(lambda: peer.coding_agent_refusal(pid, fail_closed=not identified_only))
+    return None if why is None else f"the caller {why.removeprefix('it ')}"
 
 
 async def update(request: Request) -> JSONResponse:

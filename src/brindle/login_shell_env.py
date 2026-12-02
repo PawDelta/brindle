@@ -242,12 +242,11 @@ def _read_output(run: Callable | None = None, environ: Mapping[str, str] | None 
     return proc.stdout
 
 
-_YES = frozenset({"1", "true", "yes", "on"})
+def _yes(value: str, name: str) -> bool:
+    # As the ping reads a value (active_ping.says_off).
+    from brindle import active_ping
 
-
-def _yes(value: str) -> bool:
-    # As the ping reads a value (active_ping.opted_out_by_environment).
-    return value.strip().lower() in _YES
+    return active_ping.says_off(value, name)
 
 
 # What the daemon's one read found: in memory only, for this process's launches.
@@ -279,7 +278,7 @@ def load(run: Callable | None = None) -> None:
         _values, _opt_outs, _opt_outs_read = {}, {}, False
         return
     _values, _opt_outs, _opt_outs_read = parse(output), parse(output, _ping_setting), True
-    if any(_yes(_opt_outs.get(name, "")) for name in PING_OPT_OUTS):
+    if any(_yes(_opt_outs.get(name, ""), name) for name in PING_OPT_OUTS):
         from brindle import active_ping
 
         active_ping.note_environment_opt_out()
@@ -328,13 +327,14 @@ def opt_outs_known(*, wait: bool = True) -> bool:
 
 def proxies_known(*, wait: bool = True) -> bool:
     """Whether the proxies the daemon's own requests go by are known: in any
-    process but the daemon (which reads no shell), with the reads turned
-    off, or once the daemon's read answered. A read that failed or hasn't
-    answered leaves them unknown: the ping then sends nothing rather than
-    go direct past a proxy the shell may name."""
+    process but the daemon (which reads no shell), or once the daemon's read
+    answered. A read that failed, hasn't answered or is turned off
+    (``login_shell_env: off``: the profile may still name a proxy) leaves
+    them unknown: the ping, its forget included, then sends nothing rather
+    than go direct past a proxy the shell may name."""
     if wait:
         wait_loaded()
-    return not _reader or not enabled() or _opt_outs_read is True
+    return not _reader or (enabled() and _opt_outs_read is True)
 
 
 def proxy_settings(*, wait: bool = True) -> dict[str, str]:

@@ -50,6 +50,49 @@ def _procargs(pid: int) -> tuple[bytes, bytes]:
     return raw[start:offset], raw[offset:]
 
 
+PROC = Path("/proc")
+
+
+def _shortinfo(pid: int) -> tuple[int, int, tuple[int, ...]]:
+    """macOS proc_bsdshortinfo (sys/proc_info.h) of ``pid``: (its pid as
+    found, parent, (uid, ruid, svuid)); four uint32s, comm[16], flags, uid,
+    gid, ruid, rgid, svuid, svgid and a reserved uint32. Raises OSError
+    (ESRCH when it is gone)."""
+    info = ctypes.create_string_buffer(64)
+    if _libproc().proc_pidinfo(pid, 13, 0, info, len(info)) != len(info):
+        raise OSError(ctypes.get_errno(), "process probe failed")
+    found, ppid = struct.unpack_from("II", info.raw)
+    uid, _, ruid, _, svuid = struct.unpack_from("5I", info.raw, 36)
+    return found, ppid, (uid, ruid, svuid)
+
+
+def foreign(pid: int) -> bool | None:
+    """Whether process ``pid`` is wholly another user's: none of its
+    credentials (effective, real and saved uid, and Linux's filesystem uid)
+    is this user's. None when it is gone. The Linux /proc/<pid> entry's own
+    owner can't tell: a nondumpable process of this user shows as root's
+    there, so the credentials are read from its status. Anything that can't
+    be read or parsed propagates (unverified)."""
+    if pid <= 0:
+        return None
+    try:
+        if sys.platform == "darwin":
+            found, _, uids = _shortinfo(pid)
+            if found != pid:
+                return None
+        else:
+            status = (PROC / str(pid) / "status").read_text()
+            line = next(line for line in status.splitlines() if line.startswith("Uid:"))
+            uids = tuple(int(uid) for uid in line.split()[1:])
+            if len(uids) != 4:
+                raise ValueError(f"unexpected Uid line: {line!r}")
+    except OSError as exc:
+        if exc.errno in (errno.ESRCH, errno.ENOENT):
+            return None
+        raise
+    return os.getuid() not in uids
+
+
 def _read(pid: int, *, environment: bool, command: bool) -> tuple[int, bytes, bytes] | None:
     """(parent, command line, environment) of one of this user's processes,
     the last two as the kernel keeps them (NUL-terminated fields), each
@@ -59,13 +102,7 @@ def _read(pid: int, *, environment: bool, command: bool) -> tuple[int, bytes, by
         return None
     try:
         if sys.platform == "darwin":
-            # proc_bsdshortinfo (sys/proc_info.h): four uint32s, comm[16],
-            # flags, uid, gid, ruid, rgid, svuid, svgid and a reserved uint32.
-            info = ctypes.create_string_buffer(64)
-            if _libproc().proc_pidinfo(pid, 13, 0, info, len(info)) != len(info):
-                raise OSError(ctypes.get_errno(), "process probe failed")
-            found, ppid = struct.unpack_from("II", info.raw)
-            uid = struct.unpack_from("I", info.raw, 36)[0]
+            found, ppid, (uid, *_) = _shortinfo(pid)
             if found != pid or uid != os.getuid():
                 return None
             args, env = _procargs(pid) if environment or command else (b"", b"")

@@ -1553,10 +1553,10 @@ def privacy(action: Annotated[str, typer.Argument(metavar="[on|off|status|forget
         had_id = bool(config_module._read_json(active_ping._state_path()).get("install"))
     except (OSError, ValueError):
         had_id = False
-    if action == "on" and _run_by_an_agent():
+    if action == "on" and (why := _run_by_an_agent()):
         # An opt-out from an agent's call is kept; only the person turns it back on.
-        _fail("brindle: running as an agent, so the activity ping was not turned on; "
-              "the person can run `brindle privacy on` from their own terminal")
+        _fail(f"brindle: {why}, so the activity ping was not turned on; "
+              "the person can run `brindle privacy on` from their own terminal, or use the app's Settings")
     if action == "on":
         # On also clears an opt-out kept from DO_NOT_TRACK, BRINDLE_NO_ACTIVE_PING or an air gap.
         active_ping.update(enabled=True, clear_environment_opt_out=True)
@@ -1612,20 +1612,28 @@ def privacy(action: Annotated[str, typer.Argument(metavar="[on|off|status|forget
     typer.echo(f"Privacy policy: {status['policy_url']}")
 
 
-def _run_by_an_agent() -> bool:
-    """Whether an agent runs this command: a brindle agent's (BRINDLE_AGENT_ID),
-    a coding agent's terminal (agent_terminal), or a coding agent's marker
-    in the environment of the process that ran it or an ancestor's, as the
-    daemon checks its callers (peer.coding_agent_marker)."""
+def _run_by_an_agent() -> str | None:
+    """Why this command counts as an agent's, so it may turn nothing on, or
+    None: a brindle agent's (BRINDLE_AGENT_ID), a coding agent's terminal
+    (agent_terminal), or the process that ran it checked as the daemon
+    checks a turn-on (_coding_agent_ancestor)."""
     from brindle import active_ping
 
-    return bool(os.environ.get("BRINDLE_AGENT_ID") or active_ping.agent_terminal() or _coding_agent_ancestor())
+    if os.environ.get("BRINDLE_AGENT_ID"):
+        return "running as a brindle agent"
+    if active_ping.agent_terminal():
+        return "running under a coding agent or a terminal wrapper (TERM=dumb)"
+    why = _coding_agent_ancestor()
+    return None if why is None else f"refused because {why}"
 
 
 def _coding_agent_ancestor() -> str | None:
+    """Why the process that ran this command may not turn anything on
+    (peer.turn_on_refusal): a brindle agent's through its ancestry, whatever
+    its environment says; a coding agent's; or one that can't be checked."""
     from brindle.daemon import peer
 
-    return peer.coding_agent_marker(os.getppid())
+    return peer.turn_on_refusal(os.getppid())
 
 
 # Why the activity ping is off while the person's own switch is on
@@ -1646,9 +1654,9 @@ def _usage_stats(action: str) -> None:
 
     if action not in ("on", "off", "status"):
         raise typer.BadParameter("expected on, off or status")
-    if action == "on" and _run_by_an_agent():
-        _fail("brindle: running as an agent, so usage counts were not turned on; "
-              "the person can run `brindle usage-stats on` from their own terminal")
+    if action == "on" and (why := _run_by_an_agent()):
+        _fail(f"brindle: {why}, so usage counts were not turned on; "
+              "the person can run `brindle usage-stats on` from their own terminal, or use the app's Settings")
     if action != "status":
         usage_events.set_opt_in(action == "on")
     status = active_ping.status()
