@@ -116,13 +116,12 @@ export interface ReaderClient extends Partial<PlanCalls>, Partial<SharedDesignCa
   liveReview?(id: string, handlers: LiveReviewHandlers): LiveReview;
 
   /* App-only. Build and Send back (the verdict to the session's supervisor), closing or
-     withdrawing a build, the session's workers alongside the plan, Keep, and the live channel
+     withdrawing a build, Keep, and the live channel
      the daemon relays: co-editing (Editing a doc under live review), who is in the doc, and the
      review with it. */
   decidePlan?: Call<"decidePlan">;
   cancelPlan?: Call<"cancelPlan">;
   withdrawPlanApproval?: Call<"withdrawPlanApproval">;
-  stopAlongside?: Call<"stopAlongside">;
   keepVisual?: Call<"keepVisual">;
   unkeepVisual?: Call<"unkeepVisual">;
   visualLive?: Call<"visualLive">;

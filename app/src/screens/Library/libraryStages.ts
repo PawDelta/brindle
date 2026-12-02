@@ -1,6 +1,6 @@
 /* Where each design stands, for the Library's list, board and sidebar counts. A design reaches
-   five stages in turn (the board's columns): Drafting, In review (it has reviewers, or someone is
-   asked to review it), Approved (its review is ready, or its plan was approved), Building (a task
+   five stages in turn (the board's columns): Drafting, In review (shared or awaiting review),
+   Approved (it has a sign-off and its review is complete, or its plan was approved), Building (a task
    of its plan has started) and Shipped (every task of its plan merged). Building and Shipped are
    read from the plan's tasks (GET /analysis-docs/{id} `tasks`, the plan's board on this machine).
    "Needs you" is not a stage but a mark over one: the person's own queue (the Inbox's
@@ -52,13 +52,21 @@ export function needsYou(id: string, queue: Queue): "review" | "changes" | null 
 
 const live = (tasks?: DesignTaskDTO[] | null) => (tasks ?? []).filter((t) => t.state !== "cancelled");
 
+function approved(record?: DesignRecord | null): boolean {
+  const design = record?.design;
+  // The Library's ready flag says the required review is satisfied, even if no one had to sign.
+  return !!(record?.verdict?.approved || (design?.ready && design.rev != null
+    && design.sign_offs?.some((signer) => signer.rev === design.rev)));
+}
+
 export function stageOf(id: string, queue: Queue, record?: DesignRecord | null): DesignStage {
   const tasks = live(record?.tasks);
   if (tasks.length > 0 && tasks.every((t) => t.state === "merged")) return "shipped";
   if (tasks.some((t) => t.state !== "queued")) return "building";
   const design = record?.design;
-  if (design?.ready || record?.verdict?.approved || queue.get(id) === "signed") return "approved";
-  if (needsYou(id, queue) || (design && (design.ready === false || design.reviewers?.length || design.pending_reviewers?.length || design.pending_policies?.length))) return "in-review";
+  if (approved(record) || (!design && queue.get(id) === "signed")) return "approved";
+  if (needsYou(id, queue) || record?.shared_with?.length || design?.reviewers?.length
+    || design?.pending_reviewers?.length || design?.pending_policies?.length) return "in-review";
   return "drafting";
 }
 
@@ -169,7 +177,7 @@ export function openItems(doc: AnalysisDoc, record?: DesignRecord | null): { thr
   const sharedDecisions = record?.design?.decisions;
   const decisions = sharedDecisions ?? record?.decisions ?? [];
   const questions = decisions.length ? 0 : doc.open_questions?.length ?? 0;
-  if (record?.design?.ready || record?.verdict?.approved) return { threads, decide: 0, questions };
+  if (approved(record)) return { threads, decide: 0, questions };
   const author = doc.created_by;
   const decide = sharedDecisions
     ? sharedDecisions.filter((d) => {
