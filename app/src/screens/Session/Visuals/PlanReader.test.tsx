@@ -178,9 +178,12 @@ it.each(["author", "shared"])("opens %s history through the reader and shows the
   expect(within(pane).queryByRole("button", { name: "Edit Summary" })).toBeNull();
   // Zoom scales the comparison too, not just the live text.
   fireEvent.keyDown(pane, { key: "=", metaKey: true });
-  expect(shown.parentElement!.dataset.zoom).toBe("1.25");
+  const body = within(shown).getByTestId("revision-body");
+  expect(body.dataset.zoom).toBe("1.25");
+  expect(body.contains(within(shown).getByRole("button", { name: "Back to the latest" }))).toBe(false);
+  expect(body.contains(shown.querySelector("[data-section]"))).toBe(true);
   fireEvent.keyDown(pane, { key: "0", metaKey: true });
-  expect(shown.parentElement!.dataset.zoom).toBe("1");
+  expect(body.dataset.zoom).toBe("1");
   await act(async () => fireEvent.click(verdictButton()));
   expect(verdicts).toEqual([]);
   expect(verdictButton().disabled).toBe(true);
