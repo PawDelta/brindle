@@ -64,7 +64,7 @@ from contextvars import copy_context
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from brindle import plan_drafts
+from brindle import plan_drafts, sweep_timing
 from brindle.crdt import CrdtError, SharedDoc, merge_versions, update_version
 from brindle.db import DB
 from brindle.plan_drafts import matched, retype
@@ -228,6 +228,7 @@ def unsent(db: DB, doc_id: str) -> bool:
     return not replica.holds(row["relay_version"])
 
 
+@sweep_timing.timed("live_docs_unsent")
 def docs_with_unsent(db: DB) -> list[str]:
     return [r["doc_id"] for r in db.conn.execute("SELECT doc_id FROM live_docs ORDER BY doc_id")
             if unsent(db, r["doc_id"])]
@@ -484,6 +485,7 @@ def _forget_offline(db: DB, n: int) -> None:
         c.execute("DELETE FROM live_doc_offline WHERE n=?", (n,))
 
 
+@sweep_timing.timed("live_docs_file_offline")
 def _file_offline(db: DB, doc_id: str) -> int:
     """File the edits ``live_doc_offline`` keeps for ``doc_id`` onto its plan;
     each is forgotten only once all of it stands there. One that can't be
@@ -507,6 +509,7 @@ def _file_offline(db: DB, doc_id: str) -> int:
     return left
 
 
+@sweep_timing.timed("live_docs_offline")
 def docs_with_offline(db: DB) -> list[str]:
     return [r["doc_id"] for r in db.conn.execute("SELECT DISTINCT doc_id FROM live_doc_offline ORDER BY doc_id")]
 
@@ -1109,6 +1112,7 @@ def _library_freeze(doc_id: str, reopen: bool) -> Any:
     return ask("GET", "/draft").get("frozen")
 
 
+@sweep_timing.timed("live_docs_availability")
 def _signed_in_to_a_team() -> bool:
     from brindle.pro import shared_docs
 
