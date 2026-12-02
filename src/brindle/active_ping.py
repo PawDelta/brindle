@@ -1513,6 +1513,7 @@ def update(*, notice_seen: bool = False, enabled: bool | None = None,
         return      # nothing to write: no lock to wait for
     disables = enabled is False or usage_stats is False
     if disables:
+        mark_opt_outs(enabled=enabled, usage_stats=usage_stats)
         usage_events.snapshot_roots()   # read before the lock: the purge keeps their air gaps
     try:
         with _disabling(disables):
@@ -1525,6 +1526,20 @@ def update(*, notice_seen: bool = False, enabled: bool | None = None,
     if acknowledged:
         # A send this process has waiting goes by the notice's while now (send_later).
         _wake_waiting_sends()
+
+
+def mark_opt_outs(*, enabled: bool | None, usage_stats: bool | None) -> None:
+    """A disable's sticky opt-out (config.mark_opted_out), kept before it
+    reads a repo or the state, or waits on any lock: a disable held up
+    there, or stopped by Ctrl-C while it waits, leaves its opt-out on disk
+    all the same (`brindle privacy off` calls it first of all). A
+    switch-off of the ping turns the usage counts off too (_usage_off_locked)."""
+    from brindle import usage_events
+
+    if enabled is False:
+        config.mark_opted_out("active_ping")
+    if usage_stats is False or (enabled is False and usage_events.opted_in()):
+        config.mark_opted_out("usage_stats")
 
 
 def _update_locked(*, notice_seen: bool = False, enabled: bool | None = None,
@@ -2841,6 +2856,8 @@ def _forget(*, turn_off: bool = False, app: bool = False) -> str:
     was never sent, and no older one waits)."""
     from brindle import usage_events
 
+    if turn_off:
+        mark_opt_outs(enabled=False, usage_stats=None)
     today = _today()
     if turn_off:
         usage_events.snapshot_roots()   # read before the lock: the purge keeps their air gaps

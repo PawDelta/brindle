@@ -1545,6 +1545,10 @@ def privacy(action: Annotated[str, typer.Argument(metavar="[on|off|status|forget
         return
     if action not in ("on", "off", "status", "forget") or usage is not None:
         raise typer.BadParameter("expected on, off, status, forget or usage [on|off|status]")
+    if action == "off":
+        # The sticky opt-out goes to disk before anything is read or waited
+        # for: Ctrl-C from here on leaves it there.
+        active_ping.mark_opt_outs(enabled=False, usage_stats=None)
     forgot = None
     # Whether a forget makes a new install ID: only when there is one to replace.
     from brindle import config as config_module
@@ -1603,7 +1607,8 @@ def privacy(action: Annotated[str, typer.Argument(metavar="[on|off|status|forget
     typer.echo("The ping sends, up to once a day from the app and once from the command line, a random "
                "install ID with whether it came from the app or the command line, the brindle version, "
                "the operating system family, an age range for the install (first day, up to a week, up "
-               "to a month, or older), and whether you are signed in. An install signed in to a brindle "
+               "to a month, or older), whether you are signed in, and the days since the install's previous "
+               "count (0 to 31 UTC days, for rolling 7- and 30-day counts). An install signed in to a brindle "
                "staff account also sends that it is staff. The app also sends each first-use step once "
                "(opened, sign-in shown, signed in, first session) with the same install ID. The app or the "
                "command line sends a request to forget an earlier install ID after `brindle privacy off` "

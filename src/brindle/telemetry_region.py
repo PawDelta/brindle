@@ -6,10 +6,9 @@ them on (brindle.active_ping). Elsewhere they are on after the notice.
 
 The region is read from this machine only, never the network: the system
 time zones (TZ and the system's own: /etc/localtime, /etc/timezone, or the
-Windows registry's) and the locale's region (LOCALE_VARIABLES: LC_ALL,
-the locale categories that say where a person is, and LANG; macOS's
-AppleLocale, Windows's geographic location and locale name; LANGUAGE only
-when nothing else names a region). Any one of them in an EU/EEA/UK country requires consent;
+Windows registry's) and the locale's region (LOCALE_VARIABLES: every locale
+category, and LANG; each entry of LANGUAGE; macOS's AppleLocale, Windows's
+geographic location and locale name). Any one of them in an EU/EEA/UK country requires consent;
 so does a machine where no zone names a place (UTC, unreadable), whatever
 its locale says (fail closed). Read once per process.
 """
@@ -210,19 +209,19 @@ def _system_zone(platform: str = sys.platform) -> str | None:
         return None
 
 
-# The locale categories whose region says where a person is (dates, money,
-# numbers, units, paper), and LANG. Other LC_ names are no locale category
-# (LC_TERMINAL, an ssh SendEnv LC_PROJECT) or say little of a place
-# (LC_MESSAGES, LC_CTYPE: a language or a charset), and aren't read.
-LOCALE_VARIABLES = ("LC_ALL", "LC_TIME", "LC_MONETARY", "LC_NUMERIC", "LC_MEASUREMENT", "LC_PAPER", "LANG")
+# Every real locale category (POSIX's and glibc's), and LANG: any one in a
+# consent country requires it. Other LC_ names are no locale category
+# (LC_TERMINAL, an ssh SendEnv LC_PROJECT) and aren't read.
+LOCALE_VARIABLES = ("LC_ALL", "LC_CTYPE", "LC_MESSAGES", "LC_TIME", "LC_MONETARY", "LC_NUMERIC", "LC_COLLATE",
+                    "LC_MEASUREMENT", "LC_PAPER", "LC_ADDRESS", "LC_TELEPHONE", "LC_NAME", "LC_IDENTIFICATION",
+                    "LANG")
 
 
 def _locale_names(platform: str = sys.platform) -> list[str]:
     """Every locale name this machine gives (language_REGION forms), each
-    read for its region (locale_region): LOCALE_VARIABLES, and the
-    system's own (macOS's AppleLocale, Windows's locale name). LANGUAGE's
-    list (languages to translate into, in order) only when none of those
-    names one."""
+    read for its region (locale_region): LOCALE_VARIABLES, the system's
+    own (macOS's AppleLocale, Windows's locale name), and every entry of
+    LANGUAGE's list (languages to translate into, in order)."""
     names = [os.environ.get(name) for name in LOCALE_VARIABLES]
     if platform == "darwin":
         try:
@@ -233,10 +232,8 @@ def _locale_names(platform: str = sys.platform) -> list[str]:
             pass
     elif platform == "win32":
         names.append(_windows_value(r"Control Panel\International", "LocaleName"))
-    names = [n for n in names if n]
-    if not any(map(locale_region, names)):
-        names += [n for n in (os.environ.get("LANGUAGE") or "").split(":") if n]
-    return names
+    names += (os.environ.get("LANGUAGE") or "").split(":")
+    return [n for n in names if n]
 
 
 def _bare_regions(platform: str = sys.platform) -> list[str]:
