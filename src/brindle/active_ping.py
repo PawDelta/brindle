@@ -31,7 +31,8 @@ from brindle import airgap, config, telemetry_region
 POLICY_VERSION = "2026-12-02"
 POLICY_URL = "https://pawdelta.com/brindle/privacy/"
 NOTICE = ("brindle sends a random install ID up to once a day from the app and once from the CLI, with "
-          "version, OS family, install age, signed-in state and a staff flag for PawDelta staff, plus the "
+          "version, OS family, install age, signed-in state, days since the install's previous count "
+          "(0 to 31 UTC days) and a staff flag for PawDelta staff, plus the "
           "app's first-use steps and requests to forget old IDs, and daily counts of a few actions "
           "(sessions, workers, reviews, merges, plans, checks; turn them off: brindle usage-stats off). "
           f"Details: brindle privacy ({POLICY_URL}). Turn it off: brindle privacy off")
@@ -40,7 +41,8 @@ NOTICE = ("brindle sends a random install ID up to once a day from the app and o
 NOTICE_OPT_IN = ("brindle's install count is off: in your region it is sent only if you turn it on with "
                  "brindle privacy on (or in the app's Settings). It would send a random install ID up to "
                  "once a day from the app and once from the CLI, with version, OS family, install age, "
-                 "signed-in state and a staff flag for PawDelta staff, plus the app's first-use steps and "
+                 "signed-in state, days since the install's previous count (0 to 31 UTC days) and a staff "
+                 "flag for PawDelta staff, plus the app's first-use steps and "
                  "requests to forget old IDs. Daily counts of a few actions need their own opt-in: "
                  f"brindle usage-stats on. Details: brindle privacy ({POLICY_URL})")
 # active-ping.json: an explicit opt-in (`brindle privacy on`, the app's
@@ -52,6 +54,7 @@ GRANTED = "granted"
 # Seconds one request gets in all: name lookup, connecting (a proxy's tunnel
 # and TLS included), writing it and its answer (_connect, _request, _answer).
 NETWORK_DEADLINE = 5.0
+ACTIVE_DEADLINE = 3.0
 # Seconds the daemon gives one repo's config read (_read_repo): a path on a
 # network mount that doesn't answer counts as unknown, never waited on.
 REPO_READ_LIMIT = 2.0
@@ -93,6 +96,10 @@ VERSION_RE = re.compile(rf"{_NUM}\.{_NUM}\.{_NUM}(?:-{_PRE}(?:\.{_PRE})*)?(?:\+{
                         re.ASCII)
 # The day a surface last claimed its ping, per surface.
 LAST_SENT = {"cli": "last_sent", "app": "last_sent_app"}
+# Last confirmed rolling count by backend, using UTC days across both surfaces and id changes.
+ROLLING_COUNTED = "rolling_counted"
+ROLLING_COUNTED_HEADER = "X-Rolling-Counted"
+SINCE_MAX = 31
 # The install id is replaced at least this often, whatever its use.
 ROTATE_DAYS = 365
 FUNNEL_STEPS = ("opened", "sign_in_shown", "signed_in", "first_session")
@@ -1576,6 +1583,15 @@ def _today() -> str:
     return date.today().isoformat()
 
 
+def _utc_today() -> str:
+    return _dt.datetime.fromtimestamp(_now(), _dt.timezone.utc).date().isoformat()
+
+
+def _rolling_counted(state: dict) -> dict:
+    dates = state.get(ROLLING_COUNTED)
+    return dates if isinstance(dates, dict) else {}
+
+
 def _days_between(earlier: object, later: str) -> int | None:
     try:
         return (_dt.date.fromisoformat(later) - _dt.date.fromisoformat(str(earlier))).days
@@ -2052,11 +2068,11 @@ def _connect(route: str = "/active", base: str | None = None) -> tuple[http.clie
     """A connection to ``base`` (the ping's backend now if None), opened (TLS
     included, through the proxy the environment names), and the path to
     send to: no request on it yet (_request). Everything the request does,
-    from the name lookup to its answer, is done within NETWORK_DEADLINE of
-    now, or it fails."""
+    from the name lookup to its answer, is bounded by the route's deadline."""
     from brindle.pro import auth
 
-    deadline = time.monotonic() + NETWORK_DEADLINE
+    seconds = ACTIVE_DEADLINE if route == "/active" else NETWORK_DEADLINE
+    deadline = time.monotonic() + seconds
     url = auth.check_url(base or auth.base_url())
     path = url.path.rstrip("/")
     if not path.endswith("/v1"):
@@ -2066,9 +2082,9 @@ def _connect(route: str = "/active", base: str | None = None) -> tuple[http.clie
     proxy = _proxy_for(url.scheme, url.hostname, port)
     connection = http.client.HTTPSConnection if https else http.client.HTTPConnection
     if proxy is None:
-        client = connection(url.hostname, url.port, timeout=NETWORK_DEADLINE)
+        client = connection(url.hostname, url.port, timeout=seconds)
     else:
-        client = connection(proxy.hostname, proxy.port or 80, timeout=NETWORK_DEADLINE)
+        client = connection(proxy.hostname, proxy.port or 80, timeout=seconds)
         auth_header = _proxy_authorization(proxy)
         if https:
             client.set_tunnel(url.hostname, port, headers=auth_header)
@@ -2120,19 +2136,20 @@ def _request(client: http.client.HTTPConnection, path: str, body: dict) -> None:
                     **_proxy_headers.get(id(client), {})})
 
 
-def _answer(client: http.client.HTTPConnection) -> int | None:
-    """The status the backend answered, read within what is left of the
+def _answer(client: http.client.HTTPConnection, *, header: str | None = None) -> tuple[int | None, str | None]:
+    """The response status and requested header, read within what is left of the
     request's deadline, however slowly it comes (_Cutoff); never with the
     state's lock held."""
     _bound(client)
     response = client.getresponse()
     status = getattr(response, "status", None)
+    value = response.getheader(header) if header is not None else None
     response.close()
     cutoff = _cutoffs.get(id(client))
     if cutoff is not None and cutoff.fired:
         # Cut at the deadline: an answer read to its cut end isn't an answer.
-        return None
-    return status if isinstance(status, int) else None
+        return None, None
+    return (status if isinstance(status, int) else None), value
 
 
 class _Held(Exception):
@@ -2143,7 +2160,7 @@ def post(route: str, body: dict, *, allowed=None, base: str | None = None, app: 
          reads=None) -> int | None:
     """POST ``body`` to one of the telemetry routes, on ``base`` (the backend
     now if None); the response's status, or None when it couldn't be sent or
-    answered, all within one deadline (NETWORK_DEADLINE). Never called with
+    answered, all within the route's deadline. Never called with
     the state's lock held, and it never holds it on the network: the name
     lookup and the connect hold no lock; then, holding the dispatch lock
     (_dispatch_path), ``allowed`` is checked under the state's lock (False
@@ -2171,7 +2188,8 @@ def post(route: str, body: dict, *, allowed=None, base: str | None = None, app: 
                     if not allowed():
                         raise _Held
             _request(client, target, body)
-            return _answer(client)
+            status, _ = _answer(client)
+            return status
     except _Held:
         raise
     except Exception:  # noqa: BLE001 - lost on the way: not known to have arrived
@@ -2349,19 +2367,36 @@ def _send_claimed(path: Path, *, app: bool, version: str | None = None) -> str |
                     # A forget request (not forced) waits a while after this ping.
                     state[FORGET_AFTER] = max(_now() + _delay(app), _mark(state, FORGET_AFTER) or 0.0)
                     config._replace_json(path, state)
+                    utc_day = _utc_today()
+                    gap = _days_between(_rolling_counted(state).get(base), utc_day)
+                    body["since"] = min(SINCE_MAX, gap) if gap is not None and gap >= 0 else SINCE_MAX
                 # Written before a sign-in change can land (the staff answer is
                 # still that sign-in's), within its deadline, with the state's
                 # lock let go: a count or a sign-in read doesn't wait on it.
                 _request(client, target, body)
-            status = _answer(client)
+            status, counted = _answer(client, header=ROLLING_COUNTED_HEADER)
     finally:
         _close(client)
     if isinstance(status, int) and 200 <= status < 300:
         # The server knows this id now: its usage batches may go (pinged).
         with _locked(path, blocking=True):
             state = config._read_json(path)
-            if state.get("install") == install and state.get(PING_OK) != install:
-                config._replace_json(path, {**state, PING_OK: install})
+            ping_ok_changed = state.get("install") == install and state.get(PING_OK) != install
+            if ping_ok_changed:
+                state[PING_OK] = install
+            counted_changed = False
+            if status == 204 and counted == "1":
+                dates = _rolling_counted(state)
+                previous = dates.get(base)
+                gap = _days_between(previous, utc_day)
+                # Keep a newer confirmation unless its date is still in the future.
+                counted_changed = (
+                    gap is None or gap > 0 or (gap < 0 and (_days_between(previous, _utc_today()) or 0) < 0)
+                )
+                if counted_changed:
+                    state[ROLLING_COUNTED] = {**dates, base: utc_day}
+            if ping_ok_changed or counted_changed:
+                config._replace_json(path, state)
     return "sent"
 
 
@@ -2970,7 +3005,7 @@ def _send_forget(entry: dict, app: bool, quiet: float, *, force: bool) -> int | 
                     state[QUIET_UNTIL] = max(_now() + quiet, _mark(state, QUIET_UNTIL) or 0.0)
                     config._replace_json(path, state)
                 _request(client, target, {"install": entry["install"]})
-                status = _answer(client)
+                status, _ = _answer(client)
             with _locked(path, blocking=True):
                 state = config._read_json(path)
                 state[QUIET_UNTIL] = max(_now() + quiet, _mark(state, QUIET_UNTIL) or 0.0)
