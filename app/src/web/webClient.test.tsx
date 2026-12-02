@@ -168,7 +168,7 @@ it("restores into an open live draft through POST /restore only when the Library
   expect(at.design).toMatchObject({ lede: old.lede, draft });
 });
 
-it("reads a 409 stale from POST /restore as a stale error the person can retry after a reread", async () => {
+it("reads a 409 stale from POST /restore as a stale error, and a second restore on the reread head goes through", async () => {
   const at = { design: view("u_sam", { draft: { base_rev: 2, frozen: null }, features: ["live_restore"] }), revisions: { 1: view("u_sam") } };
   const site = server(at);
   // Another window moves the head after this one read it: the restore call itself answers stale.
