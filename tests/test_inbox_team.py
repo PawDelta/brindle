@@ -185,6 +185,32 @@ def test_pr_rows_carry_preparation_results_and_changed_files(db, repo, library, 
     assert (item.kind, item.to_json()["checks_state"], item.to_json()["file_count"]) == (kind, checks, 1)
 
 
+def test_recorded_open_pr_survives_a_commit_lookup_miss(db, tmp_path, monkeypatch):
+    from brindle import status_cache
+    from brindle.daemon import session_review
+    from brindle.db import Workspace
+
+    ws = Workspace("home", str(tmp_path), "session", "worktree", "session", "main",
+                   str(tmp_path), None, "session", 0)
+    db.add_workspace(ws)
+    db.add_agent(Agent("root", ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, 0))
+    url = "https://github.com/o/r/pull/587"
+    db.conn.execute("INSERT INTO session_prs (root_id, branch, url, pushed_sha, opened_at)"
+                    " VALUES ('root', 'session', ?, 'previous-head', 1)", (url,))
+    db.conn.execute("INSERT INTO session_pr_prep (root_id, branch, sha, state, prepared_at)"
+                    " VALUES ('root', 'session', 'previous-head', 'passed', 1)")
+    monkeypatch.setattr(git, "head", lambda path: "new-head")
+    monkeypatch.setattr(status_cache, "read_head", lambda path: "new-head")
+    monkeypatch.setattr(session_review, "_head_cache", {("new-head", ws.path): (time.monotonic(), {})})
+    monkeypatch.setattr(session_review, "_pr_cache", {url: (time.monotonic(), {"state": "ci"})})
+    monkeypatch.setattr(git, "resolve", lambda *args: None)
+
+    [card] = inbox._pr_items(db, "root", ws.branch, ws, {})
+    assert (card.kind, card.url, card.checks_state, session_review._pr_open_state(db, "root")) == (
+        "pr_opened", url, "running", True,
+    )
+
+
 def test_admin_notice_keeps_its_sender_through_status_parsing(db, monkeypatch):
     from brindle.pro import status
 

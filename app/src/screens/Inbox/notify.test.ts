@@ -5,6 +5,43 @@ import { watchInbox } from "./notify";
 
 beforeEach(() => localStorage.clear());
 
+it("announces only a PR's opening and its new failure through CI, dismissal, and a push", () => {
+  let store = createAppStore();
+  const notify = vi.fn();
+  const sink = { notify, count: () => {} };
+  const snapshot = (...inbox: InboxItemDTO[]) => store.dispatch({ type: "snapshot", workspaces: [], inbox });
+  const opened: InboxItemDTO = {
+    kind: "pr_opened", reason: "PR opened", detail: "#587 Ship the change", url: "https://github.com/o/r/pull/587",
+    agent_id: "sup1", root_id: "sup1", workspace_id: "proj",
+  };
+  const failed: InboxItemDTO = {
+    ...opened, kind: "pr_failed", reason: "PR needs attention", detail: "The PR's CI checks failed.",
+    checks_state: "failed", pr_head_sha: "abc",
+  };
+  const stop = watchInbox(store, sink);
+  snapshot();
+  snapshot(opened);
+  expect(notify).toHaveBeenCalledTimes(1);
+  snapshot({ ...opened, checks_state: "running" });
+  snapshot({ ...opened, checks_state: "failed" }); // A worker is still busy.
+  expect(notify).toHaveBeenCalledTimes(1);
+  snapshot(failed); // Idle, so the failure surfaces.
+  expect(notify).toHaveBeenCalledTimes(2);
+  snapshot(); // The person dismisses the failure card.
+  snapshot({ ...opened, checks_state: "failed" }); // A worker picks it up again.
+  expect(notify).toHaveBeenCalledTimes(2);
+
+  snapshot(); // The push is visible locally before the PR lookup catches up.
+  stop();
+  store = createAppStore();
+  const stopRelaunched = watchInbox(store, sink);
+  snapshot();
+  snapshot({ ...opened, checks_state: "running" });
+  snapshot({ ...opened, checks_state: "passed" });
+  expect(notify).toHaveBeenCalledTimes(2);
+  stopRelaunched();
+});
+
 it("announces each PR once per kind across push gaps and CI reruns", () => {
   const store = createAppStore();
   const notify = vi.fn();
@@ -63,6 +100,8 @@ it("remembers a PR failure across relaunches when a worker hides the card", () =
   const relaunched = launch();
   relaunched.snapshot();
   relaunched.snapshot(failed);
+  expect(notify).toHaveBeenCalledTimes(1);
+  relaunched.snapshot({ ...failed, kind: "pr_opened", checks_state: "failed" });
   expect(notify).toHaveBeenCalledTimes(1);
   relaunched.snapshot({ ...failed, pr_head_sha: "def" });
   expect(notify).toHaveBeenCalledTimes(2);

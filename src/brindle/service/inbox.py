@@ -180,8 +180,7 @@ def _sign_in(provider: str) -> InboxActionDTO | None:
 
 def _opened_pr(db: DB, root_id: str, branch: str, path: str) -> tuple[str, dict | None]:
     """HEAD and the open PR holding it (``{number, title, url}``): GitHub's last
-    answer, else the one brindle recorded (Open PR, or adopted earlier), which
-    stands while that answer is stale or missing."""
+    answer, else the open PR brindle recorded for this branch."""
     from brindle.daemon import session_review
 
     try:
@@ -189,13 +188,13 @@ def _opened_pr(db: DB, root_id: str, branch: str, path: str) -> tuple[str, dict 
         opened = session_review.open_pr_for_head(head, path, root_id)
     except (git.GitError, OSError):
         head, opened = "", None  # An unavailable checkout must not break the rest of the inbox.
-    if not (opened and opened.get("url")) and not session_review.head_pr_known_none(head, path):
-        mine = db.conn.execute("SELECT url FROM session_prs WHERE root_id = ? AND branch = ? AND url IS NOT NULL"
-                               " AND merged_at IS NULL", (root_id, branch)).fetchone()
-        number = re.search(r"/pull/(\d+)$", mine["url"]) if mine else None
-        prep = db.conn.execute("SELECT title FROM session_pr_prep WHERE root_id = ? AND branch = ?",
-                               (root_id, branch)).fetchone()
-        opened = {"url": mine["url"], "number": number.group(1), "title": (prep["title"] if prep else "") or ""} if number else None
+    if not (opened and opened.get("url")):
+        url = session_review.recorded_open_pr_url(db, root_id, branch,
+                                                 head_missed=session_review.head_pr_known_none(head, path))
+        if url and (number := re.search(r"/pull/(\d+)$", url)):
+            prep = db.conn.execute("SELECT title FROM session_pr_prep WHERE root_id = ? AND branch = ?",
+                                   (root_id, branch)).fetchone()
+            opened = {"url": url, "number": number.group(1), "title": (prep["title"] if prep else "") or ""}
     return head, opened
 
 
