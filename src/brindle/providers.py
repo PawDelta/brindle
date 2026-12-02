@@ -105,8 +105,9 @@ def _uv_cache_env(ctx: LaunchContext) -> dict[str, str]:
 
 NO_BROWSER_NOTE = (
     "Standing note: browsers are disabled in this sandbox (they crash and show the owner crash dialogs). "
-    "Don't run Playwright, Chromium, WebKit or app/shots; verify UI with vitest/jsdom. "
-    "Run python tests with the worktree venv (python -m pytest), not uv."
+    "Don't run Playwright, Chromium, WebKit or any other browser; verify UI with unit tests "
+    "that need no browser (for example jsdom). "
+    "uv can crash in this sandbox too: if it does, run Python with the project's existing virtualenv."
 )
 
 
