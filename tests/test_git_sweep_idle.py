@@ -1,6 +1,8 @@
 import os
 from types import SimpleNamespace
 
+import pytest
+
 from brindle import git, status_cache
 from brindle.daemon.events import Feed
 from brindle.db import Agent, DB, Workspace
@@ -145,6 +147,7 @@ def test_working_tree_edits_are_recounted_sooner_with_a_live_agent(db, tmp_path)
             for msg in messages if msg["type"] == "git"] == [("idle", ["edited.py"])]
 
 
+@pytest.mark.variant("a newly discovered upstream moving during status must get recounted even with an unchanged stat")
 def test_upstream_discovered_during_a_ref_update_is_recounted(db, tmp_path, monkeypatch):
     private = tmp_path / ".git"
     upstream = private / "refs" / "remotes" / "origin" / "topic"

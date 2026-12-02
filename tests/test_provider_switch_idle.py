@@ -21,7 +21,8 @@ def _root(db, root_id, now, *, provider="claude", status="running", parent=None)
 
 
 @pytest.mark.parametrize("source", [
-    "recorded_limit",
+    pytest.param("recorded_limit", marks=pytest.mark.variant(
+        "an explicit limit with no usage windows must wake an unchanged sweep at its recorded reset")),
     pytest.param("usage_window", marks=pytest.mark.variant(
         "a stale usage sample lifts a limit before the window's reported reset")),
 ])
@@ -115,6 +116,7 @@ def test_sweep_skips_unchanged_inputs(db, monkeypatch, source):
     assert calls["model"] == calls["env"] == 1
 
 
+@pytest.mark.variant("install, sign-in and repository policy changes must refresh offers without a quota change")
 def test_sweep_refreshes_targets_after_install_signin_and_policy_changes(db, tmp_path, monkeypatch):
     now = 1_800_000_000.0
     repo = tmp_path / "repo"
@@ -154,6 +156,7 @@ def test_sweep_refreshes_targets_after_install_signin_and_policy_changes(db, tmp
     assert provider_switch.inbox_items(db, str(repo), now=now + 120) == []
 
 
+@pytest.mark.variant("a replacement setting its own goal must wake the settled sweep and unblock a back offer")
 def test_sweep_offers_to_return_after_replacement_sets_a_goal(db, repo, monkeypatch):
     now = 1_800_000_000.0
     _workspace(db, repo, now)
@@ -176,6 +179,7 @@ def test_sweep_offers_to_return_after_replacement_sets_a_goal(db, repo, monkeypa
     assert (back.root_id, back.back_of) == ("replacement", "original")
 
 
+@pytest.mark.variant("adding and removing a Gemini key in another process must invalidate cached target eligibility")
 def test_sweep_refreshes_gemini_target_after_stored_key_changes(db, tmp_path, monkeypatch):
     now = 1_800_000_000.0
     _workspace(db, tmp_path, now)
