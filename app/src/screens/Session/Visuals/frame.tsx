@@ -488,8 +488,8 @@ export type ZoomAsk = { dir: ZoomDir; factor?: number; x?: number; y?: number };
 /* Where the page's scroll must move after a zoom so the point at (x, y) stays under the pointer. */
 export type ZoomAnchor = { x: number; y: number; ratio: number; n: number };
 
-export function useZoom() {
-  const [state, setState] = useState<{ zoom: number; anchor: ZoomAnchor | null }>({ zoom: 1, anchor: null });
+export function useZoom(initial = 1) {
+  const [state, setState] = useState<{ zoom: number; anchor: ZoomAnchor | null }>({ zoom: initial, anchor: null });
   const step = useCallback((ask: ZoomDir | ZoomAsk) => setState((s) => {
     const { dir, factor, x, y } = typeof ask === "string" ? { dir: ask } as ZoomAsk : ask;
     const by = factor ?? (dir === "in" ? ZOOM_STEP : 1 / ZOOM_STEP);

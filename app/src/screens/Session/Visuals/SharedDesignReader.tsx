@@ -5,7 +5,7 @@
    text, never a revision of its own. The document lives in memory and access is checked again
    while open. The daemon holds pending review changes for this account. */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { LibraryPerson, PlanDeliveryItem, SharedDesign } from "../../../api/client";
 import { DaemonError } from "../../../api/errors";
 import { OrgSwitchPrompt } from "../../../components/OrgSwitchPrompt";
@@ -69,7 +69,7 @@ function named(doc: SharedDesign, directory: LibraryPerson[]): SharedDesign {
   };
 }
 
-export function SharedDesignReader({ client, docId, title, repo, onBack, onOpenAccount, refresh, backLabel, hideSidebar = false, work }: {
+export function SharedDesignReader({ client, docId, title, repo, onBack, onOpenAccount, refresh, backLabel, hideSidebar = false, work, actions }: {
   /* The design through its host's server (readerClient.ts). */
   client: DesignReaderClient;
   /* The design's work items, when it was opened from the Library. */
@@ -85,6 +85,8 @@ export function SharedDesignReader({ client, docId, title, repo, onBack, onOpenA
   backLabel?: string;
   /* Use the full page width when the route hides the app sidebar. */
   hideSidebar?: boolean;
+  /* The host's own toolbar actions, after the reader's (the website's Export). */
+  actions?: ReactNode;
 }) {
   useEscBack(onBack);
   const account = useRef<string | undefined>(undefined);
@@ -145,7 +147,7 @@ export function SharedDesignReader({ client, docId, title, repo, onBack, onOpenA
         <PlanDeliveryProvider key={shown.id} rev={shown.rev} items={shown.outbox ?? []}><DesignDoc source={source} teammate={teammate} plan={shown} mode={current} writes={writes} work={work}
           shareLink={shown.can_edit ? designLinkTarget(client, docId, repo) : undefined}
           liveClient={reviewChannel(client) ?? undefined}
-          chrome={{ lead, title: heading, actions: <AccessRequest key={docId} client={client} doc={doc} repo={repo} />, modes: (coEdits ? MODES : COLUMN_MODES).map((m) => m.id === "viewing" && !shown.can_comment ? { ...m, hint: "Read this plan" } : m), allowed, onMode: setMode }} /></PlanDeliveryProvider>
+          chrome={{ lead, title: heading, actions: <><AccessRequest key={docId} client={client} doc={doc} repo={repo} />{actions}</>, modes: (coEdits ? MODES : COLUMN_MODES).map((m) => m.id === "viewing" && !shown.can_comment ? { ...m, hint: "Read this plan" } : m), allowed, onMode: setMode }} /></PlanDeliveryProvider>
       ) : error ? (
         <>
           <ReaderBar lead={lead} title={heading} />

@@ -29,6 +29,7 @@
 
 import { Suspense, lazy, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode, type TextareaHTMLAttributes } from "react";
 import { LoroDoc } from "loro-crdt";
+import { mask } from "../../../lib/redact";
 import type { AccountInfo, DocRevisionComparison, DocScope, Job, LibraryPerson, LiveDocState, Plan, PlanAnchor, PlanChange, SharedDesign, VisualDTO } from "../../../api/client";
 import { fromBase64 } from "../../../api/base64";
 import { DaemonError } from "../../../api/errors";
@@ -54,6 +55,7 @@ import { Diagram } from "./DocDiagram";
 import { FormatBar, FormatProvider, textareaTarget, useFormatTarget } from "./DocFormat";
 import { DocumentHistory, DocHistoryComparison, type WorkItem } from "./DocHistory";
 import { DocMarkdown } from "./DocMarkdown";
+import { useDocZoom } from "./DocZoom";
 import { DraftCard, Review, ReviewStrip, SignOffSheet, Thread, isSupervisorReplying, type Draft, type ReviewTab, type SignOffRow, type ThreadActions, type TodoItem } from "./DocReview";
 import { SharePanel } from "./SharePanel";
 import { Policies } from "./DocPolicies";
@@ -523,13 +525,14 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const mode: Mode = locked || (noCoEditing && chosenMode === "editing") ? "viewing" : chosenMode;
   const frozen = useLiveReview && liveState?.lock === "sign_off" ? liveState.version : null;
   // A frozen version reads as its own text (its snapshot), which may have moved on from the
-  // revision's: what is signed is what is shown, on the page and in the Markdown view.
+  // revision's: what is signed is what is shown, on the page and in the Markdown view. It is shown
+  // with secrets masked, as the revision's own text is (the snapshot itself stays as it is).
   const frozenTexts = useMemo(() => {
     if (!frozen?.snapshot) return null;
     try {
       const snapshot = new LoroDoc();
       snapshot.import(fromBase64(frozen.snapshot));
-      return new Map(Object.entries(snapshot.toJSON() as Record<string, unknown>).filter((e): e is [string, string] => typeof e[1] === "string"));
+      return new Map(Object.entries(snapshot.toJSON() as Record<string, unknown>).flatMap(([k, v]) => (typeof v === "string" ? [[k, mask(v)] as [string, string]] : [])));
     } catch {
       return null;
     }
@@ -621,6 +624,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   // A comment started while the margin was hidden: its draft is scrolled to once placed.
   const [revealDraft, setRevealDraft] = useState(false);
   const railWidth = useRailWidth(designDoc ? PLANNING_DOC_FOLD : 900);
+  const docZoom = useDocZoom("plan");
   const barHeight = useBarHeight();
   const [historyOpen, setHistoryOpen] = useState(false);
   const pendingNotes = usePendingNotes();
@@ -1398,7 +1402,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     {shareLink && <ShareLinkSection target={shareLink} link={link} />}
   </SharePanel>;
   const presence = docLive && (
-    <DocPresence client={docLive} visual={plan.id} isAuthor={!!author} name={myName} onState={setLiveState} onCapability={setLiveCapability} onText={setLiveTexts} refreshes={refreshes}
+    <DocPresence client={docLive} visual={plan.id} isAuthor={!!author || (teammate?.author === "person" && !!host?.openInApp)} name={myName} onState={setLiveState} onCapability={setLiveCapability} onText={setLiveTexts} refreshes={refreshes}
       mode={mode} stripHost={stripHost} reviewers={reviewerNames} onHistory={source.history ? () => setHistoryOpen(true) : undefined} />
   );
   // What the Library has yet to confirm about a shared plan, under its status line.
@@ -1640,6 +1644,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
           }</span>}
         </div>
       }>
+          {/* The author on a host without the app: Build is the app's, so its place opens the doc there. */}
+          {teammate.author === "person" && openInApp}
           {requestChanges}
           {(teammate.rights.signOff || teammate.signedOff) && (
             <LoadingButton className={teammate.signedOff ? button : main} busy={sending === "approve"} disabled={teammate.signedOff || !!historical || busy || reviewBlocked} data-testid="plan-sign-off"
@@ -1659,7 +1665,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
         {chrome && (
           // The Markdown view and a past revision have no section anchors to go to: the title is plain there.
           <ReaderBar planningDoc lead={chrome.lead} title={chrome.title} sections={raw || historical ? undefined : parts.map((p) => p.section)} scrollPane={doc}
-            onJump={(id) => show(doc.current?.querySelector(quoted(`plan-${id}`)))} version={versionMenu} presence={presence} actions={toolbarActions} queue={<QueueCount items={plan.outbox} />} comments={commentsButton}
+            zoom={docZoom.controls} onJump={(id) => show(doc.current?.querySelector(quoted(`plan-${id}`)))} version={versionMenu} presence={presence} actions={toolbarActions} queue={<QueueCount items={plan.outbox} />} comments={commentsButton}
             modes={{ current: mode, picker: <ModeMenu modes={chrome.modes} current={mode} allowed={(m) => (locked ? m === "viewing" : chrome.allowed(m) && !(noCoEditing && m === "editing"))} onPick={chrome.onMode} markdown={{ pressed: raw, toggle: () => setRaw(!raw) }}
               openInApp={host?.openInApp && (() => host.openInApp!())} /> }}
             share={shareMenu} />
@@ -1675,7 +1681,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
           <div className={planBodyClass(railWidth.folded)}>
           <div ref={doc} className={planScrollPane(railWidth.folded)} data-testid="plan-doc" data-mode={historical ? "viewing" : mode}
             onMouseUp={historical ? undefined : pick} onKeyUp={historical ? undefined : pick} onClick={historical ? undefined : followAnchor}>
-            {historical ? <DocHistoryComparison key={historical.comparison.revision.rev} comparison={historical.comparison} onClose={historical.close} /> : (
+            {historical ? <DocHistoryComparison key={historical.comparison.revision.rev} comparison={historical.comparison} onClose={historical.close} zoom={{ level: docZoom.zoom, style: docZoom.bodyStyle }} /> : (
               // The page ends one bar's height above the bar, so its end reads as the end.
               // The text column and its margin of notes, which narrows with the text in a narrow window.
               // Paragraphs stop at 78ch (lines of up to 98 characters) beside the comments, 86ch (109)
@@ -1685,7 +1691,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
                 <ThreadHover>
                 <div className={planPageColumns(marginHidden)}>
                 {/* A code block or table with no note beside it (data-wide, set by MarginNotes) runs across the gap and the margin. */}
-                <div ref={page} data-testid="plan-column" className={planTextColumn(marginHidden)} style={planTextMeasure(marginHidden)}>
+                <div ref={page} data-testid="plan-column" className={planTextColumn(marginHidden)} data-zoom={docZoom.zoom} style={{ ...planTextMeasure(marginHidden), ...docZoom.bodyStyle }}>
                   <h1 ref={planHeading} data-plan-title className="m-0 min-w-0 [overflow-wrap:anywhere] font-serif text-[31px] font-semibold leading-[1.16] tracking-[-0.012em] text-ink [text-wrap:balance]">{plan.title}</h1>
                   {status}
                   {!teammate && !open && plan.state !== "approved" && verdictNotes && (
@@ -1776,7 +1782,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     );
   }
   const earlierRefusals = <EarlierRefusals rev={plan.rev} signOffVersion={reviewVersion ?? plan.rev} />;
-  if (designDoc) return <Mentions.Provider value={mentionScope}><ShowPlanChanges.Provider value={() => setHistoryOpen(true)}>{earlierRefusals}{planningDoc()}</ShowPlanChanges.Provider></Mentions.Provider>;
+  if (designDoc) return <Mentions.Provider value={mentionScope}><ShowPlanChanges.Provider value={() => setHistoryOpen(true)}><div {...docZoom.rootProps} className="flex min-h-0 min-w-0 flex-1 flex-col outline-none">{earlierRefusals}{planningDoc()}</div></ShowPlanChanges.Provider></Mentions.Provider>;
 
   const visibleSections = new Set(plan.sections.map(s => s.id));
   if (textPlan.lede) visibleSections.add(LEDE);
@@ -1795,9 +1801,10 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   return (
     <Mentions.Provider value={mentionScope}>
     <ShowPlanChanges.Provider value={() => setHistoryOpen(true)}>
+      <div {...docZoom.rootProps} className="flex min-h-0 min-w-0 flex-1 flex-col outline-none">
       {earlierRefusals}
       {chrome && (
-        <ReaderBar lead={chrome.lead} title={chrome.title} badges={chrome.badges} actions={toolbarActions} queue={<QueueCount items={plan.outbox} />}
+        <ReaderBar lead={chrome.lead} title={chrome.title} badges={chrome.badges} zoom={docZoom.controls} actions={toolbarActions} queue={<QueueCount items={plan.outbox} />}
           version={versionMenu}
           presence={presence}
           markdown={{ pressed: raw, onToggle: () => setRaw((r) => !r) }}
@@ -1810,7 +1817,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       {typing && !historical && <FormatBar hint={raw ? "The buttons write the Markdown for you: Bold wraps the selection in **." : undefined} />}
       <div ref={railWidth.setHost} className={`flex min-h-0 flex-1 ${railWidth.folded ? "flex-col" : ""}`}>
         <div ref={doc} className="relative min-h-0 min-w-0 flex-1 overflow-auto" data-testid="plan-doc" data-mode={historical ? "viewing" : mode} onMouseUp={historical ? undefined : pick} onKeyUp={historical ? undefined : pick} onClick={historical ? undefined : followAnchor}>
-          {historical ? <DocHistoryComparison key={historical.comparison.revision.rev} comparison={historical.comparison} onClose={historical.close} /> : <article className="flex flex-col gap-5 pb-10 pl-14 pr-12 pt-7 font-serif text-[15px] leading-[1.65] text-ink-2">
+          {historical ? <DocHistoryComparison key={historical.comparison.revision.rev} comparison={historical.comparison} onClose={historical.close} zoom={{ level: docZoom.zoom, style: docZoom.bodyStyle }} /> : <article className="flex flex-col gap-5 pb-10 pl-14 pr-12 pt-7 font-serif text-[15px] leading-[1.65] text-ink-2" data-zoom={docZoom.zoom} style={docZoom.bodyStyle}>
             <div className="grid gap-3 font-sans">
               <h1 className="m-0 min-w-0 [overflow-wrap:anywhere] font-serif text-[28px] font-semibold leading-[1.2] tracking-[-0.01em] text-ink">
                 {plan.title} {!reviewed && <DocReference reference={plan.reference} className="ml-1 font-sans" />}
@@ -1888,6 +1895,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
               <span className="text-xs text-ink-3">{summary}</span>
             </div>
             <div className="flex items-center gap-2">
+              {/* The author on a host without the app: Build is the app's, so its place opens the doc there. */}
+              {teammate.author === "person" && openInApp}
               {requestChanges}
               {teammate.rights.signOff && !teammate.signedOff && (
                 <LoadingButton className={main} busy={sending === "approve"} disabled={!!historical || busy || reviewBlocked} data-testid="plan-sign-off" data-again="signoff" onClick={() => void signOff()}>Approve</LoadingButton>
@@ -1923,6 +1932,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
         {error && !net && error !== gate?.unconfirmed?.message && <p role="alert" className="col-span-full text-xs text-sap">{error}</p>}
       </footer>
       </ReviewRail></div>
+      </div>
     </ShowPlanChanges.Provider>
     </Mentions.Provider>
   );

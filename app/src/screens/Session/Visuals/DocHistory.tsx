@@ -5,7 +5,7 @@
    - Work items: the tracker items (Azure Boards, Jira) linked to the design's tasks and passages,
      under the Tasks tab. Until given (`items` null), the tab says so. */
 
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { DocHistoryEntry, DocRevisionComparison } from "../../../api/client";
 import { BrindleAvatar } from "../../../components/BrindleAvatar";
 import { button, label, main, quiet } from "../../../components/ui";
@@ -208,7 +208,8 @@ export function DocumentHistory({ client, planId, latest, refresh, enabled = tru
 
 /* Render in the reader's document pane: the complete revision, with deletions retained in place.
    Text is escaped by React, including SVG and diagram source in historical changes. */
-export function DocHistoryComparison({ comparison, onClose }: { comparison: DocRevisionComparison; onClose(): void }) {
+/* `zoom`: the reader's zoom (DocZoom.tsx), applied to the sections below the toolbar, which stays its size. */
+export function DocHistoryComparison({ comparison, onClose, zoom }: { comparison: DocRevisionComparison; onClose(): void; zoom?: { level: number; style: CSSProperties | undefined } }) {
   const { revision, previous, changes } = comparison;
   const [active, setActive] = useState(0);
   const baselineAvailable = comparison.baseline_available ?? (previous != null || revision.rev === 1);
@@ -257,6 +258,7 @@ export function DocHistoryComparison({ comparison, onClose }: { comparison: DocR
       <button type="button" className={quiet} disabled={!baselineAvailable} onClick={() => setShowOriginal(!showOriginal)}>{!baselineAvailable ? "Comparison unavailable" : original ? "Show changes" : "Open revision as it was"}</button>
       <button type="button" className={quiet} onClick={onClose}>Back to the latest</button>
     </div>
+    <div data-testid="revision-body" data-zoom={zoom?.level ?? 1} style={zoom?.style}>
     {sections.map((s) => {
       const change = changes.find((c) => c.section === s.id);
       return <section key={s.id} ref={(node) => { if (node) blocks.current.set(s.id, node); else blocks.current.delete(s.id); }}
@@ -272,6 +274,7 @@ export function DocHistoryComparison({ comparison, onClose }: { comparison: DocR
         </p>}
       </section>;
     })}
+    </div>
   </section>;
 }
 
