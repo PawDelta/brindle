@@ -19,7 +19,8 @@ function block() {
 }
 
 if (process.env.BRINDLE_NO_BROWSER) {
-  if (typeof Module.registerHooks === "function") {
+  // BRINDLE_NO_BROWSER_LEGACY_HOOKS picks the Node 20 path on newer Node (tests).
+  if (typeof Module.registerHooks === "function" && !process.env.BRINDLE_NO_BROWSER_LEGACY_HOOKS) {
     Module.registerHooks({
       resolve(specifier, context, nextResolve) {
         if (isPlaywright(specifier)) block();
@@ -30,10 +31,13 @@ if (process.env.BRINDLE_NO_BROWSER) {
     });
   } else {
     const internals = /** @type {any} */ (Module);
-    const load = internals._load;
-    internals._load = function (/** @type {string} */ request, /** @type {any[]} */ ...rest) {
+    // Check the resolved file as well as the request, so an alias or symlink into the package is caught.
+    const resolveFilename = internals._resolveFilename;
+    internals._resolveFilename = function (/** @type {string} */ request, /** @type {any[]} */ ...rest) {
       if (isPlaywright(request)) block();
-      return load.call(this, request, ...rest);
+      const filename = resolveFilename.call(this, request, ...rest);
+      if (isPlaywright(filename)) block();
+      return filename;
     };
     if (typeof internals.register === "function") {
       internals.register(pathToFileURL(path.join(__dirname, "hooks.mjs")).href);
