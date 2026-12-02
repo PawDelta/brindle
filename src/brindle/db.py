@@ -1441,17 +1441,14 @@ CREATE TABLE IF NOT EXISTS plan_share_revs (
     remote_rev INTEGER NOT NULL,
     PRIMARY KEY (plan_id, doc_id, local_rev)
 );
-DROP TRIGGER IF EXISTS plan_share_revs_insert;
-DROP TRIGGER IF EXISTS plan_share_revs_update;
-DROP TRIGGER IF EXISTS plan_share_revs_delete;
-CREATE TRIGGER plan_share_revs_insert AFTER INSERT ON plan_shares
+CREATE TRIGGER IF NOT EXISTS plan_share_revs_insert AFTER INSERT ON plan_shares
 WHEN NEW.doc_id IS NOT NULL AND NEW.remote_rev > 0 AND NEW.local_rev > 0
 BEGIN
     INSERT INTO plan_share_revs (plan_id, doc_id, local_rev, remote_rev)
     VALUES (NEW.plan_id, NEW.doc_id, NEW.local_rev, NEW.remote_rev)
     ON CONFLICT (plan_id, doc_id, local_rev) DO UPDATE SET remote_rev = excluded.remote_rev;
 END;
-CREATE TRIGGER plan_share_revs_update AFTER UPDATE OF doc_id, remote_rev, local_rev ON plan_shares
+CREATE TRIGGER IF NOT EXISTS plan_share_revs_update AFTER UPDATE OF doc_id, remote_rev, local_rev ON plan_shares
 BEGIN
     DELETE FROM plan_share_revs WHERE plan_id = OLD.plan_id AND doc_id IS NOT NEW.doc_id;
     INSERT INTO plan_share_revs (plan_id, doc_id, local_rev, remote_rev)
@@ -1463,7 +1460,7 @@ BEGIN
      WHERE NEW.doc_id IS NOT NULL AND NEW.remote_rev > 0 AND NEW.local_rev > 0
     ON CONFLICT (plan_id, doc_id, local_rev) DO UPDATE SET remote_rev = excluded.remote_rev;
 END;
-CREATE TRIGGER plan_share_revs_delete AFTER DELETE ON plan_shares
+CREATE TRIGGER IF NOT EXISTS plan_share_revs_delete AFTER DELETE ON plan_shares
 BEGIN
     DELETE FROM plan_share_revs WHERE plan_id = OLD.plan_id;
 END;

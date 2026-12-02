@@ -210,23 +210,30 @@ def test_live_restore_names_the_librarys_revision_not_the_local_number(db, parts
     plan_docs.restore(db, pid, 4, 3, **net)              # the previous head, local r3, is the Library's r2
     assert posted == [{"rev": 3, "from_rev": 2}]
 
+    # Sharing it again makes a new Library document that reuses the numbers: the old links don't match it.
+    old = shared_docs.link(db, pid)
+    assert (shared_docs.library_rev(db, {**old, "local_rev": 0}, 3), old["doc_id"]) == (2, DOC)
+    db.conn.execute("DELETE FROM plan_shares WHERE plan_id=?", (pid,))
+    library.draft = None
+    again = "doc_2"
+    for key, route in list(backend.routes.items()):     # the new document answers as the first did
+        backend.routes[key.replace(DOC, again)] = route
+    backend.routes["POST /analysis-docs"] = lambda form, headers: (
+        library.create(form, headers)[0], {"id": again, "version": 1})
+    shared_docs.share(db, pid, TEAM, **net)
+    assert (library.rev, shared_docs.link(db, pid)["doc_id"], shared_docs.link(db, pid)["local_rev"]) == (1, again, 5)
+    library.open_draft()
+    shared_docs.sync(db, pid, **net)
+    with pytest.raises(ServiceError) as reshared:        # local r3 was the old document's r2, not this one's r2
+        plan_docs.restore(db, pid, 5, 3, **net)
+    assert (reshared.value.http_status, reshared.value.code) == (409, "not_in_library")
+    assert len(posted) == 1
+
     # On upgrade the current pair of every share is filled in.
     db.conn.execute("DELETE FROM plan_share_revs")
     db.conn.executescript(db_schema.SCHEMA)
     assert [tuple(r) for r in db.conn.execute("SELECT doc_id, local_rev, remote_rev FROM plan_share_revs")] == [
-        (DOC, 5, 4)]
-
-    # Sharing it again makes a new Library document that reuses the numbers: the old links don't match it.
-    db.conn.execute("DELETE FROM plan_shares WHERE plan_id=?", (pid,))
-    library.draft = None
-    shared_docs.share(db, pid, TEAM, **net)
-    assert (library.rev, shared_docs.link(db, pid)["local_rev"]) == (1, 5)
-    library.open_draft()
-    shared_docs.sync(db, pid, **net)
-    with pytest.raises(ServiceError) as reshared:        # local r3 was the old document's r2, not this one's
-        plan_docs.restore(db, pid, 5, 3, **net)
-    assert (reshared.value.http_status, reshared.value.code) == (409, "not_in_library")
-    assert len(posted) == 1
+        (again, 5, 1)]
 
 
 def test_change_requests_stay_in_history_from_the_librarys_durable_events(db, parts, backend):
