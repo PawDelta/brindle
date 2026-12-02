@@ -565,11 +565,17 @@ def test_a_registered_repo_that_doesnt_answer_holds_every_app_send(usage, tmp_pa
         "a verdict kept as a bare true (before reads carried their order) was taken for no air gap")),
     pytest.param("read over a clock-ordered no", marks=pytest.mark.variant(
         "a no kept under the wall clock's order outranked the newer read that saw the air gap")),
+    pytest.param("read by a command", marks=pytest.mark.variant(
+        "a repo only a command read (in its folder) before its volume went was taken for no air gap")),
+    pytest.param("an empty mount point", marks=pytest.mark.variant(
+        "the empty folder an unmounted volume leaves replaced the kept air gap with a no")),
 ])
-def test_a_registered_repo_whose_folder_is_gone_keeps_its_last_air_gap(usage, tmp_path, kept):
-    """A registered repo read as air-gapped whose folder then goes away (an
-    unmounted volume) still holds the app's sends: its last verdict is kept,
-    in whichever form it was kept, never taken for "no air gap"."""
+def test_a_registered_repo_whose_folder_is_gone_keeps_its_last_air_gap(usage, tmp_path, monkeypatch, kept):
+    """A registered repo read as air-gapped, by the daemon or by a command
+    run in it, whose folder then goes away (an unmounted volume, or the
+    empty mount point it leaves) still holds the app's sends: its last
+    verdict is kept, in whichever form it was kept, never taken for "no air
+    gap"."""
     from brindle.db import DB
     from test_active_ping import KNOWN_BY
 
@@ -581,13 +587,21 @@ def test_a_registered_repo_whose_folder_is_gone_keeps_its_last_air_gap(usage, tm
     db.conn.close()
     if kept == "an older form":
         config._replace_json(active_ping._kept_airgaps_path(), {str(gapped): True})
+    elif kept == "read by a command":
+        _repo_config(gapped, "config.local.json", {"airgap": True})
+        monkeypatch.chdir(gapped)
+        _next_day(usage)        # a command with a ping due reads its folder's repo config
+        usage.command()
+        monkeypatch.chdir(tmp_path)
     else:
-        if kept != "read":      # kept by the earlier form, ordered by the wall clock's nanoseconds
+        if kept == "read over a clock-ordered no":      # kept by the earlier form, ordered by the wall clock's ns
             config._replace_json(active_ping._kept_airgaps_path(),
                                  {str(gapped): {"airgap": False, "read_at": 1_800_000_000_000_000_000}})
         _repo_config(gapped, "config.json", {"airgap": True})
         assert usage.app.get(ROUTE).json()["off_reason"] == "repo_airgap"
     shutil.move(gapped, tmp_path / "unmounted")
+    if kept == "an empty mount point":
+        gapped.mkdir()
     active_ping.forget_repo_verdicts()
     sent = len(usage.requests)
     usage.app.post(ROUTE + "/send")

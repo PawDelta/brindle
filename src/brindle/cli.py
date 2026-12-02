@@ -1553,7 +1553,7 @@ def privacy(action: Annotated[str, typer.Argument(metavar="[on|off|status|forget
         had_id = bool(config_module._read_json(active_ping._state_path()).get("install"))
     except (OSError, ValueError):
         had_id = False
-    if action == "on" and (os.environ.get("BRINDLE_AGENT_ID") or active_ping.agent_terminal()):
+    if action == "on" and _run_by_an_agent():
         # An opt-out from an agent's call is kept; only the person turns it back on.
         _fail("brindle: running as an agent, so the activity ping was not turned on; "
               "the person can run `brindle privacy on` from their own terminal")
@@ -1566,6 +1566,8 @@ def privacy(action: Annotated[str, typer.Argument(metavar="[on|off|status|forget
         forgot = active_ping.forget(turn_off=action == "off")
     status = active_ping.status()
     typer.echo(f"Install activity ping is {'on' if status['enabled'] else 'off'}.")
+    if status["active_ping"] and not status["enabled"] and status["off_reason"] in _OFF_REASONS:
+        typer.echo(_OFF_REASONS[status["off_reason"]])
     if status["consent_required"]:
         typer.echo("Your region requires an opt-in: nothing is sent unless you turn it on "
                    "(`brindle privacy on`, or in the app's Settings)."
@@ -1586,6 +1588,14 @@ def privacy(action: Annotated[str, typer.Argument(metavar="[on|off|status|forget
                        "is still waiting." + new_id)
     elif forgot == "nothing":
         typer.echo("This install never sent a ping, so there was nothing to forget." + new_id)
+    elif forgot == "busy":
+        typer.echo("Another brindle process held the activity ping's files, so the switch-off was written to "
+                   "your settings and is honoured by every send; the request to forget this install wasn't "
+                   "made. Run `brindle privacy forget` to make it.")
+    if forgot is None and status["forget_pending"]:
+        typer.echo("A request to forget an earlier install ID is waiting to be sent"
+                   + (": never from a CI job unless you run `brindle privacy forget` there." if active_ping.in_ci()
+                      else " (`brindle privacy forget` sends it now)."))
     typer.echo(f"Usage counts are {'on' if status['usage_stats'] else 'off'} "
                "(`brindle usage-stats on|off`)."
                + (" In your region they need their own opt-in." if status["consent_required"]
@@ -1595,10 +1605,40 @@ def privacy(action: Annotated[str, typer.Argument(metavar="[on|off|status|forget
                "the operating system family, an age range for the install (first day, up to a week, up "
                "to a month, or older), and whether you are signed in. An install signed in to a brindle "
                "staff account also sends that it is staff. The app also sends each first-use step once "
-               "(opened, sign-in shown, signed in, first session) with the same install ID, and a request "
-               "to forget an earlier install ID after `brindle privacy off` or `forget`, or when the ID "
-               "is replaced each year. No account, email, repository or code is sent.")
+               "(opened, sign-in shown, signed in, first session) with the same install ID. The app or the "
+               "command line sends a request to forget an earlier install ID after `brindle privacy off` "
+               "or `forget`, the app's Settings switch, or when the ID is replaced each year. No account, "
+               "email, repository or code is sent.")
     typer.echo(f"Privacy policy: {status['policy_url']}")
+
+
+def _run_by_an_agent() -> bool:
+    """Whether an agent runs this command: a brindle agent's (BRINDLE_AGENT_ID),
+    a coding agent's terminal (agent_terminal), or a coding agent's marker
+    in the environment of the process that ran it or an ancestor's, as the
+    daemon checks its callers (peer.coding_agent_marker)."""
+    from brindle import active_ping
+
+    return bool(os.environ.get("BRINDLE_AGENT_ID") or active_ping.agent_terminal() or _coding_agent_ancestor())
+
+
+def _coding_agent_ancestor() -> str | None:
+    from brindle.daemon import peer
+
+    return peer.coding_agent_marker(os.getppid())
+
+
+# Why the activity ping is off while the person's own switch is on
+# (active_ping.OFF_REASONS a command can give; an environment opt-out has
+# its own line).
+_OFF_REASONS = {
+    "ci": "It is off here because this is a CI job (CI or a CI service's variable is set).",
+    "airgap": "It is off because air-gap mode is on.",
+    "repo_config": "It is off in this folder: its repo's .brindle config sets an air gap or "
+                   "active_ping: false.",
+    "unreadable": "It is off because a config it checks (this repo's, or ~/.brindle/config.json) "
+                  "couldn't be read.",
+}
 
 
 def _usage_stats(action: str) -> None:
@@ -1606,7 +1646,7 @@ def _usage_stats(action: str) -> None:
 
     if action not in ("on", "off", "status"):
         raise typer.BadParameter("expected on, off or status")
-    if action == "on" and (os.environ.get("BRINDLE_AGENT_ID") or active_ping.agent_terminal()):
+    if action == "on" and _run_by_an_agent():
         _fail("brindle: running as an agent, so usage counts were not turned on; "
               "the person can run `brindle usage-stats on` from their own terminal")
     if action != "status":
@@ -1615,9 +1655,10 @@ def _usage_stats(action: str) -> None:
     typer.echo(f"Usage counts are {'on' if status['usage_stats'] else 'off'}.")
     if action == "on" and not status["enabled"]:
         typer.echo("They are sent only while the install activity ping is on (`brindle privacy on`).")
-    typer.echo("When on, brindle sends at most once a day how many times per day sessions started, "
-               "workers started, reviews ran, branches merged, plans were proposed and milestone checks "
-               "ran: counts only, never a repo, branch, task, model or text. "
+    typer.echo("When on, brindle sends at most once a day, with this install's random install ID (the "
+               "activity ping's), how many times per day sessions started, workers started, reviews ran, "
+               "branches merged, plans were proposed and milestone checks ran: counts only, never a repo, "
+               "branch, task, model or text. "
                + ("In your region they are off until you turn them on." if status["consent_required"]
                   else "They are on by default after the privacy notice; your choice here wins."))
     typer.echo(f"Privacy policy: {status['policy_url']}")

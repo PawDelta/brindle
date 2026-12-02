@@ -394,16 +394,44 @@ def _dispatch_path() -> Path:
     return _state_path().with_name("active-ping-dispatch.json")
 
 
+# Seconds a disable waits for the dispatch and the state's lock: a request in
+# flight holds the first NETWORK_DEADLINE at most, a state write far less.
+DISABLE_WAIT = NETWORK_DEADLINE + LOCK_WAIT
+
+
+class _Busy(Exception):
+    """A disable that didn't get its locks within DISABLE_WAIT (_disabling)."""
+
+
 @contextmanager
 def _disabling(disables: bool = True):
     """The state's lock, for a write that turns something off (``disables``):
     taken after the dispatch lock, so a request already checked and on its way
-    finishes first, and every one checked after sees the disable."""
+    finishes first, and every one checked after sees the disable. A disable
+    waits for them DISABLE_WAIT at most, never for good: past that, _Busy,
+    and its caller records the opt-out without them (_record_opt_out)."""
+    until = time.monotonic() + DISABLE_WAIT if disables else None
     with ExitStack() as held:
-        if disables:
-            held.enter_context(_locked(_dispatch_path(), blocking=True))
-        held.enter_context(_locked(_state_path(), blocking=True))
+        try:
+            if disables:
+                held.enter_context(_locked(_dispatch_path(), blocking=True, until=until))
+            held.enter_context(_locked(_state_path(), blocking=True, until=until))
+        except TimeoutError:
+            raise _Busy() from None
         yield
+
+
+def _record_opt_out(*, enabled: bool | None, usage_stats: bool | None) -> None:
+    """A disable that didn't get the locks in time (_Busy): its switch is
+    written to the person's settings without them (an opt-out always is),
+    which every send weighs again under the state's lock before it goes;
+    a later disable, or a send under that lock, purges what waits."""
+    from brindle import usage_events
+
+    if enabled is False:
+        config.update_user("active_ping", lambda _: False, opt_out=True)
+    if usage_stats is False or (enabled is False and usage_events.opted_in()):
+        config.update_user("usage_stats", lambda _: False, opt_out=True)
 
 
 def _shell_wait() -> bool:
@@ -464,11 +492,26 @@ def _folder_allows_ping(folder: Path) -> bool:
 
 
 def _path_allows_ping(path: str | Path) -> bool:
-    return all(_folder_allows_ping(folder) for folder in _config_dirs(Path(path)))
+    return not any(s.get("airgap") or not config.active_ping_on(s) for found in _path_settings(path) for s in found)
 
 
 def _path_airgapped(path: str | Path) -> bool:
-    return any(_folder_airgapped(folder) for folder in _config_dirs(Path(path)))
+    return any(s.get("airgap") for found in _path_settings(path) for s in found)
+
+
+def _path_settings(path: str | Path) -> list[list[dict]]:
+    """The settings of each folder whose config applies at ``path``
+    (_config_dirs). A command's read keeps, as the daemon's does
+    (_root_airgapped), the air-gap verdict of each checkout root among them,
+    for when its folder is gone (an unmounted volume the daemon never read)."""
+    dirs = _config_dirs(Path(path))
+    roots = [i for i, folder in enumerate(dirs) if (folder / ".git").exists()]
+    read_at = _airgap_ticket() if roots else None
+    found = [_folder_settings(folder) for folder in dirs]
+    if read_at is not None:
+        for i in roots:     # a root's own config dirs are the ones from it up (_config_dirs)
+            _keep_airgap(str(dirs[i]), any(s.get("airgap") for settings in found[i:] for s in settings), read_at)
+    return found
 
 
 def _repo_allows_ping() -> bool:
@@ -764,10 +807,15 @@ def _root_airgapped(root: str | Path) -> bool:
     config as committed included) says air gap. A root that isn't there now
     (an unmounted volume) goes by the verdict its config gave the last read
     to start while it was (_keep_airgap), air-gapped if that said so; one
-    never read isn't. Raises when it can't be read."""
+    never read isn't. A folder there with no checkout in it (the empty
+    mount point an unmounted volume leaves) never replaces that verdict.
+    Raises when it can't be read."""
     path = Path(root)
     if not path.is_dir():
         return _kept_airgap(config._read_json(_kept_airgaps_path()).get(str(root)))
+    if not (path / ".git").exists():
+        return (_kept_airgap(config._read_json(_kept_airgaps_path()).get(str(root)))
+                or any(_folder_airgapped(folder) for folder in _config_dirs(path)))
     read_at = _airgap_ticket()
     verdict = any(_folder_airgapped(folder) for folder in _config_dirs(path))
     if read_at is not None:
@@ -953,6 +1001,12 @@ def purge_after_disable(key: str, repo_root: str | Path | None = None) -> None:
                     config._replace_json(path, changed)
                 _usage_off_locked()
             _purge_usage()
+    except _Busy:
+        # The setting is written already, and every send weighs it under the
+        # state's lock; the purge is left to the next one that holds it. A
+        # user-level disable of the ping turns the usage counts off with it.
+        if repo_root is None and key != "usage_stats" and usage_events.opted_in():
+            config.update_user("usage_stats", lambda _: False, opt_out=True)
     except (OSError, ValueError):
         pass
 
@@ -1089,7 +1143,18 @@ def status(*, app: bool = False) -> dict:
             "usage_stats": on and usage_events.opted_in(),
             "usage_stats_setting": usage_events.opted_in(),
             "forget_pending": forgetting,
+            # Why the daemon can't send a waiting forget: its read of the
+            # login profile failed, so a proxy it may name is unknown and
+            # nothing goes around it (_proxy_settings). `brindle privacy
+            # forget` in a terminal goes by that terminal's own environment.
+            "forget_blocked": "login_profile_unread" if forgetting and app and not _proxies_known() else None,
             "policy_url": POLICY_URL, "policy_version": POLICY_VERSION}
+
+
+def _proxies_known() -> bool:
+    from brindle import login_shell_env
+
+    return login_shell_env.proxies_known(wait=_shell_wait())
 
 
 # Why the sends are off while the person's own switch is on (status): a CI
@@ -1155,12 +1220,19 @@ def update(*, notice_seen: bool = False, enabled: bool | None = None,
     if (enabled or usage_stats or clear_environment_opt_out) and (
             os.environ.get("BRINDLE_AGENT_ID") or (not caller_checked and agent_terminal())):
         raise PermissionError("an agent can't turn the activity ping or usage counts on")
+    if not notice_seen and enabled is None and usage_stats is None and not clear_environment_opt_out:
+        return      # nothing to write: no lock to wait for
     disables = enabled is False or usage_stats is False
     if disables:
         usage_events.snapshot_roots()   # read before the lock: the purge keeps their air gaps
-    with _disabling(disables):
-        acknowledged = _update_locked(notice_seen=notice_seen, enabled=enabled,
-                                      clear_environment_opt_out=clear_environment_opt_out, usage_stats=usage_stats)
+    try:
+        with _disabling(disables):
+            acknowledged = _update_locked(notice_seen=notice_seen, enabled=enabled,
+                                          clear_environment_opt_out=clear_environment_opt_out,
+                                          usage_stats=usage_stats)
+    except _Busy:
+        _record_opt_out(enabled=enabled, usage_stats=usage_stats)
+        return
     if acknowledged:
         # A send this process has waiting goes by the notice's while now (send_later).
         _wake_waiting_sends()
@@ -2417,6 +2489,17 @@ def _forget_targets(state: dict, old: str) -> list[dict]:
 
 
 def forget(*, turn_off: bool = False, app: bool = False) -> str:
+    """:func:`_forget`; "busy" when the switch-off didn't get its locks in
+    time (_disabling): the ping's switch is written off all the same
+    (_record_opt_out), and no forget request is made."""
+    try:
+        return _forget(turn_off=turn_off, app=app)
+    except _Busy:
+        _record_opt_out(enabled=False, usage_stats=None)
+        return "busy"
+
+
+def _forget(*, turn_off: bool = False, app: bool = False) -> str:
     """Ask the server to forget this install, then give it a new id, which
     never creates an install record (FORGET_ROTATED). ``turn_off`` first
     turns the ping off (purging as any disable does). The request goes to

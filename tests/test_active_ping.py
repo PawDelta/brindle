@@ -27,6 +27,7 @@ SEND_IN_BACKGROUND = active_ping.send_in_background     # the real dispatcher, b
 SCHEDULE_FUNNEL = active_ping.schedule_funnel           # the funnel's real sender thread, likewise
 STDERR_IS_TERMINAL = getattr(cli, "_stderr_is_terminal", None)  # the real check, before `ping` stands in a terminal
 STDOUT_IS_TERMINAL = getattr(cli, "_stdout_is_terminal", None)
+CODING_AGENT_ANCESTOR = getattr(cli, "_coding_agent_ancestor", None)    # the real ancestry check, likewise
 WAIT = 5.0      # seconds a coordination step may take before the test fails there
 HEADERS = {"Content-Type": "application/json", "User-Agent": "brindle"}
 BASE = "https://pro.example/api/brindle/v1"     # the backend the ping fixture's sends go to
@@ -81,6 +82,8 @@ def ping(tmp_path, monkeypatch):
     # A person at a terminal runs the commands (CliRunner captures both streams).
     monkeypatch.setattr(cli, "_stderr_is_terminal", lambda: True, raising=False)
     monkeypatch.setattr(cli, "_stdout_is_terminal", lambda: True, raising=False)
+    # ... with no coding agent among the command's ancestors (pytest's may be one).
+    monkeypatch.setattr(cli, "_coding_agent_ancestor", lambda: None, raising=False)
     monkeypatch.setenv("BRINDLE_PRO_BASE_URL", "https://pro.example/api/brindle/v1")
     monkeypatch.setenv("BRINDLE_PRO_TOKEN", "unrelated-account-token")
     # The daemon read the login shell's opt-outs, and it set none.
@@ -1928,24 +1931,60 @@ def test_first_session_is_recorded_from_the_start_that_made_it(ping, tmp_path, m
 
 @pytest.mark.variant("an unread login shell held the forget the person asked for, and its second try at launch")
 def test_the_apps_switch_off_forgets_even_when_the_login_shell_is_unread(ping, monkeypatch):
-    """The forget the person asked for in Settings goes unless an air gap
-    known to hold stops it: a login shell the daemon couldn't read (its
-    opt-outs unknown) doesn't. One that failed then goes again at the app's
-    next launch, the shell still unread."""
+    """The forget the person asked for in Settings waits, never sent around
+    a proxy the daemon's failed read of the login profile may have named;
+    the daemon's status says why (forget_blocked), and `brindle privacy
+    forget` in a terminal, which goes by its own environment, sends it."""
     route = "/v1/active-ping"
     ping.app.post(route, json=seen())
     ping.command()
     ping.drain()
     old = _bodies(ping)[0]["install"]
+    assert ping.app.get(route).json()["forget_blocked"] is None
+    # The daemon (the one process that reads the login shell), its read failed.
+    monkeypatch.setattr(login_shell_env, "_reader", True)
     monkeypatch.setattr(login_shell_env, "_opt_outs_read", False)
-    ping.replies["/forget"] = 503
-    ping.app.post(route, json={"active_ping": False})
-    assert _bodies(ping, "/forget") == [{"install": old}]
-    ping.replies["/forget"] = 204
+    monkeypatch.setattr(login_shell_env, "enabled", lambda: True)
+    status = ping.app.post(route, json={"active_ping": False}).json()
+    assert _bodies(ping, "/forget") == []
+    assert (status["forget_pending"], status["forget_blocked"]) == (True, "login_profile_unread")
     ping.clock.day += timedelta(days=1)
-    ping.app.post(route + "/send")      # the app's next launch
+    ping.app.post(route + "/send")      # the app's next launch: still held
     ping.drain()
-    assert _bodies(ping, "/forget") == [{"install": old}] * 2 and "forget_pending" not in _state()
+    assert _bodies(ping, "/forget") == []
+    monkeypatch.setattr(login_shell_env, "_reader", False)      # a command in the person's terminal
+    ping.command("privacy", "forget")
+    assert _bodies(ping, "/forget") == [{"install": old}] and "forget_pending" not in _state()
+
+
+@pytest.mark.parametrize("by", [
+    "command",
+    pytest.param("settings", marks=pytest.mark.variant("the app's Settings switch waited for a held lock for good"))])
+def test_a_switch_off_never_waits_for_good_on_a_held_lock(ping, monkeypatch, by):
+    """A switch-off (`brindle privacy off`, the Settings switch) waits for the
+    ping's locks a bounded while: held elsewhere past it, the opt-out is
+    written to the person's settings all the same, and no send goes after."""
+    route = "/v1/active-ping"
+    ping.app.post(route, json=seen())
+    ping.command()
+    ping.drain()
+    sent = len(ping.requests)
+    monkeypatch.setattr(active_ping, "DISABLE_WAIT", 0.0)
+    held = os.open(active_ping._state_path().with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        if by == "command":
+            ping.command("privacy", "off")
+        else:
+            assert ping.app.post(route, json={"active_ping": False}).is_success
+    finally:
+        os.close(held)
+    assert (config.user_settings()["active_ping"], config.user_settings()["usage_stats"]) == (False, False)
+    ping.clock.day += timedelta(days=1)
+    ping.command()
+    ping.app.post(route + "/send")
+    ping.drain()
+    assert ping.requests[sent:] == []
 
 
 @pytest.mark.parametrize("reply", [
@@ -2095,16 +2134,29 @@ def test_a_step_recorded_before_the_notice_goes_a_while_after_it_is_seen(ping, m
 @pytest.mark.parametrize("agent", [
     pytest.param(("BRINDLE_AGENT_ID", "a-1"), id="brindle agent"),
     pytest.param(("CLAUDECODE", "1"), id="coding agent", marks=pytest.mark.variant(
-        "a coding agent without BRINDLE_AGENT_ID could turn the ping and usage counts on"))])
+        "a coding agent without BRINDLE_AGENT_ID could turn the ping and usage counts on")),
+    pytest.param("parent", id="coding agent's child", marks=pytest.mark.variant(
+        "a command whose marker is only on the agent that ran it (its parent) turned them on"))])
 def test_an_agents_call_persists_an_opt_out_but_never_turns_anything_on(ping, monkeypatch, agent):
-    """A command an agent runs (a brindle agent's BRINDLE_AGENT_ID, or any
-    coding agent's terminal: agent_terminal) can turn usage counts and the
-    ping off, and that sticks; it can't turn them on, nor clear an opt-out
-    kept from the environment, through the command or active_ping.update."""
+    """A command an agent runs (a brindle agent's BRINDLE_AGENT_ID, any
+    coding agent's terminal: agent_terminal, or a process under one: its
+    marker on an ancestor, as the daemon checks its callers) can turn usage
+    counts and the ping off, and that sticks; it can't turn them on, nor
+    clear an opt-out kept from the environment, through the command or
+    active_ping.update."""
+    from brindle.daemon import process_probe
+
     route = "/v1/active-ping"
     ping.app.post(route, json=seen())
     ping.command("usage-stats", "on")
-    monkeypatch.setenv(*agent)
+    if agent == "parent":
+        parent = os.getppid()
+        monkeypatch.setattr(cli, "_coding_agent_ancestor", CODING_AGENT_ANCESTOR)
+        monkeypatch.setattr(process_probe, "_read", lambda pid, *, environment, command: (
+            (1, b"claude\0" if command else b"", b"HOME=/u\0CLAUDECODE=1\0" if environment else b"")
+            if pid == parent else None))
+    else:
+        monkeypatch.setenv(*agent)
     ping.command("usage-stats", "off")
     assert config.user_settings()["usage_stats"] is False
     ping.command("privacy", "off")
@@ -2116,8 +2168,9 @@ def test_an_agents_call_persists_an_opt_out_but_never_turns_anything_on(ping, mo
     for args in (("privacy", "on"), ("usage-stats", "on")):
         assert CliRunner().invoke(cli.app, args).exit_code != 0, args
     for turn_on in ({"enabled": True, "clear_environment_opt_out": True}, {"usage_stats": True}):
-        with pytest.raises(PermissionError):
-            active_ping.update(**turn_on)
+        if agent != "parent":   # its own environment shows no agent: the command checked the ancestry
+            with pytest.raises(PermissionError):
+                active_ping.update(**turn_on)
     assert (config.user_settings(), _state()) == before
     assert ping.app.get(route).json()["environment_opt_out"] is True
 
@@ -2148,7 +2201,8 @@ def test_a_command_that_takes_the_screen_over_never_records_the_notice(ping, mon
 
 def test_nothing_goes_from_ci_but_a_privacy_commands_forget(ping, monkeypatch):
     """In a CI job no ping, funnel step or usage batch goes, nor the daemon's
-    forget; `brindle privacy forget` (or off) still asks the server."""
+    forget; `brindle privacy` says why it is off and that the forget waits,
+    and `brindle privacy forget` (or off) still asks the server."""
     from brindle import usage_events
 
     route = "/v1/active-ping"
@@ -2166,8 +2220,10 @@ def test_nothing_goes_from_ci_but_a_privacy_commands_forget(ping, monkeypatch):
     ping.drain()
     status = ping.app.get(route).json()
     assert (status["enabled"], status["active_ping"], status["off_reason"]) == (False, True, "ci")
+    assert "CI job" in ping.command("privacy").stdout
     ping.app.post(route, json={"active_ping": False})       # the daemon's forget: held
     assert [path.rsplit("/", 1)[1] for _, _, path, _, _ in ping.requests] == ["active"]
+    assert "forget an earlier install ID is waiting" in ping.command("privacy").stdout
     ping.command("privacy", "forget")
     assert _bodies(ping, "/forget") == [{"install": old}]
 
@@ -2248,10 +2304,11 @@ def _daemon_on_tcp():
 ])
 def test_a_caller_under_a_coding_agent_never_records_the_notice(ping, monkeypatch, where, parent_env, refused):
     """A caller whose environment, or an ancestor's, shows a coding agent's
-    marker (CLAUDECODE, ...) can't record the notice or turn anything on,
-    even on the Unix socket that identified it as no brindle agent; its
-    opt-outs still go. An environment is read at the kernel's own field
-    boundaries, never split at whitespace a value may hold."""
+    marker (CLAUDECODE, ...) can't record the notice, turn anything on,
+    trigger the app's send or record a first-use step, even on the Unix
+    socket that identified it as no brindle agent; its opt-outs still go.
+    An environment is read at the kernel's own field boundaries, never
+    split at whitespace a value may hold."""
     from brindle.daemon import process_probe
 
     if where == "caller":
@@ -2273,6 +2330,9 @@ def test_a_caller_under_a_coding_agent_never_records_the_notice(ping, monkeypatc
 
         inner = build_app("token")
         app = TestClient(as_4242, headers={"Authorization": "Bearer token"})
+    assert app.post("/v1/active-ping/send").status_code == (403 if refused else 200)
+    funnel = app.post("/v1/active-ping/funnel", json={"step": "opened"})
+    assert funnel.status_code == (403 if refused else 200)
     assert app.post("/v1/active-ping", json={"usage_stats": True}).status_code == (403 if refused else 200)
     assert app.post("/v1/active-ping", json={"active_ping": False}).status_code == 200
     assert app.post("/v1/active-ping", json=seen()).status_code == (403 if refused else 200)
