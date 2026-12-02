@@ -4,6 +4,7 @@
    Three treatments x five states (open, typing, saved, verdict, narrow) x light/dark, plus an
    index.html laying them side by side. */
 
+import "../scripts/noBrowser.mjs";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";

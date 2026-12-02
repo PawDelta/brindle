@@ -10,6 +10,7 @@
    shots/out. The first run downloads the browser (Chromium unless
    --browser says WebKit, the engine Tauri runs on macOS) for Playwright. */
 
+import "../scripts/noBrowser.mjs";
 import { spawn } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";

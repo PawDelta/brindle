@@ -4,6 +4,7 @@
    Two layouts, each as the admin's screen and the member's, light and dark, as <frame>-<theme>.png.
    <dir> defaults to ~/Documents/brindle-design-docs/admin-settings; its index.html is written by hand. */
 
+import "../scripts/noBrowser.mjs";
 import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
