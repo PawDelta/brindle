@@ -580,22 +580,41 @@ def set_switch(on: bool, *, name: str = "store", client=None, store=None) -> dic
     return api("PUT", "/me/analysis-docs/settings", {"switches": switches}, client=client, store=store)
 
 
+TEAM_PLANS = ("team", "enterprise")      # the plans whose orgs have teams in the Library
+
+
+def _org_plans(client, store) -> dict[str, str | None]:
+    """Every org the person belongs to (``GET /orgs``), with its plan."""
+    from brindle.pro import auth
+
+    status, body = auth.authed(client, store, "GET", "/orgs")
+    if status != 200 or not isinstance(body.get("orgs"), list):
+        raise auth.AuthError("couldn't list the person's orgs", code="bad_response")
+    return {str(o["org_id"]): o.get("plan") for o in body["orgs"] if isinstance(o, dict) and o.get("org_id")}
+
+
 def _own_choice_decides(name: str, team: str, ent, client, store) -> bool:
     """Whether the person's own ``name`` switch alone decides a share from
-    their own scope to their ``team``, as the Library weighs it, read fresh
-    (never the cache). Only a team the active org's policy names counts: a
-    person holds one team per org, so it is then also the team the Library
-    weighs for their own scope, and both checks come out the same. Then no
-    enforced value, of the org's own (Enterprise) or the team's, may apply.
-    Any other team (another org's, one its policy doesn't name) is not known
-    here: False."""
-    if "analysis_docs_team" not in ent.features:
+    their own scope to their ``team``, as the Library weighs it, all read
+    live (never the cache).
+
+    ``team`` must be the active org's: one its policy names, or any, when no
+    other org the person is in has a plan with teams. A person holds one team
+    per org, so it is then also the team the Library weighs for their own
+    scope, and both checks come out the same. A team the policy doesn't name
+    has no setting of its own there. Then no enforced value may apply: the
+    team's, or the org's own on Enterprise (by the org's live plan). A team
+    that can't be placed in the active org (another org's): False."""
+    plans = _org_plans(client, store)
+    plan = plans.get(ent.org_id)
+    if plan not in TEAM_PLANS or team not in _group_scopes(client, store):
         return False
     policy = analysis_policy.fetch(ent.org_id, client, store)
-    if team not in policy["groups"]:
+    others = [p for org, p in plans.items() if org != ent.org_id and p not in ("free", "pro")]
+    if team not in policy["groups"] and others:
         return False
-    values = [((policy["groups"][team] or {}).get("switches") or {}).get(name)]
-    if "analysis_docs_enterprise" in ent.features:
+    values = [((policy["groups"].get(team) or {}).get("switches") or {}).get(name)]
+    if plan == "enterprise":
         values.append(policy["switches"].get(name))
     return not any(v in ("enforced_on", "enforced_off") for v in values)
 
