@@ -340,6 +340,10 @@ def _reviewers(raw: Any) -> list[dict]:
 
 def active_change_requests(view: dict, signed: dict[str, float]) -> list[int]:
     """The Library thread IDs of explicit requests still open on its current revision."""
+    active = view.get("active_change_requests")
+    if isinstance(active, list):
+        return [thread for thread in active if type(thread) is int]
+    # Older Library responses only carry timestamps, which cannot order ties.
     rev = view.get("rev")
     if type(rev) is not int or any(isinstance(r, dict) and r.get("rev") == rev and r.get("withdrawn")
                                    for r in view.get("revisions") or []):

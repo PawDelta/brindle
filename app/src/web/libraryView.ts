@@ -121,9 +121,11 @@ export function gate(view: View, me: string): PlanGateDTO {
   }
   const signs = signed(view);
   const withdrawn = list(view.revisions).some(r => isObj(r) && r.rev === view.rev && r.withdrawn === true);
-  const change_request_threads = withdrawn ? [] : list(view.threads).flatMap(t =>
-    isObj(t) && isInt(t.id) && t.kind === "comment" && t.request === true && t.status === "open" && t.rev === view.rev
-      && str(t.author) && typeof t.at === "number" && (signs.get(t.author) ?? -1) <= t.at ? [t.id] : []);
+  const activeRequests = view.active_change_requests;
+  const change_request_threads = Array.isArray(activeRequests) ? activeRequests.filter(isInt)
+    : withdrawn ? [] : list(view.threads).flatMap(t =>
+      isObj(t) && isInt(t.id) && t.kind === "comment" && t.request === true && t.status === "open" && t.rev === view.rev
+        && str(t.author) && typeof t.at === "number" && (signs.get(t.author) ?? -1) <= t.at ? [t.id] : []);
   const current = read !== null;
   const askedSince = (sub: string) => asked.has(sub) && asked.get(sub)! > (signs.get(sub) ?? -1);
   const status = (sub: string) => (askedSince(sub) ? CHANGES : signs.has(sub) ? SIGNED : WAITING);

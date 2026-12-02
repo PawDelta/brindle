@@ -159,7 +159,18 @@ def test_change_request_reaches_the_authors_inbox_without_a_local_plan(db, lib, 
     assert read["me"] == lib.author
     assert read["gate"]["state"] == "ready"
     assert read["gate"]["change_request_threads"] == [item["thread_id"]]
-    lib.sign_offs.append({"rev": 1, "sub": "user_1", "at": 11})
+    # The website knows the action order even when both actions have the same timestamp.
+    lib.sign_offs.append({"rev": 1, "sub": "user_1", "at": lib.threads[-1]["at"]})
+    notice_thread = item["thread_id"]
+    lib.calls.routes[f"GET {DESIGN}"] = lambda *_: (200, {**lib.view(), "active_change_requests": [notice_thread]})
+    assert author_read()["gate"]["change_request_threads"] == [notice_thread]
+    lib.calls.routes[f"GET {DESIGN}"] = lambda *_: (200, {**lib.view(), "active_change_requests": []})
+    assert author_read()["gate"]["change_request_threads"] == []
+
+    # An older Library omits the list. Its timestamps still clear a request after a later sign-off.
+    lib.calls.routes[f"GET {DESIGN}"] = lambda *_: (200, lib.view())
+    assert author_read()["gate"]["change_request_threads"] == [notice_thread]
+    lib.sign_offs[0]["at"] = 11
     assert author_read()["gate"]["change_request_threads"] == []
 
 
