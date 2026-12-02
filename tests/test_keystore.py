@@ -59,13 +59,14 @@ def test_keychain_read_cached(monkeypatch, record, external):
     stored[0] = external  # another process mutates the key without invalidating our cache
     assert not keystore.set_check(account, "verified", FAKE)
     assert stored[0] == external
-    store.save({"value": "replacement"})
-    assert keystore.KeychainStore(service, account).load() == {"value": "replacement"}
-    assert calls.count("find-generic-password") == 5      # what was saved is read without `security`
+    keystore.set_key(account, "replacement")
+    reads = calls.count("find-generic-password")
+    assert keystore.get_key(account) == "replacement"
+    assert calls.count("find-generic-password") == reads
     store.delete()
     assert keystore.KeychainStore(service, account).load() is None
     assert store.load() is None
-    assert calls.count("find-generic-password") == 6
+    assert calls.count("find-generic-password") == reads + 1
 
     def fails_twice(fake_run, reads: int) -> None:
         now[0] += keystore.KEYCHAIN_READ_TTL

@@ -33,6 +33,7 @@ import os
 import re
 import time
 import uuid
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 
@@ -257,7 +258,8 @@ def _projected_full(readings: list, now: float) -> bool:
 
 
 def _quota_state(provider: str, model: str | None, now: float, entry: dict, *,
-                 repo_root: str | None = None, env: dict[str, str] | None = None) -> Health | None:
+                 repo_root: str | None = None, env: dict[str, str] | None = None,
+                 observe_quota: Callable[[quota.Quota], None] | None = None) -> Health | None:
     """``limited`` or ``closing`` from the subscription windows, or None.
     A real recorded limit error (``limited_until``) applies even on keyed or
     cloud corporate routes; subscription windows are ignored there. Whether
@@ -272,6 +274,8 @@ def _quota_state(provider: str, model: str | None, now: float, entry: dict, *,
     q = quota.get(provider, **kw)
     if q is None:
         return None
+    if observe_quota is not None:
+        observe_quota(q)
     label = quota.NAMES.get(provider, provider)
     if q.limited_until is not None and q.limited_until > now:
         return Health(LIMITED, q.limited_until, f"{label} limit reached")
@@ -331,14 +335,17 @@ def closing(provider: str, model: str | None = None, *, now: float | None = None
 
 
 def limit(provider: str, model: str | None = None, *, now: float | None = None,
-          repo_root: str | None = None, env: dict[str, str] | None = None) -> Health:
+          repo_root: str | None = None, env: dict[str, str] | None = None,
+          observe_quota: Callable[[quota.Quota], None] | None = None) -> Health:
     """The quota side of ``check``: ``limited``, ``rate_limited``,
     ``erroring`` or ``closing``, else ``ok``. Nothing about install, sign-in
-    or refusals, so it is cheap."""
+    or refusals, so it is cheap. ``observe_quota`` can inspect the reading
+    already loaded for this check, for example to track window resets."""
     now = _clock() if now is None else now
     entry = _load().get(_key(provider))
     entry = entry if isinstance(entry, dict) else {}
-    q = _quota_state(provider, model, now, entry, repo_root=repo_root, env=env)
+    q = _quota_state(provider, model, now, entry, repo_root=repo_root, env=env,
+                     observe_quota=observe_quota)
     if q is not None and q.state == LIMITED:
         return q
     label = quota.NAMES.get(provider, provider)
@@ -352,9 +359,10 @@ def limit(provider: str, model: str | None = None, *, now: float | None = None,
 
 
 def limited_until(provider: str, model: str | None = None, *, now: float | None = None,
-                  repo_root: str | None = None, env: dict[str, str] | None = None) -> float | None:
+                  repo_root: str | None = None, env: dict[str, str] | None = None,
+                  observe_quota: Callable[[quota.Quota], None] | None = None) -> float | None:
     """When ``provider``'s (or ``model``'s) limit lifts, or None while in quota."""
-    h = limit(provider, model, now=now, repo_root=repo_root, env=env)
+    h = limit(provider, model, now=now, repo_root=repo_root, env=env, observe_quota=observe_quota)
     return h.until if h.state == LIMITED else None
 
 

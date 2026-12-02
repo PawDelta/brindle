@@ -16,7 +16,8 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Iterable, Iterator
+from threading import Lock
+from typing import Callable, Iterable, Iterator, cast
 
 from brindle import __version__, spawn, sweep_timing
 
@@ -145,6 +146,10 @@ _THIS_SERVER: object = object()
 # server must not hand it (and every agent pane) background priority.
 _READS = frozenset({"capture-pane", "has-session", "list-clients", "list-panes", "list-sessions",
                     "list-windows", "show-environment", "show-options"})
+_PANE_CHANGES = frozenset({"new-session", "new-window", "split-window", "join-pane", "move-pane",
+                           "break-pane", "swap-pane", "move-window", "swap-window", "link-window",
+                           "unlink-window", "respawn-pane", "respawn-window", "kill-pane",
+                           "kill-window", "kill-session", "kill-server", "if-shell"})
 
 
 def _is_read(args: tuple[str, ...]) -> bool:
@@ -155,6 +160,15 @@ def _is_read(args: tuple[str, ...]) -> bool:
         cut = args.index(";")
         return _is_read(args[:cut]) and _is_read(args[cut + 1:])
     return args[0] in _READS or (args[0] == "display-message" and "-p" in args)
+
+
+def _changes_panes(args: tuple[str, ...]) -> bool:
+    if not args:
+        return False
+    if ";" in args:
+        cut = args.index(";")
+        return _changes_panes(args[:cut]) or _changes_panes(args[cut + 1:])
+    return args[0] in _PANE_CHANGES or (args[0] == "set-option" and "-p" in args)
 
 
 def _start(base: list[str], args: tuple[str, ...], input: str | None = None,
@@ -168,7 +182,15 @@ def _start(base: list[str], args: tuple[str, ...], input: str | None = None,
         argv, limit = [*base, *args], timeout()
         if authorize is not None:
             authorize()  # after command preparation, immediately before the external write
-        return subprocess.run(argv, capture_output=True, text=True, input=input, timeout=limit)
+        try:
+            return subprocess.run(argv, capture_output=True, text=True, input=input, timeout=limit)
+        finally:
+            # Even a failed batch might have applied some of its commands.
+            if _changes_panes(args):
+                server = base[base.index("-L") + 1] if "-L" in base else None
+                _PANE_CACHES.pop(server, None)
+                if server in (None, DEFAULT_SOCKET):
+                    _PANE_CACHES.pop(None if server else DEFAULT_SOCKET, None)
     except spawn.Busy as e:
         raise TmuxBusy(f"tmux {args[0] if args else ''}: {e}") from None
     except subprocess.TimeoutExpired:
@@ -862,7 +884,8 @@ class PaneSnapshot(dict):
     number; see _signal_number) for one a signal killed. ``activity``: pane
     id -> its window's last output (#{window_activity}, epoch seconds), for
     a reader that skips a screen nothing has printed to since its last look;
-    a pane missing from it is unknown."""
+    a pane missing from it is unknown. ``read_at`` is the monotonic time when
+    the read began."""
 
     tags: dict[str, dict[str, str]]
     server: str | None
@@ -875,6 +898,38 @@ class PaneSnapshot(dict):
         self.server = server
         self.exits = {}
         self.activity = {}
+        self.read_at: float | None = None
+
+
+class _PaneCache:
+    def __init__(self) -> None:
+        self.lock = Lock()
+        self.snapshot: PaneSnapshot | None = None
+        self.at = 0.0
+
+
+_PANE_CACHES: dict[str | None, _PaneCache] = {}
+_PANE_CACHE_SECONDS = 1.0
+
+
+def shared_panes(server: object = _THIS_SERVER) -> PaneSnapshot:
+    """A short-lived per-server snapshot for polling. Treat it as read-only.
+
+    Use list_panes when making a decision that requires a fresh read.
+    """
+    key = current_server() if server is _THIS_SERVER else cast(str | None, server)
+    # A mutation removes the entry without waiting for its reader. A read
+    # already in flight then fills only the detached entry.
+    entry = _PANE_CACHES.get(key)
+    if entry is None:
+        entry = _PANE_CACHES.setdefault(key, _PaneCache())
+    with entry.lock:
+        now = time.monotonic()
+        if entry.snapshot is not None and 0 <= now - entry.at < _PANE_CACHE_SECONDS:
+            return entry.snapshot
+        panes = list_panes() if server is _THIS_SERVER else list_panes(server=key)
+        entry.snapshot, entry.at = panes, now
+        return panes
 
 
 def _signal_number(text: str) -> int | str | None:
@@ -907,6 +962,7 @@ def list_panes(server: object = _THIS_SERVER) -> PaneSnapshot:
     result = PaneSnapshot(current_server() if server is _THIS_SERVER else server)  # type: ignore[arg-type]
     fmt = "\t".join(["#{window_id}", "#{pane_id}", "#{pane_dead}", "#{pane_dead_status}",
                      "#{pane_dead_signal}", *(f"#{{{k}}}" for k in PANE_TAGS), "#{window_activity}"])
+    result.read_at = time.monotonic()
     try:
         proc = _tmux("list-panes", "-a", "-F", fmt, check=False, server=server)
     except TmuxTimeout:

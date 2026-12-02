@@ -132,7 +132,8 @@ def test_daemon_reports_completed_work_while_readiness_is_pending(monkeypatch, c
         await watch(server, activity, idle_exit, parent=parent, wait=no_async)
 
     for name in ("_app_parent", "_raise_file_limit", "_reset_window_sizes", "_upgrade_sweep",
-                 "_keep_codex_hook", "_retheme_sessions", "cleanup", "start_live_docs", "done_pausing"):
+                 "_keep_codex_hook", "_retheme_sessions", "cleanup", "start_live_docs", "done_pausing",
+                 "tune_gc"):
         monkeypatch.setattr(lifecycle, name, noop)
     monkeypatch.setattr(lifecycle, "_recover_after_start", no_async)
     monkeypatch.setattr(lifecycle, "stop_live_docs", no_async)

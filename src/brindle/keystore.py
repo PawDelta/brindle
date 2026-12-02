@@ -89,6 +89,7 @@ class _KeychainRead:
     expires: float = 0.0
     blob: str | None = None
     items: frozenset[tuple[str, str]] | None = None   # the listing's entry only: what it shows
+    key_revision: tuple[int, int, int] | None = None
 
     def invalidate(self) -> None:
         self.expires = 0.0
@@ -245,9 +246,10 @@ class KeychainStore:
     """macOS login keychain via the ``security`` CLI.
 
     Reads (including missing items) are shared by service and account for
-    KEYCHAIN_READ_TTL seconds. Other processes' changes appear after expiry;
-    save/delete in this process invalidate immediately, even on failure, and
-    a successful save is then kept as the next read's answer.
+    KEYCHAIN_READ_TTL seconds. Brindle's model key changes also invalidate
+    reads across processes through the key revision marker. Save/delete in
+    this process invalidate immediately, even on failure, and a successful
+    save is kept until the revision changes.
     Cached records are decoded afresh so callers can safely modify them.
     A read refused at a dialog, or never answered, stops later reads until the
     person acts (KEYCHAIN_DIALOG_EXITS): polling never repeats a dialog.
@@ -280,6 +282,9 @@ class KeychainStore:
         with self._read.lock:
             if began is not None:
                 timing.lock_seconds += time.monotonic() - began
+            if self.service == KEYS_SERVICE and self._read.key_revision != (revision := _key_revision()):
+                self._read.invalidate()
+                self._read.key_revision = revision
             if not _uncached_reads.get() and time.monotonic() < self._read.expires:
                 if timing is not None:
                     timing.cached_reads += 1
@@ -319,6 +324,9 @@ class KeychainStore:
         A listing refused at a dialog, or never answered, is held back like a read."""
         listing = _listing()
         with listing.lock:
+            if listing.key_revision != (revision := _key_revision()):
+                listing.invalidate()
+                listing.key_revision = revision
             if time.monotonic() < listing.expires:
                 return listing.items, listing.expires
             listing.invalidate()
@@ -339,7 +347,7 @@ class KeychainStore:
             listing.expires = time.monotonic() + KEYCHAIN_READ_TTL
             return listing.items, listing.expires
 
-    def save(self, creds: dict) -> None:
+    def save(self, creds: dict, *, publish_revision: bool = False) -> None:
         # The blob is base64 (no quotes, spaces or backslashes), so quoting is safe;
         # account, service and label are brindle's own fixed strings and variable names.
         line = (f'add-generic-password -U -a "{self.account}" -s "{self.service}" '
@@ -355,17 +363,21 @@ class KeychainStore:
             if r.returncode != 0 or "error" in (r.stderr or "").lower():
                 raise CredentialError(f"keychain write failed (security exit {r.returncode})")
             forget_refused()
+            if publish_revision:
+                _publish_key_revision()
+                self._read.key_revision = _key_revision()
             # What was just written is what a read would find: keep it, so a refresh
             # (one read under its lock, one write) needs no further read here.
             self._read.blob = _encode(creds)
             self._read.expires = time.monotonic() + KEYCHAIN_READ_TTL
 
-    def delete(self) -> None:
+    def delete(self) -> bool:
         listing = _listing()
         with self._read.lock, listing.lock:
             self._read.invalidate()
             listing.invalidate()
-            self._run(["delete-generic-password", "-a", self.account, "-s", self.service])
+            result = self._run(["delete-generic-password", "-a", self.account, "-s", self.service])
+            return result.returncode in (0, 44)   # errSecItemNotFound is already absent
 
 
 class SecretServiceStore:
@@ -394,8 +406,8 @@ class SecretServiceStore:
         if r.returncode != 0:
             raise CredentialError(f"secret-tool store failed (exit {r.returncode})")
 
-    def delete(self) -> None:
-        self._run(["clear", *self.attrs])
+    def delete(self) -> bool:
+        return self._run(["clear", *self.attrs]).returncode == 0
 
 
 class FileStore:
@@ -463,11 +475,12 @@ class FileStore:
         finally:
             os.umask(old)
 
-    def delete(self) -> None:
+    def delete(self) -> bool:
         try:
             os.unlink(self.path)
         except FileNotFoundError:
             pass
+        return True
 
 
 def backend_name() -> str:
@@ -585,6 +598,34 @@ def check_name(name: str, repo_root: str | None = None) -> None:
 _key_lock = threading.RLock()
 
 
+def key_revision_path() -> Path:
+    """The empty marker shared by credential readers and provider readiness."""
+    from brindle.config import brindle_home
+
+    return brindle_home() / "keys-revision"
+
+
+def _key_revision() -> tuple[int, int, int] | None:
+    try:
+        revision = key_revision_path().stat()
+    except OSError:
+        return None
+    return revision.st_ino, revision.st_mtime_ns, revision.st_ctime_ns
+
+
+def _publish_key_revision() -> None:
+    # The key was already changed. Failure to notify readers must not report
+    # that the backend write itself failed.
+    with contextlib.suppress(OSError):
+        marker = key_revision_path()
+        fd, tmp = tempfile.mkstemp(dir=marker.parent, prefix=".keys-revision.")
+        try:
+            os.close(fd)
+            os.replace(tmp, marker)
+        finally:
+            Path(tmp).unlink(missing_ok=True)
+
+
 @contextlib.contextmanager
 def _locked():
     """Serializes every change to a stored key across daemon threads and, through
@@ -624,7 +665,12 @@ def set_key(name: str, value: str, repo_root: str | None = None, status: str | N
     if status:
         rec.update(status=status, checked_at=now)
     with _locked():
-        _key_store(name).save(rec)
+        store = _key_store(name)
+        if isinstance(store, KeychainStore):
+            store.save(rec, publish_revision=True)
+        else:
+            store.save(rec)
+            _publish_key_revision()
 
 
 _reads: contextvars.ContextVar[dict[str, str | None] | None] = contextvars.ContextVar("keystore_reads", default=None)
@@ -706,7 +752,8 @@ def provider_key_names(provider: str) -> list[str]:
 
 def unset_key(name: str) -> None:
     with _locked():
-        _key_store(name).delete()
+        if _key_store(name).delete():
+            _publish_key_revision()
 
 
 def list_keys(repo_root: str | None = None) -> dict[str, str]:

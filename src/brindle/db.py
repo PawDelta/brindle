@@ -14,6 +14,7 @@ import re
 import shlex
 import signal
 import sqlite3
+import threading
 import time
 import uuid
 from contextlib import contextmanager, nullcontext
@@ -2411,7 +2412,78 @@ def adopt_visual_grants(c: sqlite3.Connection, root: str | None = None) -> None:
         c.execute("UPDATE visual_person_words SET source=? WHERE root_id=? AND source='grant'", (source, row["root_id"]))
 
 
+# Each thread's read-only connections (DB.reader), by file: {path: ((device, inode), connection)}.
+# A thread's own, so two threads never share one; they close when their thread ends.
+_readers = threading.local()
+
+
+def _file_id(path: str) -> tuple[int, int] | None:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_dev, st.st_ino
+
+
 class DB:
+    _reads_only = False         # a DB.reader(): its connection refuses writes
+    _writer: "DB | None" = None   # the plain DB a reader's writes went to, until done()
+
+    @classmethod
+    def reader(cls, path: str | None = None) -> "DB":
+        """This thread's read-only connection to the database at ``path``,
+        as a DB: opened (and set up, as any DB() is) the first time the
+        thread asks, then the same connection every time after, so SQLite
+        parses the schema once per thread instead of once per request.
+        ``PRAGMA query_only`` makes SQLite refuse any write on it: what a
+        read path writes goes through ``writer``. Each statement commits on
+        its own (no transaction is left open between calls), so every read
+        sees what was committed before it. Never close its connection: call
+        ``done()`` when the request ends, which closes only the writer."""
+        p = str(path) if path is not None else str(db_path())
+        if p in (":memory:", ""):      # "" is a temporary database: no file, so no identity to check
+            raise ValueError("a reader needs a database file")
+        if getattr(_readers, "pid", None) != os.getpid():
+            _readers.pid, _readers.conns = os.getpid(), {}  # a fork child's inherited ones aren't its own
+        held = _readers.conns.get(p)
+        if held is None or held[0] != _file_id(p):  # first use, or the file there was replaced
+            held = _readers.conns[p] = cls._open_reader(p)
+        db = object.__new__(cls)
+        db.path, db.conn, db._reads_only = p, held[1], True
+        return db
+
+    @classmethod
+    def _open_reader(cls, p: str) -> tuple[tuple[int, int] | None, sqlite3.Connection]:
+        """A new read-only connection to the file at ``p``, with that file's
+        identity. A file replaced while the connection opened could be either
+        one, so that connection is closed and another opened. So is one that
+        made the file: the file it made may have been replaced already, and
+        the next open has an identity to check."""
+        while True:
+            before = _file_id(p)
+            conn = cls(p).conn
+            if before is not None and before == _file_id(p):
+                conn.execute("PRAGMA query_only=ON")
+                return before, conn
+            conn.close()
+
+    @property
+    def writer(self) -> "DB":
+        """Where this DB's writes go: itself, or for a reader a plain DB()
+        opened at its first write and closed by ``done()``."""
+        if not self._reads_only:
+            return self
+        if self._writer is None:
+            self._writer = DB(self.path)
+        return self._writer
+
+    def done(self) -> None:
+        """A reader's request has ended: close the DB its writes opened. Its
+        own connection stays open for the thread's next reader()."""
+        writer, self._writer = self._writer, None
+        if writer is not None:
+            writer.conn.close()
+
     def __init__(self, path: str | None = None) -> None:
         p = str(path) if path is not None else str(db_path())
         if p != ":memory:":
@@ -4509,7 +4581,7 @@ class DB:
             root = self.get_agent(root_id)
             if root and root.parent_id is None and root.mode == "interactive" \
                     and root.status not in ("paused", "done"):
-                self.conn.execute(
+                self.writer.conn.execute(
                     "INSERT OR IGNORE INTO autopilot (root_id, enabled, created_at) "
                     "SELECT id, 1, ? FROM agents WHERE id=? AND parent_id IS NULL "
                     "AND mode='interactive' AND status NOT IN ('paused', 'done')",
@@ -6329,12 +6401,17 @@ class DB:
         row = self.conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
         return _load(Task, row) if row else None
 
-    def list_tasks(self, repo_root: str | None = None, state: str | None = None) -> list[Task]:
+    def list_tasks(self, repo_root: str | None = None, state: str | tuple[str, ...] | None = None) -> list[Task]:
         clauses, args = [], []
         if repo_root:
             clauses.append("repo_root=?")
             args.append(repo_root)
-        if state:
+        if isinstance(state, tuple):
+            if not state:
+                return []
+            clauses.append(f"state IN ({','.join('?' for _ in state)})")
+            args.extend(state)
+        elif state:
             clauses.append("state=?")
             args.append(state)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
