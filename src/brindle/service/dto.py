@@ -1447,7 +1447,9 @@ class ActivePingStatusDTO(_DTO):
     and ``usage_stats_setting`` the person's own switches, and
     ``off_reason`` why the sends are off while their switch is on (one of
     brindle.active_ping.OFF_REASONS). ``forget_pending``: a request to
-    forget an old id is still waiting to be sent. ``consent_required``:
+    forget an old id is still waiting to be sent. ``notice_due``: the app
+    shows the notice (unseen, and only the region's opt-in, if anything,
+    holds the sends). ``consent_required``:
     this machine's region sends nothing without an explicit opt-in (then
     ``active_ping`` is on only once given); ``consent``: "granted" once the
     person turned it on (``consent_at``, the local day), else None."""
@@ -1455,6 +1457,7 @@ class ActivePingStatusDTO(_DTO):
     enabled: bool
     active_ping: bool
     off_reason: str | None = None
+    notice_due: bool = False
     consent_required: bool = False
     consent: str | None = None
     consent_at: str | None = None

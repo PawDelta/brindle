@@ -1015,13 +1015,14 @@ def consented(state: dict | None = None) -> bool:
         return False
 
 
-def _may_send(app: bool) -> bool:
+def _may_send(app: bool, *, consent: bool = True) -> bool:
     """:func:`enabled`, and for the app's send its daemon's read of the login
     shell's opt-outs answered: one that failed, ran over or never ran leaves
-    the app's send home, never taken for "no opt-out"."""
+    the app's send home, never taken for "no opt-out". ``consent`` False:
+    all of it but the region's opt-in (whether the notice is shown)."""
     from brindle import login_shell_env
 
-    return (not in_ci() and enabled(app=app)
+    return (not in_ci() and (enabled(app=app) if consent else _switched_on(app=app))
             and (not app or login_shell_env.opt_outs_known(wait=_shell_wait())))
 
 
@@ -1070,6 +1071,9 @@ def status(*, app: bool = False) -> dict:
     except Exception:  # noqa: BLE001 - unreadable: shown off, as enabled() takes it
         setting = False
     return {"notice_seen": seen, "enabled": on,
+            # The notice is to show: unseen, and nothing but the region's
+            # opt-in (if anything) holds the sends. Seeing it is no consent.
+            "notice_due": not seen and (on or (required and not granted and _may_send(app, consent=False))),
             # The person's own switch (Settings › Privacy, `brindle privacy
             # on|off`), apart from what holds the sends off elsewhere: the
             # reason, when the switch is on and the sends are off anyway.

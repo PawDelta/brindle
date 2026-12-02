@@ -315,12 +315,15 @@ def test_privacy_setting_applies_to_queued_pings_and_both_clients(ping):
 REAL_CONSENT_REQUIRED = telemetry_region.consent_required    # before `ping` stands a region in
 
 
-def _region(monkeypatch, zone, locales):
-    """This machine's zone and locale names as the region reads them, the region's real rule deciding."""
+def _region(request, monkeypatch, zone, locales):
+    """This machine's zone and locale names as the region reads them, the
+    region's real rule deciding; its cached answer is dropped again after."""
     monkeypatch.setattr(telemetry_region, "_system_zone", lambda: zone)
     monkeypatch.setattr(telemetry_region, "_locale_names", lambda: locales)
+    monkeypatch.setattr(telemetry_region, "_bare_regions", lambda: [])
     monkeypatch.setattr(telemetry_region, "consent_required", REAL_CONSENT_REQUIRED)
     REAL_CONSENT_REQUIRED.cache_clear()
+    request.addfinalizer(REAL_CONSENT_REQUIRED.cache_clear)
 
 
 @pytest.mark.parametrize("zone, locales", [
@@ -331,10 +334,13 @@ def _region(monkeypatch, zone, locales):
     # Neither the zone nor a locale region can be told: as the EU.
     pytest.param("Etc/UTC", ["C.UTF-8"], marks=pytest.mark.variant("an unknown region sent without the opt-in")),
 ])
-def test_in_a_consent_region_nothing_goes_after_the_notice_until_privacy_on(ping, monkeypatch, zone, locales):
+def test_in_a_consent_region_nothing_goes_after_the_notice_until_privacy_on(ping, request, monkeypatch, zone,
+                                                                            locales):
     route = "/v1/active-ping"
-    _region(monkeypatch, zone, locales)
-    assert ping.command().stderr.strip() == active_ping.NOTICE_OPT_IN    # seen, and no consent
+    _region(request, monkeypatch, zone, locales)
+    # The app is told to show the notice though nothing may go yet.
+    assert ping.app.get(route).json()["notice_due"] is True
+    ping.command()      # shows the notice: seen, and no consent
     status = ping.app.get(route).json()
     assert (status["notice_seen"], status["consent_required"], status["consent"]) == (True, True, None)
     assert (status["active_ping"], status["enabled"]) == (False, False)
@@ -357,9 +363,9 @@ def test_in_a_consent_region_nothing_goes_after_the_notice_until_privacy_on(ping
 
 
 @pytest.mark.variant("a US zone and locale were held for an opt-in, or shown the opt-in notice")
-def test_outside_a_consent_region_the_ping_goes_after_the_notice_as_before(ping, monkeypatch):
-    _region(monkeypatch, "America/New_York", ["en_US.UTF-8"])
-    assert ping.command().stderr.strip() == active_ping.NOTICE
+def test_outside_a_consent_region_the_ping_goes_after_the_notice_as_before(ping, request, monkeypatch):
+    _region(request, monkeypatch, "America/New_York", ["en_US.UTF-8"])
+    ping.command()
     ping.drain()
     assert len(_bodies(ping)) == 1
     status = ping.app.get("/v1/active-ping").json()

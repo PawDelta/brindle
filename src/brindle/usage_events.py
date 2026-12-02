@@ -74,6 +74,16 @@ def user_allows() -> bool:
         return False
 
 
+def _notice_allows() -> bool:
+    """On by default (no ``usage_stats`` set), counts start only once the
+    current notice is recorded as seen, which tells of them: nothing counted
+    before it is ever sent. An explicit turn-on counts at once. Read with
+    the state's lock held."""
+    if "usage_stats" in config.user_settings():
+        return True
+    return config._read_json(active_ping._state_path()).get("notice_seen") == active_ping.POLICY_VERSION
+
+
 def main_root(path: str | Path) -> str:
     """The repo root a count is kept under: a linked worktree's main checkout,
     else the nearest folder with a ``.git``, else the path itself."""
@@ -329,7 +339,7 @@ def count(event: str, repo_root: str | Path | None = None) -> None:
         # Waited for active_ping.LOCK_WAIT at most: past it, the count is lost.
         with active_ping._locked(active_ping._state_path(), blocking=True,
                                  until=time.monotonic() + active_ping.LOCK_WAIT):
-            if not user_allows():      # turned off while this waited for the lock
+            if not user_allows() or not _notice_allows():   # turned off while this waited for the lock
                 return
             try:
                 spool = _read_spool()

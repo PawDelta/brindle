@@ -55,9 +55,6 @@ ZONES = {
     # The old region-less names are now aliases of EU zones (tzdata 2024b).
     "CET": "BE", "MET": "BE", "EET": "GR", "WET": "PT",
 }
-# Zones that name no place: they say nothing of the region.
-_PLACELESS = re.compile(r"(?:Etc/.*|UTC|UCT|GMT|GMT[+-]?0|Greenwich|Universal|Zulu|Factory|localtime|posixrules)",
-                        re.IGNORECASE)
 # Windows time zone key names (TimeZoneKeyName) whose cities are in the
 # countries above, each with the country of its first city.
 WINDOWS_ZONES = {
@@ -72,6 +69,13 @@ WINDOWS_ZONES = {
     "Azores Standard Time": "PT",
 }
 _ISO = re.compile(r"[A-Z]{2}")
+# ISO 3166's user-assigned codes: no country.
+_USER_ASSIGNED = re.compile(r"AA|Q[M-Z]|X[A-Z]|ZZ")
+# An IANA name for a location: an area and a city ("America/Argentina/Salta"),
+# or a legacy country-area alias ("US/Eastern"). Etc/ and POSIX rules aren't.
+_LOCATION = re.compile(r"(?:Africa|America|Antarctica|Arctic|Asia|Atlantic|Australia|Europe|Indian|Pacific"
+                       r"|US|Canada|Brazil|Chile|Mexico)(?:/[A-Za-z][A-Za-z0-9_+-]*)+")
+_WINDOWS_ZONE = re.compile(r"[A-Za-z. ()-]+ Standard Time")
 
 
 def decide(zone_country: str | None, zone_known: bool, regions: list[str]) -> bool:
@@ -93,29 +97,34 @@ def zone_country(zone: str | None) -> tuple[str | None, bool]:
         zone = zone.rsplit("zoneinfo/", 1)[1]
     if zone in WINDOWS_ZONES or zone in ZONES:
         return WINDOWS_ZONES.get(zone) or ZONES[zone], True
-    if zone.endswith(" Standard Time"):
-        return None, True       # another Windows zone (its UTC one is "UTC"): a place outside the table
-    if not zone or _PLACELESS.fullmatch(zone) or "/" not in zone:
-        # Placeless, or a POSIX rule ("CET-1CEST") that names no region.
-        return None, False
-    return None, True
+    if _WINDOWS_ZONE.fullmatch(zone) or _LOCATION.fullmatch(zone):
+        return None, True       # a place outside the table (another Windows zone, an IANA location)
+    # Placeless (UTC, Etc/...), a POSIX rule ("CET-1CEST,M3.5.0/2,M10.5.0/3")
+    # or anything else that names no region.
+    return None, False
+
+
+def country_code(value: str | None) -> str | None:
+    """``value`` as an ISO 3166-1 alpha-2 country (a locale's alias read as
+    its country), or None: anything else, user-assigned codes included."""
+    if not value:
+        return None
+    code = _COUNTRY_ALIASES.get(value.strip().upper(), value.strip().upper())
+    return code if _ISO.fullmatch(code) and not _USER_ASSIGNED.fullmatch(code) else None
 
 
 def locale_region(value: str | None) -> str | None:
     """The region of a locale name: "de_DE.UTF-8@euro", "en-GB", or a macOS
     one with a region override, "en_US@rg=gbzzzz" (the override wins).
-    None for "C", "POSIX", "en" and the like."""
+    None for "C", "POSIX", "en" and the like: a language alone is no region."""
     if not value:
         return None
     override = re.search(r"rg=([A-Za-z]{2})", value)
     if override:
-        code = override.group(1).upper()
-    else:
-        base = re.split(r"[.@]", value.strip(), maxsplit=1)[0]
-        parts = re.split(r"[_-]", base)
-        code = next((p for p in reversed(parts[1:]) if _ISO.fullmatch(p.upper()) and len(p) == 2), "").upper()
-    code = _COUNTRY_ALIASES.get(code, code)
-    return code if _ISO.fullmatch(code) else None
+        return country_code(override.group(1))
+    base = re.split(r"[.@]", value.strip(), maxsplit=1)[0]
+    # language[_-script][_-REGION]: the region is a two-letter part after the language.
+    return next((code for code in map(country_code, reversed(re.split(r"[_-]", base)[1:])) if code), None)
 
 
 LOCALTIME = Path("/etc/localtime")      # a link into zoneinfo (macOS, most Linux)
@@ -143,7 +152,8 @@ def _system_zone(platform: str = sys.platform) -> str | None:
 
 
 def _locale_names(platform: str = sys.platform) -> list[str]:
-    """Every locale name this machine gives, each read for its region."""
+    """Every locale name this machine gives (language_REGION forms), each
+    read for its region (locale_region)."""
     names = [os.environ.get(name) for name in ("LC_ALL", "LANG")]
     if platform == "darwin":
         try:
@@ -153,9 +163,16 @@ def _locale_names(platform: str = sys.platform) -> list[str]:
         except (OSError, ValueError, plistlib.InvalidFileException):
             pass
     elif platform == "win32":
-        names.append(_windows_value(r"Control Panel\International\Geo", "Name"))
         names.append(_windows_value(r"Control Panel\International", "LocaleName"))
     return [n for n in names if n]
+
+
+def _bare_regions(platform: str = sys.platform) -> list[str]:
+    """Regions the system gives as a bare country code: Windows's geographic location."""
+    if platform != "win32":
+        return []
+    code = country_code(_windows_value(r"Control Panel\International\Geo", "Name"))
+    return [code] if code else []
 
 
 def _windows_value(key: str, name: str, *, machine: bool = False) -> str | None:
@@ -170,11 +187,6 @@ def _windows_value(key: str, name: str, *, machine: bool = False) -> str | None:
         return None
 
 
-def _region(name: str) -> str | None:
-    # A Windows Geo name is a bare ISO code.
-    return name.upper() if _ISO.fullmatch(name.upper()) and len(name) == 2 else locale_region(name)
-
-
 @functools.cache
 def consent_required() -> bool:
     """Whether telemetry here waits for an explicit opt-in (see the module).
@@ -184,7 +196,7 @@ def consent_required() -> bool:
     except Exception:  # noqa: BLE001 - unreadable: unknown
         country, known = None, False
     try:
-        regions = [r for r in (_region(n) for n in _locale_names()) if r]
+        regions = [r for r in map(locale_region, _locale_names()) if r] + _bare_regions()
     except Exception:  # noqa: BLE001 - unreadable: unknown
         regions = []
     return decide(country, known, regions)

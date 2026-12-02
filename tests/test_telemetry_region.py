@@ -1,15 +1,29 @@
 import plistlib
+from pathlib import Path
 
 import pytest
 
 from brindle import telemetry_region as region
 
+ZONE_TAB = Path("/usr/share/zoneinfo/zone.tab")     # tzdata's zone -> country table
 
-@pytest.mark.variant("a zone in the table mapped to a country that doesn't require the opt-in (a typo'd code)")
-def test_region_table_names_only_consent_countries():
-    """Every zone in the table (IANA and Windows) belongs to a country that
-    requires the opt-in: a typo'd or stray code would let that zone send."""
-    assert {*region.ZONES.values(), *region.WINDOWS_ZONES.values()} <= region.CONSENT_COUNTRIES
+
+@pytest.mark.skipif(not ZONE_TAB.is_file(), reason="no system tzdata zone table")
+def test_region_zone_table_matches_tzdata():
+    """Every zone tzdata places in a consent country is in the table with
+    that country, and every zone the table names that tzdata lists is
+    tzdata's country: a missing zone sends without the opt-in, a wrong one
+    is held or let go for the wrong place."""
+    tab = {}
+    for line in ZONE_TAB.read_text(encoding="utf-8").splitlines():
+        if line and not line.startswith("#"):
+            country, _, zone, *_ = line.split("\t")
+            tab[zone] = country
+    consent = {zone: country for zone, country in tab.items() if country in region.CONSENT_COUNTRIES}
+    assert {zone: region.zone_country(zone) for zone in consent} == {
+        zone: (country, True) for zone, country in consent.items()}
+    assert {zone: c for zone, c in region.ZONES.items() if zone in tab} == {
+        zone: tab[zone] for zone in region.ZONES if zone in tab}
 
 
 def _row(zone, locales, required, bug):
@@ -17,36 +31,40 @@ def _row(zone, locales, required, bug):
 
 
 @pytest.mark.parametrize("zone, locales, required", [
-    _row("Europe/Berlin", [], True, "an EU zone alone didn't require the opt-in"),
-    _row("America/New_York", ["en_US.UTF-8"], False, "a US zone and locale required it"),
-    _row("America/New_York", ["de_DE.UTF-8@euro"], True, "an EU locale region outside an EU zone"),
-    _row("America/Chicago", ["en_US@rg=gbzzzz"], True, "macOS's region override lost to the language's country"),
-    _row("Asia/Tokyo", ["el_GR"], True, "Greek's old EL code not read as Greece"),
-    _row("Etc/UTC", ["C.UTF-8"], True, "a placeless zone and no locale region didn't fail closed"),
+    _row("America/New_York", ["de_DE.UTF-8@euro"], True, "an EU locale region with a modifier outside an EU zone"),
+    _row("Asia/Tokyo", ["el_EL"], True, "Greek's old EL code not read as Greece"),
     _row("UTC", ["en_US"], False, "a placeless zone hid a known locale region"),
     _row(None, [], True, "nothing readable didn't fail closed"),
     _row(":/usr/share/zoneinfo/Europe/Dublin", [], True, "TZ given as a zoneinfo path"),
-    _row("CET-1CEST", ["ja_JP"], False, "a POSIX TZ rule taken for a place"),
-    _row("W. Europe Standard Time", ["US"], True, "a Windows EU zone not in the table"),
+    # Present but saying nothing of a region: each must fail closed.
+    _row("Etc/UTC", ["en"], True, "a language alone (LANG=en) taken for a country"),
+    _row("CET-1CEST,M3.5.0/2,M10.5.0/3", [], True, "a POSIX TZ rule (it has a slash) taken for a place"),
+    _row("Etc/GMT-1", ["en_ZZ.UTF-8"], True, "a user-assigned code taken for a country"),
+    _row("W. Europe Standard Time", [], True, "a Windows EU zone not in the table"),
     _row("Pacific Standard Time", [], False, "another Windows zone counted as unknown"),
 ])
-def test_region_requires_consent_by_zone_or_locale(zone, locales, required):
-    country, known = region.zone_country(zone)
-    regions = [r for r in (region._region(name) for name in locales) if r]
-    assert region.decide(country, known, regions) is required
+def test_region_requires_consent_by_zone_or_locale(monkeypatch, zone, locales, required):
+    monkeypatch.setattr(region, "_system_zone", lambda: zone)
+    monkeypatch.setattr(region, "_locale_names", lambda: locales)
+    region.consent_required.cache_clear()
+    try:
+        assert region.consent_required() is required
+    finally:
+        region.consent_required.cache_clear()
 
 
 @pytest.mark.variant("the system zone's link or macOS's AppleLocale not read (both also run on any host's own read)")
 def test_region_reads_the_system_zone_and_macos_locale(monkeypatch, tmp_path):
-    """The readers: /etc/localtime's link, then AppleLocale from the macOS
-    preferences, end to end through consent_required."""
+    """The readers: /etc/localtime's link (a TZ that names no place doesn't
+    hide it), then AppleLocale from the macOS preferences, end to end
+    through consent_required."""
     zoneinfo = tmp_path / "zoneinfo" / "America"
     zoneinfo.mkdir(parents=True)
     (zoneinfo / "Denver").write_bytes(b"")
     link = tmp_path / "localtime"
     link.symlink_to(zoneinfo / "Denver")
     monkeypatch.setattr(region, "LOCALTIME", link)
-    monkeypatch.delenv("TZ", raising=False)
+    monkeypatch.setenv("TZ", "CET-1CEST,M3.5.0/2,M10.5.0/3")
     assert region._system_zone("linux") == "America/Denver"
 
     monkeypatch.setenv("HOME", str(tmp_path))

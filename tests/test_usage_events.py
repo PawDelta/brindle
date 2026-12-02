@@ -97,6 +97,22 @@ def test_usage_counts_follow_the_region_then_go_one_batch_a_day(usage, tmp_path,
     assert not usage_events.spool_path().exists()
 
 
+def test_a_default_on_count_made_before_the_notice_is_never_sent(ping, tmp_path):
+    """On by default, counts start with the notice that tells of them: one
+    made before it is never in a later batch."""
+    ping.clock.seconds = 12 * 3600.0
+    repo = _repo(tmp_path, "a")
+    usage_events.count("worker_started", repo)
+    ping.app.post(ROUTE, json=seen())
+    ping.command()
+    ping.drain()
+    usage_events.count("review_run", repo)
+    _next_day(ping)
+    ping.command()
+    ping.drain()
+    assert [event["event"] for batch in _batches(ping) for event in batch["events"]] == ["review_run"]
+
+
 @pytest.mark.parametrize("consent_required, commands, on", [
     (True, [("privacy", "on"), ("usage-stats", "on")], True),
     pytest.param(False, [("usage-stats", "off")], False, marks=pytest.mark.variant(
