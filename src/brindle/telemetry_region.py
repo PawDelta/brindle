@@ -68,14 +68,34 @@ WINDOWS_ZONES = {
     "FLE Standard Time": "FI",              # Helsinki, Riga, Sofia, Tallinn, Vilnius
     "Azores Standard Time": "PT",
 }
-_ISO = re.compile(r"[A-Z]{2}")
-# ISO 3166's user-assigned codes: no country.
-_USER_ASSIGNED = re.compile(r"AA|Q[M-Z]|X[A-Z]|ZZ")
+# Every assigned ISO 3166-1 alpha-2 code (tzdata's iso3166.tab), and Kosovo's
+# XK, which locales use: a code outside them names no country.
+COUNTRIES = frozenset("""
+AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ
+CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR
+GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT
+JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY
+MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM
+PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW
+SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ
+UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW
+""".split()) | {"XK"}
 # An IANA name for a location: an area and a city ("America/Argentina/Salta"),
 # or a legacy country-area alias ("US/Eastern"). Etc/ and POSIX rules aren't.
 _LOCATION = re.compile(r"(?:Africa|America|Antarctica|Arctic|Asia|Atlantic|Australia|Europe|Indian|Pacific"
                        r"|US|Canada|Brazil|Chile|Mexico)(?:/[A-Za-z][A-Za-z0-9_+-]*)+")
-_WINDOWS_ZONE = re.compile(r"[A-Za-z. ()-]+ Standard Time")
+
+
+@functools.cache
+def _system_zones() -> frozenset[str]:
+    """The zone names this machine's tzdata has (none without it: then only
+    the table's zones are known, and the rest fail closed)."""
+    import zoneinfo
+
+    try:
+        return frozenset(zoneinfo.available_timezones())
+    except Exception:  # noqa: BLE001 - no readable tzdata
+        return frozenset()
 
 
 def decide(zone_country: str | None, zone_known: bool, regions: list[str]) -> bool:
@@ -97,20 +117,22 @@ def zone_country(zone: str | None) -> tuple[str | None, bool]:
         zone = zone.rsplit("zoneinfo/", 1)[1]
     if zone in WINDOWS_ZONES or zone in ZONES:
         return WINDOWS_ZONES.get(zone) or ZONES[zone], True
-    if _WINDOWS_ZONE.fullmatch(zone) or _LOCATION.fullmatch(zone):
-        return None, True       # a place outside the table (another Windows zone, an IANA location)
-    # Placeless (UTC, Etc/...), a POSIX rule ("CET-1CEST,M3.5.0/2,M10.5.0/3")
-    # or anything else that names no region.
+    if _LOCATION.fullmatch(zone) and zone in _system_zones():
+        return None, True       # a real IANA location outside the table
+    # Placeless (UTC, Etc/...), a POSIX rule ("CET-1CEST,M3.5.0/2,M10.5.0/3"),
+    # a name tzdata doesn't have ("Europe/Not_A_Zone"), a Windows zone not in
+    # the table (the Geo name tells the region there), or anything else.
     return None, False
 
 
 def country_code(value: str | None) -> str | None:
-    """``value`` as an ISO 3166-1 alpha-2 country (a locale's alias read as
-    its country), or None: anything else, user-assigned codes included."""
+    """``value`` as an assigned ISO 3166-1 alpha-2 country (COUNTRIES; a
+    locale's alias read as its country), or None: anything else."""
     if not value:
         return None
-    code = _COUNTRY_ALIASES.get(value.strip().upper(), value.strip().upper())
-    return code if _ISO.fullmatch(code) and not _USER_ASSIGNED.fullmatch(code) else None
+    code = value.strip().upper()
+    code = _COUNTRY_ALIASES.get(code, code)
+    return code if code in COUNTRIES else None
 
 
 def locale_region(value: str | None) -> str | None:
