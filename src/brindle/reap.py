@@ -117,6 +117,91 @@ def _dirty(path: str) -> bool:
         return True
 
 
+def _sidebar_tree(db: DB, root_id: str, pane: str, now: float,
+                  panes: tmux.PaneSnapshot) -> list[Agent]:
+    tags = panes.tags.get(pane, {})
+    if (db.get_sidebar_pane(root_id) != pane or db.restart_holding(root_id)
+            or tags.get(tmux.SIDEBAR_TAG) != root_id or tags.get(tmux.AGENT_TAG)
+            or pane not in panes):
+        return []
+    tree = agents.tree(db, root_id)
+    if not tree:
+        return []
+    root = tree[0]
+    if (root.parent_id is not None or root.mode != "interactive" or root.headless
+            or not agents.runs_process(root) or not agents.same_server(root, panes)
+            or any(a.tmux_window.startswith("@") for a in tree)):
+        return []
+    owners = agents.pane_owners(db, panes)
+    live_owners = {aid for target, aid in owners.items() if panes.get(target)}
+    for member in tree:
+        if not agents.same_server(member, panes):
+            if member.status not in ("paused", "done") and member.dismissed_at is None:
+                return []
+            continue
+        if member.id in live_owners or (not agents.runs_process(member) and agents.is_alive(member, panes)):
+            return []
+        if now - max(member.created_at, member.status_since or 0) <= agents.LAUNCH_GRACE:
+            return []
+    return tree
+
+
+def _sidebar_location(pane: str, sessions: list[tmux.SessionInfo],
+                      workspace_sessions: set[str]) -> set[tuple] | None:
+    locations = set()
+    for s in sessions:
+        if s.name in workspace_sessions and s.attached:
+            return None
+        for p in s.panes:
+            if p.id == pane:
+                if s.attached or not _ours(s):
+                    return None
+                locations.add((s.name, s.created, s.activity, p.pid, p.path))
+    return locations or None
+
+
+def reconcile_sidebars(db: DB, now: float, panes: tmux.PaneSnapshot) -> list[str]:
+    """Close a registered sidebar left behind after its chat stopped."""
+    from brindle import pipeline
+
+    done = []
+    sessions = None
+    for row in db.conn.execute("SELECT root_id, pane FROM sidebars").fetchall():
+        root_id, pane = row["root_id"], row["pane"]
+        tree = _sidebar_tree(db, root_id, pane, now, panes)
+        if not tree:
+            continue
+        if sessions is None:
+            sessions = tmux.session_infos(prefix="")
+        workspaces = {a.workspace_id: db.get_workspace(a.workspace_id) for a in tree}
+        workspace_sessions = {ws.tmux_session for ws in workspaces.values() if ws is not None}
+        location = _sidebar_location(pane, sessions, workspace_sessions)
+        if location is None:
+            continue
+        paths = {ws.path for ws in workspaces.values() if ws is not None}
+        paths.update(path for _, _, _, _, path in location if path)
+        if any(os.path.isdir(path) and _dirty(path) for path in paths):
+            continue
+        try:
+            # Resume takes its lock before it can get to the sidebar lock.
+            # A resume can be under way while the root still reads as paused.
+            with pipeline._file_lock(f"resume-{root_id}", wait=False), agents._sidebar_lock(root_id, 0.0):
+                fresh_sessions = tmux.session_infos(prefix="", fresh=True)
+                fresh_panes = tmux.list_panes()
+                if (fresh_panes.server != panes.server
+                        or _sidebar_location(pane, fresh_sessions, workspace_sessions) != location
+                        or _sidebar_tree(db, root_id, pane, now, fresh_panes) != tree
+                        or any(db.get_workspace(wid) != ws for wid, ws in workspaces.items())):
+                    continue
+                tmux.kill_pane(pane)
+                with db.tx() as conn:
+                    conn.execute("DELETE FROM sidebars WHERE root_id=? AND pane=?", (root_id, pane))
+        except BlockingIOError:
+            continue
+        done.append(f"closed leftover sidebar {pane} for session {root_id}")
+    return done
+
+
 def _quiet_session(a: Agent, panes, session_of: dict[str, tmux.SessionInfo]) -> tmux.SessionInfo | None:
     """The session ``a``'s pane is in, if brindle may stop ``a`` there: on
     this tmux server, this brindle home's, nobody attached. None when it
