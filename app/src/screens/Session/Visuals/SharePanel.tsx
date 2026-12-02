@@ -13,7 +13,7 @@ import { PolicyPreview } from "./DocPolicies";
 import { LibraryNetworkLabel, LibraryNetworkNote, SlowConnectionNote, libraryNetwork, useSlowPending, type LibraryNetwork } from "./LibraryNetwork";
 import "./SharePanel.css";
 
-type Scope = { kind: string; id: string; name?: string };
+type Scope = ShareAccess["scopes"][number];
 
 export interface SharePeopleTarget {
   /* The org directory, loaded on open and filtered here. */
@@ -31,7 +31,7 @@ export interface SharePeopleTarget {
   revoke(sub: string): Promise<Answer>;
   revokeScope(scope: Scope): Promise<Plan>;
   /* The author's plan only: share with a team or the org, and stop sharing with everyone. */
-  shareScope?(scope: Scope): Promise<Plan>;
+  shareScope?(scope: Scope, access: ShareAccessLevel, onlyIfExists?: boolean): Promise<Plan>;
   stopAll?(): Promise<Plan>;
   /* The author's plan only: the changes still being sent, from this Mac (shown while the Library
      can't be reached), and letting a refused one go. */
@@ -49,6 +49,11 @@ const LEVELS: { id: ShareAccessLevel; name: string; hint: string }[] = [
   { id: "edit", name: "Edit", hint: "write in the draft" },
 ];
 const CAN: Record<ShareAccessLevel, string> = { view: "Can view", comment: "Can comment", edit: "Can edit" };
+
+function AccessOptions({ level, onSelect }: { level: ShareAccessLevel; onSelect(level: ShareAccessLevel): void }) {
+  return LEVELS.map((l) => <button key={l.id} className="mi" role="menuitemradio" aria-checked={level === l.id}
+    onClick={() => onSelect(l.id)}>{l.name}<span className="mx">{l.hint}{level === l.id && <ShareCheck />}</span></button>);
+}
 
 export function ShareChevron() {
   return <svg className="ic sm" viewBox="0 0 16 16" aria-hidden><path d="M4.5 6.5L8 10l3.5-3.5" /></svg>;
@@ -94,6 +99,7 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
   const [typed, setTyped] = useState("");
   const [focused, setFocused] = useState(false);
   const [menu, setMenu] = useState<string | null>(null);
+  const [scopeChoices, setScopeChoices] = useState<Record<string, ShareAccessLevel>>({});
   const [highlight, setHighlight] = useState(0);
   const [members, setMembers] = useState<LibraryPerson[]>([]);
   const [searchState, setSearchState] = useState<"loading" | "ready" | "error">("ready");
@@ -303,6 +309,9 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
     } });
   const scopeWork = (s: Scope, label: string, call: (t: SharePeopleTarget) => Promise<Plan>): Work =>
     ({ key: `scope:${scopeKey(s)}`, label, run: call });
+  const shareScope = (s: Scope, level: ShareAccessLevel, onlyIfExists?: boolean) =>
+    run(scopeWork(s, onlyIfExists ? "Couldn't change" : "Couldn't share",
+      (t) => t.shareScope!({ kind: s.kind, id: s.id }, level, onlyIfExists)));
 
   const open = (p: LibraryPerson) => {
     if (!accessReady) return;
@@ -395,8 +404,7 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
           removed, or no longer asked to approve: what they can do is the only thing left unknown. */}
       {menu === key && target && (level || r) && !pending && <div className="menu" role="menu" data-testid={`share-menu-${p.sub}`}>
         {level && <><div className="ml">{firstWord(p.name)} can</div>
-        {LEVELS.map((l) => <button key={l.id} className="mi" role="menuitemradio" aria-checked={level === l.id}
-          onClick={() => level !== l.id && run(personWork(p.sub, "Couldn't change", (t) => t.change(p.sub, l.id)))}>{l.name}<span className="mx">{l.hint}{level === l.id && <ShareCheck />}</span></button>)}</>}
+        <AccessOptions level={level} onSelect={(next) => level !== next && run(personWork(p.sub, "Couldn't change", (t) => t.change(p.sub, next)))} /></>}
         <button className="mi box" role="menuitemcheckbox" aria-checked={must} onClick={() => run(personWork(p.sub, "Couldn't change", (t) => t.signOff(p.sub, !must)))}>
           <i className={`bx ${must ? "on" : ""}`} aria-hidden>{must && <ShareCheck />}</i><span className="grow">Must approve<span className="mx"> · the build waits for {firstWord(p.name)}</span></span></button>
         <button className="mi sep" role="menuitem" onClick={() => run(personWork(p.sub, "Couldn't stop sharing", (t) => t.revoke(p.sub)))}>Stop sharing</button>
@@ -407,16 +415,18 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
   const scopeRow = (s: Scope) => {
     const key = `scope:${scopeKey(s)}`;
     const name = scopeName(s);
+    const level = s.access ?? "view";
     return <Fragment key={key}>
-      <div className={`r who ${menu === key ? "act" : ""}`} data-testid={`share-scope-${s.kind}-${s.id}`} data-state={busy[key]?.state ?? "shared"}>
+      <div className={`r who ${menu === key ? "act" : ""}`} data-testid={`share-scope-${s.kind}-${s.id}`} data-state={busy[key]?.state ?? "shared"} data-access={level}>
         <i className="av team">{initials(name)}</i>
         <span className="grid grow"><span className="nm" title={name}>{name}</span><span className="note">{s.kind === "org" ? "everyone in the organization" : "everyone in the team"}</span></span>
         {status(key, "Couldn't stop sharing")}
-        {target ? <button className="sel" aria-haspopup="menu" aria-expanded={menu === key} aria-label={`What ${name} can do`} onClick={() => setMenu(menu === key ? null : key)}>{CAN.view}<ShareChevron /></button>
-          : <span className="st">{CAN.view}</span>}
+        {target ? <button className="sel" aria-haspopup="menu" aria-expanded={menu === key} aria-label={`What ${name} can do`} disabled={busy[key]?.state === "saving"} onClick={() => setMenu(menu === key ? null : key)}>{CAN[level]}<ShareChevron /></button>
+          : <span className="st">{CAN[level]}</span>}
       </div>
       {menu === key && <div className="menu" role="menu" data-testid={`share-menu-${s.kind}-${s.id}`}>
-        <div className="mh">A team or the organization can view it. Add a person to let them comment or edit.</div>
+        {target?.shareScope && <><div className="ml">{name} can</div>
+          <AccessOptions level={level} onSelect={(next) => level !== next && shareScope(s, next, true)} /></>}
         <button className="mi sep" role="menuitem" onClick={() => run(scopeWork(s, "Couldn't stop sharing", (t) => t.revokeScope(s)))}>Stop sharing</button>
       </div>}
     </Fragment>;
@@ -424,11 +434,25 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
 
   const teamRow = (t: DocScope, filtered: boolean) => {
     const key = `scope:${scopeKey(t)}`;
-    return <div className="r who" key={key} data-testid={`share-team-${t.kind}-${t.id}`}>
-      <i className="av team">{initials(t.name ?? t.id)}</i>
-      <span className="grid grow"><span className="nm" title={t.name ?? t.id}>{t.name ?? t.id}</span>{!filtered && <span className="note">{t.kind === "org" ? "everyone" : "everyone in the team"}</span>}</span>
-      {status(key, "Couldn't share") ?? (target?.shareScope && <button className="sp-btn s" onClick={() => run(scopeWork(t, "Couldn't share", (x) => x.shareScope!({ kind: t.kind, id: t.id })))}>Share</button>)}
-    </div>;
+    const name = t.name ?? t.id;
+    const level = scopeChoices[key] ?? "comment";
+    return <Fragment key={key}>
+      <div className="r who" data-testid={`share-team-${t.kind}-${t.id}`}>
+        <i className="av team">{initials(name)}</i>
+        <span className="grid grow"><span className="nm" title={name}>{name}</span>{!filtered && <span className="note">{t.kind === "org" ? "everyone" : "everyone in the team"}</span>}</span>
+        {status(key, "Couldn't share") ?? (target?.shareScope && <>
+          <button className="sel" aria-haspopup="menu" aria-expanded={menu === key} aria-label={`What ${name} can do`} onClick={() => setMenu(menu === key ? null : key)}>{CAN[level]}<ShareChevron /></button>
+          <button className="sp-btn s" disabled={!accessReady} onClick={() => {
+            shareScope(t, level);
+            setScopeChoices((old) => { const next = { ...old }; delete next[key]; return next; });
+          }}>Share</button>
+        </>)}
+      </div>
+      {menu === key && target?.shareScope && <div className="menu" role="menu" data-testid={`share-menu-${t.kind}-${t.id}`}>
+        <div className="ml">{name} can</div>
+        <AccessOptions level={level} onSelect={(next) => { setScopeChoices((old) => ({ ...old, [key]: next })); setMenu(null); }} />
+      </div>}
+    </Fragment>;
   };
 
   const count = people.length + (owned ? 1 : 0);
@@ -448,7 +472,7 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
         <div className="rows"><div className="r act"><i className="av">{initials(adding.name)}</i><span className="nm" title={adding.email}>{adding.name}<em>{adding.email}</em></span></div></div>
         <div className="menu add" role="group" aria-label={`What ${firstWord(adding.name)} can do`}>
           <div className="ml">{firstWord(adding.name)} can</div>
-          {LEVELS.map((l) => <button key={l.id} className="mi" role="menuitemradio" aria-checked={adding.access === l.id} onClick={() => setAdding({ ...adding, access: l.id })}>{l.name}<span className="mx">{l.hint}{adding.access === l.id && <ShareCheck />}</span></button>)}
+          <AccessOptions level={adding.access} onSelect={(next) => setAdding({ ...adding, access: next })} />
           <button className="mi box sep" role="menuitemcheckbox" aria-checked={adding.signOff} onClick={() => setAdding({ ...adding, signOff: !adding.signOff })}>
             <i className={`bx ${adding.signOff ? "on" : ""}`} aria-hidden>{adding.signOff && <ShareCheck />}</i><span className="grow">Must approve<span className="mx"> · the build waits for {firstWord(adding.name)}</span></span></button>
           {!listed && <p className="hint up">{access?.kept_here === false ? "Adding them shares this plan: it is saved to your Library on brindle servers." : "Adding them shares this plan: it is uploaded from this Mac to brindle servers. Your other plans stay here."}</p>}

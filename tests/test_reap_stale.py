@@ -27,6 +27,8 @@ def fake_tmux(monkeypatch):
     monkeypatch.setattr(tmux, "kill_session", t.killed.append)
     monkeypatch.setattr(tmux, "kill_window", lambda *a, **k: None)
     monkeypatch.setattr(tmux, "window_pids", lambda *a, **k: [])
+    monkeypatch.setattr(procs, "table", lambda: {})
+    monkeypatch.setattr(procs, "handed_orphans", lambda **_: {})
     monkeypatch.setattr(procs, "descendants", lambda pids, procs=None: set(pids))
     monkeypatch.setattr(procs, "terminate", lambda pids, grace=3.0: t.stopped.extend(pids) or len(pids))
     return t
@@ -72,6 +74,59 @@ def add(db, ws, agent_id, **kw):
 
 def live(t, *pane_ids):
     t.panes.update({p: True for p in pane_ids})
+
+
+@pytest.mark.parametrize("change", [
+    None,
+    pytest.param("resume", marks=pytest.mark.variant("a resume can hold its lock before changing the paused row")),
+    pytest.param("ownership", marks=pytest.mark.variant("the pane's tag can change after planning")),
+])
+def test_cull_closes_a_sidebar_left_by_pause(db, repo, fake_tmux, monkeypatch, change):
+    from contextlib import ExitStack
+
+    ws = workspaces.adopt_root(db, str(repo))
+    add(db, ws, "boss", mode="interactive", profile="supervisor", status="paused", tmux_window="%1")
+    message_id = db.enqueue("boss", "queued for resume", None)
+    db.set_sidebar_pane("boss", "%2")
+    live(fake_tmux, "%2", "%3")
+    fake_tmux.panes.tags["%2"] = {tmux.SIDEBAR_TAG: "boss"}
+    fake_tmux.sessions = [session(ws.tmux_session, pane("%2", repo), pane("%3", repo, pid=4243))]
+    closed = []
+
+    def kill_pane(target):
+        closed.append(target)
+        del fake_tmux.panes[target]
+        fake_tmux.sessions[0].panes = [p for p in fake_tmux.sessions[0].panes if p.id != target]
+
+    monkeypatch.setattr(tmux, "kill_pane", kill_pane)
+    root = db.get_agent("boss")
+    message = db.get_message("boss", message_id)
+    with ExitStack() as locks:
+        def list_sessions(prefix="brindle_", fresh=False):
+            if fresh and change == "ownership":
+                fake_tmux.panes.tags["%2"] = {tmux.SIDEBAR_TAG: "replacement"}
+            return fake_tmux.sessions
+
+        def dirty_files(*args, **kwargs):
+            if change == "resume" and not resume_started:
+                locks.enter_context(agents.resume_lock("boss"))
+                resume_started.append(True)
+            return []
+
+        resume_started = []
+        monkeypatch.setattr(tmux, "session_infos", list_sessions)
+        monkeypatch.setattr(git, "dirty_files", dirty_files)
+        cull.sweep(db, now=NOW)
+
+    assert closed == (["%2"] if change is None else [])
+    assert db.get_sidebar_pane("boss") == (None if change is None else "%2")
+    assert db.get_agent("boss") == root
+    assert message is not None and db.get_message("boss", message_id) == message
+    assert db.get_workspace(ws.id) == ws and repo.is_dir()
+    assert "%3" in fake_tmux.panes
+    assert fake_tmux.killed == fake_tmux.stopped == []
+    if change == "resume":
+        assert resume_started
 
 
 @pytest.mark.parametrize("case,reaped", [

@@ -660,6 +660,8 @@ class PlanGateDTO(_DTO):
     required: int
     signed: int
     waiting_on: list[str] = []
+    # Active explicit requests, by reader thread ID, including requests from optional reviewers.
+    change_request_threads: list[int] = []
     reviewers: list[PlanGateRowDTO] = []
     policies: list[PlanGatePolicyDTO] = []
     unconfirmed: PlanUnconfirmedDTO | None = None
@@ -759,7 +761,7 @@ class SharePeopleDTO(_DTO):
 class ShareLinkSettingsDTO(_DTO):
     scope: Literal["org", "team"] | None = None
     team: str | None = None
-    permission: Literal["view", "edit"] = "view"
+    permission: Literal["view", "comment", "edit"] = "comment"
 
 
 class DesignLinkScopeDTO(_DTO):
@@ -772,7 +774,7 @@ class DesignLinkDTO(_DTO):
     url: str
     created_at: float | None = None
     access: Literal["anyone", "org", "off"]
-    permission: Literal["view", "edit"] = "view"
+    permission: Literal["view", "comment", "edit"] = "view"
     scope: DesignLinkScopeDTO | None = None
 
 

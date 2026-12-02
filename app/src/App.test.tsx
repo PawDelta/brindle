@@ -1,6 +1,7 @@
 import { connectDaemon, renderApp, trackedSync as startSync } from "./test/harness";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import * as shell from "@tauri-apps/api/core";
+import { deepLinkRoute } from "./lib/deeplink";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App, { landing } from "./App";
 import type { WebSocketFactory } from "./api/events";
@@ -1055,6 +1056,41 @@ describe("App", () => {
     }
   });
 
+  it.each([
+    ["the Library", { screen: "knowledge", view: "docs", doc: "lib-1", design: true }],
+    ["a document link", deepLinkRoute("brindle://doc/lib-1", { screen: "inbox" })],
+    ["a plan link", deepLinkRoute(`brindle://plan/b/dsl_${"Ab3_-".repeat(8)}xyz`, { screen: "inbox" })],
+  ] as const)("a plan opened from %s shows only the reader, with the same Back control", async (entry, route) => {
+    const outOfSight = (el: Element) => {
+      for (let n: Element | null = el; n; n = n.parentElement) {
+        const classes = n.className?.toString().split(/\s+/) ?? [];
+        if (classes.includes("hidden") || (n.hasAttribute("hidden") && !classes.some((c) => /^(flex|grid|block)$/.test(c)))) return true;
+      }
+      return false;
+    };
+    const scope = { kind: "user", id: "bo" };
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root], inbox: [],
+      libraryDocs: [{ doc_id: "lib-1", title: "Workers", kind: "design", design: { folder: { scope, id: "plans" } } }] });
+    const plan = { id: "lib-1", session: "", title: "Workers", rev: 1, state: "open" as const, markdown: "", lede: "Workers run here.", sections: [], decisions: [], split: [], queued: 0, created_at: 1 };
+    daemon.seedLive("lib-1", { lede: "Workers run here." }, { plan, me: "Bo", author: "Ann" });
+    const { client, store, sync } = connectDaemon(daemon);
+    // A share link names the design that is also in this account's Library, so it opens as the Library opens it.
+    Object.assign(client, { shareLinkDesign: async () => ({ id: "lib-1", title: "Workers" }) });
+    renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={route} />);
+    await screen.findByText("Workers run here.");
+    for (const name of ["Sessions", "Library"]) {
+      const rail = screen.queryByRole("navigation", { name, hidden: true });
+      if (rail) expect(outOfSight(rail)).toBe(true);
+    }
+    expect(outOfSight(screen.getByRole("complementary", { name: "Sidebar", hidden: true }))).toBe(true);
+    const back = screen.getByRole("button", { name: /^Back/ });
+    expect(back.textContent).toMatch(/^Back/);
+    fireEvent.click(back);
+    // A link goes back to where the person was; the Library's own reader goes back to its list.
+    if (entry === "the Library") expect(await screen.findByTestId("docs")).toBeTruthy();
+    else expect(await screen.findByRole("region", { name: "Inbox" })).toBeTruthy();
+  });
+
   it("library sidebar: the foot's button opens the Library with the sidebar as its navigation, ← Sessions and ⌘L go back, and Settings keeps Agents", async () => {
     const plan = { kind: "plan", reason: "plan awaiting approval", agent_id: "sup1", workspace_id: "proj" };
     const decided = { id: "a".repeat(32), repo_key: "proj", topic: "storage", body: "use sqlite", rationale: "", scope: [], status: "accepted", created_at: 1 };
@@ -1238,6 +1274,85 @@ describe("App", () => {
     expect(within(bar()).getByRole("button", { name: "Pause" })).toBeTruthy();
     // Nothing was paused for it either.
     expect(daemon.requests.some((r) => r.path.endsWith("/pause"))).toBe(false);
+  });
+
+  it("shows a new session's terminal from its launch's pane event, before any snapshot lists the session", async () => {
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [], workspaces: [{ ...root, agents: [] }] });
+    const { client, store, sync } = connectDaemon(daemon);
+    renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "new", repo: REPO }} />);
+    const prompt = await screen.findByLabelText("What should brindle work on?");
+    await act(async () => { await sync.idle(); });
+    // Every snapshot from here on is held back: only the event can say where the new session is.
+    const snapshot = client.snapshot.bind(client);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    vi.spyOn(client, "snapshot").mockImplementation(async () => { await held; return snapshot(); });
+    const pane = () => within(screen.getByRole("region", { name: "Session" }));
+    try {
+      fireEvent.change(prompt, { target: { value: "Fix the flaky test" } });
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      await waitFor(() => expect(pane().getByTestId("state-card").dataset.kind).toBe("starting"));
+      expect(store.getState().workspaces.flatMap((ws) => ws.agents ?? []).some((a) => a.id === "new1")).toBe(false);
+
+      const launched = daemon.data.workspaces.flatMap((ws) => ws.agents ?? []).find((a) => a.id === "new1")!;
+      await act(async () => {
+        daemon.publish("agent.pane_registered", {
+          root_id: "new1", agent_id: "new1", workspace_id: "proj", repo_root: REPO,
+          payload: { window: launched.window, tmux_server: launched.tmux_server, row: { ...root, agents: [launched] } },
+        });
+      });
+      await waitFor(() => expect(pane().getByTestId("terminal").textContent).toBe("new1"));
+      expect(pane().queryByTestId("state-card")).toBeNull();
+    } finally {
+      release();
+      sync.stop();
+    }
+  });
+
+  it("tells the engine once when a new session's terminal attaches, with the click that started it", async () => {
+    // A session runs here that the composer hasn't heard of: its start meets a conflict, answered at once
+    // with a new session in its own worktree (the fake's: its checkout listed already).
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [],
+      workspaces: [{ ...root, agents: [] }, { ...root, id: "proj/session-2", agents: [] }] });
+    const fetchThrough = daemon.fetch;
+    let release!: () => void;
+    const answered = new Promise<void>((resolve) => { release = resolve; });
+    let firstAsked!: () => void;
+    const asked = new Promise<void>((resolve) => { firstAsked = resolve; });
+    let starts = 0;
+    // The first start's answer waits, so the second request (the conflict's answer) goes at a later time than the click.
+    const client = new DaemonClient({ baseUrl: BASE_URL, token: TOKEN, connect: daemon.connect, fetch: async (input, init) => {
+      if (init?.method === "POST" && new URL(String(input)).pathname === "/v1/sessions" && starts++ === 0) {
+        firstAsked();
+        await answered;
+      }
+      return fetchThrough(input, init);
+    } });
+    const { store, sync } = connectDaemon(daemon, client);
+    renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "new", repo: REPO }} />);
+    const prompt = await screen.findByLabelText("What should brindle work on?");
+    await act(async () => { await sync.idle(); });
+    daemon.data.sessions = [session];
+    const attachedWords = () => daemon.requests.filter((r) => r.method === "POST" && r.path === "/sessions/attached").map((r) => r.body);
+    try {
+      fireEvent.change(prompt, { target: { value: "Fix the flaky test" } });
+      const clock = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      await asked;
+      clock.mockRestore();
+      release();
+      const pane = () => within(screen.getByRole("region", { name: "Session" }));
+      await waitFor(() => expect(pane().getByTestId("terminal").textContent).toBe("new1"));
+      expect(daemon.requests.filter((r) => r.method === "POST" && r.path === "/sessions")).toHaveLength(2);
+      expect(attachedWords()).toEqual([]);
+      fireEvent.click(pane().getByTestId("terminal-attached"));
+      fireEvent.click(pane().getByTestId("terminal-attached"));
+      await waitFor(() => expect(attachedWords()).toHaveLength(1));
+      expect(attachedWords()[0]).toMatchObject({ root: "new1", clicked: 1000 });
+    } finally {
+      release();
+      sync.stop();
+    }
   });
 
   it.each(["running", "exited"])("keeps a newly launched pane starting until its own window arrives (%s)", async (registered) => {

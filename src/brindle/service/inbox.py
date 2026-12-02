@@ -180,8 +180,7 @@ def _sign_in(provider: str) -> InboxActionDTO | None:
 
 def _opened_pr(db: DB, root_id: str, branch: str, path: str) -> tuple[str, dict | None]:
     """HEAD and the open PR holding it (``{number, title, url}``): GitHub's last
-    answer, else the one brindle recorded (Open PR, or adopted earlier), which
-    stands while that answer is stale or missing."""
+    answer, else the open PR brindle recorded for this branch."""
     from brindle.daemon import session_review
 
     try:
@@ -189,13 +188,13 @@ def _opened_pr(db: DB, root_id: str, branch: str, path: str) -> tuple[str, dict 
         opened = session_review.open_pr_for_head(head, path, root_id)
     except (git.GitError, OSError):
         head, opened = "", None  # An unavailable checkout must not break the rest of the inbox.
-    if not (opened and opened.get("url")) and not session_review.head_pr_known_none(head, path):
-        mine = db.conn.execute("SELECT url FROM session_prs WHERE root_id = ? AND branch = ? AND url IS NOT NULL"
-                               " AND merged_at IS NULL", (root_id, branch)).fetchone()
-        number = re.search(r"/pull/(\d+)$", mine["url"]) if mine else None
-        prep = db.conn.execute("SELECT title FROM session_pr_prep WHERE root_id = ? AND branch = ?",
-                               (root_id, branch)).fetchone()
-        opened = {"url": mine["url"], "number": number.group(1), "title": (prep["title"] if prep else "") or ""} if number else None
+    if not (opened and opened.get("url")):
+        url = session_review.recorded_open_pr_url(db, root_id, branch,
+                                                 head_missed=session_review.head_pr_known_none(head, path))
+        if url and (number := re.search(r"/pull/(\d+)$", url)):
+            prep = db.conn.execute("SELECT title FROM session_pr_prep WHERE root_id = ? AND branch = ?",
+                                   (root_id, branch)).fetchone()
+            opened = {"url": url, "number": number.group(1), "title": (prep["title"] if prep else "") or ""}
     return head, opened
 
 
@@ -329,7 +328,7 @@ def _dismiss_key(item: InboxItemDTO) -> str:
     # not bring back a row dismissed before it.
     data.pop("inbox_group", None)
     data.pop("read", None)
-    if item.kind not in inbox_team.NEW_KINDS:
+    if item.kind not in inbox_team.NEW_KINDS and not (item.kind == inbox_team.CHANGES and item.item_key):
         for k in ("from_person", "item_key", "thread_id", "excerpt", "signoff"):
             data.pop(k, None)
     if item.kind == "question":
@@ -445,13 +444,17 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                                         request_id=str(occurrences.get(f"login:{a['id']}", 0)),
                                         **{**link, "agent_id": login.agent_id or a["id"]},
                                         detail=login.refresh_cmd))
+    team_items = inbox_team.items(_my_sub())
+    team_changes = {i.doc for i in team_items if i.kind == inbox_team.CHANGES}
+    # Prefer the author's cross-device notice, which carries the reviewer and their note.
+    review_items = [i for i in _review_items(db, repo_root) if i.kind != inbox_team.CHANGES or i.doc not in team_changes]
     all_items = (out + _job_items(db, repo_root) + _idle_items(db, repo_root)
-                 + _doc_items(db, repo_root, shown) + _review_items(db, repo_root)
+                 + _doc_items(db, repo_root, shown) + review_items
                  # One card per provider limit: sessions to switch and workers'
                  # handovers (brindle.handover) on it alike.
                  + _visual_items(db, repo_root) + provider_switch.inbox_items(db, repo_root)
                  + _plan_offer_items(db, repo_root) + _setup_items()
-                 + _org_blocks(db, repo_root) + _org_notices() + inbox_team.items(_my_sub()))
+                 + _org_blocks(db, repo_root) + _org_notices() + team_items)
     # Requests can outlive the live snapshot (notably document requests).
     # Paused sessions keep theirs, but dismissed/replaced workers do not ask
     # for attention again just because a historical request is still stored.
@@ -690,7 +693,7 @@ def _review_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
             if state == plans.CHANGES:
                 out.append(InboxItemDTO(kind="changes_requested", reason="Changes requested",
                                         detail=links[r["doc_id"]]["title"], **link))
-            elif state == "ready":
+            elif state == "ready" and found["has_sign_off"]:
                 out.append(InboxItemDTO(kind="signed_off", reason="Signed off",
                                         detail=links[r["doc_id"]]["title"], **link))
     # Who is asked to review is the Library's per-person queue, for every doc

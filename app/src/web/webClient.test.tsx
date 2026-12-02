@@ -51,7 +51,8 @@ function server(at: { design: Record<string, unknown>; draft?: Record<string, un
     const answer = revision ? at.revisions?.[Number(revision[1])] : path.endsWith("/design/draft") ? at.draft ?? null : method !== "GET" || path === `/analysis-docs/${DOC}/design` ? at.design
       : path.endsWith("/people") ? { people: [{ id: "u_kai", display_name: "Kai", email: "kai@x.io", teams: [{ id: "platform", name: "Platform" }] }] }
         : path.endsWith("/members") ? { members: [] }
-        : path === `/analysis-docs/${DOC}` ? { scope: { kind: "user", id: "u_sam" }, scopes: [{ kind: "group", id: "platform" }, { kind: "user", id: "u_kai" }] } : null;
+        : path.endsWith("/design/share-link") ? { link: { url: "https://plans.pawdelta.com/b/dsl_one", access: "anyone", permission: "comment" } }
+        : path === `/analysis-docs/${DOC}` ? { scope: { kind: "user", id: "u_sam" }, scopes: [{ kind: "group", id: "platform", access: "comment" }, { kind: "user", id: "u_kai" }] } : null;
     return new Response(JSON.stringify(answer ?? { error: "not_found" }), { status: answer ? 200 : 404 });
   };
   return { sent, fetch: fetch as typeof globalThis.fetch };
@@ -93,6 +94,21 @@ it("shows a frozen revision and a reviewer's post-approval request in the websit
     { kind: "changes", actor: "u_kai", at: 20, rev: 2 },
     { kind: "freeze", actor: "u_sam", at: 2, version: 2 },
   ]);
+});
+
+it("uses the Library's action order for change requests and sign-offs made in the same second", () => {
+  const sameSecond = view(ME, {
+    reviewers: [{ sub: "u_kai", required: false }],
+    sign_offs: [{ sub: "u_kai", rev: 2, at: 20 }],
+    threads: [{ id: 7, kind: "comment", request: true, status: "open", author: "u_kai", text: "Cover rollback.",
+      at: 20, rev: 2, anchor: { kind: "section", section: "lede" } }],
+  });
+
+  const requestAfterSignOff = sharedDesign(DOC, { ...sameSecond, active_change_requests: [7] }, ME);
+  const signOffAfterRequest = sharedDesign(DOC, { ...sameSecond, active_change_requests: [] }, ME);
+  expect(requestAfterSignOff.gate?.change_request_threads).toEqual([7]);
+  expect(signOffAfterRequest.gate?.change_request_threads).toEqual([]);
+  expect(sharedDesign(DOC, sameSecond, ME).gate?.change_request_threads).toEqual([7]);
 });
 
 it("lists a change request in the website history from the Library's durable events after it was resolved and approved over", async () => {
@@ -342,6 +358,9 @@ it("gives the author on the web the author's bar and Share panel, with Build's p
   fireEvent.click(screen.getByRole("button", { name: "Share" }));
   await screen.findByTestId("share-owner");
   expect(await screen.findByText("Platform")).toBeTruthy();
+  expect(screen.getByTestId("share-scope-group-platform").dataset.access).toBe("comment");
+  await screen.findByRole("textbox", { name: "Share link" });
+  expect((screen.getByRole("combobox", { name: "Link access" }) as HTMLSelectElement).value).toBe("comment");
   fireEvent.click(await screen.findByTestId("share-stop-all"));
   fireEvent.click(within(await screen.findByTestId("share-stop-confirm")).getByRole("button", { name: "Stop sharing" }));
   await expect.poll(() => site.sent.filter((r) => r.method === "DELETE").map((r) => r.url.slice(API.length))).toContain(`/analysis-docs/${DOC}/design/share-link`);

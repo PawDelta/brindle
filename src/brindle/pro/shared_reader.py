@@ -92,8 +92,8 @@ def _gate(view: dict, me: str) -> dict:
     for t in view.get("threads") or []:
         if isinstance(t, dict) and t.get("status") == "open" and not t.get("question") and isinstance(t.get("author"), str):
             asked[t["author"]] = max(asked.get(t["author"], 0.0), _at(t.get("at")))
-    rows, policies, required, met, unmet, changes = plans.tally(people, rules, plans._signed(view), asked,
-                                                                read is not None, me)
+    signed = plans._signed(view)
+    rows, policies, required, met, unmet, changes = plans.tally(people, rules, signed, asked, read is not None, me)
     if read is None:
         state, reason = "waiting", "brindle can't read this plan's review state."
     elif changes:
@@ -104,6 +104,7 @@ def _gate(view: dict, me: str) -> dict:
         state, reason = "ready", None
     return {"state": state, "reason": reason, "required": len(required), "signed": met, "waiting_on": unmet,
             "reviewers": rows, "policies": policies, "live": bool(view.get("draft")),
+            "change_request_threads": sd.active_change_requests(view, signed),
             "live_restore": isinstance(view.get("draft"), dict) and not view["draft"].get("frozen")
             and plan_docs.live_restore(view)}
 
@@ -466,11 +467,14 @@ def restore(doc_id: str, rev: Any, from_rev: Any, *, client=None, store=None) ->
     return _dto(doc_id, _titled(doc_id, restored, client, store), me)
 
 
-def comment(doc_id: str, rev: Any, anchor: Any, text: Any, *, question: bool = False, client=None, store=None) -> dict:
-    """A comment on the revision on screen, or (``question``) one for this person's own supervisor."""
+def comment(doc_id: str, rev: Any, anchor: Any, text: Any, *, question: bool = False, request_changes: bool = False,
+            client=None, store=None) -> dict:
+    """A comment on the revision on screen, optionally a change request or a question for the supervisor."""
     if not isinstance(anchor, dict):
         raise ServiceError("invalid", "a comment is anchored on part of the plan", 400)
     body = {"rev": _rev(rev), "anchor": anchor, "text": _text(text), **({"question": True} if question else {})}
+    if request_changes:
+        body["request_changes"] = True
     return _ask(doc_id, "POST", "/comments", body, client, store)
 
 

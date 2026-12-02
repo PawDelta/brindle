@@ -35,7 +35,7 @@ import uuid
 from pathlib import Path
 
 import brindle
-from brindle import config
+from brindle import config, sweep_timing
 
 log = logging.getLogger(__name__)
 
@@ -644,6 +644,6 @@ class Uploader:
     def _run(self) -> None:
         while not self._stop.wait(self.interval):
             try:
-                upload_once()
+                sweep_timing.run("debug_log_upload", upload_once)
             except Exception:  # noqa: BLE001 - the next interval tries again
                 log.debug("brindle: debug log upload pass failed", exc_info=True)

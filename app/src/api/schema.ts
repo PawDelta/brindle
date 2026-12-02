@@ -564,7 +564,7 @@ export interface DesignAccessRequestDTO {
 export interface DesignLinkDTO {
   access: "anyone" | "org" | "off";
   created_at?: number | null;
-  permission?: "view" | "edit";
+  permission?: "view" | "comment" | "edit";
   scope?: DesignLinkScopeDTO | null;
   url: string;
 }
@@ -1246,6 +1246,7 @@ export interface PlanGateDTO {
   approval_held?: HeldApprovalDTO | null;
   approval_refused?: string | null;
   can_hold_approval?: boolean;
+  change_request_threads?: number[];
   live?: boolean;
   live_restore?: boolean;
   policies?: PlanGatePolicyDTO[];
@@ -1839,7 +1840,7 @@ export interface SessionDTO {
  * via the `definition` "ShareLinkSettingsDTO".
  */
 export interface ShareLinkSettingsDTO {
-  permission?: "view" | "edit";
+  permission?: "view" | "comment" | "edit";
   scope?: ("org" | "team") | null;
   team?: string | null;
 }
