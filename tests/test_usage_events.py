@@ -101,7 +101,8 @@ def test_usage_counts_follow_the_region_then_go_one_batch_a_day(usage, tmp_path,
     (True, [("privacy", "on"), ("usage-stats", "on")], True),
     pytest.param(False, [("usage-stats", "off")], False, marks=pytest.mark.variant(
         "the region's default overrode the person's own off")),
-    (False, [("privacy", "off"), ("privacy", "on")], False),
+    pytest.param(False, [("privacy", "off"), ("privacy", "on")], False, marks=pytest.mark.variant(
+        "turning the ping back on brought the counts' default back on")),
 ])
 def test_an_explicit_usage_choice_wins_over_the_region_default(usage, monkeypatch, consent_required, commands, on):
     """The person's choice wins over the region's default either way; and

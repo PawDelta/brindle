@@ -324,7 +324,8 @@ def _region(monkeypatch, zone, locales):
 
 
 @pytest.mark.parametrize("zone, locales", [
-    ("Europe/Berlin", ["en_US.UTF-8"]),
+    pytest.param("Europe/Berlin", ["en_US.UTF-8"], marks=pytest.mark.variant(
+        "an EU zone sent the ping, a step or an install record before `brindle privacy on`")),
     pytest.param("America/New_York", ["en_US@rg=gbzzzz"], marks=pytest.mark.variant(
         "a UK locale region outside a UK zone still requires the opt-in")),
     # Neither the zone nor a locale region can be told: as the EU.
@@ -355,6 +356,7 @@ def test_in_a_consent_region_nothing_goes_after_the_notice_until_privacy_on(ping
     assert body["new"] is True and body["surface"] == "cli"
 
 
+@pytest.mark.variant("a US zone and locale were held for an opt-in, or shown the opt-in notice")
 def test_outside_a_consent_region_the_ping_goes_after_the_notice_as_before(ping, monkeypatch):
     _region(monkeypatch, "America/New_York", ["en_US.UTF-8"])
     assert ping.command().stderr.strip() == active_ping.NOTICE
@@ -364,6 +366,7 @@ def test_outside_a_consent_region_the_ping_goes_after_the_notice_as_before(ping,
     assert (status["consent_required"], status["active_ping"], status["enabled"]) == (False, True, True)
 
 
+@pytest.mark.variant("a first-use step kept from before the opt-in was sent once it was given")
 def test_funnel_steps_wait_for_consent_and_those_from_before_it_are_dropped(ping, monkeypatch):
     route = "/v1/active-ping"
     # Kept from before this machine's region required the opt-in (an earlier release's).
@@ -383,6 +386,7 @@ def test_funnel_steps_wait_for_consent_and_those_from_before_it_are_dropped(ping
     assert [b["step"] for b in _bodies(ping, "/funnel")] == ["signed_in"]
 
 
+@pytest.mark.variant("the app's switch didn't record consent, or an opt-out kept it")
 def test_an_app_opt_in_through_the_daemon_is_recorded_as_consent(ping, monkeypatch):
     route = "/v1/active-ping"
     monkeypatch.setattr(telemetry_region, "consent_required", lambda: True)
