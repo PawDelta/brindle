@@ -25,8 +25,8 @@ def connects(monkeypatch):
 
 
 def handle(db):
-    """The SQLite connection a DB holds now."""
-    return db.conn.execute("SELECT 1").connection
+    """The SQLite connection a DB holds now (its lease never hands it out)."""
+    return db.conn._conn
 
 
 def test_repeated_dbs_on_one_thread_open_one_connection(tmp_path, connects):
@@ -43,14 +43,16 @@ def test_a_closed_db_stays_closed_once_its_connection_is_reused(tmp_path, connec
     old = DB(path)
     reading = old.conn.execute("SELECT name FROM sqlite_master")
     reading.fetchone()      # a read left unfinished
+    escaped, commit, close = reading.connection, old.conn.commit, old.conn.close
     old.conn.close()
     new = DB(path)
     assert connects.count(path) == 1    # the same connection, now the new DB's
-    with pytest.raises(sqlite3.ProgrammingError):
-        old.conn.execute("SELECT 1")
-    with pytest.raises(sqlite3.ProgrammingError):
-        reading.fetchall()
-    old.conn.close()        # closing the old DB again leaves the new one alone
+    for stale in (lambda: old.conn.execute("SELECT 1"), reading.fetchall,
+                  lambda: escaped.execute("SELECT 1"), commit):
+        with pytest.raises(sqlite3.ProgrammingError):
+            stale()
+    close()                 # closing the old DB again leaves the new one alone
+    escaped.close()
     other = sqlite3.connect(path)
     other.execute("CREATE TABLE written_meanwhile (x)")
     other.commit()
@@ -74,6 +76,28 @@ def test_a_reused_connection_starts_from_new_connection_settings(tmp_path):
     assert not reused.conn.in_transaction       # autocommit, as on a new connection
     assert reused.conn.execute("PRAGMA busy_timeout").fetchone()[0] == wait
     reused.conn.close()
+
+
+@pytest.mark.parametrize("change, works", [
+    pytest.param(lambda conn: conn.execute("PRAGMA query_only=ON"),
+                 lambda conn: conn.execute("INSERT INTO t VALUES (1)"), id="pragma"),
+    pytest.param(lambda conn: setattr(conn, "text_factory", bytes),
+                 lambda conn: isinstance(conn.execute("SELECT 'x'").fetchone()[0], str), id="setting"),
+    pytest.param(lambda conn: conn.create_function("only_here", 0, lambda: 1),
+                 lambda conn: pytest.raises(sqlite3.OperationalError, conn.execute, "SELECT only_here()"),
+                 id="raw-method"),
+])
+def test_a_connection_whose_own_state_changed_is_not_reused(tmp_path, change, works):
+    path = str(tmp_path / "brindle.db")
+    db = DB(path)
+    db.conn.execute("CREATE TABLE t (x)")
+    changed = handle(db)
+    change(db.conn)
+    db.conn.close()
+    after = DB(path)
+    assert handle(after) is not changed
+    assert works(after.conn)
+    after.conn.close()
 
 
 @pytest.mark.variant("live DBs on one thread must not alias one connection, and one thread's idle "

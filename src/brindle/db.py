@@ -2391,9 +2391,11 @@ class _Connection(sqlite3.Connection):
     request's DB made on a worker thread) must be able to close it.
 
     A DB holds it through a ``_Lease``, and closing the lease parks it for
-    reuse once DB has set it up (``_pool_key``): see ``_park``."""
+    reuse once DB has set it up (``_pool_key``), unless it is ``_tainted``:
+    see ``_release``."""
 
     _pool_key: tuple | None = None   # (real path, device, inode) of its file, once DB set it up
+    _tainted = False    # its own state may differ from a new connection's, or it was handed out: never reused
 
     def __del__(self) -> None:
         try:
@@ -2411,7 +2413,14 @@ class _Lease:
     the whole schema again, and threads doing that at once queue on SQLite's
     allocator mutex. A closed lease is a closed database to whoever still
     holds it, its cursors too, and a second close() changes nothing, though
-    another DB now uses the connection it had."""
+    another DB now uses the connection it had.
+
+    The connection itself never leaves the lease while it can be reused: a
+    cursor's ``connection`` is the lease, and the methods a lease hands out
+    (``commit``, ``rollback``, ``set_trace_callback``) call through it. Any
+    other attribute may hand out the connection or change its state, so
+    asking for one marks the connection never to be reused: it closes with
+    the lease, as every connection did before reuse."""
 
     __slots__ = ("_conn", "_cursors")
 
@@ -2428,26 +2437,43 @@ class _Lease:
     def __getattr__(self, name: str):
         if name in _Lease.__slots__:
             raise AttributeError(name)
-        return getattr(self._live(), name)
+        conn = self._live()
+        if name in _LEASE_CALLS:
+            def call(*args, **kwargs):
+                return getattr(self._live(), name)(*args, **kwargs)
+            return call
+        if name not in _LEASE_VALUES:
+            _taint(conn)
+        return getattr(conn, name)
 
     def __setattr__(self, name: str, value) -> None:
-        setattr(self._live(), name, value)
+        conn = self._live()
+        if name not in _LEASE_SETTABLE:
+            _taint(conn)
+        setattr(conn, name, value)
 
-    def _track(self, cursor: sqlite3.Cursor) -> sqlite3.Cursor:
+    def _cursor(self) -> sqlite3.Cursor:
+        cursor = self._live().cursor(lambda conn: _LeaseCursor(conn, self))
         self._cursors.add(cursor)
         return cursor
 
     def execute(self, *args, **kwargs) -> sqlite3.Cursor:
-        return self._track(self._live().execute(*args, **kwargs))
+        return self._cursor().execute(*args, **kwargs)
 
     def executemany(self, *args, **kwargs) -> sqlite3.Cursor:
-        return self._track(self._live().executemany(*args, **kwargs))
+        return self._cursor().executemany(*args, **kwargs)
 
     def executescript(self, *args, **kwargs) -> sqlite3.Cursor:
-        return self._track(self._live().executescript(*args, **kwargs))
+        return self._cursor().executescript(*args, **kwargs)
 
     def cursor(self, *args, **kwargs) -> sqlite3.Cursor:
-        return self._track(self._live().cursor(*args, **kwargs))
+        if not args and not kwargs:
+            return self._cursor()
+        conn = self._live()
+        _taint(conn)    # another cursor factory: its cursors may hand out the connection
+        cursor = conn.cursor(*args, **kwargs)
+        self._cursors.add(cursor)
+        return cursor
 
     def __enter__(self) -> "_Lease":
         self._live().__enter__()
@@ -2464,6 +2490,67 @@ class _Lease:
         for cursor in list(self._cursors):
             cursor.close()      # and with it any statement still reading: no snapshot stays pinned
         _release(conn)
+
+
+# What a lease passes on without letting the connection out: values, settings
+# every DB() sets again, and methods it wraps so they act through the lease.
+_LEASE_VALUES = frozenset({"in_transaction", "total_changes", "isolation_level", "row_factory"})
+_LEASE_SETTABLE = frozenset({"isolation_level", "row_factory"})
+_LEASE_CALLS = frozenset({"commit", "rollback", "set_trace_callback"})
+
+
+class _LeaseCursor(sqlite3.Cursor):
+    """A cursor whose ``connection`` is the lease that made it, not the
+    connection a later DB may hold."""
+
+    def __init__(self, conn: sqlite3.Connection, lease: _Lease) -> None:
+        super().__init__(conn)
+        self._lease = lease
+
+    @property
+    def connection(self) -> _Lease:  # type: ignore[override]
+        return self._lease
+
+
+def _taint(conn: sqlite3.Connection) -> None:
+    if isinstance(conn, _Connection):
+        conn._tainted = True
+
+
+# Pragmas a pooled connection may run with an argument: reads (table_info(t)),
+# settings of the file rather than the connection, and settings every DB() sets
+# again (foreign_keys in _prepare, busy_timeout in _restore_defaults). Setting
+# any other pragma (query_only, synchronous, cache_size, ...) taints it.
+_POOLED_PRAGMAS = frozenset({
+    "table_info", "table_xinfo", "index_list", "index_info", "index_xinfo", "foreign_key_list",
+    "foreign_key_check", "integrity_check", "quick_check", "user_version", "foreign_keys", "busy_timeout",
+})
+_TAINTING_ACTIONS = frozenset({
+    sqlite3.SQLITE_ATTACH, sqlite3.SQLITE_DETACH, sqlite3.SQLITE_CREATE_TEMP_INDEX,
+    sqlite3.SQLITE_CREATE_TEMP_TABLE, sqlite3.SQLITE_CREATE_TEMP_TRIGGER, sqlite3.SQLITE_CREATE_TEMP_VIEW,
+})
+
+
+def _watch(conn: _Connection) -> None:
+    """Have SQLite tell us, as it prepares each statement, of any that changes
+    the connection's own state (a pragma setting, an attached database, a
+    temporary table), and taint the connection then."""
+    ref = weakref.ref(conn)     # the callback must not keep a dropped connection open
+
+    def authorize(action: int, arg1: str | None, arg2: str | None, _db: str | None, _source: str | None) -> int:
+        if action == sqlite3.SQLITE_PRAGMA:
+            name = (arg1 or "").lower()
+            tainting = (arg2 is not None and name not in _POOLED_PRAGMAS
+                        and not (name == "journal_mode" and arg2.lower() == "wal"))
+        else:
+            tainting = action in _TAINTING_ACTIONS
+        if tainting:
+            held = ref()
+            if held is not None:
+                held._tainted = True
+        return sqlite3.SQLITE_OK
+
+    conn.set_authorizer(authorize)
 
 
 # Each thread's parked connections, most recently closed last. A thread's own:
@@ -2483,11 +2570,12 @@ def _parked() -> list[_Connection]:
 
 
 def _release(conn: sqlite3.Connection) -> None:
-    """A closed lease's connection: parked for reuse if DB set it up and it
-    holds no transaction (closing it rolls that back, as it always did),
-    else closed."""
+    """A closed lease's connection: parked for reuse if DB set it up, nothing
+    tainted it and it holds no transaction (closing it rolls that back, as it
+    always did), else closed."""
     try:
-        reusable = isinstance(conn, _Connection) and conn._pool_key is not None and not conn.in_transaction
+        reusable = (isinstance(conn, _Connection) and conn._pool_key is not None and not conn._tainted
+                    and not conn.in_transaction)
     except sqlite3.Error:
         reusable = False
     if reusable:
@@ -2512,12 +2600,10 @@ _BUSY_WAIT_MS = int(_BUSY_WAIT * 1000)
 
 
 def _restore_defaults(conn: _Connection) -> None:
-    """Undo what an earlier holder may have changed on the connection itself,
-    so each DB() starts from what a new connection has."""
+    """Undo what an earlier holder could change without tainting the
+    connection, so each DB() starts from what a new connection has."""
     conn.isolation_level = None
     conn.set_trace_callback(None)
-    conn.set_authorizer(None)
-    conn.set_progress_handler(None, 0)
     conn.execute(f"PRAGMA busy_timeout={_BUSY_WAIT_MS}")
 
 
@@ -2581,6 +2667,8 @@ class DB:
         if reused is None:
             conn = sqlite3.connect(p, timeout=_BUSY_WAIT, isolation_level=None, check_same_thread=False,
                                    factory=_Connection)
+            if isinstance(conn, _Connection) and p != ":memory:":
+                _watch(conn)
         else:
             conn = reused
         conn.row_factory = sqlite3.Row
