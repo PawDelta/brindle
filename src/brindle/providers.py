@@ -115,11 +115,18 @@ def _no_browser_env(ctx: LaunchContext) -> dict[str, str]:
     finds no browsers, and app/playwright.config.ts exits at once on BRINDLE_NO_BROWSER."""
     import tempfile
 
-    return {
+    env = {
         "BRINDLE_NO_BROWSER": "1",
         "PLAYWRIGHT_BROWSERS_PATH": os.path.join(tempfile.gettempdir(), "brindle-no-browsers", ctx.agent_id),
         "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD": "1",
     }
+    # Any node process that loads Playwright (system channel, executablePath, a new
+    # script) exits before a browser is resolved; the managed-path override can't cover those.
+    preload = os.path.join(ctx.cwd or "", "app", "scripts", "noBrowserPreload.cjs")
+    if ctx.cwd and os.path.isfile(preload):
+        base = (ctx.profile.env or {}).get("NODE_OPTIONS", os.environ.get("NODE_OPTIONS", ""))
+        env["NODE_OPTIONS"] = " ".join(p for p in (base, f"--require={preload}") if p)
+    return env
 
 
 def _codex_config(home: str | None = None) -> dict:
