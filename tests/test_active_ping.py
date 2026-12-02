@@ -60,7 +60,7 @@ def ping(tmp_path, monkeypatch):
     monkeypatch.setattr(active_ping, "_now", clock.now)
     requests = []
     jobs = []
-    hooks = {}      # "connect", "response": run as the send connects, and as it waits for the response
+    hooks = {}      # "connect", "request", "response": run as the send connects, writes, waits for the response
 
     class Connection:
         def __init__(self, host, port, **kwargs):
@@ -73,6 +73,7 @@ def ping(tmp_path, monkeypatch):
         def request(self, method, path, body, headers):
             if self.sock is None:       # as http.client connects on its first request
                 self.connect()
+            hooks.get("request", lambda: None)()
             requests.append((self.host, method, path, body, headers))
 
         def getresponse(self):
@@ -949,6 +950,45 @@ def test_the_sends_network_waits_hold_up_no_sign_in_change(ping, account, during
     ping.hooks[during] = logout
     ping.drain()
     assert (signed_out, len(ping.requests)) == ([True], 0 if during == "connect" else 1)
+
+
+def test_no_sign_in_change_lands_while_the_send_writes_its_request(ping, account):
+    """A logout started while the send writes its request on s1's answer
+    can't finish until the write has: s1's answer never goes out after s1
+    has signed out."""
+    account.sign_in("s1")
+    ping.app.get("/v1/debug")
+    ping.command()
+    order, held = [], threading.Event()     # held: the logout found the lock taken, or is done
+
+    def logout():
+        try:
+            probe = os.open(auth.lock_path(), os.O_RDWR)
+            try:
+                fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                held.set()
+            finally:
+                os.close(probe)
+            auth.logout(None, account.store)
+            order.append("signed out")
+        finally:
+            held.set()
+
+    changer = threading.Thread(target=logout)
+
+    def writing():
+        changer.start()
+        held.wait()
+        order.append("written")
+
+    ping.hooks["request"] = writing
+    try:
+        ping.drain()
+    finally:
+        if changer.ident is not None:
+            changer.join()
+    assert order == ["written", "signed out"]
 
 
 def test_an_opt_out_one_of_bashs_reads_found_is_kept_when_the_other_failed(ping, monkeypatch):
