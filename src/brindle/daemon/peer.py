@@ -26,6 +26,7 @@ from brindle import procs
 from brindle.daemon import process_probe
 
 PEER_PID = "brindle.peer_pid"   # scope key: the pid of a Unix-socket caller
+PEER_TCP = "brindle.peer_tcp"   # scope key: a TCP connection's (far end, this end), from its socket
 SOL_LOCAL = 0                    # macOS <sys/un.h>
 LOCAL_PEERPID = 2
 PANE_TTL = 5.0
@@ -50,20 +51,40 @@ def peer_pid(sock) -> int | None:
     return None
 
 
+def tcp_ends(sock) -> tuple[tuple[str, int], tuple[str, int]] | None:
+    """A TCP socket's (address, port) at the far end and at this one, as the
+    kernel has them, or None for any other socket."""
+    try:
+        if sock.family not in (socket.AF_INET, socket.AF_INET6):
+            return None
+        far, near = sock.getpeername(), sock.getsockname()
+        return (far[0], int(far[1])), (near[0], int(near[1]))
+    except (OSError, AttributeError, IndexError, TypeError, ValueError):
+        return None
+
+
 def with_peer(base: type[asyncio.Protocol]) -> type[asyncio.Protocol]:
     """``base`` (one of uvicorn's HTTP or WebSocket protocols), handing each
-    Unix-socket connection's peer pid to the app as ``scope[PEER_PID]``."""
+    Unix-socket connection's peer pid to the app as ``scope[PEER_PID]``, and
+    each TCP connection's own endpoints, as its socket has them, as
+    ``scope[PEER_TCP]`` (``scope["client"]`` can be rewritten from a
+    forwarding header: it names no caller)."""
 
     class PeerProtocol(base):  # type: ignore[valid-type, misc]
         def connection_made(self, transport) -> None:
             super().connection_made(transport)
             sock = transport.get_extra_info("socket")
-            if sock is None or sock.family != socket.AF_UNIX or (pid := peer_pid(sock)) is None:
+            if sock is None:
+                return
+            key, value = PEER_TCP, tcp_ends(sock)
+            if sock.family == socket.AF_UNIX:
+                key, value = PEER_PID, peer_pid(sock)
+            if value is None:
                 return
             app = self.app
 
             async def app_with_peer(scope, receive, send) -> None:
-                scope[PEER_PID] = pid
+                scope[key] = value
                 await app(scope, receive, send)
 
             self.app = app_with_peer

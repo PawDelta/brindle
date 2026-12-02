@@ -85,6 +85,16 @@ def repo_allows(root: str) -> bool:
         return False
 
 
+def _counted_root(repo_root: str | Path) -> str | None:
+    """The main root a count under ``repo_root`` is kept under, or None when
+    that repo doesn't let usage be counted (count's one bounded read)."""
+    root = main_root(repo_root)
+    try:
+        return root if _repo_allows(root) else None
+    except Exception:  # noqa: BLE001 - unreadable: off
+        return None
+
+
 def _repo_allows(root: str) -> bool:
     path = Path(root)
     if not path.is_dir():
@@ -225,8 +235,11 @@ def count(event: str, repo_root: str | Path | None = None) -> None:
     try:
         if event not in USAGE_EVENTS or not user_allows():
             return
-        root = "" if repo_root is None else main_root(repo_root)
-        if root and not repo_allows(root):
+        # Finding the repo's main root and reading its config are one read,
+        # given active_ping.REPO_READ_LIMIT: a repo on a mount that doesn't
+        # answer is unknown, and its count is lost rather than waited for.
+        root = "" if repo_root is None else active_ping._read_repo(_counted_root, repo_root)
+        if root is None:
             return
         with active_ping._locked(active_ping._state_path(), blocking=True):
             if not user_allows():      # turned off while this waited for the lock
@@ -279,11 +292,12 @@ def flush(*, app: bool = False) -> bool:
     3. days older than KEEP_DAYS dropped, then the oldest finished days, at
        most MAX_DAYS, summed across repos and taken out of the spool;
     4. the POST, with the lock let go: once connected, the settings are
-       weighed again and the batch written under the lock (a disable made
-       meanwhile sends nothing), and its answer is waited for without it, so
-       a slow backend never holds up a count or a disable. A refused or
-       failed batch is dropped, not resent (the server also counts a day
-       once)."""
+       weighed again under it, then the batch is written and its answer
+       read without it (active_ping.post), so a slow backend never holds up
+       a count; a disable made meanwhile waits for that one request (its
+       deadline at most), and one made before the check sends nothing. A
+       refused or failed batch is dropped, not resent (the server also
+       counts a day once)."""
     path = active_ping._state_path()
     try:
         with active_ping._locked(path):
@@ -299,7 +313,7 @@ def flush(*, app: bool = False) -> bool:
     def allowed() -> bool:
         state = config._read_json(path)
         return (user_allows() and active_ping._may_send_locked(app) and state.get("install") == body["install"]
-                and state.get("notice_seen") == active_ping.POLICY_VERSION)
+                and state.get("notice_seen") == active_ping.POLICY_VERSION and not active_ping._quiet_locked(state))
 
     try:
         active_ping.post("/usage", body, base=base, allowed=allowed)
@@ -330,7 +344,8 @@ def _flush_locked(app: bool) -> tuple[dict, str] | None:
         return None
     path = active_ping._state_path()
     state = config._read_json(path)
-    if state.get("notice_seen") != active_ping.POLICY_VERSION:
+    # Nor right after the notice, or beside a forget request (going or just gone).
+    if state.get("notice_seen") != active_ping.POLICY_VERSION or active_ping._quiet_locked(state):
         return None
 
     allowed: dict[str, bool] = {}

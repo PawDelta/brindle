@@ -17,7 +17,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import date
 from pathlib import Path
 
@@ -129,6 +129,14 @@ NOTICE_AT = "notice_seen_at"
 # current id goes, a random while after a forget request was sent, so an old
 # id's forget and the new id's ping never go one right after the other.
 QUIET_UNTIL = "quiet_until"
+# active-ping.json: no request goes before this (a time.time()), the random
+# while (APP_DELAY from the app's notice, CLI_DELAY from a command's) after
+# the current notice was recorded: checked at every claim and every write.
+NOT_BEFORE = "first_send_after"
+# active-ping.json: no forget request goes before this (not forced), a
+# random while after the new id's ping was written: the two never go one
+# right after the other, whichever goes first.
+FORGET_AFTER = "forget_after"
 
 
 def agent_terminal() -> bool:
@@ -155,9 +163,22 @@ def _now() -> float:
 
 
 def _wait(seconds: float) -> None:
-    """Wait ``seconds``, or until this process records the notice (_rearm)."""
+    """Wait ``seconds`` on _rearm, which the caller holds (_wait_for), or
+    until this process records the notice and notifies it."""
+    _rearm.wait(seconds)
+
+
+def _wait_for(ready, until: float) -> None:
+    """Wait, holding nothing of this module's, until ``ready()`` or until
+    _now() reaches ``until``. ``ready`` is checked with _rearm held and the
+    wait made on it, so a notice recorded (which notifies _rearm under it)
+    between the check and the wait can't go unseen."""
     with _rearm:
-        _rearm.wait(seconds)
+        while not ready():
+            left = until - _now()
+            if left <= 0:
+                return
+            _wait(left)
 
 
 def _delay(app: bool) -> float:
@@ -194,6 +215,26 @@ def _locked(path: Path, *, blocking: bool = False):
             _held.depth -= 1
     finally:
         os.close(fd)
+
+
+def _dispatch_path() -> Path:
+    # Its lock (active-ping-dispatch.lock) is held by a request from its last
+    # check to its answer (post, _send_claimed), and taken by a disable before
+    # the state's lock (_disabling): a disable waits for the request in flight,
+    # at most NETWORK_DEADLINE, and none starts after it.
+    return _state_path().with_name("active-ping-dispatch.json")
+
+
+@contextmanager
+def _disabling(disables: bool = True):
+    """The state's lock, for a write that turns something off (``disables``):
+    taken after the dispatch lock, so a request already checked and on its way
+    finishes first, and every one checked after sees the disable."""
+    with ExitStack() as held:
+        if disables:
+            held.enter_context(_locked(_dispatch_path(), blocking=True))
+        held.enter_context(_locked(_state_path(), blocking=True))
+        yield
 
 
 def _shell_wait() -> bool:
@@ -433,7 +474,7 @@ def purge_after_disable(key: str, repo_root: str | Path | None = None) -> None:
 
     path = _state_path()
     try:
-        with _locked(path, blocking=True):
+        with _disabling():
             if repo_root is not None:
                 usage_events.purge_root_locked(usage_events.main_root(repo_root))
                 return
@@ -553,28 +594,33 @@ def _off_reason(app: bool) -> str:
 
 
 def update(*, notice_seen: bool = False, enabled: bool | None = None,
-           clear_environment_opt_out: bool = False, usage_stats: bool | None = None) -> None:
+           clear_environment_opt_out: bool = False, usage_stats: bool | None = None, app: bool = False) -> None:
     """``clear_environment_opt_out``: only for an explicit turn-on (``brindle
     privacy on``, the app's switch), which clears an opt-out kept from the
     environment (note_environment_opt_out).
     Turning the ping or ``usage_stats`` off deletes the usage spool (and the
     ping, its unsent funnel steps) under the state's lock, so a send that
     holds it finishes first and nothing collected before is sent after;
-    turning the ping off turns ``usage_stats`` off too. An opt-out is
+    turning the ping off turns ``usage_stats`` off too. A disable first
+    waits for a request in flight (_disabling), so none goes after it.
+    ``app``: the notice was recorded by the app (its first requests wait
+    APP_DELAY from now, a command's CLI_DELAY). An opt-out is
     written whoever asks; a turn-on from a brindle agent's call (with
     BRINDLE_AGENT_ID) raises PermissionError and changes nothing."""
     if os.environ.get("BRINDLE_AGENT_ID") and (enabled or usage_stats or clear_environment_opt_out):
         raise PermissionError("a brindle agent can't turn the activity ping or usage counts on")
-    with _locked(_state_path(), blocking=True):
+    with _disabling(enabled is False or usage_stats is False):
         acknowledged = _update_locked(notice_seen=notice_seen, enabled=enabled,
-                                      clear_environment_opt_out=clear_environment_opt_out, usage_stats=usage_stats)
+                                      clear_environment_opt_out=clear_environment_opt_out, usage_stats=usage_stats,
+                                      app=app)
     if acknowledged:
         # A send this process has waiting starts its while again from now.
         _wake_waiting_sends()
 
 
 def _update_locked(*, notice_seen: bool = False, enabled: bool | None = None,
-                   clear_environment_opt_out: bool = False, usage_stats: bool | None = None) -> bool:
+                   clear_environment_opt_out: bool = False, usage_stats: bool | None = None,
+                   app: bool = False) -> bool:
     """:func:`update`'s writes, with the state's lock held (forget's
     switch-off makes them in the same transaction as its forget request).
     True when the notice was recorded as seen now."""
@@ -591,7 +637,7 @@ def _update_locked(*, notice_seen: bool = False, enabled: bool | None = None,
     changed = dict(state)
     acknowledged = notice_seen and changed.get("notice_seen") != POLICY_VERSION
     if acknowledged:
-        _acknowledge(changed)
+        _acknowledge(changed, app)
     if clear_environment_opt_out:
         changed.pop(ENV_OPT_OUT, None)
     if enabled is False:
@@ -952,9 +998,57 @@ def _left(deadline: float) -> float:
     return left
 
 
-def _bounded_socket(deadline: float):
+class _Cutoff:
+    """Shuts a request's connection down at its deadline, whatever it is
+    doing then: a proxy's CONNECT, the TLS handshake, the request's write,
+    or an answer that dribbles in a byte at a time (each of which a socket
+    timeout alone bounds only per call). It holds its own descriptor of the
+    connection's socket (TLS takes over the one http.client made)."""
+
+    def __init__(self, deadline: float) -> None:
+        self._lock = threading.Lock()
+        self._fd: int | None = None
+        self._over = False
+        self.fired = False      # the deadline came: whatever was read since is cut short
+        self._timer = threading.Timer(max(0.0, deadline - time.monotonic()), self._cut)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def watch(self, sock: socket.socket) -> None:
+        with self._lock:
+            if self._over:
+                raise TimeoutError("past the request's deadline")
+            if self._fd is None:
+                self._fd = os.dup(sock.fileno())
+
+    def _cut(self) -> None:
+        with self._lock:
+            if self._over:
+                return
+            self._over = self.fired = True
+            fd, self._fd = self._fd, None
+        if fd is not None:
+            cut = socket.socket(fileno=fd)
+            try:
+                cut.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            finally:
+                cut.close()
+
+    def close(self) -> None:
+        self._timer.cancel()
+        with self._lock:
+            self._over = True
+            fd, self._fd = self._fd, None
+        if fd is not None:
+            os.close(fd)
+
+
+def _bounded_socket(deadline: float, cutoff: _Cutoff):
     """http.client's ``_create_connection`` for one request: the name lookup
-    and each address's connect get only what is left of ``deadline``."""
+    and each address's connect get only what is left of ``deadline``, and
+    the connection is cut at it (``cutoff``)."""
     def create(address, *_args, **_kwargs):
         host, port = address
         error: OSError = OSError(f"no address for {host}")
@@ -963,6 +1057,7 @@ def _bounded_socket(deadline: float):
             try:
                 sock.settimeout(_left(deadline))
                 sock.connect(addr)
+                cutoff.watch(sock)
                 return sock
             except OSError as failed:
                 sock.close()
@@ -972,8 +1067,10 @@ def _bounded_socket(deadline: float):
     return create
 
 
-# The monotonic time each open connection's request must be done by (_connect).
+# The monotonic time each open connection's request must be done by (_connect),
+# and what cuts it then.
 _deadlines: dict[int, float] = {}
+_cutoffs: dict[int, _Cutoff] = {}
 
 
 def _bound(client: http.client.HTTPConnection) -> None:
@@ -1015,8 +1112,10 @@ def _connect(route: str = "/active", base: str | None = None) -> tuple[http.clie
             # A plain request goes to the proxy whole, in absolute form.
             path = f"http://{url.hostname}:{port}{path}"
             _proxy_headers[id(client)] = auth_header
-    client._create_connection = _bounded_socket(deadline)
+    cutoff = _Cutoff(deadline)
+    client._create_connection = _bounded_socket(deadline, cutoff)
     _deadlines[id(client)] = deadline
+    _cutoffs[id(client)] = cutoff
     try:
         client.connect()
         _bound(client)
@@ -1040,13 +1139,17 @@ _proxy_headers: dict[int, dict[str, str]] = {}
 def _close(client: http.client.HTTPConnection) -> None:
     _deadlines.pop(id(client), None)
     _proxy_headers.pop(id(client), None)
-    client.close()
+    cutoff = _cutoffs.pop(id(client), None)
+    try:
+        client.close()
+    finally:
+        if cutoff is not None:
+            cutoff.close()
 
 
 def _request(client: http.client.HTTPConnection, path: str, body: dict) -> None:
-    """Write a request on an open connection: a few hundred bytes, which go
-    into the socket's buffer without waiting on the backend, within what is
-    left of the request's deadline."""
+    """Write a request on an open connection, within what is left of the
+    request's deadline (and cut at it: _Cutoff)."""
     _bound(client)
     client.request("POST", path, json.dumps(body),
                    {"Content-Type": "application/json", "User-Agent": "brindle",
@@ -1055,11 +1158,16 @@ def _request(client: http.client.HTTPConnection, path: str, body: dict) -> None:
 
 def _answer(client: http.client.HTTPConnection) -> int | None:
     """The status the backend answered, read within what is left of the
-    request's deadline (never with the state's lock held)."""
+    request's deadline, however slowly it comes (_Cutoff); never with the
+    state's lock held."""
     _bound(client)
     response = client.getresponse()
     status = getattr(response, "status", None)
     response.close()
+    cutoff = _cutoffs.get(id(client))
+    if cutoff is not None and cutoff.fired:
+        # Cut at the deadline: an answer read to its cut end isn't an answer.
+        return None
     return status if isinstance(status, int) else None
 
 
@@ -1070,24 +1178,26 @@ class _Held(Exception):
 def post(route: str, body: dict, *, allowed=None, base: str | None = None) -> int | None:
     """POST ``body`` to one of the telemetry routes, on ``base`` (the backend
     now if None); the response's status, or None when it couldn't be sent or
-    answered. Never called with the state's lock held: the name lookup, the
-    connect and the wait for the answer hold no lock. ``allowed``: checked
-    once connected, under the state's lock, right before the request is
-    written (which the lock covers, a few hundred bytes within the request's
-    deadline): False raises _Held, and nothing is written."""
+    answered, all within one deadline (NETWORK_DEADLINE). Never called with
+    the state's lock held, and it never holds it on the network: the name
+    lookup and the connect hold no lock; then, holding the dispatch lock
+    (_dispatch_path), ``allowed`` is checked under the state's lock (False
+    raises _Held, and nothing is written), and the request is written and
+    its answer read with the state's lock let go. A disable takes the
+    dispatch lock first: it waits for a request already checked, and every
+    one checked after it sees it."""
     try:
         client, target = _connect(route, base)
     except Exception:  # noqa: BLE001 - offline, no backend, no usable proxy: not sent
         return None
     try:
-        if allowed is None:
+        with _locked(_dispatch_path(), blocking=True):
+            if allowed is not None:
+                with _locked(_state_path(), blocking=True):
+                    if not allowed():
+                        raise _Held
             _request(client, target, body)
-        else:
-            with _locked(_state_path(), blocking=True):
-                if not allowed():
-                    raise _Held
-                _request(client, target, body)
-        return _answer(client)
+            return _answer(client)
     except _Held:
         raise
     except Exception:  # noqa: BLE001 - lost on the way: not known to have arrived
@@ -1111,13 +1221,13 @@ def send_if_due(*, app: bool = False, version: str | None = None) -> None:
 
     if app and version is None:
         version = _app_version
+    # Nothing goes right after the notice was recorded (NOT_BEFORE), a forget
+    # still waiting included; and a forget request just sent (here or by
+    # another process) is never followed at once by the new id's ping or
+    # steps: they wait it out (QUIET_UNTIL). Each claim checks again.
+    _wait_out_quiet()
     send_forgets(app=app)
-    try:
-        # A forget request just sent (here or by another process) is never
-        # followed at once by the new id's ping or steps: they wait it out.
-        _wait_out_quiet()
-    except Exception:  # noqa: BLE001 - unreadable: the claim checks it again
-        pass
+    _wait_out_quiet()
     try:
         note_environment_opt_out()
         path = _state_path()
@@ -1135,7 +1245,14 @@ def send_if_due(*, app: bool = False, version: str | None = None) -> None:
             # One send at a time per install: a trigger that finds one in flight
             # (another request's thread, another command's helper) leaves it be.
             with _locked(path.with_name("active-ping-send.json")):
-                _send_claimed(path, app=app, version=version)
+                # A ping held back at its last check (a forget request went
+                # or is going meanwhile: _send_claimed gave its day back)
+                # goes once that dispatch is done and its quiet while past.
+                for _ in range(DEFERRALS):
+                    if _send_claimed(path, app=app, version=version) != DEFERRED:
+                        break
+                    _wait_for_forget_dispatch()
+                    _wait_out_quiet()
     except Exception:
         pass
     try:
@@ -1146,7 +1263,15 @@ def send_if_due(*, app: bool = False, version: str | None = None) -> None:
         pass
 
 
-def _send_claimed(path: Path, *, app: bool, version: str | None = None) -> None:
+DEFERRED = "deferred"
+DEFERRALS = 3   # how many times one trigger's ping may be held back and claimed again
+
+
+def _send_claimed(path: Path, *, app: bool, version: str | None = None) -> str | None:
+    """Claim the day's ping and send it. DEFERRED when a forget request went
+    a moment ago or is going (_quiet_locked), at the claim or at the last
+    check before the write: the day is given back, for the caller to claim
+    again once that is past. "sent" when the request was written."""
     # What is guaranteed: the send itself makes no call with the account's
     # tokens and never reads the credentials; the staff answer is the one a
     # command or the app's session kept (learn_staff, and debuglog.remember_staff
@@ -1155,29 +1280,32 @@ def _send_claimed(path: Path, *, app: bool, version: str | None = None) -> None:
     # command made; another process's account call can still land near it by chance.
     from brindle.pro import auth
 
-    # The decision, and later the request's writing, are each made under the
-    # lock every sign-in change holds while it replaces the credentials and
-    # the marker (login, org switch, logout): the kept answer is weighed
-    # against a sign-in wholly in place, and is written only while it is
-    # still that sign-in's. The network waits (connecting, the response)
-    # hold no lock, so a slow backend never holds up a sign-in change or a
-    # token refresh. Taken before the state's lock, as a sign-in change does.
+    # The decision, and later the last check before the write, are each made
+    # under the lock every sign-in change holds while it replaces the
+    # credentials and the marker (login, org switch, logout): the kept answer
+    # is weighed against a sign-in wholly in place. No network wait holds it
+    # or the state's lock, so a slow backend never holds up a sign-in change,
+    # a token refresh or a count. Taken before the state's lock, as a sign-in
+    # change does.
+    surface = "app" if app else "cli"
     with auth.refresh_lock(), _locked(path):
         # Read again now that this trigger holds the send: the first read may be
         # from before another trigger sent, or before the person opted out.
         if not _may_send_locked(app):
-            return
+            return None
         state = config._read_json(path)
         today = _today()
-        surface = "app" if app else "cli"
-        if not _due(state, today, surface) or _quiet(state):
-            return
+        if not _due(state, today, surface):
+            return None
+        if _quiet_locked(state):
+            return DEFERRED
         _prepare(state, today)
         install = _ensure_install(state, today)
         # The install's first day is the day of its first claimed send.
         state.setdefault("first_day", today)
         # Reserve the date before sending. A transport failure can occur
         # after receipt, so another trigger must leave this day claimed.
+        prior = state.get(LAST_SENT[surface])
         state[LAST_SENT[surface]] = today
         state.pop(UNKNOWN_AT, None)
         # The backend this id goes to, kept for a forget, in the same write.
@@ -1185,25 +1313,47 @@ def _send_claimed(path: Path, *, app: bool, version: str | None = None) -> None:
         _note_sent_to(state, install, base)
         config._replace_json(path, state)
     if not _may_send(app):
-        return
+        return None
     client, target = _connect(base=base)
     try:
-        with auth.refresh_lock(), _locked(path, blocking=True):
-            # Weighed again now, while no sign-in change and no forget can
-            # land: an opt-out made while it connected sends nothing, nor
-            # does an id replaced meanwhile (a forget asked for it: it must
-            # not come back). The staff answer and signed_in are the ones
-            # kept for the sign-in in place now; with none, the ping goes
-            # without them (an unknown answer is never staff, and never
-            # holds a send).
-            if not _may_send_locked(app):
-                return
-            state = config._read_json(path)
-            if state.get("install") != install:
-                return
-            body = _ping_body(state, install, surface, version, _kept_staff(state) is True, today)
-            _request(client, target, body)
-        status = _answer(client)
+        # From the last check to the answer, the dispatch lock: a disable
+        # made meanwhile waits for this request (at most its deadline), and
+        # one made before the check sends nothing.
+        with _locked(_dispatch_path(), blocking=True):
+            with auth.refresh_lock():
+                with _locked(path, blocking=True):
+                    # Weighed again now, while no sign-in change and no forget
+                    # can land: an opt-out made while it connected sends
+                    # nothing, nor does an id replaced meanwhile (a forget
+                    # asked for it: it must not come back), nor a ping a forget
+                    # dispatch would go right beside (one going now, or one that
+                    # went a moment ago: the day is given back, and the caller
+                    # claims it again later). The staff answer and signed_in
+                    # are the ones kept for the sign-in in place now; with none,
+                    # the ping goes without them (an unknown answer is never
+                    # staff, and never holds a send).
+                    if not _may_send_locked(app):
+                        return None
+                    state = config._read_json(path)
+                    if state.get("install") != install:
+                        return None
+                    if _quiet_locked(state):
+                        if state.get(LAST_SENT[surface]) == today:
+                            if isinstance(prior, str):
+                                state[LAST_SENT[surface]] = prior
+                            else:
+                                state.pop(LAST_SENT[surface], None)
+                            config._replace_json(path, state)
+                        return DEFERRED
+                    body = _ping_body(state, install, surface, version, _kept_staff(state) is True, today)
+                    # A forget request (not forced) waits a while after this ping.
+                    state[FORGET_AFTER] = max(_now() + _delay(app), _mark(state, FORGET_AFTER) or 0.0)
+                    config._replace_json(path, state)
+                # Written before a sign-in change can land (the staff answer is
+                # still that sign-in's), within its deadline, with the state's
+                # lock let go: a count or a sign-in read doesn't wait on it.
+                _request(client, target, body)
+            status = _answer(client)
     finally:
         _close(client)
     if isinstance(status, int) and 200 <= status < 300:
@@ -1212,34 +1362,85 @@ def _send_claimed(path: Path, *, app: bool, version: str | None = None) -> None:
             state = config._read_json(path)
             if state.get("install") == install and state.get(PING_OK) != install:
                 config._replace_json(path, {**state, PING_OK: install})
+    return "sent"
+
+
+def _mark(state: dict, key: str) -> float | None:
+    value = state.get(key)
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _quiet_end(state: dict) -> float | None:
+    """When requests may go again: the later of the notice's while
+    (NOT_BEFORE) and a forget's (QUIET_UNTIL); None when neither is set."""
+    marks = [m for m in (_mark(state, QUIET_UNTIL), _mark(state, NOT_BEFORE)) if m is not None]
+    return max(marks) if marks else None
 
 
 def _quiet(state: dict) -> bool:
-    """Whether a forget request went a moment ago (QUIET_UNTIL not yet past)."""
-    until = state.get(QUIET_UNTIL)
-    return isinstance(until, (int, float)) and not isinstance(until, bool) and _now() < until
+    """Whether requests must wait: the notice was recorded, or a forget
+    request went, a moment ago (_quiet_end not yet past)."""
+    end = _quiet_end(state)
+    return end is not None and _now() < end
+
+
+def _forget_dispatch_path() -> Path:
+    # Its lock (active-ping-forget.lock) is held by a forget dispatch, from its
+    # claim through its requests to the write of what's left (send_forgets).
+    return _state_path().with_name("active-ping-forget.json")
+
+
+def _forget_in_flight() -> bool:
+    """Whether a forget dispatch holds its lock now (this process's or
+    another's): its quiet mark can't have run out while it lasts."""
+    path = _forget_dispatch_path().with_suffix(".lock")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return True
+    else:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
+
+
+def _quiet_locked(state: dict) -> bool:
+    """_quiet, or a forget dispatch in flight: what holds back the new id's
+    ping, funnel steps and usage batch, at their claim and their last check."""
+    return _quiet(state) or _forget_in_flight()
+
+
+def _wait_for_forget_dispatch() -> None:
+    """Wait, holding nothing else, for a forget dispatch in flight to end."""
+    with _locked(_forget_dispatch_path(), blocking=True):
+        pass
 
 
 def _wait_out_quiet() -> None:
-    """Wait, holding nothing, until no forget request went a moment ago."""
+    """Wait, holding nothing, until requests may go (_quiet_end past),
+    however that end moves meanwhile."""
+    def ended() -> bool:
+        try:
+            end = _quiet_end(config._read_json(_state_path()))
+        except (OSError, ValueError):     # unreadable: each claim checks it again
+            return True
+        return end is None or _now() >= end
+
     while True:
-        until = config._read_json(_state_path()).get(QUIET_UNTIL)
-        if not isinstance(until, (int, float)) or isinstance(until, bool) or _now() >= until:
+        try:
+            end = _quiet_end(config._read_json(_state_path()))
+        except (OSError, ValueError):
             return
-        _wait(until - _now())
+        if end is None or _now() >= end:
+            return
+        _wait_for(ended, end)
 
 
-def _notice_mark() -> tuple:
-    """The notice as recorded now: its policy and when it was recorded."""
-    try:
-        state = config._read_json(_state_path())
-    except (OSError, ValueError):
-        return (None, None)
-    return state.get("notice_seen"), state.get(NOTICE_AT)
-
-
-# Pulsed when this process records the notice: a waiting send wakes and
-# starts its while again from then (send_later).
+# Notified when this process records the notice (update): a waiting send
+# checks again whether it may go (_wait_for).
 _rearm = threading.Condition()
 
 
@@ -1250,25 +1451,11 @@ def _wake_waiting_sends() -> None:
 
 def send_later(*, app: bool = False, version: str | None = None) -> None:
     """Wait a random while (APP_DELAY, CLI_DELAY), holding nothing, then send
-    if due. The notice recorded while it waits (by this process, which wakes
-    it, or another, seen when it wakes) starts a new random while from the
-    moment it was recorded: a first send never goes right after the notice,
-    whenever its trigger came."""
-    mark = _notice_mark()
-    until = _now() + _delay(app)
-    while True:
-        left = until - _now()
-        if left > 0:
-            _wait(left)
-        now_mark = _notice_mark()
-        if now_mark != mark:
-            mark = now_mark
-            at = now_mark[1]
-            seen_at = at if isinstance(at, (int, float)) and not isinstance(at, bool) else _now()
-            until = min(seen_at, _now()) + _delay(app)
-            continue
-        if _now() >= until:
-            break
+    if due. The notice recorded while it waits (by this process or another)
+    holds every request until a random while after it (NOT_BEFORE, which
+    send_if_due waits out, and every claim and write checks): a first send
+    never goes right after the notice, whenever its trigger came."""
+    _wait_for(lambda: False, _now() + _delay(app))
     send_if_due(app=app, version=version)
 
 
@@ -1306,14 +1493,16 @@ def _unsent_steps(state: dict) -> dict:
     return {s: funnel[s] for s in FUNNEL_STEPS if isinstance(funnel.get(s), dict) and funnel[s].get("sent") is False}
 
 
-def _acknowledge(state: dict) -> None:
-    """Record the current notice as seen in ``state``: each unsent funnel
-    step becomes eligible a random while (APP_DELAY) from now, its own,
-    never earlier, whenever it was recorded. A send already waiting starts
-    its while again from now (NOTICE_AT, send_later)."""
+def _acknowledge(state: dict, app: bool = False) -> None:
+    """Record the current notice as seen in ``state``: no request goes for a
+    random while from now (NOT_BEFORE: APP_DELAY when the app recorded it,
+    CLI_DELAY when a command did), whatever was waiting or triggers it, and
+    each unsent funnel step becomes eligible a random while (APP_DELAY) from
+    now, its own, never earlier, whenever it was recorded."""
     now = _now()
     state["notice_seen"] = POLICY_VERSION
     state[NOTICE_AT] = now
+    state[NOT_BEFORE] = max(now + _delay(app), _mark(state, NOT_BEFORE) or 0.0)
     unsent = _unsent_steps(state)
     if unsent:
         state[FUNNEL] = {**state[FUNNEL], **{s: {**mark, FUNNEL_AFTER: now + _delay(True)}
@@ -1357,7 +1546,7 @@ def send_funnel(*, blocking: bool = False) -> int:
             if not _may_send_locked(True):
                 return 0
             state = config._read_json(path)
-            if state.get("notice_seen") != POLICY_VERSION or _quiet(state):
+            if state.get("notice_seen") != POLICY_VERSION or _quiet_locked(state):
                 return 0
             today = _today()
             _prepare(state, today)
@@ -1386,7 +1575,7 @@ def send_funnel(*, blocking: bool = False) -> int:
     def allowed() -> bool:
         now = config._read_json(path)
         return (_may_send_locked(True) and now.get("install") == install
-                and now.get("notice_seen") == POLICY_VERSION and not _quiet(now))
+                and now.get("notice_seen") == POLICY_VERSION and not _quiet_locked(now))
 
     sent = 0
     for step in steps:
@@ -1476,7 +1665,7 @@ def forget(*, turn_off: bool = False, app: bool = False) -> str:
     was never sent, and no older one waits)."""
     path = _state_path()
     today = _today()
-    with _locked(path, blocking=True):
+    with _disabling(turn_off):
         # The switch-off (its purge, and the air gap it keeps for the forget)
         # and the forget request it queues: one transaction.
         if turn_off:
@@ -1525,14 +1714,21 @@ def send_forgets(*, force: bool = False, app: bool = False) -> bool:
             return not state.get(FORGET_PENDING)
         if in_ci() and (app or not force):
             return False
-        with _locked(path.with_name("active-ping-forget.json"), blocking=force):
-            with _locked(path, blocking=True):
+        with _locked(_forget_dispatch_path(), blocking=force):
+            # Claimed under the dispatch lock: a ping between its last check
+            # and its answer finishes first, and is seen (FORGET_AFTER).
+            with _locked(_dispatch_path(), blocking=True), _locked(path, blocking=True):
                 state = config._read_json(path)
                 pending = _pending_forgets(state)
                 today = _today()
                 if not pending:
                     return True
                 if (not force and state.get(FORGET_TRIED) == today) or _airgapped_locked(app):
+                    return False
+                # A background one waits out the notice's while, and a while
+                # after the new id's ping (a privacy command's goes at once).
+                if not force and any(m is not None and _now() < m
+                                     for m in (_mark(state, NOT_BEFORE), _mark(state, FORGET_AFTER))):
                     return False
                 state[FORGET_TRIED] = today
                 # The new id's sends wait a random while after these requests
@@ -1554,9 +1750,7 @@ def send_forgets(*, force: bool = False, app: bool = False) -> bool:
                     done.append(entry)
             with _locked(path, blocking=True):
                 state = config._read_json(path)
-                prior = state.get(QUIET_UNTIL)
-                prior = prior if isinstance(prior, (int, float)) and not isinstance(prior, bool) else 0
-                state[QUIET_UNTIL] = max(_now() + quiet, prior)
+                state[QUIET_UNTIL] = max(_now() + quiet, _mark(state, QUIET_UNTIL) or 0.0)
                 left = [entry for entry in _pending_forgets(state) if entry not in done]
                 if left:
                     state[FORGET_PENDING] = left
@@ -1683,11 +1877,8 @@ def _send_funnel_steps() -> None:
                     _funnel_scheduled = None
                 return
         if due > _now():
-            _wait(due - _now())
-        try:
-            _wait_out_quiet()   # a forget request just sent: the new id's steps wait it out
-        except Exception:  # noqa: BLE001 - unreadable: send_funnel checks it again
-            pass
+            _wait_for(lambda: False, due)
+        _wait_out_quiet()   # a forget request just sent: the new id's steps wait it out
         if not send_funnel(blocking=True):
             floor = _now()
 

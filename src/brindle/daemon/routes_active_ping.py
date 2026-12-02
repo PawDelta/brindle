@@ -43,7 +43,7 @@ def _apply(data: dict) -> None:
     # opt-out, as `brindle privacy on` does; a variable still set where the
     # daemon reads it is seen, and kept, again.
     active_ping.update(notice_seen=data.get("notice_seen") is True, enabled=enabled,
-                       clear_environment_opt_out=enabled is True, usage_stats=data.get("usage_stats"))
+                       clear_environment_opt_out=enabled is True, usage_stats=data.get("usage_stats"), app=True)
     if data.get("notice_seen") is True:
         # A step that waited for the notice (the app's first open) goes a
         # random while from now (its own), never right beside it.
@@ -57,37 +57,26 @@ def _turns_on(data: dict) -> bool:
             or data.get("active_ping") is True or data.get("usage_stats") is True)
 
 
-def _tcp_ends(scope) -> tuple[tuple[str, int], tuple[str, int]] | None:
-    """The client's and the daemon's (address, port) of a TCP connection, or
-    None when the request came on no socket (an in-process call)."""
-    import ipaddress
-
-    client, server = scope.get("client"), scope.get("server")
-    try:
-        ipaddress.ip_address(client[0])
-        ipaddress.ip_address(server[0])
-        return (client[0], int(client[1])), (server[0], int(server[1]))
-    except (TypeError, ValueError, IndexError):
-        return None
-
-
 async def _agent_refusal(request: Request) -> str | None:
     """Why the caller may not record the notice or turn anything on: it is,
-    or runs under, a brindle agent, or can't be checked. On the Unix socket
-    the guard has refused agents already (brindle.daemon.auth); over TCP,
-    where the token is all an agent would need, the connection's process is
-    looked up and checked the same way. A platform that names no TCP peer
-    keeps token-only, as the guard does."""
+    or runs under, a brindle agent, or it can't be identified, on whatever
+    transport it came (fails closed). On the Unix socket the guard has
+    identified it and refused agents already (brindle.daemon.auth). Over
+    TCP, where the token is all an agent would need, the process at the far
+    end of the connection's own socket (peer.PEER_TCP, never the scope's
+    "client", which a forwarding header can rewrite) is looked up and
+    checked the same way. Anything else (no socket named, a platform that
+    can't name a TCP peer, a lookup that finds nobody) is refused."""
     from brindle.daemon import peer
 
     if peer.PEER_PID in request.scope:
         return None
-    ends = _tcp_ends(request.scope)
+    ends = request.scope.get(peer.PEER_TCP)
     if ends is None or not peer.names_tcp_peers():
-        return None
+        return "the caller can't be identified"
     pid = await run_in_threadpool(peer.tcp_peer_pid, *ends)
     if pid is None:
-        return "the caller can't be checked"
+        return "the caller can't be identified"
     return await run_in_threadpool(peer.agent_caller, pid)
 
 
