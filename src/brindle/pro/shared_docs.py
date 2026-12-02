@@ -101,7 +101,8 @@ CLAIM_FOR = 60.0             # seconds a create or push in flight holds the plan
 _creating: set[str] = set()
 _creating_lock = threading.Lock()
 FIRST_REVISION = 1           # what the Library numbers a new document's head
-REVIEW = ("rev", "reviewers", "sign_offs", "pending_reviewers", "ready", "policy_reviewers", "pending_policies")
+REVIEW = ("rev", "reviewers", "sign_offs", "pending_reviewers", "ready", "policy_reviewers", "pending_policies",
+          "features")      # features: whether the Library offers live_restore (plan_docs.live_restore)
 STATUSES = ("open", "resolved", "accepted", "rejected")
 REVIEWER_GRANT = {"can_suggest": True, "can_comment": True}   # a reviewer must be able to answer
 SENDING = "sending"          # plan_share_threads.status of a write sent, its answer not yet back (remote_id: -local)
@@ -166,7 +167,8 @@ def restore_link(db: DB, p: dict) -> dict | None:
         return None
     if not share["doc_id"]:
         raise ServiceError("stale", "The plan is still being shared. Read it again before restoring.", 409)
-    plan_docs.require_revision_write((share["review"] or {}).get("draft"))
+    review = share["review"] or {}
+    plan_docs.require_revision_write(review.get("draft"), restoring_live=plan_docs.live_restore(review))
     return share
 
 
@@ -403,6 +405,14 @@ def _record_signatures(c, plan_id: str, share_, view: dict) -> None:
             plan_docs.record_event(c, plan_id, f"signature:{s['rev']}:{s['sub']}:{s['at']}",
                                    "sign_off", actor, s["at"], version=s["rev"],
                                    rev=share_["local_rev"] if s["rev"] == share_["remote_rev"] else None)
+    # The Library's durable request-changes events (never removed, so a resolved request stays), not the
+    # review gate, which forgets a request once its thread is resolved or the revision approved over.
+    for e in view.get("change_requests") or []:
+        if (isinstance(e, dict) and isinstance(e.get("by"), str) and type(e.get("rev")) is int
+                and type(e.get("thread")) is int and type(e.get("at")) in (int, float)):
+            actor = plan_docs.PERSON if e["by"] == share_["owner"] else plan_docs.TEAMMATE + e["by"]
+            plan_docs.record_event(c, plan_id, f"changes:{e['thread']}", "changes", actor, e["at"],
+                                   rev=share_["local_rev"] if e["rev"] == share_["remote_rev"] else None)
 
 
 def remember_live_review(db: DB, doc_id: str, view: dict) -> None:
@@ -1091,6 +1101,16 @@ def _landed(db: DB, plan_id: str, since: int, newest: int, view: dict) -> int | 
                  if _same(plan_docs.revision(db, plan_id, n), theirs, with_section)), None)
 
 
+def library_rev(db: DB, share: dict, local_rev: int) -> int | None:
+    """The Library revision that holds local revision ``local_rev``, from the links publish, import and
+    restore recorded (db.plan_share_revs; the share's current pair covers a link made before that table)."""
+    if local_rev == share["local_rev"] and share["remote_rev"]:
+        return share["remote_rev"]
+    row = db.conn.execute("SELECT remote_rev FROM plan_share_revs WHERE plan_id=? AND doc_id=? AND local_rev=?",
+                          (share["plan_id"], share["doc_id"], local_rev)).fetchone()
+    return row["remote_rev"] if row else None
+
+
 def _set_head(c, plan_id: str, remote_rev: int, local_rev: int) -> None:
     c.execute("UPDATE plan_shares SET remote_rev=?, local_rev=? WHERE plan_id=?", (remote_rev, local_rev, plan_id))
 
@@ -1194,14 +1214,17 @@ def _write_revision(write, content: dict, client) -> tuple[int, dict, dict]:
     return status, resp, sent
 
 
-def restore_revision(db: DB, p: dict, share: dict, old: dict, *, client=None, store=None) -> dict:
-    """Publish the restored content on the confirmed Library head before changing the local plan."""
+def restore_revision(db: DB, p: dict, share: dict, old: dict, *, from_rev: int | None = None,
+                     client=None, store=None) -> dict:
+    """Publish the restored content on the confirmed Library head before changing the local plan.
+    Into an open live draft it goes through ``POST /restore`` when the Library offers it."""
     client, store = ad._session(client, store)
     _own(share, _require_team(store))
     doc_id = share["doc_id"]
     view = review_policies.ask(db, p, "GET", _path(doc_id), document=True, design=True,
                                client=client, store=store)
-    plan_docs.require_revision_write(view.get("draft"))
+    live = isinstance(view.get("draft"), dict) and from_rev is not None and plan_docs.live_restore(view)
+    plan_docs.require_revision_write(view.get("draft"), restoring_live=live)
     if view["rev"] != share["remote_rev"] or share["local_rev"] != p["rev"]:
         raise ServiceError("stale", "The plan and Library must be in sync before restoring. Read the plan again.", 409)
     with db.snapshot() as c:
@@ -1210,7 +1233,16 @@ def restore_revision(db: DB, p: dict, share: dict, old: dict, *, client=None, st
         plan_docs._on_screen(current, p["rev"])
         _require_share_head(c, p["id"], share)
     head = _Head(db, p, doc_id, view, client, store)
-    status, result, sent = _write_revision(head.write, old, client)
+    if live:
+        # from_rev names a Library revision; ``from_rev`` here is this plan's own numbering.
+        theirs = library_rev(db, share, from_rev)
+        if theirs is None:
+            raise ServiceError("not_in_library", f"r{from_rev} was never sent to the Library, so it can't be restored "
+                               "into its live draft. Choose a revision the Library holds.", 409)
+        status, result = head.write("/restore", {"from_rev": theirs})
+        sent = {"from_rev": theirs}
+    else:
+        status, result, sent = _write_revision(head.write, old, client)
     if status == 409 and result.get("error") in ("frozen", "live_draft"):
         plan_docs.require_revision_write({"frozen": result["error"] == "frozen"})
     if status != 200:

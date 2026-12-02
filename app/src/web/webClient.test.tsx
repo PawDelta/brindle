@@ -39,6 +39,14 @@ function server(at: { design: Record<string, unknown>; draft?: Record<string, un
       at.design = { ...at.design, rev: rev + 1, lede, sections, decisions, split, ask };
       return new Response(JSON.stringify(at.design));
     }
+    if (method === "POST" && path === `/analysis-docs/${DOC}/design/restore`) {
+      // Into the open draft: the earlier revision's content becomes the next revision; the draft stays.
+      const { rev, from_rev } = JSON.parse(String(init.body));
+      if (rev !== at.design.rev) return new Response(JSON.stringify({ error: "stale", rev: at.design.rev }), { status: 409 });
+      const { lede, sections, decisions, split, ask } = at.revisions![from_rev];
+      at.design = { ...at.design, rev: rev + 1, lede, sections, decisions, split, ask };
+      return new Response(JSON.stringify(at.design));
+    }
     const revision = /\/design\/revisions\/(\d+)$/.exec(path);
     const answer = revision ? at.revisions?.[Number(revision[1])] : path.endsWith("/design/draft") ? at.draft ?? null : method !== "GET" || path === `/analysis-docs/${DOC}/design` ? at.design
       : path.endsWith("/people") ? { people: [{ id: "u_kai", display_name: "Kai", email: "kai@x.io", teams: [{ id: "platform", name: "Platform" }] }] }
@@ -87,6 +95,20 @@ it("shows a frozen revision and a reviewer's post-approval request in the websit
   ]);
 });
 
+it("lists a change request in the website history from the Library's durable events after it was resolved and approved over", async () => {
+  const resolved = view("u_sam", {
+    reviewers: [{ sub: "u_kai", required: true }],
+    sign_offs: [{ sub: "u_kai", rev: 2, at: 30 }],
+    threads: [{ id: 7, kind: "comment", status: "resolved", author: "u_kai", text: "Not yet", at: 20, rev: 1, anchor: { kind: "section", section: "lede" } }],
+    change_requests: [{ rev: 1, by: "u_kai", at: 20, thread: 7 }],
+  });
+  const site = server({ design: resolved });
+  const client = webReaderClient({ api: API, csrf: "tok_1", me: ME, fetch: site.fetch }, DOC);
+  const { events } = await client.sharedDesignHistory(DOC);
+  expect(sharedDesign(DOC, resolved, ME).gate!.state).toBe("ready");
+  expect(events.filter((e) => e.kind === "changes")).toMatchObject([{ id: "changes:7", actor: "u_kai", at: 20, rev: 1 }]);
+});
+
 it("returns comparison offsets that select the changed word after a non-BMP character", async () => {
   const old = view("u_sam", { sections: [{ id: "context", title: "Context", markdown: "🦊 Use direct delivery." }] });
   const current = view("u_sam", { sections: [{ id: "context", title: "Context", markdown: "🦊 Use queued delivery." }] });
@@ -121,6 +143,44 @@ it("restores immutable Library content as a new revision and rejects a viewer, a
   const restored = await client.restoreSharedDesign(DOC, 2, 1);
   expect(restored.rev).toBe(3);
   expect(at.design).toMatchObject({ lede: old.lede, sections: old.sections, split });
+});
+
+it("restores into an open live draft through POST /restore only when the Library offers live_restore", async () => {
+  const old = view("u_sam", { lede: "The earlier proposal." });
+  const draft = { base_rev: 2, frozen: null };
+  const at = { design: view("u_sam", { draft }), revisions: { 1: old } };
+  const site = server(at);
+  const client = webReaderClient({ api: API, csrf: "tok_1", me: ME, fetch: site.fetch }, DOC);
+  const restores = () => site.sent.filter(({ method, url }) => method === "POST" && url.endsWith("/design/restore"));
+
+  // An older Library has a draft and no live_restore: refused, nothing sent.
+  await expect(client.restoreSharedDesign(DOC, 2, 1)).rejects.toMatchObject({ code: "live_draft" });
+  expect(site.sent.some(({ method }) => method === "POST")).toBe(false);
+  // A frozen version stays refused even when it is offered.
+  at.design = view("u_sam", { draft: { base_rev: 2, frozen: 2 }, features: ["live_restore"] });
+  await expect(client.restoreSharedDesign(DOC, 2, 1)).rejects.toMatchObject({ code: "frozen" });
+
+  at.design = view("u_sam", { draft, features: ["live_restore"] });
+  const restored = await client.restoreSharedDesign(DOC, 2, 1);
+  expect(restored.rev).toBe(3);
+  expect(JSON.parse(String(restores()[0].init.body))).toEqual({ rev: 2, from_rev: 1 });
+  expect(site.sent.some(({ method, url }) => method === "POST" && url.endsWith("/design/revisions"))).toBe(false);
+  expect(at.design).toMatchObject({ lede: old.lede, draft });
+});
+
+it("reads a 409 stale from POST /restore as a stale error, and a second restore on the reread head goes through", async () => {
+  const at = { design: view("u_sam", { draft: { base_rev: 2, frozen: null }, features: ["live_restore"] }), revisions: { 1: view("u_sam") } };
+  const site = server(at);
+  // Another window moves the head after this one read it: the restore call itself answers stale.
+  let first = true;
+  const moving = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (first && String(input).endsWith("/design/restore")) { first = false; at.design = { ...at.design, rev: 3 }; }
+    return site.fetch(input, init);
+  }) as typeof globalThis.fetch;
+  const client = webReaderClient({ api: API, csrf: "tok_1", me: ME, fetch: moving }, DOC);
+  await expect(client.restoreSharedDesign(DOC, 2, 1)).rejects.toMatchObject({ code: "stale", status: 409 });
+  // Read again (rev 3), the person tries once more.
+  expect((await client.restoreSharedDesign(DOC, 3, 1)).rev).toBe(4);
 });
 
 it("offers the author's app-only action as a brindle://doc link, in the bar and in the Viewing menu", async () => {

@@ -5,13 +5,15 @@ import pytest
 from starlette.testclient import TestClient
 
 from brindle import agents, plan_docs, plans, procs, visual_offers
+from brindle import db as db_schema
 from brindle.daemon.app import build_app
 from brindle.db import DB
+from brindle.pro import analysis_docs as ad
 from brindle.pro import shared_docs, shared_reader
 from brindle.service.errors import ServiceError
 from pro_fixtures import backend, fixed_identity, pro_env, signing_key  # noqa: F401 - fixtures
 from test_plans import AUTH, DECISIONS, TOKEN, session  # noqa: F401 - fixture
-from test_shared_plan_docs import DESIGN, DOC, TEAM, parts  # noqa: F401 - fixture
+from test_shared_plan_docs import DESIGN, DOC, TEAM, parts, sent  # noqa: F401 - fixture
 
 
 def test_restore_appends_a_copy_and_keeps_the_history_and_comments(db, session):
@@ -128,6 +130,124 @@ def test_restore_racing_a_library_draft_keeps_both_histories_and_can_be_reconfir
     assert (restored["rev"], library.rev, library.content) == (4, 4, original)
     assert [plan_docs.revision(db, pid, n) for n in (1, 2, 3)] == [*retained, frozen]
     assert plans.to_dto(db, plans.get(db, pid))["sections"] == restored["sections"]
+
+
+def test_restore_into_an_open_live_draft_goes_through_post_restore_when_offered(db, parts, backend):
+    pid, library, net = parts
+    shared_docs.share(db, pid, TEAM, **net)
+    first = copy.deepcopy(library.content)
+    plan_docs.edit(db, pid, 1, "summary", 0, "Workers", "Hosts")
+    shared_docs.sync(db, pid, **net)
+    library.open_draft()
+    features = ["live_restore"]
+    posted, moved = [], []
+    backend.routes[f"GET {DESIGN}"] = lambda _body, _headers: (200, {**library.view(), "features": features})
+
+    def restore(form, _headers):
+        posted.append(form)
+        if moved:
+            return 409, {"error": "stale", "rev": library.rev}
+        library.rev, library.content = library.rev + 1, copy.deepcopy(first)
+        return 200, {**library.view(), "features": features}
+
+    backend.routes[f"POST {DESIGN}/restore"] = restore
+    shared_docs.sync(db, pid, **net)
+    assert plans.to_dto(db, plans.get(db, pid))["gate"]["live_restore"]
+
+    moved.append(True)        # the Library moved on: reread, nothing changes here, and the user can try again
+    with pytest.raises(ad.Refused) as stale:
+        plan_docs.restore(db, pid, 2, 1, **net)
+    assert (stale.value.status, stale.value.code) == (409, "stale")
+    assert plan_docs.revision(db, pid)["rev"] == 2
+
+    moved.clear()
+    restored = plan_docs.restore(db, pid, 2, 1, **net)
+    assert (restored["rev"], library.rev, library.content) == (3, 3, first)
+    assert posted[-1] == {"rev": 2, "from_rev": 1}
+    assert library.draft is not None            # the draft stays open: no revision was posted over it
+    assert not sent(backend, f"POST {DESIGN}/revisions")[1:]
+
+    features.clear()                             # a server without live_restore keeps the refusal
+    with pytest.raises(ServiceError) as refused:
+        plan_docs.restore(db, pid, 3, 1, **net)
+    assert (refused.value.http_status, refused.value.code) == (409, "live_draft")
+
+
+def test_live_restore_names_the_librarys_revision_not_the_local_number(db, parts, backend):
+    pid, library, net = parts
+    plan_docs.edit(db, pid, 1, "summary", 0, "Workers", "Hosts")      # local r2 is shared first: the Library's r1
+    shared_docs.share(db, pid, TEAM, **net)
+    shared = copy.deepcopy(library.content)
+    assert (library.rev, shared_docs.link(db, pid)["local_rev"]) == (1, 2)
+    plan_docs.edit(db, pid, 2, "summary", 0, "Hosts", "Servers")        # local r3: the Library's r2
+    shared_docs.sync(db, pid, **net)
+    # A share from before the link table: no rows. The next advance records the pair it leaves behind.
+    db.conn.execute("DELETE FROM plan_share_revs")
+    plan_docs.edit(db, pid, 3, "summary", 0, "Servers", "Machines")     # local r4: the Library's r3
+    shared_docs.sync(db, pid, **net)
+    held = shared_docs.link(db, pid)
+    assert [shared_docs.library_rev(db, held, n) for n in (1, 2, 3, 4)] == [None, None, 2, 3]
+
+    library.open_draft()
+    posted = []
+    backend.routes[f"GET {DESIGN}"] = lambda _body, _headers: (
+        200, {**library.view(), "features": ["live_restore"]})
+
+    def restore(form, _headers):
+        posted.append(form)
+        library.rev, library.content = library.rev + 1, copy.deepcopy(shared)
+        return 200, {**library.view(), "features": ["live_restore"]}
+
+    backend.routes[f"POST {DESIGN}/restore"] = restore
+    shared_docs.sync(db, pid, **net)
+    assert (library.rev, plans.get(db, pid)["rev"]) == (3, 4)
+
+    with pytest.raises(ServiceError) as unsent:          # local r1 never reached the Library: nothing is written
+        plan_docs.restore(db, pid, 4, 1, **net)
+    assert (unsent.value.http_status, unsent.value.code) == (409, "not_in_library")
+    assert posted == [] and plans.get(db, pid)["rev"] == 4
+
+    plan_docs.restore(db, pid, 4, 3, **net)              # the previous head, local r3, is the Library's r2
+    assert posted == [{"rev": 3, "from_rev": 2}]
+
+    # Sharing it again makes a new Library document that reuses the numbers: the old links don't match it.
+    old = shared_docs.link(db, pid)
+    assert (shared_docs.library_rev(db, {**old, "local_rev": 0}, 3), old["doc_id"]) == (2, DOC)
+    db.conn.execute("DELETE FROM plan_shares WHERE plan_id=?", (pid,))
+    library.draft = None
+    again = "doc_2"
+    for key, route in list(backend.routes.items()):     # the new document answers as the first did
+        backend.routes[key.replace(DOC, again)] = route
+    backend.routes["POST /analysis-docs"] = lambda form, headers: (
+        library.create(form, headers)[0], {"id": again, "version": 1})
+    shared_docs.share(db, pid, TEAM, **net)
+    assert (library.rev, shared_docs.link(db, pid)["doc_id"], shared_docs.link(db, pid)["local_rev"]) == (1, again, 5)
+    library.open_draft()
+    shared_docs.sync(db, pid, **net)
+    with pytest.raises(ServiceError) as reshared:        # local r3 was the old document's r2, not this one's r2
+        plan_docs.restore(db, pid, 5, 3, **net)
+    assert (reshared.value.http_status, reshared.value.code) == (409, "not_in_library")
+    assert len(posted) == 1
+
+    # On upgrade the current pair of every share is filled in.
+    db.conn.execute("DELETE FROM plan_share_revs")
+    db.conn.executescript(db_schema.SCHEMA)
+    assert [tuple(r) for r in db.conn.execute("SELECT doc_id, local_rev, remote_rev FROM plan_share_revs")] == [
+        (again, 5, 1)]
+
+
+def test_change_requests_stay_in_history_from_the_librarys_durable_events(db, parts, backend):
+    pid, library, net = parts
+    shared_docs.share(db, pid, TEAM, **net)
+    library.permissions["user_1"] = {"can_edit": True, "can_comment": True}
+    # The request's thread is resolved and nobody is waiting on changes any more: only the event remains.
+    asked = {"rev": 1, "by": "u_kai", "at": 7.0, "thread": 4}
+    backend.routes[f"GET {DESIGN}"] = lambda _body, _headers: (200, {**library.view(), "change_requests": [asked]})
+    shared_docs.sync(db, pid, **net)
+    [row] = [e for e in plan_docs.timeline(db, pid)["events"] if e["kind"] == "changes"]
+    assert (row["actor"], row["rev"], row["at"]) == (plan_docs.TEAMMATE + "u_kai", 1, 7.0)
+    [read] = [e for e in shared_reader.timeline(DOC, **net)["events"] if e["kind"] == "changes"]
+    assert (read["actor"], read["rev"], read["at"]) == ("u_kai", 1, 7.0)
 
 
 def test_only_a_library_editor_can_restore_someone_elses_plan(db, parts, backend):

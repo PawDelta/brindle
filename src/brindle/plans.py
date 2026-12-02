@@ -419,7 +419,7 @@ def _gate(c, p: dict) -> dict | None:
     signed in (shared_docs.lapse_stands). Sign-offs and rules count only
     while the Library's head is the revision on screen: until a new revision
     is sent they say nothing about it."""
-    from brindle.plan_docs import PERSON, TEAMMATE
+    from brindle.plan_docs import PERSON, TEAMMATE, live_restore
 
     row = c.execute("SELECT * FROM plan_shares WHERE plan_id=?", (p["id"],)).fetchone()
     if row is None:
@@ -504,7 +504,10 @@ def _gate(c, p: dict) -> dict | None:
             "approval_refused": row["approve_refused"] if is_open else None,
             # The Library has a live draft (shared_docs._remember keeps its marker): approvals are on
             # its frozen versions. Without one, the head revision's sign-offs above are the review.
-            "live": isinstance(review.get("draft"), dict)}
+            "live": isinstance(review.get("draft"), dict),
+            # ... and the Library takes a restore into it (POST /restore), unless a version is frozen.
+            "live_restore": isinstance(review.get("draft"), dict) and not review["draft"].get("frozen")
+            and live_restore(review)}
 
 
 def gate(db: DB, p: dict) -> dict | None:
