@@ -54,9 +54,11 @@ class TmuxLook:
         self.at = 0.0          # when this look took its snapshot
         self.taken = 0         # fresh looks so far
         self.fresh = False     # whether the last take() replaced its snapshot
+        self._invalidated = False
 
     def invalidate(self) -> None:
         self.panes = None
+        self._invalidated = True
 
     def take(self, now: float) -> tmux.PaneSnapshot:
         """The panes, read again when due. Raises tmux.TmuxTimeout as
@@ -65,7 +67,8 @@ class TmuxLook:
             self.fresh = False
             return self.panes
         self.panes = None
-        panes = tmux.shared_panes()
+        panes = tmux.list_panes() if self._invalidated else tmux.shared_panes()
+        self._invalidated = False
         self.panes, self.at, self.fresh = panes, now, True
         self.taken += 1
         return panes

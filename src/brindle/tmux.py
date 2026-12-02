@@ -884,7 +884,8 @@ class PaneSnapshot(dict):
     number; see _signal_number) for one a signal killed. ``activity``: pane
     id -> its window's last output (#{window_activity}, epoch seconds), for
     a reader that skips a screen nothing has printed to since its last look;
-    a pane missing from it is unknown."""
+    a pane missing from it is unknown. ``read_at`` is the monotonic time when
+    the read began."""
 
     tags: dict[str, dict[str, str]]
     server: str | None
@@ -897,6 +898,7 @@ class PaneSnapshot(dict):
         self.server = server
         self.exits = {}
         self.activity = {}
+        self.read_at: float | None = None
 
 
 class _PaneCache:
@@ -960,6 +962,7 @@ def list_panes(server: object = _THIS_SERVER) -> PaneSnapshot:
     result = PaneSnapshot(current_server() if server is _THIS_SERVER else server)  # type: ignore[arg-type]
     fmt = "\t".join(["#{window_id}", "#{pane_id}", "#{pane_dead}", "#{pane_dead_status}",
                      "#{pane_dead_signal}", *(f"#{{{k}}}" for k in PANE_TAGS), "#{window_activity}"])
+    result.read_at = time.monotonic()
     try:
         proc = _tmux("list-panes", "-a", "-F", fmt, check=False, server=server)
     except TmuxTimeout:

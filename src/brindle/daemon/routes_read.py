@@ -259,7 +259,8 @@ def _shared_panes(db: DB) -> tuple[Any, dict[str, str]]:
             else:
                 panes = tmux.shared_panes()
             view.owners = agents.pane_owners(db, panes)
-            view.panes, view.event, view.at = panes, newest, now
+            read_at = getattr(panes, "read_at", None)
+            view.panes, view.event, view.at = panes, newest, now if read_at is None else read_at
         return view.panes, view.owners
 
 
