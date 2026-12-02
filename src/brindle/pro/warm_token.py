@@ -37,7 +37,7 @@ import threading
 import time
 from typing import Callable
 
-from brindle import keystore, spawn
+from brindle import keystore, spawn, sweep_timing
 from brindle.pro import auth
 
 log = logging.getLogger(__name__)
@@ -451,6 +451,7 @@ class WarmToken:
             due = [d for d in (self._renew_at, self._entitlement_at) if d is not None]
             return min(due) - self.clock() if due else None
 
+    @sweep_timing.timed("renew_sign_in")
     def renew(self) -> None:
         """Renew whatever is due (holding nothing yet: take up the stored sign-in) now,
         and wait for it: the token first, the entitlement on a pass of its own. A failed

@@ -19,9 +19,13 @@ it("shows local knowledge on open when the server library is empty", async () =>
       : String(input).includes("/kb/docs/") ? { id: 1, title: "Indexed cache note", url: "file:///repo/src/cache/note.md", text: "Cache note body text\n\n## Later section\n\nBeyond any search hit" }
       : { nodes: new URL(String(input)).searchParams.get("repo") === "/repo" ? local : [], edges: [] },
   )) });
-  const { container, rerender } = render(<MapView client={client} repo="/repo" decisions={[decision, { ...decision, id: "global", topic: "Repo policy", scope: [] }, { ...decision, id: "peer", scope: ["docs/**"] }]}
-    sources={[{ id: "cache", kind: "folder", scope: "/repo/src/cache", docs: 3 }, { id: "notes", kind: "folder", scope: "/outside/notes", docs: 1 }]} />);
-  expect(await screen.findAllByRole("button", { name: /Storage policy/ })).toHaveLength(2);
+  let view!: ReturnType<typeof render>;
+  await act(async () => {
+    view = render(<MapView client={client} repo="/repo" decisions={[decision, { ...decision, id: "global", topic: "Repo policy", scope: [] }, { ...decision, id: "peer", scope: ["docs/**"] }]}
+      sources={[{ id: "cache", kind: "folder", scope: "/repo/src/cache", docs: 3 }, { id: "notes", kind: "folder", scope: "/outside/notes", docs: 1 }]} />);
+  });
+  const { container, rerender } = view;
+  expect(screen.getAllByRole("button", { name: /Storage policy/ })).toHaveLength(2);
   expect(screen.getByRole("button", { name: /Repo policy/ })).toBeTruthy();
   expect(screen.getByRole("button", { name: /Imported.*cache/ })).toBeTruthy();
   expect(screen.getByRole("button", { name: /Imported.*notes/ })).toBeTruthy();
@@ -36,16 +40,16 @@ it("shows local knowledge on open when the server library is empty", async () =>
   expect(details()).toContain("Keep private notes here");
   fireEvent.click(screen.getByRole("button", { name: /Imported.*cache/ }));
   expect(details()).toContain("3 documents");
-  fireEvent.click(screen.getByRole("button", { name: /Indexed cache note/ }));
-  fireEvent.click(await screen.findByRole("button", { name: "Open document" }));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: /Indexed cache note/ })); });
+  fireEvent.click(screen.getByRole("button", { name: "Open document" }));
   // The same Reader that opens remote docs, fed the local doc's own text.
   expect(screen.getByTestId("reader")).toBeTruthy();
   expect(screen.getByTestId("doc-body").textContent).toContain("Cache note body text");
   expect(screen.getByTestId("doc-body").textContent).toContain("Beyond any search hit");
   expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
   expect(openLocalPath).not.toHaveBeenCalled();
-  rerender(<MapView client={client} repo="/empty" decisions={[]} sources={[]} />);
-  await waitFor(() => expect(container.querySelector("[data-node]")).toBeNull());
+  await act(async () => { rerender(<MapView client={client} repo="/empty" decisions={[]} sources={[]} />); });
+  expect(container.querySelector("[data-node]")).toBeNull();
 });
 
 it.each([false, true])("applies a scope change immediately and discards older responses (pending: %s)", async (pending) => {

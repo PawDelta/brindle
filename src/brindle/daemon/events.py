@@ -19,7 +19,7 @@ from weakref import WeakValueDictionary
 
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from brindle import airgap, bus
+from brindle import airgap, bus, sweep_timing
 
 log = logging.getLogger(__name__)
 
@@ -128,6 +128,7 @@ class Feed:
             self.last = max(self.last, row)
         return out
 
+    @sweep_timing.timed("event_feed")
     def tick(self, now: float) -> list[dict]:
         out = self.events()
         if now >= self._due["live"]:
@@ -139,6 +140,7 @@ class Feed:
         out += self._status()
         return out
 
+    @sweep_timing.timed("event_liveness")
     def _liveness(self) -> list[dict]:
         from brindle import agents, tmux
 
@@ -157,6 +159,7 @@ class Feed:
         ws = self.db.get_workspace(workspace_id)
         return ws.repo_root if ws else None
 
+    @sweep_timing.timed("event_git_status")
     def _git_sweep(self, now: float) -> list[dict]:
         # Serialize observation as well as publication: a feed must not compare
         # an older read after another feed has published a newer signature.

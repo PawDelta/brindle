@@ -4,8 +4,8 @@
 
    The inbox reaches the store as snapshots, fetched whenever the event stream
    says something changed; an item whose key wasn't in the previous one is new.
-   Open PR announcements are remembered by URL for this watch's lifetime.
-   PR failures are remembered across launches by URL, head commit and problem.
+   PR openings and failures are remembered across launches. An opening is
+   identified by URL and a failure by URL, head commit and problem.
    The first snapshot only records what is already waiting: nothing is
    announced for items that were there before the app opened. A session's
    readiness is the bus's session.pr_ready row (daemon/session_review.py
@@ -27,28 +27,25 @@ export interface InboxSink {
 }
 
 export const READY_TITLE = "Ready for a pull request";
+const PR_OPENED_HISTORY_KEY = "brindle.inbox.pr-opened-history";
 const PR_FAILURE_HISTORY_KEY = "brindle.inbox.pr-failure-history";
 const PR_FAILURE_HISTORY_LIMIT = 500;
 
-function loadPrFailures(): Set<string> {
+function loadPrHistory(storageKey: string): Set<string> {
   try {
-    const saved: unknown = JSON.parse(localStorage.getItem(PR_FAILURE_HISTORY_KEY) ?? "[]");
+    const saved: unknown = JSON.parse(localStorage.getItem(storageKey) ?? "[]");
     if (Array.isArray(saved)) {
-      return new Set(saved.filter((key): key is string => typeof key === "string").slice(-PR_FAILURE_HISTORY_LIMIT));
+      return new Set(saved.filter((key): key is string => typeof key === "string"));
     }
   } catch {
-    // The watcher can still remember failures for this launch.
+    // The watcher can still remember PRs for this launch.
   }
   return new Set();
 }
 
-function savePrFailures(failures: Set<string>): void {
-  for (const key of failures) {
-    if (failures.size <= PR_FAILURE_HISTORY_LIMIT) break;
-    failures.delete(key);
-  }
+function savePrHistory(storageKey: string, history: string[]): void {
   try {
-    localStorage.setItem(PR_FAILURE_HISTORY_KEY, JSON.stringify([...failures]));
+    localStorage.setItem(storageKey, JSON.stringify(history));
   } catch {
     // Storage may be unavailable, but this launch still has its history.
   }
@@ -56,8 +53,8 @@ function savePrFailures(failures: Set<string>): void {
 
 export function watchInbox(store: AppStore, sink: InboxSink): () => void {
   let seen: Set<string> | null = null;
-  const seenPrs = new Set<string>();
-  const seenFailures = loadPrFailures();
+  const seenPrs = loadPrHistory(PR_OPENED_HISTORY_KEY);
+  const seenFailures = loadPrHistory(PR_FAILURE_HISTORY_KEY);
   let last: InboxItemDTO[] | null = null;
   let lastEvent = store.getState().lastEventId;
   let counted: number | null = null;
@@ -76,6 +73,7 @@ export function watchInbox(store: AppStore, sink: InboxSink): () => void {
     if (inbox !== last) {
       last = inbox;
       const keys = new Set(inbox.map(itemKey));
+      let prsChanged = false;
       let failuresChanged = false;
       for (const item of inbox) {
         const failure = item.kind === "pr_failed" && item.url
@@ -85,14 +83,20 @@ export function watchInbox(store: AppStore, sink: InboxSink): () => void {
         if (seen && isNew) {
           sink.notify(kindLabel(item), describe(item), item.kind === "pr_opened" ? (item.url ?? undefined) : undefined);
         }
-        // Seed this history on initial sync too, without announcing old items.
-        if (opened) seenPrs.add(opened);
+        // A failure card also establishes that the PR is already open.
+        // Seed both histories on initial sync without announcing old items.
+        if ((opened || failure) && item.url && !seenPrs.has(item.url)) {
+          seenPrs.add(item.url);
+          prsChanged = true;
+        }
         if (failure && isNew) {
           seenFailures.add(failure);
           failuresChanged = true;
         }
       }
-      if (failuresChanged) savePrFailures(seenFailures);
+      // An open PR can be absent from snapshots, so retain its URL even across a long gap.
+      if (prsChanged) savePrHistory(PR_OPENED_HISTORY_KEY, [...seenPrs]);
+      if (failuresChanged) savePrHistory(PR_FAILURE_HISTORY_KEY, [...seenFailures].slice(-PR_FAILURE_HISTORY_LIMIT));
       seen = keys;
     }
     // The badge counts the app's own update item too (store/appUpdates.ts).

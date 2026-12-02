@@ -12,7 +12,7 @@ it("a design's stage is read from its review and its plan's tasks; Needs you mar
     ["draft", { design: null }],
     ["review", { design: { ready: false, reviewers: [{ sub: "maya" }] } }],
     ["asked", { design: null }],                                                       // only the queue knows it
-    ["ready", { design: { ready: true } }],
+    ["ready", { design: { rev: 1, ready: true, reviewers: [{ sub: "maya" }], sign_offs: [{ sub: "maya", rev: 1 }] } }],
     ["plan", { verdict: { approved: true }, tasks: [task("a", "queued")] }],           // approved, nothing started
     ["building", { design: { ready: true }, tasks: [task("a", "merged"), task("b", "in review"), task("c", "queued")] }],
     ["shipped", { tasks: [task("a", "merged"), task("b", "cancelled"), task("c", "merged")] }],
@@ -34,10 +34,24 @@ it("approval clears decision and extracted question counts for a shared plan wit
     { id: "runner", title: "Where does the work run?", confirmed: "daemon", votes: { daemon: ["author"], worker: ["reviewer"] } },
     { id: "queue", title: "How is it queued?", confirmed: null },
   ];
-  const design = { decisions, ready: false };
+  const design = { decisions, ready: false, rev: 1, sign_offs: [{ sub: "reviewer", rev: 1 }] };
 
   expect(openItems(doc, { design })).toEqual({ threads: 0, decide: 1, questions: 0 });
+  expect(openItems(doc, { design: { ...design, ready: true, sign_offs: [] } })).toEqual({ threads: 0, decide: 1, questions: 0 });
   expect(openItems(doc, { design: { ...design, ready: true } })).toEqual({ threads: 0, decide: 0, questions: 0 });
+});
+
+it("a shared plan with an open build gate needs a current sign-off to reach Approved", () => {
+  const queue = docQueue([{ kind: "signed_off", reason: "r", doc: "plan" }]);
+  const design = { rev: 2, ready: true, reviewers: [], sign_offs: [] };
+  const shared = { design, shared_with: [TEAM] };
+  const optional = { ...design, reviewers: [{ sub: "sam", required: false }] };
+  expect(stageOf("plan", queue, shared)).toBe("in-review");
+  expect(stageOf("private", queue, { design })).toBe("drafting");
+  expect(stageOf("plan", queue, { ...shared, design: { ...optional, sign_offs: [{ sub: "sam", rev: 1 }] } })).toBe("in-review");
+  expect(stageOf("plan", queue, { ...shared, design: { ...optional, sign_offs: [{ sub: "sam", rev: 2 }] } })).toBe("approved");
+  const returned = docQueue([{ kind: "changes_requested", reason: "r", doc: "plan" }]);
+  expect(stageOf("plan", returned, { ...shared, design: { ...optional, sign_offs: [{ sub: "sam", rev: 2 }] } })).toBe("in-review");
 });
 
 it("uses extracted open questions only when the plan has no structured decisions", () => {
@@ -49,7 +63,7 @@ it("uses extracted open questions only when the plan has no structured decisions
   };
 
   expect(openItems(doc, { design })).toEqual({ threads: 0, decide: 0, questions: 0 });
-  expect(openItems(doc, { design: { ...design, ready: true } })).toEqual({ threads: 0, decide: 0, questions: 0 });
+  expect(openItems(doc, { design: { ...design, ready: true, rev: 1, sign_offs: [{ sub: "author", rev: 1 }] } })).toEqual({ threads: 0, decide: 0, questions: 0 });
   expect(openItems(doc, { verdict: { approved: true } }).questions).toBe(2);
 });
 

@@ -872,6 +872,36 @@ it("copies a selection across rows only from the columns shown: never a cropped 
   expect(selectionIn(term(), 0, 14)).toBe("\nside 2    │age\nside 3    │age");
 });
 
+it("asks the view to look at its crop when the cursor leaves the columns shown, not as it moves inside them, and once for each place it is seen outside", async () => {
+  let handlers: PtyViewHandlers | undefined;
+  let looks = 0;
+  const open: PtyViewOpener = (_at, _size, h) => ((handlers = h), { write() {}, resize() {}, focus() {}, look: () => void looks++, close() {} });
+  render(<PtyTerminal at={{ server: "brindle", target: "s:@1" }} open={open} />);
+  const term = xterms.at(-1)!;
+  const draw = async (bytes: string) => {
+    act(() => handlers!.onData(new TextEncoder().encode(bytes)));
+    await parsed(term);
+  };
+  // A sidebar of 10 columns cropped: the client's 80 show 70 from the first column (as a wider terminal's window leaves it).
+  act(() => handlers!.onCrop!({ cols: 10, left: 0 }));
+  await draw("\x1b[?1049h\x1b[1;30H");
+  await draw("\x1b[1;60H");
+  expect(looks).toBe(0);
+  // Past the 70th column: once, and not again for the same place; another place outside asks again.
+  await draw("\x1b[1;75H");
+  await draw("\x1b[1;75H\x1b[2;75H");
+  expect(looks).toBe(1);
+  await draw("\x1b[1;77H");
+  expect(looks).toBe(2);
+  // Panned to the end (columns 10-79 shown): a write filling the last cell leaves xterm's cursor at 80 with a wrap pending, still on column 79.
+  act(() => handlers!.onCrop!({ cols: 10, left: 10 }));
+  await draw("\x1b[3;80Hx");
+  expect(looks).toBe(2);
+  // A hidden cursor is no cursor: tmux pans to none.
+  await draw("\x1b[?25l\x1b[1;79H");
+  expect(looks).toBe(2);
+});
+
 it("crops rows under the view's foot with a taller client, restores them, and switches its colours live", () => {
   // The view's box fits 80×20 (jsdom measures no cells).
   const fits = vi.spyOn(FitAddon.prototype, "proposeDimensions").mockReturnValue({ cols: 80, rows: 20 });

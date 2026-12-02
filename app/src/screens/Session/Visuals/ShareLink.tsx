@@ -19,6 +19,8 @@ export interface ShareLinkTarget {
   revoke(): Promise<DesignShareLink>;
 }
 
+type LinkPermission = NonNullable<ShareLinkScope["permission"]>;
+
 /* A Library design, by its doc id (someone who may edit another person's design). */
 export function designLinkTarget(client: Partial<ShareLinkClient>, docId: string, repo?: string): ShareLinkTarget | undefined {
   const { designShareLink: read, copyDesignShareLink: copy, revokeDesignShareLink: revoke } = client;
@@ -110,12 +112,14 @@ export function ShareLinkPanel({ target, state, onState }: {
   const [copied, setCopied] = useState(false);
   const [scopes, setScopes] = useState<DocScope[] | null>(null);
   const [selection, setSelection] = useState("org");
-  const [permission, setPermission] = useState<"view" | "edit">("view");
+  const hasLink = state.link != null;
+  const savedPermission = state.link?.permission ?? (hasLink ? "view" : "comment");
+  const [permission, setPermission] = useState<LinkPermission>(savedPermission);
   const audience = state.link?.scope?.kind === "team" ? `team:${state.link.scope.team}` : "org";
   // A changed authoritative audience invalidates the old choice. An unchanged
   // refresh must leave a choice the person is still making intact.
   useEffect(() => { setSelection(audience); }, [target.key, state.scoped, audience]);
-  useEffect(() => { setPermission(state.link?.permission ?? "view"); }, [target.key, state.link?.permission]);
+  useEffect(() => { setPermission(savedPermission); }, [target.key, savedPermission, hasLink]);
   const latest = useRef(target);
   latest.current = target;
   // The audiences to pick from, read for the design open now; a failed read has its own Try again.
@@ -175,17 +179,17 @@ export function ShareLinkPanel({ target, state, onState }: {
   const org = scopes?.find((scope) => scope.kind === "org");
   const teams = scopes?.filter((scope) => scope.kind === "group") ?? [];
   const valid = !state.scoped || (selection === "org" ? !!org : teams.some((team) => `team:${team.id}` === selection));
-  const settings = (audience = selection, access = permission): ShareLinkScope => ({ permission: access, ...(state.scoped
+  const audienceSettings = (audience: string): ShareLinkScope => state.scoped
     ? audience === "org" ? { scope: "org" as const } : { scope: "team" as const, team: audience.slice(5) }
-    : {}) });
-  const change = (audience: string, access: "view" | "edit") => {
+    : {};
+  const change = (audience: string, access: LinkPermission) => {
     if (inFlight.current === target.key) return;
     setCopied(false);
     setError(null);
-    if (state.link && target.update) void run(() => target.update!(settings(audience, access)));
+    if (state.link && target.update) void run(() => target.update!(audience === selection ? { permission: access } : audienceSettings(audience)));
     else { setSelection(audience); setPermission(access); }
   };
-  const copy = () => run(() => target.copy(settings()), async (got) => {
+  const copy = () => run(() => target.copy({ ...audienceSettings(selection), permission }), async (got) => {
     if (!got.link) return;
     try {
       await navigator.clipboard.writeText(got.link.url);
@@ -212,7 +216,7 @@ export function ShareLinkPanel({ target, state, onState }: {
             {teams.map((team) => <option key={team.id} value={`team:${team.id}`}>Only {team.name ?? team.id}</option>)}
           </select><ShareChevron /></label> : <span className="sel">{state.access === "org" || link?.access === "org" ? "Anyone in your organization" : "Anyone with the link"}</span>}
           <label className="sel"><select aria-label="Link access" data-testid="share-link-access" className="appearance-none bg-transparent outline-none" value={permission} disabled={busy}
-            onChange={(e) => change(selection, e.target.value as "view" | "edit")}><option value="view">can view</option><option value="edit">can edit</option></select><ShareChevron /></label>
+            onChange={(e) => change(selection, e.target.value as LinkPermission)}><option value="view">can view</option><option value="comment">can comment</option><option value="edit">can edit</option></select><ShareChevron /></label>
         </div>
         <div className="line">{link ? <input className="url" readOnly aria-label="Share link" value={link.url} onFocus={(e) => e.currentTarget.select()} />
           : <span className="grow text-xs text-ink-3">Copy link to create a link to this plan.</span>}

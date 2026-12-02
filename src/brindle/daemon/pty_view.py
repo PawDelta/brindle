@@ -21,8 +21,9 @@ Frames, after the token the guard takes:
   ``{"crop": {"cols", "left", "width"}}`` before the first bytes and on each change;
   ``{"exit": code}`` last; ``{"error": message}`` when the view can't open;
   ``{"input_lost": {"bytes", "reason"}}`` for input the client didn't take;
-- up, after: ``{"type": "input", "data"}``, ``{"type": "resize", "cols", "rows"}``
-  and ``{"type": "focus"}``, as app/src-tauri/examples/pty_ws.rs takes them."""
+- up, after: ``{"type": "input", "data"}``, ``{"type": "resize", "cols", "rows"}``,
+  ``{"type": "focus"}`` and ``{"type": "look"}`` (the crop looked at now), as
+  app/src-tauri/examples/pty_ws.rs takes them."""
 
 from __future__ import annotations
 
@@ -45,7 +46,7 @@ from pathlib import Path
 
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from brindle import spawn, tmux
+from brindle import spawn, sweep_timing, tmux
 from brindle.daemon import peer
 
 log = logging.getLogger(__name__)
@@ -696,7 +697,7 @@ async def _type(view: PtyView, data: bytes) -> None:
         await write(data[start:])
 
 
-async def _up(ws: WebSocket, view: PtyView) -> None:
+async def _up(ws: WebSocket, view: PtyView, redrawn: asyncio.Event) -> None:
     """The app's frames, until it closes."""
     while True:
         message = await ws.receive()
@@ -711,6 +712,8 @@ async def _up(ws: WebSocket, view: PtyView) -> None:
                 view.resize(int(up["cols"]), int(up["rows"]))
             elif kind == "focus":
                 await asyncio.to_thread(view.take)
+            elif kind == "look":
+                redrawn.set()
         except InputLost as e:
             log.info("brindle: pty view %s: %d bytes of input lost: %s", view.view, e.bytes, e.reason)
             await ws.send_json({"input_lost": {"bytes": e.bytes, "reason": e.reason}})
@@ -730,19 +733,18 @@ async def _crops(ws: WebSocket, view: PtyView, redrawn: asyncio.Event) -> None:
             pass
         redrawn.clear()
         cols = view.crop.cols
-        crop = await asyncio.to_thread(view.look)
+        crop = await asyncio.to_thread(sweep_timing.run, "pty_view_crop", view.look)
         if crop is not None:
             await ws.send_json({"crop": crop.json()})
             if crop.cols != cols:
-                await asyncio.to_thread(view.fit)
+                await asyncio.to_thread(sweep_timing.run, "pty_view_fit", view.fit)
         await _pause(LOOK_GAP)
 
 
-async def _down(ws: WebSocket, view: PtyView) -> None:
+async def _down(ws: WebSocket, view: PtyView, redrawn: asyncio.Event) -> None:
     """The client's bytes, the crop's changes, then its exit code."""
     loop = asyncio.get_running_loop()
     reads: asyncio.Queue = asyncio.Queue()
-    redrawn = asyncio.Event()
 
     def post(item: bytes | int) -> None:
         try:
@@ -798,8 +800,9 @@ async def pty_view(ws: WebSocket) -> None:
     down = up = None
     try:
         await ws.send_json({"crop": view.crop.json()})
-        down = asyncio.ensure_future(_down(ws, view))
-        up = asyncio.ensure_future(_up(ws, view))
+        redrawn = asyncio.Event()
+        down = asyncio.ensure_future(_down(ws, view, redrawn))
+        up = asyncio.ensure_future(_up(ws, view, redrawn))
         done, _ = await asyncio.wait({down, up}, return_when=asyncio.FIRST_COMPLETED)
         if down in done and not down.cancelled() and not down.exception():
             await ws.close()

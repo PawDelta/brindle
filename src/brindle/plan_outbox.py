@@ -73,6 +73,7 @@ def _matching_ids(view, owner, tail, body):
                             (("section", "section"), ("start", "start"), ("quote", "before")))):
                 matches.add(thread["id"])
         elif (thread.get("kind") == "comment" and thread.get("text") == body["text"]
+              and bool(thread.get("request")) == bool(body.get("request_changes"))
               and all(anchor.get(k) == v for k, v in body["anchor"].items())):
             matches.add(thread["id"])
     return matches
@@ -203,7 +204,7 @@ def deliver(db, owner, doc, send, load, *, item=None, legacy=False, observed=Non
                     raise
             else:
                 # Keep the receipt and its target. The delivered text belongs in the Library.
-                target = {k: body[k] for k in ("decision", "rev", "option", "parent") if k in body}
+                target = {k: body[k] for k in ("decision", "rev", "option", "parent", "request_changes") if k in body}
                 if tail in ("/comments", "/suggestions") and not (keyed and row["attempted"]):
                     # A keyed replay acknowledges this client ID, but its response is a whole
                     # design. An identical newer thread might have been written elsewhere.

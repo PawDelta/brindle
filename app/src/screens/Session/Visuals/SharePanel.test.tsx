@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { DaemonError, type DesignShareLink, type DocScope, type LibraryPerson, type Plan, type ShareAccess, type ShareQueued } from "../../../api/client";
+import { DaemonError, type DesignShareLink, type DocScope, type LibraryPerson, type Plan, type ShareAccess, type ShareAccessLevel, type ShareQueued } from "../../../api/client";
 import { SharePanel, type SharePeopleTarget } from "./SharePanel";
 import { ShareLinkPanel, type ShareLinkTarget } from "./ShareLink";
 import { SLOW_NOTE_AFTER_MS } from "./LibraryNetwork";
@@ -46,7 +46,12 @@ function library(start: Partial<ShareAccess> = {}, signed: string[] = []) {
     signOff: (sub, must) => write(`signOff ${sub} ${must}`, sub, () => { person(sub).sign_off = must ? "required" : null; }),
     revoke: (sub) => write(`revoke ${sub}`, sub, () => { state.people = state.people.filter((p) => p.sub !== sub); }),
     revokeScope: (scope) => write(`revokeScope ${scope.kind}:${scope.id}`, scope.id, () => { state.scopes = state.scopes.filter((s) => s.id !== scope.id); }),
-    shareScope: (scope) => write(`shareScope ${scope.kind}:${scope.id}`, scope.id, () => { state.shared = true; state.scopes = [...state.scopes, scope]; }),
+    shareScope: (scope, access?: ShareAccessLevel, onlyIfExists?: boolean) => write(`shareScope ${scope.kind}:${scope.id}`, scope.id, () => {
+      const matches = (s: ShareAccess["scopes"][number]) => s.kind === scope.kind && s.id === scope.id;
+      if (onlyIfExists && !state.scopes.some(matches)) return;
+      state.shared = true;
+      state.scopes = [...state.scopes.filter((s) => !matches(s)), { ...scope, access: access ?? "view" }];
+    }),
     stopAll: () => write("stopAll", "all", () => { state.people = []; state.scopes = []; }),
     // What the daemon is still sending, from this Mac: none unless a test queues some.
     invites: async () => ({ people: structuredClone(queue) }),
@@ -307,7 +312,7 @@ it("tries a refused removal again as a removal, never as an add", async () => {
   expect(screen.queryByTestId("share-person-sam")).toBeNull();
 });
 
-it("a team is shared from the first panel and then listed as a row", async () => {
+it("shares with a team as commenters and changes the saved access from its row", async () => {
   const lib = library({ shared: false, kept_here: false });
   const access = lib.target.access;
   const reads: string[] = [];
@@ -318,15 +323,32 @@ it("a team is shared from the first panel and then listed as a row", async () =>
   await act(async () => fireEvent.click(within(screen.getByTestId("share-team-group-platform")).getByRole("button", { name: "Share" })));
   expect(lib.calls).toEqual(["shareScope group:platform"]);
   expect(reads).toEqual(["access", "sync"]);
-  expect(screen.getByTestId("share-scope-group-platform")).toBeTruthy();
+  const team = screen.getByTestId("share-scope-group-platform");
+  expect(team.dataset.access).toBe("comment");
   expect(screen.queryByTestId("share-team-group-platform")).toBeNull();
+  fireEvent.click(within(team).getByRole("button", { name: /can do$/ }));
+  const menu = within(screen.getByTestId("share-menu-group-platform"));
+  expect(menu.getByRole("menuitemradio", { name: /^Comment/ }).getAttribute("aria-checked")).toBe("true");
+  await act(async () => fireEvent.click(menu.getByRole("menuitemradio", { name: /^View/ })));
+  expect(team.dataset.access).toBe("view");
+
+  // A different editor removes the team while its new role is being saved.
+  const share = lib.target.shareScope;
+  lib.target.shareScope = (scope, ...settings) => {
+    lib.state.scopes = [];
+    return share(scope, ...settings);
+  };
+  fireEvent.click(within(team).getByRole("button", { name: /can do$/ }));
+  await act(async () => fireEvent.click(within(screen.getByTestId("share-menu-group-platform")).getByRole("menuitemradio", { name: /^Edit/ })));
+  expect(screen.queryByTestId("share-scope-group-platform")).toBeNull();
+  expect(screen.queryByTestId("share-try-scope:group:platform")).toBeNull();
 });
 
 it("marks a write the network stopped as slow, and Try again sends the same write", async () => {
   const lib = library({ shared: false, kept_here: false });
   const share = lib.target.shareScope;
   let down = true;
-  lib.target.shareScope = (scope) => down ? Promise.reject(new DaemonError("library_slow", "Couldn't reach brindle Pro.", 503)) : share(scope);
+  lib.target.shareScope = (scope, ...settings) => down ? Promise.reject(new DaemonError("library_slow", "Couldn't reach brindle Pro.", 503)) : share(scope, ...settings);
   await act(async () => render(<Reader lib={lib} />));
   const team = within(screen.getByTestId("share-team-group-platform"));
   await act(async () => fireEvent.click(team.getByRole("button", { name: "Share" })));
@@ -371,13 +393,18 @@ it("filters several edits using one directory read per panel opening", async () 
   expect(reads).toBe(2);
 });
 
-it("waits for access before a directory match can be used to invite someone", async () => {
-  const lib = library({ people: [{ sub: "sam", name: null, access: "view", sign_off: null }] });
+it("waits for access before a directory match can be used to share", async () => {
+  const lib = library({ scopes: [{ kind: "group", id: "platform", access: "view" }],
+    people: [{ sub: "sam", name: null, access: "view", sign_off: null }] });
   let releaseAccess!: (access: ShareAccess) => void;
   const pending = new Promise<ShareAccess>((resolve) => { releaseAccess = resolve; });
   lib.target.access = () => pending;
   await act(async () => render(<Reader lib={lib} />));
   const input = screen.getByTestId("share-search");
+  fireEvent.change(input, { target: { value: "platform" } });
+  const share = within(screen.getByTestId("share-team-group-platform")).getByRole<HTMLButtonElement>("button", { name: "Share" });
+  await act(async () => fireEvent.click(share));
+  expect(lib.calls).toEqual([]);
   fireEvent.change(input, { target: { value: "sam" } });
   const result = screen.getByTestId("share-result-sam");
   const match = within(result).getByRole<HTMLButtonElement>("button");
@@ -387,6 +414,7 @@ it("waits for access before a directory match can be used to invite someone", as
   expect(match.disabled).toBe(true);
 
   await act(async () => releaseAccess(lib.state));
+  expect(screen.getByTestId("share-scope-group-platform").dataset.access).toBe("view");
   expect(result.classList.contains("dim")).toBe(true);
   expect(match.disabled).toBe(false);
   fireEvent.click(match);

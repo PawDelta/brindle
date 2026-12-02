@@ -1,6 +1,7 @@
 import { connectDaemon, renderApp, trackedSync as startSync } from "./test/harness";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import * as shell from "@tauri-apps/api/core";
+import { deepLinkRoute } from "./lib/deeplink";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App, { landing } from "./App";
 import type { WebSocketFactory } from "./api/events";
@@ -1053,6 +1054,41 @@ describe("App", () => {
       fireEvent.keyDown(window, { key: "Escape" });
       await waitFor(() => expect(outOfSight(panel)).toBe(false));
     }
+  });
+
+  it.each([
+    ["the Library", { screen: "knowledge", view: "docs", doc: "lib-1", design: true }],
+    ["a document link", deepLinkRoute("brindle://doc/lib-1", { screen: "inbox" })],
+    ["a plan link", deepLinkRoute(`brindle://plan/b/dsl_${"Ab3_-".repeat(8)}xyz`, { screen: "inbox" })],
+  ] as const)("a plan opened from %s shows only the reader, with the same Back control", async (entry, route) => {
+    const outOfSight = (el: Element) => {
+      for (let n: Element | null = el; n; n = n.parentElement) {
+        const classes = n.className?.toString().split(/\s+/) ?? [];
+        if (classes.includes("hidden") || (n.hasAttribute("hidden") && !classes.some((c) => /^(flex|grid|block)$/.test(c)))) return true;
+      }
+      return false;
+    };
+    const scope = { kind: "user", id: "bo" };
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root], inbox: [],
+      libraryDocs: [{ doc_id: "lib-1", title: "Workers", kind: "design", design: { folder: { scope, id: "plans" } } }] });
+    const plan = { id: "lib-1", session: "", title: "Workers", rev: 1, state: "open" as const, markdown: "", lede: "Workers run here.", sections: [], decisions: [], split: [], queued: 0, created_at: 1 };
+    daemon.seedLive("lib-1", { lede: "Workers run here." }, { plan, me: "Bo", author: "Ann" });
+    const { client, store, sync } = connectDaemon(daemon);
+    // A share link names the design that is also in this account's Library, so it opens as the Library opens it.
+    Object.assign(client, { shareLinkDesign: async () => ({ id: "lib-1", title: "Workers" }) });
+    renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={route} />);
+    await screen.findByText("Workers run here.");
+    for (const name of ["Sessions", "Library"]) {
+      const rail = screen.queryByRole("navigation", { name, hidden: true });
+      if (rail) expect(outOfSight(rail)).toBe(true);
+    }
+    expect(outOfSight(screen.getByRole("complementary", { name: "Sidebar", hidden: true }))).toBe(true);
+    const back = screen.getByRole("button", { name: /^Back/ });
+    expect(back.textContent).toMatch(/^Back/);
+    fireEvent.click(back);
+    // A link goes back to where the person was; the Library's own reader goes back to its list.
+    if (entry === "the Library") expect(await screen.findByTestId("docs")).toBeTruthy();
+    else expect(await screen.findByRole("region", { name: "Inbox" })).toBeTruthy();
   });
 
   it("library sidebar: the foot's button opens the Library with the sidebar as its navigation, ← Sessions and ⌘L go back, and Settings keeps Agents", async () => {
