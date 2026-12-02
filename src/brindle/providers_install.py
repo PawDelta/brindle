@@ -21,6 +21,7 @@ import threading
 import tempfile
 from collections.abc import Callable
 from contextlib import contextmanager
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -151,12 +152,43 @@ def _path() -> Path:
     return brindle_home() / "providers.json"
 
 
-def _load() -> dict[str, dict[str, Any]]:
+def _load(path: Path | None = None) -> dict[str, dict[str, Any]]:
     try:
-        data = json.loads(_path().read_text())
+        data = json.loads((path or _path()).read_text())
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+@lru_cache(maxsize=8)
+def _registered_paths(path: Path, revision: tuple[int, int, int]) -> tuple[Path, ...]:
+    return tuple(Path(selected) for entry in _load(path).values() if isinstance(entry, dict)
+                 and isinstance(selected := entry.get("path"), str))
+
+
+def installation_paths() -> set[Path]:
+    """Files whose arrival, removal or replacement can change CLI availability."""
+    from brindle import providers
+
+    registry = _path()
+    paths = {registry}
+    try:
+        registered = registry.stat()
+    except OSError:
+        pass
+    else:
+        paths.update(_registered_paths(registry, (registered.st_ino, registered.st_mtime_ns,
+                                                   registered.st_ctime_ns)))
+    for provider, name in CLI.items():
+        paths.update(Path(path).expanduser() for path in STANDARD[provider])
+        candidate = os.environ.get(f"BRINDLE_{name.upper()}_BIN") or name
+        if located := providers.which_cli(candidate):
+            paths.add(Path(located))
+        elif candidate != name:
+            paths.add(Path(candidate))
+    if tmux_path := shutil.which("tmux"):
+        paths.add(Path(tmux_path))
+    return paths
 
 
 def _set(provider: str, entry: dict[str, Any]) -> None:
