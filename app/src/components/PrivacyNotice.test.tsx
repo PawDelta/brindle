@@ -55,7 +55,10 @@ function daemon(noticeSeen: boolean, more: Partial<ActivePingStatus> = {}) {
           displayedOnRecord = screen.queryByRole("status") !== null;
           status.notice_seen = true;
         }
-        if (typeof update.active_ping === "boolean") status.enabled = update.active_ping && !status.environment_opt_out;
+        if (typeof update.active_ping === "boolean") {
+          status.active_ping = update.active_ping;
+          status.enabled = update.active_ping && !status.off_reason;
+        }
       }
       return Response.json(status);
     },
@@ -162,17 +165,16 @@ it("turning off the Settings switch disables the ping in the daemon", async () =
   expect(status.enabled).toBe(false);
 });
 
-it("the Settings switch shows what the daemon kept, not what was asked", async () => {
-  const { client, status } = daemon(true, { enabled: false, environment_opt_out: false });
+it.each(["environment_opt_out", "repo_airgap"])("turns the count off while %s blocks sending", async (offReason) => {
+  const { client, status } = daemon(true, { enabled: false, off_reason: offReason, forget_pending: true });
   render(<Privacy client={client} />);
-  const toggle = await screen.findByRole("switch", { name: "Active-install count", checked: false });
-  // DO_NOT_TRACK is seen between the read and the click: the daemon keeps the ping off.
-  status.environment_opt_out = true;
+  const toggle = await screen.findByRole("switch", { name: "Active-install count", checked: true });
+  expect(document.querySelector(`[data-state="${offReason}"]`)).toBeTruthy();
+  expect(document.querySelector('[data-state="forget-pending"]')).toBeTruthy();
   fireEvent.click(toggle);
 
-  await waitFor(() => expect(toggle).toHaveProperty("disabled", false));
-  expect(document.querySelector('[data-state="environment-opt-out"]')).toBeTruthy();
-  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  await screen.findByRole("switch", { name: "Active-install count", checked: false });
+  expect(status.active_ping).toBe(false);
   expect(screen.getByRole("switch", { name: "Share usage counts" })).toHaveProperty("disabled", true);
 });
 
