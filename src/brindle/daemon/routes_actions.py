@@ -308,7 +308,7 @@ def start_session(db: DB, params: dict, body: Body) -> Any:
         from brindle import active_ping
 
         # The app's first_session step, recorded from this start: its repo's config decides.
-        active_ping.session_started(got.workspace.repo_root)
+        active_ping.note_session_started(got.workspace.repo_root)
         got.agent.name = name
         if name:
             db.update_agent(got.agent.id, name=name)
@@ -347,7 +347,7 @@ def start_demo(db: DB, params: dict, body: Body) -> Any:
         return got
     from brindle import active_ping
 
-    active_ping.session_started(got.workspace.repo_root)     # the app's first_session step, from this start
+    active_ping.note_session_started(got.workspace.repo_root)     # the app's first_session step, from this start
     return {**got.to_json(), "repo": got.workspace.repo_root, "notes": _notes(got.notes)}
 
 

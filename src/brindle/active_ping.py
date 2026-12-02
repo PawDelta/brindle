@@ -458,7 +458,7 @@ def _cwd_airgapped() -> bool:
     return _repo_verdict("airgap-here", Path.cwd(), _path_airgapped, closed=True)
 
 
-# Each repo verdict read (_repo_verdict): (kind, path) -> (verdict, time.monotonic() it was read).
+# Each repo verdict read (_repo_verdict): (kind, path) -> (verdict, time.monotonic() its read started).
 _verdicts: dict[tuple[str, str], tuple[bool, float]] = {}
 _verdicts_guard = threading.Lock()
 
@@ -469,24 +469,43 @@ def _repo_verdict(kind: str, path: str | Path, read, *, closed: bool) -> bool:
     Holding no lock: read again once older than REPO_CACHE_SECONDS, or
     always within _snapshot_repos(fresh=True) (a send's last read, once
     connected). Holding the state's, the dispatch or the forget dispatch
-    lock: never read, so no slow mount holds a lock up; the verdict read
-    before the lock was taken is used, if no older than REPO_SNAPSHOT_AGE,
-    else ``closed``."""
+    lock: never read, so no slow mount holds a lock up; the verdict this
+    thread itself got before the lock was taken is used (its own, never
+    one another thread's read left in the cache since), if no older than
+    REPO_SNAPSHOT_AGE, else ``closed`` (a repo it never read, one
+    registered since, included). The cache keeps the newest read: one that
+    started earlier never replaces it."""
     key = (kind, str(path))
+    seen = _seen()
+    if _guarded():
+        mine = seen.get(key)
+        return mine[0] if mine is not None and time.monotonic() - mine[1] <= REPO_SNAPSHOT_AGE else closed
     with _verdicts_guard:
         kept = _verdicts.get(key)
-    age = None if kept is None else time.monotonic() - kept[1]
-    if _guarded():
-        return kept[0] if kept is not None and age <= REPO_SNAPSHOT_AGE else closed
-    if kept is not None and age < REPO_CACHE_SECONDS and not getattr(_held, "fresh", False):
+    if (kept is not None and time.monotonic() - kept[1] < REPO_CACHE_SECONDS
+            and not getattr(_held, "fresh", False)):
+        seen[key] = kept
         return kept[0]
+    started = time.monotonic()
     try:
         verdict = bool(_read_repo(read, path))
     except Exception:  # noqa: BLE001 - unreadable or unreachable: the safe answer
         verdict = closed
     with _verdicts_guard:
-        _verdicts[key] = (verdict, time.monotonic())
+        newest = _verdicts.get(key)
+        if newest is None or newest[1] <= started:
+            _verdicts[key] = (verdict, started)
+    seen[key] = (verdict, started)
     return verdict
+
+
+def _seen() -> dict[tuple[str, str], tuple[bool, float]]:
+    """This thread's own repo verdicts (_repo_verdict), each with when its
+    read started: what its checks under a lock go by."""
+    seen = getattr(_held, "seen", None)
+    if seen is None:
+        seen = _held.seen = {}
+    return seen
 
 
 def forget_repo_verdicts() -> None:
@@ -1692,10 +1711,32 @@ def _forget_dispatch_path() -> Path:
     return _state_path().with_name("active-ping-forget.json")
 
 
+def _in_flight_path() -> Path:
+    # Held shared by every forget dispatch, from its claim to the write of
+    # what's left, through its connects and repo reads (_dispatching); taken
+    # exclusive only to see whether one is in flight, or to wait for its end.
+    return _state_path().with_name("active-ping-forget-going.lock")
+
+
+@contextmanager
+def _dispatching():
+    """Mark a forget dispatch in flight for its whole run (_in_flight_path):
+    shared, so no dispatch waits on another's to start."""
+    path = _in_flight_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH)
+        yield
+    finally:
+        os.close(fd)
+
+
 def _forget_in_flight() -> bool:
-    """Whether a forget dispatch holds its lock now (this process's or
-    another's): its quiet mark can't have run out while it lasts."""
-    path = _forget_dispatch_path().with_suffix(".lock")
+    """Whether a forget dispatch is in flight now (this process's or
+    another's), between its requests included: its quiet mark can't have
+    run out while it lasts."""
+    path = _in_flight_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
     try:
@@ -1716,9 +1757,15 @@ def _quiet_locked(state: dict, app: bool) -> bool:
 
 
 def _wait_for_forget_dispatch() -> None:
-    """Wait, holding nothing else, for a forget dispatch in flight to end."""
-    with _locked(_forget_dispatch_path(), blocking=True):
-        pass
+    """Wait, holding nothing else, for the forget dispatches in flight to
+    end (_in_flight_path), each from its claim to the write of what's left."""
+    path = _in_flight_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+    finally:
+        os.close(fd)
 
 
 def _wait_out_quiet(app: bool) -> None:
@@ -1814,6 +1861,21 @@ def record_funnel(step: str) -> bool:
     if step not in FUNNEL_STEPS:
         raise ValueError(f"unknown funnel step: {step}")
     return step != "first_session" and _record_step(step, lambda: enabled(app=True))
+
+
+def note_session_started(repo_root: str | Path) -> None:
+    """The daemon started the app's session in ``repo_root``: its
+    first_session step is recorded from this start (session_started), on a
+    thread of its own, off the start's reply (a slow repo mount never holds
+    the session up)."""
+    _detach(session_started, str(repo_root))
+
+
+def _detach(target, *args) -> None:
+    try:
+        threading.Thread(target=target, args=args, daemon=True, name="brindle-active-ping-step").start()
+    except RuntimeError:    # shutting down: the step is lost
+        pass
 
 
 def session_started(repo_root: str | Path) -> None:
@@ -2081,14 +2143,17 @@ def send_forgets(*, force: bool = False, app: bool = False) -> bool:
     included) or none leaves it waiting for the next day. True when none is
     left waiting.
 
-    Each id is sent once: each id's request (_send_forget) connects, and
-    every repo verdict is read afresh, holding no lock (a slow repo never
-    holds up another dispatch, or a send waiting for one); then, holding the
-    forget lock from its last check (and, for the first, the dispatch's
-    claim: the day tried, made under the state's lock) to the write of its
-    answer, it is weighed and written. A forced one (a privacy command,
-    which reports the outcome) waits for one in flight and then sends only
-    what that one left; a background one leaves it be."""
+    The dispatch's claim (the ids it sends, the day tried, the air-gap
+    check, made under the forget, dispatch and state locks with what was
+    read before them) comes before any connection: a background dispatch
+    tries once a day, however its connections fare. Then each id is sent
+    once (_send_forget): it connects, and every repo verdict is read
+    afresh, holding no lock (a slow repo never holds up another dispatch,
+    or a send waiting for one); then, holding the forget lock from its last
+    check to the write of its answer, it is weighed and written. A forced
+    one (a privacy command, which reports the outcome) goes beside one in
+    flight, each id waiting for that one's request for it and sent only if
+    it is still waiting then; a background one leaves it be."""
     try:
         path = _state_path()
         state = config._read_json(path)
@@ -2097,52 +2162,49 @@ def send_forgets(*, force: bool = False, app: bool = False) -> bool:
         if in_ci() and (app or not force):
             return False
         _retire_cleared_roots(app)      # read before any lock is taken
-        if force:
-            _wait_for_forget_dispatch()     # what one in flight leaves is sent next
-            state = config._read_json(path)
-        _snapshot_repos(app, fresh=True)
-        # One the claim would refuse doesn't connect: the same checks, holding no lock.
-        if _forget_refused(state, force, app) or _airgapped(app):
-            return not _pending_forgets(state)
+        if not force and _forget_in_flight():
+            return False
+        _snapshot_repos(app, fresh=True)    # what the claim's air-gap check uses
         quiet = _delay(app)
-        claimed = []
-
-        def claim(state: dict) -> bool:
-            """Made under the forget, dispatch and state locks before each
-            request is written: a ping between its last check and its
-            answer finishes first, and is seen (FORGET_AFTER)."""
-            if not claimed:
-                if _forget_refused(state, force, app):
-                    return False
-                state[FORGET_TRIED] = _today()
-                claimed.append(True)
-            # The new id's sends wait a random while after these requests
-            # (QUIET_UNTIL), from each one and again from their end.
-            state[QUIET_UNTIL] = max(_now() + quiet, _mark(state, QUIET_UNTIL) or 0.0)
-            return True
-
-        for entry in _pending_forgets(state):
-            # Weighed again at each request's write: an air gap that took
-            # effect since (while connecting, between two ids) leaves this
-            # id and the rest waiting.
-            try:
-                _send_forget(entry, app, claim, force=force)
-            except _Held:
-                break
-        if not claimed:
-            return not _pending_forgets(config._read_json(path))
-        with _locked(path, blocking=True):
-            state = config._read_json(path)
-            state[QUIET_UNTIL] = max(_now() + quiet, _mark(state, QUIET_UNTIL) or 0.0)
-            left = _pending_forgets(state)
-            if left:
-                state[FORGET_PENDING] = left
-            else:
-                state.pop(FORGET_PENDING, None)
-                state.pop(FORGET_TRIED, None)
-                state.pop(FORGET_VETO, None)
-            config._replace_json(path, state)
-        return not left
+        # In flight from the claim to the write of what's left, its connects
+        # and reads included: the new id's sends wait for its end.
+        with _dispatching():
+            with _locked(_forget_dispatch_path(), blocking=force):
+                # Claimed under the dispatch lock: a ping between its last check
+                # and its answer finishes first, and is seen (FORGET_AFTER).
+                with _locked(_dispatch_path(), blocking=True), _locked(path, blocking=True):
+                    state = config._read_json(path)
+                    pending = _pending_forgets(state)
+                    if not pending:
+                        return True
+                    if _forget_refused(state, force, app) or _airgapped_locked(app):
+                        return False
+                    state[FORGET_TRIED] = _today()
+                    # The new id's sends wait a random while after these
+                    # requests (QUIET_UNTIL): from now, from each request's
+                    # end, and again from the dispatch's.
+                    state[QUIET_UNTIL] = max(_now() + quiet, _mark(state, QUIET_UNTIL) or 0.0)
+                    config._replace_json(path, state)
+            for entry in pending:
+                # Weighed again at each request's write: an air gap that took
+                # effect since (while connecting, between two ids), or the new
+                # id's ping gone meanwhile, leaves this id and the rest waiting.
+                try:
+                    _send_forget(entry, app, quiet, force=force)
+                except _Held:
+                    break
+            with _locked(path, blocking=True):
+                state = config._read_json(path)
+                state[QUIET_UNTIL] = max(_now() + quiet, _mark(state, QUIET_UNTIL) or 0.0)
+                left = _pending_forgets(state)
+                if left:
+                    state[FORGET_PENDING] = left
+                else:
+                    state.pop(FORGET_PENDING, None)
+                    state.pop(FORGET_TRIED, None)
+                    state.pop(FORGET_VETO, None)
+                config._replace_json(path, state)
+            return not left
     except OSError:     # a background dispatch found another in flight
         return False
     except Exception:  # noqa: BLE001 - kept for a later run
@@ -2151,23 +2213,29 @@ def send_forgets(*, force: bool = False, app: bool = False) -> bool:
 
 def _forget_refused(state: dict, force: bool, app: bool) -> bool:
     """Whether a background forget dispatch must wait (a forced one, a
-    privacy command's, goes at once): tried today already, or within the
-    notice's while or a while after the new id's ping."""
-    return not force and (state.get(FORGET_TRIED) == _today() or any(
-        m is not None and _now() < m for m in (_not_before(state, app), _mark(state, FORGET_AFTER))))
+    privacy command's, goes at once): tried today already, or too soon
+    (_forget_too_soon)."""
+    return not force and (state.get(FORGET_TRIED) == _today() or _forget_too_soon(state, app))
 
 
-def _send_forget(entry: dict, app: bool, claim, *, force: bool) -> int | None:
-    """One waiting id's forget request (send_forgets): connected to, and
+def _forget_too_soon(state: dict, app: bool) -> bool:
+    """Within the notice's while, or a while after the new id's ping."""
+    return any(m is not None and _now() < m for m in (_not_before(state, app), _mark(state, FORGET_AFTER)))
+
+
+def _send_forget(entry: dict, app: bool, quiet: float, *, force: bool) -> int | None:
+    """One claimed id's forget request (send_forgets): connected to, and
     every repo verdict read afresh, holding no lock; then, holding the
     forget lock and, from its last check to its answer, the dispatch lock,
     weighed under the state's lock: an id no longer waiting (another
-    dispatch sent it meanwhile) isn't sent again (None), and an air gap, or
-    ``claim(state)`` refusing, holds it and the ids after it (_Held). A 204
-    takes it off the waiting list before the forget lock is let go. A
-    background one (not ``force``) that finds another dispatch holding the
-    forget lock leaves it be (None). The answer's status, or None when it
-    couldn't be sent or answered."""
+    dispatch sent it meanwhile) isn't sent again (None); an air gap, or for
+    a background one the new id's ping gone since the claim (FORGET_AFTER:
+    while this connected and read), holds it and the ids after it (_Held).
+    The new id's sends are held ``quiet`` from its write and from its end,
+    each marked before the forget lock is let go, and a 204 takes it off
+    the waiting list then too. A background one that finds another dispatch
+    holding the forget lock leaves it be (None). The answer's status, or
+    None when it couldn't be sent or answered."""
     path = _state_path()
     try:
         client, target = _connect("/forget", entry["base"])
@@ -2182,16 +2250,18 @@ def _send_forget(entry: dict, app: bool, claim, *, force: bool) -> int | None:
                     state = config._read_json(path)
                     if entry not in _pending_forgets(state):
                         return None
-                    if _airgapped_locked(app) or not claim(state):
+                    if _airgapped_locked(app) or (not force and _forget_too_soon(state, app)):
                         raise _Held
+                    state[QUIET_UNTIL] = max(_now() + quiet, _mark(state, QUIET_UNTIL) or 0.0)
                     config._replace_json(path, state)
                 _request(client, target, {"install": entry["install"]})
                 status = _answer(client)
-            if status == 204:
-                with _locked(path, blocking=True):
-                    state = config._read_json(path)
+            with _locked(path, blocking=True):
+                state = config._read_json(path)
+                state[QUIET_UNTIL] = max(_now() + quiet, _mark(state, QUIET_UNTIL) or 0.0)
+                if status == 204:
                     state[FORGET_PENDING] = [e for e in _pending_forgets(state) if e != entry]
-                    config._replace_json(path, state)
+                config._replace_json(path, state)
             return status
     except _Held:
         raise

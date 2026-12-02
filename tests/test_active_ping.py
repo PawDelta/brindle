@@ -134,6 +134,10 @@ def ping(tmp_path, monkeypatch):
     # steps), and none is left from another test.
     monkeypatch.setattr(active_ping, "REPO_CACHE_SECONDS", 0.0, raising=False)
     monkeypatch.setattr(active_ping, "_verdicts", {}, raising=False)
+    monkeypatch.setattr(active_ping._held, "seen", {}, raising=False)
+    # Work a request leaves to a thread of its own (a session's first_session step) runs in drain.
+    monkeypatch.setattr(active_ping, "_detach", lambda target, *args: jobs.append(lambda: target(*args)),
+                        raising=False)
     monkeypatch.setattr(cli, "_launch_active_ping", helper)
     monkeypatch.setattr(active_ping, "send_in_background", queue)
     # The funnel's sender runs in drain too, its waits passing on the clock.
@@ -1689,9 +1693,9 @@ def test_first_session_is_recorded_from_the_start_that_made_it(ping, tmp_path, m
     route = "/v1/active-ping"
     ping.app.post(route, json=seen())
     assert ping.app.post("/v1/sessions", json={"repo": str(off)}).is_success
+    ping.drain()    # its step's recording runs off the start's reply
     assert "first_session" not in _state().get("funnel", {})
     assert ping.app.post("/v1/sessions", json={"repo": str(on)}).is_success
-    assert "first_session" in _state()["funnel"]        # recorded by its start, not by a report
     for _ in (off, on):     # the app's reports of both starts, arriving late
         assert ping.app.post(route + "/funnel", json={"step": "first_session"}).json() == {"recorded": False}
     ping.drain()
@@ -2211,6 +2215,139 @@ def test_a_ping_held_in_connect_while_a_forget_goes_waits_and_goes_a_while_after
     assert [path.rsplit("/", 1)[1] for _, _, path, _, _ in ping.requests] == ["forget", "active"]
     assert sent_at[1] - sent_at[0] >= active_ping.CLI_DELAY[0]
     assert _state()["last_sent"] == ping.clock.day.isoformat()
+
+
+@pytest.mark.variant("a dispatch's quiet mark ran out between its ids, while it read and connected unlocked")
+def test_a_forget_dispatch_of_two_ids_holds_the_new_ids_ping_until_its_end(ping, monkeypatch):
+    """A background dispatch of two old ids: its first request takes longer
+    than any quiet while, and its second id reads and connects, holding no
+    lock, for longer still. The new id's ping is held all that while (the
+    dispatch is in flight between its ids too), and goes a while after its
+    end, never between or right beside its requests."""
+    sent_at, dials = [], []
+    _set_state(notice_seen=active_ping.POLICY_VERSION, install="a" * 32,
+               install_created=ping.clock.day.isoformat(),
+               forget_pending=[{"install": "b" * 32, "base": BASE}, {"install": "c" * 32, "base": BASE}])
+    between, go, deferred = threading.Event(), threading.Event(), threading.Event()
+
+    def request():
+        if threading.current_thread() is forgetting and not sent_at:
+            ping.clock.seconds += active_ping.CLI_DELAY[1] + 1     # the first request is slow
+        sent_at.append(ping.clock.seconds)
+
+    def connect():
+        if threading.current_thread() is forgetting:
+            dials.append(True)
+            if len(dials) == 2:     # the second id, before its locks
+                between.set()
+                assert go.wait(WAIT), "the test never let the dispatch go on"
+
+    real_wait_dispatch = active_ping._wait_for_forget_dispatch
+
+    def wait_dispatch():
+        if threading.current_thread() is pinging:
+            deferred.set()
+        real_wait_dispatch()
+
+    ping.hooks.update(request=request, connect=connect)
+    monkeypatch.setattr(active_ping, "_wait_for_forget_dispatch", wait_dispatch)
+    forgetting = threading.Thread(target=active_ping.send_forgets)
+    pinging = threading.Thread(target=active_ping.send_if_due)
+    forgetting.start()
+    try:
+        assert between.wait(WAIT), "the dispatch never reached its second id"
+        ping.clock.seconds += active_ping.CLI_DELAY[1] + 1     # past every quiet mark written so far
+        assert active_ping._quiet_locked(_state(), False)
+        pinging.start()
+        assert deferred.wait(WAIT), "the ping didn't wait for the dispatch"
+        assert [path.rsplit("/", 1)[1] for *_, path, _, _ in ping.requests] == ["forget"]
+    finally:
+        go.set()
+        forgetting.join(WAIT)
+        if pinging.ident is not None:   # started
+            pinging.join(WAIT)
+    assert [path.rsplit("/", 1)[1] for *_, path, _, _ in ping.requests] == ["forget", "forget", "active"]
+    assert sent_at[2] - sent_at[1] >= active_ping.CLI_DELAY[0]
+
+
+def test_a_background_forget_dials_once_a_day_however_its_connections_fare(ping):
+    """A background dispatch claims its day before it dials: one whose every
+    connection fails (the name lookup, the connect, TLS or a proxy) doesn't
+    dial again that day; the next day it does."""
+    _set_state(notice_seen=active_ping.POLICY_VERSION, install="a" * 32,
+               install_created=ping.clock.day.isoformat(),
+               forget_pending=[{"install": "b" * 32, "base": BASE}, {"install": "c" * 32, "base": BASE}])
+    dials = []
+
+    def refused():
+        dials.append(True)
+        raise OSError("connection refused")
+
+    ping.hooks["connect"] = refused
+    for _ in range(2):
+        assert active_ping.send_forgets() is False
+    assert len(dials) == 2      # each id once, the first time only
+    ping.clock.day += timedelta(days=1)
+    assert active_ping.send_forgets() is False and len(dials) == 4
+
+
+def test_an_older_read_finishing_late_never_hides_the_air_gap_a_send_saw(ping, tmp_path, monkeypatch):
+    """Another request's read of a known repo (the app's status) starts
+    before the repo is air-gapped and finishes only after the app's ping,
+    once connected, read it afresh and saw the air gap. The ping's checks
+    under its locks go by its own read: it stays home."""
+    from brindle.db import DB
+
+    monkeypatch.setattr(active_ping, "REPO_CACHE_SECONDS", 60.0)
+    monkeypatch.setattr(active_ping, "REPO_READ_LIMIT", 2 * WAIT)    # the older read is slow, not cut off
+    root = tmp_path / "repo"
+    (root / ".git").mkdir(parents=True)
+    db = DB()
+    db.conn.execute("PRAGMA foreign_keys = OFF")
+    db.conn.execute(KNOWN_BY["workspaces"], (str(root),))
+    db.conn.commit()
+    db.conn.close()
+    route = "/v1/active-ping"
+    ping.app.post(route, json=seen())
+    ping.command()
+    ping.drain()
+    sent = len(ping.requests)
+    real_read, real_locked = active_ping._root_airgapped, active_ping._locked
+    read_early, older_go, connected = threading.Event(), threading.Event(), threading.Event()
+
+    def airgapped(path):
+        verdict = real_read(path)
+        if not read_early.is_set():     # the older request's read: it answers late
+            read_early.set()
+            assert older_go.wait(WAIT), "the test never let the older read finish"
+        return verdict
+
+    def connect():
+        _repo_config(root, "config.json", {"airgap": True})
+        connected.set()
+
+    @contextmanager
+    def locked(path, **kwargs):
+        if connected.is_set() and path == active_ping._dispatch_path() and not older_go.is_set():
+            older_go.set()      # the older read's verdict lands now, after the fresh one
+            older.join(WAIT)
+        with real_locked(path, **kwargs):
+            yield
+
+    active_ping.forget_repo_verdicts()
+    monkeypatch.setattr(active_ping, "_root_airgapped", airgapped)
+    older = threading.Thread(target=active_ping.status, kwargs={"app": True})
+    older.start()
+    try:
+        assert read_early.wait(WAIT), "the older request never read the repo"
+        ping.hooks["connect"] = connect
+        monkeypatch.setattr(active_ping, "_locked", locked)
+        ping.app.post(route + "/send")
+        ping.drain()
+    finally:
+        older_go.set()
+        older.join(WAIT)
+    assert connected.is_set() and ping.requests[sent:] == []
 
 
 @pytest.mark.parametrize("request_kind", [
