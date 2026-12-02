@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { ActivePingStatus } from "../../api/activePing";
+import { needsCountConsent, saveActivePingSettings, subscribeToActivePingSettings, type ActivePingStatus } from "../../api/activePing";
 import type { DaemonClient } from "../../api/client";
 import type { OpenUrl } from "../../api/open";
 import { button, card, h2 } from "../../components/ui";
@@ -29,21 +29,26 @@ export function Privacy({ client, openUrl, policyOpenRequest }: { client: Daemon
     setStatus(null);
     setSaving(false);
     setError("");
+    let settingsChanged = false;
+    const unsubscribe = subscribeToActivePingSettings(client, (value) => {
+      settingsChanged = true;
+      setStatus(value);
+      setError("");
+    });
     void client.activePing().read().then(
-      (value) => { if (generation.current === current) setStatus(value); },
-      () => { if (generation.current === current) setError("Couldn’t load privacy settings."); },
+      (value) => { if (generation.current === current && !settingsChanged) setStatus(value); },
+      () => { if (generation.current === current && !settingsChanged) setError("Couldn’t load privacy settings."); },
     );
-    return () => { ++generation.current; };
+    return () => { ++generation.current; unsubscribe(); };
   }, [client]);
 
-  async function save(update: { active_ping: boolean } | { usage_stats: boolean }) {
+  async function save(update: { enabled: boolean } | { usage_stats: boolean }) {
     if (!status || saving) return;
     const current = generation.current;
     setSaving(true);
     setError("");
     try {
-      const saved = await client.activePing().update(update);
-      if (generation.current === current) setStatus(saved);
+      await saveActivePingSettings(client, update);
     } catch {
       if (generation.current === current) setError("Couldn’t save privacy settings.");
     } finally {
@@ -51,7 +56,12 @@ export function Privacy({ client, openUrl, policyOpenRequest }: { client: Daemon
     }
   }
 
-  const usageStats = status?.usage_stats_setting ?? (status?.enabled ? status.usage_stats : undefined);
+  const legacy = status?.consent_required === undefined;
+  const optIn = status !== null && needsCountConsent(status);
+  const countOn = !optIn && (status?.active_ping ?? status?.enabled ?? false);
+  const usageStats = !optIn && (status?.usage_stats_setting ?? (status?.consent_required === false));
+  const unknownCountSetting = legacy && status?.active_ping === undefined;
+  const canTurnOnLegacy = status && !status.enabled && !status.off_reason && !status.environment_opt_out;
 
   return (
     <section id="privacy" aria-labelledby="privacy-title" className="flex flex-col gap-s1">
@@ -62,55 +72,62 @@ export function Privacy({ client, openUrl, policyOpenRequest }: { client: Daemon
             <div>
               <div className="text-sm font-medium">Active-install count</div>
               <p className="text-sm text-ink-3" id="active-ping-description">Shares a random install ID and basic app, system and sign-in details once a day, plus one-time steps such as your first session.</p>
-              {status.active_ping === undefined && (
+              {unknownCountSetting && (
                 <p id="active-ping-legacy" className="text-sm text-ink-3">This version of the background service can’t show your saved preference.</p>
               )}
               <p id="active-ping-status" role="status" className="text-sm text-ink-3"
-                data-state={status.enabled ? "enabled" : status.active_ping ? "blocked" : "off"}>
-                {!status.enabled && status.off_reason && (
+                data-state={status.enabled ? "enabled" : countOn ? "blocked" : "off"}>
+                {optIn && "Sending off until you turn on the active-install count."}
+                {!optIn && !status.enabled && status.off_reason && (
                   <span data-state={status.off_reason}>{offReasons[status.off_reason] ?? "Sending is paused by the background service."}</span>
                 )}
                 {status.enabled && "Sending allowed."}
-                {!status.enabled && !status.off_reason && (status.active_ping ? "Sending paused." : "Sending off.")}
-                {!status.enabled && status.off_reason && serviceOnlyReasons.has(status.off_reason) && (
+                {!optIn && !status.enabled && !status.off_reason && (countOn ? "Sending paused." : "Sending off.")}
+                {!optIn && !status.enabled && status.off_reason && serviceOnlyReasons.has(status.off_reason) && (
                   <> The command line can still send under its own privacy checks. Turn off the active-install count to stop both.</>
                 )}
               </p>
-              {status.forget_pending && (
+              {status.forget_blocked === "login_profile_unread" ? (
+                <p role="status" className="text-sm text-ink-3" data-state="forget-blocked">
+                  The forget request is waiting because brindle couldn’t read your login profile.
+                  Run <code>brindle privacy forget</code> in a terminal to send it.
+                </p>
+              ) : status.forget_pending && (
                 <p role="status" className="text-sm text-ink-3" data-state="forget-pending">A request to forget a previous install ID is pending.</p>
               )}
             </div>
-            {status.active_ping === undefined ? (
-              <button type="button" aria-describedby="active-ping-description active-ping-status active-ping-legacy"
-                disabled={saving} className={button} onClick={() => void save({ active_ping: false })}>
-                Turn off active-install count
-              </button>
+            {unknownCountSetting ? (
+              <div className="flex shrink-0 flex-col gap-s1">
+                {canTurnOnLegacy && (
+                  <button type="button" aria-describedby="active-ping-description active-ping-status active-ping-legacy"
+                    disabled={saving} className={button} onClick={() => void save({ enabled: true })}>
+                    Turn on active-install count
+                  </button>
+                )}
+                <button type="button" aria-describedby="active-ping-description active-ping-status active-ping-legacy"
+                  disabled={saving} className={button} onClick={() => void save({ enabled: false })}>
+                  Turn off active-install count
+                </button>
+              </div>
             ) : (
               <button type="button" role="switch" aria-label="Active-install count"
                 aria-describedby="active-ping-description active-ping-status"
-                aria-checked={status.active_ping} disabled={saving} className={button} onClick={() => void save({ active_ping: !status.active_ping })}>
-                {status.active_ping ? "On" : "Off"}
+                aria-checked={countOn} disabled={saving} className={button} onClick={() => void save({ enabled: !countOn })}>
+                {countOn ? "On" : "Off"}
               </button>
             )}
           </div>
-          <div className="flex items-center justify-between gap-s3">
+          {!legacy && <div className="flex items-center justify-between gap-s3">
             <div>
               <div className="text-sm font-medium">Share usage counts</div>
-              <p className="text-sm text-ink-3" id="usage-counts-description">Shares daily counts of sessions started, workers started, reviews run, branches merged, plans proposed and milestone checks run.</p>
+              <p className="text-sm text-ink-3" id="usage-counts-description">Shares daily counts of sessions started, workers started, reviews run, branches merged, plans proposed and milestone checks run. Turning off the active-install count also stops usage reporting.</p>
             </div>
-            {usageStats === undefined ? (
-              <button type="button" aria-describedby="usage-counts-description" disabled={saving} className={button}
-                onClick={() => void save({ usage_stats: false })}>
-                Turn off usage counts
-              </button>
-            ) : (
-              <button type="button" role="switch" aria-label="Share usage counts" aria-describedby="usage-counts-description active-ping-status"
-                aria-checked={usageStats} disabled={saving} className={button}
-                onClick={() => void save({ usage_stats: !usageStats })}>
-                {usageStats ? "On" : "Off"}
-              </button>
-            )}
-          </div>
+            <button type="button" role="switch" aria-label="Share usage counts" aria-describedby="usage-counts-description active-ping-status"
+              aria-checked={usageStats} disabled={saving || optIn} className={button}
+              onClick={() => void save({ usage_stats: !usageStats })}>
+              {usageStats ? "On" : "Off"}
+            </button>
+          </div>}
         </div>
       )}
       {!status && !error && <p className="text-sm text-ink-3">Loading…</p>}

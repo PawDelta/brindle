@@ -46,7 +46,7 @@ function SearchPicker({ label, choices, selected, onSelect, children }: {
       }
     }}>
       <summary aria-labelledby={id} className={`${field} cursor-pointer`}>{selected.map((value) => choices.find((item) => item.id === value)?.label ?? value).join(", ") || `Choose ${label.toLowerCase()}`}</summary>
-      <div className={`${panel} absolute left-0 top-full z-50 mt-1 w-full min-w-56 p-s1 shadow-lg`}>
+      <div data-popover className={`${panel} absolute left-0 top-full z-50 mt-1 w-full min-w-56 p-s1 shadow-lg`}>
         <input ref={search} type="search" className={`${field} w-full`} aria-label={`Search ${label.toLowerCase()}`} value={query} onChange={(event) => setQuery(event.target.value)} />
         <div className="mt-s1 max-h-56 overflow-auto" role="group" aria-label={`Available ${label.toLowerCase()}`}>
           {visible.map((item) => <button key={item.id} type="button" aria-pressed={selected.includes(item.id)} className={`${quiet} flex w-full flex-col items-start text-left aria-pressed:bg-pass-soft aria-pressed:text-pass`} onClick={() => {

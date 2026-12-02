@@ -141,7 +141,7 @@ export function Menu({ label, buttonClass, place, panelClass = "", open, onOpenC
     };
   }, [open, onOpenChange]);
   const content = (open || keepMounted) && (
-    <div ref={panel} data-testid={testid} hidden={!open} className={`absolute right-0 z-30 grid gap-2.5 rounded-md border border-line-strong bg-canvas p-3.5 text-left font-sans text-[12.5px] font-normal leading-normal whitespace-normal text-ink-2 shadow-[0_18px_44px_-18px_rgba(0,0,0,0.75)] ${place === "down" ? "top-[calc(100%+6px)]" : "bottom-[calc(100%+12px)]"} ${panelClass || "w-[340px] max-w-[86vw]"} ${open ? "" : "!hidden"}`}>
+    <div ref={panel} data-testid={testid} data-popover hidden={!open} className={`absolute right-0 z-30 grid gap-2.5 rounded-md border border-line-strong bg-canvas p-3.5 text-left font-sans text-[12.5px] font-normal leading-normal whitespace-normal text-ink-2 shadow-[0_18px_44px_-18px_rgba(0,0,0,0.75)] ${place === "down" ? "top-[calc(100%+6px)]" : "bottom-[calc(100%+12px)]"} ${panelClass || "w-[340px] max-w-[86vw]"} ${open ? "" : "!hidden"}`}>
       {children}
     </div>
   );

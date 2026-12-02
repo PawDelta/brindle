@@ -1,14 +1,15 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { recordActivePingNotice } from "../api/activePing";
+import { needsCountConsent, recordActivePingNotice, saveActivePingSettings, subscribeToActivePingSettings, type ActivePingStatus } from "../api/activePing";
 import type { DaemonClient } from "../api/client";
 import { privacyPolicy } from "../content/privacyPolicy";
-import { quiet } from "./ui";
+import { button, quiet } from "./ui";
 
 const NOTICE_EXPOSURE_MS = 3000;
-const DIALOGS = '[role="dialog"], [role="alertdialog"], dialog[open]';
+const OVERLAYS = '[role="dialog"], [role="alertdialog"], dialog[open], [role="menu"], [role="listbox"], [popover], [data-popover]';
+const DECLINED_POLICY = "brindle.privacy.declinedPolicy";
 
 function isCovered(banner: HTMLElement): boolean {
-  return Array.from(document.querySelectorAll(DIALOGS)).some((dialog) => {
+  return Array.from(document.querySelectorAll(OVERLAYS)).some((dialog) => {
     if (dialog.closest('[hidden], [aria-hidden="true"]')) return false;
     const { display, visibility } = getComputedStyle(dialog);
     if (display === "none" || visibility === "hidden") return false;
@@ -20,24 +21,40 @@ function isCovered(banner: HTMLElement): boolean {
   });
 }
 
-/* The notice shows while the count is on and the current policy is unseen.
-   Measure exposure in the foreground, with the banner clear of overlays. */
+/* Measure exposure in the foreground, with the banner clear of overlays. */
 export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { client: DaemonClient; onOpenPolicy: () => void; covered?: boolean }) {
-  const [notice, setNotice] = useState<{ client: DaemonClient } | null>(null);
+  const [notice, setNotice] = useState<{ client: DaemonClient; status: ActivePingStatus } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState(false);
+  const generation = useRef(0);
   const displayed = useRef<typeof notice>(null);
-  const banner = useRef<HTMLParagraphElement>(null);
+  const banner = useRef<HTMLDivElement>(null);
+  const optIn = notice !== null && needsCountConsent(notice.status);
 
   useEffect(() => {
-    let live = true;
+    const current = ++generation.current;
+    let settingsChanged = false;
     setNotice(null);
+    setSaving(false);
+    setError(false);
+    const showStatus = (status: ActivePingStatus) => {
+      const show = needsCountConsent(status)
+        ? localStorage.getItem(DECLINED_POLICY) !== status.policy_version
+        : !status.notice_seen && status.enabled;
+      setNotice(show ? { client, status } : null);
+    };
+    const unsubscribe = subscribeToActivePingSettings(client, (status) => {
+      settingsChanged = true;
+      showStatus(status);
+    });
     void client.activePing().read().then((status) => {
-      if (live) setNotice(status.notice_seen || !status.enabled ? null : { client });
+      if (generation.current === current && !settingsChanged) showStatus(status);
     }, () => undefined);
-    return () => { live = false; };
+    return () => { ++generation.current; unsubscribe(); };
   }, [client]);
 
   useLayoutEffect(() => {
-    if (!notice || covered || notice.client !== client || displayed.current === notice) return;
+    if (!notice || optIn || covered || notice.client !== client || displayed.current === notice) return;
     let frame: number | undefined;
     let visibleSince: number | undefined;
     const isVisible = () => document.visibilityState === "visible" && document.hasFocus();
@@ -79,35 +96,65 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
       window.removeEventListener("blur", onWindowChange);
       document.removeEventListener("visibilitychange", onWindowChange);
     };
-  }, [client, notice, covered]);
+  }, [client, notice, optIn, covered]);
 
   if (!notice || notice.client !== client) return null;
   const dismiss = () => setNotice(null);
+  const decline = () => {
+    localStorage.setItem(DECLINED_POLICY, notice.status.policy_version);
+    dismiss();
+  };
+  const turnOn = async () => {
+    const current = generation.current;
+    setSaving(true);
+    setError(false);
+    try {
+      const status = await saveActivePingSettings(client, { enabled: true });
+      if (generation.current !== current) return;
+      if (needsCountConsent(status)) {
+        setError(true);
+      }
+    } catch {
+      if (generation.current === current) setError(true);
+    } finally {
+      if (generation.current === current) setSaving(false);
+    }
+  };
   return (
-    <p ref={banner} className="flex shrink-0 items-center justify-between gap-s2 border-b border-line px-s3 py-s1 text-xs text-ink-2" role="status">
-      <span>
-        The app and CLI can each send a random install ID once a day with the source, version, OS family,
-        install age and signed-in state. The app can also send first-use steps. See our{" "}
+    <div ref={banner} className="flex shrink-0 flex-wrap items-center justify-between gap-s2 border-b border-line px-s3 py-s1 text-xs text-ink-2" role="status">
+      <span className="min-w-56 flex-1">
+        {optIn
+          ? "The active-install count, first-use steps and usage counts are off. If you turn on the active-install count, the app and CLI can each send a random install ID once a day with the source, version, OS family, install age and signed-in state. The app can also send first-use steps."
+          : "The app and CLI can each send a random install ID once a day with the source, version, OS family, install age and signed-in state. The app can also send first-use steps and, where enabled, daily usage counts."}
+        {" See our "}
         <a
           href="#privacy-policy"
           className="text-pass underline underline-offset-2"
           onClick={(event) => {
             event.preventDefault();
-            dismiss();
+            if (!optIn) dismiss();
             onOpenPolicy();
           }}
         >
           privacy policy
-        </a>. Turn it off in Settings › Privacy.
+        </a>. {optIn ? "Usage counts have a separate switch in Settings › Privacy." : "Manage sharing in Settings › Privacy."}
       </span>
-      <button
-        type="button"
-        aria-label="Dismiss"
-        className={`${quiet} inline-flex size-6 shrink-0 items-center justify-center p-0`}
-        onClick={dismiss}
-      >
-        ×
-      </button>
-    </p>
+      {optIn ? (
+        <div className="flex items-center gap-s1">
+          {error && <span role="alert">Couldn’t turn on the active-install count.</span>}
+          <button type="button" className={button} disabled={saving} onClick={() => void turnOn()}>Turn on</button>
+          <button type="button" className={quiet} disabled={saving} onClick={decline}>No thanks</button>
+        </div>
+      ) : (
+        <button
+          type="button"
+          aria-label="Dismiss"
+          className={`${quiet} inline-flex size-6 shrink-0 items-center justify-center p-0`}
+          onClick={dismiss}
+        >
+          ×
+        </button>
+      )}
+    </div>
   );
 }
