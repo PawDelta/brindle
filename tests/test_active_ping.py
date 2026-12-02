@@ -134,7 +134,6 @@ def ping(tmp_path, monkeypatch):
     # steps), and none is left from another test.
     monkeypatch.setattr(active_ping, "REPO_CACHE_SECONDS", 0.0, raising=False)
     monkeypatch.setattr(active_ping, "_verdicts", {}, raising=False)
-    monkeypatch.setattr(active_ping, "_session_repo", None, raising=False)
     monkeypatch.setattr(cli, "_launch_active_ping", helper)
     monkeypatch.setattr(active_ping, "send_in_background", queue)
     # The funnel's sender runs in drain too, its waits passing on the clock.
@@ -1464,10 +1463,12 @@ def test_a_ping_claimed_before_a_forget_never_posts_the_forgotten_id(ping):
 def test_the_daemons_forget_never_goes_while_a_repo_it_knows_is_air_gapped(ping, tmp_path, monkeypatch, when):
     """The app's switch off: its forget request is the daemon's, so an air
     gap in any repo the daemon knows holds it (the id waits), whether it
-    was there at the claim or took effect while the request connected; so
-    does one in the login shell."""
+    was there at the claim or took effect while the request connected
+    (whatever an earlier read kept: the repo verdicts are kept a while, as
+    in production); so does one in the login shell."""
     from brindle.db import DB
 
+    monkeypatch.setattr(active_ping, "REPO_CACHE_SECONDS", 60.0)
     root = tmp_path / "repo"
     (root / ".git").mkdir(parents=True)
     db = DB()
@@ -1519,12 +1520,13 @@ def _lock_free(path: Path) -> bool:
     pytest.param("funnel step", marks=pytest.mark.variant(
         "a funnel step's record and send read the known repos holding the state lock")),
     pytest.param("forget", marks=pytest.mark.variant(
-        "the forget's air-gap checks read the known repos holding the dispatch and state locks"))])
+        "the forget's air-gap checks read the known repos holding the forget, dispatch and state locks"))])
 def test_no_repo_config_is_read_holding_a_lock_others_wait_on(ping, tmp_path, monkeypatch, send):
     """The daemon's sends read the repos it knows (a network mount may take
-    REPO_READ_LIMIT each) before they take the refresh, state or dispatch
-    lock, never while they hold one: no count, disable or sign-in change
-    waits behind a slow repo. Under the locks they use what was read."""
+    REPO_READ_LIMIT each) before they take the refresh, state, dispatch or
+    forget dispatch lock, never while they hold one: no count, disable,
+    sign-in change or forget waits behind a slow repo. Under the locks they
+    use what was read."""
     from brindle import usage_events
     from brindle.db import DB
 
@@ -1541,7 +1543,8 @@ def test_no_repo_config_is_read_holding_a_lock_others_wait_on(ping, tmp_path, mo
     ping.command()
     ping.drain()
     locks = {"state": active_ping._state_path().with_suffix(".lock"),
-             "dispatch": active_ping._dispatch_path().with_suffix(".lock"), "refresh": auth.lock_path()}
+             "dispatch": active_ping._dispatch_path().with_suffix(".lock"), "refresh": auth.lock_path(),
+             "forget": active_ping._forget_dispatch_path().with_suffix(".lock")}
     held = []
     real = active_ping._root_airgapped
 
@@ -1564,6 +1567,53 @@ def test_no_repo_config_is_read_holding_a_lock_others_wait_on(ping, tmp_path, mo
     ping.drain()
     assert sorted({path.rsplit("/", 1)[1] for *_, path, _, _ in ping.requests[1:]}) == expected
     assert held and all(names == [] for names in held), held
+
+
+@pytest.mark.parametrize("send,gapped_at,left", [
+    pytest.param("app send", 1, [], marks=pytest.mark.variant(
+        "the app's ping, once connected, took the known repos' air gaps from the cache")),
+    pytest.param("app send", 2, ["active"], marks=pytest.mark.variant(
+        "the usage batch, once connected, took the known repos' air gaps from the cache")),
+    pytest.param("funnel step", 1, [], marks=pytest.mark.variant(
+        "a funnel step, once connected, took the known repos' air gaps from the cache"))])
+def test_an_air_gap_set_while_a_send_connects_holds_it_with_the_verdicts_kept(ping, tmp_path, monkeypatch,
+                                                                              send, gapped_at, left):
+    """The repo verdicts are kept a while (REPO_CACHE_SECONDS, as in
+    production), but a send's last read, once connected and before its
+    locks, is a fresh one: an air gap set in a repo the daemon knows while
+    the request connected holds it, and what comes after it."""
+    from brindle import usage_events
+    from brindle.db import DB
+
+    monkeypatch.setattr(active_ping, "REPO_CACHE_SECONDS", 60.0)
+    root = tmp_path / "repo"
+    (root / ".git").mkdir(parents=True)
+    db = DB()
+    db.conn.execute("PRAGMA foreign_keys = OFF")
+    db.conn.execute(KNOWN_BY["workspaces"], (str(root),))
+    db.conn.commit()
+    db.conn.close()
+    route = "/v1/active-ping"
+    ping.app.post(route, json=seen())
+    ping.command("usage-stats", "on")
+    ping.command()
+    ping.drain()
+    connects = []
+
+    def connect():
+        connects.append(True)
+        if len(connects) == gapped_at:
+            _repo_config(root, "config.json", {"airgap": True})
+
+    ping.hooks["connect"] = connect
+    if send == "app send":
+        usage_events.count("worker_started")
+        ping.clock.day += timedelta(days=1)
+        ping.app.post(route + "/send")
+    else:
+        ping.app.post(route + "/funnel", json={"step": "signed_in"})
+    ping.drain()
+    assert [path.rsplit("/", 1)[1] for *_, path, _, _ in ping.requests[1:]] == left
 
 
 def test_a_count_a_step_or_an_opt_out_never_waits_past_its_deadline_for_the_state(ping, monkeypatch):
@@ -1614,22 +1664,36 @@ def test_a_command_leaves_reading_the_credentials_to_its_helper(ping, monkeypatc
     assert calls == ["learn", "send"]
 
 
-def test_a_session_in_a_repo_with_the_ping_off_records_no_first_session(ping, tmp_path):
-    """The app's first_session step follows the config of the repo its
-    session started in: one with ``active_ping: false`` records, and so
-    sends, none; a later session in a repo that allows it does."""
+def test_first_session_is_recorded_from_the_start_that_made_it(ping, tmp_path, monkeypatch):
+    """The app's first_session step is the daemon's, recorded from the start
+    itself (POST /sessions) with the repo its result names: a start in a
+    repo with ``active_ping: false`` records none, whichever start comes
+    next and whenever the app's own reports of the two arrive; a start in a
+    repo that allows it records it, and it is sent once."""
+    from brindle.daemon import routes_actions
+    from brindle.db import Agent
+    from brindle.service import sessions as svc
+
     off, on = tmp_path / "off", tmp_path / "on"
     for root in (off, on):
         (root / ".git").mkdir(parents=True)
     _repo_config(off, "config.json", {"active_ping": False})
+    # Only the start's own checks and launch are stubbed: the route records the step.
+    monkeypatch.setattr(routes_actions.workspaces, "adopt_root", lambda db, repo: SimpleNamespace(repo_root=repo))
+    monkeypatch.setattr(routes_actions.git, "missing_user_identity", lambda path: [])
+    monkeypatch.setattr(routes_actions.svc, "supervisor_provider", lambda repo, provider: "claude")
+    monkeypatch.setattr(routes_actions, "session_blockers", lambda db, repo, provider: None)
+    monkeypatch.setattr(routes_actions.svc, "start", lambda db, repo, **kwargs: svc.Started(Agent(
+        "sup", "ws", "supervisor", "claude", None, "interactive", "idle", "%1", None, 0.0),
+        SimpleNamespace(repo_root=repo), False))
     route = "/v1/active-ping"
     ping.app.post(route, json=seen())
-    active_ping.note_session_started(off)       # as POST /sessions does
-    assert ping.app.post(route + "/funnel", json={"step": "first_session"}).json() == {"recorded": False}
-    ping.drain()
-    assert _bodies(ping, "/funnel") == []
-    active_ping.note_session_started(on)
-    assert ping.app.post(route + "/funnel", json={"step": "first_session"}).json() == {"recorded": True}
+    assert ping.app.post("/v1/sessions", json={"repo": str(off)}).is_success
+    assert "first_session" not in _state().get("funnel", {})
+    assert ping.app.post("/v1/sessions", json={"repo": str(on)}).is_success
+    assert "first_session" in _state()["funnel"]        # recorded by its start, not by a report
+    for _ in (off, on):     # the app's reports of both starts, arriving late
+        assert ping.app.post(route + "/funnel", json={"step": "first_session"}).json() == {"recorded": False}
     ping.drain()
     assert [body["step"] for body in _bodies(ping, "/funnel")] == ["first_session"]
 
@@ -2085,10 +2149,11 @@ def test_one_deadline_bounds_every_phase_of_a_request(ping, monkeypatch, phase):
 
 def test_a_ping_held_in_connect_while_a_forget_goes_waits_and_goes_a_while_after(ping, monkeypatch):
     """The new id's ping has claimed its day and is connecting when an old
-    id's forget dispatch starts; the dispatch outlasts its own quiet mark.
-    At its last check the ping finds the dispatch in flight: it writes
-    nothing, gives its day back, waits for the dispatch to end and its quiet
-    while to pass, and goes then, never right beside the forget."""
+    id's forget dispatch, connected, takes the forget lock; the dispatch
+    outlasts its own quiet mark. At its last check the ping finds the
+    dispatch in flight: it writes nothing, gives its day back, waits for the
+    dispatch to end and its quiet while to pass, and goes then, never right
+    beside the forget."""
     sent_at, connects = [], []
     ping.hooks["request"] = lambda: sent_at.append(ping.clock.seconds)
     _set_state(notice_seen=active_ping.POLICY_VERSION, install="a" * 32,
@@ -2100,14 +2165,24 @@ def test_a_ping_held_in_connect_while_a_forget_goes_waits_and_goes_a_while_after
         if len(connects) == 1:
             ping_in.set()
             assert ping_go.wait(WAIT), "the test never let the ping go on"
-        elif len(connects) == 2:
-            forget_in.set()
-            assert forget_go.wait(WAIT), "the test never let the forget go on"
 
+    real_locked = active_ping._locked
+
+    @contextmanager
+    def locked(path, **kwargs):
+        if (threading.current_thread() is forgetting and path == active_ping._dispatch_path()
+                and not forget_in.is_set()):
+            forget_in.set()     # holding the forget lock, about to claim and write
+            assert forget_go.wait(WAIT), "the test never let the forget go on"
+        with real_locked(path, **kwargs):
+            yield
+
+    monkeypatch.setattr(active_ping, "_locked", locked)
     real_wait_dispatch = getattr(active_ping, "_wait_for_forget_dispatch", lambda: None)
 
     def wait_dispatch():
-        deferred.set()
+        if threading.current_thread() is pinging:
+            deferred.set()
         real_wait_dispatch()
 
     ping.hooks["connect"] = connect
@@ -2120,7 +2195,7 @@ def test_a_ping_held_in_connect_while_a_forget_goes_waits_and_goes_a_while_after
         _set_state(forget_pending=[{"install": "b" * 32, "base": BASE}])
         forgetting = threading.Thread(target=active_ping.send_forgets, kwargs={"force": True})
         forgetting.start()
-        assert forget_in.wait(WAIT), "the forget never connected"
+        assert forget_in.wait(WAIT), "the forget never started writing"
         # The forget dispatch is still going when its quiet mark runs out.
         ping.clock.seconds += active_ping.CLI_DELAY[1] + 1
         ping_go.set()

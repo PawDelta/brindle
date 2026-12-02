@@ -292,8 +292,8 @@ def _holding() -> bool:
 
 
 def _guarded() -> bool:
-    """Whether this thread holds the state's or the dispatch lock, under
-    which no repo config is read (_repo_verdict)."""
+    """Whether this thread holds the state's, the dispatch or the forget
+    dispatch lock, under which no repo config is read (_repo_verdict)."""
     return getattr(_held, "guards", 0) > 0
 
 
@@ -317,7 +317,7 @@ def _locked(path: Path, *, blocking: bool = False, until: float | None = None):
             _flock_until(fd, until)
         else:
             fcntl.flock(fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
-        guards = int(path in (_state_path(), _dispatch_path()))
+        guards = int(path in (_state_path(), _dispatch_path(), _forget_dispatch_path()))
         _held.depth = getattr(_held, "depth", 0) + 1
         _held.guards = getattr(_held, "guards", 0) + guards
         try:
@@ -466,17 +466,19 @@ _verdicts_guard = threading.Lock()
 def _repo_verdict(kind: str, path: str | Path, read, *, closed: bool) -> bool:
     """``read(path)``'s verdict on a repo's config, ``closed`` (the safe
     answer) when it can't be read or doesn't answer within REPO_READ_LIMIT.
-    Holding no lock: read again once older than REPO_CACHE_SECONDS. Holding
-    the state's or the dispatch lock: never read, so no slow mount holds a
-    lock up; the verdict read before the lock was taken is used, if no older
-    than REPO_SNAPSHOT_AGE, else ``closed``."""
+    Holding no lock: read again once older than REPO_CACHE_SECONDS, or
+    always within _snapshot_repos(fresh=True) (a send's last read, once
+    connected). Holding the state's, the dispatch or the forget dispatch
+    lock: never read, so no slow mount holds a lock up; the verdict read
+    before the lock was taken is used, if no older than REPO_SNAPSHOT_AGE,
+    else ``closed``."""
     key = (kind, str(path))
     with _verdicts_guard:
         kept = _verdicts.get(key)
     age = None if kept is None else time.monotonic() - kept[1]
     if _guarded():
         return kept[0] if kept is not None and age <= REPO_SNAPSHOT_AGE else closed
-    if kept is not None and age < REPO_CACHE_SECONDS:
+    if kept is not None and age < REPO_CACHE_SECONDS and not getattr(_held, "fresh", False):
         return kept[0]
     try:
         verdict = bool(_read_repo(read, path))
@@ -499,13 +501,17 @@ def _root_verdict(root: str | Path) -> bool:
     return _repo_verdict("airgap", root, _root_airgapped, closed=True)
 
 
-def _snapshot_repos(app: bool) -> None:
+def _snapshot_repos(app: bool, *, fresh: bool = False) -> None:
     """Read, holding no lock, every repo verdict that a send's checks made
     under the state's and the dispatch lock use (_repo_verdict): for the
     daemon's (``app``) every known repo's air gap and the forget's kept ones,
-    for a command's its folder's repo config."""
+    for a command's its folder's repo config. ``fresh``: each read now,
+    none taken from the cache (REPO_CACHE_SECONDS): a send's read once
+    connected, the last before its write, sees an air gap set (or a repo
+    gone unreachable) while it connected."""
     if _guarded():
         return
+    _held.fresh = fresh
     try:
         if app:
             _known_repos_airgapped()
@@ -515,6 +521,8 @@ def _snapshot_repos(app: bool) -> None:
             _cwd_airgapped()
     except Exception:  # noqa: BLE001 - each check under the lock fails closed
         pass
+    finally:
+        _held.fresh = False
 
 
 # The tables that register a repo with brindle: the repos its sessions and
@@ -1466,7 +1474,7 @@ def post(route: str, body: dict, *, allowed=None, base: str | None = None, app: 
     its answer read with the state's lock let go. A disable takes the
     dispatch lock first: it waits for a request already checked, and every
     one checked after it sees it. ``app``: whose send it is (the daemon's or
-    a command's), for the repo verdicts ``allowed`` uses, read once
+    a command's), for the repo verdicts ``allowed`` uses, read afresh once
     connected, before those locks are taken (_snapshot_repos)."""
     try:
         client, target = _connect(route, base)
@@ -1475,7 +1483,7 @@ def post(route: str, body: dict, *, allowed=None, base: str | None = None, app: 
     until = _deadlines.get(id(client))
     try:
         if app is not None:
-            _snapshot_repos(app)
+            _snapshot_repos(app, fresh=True)
         with _locked(_dispatch_path(), blocking=True, until=until):
             if allowed is not None:
                 with _locked(_state_path(), blocking=True, until=until):
@@ -1600,7 +1608,7 @@ def _send_claimed(path: Path, *, app: bool, version: str | None = None) -> str |
     client, target = _connect(base=base)
     until = _deadlines.get(id(client))
     try:
-        _snapshot_repos(app)
+        _snapshot_repos(app, fresh=True)    # an air gap set while it connected is seen
         # From the last check to the answer, the dispatch lock: a disable
         # made meanwhile waits for this request (at most its deadline), and
         # one made before the check sends nothing. Its lock waits end at the
@@ -1798,17 +1806,36 @@ def _acknowledged_at() -> object:
 def record_funnel(step: str) -> bool:
     """Record that the app reached ``step``, the first time only, and only
     while the ping is on (a step that happens while it's off is never
-    recorded). True when it was recorded now. ``first_session`` also follows
-    the config of the repo the session started in (note_session_started): a
-    repo with ``active_ping: false`` (or none known) records none. It waits
-    for the state's lock LOCK_WAIT at most, else records nothing."""
+    recorded). True when it was recorded now. ``first_session`` is the
+    daemon's own (session_started), never the app's word: the app reports
+    it after a start, but which start, and so which repo's config, only the
+    start itself knows. It waits for the state's lock LOCK_WAIT at most,
+    else records nothing."""
     if step not in FUNNEL_STEPS:
         raise ValueError(f"unknown funnel step: {step}")
+    return step != "first_session" and _record_step(step, lambda: enabled(app=True))
+
+
+def session_started(repo_root: str | Path) -> None:
+    """The daemon started the app's session in ``repo_root`` (POST /sessions,
+    /demo): its first_session step, recorded from that start (the repo its
+    result names), so only when that repo's config allows the ping (one
+    with ``active_ping: false`` records none). Then sent by the funnel's
+    sender, a random while later. Never raises: a start never fails on it,
+    and once the step is recorded a start reads nothing more for it."""
+    try:
+        funnel = config._read_json(_state_path()).get(FUNNEL)
+        if isinstance(funnel, dict) and "first_session" in funnel:
+            return
+        if _record_step("first_session", lambda: enabled(app=True) and _repo_verdict(
+                "allows", repo_root, _path_allows_ping, closed=False)):
+            schedule_funnel()
+    except Exception:  # noqa: BLE001 - a step lost is all
+        pass
+
+
+def _record_step(step: str, allowed) -> bool:
     note_environment_opt_out()
-
-    def allowed() -> bool:
-        return enabled(app=True) and (step != "first_session" or _session_repo_allows())
-
     if not allowed():   # the repo verdicts are read here, before the lock
         return False
     path = _state_path()
@@ -1830,23 +1857,6 @@ def record_funnel(step: str) -> bool:
     except TimeoutError:    # another holds the state: this step isn't recorded now
         return False
     return True
-
-
-# The repo the daemon last started a session in (note_session_started), whose
-# config the app's first_session step follows.
-_session_repo: str | None = None
-
-
-def note_session_started(repo_root: str | Path) -> None:
-    """The daemon started a session in ``repo_root`` (POST /sessions, /demo):
-    the app's first_session step that follows is that repo's send."""
-    global _session_repo
-    _session_repo = str(repo_root)
-
-
-def _session_repo_allows() -> bool:
-    root = _session_repo
-    return root is not None and _repo_verdict("allows", root, _path_allows_ping, closed=False)
 
 
 def _unsent_steps(state: dict) -> dict:
@@ -2071,12 +2081,14 @@ def send_forgets(*, force: bool = False, app: bool = False) -> bool:
     included) or none leaves it waiting for the next day. True when none is
     left waiting.
 
-    One dispatch at a time per install: it holds the forget lock from its
-    claim (the ids it sends, the day tried, the air-gap check, all made
-    under the state's lock) through its POSTs and the write of what's left.
-    A forced one (a privacy command, which reports the outcome) waits for
-    one in flight and then sends only what that one left; a background one
-    leaves it be."""
+    Each id is sent once: each id's request (_send_forget) connects, and
+    every repo verdict is read afresh, holding no lock (a slow repo never
+    holds up another dispatch, or a send waiting for one); then, holding the
+    forget lock from its last check (and, for the first, the dispatch's
+    claim: the day tried, made under the state's lock) to the write of its
+    answer, it is weighed and written. A forced one (a privacy command,
+    which reports the outcome) waits for one in flight and then sends only
+    what that one left; a background one leaves it be."""
     try:
         path = _state_path()
         state = config._read_json(path)
@@ -2084,58 +2096,109 @@ def send_forgets(*, force: bool = False, app: bool = False) -> bool:
             return not state.get(FORGET_PENDING)
         if in_ci() and (app or not force):
             return False
-        _retire_cleared_roots(app)      # read before the state's lock is taken
-        with _locked(_forget_dispatch_path(), blocking=force):
-            _snapshot_repos(app)        # and the air gaps its checks under it use
-            # Claimed under the dispatch lock: a ping between its last check
-            # and its answer finishes first, and is seen (FORGET_AFTER).
-            with _locked(_dispatch_path(), blocking=True), _locked(path, blocking=True):
-                state = config._read_json(path)
-                pending = _pending_forgets(state)
-                today = _today()
-                if not pending:
-                    return True
-                if (not force and state.get(FORGET_TRIED) == today) or _airgapped_locked(app):
+        _retire_cleared_roots(app)      # read before any lock is taken
+        if force:
+            _wait_for_forget_dispatch()     # what one in flight leaves is sent next
+            state = config._read_json(path)
+        _snapshot_repos(app, fresh=True)
+        # One the claim would refuse doesn't connect: the same checks, holding no lock.
+        if _forget_refused(state, force, app) or _airgapped(app):
+            return not _pending_forgets(state)
+        quiet = _delay(app)
+        claimed = []
+
+        def claim(state: dict) -> bool:
+            """Made under the forget, dispatch and state locks before each
+            request is written: a ping between its last check and its
+            answer finishes first, and is seen (FORGET_AFTER)."""
+            if not claimed:
+                if _forget_refused(state, force, app):
                     return False
-                # A background one waits out the notice's while, and a while
-                # after the new id's ping (a privacy command's goes at once).
-                if not force and any(m is not None and _now() < m
-                                     for m in (_not_before(state, app), _mark(state, FORGET_AFTER))):
-                    return False
-                state[FORGET_TRIED] = today
-                # The new id's sends wait a random while after these requests
-                # (QUIET_UNTIL), from now and again from their end.
-                quiet = _delay(app)
-                state[QUIET_UNTIL] = _now() + quiet
-                config._replace_json(path, state)
-            done = []
-            for entry in pending:
-                # Weighed again at each request's write: an air gap that took
-                # effect since the claim (while connecting, between two ids)
-                # leaves this id and the rest waiting.
-                try:
-                    status = post("/forget", {"install": entry["install"]}, base=entry["base"],
-                                  allowed=lambda: not _airgapped_locked(app), app=app)
-                except _Held:
-                    break
-                if status == 204:
-                    done.append(entry)
-            with _locked(path, blocking=True):
-                state = config._read_json(path)
-                state[QUIET_UNTIL] = max(_now() + quiet, _mark(state, QUIET_UNTIL) or 0.0)
-                left = [entry for entry in _pending_forgets(state) if entry not in done]
-                if left:
-                    state[FORGET_PENDING] = left
-                else:
-                    state.pop(FORGET_PENDING, None)
-                    state.pop(FORGET_TRIED, None)
-                    state.pop(FORGET_VETO, None)
-                config._replace_json(path, state)
-            return not left
+                state[FORGET_TRIED] = _today()
+                claimed.append(True)
+            # The new id's sends wait a random while after these requests
+            # (QUIET_UNTIL), from each one and again from their end.
+            state[QUIET_UNTIL] = max(_now() + quiet, _mark(state, QUIET_UNTIL) or 0.0)
+            return True
+
+        for entry in _pending_forgets(state):
+            # Weighed again at each request's write: an air gap that took
+            # effect since (while connecting, between two ids) leaves this
+            # id and the rest waiting.
+            try:
+                _send_forget(entry, app, claim, force=force)
+            except _Held:
+                break
+        if not claimed:
+            return not _pending_forgets(config._read_json(path))
+        with _locked(path, blocking=True):
+            state = config._read_json(path)
+            state[QUIET_UNTIL] = max(_now() + quiet, _mark(state, QUIET_UNTIL) or 0.0)
+            left = _pending_forgets(state)
+            if left:
+                state[FORGET_PENDING] = left
+            else:
+                state.pop(FORGET_PENDING, None)
+                state.pop(FORGET_TRIED, None)
+                state.pop(FORGET_VETO, None)
+            config._replace_json(path, state)
+        return not left
     except OSError:     # a background dispatch found another in flight
         return False
     except Exception:  # noqa: BLE001 - kept for a later run
         return False
+
+
+def _forget_refused(state: dict, force: bool, app: bool) -> bool:
+    """Whether a background forget dispatch must wait (a forced one, a
+    privacy command's, goes at once): tried today already, or within the
+    notice's while or a while after the new id's ping."""
+    return not force and (state.get(FORGET_TRIED) == _today() or any(
+        m is not None and _now() < m for m in (_not_before(state, app), _mark(state, FORGET_AFTER))))
+
+
+def _send_forget(entry: dict, app: bool, claim, *, force: bool) -> int | None:
+    """One waiting id's forget request (send_forgets): connected to, and
+    every repo verdict read afresh, holding no lock; then, holding the
+    forget lock and, from its last check to its answer, the dispatch lock,
+    weighed under the state's lock: an id no longer waiting (another
+    dispatch sent it meanwhile) isn't sent again (None), and an air gap, or
+    ``claim(state)`` refusing, holds it and the ids after it (_Held). A 204
+    takes it off the waiting list before the forget lock is let go. A
+    background one (not ``force``) that finds another dispatch holding the
+    forget lock leaves it be (None). The answer's status, or None when it
+    couldn't be sent or answered."""
+    path = _state_path()
+    try:
+        client, target = _connect("/forget", entry["base"])
+    except Exception:  # noqa: BLE001 - offline, no backend, no usable proxy: not sent
+        return None
+    until = _deadlines.get(id(client))
+    try:
+        _snapshot_repos(app, fresh=True)
+        with _locked(_forget_dispatch_path(), blocking=force, until=until if force else None):
+            with _locked(_dispatch_path(), blocking=True, until=until):
+                with _locked(path, blocking=True, until=until):
+                    state = config._read_json(path)
+                    if entry not in _pending_forgets(state):
+                        return None
+                    if _airgapped_locked(app) or not claim(state):
+                        raise _Held
+                    config._replace_json(path, state)
+                _request(client, target, {"install": entry["install"]})
+                status = _answer(client)
+            if status == 204:
+                with _locked(path, blocking=True):
+                    state = config._read_json(path)
+                    state[FORGET_PENDING] = [e for e in _pending_forgets(state) if e != entry]
+                    config._replace_json(path, state)
+            return status
+    except _Held:
+        raise
+    except Exception:  # noqa: BLE001 - lost on the way: not known to have arrived
+        return None
+    finally:
+        _close(client)
 
 
 def _pending_path() -> Path:

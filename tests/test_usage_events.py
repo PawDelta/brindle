@@ -370,12 +370,12 @@ def test_an_older_forget_finishing_during_a_switch_off_keeps_the_air_gap_kept_fo
     _next_day(usage)
     usage.replies["/forget"] = 204
     answered, purged = threading.Event(), threading.Event()
-    real_post, real_purge = active_ping.post, active_ping._purge_usage
+    real_send, real_purge = active_ping._send_forget, active_ping._purge_usage
 
-    def post(*args, **kwargs):
-        status = real_post(*args, **kwargs)
+    def send(*args, **kwargs):
+        status = real_send(*args, **kwargs)
         if threading.current_thread() is older:
-            # Answered, holding no lock but its dispatch's: the switch-off goes first.
+            # Answered, before it writes what is left: the switch-off goes first.
             answered.set()
             assert purged.wait(WAIT), "the switch-off never purged"
         return status
@@ -385,7 +385,7 @@ def test_an_older_forget_finishing_during_a_switch_off_keeps_the_air_gap_kept_fo
         if threading.current_thread().name == "switch-off":
             purged.set()
 
-    monkeypatch.setattr(active_ping, "post", post)
+    monkeypatch.setattr(active_ping, "_send_forget", send)
     monkeypatch.setattr(active_ping, "_purge_usage", purge)
     older = threading.Thread(target=active_ping.send_forgets, kwargs={"app": True})
     older.start()
