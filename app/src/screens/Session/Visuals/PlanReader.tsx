@@ -744,11 +744,12 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const chosen = (d: PlanDecisionDTO) => open
     ? (canPick ? drafted(d) : authorPick(d)) ?? null
     : plan.verdict?.picks?.[d.id] ?? d.confirmed ?? d.mine ?? null;
-  const settled = (d: PlanDecisionDTO) => !open || !!chosen(d);
+  const settledChoice = (d: PlanDecisionDTO) => (open ? authorPick(d) : undefined) ?? chosen(d);
+  const settled = (d: PlanDecisionDTO) => !open || !!settledChoice(d);
   const next = canPick ? plan.decisions.find((d) => !settled(d)) : undefined;
   const decided = plan.decisions.filter(settled).length;
   const todo: TodoItem[] = plan.decisions.map((d) => {
-    const label = settled(d) ? d.options.find((o) => o.id === chosen(d))?.label : undefined;
+    const label = settled(d) ? d.options.find((o) => o.id === settledChoice(d))?.label : undefined;
     return { id: d.id, title: d.title, state: settled(d) ? "done" : d === next ? "current" : "todo", pick: label && shortName(label) !== label ? shortName(label) : undefined };
   });
   const openThreads = threads.filter((t) => t.status === "open");
@@ -1559,7 +1560,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     ];
     const body = (s: PlanSectionDTO) => (s.kind === "mermaid" || s.kind === "svg" ? <Diagram section={s} figure={figures.get(s.id) ?? 1} /> : textBody(s.id, s.title));
     const cards = (at: string) => (placed.get(at) ?? []).map((d) => (
-        <DecisionCard key={d.id} decision={d} n={ordered.indexOf(d) + 1} of={ordered.length} open={open} canPick={canPick} disabled={busy} picked={chosen(d)} approver={approver} nameOf={(who) => who === "person" ? "You" : nameOf(who)}
+        <DecisionCard key={d.id} decision={d} n={ordered.indexOf(d) + 1} of={ordered.length} open={open} canPick={canPick} disabled={busy} picked={chosen(d)} authorPicked={open && !!authorPick(d)} approver={approver} nameOf={(who) => who === "person" ? "You" : nameOf(who)}
           onPick={(o) => void pickOption(d.id, o)} onComment={canComment ? () => comment({ kind: "decision", decision: d.id }, decisionName(d.id)) : undefined}
           answers={canPick ? ownAnswers(d.id) : undefined} />
     ));

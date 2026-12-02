@@ -1015,8 +1015,8 @@ export interface AnalysisDocDetail extends AnalysisDoc {
      the revision on screen, who is asked to review (`required` or optional) and who has signed it. */
   design?: { rev?: number; reviewers?: { sub: string; required?: boolean }[]; sign_offs?: { sub: string; rev?: number }[]; pending_reviewers?: unknown[]; pending_policies?: unknown[]; ready?: boolean; folder?: DesignFolderRef | null; threads?: { status?: string }[];
     can_edit?: boolean; can_comment?: boolean;
-    /* The design's decisions as the server keeps them; `confirmed` is the option this reader chose. */
-    decisions?: { id: string; title?: string; confirmed?: string | null }[] } | null;
+    /* `confirmed` belongs to this reader. `votes` maps options to voter subjects. */
+    decisions?: { id: string; title?: string; confirmed?: string | null; votes?: Record<string, string[]> }[] } | null;
   /* The plan's tasks when the design is a plan on this machine, in their board state (GET /analysis-docs/{id} `tasks`). */
   tasks?: DesignTaskDTO[];
 }
