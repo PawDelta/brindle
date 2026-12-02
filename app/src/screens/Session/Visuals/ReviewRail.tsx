@@ -40,9 +40,9 @@ export function useRailWidth(fold = 900) {
   return { setHost, folded };
 }
 
-export function ReviewRail({ children, sheet, plan, settled, chosen, jump, alongside, workItem, folded }: {
+export function ReviewRail({ children, sheet, plan, settled, chosen, jump, workItem, folded }: {
   children: ReactNode; sheet: ReactNode; plan: Plan; settled(d: Plan["decisions"][number]): boolean;
-  jump(id: string): void; alongside?: ReactNode; folded: boolean;
+  jump(id: string): void; folded: boolean;
   workItem?: Pick<TrackerLink, "display" | "title" | "state" | "done" | "stale"> | null;
   chosen(d: Plan["decisions"][number]): string | null;
 }) {
@@ -55,7 +55,6 @@ export function ReviewRail({ children, sheet, plan, settled, chosen, jump, along
         <button key={d.id} type="button" className="grid grid-cols-[14px_1fr] gap-x-1 text-left hover:underline" onClick={() => jump(d.id)}><span aria-hidden className={settled(d) ? "text-pass" : "text-ink-3"}>{settled(d) ? "✓" : "○"}</span> {d.title}
           {settled(d) && <small className="col-start-2 text-ink-3">{d.options.find(o => o.id === chosen(d))?.label}</small>}</button>)}</section>
       {sheet}
-      {alongside}
       {workItem && <section className="grid gap-1">
         <h3 className={heading}>Work item</h3>
         <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
@@ -83,14 +82,14 @@ export function PlanLeftFrame({ children, loading }: { children: ReactNode; load
   </div>;
 }
 
-export function PlanLeft({ plan, settled, chosen, jump, rows, version, summary, alongside, workItem }: {
+export function PlanLeft({ plan, settled, chosen, jump, rows, version, summary, approvedWork, workItem }: {
   plan: Plan; settled(d: Plan["decisions"][number]): boolean; chosen(d: Plan["decisions"][number]): string | null; jump(id: string): void;
   rows: SignOffRow[];
   /* "rev 2" or "version 3". */
   version: string;
   /* "Waiting on Maya · 1 of 2 required": the column's last line, beside the bar's sentence. */
   summary: ReactNode;
-  alongside?: ReactNode;
+  approvedWork?: ReactNode;
   workItem?: Pick<TrackerLink, "display" | "title" | "state" | "done" | "stale"> | null;
 }) {
   const picks = plan.decisions.map(settled);
@@ -117,7 +116,7 @@ export function PlanLeft({ plan, settled, chosen, jump, rows, version, summary, 
             </div>
           </section>
         )}
-        {alongside}
+        {approvedWork}
         <QueuedItems plan={plan} />
       </div>
       <section className="grid shrink-0 gap-2 pb-1.5 pl-[22px] pr-4 pt-4" data-testid="plan-signoffs">
