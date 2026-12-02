@@ -609,19 +609,33 @@ def _request(client: http.client.HTTPConnection, path: str, body: dict) -> None:
                    {"Content-Type": "application/json", "User-Agent": "brindle"})
 
 
-def post(route: str, body: dict) -> int | None:
+class _Held(Exception):
+    """A request whose send was no longer allowed when it came to be written."""
+
+
+def post(route: str, body: dict, *, allowed=None) -> int | None:
     """POST ``body`` to one of the telemetry routes; the response's status, or
-    None when it couldn't be sent or answered."""
+    None when it couldn't be sent or answered. ``allowed``: checked once
+    connected, under the state's lock, right before the request is written
+    (which the lock covers): False raises _Held, and nothing is written."""
     try:
         client, target = _connect(route)
     except Exception:  # noqa: BLE001 - offline, no backend: not sent
         return None
     try:
-        _request(client, target, body)
+        if allowed is None:
+            _request(client, target, body)
+        else:
+            with _locked(_state_path(), blocking=True):
+                if not allowed():
+                    raise _Held
+                _request(client, target, body)
         response = client.getresponse()
         status = getattr(response, "status", None)
         response.close()
         return status if isinstance(status, int) else None
+    except _Held:
+        raise
     except Exception:  # noqa: BLE001 - lost on the way: not known to have arrived
         return None
     finally:
@@ -865,7 +879,17 @@ def send_forgets(*, force: bool = False, app: bool = False) -> bool:
                     return False
                 state[FORGET_TRIED] = today
                 config._replace_json(path, state)
-            done = [old for old in pending if post("/forget", {"install": old}) in (204, 400)]
+            done = []
+            for old in pending:
+                # Weighed again at each request's write: an air gap that took
+                # effect since the claim (while connecting, between two ids)
+                # leaves this id and the rest waiting.
+                try:
+                    status = post("/forget", {"install": old}, allowed=lambda: not _airgapped(app))
+                except _Held:
+                    break
+                if status in (204, 400):
+                    done.append(old)
             with _locked(path, blocking=True):
                 state = config._read_json(path)
                 left = [i for i in state.get(FORGET_PENDING) or [] if i not in done]

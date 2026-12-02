@@ -25,6 +25,7 @@ MAX_DAYS = 2        # days a batch may carry (the server refuses more)
 MAX_COUNT = 500     # the largest count of one event on one day the server takes
 KEEP_DAYS = 7       # a finished day not sent after this many days is dropped
 SENT_UTC = "usage_sent_utc"     # active-ping.json: the UTC day of the last batch, shared by app and CLI
+COUNTED_ROOTS = "usage_roots"   # active-ping.json: every repo root a count was spooled under (local only)
 _ON = ("1", "true", "yes", "on")
 
 
@@ -125,11 +126,20 @@ def purge_root_locked(root: str) -> None:
 
 
 def spool_roots() -> set[str]:
-    """Every repo root with counts waiting in the spool."""
+    """Every repo root counts were ever spooled under (the daemon knows these
+    repos too): the ones with counts waiting, and those recorded apart from
+    their counts in active-ping.json (COUNTED_ROOTS), which no purge of the
+    counts takes away. So a repo whose counts were purged when it turned
+    air-gap on still turns the daemon's sends off."""
+    roots: set[str] = set()
     try:
-        return {root for roots in _read_spool().values() for root in roots if isinstance(root, str) and root}
+        roots |= {root for days in _read_spool().values() for root in days if isinstance(root, str) and root}
     except (OSError, ValueError):
-        return set()
+        pass
+    recorded = config._read_json(active_ping._state_path()).get(COUNTED_ROOTS)
+    if isinstance(recorded, list):
+        roots |= {root for root in recorded if isinstance(root, str) and root}
+    return roots
 
 
 def count(event: str, repo_root: str | Path | None = None) -> None:
@@ -152,6 +162,14 @@ def count(event: str, repo_root: str | Path | None = None) -> None:
             day = spool.setdefault(active_ping._today(), {})
             events = day.setdefault(root, {})
             events[event] = int(events.get(event, 0)) + 1 if isinstance(events.get(event), int) else 1
+            if root:
+                # Recorded first, apart from the counts: the daemon keeps
+                # honouring this repo's air gap once its counts are gone.
+                path = active_ping._state_path()
+                state = config._read_json(path)
+                recorded = state.get(COUNTED_ROOTS) if isinstance(state.get(COUNTED_ROOTS), list) else []
+                if root not in recorded:
+                    config._replace_json(path, {**state, COUNTED_ROOTS: [*recorded, root]})
             _write_spool(spool)
     except Exception:  # noqa: BLE001 - a count lost is all
         pass

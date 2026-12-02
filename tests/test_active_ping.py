@@ -1238,6 +1238,40 @@ def test_a_ping_claimed_before_a_forget_never_posts_the_forgotten_id(ping):
     assert (_bodies(ping, "/forget"), len(_bodies(ping))) == ([{"install": old}], 1)
 
 
+@pytest.mark.parametrize("when", [
+    "before", pytest.param("during connect", marks=pytest.mark.variant(
+        "an air gap that took effect while the forget connected didn't stop its request"))])
+def test_the_daemons_forget_never_goes_while_a_repo_it_knows_is_air_gapped(ping, tmp_path, when):
+    """The app's switch off: its forget request is the daemon's, so an air
+    gap in any repo the daemon knows holds it (the id waits), whether it
+    was there at the claim or took effect while the request connected."""
+    from brindle.db import DB
+
+    root = tmp_path / "repo"
+    (root / ".git").mkdir(parents=True)
+    db = DB()
+    db.conn.execute("PRAGMA foreign_keys = OFF")
+    db.conn.execute(KNOWN_BY["workspaces"], (str(root),))
+    db.conn.commit()
+    db.conn.close()
+    route = "/v1/active-ping"
+    ping.app.post(route, json=seen())
+    ping.command()
+    ping.drain()
+    old = _bodies(ping)[0]["install"]
+
+    def air_gap():
+        ping.hooks.pop("connect", None)
+        _repo_config(root, "config.json", {"airgap": True})
+
+    if when == "before":
+        air_gap()
+    else:
+        ping.hooks["connect"] = air_gap
+    ping.app.post(route, json={"enabled": False})
+    assert (_bodies(ping, "/forget"), _state()["forget_pending"]) == ([], [old])
+
+
 def test_a_forget_that_cant_go_now_waits_never_in_an_air_gap_and_goes_once_a_day(ping, monkeypatch, tmp_path):
     ping.app.post("/v1/active-ping", json=seen())
     ping.command()

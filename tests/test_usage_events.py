@@ -140,6 +140,24 @@ def test_a_setting_written_off_through_config_purges_at_once(usage, tmp_path, sc
         assert not usage_events.spool_path().exists()
 
 
+def test_a_repo_known_only_by_its_counts_keeps_its_air_gap_once_they_are_purged(usage, tmp_path):
+    """Repo A is known to the daemon only because it counted; an air gap
+    written to it purges its counts, and still turns every daemon send off:
+    the app's ping, a funnel step, B's usage batch."""
+    a, b = _repo(tmp_path, "a"), _repo(tmp_path, "b")
+    usage.app.post(ROUTE, json={"usage_stats": True})
+    usage_events.count("worker_started", a)
+    usage_events.count("worker_started", b)
+    config.set_local(a, "airgap", True)
+    assert list(_spool()[usage.clock.day.isoformat()]) == [str(b)]
+    _next_day(usage)
+    usage.app.post(ROUTE + "/send")
+    usage.drain()
+    assert usage.app.post(ROUTE + "/funnel", json={"step": "opened"}).json() == {"recorded": False}
+    assert usage_events.flush(app=True) is False
+    assert usage.requests == []
+
+
 def test_a_flush_from_one_repo_sends_its_counts_and_drops_a_repo_turned_off(usage, tmp_path, monkeypatch):
     """Counted in repo A and in a worktree of repo B (kept under B's root);
     A's local config then turns usage off by hand: a command in B sends B's
@@ -181,7 +199,20 @@ def test_turning_usage_off_waits_for_a_flush_in_flight_then_purges(usage, tmp_pa
     @contextmanager
     def locked(path, *, blocking=False):
         if blocking and threading.current_thread() is off:
-            asked.set()
+            # The disable tries the real lock first without waiting: only a
+            # lock the flush holds now (through its POST) counts as asked.
+            held = real_locked(path)
+            try:
+                held.__enter__()
+            except BlockingIOError:
+                asked.set()
+            else:
+                order.append("lock was free")
+                try:
+                    yield
+                finally:
+                    held.__exit__(None, None, None)
+                return
         with real_locked(path, blocking=blocking):
             yield
 
@@ -197,6 +228,7 @@ def test_turning_usage_off_waits_for_a_flush_in_flight_then_purges(usage, tmp_pa
     monkeypatch.setattr(active_ping, "_locked", locked)
     monkeypatch.setattr(usage_events, "purge_locked", purge)
     usage.hooks["request"] = block
+    usage.hooks["response"] = lambda: order.append("responded")
     flush = threading.Thread(target=usage_events.flush)
     off = threading.Thread(target=usage_events.set_opt_in, args=(False,))
     flush.start()
@@ -210,7 +242,8 @@ def test_turning_usage_off_waits_for_a_flush_in_flight_then_purges(usage, tmp_pa
     off.join(WAIT)
     assert not off.is_alive() and not flush.is_alive()
     usage.hooks.pop("request")
-    assert order == ["posted", "purged"]
+    usage.hooks.pop("response")
+    assert order == ["posted", "responded", "purged"]
     assert not usage_events.spool_path().exists()
     assert usage.app.get(ROUTE).json()["usage_stats"] is False
     _next_day(usage)
