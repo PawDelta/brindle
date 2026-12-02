@@ -43,7 +43,7 @@ const access: ShareAccess = { shared: true, kept_here: null, scopes: [{ kind: "g
   { sub: "sam", name: null, access: "comment", sign_off: "optional" },
 ] };
 const target = (shared: boolean): SharePeopleTarget => ({
-  search: async () => ({ people }), access: async () => (shared ? access : { shared: false, kept_here: true, scopes: [], people: [] }),
+  members: async () => ({ people: directory }), access: async () => (shared ? access : { shared: false, kept_here: true, scopes: [], people: [] }),
   invite: async () => plan, change: async () => plan, signOff: async () => plan, revoke: async () => plan, revokeScope: async () => plan,
   shareScope: async () => plan, stopAll: async () => plan,
 });
@@ -84,9 +84,9 @@ function Panels() {
   if (state === "reviewer") return <main className="flex h-screen flex-col bg-canvas"><DesignDoc source={source} plan={{ ...plan, can_edit: false }} mode="viewing" writes={writes} teammate={{ me: "sam", author: "alex", rights: { comment: false, suggest: false, signOff: false }, signedOff: false, directory }} /></main>;
   // A plan not yet shared: the same panel, with your teams and what sharing uploads; no link until it is in the Library.
   if (state === "first" || state === "scopes") return <main className="flex h-screen justify-end bg-canvas"><SharePanel plan={{ ...plan, gate: null }} target={target(false)} nameOf={nameOf} writes={writes} onBusy={() => {}} visible onClose={() => {}}
-    teams={scopes} directory={directory} owned /></main>;
+    teams={scopes} owned /></main>;
   return <main className="flex h-screen justify-end bg-canvas"><SharePanel plan={plan} target={target(true)} nameOf={nameOf} writes={writes} onBusy={() => {}} visible onClose={() => {}}
-    teams={scopes} directory={directory} owned>
+    teams={scopes} owned>
     <ShareLinkPanel target={links} state={link} onState={() => {}} />
   </SharePanel></main>;
 }

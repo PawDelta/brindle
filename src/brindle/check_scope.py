@@ -336,12 +336,10 @@ def _scope_cache_path(ws: Workspace, cmd: str, scope: CheckScope, diff: tuple[st
     if not repo_root:
         return None
     if scope.coverage:
-        mp = coverage_map.map_path(repo_root, cmd)
-        try:
-            st = mp.stat()
-        except OSError:
+        maps = coverage_map.map_files(repo_root, cmd)
+        if not maps:
             return None   # no map on disk yet: don't cache the full-run fallback
-        stamp: object = [st.st_ino, st.st_mtime_ns, st.st_size]
+        stamp: object = [(path.name, st.st_ino, st.st_mtime_ns, st.st_size) for path, st in maps]
     else:
         gp = codemap.graph_path(ws)
         try:
@@ -421,11 +419,11 @@ def _by_coverage(ws: Workspace, cmd: str, scope: CheckScope, changed: list[str],
     nearly every test passes through would otherwise run nearly every test."""
     from brindle import coverage_map
 
-    data = coverage_map.load(ws.repo_root, cmd)
+    data = coverage_map.load(ws.repo_root, cmd, ws.path)
     hits: dict[str, int] = {}
     try:
         if data is None:
-            raise coverage_map.Stale("there is no per-test coverage map for it yet (this run records one)")
+            raise coverage_map.Stale("there is no per-test coverage map in this checkout's ancestry (this run records one)")
         since = coverage_map.changed_since(ws.path, data)
         if any(matches(f, scope.full_when) for f in since):
             raise coverage_map.Stale("pytest's configuration changed since the coverage map was recorded")
