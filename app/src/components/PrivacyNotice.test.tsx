@@ -218,5 +218,5 @@ it("shows the disclosures for the new policy alongside its notice", async () => 
     for (const fact of expected) expect(text, heading).toMatch(fact);
   }
   const changes = screen.getByText("Changes to this page", { selector: "summary" }).closest("details")!;
-  expect(within(changes).getByText(/What changed on December 7, 2026.*after a random delay/)).toBeTruthy();
+  expect(within(changes).getByText(/What changed on December 2, 2026.*after a random delay/)).toBeTruthy();
 });
