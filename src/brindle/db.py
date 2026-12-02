@@ -1430,28 +1430,46 @@ CREATE TABLE IF NOT EXISTS plan_shares (
 );
 -- Which Library revision holds each local revision of a shared plan, as the share's
 -- (local_rev, remote_rev) link had it whenever publish, import or restore set it: the two
--- numberings differ (a plan shared at its local r2 is the Library's r1). The triggers keep it
--- whatever writes the link; the newest link wins for a local revision.
+-- numberings differ (a plan shared at its local r2 is the Library's r1). Scoped to the
+-- Library document, and dropped with the share, so a re-share never matches an old row. The
+-- triggers keep it whatever writes the link, the pair a change leaves behind included; the
+-- newest link wins for a local revision. Shares from before the table get their current pair.
 CREATE TABLE IF NOT EXISTS plan_share_revs (
     plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+    doc_id TEXT NOT NULL,
     local_rev INTEGER NOT NULL,
     remote_rev INTEGER NOT NULL,
-    PRIMARY KEY (plan_id, local_rev)
+    PRIMARY KEY (plan_id, doc_id, local_rev)
 );
-CREATE TRIGGER IF NOT EXISTS plan_share_revs_insert AFTER INSERT ON plan_shares
+DROP TRIGGER IF EXISTS plan_share_revs_insert;
+DROP TRIGGER IF EXISTS plan_share_revs_update;
+DROP TRIGGER IF EXISTS plan_share_revs_delete;
+CREATE TRIGGER plan_share_revs_insert AFTER INSERT ON plan_shares
 WHEN NEW.doc_id IS NOT NULL AND NEW.remote_rev > 0 AND NEW.local_rev > 0
 BEGIN
-    INSERT INTO plan_share_revs (plan_id, local_rev, remote_rev)
-    VALUES (NEW.plan_id, NEW.local_rev, NEW.remote_rev)
-    ON CONFLICT (plan_id, local_rev) DO UPDATE SET remote_rev = excluded.remote_rev;
+    INSERT INTO plan_share_revs (plan_id, doc_id, local_rev, remote_rev)
+    VALUES (NEW.plan_id, NEW.doc_id, NEW.local_rev, NEW.remote_rev)
+    ON CONFLICT (plan_id, doc_id, local_rev) DO UPDATE SET remote_rev = excluded.remote_rev;
 END;
-CREATE TRIGGER IF NOT EXISTS plan_share_revs_update AFTER UPDATE OF doc_id, remote_rev, local_rev ON plan_shares
-WHEN NEW.doc_id IS NOT NULL AND NEW.remote_rev > 0 AND NEW.local_rev > 0
+CREATE TRIGGER plan_share_revs_update AFTER UPDATE OF doc_id, remote_rev, local_rev ON plan_shares
 BEGIN
-    INSERT INTO plan_share_revs (plan_id, local_rev, remote_rev)
-    VALUES (NEW.plan_id, NEW.local_rev, NEW.remote_rev)
-    ON CONFLICT (plan_id, local_rev) DO UPDATE SET remote_rev = excluded.remote_rev;
+    DELETE FROM plan_share_revs WHERE plan_id = OLD.plan_id AND doc_id IS NOT NEW.doc_id;
+    INSERT INTO plan_share_revs (plan_id, doc_id, local_rev, remote_rev)
+    SELECT OLD.plan_id, OLD.doc_id, OLD.local_rev, OLD.remote_rev
+     WHERE OLD.doc_id IS NOT NULL AND OLD.doc_id IS NEW.doc_id AND OLD.remote_rev > 0 AND OLD.local_rev > 0
+    ON CONFLICT (plan_id, doc_id, local_rev) DO NOTHING;
+    INSERT INTO plan_share_revs (plan_id, doc_id, local_rev, remote_rev)
+    SELECT NEW.plan_id, NEW.doc_id, NEW.local_rev, NEW.remote_rev
+     WHERE NEW.doc_id IS NOT NULL AND NEW.remote_rev > 0 AND NEW.local_rev > 0
+    ON CONFLICT (plan_id, doc_id, local_rev) DO UPDATE SET remote_rev = excluded.remote_rev;
 END;
+CREATE TRIGGER plan_share_revs_delete AFTER DELETE ON plan_shares
+BEGIN
+    DELETE FROM plan_share_revs WHERE plan_id = OLD.plan_id;
+END;
+INSERT OR IGNORE INTO plan_share_revs (plan_id, doc_id, local_rev, remote_rev)
+SELECT plan_id, doc_id, local_rev, remote_rev FROM plan_shares
+ WHERE doc_id IS NOT NULL AND remote_rev > 0 AND local_rev > 0;
 -- A change to one person's share still on its way to the Library
 -- (brindle.pro.share_invites): written before the Library hears of it, so
 -- the share panel answers at once and the daemon lands it in the background,

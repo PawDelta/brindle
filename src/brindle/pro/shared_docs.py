@@ -1106,8 +1106,8 @@ def library_rev(db: DB, share: dict, local_rev: int) -> int | None:
     restore recorded (db.plan_share_revs; the share's current pair covers a link made before that table)."""
     if local_rev == share["local_rev"] and share["remote_rev"]:
         return share["remote_rev"]
-    row = db.conn.execute("SELECT remote_rev FROM plan_share_revs WHERE plan_id=? AND local_rev=?",
-                          (share["plan_id"], local_rev)).fetchone()
+    row = db.conn.execute("SELECT remote_rev FROM plan_share_revs WHERE plan_id=? AND doc_id=? AND local_rev=?",
+                          (share["plan_id"], share["doc_id"], local_rev)).fetchone()
     return row["remote_rev"] if row else None
 
 

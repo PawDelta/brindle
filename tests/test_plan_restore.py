@@ -5,6 +5,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from brindle import agents, plan_docs, plans, procs, visual_offers
+from brindle import db as db_schema
 from brindle.daemon.app import build_app
 from brindle.db import DB
 from brindle.pro import analysis_docs as ad
@@ -180,6 +181,13 @@ def test_live_restore_names_the_librarys_revision_not_the_local_number(db, parts
     assert (library.rev, shared_docs.link(db, pid)["local_rev"]) == (1, 2)
     plan_docs.edit(db, pid, 2, "summary", 0, "Hosts", "Servers")        # local r3: the Library's r2
     shared_docs.sync(db, pid, **net)
+    # A share from before the link table: no rows. The next advance records the pair it leaves behind.
+    db.conn.execute("DELETE FROM plan_share_revs")
+    plan_docs.edit(db, pid, 3, "summary", 0, "Servers", "Machines")     # local r4: the Library's r3
+    shared_docs.sync(db, pid, **net)
+    held = shared_docs.link(db, pid)
+    assert [shared_docs.library_rev(db, held, n) for n in (1, 2, 3, 4)] == [None, None, 2, 3]
+
     library.open_draft()
     posted = []
     backend.routes[f"GET {DESIGN}"] = lambda _body, _headers: (
@@ -192,15 +200,33 @@ def test_live_restore_names_the_librarys_revision_not_the_local_number(db, parts
 
     backend.routes[f"POST {DESIGN}/restore"] = restore
     shared_docs.sync(db, pid, **net)
-    assert (library.rev, plans.get(db, pid)["rev"]) == (2, 3)
+    assert (library.rev, plans.get(db, pid)["rev"]) == (3, 4)
 
     with pytest.raises(ServiceError) as unsent:          # local r1 never reached the Library: nothing is written
-        plan_docs.restore(db, pid, 3, 1, **net)
+        plan_docs.restore(db, pid, 4, 1, **net)
     assert (unsent.value.http_status, unsent.value.code) == (409, "not_in_library")
-    assert posted == [] and plans.get(db, pid)["rev"] == 3
+    assert posted == [] and plans.get(db, pid)["rev"] == 4
 
-    plan_docs.restore(db, pid, 3, 2, **net)
-    assert posted == [{"rev": 2, "from_rev": 1}]
+    plan_docs.restore(db, pid, 4, 3, **net)              # the previous head, local r3, is the Library's r2
+    assert posted == [{"rev": 3, "from_rev": 2}]
+
+    # On upgrade the current pair of every share is filled in.
+    db.conn.execute("DELETE FROM plan_share_revs")
+    db.conn.executescript(db_schema.SCHEMA)
+    assert [tuple(r) for r in db.conn.execute("SELECT doc_id, local_rev, remote_rev FROM plan_share_revs")] == [
+        (DOC, 5, 4)]
+
+    # Sharing it again makes a new Library document that reuses the numbers: the old links don't match it.
+    db.conn.execute("DELETE FROM plan_shares WHERE plan_id=?", (pid,))
+    library.draft = None
+    shared_docs.share(db, pid, TEAM, **net)
+    assert (library.rev, shared_docs.link(db, pid)["local_rev"]) == (1, 5)
+    library.open_draft()
+    shared_docs.sync(db, pid, **net)
+    with pytest.raises(ServiceError) as reshared:        # local r3 was the old document's r2, not this one's
+        plan_docs.restore(db, pid, 5, 3, **net)
+    assert (reshared.value.http_status, reshared.value.code) == (409, "not_in_library")
+    assert len(posted) == 1
 
 
 def test_change_requests_stay_in_history_from_the_librarys_durable_events(db, parts, backend):
