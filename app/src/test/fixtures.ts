@@ -13,7 +13,7 @@ export const activePingStatus: ActivePingStatus = {
   usage_stats_setting: false,
   environment_opt_out: false,
   policy_url: "https://pawdelta.com/brindle/privacy/",
-  policy_version: "2026-12-07", // The engine's POLICY_VERSION.
+  policy_version: "2026-12-02", // The engine's POLICY_VERSION.
 };
 
 export const REPO = "/home/u/proj";

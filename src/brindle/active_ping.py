@@ -28,7 +28,7 @@ from brindle import airgap, config, telemetry_region
 
 # The telemetry contract (pawdelta-web docs/telemetry.md) sets this, the
 # server's and the app's together; a change shows the notice again.
-POLICY_VERSION = "2026-12-07"
+POLICY_VERSION = "2026-12-02"
 POLICY_URL = "https://pawdelta.com/brindle/privacy/"
 NOTICE = ("brindle sends a random install ID up to once a day from the app and once from the CLI, with "
           "version, OS family, install age, signed-in state and a staff flag for PawDelta staff, plus the "
@@ -431,54 +431,57 @@ def _record_opt_out(*, enabled: bool | None, usage_stats: bool | None, forget: b
     which every send weighs again under the state's lock before it goes,
     and what it purges (and a switch-off's forget) is queued (_queue_disable)
     for whoever takes the state's lock next, before anything can go. In two
-    steps around the settings' write: the intent is published pending first
-    (a holder that comes before the write leaves it be, as the switches it
-    weighs still allow what it does, and its purge comes after), then made
-    ready once the switch-off is written. A pending one whose switches read
-    off is carried out too (_drain_disables): one left by a process that
-    stopped between the two."""
+    steps around the settings' write: the intent is published first, with
+    the switches it ``awaits`` (a holder that comes before the write leaves
+    it be, as those switches still allow what it does, and its purge comes
+    after), then marked ready (_READY, beside it) once the switch-off is
+    written. One whose switches already read off is carried out unmarked
+    (_drain_disables): one left by a process that stopped between the two."""
     from brindle import usage_events
 
     usage_off = usage_stats is False or (enabled is False and usage_events.opted_in())
     awaits = [key for key, off in (("active_ping", enabled is False), ("usage_stats", usage_off)) if off]
-    pending = _queue_disable(ready=False, awaits=awaits, steps=enabled is False, consent=enabled is False,
-                             usage=enabled is False or usage_stats is False, forget=forget)
+    queued = _queue_disable(awaits=awaits, steps=enabled is False, consent=enabled is False,
+                            usage=enabled is False or usage_stats is False, forget=forget)
     if enabled is False:
         config.update_user("active_ping", lambda _: False, opt_out=True)
     if usage_off:
         config.update_user("usage_stats", lambda _: False, opt_out=True)
-    if pending is not None:
+    if queued is not None:
+        # The intent itself never moves (a drain that has it in hand keeps
+        # it): readiness is a marker of its own, harmless once it is gone.
         try:
-            os.replace(pending, pending.with_suffix(READY))
-        except OSError:     # carried out already: its switches read off
+            os.close(os.open(queued.with_suffix(_READY), os.O_CREAT | os.O_WRONLY, 0o600))
+        except OSError:
             pass
 
 
 # The disables that didn't get the state's lock in time (_record_opt_out,
 # purge_after_disable): one file each, in this folder beside the state, each
-# published whole (a temp file replaced into place) and taking no lock, so
-# none waits on another and none is lost; carried out, each in turn, by the
-# next holder of the state's lock (_drain_disables).
+# published whole (a temp file replaced into place), taking no lock and
+# never moved or rewritten after, so none waits on another and none is lost
+# or carried out twice; carried out, each in turn, by the next holder of the
+# state's lock (_drain_disables), which consumes it by deleting it.
 DISABLES_QUEUED = "active-ping-disables"
-READY, PENDING = ".json", ".pending"
+_INTENT, _READY = ".json", ".ready"
 
 
 def _disables_dir() -> Path:
     return _state_path().with_name(DISABLES_QUEUED)
 
 
-def _queue_disable(*, ready: bool = True, **intent) -> Path | None:
+def _queue_disable(**intent) -> Path | None:
     """Publish one disable's parts that need the state's lock: ``steps``
     (drop the unsent funnel steps), ``consent`` (withdraw it), ``usage``
     (the whole spool, as a user-level disable purges it), ``root`` with
     ``airgapped`` (one repo's entries, its air gap as read before: a repo
     disable's), ``spool`` with ``known`` (the whole spool, keeping the air
     gaps read before: a repo disable whose root couldn't be resolved) and
-    ``forget`` (a switch-off's forget request and new id). ``ready``
-    False: published pending, with ``awaits``, the user switches whose
-    write is to come (_record_opt_out). Returns the file published."""
+    ``forget`` (a switch-off's forget request and new id). ``awaits``: the
+    user switches whose write is still to come (_record_opt_out); none,
+    ready at once. Returns the file published."""
     folder = _disables_dir()
-    path = folder / f"{time.time_ns():020d}-{secrets.token_hex(8)}{READY if ready else PENDING}"
+    path = folder / f"{time.time_ns():020d}-{secrets.token_hex(8)}{_INTENT}"
     try:
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         config._replace_json(path, intent)
@@ -489,10 +492,15 @@ def _queue_disable(*, ready: bool = True, **intent) -> Path | None:
 
 def _queued_disables() -> list[Path]:
     try:      # in the order published; never a temp file still being written
-        return sorted([*_disables_dir().glob("*" + READY), *_disables_dir().glob("*" + PENDING)],
-                      key=lambda path: path.name)
+        return sorted(_disables_dir().glob("*" + _INTENT), key=lambda path: path.name)
     except OSError:
         return []
+
+
+def _intent_ready(queued: Path, intent: dict) -> bool:
+    """Marked ready once its switch-off was written, or its switches read
+    off now (none awaited: ready from the start)."""
+    return queued.with_suffix(_READY).exists() or _switched_off(intent.get("awaits") or [])
 
 
 def _switched_off(keys) -> bool:
@@ -516,7 +524,7 @@ def _queued_forget() -> bool:
     for queued in _queued_disables():
         try:
             intent = config._read_json(queued)
-            if intent.get("forget") is True and (queued.suffix == READY or _switched_off(intent.get("awaits"))):
+            if intent.get("forget") is True and _intent_ready(queued, intent):
                 return True
         except (OSError, ValueError):
             continue
@@ -535,13 +543,13 @@ def _drain_disables() -> None:
             intent = config._read_json(queued)
         except ValueError:      # published whole, so never: the widest purge, no forget
             intent = {"steps": True, "consent": True, "usage": True}
-        if queued.suffix == PENDING and not _switched_off(intent.get("awaits")):
+        if not _intent_ready(queued, intent):
             # Its switch-off isn't written yet: what this holder does is
-            # still allowed, and is purged once it is (made ready, or read off).
+            # still allowed, and is purged once it is (marked, or read off).
             continue
         state_path = _state_path()
         state = config._read_json(state_path)
-        changed = _without_unsent_steps(state) if intent.get("steps") else dict(state)
+        changed = dict(_without_unsent_steps(state) if intent.get("steps") else state)     # never state itself
         if intent.get("consent"):
             changed.pop(CONSENT, None)
             changed.pop(CONSENT_AT, None)
@@ -559,6 +567,15 @@ def _drain_disables() -> None:
         if intent.get("forget"):
             _queue_forget_locked(_today())
         queued.unlink(missing_ok=True)
+        queued.with_suffix(_READY).unlink(missing_ok=True)
+    # A marker made after its intent was carried out (its switches read off
+    # first) is left with nothing to mark: an intent is never published again.
+    try:
+        for marker in _disables_dir().glob("*" + _READY):
+            if not marker.with_suffix(_INTENT).exists():
+                marker.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def _materialize_queued_disables() -> None:

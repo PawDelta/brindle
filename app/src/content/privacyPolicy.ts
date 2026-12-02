@@ -19,7 +19,7 @@ export const privacyPolicy: {
 } = {
   title: "Privacy policy",
   lastUpdated: "December 7, 2026",
-  version: "2026-12-07", // Shared telemetry release version from the engine and site contract.
+  version: "2026-12-02", // Shared telemetry release version from the engine and site contract.
   webUrl: "https://pawdelta.com/brindle/privacy/",
   introduction: [
     "What brindle sends to PawDelta, what we keep, and how it's protected. With or without an account, brindle can send an active-install count and, from the desktop app, first-use steps. Usage counts are opt-in. When signed in, brindle refreshes the signed license about every ten minutes, naming the agent CLIs you are signed in to. On your machine, the paid plans send counts, keyed hashes, profile and model names, allowlisted synced settings, Enterprise repo owner/name for cost centers, and any org profiles or rule packs an admin publishes. Local sessions do not upload repositories, diffs or commits, but code can reach us in task text, analysis documents, or admin-published profiles and rule packs. Task text and file paths are sent only for the analysis-doc features, whose client switches start off unless you or team/org policy enable them (see ",

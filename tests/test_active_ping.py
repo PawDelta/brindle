@@ -1975,7 +1975,7 @@ def test_a_disable_on_a_held_lock_never_waits_for_good_and_still_purges_and_forg
     from brindle import usage_events
 
     route = "/v1/active-ping"
-    ping.app.post(route, json=seen())
+    ping.app.post(route, json={**seen(), "enabled": True})     # the opt-in a region may require: given
     ping.command("usage-stats", "on")
     ping.command()
     ping.drain()
@@ -2006,6 +2006,8 @@ def test_a_disable_on_a_held_lock_never_waits_for_good_and_still_purges_and_forg
     ping.drain()
     assert (_bodies(ping, "/funnel"), _bodies(ping, "/usage")) == ([], [])
     assert _bodies(ping, "/forget") == ([] if by == "airgap" else [{"install": old}])
+    if by == "settings":    # still off: the opt-in it gave is withdrawn, as by any switch-off
+        assert ping.app.get(route).json()["consent"] is None
 
 
 def under_held_state_lock(monkeypatch, *disables):

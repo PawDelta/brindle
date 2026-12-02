@@ -254,6 +254,100 @@ def test_a_count_made_while_a_timed_out_disable_writes_its_switch_is_purged_with
     assert _batches(usage) == []
 
 
+@pytest.mark.variant("a turn-on that drained while a timed-out disable marked its purge ready missed it, "
+                     "and a later holder carried it out over the turn-on")
+def test_a_turn_on_while_a_timed_out_disable_finishes_carries_its_purge_out_once(usage, monkeypatch):
+    """In a region that requires consent, `brindle privacy off` misses the
+    lock's deadline; its switch-off is written, and it is marking its queued
+    purge ready just as the app's Settings switch turns the ping back on,
+    whose drain carries that purge out (the switch read off). Nothing of it
+    is left to carry out again after the turn-on: the consent it gave stands
+    and the next day's ping goes, under the id the one forget left."""
+    monkeypatch.setattr(telemetry_region, "consent_required", lambda: True)
+    assert usage.app.post(ROUTE, json={"enabled": True}).json()["enabled"] is True
+    old = config._read_json(active_ping._state_path())["install"]
+    paused, resume, advanced = threading.Event(), threading.Event(), threading.Event()
+    real_update, real_read = config.update_user, config._read_json
+    disabler: list[threading.Thread] = []
+    raced: list[bool] = []
+
+    def update_user(key, change, **kwargs):
+        result = real_update(key, change, **kwargs)
+        if key == "active_ping" and threading.current_thread() in disabler and not paused.is_set():
+            paused.set()        # its switch-off written; its purge not yet marked ready
+            assert resume.wait(WAIT)
+        return result
+
+    def read_json(path, *args, **kwargs):
+        data = real_read(path, *args, **kwargs)
+        if (Path(path).parent == active_ping._disables_dir() and paused.is_set() and not resume.is_set()
+                and getattr(turning_on, "now", False) and active_ping._holding()):
+            resume.set()        # the turn-on's drain has read the intent: publication moves on
+            raced.append(advanced.wait(WAIT))
+        return data
+
+    turning_on, real_turn_on = threading.local(), active_ping.update
+
+    def update(**kwargs):       # the turn-on's own write: its drain is the one raced
+        turning_on.now = kwargs.get("enabled") is True
+        try:
+            return real_turn_on(**kwargs)
+        finally:
+            turning_on.now = False
+
+    monkeypatch.setattr(config, "update_user", update_user)
+    monkeypatch.setattr(config, "_read_json", read_json)
+    monkeypatch.setattr(active_ping, "update", update)
+    monkeypatch.setattr(active_ping, "DISABLE_WAIT", 0.0)
+    real_replace, real_open = os.replace, os.open
+
+    def published(path):        # the disable has marked its purge ready (however it does)
+        if threading.current_thread() in disabler and paused.is_set() and \
+                Path(path).parent == active_ping._disables_dir():
+            advanced.set()
+
+    def replace(src, dst, *args, **kwargs):
+        real_replace(src, dst, *args, **kwargs)
+        published(dst)
+
+    def open_(path, *args, **kwargs):
+        fd = real_open(path, *args, **kwargs)
+        published(path)
+        return fd
+
+    monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(os, "open", open_)
+
+    def disable():
+        try:
+            usage.command("privacy", "off")
+        finally:
+            advanced.set()
+
+    worker = threading.Thread(target=disable, daemon=True)
+    disabler.append(worker)
+    held = os.open(active_ping._state_path().with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        worker.start()
+        reached = paused.wait(WAIT)
+    finally:
+        os.close(held)
+    try:
+        assert reached
+        assert usage.app.post(ROUTE, json={"enabled": True}).json()["enabled"] is True    # the Settings switch
+    finally:
+        resume.set()
+        worker.join(WAIT)
+    assert not worker.is_alive() and raced == [True]
+    _next_day(usage)
+    usage.app.post(ROUTE + "/send")
+    usage.drain()
+    new = config._read_json(active_ping._state_path())["install"]
+    assert _forgets(usage) == [{"install": old}]
+    assert [json.loads(body)["install"] for _, _, path, body, _ in usage.requests if path.endswith("/active")] == [new]
+
+
 def test_a_repo_known_only_by_its_counts_keeps_its_air_gap_once_they_are_purged(usage, tmp_path):
     """Repo A is known to the daemon only because it counted; an air gap
     written to it purges its counts, and still turns every daemon send off:
