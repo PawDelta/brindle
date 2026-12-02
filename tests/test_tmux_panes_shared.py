@@ -55,6 +55,7 @@ def test_pane_snapshot_expires_and_a_window_close_invalidates_it(pane_server):
     assert pane_server.reads == 5
 
 
+@pytest.mark.variant("sidebar invalidation must bypass a fresh shared pane snapshot after an external change")
 def test_sidebar_invalidation_reads_external_pane_changes(pane_server):
     look = watch.TmuxLook()
     assert look.take(pane_server.now)["%1"]
@@ -66,6 +67,7 @@ def test_sidebar_invalidation_reads_external_pane_changes(pane_server):
     assert look.take(pane_server.now) == {}
 
 
+@pytest.mark.variant("promoting a shared snapshot to the daemon cache must not restart its expiration clock")
 def test_daemon_pane_view_expires_from_the_original_read(pane_server, db, monkeypatch):
     monkeypatch.setattr(routes_read, "PANE_VIEW_MAX_AGE", 2.0)
     assert tmux.shared_panes()["%1"]

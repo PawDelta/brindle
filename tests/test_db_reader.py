@@ -16,12 +16,6 @@ def _cached(reader: DB, path: str) -> int:
     return reader.conn.execute("SELECT COUNT(*) FROM usage_cache WHERE path=?", (path,)).fetchone()[0]
 
 
-def test_a_thread_gets_its_one_connection_back(db):
-    first = DB.reader()
-    second = DB.reader()
-    assert second.conn is first.conn    # no new connection: the schema isn't parsed again
-
-
 @pytest.mark.variant("a second thread must get a connection of its own, never the first thread's")
 def test_two_threads_get_different_connections(db):
     mine = DB.reader().conn
@@ -41,6 +35,7 @@ def test_a_write_through_the_reader_is_refused(db):
     assert _cached(db, "t.jsonl") == 0
 
 
+@pytest.mark.variant("request cleanup must preserve the same reader connection and its visibility of committed writes")
 def test_a_write_through_a_plain_db_shows_in_the_next_read(db):
     reader = DB.reader()
     assert _cached(reader, "t.jsonl") == 0
@@ -50,10 +45,17 @@ def test_a_write_through_a_plain_db_shows_in_the_next_read(db):
         writer.set_usage_cache("t.jsonl", 1, 1, 1, 0, 0, None, None)
     finally:
         reader.done()
-    assert _cached(DB.reader(), "t.jsonl") == 1
+    next_reader = DB.reader()
+    assert next_reader.conn is reader.conn
+    assert _cached(next_reader, "t.jsonl") == 1
 
 
-@pytest.mark.parametrize("there", [True, False], ids=["existing", "made-by-the-open"])
+@pytest.mark.parametrize("there", [
+    pytest.param(True, id="existing", marks=pytest.mark.variant(
+        "opening an existing database must discard the connection when its inode changes mid-open")),
+    pytest.param(False, id="made-by-the-open", marks=pytest.mark.variant(
+        "opening a missing database must recheck even if the file created by SQLite is immediately replaced")),
+])
 def test_a_file_replaced_while_the_reader_opens_is_read_not_the_old_one(brindle_home, monkeypatch, there):
     path, replacement = brindle_home / "r.db", brindle_home / "replacement.db"
     if there:

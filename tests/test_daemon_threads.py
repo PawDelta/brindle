@@ -36,6 +36,7 @@ def test_tuned_collector_leaves_start_up_objects_and_allocation_churn_alone(gc_s
     del churn
 
 
+@pytest.mark.variant("snapshot renders above the lane capacity must queue while a settings read can still run")
 def test_local_reads_past_the_lane_queue_and_leave_other_reads_alone(db, monkeypatch):
     """The daemon's own app and routes: snapshot reads past the lane's bound
     wait their turn instead of all running and convoying on the GIL, and a
@@ -92,6 +93,7 @@ def _rollout(sessions, cwd, started, name):
     return path
 
 
+@pytest.mark.variant("rechecking a missing rollout must not reopen metadata from known unrelated rollouts")
 def test_looking_for_a_codex_rollout_again_reads_no_rollout(tmp_path, monkeypatch):
     """Each render looks up every Codex agent's rollout: one still missing is
     looked for again without opening the rollouts already seen."""
@@ -109,6 +111,7 @@ def test_looking_for_a_codex_rollout_again_reads_no_rollout(tmp_path, monkeypatc
     assert len(reads) == 20
 
 
+@pytest.mark.variant("a previously matched session ID must resolve without another filesystem glob")
 def test_a_sessions_own_rollout_is_found_again_without_a_search(tmp_path, monkeypatch):
     now = time.time()
     mine = _rollout(tmp_path / "codex" / "sessions", tmp_path, now - 60, "x-0199-abcd")
@@ -120,6 +123,7 @@ def test_a_sessions_own_rollout_is_found_again_without_a_search(tmp_path, monkey
     assert searches == []
 
 
+@pytest.mark.variant("a cached cwd match must not hide the exact session rollout when it appears")
 def test_a_sessions_own_rollout_wins_over_a_guess_made_before_it_appeared(tmp_path):
     """A session whose rollout isn't there yet is matched by cwd and time to
     another session's; once its own appears, that is the one."""

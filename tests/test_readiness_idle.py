@@ -86,6 +86,7 @@ def test_idle_readiness_only_runs_when_an_input_changes(db, tmp_path, settled_sy
     assert calls == first + first + first + first
 
 
+@pytest.mark.variant("an idle completed goal must skip settled sync and still recheck a later working tree edit")
 def test_completed_goal_checks_checkout_without_repeating_settled_sync(
         db, tmp_path, settled_sync, sweep_calls, monkeypatch):
     monkeypatch.setattr(review.git, "fetch_refused", lambda _: False)
@@ -162,6 +163,7 @@ def test_idle_linked_checkout_reads_shared_refusal_marker_without_git(db, tmp_pa
     assert commands == []
 
 
+@pytest.mark.variant("one shared queue read per sweep must still apply held and pending tasks to their own roots")
 def test_readiness_reads_the_queue_once_for_all_candidates(db, tmp_path, settled_sync, monkeypatch):
     add_root(db, tmp_path, settled_sync.now)
     db.add_workspace(replace(db.get_workspace("ws"), id="other-ws", name="other", branch="other"))
