@@ -2335,10 +2335,25 @@ def test_a_shell_whose_environment_is_hidden_turns_the_ping_on_only_under_anothe
     monkeypatch.setattr(process_probe, "_read", lambda pid, *, environment, command: (
         (login, b"", b"") if pid == shell else None))
     monkeypatch.setattr(process_probe, "executable", lambda pid: "/bin/zsh" if pid == shell else None)
+    me = 1000       # this user, whoever runs the test (root included)
+    monkeypatch.setattr(os, "getuid", lambda: me)
     if above_the_shell != "gone":
-        uid = 0 if above_the_shell == "root's login" else os.getuid()
-        (tmp_path / str(login)).mkdir()
-        (tmp_path / str(login) / "status").write_text(f"Name:\tlogin\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n")
+        uid = 0 if above_the_shell == "root's login" else me
+        entry = tmp_path / str(login)
+        entry.mkdir()
+        (entry / "status").write_text(f"Name:\tlogin\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n")
+        # Its /proc entry shows as root's either way (as the kernel shows a
+        # nondumpable process's): only its credentials tell them apart.
+        stat = Path.stat
+
+        def entry_stat(path, *args, **kwargs):
+            got = stat(path, *args, **kwargs)
+            if path != entry:
+                return got
+            return os.stat_result((got.st_mode, got.st_ino, got.st_dev, got.st_nlink, 0, 0, *got[6:10]))
+
+        monkeypatch.setattr(Path, "stat", entry_stat)
+        assert entry.stat().st_uid == 0
     config.set_user("active_ping", False)
     result = CliRunner().invoke(cli.app, ("privacy", "on"))
     assert (result.exit_code == 0, config.user_settings()["active_ping"]) == (turned_on, turned_on)
