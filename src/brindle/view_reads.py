@@ -9,7 +9,6 @@ import json
 import time
 from collections import defaultdict
 from functools import cached_property
-from sqlite3 import Row
 
 from brindle.chat import _QUEUE as chat_queue
 from brindle.db import DB, Agent, AgentWait, Autopilot, Review, SessionRepo, Workspace, _load
@@ -129,10 +128,21 @@ class ViewReads(DB):
 
     @cached_property
     def _usage(self):
-        return {r["path"]: r for r in self.conn.execute("SELECT * FROM usage_cache")}
+        # Only the agents' own transcripts, by key: ``usage_cache`` keeps a row
+        # for every transcript ever summed (10k+ on a long-lived install).
+        # Loading it whole made the rendering step through every row, and the
+        # sqlite module lets go of the GIL at each step: in the daemon, beside
+        # its busy sweep and poll threads, getting it back each time made a
+        # 15 ms load take seconds.
+        paths = [a.transcript_path for a in self._agents.values() if a.transcript_path]
+        if not paths:
+            return {}
+        return {r["path"]: r for r in self.conn.execute(
+            "SELECT * FROM usage_cache WHERE path IN (SELECT value FROM json_each(?))", (json.dumps(paths),))}
 
-    def get_usage_cache(self, path: str) -> Row | None:
-        return self._usage.get(path)
+    def get_usage_cache(self, path: str):
+        # Another file (a subagent's transcript, a Codex rollout, one not summed yet): its own row.
+        return self._usage.get(path) or super().get_usage_cache(path)
 
     @cached_property
     def _autopilots(self):

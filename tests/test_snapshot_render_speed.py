@@ -1,0 +1,69 @@
+"""The daemon's snapshot rendering took 0.7-2 s where the same database
+rendered standalone in 0.1 s. It loaded the whole ``usage_cache`` table (a
+row for every transcript ever summed: 10k+ on a long-lived install) to look
+up the few transcripts its shown agents have. The sqlite module lets go of the
+GIL at each row it steps through, and in the daemon, beside its busy sweep and
+poll threads, getting it back each time turned a 15 ms load into seconds."""
+
+import json
+import time
+
+from brindle import git, status_cache, tmux, view
+from brindle.db import Agent, Workspace
+
+
+def _vm_steps(db, render) -> int:
+    """How many SQLite VM instructions ``render`` runs on ``db``'s connection:
+    a scan of a table runs some for each of its rows, a keyed lookup a fixed few."""
+    steps = [0]
+
+    def count() -> int:
+        steps[0] += 1
+        return 0
+
+    db.conn.set_progress_handler(count, 1)
+    try:
+        render()
+    finally:
+        db.conn.set_progress_handler(None, 1)
+    return steps[0]
+
+
+def test_rendering_reads_no_usage_of_transcripts_it_does_not_show(db, tmp_path, monkeypatch):
+    monkeypatch.setattr(tmux, "list_panes", lambda *a, **k: tmux.PaneSnapshot(None))
+    monkeypatch.setattr(git, "base_ref", lambda path, base: base)
+    monkeypatch.setattr(view, "warm_later", lambda pending: None)
+    status_cache.clear()
+    path = tmp_path / "one"
+    (path / ".git" / "refs" / "heads").mkdir(parents=True)
+    (path / ".git" / "HEAD").write_text("ref: refs/heads/feat\n")
+    (path / ".git" / "refs" / "heads" / "feat").write_text("a" * 40 + "\n")
+    (path / ".git" / "refs" / "heads" / "main").write_text("b" * 40 + "\n")
+    ws = Workspace(id="ws-one", repo_root=str(tmp_path), name="one", kind="worktree", branch="feat",
+                   base_branch="main", path=str(path), port_base=None, tmux_session="s",
+                   created_at=time.time() - 3600)
+    db.add_workspace(ws)
+    transcript = tmp_path / "shown.jsonl"
+    transcript.write_text(json.dumps({"type": "assistant", "message": {
+        "id": "m1", "model": "claude-x", "usage": {"input_tokens": 1200, "output_tokens": 300}}}) + "\n")
+    db.add_agent(Agent(id="ag-one", workspace_id=ws.id, profile="developer", provider="claude",
+                       parent_id=None, mode="assign", status="done", tmux_window="", result="done",
+                       created_at=time.time() - 3600, transcript_path=str(transcript)))
+
+    def render():
+        rows = view.snapshot(db, str(tmp_path), read_screens=False, known_git=view.KnownGit(db))
+        [agent] = [a for w in rows for a in w["agents"]]
+        assert agent["tokens"]     # the shown agent's usage is still read
+        return rows
+
+    render()        # its transcript summed and cached, as on every rendering after the first
+    before = _vm_steps(db, render)
+    with db.tx():
+        db.conn.executemany(
+            "INSERT INTO usage_cache (path, size, input_tokens, output_tokens, updated_at) VALUES (?, 1, 1, 1, 0)",
+            [(str(tmp_path / f"gone-{i}.jsonl"),) for i in range(500)])
+    after = _vm_steps(db, render)
+
+    # Transcripts no shown agent has add nothing to the rendering's reads.
+    assert after - before < 500, (before, after)
+    status_cache.clear()
