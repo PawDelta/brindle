@@ -44,10 +44,13 @@ it.each(["approval", "team share"])("shows a draft in its destination folder and
           { doc_id: "v_other", kind: "design", title: "Another draft", draft: { repo: "/src/another", session: "other" } },
         ] : [])] });
       case "/v1/analysis-docs/saved":
-        return Response.json({ id: saved.doc_id, design: { folder: { id: destination.id, scope: owner }, ready: true } });
+        return Response.json({ id: saved.doc_id, design: { folder: { id: destination.id, scope: owner }, rev: 1,
+          ready: true, sign_offs: [{ sub: owner.id, rev: 1 }] } });
       case "/v1/analysis-docs/filed":
-        return Response.json({ id: filedDoc.doc_id, verdict: { approved: true }, ...(transition === "team share"
-          ? { design: { folder: { id: destination.id, scope: owner } } } : {}) });
+        return Response.json({ id: filedDoc.doc_id, ...(transition === "team share"
+          ? { scope: owner, scopes: [owner, team],
+            design: { folder: { id: destination.id, scope: owner }, rev: plan.rev, ready: true, reviewers: [], sign_offs: [] } }
+          : { verdict: { approved: true } }) });
       case "/v1/sessions/boss/visuals": return Response.json([visual]);
       case `/v1/plans/${plan.id}`: return Response.json(plan);
       case `/v1/plans/${plan.id}/access`: return Response.json({ shared: false, people: [], scopes: [] });
@@ -116,7 +119,9 @@ it.each(["approval", "team share"])("shows a draft in its destination folder and
     act(() => store.dispatch({ type: "stream", message: { type: "event", id: 2, kind: "library.plan_filed", ts: 2,
       repo_root: repo, root_id: plan.session, agent_id: null, workspace_id: null, task_id: null, payload: {} } }));
   }
-  await waitFor(() => expect(screen.getByRole("region", { name: "Payments / Designs" }).querySelector(`[data-doc="${filedDoc.doc_id}"]`)).toBeTruthy());
+  await waitFor(() => expect(screen.getByRole("region", { name: "Payments / Designs" })
+    .querySelector(`[data-doc="${filedDoc.doc_id}"]`)?.getAttribute("data-stage"))
+    .toBe(transition === "team share" ? "in-review" : "approved"));
   await waitFor(() => expect(within(folderButton()).getByText("2")).toBeTruthy());
   expect(screen.getByRole("region", { name: "Payments / Designs" }).querySelector(`[data-doc="${plan.id}"]`)).toBeNull();
 });

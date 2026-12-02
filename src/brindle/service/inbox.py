@@ -689,7 +689,7 @@ def _review_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
             if state == plans.CHANGES:
                 out.append(InboxItemDTO(kind="changes_requested", reason="Changes requested",
                                         detail=links[r["doc_id"]]["title"], **link))
-            elif state == "ready":
+            elif state == "ready" and found["has_sign_off"]:
                 out.append(InboxItemDTO(kind="signed_off", reason="Signed off",
                                         detail=links[r["doc_id"]]["title"], **link))
     # Who is asked to review is the Library's per-person queue, for every doc

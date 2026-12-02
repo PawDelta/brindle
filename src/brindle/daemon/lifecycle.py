@@ -45,7 +45,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import brindle
-from brindle import debuglog, procs, spawn, upgrade
+from brindle import debuglog, procs, spawn, sweep_timing, upgrade
 from brindle.config import brindle_home
 
 HOST = "127.0.0.1"
@@ -794,7 +794,8 @@ def _await_resume_prompt(db, root_id: str, recovery: Recovery) -> bool:
         if left <= 0:
             return False
         try:
-            screen = tmux.capture(root.tmux_window, lines=40, server=agents.server_of(root))
+            screen = sweep_timing.run("resume_prompt_capture", tmux.capture, root.tmux_window,
+                                      lines=40, server=agents.server_of(root))
             if providers.get_provider(root.provider).input_ready(screen):
                 return True
         except tmux.TmuxError:
@@ -1104,6 +1105,13 @@ def _app_parent() -> int | None:
     return int(value) if value.isdigit() else None
 
 
+async def _report_sweeps() -> None:
+    """Report completed work even while the watch is awaiting maintenance."""
+    while True:
+        await _elapse(sweep_timing.REPORT_INTERVAL)
+        sweep_timing.report()
+
+
 async def _watch(server, activity: Activity, idle_exit: bool, *,
                  wait=_elapse, clock=time.monotonic, parent: int | None = None) -> None:
     """The daemon's periodic checks. ``parent``: the app whose child this
@@ -1136,15 +1144,15 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
     while not server.should_exit:
         due = clock() + WATCH_INTERVAL      # the wait's deadline, before any maintenance below
         await wait(WATCH_INTERVAL)
-        if parent is not None and not procs.alive(parent):
+        if parent is not None and not sweep_timing.run("app_parent_check", procs.alive, parent):
             server.should_exit = True
             break
         try:
-            monitor.tick(activity, due)     # the daemon's own health, into debuglog
+            sweep_timing.run("daemon_health", monitor.tick, activity, due)
         except Exception:  # noqa: BLE001 - health logging must never stop the watch
             log.debug("brindle: couldn't record the daemon's health", exc_info=True)
         with spawn.waits_for_room():                    # background work: it waits for room
-            await asyncio.to_thread(ready.sweep_safely)     # session.pr_ready when a session becomes ready
+            await asyncio.to_thread(sweep_timing.run, "readiness", ready.sweep_safely)
         await asyncio.to_thread(_purge_typed_words)
         if clock() >= hook_due:
             hook_due = clock() + CODEX_HOOK_EVERY
@@ -1168,19 +1176,21 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
             shared_due = clock() + SHARED_DOCS_EVERY
             sharing = asyncio.create_task(asyncio.to_thread(_sync_shared_docs))
         if (kept_folders is not None and (refreshing_folders is None or refreshing_folders.done())
-                and kept_folders.pending()):
-            refreshing_folders = asyncio.create_task(asyncio.to_thread(kept_folders.refresh))
+                and sweep_timing.run("kept_folders_pending", kept_folders.pending)):
+            refreshing_folders = asyncio.create_task(
+                asyncio.to_thread(sweep_timing.run, "kept_folders", kept_folders.refresh))
         if inviting is None or inviting.done():
             inviting = asyncio.create_task(asyncio.to_thread(_send_share_invites))
-        if install.changed():
+        if sweep_timing.run("install_check", install.changed):
             server.should_exit = True
         elif (idle_exit and activity.open == 0
               and (updating is None or updating.done())
               and time.monotonic() - activity.last >= IDLE_SECONDS
-              and not await asyncio.to_thread(_agents_running)):
+              and not await asyncio.to_thread(sweep_timing.run, "idle_exit_check", _agents_running)):
             server.should_exit = True
 
 
+@sweep_timing.timed("jobs")
 def _jobs_sweep(now: float) -> None:
     """Check owned jobs and hand committed wakes to the normal inbox delivery."""
     from brindle import agents, identity_lock, jobs, jobs_executor, tmux, wake
@@ -1189,8 +1199,8 @@ def _jobs_sweep(now: float) -> None:
     try:
         db = DB()
         try:
-            jobs_executor.reconcile_completed_wrappers(db, now=now)
-            for incident in jobs.monitor_active_jobs(db, now=now):
+            sweep_timing.run("job_reconcile_wrappers", jobs_executor.reconcile_completed_wrappers, db, now=now)
+            for incident in sweep_timing.run("job_monitor_output", jobs.monitor_active_jobs, db, now=now):
                 if (incident.is_resolved or incident.rung == jobs.IncidentRung.PERSON
                         or incident.rung_state != "delivered" or incident.recipient_id is None):
                     continue
@@ -1242,6 +1252,7 @@ async def _recover_after_start(
     return asyncio.create_task(resume())
 
 
+@sweep_timing.timed("cull_check")
 def _cull_sweep() -> None:
     """The sweep the sidebars run (cull.sweep_quietly), for sessions no
     sidebar watches (the app alone, --no-watch): without it a worker held on
@@ -1263,6 +1274,7 @@ def _cull_sweep() -> None:
         log.debug("brindle: couldn't run the cull sweep", exc_info=True)
 
 
+@sweep_timing.timed("provider_switch")
 def _provider_switch_sweep() -> None:
     """provider_switch.sweep, off the daemon's way: offers, and automatic
     switches, without a manual call. Run one tick at a time by the watch, so a
@@ -1280,6 +1292,7 @@ def _provider_switch_sweep() -> None:
         log.debug("brindle: couldn't run the provider switch sweep", exc_info=True)
 
 
+@sweep_timing.timed("provider_updates")
 def _provider_update_sweep(refresh_policy: bool) -> None:
     from brindle import provider_updates
     from brindle.db import DB
@@ -1294,6 +1307,7 @@ def _provider_update_sweep(refresh_policy: bool) -> None:
         log.debug("brindle: couldn't run the provider update sweep", exc_info=True)
 
 
+@sweep_timing.timed("purge_typed_words")
 def _purge_typed_words() -> None:
     """visual_offers.purge_words, off the daemon's way: a failure is only logged."""
     from brindle import visual_offers
@@ -1309,6 +1323,7 @@ def _purge_typed_words() -> None:
         log.debug("brindle: couldn't purge old typed words", exc_info=True)
 
 
+@sweep_timing.timed("shared_docs")
 def _sync_shared_docs() -> None:
     """shared_docs.sync_open, off the daemon's way: a failure is only logged."""
     from brindle.db import DB
@@ -1325,6 +1340,7 @@ def _sync_shared_docs() -> None:
     _poll_review_queue()
 
 
+@sweep_timing.timed("share_invites")
 def _send_share_invites() -> None:
     """share_invites.run: the share panel's invites that are due, those a
     restart left out included; a failure is only logged (the rows keep it)."""
@@ -1341,6 +1357,7 @@ def _send_share_invites() -> None:
         log.debug("brindle: couldn't send the share panel's invites", exc_info=True)
 
 
+@sweep_timing.timed("poll_review_queue")
 def _poll_review_queue() -> None:
     """review_queue.poll and the team Inbox's feed (inbox_team.poll) for the
     signed-in account; a failure is only logged. A change is announced on the
@@ -1388,6 +1405,7 @@ def _retheme_sessions() -> None:
         log.warning("brindle: couldn't re-theme the running sessions", exc_info=True)
 
 
+@sweep_timing.timed("codex_hook")
 def _keep_codex_hook(settle: float = 0.0) -> None:
     """codex_hook.keep_trusted, off the daemon's way, by the one daemon this
     brindle home answers to: one left running from another install (an app on
@@ -1484,6 +1502,7 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
     from brindle import spawn
 
     spawn.enable()      # every process the daemon starts waits for room (brindle.spawn)
+    sweep_timing.enable()
     from brindle import login_shell_env
 
     # The person's proxy and certificate settings, read once, for the CLIs this daemon launches.
@@ -1512,6 +1531,7 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
     async def run() -> None:
         resumer = await _recover_after_start(activity, recovery, idle_exit=idle_exit)
         watcher = asyncio.create_task(_watch(server, activity, idle_exit, parent=parent))
+        reporter = asyncio.create_task(_report_sweeps())
         resizer = asyncio.create_task(asyncio.to_thread(_reset_window_sizes))
         sweeper = asyncio.create_task(asyncio.to_thread(_upgrade_sweep))
         hook = asyncio.create_task(asyncio.to_thread(_keep_codex_hook))   # an update may have changed it
@@ -1521,6 +1541,7 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
             await server.serve(sockets=socks)
         finally:
             watcher.cancel()
+            reporter.cancel()
             resizer.cancel()
             sweeper.cancel()
             hook.cancel()

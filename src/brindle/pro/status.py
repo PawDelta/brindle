@@ -37,7 +37,7 @@ import time
 import uuid
 from dataclasses import dataclass, field, replace
 
-from brindle import airgap
+from brindle import airgap, sweep_timing
 from brindle.pro._files import private_dir, read_private, write_private
 
 log = logging.getLogger(__name__)
@@ -459,7 +459,7 @@ class Poller:
 
     def _run(self) -> None:
         while not self._stop.is_set() and not self.disabled:
-            self.poll_once()
+            sweep_timing.run("org_status", self.poll_once)
             now = self._clock()
             self._stop.wait(interval(now, self._activity(), bool(self._working())))
 

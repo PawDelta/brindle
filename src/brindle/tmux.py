@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable, Iterator
 
-from brindle import __version__, spawn
+from brindle import __version__, spawn, sweep_timing
 
 log = logging.getLogger(__name__)
 
@@ -540,6 +540,7 @@ class AgentPane:
     launched: bool      # the launch that opened it finished (mark_launched): one cut off part way isn't set up to run
 
 
+@sweep_timing.timed("tmux_agent_panes")
 def agent_panes() -> list[AgentPane]:
     """Every pane on this server that is an agent's, from tmux alone: the only
     record of what is running (agents.settle_panes). Empty when no server runs;
@@ -893,6 +894,7 @@ def _signal_number(text: str) -> int | str | None:
         return text
 
 
+@sweep_timing.timed("tmux_panes")
 def list_panes(server: object = _THIS_SERVER) -> PaneSnapshot:
     """Every pane's liveness across every session on this server (or on
     ``server``, another one's name, or None for the default server), in one
@@ -948,6 +950,7 @@ def window_pids(target: str, server: object = _THIS_SERVER) -> list[int]:
     return [int(p) for p in out.split() if p.isdigit()]
 
 
+@sweep_timing.timed("tmux_pane_pids")
 def pane_pids() -> dict[str, int]:
     """The process id of the program in every pane on this server, by pane
     id, in one call (empty when no server runs)."""
@@ -1394,6 +1397,7 @@ def reap_server(server: str) -> None:
     remove_socket(server)
 
 
+@sweep_timing.timed("tmux_sessions")
 def list_sessions() -> list[tuple[str, bool]]:
     """``(name, attached)`` for every session on brindle's server; empty when
     there is no server (a hung one raises TmuxTimeout instead)."""
@@ -1424,6 +1428,7 @@ class Place:
     name: str       # its window's name
 
 
+@sweep_timing.timed("tmux_pane_places")
 def pane_places() -> dict[str, Place]:
     """Where every pane on this server is, by pane id, in one call: empty
     when no server runs. Raises TmuxTimeout when the server doesn't answer."""
@@ -1636,6 +1641,7 @@ def send_keys(target: str, *keys: str, server: object = _THIS_SERVER,
 _NO_SERVER = re.compile(r"no server running|error connecting to .*\((No such file or directory|Connection refused)\)")
 
 
+@sweep_timing.timed("tmux_tagged_panes")
 def tagged_pane_ids(keys: Iterable[str], server: object = _THIS_SERVER) -> list[str]:
     """Every pane on ``server`` (as for capture) that sets one of the pane
     options ``keys``; empty when no server runs there. Raises TmuxError when
@@ -1661,6 +1667,7 @@ def server_pid(server: object = _THIS_SERVER) -> int | None:
     return int(out[0]) if out and out[0].isdigit() else None
 
 
+@sweep_timing.timed("tmux_pane_windows")
 def pane_windows(server: object = _THIS_SERVER) -> dict[int, str]:
     """Every pane's process id on ``server`` -> its window's id, as tmux has
     them now; empty when no server runs there. Raises TmuxError when the

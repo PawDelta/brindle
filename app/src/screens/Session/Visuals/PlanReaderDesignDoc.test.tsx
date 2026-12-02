@@ -179,12 +179,15 @@ it("reads a spine plan as the planning doc: numbered sections, each decision in 
 });
 
 it("a Build the engine refuses for a reason other than a newer revision shows that reason", async () => {
-  const plan = spine({ decisions: [], threads: [] });
+  const plan = spine({ decisions: [], threads: [],
+    gate: { state: "ready", required: 0, signed: 0, waiting_on: [],
+      reviewers: [{ sub: "sam", required: false, status: "waiting" }] } });
   const why = "Risks and what's hard to undo is required by the Design review template: fill it in before this is signed off";
   const client: PlansClient & PlanDocClient & VisualsClient = { ...visuals, ...writes(plan), plan: async () => plan,
     decidePlan: async () => { throw new DaemonError("required_sections_missing", why, 409); } };
   render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
   const approve = (await screen.findByTestId("plan-build")) as HTMLButtonElement;
+  expect(screen.getByTestId("plan-left").querySelector("[data-waiting]")).toBeNull();
   expect(approve.disabled).toBe(false);
   await act(async () => fireEvent.click(approve));
   expect(within(screen.getByTestId("plan-verdict")).getByRole("alert").textContent).toContain("Risks and what's hard to undo");

@@ -44,6 +44,8 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from brindle import sweep_timing
+
 PREFIX = "/v1/holds"
 WAIT_SECONDS = 20.0      # longest one wait call lasts before the hook asks again
 WAIT_STEP = 0.1          # seconds between a wait's looks at its hold (no thread is held meanwhile)
@@ -262,7 +264,7 @@ class Holds:
         routes need."""
         deadline = time.monotonic() + seconds
         while True:
-            held, answer = self.take(request_id, nonce)
+            held, answer = sweep_timing.run("permission_hold", self.take, request_id, nonce)
             if not held or answer is not None or time.monotonic() >= deadline:
                 return held, answer
             await asyncio.sleep(WAIT_STEP)
