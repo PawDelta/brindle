@@ -90,8 +90,8 @@ CONFLICT = "conflict"       # the plan and the Library's copy both changed since
 # The gate's states that keep a build from starting.
 GATE_SHUT = (WAITING, CHANGES, CONFLICT)
 # Why the Library couldn't confirm a shared plan's review (plan_shares.unconfirmed), in the person's words.
-OFFLINE, SIGN_IN, KEY_UNAVAILABLE, LIBRARY_ERROR, OTHER_ACCOUNT, ACCESS_REFUSED = (
-    "offline", "sign_in", "key_unavailable", "library_error", "other_account", "access_refused")
+OFFLINE, SIGN_IN, KEY_UNAVAILABLE, LIBRARY_ERROR, OTHER_ACCOUNT, OTHER_ORG, ACCESS_REFUSED = (
+    "offline", "sign_in", "key_unavailable", "library_error", "other_account", "other_org", "access_refused")
 UNCONFIRMED = {
     ACCESS_REFUSED: "The Library refused this account access to the shared plan, so its review can't be "
                     "confirmed. Stop sharing, or edit the reviewers.",
@@ -101,6 +101,8 @@ UNCONFIRMED = {
                      "plan's review. Contact your admin.",
     LIBRARY_ERROR: "The Library ran into a problem and couldn't confirm this plan's review.",
     OTHER_ACCOUNT: "This plan was shared from another brindle account. Sign in to that account to confirm its review.",
+    OTHER_ORG: "This plan was shared from your account in another organization. Switch to that organization to "
+               "see its review and change its reviewers.",
 }
 # The offer to plan a goal first (goal_doc_requests.offer): plan:open:<id>
 # until answered, then plan:accepted (waiting for the plan), plan:planned (a
@@ -445,6 +447,17 @@ def _gate(c, p: dict) -> dict | None:
         sub = row["owner"] if r["author"] == PERSON else r["author"][len(TEAMMATE):]
         asked[sub] = max(asked.get(sub, r["at"]), r["at"])
     rows, policies, required, met, unmet, changes = tally(people, rules, signed, asked, current, row["owner"])
+    # An approval stands when a decision pick changes after it (decisions stay the author's), but the
+    # author is told on that reviewer's row: picks on the Library revision they approved, made after.
+    # The row carries that revision, so a reader showing another version never shows it there.
+    from brindle.plan_docs import AFTER_APPROVAL, PICK
+    head = review.get("rev") if current else None
+    repicked = {r["actor"][len(TEAMMATE):] for r in c.execute(
+        "SELECT actor FROM plan_history_events WHERE plan_id=? AND kind=? AND version=? AND event_key LIKE ?",
+        (p["id"], PICK, head, "%" + AFTER_APPROVAL))} if type(head) is int else set()
+    for r in rows:
+        if r["sub"] is not None and r["status"] == SIGNED and r["sub"] in repicked:
+            r["picked_after"] = head
     if p["state"] == "approved":
         state, reason = "closed", "The review is closed: this plan is building."
     elif p["state"] == CLOSED:
@@ -488,7 +501,10 @@ def _gate(c, p: dict) -> dict | None:
             "can_hold_approval": can_hold, "approval_held": {"rev": wanted["rev"], "waiting_on": unmet}
             if wanted.get("signoffs") and is_open else None,
             "reviewers": rows, "policies": policies, "unconfirmed": unconfirmed,
-            "approval_refused": row["approve_refused"] if is_open else None}
+            "approval_refused": row["approve_refused"] if is_open else None,
+            # The Library has a live draft (shared_docs._remember keeps its marker): approvals are on
+            # its frozen versions. Without one, the head revision's sign-offs above are the review.
+            "live": isinstance(review.get("draft"), dict)}
 
 
 def gate(db: DB, p: dict) -> dict | None:
@@ -1270,7 +1286,7 @@ def _hold_approval(db: DB, p: dict, why: str, was_ready: bool, wanted: dict) -> 
         if row is None:
             return False
         refusal = json.loads(row["review"]).get(review_policies.REFUSED)
-        held = (was_ready and why != OTHER_ACCOUNT and row["access_refused"] is None
+        held = (was_ready and why not in (OTHER_ACCOUNT, OTHER_ORG) and row["access_refused"] is None
                 and (not refusal or refusal.get("code") == "key_unavailable"))
         c.execute("UPDATE plan_shares SET unconfirmed=?, approve_refused=NULL,"
                   " approve_wanted=COALESCE(?, approve_wanted) WHERE plan_id=?",
