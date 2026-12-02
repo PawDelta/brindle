@@ -1284,7 +1284,7 @@ describe("App", () => {
     let firstAsked!: () => void;
     const asked = new Promise<void>((resolve) => { firstAsked = resolve; });
     let starts = 0;
-    // The first start's answer waits, so its retry (the conflict's answer) comes at a later time than the click.
+    // The first start's answer waits, so the second request (the conflict's answer) goes at a later time than the click.
     const client = new DaemonClient({ baseUrl: BASE_URL, token: TOKEN, connect: daemon.connect, fetch: async (input, init) => {
       if (init?.method === "POST" && new URL(String(input)).pathname === "/v1/sessions" && starts++ === 0) {
         firstAsked();
