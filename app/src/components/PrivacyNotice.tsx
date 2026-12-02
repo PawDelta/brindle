@@ -124,8 +124,8 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
     <div ref={banner} className="flex shrink-0 flex-wrap items-center justify-between gap-s2 border-b border-line px-s3 py-s1 text-xs text-ink-2" role="status">
       <span className="min-w-56 flex-1">
         {optIn
-          ? "The active-install count, first-use steps and usage counts are off. If you turn on the active-install count, the app and CLI can each send a random install ID once a day with the source, version, OS family, install age and signed-in state. The app can also send first-use steps."
-          : "The app and CLI can each send a random install ID once a day with the source, version, OS family, install age and signed-in state. The app can also send first-use steps and, where enabled, daily usage counts."}
+          ? "The active-install count, first-use steps and usage counts are off. If you turn on the active-install count, the app and CLI can each send a random install ID once a day with the source, version, OS family, install age, signed-in state and days since the install’s previous count (0 to 31 UTC days). The app can also send first-use steps."
+          : "The app and CLI can each send a random install ID once a day with the source, version, OS family, install age, signed-in state and days since the install’s previous count (0 to 31 UTC days). The app can also send first-use steps and, where enabled, daily usage counts."}
         {" See our "}
         <a
           href="#privacy-policy"

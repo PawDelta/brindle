@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 from contextlib import contextmanager
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -45,7 +45,7 @@ class Clock:
         self.day, self.seconds = date(2026, 11, 28), 0.0
 
     def now(self):
-        return datetime.combine(self.day, datetime.min.time()).timestamp() + self.seconds
+        return datetime.combine(self.day, datetime.min.time(), timezone.utc).timestamp() + self.seconds
 
 
 def _identified(app):
@@ -84,7 +84,7 @@ def ping(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "_stdout_is_terminal", lambda: True, raising=False)
     # ... with no coding agent among the command's ancestors (pytest's may be one).
     monkeypatch.setattr(cli, "_coding_agent_ancestor", lambda: None, raising=False)
-    monkeypatch.setenv("BRINDLE_PRO_BASE_URL", "https://pro.example/api/brindle/v1")
+    monkeypatch.setenv("BRINDLE_PRO_BASE_URL", BASE)
     monkeypatch.setenv("BRINDLE_PRO_TOKEN", "unrelated-account-token")
     # The daemon read the login shell's opt-outs, and it set none.
     monkeypatch.setattr(login_shell_env, "_opt_outs_read", True)
@@ -98,6 +98,7 @@ def ping(tmp_path, monkeypatch):
     jobs = []
     hooks = {}      # "connect", "request", "response": run as the send connects, writes, waits for the response
     replies = {}    # a route ("/forget") -> the status it answers (204 by default), or an error it raises
+    response_headers = {}
 
     hops = []       # (the host each request connected to, the tunnel it asked for there)
 
@@ -125,6 +126,9 @@ def ping(tmp_path, monkeypatch):
             if isinstance(self.status, Exception):
                 raise self.status
             return self
+
+        def getheader(self, name):
+            return response_headers.get(name)
 
         def close(self):
             pass
@@ -166,14 +170,15 @@ def ping(tmp_path, monkeypatch):
             jobs.pop(0)()
 
     return SimpleNamespace(app=app, command=command, drain=drain, requests=requests, clock=clock, hooks=hooks,
-                           replies=replies, hops=hops)
+                           replies=replies, hops=hops, response_headers=response_headers)
 
 
 @pytest.mark.variant("each surface claims its own day, with ping v2's fields computed at send time")
-def test_cli_first_run_and_app_each_ping_once_a_day_with_v2_fields(ping, monkeypatch):
+def test_cli_first_run_and_app_each_ping_once_a_day_with_v2_fields_including_since(ping, monkeypatch):
     import brindle
 
     route = "/v1/active-ping"
+    ping.response_headers["X-Rolling-Counted"] = "1"
     monkeypatch.setattr(brindle, "__version__", "0.6.9")
     monkeypatch.setattr(active_ping.platform, "system", lambda: "Linux")
     assert ping.app.get(route).json()["notice_seen"] is False
@@ -193,7 +198,7 @@ def test_cli_first_run_and_app_each_ping_once_a_day_with_v2_fields(ping, monkeyp
     install = json.loads(body)["install"]
     assert re.fullmatch(r"[0-9a-f]{32}", install)
     assert json.loads(body) == {"install": install, "surface": "cli", "version": "0.6.9", "os": "linux",
-                                "new": True, "age": "0", "signed_in": False}
+                                "new": True, "age": "0", "signed_in": False, "since": 31}
     assert headers == HEADERS
     assert stat.S_IMODE(active_ping._state_path().stat().st_mode) == 0o600
 
@@ -203,17 +208,25 @@ def test_cli_first_run_and_app_each_ping_once_a_day_with_v2_fields(ping, monkeyp
         ping.drain()
     assert len(ping.requests) == 2
     assert json.loads(ping.requests[1][3]) == {"install": install, "surface": "app", "version": "0.7.0",
-                                               "os": "linux", "new": True, "age": "0", "signed_in": False}
+                                               "os": "linux", "new": True, "age": "0", "signed_in": False, "since": 0}
 
-    ping.clock.day += timedelta(days=3)
+    ping.clock.day += timedelta(days=1)
     # A version that isn't SemVer (PEP 440) is left out, never reformatted.
     ping.app.post(route + "/send", json={"surface": "app", "version": "0.7.0rc1"})
+    # Midnight UTC passes while the app's ping is in flight. Its confirmation
+    # belongs to the send date, and the CLI pings on the new UTC date.
+    midnight = timedelta(days=1).total_seconds()
+    ping.clock.seconds = midnight - 1
+    ping.hooks["response"] = lambda: setattr(ping.clock, "seconds", midnight)
+    ping.drain()
+    del ping.hooks["response"]
     ping.command()
     ping.drain()
     assert [json.loads(b) for *_, b, _ in ping.requests[2:]] == [
-        {"install": install, "surface": "app", "os": "linux", "new": False, "age": "1-7", "signed_in": False},
+        {"install": install, "surface": "app", "os": "linux", "new": False, "age": "1-7", "signed_in": False,
+         "since": 1},
         {"install": install, "surface": "cli", "version": "0.6.9", "os": "linux", "new": False, "age": "1-7",
-         "signed_in": False}]
+         "signed_in": False, "since": 1}]
 
 
 @pytest.mark.parametrize("args, shown", [
@@ -1543,20 +1556,62 @@ def _bodies(ping, route="/active"):
     return [json.loads(body) for _, _, path, body, _ in ping.requests if path.endswith(route)]
 
 
+@pytest.mark.parametrize("gap, other_base", [
+    pytest.param(40, False, id="forty-day-gap", marks=pytest.mark.variant(
+        "a gap longer than 31 days must be capped")),
+    pytest.param(-1, False, id="future-date", marks=pytest.mark.variant(
+        "a future counted date must send 31 and be replaced")),
+    pytest.param(1, True, id="different-backend", marks=pytest.mark.variant(
+        "a previous count on a different backend must be ignored")),
+])
+def test_since_uses_a_capped_gap_and_the_destination_backends_date(ping, gap, other_base):
+    day = ping.clock.day
+    backend = "https://other.example/api/brindle/v1" if other_base else BASE
+    rolling_counted = {backend: (day - timedelta(days=gap)).isoformat()}
+    _set_state(notice_seen=active_ping.POLICY_VERSION, rolling_counted=rolling_counted)
+    ping.response_headers["X-Rolling-Counted"] = "1"
+    active_ping.send_if_due()
+    assert [body["since"] for body in _bodies(ping)] == [31]
+    assert _state()["rolling_counted"] == {**rolling_counted, BASE: day.isoformat()}
+
+
+@pytest.mark.parametrize("status, counted", [
+    pytest.param(204, "0", id="not-counted", marks=pytest.mark.variant(
+        "a successful response that declines to count cannot advance the day")),
+    pytest.param(OSError("disconnected"), "1", id="disconnected", marks=pytest.mark.variant(
+        "a lost answer cannot advance the day")),
+    pytest.param(200, "1", id="non-204", marks=pytest.mark.variant(
+        "a confirmation on a non-204 cannot advance the day")),
+    pytest.param(204, None, id="missing-header", marks=pytest.mark.variant(
+        "a legacy 204 without a header cannot advance the day")),
+])
+def test_since_day_advances_only_on_confirmation(ping, status, counted):
+    previous = (ping.clock.day - timedelta(days=1)).isoformat()
+    _set_state(notice_seen=active_ping.POLICY_VERSION, rolling_counted={BASE: previous})
+    ping.replies["/active"] = status
+    ping.response_headers["X-Rolling-Counted"] = counted
+    active_ping.send_if_due()
+    assert [body["since"] for body in _bodies(ping)] == [1]
+    assert _state()["rolling_counted"] == {BASE: previous}
+
+
 @pytest.mark.parametrize("age", [
     365, pytest.param(364, marks=pytest.mark.variant("an id less than a year old was replaced early"))])
 def test_the_install_id_is_replaced_once_a_year_whatever_its_use(ping, age):
     """Daily use doesn't renew the id: at 365 days the next send carries a
     new one, keeping the real first day (new: false, the old age)."""
     day = ping.clock.day
+    previous = (day - timedelta(days=1)).isoformat()
     _set_state(notice_seen=active_ping.POLICY_VERSION, install="a" * 32,
                install_created=(day - timedelta(days=age)).isoformat(),
-               first_day=(day - timedelta(days=400)).isoformat(), last_sent=(day - timedelta(days=1)).isoformat())
+               first_day=(day - timedelta(days=400)).isoformat(), last_sent=previous,
+               rolling_counted={BASE: previous})
     ping.command()
     ping.drain()
     [body] = _bodies(ping)
     assert (body["install"] != "a" * 32) is (age >= 365)
     assert (body["new"], body["age"]) == (False, "31+")
+    assert body["since"] == 1
     assert _state()["install"] == body["install"]
     assert _state()["first_day"] == (day - timedelta(days=400)).isoformat()
 
@@ -1647,12 +1702,14 @@ def test_funnel_steps_wait_for_the_notice_go_once_and_a_disable_drops_unsent(pin
 @pytest.mark.variant("privacy off must still send the forget request it is the opt-out for, then rotate")
 def test_privacy_off_asks_the_server_to_forget_the_old_id_then_rotates(ping):
     ping.app.post("/v1/active-ping", json=seen())
+    ping.response_headers["X-Rolling-Counted"] = "1"
     ping.command()
     ping.drain()
     old = _bodies(ping)[0]["install"]
     ping.command("privacy", "off")
     assert _bodies(ping, "/forget") == [{"install": old}]
     assert _state()["install"] not in (old, None) and "forget_pending" not in _state()
+    assert _state()["rolling_counted"] == {BASE: ping.clock.day.isoformat()}
     ping.clock.day += timedelta(days=1)
     ping.command()
     ping.drain()
@@ -3120,7 +3177,7 @@ def test_a_request_waits_for_a_lock_only_until_its_deadline(ping, monkeypatch, r
     """A request connected while a disable (or anything) holds the dispatch
     lock waits for it only until its own deadline, then gives up unsent: a
     lock held past it never keeps a request whose time is up waiting."""
-    monkeypatch.setattr(active_ping, "NETWORK_DEADLINE", 0.3)
+    monkeypatch.setattr(active_ping, "NETWORK_DEADLINE" if request_kind == "post" else "ACTIVE_DEADLINE", 0.3)
     _set_state(notice_seen=active_ping.POLICY_VERSION)     # seen long ago: its while is past
     held = os.open(active_ping._dispatch_path().with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
     fcntl.flock(held, fcntl.LOCK_EX)
