@@ -1545,6 +1545,10 @@ def privacy(action: Annotated[str, typer.Argument(metavar="[on|off|status|forget
         return
     if action not in ("on", "off", "status", "forget") or usage is not None:
         raise typer.BadParameter("expected on, off, status, forget or usage [on|off|status]")
+    if action == "off":
+        # The sticky opt-out goes to disk before anything is read or waited
+        # for: Ctrl-C from here on leaves it there.
+        active_ping.mark_opt_outs(enabled=False, usage_stats=None)
     forgot = None
     # Whether a forget makes a new install ID: only when there is one to replace.
     from brindle import config as config_module

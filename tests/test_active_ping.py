@@ -2634,23 +2634,25 @@ def test_a_switch_off_goes_through_when_the_settings_file_is_malformed(ping):
     assert _state()["install"] != old
 
 
-@pytest.mark.parametrize("command, keys", [
-    (lambda: active_ping.forget(turn_off=True), ["active_ping", "usage_stats"]),   # `brindle privacy off`
-    (lambda: active_ping.update(usage_stats=False), ["usage_stats"]),              # `brindle usage-stats off`
+@pytest.mark.parametrize("args, keys", [
+    (("privacy", "off"), ["active_ping", "usage_stats"]),
+    (("usage-stats", "off"), ["usage_stats"]),
 ])
-def test_an_opt_out_is_on_disk_before_a_disable_waits_on_anything(ping, monkeypatch, command, keys):
-    """Final review, item 1: the sticky opt-out is written before the
-    disable reads a repo or waits on a lock, so Ctrl-C while it waits on a
-    stopped holder of the dispatch or state's lock still leaves it on disk."""
+def test_an_opt_out_is_on_disk_before_a_disable_waits_on_anything(ping, monkeypatch, args, keys):
+    """Final review, item 1: the command writes the sticky opt-out before it
+    reads the state, reads a repo or waits on a lock, so Ctrl-C at the first
+    of them (here, a stopped holder of a lock) still leaves it on disk."""
     from brindle import usage_events
 
     def interrupted(*_args, **_kwargs):
         raise KeyboardInterrupt     # the person presses Ctrl-C at the first wait
 
+    read_json = config._read_json
+    monkeypatch.setattr(config, "_read_json", lambda path: (
+        interrupted() if path == active_ping._state_path() else read_json(path)))
     monkeypatch.setattr(active_ping, "_locked", interrupted)
     monkeypatch.setattr(usage_events, "snapshot_roots", interrupted)
-    with pytest.raises(KeyboardInterrupt):
-        command()
+    assert CliRunner().invoke(cli.app, args).exit_code != 0     # Aborted!
     assert config.opted_out_keys() == keys
 
 
