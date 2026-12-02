@@ -186,7 +186,7 @@ already pay for, and the core workflow is free. The app needs a free brindle acc
 details; the CLI needs none.
 
 **Where does my code go?** Nowhere new. Agents run locally through your own CLIs, and brindle
-keeps its state in `~/.brindle`. brindle sends no telemetry. The CLI checks PyPI for updates
+keeps its state in `~/.brindle`. brindle sends a random install ID with a few install details at most once a day from the app and once from the CLI, never code, repos or account details: `brindle privacy` shows it and turns it off, and https://pawdelta.com/brindle/privacy/ explains it. The CLI checks PyPI for updates
 (`BRINDLE_NO_UPDATE_CHECK` turns that off) and the desktop app checks pawdelta.com for app
 updates (`"app_updates": false` turns that off); otherwise it talks only to what you set up: model
 endpoints you configure, CI hosts, and your brindle account, which the app requires and the CLI only uses if you sign in.

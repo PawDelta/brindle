@@ -76,19 +76,24 @@ def repo_allows(root: str) -> bool:
     .brindle config (local, shared and as committed, and its main checkout's
     or superproject's) says nothing of ``"usage_stats": false``,
     ``"active_ping": false`` or ``"airgap"``. A root that no longer exists,
-    or a config that can't be read, is off (fails closed). A repo can't turn
-    it on."""
+    or a config that can't be read, is off (fails closed), and so is one
+    that doesn't answer within active_ping.REPO_READ_LIMIT (a network mount
+    that is unreachable: unknown). A repo can't turn it on."""
+    try:
+        return active_ping._read_repo(_repo_allows, root)
+    except Exception:  # noqa: BLE001 - unreadable or unreachable: off
+        return False
+
+
+def _repo_allows(root: str) -> bool:
     path = Path(root)
     if not path.is_dir():
         return False
-    try:
-        for folder in active_ping._config_dirs(path):
-            for settings in active_ping._folder_settings(folder):
-                if (settings.get("airgap") or not config.active_ping_on(settings)
-                        or ("usage_stats" in settings and not _truthy(settings["usage_stats"]))):
-                    return False
-    except Exception:  # noqa: BLE001 - unreadable: off
-        return False
+    for folder in active_ping._config_dirs(path):
+        for settings in active_ping._folder_settings(folder):
+            if (settings.get("airgap") or not config.active_ping_on(settings)
+                    or ("usage_stats" in settings and not _truthy(settings["usage_stats"]))):
+                return False
     return True
 
 
@@ -109,13 +114,11 @@ def _write_spool(spool: dict) -> None:
 
 def _root_airgapped(root: str) -> bool:
     """Whether the repo at ``root`` exists and its config (as the daemon reads
-    it) says air gap; a config that can't be read counts as air gap."""
-    path = Path(root)
-    if not path.is_dir():
-        return False
+    it) says air gap; a config that can't be read counts as air gap, and so
+    does one that doesn't answer in time (unknown: fails closed)."""
     try:
-        return any(active_ping._folder_airgapped(folder) for folder in active_ping._config_dirs(path))
-    except Exception:  # noqa: BLE001 - unreadable: fails closed
+        return active_ping._read_repo(active_ping._root_airgapped, root)
+    except Exception:  # noqa: BLE001 - unreadable or unreachable: fails closed
         return True
 
 
@@ -275,19 +278,41 @@ def flush(*, app: bool = False) -> bool:
     2. the shared UTC-day claim: one batch per install per UTC day;
     3. days older than KEEP_DAYS dropped, then the oldest finished days, at
        most MAX_DAYS, summed across repos and taken out of the spool;
-    4. the POST, still holding the lock. A refused or failed batch is
-       dropped, not retried (the server also counts a day once)."""
+    4. the POST, with the lock let go: once connected, the settings are
+       weighed again and the batch written under the lock (a disable made
+       meanwhile sends nothing), and its answer is waited for without it, so
+       a slow backend never holds up a count or a disable. A refused or
+       failed batch is dropped, not resent (the server also counts a day
+       once)."""
     path = active_ping._state_path()
     try:
         with active_ping._locked(path):
-            return _flush_locked(app)
+            claimed = _flush_locked(app)
     except OSError:     # another sender holds the state
         return False
     except Exception:  # noqa: BLE001 - an unreadable state: nothing sent
         return False
+    if claimed is None:
+        return False
+    body, base = claimed
+
+    def allowed() -> bool:
+        state = config._read_json(path)
+        return (user_allows() and active_ping._may_send_locked(app) and state.get("install") == body["install"]
+                and state.get("notice_seen") == active_ping.POLICY_VERSION)
+
+    try:
+        active_ping.post("/usage", body, base=base, allowed=allowed)
+    except active_ping._Held:   # turned off since the claim: the batch stays home, dropped
+        return False
+    except Exception:  # noqa: BLE001 - not sent
+        return False
+    return True
 
 
-def _flush_locked(app: bool) -> bool:
+def _flush_locked(app: bool) -> tuple[dict, str] | None:
+    """Steps 1 to 3, with the state's lock held: the batch to send and its
+    backend, claimed (taken out of the spool, the UTC day written), or None."""
     # A repo kept for its air gap whose air gap has cleared (or that is gone)
     # stops counting for the daemon's sends, before they are weighed.
     prune_retained_locked()
@@ -295,18 +320,18 @@ def _flush_locked(app: bool) -> bool:
         spool = _read_spool()
     except ValueError:      # unreadable: nothing in it can be trusted to send
         purge_locked()
-        return False
+        return None
     if not spool:
-        return False
+        return None
     if not user_allows():
         purge_locked()
-        return False
+        return None
     if not active_ping._may_send(app):
-        return False
+        return None
     path = active_ping._state_path()
     state = config._read_json(path)
     if state.get("notice_seen") != active_ping.POLICY_VERSION:
-        return False
+        return None
 
     allowed: dict[str, bool] = {}
     for day in list(spool):
@@ -333,7 +358,7 @@ def _flush_locked(app: bool) -> bool:
     pinged = active_ping.pinged(active_ping._prepare(dict(state), today))
     if state.get(SENT_UTC) == utc_today or not days or not pinged:
         _write_spool(spool)
-        return False
+        return None
 
     totals: dict[tuple[str, str], int] = {}
     for day in days:
@@ -345,7 +370,7 @@ def _flush_locked(app: bool) -> bool:
                     totals[(day, event)] = totals.get((day, event), 0) + n
     _write_spool(spool)
     if not totals:
-        return False
+        return None
     active_ping._prepare(state, today)
     install = state["install"]
     base = active_ping._base()
@@ -357,5 +382,4 @@ def _flush_locked(app: bool) -> bool:
     body: dict[str, object] = {"install": install, "events": items}
     if staff:
         body["staff"] = True
-    active_ping.post("/usage", body, base=base)
-    return True
+    return body, base

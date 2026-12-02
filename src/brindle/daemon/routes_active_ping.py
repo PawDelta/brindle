@@ -45,6 +45,47 @@ def _apply(data: dict) -> None:
         active_ping.schedule_funnel()
 
 
+def _turns_on(data: dict) -> bool:
+    """Whether ``data`` records the notice or turns something on: what an
+    agent's call may never do (an opt-out always goes through)."""
+    return (data.get("notice_seen") is True or data.get("enabled") is True
+            or data.get("active_ping") is True or data.get("usage_stats") is True)
+
+
+def _tcp_ends(scope) -> tuple[tuple[str, int], tuple[str, int]] | None:
+    """The client's and the daemon's (address, port) of a TCP connection, or
+    None when the request came on no socket (an in-process call)."""
+    import ipaddress
+
+    client, server = scope.get("client"), scope.get("server")
+    try:
+        ipaddress.ip_address(client[0])
+        ipaddress.ip_address(server[0])
+        return (client[0], int(client[1])), (server[0], int(server[1]))
+    except (TypeError, ValueError, IndexError):
+        return None
+
+
+async def _agent_refusal(request: Request) -> str | None:
+    """Why the caller may not record the notice or turn anything on: it is,
+    or runs under, a brindle agent, or can't be checked. On the Unix socket
+    the guard has refused agents already (brindle.daemon.auth); over TCP,
+    where the token is all an agent would need, the connection's process is
+    looked up and checked the same way. A platform that names no TCP peer
+    keeps token-only, as the guard does."""
+    from brindle.daemon import peer
+
+    if peer.PEER_PID in request.scope:
+        return None
+    ends = _tcp_ends(request.scope)
+    if ends is None or not peer.names_tcp_peers():
+        return None
+    pid = await run_in_threadpool(peer.tcp_peer_pid, *ends)
+    if pid is None:
+        return "the caller can't be checked"
+    return await run_in_threadpool(peer.agent_caller, pid)
+
+
 async def update(request: Request) -> JSONResponse:
     from brindle import active_ping
 
@@ -56,6 +97,11 @@ async def update(request: Request) -> JSONResponse:
             or ("policy_version" in data and not isinstance(data["policy_version"], str))):
         return JSONResponse({"error": "Expected notice_seen: true with its policy_version, and/or a boolean "
                                       "enabled (or active_ping) or usage_stats"}, status_code=400)
+    if _turns_on(data):
+        refused = await _agent_refusal(request)
+        if refused:
+            return JSONResponse({"error": f"refused: {refused}; only the person records the notice or turns "
+                                          "the activity ping or usage counts on"}, status_code=403)
     # The app sends the policy version it was built with (the notice it
     # shows), never one this daemon told it: the notice counts as seen only
     # for that policy; any other, or none, is refused (409) and nothing is

@@ -224,9 +224,10 @@ def test_a_flush_from_one_repo_sends_its_counts_and_drops_a_repo_turned_off(usag
 
 
 def test_turning_usage_off_waits_for_a_flush_in_flight_then_purges(usage, tmp_path, monkeypatch):
-    """The disable asks for the state's lock while the batch's POST is held
-    up: it waits (nothing written, nothing purged), and once the POST is done
-    it turns usage off and purges the spool, in that order."""
+    """The disable asks for the state's lock while the batch's request is
+    being written: it waits (nothing written, nothing purged), and once the
+    request is written it turns usage off and purges the spool, in that
+    order, whenever the answer comes."""
     repo = _repo(tmp_path, "a")
     usage.command("usage-stats", "on")
     usage_events.count("milestone_checked", repo)
@@ -275,7 +276,7 @@ def test_turning_usage_off_waits_for_a_flush_in_flight_then_purges(usage, tmp_pa
     assert posting.wait(WAIT), "the flush never posted"
     off.start()
     assert asked.wait(WAIT), "the disable never asked for the lock"
-    # The flush holds the lock through its POST: the disable can't have written or purged.
+    # The flush holds the lock while it writes: the disable can't have written or purged.
     assert off.is_alive() and usage_events.opted_in() and order == ["posted"]
     release.set()
     flush.join(WAIT)
@@ -283,7 +284,7 @@ def test_turning_usage_off_waits_for_a_flush_in_flight_then_purges(usage, tmp_pa
     assert not off.is_alive() and not flush.is_alive()
     usage.hooks.pop("request")
     usage.hooks.pop("response")
-    assert order == ["posted", "responded", "purged"]
+    assert order[0] == "posted" and sorted(order[1:]) == ["purged", "responded"]
     assert not usage_events.spool_path().exists()
     assert usage.app.get(ROUTE).json()["usage_stats"] is False
     _next_day(usage)
@@ -431,3 +432,95 @@ def test_a_disable_drops_the_kept_repo_roots_and_turns_usage_off(usage, tmp_path
     usage.command(*disable)
     assert usage_events.AIRGAP_ROOTS not in config._read_json(active_ping._state_path())
     assert config.user_settings()["usage_stats"] is False
+
+
+def _lock_free() -> bool:
+    """Whether another holder could take the state's lock now."""
+    import fcntl
+    import os
+
+    fd = os.open(active_ping._state_path().with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    else:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return True
+    finally:
+        os.close(fd)
+
+
+@pytest.mark.parametrize("route", ["/usage", "/funnel"])
+def test_no_send_waits_on_the_network_holding_the_state_lock(usage, tmp_path, route):
+    """A usage batch or a funnel step connects (the name lookup included)
+    and waits for its answer with the state's lock let go: a count and a
+    disable made while the backend is slow go through at once."""
+    frees, done = [], []
+    usage.command("usage-stats", "on")
+    if route == "/usage":
+        usage_events.count("worker_started", _repo(tmp_path, "a"))
+        _next_day(usage)
+    else:
+        usage.app.post(ROUTE + "/funnel", json={"step": "signed_in"})
+        usage.clock.seconds += active_ping.APP_DELAY[1]
+
+    def answer():
+        frees.append(_lock_free())
+        if done:
+            return
+        counting = threading.Thread(target=usage_events.count, args=("review_run",))
+        counting.start()
+        counting.join(WAIT)
+        turning_off = threading.Thread(target=active_ping.update, kwargs={"usage_stats": False})
+        turning_off.start()
+        turning_off.join(WAIT)
+        done.append(not counting.is_alive() and not turning_off.is_alive())
+
+    usage.hooks["connect"] = lambda: frees.append(_lock_free())
+    usage.hooks["response"] = answer
+    if route == "/usage":
+        assert usage_events.flush() is True
+    else:
+        assert active_ping.send_funnel() == 1
+    assert [path.rsplit("/", 1)[1] for _, _, path, _, _ in usage.requests] == [route[1:]]
+    assert frees == [True, True] and done == [True]
+    assert usage_events.opted_in() is False
+
+
+def test_a_registered_repo_that_doesnt_answer_holds_only_its_own_counts(usage, tmp_path, monkeypatch):
+    """A registered repo on a network mount that doesn't answer is unknown:
+    its read is given active_ping.REPO_READ_LIMIT, never waited on, so the
+    app's sends go; its own counts (the sends it triggers) fail closed."""
+    from brindle.db import DB
+
+    hung, other = _repo(tmp_path, "hung"), _repo(tmp_path, "other")
+    usage.command("usage-stats", "on")
+    for root in (hung, other):
+        usage_events.count("worker_started", root)
+    db = DB()
+    db.conn.execute("PRAGMA foreign_keys = OFF")
+    from test_active_ping import KNOWN_BY
+
+    db.conn.execute(KNOWN_BY["workspaces"], (str(hung),))
+    db.conn.commit()
+    db.conn.close()
+    unblock = threading.Event()
+    real_settings = active_ping._folder_settings
+
+    def settings(folder):
+        if folder == hung:
+            unblock.wait(WAIT)
+        return real_settings(folder)
+
+    monkeypatch.setattr(active_ping, "_folder_settings", settings)
+    monkeypatch.setattr(active_ping, "REPO_READ_LIMIT", 0.05)
+    _next_day(usage)
+    try:
+        usage.app.post(ROUTE + "/send")
+        usage.drain()
+    finally:
+        unblock.set()
+    [batch] = _batches(usage)
+    assert batch["events"] == [{"event": "worker_started", "count": 1, "day": (usage.clock.day - timedelta(days=1)).isoformat()}]
+    assert len([path for _, _, path, _, _ in usage.requests if path.endswith("/active")]) == 1

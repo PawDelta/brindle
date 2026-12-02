@@ -965,8 +965,11 @@ def _show_privacy_notice(notice: str) -> bool:
     # Only a person at a terminal reads the notice. Error output that is a
     # pipe, a file, /dev/null or closed (the app's setup probe, a script)
     # can't acknowledge it on their behalf, and the first send waits. Nor can
-    # a CI job, whose log may well be a terminal.
-    if _in_ci() or not _stderr_is_terminal():
+    # a CI job, whose log may well be a terminal, or a coding agent or
+    # terminal wrapper that runs the command in a terminal of its own.
+    from brindle.active_ping import agent_terminal
+
+    if _in_ci() or not _stderr_is_terminal() or agent_terminal():
         return False
     typer.echo(notice, err=True)
     return True
