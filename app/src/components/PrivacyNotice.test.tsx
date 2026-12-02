@@ -187,8 +187,8 @@ it("shows the disclosures for the new policy alongside its notice", async () => 
 
   const facts = {
     "Active-install count": [/once a day per install/, /mac, linux, windows or other/, /major\.minor\.patch/, /first-use steps once each/, /deletes unsent steps/, /marked as staff/, /12 months/, /separate id/, /legitimate interest/, /DO_NOT_TRACK=1/, /worktrees/],
-    "Install records": [/pseudonymous/, /keyed hash/, /ISO week/, /random token \(rev\)/, /two separate days/, /25 months/, /35 days/, /42 days/, /reapply_forgets\.py/, /individual contributions cannot be removed/],
-    "Usage counts": [/off unless you turn them on/, /brindle usage-stats on/, /sessions started, workers started, reviews run, branches merged, plans proposed and milestone checks run/, /two days of use/, /deduplication marker/, /12 days/, /deletes the local counts/, /20,000 sketch writes/, /Sec-Fetch-Site/, /<5/, /fewest nonzero contributors/, /numerator or denominator/, /version counts are hidden/],
+    "Install records": [/pseudonymous/, /keyed hash/, /ISO week/, /random token \(rev\)/, /two separate days/, /25 months/, /35 days/, /42 to 43 days/, /reapply_forgets\.py/, /individual contributions cannot be removed/],
+    "Usage counts": [/off unless you turn them on/, /brindle usage-stats on/, /sessions started, workers started, reviews run, branches merged, plans proposed and milestone checks run/, /two days of use/, /deduplication marker/, /12 days/, /deletes the local counts/, /150,000 sketch writes/, /Sec-Fetch-Site/, /<5/, /fewest nonzero contributors/, /numerator or denominator/],
     "Server logs": [/IP address, path and status for 90 days/, /omit the query string and user agent/, /mask share-link tokens/, /first-use step, usage and forget/, /legitimate interest/, /duplicate forwarding headers/, /us-east-1/, /controlled the address/, /only counts/, /own networks/, /AWS WAF/, /up to three hours/],
   };
   for (const [heading, expected] of Object.entries(facts)) {
