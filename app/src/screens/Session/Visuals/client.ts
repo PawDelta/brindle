@@ -9,7 +9,7 @@ export type VisualsClient = Pick<DaemonClient, "visuals" | "answerVisual" | "dis
 export type PlansClient = Pick<DaemonClient, "plan" | "decidePlan"> & Partial<Pick<DaemonClient, "withdrawPlanApproval">>;
 /* What the person writes on the design doc (brindle/plan_docs.py): comments and replies,
    suggestions and their answers, direct edits, and their pick on a decision. */
-export type PlanDocClient = Pick<DaemonClient, "commentPlan" | "replyPlan" | "resolvePlanThread" | "suggestPlan" | "acceptPlanSuggestion" | "rejectPlanSuggestion" | "editPlan" | "confirmPlan"> & Partial<Pick<DaemonClient, "planHistory" | "planRevisionChanges" | "addPlanAnswer" | "changePlanAnswer">>;
+export type PlanDocClient = Pick<DaemonClient, "commentPlan" | "replyPlan" | "resolvePlanThread" | "suggestPlan" | "acceptPlanSuggestion" | "rejectPlanSuggestion" | "editPlan" | "confirmPlan"> & Partial<Pick<DaemonClient, "planHistory" | "planRevisionChanges" | "restorePlan" | "addPlanAnswer" | "changePlanAnswer">>;
 
 /* Team review through the Library (brindle/pro/shared_docs.py). Not every build of the screen has it. */
 export type PlanSharingClient = Pick<DaemonClient, "sharePlan" | "setPlanReviewers" | "syncPlan" | "signOffPlan" | "overridePlanPolicy" | "libraryPeople" | "docScopes"> &
@@ -18,7 +18,7 @@ export type PlanSharingClient = Pick<DaemonClient, "sharePlan" | "setPlanReviewe
 export type PlanAccessCalls = "planAccess" | "syncPlanAccess" | "invitePlanPerson" | "setPlanPersonAccess" | "setPlanPersonSignOff" | "removePlanPerson" | "removePlanScope" | "unsharePlan" | "planInvites" | "ackPlanInvites" | "dismissPlanInvite";
 
 /* A design someone else shared, read and reviewed from the Library (brindle/pro/shared_reader.py). */
-export type SharedDesignClient = Pick<DaemonClient, "sharedDesign" | "writeSharedDesign" | "libraryPeople"> & Partial<Pick<DaemonClient, "acknowledgeDesignReceipts" | "sharedDesignHistory" | "sharedDesignRevisionChanges" | "designPeople" | DesignAccessCalls>>;
+export type SharedDesignClient = Pick<DaemonClient, "sharedDesign" | "writeSharedDesign" | "libraryPeople"> & Partial<Pick<DaemonClient, "acknowledgeDesignReceipts" | "sharedDesignHistory" | "sharedDesignRevisionChanges" | "restoreSharedDesign" | "designPeople" | DesignAccessCalls>>;
 /* The same, for an editor of a design someone else shared. */
 export type DesignAccessCalls = "designAccess" | "inviteDesignPerson" | "setDesignPersonAccess" | "setDesignPersonSignOff" | "removeDesignPerson" | "removeDesignScope";
 

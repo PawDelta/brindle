@@ -47,7 +47,7 @@ import logging
 import re
 import time
 from collections.abc import Callable
-from contextlib import closing
+from contextlib import closing, nullcontext
 from functools import partial
 from pathlib import Path
 from sqlite3 import Row
@@ -1021,9 +1021,10 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
     try:
         if replica is not None:
             draft_change = plan_docs.supervise(db, current, replica, base, replaced, lede, parts, off_draft)
-        v = visuals.publish(db, caller, title, _page(title, markdown),
-                            visual_id=draft_row["id"] if fill else plan_id, kind="plan",
-                            extra=write if replica is None else write_draft)
+        with plan_docs.revision_guard(db, plan_id) if plan_id else nullcontext():
+            v = visuals.publish(db, caller, title, _page(title, markdown),
+                                visual_id=draft_row["id"] if fill else plan_id, kind="plan",
+                                extra=write if replica is None else write_draft)
     except ServiceError as e:
         if e.code == "visual_request_required":
             raise ServiceError("plan_request_required", "a plan needs the person to ask for one: propose_plan "
@@ -1562,7 +1563,7 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
                     drafting=not approved and plan_docs.draft(db, p) is not None, answers=own,
                     teammates=plan_docs.teammate_names(db, p["id"]))
     held_for_signoffs = False
-    with db.tx() as c:
+    with plan_docs.revision_guard(db, p["id"]), db.tx() as c:
         if approved:
             # In the verdict's own transaction: a sync landing a new reviewer can't slip in between.
             shut = _gate(c, p)
@@ -1672,7 +1673,7 @@ def cancel(db: DB, plan_id: str, rev: Any, *, person: bool, caller: Agent | None
         raise ServiceError("decided", "this plan is already decided", 409)
     root = p["root_id"]
     at = time.time()
-    with db.tx() as c:
+    with plan_docs.revision_guard(db, p["id"]), db.tx() as c:
         held = _hold_for_supervisor(c, root, p["id"], at)
         if not c.execute("UPDATE plans SET state=?, updated_at=? WHERE id=? AND rev=?"
                          " AND state IN ('writing','open','redirected')",

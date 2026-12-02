@@ -161,7 +161,7 @@ it.each(["author", "shared"])("opens %s history through the reader and shows the
   const verdictButton = () => screen.getByTestId(reader === "author" ? "plan-build" : "plan-sign-off") as HTMLButtonElement;
   expect(verdictButton().disabled).toBe(false);
   expect(screen.getAllByRole("button")).toContain(verdictButton());
-  fireEvent.click(screen.getByRole("tab", { name: "History" }));
+  fireEvent.click(screen.getByTestId("plan-rev").closest("button")!);
   await act(async () => {});
   const timeline = screen.getByTestId("doc-history");
   expect(timeline.dataset.state).toBe("ready");

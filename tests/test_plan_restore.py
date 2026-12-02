@@ -1,0 +1,213 @@
+import copy
+from contextlib import closing
+
+import pytest
+from starlette.testclient import TestClient
+
+from brindle import agents, plan_docs, plans, procs, visual_offers
+from brindle.daemon.app import build_app
+from brindle.db import DB
+from brindle.pro import shared_docs, shared_reader
+from brindle.service.errors import ServiceError
+from pro_fixtures import backend, fixed_identity, pro_env, signing_key  # noqa: F401 - fixtures
+from test_plans import AUTH, DECISIONS, TOKEN, session  # noqa: F401 - fixture
+from test_shared_plan_docs import DESIGN, DOC, TEAM, parts  # noqa: F401 - fixture
+
+
+def test_restore_appends_a_copy_and_keeps_the_history_and_comments(db, session):
+    boss, _ = session
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = plans.propose(db, boss, "# First title\n\nFirst overview\n\n## Plan\n\nOriginal.",
+                        decisions=DECISIONS, ask="Review the first plan", title="First title")["id"]
+    plans.propose(db, boss, "# Second title\n\n## Plan\n\nSecond.", plan_id=pid, title="Second title")
+    plan_docs.edit(db, pid, 2, "s1", 0, "Second", "Third")
+    thread = plan_docs.comment(db, pid, 3, {"kind": "section", "section": "s1"}, "Keep this comment.")
+    earlier = [plan_docs.revision(db, pid, rev) for rev in (1, 2, 3)]
+
+    with TestClient(build_app(TOKEN), headers=AUTH) as client:
+        response = client.post(f"/v1/plans/{pid}/restore", json={"rev": 3, "from_rev": 1})
+        assert response.status_code == 200, response.text
+        restored = response.json()
+        duplicate = client.post(f"/v1/plans/{pid}/restore", json={"rev": 3, "from_rev": 1})
+    assert duplicate.status_code == 409
+    assert restored["rev"] == 4
+    assert [row["id"] for row in restored["threads"]] == [thread]
+    assert [plan_docs.revision(db, pid, rev) for rev in (1, 2, 3)] == earlier
+    latest = plan_docs.revision(db, pid, 4)
+    p = plans.get(db, pid)
+    for field in ("lede", "sections", "markdown", "decisions", "split", "ask", "title"):
+        assert latest[field] == earlier[0][field]
+    assert (p["markdown"], p["decisions"], p["split"], p["ask"], restored["title"]) == (
+        earlier[0]["markdown"], earlier[0]["decisions"], earlier[0]["split"], earlier[0]["ask"], earlier[0]["title"])
+
+
+def test_restore_refuses_a_plan_with_a_cached_review_lock(db, session):
+    boss, _ = session
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = plans.propose(db, boss, "## Plan\n\nOriginal.")["id"]
+    plan_docs.edit(db, pid, 1, "s1", 0, "Original", "Edited")
+    db.conn.execute("INSERT INTO plan_shares (plan_id, doc_id, owner, local_rev, remote_rev) VALUES (?,?,?,?,?)",
+                    (pid, DOC, "owner", 2, 2))
+    shared_docs.remember_live_state(db, DOC, 2, "owner", 9.0)
+    with pytest.raises(ServiceError) as refused:
+        plan_docs.restore(db, pid, 2, 1)
+    assert (refused.value.http_status, refused.value.code) == (409, "frozen")
+    assert plan_docs.revision(db, pid)["rev"] == 2
+
+
+def test_a_restored_shared_plan_syncs_as_a_new_revision_and_needs_new_sign_offs(db, parts):
+    pid, library, net = parts
+    shared_docs.share(db, pid, TEAM, reviewers=[{"sub": "user_1", "required": True}], **net)
+    first = copy.deepcopy(library.content)
+    plan_docs.edit(db, pid, 1, "summary", 0, "Workers", "Hosts")
+    shared_docs.sync(db, pid, **net)
+    shared_docs.sign_off(db, pid, 2, **net)
+    assert plans.gate(db, plans.get(db, pid))["signed"] == 1
+
+    plan_docs.restore(db, pid, 2, 1, **net)
+    assert plans.gate(db, plans.get(db, pid))["signed"] == 0
+    assert (library.rev, library.content) == (3, first)
+    assert not shared_docs.sync(db, pid, **net)["pushed"]
+    assert plans.gate(db, plans.get(db, pid))["signed"] == 0
+
+
+def test_restore_refuses_a_library_freeze_that_hasnt_arrived_locally(db, parts, backend):
+    pid, library, net = parts
+    shared_docs.share(db, pid, TEAM, **net)
+    plan_docs.edit(db, pid, 1, "summary", 0, "Workers", "Hosts")
+    shared_docs.sync(db, pid, **net)
+    backend.routes[f"GET {DESIGN}"] = lambda _body, _headers: (
+        200, {**library.view(), "draft": {"base_rev": 2, "frozen": 3}, "rev": 3})
+
+    with pytest.raises(ServiceError) as refused:
+        plan_docs.restore(db, pid, 2, 1, **net)
+    assert (refused.value.http_status, refused.value.code) == (409, "frozen")
+    assert plan_docs.revision(db, pid)["rev"] == 2
+
+
+def test_restore_racing_a_library_draft_keeps_both_histories_and_can_be_reconfirmed(db, parts, backend):
+    pid, library, net = parts
+    shared_docs.share(db, pid, TEAM, **net)
+    original = copy.deepcopy(library.content)
+    plan_docs.edit(db, pid, 1, "summary", 0, "Workers", "Hosts")
+    shared_docs.sync(db, pid, **net)
+    retained = [plan_docs.revision(db, pid, n) for n in (1, 2)]
+    path = f"POST {DESIGN}/revisions"
+
+    def open_draft(form, headers):
+        library.open_draft()
+        return library.revise(form, headers)
+
+    backend.routes[path] = open_draft
+    with pytest.raises(ServiceError) as refused:
+        plan_docs.restore(db, pid, 2, 1, **net)
+    assert (refused.value.http_status, refused.value.code) == (409, "live_draft")
+    assert plan_docs.revision(db, pid) == retained[1]
+
+    library.draft.insert("summary", 0, "Edited in Library: ")
+    library.freeze()
+    frozen_content = copy.deepcopy(library.content)
+    get_path = f"GET {DESIGN}"
+    read_design = backend.routes[get_path]
+    backend.routes[get_path] = lambda _body, _headers: (
+        200, {**library.view(), "draft": {"base_rev": 2, "frozen": library.rev}})
+    shared_docs.sync(db, pid, **net)
+    frozen = plan_docs.revision(db, pid)
+    assert frozen["rev"] == 3
+    assert frozen["sections"][0]["markdown"] == frozen_content["sections"][0]["markdown"]
+    assert any(event["kind"] == "freeze" and event["version"] == 3
+               for event in plan_docs.timeline(db, pid)["events"])
+    assert not plans.to_dto(db, plans.get(db, pid))["threads"]
+
+    library.draft = None
+    backend.routes[get_path] = read_design
+    backend.routes[path] = library.revise
+    shared_docs.sync(db, pid, **net)
+    assert not plans.gate(db, plans.get(db, pid))["live"]
+    restored = plan_docs.restore(db, pid, 3, 1, **net)
+    assert (restored["rev"], library.rev, library.content) == (4, 4, original)
+    assert [plan_docs.revision(db, pid, n) for n in (1, 2, 3)] == [*retained, frozen]
+    assert plans.to_dto(db, plans.get(db, pid))["sections"] == restored["sections"]
+
+
+def test_only_a_library_editor_can_restore_someone_elses_plan(db, parts, backend):
+    pid, library, net = parts
+    shared_docs.share(db, pid, TEAM, **net)
+    first = copy.deepcopy(library.content)
+    backend.routes[f"GET {DESIGN}/revisions/1"] = lambda _body, _headers: (200, first)
+    library.rev = 2
+    library.content["sections"][0]["markdown"] = "New version."
+    library.permissions["user_1"] = {"can_edit": False, "can_comment": True}
+
+    with pytest.raises(ServiceError) as refused:
+        shared_reader.restore(DOC, 2, 1, **net)
+    assert refused.value.http_status == 403
+    assert library.rev == 2
+
+    library.permissions["user_1"]["can_edit"] = True
+    restored = shared_reader.restore(DOC, 2, 1, **net)
+    assert restored["rev"] == 3
+    assert library.content == first
+
+
+@pytest.mark.parametrize("dismiss", [
+    False,
+    pytest.param(True, marks=pytest.mark.variant("dismissal after Library acceptance must keep the session closed")),
+])
+def test_restore_serializes_local_writes_and_records_an_accepted_revision_after_dismissal(
+        db, parts, backend, monkeypatch, dismiss):
+    pid, library, net = parts
+    shared_docs.share(db, pid, TEAM, **net)
+    plan_docs.edit(db, pid, 1, "summary", 0, "Workers", "Hosts")
+    shared_docs.sync(db, pid, **net)
+    previous = [plan_docs.revision(db, pid, rev) for rev in (1, 2)]
+    root_id = plans.get(db, pid)["root_id"]
+    blocked = []
+    path = f"POST {DESIGN}/revisions"
+
+    def revise_and_try_local_write(form, headers):
+        result = library.revise(form, headers)
+        other = DB(db.path)
+        with closing(other.conn):
+            for operation in (
+                lambda: plan_docs.edit(other, pid, 2, "summary", 0, "Hosts", "Services"),
+                lambda: shared_docs.sync(other, pid, **net),
+                lambda: plan_docs.restore(other, pid, 2, 1, **net),
+            ):
+                try:
+                    operation()
+                except ServiceError as e:
+                    blocked.append((e.http_status, e.code))
+            if dismiss:
+                monkeypatch.setattr(agents, "is_alive", lambda *args: False)
+                monkeypatch.setattr(procs, "stop", lambda *args: None)
+                agents.close(other, root_id, panes={})
+        return result
+
+    backend.routes[path] = revise_and_try_local_write
+    restored = plan_docs.restore(db, pid, 2, 1, **net)
+    assert (restored["rev"], library.rev) == (3, 3)
+    assert blocked == [(409, "restore_in_progress")] * 3
+
+    backend.routes[path] = library.revise
+    if dismiss:
+        plan = plans.get(db, pid)
+        share = shared_docs.link(db, pid)
+        assert db.get_agent(root_id).dismissed_at is not None
+        assert (plan["state"], plan["decision"], plan["rev"]) == (plans.CLOSED, None, 3)
+        assert (share["local_rev"], share["remote_rev"]) == (3, 3)
+        assert not plans.to_dto(db, plan)["can_edit"]
+        assert [plan_docs.revision(db, pid, rev) for rev in (1, 2, 3)] == [*previous, restored]
+        assert plan["sections"] == restored["sections"]
+        assert library.content["sections"] == restored["sections"]
+        with pytest.raises(ServiceError) as refused:
+            plan_docs.restore(db, pid, 3, 2, **net)
+        assert refused.value.http_status == 409
+        assert library.rev == 3
+        return
+
+    edited = plan_docs.edit(db, pid, 3, "summary", 0, "Workers", "Services")
+    assert shared_docs.sync(db, pid, **net)["pushed"]
+    assert (edited["rev"], library.rev) == (4, 4)
+    assert library.content["sections"] == edited["sections"]
+    assert [plan_docs.revision(db, pid, rev) for rev in (1, 2, 3)] == [*previous, restored]

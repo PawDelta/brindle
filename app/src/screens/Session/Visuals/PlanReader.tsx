@@ -9,7 +9,7 @@
    the person can type, the formatting toolbar (DocFormat.tsx). Then the page: the title and its
    status in one line (DocStatus.tsx), the overview, each section with its number in the margin,
    then each decision as a table of its alternatives with who voted for which. Beside it, the side
-   column (DocReview.tsx): Comments, Decisions (and the sign-off sheet), History, Tasks. Along the
+   column (DocReview.tsx): Comments, Decisions (and the sign-off sheet), Tasks. Along the
    bottom, a bar that says the next step in words, with actions to send feedback or build.
 
    Three modes, in the toolbar. Viewing reads. Suggesting: highlighting text and Suggest edit
@@ -49,11 +49,11 @@ import type { PlanSharingClient } from "./client";
 import { ReaderClientContext, reviewChannel, useReaderClient, type PlanReaderClient, type ReaderClient } from "./readerClient";
 import { BackButton, KeepButton, message, useEscBack } from "./chrome";
 import { CommentsButton, Popover, ReaderBar, useCommentsHidden } from "./DocBar";
-import { PlanBar, PlanLeft, QueuedItems, ReviewRail, ReviewRevisions, useBarHeight, useRailWidth } from "./ReviewRail";
+import { PlanBar, PlanLeft, QueuedItems, ReviewRail, useBarHeight, useRailWidth } from "./ReviewRail";
 import { PLANNING_DOC_FOLD, PlanFooterRow, PlanLoading, PlanningDocFrame, planBodyClass, planFooterClass, planFooterStatusClass, planMarginClass, planPageClass, planPageColumns, planScrollPane, planTextColumn, planTextMeasure } from "./PlanLoading";
 import { Diagram } from "./DocDiagram";
 import { FormatBar, FormatProvider, textareaTarget, useFormatTarget } from "./DocFormat";
-import { DocumentHistory, DocHistoryComparison, type HistoryEvent, type WorkItem } from "./DocHistory";
+import { DocumentHistory, DocHistoryComparison, type WorkItem } from "./DocHistory";
 import { DocMarkdown } from "./DocMarkdown";
 import { useDocZoom } from "./DocZoom";
 import { DraftCard, Review, ReviewStrip, SignOffSheet, Thread, isSupervisorReplying, type Draft, type ReviewTab, type SignOffRow, type ThreadActions, type TodoItem } from "./DocReview";
@@ -454,7 +454,7 @@ export interface Teammate {
   directory: LibraryPerson[];
 }
 
-export function DesignDoc({ source, author, teammate: receivedTeammate, plan: receivedPlan, mode: chosenMode, writes, liveClient, chrome, top, history = null, workItems = null, workItem = null, work, shareLink, initialShare = false }: {
+export function DesignDoc({ source, author, teammate: receivedTeammate, plan: receivedPlan, mode: chosenMode, writes, liveClient, chrome, top, workItems = null, workItem = null, work, shareLink, initialShare = false }: {
   source: DocSource;
   /* The design in the Library, for someone who may edit it: the Share menu's Copy link and Revoke link. */
   shareLink?: ShareLinkTarget;
@@ -472,8 +472,7 @@ export function DesignDoc({ source, author, teammate: receivedTeammate, plan: re
   chrome?: ReaderChrome;
   /* Shown between the toolbar and the page (the approved plan's live board). */
   top?: ReactNode;
-  /* The History tab's timeline, and the tracker's items under Tasks: null until they are known. */
-  history?: HistoryEvent[] | null;
+  /* The tracker's items under Tasks: null until they are known. */
   workItems?: WorkItem[] | null;
   /* The design's own linked work item, in its status line. */
   workItem?: WorkItem | null;
@@ -482,13 +481,13 @@ export function DesignDoc({ source, author, teammate: receivedTeammate, plan: re
   return (
     <PlanDraftScope.Provider key={scope} value={scope}>
       <FormatProvider>
-        <DesignDocBody source={source} author={author} teammate={receivedTeammate} plan={receivedPlan} mode={chosenMode} writes={writes} liveClient={liveClient} chrome={chrome} top={top} history={history} workItems={workItems} workItem={workItem} work={work} shareLink={shareLink} initialShare={initialShare} />
+        <DesignDocBody source={source} author={author} teammate={receivedTeammate} plan={receivedPlan} mode={chosenMode} writes={writes} liveClient={liveClient} chrome={chrome} top={top} workItems={workItems} workItem={workItem} work={work} shareLink={shareLink} initialShare={initialShare} />
       </FormatProvider>
     </PlanDraftScope.Provider>
   );
 }
 
-function DesignDocBody({ source, author, teammate: receivedTeammate, plan: receivedPlan, mode: chosenMode, writes, liveClient, chrome, top, history, workItems, workItem: receivedWorkItem, work, shareLink: linkTarget, initialShare }: {
+function DesignDocBody({ source, author, teammate: receivedTeammate, plan: receivedPlan, mode: chosenMode, writes, liveClient, chrome, top, workItems, workItem: receivedWorkItem, work, shareLink: linkTarget, initialShare }: {
   work?: Work;
   shareLink?: ShareLinkTarget;
   initialShare: boolean;
@@ -501,7 +500,6 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   liveClient?: LiveClient;
   chrome?: ReaderChrome;
   top?: ReactNode;
-  history: HistoryEvent[] | null;
   workItems: WorkItem[] | null;
   workItem: WorkItem | null;
 }) {
@@ -567,7 +565,6 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const link = useShareLink(shareLink, `${sharingOpen}:${!!receivedPlan.gate}:${unshared}:${scopeReads}`);
   const [briefOpen, setBriefOpen] = useState(false);
   const [stripHost, setStripHost] = useState<HTMLDivElement | null>(null);
-  const [historyRev, setHistoryRev] = useState<number | null>(null);
   const [historical, setHistorical] = useState<{ comparison: DocRevisionComparison; close(): void } | null>(null);
   const plan = useLiveReview ? { ...receivedPlan, gate: liveReviewGate(receivedPlan.gate, liveState) } : receivedPlan;
   const reviewVersion = useLiveReview ? liveState?.version?.id : undefined;
@@ -1213,7 +1210,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   // a suggestion's new text, or the Markdown view while Editing live.
   const typing = !locked && (mode === "editing" || (mode === "suggesting" && draft?.kind === "suggest"));
   const markdownState = locked ? "locked" : mode === "editing" && live ? "editing" : "viewing";
-  // The one number in the toolbar: the frozen version while there is one, else the revision.
+  // On the page, show the frozen version while there is one.
   const versionLabel = frozen ? `Version ${frozen.id}` : `rev ${plan.rev}`;
   // Freeze, reopen and sign-off can add timeline entries within a revision.
   // So do teammates' picks (brindle.pro.shared_docs records each one there).
@@ -1315,7 +1312,6 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     <span>Decisions · {decided} of {plan.decisions.length} decided</span>
     <span data-waiting={outstanding.length}>Approvals · {gate?.signed ?? 0} of {gate?.required ?? 0} required{outstanding.length > 0 && ` · waiting on ${names(outstanding)}`}</span>
     {alongside}
-    <ReviewRevisions plan={plan} compact />
     {designDoc && <QueuedItems plan={plan} />}
   </div>;
   const railDraft = draft?.kind === "comment" && draft.rail;
@@ -1409,7 +1405,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   </SharePanel>;
   const presence = docLive && (
     <DocPresence client={docLive} visual={plan.id} isAuthor={!!author || (teammate?.author === "person" && !!host?.openInApp)} name={myName} onState={setLiveState} onCapability={setLiveCapability} onText={setLiveTexts} refreshes={refreshes}
-      mode={mode} stripHost={stripHost} reviewers={reviewerNames} onHistory={designDoc ? () => setHistoryOpen(true) : () => { if (collapsed) collapse(false); setTab("history"); }} />
+      mode={mode} stripHost={stripHost} reviewers={reviewerNames} onHistory={source.history ? () => setHistoryOpen(true) : undefined} />
   );
   // What the Library has yet to confirm about a shared plan, under its status line.
   const gateNotes = (
@@ -1562,6 +1558,21 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   }
   /* The planning doc (design: plan-doc-redesign.html): the outline, the serif page with each
      decision inline at its section and the comments in the margin, and one bar along the bottom. */
+  const restoreBlocked = locked
+    ? `Locked while ${frozen ? `version ${frozen.id}` : "a version"} is frozen for approval.`
+    : receivedPlan.gate?.live ? "The Library has a live draft and cannot restore a whole revision." : undefined;
+  const restoreRevision = source.restore && open && (teammate ? plan.can_edit : !!author)
+    ? { blocked: restoreBlocked, busy, run: (rev: number, from: number) => write(() => source.restore!(rev, from)) }
+    : undefined;
+  const versionMenu = source.history ? (
+    <Menu label={<span data-testid="plan-rev">{`rev ${plan.rev} · History`}</span>} buttonClass={`${quiet} px-[9px] text-xs !text-ink-3`} title="See earlier revisions and what changed"
+      place="down" avoid={planHeading} panelClass="w-[380px] max-w-[86vw] max-h-[60vh] overflow-auto" open={historyOpen} onOpenChange={setHistoryOpen} keepMounted testid="plan-history-menu">
+      <DocumentHistory client={source.history} planId={plan.id} latest={plan.rev} refresh={historyVersion} enabled={historyOpen}
+        nameOf={nameOf} choiceOf={choiceOf} restore={restoreRevision}
+        onCompare={(comparison, close) => { setHistorical(comparison ? { comparison, close } : null); if (comparison) setHistoryOpen(false); }} />
+    </Menu>
+  ) : <span className="whitespace-nowrap px-[9px] text-xs text-ink-3" data-testid="plan-rev">{versionLabel}</span>;
+
   function planningDoc() {
     const parts = spineParts(textPlan.sections);
     const placed = placeDecisions(parts, plan.decisions);
@@ -1674,13 +1685,6 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       <b className="font-medium">{outstanding.length ? `Waiting on ${names(outstanding)}` : "Everyone required has approved"}</b>
       <span className="text-ink-2">{` · ${gate.signed} of ${gate.required} required`}</span>
     </span>;
-    const versionMenu = source.history ? (
-      <Menu label={<span data-testid="plan-rev">{`${versionLabel} · History`}</span>} buttonClass={`${quiet} px-[9px] text-xs !text-ink-3`} title="See earlier revisions and what changed"
-        place="down" avoid={planHeading} panelClass="w-[380px] max-w-[86vw] max-h-[60vh] overflow-auto" open={historyOpen} onOpenChange={setHistoryOpen} keepMounted testid="plan-history-menu">
-        <DocumentHistory client={source.history} planId={plan.id} refresh={historyVersion} enabled={historyOpen} nameOf={nameOf} choiceOf={choiceOf}
-          onCompare={(comparison, close) => { setHistorical(comparison ? { comparison, close } : null); if (comparison) setHistoryOpen(false); }} />
-      </Menu>
-    ) : <span className="whitespace-nowrap px-[9px] text-xs text-ink-3" data-testid="plan-rev">{versionLabel}</span>;
     // A shared plan builds only once every required reviewer has signed.
     const approveBlocked = !!historical || busy || left.length > 0 || reviewBlocked || gateHolds;
     return (
@@ -1824,12 +1828,12 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
 
   return (
     <Mentions.Provider value={mentionScope}>
-    <ShowPlanChanges.Provider value={() => { collapse(false); setTab("history"); }}>
+    <ShowPlanChanges.Provider value={() => setHistoryOpen(true)}>
       <div {...docZoom.rootProps} className="flex min-h-0 min-w-0 flex-1 flex-col outline-none">
       {earlierRefusals}
       {chrome && (
         <ReaderBar lead={chrome.lead} title={chrome.title} badges={chrome.badges} zoom={docZoom.controls} actions={toolbarActions} queue={<QueueCount items={plan.outbox} />}
-          version={<span className="whitespace-nowrap text-xs text-ink-3" title={`${plan.id} · rendered by brindle from the plan's own text${frozen ? ` · rev ${plan.rev}` : ""}`} data-testid="plan-rev">{versionLabel}</span>}
+          version={versionMenu}
           presence={presence}
           markdown={{ pressed: raw, onToggle: () => setRaw((r) => !r) }}
           modes={{ current: mode, picker: <ModePicker modes={chrome.modes} current={mode} allowed={(m) => (locked ? m === "viewing" : chrome.allowed(m) && !(noCoEditing && m === "editing"))} onPick={chrome.onMode} /> }}
@@ -1903,9 +1907,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
             onDraftSend={(text) => void sendDraft(text)} onDraftCancel={() => setDrafting(null)} draftChange={draftChange}
             actions={actions} limits={teammate ? { reply: canComment, resolve: canResolve } : undefined} onShow={showThread} shared={sharedFiles} onCollapse={() => { setDrafting(null); collapse(true); }}
             active={followed ? Number(followed.thread) : null} judge={teammate ? authorName : undefined}
-            historyPanel={source.history && <DocumentHistory client={source.history} planId={plan.id} refresh={historyVersion} nameOf={nameOf} choiceOf={choiceOf}
-              onCompare={(comparison, close) => setHistorical(comparison ? { comparison, close } : null)} />}
-            history={history} historyRev={historyRev} onHistoryPick={setHistoryRev} workItems={workItems} work={work} canLink={!teammate || canComment} />
+            workItems={workItems} work={work} canLink={!teammate || canComment} />
         ) : (
           <ReviewStrip comments={openThreads.length} decisions={plan.decisions.length - decided} onOpen={() => collapse(false)} />
         ))}

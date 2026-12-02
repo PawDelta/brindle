@@ -1344,7 +1344,7 @@ export interface PlanRevisionDTO {
   author: string;
   changed?: string[];
   rev: number;
-  source: "proposal" | "edit" | "suggestion";
+  source: "proposal" | "edit" | "suggestion" | "restore";
   title?: string | null;
 }
 /**
@@ -1457,7 +1457,7 @@ export interface PlanRevisionDetailDTO {
   markdown: string;
   rev: number;
   sections: PlanSectionDTO[];
-  source: "proposal" | "edit" | "suggestion";
+  source: "proposal" | "edit" | "suggestion" | "restore";
   split: PlanWorkerDTO[];
   title?: string | null;
 }

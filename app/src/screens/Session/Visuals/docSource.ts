@@ -15,6 +15,7 @@ export interface DocSource<P extends Plan = Plan> {
   /* The doc's own id there: a plan's, or a Library doc's. Anything kept about a doc is keyed by it. */
   readonly id: string;
   history?: HistoryClient;
+  restore?(rev: number, from: number): Promise<P>;
   people?: SharePeopleTarget;
   read(): Promise<P>;
   comment(rev: number, anchor: PlanAnchor, text: string, question: boolean): Promise<P>;
@@ -66,6 +67,7 @@ export function planSource(client: PlanReaderClient, id: string): DocSource {
       planHistory: (planId) => client.planHistory!(planId),
       planRevisionChanges: (planId, rev) => client.planRevisionChanges!(planId, rev),
     } : undefined,
+    restore: client.restorePlan && ((rev, from) => client.restorePlan!(id, rev, from)),
     read: () => client.plan(id),
     comment: (rev, anchor, text, question) => client.commentPlan(id, rev, anchor, text, question),
     reply: (_rev, thread, text, question) => client.replyPlan(id, thread, text, question),
@@ -130,6 +132,7 @@ export function sharedSource(client: SharedDesignClient, id: string, repo?: stri
       planHistory: (docId) => client.sharedDesignHistory!(docId, repo),
       planRevisionChanges: (docId, rev) => client.sharedDesignRevisionChanges!(docId, rev, repo),
     } : undefined,
+    restore: client.restoreSharedDesign && ((rev, from) => client.restoreSharedDesign!(id, rev, from, repo)),
     read: () => client.sharedDesign(id, repo),
     comment: (rev, anchor, text, question) => send("comments", { rev, anchor, text, ...(question ? { question } : {}) }),
     reply: (rev, thread, text) => send("comments", { rev, parent: thread, text }),

@@ -7761,7 +7761,8 @@
               "enum": [
                 "proposal",
                 "edit",
-                "suggestion"
+                "suggestion",
+                "restore"
               ],
               "title": "Source",
               "type": "string"
@@ -9927,7 +9928,8 @@
           "enum": [
             "proposal",
             "edit",
-            "suggestion"
+            "suggestion",
+            "restore"
           ],
           "title": "Source",
           "type": "string"
@@ -10332,7 +10334,8 @@
           "enum": [
             "proposal",
             "edit",
-            "suggestion"
+            "suggestion",
+            "restore"
           ],
           "title": "Source",
           "type": "string"
@@ -14693,7 +14696,8 @@
               "enum": [
                 "proposal",
                 "edit",
-                "suggestion"
+                "suggestion",
+                "restore"
               ],
               "title": "Source",
               "type": "string"
@@ -17032,6 +17036,10 @@
     },
     {
       "method": "POST",
+      "path": "/v1/plans/{id}/restore"
+    },
+    {
+      "method": "POST",
       "path": "/v1/plans/{id}/reviewers"
     },
     {
@@ -17373,6 +17381,10 @@
     {
       "method": "POST",
       "path": "/v1/shared-designs/{doc_id}/receipts"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/shared-designs/{doc_id}/restore"
     },
     {
       "method": "GET",

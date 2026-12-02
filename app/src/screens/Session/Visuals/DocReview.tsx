@@ -5,7 +5,6 @@
      under Resolved. A comment or suggestion being written sits on top, numbered as it will be.
    - Decisions: what is left to decide as a checklist; once the doc is in sign-off, the sign-off
      sheet under it (who signed this version, who is waiting, what changed since you last read).
-   - History: the doc's timeline (DocHistory.tsx).
    - Tasks: the split, then the tracker's work items.
    The column collapses to a slim strip at the window's edge that keeps the two counts (open
    comments, decisions still to take) and opens it again. */
@@ -19,12 +18,12 @@ import { BrindleAvatar } from "../../../components/BrindleAvatar";
 import { ago } from "../../../components/ProviderConnect";
 import { ChevronRightIcon, CommentIcon } from "../../../components/icons";
 import { button, field, label, main, quiet } from "../../../components/ui";
-import { DocHistory, WorkItems, type HistoryEvent, type WorkItem } from "./DocHistory";
+import { WorkItems, type WorkItem } from "./DocHistory";
 import { Avatar, Tasks, personName } from "./PlanCards";
 import { WorkPanel, type Work } from "./WorkPanel";
 import { BrindleSeesReplies, MentionBox, MentionText, Mentions, brindleInThread, brindleSeesReplies, isBrindleAuthor } from "./Mentions";
 
-export type ReviewTab = "comments" | "decisions" | "history" | "tasks";
+export type ReviewTab = "comments" | "decisions" | "tasks";
 
 /* What the person is writing: a comment on an anchor (a question for brindle when it says
    @brindle), or a suggested replacement for a range of a section. `where` names the place, as its
@@ -251,9 +250,9 @@ export function DraftCard({ draft, number, stale, busy, text, onText, onSend, on
   );
 }
 
-const TABS: [ReviewTab, string][] = [["comments", "Comments"], ["decisions", "Decisions"], ["history", "History"], ["tasks", "Tasks"]];
+const TABS: [ReviewTab, string][] = [["comments", "Comments"], ["decisions", "Decisions"], ["tasks", "Tasks"]];
 
-export function Review({ plan, tab, onTab, todo, decided, onJump, where, draft, draftStale, busy, draftText, onDraftText, onDraftSend, onDraftCancel, draftChange, actions, limits, onShow, shared, onCollapse, active, judge, history, historyRev, onHistoryPick, historyPanel, workItems, work, canLink, inlineThreads, resolvedInMargin }: {
+export function Review({ plan, tab, onTab, todo, decided, onJump, where, draft, draftStale, busy, draftText, onDraftText, onDraftSend, onDraftCancel, draftChange, actions, limits, onShow, shared, onCollapse, active, judge, workItems, work, canLink, inlineThreads, resolvedInMargin }: {
   plan: Plan;
   /* The design's items in the tracker, with what can be done to them (WorkPanel); replaces `workItems`. */
   work?: Work;
@@ -286,10 +285,6 @@ export function Review({ plan, tab, onTab, todo, decided, onJump, where, draft, 
   active?: number | null;
   /* Who accepts or rejects suggestions, for someone who can't. */
   judge?: string;
-  history?: HistoryEvent[] | null;
-  historyPanel?: ReactNode;
-  historyRev?: number | null;
-  onHistoryPick?(rev: number): void;
   workItems?: WorkItem[] | null;
   inlineThreads: ReadonlySet<number>;
   resolvedInMargin: boolean;
@@ -298,7 +293,7 @@ export function Review({ plan, tab, onTab, todo, decided, onJump, where, draft, 
   const pendingNotes = usePendingNotes();
   const open = threads.filter((t) => t.status === "open");
   const answered = threads.filter((t) => t.status !== "open" && (t.kind === "suggestion" || !resolvedInMargin));
-  const counts: Record<ReviewTab, string | null> = { comments: String(open.length), decisions: todo.length ? `${decided}/${todo.length}` : null, history: null, tasks: null };
+  const counts: Record<ReviewTab, string | null> = { comments: String(open.length), decisions: todo.length ? `${decided}/${todo.length}` : null, tasks: null };
   const nextNumber = Math.max(0, ...threads.map((t) => t.id)) + 1;
   const { repliesReach } = useContext(Mentions);
   const thread = (t: PlanThreadDTO) => <Thread key={t.id} thread={t} where={where(t)} busy={busy} can={plan.state === "open"} limits={limits} actions={actions} onShow={() => onShow(t)} active={active === t.id} judge={judge} supervisorReplying={isSupervisorReplying(t, plan, repliesReach)} />;
@@ -314,8 +309,6 @@ export function Review({ plan, tab, onTab, todo, decided, onJump, where, draft, 
         {work ? <WorkPanel work={work} split={plan.split} can={canLink ?? true} /> : <WorkItems items={workItems ?? null} />}
       </>
     );
-  } else if (tab === "history") {
-    body = historyPanel ?? <DocHistory events={history ?? null} current={historyRev} onPick={onHistoryPick} />;
   } else if (tab === "decisions") {
     body = (
       <>

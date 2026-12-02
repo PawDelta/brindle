@@ -579,6 +579,13 @@ def plan_edit(db: DB, params: dict, body: dict) -> Any:
     return _plan_now(db, params["id"])
 
 
+def plan_restore(db: DB, params: dict, body: dict) -> Any:
+    from brindle import plan_docs
+
+    return _library(db, params["id"], lambda _: plan_docs.restore(db, params["id"], body.get("rev"),
+                                                               body.get("from_rev")))
+
+
 def plan_confirm(db: DB, params: dict, body: dict) -> Any:
     from brindle import plan_docs
 
@@ -1032,6 +1039,11 @@ def shared_design_comparison(db: DB, request: Request) -> Any:
                           lambda r: r.comparison(request.path_params["doc_id"], request.path_params["n"]))
 
 
+def shared_design_restore(db: DB, params: dict, body: dict) -> Any:
+    return _shared_design(_get(body, "repo"), lambda r: r.restore(params["doc_id"], body.get("rev"),
+                                                                 body.get("from_rev")))
+
+
 def _plan_change(db, body, work):
     from brindle import plan_outbox
 
@@ -1350,6 +1362,7 @@ ROUTES = [
     Route("/v1/plans/{id}/comments", _endpoint(plan_comment), methods=["POST"]),
     Route("/v1/plans/{id}/suggestions", _endpoint(plan_suggest), methods=["POST"]),
     Route("/v1/plans/{id}/edit", _endpoint(plan_edit), methods=["POST"]),
+    Route("/v1/plans/{id}/restore", _endpoint(plan_restore), methods=["POST"]),
     Route("/v1/plans/{id}/confirm", _endpoint(plan_confirm), methods=["POST"]),
     Route("/v1/plans/{id}/answers", _endpoint(plan_answer_add), methods=["POST"]),
     Route("/v1/plans/{id}/answers/{answer}", _endpoint(plan_answer_change), methods=["POST"]),
@@ -1376,6 +1389,7 @@ ROUTES = [
     Route("/v1/shared-designs/{doc_id}/receipts", _endpoint(shared_design_receipts), methods=["POST"]),
     Route("/v1/shared-designs/{doc_id}/history", shared_design_history),
     Route("/v1/shared-designs/{doc_id}/revisions/{n:int}/changes", shared_design_comparison),
+    Route("/v1/shared-designs/{doc_id}/restore", _endpoint(shared_design_restore), methods=["POST"]),
     Route("/v1/shared-designs/{doc_id}/comments", _endpoint(shared_design_comment), methods=["POST"]),
     Route("/v1/shared-designs/{doc_id}/suggestions", _endpoint(shared_design_suggest), methods=["POST"]),
     Route("/v1/shared-designs/{doc_id}/threads/{tid:int}", _endpoint(shared_design_thread), methods=["POST"]),

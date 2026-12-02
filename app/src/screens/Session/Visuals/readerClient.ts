@@ -42,8 +42,10 @@ export interface ReaderClient extends Partial<PlanCalls>, Partial<SharedDesignCa
   /* Revisions: the History menu and what changed between two. */
   planHistory?: Call<"planHistory">;
   planRevisionChanges?: Call<"planRevisionChanges">;
+  restorePlan?: Call<"restorePlan">;
   sharedDesignHistory?: Call<"sharedDesignHistory">;
   sharedDesignRevisionChanges?: Call<"sharedDesignRevisionChanges">;
+  restoreSharedDesign?: Call<"restoreSharedDesign">;
   /* Own answers on a decision. */
   addPlanAnswer?: Call<"addPlanAnswer">;
   changePlanAnswer?: Call<"changePlanAnswer">;

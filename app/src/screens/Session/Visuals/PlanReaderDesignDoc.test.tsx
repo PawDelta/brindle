@@ -703,6 +703,33 @@ it("keeps a past revision on the page once the history menu closes, with Approve
   expect((screen.getByTestId("plan-build") as HTMLButtonElement).disabled).toBe(false);
 });
 
+it("keeps the older revision viewable and explains why an open Library draft blocks restore", async () => {
+  const plan = spine({
+    decisions: [], threads: [], rev: 2,
+    gate: { state: "waiting", reason: null, live: true, required: 0, signed: 0, waiting_on: [] },
+  });
+  const client = {
+    ...visuals, ...writes(plan), plan: async () => plan, decidePlan: async () => plan,
+    planHistory: async () => ({ events: [{ id: "r1", kind: "revision" as const, actor: "supervisor", at: 1, rev: 1, version: null }] }),
+    planRevisionChanges: async () => ({ revision: { ...plan, rev: 1 }, previous: null, changes: [] }),
+    restorePlan: async () => plan,
+  };
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  await screen.findByTestId("plan-design-doc");
+  fireEvent.click(screen.getByTestId("plan-rev").closest("button")!);
+  await act(async () => {});
+
+  const history = screen.getByTestId("plan-history-menu");
+  const [view, restore] = within(history).getAllByRole<HTMLButtonElement>("button");
+  expect(view.disabled).toBe(false);
+  expect(restore.disabled).toBe(true);
+  const reason = document.getElementById(restore.getAttribute("aria-describedby")!);
+  expect(history.contains(reason)).toBe(true);
+  expect(reason?.textContent?.trim()).toBeTruthy();
+  fireEvent.click(restore);
+  expect(within(history).queryByRole("dialog")).toBeNull();
+});
+
 it("a suggestion typed before opening a past revision isn't sent from that revision's view", async () => {
   const plan = spine({ decisions: [], threads: [], rev: 2 });
   const sent: unknown[] = [];
