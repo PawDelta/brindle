@@ -88,10 +88,28 @@ export function installLibrary(client: DaemonClient): void {
       const { detail, ...doc } = row;
       return { ...doc, files: [{ name: "", md: `## Summary\n\n${doc.summary}` }], mentions: [], shared_with: [], ...detail };
     },
+    // Opened from the Library or from a link, a design reads as its author's plan (the same one for any id).
+    libraryDesignPlan: async (id: string) => planOf(id),
+    plan: async (id: string) => planOf(id),
     docScopes: async () => ({ scopes: [MINE, TEAM, ORG] }),
     docResults: async () => ({ days: 30, minimum: 5, enough: true, briefed: 18, large: 31, compared: 18, similar: 11, with_brief: 1.4, without_brief: 2.3 }),
     libraryFolders: async () => ({ scopes: folders }),
     createLibraryFolder: async () => ({ id: "f_new", name: "New", visibility: "private" }),
     moveDocToFolder: async () => ({}),
   });
+  function planOf(id: string) {
+    return {
+      kind: "plan", id, session: "sup-42", title: rows.find((r) => r.id === id)?.title ?? "Cloud workers for Pro", rev: 2, state: "open", markdown: "…", created_at: hours(5), queued: 0, can_edit: true,
+      lede: "Pro sessions keep running on a machine the customer controls; results land as reviewed pull requests.",
+      sections: [
+        { id: "context", title: "Context", markdown: "Customers want sessions that outlive a closed laptop, without sending code to a host we run." },
+        { id: "proposed-design", title: "Proposed design", markdown: "A worker leases a machine the customer controls, runs the session there, and reports back through the daemon." },
+      ],
+      decisions: [{ id: "where", title: "Where should the session run?", section: "proposed-design", mine: "own", options: [
+        { id: "own", label: "On a machine the customer controls", pros: ["Code never leaves their network"], cons: ["They run the machine"] },
+        { id: "hosted", label: "On a host we run", pros: ["Nothing to install"], cons: ["Code leaves their network"] },
+      ] }],
+      split: [], revisions: [{ rev: 1, author: "supervisor", source: "proposal", at: hours(6) }, { rev: 2, author: "supervisor", source: "proposal", at: hours(5) }], threads: [],
+    };
+  }
 }

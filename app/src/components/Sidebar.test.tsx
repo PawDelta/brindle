@@ -49,12 +49,21 @@ describe("Sidebar", () => {
   it.each([
     ["document", "brindle://doc/doc_1?org=org_acme"],
     ["plan", `brindle://plan/b/dsl_${"Ab3_-".repeat(8)}xyz`],
-  ])("replaces Sessions with the Library rail when opening a %s link", async (_kind, url) => {
+  ])("lays out a %s link as the Library does when it reads a plan", async (_kind, url) => {
+    const data = { account: { signed_in: true, org_id: "org_acme" }, workspaces: [root] };
+    const railOf = () => [...within(screen.getByTestId("library-rail")).getAllByRole("button")].map((b) => b.textContent);
+    // The Library reading a plan: the Library rail, no session list.
+    mount(data, { screen: "knowledge" });
+    await act(async () => {});
+    const reading = railOf();
+    expect(screen.queryByRole("navigation", { name: "Sessions" })).toBeNull();
+    cleanup();
+    // The link: the same rail, no session list, and its way back goes to where the person was.
     const from: Route = { screen: "inbox" };
-    const { navigate } = mount({ account: { signed_in: true, org_id: "org_acme" }, workspaces: [root] }, deepLinkRoute(url, from));
+    const { navigate } = mount(data, deepLinkRoute(url, from));
     await act(async () => {});
     expect(screen.queryByRole("navigation", { name: "Sessions" })).toBeNull();
-    expect(screen.getByRole("navigation", { name: "Library" })).toBeTruthy();
+    expect(railOf()).toEqual(reading);
     fireEvent.click(within(screen.getByTestId("library-rail")).getByRole("button", { name: /Sessions/ }));
     expect(navigate).toHaveBeenLastCalledWith(from);
   });
