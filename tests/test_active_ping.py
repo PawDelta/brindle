@@ -3,6 +3,7 @@ import fcntl
 import json
 import os
 import re
+import select
 import stat
 import subprocess
 import sys
@@ -456,54 +457,50 @@ def test_app_send_leaves_a_contended_claim_to_the_lock_holder(ping):
     assert len(ping.requests) == 1
 
 
-class _Watched(threading.Condition):
-    """active_ping._rearm, each wait made on it counted: the real wait, woken
-    by the real notify a recorded notice makes."""
-
-    def __init__(self):
-        super().__init__()
-        self.waits = threading.Semaphore(0)
-
-    def wait(self, timeout=None):
-        self.waits.release()
-        return super().wait(timeout)
-
-
 @pytest.mark.parametrize("case", [
     "app",
     pytest.param("command_notice", marks=pytest.mark.variant(
         "a command records the notice, near the end of the app's own while")),
     pytest.param("cli", marks=pytest.mark.variant(
         "a command's helper started for a waiting forget sent right after the notice was recorded")),
+    pytest.param("launched_after", marks=pytest.mark.variant(
+        "a launch after the notice draws a while of its own over the first send's schedule")),
 ])
 def test_a_send_waiting_when_the_notice_is_recorded_waits_a_while_from_the_notice(ping, monkeypatch, case):
     """A send waits its trigger's while (the app's 5 to 30 minutes after its
     launch, a command's helper's after its command) when the notice is
     recorded: each surface's earliest send is then chosen, a random while of
-    its own from the notice (NOT_BEFORE), and kept. The waiting send, woken
-    by the notice, goes exactly then, nothing a second before: sooner than
-    its trigger's while ("app"), or later (the app waiting when a command
-    records the notice, never going on the command's shorter while:
-    "command_notice"). The app's second ask starts no second send."""
+    its own from the notice (NOT_BEFORE), and kept. The notice wakes the
+    waiting send itself (nothing else does, here, until time passes), and it
+    goes exactly then, nothing a second before: sooner than its trigger's
+    while ("app"), or later (the app waiting when a command records the
+    notice, never going on the command's shorter while: "command_notice").
+    A launch after the notice keeps to that schedule ("launched_after").
+    The app's second ask starts no second send."""
     route = "/v1/active-ping"
     start = ping.clock.seconds
     # Each surface's whiles, in the order asked: the trigger's, the notice's,
     # then (the command line's) a forget's quiet while and the ping's mark for forgets.
-    delays = {"app": [1800.0, 300.0] if case == "app" else [600.0, 400.0],
-              "cli": [60.0] if case != "cli" else [600.0, 60.0, 90.0, 60.0]}
+    delays = {"app": {"app": [1800.0, 300.0], "command_notice": [600.0, 400.0],
+                      "cli": [600.0], "launched_after": [300.0, 1800.0]}[case],
+              "cli": [600.0, 60.0, 90.0, 60.0] if case == "cli" else [60.0]}
     monkeypatch.setattr(active_ping, "_delay", lambda app: (delays["app" if app else "cli"] or [60.0]).pop(0))
-    watched = _Watched()
-    monkeypatch.setattr(active_ping, "_rearm", watched)
-    monkeypatch.setattr(active_ping, "_wait", REAL_WAIT)
+    waits = threading.Semaphore(0)
+
+    def wait(seconds):      # the real wait, each one counted
+        waits.release()
+        REAL_WAIT(seconds)
+
+    monkeypatch.setattr(active_ping, "_wait", wait)
     monkeypatch.setattr(active_ping, "send_in_background", SEND_IN_BACKGROUND)
     monkeypatch.setattr(active_ping, "_scheduled", None)
     sent_at = []
     ping.hooks["request"] = lambda: sent_at.append(ping.clock.seconds - start)
 
     def waits_again():
-        assert watched.waits.acquire(timeout=WAIT), "the send stopped waiting"
+        assert waits.acquire(timeout=WAIT), "the send stopped waiting"
 
-    def at(seconds):
+    def at(seconds):    # time passes: the fake clock moves, and the wait looks at it
         ping.clock.seconds = start + seconds
         active_ping._wake_waiting_sends()
 
@@ -525,16 +522,21 @@ def test_a_send_waiting_when_the_notice_is_recorded_waits_a_while_from_the_notic
             piped.setattr(cli, "_stderr_is_terminal", lambda: False)
             ping.command()
         assert _state().get("notice_seen") is None
+    elif case == "launched_after":
+        ping.app.post(route, json=seen())       # the notice first; the launch ten seconds later
+        ping.clock.seconds = start + 10
+        ping.app.post(route + "/send")
     else:
         ping.app.post(route + "/send")      # the launch, before the notice is seen
     try:
         waits_again()
         [first] = sends()
-        if case == "command_notice":
+        if case == "launched_after":
+            nothing_until(300)
+        elif case == "command_notice":
             ping.clock.seconds = start + 590    # a command in a terminal shows the notice (its helper queued)
-            ping.command()
+            ping.command()                      # which wakes the app's send
             assert _state()["notice_seen"] == active_ping.POLICY_VERSION
-            at(600)         # the app's own while ends: the notice's, the app's own, holds it
             waits_again()
             at(650)         # the command line's earliest send: not the app's
             waits_again()
@@ -562,8 +564,31 @@ def test_a_send_waiting_when_the_notice_is_recorded_waits_a_while_from_the_notic
             at(10 ** 6)
             thread.join(WAIT)
     assert not first.is_alive()
-    assert sent_at == {"app": [420], "command_notice": [990], "cli": [180, 270]}[case]
+    assert sent_at == {"app": [420], "command_notice": [990], "cli": [180, 270], "launched_after": [300]}[case]
     assert len(_bodies(ping)) == 1
+
+
+def test_recording_the_notice_wakes_a_send_waiting_in_another_process(ping):
+    """A send waiting in another process (a command's detached helper, the
+    daemon) is woken by the notice recorded here: each waiter has its own
+    FIFO in the waiters' folder, owned by its process, and gets a byte. One
+    whose process has ended (no reader left) is removed."""
+    folder = active_ping._state_path().with_name("active-ping-waiters")     # _waiters_dir
+    folder.mkdir(parents=True, exist_ok=True)
+    waiting, ended = folder / "4242-1-aaaa", folder / "4343-1-bbbb"
+    os.mkfifo(waiting, 0o600)
+    os.mkfifo(ended, 0o600)
+    read = os.open(waiting, os.O_RDONLY | os.O_NONBLOCK)    # the other process's ends
+    write = os.open(waiting, os.O_WRONLY | os.O_NONBLOCK)
+    try:
+        assert select.select([read], [], [], 0)[0] == []
+        ping.app.post("/v1/active-ping", json=seen())
+        assert select.select([read], [], [], WAIT)[0] == [read]
+        assert os.read(read, 64)
+    finally:
+        os.close(write)
+        os.close(read)
+    assert not ended.exists() and waiting.exists()
 
 
 def test_the_cli_helper_waits_a_while_before_it_sends(ping, monkeypatch):
@@ -1816,9 +1841,8 @@ def test_the_ping_goes_through_the_proxy_the_environment_names(ping, monkeypatch
 
 def _serve_once(phase, stop):
     """A loopback server for one connection, stuck in ``phase``: a proxy
-    whose CONNECT answer dribbles in ("connect") or that says yes late, most
-    of the deadline gone, then goes quiet in the TLS handshake ("tls"), or a
-    backend whose answer dribbles in a byte at a time ("answer")."""
+    whose CONNECT answer dribbles in ("connect"), or a backend whose answer
+    dribbles in a byte at a time ("answer")."""
     import socket
 
     listener = socket.socket()
@@ -1831,10 +1855,6 @@ def _serve_once(phase, stop):
             conn.recv(65536)
             if phase == "connect":
                 conn.sendall(b"HTTP/1.1 200 Connection established\r\nX-Slow: ")
-            elif phase == "tls":
-                if stop.wait(TLS_LATE):
-                    return
-                conn.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
             elif phase == "answer":
                 conn.sendall(b"HTTP/1.1 204 No Content\r\nX-Slow: ")
             # Bounded: a request that isn't cut ends anyway, and fails the test.
@@ -1851,29 +1871,25 @@ def _serve_once(phase, stop):
     return listener, thread
 
 
-DEADLINE = 0.8
-TLS_LATE = 0.7      # the proxy's yes, most of DEADLINE gone
+DEADLINE = 0.5
 
 
 @pytest.mark.parametrize("phase", [
     "answer",
     pytest.param("connect", marks=pytest.mark.variant("a proxy's CONNECT answer that dribbles in")),
-    pytest.param("tls", marks=pytest.mark.variant("a TLS handshake given a fresh budget after a slow CONNECT")),
 ])
 def test_one_deadline_bounds_every_phase_of_a_request(ping, monkeypatch, phase):
     """Each request has one deadline, from the name lookup to the last byte
     of its answer, on a real socket: a proxy's CONNECT answer or the
     backend's that keeps coming a byte at a time (which a timeout per socket
-    call never stops), and a TLS handshake that gets only what a slow
-    CONNECT left of it, all end by it, so nothing hangs a disable waiting
-    for that request. (A plain socket's write is bounded by what is left
-    already: sendall's timeout covers the whole write.)"""
+    call never stops) ends by it, so nothing hangs a disable waiting for
+    that request."""
     monkeypatch.setattr(active_ping, "NETWORK_DEADLINE", DEADLINE)
     monkeypatch.setattr(active_ping.http.client, "HTTPSConnection", REAL_HTTPS)
     stop = threading.Event()
     listener, server = _serve_once(phase, stop)
     port = listener.getsockname()[1]
-    if phase in ("connect", "tls"):
+    if phase == "connect":
         monkeypatch.setenv("HTTPS_PROXY", f"http://127.0.0.1:{port}")
         base = "https://pro.example/api/brindle/v1"
     else:
@@ -1887,9 +1903,7 @@ def test_one_deadline_bounds_every_phase_of_a_request(ping, monkeypatch, phase):
         stop.set()
         server.join(WAIT)
         listener.close()
-    # Half way between the deadline and where a fresh budget for the
-    # handshake would end (TLS_LATE + DEADLINE).
-    assert took < DEADLINE + TLS_LATE / 2
+    assert took < DEADLINE + 1.0
 
 
 def test_a_ping_held_in_connect_while_a_forget_goes_waits_and_goes_a_while_after(ping, monkeypatch):

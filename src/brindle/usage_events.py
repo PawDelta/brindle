@@ -137,14 +137,16 @@ def _retained() -> list[str]:
     return [root for root in kept if isinstance(root, str) and root] if isinstance(kept, list) else []
 
 
-def _retain_airgapped_locked(roots, airgapped: bool | None = None) -> None:
+def _retain_airgapped_locked(roots, known: dict[str, bool] | None = None) -> None:
     """Spooled roots whose counts are being purged: those air-gapped now stay
     known to the daemon (AIRGAP_ROOTS), apart from their counts, so their air
-    gap keeps turning its sends off. ``airgapped``: already read for them.
-    Call with the state's lock held."""
+    gap keeps turning its sends off. ``known``: air gaps already read, before
+    the lock was taken; any other root's is read now. Call with the state's
+    lock held."""
+    known = known or {}
     kept = _retained()
     add = [root for root in sorted(set(roots)) if root and root not in kept
-           and (_root_airgapped(root) if airgapped is None else airgapped)]
+           and (known[root] if root in known else _root_airgapped(root))]
     if add:
         path = active_ping._state_path()
         config._replace_json(path, {**config._read_json(path), AIRGAP_ROOTS: [*kept, *add]})
@@ -166,10 +168,12 @@ def _spooled_roots(spool: dict) -> set[str]:
     return {root for days in spool.values() for root in days if isinstance(root, str) and root}
 
 
-def purge_locked() -> None:
-    """Delete the whole spool. Call with the state's lock held."""
+def purge_locked(*, known: dict[str, bool] | None = None) -> None:
+    """Delete the whole spool. ``known``: the spooled roots' air gaps, read
+    before the lock was taken (_retain_airgapped_locked). Call with the
+    state's lock held."""
     try:
-        _retain_airgapped_locked(_spooled_roots(_read_spool()))
+        _retain_airgapped_locked(_spooled_roots(_read_spool()), known)
     except (OSError, ValueError):
         pass
     spool_path().unlink(missing_ok=True)
@@ -210,7 +214,7 @@ def purge_root_locked(root: str, *, airgapped: bool | None = None) -> None:
         purge_locked()
         return
     if root in _spooled_roots(spool):
-        _retain_airgapped_locked([root], airgapped)
+        _retain_airgapped_locked([root], None if airgapped is None else {root: airgapped})
     for day in list(spool):
         spool[day].pop(root, None)
         if not spool[day]:

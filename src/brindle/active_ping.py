@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import datetime as _dt
+import errno
 import fcntl
 import http.client
 import json
@@ -12,7 +13,9 @@ import platform
 import random
 import re
 import secrets
+import select
 import socket
+import stat
 import threading
 import time
 import urllib.parse
@@ -162,23 +165,71 @@ def _now() -> float:
     return time.time()
 
 
+class _Waiter:
+    """A waiting send's own wake-up, which any process can deliver: a FIFO
+    of its own in _waiters_dir (the waiter keeps both its ends open, so it
+    blocks until a byte comes; one left by a process that ended has no
+    reader, and the next wake removes it). _wake_waiting_sends writes a byte
+    to each: the daemon's sends, a command's detached helper and this
+    process's threads alike learn that the notice was recorded."""
+
+    def __init__(self) -> None:
+        folder = _waiters_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        self.path = folder / f"{os.getpid()}-{threading.get_ident()}-{secrets.token_hex(4)}"
+        os.mkfifo(self.path, 0o600)
+        try:
+            self._read = os.open(self.path, os.O_RDONLY | os.O_NONBLOCK)
+            self._write = os.open(self.path, os.O_WRONLY | os.O_NONBLOCK)
+        except BaseException:
+            self.path.unlink(missing_ok=True)
+            raise
+
+    def wait(self, seconds: float) -> None:
+        """Until a wake comes (every byte waiting is taken) or ``seconds`` pass."""
+        if select.select([self._read], [], [], max(0.0, seconds))[0]:
+            try:
+                while os.read(self._read, 4096):
+                    pass
+            except BlockingIOError:
+                pass
+
+    def close(self) -> None:
+        self.path.unlink(missing_ok=True)
+        os.close(self._write)
+        os.close(self._read)
+
+
+def _waiters_dir() -> Path:
+    return _state_path().with_name("active-ping-waiters")
+
+
+# The waiter of the thread waiting now (_wait_for), for _wait.
+_waiting = threading.local()
+
+
 def _wait(seconds: float) -> None:
-    """Wait ``seconds`` on _rearm, which the caller holds (_wait_for), or
-    until this process records the notice and notifies it."""
-    _rearm.wait(seconds)
+    """Wait ``seconds``, or until the notice is recorded in any process
+    (_wake_waiting_sends), on the waiter _wait_for made."""
+    _waiting.waiter.wait(seconds)
 
 
 def _wait_for(ready, until: float) -> None:
     """Wait, holding nothing of this module's, until ``ready()`` or until
-    _now() reaches ``until``. ``ready`` is checked with _rearm held and the
-    wait made on it, so a notice recorded (which notifies _rearm under it)
-    between the check and the wait can't go unseen."""
-    with _rearm:
+    _now() reaches ``until``. The waiter is in place before ``ready`` is
+    first checked, so a notice recorded (in this process or another) between
+    a check and the wait wakes the wait at once: it can't go unseen."""
+    waiter = _Waiter()
+    _waiting.waiter = waiter
+    try:
         while not ready():
             left = until - _now()
             if left <= 0:
                 return
             _wait(left)
+    finally:
+        _waiting.waiter = None
+        waiter.close()
 
 
 def _delay(app: bool) -> float:
@@ -514,21 +565,29 @@ def purge_after_disable(key: str, repo_root: str | Path | None = None) -> None:
     path = _state_path()
     root: str | None = None
     gapped: bool | None = None
+    known: dict[str, bool] = {}
     if repo_root is not None:
         # Resolved and weighed before any lock is taken, each within
         # REPO_READ_LIMIT: a repo on a mount that doesn't answer never holds
         # up a count, a disable or a request. One that can't be resolved
-        # purges the whole spool (its counts can't be told apart).
+        # purges the whole spool (its counts can't be told apart), every
+        # spooled repo's air gap read first, to be kept.
         try:
             root = _read_repo(usage_events.main_root, repo_root)
         except Exception:  # noqa: BLE001 - unreachable or unreadable
             root = None
-        gapped = usage_events._root_airgapped(root) if root is not None else None
+        if root is not None:
+            gapped = usage_events._root_airgapped(root)
+        else:
+            try:
+                known = {r: usage_events._root_airgapped(r) for r in usage_events.spool_roots()}
+            except Exception:  # noqa: BLE001 - unreadable: purge_locked reads what it can
+                known = {}
     try:
         with _disabling():
             if repo_root is not None:
                 if root is None:
-                    usage_events.purge_locked()
+                    usage_events.purge_locked(known=known)
                 else:
                     usage_events.purge_root_locked(root, airgapped=gapped)
                 return
@@ -913,6 +972,9 @@ def cli_trigger(show_notice, launch) -> None:
                 if state.get("notice_seen") != POLICY_VERSION and show_notice(NOTICE):
                     _acknowledge(state)
                     config._replace_json(path, state)
+                    # A send waiting elsewhere (the daemon's, another
+                    # command's helper) goes by the notice's while now.
+                    _wake_waiting_sends()
         send = send and (_due(state, today) or usage_events.due(state))
         if send:
             learn_staff()
@@ -1500,27 +1562,55 @@ def _wait_out_quiet(app: bool) -> None:
         _wait_for(ended, end)
 
 
-# Notified when this process records the notice (update): a waiting send
-# checks again whether it may go (_wait_for).
-_rearm = threading.Condition()
-
-
 def _wake_waiting_sends() -> None:
-    with _rearm:
-        _rearm.notify_all()
+    """The notice was recorded: wake every waiting send, in any process
+    (each _Waiter's FIFO gets a byte). One whose process has ended is
+    removed. Best effort: a wake that can't be delivered leaves that send to
+    its own while, after which it reads the notice."""
+    try:
+        entries = list(_waiters_dir().iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        try:
+            fd = os.open(entry, os.O_WRONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
+        except OSError as failed:
+            if failed.errno == errno.ENXIO:     # no reader: its process has ended
+                entry.unlink(missing_ok=True)
+            continue
+        try:
+            if stat.S_ISFIFO(os.fstat(fd).st_mode):
+                os.write(fd, b"!")
+        except OSError:     # full: a wake is already waiting there
+            pass
+        finally:
+            os.close(fd)
 
 
 def send_later(*, app: bool = False, version: str | None = None) -> None:
-    """Wait a random while (APP_DELAY, CLI_DELAY), holding nothing, then send
-    if due. The notice recorded while it waits (by this process, which wakes
-    it, or another, seen at the end of the while) sets this surface's
-    earliest send, a random while of its own from the notice (NOT_BEFORE,
-    which send_if_due waits out, and every claim and write checks): the send
-    goes then, sooner or later than the trigger's while, never right after
+    """Wait, holding nothing, then send if due. Before the surface's first
+    send, the schedule is the one kept when the notice was recorded (its
+    NOT_BEFORE: a random while of its own from the notice); otherwise, or
+    before the notice is seen, a random while from now (APP_DELAY,
+    CLI_DELAY). The notice recorded while it waits, in this process or
+    another (which wakes it: _wake_waiting_sends), ends that while: the
+    surface's NOT_BEFORE, which send_if_due waits out and every claim and
+    write checks, is the schedule then, sooner or later, never right after
     the notice."""
     seen = _acknowledged_at()
-    _wait_for(lambda: _acknowledged_at() != seen, _now() + _delay(app))
+    scheduled = _first_send_scheduled(app)
+    _wait_for(lambda: _acknowledged_at() != seen, scheduled or _now() + _delay(app))
     send_if_due(app=app, version=version)
+
+
+def _first_send_scheduled(app: bool) -> float | None:
+    """The surface's first send after the notice, when it is still ahead
+    (NOT_BEFORE in the future), else None."""
+    try:
+        end = _not_before(config._read_json(_state_path()), app)
+    except (OSError, ValueError):
+        return None
+    return end if end is not None and end > _now() else None
 
 
 def _acknowledged_at() -> object:
