@@ -157,7 +157,8 @@ export const menuTitle = "m-0 text-[13px] font-semibold leading-[1.3] text-ink";
 export const menuRow = "flex items-center justify-between gap-2";
 
 /* The toolbar's mode: one word ("Viewing ▾") until the person wants another. */
-export function ModeMenu({ modes, current, allowed, onPick, markdown }: { modes: typeof MODES; current: Mode; allowed(mode: Mode): boolean; onPick(mode: Mode): void; markdown?: { pressed: boolean; toggle(): void } }) {
+/* `openInApp`: a host without the app's own actions (readerClient.ts) offers the doc in brindle here too. */
+export function ModeMenu({ modes, current, allowed, onPick, markdown, openInApp }: { modes: typeof MODES; current: Mode; allowed(mode: Mode): boolean; onPick(mode: Mode): void; markdown?: { pressed: boolean; toggle(): void }; openInApp?(): void }) {
   const [open, setOpen] = useState(false);
   return (
     <Menu label={<>{modes.find((m) => m.id === current)?.name} ▾</>} buttonClass={`${quiet} ${open ? "bg-surface-2" : ""}`} place="down" panelClass="w-[290px] !gap-px !p-1.5" open={open} onOpenChange={setOpen} testid="plan-mode-menu">
@@ -172,6 +173,7 @@ export function ModeMenu({ modes, current, allowed, onPick, markdown }: { modes:
         ))}
       </div>
       {markdown && <button type="button" aria-pressed={markdown.pressed} data-testid="doc-markdown-switch" className={quiet} onClick={() => { markdown.toggle(); setOpen(false); }}>Show as Markdown</button>}
+      {openInApp && <button type="button" data-testid="doc-open-in-app" className={quiet} onClick={() => { setOpen(false); openInApp(); }}>Open in brindle</button>}
     </Menu>
   );
 }
