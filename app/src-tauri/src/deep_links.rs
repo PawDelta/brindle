@@ -167,6 +167,24 @@ pub mod macos {
         }
     }
 
+    /// A Get URL event's links: kept, and the app's activation marked for when it is ready or
+    /// handed to `after_this_event`, which must run it only once the handler has returned.
+    fn link_arrived<R: tauri::Runtime>(
+        app: &tauri::AppHandle<R>,
+        urls: impl IntoIterator<Item = String>,
+        pending: &Cell<bool>,
+        after_this_event: impl FnOnce(),
+    ) -> bool {
+        super::arrived(app, urls, |has_window| match activation_for(has_window) {
+            // The launch Apple event can arrive before Tauri creates the main window.
+            Activation::WhenReady => pending.set(true),
+            Activation::AfterThisEvent => {
+                pending.set(false);
+                after_this_event();
+            }
+        })
+    }
+
     /// Activate the app and raise its main window above the active app's windows.
     fn bring_to_front(app: &AppHandle, _mtm: MainThreadMarker) {
         let window = app.get_webview_window("main").and_then(|window| window.ns_window().ok());
@@ -215,17 +233,12 @@ pub mod macos {
             #[unsafe(method(brindleGetUrl:reply:))]
             fn get_url(&self, event: &NSAppleEventDescriptor, _reply: Option<&NSAppleEventDescriptor>) {
                 let state = self.ivars();
-                super::arrived(&state.app, url_text(event), |has_window| match activation_for(has_window) {
-                    // The launch Apple event can arrive before Tauri creates the main window.
-                    Activation::WhenReady => state.activation_pending.set(true),
-                    Activation::AfterThisEvent => {
-                        state.activation_pending.set(false);
-                        // SAFETY: NSObject's selector queues brindleBringToFront: on the main run loop.
-                        let _: () = unsafe {
-                            msg_send![self, performSelectorOnMainThread: sel!(brindleBringToFront:),
-                                      withObject: None::<&AnyObject>, waitUntilDone: Bool::NO]
-                        };
-                    }
+                link_arrived(&state.app, url_text(event), &state.activation_pending, || {
+                    // SAFETY: NSObject's selector queues brindleBringToFront: on the main run loop.
+                    let _: () = unsafe {
+                        msg_send![self, performSelectorOnMainThread: sel!(brindleBringToFront:),
+                                  withObject: None::<&AnyObject>, waitUntilDone: Bool::NO]
+                    };
                 });
             }
 
@@ -267,10 +280,32 @@ pub mod macos {
 
     #[cfg(test)]
     #[test]
-    fn a_running_app_is_brought_forward_after_the_link_event_not_inside_it() {
+    fn a_running_app_is_brought_forward_after_each_link_event_not_inside_it() {
+        use std::cell::RefCell;
+        use std::collections::VecDeque;
+
+        let app = tauri::test::mock_builder()
+            .manage(super::DeepLinks::default())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::default()).build().unwrap();
+        let pending = Cell::new(false);
+        let activated = Cell::new(0);
+        // Stands in for the main run loop: requests run when it is drained, after the handler.
+        let queue: RefCell<VecDeque<Box<dyn FnOnce() + '_>>> = RefCell::default();
         // Every later click finds the window: activating inside the handler left it behind.
-        assert_eq!(activation_for(true), Activation::AfterThisEvent);
-        assert_eq!(activation_for(false), Activation::WhenReady);
+        for link in ["brindle://plan/b/dsl_one", "brindle://plan/b/dsl_two"] {
+            assert!(link_arrived(app.handle(), [link.into()], &pending, || {
+                queue.borrow_mut().push_back(Box::new(|| activated.set(activated.get() + 1)));
+            }));
+            assert_eq!(activated.get(), 0, "activation ran inside the Get URL handler");
+            assert!(!pending.get());
+        }
+        assert_eq!(queue.borrow().len(), 2);
+        while let Some(request) = queue.borrow_mut().pop_front() {
+            request();
+        }
+        assert_eq!(activated.get(), 2);
     }
 
     #[cfg(test)]
