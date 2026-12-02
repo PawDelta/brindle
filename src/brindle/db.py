@@ -2571,11 +2571,14 @@ def _parked() -> list[_Connection]:
 
 def _release(conn: sqlite3.Connection) -> None:
     """A closed lease's connection: parked for reuse if DB set it up, nothing
-    tainted it and it holds no transaction (closing it rolls that back, as it
-    always did), else closed."""
+    tainted it, it holds no transaction (closing it rolls that back, as it
+    always did) and it never changed a row, else closed. A connection's
+    total_changes, changes() and last_insert_rowid() can't be reset, so one
+    that wrote would show the next DB its writes: only one that still reads
+    as a new connection does is reused (read requests, most of them)."""
     try:
         reusable = (isinstance(conn, _Connection) and conn._pool_key is not None and not conn._tainted
-                    and not conn.in_transaction)
+                    and not conn.in_transaction and conn.total_changes == 0)
     except sqlite3.Error:
         reusable = False
     if reusable:
