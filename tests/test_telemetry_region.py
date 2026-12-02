@@ -72,7 +72,7 @@ def test_region_a_real_zone_outside_the_table_needs_no_opt_in(monkeypatch):
 
 
 @pytest.mark.parametrize("tz", [
-    "CET-1CEST,M3.5.0/2,M10.5.0/3",
+    pytest.param("CET-1CEST,M3.5.0/2,M10.5.0/3", marks=pytest.mark.variant("a POSIX TZ rule hid the system zone")),
     pytest.param("Europe/Not_A_Zone", marks=pytest.mark.variant("a TZ naming no real zone hid the system's")),
 ])
 def test_region_a_tz_naming_no_real_zone_never_hides_the_system_zone(monkeypatch, tmp_path, tz):
