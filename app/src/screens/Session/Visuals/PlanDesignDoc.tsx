@@ -364,7 +364,7 @@ function OwnAnswerRows({ decision: d, open, disabled, picked, onPick, nameOf, an
 
 /* A decision, where its question comes up: picking an option is the person's answer. Sap marks
    one that still needs them; once picked, the card goes quiet and a tick stays. */
-export function DecisionCard({ decision: d, n, of, open, canPick, disabled = false, picked, onPick, onComment, nameOf, answers, approver }: {
+export function DecisionCard({ decision: d, n, of, open, canPick, disabled = false, picked, authorPicked, onPick, onComment, nameOf, answers, approver }: {
   decision: PlanDecisionDTO;
   /* Own answers (brindle/plan_answers.py): add one (it becomes the pick), reword or take back one's own.
      Without it the card offers none; answers already on the card still show and can be picked. */
@@ -381,12 +381,13 @@ export function DecisionCard({ decision: d, n, of, open, canPick, disabled = fal
   disabled?: boolean;
   /* The option chosen: the person's pick while open, the verdict's after. */
   picked: string | null;
+  authorPicked?: boolean;
   onPick(option: string): void;
   onComment?: () => void;
 }) {
   const delivery = useQueuedPick(d.id);
   if (delivery && delivery.state !== "unconfirmed") picked = delivery.state === "refused" ? null : delivery.body.option ?? picked;
-  const waiting = open && !picked;
+  const waiting = open && !picked && !authorPicked;
   const needsPick = waiting && canPick;
   const done = !!picked;
   const whoPicked = picksLine(d, nameOf);
@@ -398,9 +399,9 @@ export function DecisionCard({ decision: d, n, of, open, canPick, disabled = fal
         {delivery?.state === "refused" ? <span data-state="refused" className="text-xs font-semibold text-ink-2">Not sent</span>
           : delivery ? <DeliveryStatus item={delivery} /> : needsPick ? <span className={`${pill} text-sap`}>Needs your pick</span>
           : waiting ? <span className="text-xs text-ink-3" data-testid="plan-decision-status" data-state="waiting-on-author">Not decided yet · {approver ?? "the author"} picks</span>
-          : done ? <Tick>Decided{canPick
-            ? <span className="font-normal text-ink-3" data-testid="plan-decision-approval" data-approver={approver ?? "you"}>· change it any time before {approver ? `${approver} approves` : "you approve"}</span>
-            : open && approver && <span className="font-normal text-ink-3" data-testid="plan-decision-status" data-state="author-chose">· {approver} chose</span>}</Tick> : null}
+          : done || authorPicked ? <Tick>Decided{authorPicked && approver
+            ? <span className="font-normal text-ink-3" data-testid="plan-decision-status" data-state="author-chose">· {approver} chose</span>
+            : canPick && <span className="font-normal text-ink-3" data-testid="plan-decision-approval" data-approver={approver ?? "you"}>· change it any time before {approver ? `${approver} approves` : "you approve"}</span>}</Tick> : null}
       </div>
       <h3 id={`plan-q-${d.id}`} className="m-0 mt-1 px-4 text-base font-semibold leading-[1.35] tracking-[-0.01em] text-ink">{d.title}</h3>
       {delivery?.state === "refused" && <div data-testid="plan-refusal-details" className="mt-2 grid gap-1 px-4 text-xs text-ink-2">

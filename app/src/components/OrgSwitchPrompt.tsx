@@ -6,9 +6,12 @@ import { button } from "./ui";
 
 export type OrgSwitchClient = Pick<DaemonClient, "account" | "switchOrg">;
 
-export function OrgSwitchPrompt({ client, surface, refresh, onSwitched, onOpenAccount, target, className = "" }: {
+export function OrgSwitchPrompt({ client, surface, org, refresh, onSwitched, onOpenAccount, target, className = "" }: {
   client: Partial<OrgSwitchClient>;
-  surface: "inbox" | "plan";
+  /* "share": the author's own plan, shared under `org`. */
+  surface: "inbox" | "plan" | "share";
+  /* The org to switch to, when it is known: else the person's one team org, or Account. */
+  org?: string | null;
   refresh?(): Promise<void>;
   onSwitched?(): void;
   onOpenAccount?(): void;
@@ -41,9 +44,14 @@ export function OrgSwitchPrompt({ client, surface, refresh, onSwitched, onOpenAc
   if (!account?.signed_in) return null;
   const orgs = account.orgs ?? [];
   const active = orgs.find(org => org.id === account.org_id || org.current);
+  // `org`: the one org this is about (a plan's share). Already in it: nothing to switch; one the
+  // account no longer lists, or a share that never recorded its org: Account, where the person picks.
+  const share = surface === "share";
+  const named = org ? orgs.find(o => o.id === org) : undefined;
+  if (org && (org === account.org_id || named?.current)) return null;
   const teams = orgs.filter(org => !org.personal && (org.plan === "team" || org.plan === "enterprise"));
-  if (!targetOrg && !teams.some(org => !org.current && org.id !== account.org_id)) return null;
-  const team = teams.length === 1 ? teams[0] : undefined;
+  if (!targetOrg && !org && !share && !teams.some(org => !org.current && org.id !== account.org_id)) return null;
+  const team = org ? named : share ? undefined : teams.length === 1 ? teams[0] : undefined;
   if (!targetOrg && !team && !onOpenAccount) return null;
   const namedOrg = orgs.find(org => org.id === targetOrg);
   if (targetOrg && !namedOrg && orgs.length > 0) {
@@ -94,7 +102,9 @@ export function OrgSwitchPrompt({ client, surface, refresh, onSwitched, onOpenAc
     <div className={`flex flex-wrap items-center justify-between gap-x-s2 gap-y-1 border-y border-line py-s1 text-sm text-ink-2 ${className}`} data-testid="org-switch-prompt">
       <p className="min-w-0 flex-1 basis-64">
         {!targetOrg && active?.personal && <>You're working under your <strong className="font-medium text-ink">personal</strong> org. </>}
-        {targetOrg ? <>Open this document under {targetName}.</> : name
+        {targetOrg ? <>Open this document under {targetName}.</> : surface === "share"
+          ? name ? <>This plan was shared under {name}.</> : <>This plan was shared under another org: choose it in Account.</>
+          : name
           ? surface === "inbox"
             ? <>What {name} shares with you doesn't show here.</>
             : <>Plans shared with you by {name} open under {name}.</>

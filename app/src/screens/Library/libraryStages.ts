@@ -163,19 +163,34 @@ export function signOffs(design?: DesignReview | null): { people: { sub: string;
   return { people, signed: required.filter((p) => p.signed).length, required: required.length };
 }
 
-/* What is still open on a design: unresolved threads, decisions not yet confirmed (a shared
-   design's own, under `design`, else a local plan's), and the open questions the server read from it. */
+/* Structured decisions drive the count. Extracted questions can restate decisions without identifying them. */
 export function openItems(doc: AnalysisDoc, record?: DesignRecord | null): { threads: number; decide: number; questions: number } {
   const threads = (record?.design?.threads ?? record?.threads ?? []).filter((t) => t.status !== "resolved").length;
-  const decisions = record?.design?.decisions ?? record?.decisions ?? [];
-  const decide = record?.verdict?.approved ? 0 : decisions.filter((d) => !d.confirmed).length;
-  return { threads, decide, questions: doc.open_questions?.length ?? 0 };
+  const sharedDecisions = record?.design?.decisions;
+  const decisions = sharedDecisions ?? record?.decisions ?? [];
+  const questions = decisions.length ? 0 : doc.open_questions?.length ?? 0;
+  if (record?.design?.ready || record?.verdict?.approved) return { threads, decide: 0, questions };
+  const author = doc.created_by;
+  const decide = sharedDecisions
+    ? sharedDecisions.filter((d) => {
+      if (!d.votes) return !d.confirmed;
+      return !author || !Object.values(d.votes).some((voters) => voters.includes(author));
+    }).length
+    : decisions.filter((d) => !d.confirmed).length;
+  return { threads, decide, questions };
 }
 
 /* ---------- Folders ---------- */
 
 /* A scope as the daemon takes it: user, team:<id> or org:<id>. */
 export const scopeSpec = (s: DocScope) => (s.kind === "user" ? "user" : `${s.kind === "org" ? "org" : "team"}:${s.id}`);
+
+/* The Mine listing already belongs to the viewer. Team and org boards use the full Library. */
+export function inBoardScope(scope: string, doc: AnalysisDoc, record?: DesignRecord): boolean {
+  const shares = record?.shared_with ?? [];
+  if (scope === "user") return !shares.some((s) => s.kind === "group" || s.kind === "org");
+  return (doc.scope && scopeSpec(doc.scope) === scope) || shares.some((s) => scopeSpec(s) === scope);
+}
 
 /* A scope known only from a doc is told apart by the start of its id. */
 export function scopeName(s: DocScope): string {

@@ -2655,7 +2655,8 @@ export class FakeDaemon {
     for (const [section, text] of Object.entries(sections)) doc.getText(section).insert(0, text);
     doc.commit();
     this.live.set(visual, { doc, presence: new Map(), state: { author: options.author ?? "Author", lock: null, version: null }, writers: new Set(), nextVersion: 1, canFreeze: options.canFreeze ?? true,
-      review: options.plan ? { plan: structuredClone(options.plan), gate: structuredClone(options.plan.gate), me: options.me ?? "Author" } : undefined });
+      // A seeded live doc has a Library draft: its gate says so (PlanGateDTO.live), as the daemon's does.
+      review: options.plan ? { plan: structuredClone(options.plan), gate: options.plan.gate && { ...structuredClone(options.plan.gate), live: true }, me: options.me ?? "Author" } : undefined });
     this.setLiveState(visual, {});
     return doc;
   }

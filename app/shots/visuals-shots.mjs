@@ -8,6 +8,7 @@
    post; for its shots only, a second server swaps in a frame that posts a stub snapshot. The
    last one opens the page with ?free=1, where the policy answers 402 as it does off Pro. */
 
+import "../scripts/noBrowser.mjs";
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";

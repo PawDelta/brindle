@@ -8,6 +8,7 @@
    collapsed to its strip, Suggesting with a tracked change on the page, and the signed-off doc
    under its live board. */
 
+import "../scripts/noBrowser.mjs";
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";

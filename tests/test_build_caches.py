@@ -94,6 +94,22 @@ def test_worker_and_check_env_share_build_caches(db, repo, tmp_path, monkeypatch
         assert "CARGO_TARGET_DIR" not in env
 
 
+@pytest.mark.variant("a Claude worker, which can run browsers, must not get the block")
+def test_no_browser_block_for_sandboxed_codex_worker_not_claude(db, repo):
+    ws = workspaces.create(db, str(repo), "feat/nobrowser").workspace
+    preload = Path(providers.__file__).parent / "data" / "no_browser" / "preload.cjs"
+    assert preload.is_file()   # shipped with brindle, so a worker in any repo gets it
+    ctx = LaunchContext("w1", load_profile("developer"), "Task", cwd=ws.path)
+    codex = Codex().command(ctx)
+    assert "shell_environment_policy.set.BRINDLE_NO_BROWSER=\"1\"" in codex
+    assert any(a.startswith("shell_environment_policy.set.PLAYWRIGHT_BROWSERS_PATH=") for a in codex)
+    assert any(a.startswith("shell_environment_policy.set.NODE_OPTIONS=") and str(preload) in a for a in codex)
+    assert providers.NO_BROWSER_NOTE in codex[-1]
+    claude = ClaudeCode().command(ctx)
+    assert not any("BRINDLE_NO_BROWSER" in a or "PLAYWRIGHT" in a for a in claude)
+    assert providers.NO_BROWSER_NOTE not in "".join(claude)
+
+
 NPM_CI = "cd app && npm ci --no-audit"
 
 

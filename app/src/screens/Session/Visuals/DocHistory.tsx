@@ -13,7 +13,7 @@ import { label, quiet } from "../../../components/ui";
 
 export interface HistoryEvent {
   id: string;
-  kind: "revision" | "freeze" | "reopen" | "sign_off" | "changes" | "share";
+  kind: "revision" | "freeze" | "reopen" | "sign_off" | "changes" | "share" | "pick";
   /* "Dana Okafor signed version 2", with who in bold: `who` then `what`. */
   who: string;
   brindle?: boolean;
@@ -77,7 +77,8 @@ export interface HistoryClient {
   planRevisionChanges(id: string, rev: number): Promise<DocRevisionComparison>;
 }
 
-export function historyEvents(entries: DocHistoryEntry[]): HistoryEvent[] {
+/* `choiceOf` names a pick (its option, on its decision) as the plan on screen has them. */
+export function historyEvents(entries: DocHistoryEntry[], choiceOf?: (decision: string, option: string) => string | undefined): HistoryEvent[] {
   return [...entries].sort((a, b) => b.at - a.at || b.id.localeCompare(a.id)).map((e) => ({
     id: e.id, kind: e.kind, who: e.actor === "person" ? "You" : e.actor === "supervisor" ? "brindle" : e.actor.replace(/^teammate:/, ""),
     brindle: e.actor === "supervisor",
@@ -85,6 +86,7 @@ export function historyEvents(entries: DocHistoryEntry[]): HistoryEvent[] {
       : e.kind === "freeze" ? `froze version ${e.version} for approval`
       : e.kind === "reopen" ? `reopened version ${e.version} · approvals withdrawn`
       : e.kind === "sign_off" ? `approved ${e.version == null ? `revision ${e.rev}` : `version ${e.version}`}`
+      : e.kind === "pick" ? `picked ${(e.decision && e.option && choiceOf?.(e.decision, e.option)) || "an option"}${e.after_approval ? " after approving" : ""}`
       : "requested changes",
     when: `${e.observed ? "Observed " : ""}${new Date(e.at * 1000).toLocaleString()}`, detail: e.changed?.join(", "),
     rev: e.kind === "revision" ? e.rev ?? undefined : undefined,
@@ -94,9 +96,10 @@ export function historyEvents(entries: DocHistoryEntry[]): HistoryEvent[] {
 /* Drop into the History tab. Pass onCompare to put the comparison in the reader's document
    pane; without it the component includes its own read-only document preview. Increment refresh
    after a live action or sync. No writes are made when selecting or opening an old revision. */
-export function DocumentHistory({ client, planId, refresh, enabled = true, onCompare, nameOf }: {
+export function DocumentHistory({ client, planId, refresh, enabled = true, onCompare, nameOf, choiceOf }: {
   client: HistoryClient; planId: string; refresh?: unknown; enabled?: boolean;
   nameOf?(sub: string): string;
+  choiceOf?(decision: string, option: string): string | undefined;
   onCompare?(comparison: DocRevisionComparison | null, close: () => void): void;
 }) {
   const [events, setEvents] = useState<HistoryEvent[] | null>(null);
@@ -107,6 +110,8 @@ export function DocumentHistory({ client, planId, refresh, enabled = true, onCom
   const request = useRef(0);
   const compareCallback = useRef(onCompare);
   compareCallback.current = onCompare;
+  const choice = useRef(choiceOf);
+  choice.current = choiceOf;
   const identity = useRef({ client, planId });
   identity.current = { client, planId };
   // Comparisons are immutable: reloading the timeline must not cancel or close one.
@@ -124,7 +129,7 @@ export function DocumentHistory({ client, planId, refresh, enabled = true, onCom
     void client.planHistory(planId).then((result) => {
       if (active && identity.current.client === client && identity.current.planId === planId) {
         loaded.current = { client, planId, refresh };
-        setEvents(historyEvents(result.events));
+        setEvents(historyEvents(result.events, (decision, option) => choice.current?.(decision, option)));
       }
     }, () => { if (active && identity.current.client === client && identity.current.planId === planId) setError(true); });
     return () => { active = false; };

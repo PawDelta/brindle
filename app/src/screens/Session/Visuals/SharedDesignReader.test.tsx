@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { DaemonError, toBase64, type DesignShareLink, type SharedDesign } from "../../../api/client";
+import { LoroDoc } from "loro-crdt";
+import { DaemonError, toBase64, type DesignShareLink, type LiveChannel, type LiveHandlers, type SharedDesign } from "../../../api/client";
 import { FakeDaemon } from "../../../test/fakeDaemon";
 import { REPO } from "../../../test/fixtures";
 import { connectDaemon, inTestContext } from "../../../test/harness";
@@ -124,6 +125,38 @@ it.each([
   await act(async () => { render(<SharedDesignReader client={client} docId="doc_1" onBack={() => {}} />); });
   expect(screen.getAllByText(line).length).toBeGreaterThanOrEqual(2);
   if (!can_comment) expect(screen.queryByRole("button", { name: "Comment" })).toBeNull();
+});
+
+it("lets a reviewer approve without picking every decision: decisions are the author's to make", async () => {
+  const decision = { id: "skip", title: "When should the cleanup skip a night?", section: "proposed-design", mine: "a",
+    options: [{ id: "a", label: "A · Skip on weekends" }, { id: "b", label: "B · Never skip" }], answers: [], votes: {} };
+  const client: SharedDesignClient = {
+    sharedDesign: async () => ({ ...design, decisions: [decision] }),
+    writeSharedDesign: async () => design, libraryPeople: async () => ({ people: [] }),
+  };
+  await act(async () => { render(<SharedDesignReader client={client} docId="doc_1" onBack={() => {}} />); });
+  expect(screen.getByTestId("plan-sign-off").hasAttribute("disabled")).toBe(false);
+});
+
+it("keeps a waiting reviewer's Approve open when the live text has no Library draft behind it", async () => {
+  // The daemon serves this machine's live text (no relay, so no live state): the Library holds no
+  // draft, so the head revision's sign-offs are the review, not frozen versions.
+  const text = new LoroDoc();
+  text.getText("s").insert(0, "Workers run here.");
+  text.commit();
+  const client = {
+    visualLive: (_visual: string, handlers: LiveHandlers): LiveChannel => {
+      handlers.onUpdate(text.export({ mode: "snapshot" }));
+      return { sendUpdate() {}, sendAwareness() {}, freeze() {}, reopen() {}, refresh() {}, close() {} };
+    },
+    sharedDesign: async () => design,
+    writeSharedDesign: async () => design,
+    libraryPeople: async () => ({ people: [] }),
+  };
+  await act(async () => { render(<SharedDesignReader client={client} docId={design.id} onBack={() => {}} />); });
+  expect(screen.getByTestId("plan-sign-off").hasAttribute("disabled")).toBe(false);
+  fireEvent.click(screen.getByRole("tab", { name: /Decisions/ }));
+  expect(within(screen.getByTestId("plan-signoffs")).getByTestId("signoff-u_me").dataset.state).toBe("waiting");
 });
 
 it("shows a commenter's optional sign-off beside the required reviewer's", async () => {

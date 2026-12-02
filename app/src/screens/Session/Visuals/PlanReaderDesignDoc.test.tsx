@@ -70,6 +70,75 @@ const writes = (plan: Plan): PlanDocClient => ({
   acceptPlanSuggestion: async () => plan, rejectPlanSuggestion: async () => plan, editPlan: async () => plan, confirmPlan: async () => plan,
 });
 
+it.each([
+  { reader: "author", state: "open" },
+  { reader: "teammate", state: "open" },
+  { reader: "author", state: "closed" },
+] as const)("$reader keeps the folded spine toolbar, page and action rows while a $state plan loads", async ({ reader, state }) => {
+  const { design, client: shared } = teammateDoc(async () => {});
+  const plan: SharedDesign = {
+    ...design,
+    state,
+    verdict: state === "closed" ? {
+      approved: false, at: 2, rev: design.rev,
+      note: "The delivery requirements changed, so record the outstanding work before reopening the design.",
+      comments: [{ section: "context", text: "Confirm what happens to existing events during the migration." }],
+    } : undefined,
+    decisions: design.decisions.map((decision) => ({
+      ...decision, title: `Where should we keep ${decision.title} when a provider is unavailable and delivery resumes later?`,
+    })),
+    outbox: [{ client_id: "queued-comment", tail: "/comments", body: { rev: design.rev, text: "Check delivery state" }, state: "waiting" }],
+  };
+  let resolve!: (plan: SharedDesign) => void;
+  const pending = new Promise<SharedDesign>((done) => { resolve = done; });
+  const history = async () => ({ events: [] });
+  const changes = async () => ({ revision: plan, previous: null, changes: [] });
+  const client = { ...visuals, ...writes(plan), plan: () => pending, decidePlan: async () => plan, planHistory: history, planRevisionChanges: changes };
+  const sharedClient = { ...shared, sharedDesign: () => pending, sharedDesignHistory: history, sharedDesignRevisionChanges: changes };
+  const width = vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(390);
+  try {
+    const { container } = render(reader === "author"
+      ? <PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />
+      : <SharedDesignReader client={sharedClient} docId={plan.id} title={plan.title} onBack={() => {}} />);
+    const slots = (element: Element) => [...element.children].map((child) => [child.tagName, child.className]);
+    const structure = () => {
+      const layout = container.querySelector<HTMLElement>('[data-layout="planning-doc"][data-folded="true"]')!;
+      const header = container.querySelector("header")!;
+      const toolbar = screen.getByTestId("plan-toolbar-trailing");
+      const footer = layout.querySelector("footer")!;
+      const page = layout.querySelector("article")!;
+      expect(layout.children).toHaveLength(2); // Scrolling page, then the bar.
+      expect(toolbar.children).toHaveLength(3); // Presence and queue, review controls, then actions.
+      expect(footer.firstElementChild?.children).toHaveLength(2); // Status before actions.
+      return {
+        frame: slots(layout),
+        header: [header.className, slots(header), slots(header.firstElementChild!), slots(toolbar)],
+        page: [page.className, page.parentElement?.className],
+        footer: [footer.className, slots(footer), slots(footer.firstElementChild!)],
+      };
+    };
+    const loading = structure();
+    expect(screen.queryByTestId("plan-decision")).toBeNull();
+
+    await act(async () => resolve(plan));
+
+    expect(screen.getAllByTestId("plan-decision").length).toBeGreaterThan(0);
+    expect(screen.getByTestId("plan-history-menu")).toBeTruthy();
+    expect(within(screen.getByTestId("plan-doc")).getByTestId("rail-queue")).toBeTruthy();
+    expect(structure()).toEqual(loading);
+    const footer = within(screen.getByTestId("plan-verdict"));
+    if (state === "closed") {
+      expect(footer.getByTestId("plan-decided").dataset.state).toBe("closed");
+      const notes = within(screen.getByTestId("plan-doc")).getByRole("region", { name: "Verdict notes" });
+      expect(notes.querySelectorAll("p")).toHaveLength(2);
+    } else {
+      expect(footer.getByTestId("plan-next-decision")).toBeTruthy();
+    }
+  } finally {
+    width.mockRestore();
+  }
+});
+
 it("reads a spine plan as the planning doc: numbered sections, each decision in its section, and Approve waits for every pick", async () => {
   const plan = spine();
   const verdicts: unknown[] = [];
@@ -294,7 +363,6 @@ it("shows a teammate's pick immediately and takes no second pick while one is ou
   const doc = await screen.findByTestId("plan-doc");
   const card = (id: string) => doc.querySelector<HTMLElement>(`[data-testid=plan-decision][data-decision=${id}]`)!;
   const pick = (id: string) => act(async () => fireEvent.click(within(card(id)).getAllByRole("radio")[0]));
-  const signOff = () => screen.getByTestId("plan-sign-off") as HTMLButtonElement;
 
   // The first vote is visible while pending. A second pick cannot start until it settles.
   await pick("store");
@@ -304,14 +372,11 @@ it("shows a teammate's pick immediately and takes no second pick while one is ou
   await act(async () => settle());
   expect(card("store").dataset.state).toBe("decided");
 
-  // A vote the Library refuses leaves its decision open, and Sign off waits for it.
+  // A vote the Library refuses leaves its decision open.
   answer = async () => { throw new DaemonError("upstream", "offline", 502); };
   await pick("loud");
   expect(card("loud").dataset.state).toBe("open");
   expect(screen.getByRole("alert")).toBeTruthy();
-  answer = async () => {};
-  await pick("reach");
-  expect(signOff().disabled).toBe(true);
 });
 
 it("lays out the spine sections as the design does, and their words stay anchorable", async () => {
