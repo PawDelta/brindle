@@ -487,10 +487,6 @@ def _folder_settings(folder: Path) -> list[dict]:
     return found
 
 
-def _folder_allows_ping(folder: Path) -> bool:
-    return not any(s.get("airgap") or not config.active_ping_on(s) for s in _folder_settings(folder))
-
-
 def _path_allows_ping(path: str | Path) -> bool:
     return not any(s.get("airgap") or not config.active_ping_on(s) for found in _path_settings(path) for s in found)
 
