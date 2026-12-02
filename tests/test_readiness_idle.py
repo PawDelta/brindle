@@ -1,10 +1,11 @@
 from collections import Counter
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 
 from brindle.daemon import routes_actions, session_review as review
-from brindle.db import Agent, Workspace
+from brindle.db import DB, Agent, Task, Workspace
 
 
 @pytest.fixture
@@ -100,7 +101,7 @@ def test_completed_goal_checks_checkout_without_repeating_settled_sync(
     monkeypatch.setattr(watch, "_working_tree", lambda *_: working)
     monkeypatch.setattr(review, "session", lambda *_: (db.get_agent("root"), db.get_workspace("ws")))
     monkeypatch.setattr(review, "reasons",
-                        lambda *_: judged.append(working) or ([] if working == ("clean",) else ["blocked"]))
+                        lambda *_, **__: judged.append(working) or ([] if working == ("clean",) else ["blocked"]))
     monkeypatch.setattr(routes_actions, "prepare_pr", lambda _, root_id: prepared.append(root_id))
 
     watch.sweep_safely()
@@ -159,3 +160,44 @@ def test_idle_linked_checkout_reads_shared_refusal_marker_without_git(db, tmp_pa
     watch.sweep_safely()
     assert db.conn.execute("SELECT 1 FROM fetch_refused_notices").fetchone() is None
     assert commands == []
+
+
+def test_readiness_reads_the_queue_once_for_all_candidates(db, tmp_path, settled_sync, monkeypatch):
+    add_root(db, tmp_path, settled_sync.now)
+    db.add_workspace(replace(db.get_workspace("ws"), id="other-ws", name="other", branch="other"))
+    db.add_agent(replace(db.get_agent("root"), id="other", workspace_id="other-ws"))
+    for root_id in ("root", "other"):
+        db.add_autopilot(root_id)
+        db.update_autopilot(root_id, state="done")
+    held = Task("held", str(tmp_path), None, "root", "ws", "developer", "work", "assign",
+                1, None, None, None, None, "held", settled_sync.now)
+    db.add_task(held)
+    db.add_task(replace(held, id="pending", caller_id="other", caller_ws_id="other-ws", state="pending"))
+    monkeypatch.setattr(review.git, "fetch_refused", lambda _: False)
+    monkeypatch.setattr(review, "_fingerprint", lambda *_: SimpleNamespace(index=0))
+    monkeypatch.setattr(review.ReadinessWatch, "_working_tree", lambda *_: ("clean",))
+    monkeypatch.setattr(review.workspaces, "refresh_branch", lambda _, ws: ws)
+    monkeypatch.setattr(review.status_cache, "tracked_dirty", lambda _: [])
+    monkeypatch.setattr(review, "has_pr_target", lambda _: True)
+    monkeypatch.setattr(review.session_sync, "pr_block", lambda _: None)
+    monkeypatch.setattr(review, "_pr_open_state", lambda *_: False)
+    monkeypatch.setattr(routes_actions, "prepare_pr", lambda *_: None)
+
+    reads = []
+    list_tasks = DB.list_tasks
+
+    def count_read(*args, **kwargs):
+        reads.append(None)
+        return list_tasks(*args, **kwargs)
+
+    monkeypatch.setattr(DB, "list_tasks", count_read)
+    watch = review.ReadinessWatch()
+    watch.sweep_safely()
+    assert watch.ready == {"root": False, "other": False}
+    assert len(reads) == 1
+
+    db.update_task("held", state="cancelled")
+    settled_sync.now += 5
+    watch.sweep_safely()
+    assert watch.ready == {"root": True, "other": False}
+    assert len(reads) == 2

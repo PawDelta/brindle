@@ -47,7 +47,7 @@ from uuid import uuid4
 from brindle import agents, autopilot, bus, gates, git, knowledge, pipeline, session_sync, spawn, status_cache, tasks, workspaces
 from brindle import sweep_timing
 from brindle.config import brindle_home, load_repo_config
-from brindle.db import DB, Agent, Autopilot, Workspace
+from brindle.db import DB, Agent, Autopilot, Task, Workspace
 from brindle.service.errors import ServiceError
 
 log = logging.getLogger(__name__)
@@ -102,7 +102,7 @@ def _only_review_edits_since(db: DB, ws: Workspace, sha: str) -> bool:
     return set(listed.split()) <= recorded
 
 
-def reasons(db: DB, root: Agent, ws: Workspace) -> list[str]:
+def reasons(db: DB, root: Agent, ws: Workspace, *, queued_tasks: list[Task] | None = None) -> list[str]:
     """What keeps the session from being ready for a PR; none when it is.
     Its checkout's uncommitted files come from ``status_cache.tracked_dirty``
     (git only when the checkout moved): a sweep judges a session again
@@ -126,7 +126,9 @@ def reasons(db: DB, root: Agent, ws: Workspace) -> list[str]:
         out.append("the session has no goal reached yet")
     if live := autopilot.active_workers(db, root.id):
         out.append(f"{len(live)} worker(s) still running: {', '.join(a.id for a in live)}")
-    queued = [t for t in tasks.queued(db)       # held by the coordinator too: still work to come
+    if queued_tasks is None:
+        queued_tasks = tasks.queued(db)
+    queued = [t for t in queued_tasks           # held by the coordinator too: still work to come
               if t.caller_id and autopilot.root_of(db, t.caller_id) == root.id]
     if queued:
         out.append(f"{len(queued)} task(s) queued")
@@ -1588,7 +1590,7 @@ class ReadinessWatch:
         except OSError:
             return None
 
-    def _state(self, db: DB, root_id: str, ap, ms) -> tuple | None:
+    def _state(self, db: DB, root_id: str, ap, ms, queue_state: str) -> tuple | None:
         """Readiness's git, working-tree and DB inputs.
 
         Worker, queue and login changes matter even when HEAD hasn't moved.
@@ -1608,7 +1610,7 @@ class ReadinessWatch:
         tree = agents.tree(db, root_id)
         return (fp, working, repr(ws), repr(ap), repr(ms), repr(tree),
                 repr([db.get_workspace(a.workspace_id) for a in tree]),
-                repr(tasks.queued(db)), repr(db.get_login_state(root_id)),
+                queue_state, repr(db.get_login_state(root_id)),
                 repr(load_repo_config(ws.repo_root)),
                 # its PR merging (or the next one opening) changes readiness without a new commit
                 repr([tuple(r) for r in db.conn.execute("SELECT branch, url, merged_at FROM session_prs"
@@ -1646,6 +1648,8 @@ class ReadinessWatch:
             log.exception("brindle: couldn't land a goal phase's PR")
         now: dict[str, bool] = {}
         fingerprints: dict[str, tuple] = {}
+        queued_tasks = None
+        queue_state = ""
         for (root_id,) in db.conn.execute("SELECT root_id FROM autopilot").fetchall():
             ap, ms = db.get_autopilot(root_id), db.milestones(root_id)
             # Only a reached goal (or one whose every milestone passes) can be ready: skip the git work otherwise.
@@ -1660,13 +1664,16 @@ class ReadinessWatch:
                 now[root_id] = False
                 continue
             try:
-                state = self._state(db, root_id, ap, ms)
+                if queued_tasks is None:
+                    queued_tasks = tasks.queued(db)
+                    queue_state = repr(queued_tasks)
+                state = self._state(db, root_id, ap, ms, queue_state)
                 if state is not None:
                     fingerprints[root_id] = state
                     if self.fingerprints.get(root_id) == state and self.ready is not None:
                         now[root_id] = self.ready.get(root_id, False)
                         continue
-                now[root_id] = not reasons(db, *session(db, root_id))
+                now[root_id] = not reasons(db, *session(db, root_id), queued_tasks=queued_tasks)
             except (ServiceError, git.GitError, workspaces.WorkspaceError):
                 fingerprints.pop(root_id, None)
                 now[root_id] = False
