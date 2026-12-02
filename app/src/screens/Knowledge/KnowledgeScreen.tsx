@@ -413,6 +413,15 @@ function EmptyState({ onRecord, onAddFolder }: { onRecord(): void; onAddFolder()
   );
 }
 
+/* Mounted while a plan is open: the app's sidebar steps aside, as it does for any full-window reader. */
+function Reading({ onReading }: { onReading?(reading: boolean): void }) {
+  useEffect(() => {
+    onReading?.(true);
+    return () => onReading?.(false);
+  }, [onReading]);
+  return null;
+}
+
 export function KnowledgeScreen({ client, pickFolder, view, stage, folder, inRepo, onView, onCounts, onReading, onOpenAccount, refresh, doc, design, session, onBackToSession, fromRepo }: KnowledgeScreenProps) {
   const pick = useRepo(fromRepo);
   const { repo, repos } = pick;
@@ -592,6 +601,7 @@ export function KnowledgeScreen({ client, pickFolder, view, stage, folder, inRep
             // question to the supervisor goes): the one the person came with (a review card's, a
             // session's), else the design's own (the repo picked, or its folder's), else this page's.
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+              <Reading onReading={onReading} />
               <LibraryDesign key={id} client={client} docId={id} title={title} repo={fromRepo ?? place ?? repo ?? undefined} onBack={back} onOpenAccount={onOpenAccount} refresh={refresh} {...options} />
             </div>
           )} />

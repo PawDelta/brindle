@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { DaemonClient } from "../api/client";
 import type { GoalDTO, InboxItemDTO, SessionDTO } from "../api/schema";
 import type { AppUpdates } from "../api/tauri";
-import { deepLinkRoute } from "../lib/deeplink";
 import type { Route } from "../routes";
 import { SessionsProvider } from "../store/sessions";
 import { UsageProvider } from "../store/usage";
@@ -46,28 +45,6 @@ const sessionRow = (id: string) => document.querySelector<HTMLButtonElement>(`bu
 const list = () => screen.getByRole("navigation", { name: "Sessions" });
 
 describe("Sidebar", () => {
-  it.each([
-    ["document", "brindle://doc/doc_1?org=org_acme"],
-    ["plan", `brindle://plan/b/dsl_${"Ab3_-".repeat(8)}xyz`],
-  ])("lays out a %s link as the Library does when it reads a plan", async (_kind, url) => {
-    const data = { account: { signed_in: true, org_id: "org_acme" }, workspaces: [root] };
-    const railOf = () => [...within(screen.getByTestId("library-rail")).getAllByRole("button")].map((b) => b.textContent);
-    // The Library reading a plan: the Library rail, no session list.
-    mount(data, { screen: "knowledge" });
-    await act(async () => {});
-    const reading = railOf();
-    expect(screen.queryByRole("navigation", { name: "Sessions" })).toBeNull();
-    cleanup();
-    // The link: the same rail, no session list, and its way back goes to where the person was.
-    const from: Route = { screen: "inbox" };
-    const { navigate } = mount(data, deepLinkRoute(url, from));
-    await act(async () => {});
-    expect(screen.queryByRole("navigation", { name: "Sessions" })).toBeNull();
-    expect(railOf()).toEqual(reading);
-    fireEvent.click(within(screen.getByTestId("library-rail")).getByRole("button", { name: /Sessions/ }));
-    expect(navigate).toHaveBeenLastCalledWith(from);
-  });
-
   it("uses the open session supervisor's provider even before its model is known", async () => {
     const { sync } = mount({
       workspaces: [{ ...root, agents: [{ ...root.agents![0], provider: "codex", model: null }] }, worker],

@@ -1,6 +1,7 @@
 import { connectDaemon, renderApp, trackedSync as startSync } from "./test/harness";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import * as shell from "@tauri-apps/api/core";
+import { deepLinkRoute } from "./lib/deeplink";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App, { landing } from "./App";
 import type { WebSocketFactory } from "./api/events";
@@ -1053,6 +1054,29 @@ describe("App", () => {
       fireEvent.keyDown(window, { key: "Escape" });
       await waitFor(() => expect(outOfSight(panel)).toBe(false));
     }
+  });
+
+  it.each([
+    ["document", "brindle://doc/lib-1"],
+    ["plan", `brindle://plan/b/dsl_${"Ab3_-".repeat(8)}xyz`],
+  ])("a %s link shows only the reader: no sidebar or Library rail, and its Back returns to where the person was", async (_kind, url) => {
+    const outOfSight = (el: Element) => {
+      for (let n: Element | null = el; n; n = n.parentElement) {
+        const classes = n.className?.toString().split(/\s+/) ?? [];
+        if (classes.includes("hidden") || (n.hasAttribute("hidden") && !classes.some((c) => /^(flex|grid|block)$/.test(c)))) return true;
+      }
+      return false;
+    };
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root, worker], goal });
+    const { client, store, sync } = connectDaemon(daemon);
+    renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={deepLinkRoute(url, { screen: "inbox" })} />);
+    await screen.findByRole("button", { name: /^Back/ });
+    await act(async () => {});
+    for (const nav of [screen.queryByRole("navigation", { name: "Sessions", hidden: true }), screen.queryByRole("navigation", { name: "Library", hidden: true })]) {
+      if (nav) expect(outOfSight(nav)).toBe(true);
+    }
+    fireEvent.click(screen.getByRole("button", { name: /^Back/ }));
+    expect(await screen.findByRole("region", { name: "Inbox" })).toBeTruthy();
   });
 
   it("library sidebar: the foot's button opens the Library with the sidebar as its navigation, ← Sessions and ⌘L go back, and Settings keeps Agents", async () => {
