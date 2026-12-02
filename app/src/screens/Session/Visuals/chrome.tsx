@@ -65,7 +65,7 @@ export function BackButton({ onBack, label = "Back", asking }: { onBack(): void;
 }
 
 /* Keep / Kept, for any visual of the session (a plan too). */
-export function KeepButton({ client, visual, onKept }: { client: VisualsClient; visual: VisualDTO; onKept(v: VisualDTO): void }) {
+export function KeepButton({ client, visual, onKept }: { client: Pick<VisualsClient, "keepVisual" | "unkeepVisual">; visual: VisualDTO; onKept(v: VisualDTO): void }) {
   const [keeping, setKeeping] = useState(false);
   const [keepError, setKeepError] = useState<string | null>(null);
   const scope = useRef<object | null>(null);
