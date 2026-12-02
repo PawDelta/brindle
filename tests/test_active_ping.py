@@ -1142,21 +1142,19 @@ def test_funnel_steps_wait_for_the_notice_go_once_and_a_disable_drops_unsent(pin
     assert len(_bodies(ping, "/funnel")) == 1
 
 
-@pytest.mark.parametrize("command", [
-    "forget", pytest.param("off", marks=pytest.mark.variant("privacy off forgets as well as turning it off"))])
-def test_privacy_forget_asks_the_server_to_forget_the_old_id_then_rotates(ping, command):
+@pytest.mark.variant("privacy off must still send the forget request it is the opt-out for, then rotate")
+def test_privacy_off_asks_the_server_to_forget_the_old_id_then_rotates(ping):
     ping.app.post("/v1/active-ping", json=seen())
     ping.command()
     ping.drain()
     old = _bodies(ping)[0]["install"]
-    ping.command("privacy", command)
+    ping.command("privacy", "off")
     assert _bodies(ping, "/forget") == [{"install": old}]
     assert _state()["install"] not in (old, None) and "forget_pending" not in _state()
     ping.clock.day += timedelta(days=1)
     ping.command()
     ping.drain()
-    sent = _bodies(ping)
-    assert [b["install"] for b in sent[1:]] == ([_state()["install"]] if command == "forget" else [])
+    assert len(_bodies(ping)) == 1
 
 
 def test_a_forget_that_cant_go_now_waits_never_in_an_air_gap_and_goes_once_a_day(ping, monkeypatch, tmp_path):

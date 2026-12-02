@@ -77,11 +77,13 @@ def test_usage_counts_are_off_until_opted_in_then_go_one_batch_a_day(usage, tmp_
 
 
 @pytest.mark.parametrize("change", [
-    "repo usage_stats false",
+    pytest.param("repo usage_stats false", marks=pytest.mark.variant(
+        "a repo's usage_stats false set by hand after counting was sent")),
     pytest.param("repo airgap", marks=pytest.mark.variant("a repo's air gap set by hand after counting")),
     pytest.param("repo unreadable", marks=pytest.mark.variant("a repo config that became unparsable fails closed")),
     pytest.param("repo gone", marks=pytest.mark.variant("a deleted repo root's counts were sent")),
-    "user active_ping false",
+    pytest.param("user active_ping false", marks=pytest.mark.variant(
+        "the person's active_ping turned off by hand after counting")),
     pytest.param("DO_NOT_TRACK", marks=pytest.mark.variant("an environment opt-out seen at the flush")),
 ])
 def test_an_opt_out_made_after_counting_wins_at_the_flush(usage, tmp_path, monkeypatch, change):
@@ -108,7 +110,8 @@ def test_an_opt_out_made_after_counting_wins_at_the_flush(usage, tmp_path, monke
 
 
 @pytest.mark.parametrize("settings", [
-    {"usage_stats": False},
+    pytest.param({"usage_stats": False}, marks=pytest.mark.variant(
+        "the repo's config was checked only at the flush, not when counting")),
     pytest.param("{not json", marks=pytest.mark.variant("an unreadable repo config counted as on"))])
 def test_a_repo_that_forces_usage_off_or_cant_be_read_isnt_counted(usage, tmp_path, settings):
     repo = _repo(tmp_path, "a")
