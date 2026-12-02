@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync, chmodSync } from "node:fs";
+import Module from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -41,10 +42,10 @@ afterAll(() => rmSync(fixture, { recursive: true, force: true }));
 afterEach(() => rmSync(marker(), { force: true }));
 
 /** Runs node in the fixture as a sandboxed worker would (flag set, preload in NODE_OPTIONS).
- * @param {string[]} args @param {{ flag?: boolean, legacy?: boolean }} [opts] */
-function asWorker(args, { flag = true, legacy = false } = {}) {
+ * @param {string[]} args @param {{ flag?: boolean, legacy?: boolean, preserve?: boolean }} [opts] */
+function asWorker(args, { flag = true, legacy = false, preserve = false } = {}) {
   const env = {
-    ...process.env, NODE_OPTIONS: `--require="${preload}"`,
+    ...process.env, BRINDLE_NO_BROWSER_LEGACY_HOOKS: "", NODE_OPTIONS: `--require="${preload}"${preserve ? " --preserve-symlinks" : ""}`,
     ...(flag ? { BRINDLE_NO_BROWSER: "1" } : { BRINDLE_NO_BROWSER: "" }),
     ...(legacy ? { BRINDLE_NO_BROWSER_LEGACY_HOOKS: "1" } : {}),
   };
@@ -82,7 +83,8 @@ describe("browser block for sandboxed workers", () => {
     expect(existsSync(marker())).toBe(true);
   });
 
-  describe.each([["registerHooks", false], ["Node 20 fallback", true]])("%s", (_mode, legacy) => it.each([
+  const hasRegisterHooks = typeof Module.registerHooks === "function";
+  describe.each([["registerHooks", false], ["Node 20 fallback", true]])("%s", (mode, legacy) => it.skipIf(!legacy && !hasRegisterHooks).each([
     ["require by package name", ["-e", `require("@playwright/test").chromium.launch({ channel: "chrome" })`]],
     ["import by package name", ["--input-type=module", "-e", `const { chromium } = await import("playwright-core"); await chromium.launch({ executablePath: "/x/chrome" })`]],
     ["require by path into the package", ["-e", `require("./node_modules/playwright-core/index.js").chromium.launch({ channel: "chrome" })`]],
@@ -94,6 +96,12 @@ describe("browser block for sandboxed workers", () => {
     expect(res.stderr).toContain("browsers are disabled");
     expect(existsSync(marker())).toBe(false);
   }));
+
+  it("the fallback also stops an alias kept as an alias by --preserve-symlinks", () => {
+    const res = asWorker(["-e", `require("./lib/pw/index.js").chromium.launch({ channel: "chrome" })`], { legacy: true, preserve: true });
+    expect(res.status).toBe(1);
+    expect(existsSync(marker())).toBe(false);
+  });
 
   it("the preload leaves other node programs alone", () => {
     const res = asWorker(["-e", "console.log('ok')"]);
