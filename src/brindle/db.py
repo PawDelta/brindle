@@ -1428,6 +1428,30 @@ CREATE TABLE IF NOT EXISTS plan_shares (
     review_asked INTEGER NOT NULL DEFAULT 0,  -- 1 once any review state seen here had required reviewers or org rules
     names_pending TEXT              -- set when an unavailable directory left names to resolve
 );
+-- Which Library revision holds each local revision of a shared plan, as the share's
+-- (local_rev, remote_rev) link had it whenever publish, import or restore set it: the two
+-- numberings differ (a plan shared at its local r2 is the Library's r1). The triggers keep it
+-- whatever writes the link; the newest link wins for a local revision.
+CREATE TABLE IF NOT EXISTS plan_share_revs (
+    plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+    local_rev INTEGER NOT NULL,
+    remote_rev INTEGER NOT NULL,
+    PRIMARY KEY (plan_id, local_rev)
+);
+CREATE TRIGGER IF NOT EXISTS plan_share_revs_insert AFTER INSERT ON plan_shares
+WHEN NEW.doc_id IS NOT NULL AND NEW.remote_rev > 0 AND NEW.local_rev > 0
+BEGIN
+    INSERT INTO plan_share_revs (plan_id, local_rev, remote_rev)
+    VALUES (NEW.plan_id, NEW.local_rev, NEW.remote_rev)
+    ON CONFLICT (plan_id, local_rev) DO UPDATE SET remote_rev = excluded.remote_rev;
+END;
+CREATE TRIGGER IF NOT EXISTS plan_share_revs_update AFTER UPDATE OF doc_id, remote_rev, local_rev ON plan_shares
+WHEN NEW.doc_id IS NOT NULL AND NEW.remote_rev > 0 AND NEW.local_rev > 0
+BEGIN
+    INSERT INTO plan_share_revs (plan_id, local_rev, remote_rev)
+    VALUES (NEW.plan_id, NEW.local_rev, NEW.remote_rev)
+    ON CONFLICT (plan_id, local_rev) DO UPDATE SET remote_rev = excluded.remote_rev;
+END;
 -- A change to one person's share still on its way to the Library
 -- (brindle.pro.share_invites): written before the Library hears of it, so
 -- the share panel answers at once and the daemon lands it in the background,

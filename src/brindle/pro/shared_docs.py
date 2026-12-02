@@ -1101,6 +1101,16 @@ def _landed(db: DB, plan_id: str, since: int, newest: int, view: dict) -> int | 
                  if _same(plan_docs.revision(db, plan_id, n), theirs, with_section)), None)
 
 
+def library_rev(db: DB, share: dict, local_rev: int) -> int | None:
+    """The Library revision that holds local revision ``local_rev``, from the links publish, import and
+    restore recorded (db.plan_share_revs; the share's current pair covers a link made before that table)."""
+    if local_rev == share["local_rev"] and share["remote_rev"]:
+        return share["remote_rev"]
+    row = db.conn.execute("SELECT remote_rev FROM plan_share_revs WHERE plan_id=? AND local_rev=?",
+                          (share["plan_id"], local_rev)).fetchone()
+    return row["remote_rev"] if row else None
+
+
 def _set_head(c, plan_id: str, remote_rev: int, local_rev: int) -> None:
     c.execute("UPDATE plan_shares SET remote_rev=?, local_rev=? WHERE plan_id=?", (remote_rev, local_rev, plan_id))
 
@@ -1224,8 +1234,13 @@ def restore_revision(db: DB, p: dict, share: dict, old: dict, *, from_rev: int |
         _require_share_head(c, p["id"], share)
     head = _Head(db, p, doc_id, view, client, store)
     if live:
-        status, result = head.write("/restore", {"from_rev": from_rev})
-        sent = {"from_rev": from_rev}
+        # from_rev names a Library revision; ``from_rev`` here is this plan's own numbering.
+        theirs = library_rev(db, share, from_rev)
+        if theirs is None:
+            raise ServiceError("not_in_library", f"r{from_rev} was never sent to the Library, so it can't be restored "
+                               "into its live draft. Choose a revision the Library holds.", 409)
+        status, result = head.write("/restore", {"from_rev": theirs})
+        sent = {"from_rev": theirs}
     else:
         status, result, sent = _write_revision(head.write, old, client)
     if status == 409 and result.get("error") in ("frozen", "live_draft"):

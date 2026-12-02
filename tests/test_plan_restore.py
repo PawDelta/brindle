@@ -172,6 +172,37 @@ def test_restore_into_an_open_live_draft_goes_through_post_restore_when_offered(
     assert (refused.value.http_status, refused.value.code) == (409, "live_draft")
 
 
+def test_live_restore_names_the_librarys_revision_not_the_local_number(db, parts, backend):
+    pid, library, net = parts
+    plan_docs.edit(db, pid, 1, "summary", 0, "Workers", "Hosts")      # local r2 is shared first: the Library's r1
+    shared_docs.share(db, pid, TEAM, **net)
+    shared = copy.deepcopy(library.content)
+    assert (library.rev, shared_docs.link(db, pid)["local_rev"]) == (1, 2)
+    plan_docs.edit(db, pid, 2, "summary", 0, "Hosts", "Servers")        # local r3: the Library's r2
+    shared_docs.sync(db, pid, **net)
+    library.open_draft()
+    posted = []
+    backend.routes[f"GET {DESIGN}"] = lambda _body, _headers: (
+        200, {**library.view(), "features": ["live_restore"]})
+
+    def restore(form, _headers):
+        posted.append(form)
+        library.rev, library.content = library.rev + 1, copy.deepcopy(shared)
+        return 200, {**library.view(), "features": ["live_restore"]}
+
+    backend.routes[f"POST {DESIGN}/restore"] = restore
+    shared_docs.sync(db, pid, **net)
+    assert (library.rev, plans.get(db, pid)["rev"]) == (2, 3)
+
+    with pytest.raises(ServiceError) as unsent:          # local r1 never reached the Library: nothing is written
+        plan_docs.restore(db, pid, 3, 1, **net)
+    assert (unsent.value.http_status, unsent.value.code) == (409, "not_in_library")
+    assert posted == [] and plans.get(db, pid)["rev"] == 3
+
+    plan_docs.restore(db, pid, 3, 2, **net)
+    assert posted == [{"rev": 2, "from_rev": 1}]
+
+
 def test_change_requests_stay_in_history_from_the_librarys_durable_events(db, parts, backend):
     pid, library, net = parts
     shared_docs.share(db, pid, TEAM, **net)
