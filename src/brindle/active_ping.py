@@ -483,8 +483,9 @@ def _repo_verdict(kind: str, path: str | Path, read, *, closed: bool) -> bool:
     thread itself got before the lock was taken is used (its own, never
     one another thread's read left in the cache since), if no older than
     REPO_SNAPSHOT_AGE, else ``closed`` (a repo it never read, one
-    registered since, included). The cache keeps the newest read: one that
-    started earlier never replaces it."""
+    registered since, included), except a send's last check (_recheck),
+    which reads again within the send's deadline. The cache keeps the newest
+    read: one that started earlier never replaces it."""
     key = (kind, str(path))
     seen = _seen()
     if _guarded() and not getattr(_held, "recheck", False):
@@ -627,8 +628,16 @@ def _read_repo(read, root: str | Path):
     raises is raised here. No new thread starts for a root whose earlier
     read is still stuck (running past its limit): Unreachable at once, so a
     mount that doesn't answer never gathers a thread per request. Each read
-    is its own (never an older one's answer, which may predate a change)."""
+    is its own (never an older one's answer, which may predate a change).
+    Within a send's last check (_recheck) the read is given no more than
+    what is left of the send's own deadline: none left, Unreachable at once."""
     current = _Read(str(root))
+    limit = REPO_READ_LIMIT
+    until = getattr(_held, "read_until", None)
+    if until is not None:
+        limit = min(limit, until - current.started)
+        if limit <= 0:
+            raise Unreachable(current.root)
     with _reads_guard:
         if any(r.root == current.root and current.started - r.started >= REPO_READ_LIMIT for r in _reads):
             raise Unreachable(current.root)
@@ -650,7 +659,7 @@ def _read_repo(read, root: str | Path):
         with _reads_guard:
             _reads.discard(current)
         raise
-    if not current.done.wait(REPO_READ_LIMIT):
+    if not current.done.wait(limit):
         raise Unreachable(current.root)
     if "error" in current.found:
         raise current.found["error"]  # type: ignore[misc]
@@ -659,9 +668,13 @@ def _read_repo(read, root: str | Path):
 
 def _kept_airgaps_path() -> Path:
     # Each repo root's last air-gap verdict read from its config
-    # (_root_airgapped): {root: {"airgap": bool, "read_at": <time.time_ns()
-    # its read started>}}, beside the ping's state.
+    # (_root_airgapped): {root: {"airgap": bool, "read_at": <its read's
+    # ticket>}} (an older entry is a bare bool), and KEPT_NEXT, the next
+    # ticket, beside the ping's state.
     return _state_path().with_name("active-ping-repos.json")
+
+
+KEPT_NEXT = "#next"     # never a root: those are absolute paths
 
 
 def _kept_read_at(entry) -> int:
@@ -669,26 +682,56 @@ def _kept_read_at(entry) -> int:
     return read_at if isinstance(read_at, int) and not isinstance(read_at, bool) else -1
 
 
-def _keep_airgap(root: str, verdict: bool, read_at: int) -> None:
-    """Keep ``root``'s air-gap verdict from a read that started at
-    ``read_at``, for when its folder is gone (an unmounted volume). Reads
-    overlap (one left running past its limit, another process's): the one
-    that started last is kept, and an older one finishing later never
-    replaces it. Under a lock of its own, never the state's, and without
-    waiting for the login shell's read: the caller is a repo read's own
-    thread. Best effort: one not kept leaves the last one."""
+def _kept_airgap(entry) -> bool:
+    # A kept verdict, in either form it was kept in: air-gapped only if it says so.
+    return entry is True or (isinstance(entry, dict) and entry.get("airgap") is True)
+
+
+@contextmanager
+def _kept_airgaps():
+    """The kept verdicts, read and replaced under a lock of their own, never
+    the state's, and without waiting for the login shell's read: the caller
+    is a repo read's own thread. Yields the dict to change in place; it is
+    written back when changed."""
     path = _kept_airgaps_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path.with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        if _kept_read_at(config._read_json(path).get(root)) >= read_at:
-            return
-        fd = os.open(path.with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
-            kept = config._read_json(path)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        kept = config._read_json(path)
+        before = dict(kept)
+        yield kept
+        if kept != before:
+            config._replace_json(path, kept)
+    finally:
+        os.close(fd)
+
+
+def _airgap_ticket() -> int | None:
+    """A ticket for a read about to start: each one taken is larger than
+    every one taken before it, in this process or another, whatever the
+    clock does. None when none can be taken (the read's verdict is then not
+    kept)."""
+    try:
+        with _kept_airgaps() as kept:
+            last = _kept_read_at({"read_at": kept.get(KEPT_NEXT)})
+            kept[KEPT_NEXT] = ticket = max(last, 0) + 1
+        return ticket
+    except (OSError, ValueError):
+        return None
+
+
+def _keep_airgap(root: str, verdict: bool, read_at: int) -> None:
+    """Keep ``root``'s air-gap verdict from the read that took ticket
+    ``read_at`` (_airgap_ticket) as it started, for when its folder is gone
+    (an unmounted volume). Reads overlap (one left running past its limit,
+    another process's): the one that started last is kept, and an older one
+    finishing later never replaces it. Best effort: one not kept leaves the
+    last one."""
+    try:
+        with _kept_airgaps() as kept:
             if _kept_read_at(kept.get(root)) < read_at:
-                config._replace_json(path, {**kept, root: {"airgap": verdict, "read_at": read_at}})
-        finally:
-            os.close(fd)
+                kept[root] = {"airgap": verdict, "read_at": read_at}
     except (OSError, ValueError):
         pass
 
@@ -700,13 +743,13 @@ def _root_airgapped(root: str | Path) -> bool:
     (an unmounted volume) goes by the verdict its config gave the last read
     to start while it was (_keep_airgap), air-gapped if that said so; one
     never read isn't. Raises when it can't be read."""
-    read_at = time.time_ns()
     path = Path(root)
     if not path.is_dir():
-        kept = config._read_json(_kept_airgaps_path()).get(str(root))
-        return isinstance(kept, dict) and kept.get("airgap") is True
+        return _kept_airgap(config._read_json(_kept_airgaps_path()).get(str(root)))
+    read_at = _airgap_ticket()
     verdict = any(_folder_airgapped(folder) for folder in _config_dirs(path))
-    _keep_airgap(str(root), verdict, read_at)
+    if read_at is not None:
+        _keep_airgap(str(root), verdict, read_at)
     return verdict
 
 
@@ -1666,7 +1709,7 @@ def post(route: str, body: dict, *, allowed=None, base: str | None = None, app: 
     a command's), for the repo verdicts ``allowed`` uses, read afresh once
     connected, before those locks are taken (_snapshot_repos), with the
     request's own (``reads``) in the same pass, and those once more under
-    the dispatch lock (_recheck)."""
+    both locks, within the request's deadline (_recheck)."""
     try:
         client, target = _connect(route, base)
     except Exception:  # noqa: BLE001 - offline, no backend, no usable proxy: not sent
@@ -1676,10 +1719,10 @@ def post(route: str, body: dict, *, allowed=None, base: str | None = None, app: 
         if app is not None:
             _snapshot_repos(app, fresh=True, extra=reads)
         with _locked(_dispatch_path(), blocking=True, until=until):
-            if reads is not None:
-                _recheck(reads)
             if allowed is not None:
                 with _locked(_state_path(), blocking=True, until=until):
+                    if reads is not None:
+                        _recheck(reads, until)
                     if not allowed():
                         raise _Held
             _request(client, target, body)
@@ -1692,20 +1735,29 @@ def post(route: str, body: dict, *, allowed=None, base: str | None = None, app: 
         _close(client)
 
 
-def _recheck(reads) -> None:
+def _recheck(reads, until: float | None) -> None:
     """The request's own repo reads (``reads``) once more, holding the
-    dispatch lock alone, just before its check under the state's lock: a
-    repo whose config changed while this waited for the dispatch lock (behind
-    another send) is seen. Each read is bounded (REPO_READ_LIMIT; a repo
-    whose read is stuck answers at once: _read_repo) and fails closed: a
-    read that can't be made at all holds the send (_Held)."""
+    dispatch and the state's locks, just before ``allowed`` decides: a repo
+    whose config changed while this waited for either lock (behind another
+    send) is seen. ``reads`` returns False at the first repo that refuses,
+    and that holds the send (_Held) without reading the rest. All of them
+    together get no more than what is left of the request's deadline
+    (``until``, monotonic; NETWORK_DEADLINE from now without one), each no
+    more than REPO_READ_LIMIT (a repo whose read is stuck answers at once:
+    _read_repo); one not read in time fails closed. A read that can't be
+    made at all holds the send too."""
     _held.recheck = _held.fresh = True
+    _held.read_until = until if until is not None else time.monotonic() + NETWORK_DEADLINE
     try:
-        reads()
+        if reads() is False:
+            raise _Held
+    except _Held:
+        raise
     except Exception:  # noqa: BLE001 - fails closed
         raise _Held from None
     finally:
         _held.recheck = _held.fresh = False
+        _held.read_until = None
 
 
 def _due(state: dict, today: str, surface: str = "cli") -> bool:

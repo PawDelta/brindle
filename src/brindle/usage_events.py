@@ -397,11 +397,12 @@ def flush(*, app: bool = False) -> bool:
         return False
     body, base, roots = claimed
 
-    def reads() -> None:
-        # Once connected, holding no lock: each repo the batch's counts came
-        # from is read again, for the check under the dispatch lock.
-        for root in roots:
-            repo_allows(root)
+    def reads() -> bool:
+        # Each repo the batch's counts came from, read again once connected
+        # (holding no lock) and once more under the dispatch and the state's
+        # locks (active_ping._recheck): False at the first that refuses,
+        # without reading the rest.
+        return all(repo_allows(root) for root in roots)
 
     def allowed() -> bool:
         # Under the dispatch and the state's locks, just before the POST: a

@@ -515,21 +515,29 @@ def test_a_registered_repo_that_doesnt_answer_holds_every_app_send(usage, tmp_pa
     assert config._read_json(active_ping._state_path())["forget_pending"]
 
 
-def test_a_registered_repo_whose_folder_is_gone_keeps_its_last_air_gap(usage, tmp_path):
+@pytest.mark.parametrize("kept", [
+    "read",
+    pytest.param("an older form", marks=pytest.mark.variant(
+        "a verdict kept as a bare true (before reads carried their order) was taken for no air gap")),
+])
+def test_a_registered_repo_whose_folder_is_gone_keeps_its_last_air_gap(usage, tmp_path, kept):
     """A registered repo read as air-gapped whose folder then goes away (an
     unmounted volume) still holds the app's sends: its last verdict is kept,
-    never taken for "no air gap"."""
+    in whichever form it was kept, never taken for "no air gap"."""
     from brindle.db import DB
     from test_active_ping import KNOWN_BY
 
     gapped = _repo(tmp_path, "gapped")
-    _repo_config(gapped, "config.json", {"airgap": True})
     db = DB()
     db.conn.execute("PRAGMA foreign_keys = OFF")
     db.conn.execute(KNOWN_BY["workspaces"], (str(gapped),))
     db.conn.commit()
     db.conn.close()
-    assert usage.app.get(ROUTE).json()["off_reason"] == "repo_airgap"
+    if kept == "read":
+        _repo_config(gapped, "config.json", {"airgap": True})
+        assert usage.app.get(ROUTE).json()["off_reason"] == "repo_airgap"
+    else:
+        config._replace_json(active_ping._kept_airgaps_path(), {str(gapped): True})
     shutil.move(gapped, tmp_path / "unmounted")
     active_ping.forget_repo_verdicts()
     sent = len(usage.requests)
@@ -568,6 +576,20 @@ def test_an_older_read_finishing_late_never_replaces_the_kept_air_gap(usage, tmp
     assert active_ping._root_airgapped(root) is True
 
 
+def test_a_read_after_the_clock_went_back_still_replaces_the_kept_air_gap(tmp_path, monkeypatch):
+    """The wall clock goes back between two reads of a repo (an NTP step): the
+    later read, which saw the air gap set, is still the one kept for when the
+    folder is gone."""
+    root = _repo(tmp_path, "repo")
+    wall = iter([2_000_000_000_000_000_000] + [1_000_000_000_000_000_000] * 2)
+    monkeypatch.setattr(active_ping.time, "time_ns", lambda: next(wall))
+    assert active_ping._root_airgapped(root) is False
+    _repo_config(root, "config.json", {"airgap": True})
+    assert active_ping._root_airgapped(root) is True
+    shutil.move(root, tmp_path / "unmounted")
+    assert active_ping._root_airgapped(root) is True
+
+
 def test_a_repo_read_still_stuck_starts_no_other_for_that_repo(monkeypatch):
     """A repo read past its limit (a mount that doesn't answer) is left
     running; while it is, a later read of that repo is Unreachable at once,
@@ -592,17 +614,45 @@ def test_a_repo_read_still_stuck_starts_no_other_for_that_repo(monkeypatch):
     assert calls == ["/Volumes/gone"]
 
 
+def _on_lock(monkeypatch, dispatch=None, state=None):
+    """Run ``dispatch`` as the send asks for the dispatch lock, and ``state``
+    as it asks for the state's lock while holding that one (never the
+    claim's, taken before)."""
+    real_locked = active_ping._locked
+    holding = []
+
+    @contextmanager
+    def locked(path, **kwargs):
+        if path == active_ping._dispatch_path():
+            if dispatch is not None:
+                dispatch()      # while this send waits for it
+            holding.append(path)
+        elif path == active_ping._state_path() and holding and state is not None:
+            state()             # while this send, holding the dispatch lock, waits for it
+        try:
+            with real_locked(path, **kwargs):
+                yield
+        finally:
+            if path == active_ping._dispatch_path():
+                holding.pop()
+
+    monkeypatch.setattr(active_ping, "_locked", locked)
+    return holding
+
+
 @pytest.mark.parametrize("when", [
     "connect",
     pytest.param("dispatch lock", marks=pytest.mark.variant(
         "a repo that turned usage off while the batch waited for the dispatch lock (after its last read)")),
+    pytest.param("state lock", marks=pytest.mark.variant(
+        "a repo that turned usage off while the batch waited for the state's lock (after the dispatch lock's read)")),
 ])
 def test_a_repo_that_turns_usage_off_while_the_batch_goes_keeps_it_home(usage, tmp_path, monkeypatch, when):
     """Each repo the batch's counts came from is read again once connected,
-    and once more holding the dispatch lock, just before the check under the
-    state's lock: one whose config turned usage off meanwhile (while it
-    connected, or while it waited behind another send) keeps the whole batch
-    home."""
+    and once more holding the dispatch and the state's locks, just before the
+    check: one whose config turned usage off meanwhile (while it connected,
+    or while it waited behind another send for either lock) keeps the whole
+    batch home."""
     repo = _repo(tmp_path, "a")
     usage.command("usage-stats", "on")
     usage_events.count("worker_started", repo)
@@ -613,19 +663,64 @@ def test_a_repo_that_turns_usage_off_while_the_batch_goes_keeps_it_home(usage, t
 
     if when == "connect":
         usage.hooks["connect"] = opt_out
+    elif when == "dispatch lock":
+        _on_lock(monkeypatch, dispatch=opt_out)
     else:
-        real_locked = active_ping._locked
-
-        @contextmanager
-        def locked(path, **kwargs):
-            if path == active_ping._dispatch_path():
-                opt_out()       # while this send waited for it
-            with real_locked(path, **kwargs):
-                yield
-
-        monkeypatch.setattr(active_ping, "_locked", locked)
+        _on_lock(monkeypatch, state=opt_out)
     usage_events.flush()
     assert _batches(usage) == []
+
+
+class _Clock:
+    """The time module, with a monotonic clock a test can move on."""
+
+    def __init__(self, real):
+        self.real, self.ahead = real, 0.0
+
+    def monotonic(self):
+        return self.real.monotonic() + self.ahead
+
+    def __getattr__(self, name):
+        return getattr(self.real, name)
+
+
+@pytest.mark.parametrize("first", [
+    "refuses",
+    pytest.param("spends the deadline", marks=pytest.mark.variant(
+        "the last check gave each repo a full read limit past the request's own deadline")),
+])
+def test_the_batchs_last_check_stops_at_the_first_repo_that_refuses_or_runs_out_of_time(
+        usage, tmp_path, monkeypatch, first):
+    """Under the locks, the batch's repos are read in turn within what is
+    left of the request's deadline: the first that refuses, or one read
+    once that deadline is spent, holds the batch, and the rest are never
+    read (no slow repo after another keeps a disable waiting)."""
+    a, b = _repo(tmp_path, "a"), _repo(tmp_path, "b")
+    usage.command("usage-stats", "on")
+    usage_events.count("worker_started", a)
+    usage_events.count("worker_started", b)
+    _next_day(usage)
+    clock = _Clock(active_ping.time)
+    monkeypatch.setattr(active_ping, "time", clock)
+    real_read = usage_events._repo_allows
+    read_last = []
+
+    def read(root):
+        if holding:
+            read_last.append(Path(root).name)
+            if first == "spends the deadline":
+                clock.ahead += 2 * active_ping.NETWORK_DEADLINE     # this one read took it all
+        return real_read(root)
+
+    monkeypatch.setattr(usage_events, "_repo_allows", read)
+
+    def opt_out():
+        if first == "refuses":
+            _repo_config(a, "config.local.json", {"usage_stats": False})
+
+    holding = _on_lock(monkeypatch, dispatch=opt_out)
+    usage_events.flush()
+    assert (_batches(usage), read_last) == ([], ["a"])
 
 
 def test_a_count_under_a_repo_that_doesnt_answer_is_lost_not_waited_for(usage, tmp_path, monkeypatch):
