@@ -5,11 +5,12 @@ the activity ping and its first-use steps go only after the person turns
 them on (brindle.active_ping). Elsewhere they are on after the notice.
 
 The region is read from this machine only, never the network: the system
-time zone (TZ, /etc/localtime, /etc/timezone, or the Windows registry's)
-and the locale's region (LC_ALL, LANG, macOS's AppleLocale, Windows's
-geographic location and locale name). Any one of them in an EU/EEA/UK
-country requires consent; so does a machine where neither the zone nor a
-locale region can be told (fail closed). Read once per process.
+time zones (TZ and the system's own: /etc/localtime, /etc/timezone, or the
+Windows registry's) and the locale's region (LC_ALL and the other LC_*,
+LANG, LANGUAGE, macOS's AppleLocale, Windows's geographic location and
+locale name). Any one of them in an EU/EEA/UK country requires consent;
+so does a machine where no zone names a place (UTC, unreadable), whatever
+its locale says (fail closed). Read once per process.
 """
 
 from __future__ import annotations
@@ -123,11 +124,13 @@ def _windows_zones() -> frozenset[str]:
 
 def decide(zone_country: str | None, zone_known: bool, regions: list[str]) -> bool:
     """Consent is required when the zone's country or any locale region is
-    one of CONSENT_COUNTRIES, or when neither the zone nor any region is
-    known. Pure: the table's whole rule."""
+    one of CONSENT_COUNTRIES, or when no zone names a place (UTC, Etc/...,
+    unreadable): a locale's region alone never places a machine outside
+    them (an en_US locale is common across the EU). Pure: the table's
+    whole rule, for one zone (consent_required weighs each one read)."""
     if zone_country in CONSENT_COUNTRIES or any(r in CONSENT_COUNTRIES for r in regions):
         return True
-    return not zone_known and not regions
+    return not zone_known
 
 
 def zone_country(zone: str | None, regions: list[str] = ()) -> tuple[str | None, bool]:
@@ -140,6 +143,9 @@ def zone_country(zone: str | None, regions: list[str] = ()) -> tuple[str | None,
     zone = zone.strip().lstrip(":")
     if "zoneinfo/" in zone:       # a path: TZ=:/usr/share/zoneinfo/Europe/Paris
         zone = zone.rsplit("zoneinfo/", 1)[1]
+    for tree in ("posix/", "right/"):     # tzdata's copies of every zone: zoneinfo/posix/Europe/Berlin
+        if zone.startswith(tree):
+            zone = zone[len(tree):]
     if zone in ZONES:
         return ZONES[zone], True
     if zone in WINDOWS_ZONES:
@@ -185,10 +191,10 @@ MAC_PREFERENCES = "Library/Preferences/.GlobalPreferences.plist"    # under the 
 
 
 def _system_zone(platform: str = sys.platform) -> str | None:
-    """The system's zone name: TZ when it names one, else the system's own."""
-    tz = os.environ.get("TZ")
-    if tz and zone_country(tz)[1]:
-        return tz
+    """The system's own zone name (/etc/localtime's link, /etc/timezone, or
+    Windows's), whatever TZ says: TZ is read beside it (consent_required),
+    never instead of it. A copied /etc/localtime with no /etc/timezone is
+    None: unknown."""
     if platform == "win32":
         return _windows_value(r"SYSTEM\CurrentControlSet\Control\TimeZoneInformation", "TimeZoneKeyName", machine=True)
     try:
@@ -205,8 +211,11 @@ def _system_zone(platform: str = sys.platform) -> str | None:
 
 def _locale_names(platform: str = sys.platform) -> list[str]:
     """Every locale name this machine gives (language_REGION forms), each
-    read for its region (locale_region)."""
-    names = [os.environ.get(name) for name in ("LC_ALL", "LANG")]
+    read for its region (locale_region): LC_ALL, every other LC_ category
+    (LC_TIME, LC_MONETARY...), LANG and LANGUAGE's list."""
+    names = [os.environ.get("LC_ALL")]
+    names += [value for name, value in sorted(os.environ.items()) if name.startswith("LC_") and name != "LC_ALL"]
+    names += [os.environ.get("LANG"), *(os.environ.get("LANGUAGE") or "").split(":")]
     if platform == "darwin":
         try:
             with open(Path.home() / MAC_PREFERENCES, "rb") as f:
@@ -242,13 +251,19 @@ def _windows_value(key: str, name: str, *, machine: bool = False) -> str | None:
 @functools.cache
 def consent_required() -> bool:
     """Whether telemetry here waits for an explicit opt-in (see the module).
+    Both TZ and the system's own zone are read: either one in a consent
+    country requires it, and one of them must name a place outside them.
     A read that fails counts as unknown."""
     try:
         regions = [r for r in map(locale_region, _locale_names()) if r] + _bare_regions()
     except Exception:  # noqa: BLE001 - unreadable: unknown
         regions = []
-    try:
-        country, known = zone_country(_system_zone(), regions)
-    except Exception:  # noqa: BLE001 - unreadable: unknown
-        country, known = None, False
-    return decide(country, known, regions)
+    read = []
+    for zone in (lambda: os.environ.get("TZ"), _system_zone):
+        try:
+            read.append(zone_country(zone(), regions))
+        except Exception:  # noqa: BLE001 - unreadable: unknown
+            read.append((None, False))
+    if any(decide(country, True, regions) for country, _ in read):
+        return True     # a consent country's zone or locale
+    return not any(known for _, known in read)

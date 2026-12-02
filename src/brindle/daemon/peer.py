@@ -224,6 +224,79 @@ def coding_agent_marker(pid: int) -> str | None:
     return None
 
 
+# Coding agents' CLIs, by the file their process runs (Claude Code's own
+# builds live under .../claude/versions/<version>): what a caller still runs
+# under when it stripped the markers from its environment (env -i), and
+# what shows through a shell whose environment macOS hides (a system
+# binary's, /bin/zsh's and /bin/bash's included, reads as empty).
+AGENT_EXECUTABLES = frozenset({"claude", "codex", "gemini", "cursor-agent", "opencode", "qwen", "agy",
+                               "antigravity", "aider", "goose", "amp"})
+_CLAUDE_BUILD = re.compile(r"/claude/versions/[^/]+$")
+
+
+def _agent_executable(pid: int) -> str | None:
+    exe = process_probe.executable(pid)
+    if not exe:
+        return None
+    name = os.path.splitext(os.path.basename(exe))[0]
+    return name if name in AGENT_EXECUTABLES or _CLAUDE_BUILD.search(exe) else None
+
+
+def coding_agent_refusal(pid: int, *, fail_closed: bool) -> str | None:
+    """Why process ``pid`` counts as a coding agent's: a marker (CLAUDECODE,
+    CODEX_*, ...) in its environment or an ancestor's, or a coding agent's
+    CLI among them (AGENT_EXECUTABLES), up to this user's processes (one of
+    another user's, such as ``login``, is where a terminal starts). An
+    environment that reads as empty (macOS hides a system binary's) shows
+    no marker, so the walk goes on past it. ``fail_closed`` (a turn-on: the
+    ping, usage counts, the notice): a caller detached from whoever started
+    it (``pid`` 1, launchd or init), gone, or whose processes can't be read
+    is refused, saying why; else (a send) only a caller shown to be an
+    agent's is. A caller that is this process is read from its environment."""
+    from brindle import active_ping
+
+    unknown = "who ran it can't be checked (it exited, was detached from its terminal, or isn't this user's)"
+    if pid == os.getpid():
+        marker = active_ping.agent_marker(os.environ)
+        return None if marker is None else f"it runs under a coding agent ({marker} is set)"
+    if pid <= 1:
+        return unknown if fail_closed else None
+    seen: set[int] = set()
+    first = True
+    try:
+        while pid > 1 and pid not in seen and pid != os.getpid():
+            seen.add(pid)
+            if (name := _agent_executable(pid)) is not None:
+                return f"it runs under a coding agent ({name})"
+            found = process_probe.environment(pid)
+            if found is None:
+                # Another user's: the top of what this user runs. The caller itself: unknown.
+                return unknown if first and fail_closed else None
+            ppid, environ = found
+            if (marker := active_ping.agent_marker(environ)) is not None:
+                return f"it runs under a coding agent ({marker} is set)"
+            pid, first = ppid, False
+    except Exception:  # noqa: BLE001 - can't be read
+        return unknown if fail_closed else None
+    return None
+
+
+def turn_on_refusal(pid: int) -> str | None:
+    """Why process ``pid`` (for a command, its parent) may not turn the
+    activity ping or usage counts on: it belongs to a brindle agent, found
+    through its whole ancestry (agent_caller, which an agent can't strip
+    as it can its own environment's markers), or to a coding agent
+    (coding_agent_refusal), or it can't be checked (fails closed). An
+    opt-out never asks."""
+    if pid <= 1:
+        return coding_agent_refusal(pid, fail_closed=True)
+    try:
+        refused = agent_caller(pid)
+    except Exception:  # noqa: BLE001 - the pane check couldn't be taken
+        return "who ran it can't be checked (brindle's agent panes couldn't be read)"
+    return refused or coding_agent_refusal(pid, fail_closed=True)
+
+
 def _pane_owners(chain: set[int], *, fresh_only: bool = False,
                  parents: set[int] | None = None) -> set[str]:
     """The agents one of whose pane processes is in ``chain``.

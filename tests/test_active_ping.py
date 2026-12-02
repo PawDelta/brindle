@@ -2223,7 +2223,17 @@ def test_a_step_recorded_before_the_notice_goes_a_while_after_it_is_seen(ping, m
     pytest.param(("CLAUDECODE", "1"), id="coding agent", marks=pytest.mark.variant(
         "a coding agent without BRINDLE_AGENT_ID could turn the ping and usage counts on")),
     pytest.param("parent", id="coding agent's child", marks=pytest.mark.variant(
-        "a command whose marker is only on the agent that ran it (its parent) turned them on"))])
+        "a command whose marker is only on the agent that ran it (its parent) turned them on")),
+    # Second reviewer (A), p8_agent.sh: markers stripped with env -i.
+    pytest.param("stripped", id="stripped, under the agent's CLI", marks=pytest.mark.variant(
+        "env -i under Claude Code, through a shell whose environment macOS hides, turned them on")),
+    pytest.param("brindle ancestry", id="stripped, a brindle agent's", marks=pytest.mark.variant(
+        "a brindle agent's command with its markers stripped: the CLI never checked the ancestry")),
+    # Final review, finding 4 (probes/p6_agent_on.py): who ran it can't be checked.
+    pytest.param("detached", id="detached", marks=pytest.mark.variant(
+        "a command detached from the agent that ran it (parent launchd) turned them on")),
+    pytest.param("gone", id="parent unreadable", marks=pytest.mark.variant(
+        "a command whose parent can't be read was taken for a person's"))])
 def test_an_agents_call_persists_an_opt_out_but_never_turns_anything_on(ping, monkeypatch, agent):
     """A command an agent runs (a brindle agent's BRINDLE_AGENT_ID, any
     coding agent's terminal: agent_terminal, or a process under one: its
@@ -2236,12 +2246,21 @@ def test_an_agents_call_persists_an_opt_out_but_never_turns_anything_on(ping, mo
     route = "/v1/active-ping"
     ping.app.post(route, json=seen())
     ping.command("usage-stats", "on")
-    if agent == "parent":
-        parent = os.getppid()
+    if isinstance(agent, str):
+        parent, grandparent = os.getppid(), 4241
         monkeypatch.setattr(cli, "_coding_agent_ancestor", CODING_AGENT_ANCESTOR)
+        kernel = {parent: (1, b"HOME=/u\0CLAUDECODE=1\0")} if agent == "parent" else {
+            parent: (grandparent, b""), grandparent: (1, b"HOME=/u\0")}     # a shell macOS hides: empty
+        if agent == "gone":
+            kernel = {}
         monkeypatch.setattr(process_probe, "_read", lambda pid, *, environment, command: (
-            (1, b"claude\0" if command else b"", b"HOME=/u\0CLAUDECODE=1\0" if environment else b"")
-            if pid == parent else None))
+            (kernel[pid][0], b"", kernel[pid][1] if environment else b"") if pid in kernel else None))
+        build = "/Users/u/.local/share/claude/versions/2.1.334" if agent == "stripped" else "/bin/zsh"
+        monkeypatch.setattr(process_probe, "executable", lambda pid: build if pid == grandparent else "/bin/zsh")
+        if agent == "brindle ancestry":
+            monkeypatch.setattr(peer, "agent_caller", lambda pid: "the caller runs under brindle agent a-1")
+        elif agent == "detached":
+            monkeypatch.setattr(cli.os, "getppid", lambda: 1)
     else:
         monkeypatch.setenv(*agent)
     ping.command("usage-stats", "off")
@@ -2255,11 +2274,27 @@ def test_an_agents_call_persists_an_opt_out_but_never_turns_anything_on(ping, mo
     for args in (("privacy", "on"), ("usage-stats", "on")):
         assert CliRunner().invoke(cli.app, args).exit_code != 0, args
     for turn_on in ({"enabled": True, "clear_environment_opt_out": True}, {"usage_stats": True}):
-        if agent != "parent":   # its own environment shows no agent: the command checked the ancestry
+        if not isinstance(agent, str):   # its own environment shows no agent: the command checked the ancestry
             with pytest.raises(PermissionError):
                 active_ping.update(**turn_on)
     assert (config.user_settings(), _state()) == before
     assert ping.app.get(route).json()["environment_opt_out"] is True
+
+
+def test_a_persons_terminal_turns_the_ping_on_through_a_shell_macos_hides(ping, monkeypatch):
+    """The check above must not lock the person out: their shell (/bin/zsh,
+    whose environment macOS hides: it reads as empty) under ``login``
+    (root's, unreadable: where this user's processes start)."""
+    from brindle.daemon import process_probe
+
+    shell, login = os.getppid(), 4240
+    monkeypatch.setattr(cli, "_coding_agent_ancestor", CODING_AGENT_ANCESTOR)
+    monkeypatch.setattr(process_probe, "_read", lambda pid, *, environment, command: (
+        (login, b"", b"") if pid == shell else None))
+    monkeypatch.setattr(process_probe, "executable", lambda pid: "/bin/zsh" if pid == shell else "/usr/bin/login")
+    config.set_user("active_ping", False)
+    assert CliRunner().invoke(cli.app, ("privacy", "on")).exit_code == 0
+    assert config.user_settings()["active_ping"] is True
 
 
 def test_a_funnel_step_goes_only_with_the_apps_delayed_send(ping):
@@ -2388,6 +2423,9 @@ def _daemon_on_tcp():
         "a value holding the marker's text (split at whitespace) refused a person")),
     pytest.param("ancestor", b"HOME=/u\0CLAUDECODE= 1\0", True, marks=pytest.mark.variant(
         "a marker whose value starts with a space (split at whitespace) was missed")),
+    # Second reviewer (A): an agent that strips its markers (env -i) still runs under its CLI.
+    pytest.param("stripped", b"HOME=/u\0", True, marks=pytest.mark.variant(
+        "a caller under Claude Code's CLI, its markers stripped, turned the ping on")),
 ])
 def test_a_caller_under_a_coding_agent_never_records_the_notice(ping, monkeypatch, where, parent_env, refused):
     """A caller whose environment, or an ancestor's, shows a coding agent's
@@ -2409,6 +2447,8 @@ def test_a_caller_under_a_coding_agent_never_records_the_notice(ping, monkeypatc
             return ppid, args if command else b"", env if environment else b""
 
         monkeypatch.setattr(process_probe, "_read", read)
+        build = "/Users/u/.local/share/claude/versions/2.1.334" if where == "stripped" else "/usr/bin/env"
+        monkeypatch.setattr(process_probe, "executable", lambda pid: {4242: "/usr/local/bin/node"}.get(pid, build))
 
         async def as_4242(scope, receive, send):
             if scope["type"] in ("http", "websocket"):

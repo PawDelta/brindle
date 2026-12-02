@@ -1,4 +1,5 @@
 import contextlib
+import os
 import plistlib
 import sys
 from pathlib import Path
@@ -38,6 +39,7 @@ def _required(monkeypatch, zone, locales):
     """consent_required() as this machine would answer with ``zone`` and
     ``locales``, Windows having its Pacific zone installed."""
     monkeypatch.setattr(region, "_windows_zones", lambda: frozenset({"Pacific Standard Time"}))
+    monkeypatch.delenv("TZ", raising=False)
     monkeypatch.setattr(region, "_system_zone", lambda: zone)
     monkeypatch.setattr(region, "_locale_names", lambda: locales)
     region.consent_required.cache_clear()
@@ -54,7 +56,10 @@ def _row(zone, locales, required, bug):
 @pytest.mark.parametrize("zone, locales, required", [
     _row("America/New_York", ["de_DE.UTF-8@euro"], True, "an EU locale region with a modifier outside an EU zone"),
     _row("Asia/Tokyo", ["el_EL"], True, "Greek's old EL code not read as Greece"),
-    _row("UTC", ["en_US"], False, "a placeless zone hid a known locale region"),
+    # Final privacy review, finding 3 (probes/p4_region.py): a placeless or
+    # unreadable zone with an en_US locale counted as outside the EU.
+    _row("Etc/UTC", ["en_US.UTF-8"], True, "a placeless zone with a US locale taken for outside the EU"),
+    _row(None, ["en_US.UTF-8"], True, "an unreadable zone with a US locale taken for outside the EU"),
     _row(None, [], True, "nothing readable didn't fail closed"),
     _row(":/usr/share/zoneinfo/Europe/Dublin", [], True, "TZ given as a zoneinfo path"),
     # Present but saying nothing of a region: each must fail closed.
@@ -140,11 +145,48 @@ def test_region_a_tz_naming_no_real_zone_never_hides_the_system_zone(monkeypatch
         region.consent_required.cache_clear()
 
 
+@pytest.mark.parametrize("env, system, required", [
+    # Second reviewer (B), p3_region.py: TZ replaced the system's EU zone.
+    pytest.param({"TZ": "America/New_York"}, "Europe/Berlin", True, marks=pytest.mark.variant(
+        "a TZ naming a place outside the EU hid the system's EU zone")),
+    # Final review, finding 3: tzdata's posix/ and right/ trees.
+    pytest.param({"LANG": "en_US.UTF-8"}, "posix/Europe/Berlin", True, marks=pytest.mark.variant(
+        "an /etc/localtime link under zoneinfo/posix/ not read as its zone")),
+    pytest.param({"LANG": "en_US.UTF-8"}, "right/Europe/Paris", True, marks=pytest.mark.variant(
+        "an /etc/localtime link under zoneinfo/right/ not read as its zone")),
+    # Second reviewer (B): only LC_ALL and LANG were read.
+    pytest.param({"LANG": "en_US.UTF-8", "LC_TIME": "de_DE.UTF-8"}, "America/New_York", True,
+                 marks=pytest.mark.variant("an EU LC_TIME (or another LC_ category) not read")),
+])
+def test_region_reads_every_zone_and_locale_category(monkeypatch, tmp_path, env, system, required):
+    """The system's zone as /etc/localtime's link names it, TZ and the
+    locale categories as the environment gives them."""
+    monkeypatch.setenv("HOME", str(tmp_path))       # no AppleLocale
+    for name in [n for n in os.environ if n.startswith("LC_") or n in ("LANG", "LANGUAGE", "TZ")]:
+        monkeypatch.delenv(name)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    target = tmp_path / "zoneinfo" / system
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"")
+    link = tmp_path / "localtime"
+    link.symlink_to(target)
+    monkeypatch.setattr(region, "LOCALTIME", link)
+    monkeypatch.setattr(region, "TIMEZONE_FILE", tmp_path / "no-timezone")
+    monkeypatch.setattr(region, "_bare_regions", lambda: [])
+    region.consent_required.cache_clear()
+    try:
+        assert region.consent_required() is required
+    finally:
+        region.consent_required.cache_clear()
+
+
 @pytest.mark.variant("macOS's AppleLocale not read from the binary preferences (also run on any host's own read)")
 def test_region_reads_the_macos_locale(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("LANG", "en_US.UTF-8")
-    monkeypatch.delenv("LC_ALL", raising=False)
+    for name in [n for n in os.environ if n.startswith("LC_") or n == "LANGUAGE"]:
+        monkeypatch.delenv(name)
     prefs = tmp_path / region.MAC_PREFERENCES
     prefs.parent.mkdir(parents=True)
     prefs.write_bytes(plistlib.dumps({"AppleLocale": "en_US@rg=fizzzz"}, fmt=plistlib.FMT_BINARY))
