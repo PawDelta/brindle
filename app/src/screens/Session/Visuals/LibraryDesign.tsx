@@ -50,11 +50,11 @@ export function LibraryDesign({ client, docId, title, repo, draft, initialShare,
   if (whose.kind === "author") {
     const reader = <PlanReader client={client} visual={whose.visual} repo={draft?.repo ?? repo} onBack={onBack} backLabel={backLabel} hideSidebar={hideSidebar} work={work} initialShare={initialShare} onChanged={(visual) => setLoaded({ id: docId, whose: { kind: "author", visual } })} />;
     // A plan shared from here that the Library of the org signed in now doesn't list: the author still
-    // has it, and the prompt (shown only off their team) switches back to the org its share lives in.
+    // has it, and the prompt (shown only while they're in another org) switches back to the org it was shared under.
     if (!draft?.shared) return reader;
     return (
       <div className="flex min-h-0 flex-1 flex-col">
-        <OrgSwitchPrompt key={docId} client={client} surface="plan" className="mx-s3" refresh={refresh} onOpenAccount={onOpenAccount} />
+        <OrgSwitchPrompt key={docId} client={client} surface="share" org={draft.org} className="mx-s3" refresh={refresh} onOpenAccount={onOpenAccount} />
         {reader}
       </div>
     );

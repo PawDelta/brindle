@@ -1237,13 +1237,14 @@ def _local_plan_drafts(db: DB, session: str | None, listed: set) -> list[dict]:
     session they belong to. A plan shared from here is the Library's doc
     ``listed`` there; one the Library didn't list (the org signed in now has
     no Library, or isn't the one it was shared from) stays listed from here,
-    ``draft.shared``, rather than vanishing from its author's Library."""
+    ``draft.shared``, with the org it was shared under (``draft.org``) to
+    switch back to, rather than vanishing from its author's Library."""
     from brindle import identity_lock, visuals
 
     if not visuals.enabled():
         return []
     rows = db.conn.execute(
-        "SELECT p.id, p.root_id, p.created_at, p.updated_at, v.title, v.repo_root, s.doc_id AS shared"
+        "SELECT p.id, p.root_id, p.created_at, p.updated_at, v.title, v.repo_root, s.doc_id AS shared, s.org_id"
         " FROM plans p JOIN visuals v ON v.id=p.id"
         " LEFT JOIN plan_shares s ON s.plan_id=p.id AND s.doc_id IS NOT NULL"
         " WHERE p.state IN ('writing', 'open', 'redirected')"
@@ -1251,7 +1252,8 @@ def _local_plan_drafts(db: DB, session: str | None, listed: set) -> list[dict]:
     ).fetchall()
     return [{"doc_id": r["id"], "kind": "design", "title": r["title"],
              "created_at": r["created_at"], "updated_at": r["updated_at"],
-             "draft": {"repo": r["repo_root"], "session": r["root_id"], **({"shared": True} if r["shared"] else {})}}
+             "draft": {"repo": r["repo_root"], "session": r["root_id"],
+                       **({"shared": True} if r["shared"] else {}), **({"org": r["org_id"]} if r["shared"] and r["org_id"] else {})}}
             for r in rows if (not r["shared"] or r["shared"] not in listed) and not identity_lock.locked_by(r["root_id"])]
 
 
