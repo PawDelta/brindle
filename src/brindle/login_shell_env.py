@@ -235,8 +235,27 @@ def read_opt_outs(run: Callable | None = None, environ: Mapping[str, str] | None
     shell = _login_shell(environ)
     if shell is None:
         return None
+    # Bash as a login shell reads ~/.bashrc only if a login file sources it:
+    # an interactive non-login bash reads it, so bash is asked both ways.
+    modes = [["-i", "-l"], ["-i"]] if os.path.basename(shell).startswith("bash") else [["-i", "-l"]]
+    found: dict[str, str] = {}
+    for flags in modes:
+        read_now = _read_opt_outs_once(run, [shell, *flags], environ)
+        if read_now is None:
+            return None
+        for name, value in read_now.items():
+            # A yes from either read wins: never taken back by the other's no.
+            if name not in found or value.lower() in _YES:
+                found[name] = value
+    return found
+
+
+_YES = frozenset({"1", "true", "yes", "on"})
+
+
+def _read_opt_outs_once(run: Callable | None, argv: list[str], environ: Mapping[str, str]) -> dict[str, str] | None:
     try:
-        proc = (run or _run)([shell, "-i", "-l", "-c", f"/bin/sh -c '{_PRINT_OPT_OUTS}'"], text=False,
+        proc = (run or _run)([*argv, "-c", f"/bin/sh -c '{_PRINT_OPT_OUTS}'"], text=False,
                              timeout=OPT_OUT_LIMIT, env={k: environ[k] for k in _SHELL_ENV if k in environ})
     except Exception:  # noqa: BLE001 - a hang, a missing shell, no room: nothing is read
         return None
@@ -292,11 +311,13 @@ def read_value(name: str) -> str | None:
 
 def opt_outs_known() -> bool:
     """Whether this process (the daemon) read the ping's opt-outs from the
-    interactive login shell, waiting for that read: False when it failed,
-    ran over or never ran, so the app's send stays home."""
+    interactive login shell, waiting for that read, with reading the login
+    shell turned on: False when the read failed, ran over or never ran, or
+    the person turned the reads off, so the app's send stays home. (With
+    them off the opt-out read still runs, so an opt-out it finds is kept.)"""
     if _loading is not None:
         _loading.join()
-    return _opt_outs_read
+    return _opt_outs_read and enabled()
 
 
 def for_launch(provider: str, present: Mapping[str, str] | frozenset[str] = frozenset(),

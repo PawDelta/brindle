@@ -94,14 +94,16 @@ def test_only_allowed_valid_settings_are_read_from_the_login_shell(tmp_path, cap
     assert not caplog.records
 
 
-def test_turned_off_nothing_is_read_or_added():
+def test_turned_off_nothing_is_read_or_added(monkeypatch):
+    monkeypatch.setenv("SHELL", "/bin/zsh")
     run = shell({"HTTPS_PROXY": PROXY, "DO_NOT_TRACK": "1"})
     config.set_user(login_shell_env.SETTING, "off")
     login_shell_env.load(run)
     # Only the ping's opt-outs are read, and only for the ping: nothing is added to a launch.
+    # The opt-out it found is kept, but with the reads off the ping can't count on them.
     [(argv, _)] = run.calls
     assert argv[1:3] == ["-i", "-l"]
-    assert login_shell_env.read_value("DO_NOT_TRACK") == "1" and login_shell_env.opt_outs_known()
+    assert login_shell_env.read_value("DO_NOT_TRACK") == "1" and not login_shell_env.opt_outs_known()
     assert login_shell_env.for_launch("claude", environ={}) == {}
     run.calls.clear()
     # Turned off while a daemon that had read them runs: its next launch adds nothing.
@@ -130,6 +132,16 @@ def test_the_pings_opt_outs_come_from_an_interactive_shell_and_a_failed_read_is_
     login_shell_env.load(shell({}, "hang"))
     assert not login_shell_env.opt_outs_known()
 
+    # Bash is asked again as an interactive non-login shell (it reads ~/.bashrc
+    # then): a yes from either read wins, and either one failing is no answer.
+    bash = {"SHELL": "/bin/bash", "HOME": "/Users/p"}
+    login, plain = shell({"DO_NOT_TRACK": "1"}), shell({"DO_NOT_TRACK": "0", "BRINDLE_NO_ACTIVE_PING": "1"})
+    assert login_shell_env.read_opt_outs(lambda argv, **kw: (login if "-l" in argv else plain)(argv, **kw), bash) == {
+        "DO_NOT_TRACK": "1", "BRINDLE_NO_ACTIVE_PING": "1"}
+    assert [argv[1:-2] for argv, _ in login.calls + plain.calls] == [["-i", "-l"], ["-i"]]
+    hung = shell({}, "hang")
+    assert login_shell_env.read_opt_outs(lambda argv, **kw: (login if "-l" in argv else hung)(argv, **kw), bash) is None
+
 
 @pytest.mark.skipif(shutil.which("zsh") is None, reason="needs zsh")
 @pytest.mark.variant("a real zsh: only it shows ~/.zshrc is read, which the fake shell can't")
@@ -139,6 +151,17 @@ def test_an_opt_out_only_zshrc_exports_is_read(tmp_path):
     (tmp_path / ".zshrc").write_text("export DO_NOT_TRACK=1\n")
     environ = {"SHELL": shutil.which("zsh"), "HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
     assert "DO_NOT_TRACK" not in login_shell_env.read(spawn.read, environ)
+    assert login_shell_env.read_opt_outs(spawn.read, environ) == {"DO_NOT_TRACK": "1"}
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.variant("a real bash: a login bash skips a ~/.bashrc its login file doesn't source")
+def test_an_opt_out_only_bashrc_exports_is_read(tmp_path):
+    """A real bash in a home of its own: DO_NOT_TRACK exported in ~/.bashrc,
+    which its ~/.bash_profile doesn't source, reaches the ping."""
+    (tmp_path / ".bash_profile").write_text("true\n")
+    (tmp_path / ".bashrc").write_text("export DO_NOT_TRACK=1\n")
+    environ = {"SHELL": shutil.which("bash"), "HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
     assert login_shell_env.read_opt_outs(spawn.read, environ) == {"DO_NOT_TRACK": "1"}
 
 

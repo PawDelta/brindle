@@ -28,8 +28,11 @@ OPT_OUTS = ("BRINDLE_NO_ACTIVE_PING", "DO_NOT_TRACK", airgap.ENV)
 _YES = frozenset({"1", "true", "yes", "on"})
 ENV_OPT_OUT = "environment_opt_out"     # active-ping.json: an opt-out kept from an environment
 # active-ping.json: the staff answer a command or the app's session kept for
-# the send, {"base": <backend>, "value": <bool>}, so the send itself never
-# reads the credentials (learn_staff, note_staff).
+# the send, {"base": <backend>, "signin": <mark>, "value": <bool>}, so the
+# send itself never reads the credentials (learn_staff, note_staff). The mark
+# is the sign-in marker's content (auth.signin_marker), which every login,
+# logout and org switch replaces: an answer kept for an earlier sign-in counts
+# for nothing.
 STAFF = "staff"
 # active-ping.json: when a send last found no staff answer for its backend.
 # The day is left unclaimed, and no send is tried again for UNKNOWN_WAIT.
@@ -248,14 +251,28 @@ def update(*, notice_seen: bool = False, enabled: bool | None = None,
             config._replace_json(path, changed)
 
 
-def note_staff(base: str, value: bool | None) -> None:
+def _signin_mark() -> str | None:
+    """The sign-in marker's content ("" before any sign-in), read without the
+    credentials; None when it can't be read."""
+    from brindle.pro import auth
+
+    try:
+        return auth.signin_marker().read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return ""
+    except Exception:  # noqa: BLE001 - unreadable: no sign-in to tie an answer to
+        return None
+
+
+def note_staff(base: str, value: bool | None, mark: str | None) -> None:
     """Keep whether the account signed in on ``base`` is staff (None: not
-    known) where the send reads it. Called by a command or the app's session
+    known) where the send reads it, for the sign-in the marker said ``mark``
+    before the answer was read. Called by a command or the app's session
     that learned it, never by the send. A state held by another trigger is
     left as it is: the next trigger learns it again."""
     try:
         path = _state_path()
-        kept = None if value is None else {"base": base, "value": value is True}
+        kept = None if value is None or mark is None else {"base": base, "signin": mark, "value": value is True}
         if config._read_json(path).get(STAFF) == kept:
             return
         with _locked(path):
@@ -272,27 +289,35 @@ def note_staff(base: str, value: bool | None) -> None:
 def learn_staff() -> None:
     """A trigger's own process (a command, the app's session) keeps the staff
     answer for the current sign-in, from what ``/me`` answered before
-    (debuglog.cached_staff: the credentials, no network), for the send."""
+    (debuglog.cached_staff: the credentials, no network), for the send. The
+    marker is read first: a sign-in change after it leaves the answer kept
+    under the old mark, which the send then won't use."""
     from brindle import debuglog
     from brindle.pro import auth
 
     try:
-        note_staff(auth.base_url(), debuglog.cached_staff())
+        mark = _signin_mark()
+        note_staff(auth.base_url(), debuglog.cached_staff(), mark)
     except Exception:  # noqa: BLE001 - nothing learned: the send finds no answer
         pass
 
 
 def _kept_staff(state: dict) -> bool | None:
-    """The staff answer kept for the backend the ping goes to, or None."""
+    """The staff answer kept for the backend the ping goes to and the sign-in
+    the marker names now, or None: a login, logout or org switch since it was
+    kept (one made while a send waited included) leaves it unknown."""
     from brindle.pro import auth
 
     kept = state.get(STAFF)
     if not isinstance(kept, dict) or not isinstance(kept.get("value"), bool):
         return None
     try:
-        return kept["value"] if kept.get("base") == auth.base_url() else None
+        if kept.get("base") != auth.base_url():
+            return None
     except Exception:  # noqa: BLE001 - no backend to compare with
         return None
+    mark = _signin_mark()
+    return kept["value"] if mark is not None and kept.get("signin") == mark else None
 
 
 def cli_trigger(show_notice, launch) -> None:
@@ -315,7 +340,10 @@ def cli_trigger(show_notice, launch) -> None:
                     config._replace_json(path, state)
         if _due(state, date.today().isoformat()):
             learn_staff()
-            launch()
+            # A helper an earlier command started is still waiting: it reads
+            # everything afresh when it sends, so it is left to it.
+            if not _helper_pending():
+                launch()
     except Exception:
         pass
 
@@ -419,6 +447,32 @@ def send_later(*, app: bool = False) -> None:
     send_if_due(app=app)
 
 
+def _pending_path() -> Path:
+    # Its lock (active-ping-pending.lock) is held by the one helper waiting to send.
+    return _state_path().with_name("active-ping-pending.json")
+
+
+def send_pending() -> None:
+    """A command's detached helper: own this install's one pending send while
+    it waits and sends. One that finds another helper owning it leaves at
+    once. The lock goes with the process, so a helper that dies leaves the
+    send to the next command's."""
+    try:
+        with _locked(_pending_path()):
+            send_later()
+    except OSError:     # another helper owns it
+        pass
+
+
+def _helper_pending() -> bool:
+    """Whether a command's helper owns the pending send (send_pending)."""
+    try:
+        with _locked(_pending_path()):
+            return False
+    except OSError:
+        return True
+
+
 # The one send this process has waiting or in flight (send_in_background).
 _scheduled: threading.Thread | None = None
 _scheduling = threading.Lock()
@@ -442,4 +496,4 @@ def send_in_background(*, app: bool = False) -> None:
 
 
 if __name__ == "__main__":
-    send_later()
+    send_pending()

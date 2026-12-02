@@ -503,8 +503,14 @@ def account(ping, monkeypatch):
     def sign_in(name, expires_in=3600.0, **more):
         store.save({"signin": name, "refresh_token": f"r-{name}", "access_token": name,
                     "access_expires_at": now.t + expires_in, **more})
+        auth._note_signin()     # as a login does
 
-    return SimpleNamespace(store=store, asked=asked, me=me, now=now, sign_in=sign_in, transport=transport)
+    def sign_out():
+        store.delete()
+        auth._note_signin()     # as a logout does
+
+    return SimpleNamespace(store=store, asked=asked, me=me, now=now, sign_in=sign_in, sign_out=sign_out,
+                           transport=transport)
 
 
 def _sent(ping):
@@ -549,18 +555,28 @@ def test_the_ping_never_asks_the_account_and_uses_the_answer_kept_from_ordinary_
 @pytest.mark.parametrize("change", [
     "signed out", "another sign-in",
     pytest.param("token refreshed", marks=pytest.mark.variant("a refresh keeps the sign-in, and its answer"))])
-def test_a_kept_staff_answer_counts_only_for_its_own_sign_in(ping, account, change):
+@pytest.mark.parametrize("when", [
+    "before the trigger",
+    pytest.param("while its send waits", marks=pytest.mark.variant(
+        "a send queued before a sign-in change used the earlier sign-in's answer"))])
+def test_a_kept_staff_answer_counts_only_for_its_own_sign_in(ping, account, change, when):
     account.sign_in("s1")
     ping.app.get("/v1/debug")
+    if when == "while its send waits":
+        ping.command()      # its helper waits; the answer is kept for s1
     if change == "signed out":
-        account.store.delete()
+        account.sign_out()
     elif change == "another sign-in":
         account.sign_in("s2")
     else:
         account.store.save({**account.store.load(), "refresh_token": "r-next", "access_token": "next"})
-    ping.command()
+    if when == "before the trigger":
+        ping.command()
     ping.drain()
-    assert _sent(ping) == {"signed out": [{}], "another sign-in": [], "token refreshed": [{"staff": True}]}[change]
+    expected = {"signed out": [{}], "another sign-in": [], "token refreshed": [{"staff": True}]}[change]
+    if when == "while its send waits" and change == "signed out":
+        expected = []       # not known for the sign-in now: the day waits for a later trigger
+    assert _sent(ping) == expected
 
 
 def test_account_reads_keep_the_staff_answer_only_for_the_stored_sign_in(ping, account):
@@ -767,12 +783,20 @@ def test_the_apps_sends_honour_every_known_repo(ping, tmp_path, opt_out, table, 
     assert len(ping.requests) == unlocked
 
 
-def test_the_apps_send_stays_home_until_the_login_shells_opt_outs_are_read(ping, monkeypatch):
-    """The daemon couldn't read the login shell (it failed or ran over): it
-    can't tell "no opt-out" from "couldn't look", so the app sends nothing.
-    A command, which has the person's own environment, still does."""
+@pytest.mark.parametrize("read", [
+    "failed",
+    pytest.param("turned off", marks=pytest.mark.variant(
+        "a successful empty read with the reads turned off was taken for no opt-out"))])
+def test_the_apps_send_stays_home_until_the_login_shells_opt_outs_are_read(ping, monkeypatch, read):
+    """The daemon couldn't read the login shell (it failed or ran over), or
+    the person turned its reads off: it can't tell "no opt-out" from
+    "couldn't look", so the app sends nothing. A command, which has the
+    person's own environment, still does."""
     route = "/v1/active-ping"
-    monkeypatch.setattr(login_shell_env, "_opt_outs_read", False)
+    if read == "failed":
+        monkeypatch.setattr(login_shell_env, "_opt_outs_read", False)
+    else:       # the opt-out read still ran, and found none
+        config.set_user(login_shell_env.SETTING, "off")
     ping.app.post(route, json=seen())
     ping.app.post(route + "/send")
     ping.drain()
@@ -780,6 +804,54 @@ def test_the_apps_send_stays_home_until_the_login_shells_opt_outs_are_read(ping,
     ping.command()
     ping.drain()
     assert len(ping.requests) == 1
+
+
+def test_an_answer_kept_for_another_backend_says_nothing_of_the_pings(ping, account):
+    """A sign-in on another backend than the ping's: /me's answer there was
+    kept, but it isn't the ping's backend's to give."""
+    other = "https://other.example/api/brindle/v1"
+    account.sign_in("s1", base_url=other)
+    debuglog.remember_staff(other, account.store.load(), True)
+    assert debuglog.cached_staff() is None
+
+
+def test_a_command_leaves_the_pending_send_to_the_helper_already_waiting(ping, monkeypatch):
+    """Commands run while a helper waits to send start no other helper (one
+    started anyway leaves at once); once that helper is gone, the next due
+    day's command starts one again."""
+    import threading
+
+    ping.app.post("/v1/active-ping", json=seen())
+    waits, helpers = [], []
+    waiting, release = threading.Event(), threading.Event()
+
+    def wait(seconds):
+        waits.append(seconds)
+        if len(waits) == 1:     # the first helper is held in its delay
+            waiting.set()
+            release.wait()
+
+    def launch():
+        helper = threading.Thread(target=active_ping.send_pending)
+        helpers.append(helper)
+        helper.start()
+
+    monkeypatch.setattr(active_ping, "_wait", wait)
+    monkeypatch.setattr(cli, "_launch_active_ping", launch)
+    ping.command()
+    assert waiting.wait(10)
+    ping.command()
+    ping.command()
+    assert len(helpers) == 1
+    active_ping.send_pending()      # two commands raced past the check: the second helper leaves
+    assert len(waits) == 1
+    release.set()
+    helpers[0].join()
+    assert len(ping.requests) == 1
+    ping.clock.day += timedelta(days=1)
+    ping.command()
+    helpers[-1].join()
+    assert (len(helpers), len(ping.requests)) == (2, 2)
 
 
 @pytest.mark.variant("the app's tests kept an old policy version after a bump")

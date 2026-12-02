@@ -304,10 +304,11 @@ def remember_staff(base: str, creds: dict, value: bool) -> None:
     key = _signin_key(base, creds)
     if key is not None:
         _set_record(_staff_answer_path(), "answers", key, value is True)
-        # And where the daily ping reads it, so its send never reads the credentials.
+        # And where the daily ping reads it, so its send never reads the
+        # credentials: for the sign-in stored now, under its marker.
         from brindle import active_ping
 
-        active_ping.note_staff(base, value is True)
+        active_ping.learn_staff()
 
 
 def cached_staff() -> bool | None:
