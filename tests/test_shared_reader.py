@@ -6,11 +6,13 @@ import copy
 import pytest
 from starlette.testclient import TestClient
 
+from brindle import inbox_team
 from brindle.config import brindle_home
 from brindle.daemon.app import build_app
 from brindle.redact import REDACTED
 from brindle.pro import analysis_docs as ad
-from brindle.pro import auth, credentials, doc_questions
+from brindle.pro import auth, credentials, doc_questions, review_queue
+from brindle.service import inbox
 from pro_fixtures import backend, claims, fixed_identity, pro_env, sign, signing_key  # noqa: F401
 from test_plans import AUTH, TOKEN
 from test_pro_remote_learning import login_as
@@ -112,6 +114,38 @@ def test_teammate_reads_writes_as_themselves_and_nothing_is_kept(db, lib, app):
     assert not db.conn.execute("SELECT 1 FROM plan_shares").fetchone()
     assert _home_files() == before
     assert not [k for k, _, _ in lib.calls.calls if k.startswith((f"POST {DESIGN}/edits", f"POST {DESIGN}/revisions"))]
+
+
+def test_change_request_reaches_the_authors_inbox_without_a_local_plan(db, lib, app, monkeypatch):
+    # The Library sends a change request to the author only for a flagged top-level comment.
+    notices = []
+
+    def record_comment(form, headers):
+        status, view = lib.comment(form, headers)
+        if status == 200 and form.get("request_changes") is True:
+            thread = view["threads"][-1]
+            lib.threads[-1]["request"] = thread["request"] = True
+            notices.append({"kind": "changes_requested", "item_key": f"changes:{DOC}:{thread['id']}",
+                            "doc_id": DOC, "title": "Cloud workers", "thread_id": thread["id"], "created_at": 10,
+                            "author": {"sub": thread["author"]}, "excerpt": thread["text"]})
+        return status, view
+
+    lib.calls.routes[f"POST {DESIGN}/comments"] = record_comment
+    assert app.post(f"{ROUTE}/comments", json={"rev": 1, "anchor": SECTION, "text": "Which VM?"}).is_success
+    response = app.post(f"{ROUTE}/comments", json={"rev": 1, "anchor": SECTION, "text": "Cover rollback.",
+                                                    "request_changes": True})
+    assert response.status_code == 200
+    assert response.json()["gate"]["state"] == "changes_requested"
+
+    # On the author's account the notice reaches the Inbox even without a local plan.
+    monkeypatch.setattr(inbox_team, "_seen", {})
+    monkeypatch.setattr(inbox, "_my_sub", lambda: lib.author)
+    monkeypatch.setattr(review_queue, "account", lambda *_: (auth.Client(None, lib.calls), lib.author, "tok"))
+    lib.calls.routes[f"GET {inbox_team.FEED}"] = lambda *_: (200, {"items": notices})
+    inbox_team.poll(db)
+    [item] = [i for i in app.get("/v1/inbox").json() if i["kind"] == "changes_requested"]
+    assert (item["doc"], item["item_key"], item["thread_id"], item["from_person"]["sub"], item["excerpt"]) == (
+        DOC, f"changes:{DOC}:2", 2, "user_1", "Cover rollback.")
 
 
 @pytest.mark.variant("the Library's resolver name must pass through with secrets masked")

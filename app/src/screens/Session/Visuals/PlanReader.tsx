@@ -561,6 +561,12 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const [historical, setHistorical] = useState<{ comparison: DocRevisionComparison; close(): void; original?: boolean } | null>(null);
   const plan = useLiveReview ? { ...receivedPlan, gate: liveReviewGate(receivedPlan.gate, liveState) } : receivedPlan;
   const reviewVersion = useLiveReview ? liveState?.version?.id : undefined;
+  const requestRevision = reviewVersion ?? plan.rev;
+  const [sentRequest, setSentRequest] = useState<{ id: string; rev: number } | null>(null);
+  const requestDelivery = receivedPlan.outbox?.filter(item => item.tail === "/comments" && item.body.request_changes &&
+    item.body.rev === requestRevision).at(-1);
+  const requestSent = requestDelivery ? requestDelivery.state === "sent"
+    : sentRequest?.id === plan.id && sentRequest.rev === requestRevision;
   const pendingSignOff = receivedPlan.outbox?.some(item => item.tail === "/sign-offs" &&
     item.state === "waiting" && item.body.rev === reviewVersion);
   const requestedChanges = plan.gate?.reviewers?.some(row => row.sub === receivedTeammate?.me && row.status === "changes_requested");
@@ -981,10 +987,20 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     const on = anchorOf(draft);
     const start = on.kind === "text" ? toPoints(bodyOf(on.section), on.start) : 0;
     const rail = draft.kind === "comment" && draft.rail;
-    // A comment that says @brindle is a question for the supervisor, sent at once (a draft saved
-    // while Ask was still a button may say "ask"). A request for changes never is.
-    const question = !rail && (mentionsBrindle(text) || (draft.kind as string) === "ask");
-    return (await (rail ? reviewWrite : write)(() => source.comment(plan.rev, on.kind === "text" ? { ...on, start } : on, text, question))) && clearDraft();
+    if (rail) {
+      const request = source.requestChanges;
+      if (!request) return false;
+      const saved = await send(() => request(requestRevision, on, text));
+      if (!saved || !alive.current) return false;
+      const delivery = saved.outbox?.filter(item => item.tail === "/comments" && item.body.request_changes &&
+        item.body.rev === requestRevision).at(-1);
+      if (!delivery || delivery.state === "sent") setSentRequest({ id: plan.id, rev: requestRevision });
+      if (frozen) setRefreshes(n => n + 1);
+      return clearDraft();
+    }
+    // A comment that says @brindle is a question for the supervisor (old drafts may say "ask").
+    const question = mentionsBrindle(text) || (draft.kind as string) === "ask";
+    return (await write(() => source.comment(plan.rev, on.kind === "text" ? { ...on, start } : on, text, question))) && clearDraft();
   };
 
   // A section's box, saved: only what changed between the text it was opened on and the box is
@@ -1100,7 +1116,10 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     if (historical || busy || !source.signOff || reviewBlocked) return;
     failedControl.current = "signoff";
     setSending("approve");
-    if (await write(() => source.signOff!(plan.rev, reviewVersion)) && frozen) setRefreshes(n => n + 1);
+    if (await write(() => source.signOff!(plan.rev, reviewVersion))) {
+      if (alive.current) setSentRequest(null);
+      if (frozen) setRefreshes(n => n + 1);
+    }
     if (alive.current) setSending(null);
   };
   // A write that may change the review (the Share panel's sign-off) asks for the frozen version again.
@@ -1237,7 +1256,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const closed = plan.state === "cancelled" || plan.state === "closed";
   const inReview = open && !held && !policyHeld && (!useLiveReview || !!frozen) && gate?.state === "waiting";
   const stage = plan.state === "closed" ? "Closed" : plan.state === "writing" ? "Being written" : plan.state === "superseded" ? "Superseded" : closed ? "Cancelled"
-    : plan.state === "approved" ? "Building" : !open ? "Changes requested"
+    : plan.state === "approved" ? "Building" : !open || gate?.state === "changes_requested" || requestSent ? "Changes requested"
     : plan.decisions.some(d => !(teammate ? authorPick(d) : drafted(d))) ? "Deciding" : "Waiting for approvals";
   const accessLine = plan.can_edit ? "You can edit" : canComment ? "You can comment" : "You can view";
   const fullAuthorName = teammate?.author ? personName(nameOf(teammate.author)) : "The author";
@@ -1343,7 +1362,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     if (draft && drafting?.text.trim() && (!(await sendDraft(drafting.text.trim())) || !alive.current || requestNow.current !== requestOn)) return;
     startRequest();
   };
-  const requestChanges = teammate && canComment && open && (designDoc ? (
+  const requestChanges = teammate && canComment && source.requestChanges && open && (designDoc ? (
     <button type="button" className={button} disabled={busy || !!historical} aria-expanded={!!railDraft} data-testid="plan-request-changes"
       title={draft && !railDraft ? "The comment you are writing is sent first" : undefined} onClick={() => void requestWithDraft()}>Request changes</button>
   ) : !railDraft &&
@@ -1695,13 +1714,14 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     </span>;
     const status = <div className="mt-3.5 grid gap-1.5">
       <DocStatus stage={stage} presentation={closed ? "closed" : undefined} tone={plan.state === "approved" ? "pass" : "sap"}
-        byline={byline} reference={plan.reference} state={plan.state} held={policyHeld ? "policy" : undefined} bare />
+        byline={byline} reference={plan.reference} state={plan.state} held={policyHeld ? "policy" : undefined}
+        bare={stage !== "Changes requested"} />
       {gateNotes}
     </div>;
     const teammateBar = teammate && (
       <PlanFooterRow status={
-        <div role="status" className={planFooterStatusClass} data-testid="plan-next" data-state={left.length ? "open" : teammate.signedOff ? "signed" : "ready"} data-left={left.length}>
-          {left.length ? nextUp : <span className="text-[13px] text-ink">{
+        <div role="status" className={planFooterStatusClass} data-testid="plan-next" data-state={requestSent ? "changes_requested" : left.length ? "open" : teammate.signedOff ? "signed" : "ready"} data-left={left.length}>
+          {requestSent ? <span className="text-[13px] text-ink">Change request sent to {approver}.</span> : left.length ? nextUp : <span className="text-[13px] text-ink">{
             plan.state === "approved" ? "The build started." : teammate.signedOff ? `You approved rev ${plan.rev}.`
               : held ? `${authorName} queued the build. It starts ${whenApproved}.`
               : reviewBlocked ? reviewPrompt : teammate.rights.signOff ? `${authorName} can build once you approve.` : accessLine
@@ -1962,11 +1982,11 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       <footer className="grid shrink-0 gap-2 bg-canvas-2 px-4 py-3 [&_.flex]:flex-wrap" data-testid="plan-verdict" ref={verdict}>
         {draft?.kind === "suggest" ? suggestingBar : live && (editing || raw) ? editingBar : reviewerDraft || (teammate && !ownerHere ? (
           <>
-            <div className="grid min-w-0 gap-0.5" data-testid="plan-next">
+            <div className="grid min-w-0 gap-0.5" data-testid="plan-next" data-state={requestSent ? "changes_requested" : undefined}>
               {(teammate.rights.signOff || teammate.signedOff || next) && <span className="text-xs text-ink-3">{accessLine}</span>}
               <span className="flex items-center gap-2.5 text-sm font-semibold text-ink">
                 <span className={`${label} text-[11px]`}>Next</span>
-                <span className="truncate">{next ? <a href={`#plan-decision-${next.id}`} onClick={e => { e.preventDefault(); jump(next.id); }}>{next.title} ↓</a> : teammate.signedOff ? `You approved ${versionLabel}` : teammate.rights.signOff ? reviewPrompt : accessLine}</span>
+                <span className="truncate">{requestSent ? `Change request sent to ${approver}.` : next ? <a href={`#plan-decision-${next.id}`} onClick={e => { e.preventDefault(); jump(next.id); }}>{next.title} ↓</a> : teammate.signedOff ? `You approved ${versionLabel}` : teammate.rights.signOff ? reviewPrompt : accessLine}</span>
               </span>
               <span className="text-xs text-ink-3">{summary}</span>
             </div>

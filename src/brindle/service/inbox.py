@@ -328,7 +328,7 @@ def _dismiss_key(item: InboxItemDTO) -> str:
     # not bring back a row dismissed before it.
     data.pop("inbox_group", None)
     data.pop("read", None)
-    if item.kind not in inbox_team.NEW_KINDS:
+    if item.kind not in inbox_team.NEW_KINDS and not (item.kind == inbox_team.CHANGES and item.item_key):
         for k in ("from_person", "item_key", "thread_id", "excerpt", "signoff"):
             data.pop(k, None)
     if item.kind == "question":
@@ -444,13 +444,17 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                                         request_id=str(occurrences.get(f"login:{a['id']}", 0)),
                                         **{**link, "agent_id": login.agent_id or a["id"]},
                                         detail=login.refresh_cmd))
+    team_items = inbox_team.items(_my_sub())
+    team_changes = {i.doc for i in team_items if i.kind == inbox_team.CHANGES}
+    # Prefer the author's cross-device notice, which carries the reviewer and their note.
+    review_items = [i for i in _review_items(db, repo_root) if i.kind != inbox_team.CHANGES or i.doc not in team_changes]
     all_items = (out + _job_items(db, repo_root) + _idle_items(db, repo_root)
-                 + _doc_items(db, repo_root, shown) + _review_items(db, repo_root)
+                 + _doc_items(db, repo_root, shown) + review_items
                  # One card per provider limit: sessions to switch and workers'
                  # handovers (brindle.handover) on it alike.
                  + _visual_items(db, repo_root) + provider_switch.inbox_items(db, repo_root)
                  + _plan_offer_items(db, repo_root) + _setup_items()
-                 + _org_blocks(db, repo_root) + _org_notices() + inbox_team.items(_my_sub()))
+                 + _org_blocks(db, repo_root) + _org_notices() + team_items)
     # Requests can outlive the live snapshot (notably document requests).
     # Paused sessions keep theirs, but dismissed/replaced workers do not ask
     # for attention again just because a historical request is still stored.

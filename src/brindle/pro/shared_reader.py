@@ -466,11 +466,14 @@ def restore(doc_id: str, rev: Any, from_rev: Any, *, client=None, store=None) ->
     return _dto(doc_id, _titled(doc_id, restored, client, store), me)
 
 
-def comment(doc_id: str, rev: Any, anchor: Any, text: Any, *, question: bool = False, client=None, store=None) -> dict:
-    """A comment on the revision on screen, or (``question``) one for this person's own supervisor."""
+def comment(doc_id: str, rev: Any, anchor: Any, text: Any, *, question: bool = False, request_changes: bool = False,
+            client=None, store=None) -> dict:
+    """A comment on the revision on screen, optionally a change request or a question for the supervisor."""
     if not isinstance(anchor, dict):
         raise ServiceError("invalid", "a comment is anchored on part of the plan", 400)
     body = {"rev": _rev(rev), "anchor": anchor, "text": _text(text), **({"question": True} if question else {})}
+    if request_changes:
+        body["request_changes"] = True
     return _ask(doc_id, "POST", "/comments", body, client, store)
 
 

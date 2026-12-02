@@ -479,6 +479,7 @@ it("marks the latest open plan-level note from a reviewer requesting changes", a
     ],
   });
 
+  expect(screen.getByTestId("plan-status").querySelector('[data-stage="changes-requested"]')).toBeTruthy();
   const marker = (id: number) => screen.getByTestId(`thread-${id}`).dataset.request;
   expect(marker(2)).toBe("true");
   for (const id of [1, 3, 4]) expect(marker(id)).toBeUndefined();

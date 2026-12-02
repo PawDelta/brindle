@@ -141,7 +141,7 @@ it("records a required change note against the whole plan on a frozen revision",
   const client = { visualLive: live.visualLive.bind(live), libraryPeople: async () => ({ people: [] }), sharedDesign: async () => plan,
     writeSharedDesign: async (_id: string, tail: string, body: Record<string, unknown>) => {
       const anchor = body.anchor as { kind?: string; section?: string } | undefined;
-      if (tail !== "comments" || body.parent || typeof body.text !== "string" || anchor?.kind !== "section" || !anchor.section) {
+      if (tail !== "comments" || body.request_changes !== true || body.parent || typeof body.text !== "string" || anchor?.kind !== "section" || !anchor.section) {
         throw new Error("Expected a plan-level review comment");
       }
       plan = { ...plan, threads: [{ id: 1, at: 2, rev: plan.rev, author: plan.me, kind: "comment", status: "open",
@@ -161,6 +161,7 @@ it("records a required change note against the whole plan on a frozen revision",
   expect(plan.threads).toMatchObject([{ status: "open", kind: "comment", question: false, anchor: { kind: "section", section: "lede" } }]);
   expect(within(screen.getByTestId("thread-1")).getByText("Cover rollback.")).toBeTruthy();
   expect(screen.getByTestId("signoff-alice").dataset.state).toBe("changes");
+  expect(footer.getByTestId("plan-next").dataset.state).toBe("changes_requested");
   expect(footer.getByTestId("plan-sign-off")).toHaveProperty("disabled", false);
 });
 
