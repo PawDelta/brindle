@@ -29,6 +29,7 @@
 
 import { Suspense, lazy, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode, type TextareaHTMLAttributes } from "react";
 import { LoroDoc } from "loro-crdt";
+import { mask } from "../../../lib/redact";
 import type { AccountInfo, DocRevisionComparison, DocScope, Job, LibraryPerson, LiveDocState, Plan, PlanAnchor, PlanChange, SharedDesign, VisualDTO } from "../../../api/client";
 import { fromBase64 } from "../../../api/base64";
 import { DaemonError } from "../../../api/errors";
@@ -526,13 +527,14 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const mode: Mode = locked || (noCoEditing && chosenMode === "editing") ? "viewing" : chosenMode;
   const frozen = useLiveReview && liveState?.lock === "sign_off" ? liveState.version : null;
   // A frozen version reads as its own text (its snapshot), which may have moved on from the
-  // revision's: what is signed is what is shown, on the page and in the Markdown view.
+  // revision's: what is signed is what is shown, on the page and in the Markdown view. It is shown
+  // with secrets masked, as the revision's own text is (the snapshot itself stays as it is).
   const frozenTexts = useMemo(() => {
     if (!frozen?.snapshot) return null;
     try {
       const snapshot = new LoroDoc();
       snapshot.import(fromBase64(frozen.snapshot));
-      return new Map(Object.entries(snapshot.toJSON() as Record<string, unknown>).filter((e): e is [string, string] => typeof e[1] === "string"));
+      return new Map(Object.entries(snapshot.toJSON() as Record<string, unknown>).flatMap(([k, v]) => (typeof v === "string" ? [[k, mask(v)] as [string, string]] : [])));
     } catch {
       return null;
     }
@@ -1404,7 +1406,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     {shareLink && <ShareLinkSection target={shareLink} link={link} />}
   </SharePanel>;
   const presence = docLive && (
-    <DocPresence client={docLive} visual={plan.id} isAuthor={!!author} name={myName} onState={setLiveState} onCapability={setLiveCapability} onText={setLiveTexts} refreshes={refreshes}
+    <DocPresence client={docLive} visual={plan.id} isAuthor={!!author || (teammate?.author === "person" && !!host?.openInApp)} name={myName} onState={setLiveState} onCapability={setLiveCapability} onText={setLiveTexts} refreshes={refreshes}
       mode={mode} stripHost={stripHost} reviewers={reviewerNames} onHistory={designDoc ? () => setHistoryOpen(true) : () => { if (collapsed) collapse(false); setTab("history"); }} />
   );
   // What the Library has yet to confirm about a shared plan, under its status line.
@@ -1631,6 +1633,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
           }</span>}
         </div>
       }>
+          {/* The author on a host without the app: Build is the app's, so its place opens the doc there. */}
+          {teammate.author === "person" && openInApp}
           {requestChanges}
           {(teammate.rights.signOff || teammate.signedOff) && (
             <LoadingButton className={teammate.signedOff ? button : main} busy={sending === "approve"} disabled={teammate.signedOff || !!historical || busy || reviewBlocked} data-testid="plan-sign-off"
@@ -1889,6 +1893,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
               <span className="text-xs text-ink-3">{summary}</span>
             </div>
             <div className="flex items-center gap-2">
+              {/* The author on a host without the app: Build is the app's, so its place opens the doc there. */}
+              {teammate.author === "person" && openInApp}
               {requestChanges}
               {teammate.rights.signOff && !teammate.signedOff && (
                 <LoadingButton className={main} busy={sending === "approve"} disabled={!!historical || busy || reviewBlocked} data-testid="plan-sign-off" data-again="signoff" onClick={() => void signOff()}>Approve</LoadingButton>

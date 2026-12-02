@@ -1,0 +1,177 @@
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, expect, it } from "vitest";
+import { LoroDoc } from "loro-crdt";
+import { sharedDesign } from "./libraryView";
+import { CSRF_HEADER, webReaderClient } from "./webClient";
+import { WebReader } from "./WebReader";
+import type { LiveDocState } from "../api/client";
+
+afterEach(cleanup);
+
+const API = "/brindle/account/api";
+const DOC = "doc_1";
+const ME = "u_me";
+
+/* A Library design view (docs/shared-designs-api.md), written by `author`, reviewed by Kai. */
+const view = (author: string, extra: Record<string, unknown> = {}) => ({
+  rev: 2, title: "Cloud workers", lede: "Why workers move.", decisions: [], threads: [], policy_reviewers: [], sign_offs: [], draft: null,
+  sections: [{ id: "context", title: "Context", markdown: "Workers run on your machine." }],
+  revisions: [{ rev: 1, author, source: "proposal", at: 1 }, { rev: 2, author, source: "edit", at: 2 }],
+  reviewers: [{ sub: "u_kai", required: true }], can_edit: true, can_comment: true, can_suggest: true, can_sign_off: true,
+  ...extra,
+});
+
+/* The website's server: answers by method and path from `at` (which a test changes, as another
+   window would), and keeps every request it was sent. `draftFails`: that many draft reads fail first. */
+function server(at: { design: Record<string, unknown>; draft?: Record<string, unknown>; draftFails?: number }) {
+  const sent: { method: string; url: string; init: RequestInit }[] = [];
+  const fetch = async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    const url = String(input), method = init.method ?? "GET";
+    sent.push({ method, url, init });
+    const path = url.slice(API.length).split("?")[0];
+    if (path.endsWith("/design/draft") && (at.draftFails ?? 0) > 0) {
+      at.draftFails!--;
+      return new Response(JSON.stringify({ error: "upstream" }), { status: 502 });
+    }
+    const answer = path.endsWith("/design/draft") ? at.draft ?? null : method !== "GET" || path === `/analysis-docs/${DOC}/design` ? at.design
+      : path.endsWith("/people") ? { people: [] } : path.endsWith("/members") ? { members: [] } : null;
+    return new Response(JSON.stringify(answer ?? { error: "not_found" }), { status: answer ? 200 : 404 });
+  };
+  return { sent, fetch: fetch as typeof globalThis.fetch };
+}
+
+it("sends a review write to its Library route with the sign-in cookie and the site's CSRF token", async () => {
+  const site = server({ design: view("u_sam") });
+  const client = webReaderClient({ api: API, csrf: "tok_1", me: ME, org: "org_1", fetch: site.fetch }, DOC);
+
+  const shown = await client.writeSharedDesign(DOC, "comments", { rev: 2, anchor: { kind: "section", section: "context" }, text: "Why here?", client_id: "c1", repo: "/r" });
+
+  const write = site.sent.find((r) => r.method === "POST")!;
+  expect(write.url).toBe(`${API}/analysis-docs/${DOC}/design/comments`);
+  expect(write.init.credentials).toBe("include");
+  expect((write.init.headers as Record<string, string>)[CSRF_HEADER]).toBe("tok_1");
+  // The reader's delivery id is the Library's idempotency key; nothing local goes up.
+  expect(JSON.parse(write.init.body as string)).toEqual({ rev: 2, anchor: { kind: "section", section: "context" }, text: "Why here?", idempotency_key: "c1" });
+  expect(shown.rev).toBe(2);
+});
+
+it("counts a required reviewer's open comment after their approval as changes requested", () => {
+  const signedThenAsked = view("u_sam", {
+    sign_offs: [{ sub: "u_kai", rev: 2, at: 10 }],
+    threads: [{ id: 7, kind: "comment", status: "open", author: "u_kai", text: "Not yet", at: 20, rev: 2, anchor: { kind: "section", section: "context" } }],
+  });
+
+  const gate = sharedDesign(DOC, signedThenAsked, ME).gate!;
+
+  expect(gate.state).toBe("changes_requested");
+  expect(gate.reviewers?.find((r) => r.sub === "u_kai")?.status).toBe("changes_requested");
+});
+
+it("offers the author's app-only action as a brindle://doc link, in the bar and in the Viewing menu", async () => {
+  const site = server({ design: view(ME) });
+  const opened: string[] = [];
+  render(<WebReader doc={DOC} org="org_1" me={ME} api={API} csrf="tok_1" back="/brindle/account/docs" fetch={site.fetch} open={(url) => opened.push(url)} />);
+
+  // Build is the app's: in its place, the doc opens in brindle.
+  fireEvent.click(await screen.findByTestId("plan-open-in-app"));
+  expect(screen.queryByTestId("plan-build")).toBeNull();
+  // The reader's Viewing menu opens it there too.
+  fireEvent.click(screen.getByRole("button", { name: /Viewing/ }));
+  fireEvent.click(await screen.findByTestId("doc-open-in-app"));
+  expect(opened).toEqual([`brindle://doc/${DOC}?org=org_1`, `brindle://doc/${DOC}?org=org_1`]);
+  await act(async () => {});
+});
+
+/* The version frozen for sign-off, as GET /design/draft sends it: its text as a Loro snapshot. */
+function frozenDraft(rev: number, text: string) {
+  const doc = new LoroDoc();
+  doc.getText("context").insert(0, text);
+  return { base_rev: rev, rev, frozen: rev, seq: 1, version: rev, writers: [{ sub: "u_sam", supervisor: false }], snapshot: Buffer.from(doc.export({ mode: "snapshot" })).toString("base64") };
+}
+const reviewing = (extra: Record<string, unknown>) => view("u_sam", { reviewers: [{ sub: ME, required: true }], ...extra });
+/* The reader reads the design again as it comes back into view (SharedDesignReader). */
+const readAgain = () => act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+
+it("follows the author's Freeze and Reopen in another window at the reader's next read", async () => {
+  const at = { design: reviewing({ draft: { base_rev: 2, frozen: null } }), draft: { base_rev: 2, rev: 2, frozen: null, writers: [] } as Record<string, unknown> };
+  const site = server(at);
+  render(<WebReader doc={DOC} me={ME} api={API} csrf="tok_1" back="/docs" fetch={site.fetch} />);
+  // The text is live and nothing is frozen: there is no version to approve yet.
+  await expect.poll(() => (screen.queryByTestId("plan-sign-off") as HTMLButtonElement | null)?.disabled).toBe(true);
+
+  at.design = reviewing({ draft: { base_rev: 2, frozen: 2 } });
+  at.draft = frozenDraft(2, "The words frozen for sign-off.");
+  await readAgain();
+  await expect.poll(() => (screen.getByTestId("plan-sign-off") as HTMLButtonElement).disabled).toBe(false);
+  expect(screen.queryAllByText(/The words frozen for sign-off/).length).toBeGreaterThan(0);
+
+  at.design = reviewing({ draft: { base_rev: 2, frozen: null } });
+  at.draft = { base_rev: 2, rev: 2, frozen: null, writers: [] };
+  await readAgain();
+  await expect.poll(() => screen.queryAllByText(/The words frozen for sign-off/).length).toBe(0);
+  expect((screen.getByTestId("plan-sign-off") as HTMLButtonElement).disabled).toBe(true);
+});
+
+it("keeps the review open through a doc with no draft yet and a failed draft read, then approves the frozen version", async () => {
+  const at: Parameters<typeof server>[0] = { design: reviewing({ rev: 3, draft: null }) };
+  const site = server(at);
+  render(<WebReader doc={DOC} me={ME} api={API} csrf="tok_1" back="/docs" fetch={site.fetch} />);
+  await screen.findByTestId("plan-sign-off");
+
+  at.design = reviewing({ rev: 3, draft: { base_rev: 2, frozen: 2 } });
+  at.draft = frozenDraft(2, "Frozen at two.");
+  at.draftFails = 1;
+  await readAgain();
+  await readAgain();
+  await expect.poll(() => screen.queryAllByText(/Frozen at two/).length).toBeGreaterThan(0);
+
+  fireEvent.click(screen.getByTestId("plan-sign-off"));
+  await expect.poll(() => site.sent.find((r) => r.url.endsWith("/design/sign-offs"))).toBeTruthy();
+  expect(JSON.parse(site.sent.find((r) => r.url.endsWith("/design/sign-offs"))!.init.body as string).rev).toBe(2);
+});
+
+it("masks secrets in what it shows, the frozen version's own text included, as the daemon does", async () => {
+  const token = ["gh", "p_", "Q".repeat(12), "7".repeat(12), "z".repeat(12)].join("");
+  const design = reviewing({
+    sections: [{ id: "context", title: "Context", markdown: `Deploy with ${token}.` }],
+    threads: [{ id: 7, kind: "comment", status: "open", author: "u_kai", text: `use ${token}`, at: 20, rev: 2, anchor: { kind: "section", section: "context" } }],
+    draft: { base_rev: 2, frozen: 2 },
+  });
+  expect(JSON.stringify(sharedDesign(DOC, design, ME))).not.toContain(token);
+
+  const site = server({ design, draft: frozenDraft(2, `Frozen deploy with ${token}.`) });
+  render(<WebReader doc={DOC} me={ME} api={API} csrf="tok_1" back="/docs" fetch={site.fetch} />);
+  await expect.poll(() => screen.queryAllByText(/Frozen deploy with/).length).toBeGreaterThan(0);
+  expect(document.body.textContent).not.toContain(token);
+});
+
+it("takes a write's late answer as no newer than a read that started after it", async () => {
+  let release = () => {};
+  const held = new Promise<void>((done) => { release = done; });
+  const at = { design: reviewing({ draft: { base_rev: 2, frozen: 2 } }), draft: frozenDraft(2, "Frozen.") };
+  const site = server(at);
+  // The comment lands in the Library now; its answer (the view as of then) comes back late.
+  const fetch = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    if (init.method !== "POST") return site.fetch(input, init);
+    const answer = await site.fetch(input, init);
+    await held;
+    return answer;
+  }) as typeof globalThis.fetch;
+  const client = webReaderClient({ api: API, csrf: "tok_1", me: ME, fetch }, DOC);
+  const states: LiveDocState[] = [];
+  const review = client.liveReview(DOC, { onState: (s) => states.push(s) });
+  await expect.poll(() => states.length).toBe(1);
+
+  const writing = client.writeSharedDesign(DOC, "comments", { rev: 2, anchor: { kind: "section", section: "context" }, text: "Hm." });
+  // Then Kai approves the frozen version, and the reader reads it.
+  at.design = reviewing({ draft: { base_rev: 2, frozen: 2 }, sign_offs: [{ sub: "u_kai", rev: 2, at: 30 }] });
+  await client.sharedDesign(DOC);
+  await expect.poll(() => states.at(-1)?.version?.signOffs).toEqual(["u_kai"]);
+
+  release();
+  await writing;
+  await expect.poll(() => site.sent.filter((r) => r.url.endsWith("/design/draft")).length).toBeGreaterThanOrEqual(3);
+  await act(async () => {});
+  expect(states.at(-1)?.version?.signOffs).toEqual(["u_kai"]);
+  review.close();
+});
