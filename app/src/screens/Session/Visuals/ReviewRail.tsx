@@ -8,7 +8,7 @@ import { WorkItemChip } from "./WorkPanel";
 
 const heading = "flex justify-between text-[11px] uppercase font-semibold tracking-[0.08em] text-ink-2";
 
-function QueuedItems({ plan }: { plan: Plan }) {
+export function QueuedItems({ plan }: { plan: Plan }) {
   const items = useContext(PlanDelivery).filter(item => item.state === "waiting" || item.state === "sending");
   const title = useId();
   if (!items.length) return null;
@@ -103,6 +103,12 @@ export function ReviewRail({ children, sheet, plan, settled, chosen, jump, along
 const under = "text-[11px] leading-[1.45] text-ink-2";
 export const BAR = "min-h-12";
 
+export function PlanLeftFrame({ children, loading }: { children: ReactNode; loading?: boolean }) {
+  return <div data-testid={loading ? undefined : "plan-left"} className="col-start-1 row-span-2 row-start-1 flex min-h-0 min-w-0 flex-col bg-canvas-2 font-sans text-[12.5px] leading-[1.45] text-ink">
+    {children}
+  </div>;
+}
+
 export function PlanLeft({ plan, settled, chosen, jump, rows, version, summary, alongside, workItem }: {
   plan: Plan; settled(d: Plan["decisions"][number]): boolean; chosen(d: Plan["decisions"][number]): string | null; jump(id: string): void;
   rows: SignOffRow[];
@@ -121,7 +127,7 @@ export function PlanLeft({ plan, settled, chosen, jump, rows, version, summary, 
     : [...recorded, { rev: plan.rev, at: plan.rev === 1 ? plan.created_at : undefined, title: plan.rev === 1 ? "The first proposal" : plan.title }];
   const workTitle = workItem?.title?.trim();
   return (
-    <div data-testid="plan-left" className="col-start-1 row-span-2 row-start-1 flex min-h-0 min-w-0 flex-col bg-canvas-2 font-sans text-[12.5px] leading-[1.45] text-ink">
+    <PlanLeftFrame>
       <div className="grid min-h-0 flex-1 grid-cols-1 content-start gap-[22px] overflow-auto pb-5 pl-[22px] pr-4 pt-[30px]">
         <section className="grid gap-2" data-testid="plan-left-decisions">
           <h3 className={heading}>Decisions <span className="font-normal normal-case tracking-normal">{picks.filter(Boolean).length} of {picks.length} decided</span></h3>
@@ -178,7 +184,7 @@ export function PlanLeft({ plan, settled, chosen, jump, rows, version, summary, 
         })}
       </section>
       <p className={`m-0 flex ${BAR} shrink-0 items-center pl-[22px] pr-4`} data-testid="approvals-summary">{summary}</p>
-    </div>
+    </PlanLeftFrame>
   );
 }
 
@@ -200,19 +206,18 @@ export function useBarHeight() {
 
 /* The planning doc's one bar: the next step in words and its buttons, from the left column's right
    edge to the window's, in the column's tone. `panel` (Request changes' note) opens over it. */
-export function PlanBar({ plan, folded, panel, barRef, children }: {
-  plan: Plan; folded: boolean; panel?: ReactNode; barRef?(el: HTMLDivElement | null): void; children: ReactNode;
+export function PlanBar({ loading, folded, panel, barRef, children }: {
+  loading?: boolean; folded: boolean; panel?: ReactNode; barRef?(el: HTMLDivElement | null): void; children: ReactNode;
 }) {
   return (
-    <div ref={barRef} data-testid="plan-bar" data-folded={folded}
-      className={`relative flex min-w-0 shrink-0 flex-col bg-canvas-2 font-sans shadow-[inset_0_1px_var(--line)] ${folded ? "" : "col-start-2 row-start-2"}`}>
+    <div ref={barRef} data-testid={loading ? undefined : "plan-bar"} data-folded={folded}
+      className={`@container/plan-footer relative flex min-w-0 shrink-0 flex-col bg-canvas-2 font-sans shadow-[inset_0_1px_var(--line)] ${folded ? "" : "col-start-2 row-start-2"}`}>
       {panel && (
         <div role="dialog" aria-label="Request changes" data-testid="request-changes-panel"
           className="absolute bottom-[calc(100%+8px)] right-5 z-30 w-[340px] max-w-[calc(100%-40px)] rounded-md border border-line-strong bg-canvas p-3.5 text-[12.5px] text-ink-2 shadow-lg">
           {panel}
         </div>
       )}
-      {folded && <div className="max-h-24 overflow-auto px-4"><QueuedItems plan={plan} /></div>}
       {children}
     </div>
   );
