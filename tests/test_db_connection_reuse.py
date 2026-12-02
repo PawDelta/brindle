@@ -24,6 +24,11 @@ def connects(monkeypatch):
     return opened
 
 
+def handle(db):
+    """The SQLite connection a DB holds now."""
+    return db.conn.execute("SELECT 1").connection
+
+
 def test_repeated_dbs_on_one_thread_open_one_connection(tmp_path, connects):
     path = str(tmp_path / "brindle.db")
     for _ in range(5):
@@ -31,21 +36,62 @@ def test_repeated_dbs_on_one_thread_open_one_connection(tmp_path, connects):
         assert db.conn.execute("SELECT count(*) FROM workspaces").fetchone()[0] == 0
         db.conn.close()
     assert connects.count(path) == 1
-    with pytest.raises(sqlite3.ProgrammingError):   # closed still means closed to its old holder
-        db.conn.execute("SELECT 1")
 
 
-@pytest.mark.variant("a per-thread singleton connection would hand one connection to two live DBs or two threads")
+def test_a_closed_db_stays_closed_once_its_connection_is_reused(tmp_path, connects):
+    path = str(tmp_path / "brindle.db")
+    old = DB(path)
+    reading = old.conn.execute("SELECT name FROM sqlite_master")
+    reading.fetchone()      # a read left unfinished
+    old.conn.close()
+    new = DB(path)
+    assert connects.count(path) == 1    # the same connection, now the new DB's
+    with pytest.raises(sqlite3.ProgrammingError):
+        old.conn.execute("SELECT 1")
+    with pytest.raises(sqlite3.ProgrammingError):
+        reading.fetchall()
+    old.conn.close()        # closing the old DB again leaves the new one alone
+    other = sqlite3.connect(path)
+    other.execute("CREATE TABLE written_meanwhile (x)")
+    other.commit()
+    other.close()
+    # The old read pinned no snapshot: the new DB sees what was written since.
+    assert new.conn.execute("SELECT 1 FROM sqlite_master WHERE name='written_meanwhile'").fetchall()
+    new.conn.close()
+
+
+def test_a_reused_connection_starts_from_new_connection_settings(tmp_path):
+    path = str(tmp_path / "brindle.db")
+    fresh = DB(path)
+    wait = fresh.conn.execute("PRAGMA busy_timeout").fetchone()[0]
+    fresh.conn.execute("CREATE TABLE t (x)")
+    fresh.conn.isolation_level = "DEFERRED"     # implicit transactions around writes
+    lowered = wait // 2
+    fresh.conn.execute(f"PRAGMA busy_timeout={lowered}")
+    fresh.conn.close()
+    reused = DB(path)
+    reused.conn.execute("INSERT INTO t VALUES (1)")
+    assert not reused.conn.in_transaction       # autocommit, as on a new connection
+    assert reused.conn.execute("PRAGMA busy_timeout").fetchone()[0] == wait
+    reused.conn.close()
+
+
+@pytest.mark.variant("live DBs on one thread must not alias one connection, and one thread's idle "
+                     "connection must not go to another thread")
 def test_live_dbs_never_share_a_connection(tmp_path):
     path = str(tmp_path / "brindle.db")
-    DB(path).conn.close()
     first, second = DB(path), DB(path)
-    assert first.conn is not second.conn
+    assert handle(first) is not handle(second)
+    parked = DB(path)
+    idle = handle(parked)
+    parked.conn.close()     # idle on this thread while the other thread opens one
     other = {}
-    thread = threading.Thread(target=lambda: other.setdefault("conn", DB(path).conn))
+    thread = threading.Thread(target=lambda: other.setdefault("conn", handle(DB(path))))
     thread.start()
     thread.join()
-    assert other["conn"] is not first.conn and other["conn"] is not second.conn
+    assert other["conn"] is not idle
+    assert other["conn"] is not handle(first) and other["conn"] is not handle(second)
+    assert handle(DB(path)) is idle     # still this thread's to reuse
 
 
 def test_reuse_follows_the_file_on_disk(tmp_path):

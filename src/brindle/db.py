@@ -17,6 +17,7 @@ import sqlite3
 import threading
 import time
 import uuid
+import weakref
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, fields
 from typing import Callable, Iterator
@@ -2389,51 +2390,80 @@ class _Connection(sqlite3.Connection):
     Opened with ``check_same_thread=False``: the thread that drops it (a
     request's DB made on a worker thread) must be able to close it.
 
-    Once DB has set it up, ``close()`` parks it with the closing thread's idle
-    connections (see ``_park``) for that thread's next DB() of the same file,
-    instead of closing it: a new connection makes SQLite parse the whole
-    schema again, and threads doing that at once queue on SQLite's allocator
-    mutex. A parked connection is closed to its old holder: using it raises,
-    as on a closed one."""
+    A DB holds it through a ``_Lease``, and closing the lease parks it for
+    reuse once DB has set it up (``_pool_key``): see ``_park``."""
 
     _pool_key: tuple | None = None   # (real path, device, inode) of its file, once DB set it up
-    _idle = False                    # parked: no DB holds it
-
-    def close(self) -> None:
-        if self._idle:
-            return      # closed already: a second close() changes nothing
-        if self._pool_key is not None and not self.in_transaction:
-            _park(self)
-            return
-        self._pool_key = None
-        super().close()
-
-    def _closed_if_idle(self) -> None:
-        if self._idle:
-            raise sqlite3.ProgrammingError("Cannot operate on a closed database.")
-
-    def execute(self, *args, **kwargs):  # type: ignore[override]
-        self._closed_if_idle()
-        return super().execute(*args, **kwargs)
-
-    def executemany(self, *args, **kwargs):  # type: ignore[override]
-        self._closed_if_idle()
-        return super().executemany(*args, **kwargs)
-
-    def executescript(self, *args, **kwargs):  # type: ignore[override]
-        self._closed_if_idle()
-        return super().executescript(*args, **kwargs)
-
-    def cursor(self, *args, **kwargs):  # type: ignore[override]
-        self._closed_if_idle()
-        return super().cursor(*args, **kwargs)
 
     def __del__(self) -> None:
         try:
-            self._pool_key, self._idle = None, False
-            sqlite3.Connection.close(self)      # dropped for good: never parked from here
+            self.close()
         except sqlite3.Error:
             super().__del__()   # sqlite3's own finalizer still closes it
+
+
+class _Lease:
+    """A DB's hold on its connection: what ``DB.conn`` is. It passes every
+    use on to the connection until ``close()``, which closes the lease and
+    every cursor made through it, and parks the connection with the closing
+    thread's idle ones for that thread's next DB() of the same file (or
+    closes it, when it can't be reused): a new connection makes SQLite parse
+    the whole schema again, and threads doing that at once queue on SQLite's
+    allocator mutex. A closed lease is a closed database to whoever still
+    holds it, its cursors too, and a second close() changes nothing, though
+    another DB now uses the connection it had."""
+
+    __slots__ = ("_conn", "_cursors")
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        object.__setattr__(self, "_conn", conn)
+        object.__setattr__(self, "_cursors", weakref.WeakSet())
+
+    def _live(self) -> sqlite3.Connection:
+        conn = self._conn
+        if conn is None:
+            raise sqlite3.ProgrammingError("Cannot operate on a closed database.")
+        return conn
+
+    def __getattr__(self, name: str):
+        if name in _Lease.__slots__:
+            raise AttributeError(name)
+        return getattr(self._live(), name)
+
+    def __setattr__(self, name: str, value) -> None:
+        setattr(self._live(), name, value)
+
+    def _track(self, cursor: sqlite3.Cursor) -> sqlite3.Cursor:
+        self._cursors.add(cursor)
+        return cursor
+
+    def execute(self, *args, **kwargs) -> sqlite3.Cursor:
+        return self._track(self._live().execute(*args, **kwargs))
+
+    def executemany(self, *args, **kwargs) -> sqlite3.Cursor:
+        return self._track(self._live().executemany(*args, **kwargs))
+
+    def executescript(self, *args, **kwargs) -> sqlite3.Cursor:
+        return self._track(self._live().executescript(*args, **kwargs))
+
+    def cursor(self, *args, **kwargs) -> sqlite3.Cursor:
+        return self._track(self._live().cursor(*args, **kwargs))
+
+    def __enter__(self) -> "_Lease":
+        self._live().__enter__()
+        return self
+
+    def __exit__(self, *exc):
+        return self._live().__exit__(*exc)
+
+    def close(self) -> None:
+        conn = self._conn
+        if conn is None:
+            return
+        object.__setattr__(self, "_conn", None)
+        for cursor in list(self._cursors):
+            cursor.close()      # and with it any statement still reading: no snapshot stays pinned
+        _release(conn)
 
 
 # Each thread's parked connections, most recently closed last. A thread's own:
@@ -2452,17 +2482,43 @@ def _parked() -> list[_Connection]:
     return _idle.conns
 
 
+def _release(conn: sqlite3.Connection) -> None:
+    """A closed lease's connection: parked for reuse if DB set it up and it
+    holds no transaction (closing it rolls that back, as it always did),
+    else closed."""
+    try:
+        reusable = isinstance(conn, _Connection) and conn._pool_key is not None and not conn.in_transaction
+    except sqlite3.Error:
+        reusable = False
+    if reusable:
+        _park(conn)     # type: ignore[arg-type]
+    else:
+        conn.close()
+
+
 def _park(conn: _Connection) -> None:
     parked = _parked()
-    conn._idle = True
     parked.append(conn)
     while len(parked) > _IDLE_PER_THREAD:
         _discard(parked.pop(0))
 
 
 def _discard(conn: _Connection) -> None:
-    conn._pool_key, conn._idle = None, False
-    sqlite3.Connection.close(conn)
+    conn._pool_key = None
+    conn.close()
+
+
+_BUSY_WAIT_MS = int(_BUSY_WAIT * 1000)
+
+
+def _restore_defaults(conn: _Connection) -> None:
+    """Undo what an earlier holder may have changed on the connection itself,
+    so each DB() starts from what a new connection has."""
+    conn.isolation_level = None
+    conn.set_trace_callback(None)
+    conn.set_authorizer(None)
+    conn.set_progress_handler(None, 0)
+    conn.execute(f"PRAGMA busy_timeout={_BUSY_WAIT_MS}")
 
 
 def _file_key(path: str) -> tuple | None:
@@ -2485,7 +2541,11 @@ def _unpark(path: str) -> _Connection | None:
     for conn in reversed(parked):
         if conn._pool_key == key:
             parked.remove(conn)
-            conn._idle = False
+            try:
+                _restore_defaults(conn)
+            except sqlite3.Error:
+                _discard(conn)
+                return None
             return conn
     for conn in [c for c in parked if c._pool_key is not None and c._pool_key[0] == key[0]]:
         parked.remove(conn)     # the same path, an older file: not worth keeping
@@ -2519,20 +2579,19 @@ class DB:
         self.path = p
         reused = _unpark(p) if p != ":memory:" else None
         if reused is None:
-            self.conn = sqlite3.connect(p, timeout=_BUSY_WAIT, isolation_level=None, check_same_thread=False,
-                                        factory=_Connection)
+            conn = sqlite3.connect(p, timeout=_BUSY_WAIT, isolation_level=None, check_same_thread=False,
+                                   factory=_Connection)
         else:
-            self.conn = reused
-        self.conn.row_factory = sqlite3.Row
+            conn = reused
+        conn.row_factory = sqlite3.Row
+        self.conn = _Lease(conn)
         try:
             self._prepare(p)
         except BaseException:
-            if isinstance(self.conn, _Connection):
-                self.conn._pool_key = None      # closed for real, not parked
-            self.conn.close()
+            conn.close()
             raise
-        if reused is None and isinstance(self.conn, _Connection) and p != ":memory:":
-            self.conn._pool_key = _file_key(p)
+        if reused is None and isinstance(conn, _Connection) and p != ":memory:":
+            conn._pool_key = _file_key(p)
 
     def _prepare(self, p: str) -> None:
         version = self.conn.execute("PRAGMA user_version").fetchone()[0]
