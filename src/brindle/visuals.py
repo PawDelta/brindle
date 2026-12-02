@@ -830,7 +830,11 @@ def forget_sessions(db: DB, repo_root: str, root_ids: list[str]) -> None:
         with db.tx() as c:
             gone = [r["id"] for r in c.execute("SELECT id FROM visuals WHERE root_id=?", (root_id,))]
             c.execute("DELETE FROM visuals WHERE root_id=?", (root_id,))
+            plan_ids = [r["id"] for r in c.execute("SELECT id FROM plans WHERE root_id=?", (root_id,))]
             c.execute("DELETE FROM plans WHERE root_id=?", (root_id,))
+        from brindle import plan_docs
+
+        plan_docs.forget_guards(db, plan_ids)
         shutil.rmtree(store_root(repo_root) / root_id, ignore_errors=True)
         for vid in gone:
             bus.publish(db, "visual.removed", repo_root=repo_root, root_id=root_id, visual=vid)

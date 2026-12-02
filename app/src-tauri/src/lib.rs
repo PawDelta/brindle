@@ -382,8 +382,13 @@ fn run_app() {
         .build(context)
         .expect("error while building the brindle app");
     #[cfg(target_os = "macos")]
-    let _deep_link_listener = deep_links::macos::listen(app.handle());
-    app.run(|app, event| {
+    let deep_link_listener = deep_links::macos::listen(app.handle());
+    app.run(move |app, event| {
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Ready = event {
+            deep_link_listener.activate_if_pending();
+        }
+
         // The app quits: each pane view's session goes with it (a crash
         // takes them too: their clients die with their ptys).
         if let tauri::RunEvent::Exit = event {
