@@ -209,20 +209,66 @@ def _fresh(client, store, snap: dict) -> dict | None:
 
 
 def _ask_staff(client, snap: dict) -> bool | None:
-    """``/me`` on the snapshot's backend with its access token: True or False,
-    None when the backend can't say (a server error, or the token was refused)."""
+    """``/me`` on the snapshot's backend with its access token: True or False
+    when it answered, None for any other reply (a server error, a refused
+    token, a 403 or 429): only an answer says whether the account is staff."""
     status, body = client.call("GET", "/me", token=snap["access_token"])
-    if status >= 500 or status == 401:
+    if status != 200:
         return None
-    return status == 200 and body.get("staff") is True
+    return body.get("staff") is True
+
+
+# Per sign-in records, each file one map {sign-in key: entry}: what one sign-in
+# writes never touches another's. The oldest go past this many.
+MAX_SIGNINS = 16
 
 
 def _staff_failure_path() -> Path:
-    return config.brindle_home() / "staff-check.json"
+    return config.brindle_home() / "staff-check.json"      # {"failures": {key: when it failed}}
 
 
 def _staff_answer_path() -> Path:
-    return config.brindle_home() / "staff.json"
+    return config.brindle_home() / "staff.json"            # {"answers": {key: staff}}
+
+
+def _records(path: Path, field: str) -> dict:
+    try:
+        got = config._read_json(path).get(field)
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+@contextlib.contextmanager
+def _staff_records_locked():
+    path = config.brindle_home() / "staff.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _set_record(path: Path, field: str, key: str, value) -> None:
+    """Set ``key``'s entry (None: remove it), leaving every other sign-in's as it is."""
+    try:
+        with _staff_records_locked():
+            entries = dict(_records(path, field))
+            if value is None:
+                if entries.pop(key, None) is None:
+                    return
+            else:
+                if entries.get(key) == value:
+                    return
+                entries.pop(key, None)
+                entries[key] = value
+                while len(entries) > MAX_SIGNINS:
+                    del entries[next(iter(entries))]
+            config._replace_json(path, {field: entries})
+    except (OSError, ValueError):
+        pass
 
 
 def entitlement_sub(creds: dict) -> str | None:
@@ -256,15 +302,8 @@ def remember_staff(base: str, creds: dict, value: bool) -> None:
     """Keep ``/me``'s answer for ``creds``' sign-in (on ``base``), for
     :func:`cached_staff`. Only an answer is kept: a failed ask never is."""
     key = _signin_key(base, creds)
-    if key is None:
-        return
-    path = _staff_answer_path()
-    try:
-        if config._read_json(path) != (record := {"signin": key, "staff": value is True}):
-            path.parent.mkdir(parents=True, exist_ok=True)
-            config._replace_json(path, record)
-    except (OSError, ValueError):
-        pass
+    if key is not None:
+        _set_record(_staff_answer_path(), "answers", key, value is True)
 
 
 def cached_staff() -> bool | None:
@@ -281,44 +320,32 @@ def cached_staff() -> bool | None:
         if not (creds.get("refresh_token") or creds.get("entitlement")):
             return False
         key = _signin_key(auth.base_url(creds.get("base_url")), creds)
-        record = config._read_json(_staff_answer_path())
     except Exception:  # noqa: BLE001 - unreadable: unknown
         return None
-    if key is None or record.get("signin") != key or not isinstance(record.get("staff"), bool):
-        return None
-    return record["staff"]
+    value = _records(_staff_answer_path(), "answers").get(key) if key is not None else None
+    return value if isinstance(value, bool) else None
 
 
 def staff_backing_off(account: str) -> bool:
     """Whether a failed ``/me`` ask for ``account`` (its sign-in, see
-    :func:`staff`), in this process or another, was less than
+    :func:`staff`), in this process or another, was seen less than
     :data:`STAFF_BACKOFF_S` ago: until then :func:`staff` answers None
-    without asking. A failure recorded for another account never counts."""
+    without asking. Another account's failure never counts."""
     try:
-        record = config._read_json(_staff_failure_path())
-        failed = float(record.get("failed_at") or 0)
-    except (OSError, ValueError, TypeError):
-        return False
-    if record.get("account") != account:
+        failed = float(_records(_staff_failure_path(), "failures").get(account) or 0)
+    except (TypeError, ValueError):
         return False
     return 0 <= time.time() - failed < STAFF_BACKOFF_S
 
 
-def _note_staff_failure(at: float, account: str) -> None:
-    path = _staff_failure_path()
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        config._replace_json(path, {"failed_at": at, "account": account})
-    except OSError:
-        pass
+def _note_staff_failure(account: str) -> None:
+    # The hour counts from when the failure was seen, not from when the ask began.
+    _set_record(_staff_failure_path(), "failures", account, time.time())
 
 
-def _forget_staff_failure() -> None:
-    """Clear a failed ask's record after an ask that answered."""
-    try:
-        _staff_failure_path().unlink(missing_ok=True)
-    except OSError:
-        pass
+def _forget_staff_failure(account: str) -> None:
+    """Clear ``account``'s failed ask after an ask of its own that answered."""
+    _set_record(_staff_failure_path(), "failures", account, None)
 
 
 def staff(refresh: bool = False) -> bool | None:
@@ -353,16 +380,16 @@ def staff(refresh: bool = False) -> bool | None:
         if e.code == "record_changed":      # another account signed in meanwhile: its turn next
             return None
         if not e.revoked:       # offline, or the backend failed (a refresh's 503 included)
-            _note_staff_failure(now, account)
+            _note_staff_failure(account)
             return None
         snap, value = None, False       # the session was revoked: not staff
     except Exception:  # noqa: BLE001 - unknown: neither staff nor not, and not asked again soon
-        _note_staff_failure(now, account)
+        _note_staff_failure(account)
         return None
     if value is None:
-        _note_staff_failure(now, account)
+        _note_staff_failure(account)
     else:
-        _forget_staff_failure()
+        _forget_staff_failure(account)
         if snap:
             remember_staff(client.base, snap, value)
     _staff.clear()      # only the current account's answer is kept

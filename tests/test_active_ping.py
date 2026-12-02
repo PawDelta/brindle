@@ -437,23 +437,26 @@ def _sent(ping):
     return [{k: v for k, v in json.loads(body).items() if k != "install"} for *_, body, _ in ping.requests]
 
 
-@pytest.mark.parametrize("reply", [(200, {"staff": True}), (503, {})])
+@pytest.mark.parametrize("reply", [
+    (200, {"staff": True}), (503, {}),
+    pytest.param((403, {}), marks=pytest.mark.variant("a refusal other than 401 isn't a non-staff answer"))])
 def test_the_ping_never_asks_the_account_and_uses_the_answer_kept_from_ordinary_use(ping, account, reply):
     """No call with the account's tokens goes out at send time: with no
     answer kept for this sign-in the day is skipped. The app's ordinary staff
-    check keeps /me's answer for the next day's ping, and a failed one never
-    marks the install staff."""
+    check keeps /me's answer for the next day's ping; a failed one keeps
+    nothing, so it never marks the install staff or not staff."""
     account.sign_in("s1")
     account.me["reply"] = reply
     ping.command()
     ping.drain()
     assert (account.asked, ping.requests) == ([], [])
-    ping.command()      # the day was skipped, not left due
-    ping.drain()
-    assert ping.requests == []
 
     ping.app.get("/v1/debug")       # Settings and the app's launch ask whether the account is staff
     assert account.asked == ["me"]
+    ping.command()      # the same day: it was skipped, not left due for when staff is known
+    ping.app.post("/v1/active-ping/send")
+    ping.drain()
+    assert ping.requests == []
     ping.clock.day += timedelta(days=1)
     ping.command()
     ping.app.post("/v1/active-ping/send")
@@ -502,7 +505,12 @@ def test_account_reads_keep_the_staff_answer_only_for_the_stored_sign_in(ping, a
     "signed out"])
 def test_a_failed_staff_check_backs_off_an_hour_for_its_own_account(ping, account, then):
     account.sign_in("a", expires_in=10 * 3600)
-    account.me["reply"] = auth.TransportError("offline")
+
+    def slow_failure():     # the hour counts from the failure, not from the ask
+        account.now.t += 600
+        return auth.TransportError("offline")
+
+    account.me["reply"] = slow_failure
     assert debuglog.staff() is None
     debuglog._staff.clear()     # another process: nothing in memory
     account.now.t += 3600 - 1
@@ -548,6 +556,32 @@ def test_a_check_that_fails_after_an_account_change_holds_off_only_its_own_accou
     assert account.asked == (["me"] if change == "signed out" else ["me", "me"])
 
 
+@pytest.mark.parametrize("b, a", [
+    ("failed", "succeeds"),
+    pytest.param("failed", "fails", marks=pytest.mark.variant("A's late failure replaced B's own")),
+    ("answered", "succeeds")])
+def test_a_late_result_for_one_sign_in_leaves_anothers_records_alone(ping, account, b, a):
+    """A's /me is in flight while the person switches to B and B's own check
+    finishes; A's result lands last: B's back-off and B's answer stand."""
+    account.sign_in("a")
+
+    def b_checks_first():
+        account.sign_in("b")
+        account.me["reply"] = auth.TransportError("offline") if b == "failed" else (200, {"staff": False})
+        debuglog._staff.clear()
+        assert debuglog.staff() is (None if b == "failed" else False)
+        return auth.TransportError("offline") if a == "fails" else (200, {"staff": True})
+
+    account.me["reply"] = b_checks_first
+    debuglog.staff()        # A's ask, which finishes after B's
+    debuglog._staff.clear()
+    if b == "failed":
+        assert debuglog.staff() is None
+        assert account.asked == ["me", "me"]       # B is still held off: no third ask
+    else:
+        assert debuglog.cached_staff() is False
+
+
 def test_a_refresh_outage_is_not_a_non_staff_answer(ping, account):
     """An expired access token and a 503 from /token/refresh: the account
     may be staff, so the answer is unknown and backed off, never False."""
@@ -560,17 +594,18 @@ def test_a_refresh_outage_is_not_a_non_staff_answer(ping, account):
 
 
 @pytest.mark.parametrize("seen_by", [
-    "command", pytest.param("daemon", marks=pytest.mark.variant("the daemon saw it in the login shell"))])
+    "command", "internal command",
+    pytest.param("daemon", marks=pytest.mark.variant("the daemon saw it in the login shell"))])
 def test_an_environment_opt_out_is_kept_until_privacy_on(ping, monkeypatch, seen_by):
-    """DO_NOT_TRACK seen once, by a command or by the daemon in the login
-    shell, holds every sender off after it is gone; the app's switch can't
-    undo it, only `brindle privacy on`."""
+    """DO_NOT_TRACK seen once, by any command (one that never sends
+    included) or by the daemon in the login shell, holds every sender off
+    after it is gone; the app's switch can't undo it, only `brindle privacy on`."""
     route = "/v1/active-ping"
     ping.app.post(route, json={"notice_seen": True})
     with monkeypatch.context() as env:
-        if seen_by == "command":
+        if seen_by != "daemon":
             env.setenv("DO_NOT_TRACK", "1")
-            ping.command()
+            ping.command(*(("daemon", "status", "--help") if seen_by == "internal command" else ()))
         else:
             env.setattr(login_shell_env, "_values", {"DO_NOT_TRACK": "yes"})
             assert ping.app.get(route).json()["environment_opt_out"] is True

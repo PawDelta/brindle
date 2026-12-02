@@ -1011,6 +1011,12 @@ def default(
     provider_alias: Annotated[Optional[str], typer.Option("--provider", hidden=True)] = None,
 ) -> None:
     """Bare `brindle`: a fresh supervisor chat here (a scratch session outside git)."""
+    # An opt-out in the environment is kept whatever runs: a hook or a daemon
+    # command sees the person's environment as much as a command they type.
+    if any(os.environ.get(name) for name in ("DO_NOT_TRACK", "BRINDLE_NO_ACTIVE_PING")):
+        from brindle.active_ping import note_environment_opt_out
+
+        note_environment_opt_out()
     if _person_command(ctx.invoked_subcommand):
         _active_ping_command()
     provider = provider or provider_alias
