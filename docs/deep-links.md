@@ -1,11 +1,9 @@
 # brindle:// links
 
 The desktop app registers the `brindle://` URL scheme on macOS, Windows and
-Linux, so a link outside the app can open something in it. There are two
-kinds: a shared plan, whose web page on the plans host
-(`https://plans.pawdelta.com/...`) offers **Open in brindle**, which follows
-the matching `brindle://plan/...` link; and an org, from the website's welcome
-page after joining a team (see [Org links](#org-links)).
+Linux. The **Open in brindle** banner on a shared plan or Library document
+opens its desktop reader. The website's welcome page can also link to an org
+after someone joins a team.
 
 ## Org links
 
@@ -39,12 +37,28 @@ The app link is `brindle://plan/` followed by the web link's path, unchanged.
   trailing `/` is ignored. Links over 512 characters are dropped by the app's
   shell before the page sees them.
 
+## Library document links
+
+| Document | Web path | App link |
+| --- | --- | --- |
+| A shared plan or design in the Library | `/account/docs/{doc_id}` | `brindle://doc/{doc_id}` or `brindle://doc/{doc_id}?org={org_id}` |
+
+A document id is 1 to 128 characters and an org id is 1 to 64 characters.
+Both accept letters, digits, `-` and `_`. The only query allowed is one
+`org` parameter. Fragments, escapes and extra path segments are refused.
+
+The link waits for sign-in, then opens the same reader as the Library, with
+the signed-in account's Library permissions. If the link names a different
+org, the app waits for the person to confirm the switch before opening
+the document.
+
 ## What the app does with one
 
-1. The shell (`app/src-tauri/src/deep_links.rs`) receives the link: macOS
-   hands it to the running app; on Windows and Linux a second launch passes it
-   to the running one and exits. The shell keeps `brindle://` links only, in a
-   short queue, and tells the page some are waiting. It acts on none of them.
+1. The shell (`app/src-tauri/src/deep_links.rs`) receives the original link
+   text from a macOS Apple event or a Windows or Linux launch argument. On
+   Windows and Linux a second launch forwards the argument to the running
+   app and exits. The shell checks document links before URL normalization
+   can remove path segments and queues the result for the page.
 2. The page (`app/src/lib/deeplink.ts`) takes them and checks each one against
    the format above. A link that doesn't match opens a calm "Couldn't open this
    link" page and does nothing else: nothing in it is run, fetched or followed.

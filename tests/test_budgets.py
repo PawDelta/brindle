@@ -174,6 +174,25 @@ def gate(db, repo):
     return budget.Gate(db, load_repo_config(repo), str(repo), "boss")
 
 
+def test_an_unreadable_org_budget_refuses_assign_without_a_dollar_limit(db, repo, boss, monkeypatch):
+    from brindle.pro import team_policy
+
+    config(repo, routing_locked={"medium": True})
+
+    def rate_limited(repo_root):
+        raise RuntimeError("rate limited")
+
+    monkeypatch.setattr(team_policy, "org_budgets", rate_limited)
+    with pytest.raises(autopilot.AutopilotError) as exc:
+        choose(db, repo)
+    message = str(exc.value)
+    assert message.count("the org's budget couldn't be read") == 1
+    assert "rate limited" in message
+    assert "$0.00" not in message
+    reason = gate(db, repo).why_not("unpriced", "medium")
+    assert reason and reason in message
+
+
 def test_a_goal_whose_spend_cant_be_totalled_fails_the_goal_budget(db, repo, boss, monkeypatch):
     from brindle import cost
 

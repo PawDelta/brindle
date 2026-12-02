@@ -26,7 +26,7 @@ import { ReaderClientContext, type ReaderClient } from "./readerClient";
 const READ_EVERY_MS = 30_000;
 const VIEWING = MODES.filter((m) => m.id === "viewing");
 const SHARED_PLAN = "Shared plan";
-const NOT_A_LINK = "Couldn't open this link. It isn't a link to a brindle plan.";
+const NOT_A_LINK = "Couldn't open this link.";
 
 type First = { kind: "reading" } | { kind: "open"; id: string; title: string } | { kind: "signed-out" } | { kind: "failed"; error: string };
 
