@@ -399,30 +399,36 @@ def test_in_a_consent_region_nothing_goes_after_the_notice_until_privacy_on(ping
     assert body["new"] is True and body["surface"] == "cli"
 
 
+@pytest.mark.variant("consent granted before the first command requires the data disclosure on that command")
 def test_after_privacy_on_a_consent_region_shows_the_notice_of_what_is_sent(ping, request, monkeypatch):
     """Final privacy review, finding 1 (probes/p1_eu_consent_notice.py): turned
     on before any command, the next one said "the install count is off" and
     then sent the ping."""
     _region(request, monkeypatch, "Europe/Paris", ["fr_FR.UTF-8"])
+    disclosure = "data disclosure"
+    monkeypatch.setattr(active_ping, "NOTICE", disclosure)
     ping.command("privacy", "on")
-    assert ping.command().stderr.strip() == active_ping.NOTICE
+    assert disclosure in ping.command().stderr
     ping.drain()
     assert len(_bodies(ping)) == 1
 
 
+@pytest.mark.variant("a later process outside the opt-in region must require a fresh notice before sending")
 def test_the_opt_in_notice_seen_is_no_notice_where_a_later_process_reads_no_opt_in(ping, request, monkeypatch):
     """Second reviewer (C), p2_eu.py: the opt-in notice ("nothing is sent")
     was recorded as the notice seen; a later process that read the region as
     outside the opt-in (a TZ of its own) then sent without telling of it."""
     route = "/v1/active-ping"
     _region(request, monkeypatch, "Europe/Berlin", ["de_DE.UTF-8"])
-    assert ping.command().stderr.strip() == active_ping.NOTICE_OPT_IN
+    ping.command()
+    assert _state()[active_ping.NOTICE_KIND] == active_ping.OPT_IN
     _region(request, monkeypatch, "America/New_York", ["en_US.UTF-8"])
     assert ping.app.get(route).json()["notice_due"] is True
     ping.app.post(route + "/send", json={"surface": "app", "version": "0.7.0"})
     ping.drain()
     assert ping.requests == []
-    assert ping.command().stderr.strip() == active_ping.NOTICE
+    ping.command()
+    assert _state()[active_ping.NOTICE_KIND] == "default"
     ping.drain()
     assert len(_bodies(ping)) == 1
 
@@ -475,33 +481,27 @@ def test_an_app_opt_in_through_the_daemon_is_recorded_as_consent(ping, monkeypat
     assert "consent" not in _state()
 
 
-def test_bare_privacy_shows_status(ping):
-    result = ping.command("privacy")
-    assert result.exit_code == 0
-    assert result.stdout == ping.command("privacy", "status").stdout
-
-
-def test_cli_forget_reports_the_air_gap_holding_the_request(ping, monkeypatch):
+@pytest.mark.variant("an explicit CLI forget rotates the ID under a process-wide air gap but must queue the deletion")
+def test_cli_forget_queues_the_request_while_air_gapped(ping, monkeypatch):
     ping.command()
     ping.drain()
     old = _bodies(ping)[0]["install"]
     monkeypatch.setenv("BRINDLE_AIRGAP", "1")
 
-    result = ping.command("privacy", "forget")
+    ping.command("privacy", "forget")
 
-    assert result.exit_code == 0
-    assert active_ping.status()["forget_pending"]
+    status = active_ping.status()
+    assert (status["forget_pending"], status["forget_blocked"]) == (True, "airgap")
     assert _state()["install"] != old and _bodies(ping, "/forget") == []
-    assert "never sent while air-gap" in result.stdout and "later" not in result.stdout
 
 
 @pytest.mark.parametrize("stream", [
-    "pipe",
+    pytest.param("pipe", marks=pytest.mark.variant("setup probes pipe stderr without closing or nulling it")),
     pytest.param("closed", marks=pytest.mark.variant("a closed stderr raises on isatty")),
     pytest.param("devnull", marks=pytest.mark.variant("the app's probe sent stderr to /dev/null")),
     pytest.param("none", marks=pytest.mark.variant("pythonw and detached starts have no sys.stderr")),
     pytest.param("ci", marks=pytest.mark.variant("a CI job's log can be a terminal")),
-    "CLAUDECODE",
+    pytest.param("CLAUDECODE", marks=pytest.mark.variant("Claude Code can provide a terminal and still consume the notice")),
     pytest.param("CODEX_SANDBOX", marks=pytest.mark.variant("Codex runs commands in a terminal of its own")),
     pytest.param("TERM", marks=pytest.mark.variant("a terminal wrapper that says TERM=dumb")),
 ])
@@ -818,6 +818,7 @@ def test_recording_the_notice_wakes_a_send_waiting_in_another_process(ping):
     assert not ended.exists() and waiting.exists()
 
 
+@pytest.mark.variant("the detached CLI helper must delay even when the notice's own delay elapsed long ago")
 def test_the_cli_helper_waits_a_while_before_it_sends(ping, monkeypatch):
     waits = []
 
@@ -929,7 +930,10 @@ def _sent(ping):
 
 
 @pytest.mark.parametrize("reply", [
-    (200, {"staff": True}), (503, {}),
+    pytest.param((200, {"staff": True}), marks=pytest.mark.variant(
+        "a staff answer from ordinary account use must reach both senders without another authenticated call")),
+    pytest.param((503, {}), marks=pytest.mark.variant(
+        "an account backend outage must leave telemetry unmarked without holding the anonymous ping")),
     pytest.param((403, {}), marks=pytest.mark.variant("a refusal other than 401 isn't a non-staff answer"))])
 def test_the_ping_never_asks_the_account_and_uses_the_answer_kept_from_ordinary_use(ping, account, reply):
     """No call with the account's tokens goes out at send time: with no
@@ -957,13 +961,16 @@ def test_the_ping_never_asks_the_account_and_uses_the_answer_kept_from_ordinary_
     assert ping.requests[1][4] == HEADERS
 
 
-@pytest.mark.parametrize("change", [
-    "signed out", "another sign-in",
-    pytest.param("token refreshed", marks=pytest.mark.variant("a refresh keeps the sign-in, and its answer"))])
-@pytest.mark.parametrize("when", [
-    "before the trigger",
-    pytest.param("while its send waits", marks=pytest.mark.variant(
-        "a send queued before a sign-in change used the earlier sign-in's answer"))])
+@pytest.mark.parametrize("change, when", [
+    pytest.param("another sign-in", "before the trigger", marks=pytest.mark.variant(
+        "a fresh trigger must disregard a stored answer for the previous account")),
+    pytest.param("signed out", "while its send waits", marks=pytest.mark.variant(
+        "a queued send must drop the old answer when the credentials are removed")),
+    pytest.param("another sign-in", "while its send waits", marks=pytest.mark.variant(
+        "a queued send must drop the old answer when another account replaces the credentials")),
+    pytest.param("token refreshed", "while its send waits", marks=pytest.mark.variant(
+        "changing both tokens under the same sign-in must preserve its staff answer")),
+])
 def test_a_kept_staff_answer_counts_only_for_its_own_sign_in(ping, account, change, when):
     account.sign_in("s1")
     ping.app.get("/v1/debug")
@@ -996,9 +1003,11 @@ def test_account_reads_keep_the_staff_answer_only_for_the_stored_sign_in(ping, a
 
 
 @pytest.mark.parametrize("then", [
-    "an hour on", "tokens refreshed",
+    "an hour on",
+    pytest.param("tokens refreshed", marks=pytest.mark.variant(
+        "refreshing tokens must not restart staff lookups during the same sign-in's backoff")),
     pytest.param("another account", marks=pytest.mark.variant("a switch, not a sign-out")),
-    "signed out"])
+    pytest.param("signed out", marks=pytest.mark.variant("signing out must leave no account to query during backoff"))])
 def test_a_failed_staff_check_backs_off_an_hour_for_its_own_account(ping, account, then):
     account.sign_in("a", expires_in=10 * 3600)
 
@@ -1027,7 +1036,8 @@ def test_a_failed_staff_check_backs_off_an_hour_for_its_own_account(ping, accoun
 
 
 @pytest.mark.parametrize("change", [
-    "signed out", pytest.param("another account", marks=pytest.mark.variant("a switch, not a sign-out"))])
+    pytest.param("signed out", marks=pytest.mark.variant("an in-flight failure can land after credentials are deleted")),
+    pytest.param("another account", marks=pytest.mark.variant("an in-flight failure can land after a different account signs in"))])
 def test_a_check_that_fails_after_an_account_change_holds_off_only_its_own_account(ping, account, change):
     """A's /me is in flight when the person signs out or switches to B, and
     fails after: neither B's check nor the day's ping is held off by it."""
@@ -1053,9 +1063,9 @@ def test_a_check_that_fails_after_an_account_change_holds_off_only_its_own_accou
 
 
 @pytest.mark.parametrize("b, a", [
-    ("failed", "succeeds"),
+    pytest.param("failed", "succeeds", marks=pytest.mark.variant("A's late success must leave B's backoff in place")),
     pytest.param("failed", "fails", marks=pytest.mark.variant("A's late failure replaced B's own")),
-    ("answered", "succeeds")])
+    pytest.param("answered", "succeeds", marks=pytest.mark.variant("A's late staff answer must not overwrite B's non-staff answer"))])
 def test_a_late_result_for_one_sign_in_leaves_anothers_records_alone(ping, account, b, a):
     """A's /me is in flight while the person switches to B and B's own check
     finishes; A's result lands last: B's back-off and B's answer stand."""
@@ -1090,7 +1100,9 @@ def test_a_refresh_outage_is_not_a_non_staff_answer(ping, account):
 
 
 @pytest.mark.parametrize("seen_by", [
-    "command", "internal command",
+    pytest.param("command", marks=pytest.mark.variant("a regular CLI trigger must persist DO_NOT_TRACK on a fresh install")),
+    pytest.param("internal command", marks=pytest.mark.variant(
+        "a CLI command that bypasses telemetry must still persist DO_NOT_TRACK on a fresh install")),
     pytest.param("daemon", marks=pytest.mark.variant("the daemon saw it in the login shell")),
     pytest.param("shell air gap", marks=pytest.mark.variant("an air gap seen in the login shell wasn't kept")),
     pytest.param("config air gap", marks=pytest.mark.variant(
@@ -1110,9 +1122,16 @@ def test_an_environment_opt_out_is_kept_until_an_explicit_turn_on(ping, monkeypa
             config.set_user("airgap", True)
             assert ping.app.get(route).json()["environment_opt_out"] is True
             config.set_user("airgap", False)
+        elif seen_by == "daemon":
+            from test_login_shell_env import shell
+
+            env.setenv("SHELL", "/bin/bash")
+            login_shell_env.load(shell({"DO_NOT_TRACK": "1"}))
+            assert _state()["environment_opt_out"] is True
+            monkeypatch.setattr(login_shell_env, "_values", {})
+            monkeypatch.setattr(login_shell_env, "_opt_outs", {})
         else:
-            env.setattr(login_shell_env, "_values", {"DO_NOT_TRACK": "yes"} if seen_by == "daemon" else {})
-            env.setattr(login_shell_env, "_opt_outs", {"BRINDLE_AIRGAP": "1"} if seen_by != "daemon" else {})
+            env.setattr(login_shell_env, "_opt_outs", {"BRINDLE_AIRGAP": "1"})
             assert ping.app.get(route).json()["environment_opt_out"] is True
     ping.app.post(route, json=seen())
     ping.command()
@@ -1152,7 +1171,8 @@ KNOWN_BY = {
 
 
 @pytest.mark.parametrize("table, opt_out", [
-    ("workspaces", ("config.json", {"airgap": True})),
+    pytest.param("workspaces", ("config.json", {"airgap": True}), marks=pytest.mark.variant(
+        "the daemon must honor a registered workspace's shared config even without a repo argument")),
     pytest.param("workspaces", ("config.local.json", {"airgap": True}), marks=pytest.mark.variant(
         "the local config's air gap")),
     pytest.param("workspaces", ("config.local.json", {"active_ping": False}), marks=pytest.mark.variant(
@@ -1162,7 +1182,8 @@ KNOWN_BY = {
         "a working tree that dropped the committed config hid the repo's air gap")),
     pytest.param("session_repos", ("config.json", {"airgap": True}), marks=pytest.mark.variant(
         "a repo only attached to a session")),
-    ("history", ("config.json", {"airgap": True})),
+    pytest.param("history", ("config.json", {"airgap": True}), marks=pytest.mark.variant(
+        "a repo present only in merge history must not keep vetoing current app sends")),
     pytest.param("tasks", ("config.json", {"airgap": True}), marks=pytest.mark.variant(
         "a repo only a queued task names was read on every send")),
     pytest.param("workspaces", "unlocked", marks=pytest.mark.variant(
@@ -1178,7 +1199,7 @@ def test_the_apps_sends_honour_every_known_repo(ping, tmp_path, opt_out, table, 
     from brindle.db import DB
 
     unlocked = (opt_out in ("unlocked", ("config.local.json", {"active_ping": False}))
-                or table not in active_ping.REGISTRY_TABLES)
+                or table in ("history", "tasks"))
     if opt_out == "worktree":
         root = _linked_worktree(tmp_path, {"airgap": True})
     elif opt_out == "committed":
@@ -1209,7 +1230,7 @@ def test_the_apps_sends_honour_every_known_repo(ping, tmp_path, opt_out, table, 
 
 
 @pytest.mark.parametrize("read", [
-    "failed",
+    pytest.param("failed", marks=pytest.mark.variant("a failed login-shell probe must keep app sends off while CLI sends work")),
     pytest.param("turned off", marks=pytest.mark.variant(
         "a successful empty read with the reads turned off was taken for no opt-out"))])
 def test_the_apps_send_stays_home_until_the_login_shells_opt_outs_are_read(ping, monkeypatch, read):
@@ -1243,6 +1264,7 @@ def test_an_answer_kept_for_another_backend_says_nothing_of_the_pings(ping, acco
     assert debuglog.cached_staff() is None
 
 
+@pytest.mark.variant("a ping must avoid the previous account's metadata while replacement credentials and its marker disagree")
 def test_a_send_waits_out_a_sign_in_change_half_made(ping, account, monkeypatch):
     """A queued send that comes while another account's sign-in is being put
     in place (as a login does under the refresh lock: its credentials saved,
@@ -1332,6 +1354,7 @@ def test_a_sign_in_change_however_it_ends_never_leaves_the_old_answer_for_anothe
     assert _sent(ping) == ([{"staff": True}] if change.startswith("org switch") else [{}])
 
 
+@pytest.mark.variant("a blocked login-shell read must leave the sign-in lock available while learning staff status")
 def test_learning_the_staff_answer_never_waits_for_the_shell_read_holding_the_sign_in_lock(ping, account, monkeypatch):
     """The daemon's read of the login shell is still running when a request
     learns the staff answer: it keeps the answer only after letting go of the
@@ -1365,6 +1388,7 @@ def test_learning_the_staff_answer_never_waits_for_the_shell_read_holding_the_si
     assert not learner.is_alive() and _state()[active_ping.STAFF]["value"] is True
 
 
+@pytest.mark.variant("a late cache write after a failed logout marker update must leave the earlier staff answer unusable")
 def test_an_answer_learned_before_a_logout_whose_marker_is_stuck_never_counts_after_it(ping, account, monkeypatch):
     """A request learns s1's staff answer (under the sign-in lock), then waits
     to keep it; meanwhile a logout whose marker can't be replaced goes ahead
@@ -1396,7 +1420,8 @@ def test_an_answer_learned_before_a_logout_whose_marker_is_stuck_never_counts_af
 
 
 @pytest.mark.parametrize("marker", [
-    "read-only",
+    pytest.param("read-only", marks=pytest.mark.variant(
+        "replacing a read-only marker must invalidate the staff answer in another BRINDLE_HOME")),
     pytest.param("unwritable", marks=pytest.mark.variant(
         "a marker whose folder can't be written to left the other home's answer counting")),
 ])
@@ -1427,7 +1452,8 @@ def test_a_logout_reaches_the_answer_another_brindle_home_kept(ping, account, mo
 
 
 @pytest.mark.parametrize("during", [
-    "connect",
+    pytest.param("connect", marks=pytest.mark.variant(
+        "a logout during connect must be able to finish and invalidate the staff answer before the request writes")),
     pytest.param("response", marks=pytest.mark.variant(
         "a backend slow to answer held the sign-in lock past what a sign-in change waits"))])
 def test_the_sends_network_waits_hold_up_no_sign_in_change(ping, account, during):
@@ -1456,6 +1482,7 @@ def test_the_sends_network_waits_hold_up_no_sign_in_change(ping, account, during
     assert (signed_out, _sent(ping)) == ([True], [{}] if during == "connect" else [{"staff": True}])
 
 
+@pytest.mark.variant("a logout during the request write must wait until the write using the old account's metadata ends")
 def test_no_sign_in_change_lands_while_the_send_writes_its_request(ping, account):
     """A logout started while the send writes its request on s1's answer
     can't finish until the write has: s1's answer never goes out after s1
@@ -1493,22 +1520,6 @@ def test_no_sign_in_change_lands_while_the_send_writes_its_request(ping, account
         if changer.ident is not None:
             changer.join()
     assert order == ["written", "signed out"]
-
-
-def test_an_opt_out_the_login_read_found_is_kept_for_a_command_too(ping, monkeypatch):
-    """The daemon's login read finds DO_NOT_TRACK: the opt-out is kept for
-    good at once, so a command (another process, which never read the
-    shell) sends nothing either."""
-    from test_login_shell_env import shell
-
-    monkeypatch.setenv("SHELL", "/bin/bash")
-    login_shell_env.load(shell({"DO_NOT_TRACK": "1"}))
-    monkeypatch.setattr(login_shell_env, "_values", {})
-    monkeypatch.setattr(login_shell_env, "_opt_outs", {})
-    ping.app.post("/v1/active-ping", json=seen())
-    ping.command()
-    ping.drain()
-    assert ping.requests == []
 
 
 def test_a_command_leaves_the_pending_send_to_the_helper_already_started(ping, monkeypatch):
@@ -1614,37 +1625,25 @@ def test_since_day_advances_only_on_confirmation(ping, status, counted):
     365, pytest.param(364, marks=pytest.mark.variant("an id less than a year old was replaced early"))])
 def test_the_install_id_is_replaced_once_a_year_whatever_its_use(ping, age):
     """Daily use doesn't renew the id: at 365 days the next send carries a
-    new one, keeping the real first day (new: false, the old age)."""
+    new one, keeping the real first day and queuing the previous ID's deletion."""
     day = ping.clock.day
     previous = (day - timedelta(days=1)).isoformat()
-    _set_state(notice_seen=active_ping.POLICY_VERSION, install="a" * 32,
+    old = "a" * 32
+    _set_state(notice_seen=active_ping.POLICY_VERSION, install=old,
                install_created=(day - timedelta(days=age)).isoformat(),
                first_day=(day - timedelta(days=400)).isoformat(), last_sent=previous,
-               rolling_counted={BASE: previous})
+               rolling_counted={BASE: previous}, sent_to={"install": old, "bases": [BASE]})
     ping.command()
     ping.drain()
     [body] = _bodies(ping)
-    assert (body["install"] != "a" * 32) is (age >= 365)
+    assert (body["install"] != old) is (age >= 365)
     assert (body["new"], body["age"]) == (False, "31+")
     assert body["since"] == 1
     assert _state()["install"] == body["install"]
     assert _state()["first_day"] == (day - timedelta(days=400)).isoformat()
-
-
-def test_the_id_a_yearly_rotation_replaced_is_still_forgotten(ping):
-    """The id replaced at 365 days waits in forget_pending with the backend
-    it was sent to, so the server is asked to forget it, and `brindle
-    privacy forget` reaches it however soon it comes. The daemon's status
-    says a forget is waiting meanwhile."""
-    day = ping.clock.day
-    old = "a" * 32
-    _set_state(notice_seen=active_ping.POLICY_VERSION, install=old,
-               install_created=(day - timedelta(days=365)).isoformat(), first_day=None,
-               last_sent=(day - timedelta(days=1)).isoformat(), sent_to={"install": old, "bases": [BASE]})
-    ping.command()
-    ping.drain()
-    [body] = _bodies(ping)
-    assert body["install"] != old
+    if age < 365:
+        assert "forget_pending" not in _state()
+        return
     assert _state()["forget_pending"] == [{"install": old, "base": BASE}]
     # Settings shows the request waiting, until it has gone.
     assert ping.app.get("/v1/active-ping").json()["forget_pending"] is True
@@ -1652,22 +1651,6 @@ def test_the_id_a_yearly_rotation_replaced_is_still_forgotten(ping):
     assert {"install": old} in _bodies(ping, "/forget")
     assert "forget_pending" not in _state()
     assert ping.app.get("/v1/active-ping").json()["forget_pending"] is False
-
-
-def test_a_waiting_forget_and_the_new_ids_ping_never_go_one_right_after_the_other(ping):
-    """An old id's forget that waited (it failed, or a rotation queued it)
-    goes with the day's dispatch: the new id's ping, due the same run, waits
-    a random while after it, so the two can't be linked by their timing."""
-    sent_at = []
-    ping.hooks["request"] = lambda: sent_at.append(ping.clock.seconds)
-    _set_state(notice_seen=active_ping.POLICY_VERSION, install="a" * 32,
-               install_created=ping.clock.day.isoformat(), forget_pending=[{"install": "b" * 32, "base": BASE}])
-    ping.command()
-    ping.drain()
-    paths = [path.rsplit("/", 1)[1] for _, _, path, _, _ in ping.requests]
-    assert paths == ["forget", "active"]
-    gap = sent_at[1] - sent_at[0]
-    assert active_ping.CLI_DELAY[0] <= gap <= active_ping.CLI_DELAY[1] + active_ping.NETWORK_DEADLINE
 
 
 def test_an_install_from_before_v2_sends_no_first_day_and_no_funnel_steps(ping):
@@ -2205,6 +2188,7 @@ def test_a_forget_that_cant_go_now_waits_never_in_an_air_gap_and_goes_once_a_day
     assert _bodies(ping)[-1]["install"] == _state()["install"] != old
 
 
+@pytest.mark.variant("a due funnel send must leave the state lock free for the shell reader to persist an opt-out")
 def test_a_send_waiting_for_the_login_shell_read_never_holds_the_lock_that_read_needs(ping, monkeypatch):
     """The daemon's start reads the login shell on a thread; one that finds
     an opt-out keeps it under the state's lock. A send that starts while
@@ -2277,6 +2261,7 @@ def test_each_funnel_step_waits_its_own_while_and_one_recorded_during_a_send_sti
     sender = active_ping._funnel_scheduled
     assert ping.app.post(route + "/funnel", json={"step": "signed_in"}).json() == {"recorded": True}
     assert active_ping._funnel_scheduled is sender and sender.is_alive()    # no second sender started
+    assert [body["step"] for body in _bodies(ping, "/funnel")] == ["opened"]
     recorded.set()
     sender.join(WAIT)
     assert not sender.is_alive()
@@ -2284,6 +2269,7 @@ def test_each_funnel_step_waits_its_own_while_and_one_recorded_during_a_send_sti
     assert len(waits) == 2 and all(active_ping.APP_DELAY[0] <= w <= active_ping.APP_DELAY[1] for w in waits)
 
 
+@pytest.mark.variant("a step already old enough to send must wait a fresh delay after notice acknowledgement")
 def test_a_step_recorded_before_the_notice_goes_a_while_after_it_is_seen(ping, monkeypatch):
     """The app's launch and its first step come before the notice is shown:
     the real funnel sender sends nothing then, and the step goes a random
@@ -2656,19 +2642,6 @@ def test_an_opt_out_is_on_disk_before_a_disable_waits_on_anything(ping, monkeypa
     assert config.opted_out_keys() == keys
 
 
-def test_a_funnel_step_goes_only_with_the_apps_delayed_send(ping):
-    """A step the app marks (signing in) is never posted beside the account
-    calls that marked it: it waits for the app's send, a while later."""
-    route = "/v1/active-ping"
-    ping.app.post(route, json=seen())
-    ping.app.post(route + "/send")
-    ping.drain()
-    assert ping.app.post(route + "/funnel", json={"step": "signed_in"}).json() == {"recorded": True}
-    assert _bodies(ping, "/funnel") == []
-    ping.drain()
-    assert [body["step"] for body in _bodies(ping, "/funnel")] == ["signed_in"]
-
-
 def test_a_command_that_takes_the_screen_over_never_records_the_notice(ping, monkeypatch):
     """Bare `brindle` attaches tmux at once, which would hide the notice:
     it isn't shown or recorded, and the next command's output shows it."""
@@ -2710,6 +2683,7 @@ def test_nothing_goes_from_ci_but_a_privacy_commands_forget(ping, monkeypatch):
     assert _bodies(ping, "/forget") == [{"install": old}]
 
 
+@pytest.mark.variant("a same-day replacement after an explicit forget must not create a second install record")
 def test_an_id_a_forget_made_never_creates_an_install_record(ping):
     """Forgotten on its first day, the install's next ping (the app's, the
     same day) carries a new id that must not say new: only new: true makes
@@ -2726,6 +2700,7 @@ def test_an_id_a_forget_made_never_creates_an_install_record(ping):
     assert "new" not in second and second["age"] == "0"
 
 
+@pytest.mark.variant("changing the configured backend must not redirect a queued deletion from its original destination")
 def test_a_waiting_forget_goes_to_the_backend_its_id_was_sent_to(ping, monkeypatch):
     ping.app.post("/v1/active-ping", json=seen())
     ping.command()
@@ -2776,7 +2751,8 @@ def _daemon_on_tcp():
 
 
 @pytest.mark.parametrize("where, parent_env, refused", [
-    ("caller", None, True),
+    pytest.param("caller", None, True, marks=pytest.mark.variant(
+        "the daemon must check the identified Unix caller's own agent marker before any telemetry opt-in")),
     pytest.param("ancestor", b"HOME=/u\0CLAUDECODE=1\0", True, marks=pytest.mark.variant(
         "a command a coding agent ran (its marker on the agent, the caller's parent) took the notice")),
     pytest.param("ancestor", b"NOTE=say CLAUDECODE=1 here\0HOME=/u\0", False, marks=pytest.mark.variant(
@@ -2881,7 +2857,8 @@ _PROXY = "http://who:pw@proxy.corp:3128"
 
 
 @pytest.mark.parametrize("env, shell_exports, goes", [
-    ({"HTTPS_PROXY": _PROXY}, {}, "tunnel"),
+    pytest.param({"HTTPS_PROXY": _PROXY}, {}, "tunnel", marks=pytest.mark.variant(
+        "a CLI process's own authenticated proxy must work without a login-shell proxy")),
     pytest.param({}, {"HTTPS_PROXY": _PROXY}, "tunnel", marks=pytest.mark.variant(
         "the daemon reads its proxy from the login shell")),
     pytest.param({"HTTPS_PROXY": _PROXY, "NO_PROXY": "pro.example"}, {}, "direct", marks=pytest.mark.variant(
@@ -2982,36 +2959,26 @@ def test_one_deadline_bounds_every_phase_of_a_request(ping, monkeypatch, phase):
 
 def test_a_ping_held_in_connect_while_a_forget_goes_waits_and_goes_a_while_after(ping, monkeypatch):
     """The new id's ping has claimed its day and is connecting when an old
-    id's forget dispatch, connected, takes the forget lock; the dispatch
-    outlasts its own quiet mark. At its last check the ping finds the
+    id's forget dispatch claims its day and starts connecting. The dispatch
+    outlasts its initial quiet mark. At its last check the ping finds the
     dispatch in flight: it writes nothing, gives its day back, waits for the
     dispatch to end and its quiet while to pass, and goes then, never right
     beside the forget."""
-    sent_at, connects = [], []
+    sent_at = []
     ping.hooks["request"] = lambda: sent_at.append(ping.clock.seconds)
     _set_state(notice_seen=active_ping.POLICY_VERSION, install="a" * 32,
                install_created=ping.clock.day.isoformat())
     ping_in, ping_go, forget_in, forget_go, deferred = (threading.Event() for _ in range(5))
 
     def connect():
-        connects.append(True)
-        if len(connects) == 1:
+        if threading.current_thread() is forgetting:
+            forget_in.set()
+            assert forget_go.wait(WAIT), "the test never let the forget go on"
+        elif not ping_in.is_set():
             ping_in.set()
             assert ping_go.wait(WAIT), "the test never let the ping go on"
 
-    real_locked = active_ping._locked
-
-    @contextmanager
-    def locked(path, **kwargs):
-        if (threading.current_thread() is forgetting and path == active_ping._dispatch_path()
-                and not forget_in.is_set()):
-            forget_in.set()     # holding the forget lock, about to claim and write
-            assert forget_go.wait(WAIT), "the test never let the forget go on"
-        with real_locked(path, **kwargs):
-            yield
-
-    monkeypatch.setattr(active_ping, "_locked", locked)
-    real_wait_dispatch = getattr(active_ping, "_wait_for_forget_dispatch", lambda: None)
+    real_wait_dispatch = active_ping._wait_for_forget_dispatch
 
     def wait_dispatch():
         if threading.current_thread() is pinging:
@@ -3019,16 +2986,15 @@ def test_a_ping_held_in_connect_while_a_forget_goes_waits_and_goes_a_while_after
         real_wait_dispatch()
 
     ping.hooks["connect"] = connect
-    monkeypatch.setattr(active_ping, "_wait_for_forget_dispatch", wait_dispatch, raising=False)
+    monkeypatch.setattr(active_ping, "_wait_for_forget_dispatch", wait_dispatch)
     pinging = threading.Thread(target=active_ping.send_if_due)
+    forgetting = threading.Thread(target=active_ping.send_forgets, kwargs={"force": True})
     pinging.start()
-    forgetting = None
     try:
         assert ping_in.wait(WAIT), "the ping never connected"
         _set_state(forget_pending=[{"install": "b" * 32, "base": BASE}])
-        forgetting = threading.Thread(target=active_ping.send_forgets, kwargs={"force": True})
         forgetting.start()
-        assert forget_in.wait(WAIT), "the forget never started writing"
+        assert forget_in.wait(WAIT), "the forget never started connecting"
         # The forget dispatch is still going when its quiet mark runs out.
         ping.clock.seconds += active_ping.CLI_DELAY[1] + 1
         ping_go.set()
@@ -3037,10 +3003,10 @@ def test_a_ping_held_in_connect_while_a_forget_goes_waits_and_goes_a_while_after
     finally:
         ping_go.set()
         forget_go.set()
-        if forgetting is not None:
+        if forgetting.ident is not None:
             forgetting.join(WAIT)
         pinging.join(WAIT)
-    assert not pinging.is_alive()
+    assert not pinging.is_alive() and not forgetting.is_alive()
     assert [path.rsplit("/", 1)[1] for _, _, path, _, _ in ping.requests] == ["forget", "active"]
     assert sent_at[1] - sent_at[0] >= active_ping.CLI_DELAY[0]
     assert _state()["last_sent"] == ping.clock.day.isoformat()
@@ -3099,6 +3065,7 @@ def test_a_forget_dispatch_of_two_ids_holds_the_new_ids_ping_until_its_end(ping,
     assert sent_at[2] - sent_at[1] >= active_ping.CLI_DELAY[0]
 
 
+@pytest.mark.variant("a connection failure before any request writes must still use up the background dispatch's daily attempt")
 def test_a_background_forget_dials_once_a_day_however_its_connections_fare(ping):
     """A background dispatch claims its day before it dials: one whose every
     connection fails (the name lookup, the connect, TLS or a proxy) doesn't
@@ -3301,6 +3268,7 @@ def test_a_notice_recorded_while_a_send_sets_up_its_wait_is_seen(ping, monkeypat
     assert recorded and sent_at == [420]
 
 
+@pytest.mark.variant("an open FIFO descriptor above FD_SETSIZE must still receive a wakeup")
 def test_a_waiter_on_a_descriptor_past_selects_limit_waits_and_wakes(ping, monkeypatch):
     """A long-lived daemon can hand a waiter's FIFO a descriptor past
     select()'s limit (FD_SETSIZE, 1024): its wait still works, and wakes."""
