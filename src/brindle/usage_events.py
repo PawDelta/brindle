@@ -1,8 +1,10 @@
-"""Opt-in usage counts: how many times a day a few things happened on this
+"""Usage counts: how many times a day a few things happened on this
 install, sent at most once a UTC day (pawdelta-web docs/telemetry.md, part 4).
 
-Off unless the person turns it on (``"usage_stats": true`` in
-~/.brindle/config.json), and off whenever the daily active ping is. Counts
+On by default after the notice, except where the region requires an opt-in
+(EU/EEA/UK: brindle.telemetry_region), where they stay off until the person
+turns them on; ``"usage_stats"`` in ~/.brindle/config.json, once set either
+way, wins. Off whenever the daily active ping is. Counts
 only: never which repo, branch, task, model, profile or text. Each count is
 kept locally in the spool under the root of the repo it happened in (the root
 never leaves the machine), and only while that repo's config allows it; the
@@ -50,9 +52,14 @@ def _truthy(value: object) -> bool:
 
 
 def opted_in() -> bool:
-    """The person's own switch, as set (absent: off)."""
+    """The person's own switch, as set; absent, on except where the region
+    requires an opt-in (active_ping.consent_required), where it needs one
+    of its own. Any explicit choice wins."""
     try:
-        return _truthy(config.user_settings().get("usage_stats"))
+        settings = config.user_settings()
+        if "usage_stats" not in settings:
+            return not active_ping.consent_required()
+        return _truthy(settings["usage_stats"])
     except (OSError, ValueError):
         return False
 
@@ -65,6 +72,16 @@ def user_allows() -> bool:
                 and not active_ping.opted_out_by_environment() and config.active_ping_setting())
     except Exception:  # noqa: BLE001 - can't tell: off
         return False
+
+
+def _notice_allows() -> bool:
+    """On by default (no ``usage_stats`` set), counts start only once the
+    current notice is recorded as seen, which tells of them: nothing counted
+    before it is ever sent. An explicit turn-on counts at once. Read with
+    the state's lock held."""
+    if "usage_stats" in config.user_settings():
+        return True
+    return config._read_json(active_ping._state_path()).get("notice_seen") == active_ping.POLICY_VERSION
 
 
 def main_root(path: str | Path) -> str:
@@ -322,7 +339,7 @@ def count(event: str, repo_root: str | Path | None = None) -> None:
         # Waited for active_ping.LOCK_WAIT at most: past it, the count is lost.
         with active_ping._locked(active_ping._state_path(), blocking=True,
                                  until=time.monotonic() + active_ping.LOCK_WAIT):
-            if not user_allows():      # turned off while this waited for the lock
+            if not user_allows() or not _notice_allows():   # turned off while this waited for the lock
                 return
             try:
                 spool = _read_spool()
