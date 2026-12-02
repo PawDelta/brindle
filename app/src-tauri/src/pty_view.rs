@@ -408,9 +408,10 @@ pub const LAYOUT_FORMAT: &str = "#{@brindle_sidebar}\t#{pane_left}\t#{pane_right
 /// layout change, a resize, a pan, an option set, any redraw of a window
 /// wider than the client) and sends it (`TITLE_START`) only when it
 /// changed, so the view's idle redraws (a spinner, an age) send none. A
-/// tmux before 3.7 works it out only on a full redraw: a cursor moving in a
-/// window panned to its end (its offset unchanged) sends none, and the view
-/// doesn't follow it there. No redraw probes in its place, on any tmux.
+/// A cursor moving in a window panned to its end (its offset unchanged)
+/// sends none, on any tmux (3.8 included: only a changed offset flags a
+/// redraw), so the page, which sees the cursor, asks for a look
+/// (`PtyView::look`) when it leaves the columns shown. No redraw probes.
 pub const LAYOUT_TITLE: &str = concat!(
     "#{window_id} #{window_visible_layout} #{P:#{@brindle_sidebar},} #{client_width} #{window_offset_x} ",
     "#{?#{P:#{@brindle_sidebar}},#{?#{@brindle_sidebar},,#{?#{!=:#{window_width},#{client_width}},#{pane_left}+#{cursor_x},}},}",
@@ -767,6 +768,8 @@ pub struct PtyView {
     /// The client's pid, and its tty (tmux's name for it) once looked up.
     client: u32,
     client_tty: Arc<OnceLock<String>>,
+    /// Asks the crop watcher for a look (`PtyView::look`): the same one-place channel a new title uses.
+    look: mpsc::SyncSender<()>,
 }
 
 /// What giving the view the window takes (`PtyView::take_window`), apart
@@ -925,6 +928,7 @@ impl PtyView {
             }
             let _ = read.send(Out::Exit(child.wait().ok().and_then(|s| s.code()).unwrap_or(-1)));
         });
+        let look = redrawn.clone();
         std::thread::spawn(move || {
             let mut relayouts = Relayouts::default();
             forward(gathered, |bytes| {
@@ -934,7 +938,14 @@ impl PtyView {
                 }
             }, on_exit)
         });
-        Ok(PtyView { tmux: tmux_bin.to_path_buf(), server, view, master, size, input, input_lost, client, client_tty: Arc::default() })
+        Ok(PtyView { tmux: tmux_bin.to_path_buf(), server, view, master, size, input, input_lost, client, client_tty: Arc::default(), look })
+    }
+
+    /// The page's cursor left the columns shown: the crop looked at once, though tmux sent no title (it
+    /// sends one only when the pan changes, and a cursor moving in a window panned to its end doesn't change
+    /// it). A look already waiting is the one this joins, so a burst of moves asks for one more at most.
+    pub fn look(&self) {
+        let _ = self.look.try_send(());
     }
 
     /// What the person typed (keys, a paste, mouse reports), as xterm.js says it.
@@ -1294,6 +1305,12 @@ pub async fn pty_view_focus(views: State<'_, PtyViews>, id: u32) -> Result<(), S
     let Some(taker) = views.with(id, PtyView::window_taker) else { return Ok(()) };
     // tmux runs as a process: not on the main thread, nor under the views' lock.
     tauri::async_runtime::spawn_blocking(move || taker.take()).await.map_err(|e| e.to_string())?
+}
+
+/// The page's cursor left the columns the view shows: one crop look (`PtyView::look`).
+#[tauri::command]
+pub fn pty_view_look(views: State<'_, PtyViews>, id: u32) {
+    views.with(id, PtyView::look);
 }
 
 #[tauri::command]

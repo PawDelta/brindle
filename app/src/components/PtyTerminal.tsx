@@ -538,6 +538,25 @@ export function PtyTerminal({ at, open, copy, paste, attachments, openUrl, onVie
       pty.resize(shown, rows);
       sized.current?.(shown, rows - cropped);
     });
+    // The cursor out of the columns shown, with brindle's sidebar cropped: the view looks at its crop once. tmux sends
+    // no word of a cursor moving in a window panned to its end, and the crop is what follows it there (the view goes
+    // as far as keeps it in sight). Only a cursor the pane shows counts (tmux pans to none that is hidden), and each
+    // place it is seen at asks once, so an unmoved cursor outside never asks again.
+    let cursorShown = true;
+    const showing = (on: boolean) => (params: (number | number[])[]) => (params.includes(25) && (cursorShown = on), false);
+    const cursorOn = term.parser.registerCsiHandler({ prefix: "?", final: "h" }, showing(true));
+    const cursorOff = term.parser.registerCsiHandler({ prefix: "?", final: "l" }, showing(false));
+    let looked = "";
+    const lookAtCursor = term.onWriteParsed(() => {
+      const buffer = term.buffer.active;
+      if (gone || !crop.cols || !cursorShown || buffer.type !== "alternate") return;
+      const x = buffer.cursorX;
+      if (x >= crop.left && x < crop.left + shownCols()) return void (looked = "");
+      const at = `${x},${crop.left}`;
+      if (at === looked) return;
+      looked = at;
+      pty.look?.();
+    });
     // Focused (the app's window too, coming to the front) or clicked: the window takes
     // the view's size, though nothing is typed (a terminal sharing the pane had it). A
     // click on a view that already has focus fires no focus event; captured, as xterm
@@ -893,6 +912,9 @@ export function PtyTerminal({ at, open, copy, paste, attachments, openUrl, onVie
       binary.dispose();
       wheel.dispose();
       resized.dispose();
+      cursorOn.dispose();
+      cursorOff.dispose();
+      lookAtCursor.dispose();
       live.current = null;
       pty.close();
       term.dispose();
