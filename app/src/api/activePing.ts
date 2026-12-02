@@ -20,7 +20,7 @@ export function activePing(
   };
 }
 
-// Strict Mode can replay the startup effect. Share the request with the notice.
+// Strict Mode can replay the startup effect. Send only once on open per client.
 const launches = new WeakMap<DaemonClient, Promise<void>>();
 
 export function sendActivePingOnOpen(client: DaemonClient): Promise<void> {
@@ -42,5 +42,7 @@ export async function sendActivePingWhenReady(client: DaemonClient): Promise<voi
 export async function recordActivePingNotice(client: DaemonClient): Promise<void> {
   // Let the daemon check the prior notice state for this launch's send.
   await launches.get(client);
-  await client.activePing().update({ notice_seen: true });
+  const ping = client.activePing();
+  await ping.update({ notice_seen: true });
+  await ping.send();
 }

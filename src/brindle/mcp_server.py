@@ -442,18 +442,17 @@ def reply_doc_question(doc_id: str, thread_id: int, text: str) -> str:
 
 
 @mcp.tool()
-def reply_plan_thread(plan_id: str, thread_id: int, text: str, resolve: bool = False) -> str:
+def reply_plan_thread(plan_id: str, thread_id: int, text: str) -> str:
     """Supervisors: answer a comment or suggestion thread (#N in the message
-    you got) on your planning doc; the person sees it on the doc. resolve=true
-    also resolves a comment thread you have dealt with. Revisions go through
-    propose_plan(plan_id=...)."""
+    you got) on your planning doc. The person sees it on the doc.
+    Revisions go through propose_plan(plan_id=...)."""
     from brindle import plans
     from brindle.service.errors import ServiceError
 
     db = DB()
     caller, _ = _caller(db)
     try:
-        rid = plans.reply(db, caller, plan_id, thread_id, text, resolve)
+        rid = plans.reply(db, caller, plan_id, thread_id, text)
     except ServiceError as e:
         raise ToolError(e.message) from e
     return f"Replied in thread #{thread_id} of plan {plan_id} (reply #{rid})."

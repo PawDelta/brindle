@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
-import type { ActivePingStatus } from "../api/activePing";
+import { sendActivePingOnOpen, type ActivePingStatus } from "../api/activePing";
 import { DaemonClient } from "../api/client";
 import { Privacy } from "../screens/Settings/Privacy";
 import { activePingStatus } from "../test/fixtures";
@@ -10,13 +10,17 @@ afterEach(cleanup);
 
 function daemon(noticeSeen: boolean) {
   const status: ActivePingStatus = { ...activePingStatus, notice_seen: noticeSeen };
+  const noticeSeenAtSend: boolean[] = [];
   let displayedOnRecord = false;
   const client = new DaemonClient({
     baseUrl: "http://daemon.test",
     token: "test",
     fetch: async (input, init) => {
       const { pathname } = new URL(String(input));
-      if (pathname === "/v1/active-ping/send" && init?.method === "POST") return new Response(null, { status: 204 });
+      if (pathname === "/v1/active-ping/send" && init?.method === "POST") {
+        noticeSeenAtSend.push(status.notice_seen);
+        return new Response(null, { status: 204 });
+      }
       if (pathname !== "/v1/active-ping") return new Response(null, { status: 404 });
       if (init?.method === "POST") {
         const update = JSON.parse(String(init.body));
@@ -29,15 +33,19 @@ function daemon(noticeSeen: boolean) {
       return Response.json(status);
     },
   });
-  return { client, status, displayedOnRecord: () => displayedOnRecord };
+  return { client, status, noticeSeenAtSend, displayedOnRecord: () => displayedOnRecord };
 }
 
-it("records an unseen notice after display and hides it on dismissal", async () => {
-  const { client, status, displayedOnRecord } = daemon(false);
+it("sends again after recording a displayed notice and hides it on dismissal", async () => {
+  const { client, status, noticeSeenAtSend, displayedOnRecord } = daemon(false);
+  await Promise.all([sendActivePingOnOpen(client), sendActivePingOnOpen(client)]);
+  expect(noticeSeenAtSend).toEqual([false]);
+
   render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />);
 
   const dismiss = await screen.findByRole("button", { name: "Dismiss" });
   await waitFor(() => expect(status.notice_seen).toBe(true));
+  await waitFor(() => expect(noticeSeenAtSend).toEqual([false, true]));
   expect(displayedOnRecord()).toBe(true);
   fireEvent.click(dismiss);
   expect(screen.queryByRole("status")).toBeNull();
