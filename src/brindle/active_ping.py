@@ -430,17 +430,28 @@ def _record_opt_out(*, enabled: bool | None, usage_stats: bool | None, forget: b
     written to the person's settings without them (an opt-out always is),
     which every send weighs again under the state's lock before it goes,
     and what it purges (and a switch-off's forget) is queued (_queue_disable)
-    for whoever takes the state's lock next, before anything can go. The
-    intent is published first: a turn-on that comes between the two finds
-    it, never a setting written with nothing queued."""
+    for whoever takes the state's lock next, before anything can go. In two
+    steps around the settings' write: the intent is published pending first
+    (a holder that comes before the write leaves it be, as the switches it
+    weighs still allow what it does, and its purge comes after), then made
+    ready once the switch-off is written. A pending one whose switches read
+    off is carried out too (_drain_disables): one left by a process that
+    stopped between the two."""
     from brindle import usage_events
 
-    _queue_disable(steps=enabled is False, consent=enabled is False,
-                   usage=enabled is False or usage_stats is False, forget=forget)
+    usage_off = usage_stats is False or (enabled is False and usage_events.opted_in())
+    awaits = [key for key, off in (("active_ping", enabled is False), ("usage_stats", usage_off)) if off]
+    pending = _queue_disable(ready=False, awaits=awaits, steps=enabled is False, consent=enabled is False,
+                             usage=enabled is False or usage_stats is False, forget=forget)
     if enabled is False:
         config.update_user("active_ping", lambda _: False, opt_out=True)
-    if usage_stats is False or (enabled is False and usage_events.opted_in()):
+    if usage_off:
         config.update_user("usage_stats", lambda _: False, opt_out=True)
+    if pending is not None:
+        try:
+            os.replace(pending, pending.with_suffix(READY))
+        except OSError:     # carried out already: its switches read off
+            pass
 
 
 # The disables that didn't get the state's lock in time (_record_opt_out,
@@ -449,39 +460,63 @@ def _record_opt_out(*, enabled: bool | None, usage_stats: bool | None, forget: b
 # none waits on another and none is lost; carried out, each in turn, by the
 # next holder of the state's lock (_drain_disables).
 DISABLES_QUEUED = "active-ping-disables"
+READY, PENDING = ".json", ".pending"
 
 
 def _disables_dir() -> Path:
     return _state_path().with_name(DISABLES_QUEUED)
 
 
-def _queue_disable(**intent) -> None:
+def _queue_disable(*, ready: bool = True, **intent) -> Path | None:
     """Publish one disable's parts that need the state's lock: ``steps``
     (drop the unsent funnel steps), ``consent`` (withdraw it), ``usage``
     (the whole spool, as a user-level disable purges it), ``root`` with
     ``airgapped`` (one repo's entries, its air gap as read before: a repo
     disable's), ``spool`` with ``known`` (the whole spool, keeping the air
     gaps read before: a repo disable whose root couldn't be resolved) and
-    ``forget`` (a switch-off's forget request and new id)."""
+    ``forget`` (a switch-off's forget request and new id). ``ready``
+    False: published pending, with ``awaits``, the user switches whose
+    write is to come (_record_opt_out). Returns the file published."""
     folder = _disables_dir()
+    path = folder / f"{time.time_ns():020d}-{secrets.token_hex(8)}{READY if ready else PENDING}"
     try:
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-        config._replace_json(folder / f"{time.time_ns():020d}-{secrets.token_hex(8)}.json", intent)
+        config._replace_json(path, intent)
     except (OSError, ValueError):
-        pass
+        return None
+    return path
 
 
 def _queued_disables() -> list[Path]:
-    try:
-        return sorted(_disables_dir().glob("*.json"))     # never a temp file still being written
+    try:      # in the order published; never a temp file still being written
+        return sorted([*_disables_dir().glob("*" + READY), *_disables_dir().glob("*" + PENDING)],
+                      key=lambda path: path.name)
     except OSError:
         return []
+
+
+def _switched_off(keys) -> bool:
+    """Whether the person's settings read every one of ``keys``
+    (``active_ping``, ``usage_stats``) off: written explicitly, so a
+    region's default isn't taken for the write. Unreadable: off."""
+    try:
+        settings = config.user_settings()
+    except (OSError, ValueError):
+        return True
+    for key in keys if isinstance(keys, list) else []:
+        if key == "active_ping" and config.active_ping_on(settings):
+            return False
+        if key == "usage_stats" and ("usage_stats" not in settings or config.active_ping_on(
+                {"active_ping": settings["usage_stats"]})):
+            return False
+    return True
 
 
 def _queued_forget() -> bool:
     for queued in _queued_disables():
         try:
-            if config._read_json(queued).get("forget") is True:
+            intent = config._read_json(queued)
+            if intent.get("forget") is True and (queued.suffix == READY or _switched_off(intent.get("awaits"))):
                 return True
         except (OSError, ValueError):
             continue
@@ -500,6 +535,10 @@ def _drain_disables() -> None:
             intent = config._read_json(queued)
         except ValueError:      # published whole, so never: the widest purge, no forget
             intent = {"steps": True, "consent": True, "usage": True}
+        if queued.suffix == PENDING and not _switched_off(intent.get("awaits")):
+            # Its switch-off isn't written yet: what this holder does is
+            # still allowed, and is purged once it is (made ready, or read off).
+            continue
         state_path = _state_path()
         state = config._read_json(state_path)
         changed = _without_unsent_steps(state) if intent.get("steps") else dict(state)

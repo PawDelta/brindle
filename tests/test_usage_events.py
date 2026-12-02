@@ -1,4 +1,6 @@
+import fcntl
 import json
+import os
 import shutil
 import threading
 from contextlib import contextmanager
@@ -209,6 +211,47 @@ def test_a_setting_written_off_through_config_purges_at_once(usage, tmp_path, mo
     else:
         config.set_user("active_ping", False)
         assert not usage_events.spool_path().exists()
+
+
+def test_a_count_made_while_a_timed_out_disable_writes_its_switch_is_purged_with_it(usage, monkeypatch):
+    """`brindle usage-stats off` misses the lock's deadline and queues its
+    purge; before its switch-off reaches the settings file, another process
+    takes the lock and counts (the switch still allows it). Once the switch
+    is written, that count is purged as the rest: turned back on, the next
+    day's batch carries nothing from before the disable."""
+    usage.app.post(ROUTE, json={"usage_stats": True})
+    disabler = threading.current_thread()
+    paused, resume = threading.Event(), threading.Event()
+    real = config.update_user
+
+    def update_user(key, change, **kwargs):
+        if key == "usage_stats" and threading.current_thread() is not disabler and not paused.is_set():
+            paused.set()        # published its purge; its switch-off not written yet
+            assert resume.wait(WAIT)
+        return real(key, change, **kwargs)
+
+    monkeypatch.setattr(config, "update_user", update_user)
+    monkeypatch.setattr(active_ping, "DISABLE_WAIT", 0.0)
+    worker = threading.Thread(target=lambda: usage.command("usage-stats", "off"), daemon=True)
+    held = os.open(active_ping._state_path().with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        worker.start()
+        reached = paused.wait(WAIT)
+    finally:
+        os.close(held)
+    try:
+        assert reached
+        usage_events.count("worker_started")      # takes the lock while the switch still allows it
+    finally:
+        resume.set()
+        worker.join(WAIT)
+    assert not worker.is_alive() and config.user_settings()["usage_stats"] is False
+    usage.command("usage-stats", "on")
+    _next_day(usage)
+    usage.app.post(ROUTE + "/send")
+    usage.drain()
+    assert _batches(usage) == []
 
 
 def test_a_repo_known_only_by_its_counts_keeps_its_air_gap_once_they_are_purged(usage, tmp_path):
