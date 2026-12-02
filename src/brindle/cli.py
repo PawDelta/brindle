@@ -1566,6 +1566,10 @@ def privacy(action: Annotated[str, typer.Argument(metavar="[on|off|status|forget
         forgot = active_ping.forget(turn_off=action == "off")
     status = active_ping.status()
     typer.echo(f"Install activity ping is {'on' if status['enabled'] else 'off'}.")
+    if status["consent_required"]:
+        typer.echo("Your region requires an opt-in: nothing is sent unless you turn it on "
+                   "(`brindle privacy on`, or in the app's Settings)."
+                   + (f" You turned it on on {status['consent_at']}." if status["consent"] else ""))
     if status["environment_opt_out"]:
         typer.echo("It was turned off by DO_NOT_TRACK, BRINDLE_NO_ACTIVE_PING or air-gap mode. "
                    + ("Unset it, then run `brindle privacy on`." if action == "on"
@@ -1583,7 +1587,9 @@ def privacy(action: Annotated[str, typer.Argument(metavar="[on|off|status|forget
     elif forgot == "nothing":
         typer.echo("This install never sent a ping, so there was nothing to forget." + new_id)
     typer.echo(f"Usage counts are {'on' if status['usage_stats'] else 'off'} "
-               "(`brindle usage-stats on|off`).")
+               "(`brindle usage-stats on|off`)."
+               + (" In your region they need their own opt-in." if status["consent_required"]
+                  else " They are on by default once the ping is."))
     typer.echo("The ping sends, up to once a day from the app and once from the command line, a random "
                "install ID with whether it came from the app or the command line, the brindle version, "
                "the operating system family, an age range for the install (first day, up to a week, up "
@@ -1611,13 +1617,15 @@ def _usage_stats(action: str) -> None:
         typer.echo("They are sent only while the install activity ping is on (`brindle privacy on`).")
     typer.echo("When on, brindle sends at most once a day how many times per day sessions started, "
                "workers started, reviews ran, branches merged, plans were proposed and milestone checks "
-               "ran: counts only, never a repo, branch, task, model or text.")
+               "ran: counts only, never a repo, branch, task, model or text. "
+               + ("In your region they are off until you turn them on." if status["consent_required"]
+                  else "They are on by default after the privacy notice; your choice here wins."))
     typer.echo(f"Privacy policy: {status['policy_url']}")
 
 
 @app.command("usage-stats")
 def usage_stats(action: Annotated[str, typer.Argument(metavar="{on|off|status}")] = "status") -> None:
-    """Turn the opt-in usage counts on or off, or show their status."""
+    """Turn the usage counts on or off, or show their status."""
     _usage_stats(action)
 
 
