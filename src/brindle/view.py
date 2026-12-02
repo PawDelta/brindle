@@ -595,6 +595,7 @@ def snapshot(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None
     if known_git is None:
         status_cache.warm([(ws.path, ws.base_branch) for ws, _ in listed if os.path.isdir(ws.path)], now=now)
     db.prepare_autopilots({agents.root_of(db, a.id) for _, shown in listed for a in shown})
+    db.prepare_usage([a for _, shown in listed for a in shown])
     out = []
     for ws, shown in listed:
         entry = workspace_entry(db, ws, detail=True, native_subagents=by_parent, now=now,

@@ -2941,6 +2941,10 @@ export class FakeDaemon {
       this.prioritized.push(root);
       return json({ prioritized: root });
     }
+    if (method === "POST" && path === "/sessions/attached") {
+      // The engine logs a new session's ready line from it; nothing here changes.
+      return json({ followed: true });
+    }
     if (method === "POST" && path === "/recovery/viewed") {
       this.viewed.push(((body ?? {}) as { root?: string }).root ?? "");
       return json({ ok: true });

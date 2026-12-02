@@ -399,9 +399,22 @@ def launch(db: DB, ws: Workspace, *, provider: str | None = None, prompt: str | 
     """Start the supervisor chat in ``ws`` with the goal driver always on.
     ``defer``: answer once its row exists and start the CLI behind that; the
     callable runs when its window is up (agents.spawn's defer_launch)."""
+    ready = _ready_now.get()
+
+    def launched() -> None:
+        # On the launch's own thread, its window up and announced (agent.pane_registered):
+        # what the launch behind the answer took, step by step, for the "ready detail" line.
+        if ready is not None:
+            ready.launch_steps = dict(agents._launch_steps.get() or {})
+            ready.window = time.time()
+        if defer is not None:
+            defer()
+
     a = agents.spawn(db, ws, agents.SUPERVISOR, prompt=prompt, provider_name=provider,
                      watch_pane=watch, background_setup=True, autopilot=True, person_prompt=True,
-                     **({"defer_launch": True, "launched": defer} if defer else {}))
+                     **({"defer_launch": True, "launched": launched} if defer else {}))
+    if defer is None and ready is not None:
+        ready.window = time.time()      # launched before answering
     return Started(a, ws, True)
 
 
@@ -409,25 +422,122 @@ _create_steps: contextvars.ContextVar[dict[str, Any] | None] = contextvars.Conte
     "brindle_create_steps", default=None)
 
 
+@dataclass
+class _Ready:
+    """A new session's way from the person's click to a pane they can use, in
+    wall-clock seconds since the epoch (the app and its CLI's start hook are
+    other processes on this Mac): the click (the app's word), the start
+    request here, its answer, its window opened and announced (the app shows
+    the pane from that event), its CLI up (agents.CLI_STARTED_MARK), and the
+    app's terminal attached to the pane (note_attached)."""
+    began: float
+    root: str = ""
+    answered: float | None = None
+    window: float | None = None
+    launch_steps: dict[str, float] | None = None
+    clicked: float | None = None
+    attached: float | None = None
+
+    def detail(self, cli_started: float | None) -> dict[str, Any]:
+        zero = self.began if self.clicked is None else self.clicked
+
+        def since(t: float | None) -> float | None:
+            return None if t is None else t - zero
+
+        up = None if self.attached is None or cli_started is None else max(self.attached, cli_started)
+        out: dict[str, Any] = {"root": self.root, "from": "request" if self.clicked is None else "click",
+                               "request_s": since(self.began), "answered_s": since(self.answered),
+                               "window_s": since(self.window), "cli_started_s": since(cli_started),
+                               "attached_s": since(self.attached), "ready_s": since(up)}
+        if self.launch_steps:
+            out["launch_steps"] = {k: round(v, 3) for k, v in self.launch_steps.items()}
+        return out
+
+
+_ready_now: contextvars.ContextVar[_Ready | None] = contextvars.ContextVar("brindle_ready_now", default=None)
+_readying: dict[str, _Ready] = {}       # root id → a new session not ready yet
+_readying_lock = threading.Lock()
+READY_LINGER = 120.0     # seconds: a session not ready by then is logged as far as it got
+
+
 @contextlib.contextmanager
 def create_timing() -> Iterator[dict[str, Any]]:
     """Time a session's start, step by step (create_step), and log what each
     took as a "create detail" line, as a resume logs its "resume detail"
-    (debuglog.recovery_timing: staff only). Nested: the outer one's."""
+    (debuglog.recovery_timing: staff only). Nested: the outer one's.
+    A session it starts is followed until the app's terminal is attached to
+    its pane and its CLI is up: its "ready detail" line (note_attached)."""
     outer = _create_steps.get()
     if outer is not None:
         yield outer
         return
     steps: dict[str, Any] = {}
-    token = _create_steps.set(steps)
+    ready = _Ready(time.time())
+    token, ready_token = _create_steps.set(steps), _ready_now.set(ready)
     began = time.monotonic()
     try:
         yield steps
     finally:
         _create_steps.reset(token)
+        _ready_now.reset(ready_token)
         steps["total_s"] = time.monotonic() - began
         if "root" in steps:     # a supervisor launched (not a conflict or a refusal)
+            ready.root, ready.answered = steps["root"], time.time()
+            with _readying_lock:
+                _readying[ready.root] = ready
             _log_steps("create detail", steps)
+
+
+def following(root: str) -> bool:
+    """Whether new session ``root`` is being followed to its "ready detail" line."""
+    return root in _readying
+
+
+def note_attached(db: DB, root: str, at: float, clicked: float | None = None) -> bool:
+    """The app's word that new session ``root``'s terminal is attached to its
+    pane, at ``at``, its start clicked at ``clicked`` (the app's clock: this
+    Mac's). Logs its "ready detail" line once its CLI is up too. False for a
+    session not being followed (not started here, or already logged)."""
+    with _readying_lock:
+        r = _readying.get(root)
+        if r is None:
+            return False
+        r.attached, r.clicked = at, clicked if clicked is not None else r.clicked
+    _settle(db, r, time.time())
+    return True
+
+
+def note_ready(db: DB) -> None:
+    """Log the "ready detail" line of each new session the app has attached to
+    (note_attached) whose CLI is up now; one not there within READY_LINGER, as
+    far as it got. The daemon's reads call this; with no session starting it
+    reads nothing."""
+    if not _readying:
+        return
+    with _readying_lock:
+        pending = list(_readying.values())
+    now = time.time()
+    for r in pending:
+        _settle(db, r, now)
+
+
+def _settle(db: DB, r: _Ready, now: float) -> None:
+    """Log ``r``'s "ready detail" line, once, when both the app's terminal is
+    attached and its CLI is up (its start hook ran), or READY_LINGER after its
+    start request, as far as it got."""
+    raw = db.mark(r.root, agents.CLI_STARTED_MARK) if r.window is not None else None
+    try:
+        cli_started = float(raw) if raw else None
+    except ValueError:
+        cli_started = None
+    if cli_started is not None and cli_started < r.began:
+        cli_started = None      # an earlier start's
+    if (r.attached is None or cli_started is None) and now - r.began < READY_LINGER:
+        return
+    with _readying_lock:
+        if _readying.pop(r.root, None) is None:
+            return              # logged already
+    _log_steps("ready detail", r.detail(cli_started))
 
 
 @contextlib.contextmanager

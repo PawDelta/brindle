@@ -53,6 +53,7 @@ from brindle.daemon.routes_actions import (
 from brindle.db import DB
 from brindle.pro import license
 from brindle.service import inbox
+from brindle.service import sessions as svc_sessions
 from brindle.service.dto import (
     AccountDTO,
     AgentDTO,
@@ -369,8 +370,10 @@ def _shared_snapshot(db: DB, request: Request) -> list[dict]:
     # and the app shows a session that's back only from a read begun after it was. Its hooks say.
     read_screens = not recovering(request.app.state)
     shared = getattr(request.app.state, "snapshot_view", None)
-    return (shared.read(db, _repo(request), read_screens) if shared is not None
+    rows = (shared.read(db, _repo(request), read_screens) if shared is not None
             else _snapshot_rows(db, _repo(request), read_screens))
+    svc_sessions.note_ready(db)     # a session just started may be usable now: its "ready detail"
+    return rows
 
 
 @_json

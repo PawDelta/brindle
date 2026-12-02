@@ -161,6 +161,8 @@ export interface PtyTerminalProps {
   /* Where a link ⌘-clicked in the pane opens: the system browser (openExternal) unless given. */
   openUrl?: OpenUrl;
   onView?(view: TerminalView): void;
+  /* Once tmux has taken the view's terminal (it switched to the alternate screen): the pane is shown and takes input. */
+  onAttached?(): void;
   /* The view's size in cells, once it opens and on each change (what its client asks tmux for, the crop's columns not counted). */
   onSize?(cols: number, rows: number): void;
   /* xterm.js's colours, applied as they change (the app's theme switched): the shell block's (shellTheme) unless given. */
@@ -271,7 +273,9 @@ export function linkOpener(openUrl: () => OpenUrl, mac: boolean, openVisual?: ()
   };
 }
 
-export function PtyTerminal({ at, open, copy, paste, attachments, openUrl, onView, onSize, theme, minimumContrastRatio = 1, textContrastRatio = 1, cropRows = 0, cropFrom, typeElsewhere, onRows }: PtyTerminalProps) {
+export function PtyTerminal({ at, open, copy, paste, attachments, openUrl, onView, onAttached, onSize, theme, minimumContrastRatio = 1, textContrastRatio = 1, cropRows = 0, cropFrom, typeElsewhere, onRows }: PtyTerminalProps) {
+  const attachedNow = useRef(onAttached);
+  attachedNow.current = onAttached;
   const footFrom = useRef(cropFrom);
   footFrom.current = cropFrom;
   const elsewhere = useRef(typeElsewhere);
@@ -428,6 +432,7 @@ export function PtyTerminal({ at, open, copy, paste, attachments, openUrl, onVie
       if (gone || attached || term.buffer.active.type !== "alternate") return;
       attached = true;
       startupStep("terminal_attached");
+      attachedNow.current?.();
       wake();
     };
     const readRows = () => {
@@ -537,6 +542,26 @@ export function PtyTerminal({ at, open, copy, paste, attachments, openUrl, onVie
       const shown = cols - crop.cols;
       pty.resize(shown, rows);
       sized.current?.(shown, rows - cropped);
+    });
+    // The cursor out of the columns shown, with brindle's sidebar cropped: the view looks at its crop once. tmux sends
+    // no word of a cursor moving in a window panned to its end, and the crop is what follows it there (the view goes
+    // as far as keeps it in sight). Only a cursor the pane shows counts (tmux pans to none that is hidden), and each
+    // place it is seen at asks once, so an unmoved cursor outside never asks again.
+    let cursorShown = true;
+    const showing = (on: boolean) => (params: (number | number[])[]) => (params.includes(25) && (cursorShown = on), false);
+    const cursorOn = term.parser.registerCsiHandler({ prefix: "?", final: "h" }, showing(true));
+    const cursorOff = term.parser.registerCsiHandler({ prefix: "?", final: "l" }, showing(false));
+    let looked = "";
+    const lookAtCursor = term.onWriteParsed(() => {
+      const buffer = term.buffer.active;
+      if (gone || !crop.cols || !cursorShown || buffer.type !== "alternate") return;
+      // A write that fills the last cell leaves the cursor at term.cols (a wrap pending): still on that cell.
+      const x = Math.min(buffer.cursorX, term.cols - 1);
+      if (x >= crop.left && x < crop.left + shownCols()) return void (looked = "");
+      const at = `${x},${crop.left}`;
+      if (at === looked) return;
+      looked = at;
+      pty.look?.();
     });
     // Focused (the app's window too, coming to the front) or clicked: the window takes
     // the view's size, though nothing is typed (a terminal sharing the pane had it). A
@@ -893,6 +918,9 @@ export function PtyTerminal({ at, open, copy, paste, attachments, openUrl, onVie
       binary.dispose();
       wheel.dispose();
       resized.dispose();
+      cursorOn.dispose();
+      cursorOff.dispose();
+      lookAtCursor.dispose();
       live.current = null;
       pty.close();
       term.dispose();

@@ -148,7 +148,7 @@ def test_overlapping_sync_recovers_names_for_a_newly_pulled_thread(shared, backe
 
     def older_names(form, headers):
         older_is_waiting.set()
-        assert release_older.wait(3)
+        release_older.wait()
         return 200, {"people": [{"id": "u_e", "display_name": "Dana"}]}
 
     def background_sync():
@@ -161,15 +161,21 @@ def test_overlapping_sync_recovers_names_for_a_newly_pulled_thread(shared, backe
     backend.routes[directory] = older_names
     with ThreadPoolExecutor(max_workers=1) as pool:
         older = pool.submit(background_sync)
+        # Also wake the test if the older sync exits before requesting names.
+        older.add_done_callback(lambda _: older_is_waiting.set())
         try:
-            assert older_is_waiting.wait(3)
+            older_is_waiting.wait()
+            if older.done():
+                older.result()
+                pytest.fail("The older sync finished before requesting names")
             _add_teammate_comment(library, thread=2, author="u_f")
             backend.routes[directory] = lambda f, h: (
                 200, {"people": [{"id": "u_f", "display_name": "Alex"}]})
 
             def newer_design(form, headers):
+                # The newer sync has read the pending token. Let the older sync clear it before the pull.
                 release_older.set()
-                older.result(3)
+                older.result()
                 return 200, library.view()
 
             backend.routes[f"GET {DESIGN}"] = newer_design

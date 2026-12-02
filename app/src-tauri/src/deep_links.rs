@@ -90,6 +90,8 @@ fn arrived<R: Runtime>(
     if let Some(window) = &window {
         let _ = window.unminimize();
         let _ = window.show();
+        // macOS focuses the window once the link's Apple event is done (macos::bring_to_front).
+        #[cfg(not(target_os = "macos"))]
         let _ = window.set_focus();
     }
     #[cfg(target_os = "macos")]
@@ -127,13 +129,14 @@ pub fn from_args<R: Runtime>(app: &AppHandle<R>, args: impl IntoIterator<Item = 
 pub mod macos {
     use std::cell::Cell;
 
+    use dispatch2::DispatchQueue;
     use objc2::rc::Retained;
     use objc2::runtime::{AnyObject, Bool};
     use objc2::{class, define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
     use objc2_foundation::{
         ns_string, NSAppleEventDescriptor, NSAppleEventManager, NSNotification, NSNotificationCenter, NSObject,
     };
-    use tauri::AppHandle;
+    use tauri::{AppHandle, Manager};
 
     // Get URL uses 'GURL' as both the event class and the event ID.
     const GET_URL: u32 = u32::from_be_bytes(*b"GURL");
@@ -146,15 +149,62 @@ pub mod macos {
         text?.stringValue().map(|text| text.to_string())
     }
 
-    fn activate_app(_mtm: MainThreadMarker) {
-        // SAFETY: AppKit is called on the main thread with the declared selectors and types.
+    /// When a link's arrival brings the app forward.
+    #[derive(Debug, PartialEq, Eq)]
+    enum Activation {
+        /// No main window yet (a cold start): once the app is ready.
+        WhenReady,
+        /// After the Get URL handler returns. A request made inside it, while the browser's
+        /// open is still in flight, is refused on current macOS; LaunchServices only brings
+        /// the app forward itself when it launches it, so a running app stayed behind.
+        AfterThisEvent,
+    }
+
+    fn activation_for(has_window: bool) -> Activation {
+        if has_window {
+            Activation::AfterThisEvent
+        } else {
+            Activation::WhenReady
+        }
+    }
+
+    /// A Get URL event's links: kept, and the app's activation marked for when it is ready or
+    /// handed to `enqueue`, which runs it on the main queue once the handler has returned.
+    fn link_arrived<R: tauri::Runtime, A: FnOnce()>(
+        app: &tauri::AppHandle<R>,
+        urls: impl IntoIterator<Item = String>,
+        pending: &Cell<bool>,
+        activate: A,
+        enqueue: impl FnOnce(A),
+    ) -> bool {
+        super::arrived(app, urls, |has_window| match activation_for(has_window) {
+            // The launch Apple event can arrive before Tauri creates the main window.
+            Activation::WhenReady => pending.set(true),
+            Activation::AfterThisEvent => {
+                pending.set(false);
+                enqueue(activate);
+            }
+        })
+    }
+
+    /// Activate the app and raise its main window above the active app's windows.
+    fn bring_to_front(app: &AppHandle, _mtm: MainThreadMarker) {
+        let window = app.get_webview_window("main").and_then(|window| window.ns_window().ok());
+        // SAFETY: AppKit is called on the main thread with the declared selectors and types, and
+        // `window` is the main window's live NSWindow, which Tauri retains while the window exists.
         unsafe {
-            let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
-            let supports_activate: Bool = msg_send![&*app, respondsToSelector: sel!(activate)];
+            let ns_app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
+            let supports_activate: Bool = msg_send![&*ns_app, respondsToSelector: sel!(activate)];
             if supports_activate.as_bool() {
-                let _: () = msg_send![&*app, activate];
-            } else {
-                let _: () = msg_send![&*app, activateIgnoringOtherApps: Bool::YES];
+                // Cooperative: honoured when the browser yielded activation to us.
+                let _: () = msg_send![&*ns_app, activate];
+            }
+            // Deprecated but still honoured for an app answering another app's open request.
+            let _: () = msg_send![&*ns_app, activateIgnoringOtherApps: Bool::YES];
+            if let Some(window) = window.and_then(|window| (window as *const AnyObject).as_ref()) {
+                let _: () = msg_send![window, makeKeyAndOrderFront: None::<&AnyObject>];
+                // Raises the window even if activation is refused: the link's page is in sight.
+                let _: () = msg_send![window, orderFrontRegardless];
             }
         }
     }
@@ -185,12 +235,13 @@ pub mod macos {
             #[unsafe(method(brindleGetUrl:reply:))]
             fn get_url(&self, event: &NSAppleEventDescriptor, _reply: Option<&NSAppleEventDescriptor>) {
                 let state = self.ivars();
-                super::arrived(&state.app, url_text(event), |has_window| {
-                    // The launch Apple event can arrive before Tauri creates the main window.
-                    state.activation_pending.set(!has_window);
-                    if has_window {
-                        activate_app(self.mtm());
-                    }
+                let app = state.app.clone();
+                let activate = move || {
+                    let mtm = MainThreadMarker::new().expect("the main queue runs on the main thread");
+                    bring_to_front(&app, mtm);
+                };
+                link_arrived(&state.app, url_text(event), &state.activation_pending, activate, |activate| {
+                    DispatchQueue::main().exec_async(activate)
                 });
             }
         }
@@ -199,7 +250,7 @@ pub mod macos {
     impl Listener {
         pub fn activate_if_pending(&self) {
             if self.ivars().activation_pending.replace(false) {
-                activate_app(self.mtm());
+                bring_to_front(&self.ivars().app, self.mtm());
             }
         }
     }
@@ -223,6 +274,37 @@ pub mod macos {
             );
             listener
         }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn a_running_app_is_brought_forward_after_each_link_event_not_inside_it() {
+        use std::cell::RefCell;
+        use std::collections::VecDeque;
+
+        let app = tauri::test::mock_builder()
+            .manage(super::DeepLinks::default())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::default()).build().unwrap();
+        let pending = Cell::new(false);
+        let activated = Cell::new(0);
+        // Stands in for the main queue: activations run when it is drained, after the handler.
+        let queue: RefCell<VecDeque<Box<dyn FnOnce() + '_>>> = RefCell::default();
+        // Every later click finds the window: activating inside the handler left it behind.
+        for link in ["brindle://plan/b/dsl_one", "brindle://plan/b/dsl_two"] {
+            let activate = || activated.set(activated.get() + 1);
+            assert!(link_arrived(app.handle(), [link.into()], &pending, activate, |activate| {
+                queue.borrow_mut().push_back(Box::new(activate))
+            }));
+            assert_eq!(activated.get(), 0, "activation ran inside the Get URL handler");
+            assert!(!pending.get());
+        }
+        assert_eq!(queue.borrow().len(), 2);
+        while let Some(request) = queue.borrow_mut().pop_front() {
+            request();
+        }
+        assert_eq!(activated.get(), 2);
     }
 
     #[cfg(test)]

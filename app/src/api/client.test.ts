@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { reportFunnelStep, type FunnelStep } from "./activePing";
 import { DaemonClient, DaemonError } from "./client";
+import type { SessionDTO } from "./schema";
 import { BASE_URL, FakeDaemon, freshProviders } from "../test/fakeDaemon";
 import { REPO, root, worker } from "../test/fixtures";
 
@@ -93,6 +94,34 @@ describe("DaemonClient", () => {
     expect(usable).toEqual({ usable: ["codex", "claude"], default: "codex" });
     await daemon.client().startSession({ repo: REPO });
     expect(daemon.data.workspaces.flatMap((ws) => ws.agents ?? []).map((a) => a.provider)).toEqual(["codex"]);
+  });
+
+  it("tells the engine each new session's own click, however overlapping starts' conflicts settle", async () => {
+    const OTHER = "/home/u/other";
+    const running = (id: string, workspace_id: string): SessionDTO =>
+      ({ id, workspace_id, profile: "supervisor", status: "idle", mode: "interactive", created_at: 1, goal: null });
+    const daemon = new FakeDaemon({
+      repos: [{ repo_root: REPO, name: "proj" }, { repo_root: OTHER, name: "other" }],
+      sessions: [running("sup1", "proj"), running("sup2", "other")],
+      workspaces: [{ ...root, agents: [] }, { ...root, id: "other", path: OTHER, agents: [] }],
+    });
+    const client = daemon.client();
+    // Two starts met conflicts at once (clicked at 1 and at 2); their answers come in the other order.
+    const conflicted = (repo: string, clicked: number) => client.startSession({ repo }, { clicked }).then(
+      () => { throw new Error("expected a conflict"); },
+      (e: DaemonError) => e.conflict!.sessions[0].id);
+    const [inProj, inOther] = await Promise.all([conflicted(REPO, 1), conflicted(OTHER, 2)]);
+    const second = await client.startSession({ repo: OTHER, choice: "n", session_id: inOther }, { clicked: 2 });
+    const first = await client.startSession({ repo: REPO, choice: "n", session_id: inProj }, { clicked: 1 });
+    if ("opened" in first || "opened" in second) throw new Error("expected new sessions");
+    client.sessionAttached(first.id);
+    client.sessionAttached(second.id);
+    const words = () => daemon.requests.filter((r) => r.path === "/sessions/attached").map((r) => r.body);
+    await vi.waitFor(() => expect(words()).toHaveLength(2));
+    expect(words()).toEqual([
+      { root: first.id, at: expect.any(Number), clicked: 1 },
+      { root: second.id, at: expect.any(Number), clicked: 2 },
+    ]);
   });
 
   it("addresses a workspace whose id has a slash", async () => {

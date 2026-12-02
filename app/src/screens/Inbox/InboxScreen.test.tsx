@@ -279,11 +279,12 @@ describe("inbox", () => {
 
   it("review requested card opens the shared doc, and the author's cards open it too", async () => {
     const asked: InboxItemDTO = { kind: "review_requested", reason: "Review requested", detail: "Org presets", doc: "lib-1", request_id: "p1" };
-    const changes: InboxItemDTO = { kind: "changes_requested", reason: "Changes requested", detail: "Other plan", doc: "lib-2", request_id: "p2" };
+    const changes: InboxItemDTO = { kind: "changes_requested", reason: "Changes requested", detail: "Other plan", doc: "lib-2",
+      item_key: "changes:lib-2:8", from_person: { sub: "u_david", name: "David" }, excerpt: "Cover rollback." };
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root], inbox: [asked, changes] });
     const { sync, onNavigate } = mount(daemon);
     await opened("review_requested");
-    expect(card("changes_requested")).toBeTruthy();
+    expect(card("changes_requested").textContent).toContain(changes.excerpt);
     fireEvent.click(within(card("review_requested")).getByRole("button", { name: /^Review/ }));
     expect(onNavigate).toHaveBeenLastCalledWith({ screen: "shared-design", doc: "lib-1", title: "Org presets" });
     fireEvent.click(within(card("changes_requested")).getByTestId("row-go"));

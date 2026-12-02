@@ -91,6 +91,10 @@ const SCENES: Record<string, Route> = {
   library: { screen: "knowledge" },
   // The same Library as columns by stage (the List / Board switch, remembered).
   "library-board": { screen: "knowledge" },
+  // A plan opened from the Library's list, and the same plan from a brindle:// link (the layouts must match).
+  "library-plan": { screen: "knowledge" },
+  "plan-link": { screen: "plan-link", link: { kind: "plan", token: "dsl_" + "Ab3_-".repeat(8) + "xyz", org: null, team: null, plan: null }, from: { screen: "inbox" } },
+  "doc-link": { screen: "doc-link", link: { kind: "doc", doc: "d_cloud", org: null }, from: { screen: "inbox" } },
   "library-kept": { screen: "knowledge", view: "kept" },
   "library-decisions": { screen: "knowledge", view: "decisions" },
   "knowledge-map": { screen: "knowledge", view: "map" },
@@ -412,7 +416,7 @@ if (scene.startsWith("update-") || scene === "sidebar-foot-busy") {
   };
 }
 // The Library's designs (shots/library.ts), two waiting on the person; the board scene opens on Board.
-const libraryScene = scene === "library" || scene === "library-board";
+const libraryScene = scene === "library" || scene === "library-board" || scene === "library-plan" || scene === "doc-link" || scene === "plan-link";
 if (libraryScene) {
   daemon.data.inbox = [...libraryInbox, ...daemon.data.inbox];
   localStorage.setItem("brindle.library.view", scene === "library-board" ? "board" : "list");
@@ -461,6 +465,7 @@ const OPENS: Record<string, string> = {
   "new-conflict": 'css:button[aria-label="Other ways to start"]',
   "new-codex-only": "Options ▾",
   "knowledge-add": "Add folder",
+  "library-plan": 'css:li[data-doc="d_cloud"] button',
   "session-review-diff": "Review changes →",
   "session-review-diff-split": "Review changes →",
   "update-downloading": 'css:[data-testid="app-update-now"]',

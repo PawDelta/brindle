@@ -81,7 +81,7 @@ function capturePty(): { views: PtyViews; ready(): Promise<Pty> } {
 
 async function providerPane(provider: "claude" | "codex"): Promise<Pty> {
   const agent = { id: "sup1", provider, status: "idle", window: "s:@1", tmux_server: "brindle" } as AgentDTO;
-  const client = { meta: async () => ({ visuals: true }), agent: async () => agent, transcript: async () => ({ cursor: "", reset: true, messages: [] }) } as unknown as DaemonClient;
+  const client = { meta: async () => ({ visuals: true }), agent: async () => agent, sessionAttached() {}, transcript: async () => ({ cursor: "", reset: true, messages: [] }) } as unknown as DaemonClient;
   const cap = capturePty();
   const recovery = { resume: async () => {}, busy: false, notice: null, preflight: null, setPreflight() {}, attempt: 0 };
   render(<DaemonContext.Provider value={client}><PtyViewsProvider value={cap.views}><ProviderSurface repo="/repo" root="sup1" agent={agent} alive sessionStatus="idle" recovery={recovery} /></PtyViewsProvider></DaemonContext.Provider>);

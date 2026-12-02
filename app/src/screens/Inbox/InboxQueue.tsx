@@ -210,7 +210,8 @@ function metaOf(row: Row, ctx: QueueContext): ReactNode[] {
       return [<b>{item.reason}</b>, ctx.repoName(item), ...prFacts(item)];
     case "changes_requested":
     case "signed_off":
-      return [item.from_person ? <><b>{personName(item.from_person)}</b> · {kindLabel(item).toLowerCase()}</> : kindLabel(item)];
+      return [item.from_person ? <><b>{personName(item.from_person)}</b> · {kindLabel(item).toLowerCase()}</> : kindLabel(item),
+        item.kind === "changes_requested" && item.excerpt && `“${item.excerpt}”`];
     case "setup":
       return ["brindle on this computer", kindLabel(item)];
     case "org_blocked":

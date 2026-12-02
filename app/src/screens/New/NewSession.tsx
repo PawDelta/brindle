@@ -228,14 +228,15 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
      once with `how` ("n", or "p": pause it and start here) for the session
      the daemon names as the default. */
   const post = async (fields: StartFields, how: SendHow) => {
-    if (how === "n" && (sessions[repo] ?? []).length > 0) return client.startSession({ repo, ...fields, choice: "n" });
+    const asked = { clicked: Date.now() / 1000 };   // one click, whichever request starts the session
+    if (how === "n" && (sessions[repo] ?? []).length > 0) return client.startSession({ repo, ...fields, choice: "n" }, asked);
     try {
-      return await client.startSession({ repo, ...fields });
+      return await client.startSession({ repo, ...fields }, asked);
     } catch (e) {
       const conflict = e instanceof DaemonError ? e.conflict : undefined;
       const target = conflict?.kind === "running" && conflict.choices.some((c) => c.key === how) ? (conflict.sessions[conflict.default] ?? conflict.sessions[0]) : undefined;
       if (!target) throw e;
-      return client.startSession({ repo, ...fields, choice: how, session_id: target.id });
+      return client.startSession({ repo, ...fields, choice: how, session_id: target.id }, asked);
     }
   };
 

@@ -45,6 +45,7 @@ from typing import Any
 from uuid import uuid4
 
 from brindle import agents, autopilot, bus, gates, git, knowledge, pipeline, session_sync, spawn, status_cache, tasks, workspaces
+from brindle import sweep_timing
 from brindle.config import brindle_home, load_repo_config
 from brindle.db import DB, Agent, Autopilot, Workspace
 from brindle.service.errors import ServiceError
@@ -362,13 +363,15 @@ def pr_state_of(url: str, payload: dict | None, *, previous: dict[str, Any] | No
     found = re.search(r"/pull/(\d+)", url)
     if not found:
         return None
+    if payload and payload.get("state") not in (None, "OPEN"):
+        return None
     out: dict[str, Any] = {"number": int(found.group(1)), "state": "unknown", "done": 0, "total": 0}
+    head = (payload or {}).get("headRefOid")
+    # A status read can lose check information without observing a new commit.
+    if last_head := head or (previous or {}).get("head_sha"):
+        out["head_sha"] = last_head
     if not payload:
         return out
-    if payload.get("state") not in (None, "OPEN"):
-        return None
-    if head := payload.get("headRefOid"):
-        out["head_sha"] = head
     mergeable = payload.get("mergeable")
     if mergeable == "CONFLICTING" or (
         mergeable == "UNKNOWN" and head and previous
@@ -395,6 +398,7 @@ def pr_state_of(url: str, payload: dict | None, *, previous: dict[str, Any] | No
     return out
 
 
+@sweep_timing.timed("read_pr_checks")
 def _read_pr_state(url: str, cwd: str) -> None:
     try:
         # The pool's threads copy no context: bound the read with its own slot.
@@ -468,6 +472,7 @@ _head_roots: dict[tuple[str, str], str] = {}     # the session each lookup is fo
 _head_changed: set[tuple[str, str]] = set()      # lookups whose answer changed, until refresh_pr_states announces
 
 
+@sweep_timing.timed("read_head_pr")
 def _read_head_pr(key: tuple[str, str]) -> None:
     sha, cwd = key
     started = time.monotonic()
@@ -529,11 +534,21 @@ def head_pr_known_none(sha: str, cwd: str) -> bool:
     return cached is not None and cached[1] == {}
 
 
+def recorded_open_pr_url(db: DB, root_id: str, branch: str, *, head_missed: bool) -> str | None:
+    """A PR recorded on this branch can be open even when it doesn't contain local HEAD."""
+    row = db.conn.execute("SELECT url, pushed_sha FROM session_prs WHERE root_id = ? AND branch = ?"
+                          " AND url IS NOT NULL AND merged_at IS NULL", (root_id, branch)).fetchone()
+    # Older records without a pushed commit still defer to a definitive HEAD lookup.
+    if row is None or (head_missed and not row["pushed_sha"]):
+        return None
+    url = row["url"]
+    with _pr_lock:
+        cached = _pr_cache.get(url)
+    return url if cached is None or cached[1] is not None else None
+
+
 def _pr_open_state(db: DB, root_id: str) -> bool | None:
-    """Whether the session has an open PR: True (GitHub found one on its HEAD, or brindle recorded
-    one and GitHub hasn't said otherwise), False (GitHub says none is open), or None while that
-    isn't known (the first look is on its way, or GitHub couldn't be asked and nothing recorded says).
-    One snapshot of the lookup decides, so a read finishing meanwhile can't split the answer."""
+    """Whether the session has an open PR, or None while the answer is unknown."""
     try:
         _, ws = session(db, root_id)
         head = status_cache.read_head(ws.path)
@@ -544,15 +559,12 @@ def _pr_open_state(db: DB, root_id: str) -> bool | None:
     open_pr_for_head(head, ws.path, root_id)     # starts a read when none is fresh
     with _pr_lock:
         cached = _head_cache.get((head, ws.path))
-    if cached is None:
-        return None
-    if cached[1]:
+    if cached and cached[1]:
         return True
-    if cached[1] == {}:
-        return False
-    recorded = db.conn.execute("SELECT 1 FROM session_prs WHERE root_id = ? AND url IS NOT NULL AND merged_at IS NULL",
-                               (root_id,)).fetchone()
-    return True if recorded else None
+    head_missed = cached is not None and cached[1] == {}
+    if recorded_open_pr_url(db, root_id, ws.branch, head_missed=head_missed):
+        return True
+    return False if head_missed else None
 
 
 def _reconcile_pr_merge(db: DB, row, ws: Workspace) -> bool:
@@ -691,6 +703,7 @@ def pr_problem(db: DB, root_id: str, url: str) -> tuple[str, str | None] | None:
     return None
 
 
+@sweep_timing.timed("refresh_pr_states")
 def refresh_pr_states(db: DB) -> None:
     """Daemon thread, every sweep: keep each open session PR's checks fresh
     and merge ready ones when enabled. Announce (``session.pr_checks``, which
@@ -750,6 +763,7 @@ _merge_checks: dict[tuple[str, str, str, str], Future] = {}
 _merge_order: dict[str, list[tuple[str, str, str, str]]] = {}
 
 
+@sweep_timing.timed("poll_merged_prs")
 def poll_merged(db: DB) -> None:
     """Check open PRs concurrently, with one bounded wait for the round.
 
@@ -769,7 +783,8 @@ def poll_merged(db: DB) -> None:
             for root_id in session_sync.unlanded(db):    # a merge whose landing an earlier round missed
                 _sync_after_merge(db, root_id)
             with spawn.deadline(MERGE_CHECK_SECONDS) as limit:
-                check = spawn.carry(workspaces.pull_request_merged)
+                read = sweep_timing.timed("check_pr_merged")(workspaces.pull_request_merged)
+                check = spawn.carry(read)
                 priority = {key: n for n, key in enumerate(_merge_order.get(path, []))}
                 rows = db.conn.execute("SELECT root_id, branch, url FROM session_prs"
                                        " WHERE url IS NOT NULL AND merged_at IS NULL").fetchall()
@@ -1574,11 +1589,12 @@ class ReadinessWatch:
     def sweep(self, db: DB) -> list[str]:
         """The sessions that just became ready (each announced on the bus)."""
         try:
-            session_sync.refresh_idle_sessions(db, self.idle_fetched_at, self.sync_seen)
+            sweep_timing.run("sync_idle_sessions", session_sync.refresh_idle_sessions, db,
+                             self.idle_fetched_at, self.sync_seen)
         except Exception:  # noqa: BLE001 - one missed sync never stops the sweep
             log.exception("brindle: couldn't sync idle sessions")
         try:
-            session_sync.refresh_drift_flags(db, self.sync_seen)
+            sweep_timing.run("refresh_session_drift", session_sync.refresh_drift_flags, db, self.sync_seen)
         except Exception:  # noqa: BLE001 - one missed measurement never stops the sweep
             log.exception("brindle: couldn't refresh session drift flags")
         if spawn.room() < 1:
@@ -1595,7 +1611,7 @@ class ReadinessWatch:
         from brindle.daemon import routes_actions
 
         try:
-            routes_actions.land_phase_prs(db)
+            sweep_timing.run("land_phase_prs", routes_actions.land_phase_prs, db)
         except Exception:  # noqa: BLE001 - a missed landing is tried again next sweep
             log.exception("brindle: couldn't land a goal phase's PR")
         now: dict[str, bool] = {}
