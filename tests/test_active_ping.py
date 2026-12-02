@@ -601,14 +601,15 @@ def test_an_environment_opt_out_is_kept_until_privacy_on(ping, monkeypatch, seen
     included) or by the daemon in the login shell, holds every sender off
     after it is gone; the app's switch can't undo it, only `brindle privacy on`."""
     route = "/v1/active-ping"
-    ping.app.post(route, json={"notice_seen": True})
     with monkeypatch.context() as env:
         if seen_by != "daemon":
+            assert not config.brindle_home().exists()       # a fresh install: nothing made the home yet
             env.setenv("DO_NOT_TRACK", "1")
             ping.command(*(("daemon", "status", "--help") if seen_by == "internal command" else ()))
         else:
             env.setattr(login_shell_env, "_values", {"DO_NOT_TRACK": "yes"})
             assert ping.app.get(route).json()["environment_opt_out"] is True
+    ping.app.post(route, json={"notice_seen": True})
     ping.command()
     ping.app.post(route + "/send")
     ping.drain()

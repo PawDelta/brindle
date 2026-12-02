@@ -1019,10 +1019,13 @@ def default(
     """Bare `brindle`: a fresh supervisor chat here (a scratch session outside git)."""
     # An opt-out in the environment is kept whatever runs: a hook or a daemon
     # command sees the person's environment as much as a command they type.
-    # A detached helper whose brindle home is gone never makes it again.
-    person = _person_command(ctx.invoked_subcommand)
-    if (any(os.environ.get(name) for name in ("DO_NOT_TRACK", "BRINDLE_NO_ACTIVE_PING"))
-            and (person or _brindle_home_exists())):
+    # A fresh install keeps it too. Only a detached `_` helper, which brindle
+    # starts from a process that already saw the same environment, skips a
+    # home that is gone: it never makes it again.
+    name = ctx.invoked_subcommand or ""
+    person = _person_command(name)
+    if (any(os.environ.get(var) for var in ("DO_NOT_TRACK", "BRINDLE_NO_ACTIVE_PING"))
+            and (not name.startswith("_") or _brindle_home_exists())):
         from brindle.active_ping import note_environment_opt_out
 
         note_environment_opt_out()
