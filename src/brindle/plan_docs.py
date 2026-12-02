@@ -468,18 +468,40 @@ def revision_guard(db: DB, plan_id: str, *, restoring: bool = False):
     """Keep a restore exclusive across processes without holding a SQLite transaction over the Library call."""
     if not isinstance(plan_id, str) or not visuals.ID.fullmatch(plan_id):
         raise ServiceError("not_found", "no such plan", 404)
-    path = Path(db.path).resolve()
-    guards = path.with_name(f".{path.name}.plan-revisions")
+    guards = _guard_dir(db)
     guards.mkdir(mode=0o700, exist_ok=True)
     with (guards / plan_id).open("a+b") as guard:
         operation = fcntl.LOCK_EX if restoring else fcntl.LOCK_SH
         try:
             fcntl.flock(guard, operation | fcntl.LOCK_NB)
         except BlockingIOError as e:
-            message = ("This plan is being updated or synced. Read it again before restoring." if restoring
-                       else "A restore is in progress. Read the new revision before changing the plan.")
-            raise ServiceError("restore_in_progress", message, 409) from e
+            if not restoring:
+                raise ServiceError("restore_in_progress",
+                                   "A restore is in progress. Read the new revision before changing the plan.",
+                                   409) from e
+            # An exclusive holder is another restore; only shared holders left means a sync or edit has it.
+            try:
+                fcntl.flock(guard, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ServiceError("restore_in_progress",
+                                   "A restore is already in progress. Read the new revision before restoring.",
+                                   409) from e
+            raise ServiceError("plan_busy", "This plan is being updated or synced. Try restoring again in a moment.",
+                               409) from e
         yield
+
+
+def _guard_dir(db: DB) -> Path:
+    path = Path(db.path).resolve()
+    return path.with_name(f".{path.name}.plan-revisions")
+
+
+def forget_guards(db: DB, plan_ids: list[str]) -> None:
+    """Remove the revision-guard lock files of plans being deleted."""
+    guards = _guard_dir(db)
+    for plan_id in plan_ids:
+        if isinstance(plan_id, str) and visuals.ID.fullmatch(plan_id):
+            (guards / plan_id).unlink(missing_ok=True)
 
 
 def _anchor(p: dict, cur: dict, raw: Any) -> dict:
