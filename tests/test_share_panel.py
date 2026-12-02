@@ -2,11 +2,12 @@
 
 from starlette.testclient import TestClient
 
-from brindle import plans, visual_offers
+from brindle import doc_templates, plans, visual_offers
 from brindle.daemon.app import build_app
 from brindle.pro import analysis_docs as ad
 from brindle.pro import auth, credentials
 from pro_fixtures import backend, pro_env, signing_key  # noqa: F401
+from test_doc_templates import DESIGN
 from test_plans import AUTH, DECISIONS, TOKEN, session  # noqa: F401
 from test_pro_remote_learning import login_as
 
@@ -43,7 +44,8 @@ class Library:
 
     def share(self, form, headers):
         scope = form["scope"]
-        self.scopes = [{**scope, "access": form.get("access", "comment")}]
+        self.scopes = [s for s in self.scopes if (s["kind"], s["id"]) != (scope["kind"], scope["id"])]
+        self.scopes.append({**scope, "access": form.get("access", "comment")})
         return 200, {"id": "doc_1", "scopes": self.scopes, "design": self.view()}
 
     def put(self, sub, form):
@@ -73,16 +75,31 @@ def test_share_panel_proxies_preserve_other_people_on_failure_and_update_link_ac
     login_as(backend, store, features=("analysis_docs", "analysis_docs_team"))
     monkeypatch.setattr(ad, "_session", lambda *a: (auth.Client(None, backend), store))
     library = Library(backend)
+    formats = doc_templates.LocalStore()
+    levels = {"org": {"templates": [DESIGN]}, "team:infra": {"blocks": ["sign_off"]}}
+    monkeypatch.setattr(formats, "_levels", lambda: levels)
+    monkeypatch.setattr(doc_templates, "store", lambda: formats)
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     pid = plans.propose(db, boss, "# Design", DECISIONS)["id"]
     with db.tx() as c:
         c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner, local_rev, remote_rev) VALUES (?, 'doc_1', 'user_1', 1, 1)", (pid,))
     with TestClient(build_app(TOKEN), headers=AUTH) as app:
-        scope = {"kind": "group", "id": "core"}
-        shared = app.post(f"/v1/plans/{pid}/share", json={"scope": scope, "access": "view"})
-        assert shared.status_code == 200, shared.json()
-        assert app.get(f"/v1/plans/{pid}/access").json()["scopes"] == [{**scope, "access": "view"}]
+        core = {"kind": "group", "id": "core"}
+        infra = {"kind": "group", "id": "infra"}
+        for team, access in ((core, "view"), (infra, "comment"), (core, "comment")):
+            shared = app.post(f"/v1/plans/{pid}/share", json={"scope": team, "access": access})
+            assert shared.status_code == 200, shared.json()
+        assert doc_templates.team_of(db, pid) == "infra"
+
+        # A new format rule would block another initial share to Core. Its existing share can still be edited.
+        levels["team:core"] = {"blocks": ["share"]}
+        changed = app.post(f"/v1/plans/{pid}/share", json={"scope": core, "access": "edit"})
+        assert changed.status_code == 200, changed.json()
+        assert app.get(f"/v1/plans/{pid}/access").json()["scopes"] == [
+            {**infra, "access": "comment"}, {**core, "access": "edit"},
+        ]
+        assert doc_templates.format_for(db, pid)["blocks"] == ["sign_off"]
         for base in ("/v1/library/designs/doc_1", f"/v1/plans/{pid}"):
             got = app.get(f"{base}/people?q=a&team=core&role=member&on_plan=false")
             assert got.status_code == 200 and got.json()["people"] == library.people[:1]
