@@ -248,14 +248,17 @@ def coding_agent_marker(pid: int) -> str | None:
 # (Antigravity, VS Code, Cursor) isn't one: a person's terminal in it runs
 # under it just as its agent's commands do.
 AGENT_EXECUTABLES = frozenset({"claude", "codex", "gemini", "cursor-agent", "opencode", "qwen", "agy",
-                               "aider", "goose", "amp"})
+                               "aider", "goose", "amp", "copilot", "crush", "cline", "droid", "auggie", "cn",
+                               "openhands"})
 _CLAUDE_BUILD = re.compile(r"/claude/versions/[^/]+$")
 # Interpreters an agent CLI installed with npm or pip runs under (node
-# .../bin/claude, python .../bin/aider): their script names the agent.
-_INTERPRETER = re.compile(r"(node|nodejs|bun|deno|python[0-9.]*|pypy[0-9.]*)")
+# .../bin/claude, python .../bin/aider): their script names the agent. Any
+# case: macOS's framework Python runs as .../Python.app/Contents/MacOS/Python.
+_INTERPRETER = re.compile(r"(node|nodejs|bun|deno|python[0-9.]*|pypy[0-9.]*)", re.IGNORECASE)
 # The packages agent CLIs come in, as a script's path shows them.
 AGENT_PACKAGES = ("@anthropic-ai/claude-code", "@google/gemini-cli", "@openai/codex", "opencode-ai",
-                  "@qwen-code/", "@sourcegraph/amp", "aider-chat", "/aider/")
+                  "@qwen-code/", "@sourcegraph/amp", "aider-chat", "/aider/", "@github/copilot",
+                  "@charmland/crush", "@augmentcode/auggie", "@continuedev/cli", "/openhands/")
 # What a person's session starts from, by the file it runs: a terminal
 # multiplexer's server (it detaches to launchd or init), and on Linux the
 # terminal emulators, IDEs and brindle's own app a desktop starts (below the
@@ -279,7 +282,8 @@ def _base(exe: str) -> str:
 
 def _agent_executable(pid: int) -> str | None:
     """The coding agent whose CLI process ``pid`` is: by the file it runs,
-    or for an interpreter (node, python), by the script it was given."""
+    or for an interpreter (node, python), by the name it gives itself
+    (argv[0]: node's process.title, "claude") or the script it was given."""
     exe = process_probe.executable(pid)
     if not exe:
         return None
@@ -289,7 +293,10 @@ def _agent_executable(pid: int) -> str | None:
     if name in AGENT_EXECUTABLES:
         return name
     if (kind := _INTERPRETER.fullmatch(name)) is not None:
-        return _agent_script(process_probe.arguments(pid) or [], kind.group(1))
+        argv = process_probe.arguments(pid) or []
+        if argv and (title := _base(argv[0])) in AGENT_EXECUTABLES:
+            return title
+        return _agent_script(argv, kind.group(1).lower())
     return None
 
 

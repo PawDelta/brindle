@@ -162,12 +162,19 @@ def test_region_a_tz_naming_no_real_zone_never_hides_the_system_zone(monkeypatch
     # Second reviewer (B): only LC_ALL and LANG were read.
     pytest.param({"LANG": "en_US.UTF-8", "LC_TIME": "de_DE.UTF-8"}, "America/New_York", True,
                  marks=pytest.mark.variant("an EU LC_TIME (or another LC_ category) not read")),
-    # Re-review (Fable): any LC_ name, and LANGUAGE's list, forced the opt-in on a US machine.
-    pytest.param({"LANG": "en_US.UTF-8", "LC_PROJECT": "web-de", "LANGUAGE": "en_GB:en"}, "America/New_York",
-                 False, marks=pytest.mark.variant(
-                     "an LC_ name that is no locale category, or LANGUAGE beside a LANG with a region, was read")),
+    # Re-review (Fable): any LC_ name forced the opt-in on a US machine.
+    pytest.param({"LANG": "en_US.UTF-8", "LC_PROJECT": "web-de", "LC_TERMINAL": "iTerm2"}, "America/New_York",
+                 False, marks=pytest.mark.variant("an LC_ name that is no locale category was read")),
     pytest.param({"LANG": "C.UTF-8", "LANGUAGE": "de_DE:en"}, "America/New_York", True,
                  marks=pytest.mark.variant("LANGUAGE dropped where it is the only locale naming a region")),
+    # Final review, item 2: every real locale category, and every LANGUAGE entry, is read.
+    pytest.param({"LANG": "en_US.UTF-8", "LC_MESSAGES": "de_DE.UTF-8"}, "America/New_York", True,
+                 marks=pytest.mark.variant("an EU LC_MESSAGES (or LC_CTYPE, LC_COLLATE) not read")),
+    pytest.param({"LANG": "en_US.UTF-8", "LC_ADDRESS": "fr_FR.UTF-8", "LC_TELEPHONE": "fr_FR.UTF-8",
+                  "LC_NAME": "fr_FR.UTF-8", "LC_IDENTIFICATION": "fr_FR.UTF-8"}, "America/New_York", True,
+                 marks=pytest.mark.variant("glibc's regional categories (Ubuntu's regional formats) not read")),
+    pytest.param({"LANG": "en_US.UTF-8", "LANGUAGE": "de_DE:en"}, "America/New_York", True,
+                 marks=pytest.mark.variant("LANGUAGE's EU entry dropped beside a LANG with a region")),
 ])
 def test_region_reads_every_zone_and_locale_category(monkeypatch, tmp_path, env, system, required):
     """The system's zone as /etc/localtime's link names it (``system``; None:

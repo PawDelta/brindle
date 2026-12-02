@@ -427,7 +427,7 @@ def test_a_flush_from_one_repo_sends_its_counts_and_drops_a_repo_turned_off(usag
 
 def test_turning_usage_off_waits_for_a_flush_in_flight_then_purges(usage, tmp_path, monkeypatch):
     """The disable asks for the dispatch lock while the batch's request is
-    on its way: it waits (nothing written, nothing purged), and once the
+    on its way: it waits (only its sticky opt-out written, nothing purged), and once the
     answer is in it turns usage off and purges the spool, in that order. The
     state's lock is free meanwhile: a count isn't held up."""
     repo = _repo(tmp_path, "a")
@@ -479,9 +479,10 @@ def test_turning_usage_off_waits_for_a_flush_in_flight_then_purges(usage, tmp_pa
     off.start()
     assert asked.wait(WAIT), "the disable never asked for the lock"
     # The flush holds the dispatch lock through its POST: the disable can't
-    # have written or purged; a count goes through.
+    # have purged, though its sticky opt-out is on disk already (written
+    # before it waits on any lock); a count isn't held up.
     usage_events.count("milestone_checked", repo)
-    assert off.is_alive() and usage_events.opted_in() and order == ["posted"]
+    assert off.is_alive() and not usage_events.opted_in() and order == ["posted"]
     release.set()
     flush.join(WAIT)
     off.join(WAIT)

@@ -229,6 +229,21 @@ def test_cli_first_run_and_app_each_ping_once_a_day_with_v2_fields_including_sin
          "signed_in": False, "since": 1}]
 
 
+def test_privacy_status_lists_every_field_a_ping_sends(ping):
+    """Final review, item 3: `brindle privacy status` names each field the
+    ping's body carries, as the notices do (the days since the previous
+    count was missing)."""
+    ping.app.post("/v1/active-ping", json=seen())
+    ping.command()
+    ping.drain()
+    named = {"install": "random install ID", "surface": "the app or the command line",
+             "version": "brindle version", "os": "operating system family", "new": "first day",
+             "age": "age range", "signed_in": "signed in", "since": "days since the install's previous count",
+             "staff": "staff"}
+    status = ping.command("privacy", "status").stdout
+    assert [key for key in _bodies(ping)[0] if named.get(key, key) not in status] == []
+
+
 @pytest.mark.parametrize("args, shown", [
     (("diff", "--help"), False),
     pytest.param(("new", "x", "--pr", "1", "--attach"), False, marks=pytest.mark.variant(
@@ -2525,6 +2540,22 @@ def _fake_kernel(monkeypatch, chain, platform):
         _mine("/bin/zsh"), _mine("/opt/homebrew/bin/tmux")], {}, False,
                  id="deno run --config deno.json npm:codex", marks=pytest.mark.variant(
                      "deno's --config value was taken for the script")),
+    # Final review, item 5 (p_python_agent.sh, p_node_title.sh, a3_scripts.py).
+    pytest.param("darwin", [_mine("/bin/zsh"), _mine(
+        "/opt/homebrew/Cellar/python@3.12/3.12.7/Frameworks/Python.framework/Versions/3.12/Resources/"
+        "Python.app/Contents/MacOS/Python", argv=["/opt/homebrew/bin/python3.12", "/u/.venv/bin/aider"]),
+        _mine("/bin/zsh"), _mine("/opt/homebrew/bin/tmux")], {}, False,
+                 id="aider under macOS's framework Python", marks=pytest.mark.variant(
+                     "the interpreter's name was matched case-sensitively, so Python ran no agent")),
+    pytest.param("darwin", [_mine("/bin/zsh"), _mine("/opt/homebrew/bin/node", argv=["claude"]),
+                            _mine("/bin/zsh"), _mine("/opt/homebrew/bin/tmux")], {}, False,
+                 id="node whose process.title is claude", marks=pytest.mark.variant(
+                     "an agent that renamed itself (argv[0]) under node passed the script check")),
+    pytest.param("darwin", [_mine("/bin/zsh"), _mine("/opt/homebrew/bin/node", argv=[
+        "node", "/u/.npm-global/lib/node_modules/@github/copilot/index.js"]),
+        _mine("/bin/zsh"), _mine("/opt/homebrew/bin/tmux")], {}, False,
+                 id="GitHub Copilot's CLI under node", marks=pytest.mark.variant(
+                     "an agent CLI missing from AGENT_EXECUTABLES/AGENT_PACKAGES passed")),
     # Review round 1: an ancestor gone was taken for another user's.
     pytest.param("darwin", [_mine("/bin/zsh"), LOGIN, GONE], {}, False,
                  id="an ancestor gone", marks=pytest.mark.variant(
@@ -2601,6 +2632,26 @@ def test_a_switch_off_goes_through_when_the_settings_file_is_malformed(ping):
     assert active_ping.forget(turn_off=True) in ("forgotten", "pending")
     assert "active_ping" in config.opted_out_keys()
     assert _state()["install"] != old
+
+
+@pytest.mark.parametrize("command, keys", [
+    (lambda: active_ping.forget(turn_off=True), ["active_ping", "usage_stats"]),   # `brindle privacy off`
+    (lambda: active_ping.update(usage_stats=False), ["usage_stats"]),              # `brindle usage-stats off`
+])
+def test_an_opt_out_is_on_disk_before_a_disable_waits_on_anything(ping, monkeypatch, command, keys):
+    """Final review, item 1: the sticky opt-out is written before the
+    disable reads a repo or waits on a lock, so Ctrl-C while it waits on a
+    stopped holder of the dispatch or state's lock still leaves it on disk."""
+    from brindle import usage_events
+
+    def interrupted(*_args, **_kwargs):
+        raise KeyboardInterrupt     # the person presses Ctrl-C at the first wait
+
+    monkeypatch.setattr(active_ping, "_locked", interrupted)
+    monkeypatch.setattr(usage_events, "snapshot_roots", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        command()
+    assert config.opted_out_keys() == keys
 
 
 def test_a_funnel_step_goes_only_with_the_apps_delayed_send(ping):
