@@ -381,6 +381,7 @@ def test_restore_blocked_by_another_restore_is_still_a_restore_in_progress(db, p
     assert busy.value.code == "restore_in_progress"
 
 
+@pytest.mark.variant("forgetting a session must actually delete its plans' lock files, not just survive a failed delete")
 def test_forgetting_a_session_removes_its_plans_lock_files(db, parts, tmp_path):
     pid, _, _ = parts
     with plan_docs.revision_guard(db, pid):
