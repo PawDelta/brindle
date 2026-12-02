@@ -1260,7 +1260,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     : plan.state === "closed" ? "Closed: its session ended"
     : plan.state === "superseded" ? "You asked for a newer plan; this one is closed"
     : plan.state === "cancelled" ? "Closed before building. Its tasks wait for brindle"
-    : frozen && gate ? `${versionLabel} · ${gate.signed} of ${plural(gate.required, "approval")}`
+    : frozen && gate ? gate.required ? `${versionLabel} · ${gate.signed} of ${plural(gate.required, "approval")}` : versionLabel
     : gate && useLiveReview && open ? "Still being written · approvals open once you freeze a version"
     : !open ? (plan.state === "approved" ? "Its workers are building it" : "brindle is revising it")
     : gate && gate.state !== "ready" ? "The build requires approval" : undefined;
@@ -1314,7 +1314,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   });
   const compactReview = railWidth.folded && <div className="my-3 grid gap-1 border-y border-line py-2 font-sans text-xs" data-testid="review-summary">
     <span>Decisions · {decided} of {plan.decisions.length} decided</span>
-    <span data-waiting={outstanding.length}>Approvals · {gate?.signed ?? 0} of {gate?.required ?? 0} required{outstanding.length > 0 && ` · waiting on ${names(outstanding)}`}</span>
+    {!!gate?.required && <span data-waiting={outstanding.length}>Approvals · {gate.signed} of {gate.required} required{outstanding.length > 0 && ` · waiting on ${names(outstanding)}`}</span>}
     {approvedWork}
     {designDoc && <QueuedItems plan={plan} />}
   </div>;
@@ -1718,8 +1718,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       </PlanFooterRow>
     );
     // Who the build waits on, at the foot of the left column.
-    const approvalsSummary = gate && <span data-waiting={outstanding.length}>
-      <b className="font-medium">{outstanding.length ? `Waiting on ${names(outstanding)}` : "Everyone required has approved"}</b>
+    const approvalsSummary = gate && gate.required > 0 && <span data-waiting={outstanding.length}>
+      <b className="font-medium">{outstanding.length ? `Waiting on ${names(outstanding)}` : gate.signed >= gate.required ? "Review requirements met" : "Required approvals pending"}</b>
       <span className="text-ink-2">{` · ${gate.signed} of ${gate.required} required`}</span>
     </span>;
     // A shared plan builds only once every required reviewer has signed.

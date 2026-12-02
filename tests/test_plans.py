@@ -966,6 +966,10 @@ def test_shared_doc_inbox_cards_follow_the_review_and_clear_when_acted_on(db, se
     monkeypatch.setattr(inbox, "_my_sub", lambda: me["sub"])
     kinds = lambda: [(i.kind, i.doc) for i in inbox._review_items(db, None)]  # noqa: E731
 
+    _shared(db, pid, {"rev": 1, "reviewers": [], "sign_offs": []})
+    assert plans.gate(db, plans._row(db, pid))["state"] == "ready"
+    assert kinds() == []
+
     _shared(db, pid, {"rev": 1, "reviewers": ONE, "sign_offs": []})
     assert kinds() == []                                   # the author waits: no card yet
     from brindle.pro import review_queue

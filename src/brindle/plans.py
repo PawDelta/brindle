@@ -498,6 +498,7 @@ def _gate(c, p: dict) -> dict | None:
     can_hold = (is_open and current and state == WAITING and bool(unmet) and held is None
                 and all(policy["status"] in _MET for policy in policies))
     return {"state": state, "reason": reason, "required": len(required), "signed": met, "waiting_on": unmet,
+            "has_sign_off": bool(signed),
             "can_hold_approval": can_hold, "approval_held": {"rev": wanted["rev"], "waiting_on": unmet}
             if wanted.get("signoffs") and is_open else None,
             "reviewers": rows, "policies": policies, "unconfirmed": unconfirmed,
