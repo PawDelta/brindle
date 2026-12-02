@@ -453,6 +453,11 @@ def test_plan_share_hotfix_walkthrough(team):
         (pid, True, ORG)], f"step 2: the shared plan vanished off the team org: {listed}"
     lib.personal.discard(OWNER)
     lib.sign_in(OWNER)
+    # The owner edits it once shared: the Library's head moves to revision 2.
+    ok(owner.app.post(f"/v1/plans/{pid}/edit", json={"rev": 1, "section": "summary", "start": 0,
+                                                     "before": "Workers run", "after": "Workers always run"}), "2")
+    ok(owner.app.post(f"/v1/plans/{pid}/sync", json={}), "2")
+    assert lib.docs[doc]["rev"] == 2, "step 2: the owner's edit didn't reach the Library"
 
     # 3. The member opens it from the Library list (All plans / In review) and from the Inbox: one
     #    doc, one revision, and Approve available.
@@ -461,17 +466,22 @@ def test_plan_share_hotfix_walkthrough(team):
     [row] = [d for d in everything if d["doc_id"] == doc] or [None]
     assert row is not None, f"step 3: the shared plan isn't in the member's Library: {everything}"
     assert row["kind"] == "design", f"step 3: the Library lists it as {row['kind']!r}, not opened as a design"
-    in_review = ok(member.app.get(f"/v1/analysis-docs/{doc}"), "3")["design"]
-    assert in_review["ready"] is False and in_review["reviewers"], "step 3: the plan isn't in review"
+    # From the list: the row's detail (the Library's stage and counts) and the design reader it opens.
+    in_review = ok(member.app.get(f"/v1/analysis-docs/{row['doc_id']}"), "3")["design"]
+    assert in_review["ready"] is False and in_review["pending_reviewers"] == [MEMBER], \
+        f"step 3: the plan isn't in review for the member: {in_review}"
+    from_list = ok(member.app.get(f"/v1/shared-designs/{row['doc_id']}"), "3")
+    assert row["version"] == in_review["rev"] == from_list["rev"] == 2, \
+        f"step 3: the list shows v{row['version']}, its detail r{in_review['rev']}, its reader r{from_list['rev']}"
+    # From the Inbox: the review card the queue's poll makes, and the reader it opens.
     from brindle.daemon import lifecycle
 
     lifecycle._poll_review_queue()
     cards = [i for i in ok(member.app.get("/v1/inbox"), "3") if i["kind"] == "review_requested"]
-    assert [c["doc"] for c in cards] == [doc], f"step 3: the Inbox's review card: {cards}"
-    from_list = ok(member.app.get(f"/v1/shared-designs/{row['doc_id']}"), "3")
+    assert [c["doc"] for c in cards] == [row["doc_id"]], f"step 3: the Inbox's review card: {cards}"
     from_inbox = ok(member.app.get(f"/v1/shared-designs/{cards[0]['doc']}"), "3")
-    assert from_list["rev"] == from_inbox["rev"] == in_review["rev"] == lib.docs[doc]["rev"], \
-        f"step 3: the list and the Inbox open different revisions: {from_list['rev']} / {from_inbox['rev']}"
+    assert from_inbox["rev"] == from_list["rev"], \
+        f"step 3: the list opens r{from_list['rev']}, the Inbox r{from_inbox['rev']}"
     assert from_list["can_sign_off"] and from_inbox["can_sign_off"], "step 3: sign-off isn't available"
 
     # 4. The member approves without picking any decision.
@@ -497,12 +507,22 @@ def test_plan_share_hotfix_walkthrough(team):
     owner = at(team.owner)
     gate = ok(owner.app.get(f"/v1/plans/{pid}"), "5")["gate"]
     assert gate["state"] == "ready" and not gate["live"], f"step 5: the owner's view lost the approval: {gate}"
-    assert [(r["sub"], r["status"], r["picked_after"]) for r in gate["reviewers"]] == [(MEMBER, "signed_off", 1)], \
+    assert [(r["sub"], r["status"], r["picked_after"]) for r in gate["reviewers"]] == [(MEMBER, "signed_off", 2)], \
         f"step 5: the owner isn't told the pick changed after the approval: {gate['reviewers']}"
     picks = [(e["actor"], e["option"], e["after_approval"])
              for e in ok(owner.app.get(f"/v1/plans/{pid}/history"), "5")["events"] if e["kind"] == "pick"]
     assert picks == [(f"teammate:{MEMBER}", "org", True), (f"teammate:{MEMBER}", "cloud", True)], \
         f"step 5: the owner's history: {picks}"
+
+    # (For step 7: the owner's Library as it reads the plan approved, its required reviewer's
+    # sign-off on the head still in place.)
+    approved_row = next(d for d in ok(owner.app.get("/v1/analysis-docs", params={"drafts": "true"}), "7")["docs"]
+                        if d["doc_id"] == doc)
+    approved = ok(owner.app.get(f"/v1/analysis-docs/{doc}"), "7")
+    design = approved["design"]
+    assert design["ready"] is True and design["reviewers"] == [{"sub": MEMBER, "required": True}] and [
+        (s["sub"], s["rev"]) for s in design["sign_offs"]] == [(MEMBER, design["rev"])], \
+        f"step 7: the owner's Library doesn't read the plan approved by its required reviewer: {design}"
 
     # 6. The owner removes the member as reviewer.
     removed = ok(owner.app.delete(f"/v1/plans/{pid}/reviewers/{MEMBER}"), "6")
@@ -519,12 +539,16 @@ def test_plan_share_hotfix_walkthrough(team):
     listed = {d["doc_id"]: d for d in ok(owner.app.get("/v1/analysis-docs", params={"drafts": "true"}), "7")["docs"]}
     team_list = [d["doc_id"] for d in ok(owner.app.get("/v1/analysis-docs", params={"scope": f"team:{GROUP}"}),
                                          "7")["docs"]]
-    for doc_id, why in ((doc, "approved"), (member_doc["id"], "decided by its author")):
+    decided = ok(owner.app.get(f"/v1/analysis-docs/{member_doc['id']}"), "7")
+    assert decided["design"]["ready"] is False and decided["design"]["pending_reviewers"] == [OWNER], \
+        f"step 7: the member's plan isn't still in review: {decided['design']}"
+    assert [(d["id"], d["confirmed"], d["votes"]) for d in decided["design"]["decisions"]] == [
+        ("d1", "org", {"org": [MEMBER]})], f"step 7: its author's pick didn't reach the Library: {decided['design']}"
+    for doc_id in (doc, member_doc["id"]):
         detail = ok(owner.app.get(f"/v1/analysis-docs/{doc_id}"), "7")
         assert doc_id in listed and doc_id in team_list, f"step 7: {doc_id} isn't listed: {list(listed)}"
         assert board_scope(f"team:{GROUP}", listed[doc_id], detail), f"step 7: {doc_id} isn't in the team scope"
-        assert open_items(listed[doc_id], detail) == 0, \
-            f"step 7: the plan {why} reports open questions: {detail['design']}"
-    assert lib.docs[member_doc["id"]]["reviewers"] and lib.pending(lib.docs[member_doc["id"]]), \
-        "step 7: the member's plan should still be in review"
+    assert open_items(approved_row, approved) == 0, f"step 7: the approved plan reports open questions: {design}"
+    assert open_items(listed[member_doc["id"]], decided) == 0, \
+        f"step 7: the plan its author decided reports open questions: {decided['design']}"
     assert lib.unknown == [], f"calls the Library doesn't serve: {lib.unknown}"
