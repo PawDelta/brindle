@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { DaemonClient } from "../api/client";
 import type { GoalDTO, InboxItemDTO, SessionDTO } from "../api/schema";
 import type { AppUpdates } from "../api/tauri";
+import { deepLinkRoute } from "../lib/deeplink";
 import type { Route } from "../routes";
 import { SessionsProvider } from "../store/sessions";
 import { UsageProvider } from "../store/usage";
@@ -45,6 +46,19 @@ const sessionRow = (id: string) => document.querySelector<HTMLButtonElement>(`bu
 const list = () => screen.getByRole("navigation", { name: "Sessions" });
 
 describe("Sidebar", () => {
+  it.each([
+    ["document", "brindle://doc/doc_1?org=org_acme"],
+    ["plan", `brindle://plan/b/dsl_${"Ab3_-".repeat(8)}xyz`],
+  ])("replaces Sessions with the Library rail when opening a %s link", async (_kind, url) => {
+    const from: Route = { screen: "inbox" };
+    const { navigate } = mount({ account: { signed_in: true, org_id: "org_acme" }, workspaces: [root] }, deepLinkRoute(url, from));
+    await act(async () => {});
+    expect(screen.queryByRole("navigation", { name: "Sessions" })).toBeNull();
+    expect(screen.getByRole("navigation", { name: "Library" })).toBeTruthy();
+    fireEvent.click(within(screen.getByTestId("library-rail")).getByRole("button", { name: /Sessions/ }));
+    expect(navigate).toHaveBeenLastCalledWith(from);
+  });
+
   it("uses the open session supervisor's provider even before its model is known", async () => {
     const { sync } = mount({
       workspaces: [{ ...root, agents: [{ ...root.agents![0], provider: "codex", model: null }] }, worker],
