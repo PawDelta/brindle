@@ -5,6 +5,7 @@
 
 import { useEffect, useState } from "react";
 import { DaemonError, type DaemonClient, type LocalPlanDraft, type VisualDTO } from "../../../api/client";
+import { OrgSwitchPrompt } from "../../../components/OrgSwitchPrompt";
 import { BackButton, message } from "./chrome";
 import { PlanLoading } from "./PlanLoading";
 import { PlanReader } from "./PlanReader";
@@ -49,7 +50,16 @@ export function LibraryDesign({ client, docId, title, repo, draft, initialShare,
     return () => { live = false; };
   }, [client, docId, draftSession]);
   if (whose.kind === "author") {
-    return <PlanReader client={appReaderClient(client)} visual={whose.visual} repo={draft?.repo ?? repo} onBack={onBack} backLabel={backLabel} hideSidebar={hideSidebar} work={work} initialShare={initialShare} onChanged={(visual) => setLoaded({ id: docId, whose: { kind: "author", visual } })} />;
+    const reader = <PlanReader client={appReaderClient(client)} visual={whose.visual} repo={draft?.repo ?? repo} onBack={onBack} backLabel={backLabel} hideSidebar={hideSidebar} work={work} initialShare={initialShare} onChanged={(visual) => setLoaded({ id: docId, whose: { kind: "author", visual } })} />;
+    // A plan shared from here that the Library of the org signed in now doesn't list: the author still
+    // has it, and the prompt (shown only while they're in another org) switches back to the org it was shared under.
+    if (!draft?.shared) return reader;
+    return (
+      <div className="flex min-h-0 flex-1 flex-col">
+        <OrgSwitchPrompt key={docId} client={client} surface="share" org={draft.org} className="mx-s3" refresh={refresh} onOpenAccount={onOpenAccount} />
+        {reader}
+      </div>
+    );
   }
   if (whose.kind === "teammate") return <SharedDesignReader client={appReaderClient(client)} docId={docId} title={title} repo={repo} onBack={onBack} onOpenAccount={onOpenAccount} refresh={refresh} backLabel={backLabel} hideSidebar={hideSidebar} work={work} />;
   if (whose.kind === "failed") return <p className="p-s3 text-sm text-ink-3" role="alert">{`Couldn't open this plan: ${whose.error}`}</p>;

@@ -19,11 +19,11 @@ MINE = "GET /analysis-docs?scope_kind=user&scope_id=user_1"
 SHARED = [{"kind": "user", "id": "user_1"}, {"kind": "group", "id": "team_1"}]
 
 
-def sign_in(backend, sub="user_1", features=("analysis_docs",), *, plan="pro"):
+def sign_in(backend, sub="user_1", features=("analysis_docs",), *, plan="pro", org="org_1"):
     t = backend.issue()
     credentials.default_store().save({
         "access_token": t["access_token"], "refresh_token": t["refresh_token"], "access_expires_at": time.time() + 900,
-        "base_url": BASE, "entitlement": sign(backend.key, claims(sub=sub, plan=plan, features=list(features)))})
+        "base_url": BASE, "entitlement": sign(backend.key, claims(sub=sub, org_id=org, plan=plan, features=list(features)))})
     license.clear_cache()
 
 
@@ -70,14 +70,24 @@ def test_local_mode_approval_is_listed_and_nothing_is_sent(db, session, remote, 
     assert _get(path, AUTH, "drafts=true")[1]["docs"] == [saved]
     remote.routes[MINE] = [(200, {"docs": []})]
     with db.tx() as c:
-        c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner) VALUES (?, ?, ?)", (p["id"], "shared", "user_1"))
-    assert _get(path, AUTH, "drafts=true")[1]["docs"] == []
-    linked_doc = {"doc_id": "shared"}
+        c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner, org_id) VALUES (?, ?, ?, ?)",
+                  (p["id"], "shared", "user_1", "org_team"))
+    # Shared under the team, then signed in to the personal org, with no Library: its author keeps it, from here,
+    # with the org to switch back to.
+    sign_in(remote, features=(), org="org_personal")
+    assert [(d["doc_id"], d["draft"]) for d in _get(path, AUTH, "drafts=true")[1]["docs"]] == [
+        (p["id"], {"repo": repo, "session": boss.id, "shared": True, "org": "org_team"})]
+    sign_in(remote, org="org_other")     # another org's Library reads, but doesn't list the shared doc
+    assert [d["draft"].get("org") for d in _get(path, AUTH, "drafts=true")[1]["docs"]] == ["org_team"]
+    sign_in(remote, org="org_team")
+    # Shared, the plan is no draft: the Library lists it (with the reader's grants a design alone gets,
+    # and its reader model's kind) as a design, which the app opens in the author's reader.
+    linked_doc = {"doc_id": "shared", "kind": "feature", "can_edit": True, "can_comment": True}
     remote.routes[MINE] = [(200, {"docs": [linked_doc]})]
-    assert _get(path, AUTH, "drafts=true")[1]["docs"] == [dict(linked_doc, plan_repo=repo)]
+    assert _get(path, AUTH, "drafts=true")[1]["docs"] == [dict(linked_doc, kind="design", plan_repo=repo)]
     with db.tx() as c:
         c.execute("UPDATE plan_shares SET owner='other' WHERE plan_id=?", (p["id"],))
-    assert _get(path, AUTH, "drafts=true")[1]["docs"] == [linked_doc]
+    assert _get(path, AUTH, "drafts=true")[1]["docs"] == [dict(linked_doc, kind="design")]
     remote.routes[MINE] = [(200, {"docs": []})]
     with db.tx() as c:
         c.execute("DELETE FROM plan_shares WHERE plan_id=?", (p["id"],))
