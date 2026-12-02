@@ -52,6 +52,19 @@ describe("reduce: stream messages", () => {
       (s) => expect(s.stale).toBe(true),
     ],
     [
+      // A new session's pane shows from its launch's event, not a whole snapshot rendered after it.
+      "agent.pane_registered puts the pane on its agent; a read begun before the event keeps it",
+      event("agent.pane_registered", { agent_id: "w1", payload: { window: "%9", tmux_server: "other" } }),
+      (s) => {
+        expect(agentOf(s, "w1")).toMatchObject({ window: "%9", tmux_server: "other" });
+        expect(s.stale).toBe(true);
+        const older = reduce(s, { type: "snapshot", workspaces: [root, worker], since: 6 });
+        expect(agentOf(older, "w1")).toMatchObject({ window: "%9", tmux_server: "other" });
+        const newer = reduce(older, { type: "snapshot", workspaces: [root, worker], since: 7 });
+        expect(agentOf(newer, "w1")).toMatchObject({ window: agentOf(loaded, "w1")?.window, tmux_server: "brindle" });
+      },
+    ],
+    [
       "workspace.removed drops the workspace and its inbox items",
       event("workspace.removed", { workspace_id: "proj/feat-ls" }),
       (s) => {
