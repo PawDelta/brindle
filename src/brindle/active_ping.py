@@ -40,6 +40,18 @@ NETWORK_DEADLINE = 5.0
 # Seconds the daemon gives one repo's config read (_read_repo): a path on a
 # network mount that doesn't answer counts as unknown, never waited on.
 REPO_READ_LIMIT = 2.0
+# Seconds a repo's verdict (air gap, ping allowed), read holding no lock, is
+# used again before it is read again (_repo_verdict): one slow mount isn't
+# read, REPO_READ_LIMIT each time, by every check of one send.
+REPO_CACHE_SECONDS = 5.0
+# A check made holding the state's or the dispatch lock reads no repo config:
+# it uses the verdict read before the lock was taken, if no older than this,
+# and otherwise fails closed (a repo it knows nothing of now holds the send).
+REPO_SNAPSHOT_AGE = 60.0
+# Seconds a count, a funnel step's record or an opt-out's write waits for the
+# state's lock (count, record_funnel, note_environment_opt_out): past it, the
+# count or step is let go and the opt-out is queued (OPT_OUT_QUEUED).
+LOCK_WAIT = 2.0
 # Signs that a coding agent or a terminal wrapper, not a person, runs this
 # command (agent_terminal): the notice isn't shown or recorded then. Any
 # variable named here or starting with a prefix here, set to anything but
@@ -279,6 +291,12 @@ def _holding() -> bool:
     return getattr(_held, "depth", 0) > 0
 
 
+def _guarded() -> bool:
+    """Whether this thread holds the state's, the dispatch or the forget
+    dispatch lock, under which no repo config is read (_repo_verdict)."""
+    return getattr(_held, "guards", 0) > 0
+
+
 @contextmanager
 def _locked(path: Path, *, blocking: bool = False, until: float | None = None):
     # The daemon's read of the login shell takes the state's lock when it
@@ -299,11 +317,14 @@ def _locked(path: Path, *, blocking: bool = False, until: float | None = None):
             _flock_until(fd, until)
         else:
             fcntl.flock(fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+        guards = int(path in (_state_path(), _dispatch_path(), _forget_dispatch_path()))
         _held.depth = getattr(_held, "depth", 0) + 1
+        _held.guards = getattr(_held, "guards", 0) + guards
         try:
             yield
         finally:
             _held.depth -= 1
+            _held.guards -= guards
     finally:
         os.close(fd)
 
@@ -419,10 +440,124 @@ def _folder_allows_ping(folder: Path) -> bool:
     return not any(s.get("airgap") or not config.active_ping_on(s) for s in _folder_settings(folder))
 
 
+def _path_allows_ping(path: str | Path) -> bool:
+    return all(_folder_allows_ping(folder) for folder in _config_dirs(Path(path)))
+
+
+def _path_airgapped(path: str | Path) -> bool:
+    return any(_folder_airgapped(folder) for folder in _config_dirs(Path(path)))
+
+
 def _repo_allows_ping() -> bool:
     # Inspect the local files before a CLI command has had a chance to load its
     # repo config and arm air-gap mode. Linked worktrees inherit the main config.
-    return all(_folder_allows_ping(folder) for folder in _config_dirs(Path.cwd()))
+    return _repo_verdict("allows", Path.cwd(), _path_allows_ping, closed=False)
+
+
+def _cwd_airgapped() -> bool:
+    return _repo_verdict("airgap-here", Path.cwd(), _path_airgapped, closed=True)
+
+
+# Each repo verdict read (_repo_verdict): (kind, path) -> (verdict, time.monotonic() its read started).
+_verdicts: dict[tuple[str, str], tuple[bool, float]] = {}
+_verdicts_guard = threading.Lock()
+
+
+def _repo_verdict(kind: str, path: str | Path, read, *, closed: bool) -> bool:
+    """``read(path)``'s verdict on a repo's config, ``closed`` (the safe
+    answer) when it can't be read or doesn't answer within REPO_READ_LIMIT.
+    Holding no lock: read again once older than REPO_CACHE_SECONDS, or
+    always within _snapshot_repos(fresh=True) (a send's last read, once
+    connected). Holding the state's, the dispatch or the forget dispatch
+    lock: never read, so no slow mount holds a lock up; the verdict this
+    thread itself got before the lock was taken is used (its own, never
+    one another thread's read left in the cache since), if no older than
+    REPO_SNAPSHOT_AGE, else ``closed`` (a repo it never read, one
+    registered since, included). The cache keeps the newest read: one that
+    started earlier never replaces it."""
+    key = (kind, str(path))
+    seen = _seen()
+    if _guarded():
+        mine = seen.get(key)
+        return mine[0] if mine is not None and time.monotonic() - mine[1] <= REPO_SNAPSHOT_AGE else closed
+    with _verdicts_guard:
+        kept = _verdicts.get(key)
+    if (kept is not None and time.monotonic() - kept[1] < REPO_CACHE_SECONDS
+            and not getattr(_held, "fresh", False)):
+        seen[key] = kept
+        return kept[0]
+    started = time.monotonic()
+    try:
+        verdict = bool(_read_repo(read, path))
+    except Exception:  # noqa: BLE001 - unreadable or unreachable: the safe answer
+        verdict = closed
+    with _verdicts_guard:
+        newest = _verdicts.get(key)
+        if newest is None or newest[1] <= started:
+            _verdicts[key] = (verdict, started)
+    seen[key] = (verdict, started)
+    return verdict
+
+
+def _pass() -> dict:
+    """This thread's current pass of repo reads (_new_pass): ``seen``, its
+    own verdicts (_repo_verdict), each with when its read started, and
+    ``veto``, whether it found the known repos air-gapped or couldn't list
+    them (_known_repos_airgapped). What its checks under a lock go by."""
+    current = getattr(_held, "pass_", None)
+    if current is None:
+        current = _held.pass_ = {"seen": {}, "veto": False}
+    return current
+
+
+def _new_pass() -> None:
+    """Start a new pass of repo reads on this thread, holding no lock: the
+    checks it then makes under a lock go by this pass alone, never by a
+    verdict an earlier one read (a repo this pass didn't reach fails closed),
+    and keep the veto this pass found."""
+    if not _guarded():
+        _held.pass_ = {"seen": {}, "veto": False}
+
+
+def _seen() -> dict[tuple[str, str], tuple[bool, float]]:
+    return _pass()["seen"]
+
+
+def forget_repo_verdicts() -> None:
+    """Read every repo afresh: a setting was just written (purge_after_disable)."""
+    with _verdicts_guard:
+        _verdicts.clear()
+
+
+def _root_verdict(root: str | Path) -> bool:
+    """Whether the repo at ``root`` is air-gapped (_root_airgapped), True when
+    it can't be read or doesn't answer in time (fails closed)."""
+    return _repo_verdict("airgap", root, _root_airgapped, closed=True)
+
+
+def _snapshot_repos(app: bool, *, fresh: bool = False) -> None:
+    """Read, holding no lock, every repo verdict that a send's checks made
+    under the state's and the dispatch lock use (_repo_verdict): for the
+    daemon's (``app``) every known repo's air gap and the forget's kept ones,
+    for a command's its folder's repo config. ``fresh``: each read now,
+    none taken from the cache (REPO_CACHE_SECONDS): a send's read once
+    connected, the last before its write, sees an air gap set (or a repo
+    gone unreachable) while it connected."""
+    if _guarded():
+        return
+    _new_pass()
+    _held.fresh = fresh
+    try:
+        if app:
+            _known_repos_airgapped()
+            _forget_vetoed()
+        else:
+            _repo_allows_ping()
+            _cwd_airgapped()
+    except Exception:  # noqa: BLE001 - each check under the lock fails closed
+        pass
+    finally:
+        _held.fresh = False
 
 
 # The tables that register a repo with brindle: the repos its sessions and
@@ -488,26 +623,28 @@ def _known_repos_airgapped() -> bool:
     air gap in any registered repo's .brindle config turns off every send it
     makes. A repo's ``active_ping: false`` doesn't: it turns off only the
     sends that repo triggers (the contract's "Repo config applies to sends
-    from that repo"). An unreadable list counts as air-gapped. Each repo is
-    given REPO_READ_LIMIT: one that doesn't answer is unknown, and skipped
-    here like a root that no longer exists (its own entries, the
-    repo-triggered sends, fail closed: usage_events.repo_allows)."""
+    from that repo"). An unreadable list counts as air-gapped, and so does a
+    repo whose config can't be read or doesn't answer within REPO_READ_LIMIT
+    (a network mount: its air gap is unknown, so it fails closed). A root
+    that no longer exists isn't. Read under the state's or the dispatch lock,
+    each repo's verdict is the one this thread's pass read before it was
+    taken (_repo_verdict, _new_pass), and an air gap (or an unreadable list)
+    that pass found holds whatever the list says now."""
     from brindle import usage_events
 
+    guarded = _guarded()
+    if guarded and _pass()["veto"]:
+        return True
     try:
         # The repos whose usage counts wait in the spool count as known too.
         roots = _known_repo_roots() | usage_events.spool_roots()
     except Exception:  # noqa: BLE001 - can't tell which repos to honour: don't send
-        return True
-    for root in sorted(roots):
-        try:
-            # A config that can't be read raises, and the caller (enabled)
-            # takes that as off.
-            if _read_repo(_root_airgapped, root):
-                return True
-        except Unreachable:
-            continue
-    return False
+        vetoed = True
+    else:
+        vetoed = any(_root_verdict(root) for root in sorted(roots))
+    if vetoed and not guarded:
+        _pass()["veto"] = True
+    return vetoed
 
 
 def _environment_says_off() -> bool:
@@ -528,24 +665,47 @@ def note_environment_opt_out() -> None:
     every sender to honour, the desktop daemon included, which never sees
     shell variables. Only an explicit turn-on clears it (``brindle privacy
     on``, the app's switch through ``POST /active-ping``). Call it before
-    taking the state's lock."""
+    taking the state's lock. It waits for that lock LOCK_WAIT at most: past
+    that the opt-out is queued (OPT_OUT_QUEUED), which every sender honours
+    at once, and the next call that gets the lock writes it and purges."""
+    from brindle import usage_events
+
     try:
-        if not _environment_says_off():
+        queued = _opt_out_queued()
+        if not queued and not _environment_says_off():
             return
         path = _state_path()
-        if config._read_json(path).get(ENV_OPT_OUT) is True:
+        if config._read_json(path).get(ENV_OPT_OUT) is True and not queued:
             return
-        with _locked(path, blocking=True):
-            state = config._read_json(path)
-            if state.get(ENV_OPT_OUT) is not True:
-                # Like any disable of the ping: the unsent funnel steps and
-                # the usage spool go with it, before the lock is let go, and
-                # the usage counts' own switch is turned off.
-                config._replace_json(path, _without_unsent_steps({**state, ENV_OPT_OUT: True}))
-                _usage_off_locked()
-                _purge_usage()
+        usage_events.snapshot_roots()   # read before the lock: its purge keeps their air gaps
+        try:
+            with _locked(path, blocking=True, until=time.monotonic() + LOCK_WAIT):
+                state = config._read_json(path)
+                if state.get(ENV_OPT_OUT) is not True:
+                    # Like any disable of the ping: the unsent funnel steps and
+                    # the usage spool go with it, before the lock is let go, and
+                    # the usage counts' own switch is turned off.
+                    config._replace_json(path, _without_unsent_steps({**state, ENV_OPT_OUT: True}))
+                    _usage_off_locked()
+                    _purge_usage()
+                _queued_path().unlink(missing_ok=True)
+        except TimeoutError:
+            _queued_path().touch()
     except (OSError, ValueError):
         pass
+
+
+# An opt-out seen while another held the state's lock (note_environment_opt_out):
+# a file beside the state, written without the lock, honoured like ENV_OPT_OUT.
+OPT_OUT_QUEUED = "active-ping-opt-out"
+
+
+def _queued_path() -> Path:
+    return _state_path().with_name(OPT_OUT_QUEUED)
+
+
+def _opt_out_queued() -> bool:
+    return _queued_path().exists()
 
 
 def _without_unsent_steps(state: dict) -> dict:
@@ -570,11 +730,9 @@ def _purge_usage(forget_follows: bool = False) -> None:
 
 def _forget_vetoed() -> bool:
     """A repo kept in FORGET_VETO is still air-gapped (or can't be read)."""
-    from brindle import usage_events
-
     kept = config._read_json(_state_path()).get(FORGET_VETO)
     roots = [r for r in kept if isinstance(r, str) and r] if isinstance(kept, list) else []
-    return any(usage_events._root_airgapped(root) for root in roots)
+    return any(_root_verdict(root) for root in roots)
 
 
 def _usage_off_locked() -> None:
@@ -601,7 +759,11 @@ def purge_after_disable(key: str, repo_root: str | Path | None = None) -> None:
     root: str | None = None
     gapped: bool | None = None
     known: dict[str, bool] = {}
-    if repo_root is not None:
+    # What was just written is read afresh, not taken from an earlier read.
+    forget_repo_verdicts()
+    if repo_root is None:
+        usage_events.snapshot_roots()   # read before the lock: the purge keeps their air gaps
+    else:
         # Resolved and weighed before any lock is taken, each within
         # REPO_READ_LIMIT: a repo on a mount that doesn't answer never holds
         # up a count, a disable or a request. One that can't be resolved
@@ -638,8 +800,9 @@ def purge_after_disable(key: str, repo_root: str | Path | None = None) -> None:
 
 
 def opted_out_by_environment() -> bool:
-    """An opt-out in the environment now, or one kept from an earlier process."""
-    return _environment_says_off() or config._read_json(_state_path()).get(ENV_OPT_OUT) is True
+    """An opt-out in the environment now, or one kept (or queued) from an earlier process."""
+    return (_environment_says_off() or _opt_out_queued()
+            or config._read_json(_state_path()).get(ENV_OPT_OUT) is True)
 
 
 def enabled(*, app: bool = False) -> bool:
@@ -703,7 +866,9 @@ def status(*, app: bool = False) -> dict:
         forgetting = bool(_pending_forgets(state))
     except (OSError, ValueError):
         seen = forgetting = False
-    on = enabled(app=app)
+    # Whether sends can go now, from here: CI and, for the daemon, an unread
+    # login shell hold them too, not only the settings.
+    on = _may_send(app)
     try:
         setting = bool(config.active_ping_setting())
     except Exception:  # noqa: BLE001 - unreadable: shown off, as enabled() takes it
@@ -722,19 +887,27 @@ def status(*, app: bool = False) -> dict:
             "policy_url": POLICY_URL, "policy_version": POLICY_VERSION}
 
 
-# Why the sends are off while the person's own switch is on (status):
-# DO_NOT_TRACK or another opt-out in an environment (kept), air-gap mode for
-# the user or this process, an air gap in a repo the daemon knows (app), this
-# folder's repo config (CLI), or a config that couldn't be read.
-OFF_REASONS = ("environment_opt_out", "airgap", "repo_airgap", "repo_config", "unreadable")
+# Why the sends are off while the person's own switch is on (status): a CI
+# job, DO_NOT_TRACK or another opt-out in an environment (kept), air-gap mode
+# for the user or this process, the daemon's login shell unread (its opt-outs
+# unknown), an air gap in a repo the daemon knows or one that doesn't answer
+# (app), this folder's repo config (CLI), or a config that couldn't be read.
+OFF_REASONS = ("ci", "environment_opt_out", "airgap", "login_shell_unread", "repo_airgap", "repo_config",
+               "unreadable")
 
 
 def _off_reason(app: bool) -> str:
+    from brindle import login_shell_env
+
     try:
+        if in_ci():
+            return "ci"
         if airgap.enabled() or config.user_settings().get("airgap"):
             return "airgap"
         if opted_out_by_environment():
             return "environment_opt_out"
+        if app and not login_shell_env.opt_outs_known(wait=_shell_wait()):
+            return "login_shell_unread"
         if app:
             return "repo_airgap" if _known_repos_airgapped() else "unreadable"
         return "repo_config" if not _repo_allows_ping() else "unreadable"
@@ -743,7 +916,8 @@ def _off_reason(app: bool) -> str:
 
 
 def update(*, notice_seen: bool = False, enabled: bool | None = None,
-           clear_environment_opt_out: bool = False, usage_stats: bool | None = None) -> None:
+           clear_environment_opt_out: bool = False, usage_stats: bool | None = None,
+           caller_checked: bool = False) -> None:
     """``clear_environment_opt_out``: only for an explicit turn-on (``brindle
     privacy on``, the app's switch), which clears an opt-out kept from the
     environment (note_environment_opt_out).
@@ -753,10 +927,19 @@ def update(*, notice_seen: bool = False, enabled: bool | None = None,
     turning the ping off turns ``usage_stats`` off too. A disable first
     waits for a request in flight (_disabling), so none goes after it.
     An opt-out is written whoever asks; a turn-on from a brindle agent's call (with
-    BRINDLE_AGENT_ID) raises PermissionError and changes nothing."""
-    if os.environ.get("BRINDLE_AGENT_ID") and (enabled or usage_stats or clear_environment_opt_out):
-        raise PermissionError("a brindle agent can't turn the activity ping or usage counts on")
-    with _disabling(enabled is False or usage_stats is False):
+    BRINDLE_AGENT_ID) or from a process a coding agent runs (agent_terminal)
+    raises PermissionError and changes nothing. ``caller_checked``: the
+    daemon's, which identified the person who asked (its own environment
+    says nothing of them)."""
+    from brindle import usage_events
+
+    if (enabled or usage_stats or clear_environment_opt_out) and (
+            os.environ.get("BRINDLE_AGENT_ID") or (not caller_checked and agent_terminal())):
+        raise PermissionError("an agent can't turn the activity ping or usage counts on")
+    disables = enabled is False or usage_stats is False
+    if disables:
+        usage_events.snapshot_roots()   # read before the lock: the purge keeps their air gaps
+    with _disabling(disables):
         acknowledged = _update_locked(notice_seen=notice_seen, enabled=enabled,
                                       clear_environment_opt_out=clear_environment_opt_out, usage_stats=usage_stats)
     if acknowledged:
@@ -785,6 +968,7 @@ def _update_locked(*, notice_seen: bool = False, enabled: bool | None = None,
         _acknowledge(changed)
     if clear_environment_opt_out:
         changed.pop(ENV_OPT_OUT, None)
+        _queued_path().unlink(missing_ok=True)
     if enabled is False:
         changed = _without_unsent_steps(changed)
     if changed != state:
@@ -1012,8 +1196,8 @@ def cli_trigger(show_notice, launch) -> None:
                     # command's helper) goes by the notice's while now.
                     _wake_waiting_sends()
         send = send and (_due(state, today) or usage_events.due(state))
-        if send:
-            learn_staff()
+        # The staff answer is learned by the helper (send_pending), never
+        # here: a slow keychain holds up no command.
         if send or forget:
             with _reserved_pending() as owned:
                 # None: a helper an earlier command started still owns the
@@ -1323,7 +1507,7 @@ class _Held(Exception):
     """A request whose send was no longer allowed when it came to be written."""
 
 
-def post(route: str, body: dict, *, allowed=None, base: str | None = None) -> int | None:
+def post(route: str, body: dict, *, allowed=None, base: str | None = None, app: bool | None = None) -> int | None:
     """POST ``body`` to one of the telemetry routes, on ``base`` (the backend
     now if None); the response's status, or None when it couldn't be sent or
     answered, all within one deadline (NETWORK_DEADLINE). Never called with
@@ -1333,13 +1517,17 @@ def post(route: str, body: dict, *, allowed=None, base: str | None = None) -> in
     raises _Held, and nothing is written), and the request is written and
     its answer read with the state's lock let go. A disable takes the
     dispatch lock first: it waits for a request already checked, and every
-    one checked after it sees it."""
+    one checked after it sees it. ``app``: whose send it is (the daemon's or
+    a command's), for the repo verdicts ``allowed`` uses, read afresh once
+    connected, before those locks are taken (_snapshot_repos)."""
     try:
         client, target = _connect(route, base)
     except Exception:  # noqa: BLE001 - offline, no backend, no usable proxy: not sent
         return None
     until = _deadlines.get(id(client))
     try:
+        if app is not None:
+            _snapshot_repos(app, fresh=True)
         with _locked(_dispatch_path(), blocking=True, until=until):
             if allowed is not None:
                 with _locked(_state_path(), blocking=True, until=until):
@@ -1432,6 +1620,9 @@ def _send_claimed(path: Path, *, app: bool, version: str | None = None) -> str |
     # a token refresh or a count. Taken before the state's lock, as a sign-in
     # change does.
     surface = "app" if app else "cli"
+    # No repo config is read under these locks: what the checks under them
+    # use is read now (_snapshot_repos), and again once connected.
+    _snapshot_repos(app)
     with auth.refresh_lock(), _locked(path):
         # Read again now that this trigger holds the send: the first read may be
         # from before another trigger sent, or before the person opted out.
@@ -1461,6 +1652,7 @@ def _send_claimed(path: Path, *, app: bool, version: str | None = None) -> str |
     client, target = _connect(base=base)
     until = _deadlines.get(id(client))
     try:
+        _snapshot_repos(app, fresh=True)    # an air gap set while it connected is seen
         # From the last check to the answer, the dispatch lock: a disable
         # made meanwhile waits for this request (at most its deadline), and
         # one made before the check sends nothing. Its lock waits end at the
@@ -1544,10 +1736,32 @@ def _forget_dispatch_path() -> Path:
     return _state_path().with_name("active-ping-forget.json")
 
 
+def _in_flight_path() -> Path:
+    # Held shared by every forget dispatch, from its claim to the write of
+    # what's left, through its connects and repo reads (_dispatching); taken
+    # exclusive only to see whether one is in flight, or to wait for its end.
+    return _state_path().with_name("active-ping-forget-going.lock")
+
+
+@contextmanager
+def _dispatching():
+    """Mark a forget dispatch in flight for its whole run (_in_flight_path):
+    shared, so no dispatch waits on another's to start."""
+    path = _in_flight_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH)
+        yield
+    finally:
+        os.close(fd)
+
+
 def _forget_in_flight() -> bool:
-    """Whether a forget dispatch holds its lock now (this process's or
-    another's): its quiet mark can't have run out while it lasts."""
-    path = _forget_dispatch_path().with_suffix(".lock")
+    """Whether a forget dispatch is in flight now (this process's or
+    another's), between its requests included: its quiet mark can't have
+    run out while it lasts."""
+    path = _in_flight_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
     try:
@@ -1568,9 +1782,15 @@ def _quiet_locked(state: dict, app: bool) -> bool:
 
 
 def _wait_for_forget_dispatch() -> None:
-    """Wait, holding nothing else, for a forget dispatch in flight to end."""
-    with _locked(_forget_dispatch_path(), blocking=True):
-        pass
+    """Wait, holding nothing else, for the forget dispatches in flight to
+    end (_in_flight_path), each from its claim to the write of what's left."""
+    path = _in_flight_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+    finally:
+        os.close(fd)
 
 
 def _wait_out_quiet(app: bool) -> None:
@@ -1658,27 +1878,72 @@ def _acknowledged_at() -> object:
 def record_funnel(step: str) -> bool:
     """Record that the app reached ``step``, the first time only, and only
     while the ping is on (a step that happens while it's off is never
-    recorded). True when it was recorded now."""
+    recorded). True when it was recorded now. ``first_session`` is the
+    daemon's own (session_started), never the app's word: the app reports
+    it after a start, but which start, and so which repo's config, only the
+    start itself knows. It waits for the state's lock LOCK_WAIT at most,
+    else records nothing."""
     if step not in FUNNEL_STEPS:
         raise ValueError(f"unknown funnel step: {step}")
+    return step != "first_session" and _record_step(step, lambda: enabled(app=True))
+
+
+def note_session_started(repo_root: str | Path) -> None:
+    """The daemon started the app's session in ``repo_root``: its
+    first_session step is recorded from this start (session_started), on a
+    thread of its own, off the start's reply (a slow repo mount never holds
+    the session up)."""
+    _detach(session_started, str(repo_root))
+
+
+def _detach(target, *args) -> None:
+    try:
+        threading.Thread(target=target, args=args, daemon=True, name="brindle-active-ping-step").start()
+    except RuntimeError:    # shutting down: the step is lost
+        pass
+
+
+def session_started(repo_root: str | Path) -> None:
+    """The daemon started the app's session in ``repo_root`` (POST /sessions,
+    /demo): its first_session step, recorded from that start (the repo its
+    result names), so only when that repo's config allows the ping (one
+    with ``active_ping: false`` records none). Then sent by the funnel's
+    sender, a random while later. Never raises: a start never fails on it,
+    and once the step is recorded a start reads nothing more for it."""
+    try:
+        funnel = config._read_json(_state_path()).get(FUNNEL)
+        if isinstance(funnel, dict) and "first_session" in funnel:
+            return
+        if _record_step("first_session", lambda: enabled(app=True) and _repo_verdict(
+                "allows", repo_root, _path_allows_ping, closed=False)):
+            schedule_funnel()
+    except Exception:  # noqa: BLE001 - a step lost is all
+        pass
+
+
+def _record_step(step: str, allowed) -> bool:
     note_environment_opt_out()
-    if not enabled(app=True):
+    _new_pass()
+    if not allowed():   # the repo verdicts are read here, before the lock
         return False
     path = _state_path()
-    with _locked(path, blocking=True):
-        if not enabled(app=True):
-            return False
-        state = config._read_json(path)
-        today = _today()
-        _prepare(state, today)
-        funnel = state.get(FUNNEL) if isinstance(state.get(FUNNEL), dict) else {}
-        if step in funnel:
-            return False
-        mark = {"day": today, "sent": False}
-        if state.get("notice_seen") == POLICY_VERSION:
-            mark[FUNNEL_AFTER] = _now() + _delay(True)
-        state[FUNNEL] = {**funnel, step: mark}
-        config._replace_json(path, state)
+    try:
+        with _locked(path, blocking=True, until=time.monotonic() + LOCK_WAIT):
+            if not allowed():
+                return False
+            state = config._read_json(path)
+            today = _today()
+            _prepare(state, today)
+            funnel = state.get(FUNNEL) if isinstance(state.get(FUNNEL), dict) else {}
+            if step in funnel:
+                return False
+            mark = {"day": today, "sent": False}
+            if state.get("notice_seen") == POLICY_VERSION:
+                mark[FUNNEL_AFTER] = _now() + _delay(True)
+            state[FUNNEL] = {**funnel, step: mark}
+            config._replace_json(path, state)
+    except TimeoutError:    # another holds the state: this step isn't recorded now
+        return False
     return True
 
 
@@ -1738,6 +2003,7 @@ def send_funnel(*, blocking: bool = False) -> int:
     the state's lock (the funnel's own sender, _send_funnel_steps). The
     number of steps sent."""
     _retire_cleared_roots(True)     # read before the state's lock is taken
+    _snapshot_repos(True)
     path = _state_path()
     try:
         with _locked(path, blocking=blocking):
@@ -1779,7 +2045,7 @@ def send_funnel(*, blocking: bool = False) -> int:
     for step in steps:
         try:
             post("/funnel", {"install": install, "step": step, **({"staff": True} if staff else {})}, base=base,
-                 allowed=allowed)
+                 allowed=allowed, app=True)
         except _Held:   # turned off, or the id replaced, since the claim: the rest stay home
             break
         sent += 1
@@ -1793,8 +2059,9 @@ def _airgapped(app: bool = False) -> bool:
     shell's (as the daemon read it, login_shell_env), an armed process,
     ~/.brindle/config.json, and this folder's repo, or for the app's daemon
     (``app``) any repo it knows (_known_repos_airgapped). A config that
-    can't be read counts as air-gapped, and so does, for the daemon, a login
-    shell whose opt-outs it couldn't read (or wasn't let read)."""
+    can't be read, or a repo that doesn't answer, counts as air-gapped. A
+    login shell the daemon couldn't read doesn't: a forget is the opt-out the
+    person asked for, held only by an air gap known to hold."""
     from brindle import login_shell_env
 
     try:
@@ -1804,9 +2071,8 @@ def _airgapped(app: bool = False) -> bool:
         if shell is not None and shell.strip().lower() in _YES:
             return True
         if app:
-            return (not login_shell_env.opt_outs_known(wait=_shell_wait()) or _forget_vetoed()
-                    or _known_repos_airgapped())
-        return any(_folder_airgapped(folder) for folder in _config_dirs(Path.cwd()))
+            return _forget_vetoed() or _known_repos_airgapped()
+        return _cwd_airgapped()
     except Exception:  # noqa: BLE001 - can't tell: don't send
         return True
 
@@ -1861,8 +2127,12 @@ def forget(*, turn_off: bool = False, app: bool = False) -> str:
     written its request yet sends nothing (_send_claimed). Returns
     "forgotten", "pending" (it couldn't be sent now) or "nothing" (the id
     was never sent, and no older one waits)."""
+    from brindle import usage_events
+
     path = _state_path()
     today = _today()
+    if turn_off:
+        usage_events.snapshot_roots()   # read before the lock: the purge keeps their air gaps
     with _disabling(turn_off):
         # The switch-off (its purge, and the air gap it keeps for the forget)
         # and the forget request it queues: one transaction.
@@ -1899,12 +2169,17 @@ def send_forgets(*, force: bool = False, app: bool = False) -> bool:
     included) or none leaves it waiting for the next day. True when none is
     left waiting.
 
-    One dispatch at a time per install: it holds the forget lock from its
-    claim (the ids it sends, the day tried, the air-gap check, all made
-    under the state's lock) through its POSTs and the write of what's left.
-    A forced one (a privacy command, which reports the outcome) waits for
-    one in flight and then sends only what that one left; a background one
-    leaves it be."""
+    The dispatch's claim (the ids it sends, the day tried, the air-gap
+    check, made under the forget, dispatch and state locks with what was
+    read before them) comes before any connection: a background dispatch
+    tries once a day, however its connections fare. Then each id is sent
+    once (_send_forget): it connects, and every repo verdict is read
+    afresh, holding no lock (a slow repo never holds up another dispatch,
+    or a send waiting for one); then, holding the forget lock from its last
+    check to the write of its answer, it is weighed and written. A forced
+    one (a privacy command, which reports the outcome) goes beside one in
+    flight, each id waiting for that one's request for it and sent only if
+    it is still waiting then; a background one leaves it be."""
     try:
         path = _state_path()
         state = config._read_json(path)
@@ -1912,45 +2187,42 @@ def send_forgets(*, force: bool = False, app: bool = False) -> bool:
             return not state.get(FORGET_PENDING)
         if in_ci() and (app or not force):
             return False
-        _retire_cleared_roots(app)      # read before the state's lock is taken
-        with _locked(_forget_dispatch_path(), blocking=force):
-            # Claimed under the dispatch lock: a ping between its last check
-            # and its answer finishes first, and is seen (FORGET_AFTER).
-            with _locked(_dispatch_path(), blocking=True), _locked(path, blocking=True):
-                state = config._read_json(path)
-                pending = _pending_forgets(state)
-                today = _today()
-                if not pending:
-                    return True
-                if (not force and state.get(FORGET_TRIED) == today) or _airgapped_locked(app):
-                    return False
-                # A background one waits out the notice's while, and a while
-                # after the new id's ping (a privacy command's goes at once).
-                if not force and any(m is not None and _now() < m
-                                     for m in (_not_before(state, app), _mark(state, FORGET_AFTER))):
-                    return False
-                state[FORGET_TRIED] = today
-                # The new id's sends wait a random while after these requests
-                # (QUIET_UNTIL), from now and again from their end.
-                quiet = _delay(app)
-                state[QUIET_UNTIL] = _now() + quiet
-                config._replace_json(path, state)
-            done = []
+        _retire_cleared_roots(app)      # read before any lock is taken
+        if not force and _forget_in_flight():
+            return False
+        _snapshot_repos(app, fresh=True)    # what the claim's air-gap check uses
+        quiet = _delay(app)
+        # In flight from the claim to the write of what's left, its connects
+        # and reads included: the new id's sends wait for its end.
+        with _dispatching():
+            with _locked(_forget_dispatch_path(), blocking=force):
+                # Claimed under the dispatch lock: a ping between its last check
+                # and its answer finishes first, and is seen (FORGET_AFTER).
+                with _locked(_dispatch_path(), blocking=True), _locked(path, blocking=True):
+                    state = config._read_json(path)
+                    pending = _pending_forgets(state)
+                    if not pending:
+                        return True
+                    if _forget_refused(state, force, app) or _airgapped_locked(app):
+                        return False
+                    state[FORGET_TRIED] = _today()
+                    # The new id's sends wait a random while after these
+                    # requests (QUIET_UNTIL): from now, from each request's
+                    # end, and again from the dispatch's.
+                    state[QUIET_UNTIL] = max(_now() + quiet, _mark(state, QUIET_UNTIL) or 0.0)
+                    config._replace_json(path, state)
             for entry in pending:
                 # Weighed again at each request's write: an air gap that took
-                # effect since the claim (while connecting, between two ids)
-                # leaves this id and the rest waiting.
+                # effect since (while connecting, between two ids), or the new
+                # id's ping gone meanwhile, leaves this id and the rest waiting.
                 try:
-                    status = post("/forget", {"install": entry["install"]}, base=entry["base"],
-                                  allowed=lambda: not _airgapped_locked(app))
+                    _send_forget(entry, app, quiet, force=force)
                 except _Held:
                     break
-                if status == 204:
-                    done.append(entry)
             with _locked(path, blocking=True):
                 state = config._read_json(path)
                 state[QUIET_UNTIL] = max(_now() + quiet, _mark(state, QUIET_UNTIL) or 0.0)
-                left = [entry for entry in _pending_forgets(state) if entry not in done]
+                left = _pending_forgets(state)
                 if left:
                     state[FORGET_PENDING] = left
                 else:
@@ -1963,6 +2235,66 @@ def send_forgets(*, force: bool = False, app: bool = False) -> bool:
         return False
     except Exception:  # noqa: BLE001 - kept for a later run
         return False
+
+
+def _forget_refused(state: dict, force: bool, app: bool) -> bool:
+    """Whether a background forget dispatch must wait (a forced one, a
+    privacy command's, goes at once): tried today already, or too soon
+    (_forget_too_soon)."""
+    return not force and (state.get(FORGET_TRIED) == _today() or _forget_too_soon(state, app))
+
+
+def _forget_too_soon(state: dict, app: bool) -> bool:
+    """Within the notice's while, or a while after the new id's ping."""
+    return any(m is not None and _now() < m for m in (_not_before(state, app), _mark(state, FORGET_AFTER)))
+
+
+def _send_forget(entry: dict, app: bool, quiet: float, *, force: bool) -> int | None:
+    """One claimed id's forget request (send_forgets): connected to, and
+    every repo verdict read afresh, holding no lock; then, holding the
+    forget lock and, from its last check to its answer, the dispatch lock,
+    weighed under the state's lock: an id no longer waiting (another
+    dispatch sent it meanwhile) isn't sent again (None); an air gap, or for
+    a background one the new id's ping gone since the claim (FORGET_AFTER:
+    while this connected and read), holds it and the ids after it (_Held).
+    The new id's sends are held ``quiet`` from its write and from its end,
+    each marked before the forget lock is let go, and a 204 takes it off
+    the waiting list then too. A background one that finds another dispatch
+    holding the forget lock leaves it be (None). The answer's status, or
+    None when it couldn't be sent or answered."""
+    path = _state_path()
+    try:
+        client, target = _connect("/forget", entry["base"])
+    except Exception:  # noqa: BLE001 - offline, no backend, no usable proxy: not sent
+        return None
+    until = _deadlines.get(id(client))
+    try:
+        _snapshot_repos(app, fresh=True)
+        with _locked(_forget_dispatch_path(), blocking=force, until=until if force else None):
+            with _locked(_dispatch_path(), blocking=True, until=until):
+                with _locked(path, blocking=True, until=until):
+                    state = config._read_json(path)
+                    if entry not in _pending_forgets(state):
+                        return None
+                    if _airgapped_locked(app) or (not force and _forget_too_soon(state, app)):
+                        raise _Held
+                    state[QUIET_UNTIL] = max(_now() + quiet, _mark(state, QUIET_UNTIL) or 0.0)
+                    config._replace_json(path, state)
+                _request(client, target, {"install": entry["install"]})
+                status = _answer(client)
+            with _locked(path, blocking=True):
+                state = config._read_json(path)
+                state[QUIET_UNTIL] = max(_now() + quiet, _mark(state, QUIET_UNTIL) or 0.0)
+                if status == 204:
+                    state[FORGET_PENDING] = [e for e in _pending_forgets(state) if e != entry]
+                config._replace_json(path, state)
+            return status
+    except _Held:
+        raise
+    except Exception:  # noqa: BLE001 - lost on the way: not known to have arrived
+        return None
+    finally:
+        _close(client)
 
 
 def _pending_path() -> Path:
@@ -1997,18 +2329,19 @@ def send_pending(owned: int | None = None) -> None:
     pending send. ``owned``: the locked fd the command reserved it with
     (_reserved_pending), held until this helper is done, or ends. Without
     one, it takes the lock itself, and leaves at once if another helper
-    holds it."""
-    if owned is not None:
-        try:
-            send_later()
-        finally:
-            os.close(owned)
+    holds it. It keeps the staff answer for the current sign-in first
+    (learn_staff), off the command's way, then waits and sends."""
+    if owned is None:
+        with _reserved_pending() as reserved:
+            if reserved is not None:    # else another helper owns it
+                learn_staff()
+                send_later()
         return
     try:
-        with _locked(_pending_path()):
-            send_later()
-    except OSError:     # another helper owns it
-        pass
+        learn_staff()
+        send_later()
+    finally:
+        os.close(owned)
 
 
 # The one send this process has waiting or in flight (send_in_background).

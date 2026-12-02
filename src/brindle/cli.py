@@ -1539,7 +1539,7 @@ def privacy(action: Annotated[str, typer.Argument(metavar="[on|off|status|forget
     if action not in ("on", "off", "status", "forget") or usage is not None:
         raise typer.BadParameter("expected on, off, status, forget or usage [on|off|status]")
     forgot = None
-    if action == "on" and os.environ.get("BRINDLE_AGENT_ID"):
+    if action == "on" and (os.environ.get("BRINDLE_AGENT_ID") or active_ping.agent_terminal()):
         # An opt-out from an agent's call is kept; only the person turns it back on.
         _fail("brindle: running as an agent, so the activity ping was not turned on; "
               "the person can run `brindle privacy on` from their own terminal")
@@ -1582,7 +1582,7 @@ def _usage_stats(action: str) -> None:
 
     if action not in ("on", "off", "status"):
         raise typer.BadParameter("expected on, off or status")
-    if action == "on" and os.environ.get("BRINDLE_AGENT_ID"):
+    if action == "on" and (os.environ.get("BRINDLE_AGENT_ID") or active_ping.agent_terminal()):
         _fail("brindle: running as an agent, so usage counts were not turned on; "
               "the person can run `brindle usage-stats on` from their own terminal")
     if action != "status":

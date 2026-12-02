@@ -370,12 +370,12 @@ def test_an_older_forget_finishing_during_a_switch_off_keeps_the_air_gap_kept_fo
     _next_day(usage)
     usage.replies["/forget"] = 204
     answered, purged = threading.Event(), threading.Event()
-    real_post, real_purge = active_ping.post, active_ping._purge_usage
+    real_send, real_purge = active_ping._send_forget, active_ping._purge_usage
 
-    def post(*args, **kwargs):
-        status = real_post(*args, **kwargs)
+    def send(*args, **kwargs):
+        status = real_send(*args, **kwargs)
         if threading.current_thread() is older:
-            # Answered, holding no lock but its dispatch's: the switch-off goes first.
+            # Answered, before it writes what is left: the switch-off goes first.
             answered.set()
             assert purged.wait(WAIT), "the switch-off never purged"
         return status
@@ -385,7 +385,7 @@ def test_an_older_forget_finishing_during_a_switch_off_keeps_the_air_gap_kept_fo
         if threading.current_thread().name == "switch-off":
             purged.set()
 
-    monkeypatch.setattr(active_ping, "post", post)
+    monkeypatch.setattr(active_ping, "_send_forget", send)
     monkeypatch.setattr(active_ping, "_purge_usage", purge)
     older = threading.Thread(target=active_ping.send_forgets, kwargs={"app": True})
     older.start()
@@ -474,10 +474,11 @@ def test_no_send_waits_on_the_network_holding_the_state_lock(usage, tmp_path, ro
     assert not turning_off.is_alive() and usage_events.opted_in() is False
 
 
-def test_a_registered_repo_that_doesnt_answer_holds_only_its_own_counts(usage, tmp_path, monkeypatch):
+def test_a_registered_repo_that_doesnt_answer_holds_every_app_send(usage, tmp_path, monkeypatch):
     """A registered repo on a network mount that doesn't answer is unknown:
-    its read is given active_ping.REPO_READ_LIMIT, never waited on, so the
-    app's sends go; its own counts (the sends it triggers) fail closed."""
+    its read is given active_ping.REPO_READ_LIMIT, never waited on, and its
+    air gap fails closed: the app's ping, usage batch and the forget its
+    switch-off asks for all stay home, and the status says why."""
     from brindle.db import DB
 
     hung, other = _repo(tmp_path, "hung"), _repo(tmp_path, "other")
@@ -505,11 +506,13 @@ def test_a_registered_repo_that_doesnt_answer_holds_only_its_own_counts(usage, t
     try:
         usage.app.post(ROUTE + "/send")
         usage.drain()
+        status = usage.app.get(ROUTE).json()
+        usage.app.post(ROUTE, json={"active_ping": False})
     finally:
         unblock.set()
-    [batch] = _batches(usage)
-    assert batch["events"] == [{"event": "worker_started", "count": 1, "day": (usage.clock.day - timedelta(days=1)).isoformat()}]
-    assert len([path for _, _, path, _, _ in usage.requests if path.endswith("/active")]) == 1
+    assert usage.requests == []
+    assert (status["enabled"], status["active_ping"], status["off_reason"]) == (False, True, "repo_airgap")
+    assert config._read_json(active_ping._state_path())["forget_pending"]
 
 
 def test_a_count_under_a_repo_that_doesnt_answer_is_lost_not_waited_for(usage, tmp_path, monkeypatch):
