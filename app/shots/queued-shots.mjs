@@ -6,6 +6,7 @@
    where the pick is, with the greyed reply and the tagged card cropped at 2x. Then the author's own
    shared plan with its reply and comment unsent. It also prints boxes that spill out of their parent. */
 
+import "../scripts/noBrowser.mjs";
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";

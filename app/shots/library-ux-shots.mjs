@@ -7,6 +7,7 @@
    - mockups/: the improved flows (shots/library-ux.tsx), light and dark.
    <dir> defaults to ~/Documents/brindle-design-docs/library-ux; its index.html is written by hand. */
 
+import "../scripts/noBrowser.mjs";
 import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";

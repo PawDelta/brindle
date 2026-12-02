@@ -566,7 +566,7 @@ export interface PlanChange {
 
 export interface DocHistoryEntry {
   id: string;
-  kind: "revision" | "freeze" | "reopen" | "sign_off" | "changes";
+  kind: "revision" | "freeze" | "reopen" | "sign_off" | "changes" | "pick";
   actor: string;
   at: number;
   rev: number | null;
@@ -574,6 +574,10 @@ export interface DocHistoryEntry {
   source?: string;
   changed?: string[];
   observed?: boolean;
+  /* A pick's decision and the option (or own answer) picked; made after its picker approved. */
+  decision?: string;
+  option?: string;
+  after_approval?: boolean;
 }
 
 export type DocRevision = Pick<Plan, "rev" | "lede" | "sections" | "markdown" | "decisions" | "split" | "ask">;
@@ -846,6 +850,10 @@ interface WireDoc extends Omit<WireListedDoc, "doc_id"> {
 export interface LocalPlanDraft {
   repo: string;
   session: string;
+  /* Shared from this Mac, but not in the Library the org signed in now reads: listed from here so its author keeps it. */
+  shared?: boolean;
+  /* The org it was shared under (plan_shares.org_id), when known: the one to switch back to. */
+  org?: string;
 }
 
 export interface AnalysisDoc {
@@ -1018,8 +1026,8 @@ export interface AnalysisDocDetail extends AnalysisDoc {
      the revision on screen, who is asked to review (`required` or optional) and who has signed it. */
   design?: { rev?: number; reviewers?: { sub: string; required?: boolean }[]; sign_offs?: { sub: string; rev?: number }[]; pending_reviewers?: unknown[]; pending_policies?: unknown[]; ready?: boolean; folder?: DesignFolderRef | null; threads?: { status?: string }[];
     can_edit?: boolean; can_comment?: boolean;
-    /* The design's decisions as the server keeps them; `confirmed` is the option this reader chose. */
-    decisions?: { id: string; title?: string; confirmed?: string | null }[] } | null;
+    /* `confirmed` belongs to this reader. `votes` maps options to voter subjects. */
+    decisions?: { id: string; title?: string; confirmed?: string | null; votes?: Record<string, string[]> }[] } | null;
   /* The plan's tasks when the design is a plan on this machine, in their board state (GET /analysis-docs/{id} `tasks`). */
   tasks?: DesignTaskDTO[];
 }
