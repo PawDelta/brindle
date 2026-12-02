@@ -55,18 +55,24 @@ ZONES = {
     # The old region-less names are now aliases of EU zones (tzdata 2024b).
     "CET": "BE", "MET": "BE", "EET": "GR", "WET": "PT",
 }
-# Windows time zone key names (TimeZoneKeyName) whose cities are in the
-# countries above, each with the country of its first city.
+# Windows time zone key names (TimeZoneKeyName) that CLDR's windowsZones.xml
+# maps to any territory among the countries above, each with one of them.
+# A zone shared with other countries (E. Africa: Kenya too) holds them as
+# well: the key alone can't tell them apart, so it fails closed.
 WINDOWS_ZONES = {
-    "GMT Standard Time": "IE",              # Dublin, Edinburgh, Lisbon, London
-    "Greenwich Standard Time": "IS",        # Reykjavik (and Monrovia)
-    "W. Europe Standard Time": "NL",        # Amsterdam, Berlin, Rome, Stockholm, Vienna
-    "Central Europe Standard Time": "SK",   # Bratislava, Budapest, Ljubljana, Prague
-    "Romance Standard Time": "BE",          # Brussels, Copenhagen, Madrid, Paris
-    "Central European Standard Time": "PL",     # Warsaw, Zagreb
-    "GTB Standard Time": "GR",              # Athens, Bucharest, Nicosia
-    "FLE Standard Time": "FI",              # Helsinki, Riga, Sofia, Tallinn, Vilnius
-    "Azores Standard Time": "PT",
+    "GMT Standard Time": "IE",              # ES GB GG IE IM JE PT
+    "Greenwich Standard Time": "IS",        # IS
+    "W. Europe Standard Time": "NL",        # AT DE GI IT LI LU MT NL NO SE SJ
+    "Central Europe Standard Time": "SK",   # CZ HU SI SK
+    "Romance Standard Time": "BE",          # BE DK ES FR
+    "Central European Standard Time": "PL",     # HR PL
+    "GTB Standard Time": "GR",              # CY GR RO
+    "FLE Standard Time": "FI",              # AX BG EE FI LT LV
+    "Azores Standard Time": "PT",           # PT
+    "Mauritius Standard Time": "RE",        # RE (Réunion)
+    "E. Africa Standard Time": "YT",        # YT (Mayotte)
+    "SA Western Standard Time": "GP",       # GP MF MQ
+    "SA Eastern Standard Time": "GF",       # GF (Cayenne)
 }
 # Every assigned ISO 3166-1 alpha-2 code (tzdata's iso3166.tab), and Kosovo's
 # XK, which locales use: a code outside them names no country.

@@ -1,4 +1,6 @@
+import contextlib
 import plistlib
+import sys
 from pathlib import Path
 
 import pytest
@@ -61,11 +63,48 @@ def _row(zone, locales, required, bug):
     _row("Etc/UTC", ["en_JJ.UTF-8"], True, "an unassigned code taken for a country"),
     _row("Europe/Not_A_Zone", [], True, "a zone name tzdata doesn't have taken for a place"),
     _row("W. Europe Standard Time", [], True, "a Windows EU zone not in the table"),
-    _row("Pacific Standard Time", [], False, "an installed Windows zone outside the table counted as unknown"),
     _row("Nowhere Standard Time", [], True, "a Windows-looking zone Windows doesn't have taken for a place"),
 ])
 def test_region_requires_consent_by_zone_or_locale(monkeypatch, zone, locales, required):
     assert _required(monkeypatch, zone, locales) is required
+
+
+class _FakeWinreg:
+    """winreg with these time zone keys installed under HKLM."""
+    HKEY_LOCAL_MACHINE = "HKLM"
+
+    def __init__(self, keys):
+        self.keys = sorted(keys)
+
+    def OpenKey(self, root, path):
+        assert (root, path) == ("HKLM", region.WINDOWS_ZONES_KEY)
+        return contextlib.nullcontext("zones")
+
+    def QueryInfoKey(self, handle):
+        return len(self.keys), 0, 0
+
+    def EnumKey(self, handle, index):
+        return self.keys[index]
+
+
+@pytest.mark.parametrize("zone, required", [
+    pytest.param("Pacific Standard Time", False, marks=pytest.mark.variant(
+        "the installed zones not read from the registry, so a real foreign Windows zone failed closed")),
+    pytest.param("SA Eastern Standard Time", True, marks=pytest.mark.variant(
+        "an installed Windows zone of a consent region (Cayenne, French Guiana) let through as foreign")),
+])
+def test_region_reads_the_installed_windows_zones(monkeypatch, zone, required):
+    monkeypatch.setitem(sys.modules, "winreg", _FakeWinreg(["Pacific Standard Time", "SA Eastern Standard Time"]))
+    monkeypatch.setattr(region, "_system_zone", lambda: zone)
+    monkeypatch.setattr(region, "_locale_names", lambda: [])
+    monkeypatch.setattr(region, "_bare_regions", lambda: [])
+    region._windows_zones.cache_clear()
+    region.consent_required.cache_clear()
+    try:
+        assert region.consent_required() is required
+    finally:
+        region._windows_zones.cache_clear()
+        region.consent_required.cache_clear()
 
 
 @pytest.mark.skipif("America/Denver" not in region._system_zones(), reason="no system tzdata")
