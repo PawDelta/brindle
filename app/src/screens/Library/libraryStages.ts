@@ -185,6 +185,13 @@ export function openItems(doc: AnalysisDoc, record?: DesignRecord | null): { thr
 /* A scope as the daemon takes it: user, team:<id> or org:<id>. */
 export const scopeSpec = (s: DocScope) => (s.kind === "user" ? "user" : `${s.kind === "org" ? "org" : "team"}:${s.id}`);
 
+/* The Mine listing already belongs to the viewer. Team and org boards use the full Library. */
+export function inBoardScope(scope: string, doc: AnalysisDoc, record?: DesignRecord): boolean {
+  const shares = record?.shared_with ?? [];
+  if (scope === "user") return !shares.some((s) => s.kind === "group" || s.kind === "org");
+  return (doc.scope && scopeSpec(doc.scope) === scope) || shares.some((s) => scopeSpec(s) === scope);
+}
+
 /* A scope known only from a doc is told apart by the start of its id. */
 export function scopeName(s: DocScope): string {
   if (s.kind === "user") return "Mine";
