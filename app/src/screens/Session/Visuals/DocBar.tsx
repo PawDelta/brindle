@@ -213,7 +213,7 @@ function SectionMenu({ title, sections, onJump, scrollPane }: {
   );
 }
 
-export function ReaderBar({ lead, title, sections, planningDoc, pendingSections, onJump, scrollPane, version, badges, presence, markdown, queue, comments, modes, share, actions }: {
+export function ReaderBar({ lead, title, sections, planningDoc, pendingSections, onJump, scrollPane, version, badges, presence, markdown, queue, comments, modes, share, zoom, actions }: {
   /* Back and any controls before the title. Existing callers can include their title here. */
   lead: ReactNode;
   title?: string;
@@ -232,6 +232,8 @@ export function ReaderBar({ lead, title, sections, planningDoc, pendingSections,
   markdown?: { pressed: boolean; onToggle(): void };
   modes?: { picker: ReactNode; current: Mode };
   share?: ReactNode;
+  /* The zoom control (DocZoom.tsx), just before the actions, so it sits left of Export. */
+  zoom?: ReactNode;
   actions?: ReactNode;
 }) {
   const titleControl = title === undefined ? null : sections?.length && onJump
@@ -266,14 +268,15 @@ export function ReaderBar({ lead, title, sections, planningDoc, pendingSections,
               {queue}
             </div>
             <div className="flex h-7 shrink-0 items-center justify-end gap-2">{editingControls}</div>
-            <div className="col-span-2 flex min-h-7 min-w-0 items-center justify-end [&>div]:min-w-0 [&>div]:flex-nowrap [&>div]:!py-0 [&>div>button]:min-w-0">{actions}</div>
+            <div className="col-span-2 flex min-h-7 min-w-0 items-center justify-end [&>div]:min-w-0 [&>div]:flex-nowrap [&>div]:!py-0 [&>div>button]:min-w-0">{zoom}{actions}</div>
           </div>
-        ) : (presence || markdown || queue || comments || modes || share || actions) && (
+        ) : (presence || markdown || queue || comments || modes || share || zoom || actions) && (
           <div data-testid="plan-toolbar-trailing" className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-2 gap-y-1">
             {presence}
             {markdown && <MarkdownButton pressed={markdown.pressed} onToggle={markdown.onToggle} />}
             {queue}
             {editingControls}
+            {zoom}
             {actions}
           </div>
         )}

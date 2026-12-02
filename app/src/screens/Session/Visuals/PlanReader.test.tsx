@@ -176,6 +176,14 @@ it.each(["author", "shared"])("opens %s history through the reader and shows the
   expect(shown.querySelector("ins")?.textContent).toBe("Revised");
   expect(within(pane).queryByText("Latest passage.")).toBeNull();
   expect(within(pane).queryByRole("button", { name: "Edit Summary" })).toBeNull();
+  // Zoom scales the comparison too, not just the live text.
+  fireEvent.keyDown(pane, { key: "=", metaKey: true });
+  const body = within(shown).getByTestId("revision-body");
+  expect(body.dataset.zoom).toBe("1.25");
+  expect(body.contains(within(shown).getByRole("button", { name: "Back to the latest" }))).toBe(false);
+  expect(body.contains(shown.querySelector("[data-section]"))).toBe(true);
+  fireEvent.keyDown(pane, { key: "0", metaKey: true });
+  expect(body.dataset.zoom).toBe("1");
   await act(async () => fireEvent.click(verdictButton()));
   expect(verdicts).toEqual([]);
   expect(verdictButton().disabled).toBe(true);
@@ -1276,4 +1284,29 @@ it("types a suggestion on the page as a tracked change, formats it there, and se
   fireEvent.change(within(card).getByRole("textbox", { name: "Why (optional)" }), { target: { value: "They are agents now." } });
   await act(async () => fireEvent.click(within(screen.getByTestId("plan-verdict")).getByRole("button", { name: "Send 1 suggestion" })));
   expect(sent).toEqual([[1, { section: "summary", start: 0, before: "Workers", after: "**Agents**" }, "They are agents now."]]);
+});
+
+it("zooms the plan's body with the keys and the control, and remembers the level for the next plan", async () => {
+  const plan = doc(1, "Read this");
+  const client = { ...visuals, ...docWrites(() => plan), plan: async () => plan, decidePlan: async () => plan };
+  const open = () => render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  const zoom = async () => Number((await screen.findByTestId("plan-doc")).querySelector("article")!.dataset.zoom);
+  const view = open();
+  expect(await zoom()).toBe(1);
+  fireEvent.keyDown(await screen.findByTestId("plan-doc"), { key: "=", metaKey: true });
+  expect(await zoom()).toBe(1.25);
+  // A shortcut from outside the reader is the page's own, not the reader's.
+  const outside = new KeyboardEvent("keydown", { key: "=", metaKey: true, bubbles: true, cancelable: true });
+  document.body.dispatchEvent(outside);
+  expect(outside.defaultPrevented).toBe(false);
+  expect(await zoom()).toBe(1.25);
+  expect(screen.getByTestId("visual-zoom-reset").textContent).toContain("125");
+  fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+  expect(await zoom()).toBe(1.56);
+  // The next plan opens as this one was left; ⌘0 puts it back.
+  view.unmount();
+  open();
+  expect(await zoom()).toBe(1.56);
+  fireEvent.keyDown(await screen.findByTestId("plan-doc"), { key: "0", ctrlKey: true });
+  expect(await zoom()).toBe(1);
 });
