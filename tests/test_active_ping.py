@@ -1111,30 +1111,32 @@ def test_a_send_waits_out_a_sign_in_change_half_made(ping, account, monkeypatch)
     assert not {"staff", "signed_in"} & set(json.loads(body))
 
 
+def _marker_stuck():
+    raise PermissionError("the marker's folder can't be written to")
+
+
 @pytest.mark.parametrize("change", [
     "login refused",
     pytest.param("login, marker stuck", marks=pytest.mark.variant(
         "a marker that can't be replaced failed the login (marker_unwritable)")),
     pytest.param("logout, marker stuck", marks=pytest.mark.variant(
-        "a marker that can't be replaced failed the logout, leaving the person signed in"))])
+        "a marker that can't be replaced failed the logout, leaving the person signed in")),
+    pytest.param("org switch, marker stuck", marks=pytest.mark.variant(
+        "a marker that can't be replaced failed the org switch (marker_unwritable)"))])
 def test_a_sign_in_change_however_it_ends_never_leaves_the_old_answer_for_another(ping, account, monkeypatch, change):
-    """The real login and logout, with s1's staff answer kept for a queued
-    send: a login whose entitlement is refused (it had stored the new
-    credentials, then deletes them), a login or logout whose marker can't be
-    replaced (best effort: it goes ahead, and this home's kept answer is
-    dropped instead). The send never gives s1's answer for anyone else."""
+    """The real login, logout and org switch, with s1's staff answer kept
+    for a queued send: a login whose entitlement is refused (it had stored
+    the new credentials, then deletes them), a change whose marker can't be
+    replaced (best effort: it goes ahead). The send never gives s1's answer
+    for anyone else."""
     account.sign_in("s1")
     ping.app.get("/v1/debug")       # s1 is staff: kept for the send
     ping.command()                  # its send is queued
     client = auth.Client(None, transport=account.transport)
-
-    def stuck():
-        raise PermissionError("the marker's folder can't be written to")
-
     if change == "login refused":
         monkeypatch.setattr(auth, "_fetch_entitlement", lambda *args, **kwargs: 401)
     else:
-        monkeypatch.setattr(auth, "_write_marker", stuck)
+        monkeypatch.setattr(auth, "_write_marker", _marker_stuck)
         monkeypatch.setattr(auth, "_fetch_entitlement", lambda *args, **kwargs: ("signed-entitlement", None))
     monkeypatch.setattr(auth, "start_device_flow",
                         lambda client: SimpleNamespace(verification_uri="https://pro.example/device", user_code="C"))
@@ -1146,11 +1148,17 @@ def test_a_sign_in_change_however_it_ends_never_leaves_the_old_answer_for_anothe
     elif change.startswith("login"):
         auth.login(client, account.store, show=lambda text: None)
         assert account.store.load()["access_token"] == "s2"
+    elif change.startswith("org switch"):
+        monkeypatch.setattr(auth, "_fetch_entitlement",
+                            lambda *args, **kwargs: ("signed-entitlement", SimpleNamespace(org_id="org_2")))
+        auth.switch_org(client, account.store, "org_2", now=account.now.t)
+        assert account.store.load()["org_id"] == "org_2"
     else:
         auth.logout(client, account.store)
         assert not account.store.load()
     ping.drain()
-    assert _sent(ping) == [{}]
+    # An org switch keeps the account: the send's own trigger learns its answer again.
+    assert _sent(ping) == ([{"staff": True}] if change.startswith("org switch") else [{}])
 
 
 def test_learning_the_staff_answer_never_waits_for_the_shell_read_holding_the_sign_in_lock(ping, account, monkeypatch):
@@ -1186,10 +1194,46 @@ def test_learning_the_staff_answer_never_waits_for_the_shell_read_holding_the_si
     assert not learner.is_alive() and _state()[active_ping.STAFF]["value"] is True
 
 
-def test_a_logout_reaches_the_answer_another_brindle_home_kept(ping, account, monkeypatch, tmp_path):
+def test_an_answer_learned_before_a_logout_whose_marker_is_stuck_never_counts_after_it(ping, account, monkeypatch):
+    """A request learns s1's staff answer (under the sign-in lock), then waits
+    to keep it; meanwhile a logout whose marker can't be replaced goes ahead
+    and drops what this home kept. The answer kept late is s1's, for a sign-in
+    that is gone: the send never gives it."""
+    account.sign_in("s1")
+    ping.app.get("/v1/debug")       # s1 is staff, kept...
+    config._replace_json(active_ping._state_path(), {k: v for k, v in _state().items()
+                                                     if k not in (active_ping.STAFF, active_ping.SIGNED_IN)})
+    gate, waiting = threading.Event(), threading.Event()
+    real_note = active_ping.note_staff
+
+    def note_late(*learned):
+        waiting.set()
+        assert gate.wait(WAIT), "the test never let the learner keep its answer"
+        real_note(*learned)
+
+    monkeypatch.setattr(active_ping, "note_staff", note_late)
+    monkeypatch.setattr(auth, "_write_marker", _marker_stuck)
+    learner = threading.Thread(target=active_ping.learn_staff, daemon=True)
+    learner.start()
+    try:
+        assert waiting.wait(WAIT), "the learner never read the sign-in"
+        auth.logout(auth.Client(None, transport=account.transport), account.store)
+    finally:
+        gate.set()
+        learner.join(WAIT)
+    assert not learner.is_alive() and active_ping._kept_staff(_state()) is None
+
+
+@pytest.mark.parametrize("marker", [
+    "read-only",
+    pytest.param("unwritable", marks=pytest.mark.variant(
+        "a marker whose folder can't be written to left the other home's answer counting")),
+])
+def test_a_logout_reaches_the_answer_another_brindle_home_kept(ping, account, monkeypatch, tmp_path, marker):
     """The keychain holds one sign-in for the OS user, whatever BRINDLE_HOME:
-    a logout from one home, even with the marker file read-only, leaves the
-    staff answer another home kept for a send unusable."""
+    a logout from one home, even with the marker file read-only or not
+    replaceable at all, leaves the staff answer another home kept for a send
+    unusable."""
     monkeypatch.setattr(auth.keystore, "backend_name", lambda: "keychain")
     monkeypatch.setattr(auth, "_user_home", lambda: tmp_path / "account")
     with auth.refresh_lock():       # as a login, which makes the account's folder
@@ -1200,9 +1244,13 @@ def test_a_logout_reaches_the_answer_another_brindle_home_kept(ping, account, mo
     ping.app.get("/v1/debug")       # s1 is staff: kept in the other home
     ping.command()                  # its send is queued there
     monkeypatch.setenv("BRINDLE_HOME", first)
-    os.chmod(auth.signin_marker(), 0o400)
+    if marker == "read-only":
+        os.chmod(auth.signin_marker(), 0o400)
+    else:
+        monkeypatch.setattr(auth, "_write_marker", _marker_stuck)
     auth.logout(auth.Client(None, transport=account.transport), account.store)
     monkeypatch.setenv("BRINDLE_HOME", str(tmp_path / "other-home"))
+    assert active_ping._kept_staff(_state()) is None      # what a send there would go by
     ping.drain()
     assert _sent(ping) == [{}]
 
@@ -2089,25 +2137,34 @@ def _daemon_on_tcp():
         sock.close()
 
 
-@pytest.mark.parametrize("where", [
-    "caller",
-    pytest.param("ancestor", marks=pytest.mark.variant(
+@pytest.mark.parametrize("where, parent_env, refused", [
+    ("caller", None, True),
+    pytest.param("ancestor", b"HOME=/u\0CLAUDECODE=1\0", True, marks=pytest.mark.variant(
         "a command a coding agent ran (its marker on the agent, the caller's parent) took the notice")),
+    pytest.param("ancestor", b"NOTE=say CLAUDECODE=1 here\0HOME=/u\0", False, marks=pytest.mark.variant(
+        "a value holding the marker's text (split at whitespace) refused a person")),
+    pytest.param("ancestor", b"HOME=/u\0CLAUDECODE= 1\0", True, marks=pytest.mark.variant(
+        "a marker whose value starts with a space (split at whitespace) was missed")),
 ])
-def test_a_caller_under_a_coding_agent_never_records_the_notice(ping, monkeypatch, where):
+def test_a_caller_under_a_coding_agent_never_records_the_notice(ping, monkeypatch, where, parent_env, refused):
     """A caller whose environment, or an ancestor's, shows a coding agent's
     marker (CLAUDECODE, ...) can't record the notice or turn anything on,
     even on the Unix socket that identified it as no brindle agent; its
-    opt-outs still go."""
+    opt-outs still go. An environment is read at the kernel's own field
+    boundaries, never split at whitespace a value may hold."""
     from brindle.daemon import process_probe
-    from brindle.procs import Proc
 
     if where == "caller":
         monkeypatch.setenv("CLAUDECODE", "1")
         app = ping.app
     else:
-        table = {4242: Proc(4242, 4241, "node PATH=/usr/bin"), 4241: Proc(4241, 1, "claude CLAUDECODE=1 HOME=/u")}
-        monkeypatch.setattr(process_probe, "process", lambda pid, **kwargs: table.get(pid))
+        kernel = {4242: (4241, b"node\0", b"PATH=/usr/bin\0"), 4241: (1, b"claude\0", parent_env)}
+
+        def read(pid, *, environment, command):
+            ppid, args, env = kernel[pid]
+            return ppid, args if command else b"", env if environment else b""
+
+        monkeypatch.setattr(process_probe, "_read", read)
 
         async def as_4242(scope, receive, send):
             if scope["type"] in ("http", "websocket"):
@@ -2116,10 +2173,10 @@ def test_a_caller_under_a_coding_agent_never_records_the_notice(ping, monkeypatc
 
         inner = build_app("token")
         app = TestClient(as_4242, headers={"Authorization": "Bearer token"})
-    assert app.post("/v1/active-ping", json=seen()).status_code == 403
-    assert app.post("/v1/active-ping", json={"usage_stats": True}).status_code == 403
+    assert app.post("/v1/active-ping", json={"usage_stats": True}).status_code == (403 if refused else 200)
     assert app.post("/v1/active-ping", json={"active_ping": False}).status_code == 200
-    assert active_ping.status()["notice_seen"] is False
+    assert app.post("/v1/active-ping", json=seen()).status_code == (403 if refused else 200)
+    assert active_ping.status()["notice_seen"] is not refused
 
 
 @pytest.mark.parametrize("caller", [

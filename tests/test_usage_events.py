@@ -539,6 +539,35 @@ def test_a_registered_repo_whose_folder_is_gone_keeps_its_last_air_gap(usage, tm
     assert usage.app.get(ROUTE).json()["off_reason"] == "repo_airgap"
 
 
+def test_an_older_read_finishing_late_never_replaces_the_kept_air_gap(usage, tmp_path, monkeypatch):
+    """Two reads of a repo overlap: the older one saw no air gap but finishes
+    only after a newer one saw the air gap set meanwhile. The verdict kept
+    for when the folder is gone is the newer read's."""
+    root = _repo(tmp_path, "repo")
+    real = active_ping._folder_airgapped
+    observed, finish = threading.Event(), threading.Event()
+
+    def airgapped(folder):
+        verdict = real(folder)
+        if threading.current_thread() is older:
+            observed.set()
+            assert finish.wait(WAIT), "the test never let the older read finish"
+        return verdict
+
+    monkeypatch.setattr(active_ping, "_folder_airgapped", airgapped)
+    older = threading.Thread(target=active_ping._root_airgapped, args=(root,))
+    older.start()
+    try:
+        assert observed.wait(WAIT), "the older read never looked"
+        _repo_config(root, "config.json", {"airgap": True})
+        assert active_ping._root_airgapped(root) is True
+    finally:
+        finish.set()
+        older.join(WAIT)
+    shutil.move(root, tmp_path / "unmounted")
+    assert active_ping._root_airgapped(root) is True
+
+
 def test_a_repo_read_still_stuck_starts_no_other_for_that_repo(monkeypatch):
     """A repo read past its limit (a mount that doesn't answer) is left
     running; while it is, a later read of that repo is Unreachable at once,
@@ -563,15 +592,38 @@ def test_a_repo_read_still_stuck_starts_no_other_for_that_repo(monkeypatch):
     assert calls == ["/Volumes/gone"]
 
 
-def test_a_repo_that_turns_usage_off_while_the_batch_connects_keeps_it_home(usage, tmp_path):
+@pytest.mark.parametrize("when", [
+    "connect",
+    pytest.param("dispatch lock", marks=pytest.mark.variant(
+        "a repo that turned usage off while the batch waited for the dispatch lock (after its last read)")),
+])
+def test_a_repo_that_turns_usage_off_while_the_batch_goes_keeps_it_home(usage, tmp_path, monkeypatch, when):
     """Each repo the batch's counts came from is read again once connected,
-    and checked under the dispatch lock just before the POST: one whose
-    config turned usage off meanwhile keeps the whole batch home."""
+    and once more holding the dispatch lock, just before the check under the
+    state's lock: one whose config turned usage off meanwhile (while it
+    connected, or while it waited behind another send) keeps the whole batch
+    home."""
     repo = _repo(tmp_path, "a")
     usage.command("usage-stats", "on")
     usage_events.count("worker_started", repo)
     _next_day(usage)
-    usage.hooks["connect"] = lambda: _repo_config(repo, "config.local.json", {"usage_stats": False})
+
+    def opt_out():
+        _repo_config(repo, "config.local.json", {"usage_stats": False})
+
+    if when == "connect":
+        usage.hooks["connect"] = opt_out
+    else:
+        real_locked = active_ping._locked
+
+        @contextmanager
+        def locked(path, **kwargs):
+            if path == active_ping._dispatch_path():
+                opt_out()       # while this send waited for it
+            with real_locked(path, **kwargs):
+                yield
+
+        monkeypatch.setattr(active_ping, "_locked", locked)
     usage_events.flush()
     assert _batches(usage) == []
 

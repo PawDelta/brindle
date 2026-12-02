@@ -210,13 +210,15 @@ def coding_agent_marker(pid: int) -> str | None:
         return active_ping.agent_marker(os.environ)
     seen: set[int] = set()
     try:
-        current = process_probe.process(pid, environment=True)
-        while current is not None and current.pid not in seen and current.pid != os.getpid():
-            seen.add(current.pid)
-            environ = dict(item.partition("=")[::2] for item in current.text.split() if "=" in item)
+        while pid > 1 and pid not in seen and pid != os.getpid():
+            seen.add(pid)
+            found = process_probe.environment(pid)
+            if found is None:
+                return None
+            ppid, environ = found
             if (marker := active_ping.agent_marker(environ)) is not None:
                 return marker
-            current = process_probe.process(current.ppid, environment=True) if current.ppid > 1 else None
+            pid = ppid
     except Exception:  # noqa: BLE001 - an environment that can't be read shows no marker
         return None
     return None

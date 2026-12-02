@@ -487,7 +487,7 @@ def _repo_verdict(kind: str, path: str | Path, read, *, closed: bool) -> bool:
     started earlier never replaces it."""
     key = (kind, str(path))
     seen = _seen()
-    if _guarded():
+    if _guarded() and not getattr(_held, "recheck", False):
         mine = seen.get(key)
         return mine[0] if mine is not None and time.monotonic() - mine[1] <= REPO_SNAPSHOT_AGE else closed
     with _verdicts_guard:
@@ -659,25 +659,34 @@ def _read_repo(read, root: str | Path):
 
 def _kept_airgaps_path() -> Path:
     # Each repo root's last air-gap verdict read from its config
-    # (_root_airgapped): {root: bool}, beside the ping's state.
+    # (_root_airgapped): {root: {"airgap": bool, "read_at": <time.time_ns()
+    # its read started>}}, beside the ping's state.
     return _state_path().with_name("active-ping-repos.json")
 
 
-def _keep_airgap(root: str, verdict: bool) -> None:
-    """Keep ``root``'s air-gap verdict, for when its folder is gone (an
-    unmounted volume). Under a lock of its own, never the state's, and
-    without waiting for the login shell's read: the caller is a repo read's
-    own thread. Best effort: one not kept leaves the last one."""
+def _kept_read_at(entry) -> int:
+    read_at = entry.get("read_at") if isinstance(entry, dict) else None
+    return read_at if isinstance(read_at, int) and not isinstance(read_at, bool) else -1
+
+
+def _keep_airgap(root: str, verdict: bool, read_at: int) -> None:
+    """Keep ``root``'s air-gap verdict from a read that started at
+    ``read_at``, for when its folder is gone (an unmounted volume). Reads
+    overlap (one left running past its limit, another process's): the one
+    that started last is kept, and an older one finishing later never
+    replaces it. Under a lock of its own, never the state's, and without
+    waiting for the login shell's read: the caller is a repo read's own
+    thread. Best effort: one not kept leaves the last one."""
     path = _kept_airgaps_path()
     try:
-        if config._read_json(path).get(root) is verdict:
+        if _kept_read_at(config._read_json(path).get(root)) >= read_at:
             return
         fd = os.open(path.with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
             kept = config._read_json(path)
-            if kept.get(root) is not verdict:
-                config._replace_json(path, {**kept, root: verdict})
+            if _kept_read_at(kept.get(root)) < read_at:
+                config._replace_json(path, {**kept, root: {"airgap": verdict, "read_at": read_at}})
         finally:
             os.close(fd)
     except (OSError, ValueError):
@@ -688,14 +697,16 @@ def _root_airgapped(root: str | Path) -> bool:
     """Whether the repo at ``root`` is air-gapped: its config (a linked
     worktree's main checkout's, a submodule's superproject's, and the shared
     config as committed included) says air gap. A root that isn't there now
-    (an unmounted volume) goes by the verdict its config gave when it last
-    was (_keep_airgap), air-gapped if that said so; one never read isn't.
-    Raises when it can't be read."""
+    (an unmounted volume) goes by the verdict its config gave the last read
+    to start while it was (_keep_airgap), air-gapped if that said so; one
+    never read isn't. Raises when it can't be read."""
+    read_at = time.time_ns()
     path = Path(root)
     if not path.is_dir():
-        return config._read_json(_kept_airgaps_path()).get(str(root)) is True
+        kept = config._read_json(_kept_airgaps_path()).get(str(root))
+        return isinstance(kept, dict) and kept.get("airgap") is True
     verdict = any(_folder_airgapped(folder) for folder in _config_dirs(path))
-    _keep_airgap(str(root), verdict)
+    _keep_airgap(str(root), verdict, read_at)
     return verdict
 
 
@@ -1167,14 +1178,13 @@ def _ping_body(state: dict, install: str, surface: str, version: str | None, sta
 
 
 def _signin_mark() -> str | None:
-    """The sign-in marker's content ("" before any sign-in), read without the
+    """Which sign-in is stored (auth.signin_generation: the marker, with the
+    fallback a change that couldn't replace it leaves), read without the
     credentials; None when it can't be read."""
     from brindle.pro import auth
 
     try:
-        return auth.signin_marker().read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return ""
+        return auth.signin_generation()
     except Exception:  # noqa: BLE001 - unreadable: no sign-in to tie an answer to
         return None
 
@@ -1655,7 +1665,8 @@ def post(route: str, body: dict, *, allowed=None, base: str | None = None, app: 
     one checked after it sees it. ``app``: whose send it is (the daemon's or
     a command's), for the repo verdicts ``allowed`` uses, read afresh once
     connected, before those locks are taken (_snapshot_repos), with the
-    request's own (``reads``) in the same pass."""
+    request's own (``reads``) in the same pass, and those once more under
+    the dispatch lock (_recheck)."""
     try:
         client, target = _connect(route, base)
     except Exception:  # noqa: BLE001 - offline, no backend, no usable proxy: not sent
@@ -1665,6 +1676,8 @@ def post(route: str, body: dict, *, allowed=None, base: str | None = None, app: 
         if app is not None:
             _snapshot_repos(app, fresh=True, extra=reads)
         with _locked(_dispatch_path(), blocking=True, until=until):
+            if reads is not None:
+                _recheck(reads)
             if allowed is not None:
                 with _locked(_state_path(), blocking=True, until=until):
                     if not allowed():
@@ -1677,6 +1690,22 @@ def post(route: str, body: dict, *, allowed=None, base: str | None = None, app: 
         return None
     finally:
         _close(client)
+
+
+def _recheck(reads) -> None:
+    """The request's own repo reads (``reads``) once more, holding the
+    dispatch lock alone, just before its check under the state's lock: a
+    repo whose config changed while this waited for the dispatch lock (behind
+    another send) is seen. Each read is bounded (REPO_READ_LIMIT; a repo
+    whose read is stuck answers at once: _read_repo) and fails closed: a
+    read that can't be made at all holds the send (_Held)."""
+    _held.recheck = _held.fresh = True
+    try:
+        reads()
+    except Exception:  # noqa: BLE001 - fails closed
+        raise _Held from None
+    finally:
+        _held.recheck = _held.fresh = False
 
 
 def _due(state: dict, today: str, surface: str = "cli") -> bool:
