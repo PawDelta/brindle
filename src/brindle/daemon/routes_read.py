@@ -111,27 +111,37 @@ class HeavyReadLane:
             self.admission.release()
 
 
-def _json(fn: Callable[[DB, Request], Any]) -> Callable[[Request], JSONResponse]:
+def _json(fn: Callable[[DB, Request], Any], *, reads: bool = False) -> Callable[[Request], JSONResponse]:
     """A sync handler (Starlette runs it on a thread) whose return value is the
     JSON body and whose exceptions become the service's error JSON. Owns the
-    request's DB, including on error responses."""
+    request's DB, including on error responses. ``reads``: the request reads
+    through its thread's DB.reader() (what little it writes goes through
+    ``db.writer``) instead of opening a connection of its own."""
     @wraps(fn)
     def handler(request: Request) -> JSONResponse:
         from brindle.pro import credentials
 
         try:
-            db = DB()
+            db = DB.reader() if reads else DB()
             try:
                 with credentials.reading():
                     return JSONResponse(fn(db, request))
             finally:
-                db.conn.close()
+                if reads:
+                    db.done()
+                else:
+                    db.conn.close()
         except Exception as e:  # noqa: BLE001 - every engine error maps to a ServiceError
             err = from_exception(e)
             if err.code == "internal":
                 log.exception("brindle: daemon route %s failed", request.url.path)
             return JSONResponse(err.to_json(), status_code=err.http_status)
     return handler
+
+
+def _read_json(fn: Callable[[DB, Request], Any]) -> Callable[[Request], JSONResponse]:
+    """``_json`` for the app's frequent reads (snapshot, inbox, sessions)."""
+    return _json(fn, reads=True)
 
 
 def _heavy_json(fn: Callable[[DB, Request], Any]) -> Callable[[Request], Awaitable[JSONResponse]]:
@@ -260,7 +270,7 @@ def _shared_panes(db: DB) -> tuple[Any, dict[str, str]]:
         return view.panes, view.owners
 
 
-@_json
+@_read_json
 def list_sessions(db: DB, request: Request) -> Any:
     repo = _need_repo(request)
     panes, owners = _shared_panes(db)
@@ -376,13 +386,13 @@ def _shared_snapshot(db: DB, request: Request) -> list[dict]:
     return rows
 
 
-@_json
+@_read_json
 def snapshot(db: DB, request: Request) -> Any:
     rows = _shared_snapshot(db, request)
     return [WorkspaceDTO.model_validate(ws).to_json() for ws in rows]
 
 
-@_json
+@_read_json
 def session_view(db: DB, request: Request) -> Any:
     """A session's chat in its workspace's row (view.session_entry): what the
     app needs to show its pane the moment the session is back after a restart.
@@ -417,7 +427,7 @@ def goal(db: DB, request: Request) -> Any:
                                   drifting=session_sync.drifting(db, ap.root_id)).to_json()
 
 
-@_json
+@_read_json
 def inbox_(db: DB, request: Request) -> Any:
     return [i.to_json() for i in inbox.items(db, _repo(request), snapshot_rows=_shared_snapshot(db, request))]
 
@@ -1005,16 +1015,16 @@ def _run_usable_refresh(repo: str) -> None:
     from brindle import bus
 
     try:
-        db = DB()
+        db = DB.reader()
         try:
             answer = _usable_answer(db, repo)
             with _usable_cache.lock:
                 before = _usable_cache.answers.get(repo)
                 _usable_cache.answers[repo] = answer
             if before != answer:
-                bus.publish(db, "providers.usable", repo_root=repo, **answer)
+                bus.publish(db.writer, "providers.usable", repo_root=repo, **answer)
         finally:
-            db.conn.close()
+            db.done()
     except Exception:  # noqa: BLE001 - the last answer stands; the next read tries again
         log.debug("brindle: refreshing the usable CLIs for %s failed", repo, exc_info=True)
     finally:

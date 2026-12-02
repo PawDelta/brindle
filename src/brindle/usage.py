@@ -152,9 +152,9 @@ def _file_usage(db: DB, path: Path) -> Usage | None:
         return base
     delta, new_offset, last_id = _parse_new(path, offset, last_id)
     total = base + delta
-    db.set_usage_cache(str(path), new_offset, total.input_tokens, total.output_tokens,
-                       total.cache_read_tokens, total.cache_creation_tokens, total.model, last_id,
-                       inode)
+    db.writer.set_usage_cache(str(path), new_offset, total.input_tokens, total.output_tokens,
+                              total.cache_read_tokens, total.cache_creation_tokens, total.model, last_id,
+                              inode)
     return total
 
 
@@ -322,9 +322,9 @@ def rollout_usage(db: DB, path: Path) -> Usage | None:
         log.warning("brindle: couldn't read Codex rollout %s", path, exc_info=True)
         return base
     total, new_offset = _codex_totals(data, offset, base)
-    db.set_usage_cache(str(path), new_offset, total.input_tokens, total.output_tokens,
-                       total.cache_read_tokens, total.cache_creation_tokens, total.model, None,
-                       st.st_ino)
+    db.writer.set_usage_cache(str(path), new_offset, total.input_tokens, total.output_tokens,
+                              total.cache_read_tokens, total.cache_creation_tokens, total.model, None,
+                              st.st_ino)
     return total
 
 
@@ -458,7 +458,7 @@ def antigravity_agent_usage(db: DB, agent) -> Usage | None:
                     read += ev.get("cache_read_tokens", 0)
                     if ev.get("model"):
                         model = ev["model"]
-            db.set_usage_cache(str(path), st.st_size, inp, out, read, write, model, None, st.st_ino)
+            db.writer.set_usage_cache(str(path), st.st_size, inp, out, read, write, model, None, st.st_ino)
 
     if inp == 0 and out == 0:
         return None
