@@ -39,6 +39,7 @@ def _next_day(ping, days=1):
     ping.clock.day += timedelta(days=days)
 
 
+@pytest.mark.variant("counted before consent, the two days summed wrongly, or app and CLI each sent a batch")
 def test_usage_counts_are_off_until_opted_in_then_go_one_batch_a_day(usage, tmp_path):
     repo = _repo(tmp_path, "a")
     usage_events.count("worker_started", repo)
@@ -124,7 +125,8 @@ def test_a_repo_that_forces_usage_off_or_cant_be_read_isnt_counted(usage, tmp_pa
 
 
 @pytest.mark.parametrize("scope", [
-    "repo", pytest.param("user", marks=pytest.mark.variant("a user-level disable through config kept the spool"))])
+    pytest.param("repo", marks=pytest.mark.variant("a repo-level disable kept its counts, or purged another repo's")),
+    pytest.param("user", marks=pytest.mark.variant("a user-level disable through config kept the spool"))])
 def test_a_setting_written_off_through_config_purges_at_once(usage, tmp_path, scope):
     """`brindle config`'s setters (the daemon's settings route included) are
     disables too: the repo's entries, or the whole spool, go at the write."""

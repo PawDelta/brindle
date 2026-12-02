@@ -1239,7 +1239,9 @@ def test_a_ping_claimed_before_a_forget_never_posts_the_forgotten_id(ping):
 
 
 @pytest.mark.parametrize("when", [
-    "before", pytest.param("during connect", marks=pytest.mark.variant(
+    pytest.param("before", marks=pytest.mark.variant(
+        "the daemon's forget checked only its own folder's air gap, not the repos it knows")),
+    pytest.param("during connect", marks=pytest.mark.variant(
         "an air gap that took effect while the forget connected didn't stop its request"))])
 def test_the_daemons_forget_never_goes_while_a_repo_it_knows_is_air_gapped(ping, tmp_path, when):
     """The app's switch off: its forget request is the daemon's, so an air
@@ -1272,6 +1274,7 @@ def test_the_daemons_forget_never_goes_while_a_repo_it_knows_is_air_gapped(ping,
     assert (_bodies(ping, "/forget"), _state()["forget_pending"]) == ([], [old])
 
 
+@pytest.mark.variant("a 503 forget lost, sent again the same day, or sent from an air-gapped repo")
 def test_a_forget_that_cant_go_now_waits_never_in_an_air_gap_and_goes_once_a_day(ping, monkeypatch, tmp_path):
     ping.app.post("/v1/active-ping", json=seen())
     ping.command()
