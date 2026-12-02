@@ -491,9 +491,10 @@ def _revision(path: Path) -> tuple[int, int, int] | None:
 
 
 def _readiness_paths() -> set[Path]:
-    from brindle import provider_homes, providers, providers_install
+    from brindle import keystore, provider_homes, providers, providers_install
 
     paths = providers_install.installation_paths()
+    paths.add(keystore.key_revision_path())
     paths.add(providers._invalidation_file())
     paths.update(providers._invalidation_file(provider) for provider in SUPERVISOR_PROVIDERS)
     for provider in ("claude", "codex"):

@@ -1,10 +1,12 @@
 """The provider-switch sweep only loads routes when its inputs change."""
 
 from collections import Counter
+from subprocess import CompletedProcess
+from types import SimpleNamespace
 
 import pytest
 
-from brindle import autopilot, config, preflight, provider_health, provider_switch, providers, quota, sessions
+from brindle import autopilot, config, keystore, preflight, provider_health, provider_switch, providers, quota, sessions
 from brindle.db import Agent, Workspace
 
 
@@ -172,3 +174,58 @@ def test_sweep_offers_to_return_after_replacement_sets_a_goal(db, repo, monkeypa
     autopilot.set_goal(db, "replacement", "An independent goal", [("check", "true", None)])
     [back] = provider_switch.sweep(db, now + 30)
     assert (back.root_id, back.back_of) == ("replacement", "original")
+
+
+def test_sweep_refreshes_gemini_target_after_stored_key_changes(db, tmp_path, monkeypatch):
+    now = 1_800_000_000.0
+    _workspace(db, tmp_path, now)
+    _root(db, "root", now)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name in ("tmux", "agy"):
+        (bin_dir / name).touch(mode=0o755)
+    monkeypatch.setenv("PATH", str(bin_dir))
+    monkeypatch.setattr(preflight, "_binary", lambda provider: "agy" if provider == "antigravity"
+                        else str(bin_dir / provider))
+    monkeypatch.setattr(providers, "signed_out", lambda provider, env=None: None)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setenv("BRINDLE_AGY_SETTINGS", str(tmp_path / "agy-settings.json"))
+    providers.set_agy_gemini()
+    monkeypatch.setattr(quota, "get", lambda provider, **kwargs: (
+        quota.Quota(provider, [], limited_until=now + 3600) if provider == "claude" else None
+    ))
+
+    key = "GEMINI_API_KEY"
+    stored = None
+
+    def security(store, args, stdin=None):
+        nonlocal stored
+        if (store.service, store.account) != (keystore.KEYS_SERVICE, key):
+            return CompletedProcess(args, 44, "", "")
+        if args[0] == "-i":
+            stored = stdin.rsplit('"', 2)[1]
+        elif args[0] == "delete-generic-password":
+            stored = None
+        elif stored is None:
+            return CompletedProcess(args, 44, "", "")
+        return CompletedProcess(args, 0, stored or "", "")
+
+    monkeypatch.setenv(keystore.FORCE_ENV, "keychain")
+    monkeypatch.setattr(keystore.KeychainStore, "_run", security)
+    monkeypatch.setattr(keystore, "_keychain_reads", {})
+    # Keep cached reads live in the daemon while the CLI process changes the key.
+    monkeypatch.setattr(keystore, "time", SimpleNamespace(time=lambda: now, monotonic=lambda: 0.0))
+
+    assert provider_switch.sweep(db, now) == []
+    with monkeypatch.context() as cli:
+        cli.setattr(keystore, "_keychain_reads", {})
+        keystore.set_key(key, "fake-gemini-key")
+    [offer] = provider_switch.sweep(db, now + 30)
+    assert offer.to_provider == "antigravity"
+    assert [item.request_id for item in provider_switch.inbox_items(db, str(tmp_path), now=now + 30)] == [offer.id]
+
+    with monkeypatch.context() as cli:
+        cli.setattr(keystore, "_keychain_reads", {})
+        keystore.unset_key(key)
+    provider_switch.sweep(db, now + 60)
+    assert provider_switch.inbox_items(db, str(tmp_path), now=now + 60) == []
