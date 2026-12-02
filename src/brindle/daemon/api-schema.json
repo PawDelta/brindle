@@ -7917,6 +7917,30 @@
               "title": "Replies",
               "type": "array"
             },
+            "resolved_at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Resolved At"
+            },
+            "resolved_by": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Resolved By"
+            },
             "rev": {
               "title": "Rev",
               "type": "integer"
@@ -10642,6 +10666,30 @@
           },
           "title": "Replies",
           "type": "array"
+        },
+        "resolved_at": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Resolved At"
+        },
+        "resolved_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Resolved By"
         },
         "rev": {
           "title": "Rev",
@@ -14776,6 +14824,30 @@
               },
               "title": "Replies",
               "type": "array"
+            },
+            "resolved_at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Resolved At"
+            },
+            "resolved_by": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Resolved By"
             },
             "rev": {
               "title": "Rev",

@@ -1399,6 +1399,8 @@ export interface PlanThreadDTO {
   kind: "comment" | "suggestion";
   question?: boolean;
   replies?: PlanReplyDTO[];
+  resolved_at?: number | null;
+  resolved_by?: string | null;
   rev: number;
   sent?: boolean;
   status: "open" | "resolved" | "accepted" | "rejected";

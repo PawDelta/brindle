@@ -97,6 +97,9 @@ def test_teammate_reads_writes_as_themselves_and_nothing_is_kept(db, lib, app):
     assert suggested["threads"][1]["before"] == "Workers"
     resolved = app.post(f"{ROUTE}/threads/1", json={"rev": 1, "action": "resolve"}).json()
     assert resolved["threads"][0]["status"] == "resolved"
+    lib.threads[0].update(resolved_by="user_1", resolved_at=5.0)
+    resolved = app.get(ROUTE).json()["threads"][0]
+    assert (resolved["resolved_by"], resolved["resolved_at"]) == ("person", 5.0)
     voted = app.post(f"{ROUTE}/votes", json={"rev": 1, "decision": "d1", "option": "b"}).json()
     assert voted["decisions"][0]["confirmed"] == "b" and voted["decisions"][0]["votes"] == {"b": ["person"]}
 

@@ -533,6 +533,51 @@ export function MarginNote({ thread: t, busy, canJudge, canReply, canResolve, ac
   );
 }
 
+function ResolvedNote({ thread: t, resolver, reopen, busy }: {
+  thread: PlanThreadDTO; resolver?: string; reopen?: () => void; busy: boolean;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const at = ago(t.resolved_at);
+  return (
+    <div className="grid min-w-0 gap-1 border-l border-line pl-[13px] [overflow-wrap:anywhere]"
+      role="note" aria-label="Resolved comment thread" data-testid={`thread-${t.id}`} data-status={t.status}>
+      <button type="button" aria-expanded={expanded} className={`${link} text-left`} onClick={() => setExpanded(!expanded)}>
+        <span aria-hidden>✓ </span>{resolver ? `Resolved by ${resolver}` : "Resolved"}{at && ` · ${at}`}
+      </button>
+      {expanded ? (
+        <>
+          {t.anchor.quote && <blockquote className="m-0 border-l-2 border-line-strong pl-2 font-serif italic">“{t.anchor.quote}”</blockquote>}
+          {[t, ...(t.replies ?? [])].map((r) => (
+            <div key={r.id} className="contents">
+              <Who who={r.author_name ?? (r.author.startsWith("teammate:") ? "A teammate" : r.author)} supervisor={isBrindleAuthor(r)}><span>{ago(r.at)}</span></Who>
+              <p className="m-0 whitespace-pre-wrap pl-[25px]"><MentionText text={r.text} /></p>
+            </div>
+          ))}
+          {reopen && <button type="button" className={`${link} ml-[25px] justify-self-start`} disabled={busy} onClick={reopen}>Reopen</button>}
+        </>
+      ) : <p className="m-0 truncate pl-4"><MentionText text={t.text} /></p>}
+    </div>
+  );
+}
+
+export function ResolvedMarginNotes({ threads, resolverOf, canReopen, onReopen, busy }: {
+  threads: PlanThreadDTO[]; resolverOf(thread: PlanThreadDTO): string | undefined;
+  canReopen(thread: PlanThreadDTO): boolean; onReopen(thread: number): void; busy: boolean;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <div className="grid gap-2.5 font-sans text-[12.5px] leading-normal text-ink-3">
+      <button type="button" aria-expanded={expanded} className={`${link} border-l border-line pl-[13px] text-left`} onClick={() => setExpanded(!expanded)}>
+        <span aria-hidden className={`mr-2 inline-block ${expanded ? "" : "-rotate-90"}`}>⌄</span>{threads.length} resolved
+      </button>
+      {expanded && threads.map((thread) => (
+        <ResolvedNote key={thread.id} thread={thread} resolver={resolverOf(thread)}
+          reopen={canReopen(thread) ? () => onReopen(thread.id) : undefined} busy={busy} />
+      ))}
+    </div>
+  );
+}
+
 const HoveredThread = createContext<number | null>(null);
 const SetHoveredThread = createContext<((id: number | null) => void) | null>(null);
 
