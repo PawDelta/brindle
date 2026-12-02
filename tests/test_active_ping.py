@@ -1513,7 +1513,13 @@ def _lock_free(path: Path) -> bool:
         os.close(fd)
 
 
-@pytest.mark.parametrize("send", ["app send", "funnel step", "forget"])
+@pytest.mark.parametrize("send", [
+    pytest.param("app send", marks=pytest.mark.variant(
+        "the ping's claim read every known repo holding the refresh and state locks")),
+    pytest.param("funnel step", marks=pytest.mark.variant(
+        "a funnel step's record and send read the known repos holding the state lock")),
+    pytest.param("forget", marks=pytest.mark.variant(
+        "the forget's air-gap checks read the known repos holding the dispatch and state locks"))])
 def test_no_repo_config_is_read_holding_a_lock_others_wait_on(ping, tmp_path, monkeypatch, send):
     """The daemon's sends read the repos it knows (a network mount may take
     REPO_READ_LIMIT each) before they take the refresh, state or dispatch
@@ -1628,6 +1634,7 @@ def test_a_session_in_a_repo_with_the_ping_off_records_no_first_session(ping, tm
     assert [body["step"] for body in _bodies(ping, "/funnel")] == ["first_session"]
 
 
+@pytest.mark.variant("an unread login shell held the forget the person asked for, and its retry at launch")
 def test_the_apps_switch_off_forgets_even_when_the_login_shell_is_unread(ping, monkeypatch):
     """The forget the person asked for in Settings goes unless an air gap
     known to hold stops it: a login shell the daemon couldn't read (its
@@ -1793,7 +1800,10 @@ def test_a_step_recorded_before_the_notice_goes_a_while_after_it_is_seen(ping, m
     assert [body["step"] for body in _bodies(ping, "/funnel")] == ["opened"]
 
 
-@pytest.mark.parametrize("agent", [("BRINDLE_AGENT_ID", "a-1"), ("CLAUDECODE", "1")])
+@pytest.mark.parametrize("agent", [
+    pytest.param(("BRINDLE_AGENT_ID", "a-1"), id="brindle agent"),
+    pytest.param(("CLAUDECODE", "1"), id="coding agent", marks=pytest.mark.variant(
+        "a coding agent without BRINDLE_AGENT_ID could turn the ping and usage counts on"))])
 def test_an_agents_call_persists_an_opt_out_but_never_turns_anything_on(ping, monkeypatch, agent):
     """A command an agent runs (a brindle agent's BRINDLE_AGENT_ID, or any
     coding agent's terminal: agent_terminal) can turn usage counts and the
