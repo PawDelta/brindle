@@ -362,13 +362,15 @@ def pr_state_of(url: str, payload: dict | None, *, previous: dict[str, Any] | No
     found = re.search(r"/pull/(\d+)", url)
     if not found:
         return None
+    if payload and payload.get("state") not in (None, "OPEN"):
+        return None
     out: dict[str, Any] = {"number": int(found.group(1)), "state": "unknown", "done": 0, "total": 0}
+    head = (payload or {}).get("headRefOid")
+    # A status read can lose check information without observing a new commit.
+    if last_head := head or (previous or {}).get("head_sha"):
+        out["head_sha"] = last_head
     if not payload:
         return out
-    if payload.get("state") not in (None, "OPEN"):
-        return None
-    if head := payload.get("headRefOid"):
-        out["head_sha"] = head
     mergeable = payload.get("mergeable")
     if mergeable == "CONFLICTING" or (
         mergeable == "UNKNOWN" and head and previous
@@ -529,11 +531,21 @@ def head_pr_known_none(sha: str, cwd: str) -> bool:
     return cached is not None and cached[1] == {}
 
 
+def recorded_open_pr_url(db: DB, root_id: str, branch: str, *, head_missed: bool) -> str | None:
+    """A PR recorded on this branch can be open even when it doesn't contain local HEAD."""
+    row = db.conn.execute("SELECT url, pushed_sha FROM session_prs WHERE root_id = ? AND branch = ?"
+                          " AND url IS NOT NULL AND merged_at IS NULL", (root_id, branch)).fetchone()
+    # Older records without a pushed commit still defer to a definitive HEAD lookup.
+    if row is None or (head_missed and not row["pushed_sha"]):
+        return None
+    url = row["url"]
+    with _pr_lock:
+        cached = _pr_cache.get(url)
+    return url if cached is None or cached[1] is not None else None
+
+
 def _pr_open_state(db: DB, root_id: str) -> bool | None:
-    """Whether the session has an open PR: True (GitHub found one on its HEAD, or brindle recorded
-    one and GitHub hasn't said otherwise), False (GitHub says none is open), or None while that
-    isn't known (the first look is on its way, or GitHub couldn't be asked and nothing recorded says).
-    One snapshot of the lookup decides, so a read finishing meanwhile can't split the answer."""
+    """Whether the session has an open PR, or None while the answer is unknown."""
     try:
         _, ws = session(db, root_id)
         head = status_cache.read_head(ws.path)
@@ -544,15 +556,12 @@ def _pr_open_state(db: DB, root_id: str) -> bool | None:
     open_pr_for_head(head, ws.path, root_id)     # starts a read when none is fresh
     with _pr_lock:
         cached = _head_cache.get((head, ws.path))
-    if cached is None:
-        return None
-    if cached[1]:
+    if cached and cached[1]:
         return True
-    if cached[1] == {}:
-        return False
-    recorded = db.conn.execute("SELECT 1 FROM session_prs WHERE root_id = ? AND url IS NOT NULL AND merged_at IS NULL",
-                               (root_id,)).fetchone()
-    return True if recorded else None
+    head_missed = cached is not None and cached[1] == {}
+    if recorded_open_pr_url(db, root_id, ws.branch, head_missed=head_missed):
+        return True
+    return False if head_missed else None
 
 
 def _reconcile_pr_merge(db: DB, row, ws: Workspace) -> bool:

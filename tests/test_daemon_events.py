@@ -99,7 +99,7 @@ def test_missing_gh_is_not_confirmed_absence(db, monkeypatch, recorded, expected
     from types import SimpleNamespace
     from brindle import status_cache, workspaces
     from brindle.daemon import session_review as review
-    monkeypatch.setattr(review, "session", lambda db, root: (None, SimpleNamespace(path="/p")))
+    monkeypatch.setattr(review, "session", lambda db, root: (None, SimpleNamespace(path="/p", branch="b")))
     monkeypatch.setattr(status_cache, "read_head", lambda path: "h")
     monkeypatch.setattr(workspaces.shutil, "which", lambda *a: None)
     monkeypatch.setattr(review._pr_pool, "submit", lambda fn, *a: fn(*a) or SimpleNamespace(done=lambda: True))
