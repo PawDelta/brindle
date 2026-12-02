@@ -185,6 +185,7 @@ def test_pr_rows_carry_preparation_results_and_changed_files(db, repo, library, 
     assert (item.kind, item.to_json()["checks_state"], item.to_json()["file_count"]) == (kind, checks, 1)
 
 
+@pytest.mark.variant("a missed HEAD lookup must not drop the recorded open PR, or it re-announces as newly opened")
 def test_recorded_open_pr_survives_a_commit_lookup_miss(db, tmp_path, monkeypatch):
     from brindle import status_cache
     from brindle.daemon import session_review
