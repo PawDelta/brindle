@@ -3,7 +3,6 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { EditorView } from "@codemirror/view";
 import { afterEach, expect, it, vi } from "vitest";
 import { DaemonError, type AccountInfo, type DaemonClient, type DesignShareLink, type DocRevisionComparison, type DocScope, type LibraryPerson, type Plan, type ShareQueued, type VisualDTO } from "../../../api/client";
-import { DaemonContext } from "../../../api/context";
 import type { PlanReplyDTO } from "../../../api/schema";
 import { createAppStore } from "../../../store/store";
 import { StoreContext } from "../../../store/useStore";
@@ -552,7 +551,7 @@ it.each([
 });
 
 it("an open plan lists the work running alongside it, and Stop on one reads the plan again", async () => {
-  const row = { task_id: "t1", title: "bump the release version", reason: "fix the failing release build", state: "queued" as const, can_stop: true };
+  const row = { task_id: "t1", title: "Bump the release version after verifying the desktop packages for every supported platform", reason: "fix the failing release build", state: "queued" as const, can_stop: true };
   let current = doc(1, "Workers run on your machine.", { alongside: [row] });
   const stopped: string[] = [];
   const client: PlansClient & PlanDocClient & VisualsClient & Pick<DaemonClient, "stopAlongside"> = {
@@ -567,7 +566,11 @@ it("an open plan lists the work running alongside it, and Stop on one reads the 
   render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
   const item = await screen.findByTestId("alongside-t1");
   expect(item.dataset.state).toBe("queued");
-  await act(async () => fireEvent.click(within(item).getByRole("button", { name: "Stop bump the release version" })));
+  const task = within(item);
+  expect(task.getByText(row.state)).toBeTruthy();
+  const stop = task.getByRole("button", { name: `Stop ${row.title}` });
+  expect(task.getByTitle(row.title).textContent).toBe(row.title);
+  await act(async () => fireEvent.click(stop));
   expect(stopped).toEqual(["t1"]);
   await waitFor(() => expect(screen.getByTestId("alongside-t1").dataset.state).toBe("cancelled"));
   expect(within(screen.getByTestId("alongside-t1")).queryByRole("button")).toBeNull();
@@ -904,10 +907,9 @@ it.each([
       return { scopes: [{ kind: "group" as const, id: "core", name: "Core", can_share: true }] };
     },
     account: async () => ({ signed_in: false }),
+    accountLogin: async () => ({ job: "j1", kind: "account.login" }),
   };
-  render(inTestStore(<DaemonContext.Provider value={client as unknown as DaemonClient}>
-    <PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />
-  </DaemonContext.Provider>, createAppStore()));
+  render(inTestStore(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />, createAppStore()));
   await openShare();
   const popover = screen.getByRole("dialog", { name: "Share" });
   await waitFor(() => expect(popover.dataset.state).toBe(reason));
@@ -935,9 +937,7 @@ it("switches from a personal org and opens Share even when the new org has no gr
       return { messages: [] };
     },
   };
-  render(inTestStore(<DaemonContext.Provider value={client as unknown as DaemonClient}>
-    <PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />
-  </DaemonContext.Provider>, store));
+  render(inTestStore(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />, store));
   await openShare();
   const popover = screen.getByRole("dialog", { name: "Share" });
   await waitFor(() => expect(popover.dataset.state).toBe("personal"));
@@ -1018,9 +1018,9 @@ it("a doc the Library can't confirm says why in plain words, with Sign in, and S
   const calls: string[] = [];
   const client = { ...visuals, ...docWrites(() => plan), plan: async () => plan, decidePlan: async (_id: string, verdict: { approved: boolean }) => { calls.push(`decide ${verdict.approved}`); return plan; },
     sharePlan: async () => plan, setPlanReviewers: async () => plan, syncPlan: async () => plan, signOffPlan: async () => plan, overridePlanPolicy: async () => plan, docScopes: async () => ({ scopes: [] }), libraryPeople: async () => ({ people: [] }),
-    stopSharingPlan: async () => { calls.push("stop"); return plan; } };
-  const daemon = { accountLogin: async () => { calls.push("login"); return { job: "j1" }; } } as unknown as DaemonClient;
-  render(<DaemonContext.Provider value={daemon}><StoreContext.Provider value={createAppStore()}><PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} /></StoreContext.Provider></DaemonContext.Provider>);
+    stopSharingPlan: async () => { calls.push("stop"); return plan; },
+    accountLogin: async () => { calls.push("login"); return { job: "j1", kind: "account.login" }; } };
+  render(<StoreContext.Provider value={createAppStore()}><PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} /></StoreContext.Provider>);
   const why = await screen.findByTestId("plan-unconfirmed");
   expect(why.dataset.reason).toBe("sign_in");
   expect(why.dataset.held).toBe("true");

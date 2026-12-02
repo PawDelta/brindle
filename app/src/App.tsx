@@ -68,6 +68,7 @@ import { AgentsScreen } from "./screens/Agents";
 import { SessionScreen } from "./screens/Session";
 import { SettingsScreen } from "./screens/Settings";
 import { LibraryDesign } from "./screens/Session/Visuals/LibraryDesign";
+import { DocLinkReader } from "./screens/Session/Visuals/DocLinkReader";
 import { SharedLinkReader } from "./screens/Session/Visuals/SharedLinkReader";
 import { useDeepLinks, type DeepLinkInbox } from "./lib/deeplink";
 import { isPaused } from "./store/overview";
@@ -192,6 +193,8 @@ function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickF
       );
     case "shared-design":
       return <InboxDesign key={route.doc} client={client} docId={route.doc} title={route.title} repo={route.repo} sessionRoot={route.sessionRoot} onBack={() => navigate({ screen: "inbox" })} onOpenAccount={openAccount} refresh={refresh} />;
+    case "doc-link":
+      return <DocLinkReader key={`${route.link.doc}|${route.link.org ?? ""}`} client={client} link={route.link} onBack={() => navigate(route.from ?? HOME)} onOpenAccount={openAccount} refresh={refresh} />;
     case "plan-link":
       // A plan's brindle:// link (lib/deeplink.ts): read through the link, in the doc reader.
       // A design also shared with this account opens as the Library opens it, with its own rights.
@@ -408,7 +411,7 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
   // The sidebar stays mounted so Back restores its folds, scroll and split.
   const reading = shown.screen === "shared-design" || (shown.screen === "session" && shown.sheet?.kind === "visual");
   // The Library's designs fill it too: their table header and results line stay put while the rows scroll.
-  const fills = reading || shown.screen === "session" || shown.screen === "new" || shown.screen === "inbox" || shown.screen === "plan-link" || (shown.screen === "knowledge" && libraryView(shown) === "docs") || (shown.screen === "knowledge" && libraryReading);
+  const fills = reading || shown.screen === "session" || shown.screen === "new" || shown.screen === "inbox" || shown.screen === "plan-link" || shown.screen === "doc-link" || (shown.screen === "knowledge" && libraryView(shown) === "docs") || (shown.screen === "knowledge" && libraryReading);
   // Where a shell of the person's own starts: the open session's worktree, else the repo's root.
   const workspaces = useAppState((s) => s.workspaces);
   const here = useMemo(() => shellPlace(shown, repos ?? [], workspaces, shown.screen === "session" ? sessions[shown.repo]?.find((s) => s.id === shown.root) : null), [shown, repos, workspaces, sessions]);

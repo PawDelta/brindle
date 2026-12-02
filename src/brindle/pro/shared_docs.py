@@ -1258,25 +1258,28 @@ def _send_actions(db: DB, plan_id: str, head: _Head, drafting: bool, acked: dict
                           (r["status"], plan_id, r["remote_id"]))
 
 
-def _send_votes(db: DB, plan_id: str, head: _Head) -> None:
+def _send_votes(db: DB, plan_id: str, head: _Head) -> bool:
     """Send the person's picks the head doesn't have: a new head starts with no votes."""
     theirs = {d["id"]: d.get("confirmed") for d in head.view.get("decisions") or []}
+    sent = False
     for decision, option in plan_docs.confirmed(db, plans._row(db, plan_id)).items():
         if decision in theirs and theirs[decision] != option:
-            head.send("/votes", {"decision": decision, "option": option})
+            if head.send("/votes", {"decision": decision, "option": option}):
+                sent = True
+    return sent
 
 
-def _send(db: DB, p: dict, view: dict, client, store, now: float, acked: dict | None = None) -> bool:
+def _send(db: DB, p: dict, view: dict, client, store, now: float, acked: dict | None = None) -> tuple[bool, bool]:
     """Send what was done here: the text first, so what the person wrote on it
     can be placed (on a live draft, threads on its text wait for ``acked``,
     the threads as they stood when the relay last took the draft). One send
     at a time: while another holds the plan this one leaves it alone.
-    Returns whether the Library took a new revision."""
+    Returns whether the Library took a new revision and whether it took any votes."""
     with db.tx() as c:
         held = c.execute("UPDATE plan_shares SET claimed_at=? WHERE plan_id=? AND (claimed_at IS NULL OR claimed_at<?)",
                          (now, p["id"], now - CLAIM_FOR)).rowcount
     if not held:
-        return False
+        return False, False
     try:
         share_ = link(db, p["id"])
         head = _Head(db, p, share_["doc_id"], view, client, store)
@@ -1288,7 +1291,7 @@ def _send(db: DB, p: dict, view: dict, client, store, now: float, acked: dict | 
         from brindle import plan_answers
 
         plan_answers.push(db, p["id"], share_["owner"], head)        # before the picks, which may name them
-        _send_votes(db, p["id"], head)
+        votes_sent = _send_votes(db, p["id"], head)
         if head.rev != view.get("rev"):        # a new head: votes on the old one no longer count
             local_rev = link(db, p["id"])["local_rev"]
             with db.tx() as c:
@@ -1296,7 +1299,7 @@ def _send(db: DB, p: dict, view: dict, client, store, now: float, acked: dict | 
                             head.view.get("rev"))
         if head.view is not view and not head.refused:      # an answer older than a refusal can't clear it
             _remember(db, p["id"], head.view)
-        return pushed
+        return pushed, votes_sent
     finally:
         with db.tx() as c:
             c.execute("UPDATE plan_shares SET claimed_at=NULL WHERE plan_id=?", (p["id"],))
@@ -1552,9 +1555,9 @@ def sync(db: DB, plan_id: str, *, client=None, store=None, now: float | None = N
     changes += bool(names_changed)
     if changes:
         plan_docs._changed(db, p, p["rev"])
-    pushed = _send(db, p, view, client, store, time.time() if now is None else now, acked)
+    pushed, votes_sent = _send(db, p, view, client, store, time.time() if now is None else now, acked)
     delivery_changed = pending_threads and pending_threads.difference(row["id"] for row in _unsent(db, p["id"]))
-    if pushed or imported or typed or delivery_changed:
+    if pushed or votes_sent or imported or typed or delivery_changed:
         plan_docs._changed(db, p, p["rev"])
     plans.settle_held_approval(db, p["id"], signoffs_only=True)
     return {**link(db, p["id"]), "pulled": imported + typed + changes, "pushed": pushed,

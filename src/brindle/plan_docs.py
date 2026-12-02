@@ -695,8 +695,10 @@ def comment(db: DB, plan_id: str, rev: Any = None, anchor: Any = None, text: Any
                 origin=origin)
 
 
-def resolve(db: DB, plan_id: str, thread_id: Any, resolved: bool = True) -> None:
-    """Resolve a comment thread, or (``resolved=False``) reopen it."""
+def resolve(db: DB, plan_id: str, thread_id: Any, resolved: bool = True, *, author: str) -> None:
+    """A person resolves a comment thread or reopens it with ``resolved=False``."""
+    if author != PERSON:
+        raise ServiceError("forbidden", "only people can resolve or reopen plan comments", 403)
     p = _plan(db, plan_id)
     thread = _thread(db, p, thread_id)
     if thread["kind"] != "comment":

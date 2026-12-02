@@ -14,7 +14,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from starlette.testclient import TestClient
 
-from brindle import identity_lock, mcp_server, plan_docs, plans, tasks, visual_offers
+from brindle import bus, identity_lock, mcp_server, plan_docs, plans, tasks, visual_offers
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.crdt import SharedDoc
 from brindle.daemon import holds
@@ -1149,6 +1149,24 @@ def test_a_teammates_edit_comes_in_as_a_revision_and_later_sends_go_on_it(db, pa
     assert plans.get(db, pid)["rev"] == 3
 
 
+@pytest.mark.variant("A vote sent on its own must refresh the Library even when the revision stays the same")
+def test_syncing_only_an_author_pick_refreshes_the_library_count(db, parts):
+    pid, lib, net = parts
+    lib.author = "user_1"
+    sd.share(db, pid, TEAM, reviewers=[{"sub": "u_a"}], **net)
+    sd.sync(db, pid, **net)
+    plan_docs.confirm(db, pid, 1, "d1", "org")
+    before = bus.tail(db)[-1]["id"]
+
+    assert not sd.sync(db, pid, **net)["pushed"]
+    assert lib.view()["decisions"][0]["votes"] == {"org": ["user_1"]}
+    [event] = bus.tail(db, before, kinds=("visual.plan_changed",))
+    assert event["payload"]["visual"] == pid
+
+    sd.sync(db, pid, **net)
+    assert not bus.tail(db, event["id"], kinds=("visual.plan_changed",))
+
+
 def test_what_the_person_does_on_the_doc_reaches_the_library_once(db, parts, backend):
     pid, lib, net = parts
     plan_docs.comment(db, pid, 1, {"kind": "section", "section": "summary"}, "Just for me.")
@@ -1165,7 +1183,7 @@ def test_what_the_person_does_on_the_doc_reaches_the_library_once(db, parts, bac
     plan_docs.comment(db, pid, 1, {"kind": "text", "section": "summary", "start": 0, "quote": "Workers"}, "Which ones?")
     plan_docs.comment(db, pid, text="Any VM.", parent=theirs["id"])
     plan_docs.suggest(db, pid, 1, "summary", 0, "Workers", "Hosts")
-    plan_docs.resolve(db, pid, theirs["id"])
+    plan_docs.resolve(db, pid, theirs["id"], author=plan_docs.PERSON)
     plan_docs.reject(db, pid, offer["id"])
     plan_docs.confirm(db, pid, 1, "d1", "org")
 
@@ -1307,7 +1325,7 @@ def test_a_comment_the_library_committed_before_a_server_error_stays_one_thread(
     assert len(lib.threads) == 1 and len(sent(backend, f"POST {DESIGN}/comments")) == 1
     assert [t["author"] for t in plan_docs.fields(db, plans.get(db, pid))["threads"]] == ["person"]
 
-    plan_docs.resolve(db, pid, mine)
+    plan_docs.resolve(db, pid, mine, author=plan_docs.PERSON)
     sd.sync(db, pid, **net)
     assert lib.threads[0]["status"] == "resolved"
 
@@ -1320,7 +1338,7 @@ def test_the_same_words_elsewhere_from_this_account_are_another_thread(db, parts
                     "replies": [], "anchor": {"kind": "text", "section": "summary", "start": 0, "end": 7,
                                               "quote": "Workers", "state": "current"}}]
     mine = plan_docs.comment(db, pid, 1, {"kind": "section", "section": "summary"}, "Same words.")
-    plan_docs.resolve(db, pid, mine)
+    plan_docs.resolve(db, pid, mine, author=plan_docs.PERSON)
     sd.sync(db, pid, **net)
     assert len(sent(backend, f"POST {DESIGN}/comments")) == 1 and not sent(backend, f"POST {DESIGN}/threads/1")
     assert [t["status"] for t in lib.threads] == ["open", "resolved"]
@@ -1332,7 +1350,7 @@ def test_a_thread_closed_before_its_first_send_still_goes_up_then_closes(db, par
     sd.share(db, pid, TEAM, **net)
     comment = plan_docs.comment(db, pid, 1, {"kind": "section", "section": "summary"}, "Settled already.")
     plan_docs.comment(db, pid, text="Agreed.", parent=comment)
-    plan_docs.resolve(db, pid, comment)
+    plan_docs.resolve(db, pid, comment, author=plan_docs.PERSON)
     plan_docs.reject(db, pid, plan_docs.suggest(db, pid, 1, "summary", 8, "run", "work"))
     plan_docs.accept(db, pid, plan_docs.suggest(db, pid, 1, "summary", 0, "Workers", "Hosts"), 1)
     assert sd.sync(db, pid, **net)["pushed"] is True

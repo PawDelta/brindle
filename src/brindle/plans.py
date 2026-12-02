@@ -1135,11 +1135,9 @@ def read_draft(db: DB, caller: Agent | None, plan_id: str) -> dict:
             "decisions": cur["decisions"], "split": cur["split"]}
 
 
-def reply(db: DB, caller: Agent | None, plan_id: str, thread_id: Any, text: Any, resolve: bool = False) -> int:
+def reply(db: DB, caller: Agent | None, plan_id: str, thread_id: Any, text: Any, *, resolve: bool = False) -> int:
     """The session's supervisor answers a thread the person opened on its
-    plan's doc (a comment or a suggestion), optionally resolving a comment
-    thread. The person sees the reply on the doc; it never reaches the
-    supervisor's own inbox. Returns the reply's id."""
+    plan's doc (a comment or a suggestion). Returns the reply's id."""
     from brindle import plan_docs
 
     visuals.require_enabled()
@@ -1147,6 +1145,8 @@ def reply(db: DB, caller: Agent | None, plan_id: str, thread_id: Any, text: Any,
     p = _row(db, plan_id)
     if caller.id != root.id or p["root_id"] != root.id:
         raise ServiceError("forbidden", "only the session's supervisor answers on its plan", 403)
+    if resolve:
+        raise ServiceError("forbidden", "only people can resolve plan comments", 403)
     thread = plan_docs._thread(db, p, thread_id)
     from brindle.pro import doc_questions
 
@@ -1163,14 +1163,9 @@ def reply(db: DB, caller: Agent | None, plan_id: str, thread_id: Any, text: Any,
             doc_questions.reply(db, caller, shared["doc_id"], remote["remote_id"], text)
             return thread_id
         raise ServiceError("forbidden", "only the asker's supervisor answers a question", 403)
-    if resolve and plan_docs._thread(db, p, thread_id)["kind"] != "comment":
-        # refuse before replying: a failed call must leave nothing behind
-        raise ServiceError("invalid", "only a comment thread is resolved; a suggestion is accepted or rejected", 400)
     rid = plan_docs.comment(db, plan_id, text=text, parent=thread_id, author=plan_docs.SUPERVISOR)
     if thread["question"]:
         db.conn.execute("UPDATE plan_threads SET from_supervisor=1 WHERE id=?", (rid,))
-    if resolve:
-        plan_docs.resolve(db, plan_id, thread_id)
     if thread["question"]:
         doc_questions.sync_soon(db, plan_id)
     return rid

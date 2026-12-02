@@ -29,8 +29,9 @@
 
 import { Suspense, lazy, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MouseEvent, type ReactNode, type TextareaHTMLAttributes } from "react";
 import { LoroDoc } from "loro-crdt";
-import { DaemonError, fromBase64, type AccountInfo, type DaemonClient, type DocRevisionComparison, type DocScope, type LibraryPerson, type LiveDocState, type Plan, type PlanAnchor, type PlanChange, type SharedDesign, type VisualDTO } from "../../../api/client";
-import { DaemonContext } from "../../../api/context";
+import type { AccountInfo, DocRevisionComparison, DocScope, Job, LibraryPerson, LiveDocState, Plan, PlanAnchor, PlanChange, SharedDesign, VisualDTO } from "../../../api/client";
+import { fromBase64 } from "../../../api/base64";
+import { DaemonError } from "../../../api/errors";
 import { openExternal } from "../../../api/open";
 import { liveReviewGate } from "../../../api/liveReview";
 import type { PlanDecisionDTO, PlanSectionDTO, PlanThreadDTO } from "../../../api/schema";
@@ -43,7 +44,8 @@ import { button, danger, field, label, main, quiet } from "../../../components/u
 import { PRICING_URL } from "../../Account/account";
 import { CloudLoginStatus, useCloudLogin } from "../../Inbox/CloudSignIn";
 import type { ExportClient } from "../../Knowledge/ExportMenu";
-import type { PlanDocClient, PlanShareLinkClient, PlanSharingClient, PlansClient, VisualsClient } from "./client";
+import type { PlanSharingClient } from "./client";
+import { ReaderClientContext, reviewChannel, useReaderClient, type PlanReaderClient, type ReaderClient } from "./readerClient";
 import { BackButton, KeepButton, message, useEscBack } from "./chrome";
 import { CommentsButton, Popover, ReaderBar, useCommentsHidden } from "./DocBar";
 import { BAR, PlanBar, PlanLeft, ReviewRail, ReviewRevisions, useBarHeight, useRailWidth } from "./ReviewRail";
@@ -71,7 +73,8 @@ import { StoreContext } from "../../../store/useStore";
 import { PlanDraftScope, usePlanDraft } from "./planDrafts";
 import { Mentions, mentionsBrindle, type MentionScope } from "./Mentions";
 
-type Client = VisualsClient & PlansClient & PlanDocClient & Partial<ExportClient> & Partial<Pick<DaemonClient, "cancelPlan" | "stopAlongside" | "withdrawPlanApproval">> & Partial<PlanSharingClient> & Partial<LiveClient> & Partial<PlanShareLinkClient>;
+/* The author's plan, through its host's server (readerClient.ts). */
+type Client = PlanReaderClient;
 
 /* How far along a plan is: its revision, then decided or not. Revisions only grow and a decided
    revision never reopens, so a response with less progress than the one on screen is stale. */
@@ -345,13 +348,14 @@ export function PlanReader({ client, visual, repo, onBack, asking, onChanged, ba
   );
   const actions = (
     <div className="flex max-w-full shrink-0 items-center gap-2">
-      <KeepButton client={client} visual={visual} onKept={onChanged} />
+      {client.keepVisual && client.unkeepVisual && <KeepButton client={client as Required<Pick<ReaderClient, "keepVisual" | "unkeepVisual">>} visual={visual} onKept={onChanged} />}
       {exportClient && shown && (
         <ExportButton key={`${shown.id}:${shown.rev}`} client={exportClient} repo={repo} open={exporting} onOpenChange={setExporting} source={{ kind: "plan", id: shown.id, rev: shown.rev, markdown: shown.markdown }} />
       )}
     </div>
   );
   return (
+    <ReaderClientContext.Provider value={client}>
     <div className={`flex min-h-0 min-w-0 flex-1 flex-col ${hideSidebar ? "w-full" : ""}`} data-testid="plan-reader">
       {shown ? (
         <PlanDeliveryProvider key={shown.id} rev={shown.rev} items={shown.outbox ?? []}><DesignDoc source={source} author={{ client }} plan={shown} mode={current} writes={writes} work={work}
@@ -369,6 +373,7 @@ export function PlanReader({ client, visual, repo, onBack, asking, onChanged, ba
         </>
       )}
     </div>
+    </ReaderClientContext.Provider>
   );
 }
 
@@ -383,8 +388,8 @@ const show = (el: Element | null | undefined, block: ScrollLogicalPosition = "st
 type Picked = { x: number; y: number } & ({ kind: "text"; section: string; start: number; quote: string } | { kind: "diagram"; section: string });
 
 /* brindle's own sign-in, for a plan the Library can't confirm until it is renewed. */
-function LibrarySignIn({ onSignedIn }: { onSignedIn?(): void } = {}) {
-  const login = useCloudLogin();
+function LibrarySignIn({ signIn, onSignedIn }: { signIn(): Promise<Job>; onSignedIn?(): void }) {
+  const login = useCloudLogin(signIn);
   const done = login.job?.status === "done";
   useEffect(() => {
     if (done) onSignedIn?.();
@@ -401,7 +406,7 @@ function LibrarySignIn({ onSignedIn }: { onSignedIn?(): void } = {}) {
 
 function SwitchSharingOrg({ orgs, client, onSwitched }: {
   orgs: NonNullable<AccountInfo["orgs"]>;
-  client: DaemonClient;
+  client: Required<Pick<ReaderClient, "switchOrg">>;
   onSwitched(): Promise<void>;
 }) {
   const [selected, setSelected] = useState("");
@@ -497,7 +502,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
 }) {
   const client = author?.client;
   const workItem = work?.state?.epic ?? (receivedWorkItem && { ...receivedWorkItem, display: receivedWorkItem.key });
-  const docLive =liveClient ?? (receivedPlan.gate && client?.visualLive ? (client as LiveClient) : null);
+  // The live review: the app's live channel, or the host's review without the text (readerClient.ts).
+  const docLive: LiveClient | null = liveClient ?? (receivedPlan.gate ? reviewChannel(client) : null);
   const [liveState, setLiveState] = useState<LiveDocState | null>(null);
   const [liveCapability, setLiveCapability] = useState<LiveCapability>("unknown");
   // Approvals go to frozen versions only on a plan the Library holds a live draft of (the gate says
@@ -505,9 +511,14 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   // head revision's sign-offs are the review, so nobody's approval is dropped and nobody is locked out.
   const liveText = !!docLive && liveCapability !== "unsupported";
   const useLiveReview = liveText && (!!receivedPlan.gate?.live || !!liveState);
+  // The host's account calls (sign in, switch org) and "Open in brindle": through the reader's
+  // client (readerClient.ts), whichever server it reaches.
+  const host = useReaderClient();
+  // A host with the live review but not the app's live channel can't co-edit: no Editing there.
+  const noCoEditing = useLiveReview && !(host ?? client)?.visualLive;
   // A version frozen for sign-off can't change in any view: the reader only reads (and comments).
   const locked = useLiveReview && liveState?.lock === "sign_off";
-  const mode: Mode = locked ? "viewing" : chosenMode;
+  const mode: Mode = locked || (noCoEditing && chosenMode === "editing") ? "viewing" : chosenMode;
   const frozen = useLiveReview && liveState?.lock === "sign_off" ? liveState.version : null;
   // A frozen version reads as its own text (its snapshot), which may have moved on from the
   // revision's: what is signed is what is shown, on the page and in the Markdown view.
@@ -628,16 +639,21 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const sharing: PlanSharingClient | undefined = client?.sharePlan && client.setPlanReviewers && client.syncPlan && client.signOffPlan && client.overridePlanPolicy && client.libraryPeople && client.docScopes ? (client as PlanSharingClient) : undefined;
   const [authorDirectory, setDirectory] = useState<LibraryPerson[]>([]);
   const directory = teammate?.directory ?? authorDirectory;
-  const daemon = useContext(DaemonContext);
+  const signIn =host?.accountLogin && (() => host.accountLogin!(false));
+  // Build and Send back are the app's: a host without them opens the plan in brindle instead.
+  const builds = !!client?.decidePlan;
+  const openInApp = host?.openInApp && (
+    <button type="button" className={main} data-testid="plan-open-in-app" onClick={() => host.openInApp!()}>Open in brindle</button>
+  );
   const store = useContext(StoreContext);
   const [adminOrg, setAdminOrg] = useState<string | null>(null);
   const [me, setMe] = useState<string | null>(null);
   const refreshAccount = useCallback(async () => {
     const before = store?.getState().account;
-    const next = await daemon?.account?.().catch(() => null);
+    const next = await host?.account?.().catch(() => null);
     if (store && store.getState().account === before && next?.signed_in) store.dispatch({ type: "account", account: next });
     else readScopes();
-  }, [daemon, readScopes, store]);
+  }, [host, readScopes, store]);
   const scopeIdentity = useMemo(() => ({ accountKey, sharing }), [accountKey, sharing]);
   const scopeRequest = useMemo(() => ({ identity: scopeIdentity, account, scopeReads }), [scopeIdentity, account, scopeReads]);
   const [scopeResult, setScopeResult] = useState<{
@@ -659,12 +675,12 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     }, async (error: unknown) => {
       const code = error instanceof DaemonError ? error.code : null;
       // The entitlement check can return not_entitled before the Library sees the request.
-      const latest = code === "not_entitled" ? await daemon?.account?.().catch(() => null) : null;
+      const latest = code === "not_entitled" ? await host?.account?.().catch(() => null) : null;
       const signedOut = code === "signed_out" || (code === "not_entitled" && (latest ?? account)?.signed_in === false);
       if (current) setScopeResult({ request: scopeRequest, failure: { error, signedOut } });
     });
     return () => { current = false; };
-  }, [account, daemon, scopeRequest, sharing]);
+  }, [account, host, scopeRequest, sharing]);
   // Keep the last answer while refreshing the same org so the panel can finish its writes.
   const scopeRead = scopeResult?.request.identity === scopeIdentity ? scopeResult : null;
   const scopes = scopeRead?.scopes ?? [];
@@ -748,11 +764,12 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const chosen = (d: PlanDecisionDTO) => open
     ? (canPick ? drafted(d) : authorPick(d)) ?? null
     : plan.verdict?.picks?.[d.id] ?? d.confirmed ?? d.mine ?? null;
-  const settled = (d: PlanDecisionDTO) => !open || !!chosen(d);
+  const settledChoice = (d: PlanDecisionDTO) => (open ? authorPick(d) : undefined) ?? chosen(d);
+  const settled = (d: PlanDecisionDTO) => !open || !!settledChoice(d);
   const next = canPick ? plan.decisions.find((d) => !settled(d)) : undefined;
   const decided = plan.decisions.filter(settled).length;
   const todo: TodoItem[] = plan.decisions.map((d) => {
-    const label = settled(d) ? d.options.find((o) => o.id === chosen(d))?.label : undefined;
+    const label = settled(d) ? d.options.find((o) => o.id === settledChoice(d))?.label : undefined;
     return { id: d.id, title: d.title, state: settled(d) ? "done" : d === next ? "current" : "todo", pick: label && shortName(label) !== label ? shortName(label) : undefined };
   });
   const openThreads = threads.filter((t) => t.status === "open");
@@ -1033,11 +1050,11 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   /* `shared`: false once the person stopped sharing it, when it is approved as a personal doc, with no
      frozen version to wait for or to name. */
   const decide = async (approved: boolean, shared = true) => {
-    if (historical || !client || (approved && shared && reviewBlocked)) return;
+    if (historical || !client?.decidePlan || (approved && shared && reviewBlocked)) return;
     failedControl.current = approved ? "approve" : "changes";
     setSending(approved ? "approve" : "changes");
     const version = shared ? reviewVersion : undefined;
-    const now = await send(() => client.decidePlan(plan.id, { rev: plan.rev, approved, picks: drafts, comments: [], note: "", ...(version === undefined ? {} : { version }) }));
+    const now = await send(() => client.decidePlan!(plan.id, { rev: plan.rev, approved, picks: drafts, comments: [], note: "", ...(version === undefined ? {} : { version }) }));
     if (!alive.current) return;
     setSending(null);
     if (now) setPicks({});
@@ -1360,12 +1377,12 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     {historical && <button type="button" className={`${button} justify-self-end text-xs`} onClick={() => { closeShare(); historical.close(); }}>
       Current revision
     </button>}
-    {shareReason === "signed_out" && daemon && store && <div className="justify-self-end"><LibrarySignIn onSignedIn={refreshAccount} /></div>}
+    {shareReason === "signed_out" && signIn && store && <div className="justify-self-end"><LibrarySignIn signIn={signIn} onSignedIn={refreshAccount} /></div>}
     {(shareReason === "library_offline" || shareReason === "unavailable") &&
       <button type="button" className={`${button} justify-self-end text-xs`} disabled={!!link.blocked?.reading || (!!sharing && scopeRead?.request !== scopeRequest)}
         onClick={readScopes}>Try again</button>}
-    {shareReason === "personal" && (orgChoices.length > 0 && daemon?.switchOrg
-      ? <SwitchSharingOrg orgs={orgChoices} client={daemon} onSwitched={refreshAccount} />
+    {shareReason === "personal" && (orgChoices.length > 0 && host?.switchOrg
+      ? <SwitchSharingOrg orgs={orgChoices} client={host as Required<Pick<ReaderClient, "switchOrg">>} onSwitched={refreshAccount} />
       : <button type="button" className={`${button} justify-self-end text-xs`} onClick={() => void openExternal(PRICING_URL).catch(() => {})}>Pricing ↗</button>)}
   </Popover>;
   const sharePanelOpen = sharingOpen && !shareReason;
@@ -1389,10 +1406,10 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
         <div className="grid gap-1 font-sans text-[12.5px] text-ink-2" data-testid="plan-unconfirmed" data-reason={gate.unconfirmed.reason} data-held={gate.unconfirmed.approval_held || undefined}>
           <span>{gate.unconfirmed.message}</span>
           {gate.unconfirmed.approval_held && <span>Your build request is saved. The build starts once the Library confirms this revision is ready.</span>}
-          {(gate.unconfirmed.reason === "sign_in" || gate.unconfirmed.reason === "other_account") && <LibrarySignIn />}
-          {gate.unconfirmed.reason === "other_org" && orgChoices.length > 0 && daemon?.switchOrg &&
-            <SwitchSharingOrg orgs={orgChoices} client={daemon} onSwitched={refreshAccount} />}
-          {gate.unconfirmed.can_stop_sharing && !next && sharing?.stopSharingPlan && (
+          {(gate.unconfirmed.reason === "sign_in" || gate.unconfirmed.reason === "other_account") && signIn && <LibrarySignIn signIn={signIn} />}
+          {gate.unconfirmed.reason === "other_org" && orgChoices.length > 0 && host?.switchOrg &&
+            <SwitchSharingOrg orgs={orgChoices} client={host as Required<Pick<ReaderClient, "switchOrg">>} onSwitched={refreshAccount} />}
+          {gate.unconfirmed.can_stop_sharing && !next && sharing?.stopSharingPlan && builds && (
             <span>
               <button type="button" className={`${quiet} -my-0.5 text-xs`} disabled={busy} title="Your teammates lose this plan the next time brindle reaches the Library" data-again="stop" onClick={() => void stopSharing()}>Stop sharing and build</button>
             </span>
@@ -1573,7 +1590,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     ];
     const body = (s: PlanSectionDTO) => (s.kind === "mermaid" || s.kind === "svg" ? <Diagram section={s} figure={figures.get(s.id) ?? 1} /> : textBody(s.id, s.title));
     const cards = (at: string) => (placed.get(at) ?? []).map((d) => (
-        <DecisionCard key={d.id} decision={d} n={ordered.indexOf(d) + 1} of={ordered.length} open={open} canPick={canPick} disabled={busy} picked={chosen(d)} approver={approver} nameOf={(who) => who === "person" ? "You" : nameOf(who)}
+        <DecisionCard key={d.id} decision={d} n={ordered.indexOf(d) + 1} of={ordered.length} open={open} canPick={canPick} disabled={busy} picked={chosen(d)} authorPicked={open && !!authorPick(d)} approver={approver} nameOf={(who) => who === "person" ? "You" : nameOf(who)}
           onPick={(o) => void pickOption(d.id, o)} onComment={canComment ? () => comment({ kind: "decision", decision: d.id }, decisionName(d.id)) : undefined}
           answers={canPick ? ownAnswers(d.id) : undefined} />
     ));
@@ -1628,7 +1645,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
           // The Markdown view and a past revision have no section anchors to go to: the title is plain there.
           <ReaderBar lead={chrome.lead} title={chrome.title} sections={raw || historical ? undefined : parts.map((p) => p.section)} scrollPane={doc}
             onJump={(id) => show(doc.current?.querySelector(quoted(`plan-${id}`)))} version={versionMenu} presence={presence} actions={toolbarActions} queue={<QueueCount items={plan.outbox} />} comments={commentsButton}
-            modes={{ current: mode, picker: <ModeMenu modes={chrome.modes} current={mode} allowed={(m) => (locked ? m === "viewing" : chrome.allowed(m))} onPick={chrome.onMode} markdown={{ pressed: raw, toggle: () => setRaw(!raw) }} /> }}
+            modes={{ current: mode, picker: <ModeMenu modes={chrome.modes} current={mode} allowed={(m) => (locked ? m === "viewing" : chrome.allowed(m) && !(noCoEditing && m === "editing"))} onPick={chrome.onMode} markdown={{ pressed: raw, toggle: () => setRaw(!raw) }}
+              openInApp={host?.openInApp && (() => host.openInApp!())} /> }}
             share={shareMenu} />
         )}
         {!chrome && presence && <div className="hidden">{presence}</div>}
@@ -1712,11 +1730,13 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
                 {left.length && !held ? nextUp : buildSentence && <span className="text-[13px] text-ink">{buildSentence}</span>}
               </div>
               <div className="flex flex-none items-center gap-2">
-                {sendBack}
-                <LoadingButton className={approveClass} busy={sending === "approve"} disabled={held || approveBlocked} data-testid="plan-build" data-state={held ? "queued" : sending === "approve" ? "pressed" : approveBlocked ? "blocked" : "ready"} data-gate={gate?.state}
-                  title={left.length ? "Pick an option in every decision first" : gateHolds ? gateWhy : undefined} data-again="approve" onClick={() => void decide(true)}>
-                  Build
-                </LoadingButton>
+                {builds ? <>
+                  {sendBack}
+                  <LoadingButton className={approveClass} busy={sending === "approve"} disabled={held || approveBlocked} data-testid="plan-build" data-state={held ? "queued" : sending === "approve" ? "pressed" : approveBlocked ? "blocked" : "ready"} data-gate={gate?.state}
+                    title={left.length ? "Pick an option in every decision first" : gateHolds ? gateWhy : undefined} data-again="approve" onClick={() => void decide(true)}>
+                    Build
+                  </LoadingButton>
+                </> : openInApp}
               </div>
             </>
           ) : plan.state === "approved" ? (
@@ -1760,7 +1780,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
           version={<span className="whitespace-nowrap text-xs text-ink-3" title={`${plan.id} · rendered by brindle from the plan's own text${frozen ? ` · rev ${plan.rev}` : ""}`} data-testid="plan-rev">{versionLabel}</span>}
           presence={presence}
           markdown={{ pressed: raw, onToggle: () => setRaw((r) => !r) }}
-          modes={{ current: mode, picker: <ModePicker modes={chrome.modes} current={mode} allowed={(m) => (locked ? m === "viewing" : chrome.allowed(m))} onPick={chrome.onMode} /> }}
+          modes={{ current: mode, picker: <ModePicker modes={chrome.modes} current={mode} allowed={(m) => (locked ? m === "viewing" : chrome.allowed(m) && !(noCoEditing && m === "editing"))} onPick={chrome.onMode} /> }}
           share={shareMenu} />
       )}
       {!chrome && presence && <div className="hidden">{presence}</div>}
@@ -1868,9 +1888,9 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
               </span>
             </div>
             <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-1.5">
-              {sendBack}
+              {builds ? sendBack : openInApp}
               {/* The person's selections and verdict travel together. */}
-              {(
+              {builds && (
                 <LoadingButton wrapClassName="col-start-3" className={approveClass} busy={sending === "approve"} disabled={held || !!historical || busy || !!next || reviewBlocked || gateHolds} title={next ? "Choose every decision first" : gateHolds ? gateWhy : undefined}
                   data-again="approve" onClick={() => { if (next) jump(next.id); else void decide(true); }}
                   data-testid="plan-build" data-gate={gate?.state} data-state={held ? "queued" : sending === "approve" ? "pressed" : next || reviewBlocked || gateHolds ? "blocked" : "ready"}>

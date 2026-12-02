@@ -217,7 +217,7 @@ def test_unpriced_profile_is_not_skipped_by_a_repo_budget_but_is_by_an_org_one(d
     assert "no known price" in gate.why_not("mystery", "medium")
 
 
-def test_an_unreadable_org_budget_exhausts_the_month(db, repo, routed, monkeypatch):
+def test_an_unreadable_org_budget_blocks_routing(db, repo, routed, monkeypatch):
     from brindle.pro import team_policy
 
     def down(root):
@@ -226,7 +226,7 @@ def test_an_unreadable_org_budget_exhausts_the_month(db, repo, routed, monkeypat
     budget_config(repo)
     monkeypatch.setattr(team_policy, "org_budgets", down)
     lim = budget.limits(load_repo_config(repo), str(repo))
-    assert lim.month_usd == 0.0 and lim.org
+    assert lim.org_unavailable is not None
     assert budget.Gate(db, load_repo_config(repo), str(repo), "boss").why_not("small", "medium")
 
 
