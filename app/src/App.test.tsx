@@ -1851,8 +1851,16 @@ describe("the sign-in gate", () => {
   it("a first launch: sign in, then New session with its demo offer, as before", async () => {
     // The CLI used before this app: a repo registered already, Claude Code signed in; brindle not yet.
     const daemon = new FakeDaemon({ account: SIGNED_OUT, repos: [{ repo_root: REPO, name: "proj" }] });
-    start(daemon);
+    const steps: string[] = [];
+    start(daemon, (input, init) => {
+      if (new URL(String(input)).pathname === "/v1/active-ping/funnel" && init?.method === "POST") {
+        steps.push(JSON.parse(String(init.body)).step);
+        return Promise.resolve(Response.json({ recorded: true }));
+      }
+      return daemon.fetch(input, init);
+    });
     await gate();
+    expect(steps).toEqual(["opened", "sign_in_shown"]);
     expect(screen.getByText("Step 1 of 3")).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Practice run" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Sign in with your browser" }));
@@ -1862,5 +1870,6 @@ describe("the sign-in gate", () => {
     expect(screen.getByRole("region", { name: "Practice run" })).toBeTruthy();
     expect(localStorage.getItem(ONBOARDED_KEY)).toBe("1");
     expect(daemon.demos).toEqual([]);
+    expect(steps).toEqual(["opened", "sign_in_shown", "signed_in"]);
   });
 });

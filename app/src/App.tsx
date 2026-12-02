@@ -37,7 +37,7 @@
    nothing but brindle's sign-in until the account reads signed in. */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { sendActivePingOnOpen, sendActivePingWhenReady } from "./api/activePing";
+import { reportFunnelStep, sendActivePingOnOpen, sendActivePingWhenReady } from "./api/activePing";
 import { DaemonError, type DaemonClient, type Meta, type ProviderInstalled } from "./api/client";
 import { plain } from "./api/wording";
 import { startupStep } from "./api/startup";
@@ -1055,7 +1055,9 @@ function SignInGate({ client, openUrl = openExternal, onAgentRefused, children }
 export default function App(props: AppProps) {
   const { client } = props;
   useEffect(() => {
-    if (client) void sendActivePingOnOpen(client);
+    if (!client) return;
+    void reportFunnelStep(client, "opened");
+    void sendActivePingOnOpen(client);
   }, [client]);
   return (
     <StoreContext.Provider value={props.store}>

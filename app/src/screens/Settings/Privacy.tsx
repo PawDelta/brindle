@@ -23,15 +23,16 @@ export function Privacy({ client, openUrl, policyOpenRequest }: { client: Daemon
     return () => { ++generation.current; };
   }, [client]);
 
-  async function toggle() {
+  async function toggle(setting: "active_ping" | "usage_stats") {
     if (!status || saving) return;
     const current = generation.current;
-    const enabled = !status.enabled;
     setSaving(true);
     setError("");
     try {
       // What the daemon says now: an opt-out it keeps can leave the ping off whatever was asked.
-      const saved = await client.activePing().update({ enabled });
+      const saved = await client.activePing().update(setting === "active_ping"
+        ? { active_ping: !status.enabled }
+        : { usage_stats: !status.usage_stats });
       if (generation.current === current) setStatus(saved);
     } catch {
       if (generation.current === current) setError("Couldn’t save privacy settings.");
@@ -47,15 +48,25 @@ export function Privacy({ client, openUrl, policyOpenRequest }: { client: Daemon
         <div className={`${card} flex flex-col gap-s1 px-s2 py-s2`}>
           <div className="flex items-center justify-between gap-s3">
             <div>
-              <div className="text-sm font-medium">Anonymous usage ping</div>
-              <p className="text-sm text-ink-3" id="active-ping-description">Sends an anonymous random install id, once a day. An install signed in to a brindle staff account also sends that it is staff.</p>
+              <div className="text-sm font-medium">Active-install count</div>
+              <p className="text-sm text-ink-3" id="active-ping-description">Shares a random install ID and basic app, system and sign-in details once a day, plus one-time steps such as your first session.</p>
               {status.environment_opt_out && (
-                <p className="text-sm text-ink-3" data-state="environment-opt-out">Turned off by DO_NOT_TRACK, BRINDLE_NO_ACTIVE_PING or air-gap mode. To turn it back on, run <code>brindle privacy on</code> in a terminal.</p>
+                <p className="text-sm text-ink-3" data-state="environment-opt-out">Turned off by DO_NOT_TRACK, BRINDLE_NO_ACTIVE_PING or air-gap mode. Remove the setting before turning the count back on.</p>
               )}
             </div>
-            <button type="button" role="switch" aria-label="Anonymous usage ping" aria-describedby="active-ping-description"
-              aria-checked={status.enabled} disabled={saving || status.environment_opt_out === true} className={button} onClick={() => void toggle()}>
+            <button type="button" role="switch" aria-label="Active-install count" aria-describedby="active-ping-description"
+              aria-checked={status.enabled} disabled={saving} className={button} onClick={() => void toggle("active_ping")}>
               {status.enabled ? "On" : "Off"}
+            </button>
+          </div>
+          <div className="flex items-center justify-between gap-s3">
+            <div>
+              <div className="text-sm font-medium">Share usage counts</div>
+              <p className="text-sm text-ink-3" id="usage-counts-description">Shares daily counts of sessions started, workers started, reviews run, branches merged, plans proposed and milestone checks run.</p>
+            </div>
+            <button type="button" role="switch" aria-label="Share usage counts" aria-describedby="usage-counts-description"
+              aria-checked={status.enabled && status.usage_stats === true} disabled={saving || !status.enabled} className={button} onClick={() => void toggle("usage_stats")}>
+              {status.enabled && status.usage_stats ? "On" : "Off"}
             </button>
           </div>
         </div>
