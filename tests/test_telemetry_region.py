@@ -9,6 +9,7 @@ ZONE_TAB = Path("/usr/share/zoneinfo/zone.tab")     # tzdata's zone -> country t
 
 
 @pytest.mark.skipif(not ZONE_TAB.is_file(), reason="no system tzdata zone table")
+@pytest.mark.variant("a consent country's zone missing from the table, or mapped to the wrong country")
 def test_region_zone_table_matches_tzdata():
     """Every zone tzdata places in a consent country is in the table with
     that country, and every zone the table names that tzdata lists is
