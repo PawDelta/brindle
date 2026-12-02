@@ -141,3 +141,63 @@ def test_working_tree_edits_are_recounted_sooner_with_a_live_agent(db, tmp_path)
     messages = feed.tick(GIT_IDLE_SECONDS)
     assert [(msg["workspace_id"], msg["status"]["dirty_files"])
             for msg in messages if msg["type"] == "git"] == [("idle", ["edited.py"])]
+
+
+def test_upstream_discovered_during_a_ref_update_is_recounted(db, tmp_path, monkeypatch):
+    private = tmp_path / ".git"
+    upstream = private / "refs" / "remotes" / "origin" / "topic"
+    upstream.parent.mkdir(parents=True)
+    upstream.write_text("a" * 40)
+    base = private / "refs" / "heads" / "main"
+    base.parent.mkdir()
+    base.write_text("b" * 40)
+    (private / "HEAD").write_text("c" * 40)
+    db.add_workspace(Workspace("w", "/repo", "s", "worktree", "s", "main", str(tmp_path), None, "s", 0))
+    counted = []
+
+    def git_status(args, path):
+        unpushed = int(upstream.read_text().startswith("a"))
+        if not counted:
+            # Move the ref while Git's result still reflects the old value.
+            upstream.write_text("b" * 40)
+        counted.append(unpushed)
+        return SimpleNamespace(stdout=f"## topic...origin/topic [ahead {unpushed}]\n")
+
+    monkeypatch.setattr(status_cache, "_deep_entries", lambda *_: None)
+    monkeypatch.setattr(git, "base_ref", lambda *_: "main")
+    monkeypatch.setattr(git, "ahead_behind", lambda *_: (0, 0))
+    monkeypatch.setattr(git, "run", git_status)
+    feed = Feed(db, panes=dict)
+    assert [msg["status"]["unpushed"] for msg in feed.tick(0) if msg["type"] == "git"] == [1]
+    assert [msg["status"]["unpushed"] for msg in feed.tick(5) if msg["type"] == "git"] == [0]
+    assert counted == [1, 0]
+
+
+def test_malformed_checkout_does_not_interrupt_healthy_workspace(db, tmp_path):
+    calls = []
+
+    def status(path, base):
+        name = os.path.basename(path)
+        calls.append(name)
+        return git.Status(name, base, 0, 0, [], None)
+
+    for order, (name, head) in enumerate((
+        ("nul", "ref: refs/heads/a\0b\n"),
+        ("invalid", "ref: refs/heads/a..b\n"),
+        ("loop", "b" * 40),
+        ("healthy", "a" * 40),
+    )):
+        path = tmp_path / name
+        private = path / ".git"
+        private.mkdir(parents=True)
+        (private / "HEAD").write_text(head)
+        if name == "loop":
+            (private / "index").symlink_to("index")
+        db.add_workspace(Workspace(name, "/repo", name, "worktree", name, "main", str(path), None, name, order))
+
+    feed = Feed(db, panes=dict, git_status=status)
+    messages = feed.tick(0)
+    assert [msg["workspace_id"] for msg in messages if msg["type"] == "git"] == ["nul", "invalid", "loop", "healthy"]
+    calls.clear()
+    feed.tick(5)
+    assert calls == ["nul", "invalid", "loop"]

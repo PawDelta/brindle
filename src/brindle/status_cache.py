@@ -121,11 +121,11 @@ def read_head(path: str | Path) -> str | None:
         private = _worktree_gitdir(Path(path))
         common = _common_gitdir(private)
         return _resolve(private, common, (private / "HEAD").read_text().strip())
-    except (OSError, ValueError, IndexError):
+    except (OSError, ValueError, IndexError, RuntimeError):
         return None
 
 
-def _resolve(private: Path, common: Path, value: str) -> str | None:
+def _resolve(private: Path, common: Path, value: str, watched: set[Path] | None = None) -> str | None:
     """The commit ``value`` (a sha, or ``ref: refs/...``) names, read from the
     git files as ``read_head`` does; None when it can't be read that way."""
     try:
@@ -136,6 +136,8 @@ def _resolve(private: Path, common: Path, value: str) -> str | None:
             if path is None or path in seen:
                 return None
             seen.add(path)
+            if watched is not None:
+                watched.add(path)
             try:
                 value = path.read_text().strip()
             except FileNotFoundError:
@@ -146,8 +148,13 @@ def _resolve(private: Path, common: Path, value: str) -> str | None:
         return None
 
 
+_BAD_REF_CHARS = re.compile(r"[\x00-\x20\x7f~^:?*\[\\]")
+
+
 def _loose_ref_path(private: Path, common: Path, ref: str) -> Path | None:
-    if not ref.startswith("refs/") or ".." in Path(ref).parts:
+    if (not ref.startswith("refs/") or ref.endswith(".") or ".." in ref or "@{" in ref
+            or _BAD_REF_CHARS.search(ref)
+            or any(not part or part.startswith(".") or part.endswith(".lock") for part in ref.split("/"))):
         return None
     directory = private if ref.startswith(("refs/bisect/", "refs/worktree/", "refs/rewritten/")) else common
     return directory / ref
@@ -230,12 +237,13 @@ def _short_ref_names(short: str) -> tuple[str, ...]:
             f"refs/remotes/{short}", f"refs/remotes/{short}/HEAD")
 
 
-def _short_ref(wt_gitdir: Path, common: Path, short: str) -> tuple[str, str] | None:
+def _short_ref(wt_gitdir: Path, common: Path, short: str,
+               watched: set[Path] | None = None) -> tuple[str, str] | None:
     """(full ref, commit) of a ref name git printed in its short form (the
     upstream in ``git status``'s branch line: already mapped through the
     remote's refspec), tried in git's own order; None when none exists."""
     for full in _short_ref_names(short):
-        sha = _resolve(wt_gitdir, common, f"ref: {full}")
+        sha = _resolve(wt_gitdir, common, f"ref: {full}", watched)
         if sha:
             return full, sha
     return None
@@ -716,15 +724,18 @@ def _deep_fingerprint(path: Path, wt_gitdir: Path, common: Path, ignored: list[s
     return None if entries is None else _deep_hash(path, entries, ignored)
 
 
-def _settled(common: Path, upstream: str, before_ns: int) -> bool:
+def _settled(common: Path, watched: set[Path], before_ns: int) -> bool:
     """Whether ``upstream`` (a short name, see ``_short_ref``) has stayed as
     it was since ``before_ns``: neither its loose ref file (or, where there is
     none, the folder it would be in) nor packed-refs changed since."""
-    candidates = [common / "packed-refs"]
-    for full in _short_ref_names(upstream):
-        loose = common / full
-        candidates.append(loose if loose.exists() else loose.parent)
-    return all((s := _stat(c)) is None or max(s[0], s[1]) < before_ns for c in candidates)
+    for path in watched | {common / "packed-refs"}:
+        stamp = _stat(path)
+        while stamp is None and path.parent != path:
+            path = path.parent
+            stamp = _stat(path)
+        if stamp is None or max(stamp[0], stamp[1]) >= before_ns:
+            return False
+    return True
 
 
 def _parse_branch_header(line: str) -> tuple[str | None, bool, int, str | None]:
@@ -814,12 +825,14 @@ def _cached_status(path: str | Path, base: str | None, now: float | None = None)
     upstream, ignored = _reported.pop(key, (None, []))
     deep = None if entries is None else _deep_hash(path, entries, ignored)
     if upstream != used:
-        # A new upstream (or the first look's): watched from now on, read just
-        # after git's look. If it changed since git began, what git counted is
-        # unknown: the next safety look asks git again.
-        refs = _refs_key(wt_gitdir, common, ref, upstream)
-        if upstream and not _settled(common, upstream, before_ns):
-            deep = None
+        # Keep HEAD and base tied to their pre-read values. A new upstream
+        # can be cached only if its refs stayed still while Git read status.
+        tracked = None
+        if upstream:
+            watched: set[Path] = set()
+            target = _short_ref(wt_gitdir, common, upstream, watched)
+            tracked = (upstream, target) if _settled(common, watched, before_ns) else _UNSETTLED
+        refs = (*refs[:2], tracked, *refs[3:])
     # `git status` can rewrite the index (refreshing racily-clean stat data)
     # even when nothing changed, so re-fingerprint *after* computing: caching
     # the pre-call fingerprint would make every call look stale.

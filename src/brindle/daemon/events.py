@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
+import time
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
@@ -44,34 +45,29 @@ connected = 0       # open /v1/events clients: with none, nobody is there to ans
 def _stamp(path: Path) -> tuple | None:
     try:
         s = path.stat()
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return None
-    return (s.st_mtime_ns, s.st_size, s.st_ino)
+    return (s.st_ctime_ns, s.st_mtime_ns, s.st_size, s.st_ino)
 
 
 @dataclasses.dataclass(frozen=True)
 class _CheckoutMarker:
-    index_path: Path | None
     index: tuple | None
-    common: Path | None
     files: tuple
-    upstream: tuple = ()
+    upstream: tuple
 
 
 @dataclasses.dataclass(frozen=True)
 class _Failing:
     look_at: float      # the sweep clock's time of its next look
     delay: float        # the wait that set look_at: doubled on the next failure
-    marker: _CheckoutMarker
+    marker: _CheckoutMarker | None
 
 
 @lru_cache(maxsize=512)
 def _symbolic_target(path: Path, stamp: tuple) -> str | None:
     # The stamp invalidates the cached text when a symbolic ref is rewritten.
-    try:
-        value = path.read_text().strip()
-    except (OSError, ValueError):
-        return None
+    value = path.read_text().removesuffix("\n")
     return value[5:] if value.startswith("ref: ") else None
 
 
@@ -82,43 +78,62 @@ def _ref_stamps(private: Path, common: Path, refs: tuple[str, ...]) -> tuple:
     pending = list(refs)
     while pending:
         path = status_cache._loose_ref_path(private, common, pending.pop())
-        if path is None or path in stamps:
+        if path is None:
+            raise ValueError("invalid Git ref")
+        if path in stamps:
             continue
         stamp = stamps[path] = _stamp(path)
-        if stamp is not None and (target := _symbolic_target(path, stamp)):
+        if stamp is not None and (target := _symbolic_target(path, stamp)) is not None:
             pending.append(target)
     return tuple(stamps.items())
 
 
-def _checkout_marker(path: str, base: str | None, upstream: tuple[str, ...]) -> _CheckoutMarker:
+def _checkout_marker(path: str, base: str | None, upstream: tuple[str, ...]) -> _CheckoutMarker | None:
     from brindle import status_cache
 
-    checkout = Path(path)
-    dotgit = _stamp(checkout / ".git")
     try:
+        checkout = Path(path)
+        dotgit = _stamp(checkout / ".git")
         private = status_cache._worktree_gitdir(checkout)
         common = status_cache._common_gitdir(private)
+        head = private / "HEAD"
+        head_stamp = _stamp(head)
+        target = _symbolic_target(head, head_stamp) if head_stamp is not None else None
+        refs = (target,) if target is not None else ()
+        if base:
+            refs += (f"refs/heads/{base}", f"refs/remotes/origin/{base}")
+        files = (private, common, base, dotgit, head_stamp, _stamp(private / "logs" / "HEAD"),
+                 _stamp(common / "packed-refs"), _stamp(common / "config"), _stamp(private / "config.worktree"),
+                 _ref_stamps(private, common, refs))
+        return _CheckoutMarker(_stamp(private / "index"), files, _ref_stamps(private, common, upstream))
     except (OSError, ValueError, IndexError, RuntimeError):
-        return _CheckoutMarker(None, None, None, (path, base, dotgit))
-    head = private / "HEAD"
-    head_stamp = _stamp(head)
-    target = _symbolic_target(head, head_stamp) if head_stamp is not None else None
-    refs = (target,) if target else ()
-    if base:
-        refs += (f"refs/heads/{base}", f"refs/remotes/origin/{base}")
-    index = private / "index"
-    files = (path, base, dotgit, head_stamp, _stamp(private / "logs" / "HEAD"),
-             _stamp(common / "packed-refs"), _stamp(common / "config"), _stamp(private / "config.worktree"),
-             _ref_stamps(private, common, refs))
-    return _CheckoutMarker(index, _stamp(index), common, files, _ref_stamps(private, common, upstream))
+        return None
+
+
+def _upstream_settled(stamps: tuple, started_ns: int) -> bool:
+    """Check newly discovered refs for a write during the status read."""
+    try:
+        for path, stamp in stamps:
+            # The nearest existing directory can reveal a ref removed or
+            # packed during the read. Use ctime so a writer can't hide a
+            # change by preserving the ref's mtime.
+            while stamp is None and path != path.parent:
+                path = path.parent
+                stamp = _stamp(path)
+            if stamp is None or stamp[0] >= started_ns:
+                return False
+    except (OSError, ValueError):
+        return False
+    return True
 
 
 @dataclasses.dataclass(frozen=True)
 class _GitObservation:
-    marker: _CheckoutMarker
+    marker: _CheckoutMarker | None
     checked_at: float
     roots: tuple[str, ...]
     status: dict
+    settled: bool
 
 
 class _SessionChanges:
@@ -244,7 +259,7 @@ class Feed:
                 out.append({"type": "git", "workspace_id": ws_id, "status": st})
         return out
 
-    def _read_status(self, status, ws, now: float, marker: _CheckoutMarker) -> dict | None:
+    def _read_status(self, status, ws, now: float, marker: _CheckoutMarker | None) -> dict | None:
         """``ws``'s status as a dict, or None when it can't be read now: it
         failed, or failed before and its next look isn't due (see GIT_BACKOFF_MAX)."""
         failing = self._changes.failing
@@ -280,8 +295,10 @@ class Feed:
             previous = shared.observed.get(ws.id)
             root_ids = tuple(roots.get(ws.id, ()))
             upstream = status_cache.upstream_ref_names(ws.path)
+            started_ns = time.time_ns()
             marker = _checkout_marker(ws.path, ws.base_branch, upstream)
-            if (previous is not None and previous.marker == marker and previous.roots == root_ids
+            if (marker is not None and previous is not None and previous.settled
+                    and previous.marker == marker and previous.roots == root_ids
                     and ws.id not in shared.failing and now - previous.checked_at < GIT_IDLE_SECONDS
                     and not any(alive[agent.id] if agent.id in alive else agents.is_alive(agent, self._last_panes)
                                 for agent in candidates.get(ws.id, ()))):
@@ -297,20 +314,24 @@ class Feed:
                 changed.append(ws)
             else:
                 st = previous.status
-            # Git status can tell us about a new upstream. Keep the other
-            # stamps from before the read so changes during it remain visible.
+            settled = marker is not None
             tracked = status_cache.upstream_ref_names(ws.path)
-            if tracked != upstream and marker.index_path is not None and marker.common is not None:
-                stamps = _ref_stamps(marker.index_path.parent, marker.common, tracked)
-                marker = dataclasses.replace(marker, upstream=stamps)
-            observed[ws.id] = _GitObservation(marker, now, root_ids, st)
+            if marker is not None and tracked != upstream:
+                # Keep the pre-read marker unless the checkout and its new
+                # upstream both stayed still while Git sampled the counts.
+                after = _checkout_marker(ws.path, ws.base_branch, tracked)
+                if (after is not None and dataclasses.replace(after, upstream=marker.upstream) == marker
+                        and _upstream_settled(after.upstream, started_ns)):
+                    marker = dataclasses.replace(marker, upstream=after.upstream)
+                else:
+                    settled = False
+            observed[ws.id] = _GitObservation(marker, now, root_ids, st, settled)
             snapshot[ws.id] = (ws.repo_root, st)
-            if not root_ids or marker.index_path is None:
+            if not root_ids or marker is None:
                 continue
             # Counts miss an amend, reset, or staging a different patch in an
             # already dirty file. Read HEAD through linked/packed refs.
-            index = _stamp(marker.index_path)
-            signature = (status_cache.read_head(ws.path), index, st)
+            signature = (status_cache.read_head(ws.path), marker.index, st)
             for root in root_ids:
                 before = shared.signatures.get(root)
                 if before is not None and before != signature:
