@@ -469,22 +469,29 @@ class _Watched(threading.Condition):
         return super().wait(timeout)
 
 
-@pytest.mark.parametrize("surface", [
-    "app", pytest.param("cli", marks=pytest.mark.variant(
-        "a command's helper started for a waiting forget sent right after the notice was recorded"))])
-def test_a_send_waiting_when_the_notice_is_recorded_waits_a_while_from_the_notice(ping, monkeypatch, surface):
-    """The app's send waits 5 to 30 minutes after its launch, away from the
-    account calls the launch makes; a command's helper (started for a forget
-    still waiting) a while after its command. The notice is recorded while
-    it waits: the earliest time any request may go is kept (NOT_BEFORE, a
-    random while from the notice), and the waiting send, woken by the notice,
-    goes no sooner than that, nor later: nothing a second before it, the
-    first request at it. The app's second ask starts no second send."""
+@pytest.mark.parametrize("case", [
+    "app",
+    pytest.param("command_notice", marks=pytest.mark.variant(
+        "a command records the notice, near the end of the app's own while")),
+    pytest.param("cli", marks=pytest.mark.variant(
+        "a command's helper started for a waiting forget sent right after the notice was recorded")),
+])
+def test_a_send_waiting_when_the_notice_is_recorded_waits_a_while_from_the_notice(ping, monkeypatch, case):
+    """A send waits its trigger's while (the app's 5 to 30 minutes after its
+    launch, a command's helper's after its command) when the notice is
+    recorded: each surface's earliest send is then chosen, a random while of
+    its own from the notice (NOT_BEFORE), and kept. The waiting send, woken
+    by the notice, goes exactly then, nothing a second before: sooner than
+    its trigger's while ("app"), or later (the app waiting when a command
+    records the notice, never going on the command's shorter while:
+    "command_notice"). The app's second ask starts no second send."""
     route = "/v1/active-ping"
     start = ping.clock.seconds
-    # The trigger's own while, the notice's, a forget's quiet while, the ping's mark for forgets.
-    delays = [60.0, 600.0, 90.0, 60.0]
-    monkeypatch.setattr(active_ping, "_delay", lambda app: delays.pop(0))
+    # Each surface's whiles, in the order asked: the trigger's, the notice's,
+    # then (the command line's) a forget's quiet while and the ping's mark for forgets.
+    delays = {"app": [1800.0, 300.0] if case == "app" else [600.0, 400.0],
+              "cli": [60.0] if case != "cli" else [600.0, 60.0, 90.0, 60.0]}
+    monkeypatch.setattr(active_ping, "_delay", lambda app: (delays["app" if app else "cli"] or [60.0]).pop(0))
     watched = _Watched()
     monkeypatch.setattr(active_ping, "_rearm", watched)
     monkeypatch.setattr(active_ping, "_wait", REAL_WAIT)
@@ -503,9 +510,13 @@ def test_a_send_waiting_when_the_notice_is_recorded_waits_a_while_from_the_notic
     def sends():
         return [t for t in threading.enumerate() if t.name in ("brindle-active-ping", "brindle-helper")]
 
-    if surface == "app":
-        ping.app.post(route + "/send")      # the launch, before the notice is seen
-    else:
+    def nothing_until(seconds):     # nothing a second before ``seconds``; then at it
+        at(seconds - 1)
+        waits_again()
+        assert ping.requests == []
+        at(seconds)
+
+    if case == "cli":
         _set_state(install="a" * 32, install_created=ping.clock.day.isoformat(),
                    forget_pending=[{"install": "b" * 32, "base": BASE}])
         monkeypatch.setattr(cli, "_launch_active_ping", lambda owned: threading.Thread(
@@ -514,34 +525,44 @@ def test_a_send_waiting_when_the_notice_is_recorded_waits_a_while_from_the_notic
             piped.setattr(cli, "_stderr_is_terminal", lambda: False)
             ping.command()
         assert _state().get("notice_seen") is None
+    else:
+        ping.app.post(route + "/send")      # the launch, before the notice is seen
     try:
         waits_again()
         [first] = sends()
-        ping.clock.seconds = start + 120        # the notice is seen two minutes later
-        ping.app.post(route, json=seen())       # which wakes the send: still its own while
-        waits_again()
-        assert _state().get("first_send_after") == ping.clock.now() + 600     # NOT_BEFORE
-        if surface == "app":
-            ping.app.post(route + "/send")
-            assert sends() == [first]
-        at(60)      # its own while is over (it never goes back): the notice's holds it
-        waits_again()
-        at(120 + 600 - 1)
-        waits_again()
-        assert ping.requests == []
-        at(120 + 600)
-        if surface == "cli":    # the forget goes; the new id's ping a quiet while after it
+        if case == "command_notice":
+            ping.clock.seconds = start + 590    # a command in a terminal shows the notice (its helper queued)
+            ping.command()
+            assert _state()["notice_seen"] == active_ping.POLICY_VERSION
+            at(600)         # the app's own while ends: the notice's, the app's own, holds it
             waits_again()
-            assert _bodies(ping, "/forget") == [{"install": "b" * 32}] and _bodies(ping) == []
-            at(120 + 600 + 90)
+            at(650)         # the command line's earliest send: not the app's
+            waits_again()
+            nothing_until(990)
+        else:
+            ping.clock.seconds = start + 120        # the notice is seen two minutes later
+            ping.app.post(route, json=seen())       # which wakes the send
+            waits_again()
+            assert _state().get("first_send_after") == {"app": ping.clock.now() + (300 if case == "app" else 600),
+                                                       "cli": ping.clock.now() + 60}     # NOT_BEFORE
+            if case == "app":
+                ping.app.post(route + "/send")
+                assert sends() == [first]
+                at(180)     # the command line's earliest send: not the app's
+                waits_again()
+                nothing_until(420)      # long before its launch's while (1800) ends
+            else:
+                nothing_until(180)      # the forget goes; the new id's ping a quiet while after it
+                waits_again()
+                assert _bodies(ping, "/forget") == [{"install": "b" * 32}] and _bodies(ping) == []
+                at(270)
         first.join(WAIT)
     finally:
-        delays.extend([60.0] * 4)
         for thread in sends():      # a failed test's send let go
             at(10 ** 6)
             thread.join(WAIT)
     assert not first.is_alive()
-    assert sent_at == ([720] if surface == "app" else [720, 810])
+    assert sent_at == {"app": [420], "command_notice": [990], "cli": [180, 270]}[case]
     assert len(_bodies(ping)) == 1
 
 
@@ -1344,10 +1365,10 @@ def test_a_forget_dispatch_waits_for_one_in_flight_and_never_sends_an_id_twice(p
     real_locked = active_ping._locked
 
     @contextmanager
-    def locked(path, *, blocking=False):
+    def locked(path, *, blocking=False, until=None):
         if threading.current_thread() is second and path.name == "active-ping-forget.json":
             asked.set()
-        with real_locked(path, blocking=blocking):
+        with real_locked(path, blocking=blocking, until=until):
             yield
 
     def block():
@@ -1795,9 +1816,9 @@ def test_the_ping_goes_through_the_proxy_the_environment_names(ping, monkeypatch
 
 def _serve_once(phase, stop):
     """A loopback server for one connection, stuck in ``phase``: a proxy
-    whose CONNECT answer dribbles in ("connect") or that goes quiet once it
-    has said yes ("tls"), or a backend that never reads ("write") or whose
-    answer dribbles in a byte at a time ("answer")."""
+    whose CONNECT answer dribbles in ("connect") or that says yes late, most
+    of the deadline gone, then goes quiet in the TLS handshake ("tls"), or a
+    backend whose answer dribbles in a byte at a time ("answer")."""
     import socket
 
     listener = socket.socket()
@@ -1807,11 +1828,12 @@ def _serve_once(phase, stop):
     def serve():
         conn, _ = listener.accept()
         with conn:
-            if phase in ("connect", "tls", "answer"):
-                conn.recv(65536)
+            conn.recv(65536)
             if phase == "connect":
                 conn.sendall(b"HTTP/1.1 200 Connection established\r\nX-Slow: ")
             elif phase == "tls":
+                if stop.wait(TLS_LATE):
+                    return
                 conn.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
             elif phase == "answer":
                 conn.sendall(b"HTTP/1.1 204 No Content\r\nX-Slow: ")
@@ -1829,19 +1851,24 @@ def _serve_once(phase, stop):
     return listener, thread
 
 
+DEADLINE = 0.8
+TLS_LATE = 0.7      # the proxy's yes, most of DEADLINE gone
+
+
 @pytest.mark.parametrize("phase", [
     "answer",
     pytest.param("connect", marks=pytest.mark.variant("a proxy's CONNECT answer that dribbles in")),
-    pytest.param("tls", marks=pytest.mark.variant("a TLS handshake that never answers")),
-    pytest.param("write", marks=pytest.mark.variant("a backend that never reads the request")),
+    pytest.param("tls", marks=pytest.mark.variant("a TLS handshake given a fresh budget after a slow CONNECT")),
 ])
 def test_one_deadline_bounds_every_phase_of_a_request(ping, monkeypatch, phase):
     """Each request has one deadline, from the name lookup to the last byte
-    of its answer, on a real socket: a proxy's CONNECT, the TLS handshake,
-    the write and an answer that keeps coming a byte at a time (which a
-    timeout per socket call never stops) all end by it, and nothing hangs a
-    disable waiting for that request."""
-    monkeypatch.setattr(active_ping, "NETWORK_DEADLINE", 0.5)
+    of its answer, on a real socket: a proxy's CONNECT answer or the
+    backend's that keeps coming a byte at a time (which a timeout per socket
+    call never stops), and a TLS handshake that gets only what a slow
+    CONNECT left of it, all end by it, so nothing hangs a disable waiting
+    for that request. (A plain socket's write is bounded by what is left
+    already: sendall's timeout covers the whole write.)"""
+    monkeypatch.setattr(active_ping, "NETWORK_DEADLINE", DEADLINE)
     monkeypatch.setattr(active_ping.http.client, "HTTPSConnection", REAL_HTTPS)
     stop = threading.Event()
     listener, server = _serve_once(phase, stop)
@@ -1852,16 +1879,17 @@ def test_one_deadline_bounds_every_phase_of_a_request(ping, monkeypatch, phase):
     else:
         monkeypatch.setenv("BRINDLE_PRO_DEV", "1")
         base = f"http://127.0.0.1:{port}/api/brindle/v1"
-    body = {"pad": "x" * (64 << 20)} if phase == "write" else {"install": "a" * 32}
     started = time.monotonic()
     try:
-        assert active_ping.post("/usage", body, base=base) is None
+        assert active_ping.post("/usage", {"install": "a" * 32}, base=base) is None
         took = time.monotonic() - started
     finally:
         stop.set()
         server.join(WAIT)
         listener.close()
-    assert took < 0.5 + 1.0
+    # Half way between the deadline and where a fresh budget for the
+    # handshake would end (TLS_LATE + DEADLINE).
+    assert took < DEADLINE + TLS_LATE / 2
 
 
 def test_a_ping_held_in_connect_while_a_forget_goes_waits_and_goes_a_while_after(ping, monkeypatch):
@@ -1917,3 +1945,31 @@ def test_a_ping_held_in_connect_while_a_forget_goes_waits_and_goes_a_while_after
     assert [path.rsplit("/", 1)[1] for _, _, path, _, _ in ping.requests] == ["forget", "active"]
     assert sent_at[1] - sent_at[0] >= active_ping.CLI_DELAY[0]
     assert _state()["last_sent"] == ping.clock.day.isoformat()
+
+
+@pytest.mark.parametrize("request_kind", [
+    "post", pytest.param("ping", marks=pytest.mark.variant("the day's ping, which takes the locks itself"))])
+def test_a_request_waits_for_a_lock_only_until_its_deadline(ping, monkeypatch, request_kind):
+    """A request connected while a disable (or anything) holds the dispatch
+    lock waits for it only until its own deadline, then gives up unsent: a
+    lock held past it never keeps a request whose time is up waiting."""
+    monkeypatch.setattr(active_ping, "NETWORK_DEADLINE", 0.3)
+    _set_state(notice_seen=active_ping.POLICY_VERSION)     # seen long ago: its while is past
+    held = os.open(active_ping._dispatch_path().with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    fcntl.flock(held, fcntl.LOCK_EX)
+    if request_kind == "post":
+        target, kwargs = active_ping.post, {"route": "/usage", "body": {"install": "a" * 32}}
+    else:
+        target, kwargs = active_ping.send_if_due, {}
+    sending = threading.Thread(target=target, kwargs=kwargs)
+    started = time.monotonic()
+    try:
+        sending.start()
+        sending.join(WAIT)
+        took = time.monotonic() - started
+        assert not sending.is_alive(), "the request waited for the lock past its deadline"
+    finally:
+        os.close(held)
+        sending.join(WAIT)
+    assert took < 0.3 + 1.0
+    assert ping.requests == []

@@ -137,12 +137,14 @@ def _retained() -> list[str]:
     return [root for root in kept if isinstance(root, str) and root] if isinstance(kept, list) else []
 
 
-def _retain_airgapped_locked(roots) -> None:
+def _retain_airgapped_locked(roots, airgapped: bool | None = None) -> None:
     """Spooled roots whose counts are being purged: those air-gapped now stay
     known to the daemon (AIRGAP_ROOTS), apart from their counts, so their air
-    gap keeps turning its sends off. Call with the state's lock held."""
+    gap keeps turning its sends off. ``airgapped``: already read for them.
+    Call with the state's lock held."""
     kept = _retained()
-    add = [root for root in sorted(set(roots)) if root and root not in kept and _root_airgapped(root)]
+    add = [root for root in sorted(set(roots)) if root and root not in kept
+           and (_root_airgapped(root) if airgapped is None else airgapped)]
     if add:
         path = active_ping._state_path()
         config._replace_json(path, {**config._read_json(path), AIRGAP_ROOTS: [*kept, *add]})
@@ -198,16 +200,17 @@ def purge_disabled_locked(*, keep_veto: bool = False) -> None:
     spool_path().unlink(missing_ok=True)
 
 
-def purge_root_locked(root: str) -> None:
+def purge_root_locked(root: str, *, airgapped: bool | None = None) -> None:
     """Delete one repo root's entries from the spool (a repo-level disable).
-    Call with the state's lock held."""
+    ``airgapped``: the root's air gap, read before the lock was taken (None:
+    read it now). Call with the state's lock held."""
     try:
         spool = _read_spool()
     except ValueError:      # unreadable: nothing in it can be trusted to keep
         purge_locked()
         return
     if root in _spooled_roots(spool):
-        _retain_airgapped_locked([root])
+        _retain_airgapped_locked([root], airgapped)
     for day in list(spool):
         spool[day].pop(root, None)
         if not spool[day]:
@@ -313,7 +316,7 @@ def flush(*, app: bool = False) -> bool:
     def allowed() -> bool:
         state = config._read_json(path)
         return (user_allows() and active_ping._may_send_locked(app) and state.get("install") == body["install"]
-                and state.get("notice_seen") == active_ping.POLICY_VERSION and not active_ping._quiet_locked(state))
+                and state.get("notice_seen") == active_ping.POLICY_VERSION and not active_ping._quiet_locked(state, app))
 
     try:
         active_ping.post("/usage", body, base=base, allowed=allowed)
@@ -345,7 +348,7 @@ def _flush_locked(app: bool) -> tuple[dict, str] | None:
     path = active_ping._state_path()
     state = config._read_json(path)
     # Nor right after the notice, or beside a forget request (going or just gone).
-    if state.get("notice_seen") != active_ping.POLICY_VERSION or active_ping._quiet_locked(state):
+    if state.get("notice_seen") != active_ping.POLICY_VERSION or active_ping._quiet_locked(state, app):
         return None
 
     allowed: dict[str, bool] = {}

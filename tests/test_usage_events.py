@@ -239,7 +239,7 @@ def test_turning_usage_off_waits_for_a_flush_in_flight_then_purges(usage, tmp_pa
     real_locked, real_purge = active_ping._locked, usage_events.purge_disabled_locked
 
     @contextmanager
-    def locked(path, *, blocking=False):
+    def locked(path, *, blocking=False, until=None):
         if blocking and threading.current_thread() is off and path == active_ping._dispatch_path():
             # The disable tries the real lock first without waiting: only a
             # lock the flush holds now (through its POST) counts as asked.
@@ -255,7 +255,7 @@ def test_turning_usage_off_waits_for_a_flush_in_flight_then_purges(usage, tmp_pa
                 finally:
                     held.__exit__(None, None, None)
                 return
-        with real_locked(path, blocking=blocking):
+        with real_locked(path, blocking=blocking, until=until):
             yield
 
     def purge(**kwargs):
@@ -537,3 +537,38 @@ def test_a_count_under_a_repo_that_doesnt_answer_is_lost_not_waited_for(usage, t
     finally:
         unblock.set()
     assert usage_events.spool_roots() == {str(other)}
+
+
+def test_a_repo_purge_stalled_on_its_lookup_holds_nothing_up(usage, tmp_path, monkeypatch):
+    """A repo-level disable (its setting written) finds the repo's main root
+    and its air gap before it takes any lock: while that lookup is stalled
+    on a mount that doesn't answer, a count and a user-level disable go
+    through at once."""
+    hung, other = _repo(tmp_path, "hung"), _repo(tmp_path, "other")
+    usage.command("usage-stats", "on")
+    looking, unblock = threading.Event(), threading.Event()
+    real_root = usage_events.main_root
+
+    def main_root(path):
+        if Path(path) == hung:
+            looking.set()
+            unblock.wait(WAIT)
+        return real_root(path)
+
+    monkeypatch.setattr(usage_events, "main_root", main_root)
+    purging = threading.Thread(target=active_ping.purge_after_disable, args=("airgap", hung))
+    purging.start()
+    try:
+        assert looking.wait(WAIT), "the purge never looked the repo up"
+        counting = threading.Thread(target=usage_events.count, args=("worker_started", other))
+        counting.start()
+        counting.join(WAIT / 2)
+        assert not counting.is_alive() and usage_events.spool_roots() == {str(other)}
+        turning_off = threading.Thread(target=active_ping.update, kwargs={"usage_stats": False})
+        turning_off.start()
+        turning_off.join(WAIT / 2)
+        assert not turning_off.is_alive() and not usage_events.spool_path().exists()
+    finally:
+        unblock.set()
+        purging.join(WAIT)
+    assert not purging.is_alive()
