@@ -58,6 +58,9 @@ export interface PtyView {
      app came to the front with it on screen): the window
      takes its size, as typing in it would, with nothing sent to the pane. */
   focus(): void;
+  /* The terminal's cursor left the columns shown: look at the crop once. tmux sends no word of a cursor
+     moving in a window panned to its end, so the view can't know otherwise. Joins a look already waiting. */
+  look?(): void;
   close(): void;
 }
 
@@ -152,6 +155,7 @@ export const tauriPtyView: PtyViewOpener = (at, size, given) => {
     write: (data) => closed || after("pty_view_write", { data }),
     resize: (cols, rows) => closed || after("pty_view_resize", { cols, rows }),
     focus: () => closed || after("pty_view_focus", {}),
+    look: () => closed || after("pty_view_look", {}),
     close() {
       if (closed) return;
       closed = true;
@@ -264,6 +268,7 @@ export function wsPtyView(url: string, token: string, connect?: WebSocketFactory
       write: (data) => closed || send({ type: "input", data }),
       resize: (cols, rows) => closed || send({ type: "resize", cols, rows }),
       focus: () => closed || send({ type: "focus" }),
+      look: () => closed || send({ type: "look" }),
       close() {
         closed = true;
         socket.close(1000);

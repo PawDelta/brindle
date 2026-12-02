@@ -18,8 +18,8 @@
 //! `{"crop": {"cols": c, "left": l, "width": w}}` (before the first bytes, and on each
 //! change), and `{"exit": code}` last;
 //! text frames up are `{"type": "input", "data": "..."}` or
-//! `{"type": "resize", "cols": c, "rows": r}` or `{"type": "focus"}` (as
-//! `pty_view_write`, `pty_view_resize` and `pty_view_focus` take them).
+//! `{"type": "resize", "cols": c, "rows": r}` or `{"type": "focus"}` or `{"type": "look"}` (as
+//! `pty_view_write`, `pty_view_resize`, `pty_view_focus` and `pty_view_look` take them).
 
 use std::io::Read;
 use std::net::{TcpListener, TcpStream};
@@ -47,6 +47,7 @@ enum Up {
     Input { data: String },
     Resize { cols: u16, rows: u16 },
     Focus,
+    Look,
 }
 
 /// Who may use the bridge: the rig's page (its origin), holding this run's
@@ -136,6 +137,7 @@ fn serve(stream: TcpStream, guard: &Guard) -> Result<(), String> {
                         eprintln!("pty_ws: {e}");
                     }
                 }
+                Ok(Up::Look) => view.look(),
                 Err(e) => eprintln!("pty_ws: {e}"),
             },
             Ok(Message::Close(_)) | Err(_) => break,
