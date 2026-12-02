@@ -1960,7 +1960,8 @@ def test_the_apps_switch_off_forgets_even_when_the_login_shell_is_unread(ping, m
 @pytest.mark.parametrize("by", [
     "command",
     pytest.param("settings", marks=pytest.mark.variant(
-        "the app's Settings switch waited for a held lock for good, or dropped its forget")),
+        "the app's Settings switch waited for a held lock for good, or its queued forget never went while "
+        "the ping stayed off")),
     pytest.param("airgap", marks=pytest.mark.variant(
         "an air gap written while the lock was held skipped its purge: counts and steps from before "
         "went once it was lifted"))])
@@ -1979,46 +1980,62 @@ def test_a_disable_on_a_held_lock_never_waits_for_good_and_still_purges_and_forg
     ping.command()
     ping.drain()
     old = _bodies(ping)[0]["install"]
-    usage_events.count("worker_started")
-    assert ping.app.post(route + "/funnel", json={"step": "signed_in"}).json() == {"recorded": True}
+    if by != "settings":
+        # The Settings row's send has no counts or step to purge (whose
+        # purges take the lock): the forget alone has to go.
+        usage_events.count("worker_started")
+        assert ping.app.post(route + "/funnel", json={"step": "signed_in"}).json() == {"recorded": True}
     disable = {"command": lambda: ping.command("privacy", "off"),
                "settings": lambda: ping.app.post(route, json={"active_ping": False}).raise_for_status(),
                "airgap": lambda: config.set_user("airgap", True)}[by]
-    monkeypatch.setattr(active_ping, "DISABLE_WAIT", 0.0, raising=False)
-    done, failed = threading.Event(), []
-
-    def run():
-        try:
-            disable()
-        except BaseException as error:  # noqa: BLE001 - reported below
-            failed.append(error)
-        finally:
-            done.set()
-
-    held = os.open(active_ping._state_path().with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
-    worker = threading.Thread(target=run, daemon=True)
-    try:
-        fcntl.flock(held, fcntl.LOCK_EX)
-        worker.start()
-        finished = done.wait(WAIT)
-    finally:
-        os.close(held)      # let a disable still waiting (on the base) go, whatever the outcome
-        worker.join(WAIT)
-    assert finished and not failed, failed
+    under_held_state_lock(monkeypatch, disable)
     if by == "airgap":
         config.set_user("airgap", False)
     else:
         assert config.user_settings()["active_ping"] is False
         assert ping.app.get(route).json()["forget_pending"] is True
-    # Everything turned back on before anything else took the lock.
-    ping.command("privacy", "on")
-    ping.command("usage-stats", "on")
     ping.clock.day += timedelta(days=1)
-    ping.command()
+    if by != "settings":
+        # Everything turned back on before anything else took the lock.
+        ping.command("privacy", "on")
+        ping.command("usage-stats", "on")
+        ping.command()
+    # The next day's send (the Settings row's, the app's alone with the ping
+    # left off: its forget goes all the same).
     ping.app.post(route + "/send")
     ping.drain()
     assert (_bodies(ping, "/funnel"), _bodies(ping, "/usage")) == ([], [])
     assert _bodies(ping, "/forget") == ([] if by == "airgap" else [{"install": old}])
+
+
+def under_held_state_lock(monkeypatch, *disables):
+    """Run each of ``disables`` in a thread of its own, all at once, while
+    another holder keeps the state's lock past their deadline (DISABLE_WAIT
+    0); the lock is let go whatever happens, and each must have returned
+    within WAIT without raising."""
+    monkeypatch.setattr(active_ping, "DISABLE_WAIT", 0.0, raising=False)
+    done, failed = [threading.Event() for _ in disables], []
+
+    def run(disable, finished):
+        try:
+            disable()
+        except BaseException as error:  # noqa: BLE001 - reported below
+            failed.append(error)
+        finally:
+            finished.set()
+
+    held = os.open(active_ping._state_path().with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    workers = [threading.Thread(target=run, args=pair, daemon=True) for pair in zip(disables, done)]
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        for worker in workers:
+            worker.start()
+        finished = all(event.wait(WAIT) for event in done)
+    finally:
+        os.close(held)      # let a disable still waiting (on the base) go, whatever the outcome
+        for worker in workers:
+            worker.join(WAIT)
+    assert finished and not failed, failed
 
 
 @pytest.mark.parametrize("reply", [

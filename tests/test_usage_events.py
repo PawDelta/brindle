@@ -179,8 +179,11 @@ def test_a_repo_that_forces_usage_off_or_cant_be_read_isnt_counted(usage, tmp_pa
 
 @pytest.mark.parametrize("scope", [
     pytest.param("repo", marks=pytest.mark.variant("a repo-level disable kept its counts, or purged another repo's")),
-    pytest.param("user", marks=pytest.mark.variant("a user-level disable through config kept the spool"))])
-def test_a_setting_written_off_through_config_purges_at_once(usage, tmp_path, scope):
+    pytest.param("user", marks=pytest.mark.variant("a user-level disable through config kept the spool")),
+    pytest.param("repos, lock held", marks=pytest.mark.variant(
+        "two air gaps written while the lock was held: one was lost, an unrelated repo's counts went with "
+        "them, or the air gap of one whose volume went before the purge was dropped"))])
+def test_a_setting_written_off_through_config_purges_at_once(usage, tmp_path, monkeypatch, scope):
     """`brindle config`'s setters (the daemon's settings route included) are
     disables too: the repo's entries, or the whole spool, go at the write."""
     a, b = _repo(tmp_path, "a"), _repo(tmp_path, "b")
@@ -190,6 +193,19 @@ def test_a_setting_written_off_through_config_purges_at_once(usage, tmp_path, sc
     if scope == "repo":
         config.set_local(a, "usage_stats", False)
         assert list(_spool()[usage.clock.day.isoformat()]) == [str(b)]
+    elif scope == "repos, lock held":
+        from test_active_ping import under_held_state_lock
+
+        c = _repo(tmp_path, "c")
+        usage_events.count("worker_started", c)
+        under_held_state_lock(monkeypatch, lambda: config.set_local(a, "airgap", True),
+                              lambda: config.set_local(c, "airgap", True))
+        shutil.move(a, tmp_path / "unmounted")      # A's volume goes before the purge is carried out
+        active_ping.forget_repo_verdicts()
+        usage.app.post(ROUTE + "/send")     # the next holder of the lock
+        usage.drain()
+        assert list(_spool()[usage.clock.day.isoformat()]) == [str(b)]
+        assert sorted(usage_events._retained()) == [str(a), str(c)]
     else:
         config.set_user("active_ping", False)
         assert not usage_events.spool_path().exists()
