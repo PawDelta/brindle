@@ -22,6 +22,7 @@ from brindle.daemon.app import build_app
 from brindle.pro import auth
 
 SEND_IN_BACKGROUND = active_ping.send_in_background     # the real dispatcher, before `ping` queues it
+SCHEDULE_FUNNEL = active_ping.schedule_funnel           # the funnel's real sender thread, likewise
 STDERR_IS_TERMINAL = getattr(cli, "_stderr_is_terminal", None)  # the real check, before `ping` stands in a terminal
 WAIT = 5.0      # seconds a coordination step may take before the test fails there
 HEADERS = {"Content-Type": "application/json", "User-Agent": "brindle"}
@@ -95,6 +96,9 @@ def ping(tmp_path, monkeypatch):
 
     monkeypatch.setattr(cli, "_launch_active_ping", queue)
     monkeypatch.setattr(active_ping, "send_in_background", queue)
+    # The funnel's sender runs in drain too, its waits passing on the clock.
+    monkeypatch.setattr(active_ping, "schedule_funnel", lambda: jobs.append(active_ping._send_funnel_steps))
+    monkeypatch.setattr(active_ping, "_wait", lambda seconds: setattr(clock, "seconds", clock.seconds + seconds))
     app = TestClient(build_app("token"), headers={"Authorization": "Bearer token"})
 
     def command(*args):
@@ -1332,6 +1336,113 @@ def test_a_forget_that_cant_go_now_waits_never_in_an_air_gap_and_goes_once_a_day
     assert _bodies(ping, "/forget") == [{"install": old}] * 2
     assert "forget_pending" not in _state()
     assert _bodies(ping)[-1]["install"] == _state()["install"] != old
+
+
+def test_a_send_waiting_for_the_login_shell_read_never_holds_the_lock_that_read_needs(ping, monkeypatch):
+    """The daemon's start reads the login shell on a thread; one that finds
+    an opt-out keeps it under the state's lock. A send that starts while
+    that read is still running waits for it before taking the lock, never
+    while holding it, so the read finishes, and the send sees the opt-out."""
+    ping.app.post("/v1/active-ping", json=seen())
+    assert active_ping.record_funnel("opened")
+    ping.clock.seconds += active_ping.APP_DELAY[1]      # the step is due
+    gate, joined = threading.Event(), threading.Event()
+
+    def read_opt_outs(run=None):
+        assert gate.wait(WAIT), "the test never let the shell answer"
+        return {"DO_NOT_TRACK": "1"}, True
+
+    monkeypatch.setattr(login_shell_env, "enabled", lambda: True)
+    monkeypatch.setattr(login_shell_env, "read", lambda run=None: {})
+    monkeypatch.setattr(login_shell_env, "read_opt_outs", read_opt_outs)
+    monkeypatch.setattr(login_shell_env, "_opt_outs_read", False)
+
+    class Loader(threading.Thread):
+        def join(self, timeout=None):
+            if threading.current_thread() is sender:
+                joined.set()
+            return super().join(timeout)
+
+    loader = Loader(target=login_shell_env.load, daemon=True)
+    sender = threading.Thread(target=active_ping.send_funnel, daemon=True)
+    monkeypatch.setattr(login_shell_env, "_loading", loader)
+    loader.start()
+    sender.start()
+    assert joined.wait(WAIT), "the send never waited for the shell's read"
+    gate.set()
+    loader.join(WAIT)
+    sender.join(WAIT)
+    assert not loader.is_alive() and not sender.is_alive(), "the read and the send each waited on the other"
+    assert _state()["environment_opt_out"] is True and ping.requests == []
+
+
+def test_each_funnel_step_waits_its_own_while_and_one_recorded_during_a_send_still_goes(ping, monkeypatch):
+    """The real funnel sender: each step goes a random while (APP_DELAY)
+    after it was recorded, its own; a step recorded while another is being
+    posted isn't left behind by the sender that is finishing."""
+    route = "/v1/active-ping"
+    monkeypatch.setattr(active_ping, "schedule_funnel", SCHEDULE_FUNNEL)
+    monkeypatch.setattr(active_ping, "_funnel_scheduled", None)
+    waits = []
+
+    def wait(seconds):
+        waits.append(seconds)
+        ping.clock.seconds += seconds
+
+    monkeypatch.setattr(active_ping, "_wait", wait)
+    ping.app.post(route, json=seen())
+    posting, release, second = threading.Event(), threading.Event(), threading.Event()
+
+    def request():
+        if posting.is_set():
+            second.set()
+            return
+        posting.set()
+        assert release.wait(WAIT), "the test never let the first step go"
+
+    ping.hooks["request"] = request
+    assert ping.app.post(route + "/funnel", json={"step": "opened"}).json() == {"recorded": True}
+    assert posting.wait(WAIT), "the first step never went"
+    late = threading.Thread(target=ping.app.post, args=(route + "/funnel",), kwargs={"json": {"step": "signed_in"}})
+    late.start()
+    release.set()
+    late.join(WAIT)
+    assert second.wait(WAIT), "the step recorded during the send never went"
+    for thread in threading.enumerate():
+        if thread.name == "brindle-active-ping-funnel":
+            thread.join(WAIT)
+    assert [body["step"] for body in _bodies(ping, "/funnel")] == ["opened", "signed_in"]
+    assert len(waits) == 2 and all(active_ping.APP_DELAY[0] <= w <= active_ping.APP_DELAY[1] for w in waits)
+
+
+def test_a_step_recorded_before_the_notice_goes_a_while_after_it_is_seen(ping, monkeypatch):
+    """The app's launch and its first step come before the notice is shown:
+    the real funnel sender sends nothing then, and the step goes a random
+    while (APP_DELAY) after the notice is seen, however long it waited."""
+    route = "/v1/active-ping"
+    monkeypatch.setattr(active_ping, "schedule_funnel", SCHEDULE_FUNNEL)
+    monkeypatch.setattr(active_ping, "_funnel_scheduled", None)
+    sent_at = []
+    monkeypatch.setattr(active_ping, "_wait", lambda seconds: setattr(ping.clock, "seconds",
+                                                                      ping.clock.seconds + seconds))
+    ping.hooks["request"] = lambda: sent_at.append(ping.clock.seconds)
+
+    def senders():
+        for thread in threading.enumerate():
+            if thread.name == "brindle-active-ping-funnel":
+                thread.join(WAIT)
+
+    ping.app.post(route + "/send")      # the launch: its ping is queued, not run
+    assert ping.app.post(route + "/funnel", json={"step": "opened"}).json() == {"recorded": True}
+    senders()
+    assert ping.requests == []
+    ping.clock.seconds += 20 * 60       # the notice is seen 20 minutes later
+    seen_at = ping.clock.seconds
+    ping.app.post(route, json=seen())
+    senders()
+    [at] = sent_at
+    assert seen_at + active_ping.APP_DELAY[0] <= at <= seen_at + active_ping.APP_DELAY[1]
+    assert [body["step"] for body in _bodies(ping, "/funnel")] == ["opened"]
 
 
 def test_an_agents_call_persists_an_opt_out_but_never_turns_anything_on(ping, monkeypatch):

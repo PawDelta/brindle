@@ -7,7 +7,7 @@ from datetime import timedelta
 import pytest
 
 from brindle import active_ping, config, usage_events
-from test_active_ping import WAIT, _repo_config, ping, seen  # noqa: F401 - fixture
+from test_active_ping import BASE, WAIT, _repo_config, ping, seen  # noqa: F401 - fixture
 
 ROUTE = "/v1/active-ping"
 
@@ -16,7 +16,7 @@ ROUTE = "/v1/active-ping"
 def usage(ping):
     """The ping fixture at noon (the local and UTC days agree), the notice
     seen, no staff answer kept (a batch goes without staff), and a command
-    already pinged (a batch goes only for an id a ping claimed)."""
+    already pinged (a batch goes only for an id whose ping was answered)."""
     ping.clock.seconds = 12 * 3600.0
     ping.app.post(ROUTE, json=seen())
     ping.command()
@@ -33,6 +33,10 @@ def _repo(tmp_path, name):
 
 def _batches(ping):
     return [json.loads(body) for _, _, path, body, _ in ping.requests if path.endswith("/usage")]
+
+
+def _forgets(ping):
+    return [json.loads(body) for _, _, path, body, _ in ping.requests if path.endswith("/forget")]
 
 
 def _spool():
@@ -150,7 +154,7 @@ def test_a_repo_known_only_by_its_counts_keeps_its_air_gap_once_they_are_purged(
     """Repo A is known to the daemon only because it counted; an air gap
     written to it purges its counts, and still turns every daemon send off:
     the app's ping, a funnel step, B's usage batch. Once A's air gap clears,
-    the daemon's next send (the one a funnel step asks for) goes and retires
+    the daemon's next send (a funnel step's, a while later) goes and retires
     A: an unrelated repo later air-gapped at A's path (outside the registry)
     no longer holds the daemon's sends."""
     a, b = _repo(tmp_path, "a"), _repo(tmp_path, "b")
@@ -168,14 +172,14 @@ def test_a_repo_known_only_by_its_counts_keeps_its_air_gap_once_they_are_purged(
 
     config.set_local(a, "airgap", False)
     assert usage.app.post(ROUTE + "/funnel", json={"step": "opened"}).json() == {"recorded": True}
-    usage.drain()       # the send the step asked for, a while later
-    assert [path.rsplit("/", 1)[1] for _, _, path, _, _ in usage.requests] == ["active", "funnel", "usage"]
-    assert usage_events.spool_roots() == set()
+    usage.drain()       # the step's send, a while later
+    assert [path.rsplit("/", 1)[1] for _, _, path, _, _ in usage.requests] == ["funnel"]
+    assert usage_events.spool_roots() == {str(b)}       # A retired; B's counts wait for the app's send
     _repo_config(a, "config.json", {"airgap": True})
     _next_day(usage)
     usage.app.post(ROUTE + "/send")
     usage.drain()
-    assert [path.rsplit("/", 1)[1] for _, _, path, _, _ in usage.requests] == ["active", "funnel", "usage", "active"]
+    assert [path.rsplit("/", 1)[1] for _, _, path, _, _ in usage.requests] == ["funnel", "active", "usage"]
 
 
 @pytest.mark.variant("every repo that ever counted stayed known to the daemon, so a later air gap at its path held every send")
@@ -252,9 +256,9 @@ def test_turning_usage_off_waits_for_a_flush_in_flight_then_purges(usage, tmp_pa
         with real_locked(path, blocking=blocking):
             yield
 
-    def purge():
+    def purge(**kwargs):
         order.append("purged")
-        real_purge()
+        real_purge(**kwargs)
 
     def block():
         order.append("posted")
@@ -289,19 +293,61 @@ def test_turning_usage_off_waits_for_a_flush_in_flight_then_purges(usage, tmp_pa
     assert len(_batches(usage)) == 1
 
 
-def test_a_batch_waits_for_a_ping_of_its_id(usage, tmp_path):
+@pytest.mark.parametrize("first", [
+    pytest.param(None, marks=pytest.mark.variant("a batch went for an id no ping had claimed")),
+    pytest.param(503, marks=pytest.mark.variant("a batch went once its id's ping was claimed, though it failed")),
+    pytest.param(ConnectionResetError(), marks=pytest.mark.variant(
+        "a batch went once its id's ping was claimed, though it was lost"))])
+def test_a_batch_waits_for_an_answered_ping_of_its_id(usage, tmp_path, first):
     """`brindle privacy forget` gives the install a new id: its counts wait
-    until a ping has claimed a send for that id, then go with it."""
+    until a ping of that id is answered with a 2xx, then go with it; a ping
+    that failed or was lost (its day claimed all the same) doesn't do."""
     repo = _repo(tmp_path, "a")
     usage.command("usage-stats", "on")
     usage.command("privacy", "forget")
     usage_events.count("worker_started", repo)
     _next_day(usage)
     assert usage_events.flush() is False and _batches(usage) == []
+    if first is not None:
+        usage.replies["/active"] = first
+        usage.command()
+        usage.drain()
+        assert len(usage.requests) == 2 and _batches(usage) == []       # the forget, the failed ping
+        assert usage_events.flush() is False
+        usage.replies.pop("/active")
+        _next_day(usage)
     usage.command()
     usage.drain()
     [batch] = _batches(usage)
     assert batch["install"] == config._read_json(active_ping._state_path())["install"]
+
+
+def test_a_switch_off_forget_waits_while_a_repo_known_only_by_its_counts_is_air_gapped(usage, tmp_path):
+    """A, outside the daemon's registry, is known only because its counts
+    were purged when it was air-gapped (usage_airgap_roots). The app's
+    switch-off purges that record with the spool, yet A's air gap still
+    holds the forget request it sends, then and on each later day, until
+    the air gap clears; then the request goes, and the air gap kept for it
+    goes too."""
+    a = _repo(tmp_path, "a")
+    usage.app.post(ROUTE, json={"usage_stats": True})
+    usage_events.count("worker_started", a)
+    config.set_local(a, "airgap", True)
+    old = config._read_json(active_ping._state_path())["install"]
+    usage.app.post(ROUTE, json={"enabled": False})
+    state = config._read_json(active_ping._state_path())
+    assert usage_events.AIRGAP_ROOTS not in state and usage_events.spool_roots() == set()
+    assert usage.requests == [] and state["forget_pending"] == [{"install": old, "base": BASE}]
+    _next_day(usage)
+    usage.app.post(ROUTE + "/send")
+    usage.drain()
+    assert usage.requests == []
+    config.set_local(a, "airgap", False)
+    _next_day(usage)
+    usage.app.post(ROUTE + "/send")
+    usage.drain()
+    assert _forgets(usage) == [{"install": old}]
+    assert not {"forget_pending", active_ping.FORGET_VETO} & set(config._read_json(active_ping._state_path()))
 
 
 @pytest.mark.parametrize("disable", [

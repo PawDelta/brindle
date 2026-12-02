@@ -81,12 +81,24 @@ CLI_DELAY = (60.0, 10 * 60.0)
 PRE_V2_CREATED = "2026-11-28"
 # active-ping.json: the backends the current id was sent to, {"install": <id>,
 # "bases": [<base url>, ...]}, added in the locked write that claims a send
-# (the ping's claim first). A forget request goes to each (forget), and a
-# usage batch goes only for an id that a ping has claimed a send for.
+# (the ping's claim first). A forget request goes to each (forget).
 SENT_TO = "sent_to"
 # active-ping.json: the id a forget made, which never creates an install
 # record on the server: its pings leave out ``new``.
 FORGET_ROTATED = "forget_rotated"
+# active-ping.json: the id whose ping was answered with a 2xx; usage batches
+# go only for it (pinged). The day's claim (last_sent) is made before the
+# ping goes, so it can't say this.
+PING_OK = "ping_ok"
+# A funnel step's mark: the time (epoch seconds) from which it may be sent,
+# a random while (APP_DELAY) after it was recorded with the notice seen, or
+# after the notice was seen (_acknowledge); none while the notice isn't.
+FUNNEL_AFTER = "after"
+# active-ping.json: repo roots the daemon knew of only through the usage spool
+# (usage_events.spool_roots), air-gapped when a disable purged the spool, kept
+# with the forget requests waiting: while one of them is still air-gapped,
+# the daemon's forget requests stay home. Dropped once none waits.
+FORGET_VETO = "forget_airgap_roots"
 # The variables CI services set: CI itself (most of them), and the ones of
 # services that don't, or didn't always. In CI nothing is sent (in_ci).
 CI_ENV = ("CI", "CONTINUOUS_INTEGRATION", "BUILDKITE", "CIRCLECI", "GITHUB_ACTIONS", "GITLAB_CI",
@@ -117,16 +129,43 @@ def _delay(app: bool) -> float:
     return random.uniform(*(APP_DELAY if app else CLI_DELAY))
 
 
+# How many of this module's locks this thread holds (_locked).
+_held = threading.local()
+
+
+def _holding() -> bool:
+    return getattr(_held, "depth", 0) > 0
+
+
 @contextmanager
 def _locked(path: Path, *, blocking: bool = False):
+    # The daemon's read of the login shell takes the state's lock when it
+    # finds an opt-out (login_shell_env.load): it is waited for before this
+    # thread takes its first lock, and never while it holds one (the reads
+    # made under a lock don't wait: _shell_wait), so neither waits on the other.
+    from brindle import login_shell_env
+
+    if not _holding():
+        login_shell_env.wait_loaded()
     # Lock a separate inode so atomic replacement of the state preserves the lock.
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path.with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
-        yield
+        _held.depth = getattr(_held, "depth", 0) + 1
+        try:
+            yield
+        finally:
+            _held.depth -= 1
     finally:
         os.close(fd)
+
+
+def _shell_wait() -> bool:
+    """Whether a read of the login shell's opt-outs may wait for the
+    daemon's read: not while this thread holds a lock (_locked). A read
+    that doesn't wait and finds it unanswered fails closed."""
+    return not _holding()
 
 
 def _config_dirs(start: Path) -> list[Path]:
@@ -236,7 +275,7 @@ def _environment_says_off() -> bool:
     from brindle import login_shell_env
 
     for name in OPT_OUTS:
-        for value in (os.environ.get(name), login_shell_env.read_value(name)):
+        for value in (os.environ.get(name), login_shell_env.read_value(name, wait=_shell_wait())):
             if value is not None and value.strip().lower() in _YES:
                 return True
     return bool(config.user_settings().get("airgap"))
@@ -276,13 +315,25 @@ def _without_unsent_steps(state: dict) -> dict:
     return {**state, FUNNEL: kept}
 
 
-def _purge_usage() -> None:
+def _purge_usage(forget_follows: bool = False) -> None:
     """A disable: delete the whole usage spool, and the repo roots kept for
-    their air gap with it (usage_events.purge_disabled_locked). Call with
-    the state's lock held."""
+    their air gap with it (usage_events.purge_disabled_locked). Their air
+    gap still holds the daemon's forget requests (FORGET_VETO) when one
+    waits, or one follows (``forget_follows``: a switch-off). Call with the
+    state's lock held."""
     from brindle import usage_events
 
-    usage_events.purge_disabled_locked()
+    keep_veto = forget_follows or bool(config._read_json(_state_path()).get(FORGET_PENDING))
+    usage_events.purge_disabled_locked(keep_veto=keep_veto)
+
+
+def _forget_vetoed() -> bool:
+    """A repo kept in FORGET_VETO is still air-gapped (or can't be read)."""
+    from brindle import usage_events
+
+    kept = config._read_json(_state_path()).get(FORGET_VETO)
+    roots = [r for r in kept if isinstance(r, str) and r] if isinstance(kept, list) else []
+    return any(usage_events._root_airgapped(root) for root in roots)
 
 
 def _usage_off_locked() -> None:
@@ -350,7 +401,8 @@ def _may_send(app: bool) -> bool:
     the app's send home, never taken for "no opt-out"."""
     from brindle import login_shell_env
 
-    return not in_ci() and enabled(app=app) and (not app or login_shell_env.opt_outs_known())
+    return (not in_ci() and enabled(app=app)
+            and (not app or login_shell_env.opt_outs_known(wait=_shell_wait())))
 
 
 def _retire_cleared_roots_locked(app: bool) -> None:
@@ -415,8 +467,8 @@ def update(*, notice_seen: bool = False, enabled: bool | None = None,
             _usage_off_locked()
         state = config._read_json(path)
         changed = dict(state)
-        if notice_seen:
-            changed["notice_seen"] = POLICY_VERSION
+        if notice_seen and changed.get("notice_seen") != POLICY_VERSION:
+            _acknowledge(changed)
         if clear_environment_opt_out:
             changed.pop(ENV_OPT_OUT, None)
         if enabled is False:
@@ -424,7 +476,8 @@ def update(*, notice_seen: bool = False, enabled: bool | None = None,
         if changed != state:
             config._replace_json(path, changed)
         if enabled is False or usage_stats is False:
-            _purge_usage()
+            # The ping's switch-off is forget(turn_off): its forget follows.
+            _purge_usage(forget_follows=enabled is False)
 
 
 def _today() -> str:
@@ -627,7 +680,7 @@ def cli_trigger(show_notice, launch) -> None:
             with _locked(path):
                 state = config._read_json(path)
                 if state.get("notice_seen") != POLICY_VERSION and show_notice(NOTICE):
-                    state["notice_seen"] = POLICY_VERSION
+                    _acknowledge(state)
                     config._replace_json(path, state)
         send = send and (_due(state, today) or usage_events.due(state))
         if send:
@@ -660,6 +713,8 @@ def app_trigger(version: str | None = None) -> None:
     except Exception:  # noqa: BLE001 - the send checks everything again itself
         pass
     send_in_background(app=True, version=version)
+    # Steps recorded before (another launch, a daemon restart) go at their own times.
+    schedule_funnel()
 
 
 def _base() -> str:
@@ -678,20 +733,18 @@ def _sent_to(state: dict, install: object) -> list[str] | None:
     return [b for b in kept.get("bases") or [] if isinstance(b, str)]
 
 
-def _note_sent_to(state: dict, install: str, base: str, *, ping: bool = False) -> None:
+def _note_sent_to(state: dict, install: str, base: str) -> None:
     """Add ``base`` to the backends the current id was sent to, in the locked
-    write that claims a send to it (``ping``: the ping's claim)."""
+    write that claims a send to it."""
     bases = _sent_to(state, install) or []
-    was_pinged = pinged(state) and state.get("install") == install
-    state[SENT_TO] = {"install": install, "bases": bases if base in bases else [*bases, base],
-                      "pinged": ping or was_pinged}
+    state[SENT_TO] = {"install": install, "bases": bases if base in bases else [*bases, base]}
 
 
 def pinged(state: dict) -> bool:
-    """Whether a ping has claimed a send for the current id."""
-    kept = state.get(SENT_TO)
-    return (_sent_to(state, state.get("install")) is not None and isinstance(kept, dict)
-            and kept.get("pinged") is True)
+    """Whether a ping of the current id was answered with a 2xx (PING_OK):
+    a claim alone (the day's reservation) isn't, since that ping may have
+    failed or never gone, and the server may not know the id."""
+    return bool(state.get("install")) and state.get(PING_OK) == state.get("install")
 
 
 def _connect(route: str = "/active", base: str | None = None) -> tuple[http.client.HTTPConnection, str]:
@@ -834,7 +887,7 @@ def _send_claimed(path: Path, *, app: bool, version: str | None = None) -> None:
         state.pop(UNKNOWN_AT, None)
         # The backend this id goes to, kept for a forget, in the same write.
         base = _base()
-        _note_sent_to(state, install, base, ping=True)
+        _note_sent_to(state, install, base)
         config._replace_json(path, state)
     if not _may_send(app):
         return
@@ -855,9 +908,17 @@ def _send_claimed(path: Path, *, app: bool, version: str | None = None) -> None:
                 return
             body = _ping_body(state, install, surface, version, _kept_staff(state) is True, today)
             _request(client, target, body)
-        client.getresponse().close()
+        response = client.getresponse()
+        status = getattr(response, "status", None)
+        response.close()
     finally:
         client.close()
+    if isinstance(status, int) and 200 <= status < 300:
+        # The server knows this id now: its usage batches may go (pinged).
+        with _locked(path, blocking=True):
+            state = config._read_json(path)
+            if state.get("install") == install and state.get(PING_OK) != install:
+                config._replace_json(path, {**state, PING_OK: install})
 
 
 def send_later(*, app: bool = False, version: str | None = None) -> None:
@@ -887,22 +948,62 @@ def record_funnel(step: str) -> bool:
         funnel = state.get(FUNNEL) if isinstance(state.get(FUNNEL), dict) else {}
         if step in funnel:
             return False
-        state[FUNNEL] = {**funnel, step: {"day": today, "sent": False}}
+        mark = {"day": today, "sent": False}
+        if state.get("notice_seen") == POLICY_VERSION:
+            mark[FUNNEL_AFTER] = _now() + _delay(True)
+        state[FUNNEL] = {**funnel, step: mark}
         config._replace_json(path, state)
     return True
 
 
-def send_funnel() -> int:
-    """Send the recorded, unsent funnel steps, once the ping is on and the
-    current notice seen, with the staff answer kept for this sign-in. Only
-    the app's delayed send calls it (send_if_due, after APP_DELAY), never a
-    request right away: a step doesn't go beside the sign-in calls that
-    marked it. Each is marked sent in the locked write before its POST (at
-    most once, even if the response is lost), and the state's lock is held
-    through the POSTs, so a disable waits for them. The number of steps sent."""
+def _unsent_steps(state: dict) -> dict:
+    funnel = state.get(FUNNEL) if isinstance(state.get(FUNNEL), dict) else {}
+    return {s: funnel[s] for s in FUNNEL_STEPS if isinstance(funnel.get(s), dict) and funnel[s].get("sent") is False}
+
+
+def _acknowledge(state: dict) -> None:
+    """Record the current notice as seen in ``state``: each unsent funnel
+    step becomes eligible a random while (APP_DELAY) from now, its own,
+    never earlier, whenever it was recorded."""
+    state["notice_seen"] = POLICY_VERSION
+    unsent = _unsent_steps(state)
+    if unsent:
+        now = _now()
+        state[FUNNEL] = {**state[FUNNEL], **{s: {**mark, FUNNEL_AFTER: now + _delay(True)}
+                                              for s, mark in unsent.items()}}
+
+
+def _step_after(mark: dict) -> float | None:
+    after = mark.get(FUNNEL_AFTER)
+    return float(after) if isinstance(after, (int, float)) and not isinstance(after, bool) else None
+
+
+def _next_step_after(floor: float | None = None) -> float | None:
+    """When the next unsent funnel step becomes eligible (the earliest after
+    ``floor``), once the current notice is seen; None when none waits. A
+    step with no time yet (recorded by an earlier release) counts as due
+    now: send_funnel gives it one."""
+    state = config._read_json(_state_path())
+    if state.get("notice_seen") != POLICY_VERSION:
+        return None
+    times = [_step_after(mark) or 0.0 for mark in _unsent_steps(state).values()]
+    times = [t for t in times if floor is None or t > floor]
+    return min(times) if times else None
+
+
+def send_funnel(*, blocking: bool = False) -> int:
+    """Send the unsent funnel steps that are eligible now (each its own
+    random while after it was recorded and after the notice was seen:
+    record_funnel, _acknowledge), once the ping is on and the current notice
+    seen, with the staff answer kept for this sign-in. Never a request right
+    away: a step doesn't go beside the sign-in calls that marked it. Each is
+    marked sent in the locked write before its POST (at most once, even if
+    the response is lost), and the state's lock is held through the POSTs,
+    so a disable waits for them. ``blocking``: wait for the state's lock
+    (the funnel's own sender, _send_funnel_steps). The number of steps sent."""
     path = _state_path()
     try:
-        with _locked(path):
+        with _locked(path, blocking=blocking):
             if not _may_send_locked(True):
                 return 0
             state = config._read_json(path)
@@ -911,7 +1012,16 @@ def send_funnel() -> int:
             today = _today()
             _prepare(state, today)
             funnel = state.get(FUNNEL) if isinstance(state.get(FUNNEL), dict) else {}
-            steps = [s for s in FUNNEL_STEPS if isinstance(funnel.get(s), dict) and funnel[s].get("sent") is False]
+            unsent = _unsent_steps(state)
+            # One with no time yet (an earlier release's) gets its own now.
+            untimed = {s: {**mark, FUNNEL_AFTER: _now() + _delay(True)}
+                       for s, mark in unsent.items() if _step_after(mark) is None}
+            if untimed:
+                funnel = {**funnel, **untimed}
+                state[FUNNEL] = funnel
+                config._replace_json(path, state)
+            now = _now()
+            steps = [s for s, mark in unsent.items() if s not in untimed and _step_after(mark) <= now]
             if not steps:
                 return 0
             staff = _kept_staff(state) is True     # unknown: sent without it
@@ -941,11 +1051,12 @@ def _airgapped(app: bool = False) -> bool:
     try:
         if airgap.enabled() or config.user_settings().get("airgap"):
             return True
-        shell = login_shell_env.read_value(airgap.ENV)
+        shell = login_shell_env.read_value(airgap.ENV, wait=_shell_wait())
         if shell is not None and shell.strip().lower() in _YES:
             return True
         if app:
-            return not login_shell_env.opt_outs_known() or _known_repos_airgapped()
+            return (not login_shell_env.opt_outs_known(wait=_shell_wait()) or _forget_vetoed()
+                    or _known_repos_airgapped())
         return any(_folder_airgapped(folder) for folder in _config_dirs(Path.cwd()))
     except Exception:  # noqa: BLE001 - can't tell: don't send
         return True
@@ -1008,17 +1119,19 @@ def forget(*, turn_off: bool = False, app: bool = False) -> str:
     with _locked(path, blocking=True):
         state = config._read_json(path)
         old = state.get("install")
-        if not old:
-            return "nothing"
-        targets = _forget_targets(state, old)
-        _prepare(state, today)
-        state.update(install=secrets.token_hex(16), install_created=today)
-        state[FORGET_ROTATED] = state["install"]
-        state[SENT_TO] = {"install": state["install"], "bases": [], "pinged": False}
+        targets = _forget_targets(state, old) if old else []
+        if old:
+            _prepare(state, today)
+            state.update(install=secrets.token_hex(16), install_created=today)
+            state[FORGET_ROTATED] = state["install"]
+            state[SENT_TO] = {"install": state["install"], "bases": []}
         pending = _pending_forgets(state)
         if targets:
             state[FORGET_PENDING] = [*pending, *(t for t in targets if t not in pending)]
             state.pop(FORGET_TRIED, None)
+        elif not pending:
+            # No forget waits: an air gap a switch-off kept for one goes.
+            state.pop(FORGET_VETO, None)
         config._replace_json(path, state)
     if not targets and not pending:
         return "nothing"
@@ -1079,6 +1192,7 @@ def send_forgets(*, force: bool = False, app: bool = False) -> bool:
                 else:
                     state.pop(FORGET_PENDING, None)
                     state.pop(FORGET_TRIED, None)
+                    state.pop(FORGET_VETO, None)
                 config._replace_json(path, state)
             return not left
     except OSError:     # a background dispatch found another in flight
@@ -1156,6 +1270,51 @@ def send_in_background(*, app: bool = False, version: str | None = None) -> None
         except RuntimeError:
             return
         _scheduled = thread
+
+
+# The funnel's sender in this process (schedule_funnel), while it has steps to wait for.
+_funnel_scheduled: threading.Thread | None = None
+
+
+def schedule_funnel() -> None:
+    """See that this process's funnel sender is waiting for the unsent steps:
+    started if none is; one already running reads the state afresh before
+    each wait, so a step recorded meanwhile is never left behind."""
+    global _funnel_scheduled
+    with _scheduling:
+        if _funnel_scheduled is not None and _funnel_scheduled.is_alive():
+            return
+        thread = threading.Thread(target=_send_funnel_steps, daemon=True, name="brindle-active-ping-funnel")
+        try:
+            thread.start()
+        except RuntimeError:
+            return
+        _funnel_scheduled = thread
+
+
+def _send_funnel_steps() -> None:
+    """The funnel's sender: wait for the next step's own time (_next_step_after)
+    and send what is eligible then, until none waits. It decides to stop
+    under the same lock a new step's schedule_funnel takes, after that step's
+    write: such a step is either seen here or starts a new sender. Steps due
+    that couldn't go (an opt-out, an air gap) wait for the next trigger (the
+    app's launch, a step, the notice), not in a loop here."""
+    global _funnel_scheduled
+    floor = None
+    while True:
+        with _scheduling:
+            try:
+                due = _next_step_after(floor)
+            except Exception:  # noqa: BLE001 - unreadable: the next trigger reads it again
+                due = None
+            if due is None:
+                if _funnel_scheduled is threading.current_thread():
+                    _funnel_scheduled = None
+                return
+        if due > _now():
+            _wait(due - _now())
+        if not send_funnel(blocking=True):
+            floor = _now()
 
 
 if __name__ == "__main__":

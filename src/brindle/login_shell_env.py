@@ -319,24 +319,36 @@ def load_in_background() -> None:
     _loading.start()
 
 
-def read_value(name: str) -> str | None:
-    """What the daemon's reads of the login shell found for ``name`` (waiting
-    for them, at most the shells' limits): the interactive shell's, which
-    runs ~/.zshrc after the login profile, else the plain login shell's.
-    None in any other process."""
+def wait_loaded() -> None:
+    """Wait for the daemon's reads of the login shell, at most the shells'
+    limits (nothing to wait for in any other process, or in the reading
+    thread itself)."""
     if _loading is not None and _loading is not threading.current_thread():
         _loading.join()
+
+
+def read_value(name: str, *, wait: bool = True) -> str | None:
+    """What the daemon's reads of the login shell found for ``name`` (waiting
+    for them, at most the shells' limits, unless ``wait`` is False: then
+    what they found so far): the interactive shell's, which runs ~/.zshrc
+    after the login profile, else the plain login shell's. None in any
+    other process."""
+    if wait:
+        wait_loaded()
     return _opt_outs.get(name, _values.get(name))
 
 
-def opt_outs_known() -> bool:
+def opt_outs_known(*, wait: bool = True) -> bool:
     """Whether this process (the daemon) read the ping's opt-outs from the
-    interactive login shell, waiting for that read, with reading the login
-    shell turned on: False when the read failed, ran over or never ran, or
-    the person turned the reads off (then none runs), so the app's send
-    stays home."""
-    if _loading is not None and _loading is not threading.current_thread():
-        _loading.join()
+    interactive login shell, waiting for that read (unless ``wait`` is
+    False: then whether it has answered yet), with reading the login shell
+    turned on: False when the read failed, ran over, never ran or hasn't
+    answered, or the person turned the reads off (then none runs), so the
+    app's send stays home. The read takes the ping's state lock when it
+    finds an opt-out (load), so a caller holding that lock never waits for
+    it (active_ping._locked waits before taking the lock instead)."""
+    if wait:
+        wait_loaded()
     return _opt_outs_read and enabled()
 
 

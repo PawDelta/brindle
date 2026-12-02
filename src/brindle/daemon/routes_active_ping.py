@@ -37,10 +37,12 @@ def _apply(data: dict) -> None:
     # An explicit turn-on (the Settings switch) clears a kept environment
     # opt-out, as `brindle privacy on` does; a variable still set where the
     # daemon reads it is seen, and kept, again.
-    # A step that waited for the notice (the app's first open) goes with the
-    # app's send, which the app asks for once the notice is recorded.
     active_ping.update(notice_seen=data.get("notice_seen") is True, enabled=enabled,
                        clear_environment_opt_out=enabled is True, usage_stats=data.get("usage_stats"))
+    if data.get("notice_seen") is True:
+        # A step that waited for the notice (the app's first open) goes a
+        # random while from now (its own), never right beside it.
+        active_ping.schedule_funnel()
 
 
 async def update(request: Request) -> JSONResponse:
@@ -87,11 +89,11 @@ def _funnel(step: str) -> bool:
 
     recorded = active_ping.record_funnel(step)
     if recorded:
-        # Learned now, by the request; the step goes with the app's send, a
-        # random while later (APP_DELAY), never beside the sign-in calls that
-        # marked it. A send this process has waiting already takes it.
+        # Learned now, by the request; the step goes a random while later
+        # (its own, from APP_DELAY), never beside the sign-in calls that
+        # marked it. A funnel sender this process has waiting takes it.
         active_ping.learn_staff()
-        active_ping.send_in_background(app=True)
+        active_ping.schedule_funnel()
     return recorded
 
 
