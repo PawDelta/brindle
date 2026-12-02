@@ -614,6 +614,9 @@ class _Read:
     def __init__(self, root: str) -> None:
         self.root, self.started, self.done = root, time.monotonic(), threading.Event()
         self.found: dict[str, object] = {}
+        # When its caller stops waiting for it (monotonic): past that, still
+        # running, it is stuck, however short its limit was.
+        self.ends = self.started + REPO_READ_LIMIT
 
 
 # The repo reads still running: a read past its limit (a mount that doesn't
@@ -626,7 +629,8 @@ def _read_repo(read, root: str | Path):
     """``read(root)``, given REPO_READ_LIMIT seconds on a thread of its own:
     past that, Unreachable (the read is left to finish on its own). What it
     raises is raised here. No new thread starts for a root whose earlier
-    read is still stuck (running past its limit): Unreachable at once, so a
+    read is still stuck (running past the limit its own caller gave it, a
+    shortened one included): Unreachable at once, so a
     mount that doesn't answer never gathers a thread per request. Each read
     is its own (never an older one's answer, which may predate a change).
     Within a send's last check (_recheck) the read is given no more than
@@ -638,8 +642,9 @@ def _read_repo(read, root: str | Path):
         limit = min(limit, until - current.started)
         if limit <= 0:
             raise Unreachable(current.root)
+    current.ends = current.started + limit
     with _reads_guard:
-        if any(r.root == current.root and current.started - r.started >= REPO_READ_LIMIT for r in _reads):
+        if any(r.root == current.root and current.started >= r.ends for r in _reads):
             raise Unreachable(current.root)
         _reads.add(current)
 
@@ -710,11 +715,13 @@ def _kept_airgaps():
 def _airgap_ticket() -> int | None:
     """A ticket for a read about to start: each one taken is larger than
     every one taken before it, in this process or another, whatever the
-    clock does. None when none can be taken (the read's verdict is then not
-    kept)."""
+    clock does, and than every order a verdict was kept with (an earlier
+    form kept the wall clock's): a read now always outranks one kept before.
+    None when none can be taken (the read's verdict is then not kept)."""
     try:
         with _kept_airgaps() as kept:
-            last = _kept_read_at({"read_at": kept.get(KEPT_NEXT)})
+            last = max(_kept_read_at(entry if name != KEPT_NEXT else {"read_at": entry})
+                       for name, entry in kept.items()) if kept else 0
             kept[KEPT_NEXT] = ticket = max(last, 0) + 1
         return ticket
     except (OSError, ValueError):
