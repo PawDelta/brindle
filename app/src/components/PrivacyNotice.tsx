@@ -113,8 +113,6 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
       if (generation.current !== current) return;
       if (needsCountConsent(status)) {
         setError(true);
-      } else if (status.notice_seen && status.enabled) {
-        void client.activePing().send().catch(() => undefined);
       }
     } catch {
       if (generation.current === current) setError(true);

@@ -97,10 +97,18 @@ export function Privacy({ client, openUrl, policyOpenRequest }: { client: Daemon
               )}
             </div>
             {unknownCountSetting ? (
-              <button type="button" aria-describedby="active-ping-description active-ping-status active-ping-legacy"
-                disabled={saving} className={button} onClick={() => void save({ enabled: Boolean(canTurnOnLegacy) })}>
-                {canTurnOnLegacy ? "Turn on active-install count" : "Turn off active-install count"}
-              </button>
+              <div className="flex shrink-0 flex-col gap-s1">
+                {canTurnOnLegacy && (
+                  <button type="button" aria-describedby="active-ping-description active-ping-status active-ping-legacy"
+                    disabled={saving} className={button} onClick={() => void save({ enabled: true })}>
+                    Turn on active-install count
+                  </button>
+                )}
+                <button type="button" aria-describedby="active-ping-description active-ping-status active-ping-legacy"
+                  disabled={saving} className={button} onClick={() => void save({ enabled: false })}>
+                  Turn off active-install count
+                </button>
+              </div>
             ) : (
               <button type="button" role="switch" aria-label="Active-install count"
                 aria-describedby="active-ping-description active-ping-status"

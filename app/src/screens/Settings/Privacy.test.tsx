@@ -1,5 +1,6 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
+import { sendActivePingOnOpen } from "../../api/activePing";
 import { DaemonClient } from "../../api/client";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { activePingStatus } from "../../test/fixtures";
@@ -47,9 +48,53 @@ it("can change reporting when an old engine accepts only the enabled setting", a
   const enable = await screen.findByRole("button", { name: "Turn on active-install count" });
   expect(status.enabled).toBe(false);
   fireEvent.click(enable);
-  await screen.findByRole("button", { name: "Turn off active-install count" });
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Turn on active-install count" })).toBeNull());
   expect(status.enabled).toBe(true);
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("can persist an old engine opt-out when sending is paused without a reason", async () => {
+  let preference = true;
+  const client = new DaemonClient({
+    baseUrl: "http://daemon.test",
+    token: "test",
+    fetch: async (_input, init) => {
+      if (init?.method === "POST") preference = JSON.parse(String(init.body)).enabled;
+      return Response.json({
+        enabled: false, environment_opt_out: false, notice_seen: true, usage_stats: false,
+        policy_url: activePingStatus.policy_url, policy_version: activePingStatus.policy_version,
+      });
+    },
+  });
+  render(<Privacy client={client} />);
+  const disable = await screen.findByRole("button", { name: "Turn off active-install count" });
+  fireEvent.click(disable);
+  await waitFor(() => expect(preference).toBe(false));
+});
+
+it("requests a fresh send after Settings grants consent when the notice was already seen", async () => {
+  const status = {
+    ...activePingStatus, enabled: false, active_ping: false, consent_required: true, notice_seen: true,
+  };
+  const fake = new FakeDaemon({ activePing: status });
+  const allowedAtSend: boolean[] = [];
+  const client = new DaemonClient({
+    baseUrl: fake.client().baseUrl,
+    token: fake.token,
+    fetch: async (input, init) => {
+      if (new URL(String(input)).pathname === "/v1/active-ping/send") {
+        allowedAtSend.push(status.enabled && status.consent === "granted");
+        return new Response(null, { status: 204 });
+      }
+      return fake.fetch(input, init);
+    },
+  });
+  await sendActivePingOnOpen(client);
+  expect(allowedAtSend).toEqual([false]);
+  render(<Privacy client={client} />);
+  fireEvent.click(await screen.findByRole("switch", { name: "Active-install count", checked: false }));
+  await screen.findByRole("switch", { name: "Active-install count", checked: true });
+  await waitFor(() => expect(allowedAtSend).toEqual([false, true]));
 });
 
 it("explains how to finish a forget_blocked request in a terminal", async () => {

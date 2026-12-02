@@ -34,6 +34,10 @@ export function subscribeToActivePingSettings(client: DaemonClient, listener: Se
 export async function saveActivePingSettings(client: DaemonClient, update: ActivePingSettings): Promise<ActivePingStatus> {
   const status = await client.activePing().update(update);
   settingsListeners.get(client)?.forEach((listener) => listener(status));
+  if ("enabled" in update && update.enabled && status.consent_required && status.consent === "granted"
+    && status.notice_seen && status.enabled) {
+    void sendActivePingAfterConsent(client).catch(() => undefined);
+  }
   return status;
 }
 export type FunnelStep = "opened" | "sign_in_shown" | "signed_in" | "first_session";
@@ -86,6 +90,12 @@ export async function sendActivePingWhenReady(client: DaemonClient): Promise<voi
   // The account can answer while the original launch request is still in flight.
   await launches.get(client);
   await sendActivePingOnOpen(client);
+}
+
+async function sendActivePingAfterConsent(client: DaemonClient): Promise<void> {
+  // The launch's send may have been blocked before consent was granted.
+  await launches.get(client);
+  await client.activePing().send();
 }
 
 /* Record the notice for `policyVersion`, the policy it showed, then send.
