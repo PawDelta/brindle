@@ -942,7 +942,8 @@ export type ShareAccessLevel = "view" | "comment" | "edit";
 export interface ShareAccess {
   shared: boolean;
   kept_here: boolean | null;
-  scopes: { kind: string; id: string }[];
+  /* `name`: the team's or org's, when the host knows it. */
+  scopes: { kind: string; id: string; name?: string }[];
   people: ({ sub: string; name: string | null; access: ShareAccessLevel; sign_off: "required" | "optional" | null }
     & Partial<Pick<ShareQueued, "op" | "state" | "error">>)[];
 }
@@ -1018,7 +1019,7 @@ export interface AnalysisDocDetail extends AnalysisDoc {
   /* The scopes it is shared into besides its owner's. */
   shared_with: DocScope[];
   /* Optional plan record fields, using the plan engine's DTO names. */
-  revisions?: { rev: number; author: string; source: string; changed: string[]; at: number }[];
+  revisions?: { rev: number; author: string; source: string; title?: string | null; changed: string[]; at: number }[];
   threads?: { id: number; author: string; text: string; replies: { text: string }[]; status?: string }[];
   decisions?: { id: string; title: string; mine?: string | null; confirmed?: string | null; options: { id: string; label: string }[] }[];
   verdict?: { approved: boolean; picks?: Record<string, string> } | null;
@@ -2485,6 +2486,10 @@ export class DaemonClient {
     return this.post<Plan>(`/plans/${encodeURIComponent(id)}/edit`, { rev, ...change });
   }
 
+  restorePlan(id: string, rev: number, from_rev: number) {
+    return this.post<Plan>(`/plans/${encodeURIComponent(id)}/restore`, { rev, from_rev });
+  }
+
   /* The person's pick on one decision (Confirm A); the verdict starts from these. */
   confirmPlan(id: string, rev: number, decision: string, option: string) {
     return this.post<Plan>(`/plans/${encodeURIComponent(id)}/confirm`, { rev, decision, option });
@@ -2755,6 +2760,10 @@ export class DaemonClient {
 
   writeSharedDesign(doc: string, tail: string, body: Record<string, unknown>) {
     return this.post<SharedDesign>(`/shared-designs/${encodeURIComponent(doc)}/${tail}`, body);
+  }
+
+  restoreSharedDesign(doc: string, rev: number, from_rev: number, repo?: string) {
+    return this.writeSharedDesign(doc, "restore", { rev, from_rev, repo });
   }
 
   /* An org admin's review rules, with the teams and roles they can name and the designs each covers now. */

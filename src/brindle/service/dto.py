@@ -519,6 +519,9 @@ class PlanThreadDTO(_DTO):
     after: str | None = None
     attachments: list[str] = []
     status: Literal["open", "resolved", "accepted", "rejected"]
+    resolved_by: str | None = None
+    resolved_by_name: str | None = None
+    resolved_at: float | None = None
     sent: bool = False
     at: float
     replies: list[PlanReplyDTO] = []
@@ -532,7 +535,7 @@ class PlanRevisionDTO(_DTO):
 
     rev: int
     author: str
-    source: Literal["proposal", "edit", "suggestion"]
+    source: Literal["proposal", "edit", "suggestion", "restore"]
     changed: list[str] = []
     at: float
     title: str | None = None
@@ -648,7 +651,9 @@ class PlanGateDTO(_DTO):
     every org review rule covering it, including those a listed reviewer meets.
     ``approval_refused``: why an Approve held for the Library wasn't applied.
     ``live``: the Library holds a live draft of it, so approvals go to its
-    frozen versions; otherwise sign-offs on the head revision count."""
+    frozen versions; otherwise sign-offs on the head revision count.
+    ``live_restore``: with a live draft, the Library also takes a restore of
+    an earlier revision into it."""
 
     state: Literal["waiting", "changes_requested", "conflict", "ready", "closed"]
     reason: str | None = None
@@ -662,6 +667,7 @@ class PlanGateDTO(_DTO):
     can_hold_approval: bool = False
     approval_held: HeldApprovalDTO | None = None
     live: bool = False
+    live_restore: bool = False
 
 
 class LibraryFolderDTO(_DTO):

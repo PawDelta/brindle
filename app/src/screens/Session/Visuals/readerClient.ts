@@ -12,7 +12,7 @@
    with `liveReview`, without co-editing; the app's live channel carries them with the text. */
 
 import { createContext, useContext } from "react";
-import type { DaemonClient, LiveDocState, LiveRefusal } from "../../../api/client";
+import type { DaemonClient, LiveDocState, LiveRefusal, SharedDesign } from "../../../api/client";
 
 type Call<K extends keyof DaemonClient> = DaemonClient[K];
 
@@ -42,8 +42,10 @@ export interface ReaderClient extends Partial<PlanCalls>, Partial<SharedDesignCa
   /* Revisions: the History menu and what changed between two. */
   planHistory?: Call<"planHistory">;
   planRevisionChanges?: Call<"planRevisionChanges">;
+  restorePlan?: Call<"restorePlan">;
   sharedDesignHistory?: Call<"sharedDesignHistory">;
   sharedDesignRevisionChanges?: Call<"sharedDesignRevisionChanges">;
+  restoreSharedDesign?: Call<"restoreSharedDesign">;
   /* Own answers on a decision. */
   addPlanAnswer?: Call<"addPlanAnswer">;
   changePlanAnswer?: Call<"changePlanAnswer">;
@@ -77,6 +79,8 @@ export interface ReaderClient extends Partial<PlanCalls>, Partial<SharedDesignCa
   /* The same, for an editor of someone else's design. */
   designPeople?: Call<"designPeople">;
   designAccess?: Call<"designAccess">;
+  /* Stop sharing a design with everyone (the owner's): a host that can take every person and scope off it. */
+  unshareDesign?(id: string, repo?: string): Promise<SharedDesign>;
   inviteDesignPerson?: Call<"inviteDesignPerson">;
   setDesignPersonAccess?: Call<"setDesignPersonAccess">;
   setDesignPersonSignOff?: Call<"setDesignPersonSignOff">;
