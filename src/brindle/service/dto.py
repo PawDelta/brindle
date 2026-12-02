@@ -1432,3 +1432,23 @@ class AllowAllPlanDTO(_DTO):
     excepted: int | None = None
     added: int | None = None
     locked: list[AskResultDTO] = []
+
+
+class ActivePingStatusDTO(_DTO):
+    """GET and POST /v1/active-ping: the privacy notice and the activity
+    ping's and usage counts' state (brindle.active_ping.status).
+    ``enabled`` and ``usage_stats`` are what is in effect; ``active_ping``
+    and ``usage_stats_setting`` the person's own switches, and
+    ``off_reason`` why the sends are off while their switch is on (one of
+    brindle.active_ping.OFF_REASONS). ``forget_pending``: a request to
+    forget an old id is still waiting to be sent."""
+    notice_seen: bool
+    enabled: bool
+    active_ping: bool
+    off_reason: str | None = None
+    environment_opt_out: bool
+    usage_stats: bool
+    usage_stats_setting: bool
+    forget_pending: bool
+    policy_url: str
+    policy_version: str

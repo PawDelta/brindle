@@ -506,9 +506,13 @@ def status(*, app: bool = False) -> dict:
 
     note_environment_opt_out()
     try:
-        seen = config._read_json(_state_path()).get("notice_seen") == POLICY_VERSION
+        state = config._read_json(_state_path())
+        seen = state.get("notice_seen") == POLICY_VERSION
+        # A request to forget an old id still waiting to go (failed, held by
+        # an air gap, or queued by a yearly rotation): Settings says so.
+        forgetting = bool(_pending_forgets(state))
     except (OSError, ValueError):
-        seen = False
+        seen = forgetting = False
     on = enabled(app=app)
     try:
         setting = bool(config.active_ping_setting())
@@ -524,6 +528,7 @@ def status(*, app: bool = False) -> dict:
             # The opt-in as set, and off whenever the ping is.
             "usage_stats": on and usage_events.opted_in(),
             "usage_stats_setting": usage_events.opted_in(),
+            "forget_pending": forgetting,
             "policy_url": POLICY_URL, "policy_version": POLICY_VERSION}
 
 

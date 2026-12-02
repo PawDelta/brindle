@@ -1188,7 +1188,8 @@ def test_the_install_id_is_replaced_once_a_year_whatever_its_use(ping, age):
 def test_the_id_a_yearly_rotation_replaced_is_still_forgotten(ping):
     """The id replaced at 365 days waits in forget_pending with the backend
     it was sent to, so the server is asked to forget it, and `brindle
-    privacy forget` reaches it however soon it comes."""
+    privacy forget` reaches it however soon it comes. The daemon's status
+    says a forget is waiting meanwhile."""
     day = ping.clock.day
     old = "a" * 32
     _set_state(notice_seen=active_ping.POLICY_VERSION, install=old,
@@ -1199,9 +1200,12 @@ def test_the_id_a_yearly_rotation_replaced_is_still_forgotten(ping):
     [body] = _bodies(ping)
     assert body["install"] != old
     assert _state()["forget_pending"] == [{"install": old, "base": BASE}]
+    # Settings shows the request waiting, until it has gone.
+    assert ping.app.get("/v1/active-ping").json()["forget_pending"] is True
     ping.command("privacy", "forget")
     assert {"install": old} in _bodies(ping, "/forget")
     assert "forget_pending" not in _state()
+    assert ping.app.get("/v1/active-ping").json()["forget_pending"] is False
 
 
 def test_a_waiting_forget_and_the_new_ids_ping_never_go_one_right_after_the_other(ping):

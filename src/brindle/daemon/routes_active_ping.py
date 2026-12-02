@@ -19,10 +19,15 @@ async def _body(request: Request) -> object:
 
 
 async def get_status(request: Request) -> JSONResponse:
-    from brindle import active_ping
-
     # Off the event loop: it reads every known repo's config and can wait for the login shell.
-    return JSONResponse(await run_in_threadpool(active_ping.status, app=True))
+    return JSONResponse(await _status())
+
+
+async def _status() -> dict:
+    from brindle import active_ping
+    from brindle.service.dto import ActivePingStatusDTO
+
+    return ActivePingStatusDTO.model_validate(await run_in_threadpool(active_ping.status, app=True)).to_json()
 
 
 def _apply(data: dict) -> None:
@@ -108,12 +113,11 @@ async def update(request: Request) -> JSONResponse:
     # recorded. (A switch change without the notice needs no version: an
     # opt-out always goes through.)
     if "notice_seen" in data and data.get("policy_version") != active_ping.POLICY_VERSION:
-        status = await run_in_threadpool(active_ping.status, app=True)
-        return JSONResponse({**status, "error": "The privacy policy changed: show the current notice"},
+        return JSONResponse({**await _status(), "error": "The privacy policy changed: show the current notice"},
                             status_code=409)
     await run_in_threadpool(_apply, data)
     # status() can wait for the daemon's login-shell read (its opt-outs): off the event loop.
-    return JSONResponse(await run_in_threadpool(active_ping.status, app=True))
+    return JSONResponse(await _status())
 
 
 async def send(request: Request) -> JSONResponse:

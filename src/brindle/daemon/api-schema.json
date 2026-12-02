@@ -180,6 +180,72 @@
       "title": "ActionTerminalDTO",
       "type": "object"
     },
+    "ActivePingStatusDTO": {
+      "description": "GET and POST /v1/active-ping: the privacy notice and the activity\nping's and usage counts' state (brindle.active_ping.status).\n``enabled`` and ``usage_stats`` are what is in effect; ``active_ping``\nand ``usage_stats_setting`` the person's own switches, and\n``off_reason`` why the sends are off while their switch is on (one of\nbrindle.active_ping.OFF_REASONS). ``forget_pending``: a request to\nforget an old id is still waiting to be sent.",
+      "properties": {
+        "active_ping": {
+          "title": "Active Ping",
+          "type": "boolean"
+        },
+        "enabled": {
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "environment_opt_out": {
+          "title": "Environment Opt Out",
+          "type": "boolean"
+        },
+        "forget_pending": {
+          "title": "Forget Pending",
+          "type": "boolean"
+        },
+        "notice_seen": {
+          "title": "Notice Seen",
+          "type": "boolean"
+        },
+        "off_reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Off Reason"
+        },
+        "policy_url": {
+          "title": "Policy Url",
+          "type": "string"
+        },
+        "policy_version": {
+          "title": "Policy Version",
+          "type": "string"
+        },
+        "usage_stats": {
+          "title": "Usage Stats",
+          "type": "boolean"
+        },
+        "usage_stats_setting": {
+          "title": "Usage Stats Setting",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "notice_seen",
+        "enabled",
+        "active_ping",
+        "environment_opt_out",
+        "usage_stats",
+        "usage_stats_setting",
+        "forget_pending",
+        "policy_url",
+        "policy_version"
+      ],
+      "title": "ActivePingStatusDTO",
+      "type": "object"
+    },
     "AgentDTO": {
       "$defs": {
         "NativeSubagentDTO": {
