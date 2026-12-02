@@ -4,7 +4,7 @@ from contextlib import closing
 import pytest
 from starlette.testclient import TestClient
 
-from brindle import plan_docs, plans, visual_offers
+from brindle import agents, plan_docs, plans, procs, visual_offers
 from brindle.daemon.app import build_app
 from brindle.db import DB
 from brindle.pro import shared_docs, shared_reader
@@ -150,12 +150,18 @@ def test_only_a_library_editor_can_restore_someone_elses_plan(db, parts, backend
     assert library.content == first
 
 
-def test_restore_serializes_a_concurrent_local_edit_and_sync(db, parts, backend):
+@pytest.mark.parametrize("dismiss", [
+    False,
+    pytest.param(True, marks=pytest.mark.variant("dismissal after Library acceptance must keep the session closed")),
+])
+def test_restore_serializes_local_writes_and_records_an_accepted_revision_after_dismissal(
+        db, parts, backend, monkeypatch, dismiss):
     pid, library, net = parts
     shared_docs.share(db, pid, TEAM, **net)
     plan_docs.edit(db, pid, 1, "summary", 0, "Workers", "Hosts")
     shared_docs.sync(db, pid, **net)
     previous = [plan_docs.revision(db, pid, rev) for rev in (1, 2)]
+    root_id = plans.get(db, pid)["root_id"]
     blocked = []
     path = f"POST {DESIGN}/revisions"
 
@@ -172,6 +178,10 @@ def test_restore_serializes_a_concurrent_local_edit_and_sync(db, parts, backend)
                     operation()
                 except ServiceError as e:
                     blocked.append((e.http_status, e.code))
+            if dismiss:
+                monkeypatch.setattr(agents, "is_alive", lambda *args: False)
+                monkeypatch.setattr(procs, "stop", lambda *args: None)
+                agents.close(other, root_id, panes={})
         return result
 
     backend.routes[path] = revise_and_try_local_write
@@ -180,6 +190,22 @@ def test_restore_serializes_a_concurrent_local_edit_and_sync(db, parts, backend)
     assert blocked == [(409, "restore_in_progress")] * 3
 
     backend.routes[path] = library.revise
+    if dismiss:
+        plan = plans.get(db, pid)
+        share = shared_docs.link(db, pid)
+        assert db.get_agent(root_id).dismissed_at is not None
+        assert (plan["state"], plan["decision"], plan["rev"]) == (plans.CLOSED, None, 3)
+        assert (share["local_rev"], share["remote_rev"]) == (3, 3)
+        assert not plans.to_dto(db, plan)["can_edit"]
+        assert [plan_docs.revision(db, pid, rev) for rev in (1, 2, 3)] == [*previous, restored]
+        assert plan["sections"] == restored["sections"]
+        assert library.content["sections"] == restored["sections"]
+        with pytest.raises(ServiceError) as refused:
+            plan_docs.restore(db, pid, 3, 2, **net)
+        assert refused.value.http_status == 409
+        assert library.rev == 3
+        return
+
     edited = plan_docs.edit(db, pid, 3, "summary", 0, "Workers", "Services")
     assert shared_docs.sync(db, pid, **net)["pushed"]
     assert (edited["rev"], library.rev) == (4, 4)

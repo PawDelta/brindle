@@ -822,7 +822,10 @@ def _restore(db: DB, plan_id: str, rev: Any, from_rev: Any, *, client, store) ->
     published = shared_docs.restore_revision(db, p, share, old, client=client, store=store) if share else None
     with db.tx() as c:
         p = _plan(db, plan_id)
-        _editable(p)
+        # Dismissing a session leaves its Library copy in place. Record a revision
+        # the Library already accepted while preserving the plan's closed state.
+        if published is None or p["state"] != plans.CLOSED:
+            _editable(p)
         _on_screen(p, rev)
         if share is None and shared_docs.restore_link(db, p) is not None:
             raise ServiceError("stale", "The plan was shared. Read it again before restoring.", 409)
