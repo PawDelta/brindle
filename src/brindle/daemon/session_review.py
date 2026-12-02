@@ -1524,6 +1524,34 @@ class ReadinessWatch:
         self.sync_seen = session_sync.Seen()   # idle sync and drift: sessions whose refs haven't moved
         self._tracked: dict[str, tuple[tuple[str, int], list[str] | None]] = {}
         self.announce: set[str] = set()    # became ready while GitHub's first look at its PR was pending
+        self._swept_roots: tuple[tuple, ...] | None = None
+
+    def _pr_work_pending(self, db: DB) -> bool:
+        if self.ready is None or self.announce or self.fingerprints or any(self.ready.values()):
+            return True
+        with _pr_lock:
+            if _head_changed or _pr_changed:
+                return True
+        if any(key[0] == str(db.path) for key in tuple(_merge_checks)):
+            return True
+        # Open and landing PRs depend on the forge; a ready goal depends on
+        # checkout edits and PR preparation's independent in-flight state.
+        # Keep inspecting these even when the database hasn't changed.
+        return bool(db.conn.execute("""
+            SELECT EXISTS (SELECT 1 FROM session_prs WHERE url IS NOT NULL AND merged_at IS NULL)
+                OR EXISTS (SELECT 1 FROM session_pr_landings)
+                OR EXISTS (SELECT 1 FROM phase_prs WHERE state = 'pending')
+                OR EXISTS (SELECT 1 FROM session_pr_prep p JOIN autopilot ap ON ap.root_id = p.root_id)
+                OR EXISTS (
+                    SELECT 1 FROM autopilot ap JOIN agents a ON a.id = ap.root_id
+                    JOIN workspaces w ON w.id = a.workspace_id
+                    WHERE w.base_branch IS NOT NULL AND w.base_branch != '' AND w.branch NOT IN ('', 'HEAD')
+                    AND (ap.state = 'done'
+                        OR (EXISTS (SELECT 1 FROM milestones m WHERE m.root_id = ap.root_id)
+                            AND NOT EXISTS (SELECT 1 FROM milestones m WHERE m.root_id = ap.root_id
+                                            AND m.status IS NOT 'passed')))
+                )
+        """).fetchone()[0])
 
     def _working_tree(self, ws: Workspace, fp: _Fingerprint) -> tuple | None:
         """Stat only tracked paths, including files below nested directories.
@@ -1668,8 +1696,16 @@ class ReadinessWatch:
     def sweep_safely(self) -> None:
         db = DB()
         try:
+            roots = tuple(tuple(row) for row in db.conn.execute(
+                "SELECT id, workspace_id, status FROM agents"
+                " WHERE parent_id IS NULL AND status != 'done' AND dismissed_at IS NULL ORDER BY id"))
+            if (roots == self._swept_roots and not self._pr_work_pending(db)
+                    and not session_sync.sweep_pending(db, self.idle_fetched_at, self.sync_seen)):
+                return
             self.sweep(db)
+            self._swept_roots = roots
         except Exception:  # noqa: BLE001 - a missed notice never stops the daemon
+            self._swept_roots = None
             log.exception("brindle: the PR readiness sweep failed")
         finally:
             db.conn.close()
