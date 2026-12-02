@@ -5,6 +5,7 @@
 
 export const NO_BROWSER_MESSAGE = "browsers are disabled for this worker; use vitest (jsdom) instead of Playwright";
 
+/** @param {Record<string, string | undefined>} env */
 export function browsersBlocked(env) {
   return Boolean(env.BRINDLE_NO_BROWSER);
 }

@@ -16,7 +16,7 @@ describe("browser block for sandboxed workers", () => {
   it("exits before any launch when BRINDLE_NO_BROWSER is set, and only then", async () => {
     expect(browsersBlocked({})).toBe(false);
     vi.stubEnv("BRINDLE_NO_BROWSER", "1");
-    const exit = vi.spyOn(process, "exit").mockImplementation(() => undefined);
+    const exit = vi.spyOn(process, "exit").mockImplementation(() => /** @type {never} */ (undefined));
     vi.spyOn(console, "error").mockImplementation(() => {});
     await import("./noBrowser.mjs");
     expect(exit).toHaveBeenCalledWith(1);
