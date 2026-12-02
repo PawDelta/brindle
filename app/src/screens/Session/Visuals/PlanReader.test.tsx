@@ -161,7 +161,7 @@ it.each(["author", "shared"])("opens %s history through the reader and shows the
   const verdictButton = () => screen.getByTestId(reader === "author" ? "plan-build" : "plan-sign-off") as HTMLButtonElement;
   expect(verdictButton().disabled).toBe(false);
   expect(screen.getAllByRole("button")).toContain(verdictButton());
-  fireEvent.click(screen.getByRole("tab", { name: "History" }));
+  fireEvent.click(screen.getByTestId("plan-rev").closest("button")!);
   await act(async () => {});
   const timeline = screen.getByTestId("doc-history");
   expect(timeline.dataset.state).toBe("ready");
@@ -176,6 +176,14 @@ it.each(["author", "shared"])("opens %s history through the reader and shows the
   expect(shown.querySelector("ins")?.textContent).toBe("Revised");
   expect(within(pane).queryByText("Latest passage.")).toBeNull();
   expect(within(pane).queryByRole("button", { name: "Edit Summary" })).toBeNull();
+  // Zoom scales the comparison too, not just the live text.
+  fireEvent.keyDown(pane, { key: "=", metaKey: true });
+  const body = within(shown).getByTestId("revision-body");
+  expect(body.dataset.zoom).toBe("1.25");
+  expect(body.contains(within(shown).getByRole("button", { name: "Back to the latest" }))).toBe(false);
+  expect(body.contains(shown.querySelector("[data-section]"))).toBe(true);
+  fireEvent.keyDown(pane, { key: "0", metaKey: true });
+  expect(body.dataset.zoom).toBe("1");
   await act(async () => fireEvent.click(verdictButton()));
   expect(verdicts).toEqual([]);
   expect(verdictButton().disabled).toBe(true);
@@ -510,6 +518,37 @@ it("design doc reader", async () => {
 
 const doc = (rev: number, text: string, more: Partial<Plan> = {}): Plan => ({ id: visual.id, session: "boss", title: "Cloud workers", rev, state: "open", markdown: "…", lede: "", queued: 0, created_at: 1, split: [],
   sections: [{ id: "summary", title: "Summary", markdown: text }], decisions: [], threads: [], ...more });
+
+it("shows resolved comments from an ordinary heading in its margin or in the Markdown review rail", async () => {
+  let plan = doc(1, "Workers run on your machine.", { threads: [
+    { id: 1, kind: "comment", rev: 1, author: "person", text: "Check retention.", at: 1, status: "resolved",
+      anchor: { kind: "text", section: "summary", quote: "your machine", state: "current" } },
+  ] });
+  const client = {
+    ...visuals, ...docWrites(() => plan), plan: async () => plan, decidePlan: async () => plan,
+    resolvePlanThread: async (_id: string, thread: number, resolved: boolean) => {
+      plan = { ...plan, threads: plan.threads!.map((t) => t.id === thread ? { ...t, status: resolved ? "resolved" : "open" } : t) };
+      return plan;
+    },
+  };
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  const margin = await screen.findByTestId("plan-margin");
+  const group = within(margin).getByRole("button", { expanded: false });
+  expect(group.closest("aside")?.dataset.anchor).toBe('[id="plan-title-summary"]');
+  expect(screen.queryByTestId("thread-1")).toBeNull();
+  fireEvent.click(group);
+  expect(within(margin).getByRole("note").dataset.status).toBe("resolved");
+  expect(screen.queryByTestId("plan-resolved")).toBeNull();
+
+  fireEvent.click(screen.getByTestId("doc-markdown-switch"));
+  expect(screen.queryByTestId("plan-margin")).toBeNull();
+  const review = within(screen.getByTestId("plan-review"));
+  const thread = within(review.getByTestId("plan-resolved")).getByTestId("thread-1");
+  expect(thread.dataset.status).toBe("resolved");
+  fireEvent.click(within(thread).getByRole("button", { name: "Reopen" }));
+  await waitFor(() => expect(review.getByTestId("thread-1").dataset.status).toBe("open"));
+  expect(review.queryByTestId("plan-resolved")).toBeNull();
+});
 
 const unsharedClient = (plan: Plan) => ({
   ...visuals, ...docWrites(() => plan), plan: async () => plan, decidePlan: async () => plan,
@@ -1245,4 +1284,29 @@ it("types a suggestion on the page as a tracked change, formats it there, and se
   fireEvent.change(within(card).getByRole("textbox", { name: "Why (optional)" }), { target: { value: "They are agents now." } });
   await act(async () => fireEvent.click(within(screen.getByTestId("plan-verdict")).getByRole("button", { name: "Send 1 suggestion" })));
   expect(sent).toEqual([[1, { section: "summary", start: 0, before: "Workers", after: "**Agents**" }, "They are agents now."]]);
+});
+
+it("zooms the plan's body with the keys and the control, and remembers the level for the next plan", async () => {
+  const plan = doc(1, "Read this");
+  const client = { ...visuals, ...docWrites(() => plan), plan: async () => plan, decidePlan: async () => plan };
+  const open = () => render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  const zoom = async () => Number((await screen.findByTestId("plan-doc")).querySelector("article")!.dataset.zoom);
+  const view = open();
+  expect(await zoom()).toBe(1);
+  fireEvent.keyDown(await screen.findByTestId("plan-doc"), { key: "=", metaKey: true });
+  expect(await zoom()).toBe(1.25);
+  // A shortcut from outside the reader is the page's own, not the reader's.
+  const outside = new KeyboardEvent("keydown", { key: "=", metaKey: true, bubbles: true, cancelable: true });
+  document.body.dispatchEvent(outside);
+  expect(outside.defaultPrevented).toBe(false);
+  expect(await zoom()).toBe(1.25);
+  expect(screen.getByTestId("visual-zoom-reset").textContent).toContain("125");
+  fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+  expect(await zoom()).toBe(1.56);
+  // The next plan opens as this one was left; ⌘0 puts it back.
+  view.unmount();
+  open();
+  expect(await zoom()).toBe(1.56);
+  fireEvent.keyDown(await screen.findByTestId("plan-doc"), { key: "0", ctrlKey: true });
+  expect(await zoom()).toBe(1);
 });

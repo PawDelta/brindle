@@ -486,6 +486,64 @@ it("marks the latest open plan-level note from a reviewer requesting changes", a
   expect(comments.dataset.request).toBe("true");
 });
 
+it("groups resolved threads at each section heading and returns a reopened thread to the margin", async () => {
+  const [first, second] = spine().threads!;
+  let plan = spine({ threads: [
+    { ...first, status: "resolved", resolved_by: "person", resolved_at: 2, author: "teammate:maya" },
+    { ...first, id: 5, status: "resolved" },
+    { ...second, status: "resolved" },
+  ] });
+  const client = {
+    ...visuals, ...writes(plan), plan: async () => plan, decidePlan: async () => plan,
+    resolvePlanThread: async (_id: string, thread: number, resolved: boolean) => {
+      plan = { ...plan, threads: plan.threads!.map((t) => t.id === thread ? { ...t, status: resolved ? "resolved" : "open" } : t) };
+      return plan;
+    },
+  };
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  const margin = await screen.findByTestId("plan-margin");
+  const groups = within(margin).getAllByRole("button", { expanded: false });
+  expect(groups.map((group) => group.closest("aside")?.dataset.anchor)).toEqual([
+    '[id="plan-title-proposed-design"]', '[id="plan-title-alternatives"]',
+  ]);
+  expect(within(margin).queryAllByRole("note")).toHaveLength(0);
+  fireEvent.click(groups[0]);
+  expect(groups[0].getAttribute("aria-expanded")).toBe("true");
+  expect(within(margin).getAllByRole("note").map((note) => note.dataset.status)).toEqual(["resolved", "resolved"]);
+  const thread = within(margin).getByTestId("thread-1");
+  fireEvent.click(within(thread).getByRole("button", { expanded: false }));
+  expect(thread.querySelector("blockquote")).toBeTruthy();
+  fireEvent.click(within(thread).getByRole("button", { name: "Reopen" }));
+  await waitFor(() => expect(within(margin).getByTestId("thread-1").dataset.status).toBe("open"));
+  expect(within(margin).queryByTestId("thread-2")).toBeNull();
+});
+
+it.each([
+  { role: "viewer", comment: false },
+  { role: "commenter", comment: true },
+])("a shared $role can read resolved threads with Reopen governed by access and authorship", async ({ comment }) => {
+  const { client, design } = teammateDoc(async () => {});
+  const [thread] = spine().threads!;
+  design.can_comment = comment;
+  design.can_suggest = comment;
+  design.threads = [
+    { ...thread, status: "resolved" },
+    { ...thread, id: 5, author: "u_author", status: "resolved", resolved_by: "u_resolver", resolved_by_name: "Maya Okafor" },
+  ];
+  render(<SharedDesignReader client={client} docId={design.id} onBack={() => {}} />);
+  const margin = await screen.findByTestId("plan-margin");
+  fireEvent.click(within(margin).getByRole("button", { expanded: false }));
+  const own = within(within(margin).getByTestId("thread-1"));
+  const other = within(within(margin).getByTestId("thread-5"));
+  fireEvent.click(own.getByRole("button", { expanded: false }));
+  fireEvent.click(other.getByRole("button", { expanded: false }));
+  expect(own.getByRole("button", { expanded: true })).toBeTruthy();
+  expect(other.getByRole("button", { expanded: true })).toBeTruthy();
+  expect(other.getByText("Maya Okafor")).toBeTruthy();
+  expect(!!own.queryByRole("button", { name: "Reopen" })).toBe(comment);
+  expect(other.queryByRole("button", { name: "Reopen" })).toBeNull();
+});
+
 it("the comments button hides the margin and widens the text, remembered across reopening, until underlined words bring it back", async () => {
   localStorage.removeItem(COMMENTS_HIDDEN_KEY);
   try {
@@ -643,6 +701,60 @@ it("keeps a past revision on the page once the history menu closes, with Approve
   fireEvent.click(within(shown).getByRole("button", { name: "Back to the latest" }));
   expect(within(pane).queryByRole("region", { name: "Revision comparison" })).toBeNull();
   expect((screen.getByTestId("plan-build") as HTMLButtonElement).disabled).toBe(false);
+});
+
+it("keeps the older revision viewable and explains why an open Library draft blocks restore", async () => {
+  const plan = spine({
+    decisions: [], threads: [], rev: 2,
+    gate: { state: "waiting", reason: null, live: true, required: 0, signed: 0, waiting_on: [] },
+  });
+  const client = {
+    ...visuals, ...writes(plan), plan: async () => plan, decidePlan: async () => plan,
+    planHistory: async () => ({ events: [{ id: "r1", kind: "revision" as const, actor: "supervisor", at: 1, rev: 1, version: null }] }),
+    planRevisionChanges: async () => ({ revision: { ...plan, rev: 1 }, previous: null, changes: [] }),
+    restorePlan: async () => plan,
+  };
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  await screen.findByTestId("plan-design-doc");
+  fireEvent.click(screen.getByTestId("plan-rev").closest("button")!);
+  await act(async () => {});
+
+  const history = screen.getByTestId("plan-history-menu");
+  const [view, restore] = within(history).getAllByRole<HTMLButtonElement>("button");
+  expect(view.disabled).toBe(false);
+  expect(restore.disabled).toBe(true);
+  const reason = document.getElementById(restore.getAttribute("aria-describedby")!);
+  expect(history.contains(reason)).toBe(true);
+  expect(reason?.textContent?.trim()).toBeTruthy();
+  fireEvent.click(restore);
+  expect(within(history).queryByRole("dialog")).toBeNull();
+});
+
+it("enables restore on a live draft when the Library offers live_restore", async () => {
+  const plan = spine({
+    decisions: [], threads: [], rev: 2,
+    gate: { state: "waiting", reason: null, live: true, live_restore: true, required: 0, signed: 0, waiting_on: [] },
+  });
+  const restored: unknown[] = [];
+  const client = {
+    ...visuals, ...writes(plan), plan: async () => plan, decidePlan: async () => plan,
+    planHistory: async () => ({ events: [{ id: "r1", kind: "revision" as const, actor: "supervisor", at: 1, rev: 1, version: null }] }),
+    planRevisionChanges: async () => ({ revision: { ...plan, rev: 1 }, previous: null, changes: [] }),
+    restorePlan: async (_id: string, rev: number, from: number) => { restored.push([rev, from]); return plan; },
+  };
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  await screen.findByTestId("plan-design-doc");
+  fireEvent.click(screen.getByTestId("plan-rev").closest("button")!);
+  await act(async () => {});
+
+  const history = screen.getByTestId("plan-history-menu");
+  const [, restore] = within(history).getAllByRole<HTMLButtonElement>("button");
+  expect(restore.disabled).toBe(false);
+  expect(restore.getAttribute("aria-describedby")).toBeNull();
+  fireEvent.click(restore);
+  const dialog = within(history).getByRole("dialog");
+  await act(async () => fireEvent.click(within(dialog).getAllByRole("button").at(-1)!));
+  expect(restored).toEqual([[2, 1]]);
 });
 
 it("a suggestion typed before opening a past revision isn't sent from that revision's view", async () => {

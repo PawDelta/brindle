@@ -1,6 +1,5 @@
 import { useContext, useId, useLayoutEffect, useState, type ReactNode } from "react";
 import type { Plan, TrackerLink } from "../../../api/client";
-import { ago } from "../../../components/ProviderConnect";
 import { signOffText, type SignOffRow } from "./DocReview";
 import { Avatar } from "./PlanCards";
 import { PendingNote, PlanDelivery } from "./PlanDelivery";
@@ -41,30 +40,6 @@ export function useRailWidth(fold = 900) {
   return { setHost, folded };
 }
 
-export function ReviewRevisions({ plan, compact = false }: { plan: Plan; compact?: boolean }) {
-  const revisions = (plan.revisions ?? []).map(({ rev, title, at, source }) => ({
-    rev, at, title: title?.trim() || (source === "suggestion" ? "Accepted suggestion" : source === "edit" ? "Edit" : rev === 1 ? "The first proposal" : "Revised proposal"),
-  }));
-  const recorded = revisions.find(r => r.rev === plan.rev);
-  const latest = recorded ?? {
-    rev: plan.rev, at: plan.rev === 1 ? plan.created_at : undefined, title: plan.rev === 1 ? "The first proposal" : plan.title,
-  };
-  if (compact) {
-    return <span>Revisions · rev {latest.rev} · {latest.title}{latest.at !== undefined && ` · ${ago(latest.at)}`}</span>;
-  }
-  const rows = recorded ? revisions : [...revisions, latest];
-  return <section className="grid gap-1">
-    <h3 className={heading}>Revisions</h3>
-    {rows.sort((a, b) => b.rev - a.rev).map(({ rev, title, at }) => <div className="flex items-baseline gap-3" key={rev}>
-      <span className="shrink-0 font-mono">rev {rev}</span>
-      <div className="min-w-0 [overflow-wrap:anywhere]">
-        <div>{title}</div>
-        {at !== undefined && <div className="text-xs text-ink-3">{ago(at)}</div>}
-      </div>
-    </div>)}
-  </section>;
-}
-
 export function ReviewRail({ children, sheet, plan, settled, chosen, jump, alongside, workItem, folded }: {
   children: ReactNode; sheet: ReactNode; plan: Plan; settled(d: Plan["decisions"][number]): boolean;
   jump(id: string): void; alongside?: ReactNode; folded: boolean;
@@ -81,7 +56,6 @@ export function ReviewRail({ children, sheet, plan, settled, chosen, jump, along
           {settled(d) && <small className="col-start-2 text-ink-3">{d.options.find(o => o.id === chosen(d))?.label}</small>}</button>)}</section>
       {sheet}
       {alongside}
-      <ReviewRevisions plan={plan} />
       {workItem && <section className="grid gap-1">
         <h3 className={heading}>Work item</h3>
         <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
@@ -96,7 +70,7 @@ export function ReviewRail({ children, sheet, plan, settled, chosen, jump, along
   </aside>;
 }
 
-/* The planning doc's left column (the owner's layout, plan-owner-polish): decisions, revisions and
+/* The planning doc's left column (the owner's layout, plan-owner-polish): decisions and
    the work item at its top, the approvals at its foot, ending in who the build waits on, level with
    the bar. It and the bar are one tone, an L around the page. Two sizes: 12.5px for what a row is,
    11px for headings and the lines under them. */
@@ -120,11 +94,6 @@ export function PlanLeft({ plan, settled, chosen, jump, rows, version, summary, 
   workItem?: Pick<TrackerLink, "display" | "title" | "state" | "done" | "stale"> | null;
 }) {
   const picks = plan.decisions.map(settled);
-  const recorded = (plan.revisions ?? []).map(({ rev, title, at, source }) => ({
-    rev, at, title: title?.trim() || (source === "suggestion" ? "Accepted suggestion" : source === "edit" ? "Edit" : rev === 1 ? "The first proposal" : "Revised proposal"),
-  }));
-  const revisions = recorded.some(r => r.rev === plan.rev) ? recorded
-    : [...recorded, { rev: plan.rev, at: plan.rev === 1 ? plan.created_at : undefined, title: plan.rev === 1 ? "The first proposal" : plan.title }];
   const workTitle = workItem?.title?.trim();
   return (
     <PlanLeftFrame>
@@ -137,16 +106,6 @@ export function PlanLeft({ plan, settled, chosen, jump, rows, version, summary, 
               <span>{d.title}</span>
               {settled(d) && <span className={`col-start-2 ${under}`}>{d.options.find(o => o.id === chosen(d))?.label}{d.votes?.[chosen(d) ?? ""]?.includes("person") && <> <span className="whitespace-nowrap">· My pick</span></>}</span>}
             </button>
-          ))}
-        </section>
-        <section className="grid gap-1.5" data-testid="plan-left-revisions">
-          <h3 className={heading}>Revisions</h3>
-          {revisions.sort((a, b) => b.rev - a.rev).map(({ rev, title, at }) => (
-            <div className="grid grid-cols-[38px_minmax(0,1fr)] items-baseline gap-x-2" key={rev}>
-              <span className="font-mono text-[11px] text-ink-2">rev {rev}</span>
-              <span className="truncate" title={title}>{title}</span>
-              {at !== undefined && <span className={`col-start-2 ${under}`}>{ago(at)}</span>}
-            </div>
           ))}
         </section>
         {workItem && (

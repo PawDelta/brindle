@@ -16,6 +16,7 @@
     "gen:api": "node scripts/gen-api.mjs",
     "notices": "node scripts/notices.mjs",
     "build:demo": "vite build -c demo/vite.config.ts",
+    "build:web": "vite build -c web/vite.config.ts",
     "tauri": "tauri"
   },
   "engines": {

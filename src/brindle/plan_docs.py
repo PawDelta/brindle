@@ -44,11 +44,14 @@ becomes its suggestion."""
 from __future__ import annotations
 
 import base64
+import fcntl
 import json
 import re
 import secrets
 import sqlite3
 import time
+from contextlib import contextmanager
+from pathlib import Path
 from typing import Any, Callable
 
 from brindle import bus, textdiff, visuals
@@ -363,6 +366,10 @@ def draft(db: DB, p: dict):
     if row is None or row["local_rev"] != p["rev"] or shared_docs.lapse_stands(row, p) or not db.conn.execute(
             "SELECT 1 FROM plan_drafts WHERE doc_id=?", (row["doc_id"],)).fetchone():
         return None
+    review = json.loads(row["review"] or "{}")
+    # A confirmed closure archives the replica. Its text no longer overlays revision reads.
+    if "draft" in review and review["draft"] is None:
+        return None
     return plan_drafts.DraftReplica.open(db, row["doc_id"])
 
 
@@ -454,6 +461,25 @@ def _editable(p: dict) -> None:
         raise ServiceError("approved", "this plan is approved and building; it can't change now", 409)
     if p["state"] != "open":
         raise ServiceError("redirected", "the supervisor is revising this plan; edit its next revision", 409)
+
+
+@contextmanager
+def revision_guard(db: DB, plan_id: str, *, restoring: bool = False):
+    """Keep a restore exclusive across processes without holding a SQLite transaction over the Library call."""
+    if not isinstance(plan_id, str) or not visuals.ID.fullmatch(plan_id):
+        raise ServiceError("not_found", "no such plan", 404)
+    path = Path(db.path).resolve()
+    guards = path.with_name(f".{path.name}.plan-revisions")
+    guards.mkdir(mode=0o700, exist_ok=True)
+    with (guards / plan_id).open("a+b") as guard:
+        operation = fcntl.LOCK_EX if restoring else fcntl.LOCK_SH
+        try:
+            fcntl.flock(guard, operation | fcntl.LOCK_NB)
+        except BlockingIOError as e:
+            message = ("This plan is being updated or synced. Read it again before restoring." if restoring
+                       else "A restore is in progress. Read the new revision before changing the plan.")
+            raise ServiceError("restore_in_progress", message, 409) from e
+        yield
 
 
 def _anchor(p: dict, cur: dict, raw: Any) -> dict:
@@ -703,9 +729,14 @@ def resolve(db: DB, plan_id: str, thread_id: Any, resolved: bool = True, *, auth
     thread = _thread(db, p, thread_id)
     if thread["kind"] != "comment":
         raise ServiceError("invalid", "only a comment thread is resolved; a suggestion is accepted or rejected", 400)
+    at = time.time()
     with db.tx() as c:
-        c.execute("UPDATE plan_threads SET status=?, updated_at=? WHERE id=? AND status IN ('open','resolved')",
-                  ("resolved" if resolved else "open", time.time(), thread["id"]))
+        c.execute(
+            "UPDATE plan_threads SET status=?, updated_at=?, resolved_by=?, resolved_by_name=NULL, resolved_at=?"
+            " WHERE id=? AND status=?",
+            ("resolved" if resolved else "open", at, author if resolved else None, at if resolved else None,
+             thread["id"], "open" if resolved else "resolved"),
+        )
     _changed(db, p, p["rev"])
 
 
@@ -764,6 +795,74 @@ def edit(db: DB, plan_id: str, rev: Any, section: Any, start: Any, before: Any, 
     return _apply(db, p, cur, sid, pos, before, after, "edit")
 
 
+def restore_source(rev: int, from_rev: Any) -> int:
+    if type(from_rev) is not int or not 0 < from_rev < rev:
+        raise ServiceError("invalid", "choose an earlier revision to restore", 400)
+    return from_rev
+
+
+def live_restore(view: dict) -> bool:
+    """Whether the Library takes ``POST /restore`` into an open live draft (``features`` of its design view)."""
+    features = view.get("features")
+    return isinstance(features, list) and "live_restore" in features
+
+
+def require_revision_write(draft_state: Any, *, restoring_live: bool = False) -> None:
+    """Refuse a whole-revision write the Library can't take: always while frozen, and with a
+    live draft unless it is a restore into it (``restoring_live``: the server offers live_restore)."""
+    if isinstance(draft_state, dict) and draft_state.get("frozen"):
+        raise ServiceError("frozen", "This version is frozen for approval. Reopen it before changing the plan.", 409)
+    if isinstance(draft_state, dict) and not restoring_live:
+        raise ServiceError("live_draft", "The Library has a live draft and cannot restore a whole revision.", 409)
+
+
+def restore(db: DB, plan_id: str, rev: Any, from_rev: Any, *, client=None, store=None) -> dict:
+    """Append a preserved revision's content to the plan, if the confirmed head still matches."""
+    with revision_guard(db, plan_id, restoring=True):
+        return _restore(db, plan_id, rev, from_rev, client=client, store=store)
+
+
+def _restore(db: DB, plan_id: str, rev: Any, from_rev: Any, *, client, store) -> dict:
+    from brindle import plans
+    from brindle.pro import shared_docs
+
+    p = _plan(db, plan_id)
+    _editable(p)
+    _on_screen(p, rev)
+    from_rev = restore_source(rev, from_rev)
+    old = revision(db, plan_id, from_rev)
+    share = shared_docs.restore_link(db, p)
+    published = shared_docs.restore_revision(db, p, share, old, from_rev=from_rev, client=client, store=store) \
+        if share else None
+    with db.tx() as c:
+        p = _plan(db, plan_id)
+        # Dismissing a session leaves its Library copy in place. Record a revision
+        # the Library already accepted while preserving the plan's closed state.
+        if published is None or p["state"] != plans.CLOSED:
+            _editable(p)
+        _on_screen(p, rev)
+        if share is None and shared_docs.restore_link(db, p) is not None:
+            raise ServiceError("stale", "The plan was shared. Read it again before restoring.", 409)
+        cur = revision(db, plan_id, rev)
+        before = {s["id"]: s for s in cur["sections"]}
+        after = {s["id"]: s for s in old["sections"]}
+        changed = [sid for sid in dict.fromkeys([*before, *after]) if before.get(sid) != after.get(sid)]
+        changed += [field for field in ("lede", "decisions", "split", "ask") if cur[field] != old[field]]
+        now, new_rev = time.time(), rev + 1
+        title = old.get("title") or plans._title(old["markdown"])
+        keep(c, cur)
+        c.execute("UPDATE plans SET rev=?, markdown=?, decisions=?, split=?, ask=?, updated_at=? WHERE id=?",
+                  (new_rev, old["markdown"], json.dumps(old["decisions"]), json.dumps(old["split"]), old["ask"],
+                   now, plan_id))
+        c.execute("UPDATE visuals SET title=? WHERE id=?", (title, plan_id))
+        insert_revision(c, plan_id, new_rev, PERSON, "restore", old["lede"], old["sections"], old["markdown"],
+                        old["decisions"], old["split"], old["ask"], changed, now, title=title)
+        if share is not None and published is not None:
+            shared_docs.record_restore(db, c, plan_id, share, published, new_rev)
+    _changed(db, p, new_rev)
+    return revision(db, plan_id, new_rev)
+
+
 def accept(db: DB, plan_id: str, thread_id: Any, rev: Any) -> dict:
     """The author accepts a suggestion: its change, made to the revision on
     screen (``rev``), is a new revision, or goes into the live draft of a
@@ -818,7 +917,7 @@ def _apply(db: DB, p: dict, cur: dict, sid: str, pos: int, before: str, after: s
         raise ServiceError("too_big", f"a plan may be at most {plans.MAX_MARKDOWN // 1024} KB of markdown", 400)
     visuals._refuse_secrets([("your edit", after)])
     now, rev = time.time(), p["rev"] + 1
-    with db.tx() as c:
+    with revision_guard(db, p["id"]), db.tx() as c:
         # Claimed from the revision on screen, while open: a second edit made
         # against the same revision (another window) is refused, never merged blind.
         claimed = c.execute("UPDATE plans SET rev=?, markdown=?, updated_at=? WHERE id=? AND rev=? AND state='open'",
@@ -1114,6 +1213,7 @@ def _thread_dto(t: dict, cur: dict, replies: list[dict], replica=None) -> dict:
            "anchor": _where(cur, _followed(replica, json.loads(t["anchor"]), span=True)), "attachments": [f["name"] for f in
                                                                           json.loads(t["attachments"])],
            "status": t["status"], "sent": t["sent_rev"] is not None, "at": t["created_at"],
+           "resolved_by": t["resolved_by"], "resolved_by_name": t["resolved_by_name"], "resolved_at": t["resolved_at"],
            "question": bool(t["question"]),
            "replies": [{"id": r["id"], "author": r["author"], "text": r["body"], "at": r["created_at"],
                         "author_name": r.get("author_name") or ("A teammate" if r["author"].startswith(TEAMMATE) else None),
