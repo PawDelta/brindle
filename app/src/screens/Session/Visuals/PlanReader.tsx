@@ -515,7 +515,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   // client (readerClient.ts), whichever server it reaches.
   const host = useReaderClient();
   // A host with the live review but not the app's live channel can't co-edit: no Editing there.
-  const noCoEditing = useLiveReview && !(host ?? client)?.visualLive;
+  // That's the live text, not the review: it holds before any draft or relay state too.
+  const noCoEditing = liveText && !(host ?? client)?.visualLive;
   // A version frozen for sign-off can't change in any view: the reader only reads (and comments).
   const locked = useLiveReview && liveState?.lock === "sign_off";
   const mode: Mode = locked || (noCoEditing && chosenMode === "editing") ? "viewing" : chosenMode;

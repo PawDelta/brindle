@@ -108,9 +108,9 @@ it("freezes a version and approves it through the host's live review, with no li
   const approvals: (number | undefined)[] = [];
   const now = async () => plan;
   const host: PlanReaderClient = {
+    // The review's first state comes later (below): the plan says nothing of a live draft before it.
     liveReview: (_id, handlers) => {
       tell = handlers;
-      handlers.onState(review);
       return {
         freeze: () => { review = { ...review, lock: "sign_off", version: { id: 3, writers: [], signOffs: [], snapshot: "" } }; tell?.onState(review); },
         reopen: () => {},
@@ -130,8 +130,11 @@ it("freezes a version and approves it through the host's live review, with no li
   expect(host.visualLive).toBeUndefined();
   const touched = renderReader(host);
   await settle();
-  // No co-editing on this host: the text is never typed live.
-  expect((screen.getByRole("radio", { name: "Editing" }) as HTMLButtonElement).disabled).toBe(true);
+  // No co-editing on this host: the text is never typed live, before the review's first state and after.
+  const editing = () => (screen.getByRole("radio", { name: "Editing" }) as HTMLButtonElement).disabled;
+  expect(editing()).toBe(true);
+  await act(async () => tell!.onState(review));
+  expect(editing()).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: "Share" }));
   const ownApprove = () => within(screen.getByTestId("share-person-Bo")).getByRole<HTMLButtonElement>("button", { name: "Approve" });
   expect(ownApprove().disabled).toBe(true);
