@@ -155,7 +155,8 @@ SWITCHED_OFF = "the {} switch is off for this scope"
 
 
 @pytest.mark.parametrize("case", [
-    "own_off",
+    pytest.param("own_off", marks=pytest.mark.variant(
+        "the reported case: the member's own share switch off refused their first share")),
     pytest.param("unconfigured", marks=pytest.mark.variant(
         "a team with no settings of its own in the policy, verified as the active org's by the person's orgs")),
     pytest.param("team_locks_off", marks=pytest.mark.variant(

@@ -94,6 +94,7 @@ def test_worker_and_check_env_share_build_caches(db, repo, tmp_path, monkeypatch
         assert "CARGO_TARGET_DIR" not in env
 
 
+@pytest.mark.variant("a Claude worker, which can run browsers, must not get the block")
 def test_no_browser_block_for_sandboxed_codex_worker_not_claude(db, repo):
     ws = workspaces.create(db, str(repo), "feat/nobrowser").workspace
     preload = Path(providers.__file__).parent / "data" / "no_browser" / "preload.cjs"

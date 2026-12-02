@@ -1700,6 +1700,7 @@ def test_nothing_is_sent_without_team_or_from_another_account(db, parts, backend
     assert not sent(backend, f"GET {DESIGN}")
 
 
+@pytest.mark.variant("a pick changed after approving must reach the author, not strand the plan")
 def test_a_reviewers_changed_pick_after_approving_reaches_the_authors_history(db, parts):
     pid, lib, net = parts
     sd.share(db, pid, TEAM, reviewers=[{"sub": "u_a", "required": True}], **net)
@@ -1737,6 +1738,7 @@ def test_a_reviewers_changed_pick_after_approving_reaches_the_authors_history(db
     assert row() == [("u_a", "waiting", None)]
 
 
+@pytest.mark.variant("a share held under another org must say so instead of showing a stale review")
 def test_a_share_from_this_account_in_another_org_says_so_instead_of_a_stale_review(db, parts, backend):
     # The author's account moved to another org (a joined team seat): every sync is refused here
     # before the Library is asked, so the review must say why, not keep reading as it last stood.
