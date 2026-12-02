@@ -265,29 +265,32 @@ def find_codex_rollout(session_ref: str | None, cwd: str | None, since: float,
     """The rollout of the Codex session ``session_ref``, else the first one
     started in ``cwd`` at or after ``since``. Only ``sessions/`` is read."""
     sessions = _codex_sessions(home)
-    key = (str(sessions), session_ref, cwd, since)
-    found_before = _found_memo.get(key)
-    if found_before is not None and found_before.is_file():
-        return found_before
     if not sessions.is_dir():
         return None
     if session_ref and all(c.isalnum() or c == "-" for c in session_ref):
+        # Only the session's own rollout is remembered: a guess by cwd and
+        # time below gives way to it the moment it appears.
+        key = (str(sessions), session_ref)
+        known = _found_memo.get(key)
+        if known is not None and known.is_file():
+            return known
         found = sorted(sessions.glob(f"*/*/*/rollout-*-{session_ref}.jsonl"))
         if found:
-            return _remember(key, found[0])
+            if len(_found_memo) >= _META_MEMO_MAX:
+                _found_memo.clear()
+            _found_memo[key] = found[0]
+            return found[0]
     if not cwd:
         return None
     want = os.path.realpath(cwd)
     now = time.time() if now is None else now
     best: tuple[float, Path] | None = None
-    unread = False      # a rollout whose first line isn't there yet may be the one
     day = max(since - 86400, now - CODEX_LOOKBACK_DAYS * 86400)   # a day early: dirs are local dates
     while day <= now + 86400:
         d = sessions / time.strftime("%Y/%m/%d", time.localtime(day))
         for f in sorted(d.glob("rollout-*.jsonl")) if d.is_dir() else ():
             start = _rollout_start(f)
             if start is None:
-                unread = True
                 continue
             started, started_in = start
             if started is None or started < since - CODEX_START_SLACK or started_in != want:
@@ -295,16 +298,7 @@ def find_codex_rollout(session_ref: str | None, cwd: str | None, since: float,
             if best is None or started < best[0]:
                 best = (started, f)
         day += 86400
-    if best is None:
-        return None
-    return best[1] if unread else _remember(key, best[1])
-
-
-def _remember(key: tuple, path: Path) -> Path:
-    if len(_found_memo) >= _META_MEMO_MAX:
-        _found_memo.clear()
-    _found_memo[key] = path
-    return path
+    return best[1] if best else None
 
 
 def _codex_totals(data: bytes, offset: int, current: Usage) -> tuple[Usage, int]:

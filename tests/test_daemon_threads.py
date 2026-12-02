@@ -7,16 +7,15 @@ import gc
 import json
 import threading
 import time
+from pathlib import Path
 
 import anyio
 import anyio.to_thread
 import pytest
-from starlette.applications import Starlette
-from starlette.responses import PlainTextResponse
-from starlette.routing import Route
 
 from brindle import usage
 from brindle.daemon import lifecycle, routes_read
+from brindle.daemon.app import build_app
 
 
 @pytest.fixture
@@ -37,25 +36,25 @@ def test_tuned_collector_leaves_start_up_objects_and_allocation_churn_alone(gc_s
     del churn
 
 
-def test_local_reads_past_the_lane_queue_and_leave_other_reads_alone():
-    """The app's render reads, through Starlette's real dispatch: past the
-    lane's bound they wait their turn instead of all running and convoying on
-    the GIL, and a read left on Starlette's pool (one waiting on a server)
-    never waits for the lane."""
+def test_local_reads_past_the_lane_queue_and_leave_other_reads_alone(db, monkeypatch):
+    """The daemon's own app and routes: snapshot reads past the lane's bound
+    wait their turn instead of all running and convoying on the GIL, and a
+    read left on Starlette's pool still runs while the lane is full."""
     release = threading.Event()
-    lane = routes_read.LocalReadLane()
+
+    def rows(*args, **kwargs):
+        release.wait()
+        return []
+
+    def setting():
+        release.wait()
+        return "on"
+
+    monkeypatch.setattr(routes_read, "_snapshot_rows", rows)
+    monkeypatch.setattr(routes_read.config, "visuals_setting", setting)
+    daemon = build_app("x" * 43)
+    app, lane = daemon.app, daemon.state.local_read_lane      # past the token guard
     renders = lane.workers.total_tokens + 2
-
-    def render(request):
-        release.wait()
-        return PlainTextResponse("ok")
-
-    def server_read(request):
-        release.wait()
-        return PlainTextResponse("ok")
-
-    app = Starlette(routes=[Route("/v1/render", routes_read._local_read(render)), Route("/v1/server", server_read)])
-    app.state.local_read_lane = lane
 
     async def get(path):
         scope = {"type": "http", "method": "GET", "path": path, "query_string": b"", "headers": [],
@@ -73,8 +72,8 @@ def test_local_reads_past_the_lane_queue_and_leave_other_reads_alone():
         default = anyio.to_thread.current_default_thread_limiter()
         async with anyio.create_task_group() as tg:
             for _ in range(renders):
-                tg.start_soon(get, "/v1/render")
-            tg.start_soon(get, "/v1/server")
+                tg.start_soon(get, "/v1/snapshot")
+            tg.start_soon(get, "/v1/user-settings")
             await anyio.wait_all_tasks_blocked()
             seen = (lane.workers.borrowed_tokens, lane.workers.statistics().tasks_waiting,
                     default.borrowed_tokens)
@@ -93,24 +92,44 @@ def _rollout(sessions, cwd, started, name):
     return path
 
 
-@pytest.mark.parametrize("found", [True, False])
-def test_finding_a_codex_rollout_again_reads_no_rollout(tmp_path, monkeypatch, found):
-    """Each render looks up every Codex agent's rollout: found or still
-    missing, the second look opens no rollout file."""
+def test_looking_for_a_codex_rollout_again_reads_no_rollout(tmp_path, monkeypatch):
+    """Each render looks up every Codex agent's rollout: one still missing is
+    looked for again without opening the rollouts already seen."""
     now = time.time()
     sessions, cwd = tmp_path / "codex" / "sessions", tmp_path / "wt"
     cwd.mkdir()
     for n in range(20):     # other sessions' rollouts in the same days
         _rollout(sessions, tmp_path / f"other{n}", now - 3600, f"other-{n}")
-    mine = _rollout(sessions, cwd, now - 60, "mine") if found else None
     reads = []
     real = usage._rollout_meta
     monkeypatch.setattr(usage, "_rollout_meta", lambda p: reads.append(p) or real(p))
 
-    assert usage.find_codex_rollout(None, str(cwd), now - 120, tmp_path / "codex", now) == mine
-    first = len(reads)
-    assert usage.find_codex_rollout(None, str(cwd), now - 120, tmp_path / "codex", now) == mine
-    assert (first, len(reads)) == (20 + found, 20 + found)
+    assert usage.find_codex_rollout(None, str(cwd), now - 120, tmp_path / "codex", now) is None
+    assert usage.find_codex_rollout(None, str(cwd), now - 120, tmp_path / "codex", now) is None
+    assert len(reads) == 20
+
+
+def test_a_sessions_own_rollout_is_found_again_without_a_search(tmp_path, monkeypatch):
+    now = time.time()
+    mine = _rollout(tmp_path / "codex" / "sessions", tmp_path, now - 60, "x-0199-abcd")
+    assert usage.find_codex_rollout("0199-abcd", None, now - 120, tmp_path / "codex", now) == mine
+    searches = []
+    real = Path.glob
+    monkeypatch.setattr(Path, "glob", lambda self, pattern: searches.append(pattern) or real(self, pattern))
+    assert usage.find_codex_rollout("0199-abcd", None, now - 120, tmp_path / "codex", now) == mine
+    assert searches == []
+
+
+def test_a_sessions_own_rollout_wins_over_a_guess_made_before_it_appeared(tmp_path):
+    """A session whose rollout isn't there yet is matched by cwd and time to
+    another session's; once its own appears, that is the one."""
+    now = time.time()
+    sessions, cwd = tmp_path / "codex" / "sessions", tmp_path / "wt"
+    cwd.mkdir()
+    other = _rollout(sessions, cwd, now - 60, "x-0199-other")
+    assert usage.find_codex_rollout("0199-mine", str(cwd), now - 120, tmp_path / "codex", now) == other
+    mine = _rollout(sessions, cwd, now - 30, "x-0199-mine")
+    assert usage.find_codex_rollout("0199-mine", str(cwd), now - 120, tmp_path / "codex", now) == mine
 
 
 def test_a_rollout_not_yet_readable_is_found_once_written(tmp_path):
