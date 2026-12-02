@@ -61,10 +61,11 @@ def ping(tmp_path, monkeypatch):
     requests = []
     jobs = []
     hooks = {}      # "connect", "request", "response": run as the send connects, writes, waits for the response
+    replies = {}    # a route ("/forget") -> the status it answers (204 by default), or an error it raises
 
     class Connection:
         def __init__(self, host, port, **kwargs):
-            self.host, self.sock = host, None
+            self.host, self.sock, self.status = host, None, None
 
         def connect(self):
             self.sock = True
@@ -75,9 +76,12 @@ def ping(tmp_path, monkeypatch):
                 self.connect()
             hooks.get("request", lambda: None)()
             requests.append((self.host, method, path, body, headers))
+            self.status = replies.get("/" + path.rsplit("/", 1)[1], 204)
 
         def getresponse(self):
             hooks.get("response", lambda: None)()
+            if isinstance(self.status, Exception):
+                raise self.status
             return self
 
         def close(self):
@@ -101,14 +105,19 @@ def ping(tmp_path, monkeypatch):
         while jobs:
             jobs.pop(0)()
 
-    return SimpleNamespace(app=app, command=command, drain=drain, requests=requests, clock=clock, hooks=hooks)
+    return SimpleNamespace(app=app, command=command, drain=drain, requests=requests, clock=clock, hooks=hooks,
+                           replies=replies)
 
 
-@pytest.mark.variant("CLI and app must share one daily claim that rolls over, with only the id in the body")
-def test_cli_first_run_and_app_share_one_ping_per_day(ping, monkeypatch):
+@pytest.mark.variant("each surface claims its own day, with ping v2's fields computed at send time")
+def test_cli_first_run_and_app_each_ping_once_a_day_with_v2_fields(ping, monkeypatch):
+    import brindle
+
     route = "/v1/active-ping"
+    monkeypatch.setattr(brindle, "__version__", "0.6.9")
+    monkeypatch.setattr(active_ping.platform, "system", lambda: "Linux")
     assert ping.app.get(route).json()["notice_seen"] is False
-    assert ping.app.post(route + "/send").is_success
+    assert ping.app.post(route + "/send", json={"surface": "app", "version": "0.7.0"}).is_success
     ping.drain()
     assert ping.requests == []
 
@@ -122,19 +131,28 @@ def test_cli_first_run_and_app_share_one_ping_per_day(ping, monkeypatch):
     assert (host, method, path) == ("pro.example", "POST", "/api/brindle/v1/active")
     install = json.loads(body)["install"]
     assert re.fullmatch(r"[0-9a-f]{32}", install)
-    assert body == f'{{"install": "{install}"}}'
+    assert json.loads(body) == {"install": install, "surface": "cli", "version": "0.6.9", "os": "linux",
+                                "new": True, "age": "0", "signed_in": False}
     assert headers == HEADERS
     assert stat.S_IMODE(active_ping._state_path().stat().st_mode) == 0o600
 
     assert active_ping.NOTICE not in ping.command().stderr
-    assert ping.app.post(route + "/send").is_success
-    ping.drain()
-    assert len(ping.requests) == 1
+    for _ in range(2):      # the app's own day: once
+        assert ping.app.post(route + "/send", json={"surface": "app", "version": "0.7.0"}).is_success
+        ping.drain()
+    assert len(ping.requests) == 2
+    assert json.loads(ping.requests[1][3]) == {"install": install, "surface": "app", "version": "0.7.0",
+                                               "os": "linux", "new": True, "age": "0", "signed_in": False}
 
-    ping.clock.day += timedelta(days=1)
-    assert ping.app.post(route + "/send").is_success
+    ping.clock.day += timedelta(days=3)
+    # A version that isn't SemVer (PEP 440) is left out, never reformatted.
+    ping.app.post(route + "/send", json={"surface": "app", "version": "0.7.0rc1"})
+    ping.command()
     ping.drain()
-    assert ping.requests == [ping.requests[0]] * 2
+    assert [json.loads(b) for *_, b, _ in ping.requests[2:]] == [
+        {"install": install, "surface": "app", "os": "linux", "new": False, "age": "1-7", "signed_in": False},
+        {"install": install, "surface": "cli", "version": "0.6.9", "os": "linux", "new": False, "age": "1-7",
+         "signed_in": False}]
 
 
 @pytest.mark.variant("a policy bump must hold sends until the new notice is shown")
@@ -349,6 +367,8 @@ def test_every_opt_out_holds_a_true_first_run_and_the_app(ping, monkeypatch, tmp
     ping.app.post(route, json=seen())
     ping.command()
     ping.app.post(route + "/send")
+    # A funnel step while it's off isn't even recorded.
+    assert ping.app.post(route + "/funnel", json={"step": "opened"}).json() == {"recorded": False}
     ping.drain()
     assert ping.app.get(route).json()["enabled"] is False
     assert ping.requests == []
@@ -524,8 +544,8 @@ def account(ping, monkeypatch):
 
 
 def _sent(ping):
-    """Each ping's body without its install id."""
-    return [{k: v for k, v in json.loads(body).items() if k != "install"} for *_, body, _ in ping.requests]
+    """Each ping's staff mark (the rest of ping v2's body: test_ping_v2_fields)."""
+    return [{k: v for k, v in json.loads(body).items() if k == "staff"} for *_, body, _ in ping.requests]
 
 
 @pytest.mark.parametrize("reply", [
@@ -556,7 +576,7 @@ def test_the_ping_never_asks_the_account_and_uses_the_answer_kept_from_ordinary_
     ping.drain()
     assert account.asked == ["me"]
     if reply[0] == 200:
-        assert _sent(ping) == [{"staff": True}]
+        assert _sent(ping) == [{"staff": True}] * 2       # the command line's day, then the app's
         assert ping.requests[0][4] == HEADERS
     else:
         assert ping.requests == []
@@ -1055,3 +1075,115 @@ def test_the_apps_policy_fixture_is_the_engines_policy():
     bump in one must reach the other."""
     fixture = (Path(__file__).parents[1] / "app" / "src" / "test" / "fixtures.ts").read_text(encoding="utf-8")
     assert re.search(r'policy_version: "([^"]+)"', fixture).group(1) == active_ping.POLICY_VERSION
+
+
+def _state():
+    return config._read_json(active_ping._state_path())
+
+
+def _set_state(**values):
+    path = active_ping._state_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    config._replace_json(path, {**config._read_json(path), **values})
+
+
+def _bodies(ping, route="/active"):
+    return [json.loads(body) for _, _, path, body, _ in ping.requests if path.endswith(route)]
+
+
+@pytest.mark.parametrize("age", [
+    365, pytest.param(364, marks=pytest.mark.variant("an id less than a year old was replaced early"))])
+def test_the_install_id_is_replaced_once_a_year_whatever_its_use(ping, age):
+    """Daily use doesn't renew the id: at 365 days the next send carries a
+    new one, keeping the real first day (new: false, the old age)."""
+    day = ping.clock.day
+    _set_state(notice_seen=active_ping.POLICY_VERSION, install="a" * 32,
+               install_created=(day - timedelta(days=age)).isoformat(),
+               first_day=(day - timedelta(days=400)).isoformat(), last_sent=(day - timedelta(days=1)).isoformat())
+    ping.command()
+    ping.drain()
+    [body] = _bodies(ping)
+    assert (body["install"] != "a" * 32) is (age >= 365)
+    assert (body["new"], body["age"]) == (False, "31+")
+    assert _state()["install"] == body["install"]
+    assert _state()["first_day"] == (day - timedelta(days=400)).isoformat()
+
+
+def test_an_install_from_before_v2_sends_no_first_day_and_no_funnel_steps(ping):
+    """An id made before this release has no real first day: it never sends
+    new or age, and records none of the steps it has already passed."""
+    _set_state(notice_seen=active_ping.POLICY_VERSION, install="b" * 32,
+               last_sent=(ping.clock.day - timedelta(days=1)).isoformat())
+    assert ping.app.post("/v1/active-ping/funnel", json={"step": "opened"}).json() == {"recorded": False}
+    ping.command()
+    ping.drain()
+    [body] = _bodies(ping)
+    assert body["install"] == "b" * 32 and not {"new", "age"} & set(body)
+    assert _state()["funnel"] == {step: {"day": None, "sent": True} for step in active_ping.FUNNEL_STEPS}
+    assert _bodies(ping, "/funnel") == []
+
+
+def test_funnel_steps_wait_for_the_notice_go_once_and_a_disable_drops_unsent(ping, monkeypatch):
+    route = "/v1/active-ping"
+    assert ping.app.post(route + "/funnel", json={"step": "opened"}).json() == {"recorded": True}
+    assert ping.requests == []      # never before the notice
+    ping.app.post(route, json=seen())
+    [opened] = _bodies(ping, "/funnel")
+    assert opened == {"install": _state()["install"], "step": "opened"}
+    assert ping.app.post(route + "/funnel", json={"step": "opened"}).json() == {"recorded": False}
+    assert ping.app.post(route + "/funnel", json={"step": "nope"}).status_code == 400
+
+    monkeypatch.setattr(active_ping, "POLICY_VERSION", "2027-01-01")    # a new notice, not yet seen
+    assert ping.app.post(route + "/funnel", json={"step": "sign_in_shown"}).json() == {"recorded": True}
+    ping.command("privacy", "off")
+    assert "sign_in_shown" not in _state()["funnel"]
+    ping.command("privacy", "on")
+    ping.app.post(route, json=seen())
+    assert len(_bodies(ping, "/funnel")) == 1
+
+
+@pytest.mark.parametrize("command", [
+    "forget", pytest.param("off", marks=pytest.mark.variant("privacy off forgets as well as turning it off"))])
+def test_privacy_forget_asks_the_server_to_forget_the_old_id_then_rotates(ping, command):
+    ping.app.post("/v1/active-ping", json=seen())
+    ping.command()
+    ping.drain()
+    old = _bodies(ping)[0]["install"]
+    ping.command("privacy", command)
+    assert _bodies(ping, "/forget") == [{"install": old}]
+    assert _state()["install"] not in (old, None) and "forget_pending" not in _state()
+    ping.clock.day += timedelta(days=1)
+    ping.command()
+    ping.drain()
+    sent = _bodies(ping)
+    assert [b["install"] for b in sent[1:]] == ([_state()["install"]] if command == "forget" else [])
+
+
+def test_a_forget_that_cant_go_now_waits_never_in_an_air_gap_and_goes_once_a_day(ping, monkeypatch, tmp_path):
+    ping.app.post("/v1/active-ping", json=seen())
+    ping.command()
+    ping.drain()
+    old = _bodies(ping)[0]["install"]
+    ping.replies["/forget"] = 503
+    assert "couldn't be sent now" in ping.command("privacy", "forget").stdout
+    assert _state()["forget_pending"] == [old]
+    ping.command()          # the same day: not tried again
+    ping.drain()
+    assert len(_bodies(ping, "/forget")) == 1
+
+    ping.clock.day += timedelta(days=1)
+    ping.replies["/forget"] = 204
+    gapped = tmp_path / "gapped"
+    (gapped / ".git").mkdir(parents=True)
+    _repo_config(gapped, "config.json", {"airgap": True})
+    monkeypatch.chdir(gapped)
+    ping.command()
+    ping.drain()
+    assert len(_bodies(ping, "/forget")) == 1 and _state()["forget_pending"] == [old]
+
+    monkeypatch.chdir(tmp_path)
+    ping.command()
+    ping.drain()
+    assert _bodies(ping, "/forget") == [{"install": old}] * 2
+    assert "forget_pending" not in _state()
+    assert _bodies(ping)[-1]["install"] == _state()["install"] != old

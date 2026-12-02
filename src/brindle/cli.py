@@ -997,9 +997,10 @@ def _active_ping_command() -> None:
 # Commands that tools run (hooks, status lines, the MCP server, the app's
 # daemon, CI, cloud credential helpers) or that brindle runs for its own
 # reasons (every hidden `_` command), tmux's key bindings and hooks (`sidebar`,
-# from prefix S), and `privacy`, which sets or shows the ping: none of them is
+# from prefix S), and `privacy` and `usage-stats`, which set or show the ping
+# and the usage counts (privacy's only request is a forget): none of them is
 # a person using brindle at a prompt, so none shows the notice or sends.
-_NO_ACTIVE_PING = frozenset({"mcp", "daemon", "privacy", "ci", "cloud-credential", "sidebar"})
+_NO_ACTIVE_PING = frozenset({"mcp", "daemon", "privacy", "usage-stats", "ci", "cloud-credential", "sidebar"})
 # Nor is any command an agent runs in its pane (agents.agent_env), the
 # sidebar brindle starts beside a session (`watch --sidebar`, restarts too),
 # or a tool's probe (BRINDLE_PROBE=1: the desktop app's setup checks, the
@@ -1512,24 +1513,71 @@ def cost_estimate_cmd(
 
 
 @app.command()
-def privacy(action: Annotated[str, typer.Argument(metavar="{on|off|status}")]) -> None:
-    """Set install activity pings (on or off) or show their status."""
+def privacy(action: Annotated[str, typer.Argument(metavar="{on|off|status|forget|usage}")],
+            usage: Annotated[Optional[str], typer.Argument(metavar="[on|off|status]",
+                                                           help="With `usage`: the usage counts' switch.")] = None) -> None:
+    """Set install activity pings (on or off), show their status, or ask the
+    server to forget this install (forget). `privacy usage on|off` is
+    `brindle usage-stats on|off`."""
     from brindle import active_ping
 
-    if action not in ("on", "off", "status"):
-        raise typer.BadParameter("expected on, off or status")
-    if action != "status":
+    if action == "usage":
+        _usage_stats(usage or "status")
+        return
+    if action not in ("on", "off", "status", "forget") or usage is not None:
+        raise typer.BadParameter("expected on, off, status, forget or usage [on|off|status]")
+    forgot = None
+    if action == "on":
         # On also clears an opt-out kept from DO_NOT_TRACK, BRINDLE_NO_ACTIVE_PING or an air gap.
-        active_ping.update(enabled=action == "on", clear_environment_opt_out=action == "on")
+        active_ping.update(enabled=True, clear_environment_opt_out=True)
+    elif action in ("off", "forget"):
+        # Off purges what waits to be sent, asks the server to forget this
+        # install and gives it a new id; forget does the last two only.
+        forgot = active_ping.forget(turn_off=action == "off")
     status = active_ping.status()
     typer.echo(f"Install activity ping is {'on' if status['enabled'] else 'off'}.")
     if status["environment_opt_out"]:
         typer.echo("It was turned off by DO_NOT_TRACK, BRINDLE_NO_ACTIVE_PING or air-gap mode. "
                    + ("Unset it, then run `brindle privacy on`." if action == "on"
                       else "Run `brindle privacy on` to turn it back on."))
-    typer.echo("The ping sends a random install ID, up to once per calendar day. An install signed in "
-               "to a brindle staff account also sends that it is staff. Nothing else is sent.")
+    if forgot == "forgotten":
+        typer.echo("The server was asked to forget this install, and it has a new install ID.")
+    elif forgot == "pending":
+        typer.echo("This install has a new install ID. The request to forget the old one couldn't be "
+                   "sent now; brindle will send it later.")
+    elif forgot == "nothing":
+        typer.echo("This install never sent a ping, so there was nothing to forget; it has a new install ID.")
+    typer.echo(f"Usage counts are {'on' if status['usage_stats'] else 'off'} "
+               "(`brindle usage-stats on|off`).")
+    typer.echo("The ping sends, up to once a day from the app and once from the command line, a random "
+               "install ID with whether it came from the app or the command line, the brindle version, "
+               "the operating system family, how many days since the install's first day, and whether "
+               "you are signed in. An install signed in to a brindle staff account also sends that it is "
+               "staff. No account, email, repository or code is sent.")
     typer.echo(f"Privacy policy: {status['policy_url']}")
+
+
+def _usage_stats(action: str) -> None:
+    from brindle import active_ping, usage_events
+
+    if action not in ("on", "off", "status"):
+        raise typer.BadParameter("expected on, off or status")
+    if action != "status":
+        usage_events.set_opt_in(action == "on")
+    status = active_ping.status()
+    typer.echo(f"Usage counts are {'on' if status['usage_stats'] else 'off'}.")
+    if action == "on" and not status["enabled"]:
+        typer.echo("They are sent only while the install activity ping is on (`brindle privacy on`).")
+    typer.echo("When on, brindle sends at most once a day how many times per day sessions started, "
+               "workers started, reviews ran, branches merged, plans were proposed and milestone checks "
+               "ran: counts only, never a repo, branch, task, model or text.")
+    typer.echo(f"Privacy policy: {status['policy_url']}")
+
+
+@app.command("usage-stats")
+def usage_stats(action: Annotated[str, typer.Argument(metavar="{on|off|status}")] = "status") -> None:
+    """Turn the opt-in usage counts on or off, or show their status."""
+    _usage_stats(action)
 
 
 # -- brindle daemon (the desktop app's local API; see brindle.daemon) ----------------------------

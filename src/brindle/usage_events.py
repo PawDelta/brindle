@@ -1,0 +1,250 @@
+"""Opt-in usage counts: how many times a day a few things happened on this
+install, sent at most once a UTC day (pawdelta-web docs/telemetry.md, part 4).
+
+Off unless the person turns it on (``"usage_stats": true`` in
+~/.brindle/config.json), and off whenever the daily active ping is. Counts
+only: never which repo, branch, task, model, profile or text. Each count is
+kept locally in the spool under the root of the repo it happened in (the root
+never leaves the machine), and only while that repo's config allows it; the
+config is checked again for every entry when a batch is made. Every change to
+the spool and every send happens under the active ping's state lock, which the
+app's daemon and the CLI share, and a send holds it through its POST: a
+disable (which deletes the spool under the same lock) waits for it, and
+nothing collected before a disable is sent after it."""
+
+from __future__ import annotations
+
+import datetime as _dt
+from pathlib import Path
+
+from brindle import active_ping, airgap, config
+
+USAGE_EVENTS = ("session_started", "worker_started", "review_run", "branch_merged", "plan_proposed",
+                "milestone_checked")
+MAX_DAYS = 2        # days a batch may carry (the server refuses more)
+MAX_COUNT = 500     # the largest count of one event on one day the server takes
+KEEP_DAYS = 7       # a finished day not sent after this many days is dropped
+SENT_UTC = "usage_sent_utc"     # active-ping.json: the UTC day of the last batch, shared by app and CLI
+_ON = ("1", "true", "yes", "on")
+
+
+def spool_path() -> Path:
+    return config.brindle_home() / "usage-counts.json"
+
+
+def _truthy(value: object) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return value == 1
+    return isinstance(value, str) and value.strip().lower() in _ON
+
+
+def opted_in() -> bool:
+    """The person's own switch, as set (absent: off)."""
+    try:
+        return _truthy(config.user_settings().get("usage_stats"))
+    except (OSError, ValueError):
+        return False
+
+
+def user_allows() -> bool:
+    """Opted in, and the active ping on at the user level: no air gap, no
+    environment opt-out (kept or current), ``active_ping`` not off."""
+    try:
+        return (opted_in() and not airgap.enabled() and not config.user_settings().get("airgap")
+                and not active_ping.opted_out_by_environment() and config.active_ping_setting())
+    except Exception:  # noqa: BLE001 - can't tell: off
+        return False
+
+
+def main_root(path: str | Path) -> str:
+    """The repo root a count is kept under: a linked worktree's main checkout,
+    else the nearest folder with a ``.git``, else the path itself."""
+    start = Path(path).absolute()
+    for folder in (start, *start.parents):
+        if (folder / ".git").exists():
+            return str(config.linked_main(folder) or folder)
+    return str(start)
+
+
+def repo_allows(root: str) -> bool:
+    """Whether the repo at ``root`` lets usage be counted and sent: its
+    .brindle config (local, shared and as committed, and its main checkout's
+    or superproject's) says nothing of ``"usage_stats": false``,
+    ``"active_ping": false`` or ``"airgap"``. A root that no longer exists,
+    or a config that can't be read, is off (fails closed). A repo can't turn
+    it on."""
+    path = Path(root)
+    if not path.is_dir():
+        return False
+    try:
+        for folder in active_ping._config_dirs(path):
+            for settings in active_ping._folder_settings(folder):
+                if (settings.get("airgap") or not config.active_ping_on(settings)
+                        or ("usage_stats" in settings and not _truthy(settings["usage_stats"]))):
+                    return False
+    except Exception:  # noqa: BLE001 - unreadable: off
+        return False
+    return True
+
+
+def _read_spool() -> dict:
+    data = config._read_json(spool_path())
+    return {day: roots for day, roots in data.items()
+            if isinstance(day, str) and isinstance(roots, dict)}
+
+
+def _write_spool(spool: dict) -> None:
+    path = spool_path()
+    if spool:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        config._replace_json(path, spool)
+    else:
+        path.unlink(missing_ok=True)
+
+
+def purge_locked() -> None:
+    """Delete the whole spool. Call with the state's lock held."""
+    spool_path().unlink(missing_ok=True)
+
+
+def spool_roots() -> set[str]:
+    """Every repo root with counts waiting in the spool."""
+    try:
+        return {root for roots in _read_spool().values() for root in roots if isinstance(root, str) and root}
+    except (OSError, ValueError):
+        return set()
+
+
+def count(event: str, repo_root: str | Path | None = None) -> None:
+    """Count one ``event`` today, under ``repo_root``'s main root ("" with no
+    repo). Only while the person is opted in and that repo's config allows it
+    at this moment. Never raises: counting is never worth a failure."""
+    try:
+        if event not in USAGE_EVENTS or not user_allows():
+            return
+        root = "" if repo_root is None else main_root(repo_root)
+        if root and not repo_allows(root):
+            return
+        with active_ping._locked(active_ping._state_path(), blocking=True):
+            if not user_allows():      # turned off while this waited for the lock
+                return
+            try:
+                spool = _read_spool()
+            except ValueError:
+                spool = {}
+            day = spool.setdefault(active_ping._today(), {})
+            events = day.setdefault(root, {})
+            events[event] = int(events.get(event, 0)) + 1 if isinstance(events.get(event), int) else 1
+            _write_spool(spool)
+    except Exception:  # noqa: BLE001 - a count lost is all
+        pass
+
+
+def _utc_today() -> str:
+    return _dt.datetime.fromtimestamp(active_ping._now(), _dt.timezone.utc).date().isoformat()
+
+
+def due(state: dict) -> bool:
+    """Whether a batch may be due: opted in, no batch yet this UTC day, and a
+    finished local day waiting. Cheap: the checks are made again at the send."""
+    try:
+        if not opted_in() or state.get(SENT_UTC) == _utc_today():
+            return False
+        today = active_ping._today()
+        return any(day < today for day in _read_spool())
+    except (OSError, ValueError):
+        return False
+
+
+def set_opt_in(on: bool) -> None:
+    """``brindle usage-stats on|off``, the app's switch: off deletes the spool
+    under the state's lock (active_ping.update)."""
+    active_ping.update(usage_stats=on)
+
+
+def flush(*, app: bool = False) -> bool:
+    """Send the day's batch, if one is due. True when one was sent (posted).
+    Under the state's lock (left to another sender holding it):
+
+    1. the user-level settings again (opted out: the spool is deleted), the
+       triggering repo or, for the app's daemon, every known repo (no send),
+       and each entry's repo (an entry whose repo now forces usage off, is
+       gone, or can't be read is deleted, not sent);
+    2. the shared UTC-day claim: one batch per install per UTC day;
+    3. days older than KEEP_DAYS dropped, then the oldest finished days, at
+       most MAX_DAYS, summed across repos and taken out of the spool;
+    4. the POST, still holding the lock. A refused or failed batch is
+       dropped, not retried (the server also counts a day once)."""
+    path = active_ping._state_path()
+    try:
+        with active_ping._locked(path):
+            return _flush_locked(app)
+    except OSError:     # another sender holds the state
+        return False
+    except Exception:  # noqa: BLE001 - an unreadable state: nothing sent
+        return False
+
+
+def _flush_locked(app: bool) -> bool:
+    try:
+        spool = _read_spool()
+    except ValueError:      # unreadable: nothing in it can be trusted to send
+        purge_locked()
+        return False
+    if not spool:
+        return False
+    if not user_allows():
+        purge_locked()
+        return False
+    if not active_ping._may_send(app):
+        return False
+    path = active_ping._state_path()
+    state = config._read_json(path)
+    if state.get("notice_seen") != active_ping.POLICY_VERSION:
+        return False
+
+    allowed: dict[str, bool] = {}
+    for day in list(spool):
+        roots = spool[day]
+        for root in list(roots):
+            if root and allowed.setdefault(root, repo_allows(root)) is False:
+                del roots[root]
+        if not roots:
+            del spool[day]
+
+    today = active_ping._today()
+    oldest = (_dt.date.fromisoformat(today) - _dt.timedelta(days=KEEP_DAYS)).isoformat()
+    for day in [d for d in spool if d < oldest]:
+        del spool[day]
+
+    utc_today = _utc_today()
+    staff = active_ping._kept_staff(state)
+    days = sorted(d for d in spool if d < today)[:MAX_DAYS]
+    if state.get(SENT_UTC) == utc_today or not days or staff is None:
+        _write_spool(spool)
+        return False
+
+    totals: dict[tuple[str, str], int] = {}
+    for day in days:
+        for events in spool.pop(day).values():
+            if not isinstance(events, dict):
+                continue
+            for event, n in events.items():
+                if event in USAGE_EVENTS and isinstance(n, int) and not isinstance(n, bool) and n > 0:
+                    totals[(day, event)] = totals.get((day, event), 0) + n
+    _write_spool(spool)
+    if not totals:
+        return False
+    active_ping._prepare(state, today)
+    install = active_ping._ensure_install(state, today)
+    state[SENT_UTC] = utc_today
+    config._replace_json(path, state)
+    items = [{"event": event, "count": min(n, MAX_COUNT), "day": day}
+             for (day, event), n in sorted(totals.items())]
+    body: dict[str, object] = {"install": install, "events": items}
+    if staff:
+        body["staff"] = True
+    active_ping.post("/usage", body)
+    return True
