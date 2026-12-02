@@ -1192,6 +1192,8 @@ export interface PlanOptionDTO {
  * can't build now; ``signed`` of ``required`` sign-offs are in. ``policies``:
  * every org review rule covering it, including those a listed reviewer meets.
  * ``approval_refused``: why an Approve held for the Library wasn't applied.
+ * ``live``: the Library holds a live draft of it, so approvals go to its
+ * frozen versions; otherwise sign-offs on the head revision count.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "PlanGateDTO".
@@ -1200,6 +1202,7 @@ export interface PlanGateDTO {
   approval_held?: HeldApprovalDTO | null;
   approval_refused?: string | null;
   can_hold_approval?: boolean;
+  live?: boolean;
   policies?: PlanGatePolicyDTO[];
   reason?: string | null;
   required: number;
@@ -1280,6 +1283,8 @@ export interface PlanPolicyWaiverDTO {
  * rule no one on the list meets (``name``). ``meets``: the rules this
  * reviewer's sign-off also counts for. ``met_by``: who met a rule.
  * ``changes_by``: the rule's signers who have since asked for changes.
+ * ``picked_after``: the Library revision a reviewer approved and then
+ * changed a decision pick on (the approval stands); None if they didn't.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "PlanGateRowDTO".
@@ -1289,6 +1294,7 @@ export interface PlanGateRowDTO {
   meets?: string[];
   met_by?: string[];
   name?: string | null;
+  picked_after?: number | null;
   required: boolean;
   status: "signed_off" | "changes_requested" | "waiting" | "waived";
   sub?: string | null;
@@ -1309,7 +1315,8 @@ export interface PlanUnconfirmedDTO {
   can_edit_reviewers?: boolean;
   can_stop_sharing?: boolean;
   message: string;
-  reason: "offline" | "sign_in" | "key_unavailable" | "library_error" | "other_account" | "access_refused";
+  reason:
+    "offline" | "sign_in" | "key_unavailable" | "library_error" | "other_account" | "other_org" | "access_refused";
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema

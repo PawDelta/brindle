@@ -566,6 +566,27 @@ def ensure_doc(db: DB, p: dict, team: str | None, folder: Any, *, client, store,
             _creating.discard(p["id"])
 
 
+def _share_switch_off(e: Exception) -> bool:
+    """A refusal of the share because a share switch is off (the Library names the switch), not
+    because of the store switch or anything else."""
+    return (isinstance(e, ad.Refused) and (e.status, e.code) == (403, "switch_off")
+            and "share switch" in (e.reason or ""))
+
+
+def _own_share_back_on(scope: dict, client, store) -> bool:
+    """:func:`analysis_docs.own_switch_back_on` for a share to a team; False for any other scope, and
+    when its settings or policy can't be read, so the share's own refusal is what the person sees."""
+    from brindle.pro import auth
+
+    if scope.get("kind") != "group":
+        return False
+    try:
+        return ad.own_switch_back_on("share", scope["id"], client=client, store=store)
+    except (RuntimeError, auth.AuthError):
+        log.info("brindle: the person's share switch couldn't be turned back on", exc_info=True)
+        return False
+
+
 def share(db: DB, plan_id: str, scope: Any, *, reviewers: Any = None, permissions: dict | None = None,
           folder: dict | None = None, client=None, store=None, now: float | None = None) -> dict:
     """Save the plan to the Library and share it with ``scope`` (a team or
@@ -582,8 +603,20 @@ def share(db: DB, plan_id: str, scope: Any, *, reviewers: Any = None, permission
     client, store = ad._session(client, store)
     people = None if reviewers is None else _reviewers(reviewers)
     doc_id = ensure_doc(db, p, team, folder, client=client, store=store, now=now)
-    review_policies.ask(db, p, "POST", ad._doc_path(doc_id, "/share"), {"scope": scope}, document=False,
-                        client=client, store=store)
+
+    def send() -> None:
+        review_policies.ask(db, p, "POST", ad._doc_path(doc_id, "/share"), {"scope": scope}, document=False,
+                            client=client, store=store)
+
+    try:
+        send()
+    except ad.Refused as e:
+        # The person's own share switch is off (moving their plans to this Mac turns it off) and it
+        # alone refused this share: they just asked to share, so it goes back on and the share is asked
+        # once more. Whenever that can't be established, nothing is written and the refusal stands.
+        if not (_share_switch_off(e) and _own_share_back_on(scope, client, store)):
+            raise
+        send()
     doc_templates.set_team(db, p["id"], team)       # its gates follow that team's format from now on
     if people or permissions:
         _grant(db, p, doc_id, people or [], permissions, client, store)
@@ -783,10 +816,11 @@ def _pull_thread(c, plan_id: str, rev: int, cur: dict | None, known: dict, t: An
     return changes
 
 
-def _pull_votes(c, plan_id: str, owner: str, rev: int, decisions: list, now: float) -> int:
+def _pull_votes(c, plan_id: str, owner: str, rev: int, decisions: list, now: float, remote_rev: object = None) -> int:
     """Make the teammates' votes the Library's current ones (it answers with
     the head revision's only, so a vote from an older revision goes). The
-    owner's vote on a decision the person picked here is that pick coming back."""
+    owner's vote on a decision the person picked here is that pick coming back.
+    ``remote_rev``: the Library revision these votes are on."""
     mine = {r["decision_id"] for r in c.execute("SELECT decision_id FROM plan_votes WHERE plan_id=? AND voter=?",
                                                 (plan_id, plan_docs.PERSON))}
     wanted = {(d["id"], plan_docs.TEAMMATE + sub): option for d in decisions
@@ -800,6 +834,20 @@ def _pull_votes(c, plan_id: str, owner: str, rev: int, decisions: list, now: flo
     c.execute("DELETE FROM plan_votes WHERE plan_id=? AND voter LIKE ?", (plan_id, pattern))
     c.executemany("INSERT INTO plan_votes (plan_id, decision_id, voter, option_id, rev, at) VALUES (?,?,?,?,?,?)",
                   [(plan_id, d, voter, option, rev, now) for (d, voter), option in wanted.items()])
+    # A teammate's new or changed pick goes on the plan's history, where the author sees who picked
+    # what and when, after an approval too (a pick doesn't take one back: decisions stay the author's).
+    # Votes are read before this sync's review is kept (_pull), so the review held now says who had
+    # already approved: a pick they change since is marked as changed after it. Only an approval of
+    # the revision these votes are on counts (one of r1 says nothing about a pick on r2). A pick and an
+    # approval that arrive in the same sync can't be ordered, so that pick is recorded plainly.
+    review = c.execute("SELECT review FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone()
+    kept = json.loads(review["review"] or "{}") if review is not None else {}
+    approved = plans._signed(kept) if type(remote_rev) is int and kept.get("rev") == remote_rev else {}
+    for (d, voter), option in wanted.items():
+        if held.get((d, voter)) != option and visuals.OPTION_ID.fullmatch(d) and visuals.OPTION_ID.fullmatch(option):
+            after = voter[len(plan_docs.TEAMMATE):] in approved
+            plan_docs.record_event(c, plan_id, plan_docs.pick_key(d, option, voter, now, after=after), plan_docs.PICK,
+                                   voter, now, rev=rev, version=remote_rev if type(remote_rev) is int else None)
     return 1
 
 
@@ -872,7 +920,7 @@ def _pull(db: DB, p: dict, share_: dict, view: dict, *, doc_id: str, owner: str)
         _link_own(c, p["id"], share_["owner"], known, view.get("threads"))
         for t in view.get("threads") or []:
             changes += _pull_thread(c, p["id"], rev, cur, known, t, now)
-        changes += _pull_votes(c, p["id"], share_["owner"], rev, view.get("decisions") or [], now)
+        changes += _pull_votes(c, p["id"], share_["owner"], rev, view.get("decisions") or [], now, view.get("rev"))
         from brindle import plan_answers
 
         changes += plan_answers.pull(c, p["id"], share_["owner"], view, now)
@@ -1243,25 +1291,28 @@ def _send_actions(db: DB, plan_id: str, head: _Head, drafting: bool, acked: dict
                           (r["status"], plan_id, r["remote_id"]))
 
 
-def _send_votes(db: DB, plan_id: str, head: _Head) -> None:
+def _send_votes(db: DB, plan_id: str, head: _Head) -> bool:
     """Send the person's picks the head doesn't have: a new head starts with no votes."""
     theirs = {d["id"]: d.get("confirmed") for d in head.view.get("decisions") or []}
+    sent = False
     for decision, option in plan_docs.confirmed(db, plans._row(db, plan_id)).items():
         if decision in theirs and theirs[decision] != option:
-            head.send("/votes", {"decision": decision, "option": option})
+            if head.send("/votes", {"decision": decision, "option": option}):
+                sent = True
+    return sent
 
 
-def _send(db: DB, p: dict, view: dict, client, store, now: float, acked: dict | None = None) -> bool:
+def _send(db: DB, p: dict, view: dict, client, store, now: float, acked: dict | None = None) -> tuple[bool, bool]:
     """Send what was done here: the text first, so what the person wrote on it
     can be placed (on a live draft, threads on its text wait for ``acked``,
     the threads as they stood when the relay last took the draft). One send
     at a time: while another holds the plan this one leaves it alone.
-    Returns whether the Library took a new revision."""
+    Returns whether the Library took a new revision and whether it took any votes."""
     with db.tx() as c:
         held = c.execute("UPDATE plan_shares SET claimed_at=? WHERE plan_id=? AND (claimed_at IS NULL OR claimed_at<?)",
                          (now, p["id"], now - CLAIM_FOR)).rowcount
     if not held:
-        return False
+        return False, False
     try:
         share_ = link(db, p["id"])
         head = _Head(db, p, share_["doc_id"], view, client, store)
@@ -1273,14 +1324,15 @@ def _send(db: DB, p: dict, view: dict, client, store, now: float, acked: dict | 
         from brindle import plan_answers
 
         plan_answers.push(db, p["id"], share_["owner"], head)        # before the picks, which may name them
-        _send_votes(db, p["id"], head)
+        votes_sent = _send_votes(db, p["id"], head)
         if head.rev != view.get("rev"):        # a new head: votes on the old one no longer count
             local_rev = link(db, p["id"])["local_rev"]
             with db.tx() as c:
-                _pull_votes(c, p["id"], share_["owner"], local_rev, head.view.get("decisions") or [], now)
+                _pull_votes(c, p["id"], share_["owner"], local_rev, head.view.get("decisions") or [], now,
+                            head.view.get("rev"))
         if head.view is not view and not head.refused:      # an answer older than a refusal can't clear it
             _remember(db, p["id"], head.view)
-        return pushed
+        return pushed, votes_sent
     finally:
         with db.tx() as c:
             c.execute("UPDATE plan_shares SET claimed_at=NULL WHERE plan_id=?", (p["id"],))
@@ -1536,9 +1588,9 @@ def sync(db: DB, plan_id: str, *, client=None, store=None, now: float | None = N
     changes += bool(names_changed)
     if changes:
         plan_docs._changed(db, p, p["rev"])
-    pushed = _send(db, p, view, client, store, time.time() if now is None else now, acked)
+    pushed, votes_sent = _send(db, p, view, client, store, time.time() if now is None else now, acked)
     delivery_changed = pending_threads and pending_threads.difference(row["id"] for row in _unsent(db, p["id"]))
-    if pushed or imported or typed or delivery_changed:
+    if pushed or votes_sent or imported or typed or delivery_changed:
         plan_docs._changed(db, p, p["rev"])
     plans.settle_held_approval(db, p["id"], signoffs_only=True)
     return {**link(db, p["id"]), "pulled": imported + typed + changes, "pushed": pushed,
@@ -1627,17 +1679,32 @@ def why_unconfirmed(db: DB, plan_id: str, e: Exception, store=None) -> str:
     except Exception:  # noqa: BLE001 - no entitlement to read
         return _no_entitlement_why(store)
     share_ = link(db, plan_id)
-    if share_ is not None and (ent.sub != share_["owner"] or share_["org_id"] not in (None, ent.org_id)):
+    return (share_ is not None and _not_its_sharer(share_, ent)) or (plans.OFFLINE if ent.in_grace else plans.LIBRARY_ERROR)
+
+
+def _not_its_sharer(share_: dict, ent) -> str | None:
+    """Why the account signed in (``ent``) can't act on this share, as _own
+    refuses it: another account, or this one in another org; None if it can."""
+    if ent.sub != share_["owner"]:
         return plans.OTHER_ACCOUNT
-    return plans.OFFLINE if ent.in_grace else plans.LIBRARY_ERROR
+    if share_["org_id"] not in (None, ent.org_id):
+        return plans.OTHER_ORG
+    return None
 
 
-def _note_unconfirmed(db: DB, plan_id: str, e: Exception, store) -> None:
-    """A background pass failed on a plan someone tried to approve: keep the reason on screen current."""
-    if db.conn.execute("SELECT 1 FROM plan_shares WHERE plan_id=? AND (unconfirmed IS NOT NULL OR approve_wanted"
-                       " IS NOT NULL)", (plan_id,)).fetchone() is None:
+def _note_unconfirmed(db: DB, plan_id: str, e: Exception, store, ent=None) -> None:
+    """A background pass failed on a plan: keep the reason on screen current
+    for one someone tried to approve. One the signed-in account (``ent``)
+    can't act on at all is noted whoever waits: until it is, every sync,
+    access read and reviewer change refuses it before asking the Library, and
+    its review would only read as it last stood."""
+    share_ = link(db, plan_id)
+    mismatch = _not_its_sharer(share_, ent) if share_ is not None and ent is not None else None
+    if mismatch is None and db.conn.execute(
+            "SELECT 1 FROM plan_shares WHERE plan_id=? AND (unconfirmed IS NOT NULL OR approve_wanted"
+            " IS NOT NULL)", (plan_id,)).fetchone() is None:
         return                  # nobody is waiting on it: not worth asking the sign-in why
-    why = why_unconfirmed(db, plan_id, e, store)
+    why = mismatch or why_unconfirmed(db, plan_id, e, store)
     with db.tx() as c:
         changed = c.execute("UPDATE plan_shares SET unconfirmed=? WHERE plan_id=? AND unconfirmed IS NOT ?",
                             (why, plan_id, why)).rowcount
@@ -1827,7 +1894,7 @@ def sync_open(db: DB, *, client=None, store=None) -> int:
             done += 1
         except Exception as e:  # noqa: BLE001 - offline, another account's plan: the next pass tries again
             log.debug("brindle: couldn't sync shared plan %s", row["plan_id"], exc_info=True)
-            _note_unconfirmed(db, row["plan_id"], e, store)
+            _note_unconfirmed(db, row["plan_id"], e, store, ent)
             continue
         try:
             plans.settle_held_approval(db, row["plan_id"])

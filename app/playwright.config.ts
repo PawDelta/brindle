@@ -6,6 +6,12 @@
 import { execFileSync } from "node:child_process";
 import { defineConfig, devices } from "@playwright/test";
 
+// Sandboxed workers (Codex) crash real browsers and show the owner crash dialogs.
+if (process.env.BRINDLE_NO_BROWSER) {
+  console.error("browsers are disabled for this worker; use vitest (jsdom) instead of Playwright");
+  process.exit(1);
+}
+
 // Each run gets its own port, so two worktrees can run the suite at once.
 // E2E_PORT pins it; otherwise a child process asks the OS for a free one.
 function freePort(): number {
