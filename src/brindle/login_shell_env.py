@@ -47,10 +47,11 @@ own, from an interactive login shell (``$SHELL -i -l -c``): ~/.zshrc and
 ~/.bashrc, where most people export DO_NOT_TRACK, are read only by an
 interactive shell. That read prints those names only, runs with stdin,
 stdout and stderr all away from any terminal, gets OPT_OUT_LIMIT seconds,
-and gives nothing when it fails or runs over. It runs even with
-``login_shell_env: "off"`` (an opt-out is only ever honoured, never sent
-anywhere), and what it finds is only ever read by the ping (read_value),
-never added to a launch.
+and gives nothing when it fails or runs over. With ``login_shell_env:
+"off"`` no shell runs at all, this one included: the daemon then can't
+tell whether the person opted out there, so the app's sends (its ping,
+funnel steps, usage batches, forget requests) stay home. What it finds is
+only ever read by the ping (read_value), never added to a launch.
 """
 
 from __future__ import annotations
@@ -290,11 +291,15 @@ _reader = False
 
 
 def load(run: Callable | None = None) -> None:
-    """The daemon's start: read the login shell's settings once, unless turned
-    off, and the ping's opt-outs from an interactive one whatever the setting."""
+    """The daemon's start: read the login shell's settings once, and the
+    ping's opt-outs from an interactive one, unless turned off: then no
+    shell runs at all, and the app's sends stay home (opt_outs_known)."""
     global _values, _opt_outs, _opt_outs_read, _reader
     _reader = True
-    _values = read(run) if enabled() else {}
+    if not enabled():
+        _values, _opt_outs, _opt_outs_read = {}, {}, False
+        return
+    _values = read(run)
     # An opt-out found is kept even when another read failed, and kept for
     # good at once, so a command's send honours it too; only a complete read
     # tells the app's send "none".
@@ -328,8 +333,8 @@ def opt_outs_known() -> bool:
     """Whether this process (the daemon) read the ping's opt-outs from the
     interactive login shell, waiting for that read, with reading the login
     shell turned on: False when the read failed, ran over or never ran, or
-    the person turned the reads off, so the app's send stays home. (With
-    them off the opt-out read still runs, so an opt-out it finds is kept.)"""
+    the person turned the reads off (then none runs), so the app's send
+    stays home."""
     if _loading is not None and _loading is not threading.current_thread():
         _loading.join()
     return _opt_outs_read and enabled()

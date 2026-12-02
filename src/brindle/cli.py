@@ -955,16 +955,10 @@ def _stderr_is_terminal() -> bool:
         return False
 
 
-# The variables CI services set: CI itself (most of them), and the ones of
-# services that don't, or didn't always.
-CI_ENV = ("CI", "CONTINUOUS_INTEGRATION", "BUILDKITE", "CIRCLECI", "GITHUB_ACTIONS", "GITLAB_CI",
-          "JENKINS_URL", "TEAMCITY_VERSION", "TF_BUILD", "TRAVIS", "APPVEYOR",
-          "BITBUCKET_BUILD_NUMBER", "CODEBUILD_BUILD_ID", "DRONE", "SEMAPHORE")
-_NOT_SET = frozenset({"", "0", "false", "no", "off"})
-
-
 def _in_ci() -> bool:
-    return any((os.environ.get(name) or "").strip().lower() not in _NOT_SET for name in CI_ENV)
+    from brindle.active_ping import in_ci
+
+    return in_ci()
 
 
 def _show_privacy_notice(notice: str) -> bool:
@@ -988,10 +982,18 @@ def _launch_active_ping(owned: int) -> None:
                      stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=(owned,))
 
 
-def _active_ping_command() -> None:
+def _active_ping_command(takes_screen: bool = False) -> None:
     from brindle.active_ping import cli_trigger
 
-    cli_trigger(_show_privacy_notice, _launch_active_ping)
+    # A command that takes the screen over at once (tmux attaching, a live
+    # dashboard) would hide the notice the moment it's written: it isn't
+    # shown or recorded then, and a later command's output shows it.
+    cli_trigger((lambda _notice: False) if takes_screen else _show_privacy_notice, _launch_active_ping)
+
+
+# Commands that take the terminal over as they start: bare `brindle` (not
+# `--version`), and the ones that attach to tmux or draw a live dashboard.
+_TAKES_SCREEN = frozenset({"start", "supervisor", "continue", "attach", "watch", "demo", "handover"})
 
 
 # Commands that tools run (hooks, status lines, the MCP server, the app's
@@ -1047,7 +1049,7 @@ def default(
 
         note_environment_opt_out()
     if person:
-        _active_ping_command()
+        _active_ping_command(takes_screen=name in _TAKES_SCREEN or (not name and not show_version))
     provider = provider or provider_alias
     global _group_supervisor
     _group_supervisor = provider if ctx.invoked_subcommand else None   # `-s codex start`
@@ -1527,6 +1529,10 @@ def privacy(action: Annotated[str, typer.Argument(metavar="{on|off|status|forget
     if action not in ("on", "off", "status", "forget") or usage is not None:
         raise typer.BadParameter("expected on, off, status, forget or usage [on|off|status]")
     forgot = None
+    if action == "on" and os.environ.get("BRINDLE_AGENT_ID"):
+        # An opt-out from an agent's call is kept; only the person turns it back on.
+        _fail("brindle: running as an agent, so the activity ping was not turned on; "
+              "the person can run `brindle privacy on` from their own terminal")
     if action == "on":
         # On also clears an opt-out kept from DO_NOT_TRACK, BRINDLE_NO_ACTIVE_PING or an air gap.
         active_ping.update(enabled=True, clear_environment_opt_out=True)
@@ -1562,6 +1568,9 @@ def _usage_stats(action: str) -> None:
 
     if action not in ("on", "off", "status"):
         raise typer.BadParameter("expected on, off or status")
+    if action == "on" and os.environ.get("BRINDLE_AGENT_ID"):
+        _fail("brindle: running as an agent, so usage counts were not turned on; "
+              "the person can run `brindle usage-stats on` from their own terminal")
     if action != "status":
         usage_events.set_opt_in(action == "on")
     status = active_ping.status()

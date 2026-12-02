@@ -25,6 +25,7 @@ SEND_IN_BACKGROUND = active_ping.send_in_background     # the real dispatcher, b
 STDERR_IS_TERMINAL = getattr(cli, "_stderr_is_terminal", None)  # the real check, before `ping` stands in a terminal
 WAIT = 5.0      # seconds a coordination step may take before the test fails there
 HEADERS = {"Content-Type": "application/json", "User-Agent": "brindle"}
+BASE = "https://pro.example/api/brindle/v1"     # the backend the ping fixture's sends go to
 
 
 def seen():
@@ -46,7 +47,7 @@ class Clock:
 def ping(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("BRINDLE_NO_ACTIVE_PING")
-    for name in ("DO_NOT_TRACK", "BRINDLE_AIRGAP", "BRINDLE_SIDEBAR_ROOT", *cli.CI_ENV):
+    for name in ("DO_NOT_TRACK", "BRINDLE_AIRGAP", "BRINDLE_SIDEBAR_ROOT", *active_ping.CI_ENV):
         monkeypatch.delenv(name, raising=False)
     # A person at a terminal runs the commands (CliRunner's stderr is no terminal).
     monkeypatch.setattr(cli, "_stderr_is_terminal", lambda: True, raising=False)
@@ -1127,7 +1128,9 @@ def test_the_install_id_is_replaced_once_a_year_whatever_its_use(ping, age):
 
 def test_an_install_from_before_v2_sends_no_first_day_and_no_funnel_steps(ping):
     """An id made before this release has no real first day: it never sends
-    new or age, and records none of the steps it has already passed."""
+    new or age, and records none of the steps it has already passed. Its
+    age is counted from the first ping's release, not from the upgrade day."""
+    ping.clock.day = date(2026, 12, 9)      # upgraded a while after the first ping shipped
     _set_state(notice_seen=active_ping.POLICY_VERSION, install="b" * 32,
                last_sent=(ping.clock.day - timedelta(days=1)).isoformat())
     assert ping.app.post("/v1/active-ping/funnel", json={"step": "opened"}).json() == {"recorded": False}
@@ -1135,6 +1138,7 @@ def test_an_install_from_before_v2_sends_no_first_day_and_no_funnel_steps(ping):
     ping.drain()
     [body] = _bodies(ping)
     assert body["install"] == "b" * 32 and not {"new", "age"} & set(body)
+    assert _state()["install_created"] == "2026-11-28"      # the first ping's release
     assert _state()["funnel"] == {step: {"day": None, "sent": True} for step in active_ping.FUNNEL_STEPS}
     assert _bodies(ping, "/funnel") == []
 
@@ -1142,8 +1146,11 @@ def test_an_install_from_before_v2_sends_no_first_day_and_no_funnel_steps(ping):
 def test_funnel_steps_wait_for_the_notice_go_once_and_a_disable_drops_unsent(ping, monkeypatch):
     route = "/v1/active-ping"
     assert ping.app.post(route + "/funnel", json={"step": "opened"}).json() == {"recorded": True}
+    ping.drain()
     assert ping.requests == []      # never before the notice
     ping.app.post(route, json=seen())
+    ping.app.post(route + "/send")
+    ping.drain()                    # the app's send, a while after
     [opened] = _bodies(ping, "/funnel")
     assert opened == {"install": _state()["install"], "step": "opened"}
     assert ping.app.post(route + "/funnel", json={"step": "opened"}).json() == {"recorded": False}
@@ -1247,11 +1254,16 @@ def test_a_ping_claimed_before_a_forget_never_posts_the_forgotten_id(ping):
     pytest.param("before", marks=pytest.mark.variant(
         "the daemon's forget checked only its own folder's air gap, not the repos it knows")),
     pytest.param("during connect", marks=pytest.mark.variant(
-        "an air gap that took effect while the forget connected didn't stop its request"))])
-def test_the_daemons_forget_never_goes_while_a_repo_it_knows_is_air_gapped(ping, tmp_path, when):
+        "an air gap that took effect while the forget connected didn't stop its request")),
+    pytest.param("login shell", marks=pytest.mark.variant(
+        "the daemon's forget ignored BRINDLE_AIRGAP exported in the login shell")),
+    pytest.param("shell unread", marks=pytest.mark.variant(
+        "the daemon's forget went when it couldn't read the login shell's air gap"))])
+def test_the_daemons_forget_never_goes_while_a_repo_it_knows_is_air_gapped(ping, tmp_path, monkeypatch, when):
     """The app's switch off: its forget request is the daemon's, so an air
     gap in any repo the daemon knows holds it (the id waits), whether it
-    was there at the claim or took effect while the request connected."""
+    was there at the claim or took effect while the request connected; so
+    does one in the login shell, or a login shell it couldn't read."""
     from brindle.db import DB
 
     root = tmp_path / "repo"
@@ -1269,28 +1281,37 @@ def test_the_daemons_forget_never_goes_while_a_repo_it_knows_is_air_gapped(ping,
 
     def air_gap():
         ping.hooks.pop("connect", None)
-        _repo_config(root, "config.json", {"airgap": True})
+        if when == "login shell":
+            monkeypatch.setattr(login_shell_env, "_opt_outs", {"BRINDLE_AIRGAP": "1"})
+        elif when == "shell unread":
+            monkeypatch.setattr(login_shell_env, "_opt_outs_read", False)
+        else:
+            _repo_config(root, "config.json", {"airgap": True})
 
     opened = []
-    if when == "before":
+    if when != "during connect":
         air_gap()
         # Held at the claim: the daemon doesn't even connect.
         ping.hooks["connect"] = lambda: opened.append(True)
     else:
         ping.hooks["connect"] = air_gap
     ping.app.post(route, json={"enabled": False})
-    assert (_bodies(ping, "/forget"), _state()["forget_pending"], opened) == ([], [old], [])
+    assert (_bodies(ping, "/forget"), _state()["forget_pending"], opened) == ([], [{"install": old, "base": BASE}], [])
 
 
-@pytest.mark.variant("a 503 forget lost, sent again the same day, or sent from an air-gapped repo")
-def test_a_forget_that_cant_go_now_waits_never_in_an_air_gap_and_goes_once_a_day(ping, monkeypatch, tmp_path):
+@pytest.mark.parametrize("reply", [
+    pytest.param(503, marks=pytest.mark.variant(
+        "a 503 forget lost, sent again the same day, or sent from an air-gapped repo")),
+    pytest.param(400, marks=pytest.mark.variant("a forget answered 400 was taken as done"))])
+def test_a_forget_that_cant_go_now_waits_never_in_an_air_gap_and_goes_once_a_day(ping, monkeypatch, tmp_path,
+                                                                                  reply):
     ping.app.post("/v1/active-ping", json=seen())
     ping.command()
     ping.drain()
     old = _bodies(ping)[0]["install"]
-    ping.replies["/forget"] = 503
+    ping.replies["/forget"] = reply
     assert "couldn't be sent now" in ping.command("privacy", "forget").stdout
-    assert _state()["forget_pending"] == [old]
+    assert _state()["forget_pending"] == [{"install": old, "base": BASE}]
     ping.command()          # the same day: not tried again
     ping.drain()
     assert len(_bodies(ping, "/forget")) == 1
@@ -1303,7 +1324,7 @@ def test_a_forget_that_cant_go_now_waits_never_in_an_air_gap_and_goes_once_a_day
     monkeypatch.chdir(gapped)
     ping.command()
     ping.drain()
-    assert len(_bodies(ping, "/forget")) == 1 and _state()["forget_pending"] == [old]
+    assert len(_bodies(ping, "/forget")) == 1 and _state()["forget_pending"] == [{"install": old, "base": BASE}]
 
     monkeypatch.chdir(tmp_path)
     ping.command()
@@ -1311,3 +1332,104 @@ def test_a_forget_that_cant_go_now_waits_never_in_an_air_gap_and_goes_once_a_day
     assert _bodies(ping, "/forget") == [{"install": old}] * 2
     assert "forget_pending" not in _state()
     assert _bodies(ping)[-1]["install"] == _state()["install"] != old
+
+
+def test_an_agents_call_persists_an_opt_out_but_never_turns_anything_on(ping, monkeypatch):
+    """A command an agent runs (BRINDLE_AGENT_ID) can turn usage counts and
+    the ping off, and that sticks; it can't turn them on, nor clear an
+    opt-out kept from the environment."""
+    route = "/v1/active-ping"
+    ping.app.post(route, json=seen())
+    ping.command("usage-stats", "on")
+    monkeypatch.setenv("BRINDLE_AGENT_ID", "a-1")
+    ping.command("usage-stats", "off")
+    assert config.user_settings()["usage_stats"] is False
+    ping.command("privacy", "off")
+    assert config.user_settings()["active_ping"] is False
+    with monkeypatch.context() as env:
+        env.setenv("DO_NOT_TRACK", "1")
+        ping.command("privacy", "status")
+    before = (config.user_settings(), _state())
+    for args in (("privacy", "on"), ("usage-stats", "on")):
+        assert CliRunner().invoke(cli.app, args).exit_code != 0, args
+    assert (config.user_settings(), _state()) == before
+    assert ping.app.get(route).json()["environment_opt_out"] is True
+
+
+def test_a_funnel_step_goes_only_with_the_apps_delayed_send(ping):
+    """A step the app marks (signing in) is never posted beside the account
+    calls that marked it: it waits for the app's send, a while later."""
+    route = "/v1/active-ping"
+    ping.app.post(route, json=seen())
+    ping.app.post(route + "/send")
+    ping.drain()
+    assert ping.app.post(route + "/funnel", json={"step": "signed_in"}).json() == {"recorded": True}
+    assert _bodies(ping, "/funnel") == []
+    ping.drain()
+    assert [body["step"] for body in _bodies(ping, "/funnel")] == ["signed_in"]
+
+
+def test_a_command_that_takes_the_screen_over_never_records_the_notice(ping, monkeypatch):
+    """Bare `brindle` attaches tmux at once, which would hide the notice:
+    it isn't shown or recorded, and the next command's output shows it."""
+    started = []
+    monkeypatch.setattr(cli, "start", lambda **kwargs: started.append(kwargs))
+    result = CliRunner().invoke(cli.app, [])
+    assert result.exit_code == 0 and started, result.exception
+    assert ping.app.get("/v1/active-ping").json()["notice_seen"] is False
+    assert ping.command().stderr.strip() == active_ping.NOTICE
+
+
+def test_nothing_goes_from_ci_but_a_privacy_commands_forget(ping, monkeypatch):
+    """In a CI job no ping, funnel step or usage batch goes, nor the daemon's
+    forget; `brindle privacy forget` (or off) still asks the server."""
+    from brindle import usage_events
+
+    route = "/v1/active-ping"
+    ping.app.post(route, json=seen())
+    ping.command("usage-stats", "on")
+    ping.command()
+    ping.drain()
+    old = _bodies(ping)[0]["install"]
+    usage_events.count("worker_started")
+    ping.clock.day += timedelta(days=1)
+    monkeypatch.setenv("CI", "true")
+    ping.app.post(route + "/funnel", json={"step": "opened"})
+    ping.command()
+    ping.app.post(route + "/send")
+    ping.drain()
+    ping.app.post(route, json={"active_ping": False})       # the daemon's forget: held
+    assert [path.rsplit("/", 1)[1] for _, _, path, _, _ in ping.requests] == ["active"]
+    ping.command("privacy", "forget")
+    assert _bodies(ping, "/forget") == [{"install": old}]
+
+
+def test_an_id_a_forget_made_never_creates_an_install_record(ping):
+    """Forgotten on its first day, the install's next ping (the app's, the
+    same day) carries a new id that must not say new: only new: true makes
+    the server create an install record."""
+    route = "/v1/active-ping"
+    ping.app.post(route, json=seen())
+    ping.command()
+    ping.drain()
+    ping.command("privacy", "forget")
+    ping.app.post(route + "/send")
+    ping.drain()
+    first, second = _bodies(ping)
+    assert first["new"] is True and second["install"] != first["install"]
+    assert "new" not in second and second["age"] == "0"
+
+
+def test_a_waiting_forget_goes_to_the_backend_its_id_was_sent_to(ping, monkeypatch):
+    ping.app.post("/v1/active-ping", json=seen())
+    ping.command()
+    ping.drain()
+    ping.replies["/forget"] = 503
+    ping.command("privacy", "forget")
+    monkeypatch.setenv("BRINDLE_PRO_BASE_URL", "https://other.example/api/brindle/v1")
+    ping.replies["/forget"] = 204
+    ping.clock.day += timedelta(days=1)
+    ping.command()
+    ping.drain()
+    assert [host for host, _, path, _, _ in ping.requests if path.endswith("/forget")] == ["pro.example"] * 2
+    assert "forget_pending" not in _state()

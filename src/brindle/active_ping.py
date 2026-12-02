@@ -23,7 +23,8 @@ from brindle import airgap, config
 # server's and the app's together; a change shows the notice again.
 POLICY_VERSION = "2026-12-07"
 POLICY_URL = "https://pawdelta.com/brindle/privacy/"
-NOTICE = (f"brindle sends a daily install count (see {POLICY_URL}). "
+NOTICE = ("brindle sends a random install ID once a day with app or CLI, version, OS family, install age "
+          f"and signed-in state, plus the app's first-use steps. Details: brindle privacy ({POLICY_URL}). "
           "Turn it off: brindle privacy off")
 NETWORK_DEADLINE = 5.0
 # Ping v2's closed value sets (the contract's telemetry.SURFACES, OSES, AGES).
@@ -43,7 +44,8 @@ LAST_SENT = {"cli": "last_sent", "app": "last_sent_app"}
 ROTATE_DAYS = 365
 FUNNEL_STEPS = ("opened", "sign_in_shown", "signed_in", "first_session")
 FUNNEL = "funnel"                   # active-ping.json: {step: {"day": <local date>|None, "sent": bool}}
-FORGET_PENDING = "forget_pending"   # active-ping.json: old ids whose forget request is still to go
+# active-ping.json: the forget requests still to go, [{"install": <old id>, "base": <backend>}]
+FORGET_PENDING = "forget_pending"
 FORGET_TRIED = "forget_tried"       # the local day the pending forgets were last tried
 # Any one set to any of these turns the ping off, in the environment or in
 # the login shell the desktop app's daemon reads (login_shell_env, an
@@ -73,6 +75,30 @@ LEARN_WAIT = 2.0
 # detached helper's) after the command.
 APP_DELAY = (5 * 60.0, 30 * 60.0)
 CLI_DELAY = (60.0, 10 * 60.0)
+# The day the first ping (v1) shipped: an id made before ping v2, which kept no
+# creation day, is taken as made then (the earliest it can be), never as made
+# on the day this release first ran, which would push its rotation back.
+PRE_V2_CREATED = "2026-11-28"
+# active-ping.json: the backends the current id was sent to, {"install": <id>,
+# "bases": [<base url>, ...]}, added in the locked write that claims a send
+# (the ping's claim first). A forget request goes to each (forget), and a
+# usage batch goes only for an id that a ping has claimed a send for.
+SENT_TO = "sent_to"
+# active-ping.json: the id a forget made, which never creates an install
+# record on the server: its pings leave out ``new``.
+FORGET_ROTATED = "forget_rotated"
+# The variables CI services set: CI itself (most of them), and the ones of
+# services that don't, or didn't always. In CI nothing is sent (in_ci).
+CI_ENV = ("CI", "CONTINUOUS_INTEGRATION", "BUILDKITE", "CIRCLECI", "GITHUB_ACTIONS", "GITLAB_CI",
+          "JENKINS_URL", "TEAMCITY_VERSION", "TF_BUILD", "TRAVIS", "APPVEYOR",
+          "BITBUCKET_BUILD_NUMBER", "CODEBUILD_BUILD_ID", "DRONE", "SEMAPHORE")
+_NOT_SET = frozenset({"", "0", "false", "no", "off"})
+
+
+def in_ci() -> bool:
+    """A CI job: no ping, usage batch or funnel step goes from it, and a
+    forget request only from an explicit ``brindle privacy forget|off``."""
+    return any((os.environ.get(name) or "").strip().lower() not in _NOT_SET for name in CI_ENV)
 
 
 def _state_path() -> Path:
@@ -232,9 +258,11 @@ def note_environment_opt_out() -> None:
         with _locked(path, blocking=True):
             state = config._read_json(path)
             if state.get(ENV_OPT_OUT) is not True:
-                # Like any disable: the unsent funnel steps and the usage
-                # spool go with it, before the lock is let go.
+                # Like any disable of the ping: the unsent funnel steps and
+                # the usage spool go with it, before the lock is let go, and
+                # the usage counts' own switch is turned off.
                 config._replace_json(path, _without_unsent_steps({**state, ENV_OPT_OUT: True}))
+                _usage_off_locked()
                 _purge_usage()
     except (OSError, ValueError):
         pass
@@ -249,10 +277,23 @@ def _without_unsent_steps(state: dict) -> dict:
 
 
 def _purge_usage() -> None:
-    """Delete the whole usage spool. Call with the state's lock held."""
+    """A disable: delete the whole usage spool, and the repo roots kept for
+    their air gap with it (usage_events.purge_disabled_locked). Call with
+    the state's lock held."""
     from brindle import usage_events
 
-    usage_events.purge_locked()
+    usage_events.purge_disabled_locked()
+
+
+def _usage_off_locked() -> None:
+    """A disable of the ping turns the usage counts' switch off too, so a
+    later turn-on of the ping doesn't bring them back on its own. Persisted
+    whoever asks, an agent's call included (an opt-out always is). Call with
+    the state's lock held."""
+    from brindle import usage_events
+
+    if usage_events.opted_in():
+        config.update_user("usage_stats", lambda _: False, opt_out=True)
 
 
 def purge_after_disable(key: str, repo_root: str | Path | None = None) -> None:
@@ -275,6 +316,7 @@ def purge_after_disable(key: str, repo_root: str | Path | None = None) -> None:
                 changed = _without_unsent_steps(state)
                 if changed != state:
                     config._replace_json(path, changed)
+                _usage_off_locked()
             _purge_usage()
     except (OSError, ValueError):
         pass
@@ -308,7 +350,7 @@ def _may_send(app: bool) -> bool:
     the app's send home, never taken for "no opt-out"."""
     from brindle import login_shell_env
 
-    return enabled(app=app) and (not app or login_shell_env.opt_outs_known())
+    return not in_ci() and enabled(app=app) and (not app or login_shell_env.opt_outs_known())
 
 
 def _retire_cleared_roots_locked(app: bool) -> None:
@@ -355,15 +397,22 @@ def update(*, notice_seen: bool = False, enabled: bool | None = None,
     environment (note_environment_opt_out).
     Turning the ping or ``usage_stats`` off deletes the usage spool (and the
     ping, its unsent funnel steps) under the state's lock, so a send that
-    holds it finishes first and nothing collected before is sent after."""
+    holds it finishes first and nothing collected before is sent after;
+    turning the ping off turns ``usage_stats`` off too. An opt-out is
+    written whoever asks; a turn-on from a brindle agent's call (with
+    BRINDLE_AGENT_ID) raises PermissionError and changes nothing."""
+    if os.environ.get("BRINDLE_AGENT_ID") and (enabled or usage_stats or clear_environment_opt_out):
+        raise PermissionError("a brindle agent can't turn the activity ping or usage counts on")
     path = _state_path()
     with _locked(path, blocking=True):
         # update_user, not set_user: set_user's own purge (purge_after_disable)
         # takes this lock, which is held here and purges below.
         if enabled is not None:
-            config.update_user("active_ping", lambda _: enabled)
+            config.update_user("active_ping", lambda _: enabled, opt_out=enabled is False)
         if usage_stats is not None:
-            config.update_user("usage_stats", lambda _: usage_stats)
+            config.update_user("usage_stats", lambda _: usage_stats, opt_out=usage_stats is False)
+        if enabled is False:
+            _usage_off_locked()
         state = config._read_json(path)
         changed = dict(state)
         if notice_seen:
@@ -391,12 +440,12 @@ def _days_between(earlier: object, later: str) -> int | None:
 
 def _prepare(state: dict, today: str) -> dict:
     """Bring the state to ping v2 under the lock, before any send: an id made
-    before this release gets today as its creation day, no first day (it
-    never sends ``new`` or ``age``) and every funnel step marked sent; an id
-    ROTATE_DAYS old or older (or of an unreadable age) is replaced, keeping
-    the first day, the day claims and the funnel steps."""
+    before this release gets PRE_V2_CREATED as its creation day, no first
+    day (it never sends ``new`` or ``age``) and every funnel step marked
+    sent; an id ROTATE_DAYS old or older (or of an unreadable age) is
+    replaced, keeping the first day, the day claims and the funnel steps."""
     if state.get("install") and "install_created" not in state:
-        state["install_created"] = today
+        state["install_created"] = PRE_V2_CREATED
         state.setdefault("first_day", None)
         funnel = state.get(FUNNEL) if isinstance(state.get(FUNNEL), dict) else {}
         state[FUNNEL] = {**{step: {"day": None, "sent": True} for step in FUNNEL_STEPS}, **funnel}
@@ -447,7 +496,10 @@ def _ping_body(state: dict, install: str, surface: str, version: str | None, sta
     body["os"] = _os()
     age = _age(state.get("first_day"), today)
     if age is not None:
-        body["new"] = age == "0"
+        # A ping with new: true is what creates an install record: an id a
+        # forget made never says it, whatever its age.
+        if state.get(FORGET_ROTATED) != install:
+            body["new"] = age == "0"
         body["age"] = age
     signed_in = _kept_signed_in(state)
     if signed_in is not None:
@@ -559,6 +611,8 @@ def cli_trigger(show_notice, launch) -> None:
 
     try:
         note_environment_opt_out()
+        if in_ci():     # nothing goes from CI: no notice, no send, no waiting forget
+            return
         path = _state_path()
         state = config._read_json(path)
         today = _today()
@@ -591,9 +645,13 @@ def cli_trigger(show_notice, launch) -> None:
 def app_trigger(version: str | None = None) -> None:
     """The app asks for its day's send: its session keeps the staff answer
     now, and the send goes out a while later (send_in_background).
-    ``version``: the app's own version, sent as the ping's."""
+    ``version``: the app's own version, sent as the ping's (and kept for a
+    send a funnel step asks for later, send_in_background)."""
     from brindle import usage_events
 
+    global _app_version
+    if version is not None:
+        _app_version = version
     try:
         note_environment_opt_out()
         state = config._read_json(_state_path())
@@ -604,12 +662,44 @@ def app_trigger(version: str | None = None) -> None:
     send_in_background(app=True, version=version)
 
 
-def _connect(route: str = "/active") -> tuple[http.client.HTTPConnection, str]:
-    """A connection to the ping's backend, opened (TLS included), and the
-    path to send to: no request on it yet (_request)."""
+def _base() -> str:
+    """The backend the telemetry goes to now."""
     from brindle.pro import auth
 
-    url = auth.check_url(auth.base_url())
+    return auth.base_url()
+
+
+def _sent_to(state: dict, install: object) -> list[str] | None:
+    """The backends ``install`` was sent to (SENT_TO), or None when no send
+    was claimed for it."""
+    kept = state.get(SENT_TO)
+    if not isinstance(kept, dict) or kept.get("install") != install or not install:
+        return None
+    return [b for b in kept.get("bases") or [] if isinstance(b, str)]
+
+
+def _note_sent_to(state: dict, install: str, base: str, *, ping: bool = False) -> None:
+    """Add ``base`` to the backends the current id was sent to, in the locked
+    write that claims a send to it (``ping``: the ping's claim)."""
+    bases = _sent_to(state, install) or []
+    was_pinged = pinged(state) and state.get("install") == install
+    state[SENT_TO] = {"install": install, "bases": bases if base in bases else [*bases, base],
+                      "pinged": ping or was_pinged}
+
+
+def pinged(state: dict) -> bool:
+    """Whether a ping has claimed a send for the current id."""
+    kept = state.get(SENT_TO)
+    return (_sent_to(state, state.get("install")) is not None and isinstance(kept, dict)
+            and kept.get("pinged") is True)
+
+
+def _connect(route: str = "/active", base: str | None = None) -> tuple[http.client.HTTPConnection, str]:
+    """A connection to ``base`` (the ping's backend now if None), opened (TLS
+    included), and the path to send to: no request on it yet (_request)."""
+    from brindle.pro import auth
+
+    url = auth.check_url(base or auth.base_url())
     path = url.path.rstrip("/")
     if not path.endswith("/v1"):
         path += "/v1"
@@ -634,13 +724,14 @@ class _Held(Exception):
     """A request whose send was no longer allowed when it came to be written."""
 
 
-def post(route: str, body: dict, *, allowed=None) -> int | None:
-    """POST ``body`` to one of the telemetry routes; the response's status, or
-    None when it couldn't be sent or answered. ``allowed``: checked once
-    connected, under the state's lock, right before the request is written
-    (which the lock covers): False raises _Held, and nothing is written."""
+def post(route: str, body: dict, *, allowed=None, base: str | None = None) -> int | None:
+    """POST ``body`` to one of the telemetry routes, on ``base`` (the backend
+    now if None); the response's status, or None when it couldn't be sent or
+    answered. ``allowed``: checked once connected, under the state's lock,
+    right before the request is written (which the lock covers): False
+    raises _Held, and nothing is written."""
     try:
-        client, target = _connect(route)
+        client, target = _connect(route, base)
     except Exception:  # noqa: BLE001 - offline, no backend: not sent
         return None
     try:
@@ -676,6 +767,8 @@ def send_if_due(*, app: bool = False, version: str | None = None) -> None:
     app's unsent funnel steps and the day's usage batch."""
     from brindle import usage_events
 
+    if app and version is None:
+        version = _app_version
     send_forgets(app=app)
     try:
         note_environment_opt_out()
@@ -739,10 +832,13 @@ def _send_claimed(path: Path, *, app: bool, version: str | None = None) -> None:
         # after receipt, so another trigger must leave this day claimed.
         state[LAST_SENT[surface]] = today
         state.pop(UNKNOWN_AT, None)
+        # The backend this id goes to, kept for a forget, in the same write.
+        base = _base()
+        _note_sent_to(state, install, base, ping=True)
         config._replace_json(path, state)
     if not _may_send(app):
         return
-    client, target = _connect()
+    client, target = _connect(base=base)
     try:
         with auth.refresh_lock(), _locked(path, blocking=True):
             # Weighed again now, while no sign-in change and no forget can
@@ -798,10 +894,12 @@ def record_funnel(step: str) -> bool:
 
 def send_funnel() -> int:
     """Send the recorded, unsent funnel steps, once the ping is on and the
-    current notice seen, with the staff answer kept for this sign-in. Each is
-    marked sent in the locked write before its POST (at most once, even if
-    the response is lost), and the state's lock is held through the POSTs,
-    so a disable waits for them. The number of steps sent."""
+    current notice seen, with the staff answer kept for this sign-in. Only
+    the app's delayed send calls it (send_if_due, after APP_DELAY), never a
+    request right away: a step doesn't go beside the sign-in calls that
+    marked it. Each is marked sent in the locked write before its POST (at
+    most once, even if the response is lost), and the state's lock is held
+    through the POSTs, so a disable waits for them. The number of steps sent."""
     path = _state_path()
     try:
         with _locked(path):
@@ -818,10 +916,12 @@ def send_funnel() -> int:
                 return 0
             staff = _kept_staff(state) is True     # unknown: sent without it
             install = _ensure_install(state, today)
+            base = _base()
+            _note_sent_to(state, install, base)
             state[FUNNEL] = {**funnel, **{s: {**funnel[s], "sent": True} for s in steps}}
             config._replace_json(path, state)
             for step in steps:
-                post("/funnel", {"install": install, "step": step, **({"staff": True} if staff else {})})
+                post("/funnel", {"install": install, "step": step, **({"staff": True} if staff else {})}, base=base)
             return len(steps)
     except OSError:     # another sender holds the state: it reads everything afresh
         return 0
@@ -830,15 +930,22 @@ def send_funnel() -> int:
 # -- forgetting this install (brindle privacy off / forget) ----------------------------------------
 
 def _airgapped(app: bool = False) -> bool:
-    """Air-gap mode anywhere that applies here: the environment, an armed
-    process, ~/.brindle/config.json, and this folder's repo, or for the app's
-    daemon (``app``) any repo it knows (_known_repos_airgapped). A config
-    that can't be read counts as air-gapped."""
+    """Air-gap mode anywhere that applies here: the environment, the login
+    shell's (as the daemon read it, login_shell_env), an armed process,
+    ~/.brindle/config.json, and this folder's repo, or for the app's daemon
+    (``app``) any repo it knows (_known_repos_airgapped). A config that
+    can't be read counts as air-gapped, and so does, for the daemon, a login
+    shell whose opt-outs it couldn't read (or wasn't let read)."""
+    from brindle import login_shell_env
+
     try:
         if airgap.enabled() or config.user_settings().get("airgap"):
             return True
+        shell = login_shell_env.read_value(airgap.ENV)
+        if shell is not None and shell.strip().lower() in _YES:
+            return True
         if app:
-            return _known_repos_airgapped()
+            return not login_shell_env.opt_outs_known() or _known_repos_airgapped()
         return any(_folder_airgapped(folder) for folder in _config_dirs(Path.cwd()))
     except Exception:  # noqa: BLE001 - can't tell: don't send
         return True
@@ -855,16 +962,45 @@ def _forget_due(state: dict, today: str) -> bool:
     return bool(pending) and state.get(FORGET_TRIED) != today
 
 
+def _pending_forgets(state: dict) -> list[dict]:
+    """The forget requests waiting, each {"install": <old id>, "base": <the
+    backend it was sent to>}; one an earlier release kept as a bare id has
+    no base (None: it goes to the backend in use when it is sent)."""
+    found = []
+    for entry in state.get(FORGET_PENDING) or []:
+        if isinstance(entry, str):
+            entry = {"install": entry, "base": None}
+        if (isinstance(entry, dict) and isinstance(entry.get("install"), str)
+                and (entry.get("base") is None or isinstance(entry.get("base"), str)) and entry not in found):
+            found.append({"install": entry["install"], "base": entry.get("base")})
+    return found
+
+
+def _forget_targets(state: dict, old: str) -> list[dict]:
+    """The forget requests ``old`` needs: one per backend it was sent to.
+    An id from before SENT_TO was kept that claimed a ping (``last_sent``,
+    ``last_sent_app``) goes to the backend in use now."""
+    bases = _sent_to(state, old)
+    if bases is None and SENT_TO not in state and (state.get(LAST_SENT["cli"]) or state.get(LAST_SENT["app"])):
+        try:
+            bases = [_base()]
+        except Exception:  # noqa: BLE001 - no backend now: the one in use when it is sent
+            bases = [None]
+    return [{"install": old, "base": base} for base in bases or []]
+
+
 def forget(*, turn_off: bool = False, app: bool = False) -> str:
-    """Ask the server to forget this install, then give it a new id.
-    ``turn_off`` first turns the ping off (purging as any disable does). The
-    request goes whatever the ping switch and the environment opt-outs say
-    (it is the opt-out), never in air-gap mode (``app``: the daemon's, see
-    _airgapped). The old id waits as ``forget_pending`` until a request gets
-    a 204 or a 400. A ping claimed for the old id that hasn't written its
-    request yet sends nothing (_send_claimed). Returns "forgotten",
-    "pending" (it couldn't be sent now) or "nothing" (this install never
-    sent a ping)."""
+    """Ask the server to forget this install, then give it a new id, which
+    never creates an install record (FORGET_ROTATED). ``turn_off`` first
+    turns the ping off (purging as any disable does). The request goes to
+    each backend the old id was sent to, whatever the ping switch and the
+    environment opt-outs say (it is the opt-out), never in air-gap mode
+    (``app``: the daemon's, see _airgapped), and from CI only from a privacy
+    command (not ``app``). The old id waits in ``forget_pending`` until each
+    of its requests gets a 204. A ping claimed for the old id that hasn't
+    written its request yet sends nothing (_send_claimed). Returns
+    "forgotten", "pending" (it couldn't be sent now) or "nothing" (the id
+    was never sent, and no older one waits)."""
     if turn_off:
         update(enabled=False)
     path = _state_path()
@@ -872,25 +1008,32 @@ def forget(*, turn_off: bool = False, app: bool = False) -> str:
     with _locked(path, blocking=True):
         state = config._read_json(path)
         old = state.get("install")
-        sent = state.get(LAST_SENT["cli"]) or state.get(LAST_SENT["app"])
         if not old:
             return "nothing"
+        targets = _forget_targets(state, old)
         _prepare(state, today)
         state.update(install=secrets.token_hex(16), install_created=today)
-        if sent:
-            pending = [i for i in state.get(FORGET_PENDING) or [] if isinstance(i, str)]
-            state[FORGET_PENDING] = [*pending, old] if old not in pending else pending
+        state[FORGET_ROTATED] = state["install"]
+        state[SENT_TO] = {"install": state["install"], "bases": [], "pinged": False}
+        pending = _pending_forgets(state)
+        if targets:
+            state[FORGET_PENDING] = [*pending, *(t for t in targets if t not in pending)]
             state.pop(FORGET_TRIED, None)
         config._replace_json(path, state)
-    if not sent:
+    if not targets and not pending:
         return "nothing"
+    # Older ids still waiting go too (an id this one replaced, a daemon's
+    # forget held in CI), even when this one was never sent.
     return "forgotten" if send_forgets(force=True, app=app) else "pending"
 
 
 def send_forgets(*, force: bool = False, app: bool = False) -> bool:
-    """Send each forget request still waiting (at most once a day unless
-    ``force``), never in air-gap mode (``app``: the daemon's). True when none
-    is left waiting.
+    """Send each forget request still waiting, to the backend its id was
+    sent to (at most once a day unless ``force``), never in air-gap mode
+    (``app``: the daemon's), and from CI only when a privacy command asks
+    (``force`` and not ``app``). Only a 204 is done: any other answer (a 400
+    included) or none leaves it waiting for the next day. True when none is
+    left waiting.
 
     One dispatch at a time per install: it holds the forget lock from its
     claim (the ids it sends, the day tried, the air-gap check, all made
@@ -903,10 +1046,12 @@ def send_forgets(*, force: bool = False, app: bool = False) -> bool:
         state = config._read_json(path)
         if not state.get(FORGET_PENDING) or (not force and state.get(FORGET_TRIED) == _today()):
             return not state.get(FORGET_PENDING)
+        if in_ci() and (app or not force):
+            return False
         with _locked(path.with_name("active-ping-forget.json"), blocking=force):
             with _locked(path, blocking=True):
                 state = config._read_json(path)
-                pending = [i for i in state.get(FORGET_PENDING) or [] if isinstance(i, str)]
+                pending = _pending_forgets(state)
                 today = _today()
                 if not pending:
                     return True
@@ -915,19 +1060,20 @@ def send_forgets(*, force: bool = False, app: bool = False) -> bool:
                 state[FORGET_TRIED] = today
                 config._replace_json(path, state)
             done = []
-            for old in pending:
+            for entry in pending:
                 # Weighed again at each request's write: an air gap that took
                 # effect since the claim (while connecting, between two ids)
                 # leaves this id and the rest waiting.
                 try:
-                    status = post("/forget", {"install": old}, allowed=lambda: not _airgapped_locked(app))
+                    status = post("/forget", {"install": entry["install"]}, base=entry["base"],
+                                  allowed=lambda: not _airgapped_locked(app))
                 except _Held:
                     break
-                if status in (204, 400):
-                    done.append(old)
+                if status == 204:
+                    done.append(entry)
             with _locked(path, blocking=True):
                 state = config._read_json(path)
-                left = [i for i in state.get(FORGET_PENDING) or [] if i not in done]
+                left = [entry for entry in _pending_forgets(state) if entry not in done]
                 if left:
                     state[FORGET_PENDING] = left
                 else:
@@ -990,6 +1136,9 @@ def send_pending(owned: int | None = None) -> None:
 # The one send this process has waiting or in flight (send_in_background).
 _scheduled: threading.Thread | None = None
 _scheduling = threading.Lock()
+# The app's version, as its last send request gave it (app_trigger): a send a
+# funnel step asks for (routes_active_ping) carries it too.
+_app_version: str | None = None
 
 
 def send_in_background(*, app: bool = False, version: str | None = None) -> None:

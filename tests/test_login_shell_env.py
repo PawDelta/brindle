@@ -99,11 +99,8 @@ def test_turned_off_nothing_is_read_or_added(monkeypatch):
     run = shell({"HTTPS_PROXY": PROXY, "DO_NOT_TRACK": "1"})
     config.set_user(login_shell_env.SETTING, "off")
     login_shell_env.load(run)
-    # Only the ping's opt-outs are read, and only for the ping: nothing is added to a launch.
-    # The opt-out it found is kept, but with the reads off the ping can't count on them.
-    [(argv, _)] = run.calls
-    assert argv[1:3] == ["-i", "-l"]
-    assert login_shell_env.read_value("DO_NOT_TRACK") == "1" and not login_shell_env.opt_outs_known()
+    # No shell runs at all, the ping's opt-out read included: the app's sends stay home.
+    assert run.calls == [] and not login_shell_env.opt_outs_known()
     assert login_shell_env.for_launch("claude", environ={}) == {}
     run.calls.clear()
     # Turned off while a daemon that had read them runs: its next launch adds nothing.

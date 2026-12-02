@@ -37,11 +37,10 @@ def _apply(data: dict) -> None:
     # An explicit turn-on (the Settings switch) clears a kept environment
     # opt-out, as `brindle privacy on` does; a variable still set where the
     # daemon reads it is seen, and kept, again.
+    # A step that waited for the notice (the app's first open) goes with the
+    # app's send, which the app asks for once the notice is recorded.
     active_ping.update(notice_seen=data.get("notice_seen") is True, enabled=enabled,
                        clear_environment_opt_out=enabled is True, usage_stats=data.get("usage_stats"))
-    if data.get("notice_seen") is True:
-        # A step that waited for the notice (the app's first open) goes now.
-        active_ping.send_funnel()
 
 
 async def update(request: Request) -> JSONResponse:
@@ -51,11 +50,15 @@ async def update(request: Request) -> JSONResponse:
     if (not isinstance(data, dict) or set(data) - _UPDATE_KEYS
             or ("notice_seen" in data and data["notice_seen"] is not True)
             or any(key in data and not isinstance(data[key], bool) for key in ("enabled", "active_ping", "usage_stats"))
-            or ("enabled" in data and "active_ping" in data and data["enabled"] != data["active_ping"])):
+            or ("enabled" in data and "active_ping" in data and data["enabled"] != data["active_ping"])
+            or ("policy_version" in data and not isinstance(data["policy_version"], str))):
         return JSONResponse({"error": "Expected notice_seen: true with its policy_version, and/or a boolean "
                                       "enabled (or active_ping) or usage_stats"}, status_code=400)
-    # The notice counts as seen only for the policy the app actually showed:
-    # one the engine has since replaced is shown again, never recorded for it.
+    # The app sends the policy version it was built with (the notice it
+    # shows), never one this daemon told it: the notice counts as seen only
+    # for that policy; any other, or none, is refused (409) and nothing is
+    # recorded. (A switch change without the notice needs no version: an
+    # opt-out always goes through.)
     if "notice_seen" in data and data.get("policy_version") != active_ping.POLICY_VERSION:
         status = await run_in_threadpool(active_ping.status, app=True)
         return JSONResponse({**status, "error": "The privacy policy changed: show the current notice"},
@@ -84,8 +87,11 @@ def _funnel(step: str) -> bool:
 
     recorded = active_ping.record_funnel(step)
     if recorded:
+        # Learned now, by the request; the step goes with the app's send, a
+        # random while later (APP_DELAY), never beside the sign-in calls that
+        # marked it. A send this process has waiting already takes it.
         active_ping.learn_staff()
-        active_ping.send_funnel()
+        active_ping.send_in_background(app=True)
     return recorded
 
 
