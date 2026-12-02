@@ -4,10 +4,10 @@
 //!
 //! The scheme is registered with the system by the bundle (tauri.conf.json's
 //! `plugins > deep-link`: the macOS Info.plist, the Windows installers, the
-//! Linux .desktop file) and at run time on Windows and Linux (`register`).
-//! The deep-link plugin hands over every link the app is opened with: macOS
-//! sends it to the running app; on Windows and Linux a second launch passes
-//! it to the first (the single-instance plugin) and exits.
+//! Linux .desktop file) and at run time on Windows and Linux. macOS sends
+//! the original text in the Get URL Apple event. Windows and Linux pass it
+//! as the sole argument, which the single-instance plugin forwards when a
+//! second launch exits. We take that text before a URL parser can rewrite it.
 //!
 //! The shell never acts on a link. It keeps the ones with the `brindle`
 //! scheme, up to a size, in a short queue and tells the app's page there are
@@ -24,10 +24,27 @@ use tauri::{AppHandle, Emitter, Manager, Runtime};
 pub const EVENT: &str = "deep-link";
 /// The only scheme passed on.
 const SCHEME: &str = "brindle";
+const DOC_PREFIX: &str = "brindle://doc/";
 /// The longest link kept: a plan link is well under it.
 const MAX_LEN: usize = 512;
 /// The most links kept until the page takes them: older ones go first.
 const MAX_WAITING: usize = 8;
+
+fn plain_id(id: &str, max: usize) -> bool {
+    !id.is_empty()
+        && id.len() <= max
+        && id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+}
+
+// Keep this grammar in sync with parseDocLink in app/src/lib/deeplink.ts.
+fn valid_doc_path(path: &str) -> bool {
+    match path.split_once('?') {
+        Some((doc, query)) => {
+            plain_id(doc, 128) && query.strip_prefix("org=").is_some_and(|org| plain_id(org, 64))
+        }
+        None => plain_id(path, 128),
+    }
+}
 
 /// Links waiting for the page.
 #[derive(Default)]
@@ -40,6 +57,11 @@ impl DeepLinks {
         let mut kept = 0;
         for url in urls {
             if url.len() <= MAX_LEN && url.split_once("://").is_some_and(|(scheme, _)| scheme == SCHEME) {
+                // Preserve the invalid-link screen while refusing the malformed target.
+                let url = match url.strip_prefix(DOC_PREFIX) {
+                    Some(path) if !valid_doc_path(path) => DOC_PREFIX.to_owned(),
+                    _ => url,
+                };
                 waiting.push(url);
                 kept += 1;
             }
@@ -56,9 +78,9 @@ impl DeepLinks {
 }
 
 /// Links arrived: kept for the page, which is told and brought to the front.
-pub fn arrived<R: Runtime>(app: &AppHandle<R>, urls: impl IntoIterator<Item = String>) {
+fn arrived<R: Runtime>(app: &AppHandle<R>, urls: impl IntoIterator<Item = String>) -> bool {
     if !app.state::<DeepLinks>().keep(urls) {
-        return;
+        return false;
     }
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
@@ -67,6 +89,7 @@ pub fn arrived<R: Runtime>(app: &AppHandle<R>, urls: impl IntoIterator<Item = St
     }
     // The app's page only: a visual's child webview never hears of a link.
     let _ = app.emit_to("main", EVENT, ());
+    true
 }
 
 /// The links waiting, for the app's page (only_main guards it like every command).
@@ -75,18 +98,103 @@ pub fn deep_link_take(links: tauri::State<'_, DeepLinks>) -> Vec<String> {
     links.take()
 }
 
-/// Wire the deep-link plugin up: the link the app was launched with, and every one after.
-pub fn listen<R: Runtime>(app: &tauri::App<R>) {
+/// Windows and Linux register the scheme even for an AppImage or a portable copy.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+pub fn register<R: Runtime>(app: &tauri::App<R>) {
     use tauri_plugin_deep_link::DeepLinkExt;
 
-    // An AppImage or a portable copy has no installer to register the scheme: the running app does.
-    #[cfg(any(target_os = "windows", target_os = "linux"))]
     let _ = app.deep_link().register_all();
-    if let Ok(Some(urls)) = app.deep_link().get_current() {
-        arrived(app.handle(), urls.into_iter().map(String::from));
+}
+
+/// The OS launches the app with a single URL argument. Treat any other invocation as a normal launch.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+pub fn from_args<R: Runtime>(app: &AppHandle<R>, args: impl IntoIterator<Item = String>) -> bool {
+    let mut args = args.into_iter().skip(1);
+    match (args.next(), args.next()) {
+        (Some(url), None) => arrived(app, [url]),
+        _ => false,
     }
-    let handle = app.handle().clone();
-    app.deep_link().on_open_url(move |event| arrived(&handle, event.urls().into_iter().map(String::from)));
+}
+
+#[cfg(target_os = "macos")]
+pub mod macos {
+    use objc2::rc::Retained;
+    use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
+    use objc2_foundation::{
+        ns_string, NSAppleEventDescriptor, NSAppleEventManager, NSNotification, NSNotificationCenter, NSObject,
+    };
+    use tauri::AppHandle;
+
+    // Get URL uses 'GURL' as both the event class and the event ID.
+    const GET_URL: u32 = u32::from_be_bytes(*b"GURL");
+    const DIRECT_OBJECT: u32 = u32::from_be_bytes(*b"----");
+
+    fn url_text(event: &NSAppleEventDescriptor) -> Option<String> {
+        // SAFETY: The direct object is addressed by a four-byte keyword and returned as a descriptor.
+        let text: Option<Retained<NSAppleEventDescriptor>> =
+            unsafe { msg_send![event, paramDescriptorForKeyword: DIRECT_OBJECT] };
+        text?.stringValue().map(|text| text.to_string())
+    }
+
+    define_class!(
+        // SAFETY: NSObject has no subclassing requirements and Listener has no Drop implementation.
+        #[unsafe(super = NSObject)]
+        #[thread_kind = MainThreadOnly]
+        #[ivars = AppHandle]
+        pub struct Listener;
+
+        impl Listener {
+            #[unsafe(method(brindleWillFinishLaunching:))]
+            fn will_finish_launching(&self, _notification: &NSNotification) {
+                let manager = NSAppleEventManager::sharedAppleEventManager();
+                // SAFETY: The selector below implements the Get URL handler's two-descriptor signature.
+                let _: () = unsafe {
+                    msg_send![&*manager, setEventHandler: self, andSelector: sel!(brindleGetUrl:reply:),
+                              forEventClass: GET_URL, andEventID: GET_URL]
+                };
+            }
+
+            #[unsafe(method(brindleGetUrl:reply:))]
+            fn get_url(&self, event: &NSAppleEventDescriptor, _reply: Option<&NSAppleEventDescriptor>) {
+                super::arrived(self.ivars(), url_text(event));
+            }
+        }
+    );
+
+    /// Observe AppKit's will-finish notification before running the event loop. At that point
+    /// AppKit's default handlers are installed, and the cold-start URL is still waiting.
+    pub fn listen(app: &AppHandle) -> Retained<Listener> {
+        let mtm = MainThreadMarker::new().expect("macOS launches the app on the main thread");
+        let listener = Listener::alloc(mtm).set_ivars(app.clone());
+        // SAFETY: NSObject's initializer and the notification selector have their declared signatures.
+        unsafe {
+            let listener: Retained<Listener> = msg_send![super(listener), init];
+            NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                &listener,
+                sel!(brindleWillFinishLaunching:),
+                Some(ns_string!("NSApplicationWillFinishLaunchingNotification")),
+                None,
+            );
+            listener
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn get_url_event_keeps_the_original_document_path() {
+        use objc2::ClassType;
+
+        let malformed = ns_string!("brindle://doc/discard/%2e%2e/doc_1?org=org_acme");
+        let text = NSAppleEventDescriptor::descriptorWithString(malformed);
+        // Construct the same descriptor as Launch Services, without posting an event.
+        let event: Retained<NSAppleEventDescriptor> = unsafe {
+            msg_send![NSAppleEventDescriptor::class(), appleEventWithEventClass: GET_URL,
+                      eventID: GET_URL, targetDescriptor: None::<&NSAppleEventDescriptor>,
+                      returnID: -1_i16, transactionID: 0_i32]
+        };
+        let _: () = unsafe { msg_send![&*event, setParamDescriptor: &*text, forKeyword: DIRECT_OBJECT] };
+        assert_eq!(url_text(&event).unwrap(), malformed.to_string());
+    }
 }
 
 #[cfg(test)]
@@ -118,5 +226,15 @@ mod tests {
         let waiting = links.take();
         assert_eq!(waiting.len(), MAX_WAITING);
         assert_eq!(waiting.last().unwrap(), &format!("brindle://plan/b/{}", MAX_WAITING + 2));
+    }
+
+    #[test]
+    fn native_ingress_rejects_a_document_path_that_would_normalize_to_a_valid_link() {
+        let links = DeepLinks::default();
+        let valid = "brindle://doc/doc_1?org=org_acme";
+        let malformed = "brindle://doc/discard/%2e%2e/doc_1?org=org_acme";
+        assert_eq!(tauri::Url::parse(malformed).unwrap().as_str(), valid);
+        assert!(links.keep([malformed.into(), valid.into()]));
+        assert_eq!(links.take(), ["brindle://doc/", valid]);
     }
 }
