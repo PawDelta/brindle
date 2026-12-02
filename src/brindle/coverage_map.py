@@ -8,7 +8,8 @@ coverage (pytest-cov's ``--cov-context=test``) and leaves behind a map, under
 parametrized test is one entry) whose setup, call or
 teardown executed each function, class and module-level line of every
 tracked Python file at the commit it ran on. A later, narrowed run of that
-check selects the tests that executed what changed since that commit (the
+check uses the most recently recorded map from its checkout's ancestry and
+selects the tests that executed what changed since that commit (the
 branch's change and anything else that moved since the map was recorded, so
 the map's attribution always describes the code being diffed):
 
@@ -33,7 +34,7 @@ the map's attribution always describes the code being diffed):
   calls it.
 
 ``targets`` raises ``Stale`` (the check runs in full and records a fresh map)
-when the map's commit is gone or the change reaches code the map doesn't know.
+when the change reaches code the map doesn't know.
 
 Code a test reaches only through a child process is not attributed to the test;
 ``check_scope`` adds each changed module's namesake tests for that reason.
@@ -43,6 +44,7 @@ from __future__ import annotations
 
 import ast
 import difflib
+import fcntl
 import hashlib
 import json
 import os
@@ -62,6 +64,8 @@ VERSION = 2   # 2: tests are node ids (1 had test files; such a map counts as mi
 COVERAGE_ARGS = ("--cov=.", "--cov-context=test", "--cov-report=")
 PYTEST_CONFIG = ("pyproject.toml", "pytest.ini", "setup.cfg", "tox.ini")
 LEFTOVER_SECONDS = 86400   # a run directory older than this belongs to a run that died
+MAX_MAPS_PER_REPO = 24      # about 96 MB at 4 MB per map
+_COMMIT = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 _STAR = re.compile(r"\bimport[\s\\(]*\*")   # ``from m import *``, however spaced or continued
 _WORDS = re.compile(r"\w+")
 
@@ -81,19 +85,46 @@ def map_dir(repo_root: str | Path) -> Path:
     return brindle_home() / "coverage-maps" / hashlib.sha256(str(repo_root).encode()).hexdigest()[:16]
 
 
-def map_path(repo_root: str | Path, check: str) -> Path:
-    return map_dir(repo_root) / f"{hashlib.sha256(check.encode()).hexdigest()[:16]}.json"
+def map_path(repo_root: str | Path, check: str, commit: str = "") -> Path:
+    key = hashlib.sha256(check.encode()).hexdigest()[:16]
+    return map_dir(repo_root) / (f"{key}-{commit}.json" if commit else f"{key}.json")
 
 
-def load(repo_root: str | Path, check: str) -> dict | None:
-    """The map the last recorded full run of ``check`` left, or None."""
-    try:
-        data = json.loads(map_path(repo_root, check).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    if not isinstance(data, dict) or data.get("version") != VERSION or data.get("check") != check:
-        return None
-    return data
+def map_files(repo_root: str | Path, check: str | None = None) -> list[tuple[Path, os.stat_result]]:
+    """Recorded maps, newest first, including the previous single-map format."""
+    if check is None:
+        paths = map_dir(repo_root).glob("*.json")
+    else:
+        legacy = map_path(repo_root, check)
+        paths = (legacy, *legacy.parent.glob(f"{legacy.stem}-*.json"))
+    maps = []
+    for path in paths:
+        try:
+            maps.append((path, path.stat()))
+        except OSError:
+            continue
+    return sorted(maps, key=lambda entry: (entry[1].st_mtime_ns, entry[0].name), reverse=True)
+
+
+def load(repo_root: str | Path, check: str, root: str | Path) -> dict | None:
+    """The newest valid map of ``check`` recorded at an ancestor of ``root``'s HEAD."""
+    for path, _ in map_files(repo_root, check):
+        _, _, commit = path.stem.partition("-")
+        if commit and (not _COMMIT.fullmatch(commit) or not git.is_ancestor(root, commit, "HEAD")):
+            continue  # skip unrelated maps without decoding their coverage data
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict) or data.get("version") != VERSION or data.get("check") != check:
+            continue
+        recorded = data.get("commit")
+        if commit:
+            if recorded == commit:
+                return data
+        elif isinstance(recorded, str) and _COMMIT.fullmatch(recorded) and git.is_ancestor(root, recorded, "HEAD"):
+            return data
+    return None
 
 
 @dataclass
@@ -119,14 +150,20 @@ class Recording:
 
     def save(self, root: str, sha: str) -> bool:
         """Build the map from this run's data for ``root`` at commit ``sha``
-        and store it in place of the old one. False when the run left no data."""
+        and keep it with the repo's recent maps. False when no map could be saved."""
         if not self.data.is_file():
             return False
         try:
             built = build(Path(root), self.data, sha, self.check)
+            path = map_path(self.repo_root, self.check, sha)
+            payload = json.dumps(built, separators=(",", ":"))
+            with (path.parent / ".lock").open("a") as lock:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+                _write_atomic(path, payload)
+                for old, _ in map_files(self.repo_root)[MAX_MAPS_PER_REPO:]:
+                    old.unlink(missing_ok=True)
         except (OSError, sqlite3.Error, git.GitError):
             return False
-        _write_atomic(map_path(self.repo_root, self.check), json.dumps(built, separators=(",", ":")))
         return True
 
     def discard(self) -> None:
@@ -296,8 +333,8 @@ def changed_since(root: str | Path, data: dict) -> list[str]:
     ``root``: what a narrowed run must account for, so that code that moved
     since the map was recorded (a new caller, say) is selected too."""
     commit = str(data.get("commit") or "")
-    if not commit or not git.ok(["cat-file", "-e", f"{commit}^{{commit}}"], root):
-        raise Stale("the commit the coverage map was recorded at is gone")
+    if not _COMMIT.fullmatch(commit) or not git.is_ancestor(root, commit, "HEAD"):
+        raise Stale("the coverage map's commit is outside the checkout's ancestry")
     return git.paths(["diff", "--name-only", "--no-renames", commit], root)
 
 

@@ -1222,7 +1222,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const typing = !locked && (mode === "editing" || (mode === "suggesting" && draft?.kind === "suggest"));
   const markdownState = locked ? "locked" : mode === "editing" && live ? "editing" : "viewing";
   // On the page, show the frozen version while there is one.
-  const versionLabel = frozen ? `Version ${frozen.id}` : `rev ${plan.rev}`;
+  const versionLabel = `rev ${frozen?.id ?? plan.rev}`;
   // Freeze, reopen and sign-off can add timeline entries within a revision.
   // So do teammates' picks (brindle.pro.shared_docs records each one there).
   const historyVersion = JSON.stringify([
@@ -1267,7 +1267,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     : plan.state === "closed" ? "Closed: its session ended"
     : plan.state === "superseded" ? "You asked for a newer plan; this one is closed"
     : plan.state === "cancelled" ? "Closed before building. Its tasks wait for brindle"
-    : frozen && gate ? `Version ${frozen.id} · ${gate.signed} of ${plural(gate.required, "approval")}`
+    : frozen && gate ? `${versionLabel} · ${gate.signed} of ${plural(gate.required, "approval")}`
     : gate && useLiveReview && open ? "Still being written · approvals open once you freeze a version"
     : !open ? (plan.state === "approved" ? "Its workers are building it" : "brindle is revising it")
     : gate && gate.state !== "ready" ? "The build requires approval" : undefined;
@@ -1295,7 +1295,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   if (teammate?.me && teammate.signOff === "optional" && sheetRev === plan.rev && !listed.has(teammate.me)) {
     sheetRows.push({ key: teammate.me, who: "person", name: "You", required: false, state: teammate.signedOff ? "signed" : "waiting" });
   }
-  const sheet = <SignOffSheet version={frozen ? `version ${frozen.id}` : `rev ${plan.rev}`} rows={sheetRows} count={gate} />;
+  const sheet = <SignOffSheet version={versionLabel} rows={sheetRows} count={gate} />;
   const alongside = <><Alongside rows={plan.alongside ?? []} onStop={chrome?.onStopAlongside} />{designDoc && plan.state === "approved" && top}</>;
   const gateHolds = !!gate && gate.state !== "ready" && !gate.can_hold_approval;
   const withdraw = held && !teammate && client?.withdrawPlanApproval && <a href="#withdraw-build" className="shrink-0 text-xs font-normal text-ink-2 underline aria-disabled:opacity-50" aria-disabled={busy || !!historical}
@@ -1570,7 +1570,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   /* The planning doc (design: plan-doc-redesign.html): the outline, the serif page with each
      decision inline at its section and the comments in the margin, and one bar along the bottom. */
   const restoreBlocked = locked
-    ? `Locked while ${frozen ? `version ${frozen.id}` : "a version"} is frozen for approval.`
+    ? `Locked while ${frozen ? versionLabel : "a version"} is frozen for approval.`
     : receivedPlan.gate?.live && !receivedPlan.gate.live_restore ? "The Library has a live draft and cannot restore a whole revision." : undefined;
   const restoreRevision = source.restore && open && (teammate ? plan.can_edit : !!author)
     ? { blocked: restoreBlocked, busy, run: (rev: number, from: number) => write(() => source.restore!(rev, from)) }
@@ -1748,7 +1748,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
         {typing && !historical && <FormatBar />}
         <PlanningDocFrame setHost={railWidth.setHost} folded={railWidth.folded}>
           {!railWidth.folded && (
-            <PlanLeft plan={plan} settled={settled} chosen={chosen} jump={jump} rows={sheetRows} version={frozen ? `version ${frozen.id}` : `rev ${plan.rev}`}
+            <PlanLeft plan={plan} settled={settled} chosen={chosen} jump={jump} rows={sheetRows} version={versionLabel}
               summary={approvalsSummary} alongside={alongside} workItem={workItem} />
           )}
           <div className={planBodyClass(railWidth.folded)}>
@@ -1918,7 +1918,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
               )}
             </div>
             {raw ? (
-              <DocMarkdown plan={textPlan} state={markdownState} version={frozen ? `version ${frozen.id}` : undefined}
+              <DocMarkdown plan={textPlan} state={markdownState} version={frozen ? versionLabel : undefined}
                 editorFor={(s, title) => (live ? liveEditor(s, title, "source") : editing?.section === s ? editBox(title) : null)} />
             ) : <>
             {textPlan.lede && (
@@ -1973,7 +1973,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
               {(teammate.rights.signOff || teammate.signedOff || next) && <span className="text-xs text-ink-3">{accessLine}</span>}
               <span className="flex items-center gap-2.5 text-sm font-semibold text-ink">
                 <span className={`${label} text-[11px]`}>Next</span>
-                <span className="truncate">{next ? <a href={`#plan-decision-${next.id}`} onClick={e => { e.preventDefault(); jump(next.id); }}>{next.title} ↓</a> : teammate.signedOff ? (frozen ? `You approved version ${frozen.id}` : `You approved r${plan.rev}`) : teammate.rights.signOff ? reviewPrompt : accessLine}</span>
+                <span className="truncate">{next ? <a href={`#plan-decision-${next.id}`} onClick={e => { e.preventDefault(); jump(next.id); }}>{next.title} ↓</a> : teammate.signedOff ? `You approved ${versionLabel}` : teammate.rights.signOff ? reviewPrompt : accessLine}</span>
               </span>
               <span className="text-xs text-ink-3">{summary}</span>
             </div>
