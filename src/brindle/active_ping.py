@@ -67,13 +67,19 @@ REPO_SNAPSHOT_AGE = 60.0
 # state's lock (count, record_funnel, note_environment_opt_out): past it, the
 # count or step is let go and the opt-out is queued (OPT_OUT_QUEUED).
 LOCK_WAIT = 2.0
-# Signs that a coding agent or a terminal wrapper, not a person, runs this
-# command (agent_terminal): the notice isn't shown or recorded then. Any
-# variable named here or starting with a prefix here, set to anything but
-# an empty value, counts; and TERM=dumb.
+# Signs that a coding agent, not a person, runs this command (agent_marker):
+# the variables only an agent sets for the commands it runs, set to anything
+# but an empty value (never one a person sets for it, such as CODEX_HOME,
+# which a profile may export to every terminal). The notice isn't shown or
+# recorded then, nor shown under a terminal wrapper (TERM=dumb: agent_terminal).
+# Codex's, as its source sets them (openai/codex): codex-rs/core/src/spawn.rs
+# (CODEX_SANDBOX, CODEX_SANDBOX_NETWORK_DISABLED), the thread's id in every
+# command's environment (codex-rs/protocol/src/shell_environment.rs), and
+# the npm launcher's (codex-cli/bin/codex.js), which the native CLI inherits.
 AGENT_ENV = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CURSOR_AGENT", "AI_AGENT", "GEMINI_CLI", "QWEN_CODE",
-             "OPENCODE")
-AGENT_ENV_PREFIXES = ("CODEX_",)
+             "OPENCODE", "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED", "CODEX_THREAD_ID",
+             "CODEX_MANAGED_BY_NPM", "CODEX_MANAGED_BY_BUN", "CODEX_MANAGED_BY_PNPM", "CODEX_MANAGED_BY_VITE_PLUS",
+             "CODEX_MANAGED_PACKAGE_ROOT")
 # Ping v2's closed value sets (the contract's telemetry.SURFACES, OSES, AGES).
 SURFACES = ("app", "cli")
 OSES = {"Darwin": "mac", "Linux": "linux", "Windows": "windows"}
@@ -174,15 +180,15 @@ FORGET_AFTER = "forget_after"
 
 
 def agent_marker(environ) -> str | None:
-    """The first coding-agent marker (AGENT_ENV, AGENT_ENV_PREFIXES) set to a
-    value in ``environ``, or None."""
-    return next((name for name, value in environ.items()
-                 if value.strip() and (name in AGENT_ENV or name.startswith(AGENT_ENV_PREFIXES))), None)
+    """The first coding-agent marker (AGENT_ENV) set to a value in
+    ``environ``, or None."""
+    return next((name for name, value in environ.items() if value.strip() and name in AGENT_ENV), None)
 
 
 def agent_terminal() -> bool:
     """Whether a coding agent or a terminal wrapper (TERM=dumb) seems to run
-    this process: then nobody is there to read the notice."""
+    this process: then nobody is there to read the notice. A turn-on asks
+    only agent_marker: a person's TERM=dumb (Emacs's shell) refuses none."""
     if (os.environ.get("TERM") or "").strip().lower() == "dumb":
         return True
     return agent_marker(os.environ) is not None
@@ -681,14 +687,21 @@ def _cwd_airgapped() -> bool:
     return _repo_verdict("airgap-here", Path.cwd(), _path_airgapped, closed=True)
 
 
-# Each repo verdict read (_repo_verdict): (kind, path) -> (verdict, time.monotonic() its read started).
-_verdicts: dict[tuple[str, str], tuple[bool, float]] = {}
-# The (kind, path) whose newest verdict is the safe answer for a repo that didn't answer in time.
-_unreachable: set[tuple[str, str]] = set()
+# Each repo verdict read (_repo_verdict): (kind, path) -> (verdict, time.monotonic()
+# its read started, why it is the safe answer: None for a verdict read from
+# the repo's config, UNREACHABLE for a repo that didn't answer in time,
+# UNREADABLE for one whose config couldn't be read or parsed, UNREAD for one
+# a check under a lock had no read of its own for).
+_verdicts: dict[tuple[str, str], tuple[bool, float, str | None]] = {}
 _verdicts_guard = threading.Lock()
+UNREACHABLE, UNREADABLE, UNREAD = "unreachable", "unreadable", "unread"
 
 
 def _repo_verdict(kind: str, path: str | Path, read, *, closed: bool) -> bool:
+    return _repo_reading(kind, path, read, closed=closed)[0]
+
+
+def _repo_reading(kind: str, path: str | Path, read, *, closed: bool) -> tuple[bool, str | None]:
     """``read(path)``'s verdict on a repo's config, ``closed`` (the safe
     answer) when it can't be read or doesn't answer within REPO_READ_LIMIT.
     Holding no lock: read again once older than REPO_CACHE_SECONDS, or
@@ -700,36 +713,36 @@ def _repo_verdict(kind: str, path: str | Path, read, *, closed: bool) -> bool:
     REPO_SNAPSHOT_AGE, else ``closed`` (a repo it never read, one
     registered since, included), except a send's last check (_recheck),
     which reads again within the send's deadline. The cache keeps the newest
-    read: one that started earlier never replaces it."""
+    read: one that started earlier never replaces it. Returned with the
+    verdict: why it is the safe answer, if it is (UNREACHABLE, UNREADABLE,
+    UNREAD), so a status says why rather than calling it an air gap."""
     key = (kind, str(path))
     seen = _seen()
     if _guarded() and not getattr(_held, "recheck", False):
         mine = seen.get(key)
-        return mine[0] if mine is not None and time.monotonic() - mine[1] <= REPO_SNAPSHOT_AGE else closed
+        if mine is not None and time.monotonic() - mine[1] <= REPO_SNAPSHOT_AGE:
+            return mine[0], mine[2]
+        return closed, UNREAD
     with _verdicts_guard:
         kept = _verdicts.get(key)
     if (kept is not None and time.monotonic() - kept[1] < REPO_CACHE_SECONDS
             and not getattr(_held, "fresh", False)):
         seen[key] = kept
-        return kept[0]
+        return kept[0], kept[2]
     started = time.monotonic()
-    unreachable = False
+    why = None
     try:
         verdict = bool(_read_repo(read, path))
     except Unreachable:     # doesn't answer: the safe answer, for a reason of its own (_off_reason)
-        verdict, unreachable = closed, True
-    except Exception:  # noqa: BLE001 - unreadable: the safe answer
-        verdict = closed
+        verdict, why = closed, UNREACHABLE
+    except Exception:  # noqa: BLE001 - can't be read or parsed: the safe answer, and why
+        verdict, why = closed, UNREADABLE
     with _verdicts_guard:
         newest = _verdicts.get(key)
         if newest is None or newest[1] <= started:
-            _verdicts[key] = (verdict, started)
-            if unreachable:
-                _unreachable.add(key)
-            else:
-                _unreachable.discard(key)
-    seen[key] = (verdict, started)
-    return verdict
+            _verdicts[key] = (verdict, started, why)
+    seen[key] = (verdict, started, why)
+    return verdict, why
 
 
 def _pass() -> dict:
@@ -752,7 +765,7 @@ def _new_pass() -> None:
         _held.pass_ = {"seen": {}, "veto": False}
 
 
-def _seen() -> dict[tuple[str, str], tuple[bool, float]]:
+def _seen() -> dict[tuple[str, str], tuple[bool, float, str | None]]:
     return _pass()["seen"]
 
 
@@ -760,13 +773,17 @@ def forget_repo_verdicts() -> None:
     """Read every repo afresh: a setting was just written (purge_after_disable)."""
     with _verdicts_guard:
         _verdicts.clear()
-        _unreachable.clear()
 
 
 def _root_verdict(root: str | Path) -> bool:
     """Whether the repo at ``root`` is air-gapped (_root_airgapped), True when
     it can't be read or doesn't answer in time (fails closed)."""
-    return _repo_verdict("airgap", root, _root_airgapped, closed=True)
+    return _root_reading(root)[0]
+
+
+def _root_reading(root: str | Path) -> tuple[bool, str | None]:
+    """_root_verdict with why it is the safe answer, if it is (_repo_reading)."""
+    return _repo_reading("airgap", root, _root_airgapped, closed=True)
 
 
 def _snapshot_repos(app: bool, *, fresh: bool = False, extra=None) -> None:
@@ -1352,11 +1369,48 @@ def status(*, app: bool = False) -> dict:
 
 # Why a waiting forget can't go from where status() is asked (send_forgets):
 # a CI job (only `brindle privacy forget` run there sends it), air-gap mode,
+# a repo whose air gap is unknown because it doesn't answer or can't be read
+# ("repo_unreadable"), brindle's own settings unreadable ("unreadable"),
 # or, for the daemon, a proxy its login profile may name that is unknown
 # because the read failed ("login_profile_unread") or is turned off
 # (login_shell_env: off): nothing goes around one (_proxy_settings). `brindle
 # privacy forget` in a terminal goes by that terminal's own environment.
-FORGET_BLOCKS = ("ci", "airgap", "login_profile_unread", "login_profile_off")
+FORGET_BLOCKS = ("ci", "airgap", "repo_unreadable", "unreadable", "login_profile_unread", "login_profile_off")
+
+
+def _forget_airgap(app: bool) -> str | None:
+    """What of _airgapped holds a forget, said as it is: "airgap" for an air
+    gap read to be set, "repo_unreadable" for a repo that holds it only
+    because it doesn't answer or can't be read (its air gap unknown), and
+    "unreadable" when the settings (or the air gap's own check) can't be read."""
+    from brindle import login_shell_env
+
+    try:
+        if airgap.enabled() or config.user_settings().get("airgap"):
+            return "airgap"
+        shell = login_shell_env.read_value(airgap.ENV, wait=_shell_wait())
+        if shell is not None and shell.strip().lower() in _YES:
+            return "airgap"
+    except Exception:  # noqa: BLE001 - can't be read: held, and said so
+        return "unreadable"
+    if not _airgapped(app):
+        return None
+    try:
+        if app:
+            from brindle import usage_events
+
+            kept = config._read_json(_state_path()).get(FORGET_VETO)
+            roots = _known_repo_roots() | usage_events.spool_roots() | (
+                {r for r in kept if isinstance(r, str) and r} if isinstance(kept, list) else set())
+            holding = [why for verdict, why in map(_root_reading, roots) if verdict]
+        else:
+            holding = [_repo_reading("airgap-here", Path.cwd(), _path_airgapped, closed=True)[1]]
+        # Held only by repos whose air gap is unknown (no answer, a config
+        # that can't be read or parsed), not by one read to be set.
+        unknown = bool(holding) and all(why is not None for why in holding)
+        return "repo_unreadable" if unknown else "airgap"
+    except Exception:  # noqa: BLE001 - the repo list or this folder can't be read
+        return "repo_unreadable"
 
 
 def _forget_blocked(app: bool) -> str | None:
@@ -1364,8 +1418,8 @@ def _forget_blocked(app: bool) -> str | None:
 
     try:
         # An air gap first: it blocks the terminal's `brindle privacy forget` too.
-        if _airgapped(app):
-            return "airgap"
+        if (held := _forget_airgap(app)) is not None:
+            return held
         if in_ci():
             return "ci"
         if app and not _proxies_known():
@@ -1385,10 +1439,10 @@ def _proxies_known() -> bool:
 # job, DO_NOT_TRACK or another opt-out in an environment (kept), air-gap mode
 # for the user or this process, the daemon's login shell unread (its read
 # failed: its opt-outs unknown), an air gap in a repo the daemon knows, a repo
-# it knows that doesn't answer (app), this folder's repo config (CLI), or a
-# config that couldn't be read.
+# it knows that doesn't answer or whose config can't be read or parsed (app),
+# this folder's repo config (CLI), or a config that couldn't be read.
 OFF_REASONS = ("ci", "environment_opt_out", "airgap", "login_shell_unread", "repo_airgap", "repo_unreachable",
-               "repo_config", "unreadable")
+               "repo_unreadable", "repo_config", "unreadable")
 
 
 def _off_reason(app: bool) -> str:
@@ -1406,21 +1460,25 @@ def _off_reason(app: bool) -> str:
         if app:
             if not _known_repos_airgapped():
                 return "unreadable"
-            return "repo_unreachable" if _only_unreachable() else "repo_airgap"
+            return _held_by_repos()
         return "repo_config" if not _repo_allows_ping() else "unreadable"
     except Exception:  # noqa: BLE001 - a config or git read that failed
         return "unreadable"
 
 
-def _only_unreachable() -> bool:
-    """Whether every known repo that holds the daemon's sends holds them only
-    because it doesn't answer (_unreachable), not for an air gap it was read
-    to have (or a list that couldn't be read)."""
+def _held_by_repos() -> str:
+    """Why the known repos hold the daemon's sends, by the reason each
+    verdict carries (_repo_reading): "repo_unreachable" when every one that
+    holds them doesn't answer, "repo_unreadable" when each doesn't answer or
+    its config can't be read or parsed, else "repo_airgap" (one was read to
+    be air-gapped, or the list couldn't be read)."""
     from brindle import usage_events
 
-    holding = [root for root in sorted(_known_repo_roots() | usage_events.spool_roots()) if _root_verdict(root)]
-    with _verdicts_guard:
-        return bool(holding) and all(("airgap", str(root)) in _unreachable for root in holding)
+    roots = sorted(_known_repo_roots() | usage_events.spool_roots())
+    holding = [why for verdict, why in map(_root_reading, roots) if verdict]
+    if not holding or None in holding:
+        return "repo_airgap"
+    return "repo_unreachable" if all(why == UNREACHABLE for why in holding) else "repo_unreadable"
 
 
 def update(*, notice_seen: bool = False, enabled: bool | None = None,
@@ -1435,14 +1493,14 @@ def update(*, notice_seen: bool = False, enabled: bool | None = None,
     turning the ping off turns ``usage_stats`` off too. A disable first
     waits for a request in flight (_disabling), so none goes after it.
     An opt-out is written whoever asks; a turn-on from a brindle agent's call (with
-    BRINDLE_AGENT_ID) or from a process a coding agent runs (agent_terminal)
+    BRINDLE_AGENT_ID) or from a process a coding agent runs (agent_marker)
     raises PermissionError and changes nothing. ``caller_checked``: the
     daemon's, which identified the person who asked (its own environment
     says nothing of them)."""
     from brindle import usage_events
 
     if (enabled or usage_stats or clear_environment_opt_out) and (
-            os.environ.get("BRINDLE_AGENT_ID") or (not caller_checked and agent_terminal())):
+            os.environ.get("BRINDLE_AGENT_ID") or (not caller_checked and agent_marker(os.environ))):
         raise PermissionError("an agent can't turn the activity ping or usage counts on")
     if not notice_seen and enabled is None and usage_stats is None and not clear_environment_opt_out:
         return      # nothing to write: no lock to wait for
@@ -1470,6 +1528,11 @@ def _update_locked(*, notice_seen: bool = False, enabled: bool | None = None,
     path = _state_path()
     # update_user, not set_user: set_user's own purge (purge_after_disable)
     # takes this lock, which is held here and purges below.
+    # An explicit turn-on (update refused an agent's) clears the sticky
+    # opt-out once it is written (below): only the opt-out files it saw
+    # now, so one that fails keeps the opt-out and a newer one stands.
+    seen = {key: config.opt_out_marks(key) for key, on in (("active_ping", enabled), ("usage_stats", usage_stats))
+            if on is True}
     if enabled is not None:
         config.update_user("active_ping", lambda _: enabled, opt_out=enabled is False)
     if usage_stats is not None:
@@ -1499,6 +1562,8 @@ def _update_locked(*, notice_seen: bool = False, enabled: bool | None = None,
         changed.pop(CONSENT_AT, None)
     if changed != state:
         config._replace_json(path, changed)
+    for key, marks in seen.items():     # the turn-on and its consent are written
+        config.clear_opt_out(key, marks)
     if enabled is False or usage_stats is False:
         # The ping's switch-off is forget(turn_off): its forget request is
         # queued in this same transaction, so a forget dispatch finishing
@@ -2519,6 +2584,8 @@ def session_started(repo_root: str | Path) -> None:
 
 
 def _record_step(step: str, allowed) -> bool:
+    if in_ci():
+        return False    # a CI job records no step, to be sent later or anywhere
     note_environment_opt_out()
     _new_pass()
     if not allowed():   # the repo verdicts are read here, before the lock

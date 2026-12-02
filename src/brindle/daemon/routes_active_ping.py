@@ -70,10 +70,10 @@ async def _agent_refusal(request: Request, *, identified_only: bool = False) -> 
     checked the same way. Anything else (no socket named, a platform that
     can't name a TCP peer, a lookup that finds nobody) is refused. Then,
     on either transport, a caller whose environment (or an ancestor's)
-    shows a coding agent's marker (CLAUDECODE, CODEX_*, ...: what keeps a
-    command from showing the notice, active_ping.agent_terminal), or that
-    runs under a coding agent's CLI, is refused too; for a turn-on, so is
-    one whose processes can't be read (peer.coding_agent_refusal).
+    shows a coding agent's marker (CLAUDECODE, CODEX_SANDBOX, ...:
+    active_ping.agent_marker), or that runs under a coding agent's CLI, is
+    refused too; for a turn-on, so is one whose processes can't be read or
+    whose ancestry starts from no person's session (peer.coding_agent_refusal).
     ``identified_only``: a caller that can't be identified goes through (a
     send or a funnel step, which needs no person's say: only an agent's own
     call is refused)."""

@@ -66,6 +66,30 @@ def _shortinfo(pid: int) -> tuple[int, int, tuple[int, ...]]:
     return found, ppid, (uid, ruid, svuid)
 
 
+def identity(pid: int) -> tuple[int, tuple[int, ...]] | None:
+    """(parent, credentials) of any process, this user's or not, as the
+    kernel keeps them: its effective, real and saved uid (and Linux's
+    filesystem uid), read from macOS's proc_bsdshortinfo or Linux's
+    /proc/<pid>/status, which any user may read. None when it is gone.
+    Anything that can't be read or parsed propagates (unverified)."""
+    if pid <= 0:
+        return None
+    try:
+        if sys.platform == "darwin":
+            found, ppid, uids = _shortinfo(pid)
+            return (ppid, uids) if found == pid else None
+        status = (PROC / str(pid) / "status").read_text()
+        fields = dict(line.split(":", 1) for line in status.splitlines() if ":" in line)
+        uids = tuple(int(uid) for uid in fields["Uid"].split())
+        if len(uids) != 4:
+            raise ValueError(f"unexpected Uid line: {fields['Uid']!r}")
+        return int(fields["PPid"]), uids
+    except OSError as exc:
+        if exc.errno in (errno.ESRCH, errno.ENOENT):
+            return None
+        raise
+
+
 def foreign(pid: int) -> bool | None:
     """Whether process ``pid`` is wholly another user's: none of its
     credentials (effective, real and saved uid, and Linux's filesystem uid)
@@ -73,24 +97,21 @@ def foreign(pid: int) -> bool | None:
     owner can't tell: a nondumpable process of this user shows as root's
     there, so the credentials are read from its status. Anything that can't
     be read or parsed propagates (unverified)."""
-    if pid <= 0:
-        return None
+    found = identity(pid)
+    return None if found is None else os.getuid() not in found[1]
+
+
+def arguments(pid: int) -> list[str] | None:
+    """The command line of one of this user's processes, split at the
+    kernel's own field boundaries, or None when it is gone, another user's
+    or can't be read (nondumpable, hardened)."""
     try:
-        if sys.platform == "darwin":
-            found, _, uids = _shortinfo(pid)
-            if found != pid:
-                return None
-        else:
-            status = (PROC / str(pid) / "status").read_text()
-            line = next(line for line in status.splitlines() if line.startswith("Uid:"))
-            uids = tuple(int(uid) for uid in line.split()[1:])
-            if len(uids) != 4:
-                raise ValueError(f"unexpected Uid line: {line!r}")
-    except OSError as exc:
-        if exc.errno in (errno.ESRCH, errno.ENOENT):
-            return None
-        raise
-    return os.getuid() not in uids
+        found = _read(pid, environment=False, command=True)
+    except OSError:
+        return None
+    if found is None:
+        return None
+    return [field.decode(errors="replace") for field in found[1].split(b"\0") if field]
 
 
 def _read(pid: int, *, environment: bool, command: bool) -> tuple[int, bytes, bytes] | None:
@@ -167,6 +188,22 @@ def executable(pid: int) -> str | None:
             size = lib.proc_pidpath(pid, buf, len(buf))
             return buf.raw[:size].decode(errors="replace") if size > 0 else None
         return os.readlink(Path("/proc") / str(pid) / "exe")
+    except OSError:
+        return None
+
+
+def name(pid: int) -> str | None:
+    """The name of the file process ``pid`` runs (:func:`executable`'s
+    base name), or for another user's process on Linux, whose file can't be
+    read, the name the kernel keeps for it (/proc/<pid>/comm, at most 15
+    characters); None when neither can be read."""
+    exe = executable(pid)
+    if exe:
+        return os.path.basename(exe)
+    if sys.platform == "darwin":
+        return None
+    try:
+        return (PROC / str(pid) / "comm").read_text().strip() or None
     except OSError:
         return None
 

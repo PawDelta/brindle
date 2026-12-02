@@ -12,21 +12,24 @@ const offReasons: Readonly<Record<string, string>> = {
   login_shell_unread: "Sending is paused because brindle couldn’t read your login shell profile.",
   repo_airgap: "Sending is paused by air-gap mode in a repository known to brindle.",
   repo_unreachable: "Sending is paused because a repository known to brindle isn’t answering (for example, on a network drive).",
+  repo_unreadable: "Sending is paused because brindle couldn’t read the settings of a repository it knows, so whether air-gap mode is on there is unknown.",
   repo_config: "Sending is paused by repository settings.",
   unreadable: "Sending is paused because brindle couldn’t verify the settings.",
 };
 
-const serviceOnlyReasons = new Set(["login_shell_unread", "repo_airgap", "repo_unreachable"]);
+const serviceOnlyReasons = new Set(["login_shell_unread", "repo_airgap", "repo_unreachable", "repo_unreadable"]);
 
 /* Why a waiting forget request can't be sent from the background service
    (active_ping.FORGET_BLOCKS), and what sends it. */
 const forgetBlocks: Readonly<Record<string, string>> = {
   ci: "The forget request is waiting because this is a continuous integration (CI) job.",
   airgap: "The forget request is waiting because air-gap mode is on. It is sent once air-gap mode is off.",
+  repo_unreadable: "The forget request is waiting because a repository brindle knows didn’t answer or its settings couldn’t be read, so whether air-gap mode is on there is unknown.",
+  unreadable: "The forget request is waiting because brindle couldn’t read its settings, so whether air-gap mode is on is unknown.",
   login_profile_unread: "The forget request is waiting because brindle couldn’t read your login profile.",
   login_profile_off: "The forget request is waiting because reading your login profile is turned off, so a proxy it may set is unknown.",
 };
-const forgetInTerminal = new Set(["ci", "login_profile_unread", "login_profile_off"]);
+const forgetInTerminal = new Set(["ci", "repo_unreadable", "login_profile_unread", "login_profile_off"]);
 
 export function Privacy({ client, openUrl, policyOpenRequest }: { client: DaemonClient; openUrl?: OpenUrl; policyOpenRequest?: number }) {
   const [status, setStatus] = useState<ActivePingStatus | null>(null);

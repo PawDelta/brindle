@@ -1614,15 +1614,16 @@ def privacy(action: Annotated[str, typer.Argument(metavar="[on|off|status|forget
 
 def _run_by_an_agent() -> str | None:
     """Why this command counts as an agent's, so it may turn nothing on, or
-    None: a brindle agent's (BRINDLE_AGENT_ID), a coding agent's terminal
-    (agent_terminal), or the process that ran it checked as the daemon
-    checks a turn-on (_coding_agent_ancestor)."""
+    None: a brindle agent's (BRINDLE_AGENT_ID), a coding agent's marker in
+    its environment (agent_marker), or the process that ran it checked as
+    the daemon checks a turn-on (_coding_agent_ancestor). A person's
+    TERM=dumb (Emacs's shell) or CODEX_HOME refuses nothing."""
     from brindle import active_ping
 
     if os.environ.get("BRINDLE_AGENT_ID"):
         return "running as a brindle agent"
-    if active_ping.agent_terminal():
-        return "running under a coding agent or a terminal wrapper (TERM=dumb)"
+    if (marker := active_ping.agent_marker(os.environ)) is not None:
+        return f"running under a coding agent ({marker} is set)"
     why = _coding_agent_ancestor()
     return None if why is None else f"refused because {why}"
 

@@ -87,6 +87,74 @@ def test_an_opt_out_survives_another_process_saving_a_stale_copy(brindle_home, m
     assert json.loads(path.read_text()) == {"active_ping": False, "visuals": "on"}
 
 
+@pytest.mark.parametrize("stopped", [
+    "between its read and its write",
+    # Re-review 2, blocker 1: the opt-out must not depend on either lock.
+    pytest.param("right before its replace", marks=pytest.mark.variant(
+        "another process's writer resumed past its last check and replaced the opt-out with its stale copy")),
+    pytest.param("in this process", marks=pytest.mark.variant(
+        "a writer of this process holding the in-process lock held an opt-out up for good")),
+])
+def test_an_opt_out_never_waits_for_good_on_a_held_settings_lock(brindle_home, monkeypatch, stopped):
+    """Re-review, minor 2 (p_lock_hold.py, l1_lock.py): a writer that holds
+    the settings lock and stops (Ctrl-Z) held an opt-out up for as long as
+    it stayed stopped. The opt-out goes within FILE_LOCK_WAIT and is kept in
+    a file of its own, so it stands however the stopped writer ends: one
+    stopped between its read and its write reads the file again; one past
+    that (right before os.replace), or one in this process holding its
+    writer lock, writes its stale copy, and every read still says off."""
+    import json
+    import os
+    import threading
+    from pathlib import Path
+
+    path = config.user_config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"active_ping": True}))
+    monkeypatch.setattr(config, "FILE_LOCK_WAIT", 0.05)
+    have_read, resume, reads = threading.Event(), threading.Event(), []
+
+    def stop():
+        have_read.set()
+        resume.wait(30)     # stopped, holding the lock, its read in hand
+
+    def stopped_writer(data):
+        reads.append(dict(data))
+        data["visuals"] = "on"
+        if len(reads) == 1 and stopped == "between its read and its write":
+            stop()
+
+    if stopped == "in this process":
+        holder = threading.Thread(target=config.update_user, args=("visuals", lambda _: stop() or "on"),
+                                  daemon=True)
+    else:
+        holder = threading.Thread(target=config._change_json, args=(path, stopped_writer),
+                                  kwargs={"lock": threading.Lock()}, daemon=True)
+    if stopped == "right before its replace":
+        replace = os.replace
+
+        def replace_after_stopping(src, dst, **kwargs):
+            if threading.current_thread() is holder and Path(dst) == path:
+                stop()
+            return replace(src, dst, **kwargs)
+
+        monkeypatch.setattr(os, "replace", replace_after_stopping)
+    holder.start()
+    assert have_read.wait(30)
+    opt_out = threading.Thread(target=config.update_user, args=("active_ping", lambda _: False),
+                               kwargs={"opt_out": True}, daemon=True)
+    opt_out.start()
+    opt_out.join(5)
+    stuck = opt_out.is_alive()
+    resume.set()
+    holder.join(30)
+    assert not stuck, "the opt-out waited on the held settings lock"
+    assert (config.user_settings()["active_ping"], config.active_ping_setting()) == (False, False)
+    if stopped == "between its read and its write":
+        assert json.loads(path.read_text()) == {"active_ping": False, "visuals": "on"}
+        assert reads[-1] == {"active_ping": False}
+
+
 @pytest.mark.variant("the only assertion that repeated reads of one commit run `git show` once; other tests run these lines without counting git calls")
 def test_branch_config_read_is_cached(tmp_path, monkeypatch):
     sh("git init -q -b main && git config user.email a@b.c && git config user.name n", tmp_path)

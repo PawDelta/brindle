@@ -14,7 +14,9 @@ import os
 import sys
 import tempfile
 import threading
-from contextlib import contextmanager
+import time
+import uuid
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -653,7 +655,66 @@ TEMPLATE = {
 
 
 def user_settings() -> dict:
-    return _read_json(user_config_path())
+    """The person's settings, with every sticky opt-out (OPT_OUT_KEYS) read
+    off whatever the file says: a writer that read the file before the
+    opt-out and replaced it with its stale copy can't turn it back on."""
+    data = _read_json(user_config_path())
+    for key in opted_out_keys():
+        data[key] = False
+    return data
+
+
+# Telemetry switches whose opt-out is kept in files of their own beside the
+# settings (opt_out_dir): written without the settings' locks, so neither a
+# stalled writer in this process nor another process's stale copy of
+# config.json can hold it up or undo it. Each opt-out makes a file of its
+# own (``<key>.<unique>``, created whole), and only an explicit turn-on
+# (``brindle privacy on`` or ``usage-stats on``, the app's switch) removes
+# them: just those it saw before it wrote, once its write is done, so a
+# turn-on that fails keeps the opt-out and a newer opt-out always stands.
+OPT_OUT_KEYS = ("active_ping", "usage_stats")
+
+
+def opt_out_dir() -> Path:
+    return brindle_home() / "opt-outs"
+
+
+def opt_out_marks(key: str) -> list[str] | None:
+    """The names of ``key``'s opt-out files, or None when the folder can't
+    be listed (then it counts as opted out)."""
+    try:
+        with os.scandir(opt_out_dir()) as entries:
+            return sorted(e.name for e in entries if e.name.startswith(key + "."))
+    except FileNotFoundError:
+        return []
+    except OSError:
+        return None
+
+
+def opted_out_keys() -> list[str]:
+    """The OPT_OUT_KEYS whose sticky opt-out is set; one that can't be
+    looked at counts as set (off)."""
+    return [key for key in OPT_OUT_KEYS if (marks := opt_out_marks(key)) is None or marks]
+
+
+def mark_opted_out(key: str) -> None:
+    """Keep ``key``'s opt-out in a file of its own, created whole under a
+    name no other opt-out has, taking no lock; never raises (the settings
+    write that follows records the opt-out too)."""
+    try:
+        opt_out_dir().mkdir(parents=True, exist_ok=True)
+        name = f"{key}.{time.time_ns()}.{os.getpid()}.{uuid.uuid4().hex}"
+        os.close(os.open(opt_out_dir() / name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+    except OSError:
+        pass
+
+
+def clear_opt_out(key: str, marks: list[str] | None) -> None:
+    """An explicit turn-on of ``key``, its write done: the opt-out files it
+    saw before writing (``marks``, from opt_out_marks) go, and only those,
+    so one made while it wrote stands."""
+    for name in marks or ():
+        (opt_out_dir() / name).unlink(missing_ok=True)
 
 
 _ON = ("1", "true", "yes", "on")
@@ -768,13 +829,31 @@ def update_user(key: str, change, *, opt_out: bool = False) -> Path:
     ``KEEP_SETTING`` from ``change`` to leave the file untouched.
     ``opt_out``: a telemetry setting being turned off (active_ping.update),
     which is written from an agent's CLI call too: an opt-out always
-    persists, while a turn-on there changes nothing."""
+    persists, while a turn-on there changes nothing. A telemetry opt-out
+    (OPT_OUT_KEYS) is kept first in its own file (mark_opted_out), which no
+    lock holds up; the settings file follows, unless this process's writer
+    lock isn't let go within FILE_LOCK_WAIT."""
     path = user_config_path()
     if os.environ.get("BRINDLE_AGENT_ID") and not opt_out:
         # A brindle agent's CLI call must not change the person's own settings.
         print("brindle: running as an agent, so ~/.brindle/config.json was not changed", file=sys.stderr)
         return path
-    if _update_setting(path, key, change, lock=_USER_WRITE):
+    if opt_out and key in OPT_OUT_KEYS:
+        mark_opted_out(key)
+        if not _USER_WRITE.acquire(timeout=FILE_LOCK_WAIT):
+            return path     # a writer here holds it: the opt-out's own file carries it
+        try:
+            changed = _update_setting(path, key, change, lock=nullcontext())
+        except (OSError, ValueError):
+            # config.json can't be read (malformed) or written: the opt-out's
+            # own file carries it, and what follows it (a purge, a forget)
+            # still goes ahead.
+            return path
+        finally:
+            _USER_WRITE.release()
+    else:
+        changed = _update_setting(path, key, change, lock=_USER_WRITE)
+    if changed:
         _sync_setting(key)
     return path
 
@@ -802,12 +881,16 @@ def forget_user(key: str, *, matches=None) -> bool:
     CLI call (``brindle doctor`` from a session). When given, ``matches``
     checks the current value under the writer lock before removing it."""
     path = user_config_path()
-    with _USER_WRITE, file_lock(path):
-        data = _read_json(path)
+
+    def remove(data):
         if key not in data or (matches is not None and not matches(data[key])):
-            return False
+            return KEEP_SETTING
         del data[key]
-        _replace_json(path, data)
+
+    # _change_json: read again if another writer replaced the file meanwhile,
+    # so a stale copy never replaces an opt-out written past the lock.
+    if not _change_json(path, remove, lock=_USER_WRITE):
+        return False
     _sync_setting(key)
     return key not in _read_json(path)
 
@@ -827,6 +910,48 @@ def _sync_setting(key: str) -> None:
 _REPO_WRITE = threading.Lock()
 
 
+# Seconds a settings write waits for another process's hold of the file's
+# lock (file_lock): one held for good (a process stopped with Ctrl-Z mid-write,
+# a lock taken twice in one process) never holds an opt-out up for long.
+FILE_LOCK_WAIT = 2.0
+
+
+def _flock_within(fd: int, seconds: float) -> bool:
+    """Take ``fd``'s lock within ``seconds``: True once held, False past
+    that. The wait is a thread's of its own, on a descriptor of its own that
+    shares ``fd``'s open file (so the lock it takes is ``fd``'s); a lock it
+    gets after the caller gave up is let go at once."""
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        pass
+    mine = os.dup(fd)
+    got, guard, late = threading.Event(), threading.Lock(), []
+
+    def take() -> None:
+        try:
+            fcntl.flock(mine, fcntl.LOCK_EX)
+            with guard:
+                if late:
+                    fcntl.flock(mine, fcntl.LOCK_UN)
+                else:
+                    got.set()
+        except OSError:
+            pass
+        finally:
+            os.close(mine)
+
+    threading.Thread(target=take, daemon=True, name="brindle-settings-lock").start()
+    if got.wait(seconds):
+        return True
+    with guard:
+        if got.is_set():
+            return True
+        late.append(True)
+    return False
+
+
 @contextmanager
 def file_lock(path: Path):
     """Hold the lock every process takes to read, change and replace the
@@ -835,7 +960,9 @@ def file_lock(path: Path):
     that read the file before another's change replaced it with its stale
     copy, and an opt-out written meanwhile (``active_ping: false``) was lost.
     Held for a read and a write only. When the lock can't be taken (no flock,
-    an unwritable home) the write still goes ahead: a turn-off never fails."""
+    an unwritable home) or isn't let go within FILE_LOCK_WAIT, the write
+    still goes ahead (a turn-off never fails or hangs), and _change_json
+    keeps a holder that resumes later from replacing it with a stale copy."""
     fd = None
     if fcntl is not None:
         try:
@@ -843,7 +970,8 @@ def file_lock(path: Path):
             locks.mkdir(parents=True, exist_ok=True)
             name = hashlib.sha256(str(Path(path).resolve()).encode()).hexdigest()[:24]
             fd = os.open(locks / f"{name}.lock", os.O_CREAT | os.O_RDWR, 0o600)
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            if not _flock_within(fd, FILE_LOCK_WAIT):
+                raise BlockingIOError("the settings lock is held")
         except OSError:
             if fd is not None:
                 os.close(fd)
@@ -855,17 +983,32 @@ def file_lock(path: Path):
             os.close(fd)     # closing drops the flock
 
 
+def _file_identity(path: Path) -> tuple[int, int, int] | None:
+    try:
+        found = os.stat(path)
+    except OSError:
+        return None
+    return found.st_ino, found.st_mtime_ns, found.st_size
+
+
 def _change_json(path: Path, change, *, lock=None) -> bool:
     """Read ``path``, apply ``change`` to its dict and replace the file, one at a
     time (daemon actions run in threads; other processes take file_lock) through a unique temp file in the same
     directory, so a reader never sees half a file and no write is lost. The
     repo lock is looked up when called (not bound as a default), so the module's
-    current ``_REPO_WRITE`` is the one every writer shares."""
+    current ``_REPO_WRITE`` is the one every writer shares.
+    A writer that went ahead without the file's lock (file_lock: its holder
+    let it wait too long) may have replaced the file since this one read it:
+    then it is read and changed again, so that write (an opt-out) stands."""
     with (lock if lock is not None else _REPO_WRITE), file_lock(path):
-        data = _read_json(path)
-        if change(data) is KEEP_SETTING:
-            return False
-        path.parent.mkdir(parents=True, exist_ok=True)
+        for _ in range(4):
+            read_as = _file_identity(path)
+            data = _read_json(path)
+            if change(data) is KEEP_SETTING:
+                return False
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if _file_identity(path) == read_as:
+                break
         _replace_json(path, data)
         return True
 

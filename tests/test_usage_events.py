@@ -675,11 +675,18 @@ def test_no_send_waits_on_the_network_holding_the_state_lock(usage, tmp_path, ro
     assert not turning_off.is_alive() and usage_events.opted_in() is False
 
 
-def test_a_registered_repo_that_doesnt_answer_holds_every_app_send(usage, tmp_path, monkeypatch):
-    """A registered repo on a network mount that doesn't answer is unknown:
-    its read is given active_ping.REPO_READ_LIMIT, never waited on, and its
-    air gap fails closed: the app's ping, usage batch and the forget its
-    switch-off asks for all stay home, and the status says why."""
+@pytest.mark.parametrize("unknown, off_reason", [
+    ("doesn't answer", "repo_unreachable"),
+    # Re-review 2, blocker 3: the reason travels with the repo's verdict.
+    pytest.param("malformed settings", "repo_unreadable", marks=pytest.mark.variant(
+        "a repo config that couldn't be parsed was reported as an air gap")),
+])
+def test_a_registered_repo_that_doesnt_answer_holds_every_app_send(usage, tmp_path, monkeypatch, unknown, off_reason):
+    """A registered repo on a network mount that doesn't answer, or whose
+    settings can't be parsed, is unknown: a read is given
+    active_ping.REPO_READ_LIMIT, never waited on, and its air gap fails
+    closed: the app's ping, usage batch and the forget its switch-off asks
+    for all stay home, and the status says why."""
     from brindle.db import DB
 
     hung, other = _repo(tmp_path, "hung"), _repo(tmp_path, "other")
@@ -701,18 +708,24 @@ def test_a_registered_repo_that_doesnt_answer_holds_every_app_send(usage, tmp_pa
             unblock.wait(WAIT)
         return real_settings(folder)
 
-    monkeypatch.setattr(active_ping, "_folder_settings", settings)
+    if unknown == "doesn't answer":
+        monkeypatch.setattr(active_ping, "_folder_settings", settings)
+    else:
+        (hung / ".brindle").mkdir(exist_ok=True)
+        (hung / ".brindle" / "config.local.json").write_text('{"airgap": fal')
     monkeypatch.setattr(active_ping, "REPO_READ_LIMIT", 0.05)
     _next_day(usage)
     try:
         usage.app.post(ROUTE + "/send")
         usage.drain()
         status = usage.app.get(ROUTE).json()
-        usage.app.post(ROUTE, json={"active_ping": False})
+        off = usage.app.post(ROUTE, json={"active_ping": False}).json()
     finally:
         unblock.set()
     assert usage.requests == []
-    assert (status["enabled"], status["active_ping"], status["off_reason"]) == (False, True, "repo_unreachable")
+    assert (status["enabled"], status["active_ping"], status["off_reason"]) == (False, True, off_reason)
+    # Held by a repo whose air gap is unknown, not by an air gap it was read to have.
+    assert (off["forget_pending"], off["forget_blocked"]) == (True, "repo_unreadable")
     assert config._read_json(active_ping._state_path())["forget_pending"]
 
 
