@@ -208,7 +208,7 @@ class Feed:
     def _liveness(self) -> list[dict]:
         from brindle import agents, tmux
 
-        panes = self._panes() if self._panes else tmux.list_panes()
+        panes = self._panes() if self._panes else tmux.shared_panes()
         self._last_panes = panes
         alive = {a.id: agents.is_alive(a, panes) for a in self.db.list_agents()
                  if a.status != "done"
