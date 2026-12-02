@@ -17298,6 +17298,10 @@
     },
     {
       "method": "POST",
+      "path": "/v1/sessions/attached"
+    },
+    {
+      "method": "POST",
       "path": "/v1/sessions/{id:path}/visual-input"
     },
     {

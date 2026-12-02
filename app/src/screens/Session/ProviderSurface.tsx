@@ -246,6 +246,8 @@ export function ProviderSurface({ repo, root, agent: listedAgent, alive, session
   } : undefined, [hidePrompt, shownId]);
   const cropRows = hidePrompt && agent && prompt?.agent === agent.id ? promptClipRows(agent.provider, prompt.region) : 0;
   const cropFrom = cropRows ? prompt?.region.top : undefined;
+  // A session this app just started: the engine logs its click-to-ready once the terminal is attached.
+  const attachedTo = useMemo(() => client && shownId ? () => client.sessionAttached(shownId) : undefined, [client, shownId]);
 
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-md bg-shell-bg" data-testid="provider-surface" data-card={card?.kind ?? "live"} style={paneTheme && !card ? { background: paneTheme.background } : undefined}>
@@ -256,7 +258,7 @@ export function ProviderSurface({ repo, root, agent: listedAgent, alive, session
       {/* Mounted under the "starting" card too: the card leaves once this view is live, and an agent
           that stays "starting" while it waits on a startup prompt (trust, permission) is shown by it. */}
       {agent && (live || card?.kind === "starting") && ready && target && (
-        <PtyTerminal key={`${agent.id}:${recovery.attempt}:${reconnects}:${epoch}`} at={{ server: agent.tmux_server ?? null, target }} open={observedOpen!} copy={ready.copy} paste={ready.paste} attachments={attachments} theme={paneTheme} {...chatContrast(appTheme)} onView={setView} cropRows={cropRows} cropFrom={cropFrom} onRows={readPrompt} typeElsewhere={cropRows ? onComposeText : undefined} />
+        <PtyTerminal key={`${agent.id}:${recovery.attempt}:${reconnects}:${epoch}`} at={{ server: agent.tmux_server ?? null, target }} open={observedOpen!} copy={ready.copy} paste={ready.paste} attachments={attachments} theme={paneTheme} {...chatContrast(appTheme)} onView={setView} onAttached={attachedTo} cropRows={cropRows} cropFrom={cropFrom} onRows={readPrompt} typeElsewhere={cropRows ? onComposeText : undefined} />
       )}
       {/* The engine's preflight items, from either Continue, whatever this pane shows: over a live
           worker's pane (the supervisor's chat is what the continue brings back) as a strip, else as the surface. */}

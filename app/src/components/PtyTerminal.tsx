@@ -161,6 +161,8 @@ export interface PtyTerminalProps {
   /* Where a link ⌘-clicked in the pane opens: the system browser (openExternal) unless given. */
   openUrl?: OpenUrl;
   onView?(view: TerminalView): void;
+  /* Once tmux has taken the view's terminal (it switched to the alternate screen): the pane is shown and takes input. */
+  onAttached?(): void;
   /* The view's size in cells, once it opens and on each change (what its client asks tmux for, the crop's columns not counted). */
   onSize?(cols: number, rows: number): void;
   /* xterm.js's colours, applied as they change (the app's theme switched): the shell block's (shellTheme) unless given. */
@@ -271,7 +273,9 @@ export function linkOpener(openUrl: () => OpenUrl, mac: boolean, openVisual?: ()
   };
 }
 
-export function PtyTerminal({ at, open, copy, paste, attachments, openUrl, onView, onSize, theme, minimumContrastRatio = 1, textContrastRatio = 1, cropRows = 0, cropFrom, typeElsewhere, onRows }: PtyTerminalProps) {
+export function PtyTerminal({ at, open, copy, paste, attachments, openUrl, onView, onAttached, onSize, theme, minimumContrastRatio = 1, textContrastRatio = 1, cropRows = 0, cropFrom, typeElsewhere, onRows }: PtyTerminalProps) {
+  const attachedNow = useRef(onAttached);
+  attachedNow.current = onAttached;
   const footFrom = useRef(cropFrom);
   footFrom.current = cropFrom;
   const elsewhere = useRef(typeElsewhere);
@@ -428,6 +432,7 @@ export function PtyTerminal({ at, open, copy, paste, attachments, openUrl, onVie
       if (gone || attached || term.buffer.active.type !== "alternate") return;
       attached = true;
       startupStep("terminal_attached");
+      attachedNow.current?.();
       wake();
     };
     const readRows = () => {
