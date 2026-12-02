@@ -115,11 +115,8 @@ export function BrindleSignIn({ client, openUrl, onSignedIn, kicker = "Step 1 of
     void openUrl(url).catch(() => undefined);
   }, [url, openUrl]);
   useEffect(() => {
-    if (job?.status === "done") {
-      void reportFunnelStep(client, "signed_in");
-      onSignedIn();
-    }
-  }, [client, job?.status, onSignedIn]);
+    if (job?.status === "done") onSignedIn();
+  }, [job?.status, onSignedIn]);
 
   // Try again restarts: a sign-in still running is ended and a fresh one opens in the browser.
   const begin = (restart = false) => {

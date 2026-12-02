@@ -1147,12 +1147,17 @@ def test_funnel_steps_wait_for_the_notice_go_once_and_a_disable_drops_unsent(pin
     [opened] = _bodies(ping, "/funnel")
     assert opened == {"install": _state()["install"], "step": "opened"}
     assert ping.app.post(route + "/funnel", json={"step": "opened"}).json() == {"recorded": False}
+    assert _bodies(ping, "/funnel") == [opened]
     assert ping.app.post(route + "/funnel", json={"step": "nope"}).status_code == 400
 
     monkeypatch.setattr(active_ping, "POLICY_VERSION", "2027-01-01")    # a new notice, not yet seen
     assert ping.app.post(route + "/funnel", json={"step": "sign_in_shown"}).json() == {"recorded": True}
     ping.command("privacy", "off")
     assert "sign_in_shown" not in _state()["funnel"]
+    ping.app.post(route, json=seen())
+    assert ping.app.post(route + "/funnel", json={"step": "signed_in"}).json() == {"recorded": False}
+    assert "signed_in" not in _state()["funnel"]
+    assert _bodies(ping, "/funnel") == [opened]
     ping.command("privacy", "on")
     ping.app.post(route, json=seen())
     assert len(_bodies(ping, "/funnel")) == 1

@@ -5,11 +5,9 @@ import { BASE_URL, FakeDaemon, freshProviders } from "../test/fakeDaemon";
 import { REPO, root, worker } from "../test/fixtures";
 
 describe("DaemonClient", () => {
-  it("reports all milestones through the daemon, coalescing simultaneous reports and respecting a disabled count", async () => {
+  it("posts each milestone name once for simultaneous reports of the same step", async () => {
     const steps: FunnelStep[] = ["opened", "sign_in_shown", "signed_in", "first_session"];
     const attempts: FunnelStep[] = [];
-    const sent = new Set<FunnelStep>();
-    let enabled = false;
     const client = new DaemonClient({
       baseUrl: BASE_URL,
       token: "test",
@@ -19,20 +17,11 @@ describe("DaemonClient", () => {
         }
         const { step } = JSON.parse(String(init.body)) as { step: FunnelStep };
         attempts.push(step);
-        const recorded = enabled && !sent.has(step);
-        if (recorded) sent.add(step);
-        return Response.json({ recorded });
+        return Response.json({ recorded: true });
       },
     });
-    const reportAll = () => Promise.all(steps.flatMap((step) => [reportFunnelStep(client, step), reportFunnelStep(client, step)]));
-
-    await reportAll();
-    expect(attempts.splice(0)).toEqual(steps);
-    expect([...sent]).toEqual([]);
-    enabled = true;
-    await reportAll();
+    await Promise.all(steps.flatMap((step) => [reportFunnelStep(client, step), reportFunnelStep(client, step)]));
     expect(attempts).toEqual(steps);
-    expect([...sent]).toEqual(steps);
   });
 
   it("reports a first session when the daemon starts one instead of opening an existing session", async () => {

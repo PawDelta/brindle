@@ -608,6 +608,8 @@ export interface Diff {
 export interface Job {
   job: string;
   kind: string;
+  /* Client-side action to run after the daemon emits job.done. */
+  onCompleted?: () => void;
 }
 
 export interface ReviewStarted {
@@ -3100,8 +3102,9 @@ export class DaemonClient {
      in the system browser (or, with `device`, the code to type); job.done
      means the daemon stored the tokens. */
   /* `restart`: a sign-in still running is ended and a fresh one started (Try again). */
-  accountLogin(device = false, restart = false) {
-    return this.post<Job>("/account/login", restart ? { device, restart } : { device });
+  async accountLogin(device = false, restart = false): Promise<Job> {
+    const job = await this.post<Job>("/account/login", restart ? { device, restart } : { device });
+    return { ...job, onCompleted: () => void reportFunnelStep(this, "signed_in") };
   }
 
   accountLogout() {
