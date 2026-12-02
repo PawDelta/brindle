@@ -159,6 +159,23 @@ def _own(share: dict, ent) -> None:
                            f"{share['org_id']} to change its share")
 
 
+def restore_head(db: DB, p: dict, *, check_library: bool = False, client=None, store=None) -> tuple | None:
+    """Identify the share checked for restore, and fail closed while it has a live draft."""
+    share = link(db, p["id"])
+    if share is None or not share["doc_id"] or lapse_stands(share, p):
+        return None
+    plan_docs.require_revision_write((share["review"] or {}).get("draft"))
+    if check_library:
+        client, store = ad._session(client, store)
+        _own(share, _require_team(store))
+        view = review_policies.ask(db, p, "GET", _path(share["doc_id"]), document=True, design=True,
+                                   client=client, store=store)
+        plan_docs.require_revision_write(view.get("draft"))
+        if view["rev"] != share["remote_rev"]:
+            raise ServiceError("stale", "The Library has moved on. Read the plan again before restoring.", 409)
+    return share["doc_id"], share["owner"], share["org_id"], share["remote_rev"], share["local_rev"]
+
+
 def _issued(client, store):
     """The entitlement the server issues now, verified with no grace, or None
     however that fails. What is stored can't prove a plan ended: it may be
@@ -1148,15 +1165,21 @@ def _send_thread(db: DB, plan_id: str, owner: str, head: _Head, t: Any, on: dict
         log.info("shared doc %s: %s refused (%s)", head.doc_id, tail, resp.get("error"))
 
 
-def _send_revision(db: DB, plan_id: str, head: _Head, rev: int) -> bool:
-    """Put local revision ``rev`` on the Library's head. False if the head
-    moved since it was read: a conflict for now, the next sync looks again."""
-    sent = _payload(_content(plan_docs.revision(db, plan_id, rev)), head.client)
-    status, resp = head.write("/revisions", sent)
+def _write_revision(write, content: dict, client) -> tuple[int, dict, dict]:
+    sent = _payload(_content(content), client)
+    status, resp = write("/revisions", sent)
     if _refused_section(status, resp, sent):
-        status, resp = head.write("/revisions", _without_section(sent))
+        sent = _without_section(sent)
+        status, resp = write("/revisions", sent)
         if status == 200:
-            _no_decision_section.add(_server_key(head.client))
+            _no_decision_section.add(_server_key(client))
+    return status, resp, sent
+
+
+def _send_revision(db: DB, plan_id: str, head: _Head, rev: int) -> bool:
+    """Put local revision ``rev`` on the Library's head. False if it moved since the read."""
+    content = plan_docs.revision(db, plan_id, rev)
+    status, resp, sent = _write_revision(head.write, content, head.client)
     if status == 409 and resp.get("error") == "stale":
         head.view = {**head.view, "rev": resp.get("rev")}
         return False
@@ -1451,6 +1474,11 @@ def _carry_over(db: DB, p: dict, share_: dict, view: dict, replica: DraftReplica
     revisions never reached the Library: they are open again. Claimed from
     the revision read here, in one transaction. Returns 1 if it ran."""
     if replica is None or p["state"] != "open" or share_["local_rev"] == p["rev"]:
+        return 0
+    # If a draft opened while a restore was going up, keep the whole revision
+    # pending. Its structural changes cannot be carried into the draft as suggestions.
+    if db.conn.execute("SELECT 1 FROM plan_revisions WHERE plan_id=? AND rev>? AND source='restore'",
+                       (p["id"], share_["local_rev"])).fetchone():
         return 0
     ours = plan_docs.revision(db, p["id"])
     new = _readable(view, ours)

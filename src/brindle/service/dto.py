@@ -532,7 +532,7 @@ class PlanRevisionDTO(_DTO):
 
     rev: int
     author: str
-    source: Literal["proposal", "edit", "suggestion"]
+    source: Literal["proposal", "edit", "suggestion", "restore"]
     changed: list[str] = []
     at: float
     title: str | None = None

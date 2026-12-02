@@ -1293,7 +1293,7 @@ CREATE TABLE IF NOT EXISTS plan_revisions (
     plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
     rev INTEGER NOT NULL,
     author TEXT NOT NULL,          -- supervisor | person | teammate:<sub> (from the Library)
-    source TEXT NOT NULL,          -- proposal | edit | suggestion
+    source TEXT NOT NULL,          -- proposal | edit | suggestion | restore
     title TEXT,
     lede TEXT NOT NULL,
     sections TEXT NOT NULL,        -- JSON [{id, title, kind, markdown, caption}]

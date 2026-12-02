@@ -1,0 +1,116 @@
+import copy
+
+import pytest
+from starlette.testclient import TestClient
+
+from brindle import plan_docs, plans, visual_offers
+from brindle.daemon.app import build_app
+from brindle.pro import shared_docs, shared_reader
+from brindle.service.errors import ServiceError
+from pro_fixtures import backend, fixed_identity, pro_env, signing_key  # noqa: F401 - fixtures
+from test_plans import AUTH, DECISIONS, TOKEN, session  # noqa: F401 - fixture
+from test_shared_plan_docs import DESIGN, DOC, TEAM, parts  # noqa: F401 - fixture
+
+
+def test_restore_appends_a_copy_and_keeps_the_history_and_comments(db, session):
+    boss, _ = session
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = plans.propose(db, boss, "# First title\n\nFirst overview\n\n## Plan\n\nOriginal.",
+                        decisions=DECISIONS, ask="Review the first plan", title="First title")["id"]
+    plans.propose(db, boss, "# Second title\n\n## Plan\n\nSecond.", plan_id=pid, title="Second title")
+    plan_docs.edit(db, pid, 2, "s1", 0, "Second", "Third")
+    thread = plan_docs.comment(db, pid, 3, {"kind": "section", "section": "s1"}, "Keep this comment.")
+    earlier = [plan_docs.revision(db, pid, rev) for rev in (1, 2, 3)]
+
+    with TestClient(build_app(TOKEN), headers=AUTH) as client:
+        response = client.post(f"/v1/plans/{pid}/restore", json={"rev": 3, "from_rev": 1})
+        assert response.status_code == 200, response.text
+        restored = response.json()
+        duplicate = client.post(f"/v1/plans/{pid}/restore", json={"rev": 3, "from_rev": 1})
+    assert duplicate.status_code == 409
+    assert restored["rev"] == 4
+    assert [row["id"] for row in restored["threads"]] == [thread]
+    assert [plan_docs.revision(db, pid, rev) for rev in (1, 2, 3)] == earlier
+    latest = plan_docs.revision(db, pid, 4)
+    p = plans.get(db, pid)
+    for field in ("lede", "sections", "markdown", "decisions", "split", "ask", "title"):
+        assert latest[field] == earlier[0][field]
+    assert (p["markdown"], p["decisions"], p["split"], p["ask"], restored["title"]) == (
+        earlier[0]["markdown"], earlier[0]["decisions"], earlier[0]["split"], earlier[0]["ask"], earlier[0]["title"])
+
+
+def test_restore_refuses_a_plan_with_a_cached_review_lock(db, session):
+    boss, _ = session
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = plans.propose(db, boss, "## Plan\n\nOriginal.")["id"]
+    plan_docs.edit(db, pid, 1, "s1", 0, "Original", "Edited")
+    db.conn.execute("INSERT INTO plan_shares (plan_id, doc_id, owner, local_rev, remote_rev) VALUES (?,?,?,?,?)",
+                    (pid, DOC, "owner", 2, 2))
+    shared_docs.remember_live_state(db, DOC, 2, "owner", 9.0)
+    with pytest.raises(ServiceError) as refused:
+        plan_docs.restore(db, pid, 2, 1)
+    assert (refused.value.http_status, refused.value.code) == (409, "frozen")
+    assert plan_docs.revision(db, pid)["rev"] == 2
+
+
+def test_a_restored_shared_plan_syncs_as_a_new_revision_and_needs_new_sign_offs(db, parts):
+    pid, library, net = parts
+    shared_docs.share(db, pid, TEAM, reviewers=[{"sub": "user_1", "required": True}], **net)
+    first = copy.deepcopy(library.content)
+    plan_docs.edit(db, pid, 1, "summary", 0, "Workers", "Hosts")
+    shared_docs.sync(db, pid, **net)
+    shared_docs.sign_off(db, pid, 2, **net)
+    assert plans.gate(db, plans.get(db, pid))["signed"] == 1
+
+    plan_docs.restore(db, pid, 2, 1, **net)
+    assert plans.gate(db, plans.get(db, pid))["signed"] == 0
+    assert shared_docs.sync(db, pid, **net)["pushed"]
+    assert (library.rev, library.content) == (3, first)
+    assert plans.gate(db, plans.get(db, pid))["signed"] == 0
+
+
+def test_restore_refuses_a_library_freeze_that_hasnt_arrived_locally(db, parts, backend):
+    pid, library, net = parts
+    shared_docs.share(db, pid, TEAM, **net)
+    plan_docs.edit(db, pid, 1, "summary", 0, "Workers", "Hosts")
+    shared_docs.sync(db, pid, **net)
+    backend.routes[f"GET {DESIGN}"] = lambda _body, _headers: (
+        200, {**library.view(), "draft": {"base_rev": 2, "frozen": 3}, "rev": 3})
+
+    with pytest.raises(ServiceError) as refused:
+        plan_docs.restore(db, pid, 2, 1, **net)
+    assert (refused.value.http_status, refused.value.code) == (409, "frozen")
+    assert plan_docs.revision(db, pid)["rev"] == 2
+
+
+def test_sync_preserves_a_restore_if_a_library_live_draft_opened_before_it_was_sent(db, parts):
+    pid, library, net = parts
+    shared_docs.share(db, pid, TEAM, **net)
+    plan_docs.edit(db, pid, 1, "summary", 0, "Workers", "Hosts")
+    shared_docs.sync(db, pid, **net)
+    restored = plan_docs.restore(db, pid, 2, 1, **net)
+
+    library.open_draft()
+    assert not shared_docs.sync(db, pid, **net)["pushed"]
+    assert plan_docs.revision(db, pid) == restored
+    assert not plans.to_dto(db, plans.get(db, pid))["threads"]
+
+
+def test_only_a_library_editor_can_restore_someone_elses_plan(db, parts, backend):
+    pid, library, net = parts
+    shared_docs.share(db, pid, TEAM, **net)
+    first = copy.deepcopy(library.content)
+    backend.routes[f"GET {DESIGN}/revisions/1"] = lambda _body, _headers: (200, first)
+    library.rev = 2
+    library.content["sections"][0]["markdown"] = "New version."
+    library.permissions["user_1"] = {"can_edit": False, "can_comment": True}
+
+    with pytest.raises(ServiceError) as refused:
+        shared_reader.restore(DOC, 2, 1, **net)
+    assert refused.value.http_status == 403
+    assert library.rev == 2
+
+    library.permissions["user_1"]["can_edit"] = True
+    restored = shared_reader.restore(DOC, 2, 1, **net)
+    assert restored["rev"] == 3
+    assert library.content == first

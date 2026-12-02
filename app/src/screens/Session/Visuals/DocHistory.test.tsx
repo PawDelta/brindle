@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { DocHistoryEntry, DocRevisionComparison } from "../../../api/client";
 import { DocumentHistory, type HistoryClient } from "./DocHistory";
@@ -26,9 +26,49 @@ const events: DocHistoryEntry[] = [
 ];
 const settle = async () => { await act(async () => {}); };
 
+it("asks before restoring an older revision and sends the confirmed revision pair once", async () => {
+  const client: HistoryClient = { planHistory: async () => ({ events }), planRevisionChanges: async (_, rev) => comparison(rev) };
+  const restored: number[][] = [];
+  let finish!: (success: boolean) => void;
+  const { rerender } = render(<DocumentHistory client={client} planId="doc" latest={3} />);
+  await settle();
+  const timeline = screen.getByTestId("doc-history");
+  const older = timeline.querySelector('[data-revision="2"]') as HTMLElement;
+  expect(within(older).getAllByRole("button")).toHaveLength(1);
+  expect(timeline.querySelector('[aria-current="true"] button')).toBeNull();
+
+  const restore = {
+    run: (rev: number, from: number) => {
+      restored.push([rev, from]);
+      return new Promise<boolean>((resolve) => { finish = resolve; });
+    },
+  };
+  rerender(<DocumentHistory client={client} planId="doc" latest={3} restore={restore} />);
+  fireEvent.click(within(older).getAllByRole("button")[1]);
+  const confirm = within(screen.getByRole("dialog")).getAllByRole<HTMLButtonElement>("button")[1];
+  expect(restored).toEqual([]);
+  fireEvent.click(confirm);
+  expect(confirm.disabled).toBe(true);
+  fireEvent.click(confirm);
+  expect(restored).toEqual([[3, 2]]);
+  await act(async () => finish(true));
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("keeps View available and explains why Restore is disabled while frozen", async () => {
+  const client: HistoryClient = { planHistory: async () => ({ events }), planRevisionChanges: async (_, rev) => comparison(rev) };
+  render(<DocumentHistory client={client} planId="doc" latest={3} restore={{ run: async () => false, blocked: "Frozen" }} />);
+  await settle();
+  const older = screen.getByTestId("doc-history").querySelector('[data-revision="2"]') as HTMLElement;
+  const [view, restore] = within(older).getAllByRole<HTMLButtonElement>("button");
+  expect(view.disabled).toBe(false);
+  expect(restore.disabled).toBe(true);
+  expect(document.getElementById(restore.getAttribute("aria-describedby")!)?.textContent).toBeTruthy();
+});
+
 it("loads one timeline and lets a revision show its changes and its read-only original", async () => {
   const client: HistoryClient = { planHistory: async () => ({ events }), planRevisionChanges: async (_, rev) => comparison(rev) };
-  const { container } = render(<DocumentHistory client={client} planId="doc" />);
+  const { container } = render(<DocumentHistory client={client} planId="doc" latest={4} />);
   await settle();
   const timeline = screen.getByTestId("doc-history");
   expect([...timeline.querySelectorAll("li")].map((li) => li.dataset.kind)).toEqual(["reopen", "revision", "sign_off", "freeze", "revision"]);
@@ -65,7 +105,7 @@ it("discards out-of-order revision responses and responses for a document that w
     planRevisionChanges: (_, rev) => new Promise((resolve) => pending.set(rev, resolve)),
   };
   const onCompare = vi.fn();
-  const view = render(<DocumentHistory client={client} planId="one" onCompare={onCompare} />);
+  const view = render(<DocumentHistory client={client} planId="one" latest={4} onCompare={onCompare} />);
   await settle();
   const buttons = screen.getByTestId("doc-history").querySelectorAll("button");
   fireEvent.click(buttons[1]);
@@ -74,7 +114,7 @@ it("discards out-of-order revision responses and responses for a document that w
   await act(async () => pending.get(2)!(comparison(2)));
   expect(onCompare.mock.calls.filter(([value]) => value).map(([value]) => value.revision.rev)).toEqual([3]);
   fireEvent.click(buttons[1]);
-  view.rerender(<DocumentHistory client={client} planId="two" onCompare={onCompare} />);
+  view.rerender(<DocumentHistory client={client} planId="two" latest={4} onCompare={onCompare} />);
   await act(async () => pending.get(2)!(comparison(2)));
   expect(onCompare.mock.calls.filter(([value]) => value)).toHaveLength(1);
 });

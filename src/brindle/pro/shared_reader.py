@@ -9,10 +9,8 @@ losing access means losing the doc. Review changes stay in the signed-in
 account's outbox until the Library takes or refuses them. The reader gets
 delivery receipts for the revision and item it changed.
 
-A teammate reads, comments, suggests, votes and signs off. They never approve
-or build, and the reader has no edit mode: nothing here calls ``/edits`` or
-``/revisions``, and it only resolves or reopens a thread, because accepting a
-suggestion makes a new revision.
+A teammate reads, comments, suggests, votes and signs off. Editors can
+restore a retained revision. The reader only resolves or reopens a thread.
 """
 
 from __future__ import annotations
@@ -427,6 +425,29 @@ def comparison(doc_id: str, rev: int, *, client=None, store=None) -> dict:
         return {"rev": n, **sd._readable(content)}
 
     return plan_docs.compare_revisions(revision(rev), revision(max(retained)) if retained else None)
+
+
+def restore(doc_id: str, rev: Any, from_rev: Any, *, client=None, store=None) -> dict:
+    """Restore through the Library with the same head check as an ordinary revision."""
+    rev = _rev(rev)
+    from_rev = plan_docs.restore_source(rev, from_rev)
+    client, store = ad._session(client, store)
+    me = ad.require_entitlement(store).sub
+    view = ad.api("GET", sd._path(doc_id), client=client, store=store)
+    if not _can(view, me, "can_edit"):
+        raise ServiceError("forbidden", "Editing access is required to restore a revision.", 403)
+    plan_docs.require_revision_write(view.get("draft"))
+    if view["rev"] != rev:
+        raise ServiceError("stale", "The Library has moved on. Read the plan again before restoring.", 409)
+    old = ad.api("GET", sd._path(doc_id, f"/revisions/{from_rev}"), client=client, store=store)
+
+    def write(tail, body):
+        return ad._call("POST", sd._path(doc_id, tail), {"rev": rev, **body}, client=client, store=store)
+
+    status, restored, sent = sd._write_revision(write, old, client)
+    if status != 200:
+        raise ad.Refused.from_response(status, restored, {"rev": rev, **sent})
+    return _dto(doc_id, _titled(doc_id, restored, client, store), me)
 
 
 def comment(doc_id: str, rev: Any, anchor: Any, text: Any, *, question: bool = False, client=None, store=None) -> dict:

@@ -2485,6 +2485,10 @@ export class DaemonClient {
     return this.post<Plan>(`/plans/${encodeURIComponent(id)}/edit`, { rev, ...change });
   }
 
+  restorePlan(id: string, rev: number, from_rev: number) {
+    return this.post<Plan>(`/plans/${encodeURIComponent(id)}/restore`, { rev, from_rev });
+  }
+
   /* The person's pick on one decision (Confirm A); the verdict starts from these. */
   confirmPlan(id: string, rev: number, decision: string, option: string) {
     return this.post<Plan>(`/plans/${encodeURIComponent(id)}/confirm`, { rev, decision, option });
@@ -2755,6 +2759,10 @@ export class DaemonClient {
 
   writeSharedDesign(doc: string, tail: string, body: Record<string, unknown>) {
     return this.post<SharedDesign>(`/shared-designs/${encodeURIComponent(doc)}/${tail}`, body);
+  }
+
+  restoreSharedDesign(doc: string, rev: number, from_rev: number, repo?: string) {
+    return this.writeSharedDesign(doc, "restore", { rev, from_rev, repo });
   }
 
   /* An org admin's review rules, with the teams and roles they can name and the designs each covers now. */

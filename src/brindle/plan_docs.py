@@ -764,6 +764,53 @@ def edit(db: DB, plan_id: str, rev: Any, section: Any, start: Any, before: Any, 
     return _apply(db, p, cur, sid, pos, before, after, "edit")
 
 
+def restore_source(rev: int, from_rev: Any) -> int:
+    if type(from_rev) is not int or not 0 < from_rev < rev:
+        raise ServiceError("invalid", "choose an earlier revision to restore", 400)
+    return from_rev
+
+
+def require_revision_write(draft_state: Any) -> None:
+    if isinstance(draft_state, dict) and draft_state.get("frozen"):
+        raise ServiceError("frozen", "This version is frozen for approval. Reopen it before changing the plan.", 409)
+    if isinstance(draft_state, dict):
+        raise ServiceError("live_draft", "The Library has a live draft and cannot restore a whole revision.", 409)
+
+
+def restore(db: DB, plan_id: str, rev: Any, from_rev: Any, *, client=None, store=None) -> dict:
+    """Append a preserved revision's content to the plan, if the confirmed head still matches."""
+    from brindle import plans
+    from brindle.pro import shared_docs
+
+    p = _plan(db, plan_id)
+    _editable(p)
+    _on_screen(p, rev)
+    from_rev = restore_source(rev, from_rev)
+    share_identity = shared_docs.restore_head(db, p, check_library=True, client=client, store=store)
+    with db.tx() as c:
+        p = _plan(db, plan_id)
+        _editable(p)
+        _on_screen(p, rev)
+        if shared_docs.restore_head(db, p) != share_identity:
+            raise ServiceError("stale", "The plan's Library revision changed. Read the plan again.", 409)
+        cur, old = revision(db, plan_id, rev), revision(db, plan_id, from_rev)
+        before = {s["id"]: s for s in cur["sections"]}
+        after = {s["id"]: s for s in old["sections"]}
+        changed = [sid for sid in dict.fromkeys([*before, *after]) if before.get(sid) != after.get(sid)]
+        changed += [field for field in ("lede", "decisions", "split", "ask") if cur[field] != old[field]]
+        now, new_rev = time.time(), rev + 1
+        title = old.get("title") or plans._title(old["markdown"])
+        keep(c, cur)
+        c.execute("UPDATE plans SET rev=?, markdown=?, decisions=?, split=?, ask=?, updated_at=? WHERE id=?",
+                  (new_rev, old["markdown"], json.dumps(old["decisions"]), json.dumps(old["split"]), old["ask"],
+                   now, plan_id))
+        c.execute("UPDATE visuals SET title=? WHERE id=?", (title, plan_id))
+        insert_revision(c, plan_id, new_rev, PERSON, "restore", old["lede"], old["sections"], old["markdown"],
+                        old["decisions"], old["split"], old["ask"], changed, now, title=title)
+    _changed(db, p, new_rev)
+    return revision(db, plan_id, new_rev)
+
+
 def accept(db: DB, plan_id: str, thread_id: Any, rev: Any) -> dict:
     """The author accepts a suggestion: its change, made to the revision on
     screen (``rev``), is a new revision, or goes into the live draft of a
