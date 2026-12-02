@@ -70,10 +70,20 @@ const writes = (plan: Plan): PlanDocClient => ({
   acceptPlanSuggestion: async () => plan, rejectPlanSuggestion: async () => plan, editPlan: async () => plan, confirmPlan: async () => plan,
 });
 
-it.each(["author", "teammate"] as const)("%s keeps the folded spine toolbar, page and action rows while a plan loads", async (reader) => {
+it.each([
+  { reader: "author", state: "open" },
+  { reader: "teammate", state: "open" },
+  { reader: "author", state: "closed" },
+] as const)("$reader keeps the folded spine toolbar, page and action rows while a $state plan loads", async ({ reader, state }) => {
   const { design, client: shared } = teammateDoc(async () => {});
   const plan: SharedDesign = {
     ...design,
+    state,
+    verdict: state === "closed" ? {
+      approved: false, at: 2, rev: design.rev,
+      note: "The delivery requirements changed, so record the outstanding work before reopening the design.",
+      comments: [{ section: "context", text: "Confirm what happens to existing events during the migration." }],
+    } : undefined,
     decisions: design.decisions.map((decision) => ({
       ...decision, title: `Where should we keep ${decision.title} when a provider is unavailable and delivery resumes later?`,
     })),
@@ -115,8 +125,15 @@ it.each(["author", "teammate"] as const)("%s keeps the folded spine toolbar, pag
     expect(screen.getAllByTestId("plan-decision").length).toBeGreaterThan(0);
     expect(screen.getByTestId("plan-history-menu")).toBeTruthy();
     expect(within(screen.getByTestId("plan-doc")).getByTestId("rail-queue")).toBeTruthy();
-    expect(within(screen.getByTestId("plan-verdict")).getByTestId("plan-next-decision")).toBeTruthy();
     expect(structure()).toEqual(loading);
+    const footer = within(screen.getByTestId("plan-verdict"));
+    if (state === "closed") {
+      expect(footer.getByTestId("plan-decided").dataset.state).toBe("closed");
+      const notes = within(screen.getByTestId("plan-doc")).getByRole("region", { name: "Verdict notes" });
+      expect(notes.querySelectorAll("p")).toHaveLength(2);
+    } else {
+      expect(footer.getByTestId("plan-next-decision")).toBeTruthy();
+    }
   } finally {
     width.mockRestore();
   }

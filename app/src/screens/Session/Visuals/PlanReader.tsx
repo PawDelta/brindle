@@ -1472,23 +1472,29 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       )}
     </>
   );
-  const decidedBar = (
+  const decidedLine = plan.state === "closed" ? "Closed: its session ended"
+    : plan.state === "cancelled" ? "This plan closed before building. Its tasks wait for brindle's decision on each."
+    : plan.state === "approved" ? `Build started for r${plan.rev}.`
+    : plan.state === "writing" ? "brindle is writing this plan."
+    : plan.state === "superseded" ? "A newer plan replaced this one."
+    : "You asked for changes. brindle is revising the plan.";
+  const verdictNotes = (plan.verdict?.note || !!plan.verdict?.comments?.length) && (
     <>
-      <div role="status" className="col-span-full flex min-w-0 flex-col gap-0.5 text-sm" data-testid="plan-decided" data-state={plan.state}>
-        {plan.state === "closed"
-          ? <p data-testid="plan-closed">Closed: its session ended</p>
-          : plan.state === "cancelled"
-          ? <p data-testid="plan-closed">This plan closed before building. Its tasks wait for brindle's decision on each.</p>
-          : <p>{plan.state === "approved" ? `Build started for r${plan.rev}.` : plan.state === "writing" ? "brindle is writing this plan." : plan.state === "superseded" ? "A newer plan replaced this one." : "You asked for changes. brindle is revising the plan."}</p>}
-        {plan.verdict?.note && <p className="text-ink-2"><span className="text-ink-3">your note · </span>{plan.verdict.note}</p>}
-        {plan.verdict?.comments?.map((c, i) => (
-          <p key={i} className="text-ink-2">
-            <span className="text-ink-3">on {partName(c.section)} · </span>
-            {c.text}
-          </p>
-        ))}
-      </div>
+      {plan.verdict?.note && <p className="text-ink-2"><span className="text-ink-3">your note · </span>{plan.verdict.note}</p>}
+      {plan.verdict?.comments?.map((c, i) => (
+        <p key={i} className="text-ink-2">
+          <span className="text-ink-3">on {partName(c.section)} · </span>
+          {c.text}
+        </p>
+      ))}
     </>
+  );
+  const decidedBar = (
+    <div role="status" className={designDoc ? planFooterStatusClass : "col-span-full flex min-w-0 flex-col gap-0.5 text-sm"} data-testid="plan-decided" data-state={plan.state}>
+      <p className={designDoc ? "truncate text-[13px]" : undefined} title={designDoc ? decidedLine : undefined}
+        data-testid={closed ? "plan-closed" : undefined}>{decidedLine}</p>
+      {!designDoc && verdictNotes}
+    </div>
   );
   /* The planning doc (design: plan-doc-redesign.html): the outline, the serif page with each
      decision inline at its section and the comments in the margin, and one bar along the bottom. */
@@ -1645,6 +1651,11 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
                 <div ref={page} data-testid="plan-column" className={planTextColumn(marginHidden)} style={planTextMeasure(marginHidden)}>
                   <h1 ref={planHeading} data-plan-title className="m-0 min-w-0 [overflow-wrap:anywhere] font-serif text-[31px] font-semibold leading-[1.16] tracking-[-0.012em] text-ink [text-wrap:balance]">{plan.title}</h1>
                   {status}
+                  {!teammate && !open && plan.state !== "approved" && verdictNotes && (
+                    <section aria-label="Verdict notes" className="mt-3.5 grid gap-1 break-words font-sans text-sm">
+                      {verdictNotes}
+                    </section>
+                  )}
                   {compactReview}
                   {raw ? <DocMarkdown plan={textPlan} state={markdownState} editorFor={(s, title) => live ? liveEditor(s, title, "source") : editing?.section === s ? editBox(title) : null} /> : <>
                   {plan.team_ended && <p className="m-0 mt-2 font-sans text-[12.5px] text-ink-2" data-testid="plan-team-ended">Your Team plan ended, so this is now a personal plan.</p>}
@@ -1717,7 +1728,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
             }>
               {chrome?.onBack && <button type="button" className={button} onClick={chrome.onBack}>Back to the session</button>}
             </PlanFooterRow>
-          ) : <div className="grid w-full gap-2">{decidedBar}</div>}
+          ) : <PlanFooterRow status={decidedBar} />}
           {error && !net && <p role="alert" className="m-0 basis-full text-right text-xs text-sap">{error}</p>}
         </footer>
           </PlanBar>
