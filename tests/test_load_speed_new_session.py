@@ -226,7 +226,7 @@ def test_start_answers_once_the_session_row_exists_and_launches_behind_it(db, re
         try:
             if fails:
                 raise agents.AgentError("claude isn't installed")
-            own.update_agent(agent.id, tmux_window="%1")
+            own.update_agent(agent.id, tmux_window="%1", tmux_server="brindle-x")
         finally:
             done.set()
 
@@ -251,4 +251,8 @@ def test_start_answers_once_the_session_row_exists_and_launches_behind_it(db, re
         assert not bus.tail(db, kinds=("agent.pane_registered",), root_id=got["id"])
     else:
         assert db.get_agent(got["id"]).tmux_window
-        assert bus.tail(db, kinds=("agent.pane_registered",), root_id=got["id"])
+        # The event carries the pane and the session's row, so the app can show it before any snapshot lists it.
+        [event] = bus.tail(db, kinds=("agent.pane_registered",), root_id=got["id"])
+        assert (event["payload"].get("window"), event["payload"].get("tmux_server")) == ("%1", "brindle-x")
+        [listed] = event["payload"]["row"]["agents"]
+        assert (listed["id"], listed["window"]) == (got["id"], "%1")
