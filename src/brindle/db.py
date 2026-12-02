@@ -14,6 +14,7 @@ import re
 import shlex
 import signal
 import sqlite3
+import threading
 import time
 import uuid
 from contextlib import contextmanager, nullcontext
@@ -2386,13 +2387,110 @@ class _Connection(sqlite3.Connection):
     recorded warning for its session) keeps it open: its fds, and SQLite's
     parked fds of every other connection closed on the same file since.
     Opened with ``check_same_thread=False``: the thread that drops it (a
-    request's DB made on a worker thread) must be able to close it."""
+    request's DB made on a worker thread) must be able to close it.
+
+    Once DB has set it up, ``close()`` parks it with the closing thread's idle
+    connections (see ``_park``) for that thread's next DB() of the same file,
+    instead of closing it: a new connection makes SQLite parse the whole
+    schema again, and threads doing that at once queue on SQLite's allocator
+    mutex. A parked connection is closed to its old holder: using it raises,
+    as on a closed one."""
+
+    _pool_key: tuple | None = None   # (real path, device, inode) of its file, once DB set it up
+    _idle = False                    # parked: no DB holds it
+
+    def close(self) -> None:
+        if self._idle:
+            return      # closed already: a second close() changes nothing
+        if self._pool_key is not None and not self.in_transaction:
+            _park(self)
+            return
+        self._pool_key = None
+        super().close()
+
+    def _closed_if_idle(self) -> None:
+        if self._idle:
+            raise sqlite3.ProgrammingError("Cannot operate on a closed database.")
+
+    def execute(self, *args, **kwargs):  # type: ignore[override]
+        self._closed_if_idle()
+        return super().execute(*args, **kwargs)
+
+    def executemany(self, *args, **kwargs):  # type: ignore[override]
+        self._closed_if_idle()
+        return super().executemany(*args, **kwargs)
+
+    def executescript(self, *args, **kwargs):  # type: ignore[override]
+        self._closed_if_idle()
+        return super().executescript(*args, **kwargs)
+
+    def cursor(self, *args, **kwargs):  # type: ignore[override]
+        self._closed_if_idle()
+        return super().cursor(*args, **kwargs)
 
     def __del__(self) -> None:
         try:
-            self.close()
+            self._pool_key, self._idle = None, False
+            sqlite3.Connection.close(self)      # dropped for good: never parked from here
         except sqlite3.Error:
             super().__del__()   # sqlite3's own finalizer still closes it
+
+
+# Each thread's parked connections, most recently closed last. A thread's own:
+# a connection one thread parks only that thread takes again, so two threads
+# never use one at once, and a thread's parked connections close when it ends.
+_IDLE_PER_THREAD = 2     # a request's DB and one nested DB() of its helpers
+_idle = threading.local()
+_forked_away: list[_Connection] = []    # a fork child's inherited ones: neither used nor closed there
+
+
+def _parked() -> list[_Connection]:
+    pid = os.getpid()
+    if getattr(_idle, "pid", None) != pid:
+        _forked_away.extend(getattr(_idle, "conns", ()))
+        _idle.pid, _idle.conns = pid, []
+    return _idle.conns
+
+
+def _park(conn: _Connection) -> None:
+    parked = _parked()
+    conn._idle = True
+    parked.append(conn)
+    while len(parked) > _IDLE_PER_THREAD:
+        _discard(parked.pop(0))
+
+
+def _discard(conn: _Connection) -> None:
+    conn._pool_key, conn._idle = None, False
+    sqlite3.Connection.close(conn)
+
+
+def _file_key(path: str) -> tuple | None:
+    """What identifies the file at ``path`` now: its real path, and its device
+    and inode, so a connection to a file since deleted or replaced is not
+    taken for one to the file there now."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (os.path.realpath(path), st.st_dev, st.st_ino)
+
+
+def _unpark(path: str) -> _Connection | None:
+    """This thread's parked connection to the file at ``path``, if it has one."""
+    key = _file_key(path)
+    if key is None:
+        return None
+    parked = _parked()
+    for conn in reversed(parked):
+        if conn._pool_key == key:
+            parked.remove(conn)
+            conn._idle = False
+            return conn
+    for conn in [c for c in parked if c._pool_key is not None and c._pool_key[0] == key[0]]:
+        parked.remove(conn)     # the same path, an older file: not worth keeping
+        _discard(conn)
+    return None
 
 
 def adopt_visual_grants(c: sqlite3.Connection, root: str | None = None) -> None:
@@ -2419,33 +2517,44 @@ class DB:
 
             Path(p).parent.mkdir(parents=True, exist_ok=True)
         self.path = p
-        self.conn = sqlite3.connect(p, timeout=_BUSY_WAIT, isolation_level=None, check_same_thread=False,
-                                    factory=_Connection)
+        reused = _unpark(p) if p != ":memory:" else None
+        if reused is None:
+            self.conn = sqlite3.connect(p, timeout=_BUSY_WAIT, isolation_level=None, check_same_thread=False,
+                                        factory=_Connection)
+        else:
+            self.conn = reused
         self.conn.row_factory = sqlite3.Row
         try:
-            version = self.conn.execute("PRAGMA user_version").fetchone()[0]
-            if version > SCHEMA_VERSION:
-                raise RuntimeError(
-                    "This database was written by a newer brindle. Update brindle."
-                )
-            if (version == SCHEMA_VERSION and p in _set_up
-                    and self.conn.execute("PRAGMA schema_version").fetchone()[0] == _set_up[p]):
-                self.conn.execute("PRAGMA foreign_keys=ON")     # a connection's own setting
-                self._enforce_permissions()     # SQLite makes its -wal and -shm files afresh
-                return
-            self.conn.execute("PRAGMA journal_mode=WAL")
-            self.conn.execute("PRAGMA foreign_keys=ON")
-            self.conn.executescript(SCHEMA)
-            self._enforce_permissions()
-            self._migrate()
-            # Mark the upgrade only after all required migrations succeed.
-            if version < SCHEMA_VERSION:
-                self.conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
-            if p != ":memory:":
-                _set_up[p] = self.conn.execute("PRAGMA schema_version").fetchone()[0]
+            self._prepare(p)
         except BaseException:
+            if isinstance(self.conn, _Connection):
+                self.conn._pool_key = None      # closed for real, not parked
             self.conn.close()
             raise
+        if reused is None and isinstance(self.conn, _Connection) and p != ":memory:":
+            self.conn._pool_key = _file_key(p)
+
+    def _prepare(self, p: str) -> None:
+        version = self.conn.execute("PRAGMA user_version").fetchone()[0]
+        if version > SCHEMA_VERSION:
+            raise RuntimeError(
+                "This database was written by a newer brindle. Update brindle."
+            )
+        if (version == SCHEMA_VERSION and p in _set_up
+                and self.conn.execute("PRAGMA schema_version").fetchone()[0] == _set_up[p]):
+            self.conn.execute("PRAGMA foreign_keys=ON")     # a connection's own setting
+            self._enforce_permissions()     # SQLite makes its -wal and -shm files afresh
+            return
+        self.conn.execute("PRAGMA journal_mode=WAL")
+        self.conn.execute("PRAGMA foreign_keys=ON")
+        self.conn.executescript(SCHEMA)
+        self._enforce_permissions()
+        self._migrate()
+        # Mark the upgrade only after all required migrations succeed.
+        if version < SCHEMA_VERSION:
+            self.conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+        if p != ":memory:":
+            _set_up[p] = self.conn.execute("PRAGMA schema_version").fetchone()[0]
 
     def _enforce_permissions(self) -> None:
         if self.path == ":memory:":
