@@ -66,7 +66,7 @@ import { DocStatus } from "./DocStatus";
 import { DocText, changeBetween, selectedRange, toPoints, toUnits, type Mark } from "./DocText";
 import { ExportButton } from "./ExportButton";
 import { ShareLinkSection, planLinkTarget, useShareLink, type ShareLinkTarget } from "./ShareLink";
-import { Alongside, Decision, Tasks, displayName, overlaps, passChip, personName, shortName, useAccount } from "./PlanCards";
+import { Decision, Tasks, displayName, overlaps, passChip, personName, shortName, useAccount } from "./PlanCards";
 import { Annotated, DecisionCard, type MarginItem, MarginNote, MarginNotes, ResolvedMarginNotes, type OwnAnswers, Menu, ModeMenu, SectionText, ThreadHover, decisionsInOrder, docLayout, menuRow, menuTitle, onSpine, placeDecisions, spineParts } from "./PlanDesignDoc";
 import type { Work } from "./WorkPanel";
 import { planSource, type DocSource } from "./docSource";
@@ -153,7 +153,6 @@ export interface ReaderChrome {
   onMode(mode: Mode): void;
   /* Back to where the doc was opened from (the planning doc's "Back to the session" once approved). */
   onBack?: () => void;
-  onStopAlongside?(task: string): Promise<void>;
 }
 
 /* The doc from its source, kept current, with its writes kept in order. `version` changing asks
@@ -303,10 +302,10 @@ export function PlanReader({ client, visual, repo, onBack, asking, onChanged, ba
         const changedDoc = inSession
           && (event.kind === "visual.plan_changed" || event.kind === "visual.answered" || event.kind === "visual.published")
           && (event.payload.visual == null || event.payload.visual === visual.id);
-        // The plan also contains the state of its split and work alongside it.
+        // The plan also contains the state of its split.
         const changedTask = event.task_id != null
           && (event.kind.startsWith("task.") || event.kind === "agent.status" || event.kind === "agent.pipeline" || event.kind === "agent.result" || event.kind === "agent.closed")
-          && (plan?.split.some((task) => task.task_id === event.task_id) || plan?.alongside?.some((task) => task.task_id === event.task_id));
+          && plan?.split.some((task) => task.task_id === event.task_id);
         const changedWorker = event.agent_id != null
           && (event.kind === "agent.pipeline" || event.kind === "agent.result" || event.kind === "agent.closed")
           && plan?.split.some((task) => task.agent_id === event.agent_id);
@@ -326,14 +325,8 @@ export function PlanReader({ client, visual, repo, onBack, asking, onChanged, ba
   // Read again whenever the session's row says the plan changed (a revision, a verdict).
   const changed = `${visual.id}:${visual.rev}:${visual.answer?.at ?? ""}`;
   const source = useMemo(() => planSource(client, visual.id), [client, visual.id]);
-  // A Stop on work running alongside the plan reads the plan again, ahead of the bus.
-  const [stops, setStops] = useState(0);
-  const { doc: shown, error, writes } = useDoc(source, `${changed}|${updates}|${stops}`);
+  const { doc: shown, error, writes } = useDoc(source, `${changed}|${updates}`);
   currentPlan.current = shown;
-  const stopAlongside = client.stopAlongside && (async (task: string) => {
-    await client.stopAlongside!(visual.id, task);
-    setStops((n) => n + 1);
-  });
   const exportClient = client.exportVisual && client.exportDoc && client.docPolicy && client.docExportConfig ? (client as ExportClient) : undefined;
   // A decided plan is read, not edited; the engine takes a suggestion until it is approved.
   const allowed = (m: Mode) => m === "viewing" || (!!shown && (m === "editing" ? shown.state === "open" : shown.state !== "approved"));
@@ -363,7 +356,7 @@ export function PlanReader({ client, visual, repo, onBack, asking, onChanged, ba
       {shown ? (
         <PlanDeliveryProvider key={shown.id} rev={shown.rev} items={shown.outbox ?? []}><DesignDoc source={source} author={{ client }} plan={shown} mode={current} writes={writes} work={work}
           shareLink={planLinkTarget(client, shown.id, repo)} initialShare={initialShare}
-          chrome={{ lead, title: visual.title, badges, actions, modes: MODES, allowed, onMode: setMode, onBack, onStopAlongside: stopAlongside }}
+          chrome={{ lead, title: visual.title, badges, actions, modes: MODES, allowed, onMode: setMode, onBack }}
           top={shown.state === "approved" ? (
             <section aria-label="Plan board" className="flex min-w-0 flex-col gap-3.5">
               <Tasks plan={shown} shared={overlaps(shown)} />
@@ -1296,7 +1289,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     sheetRows.push({ key: teammate.me, who: "person", name: "You", required: false, state: teammate.signedOff ? "signed" : "waiting" });
   }
   const sheet = <SignOffSheet version={versionLabel} rows={sheetRows} count={gate} />;
-  const alongside = <><Alongside rows={plan.alongside ?? []} onStop={chrome?.onStopAlongside} />{designDoc && plan.state === "approved" && top}</>;
+  const approvedWork = designDoc && plan.state === "approved" && top;
   const gateHolds = !!gate && gate.state !== "ready" && !gate.can_hold_approval;
   const withdraw = held && !teammate && client?.withdrawPlanApproval && <a href="#withdraw-build" className="shrink-0 text-xs font-normal text-ink-2 underline aria-disabled:opacity-50" aria-disabled={busy || !!historical}
     onClick={e => { e.preventDefault(); if (!busy && !historical) void send(() => client.withdrawPlanApproval!(plan.id, plan.rev)); }}>Withdraw</a>;
@@ -1313,7 +1306,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     : gate?.state === "waiting" && gate.can_hold_approval && !reviewBlocked ? `Press Build now and it starts ${whenApproved}.`
     : gate && gate.state !== "ready" ? gateWhy || summary : "Ready to build.";
   const approveClass = held ? button : main;
-  const railProps = { sheet, plan, settled, chosen, jump, alongside, workItem, folded: railWidth.folded };
+  const railProps = { sheet, plan, settled, chosen, jump, workItem, folded: railWidth.folded };
   // Every required approval still outstanding, people and org rules alike, for the summaries.
   const outstanding = unsigned.map(r => {
     const name = r.sub ? firstName(r.sub) : r.name ?? "an org rule";
@@ -1322,7 +1315,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const compactReview = railWidth.folded && <div className="my-3 grid gap-1 border-y border-line py-2 font-sans text-xs" data-testid="review-summary">
     <span>Decisions · {decided} of {plan.decisions.length} decided</span>
     <span data-waiting={outstanding.length}>Approvals · {gate?.signed ?? 0} of {gate?.required ?? 0} required{outstanding.length > 0 && ` · waiting on ${names(outstanding)}`}</span>
-    {alongside}
+    {approvedWork}
     {designDoc && <QueuedItems plan={plan} />}
   </div>;
   const railDraft = draft?.kind === "comment" && draft.rail;
@@ -1749,7 +1742,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
         <PlanningDocFrame setHost={railWidth.setHost} folded={railWidth.folded}>
           {!railWidth.folded && (
             <PlanLeft plan={plan} settled={settled} chosen={chosen} jump={jump} rows={sheetRows} version={versionLabel}
-              summary={approvalsSummary} alongside={alongside} workItem={workItem} />
+              summary={approvalsSummary} approvedWork={approvedWork} workItem={workItem} />
           )}
           <div className={planBodyClass(railWidth.folded)}>
           <div ref={doc} className={planScrollPane(railWidth.folded)} data-testid="plan-doc" data-mode={historical ? "viewing" : mode}

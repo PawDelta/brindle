@@ -116,7 +116,7 @@ const groups = {
   left: [
     ["doc=spine&share=1&gate=waiting&long=1", async (page, snap) => {
       await openPlan(page);
-      await page.waitForSelector('[data-testid="plan-alongside"]');
+      await page.waitForSelector('[data-testid="plan-left-decisions"]');
       await snap("left-column-titles");
       await snap("left-column-titles-crop", page.locator('[data-testid="plan-left"]'));
     }],
