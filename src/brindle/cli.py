@@ -998,6 +998,12 @@ def _person_command(name: str | None) -> bool:
     return not (name and (name.startswith("_") or name in _NO_ACTIVE_PING))
 
 
+def _brindle_home_exists() -> bool:
+    from brindle.config import brindle_home
+
+    return brindle_home().exists()
+
+
 @app.callback(invoke_without_command=True)
 def default(
     ctx: typer.Context,
@@ -1013,11 +1019,14 @@ def default(
     """Bare `brindle`: a fresh supervisor chat here (a scratch session outside git)."""
     # An opt-out in the environment is kept whatever runs: a hook or a daemon
     # command sees the person's environment as much as a command they type.
-    if any(os.environ.get(name) for name in ("DO_NOT_TRACK", "BRINDLE_NO_ACTIVE_PING")):
+    # A detached helper whose brindle home is gone never makes it again.
+    person = _person_command(ctx.invoked_subcommand)
+    if (any(os.environ.get(name) for name in ("DO_NOT_TRACK", "BRINDLE_NO_ACTIVE_PING"))
+            and (person or _brindle_home_exists())):
         from brindle.active_ping import note_environment_opt_out
 
         note_environment_opt_out()
-    if _person_command(ctx.invoked_subcommand):
+    if person:
         _active_ping_command()
     provider = provider or provider_alias
     global _group_supervisor
