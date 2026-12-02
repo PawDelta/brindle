@@ -347,7 +347,7 @@ class KeychainStore:
             listing.expires = time.monotonic() + KEYCHAIN_READ_TTL
             return listing.items, listing.expires
 
-    def save(self, creds: dict) -> None:
+    def save(self, creds: dict, *, publish_revision: bool = False) -> None:
         # The blob is base64 (no quotes, spaces or backslashes), so quoting is safe;
         # account, service and label are brindle's own fixed strings and variable names.
         line = (f'add-generic-password -U -a "{self.account}" -s "{self.service}" '
@@ -363,6 +363,9 @@ class KeychainStore:
             if r.returncode != 0 or "error" in (r.stderr or "").lower():
                 raise CredentialError(f"keychain write failed (security exit {r.returncode})")
             forget_refused()
+            if publish_revision:
+                _publish_key_revision()
+                self._read.key_revision = _key_revision()
             # What was just written is what a read would find: keep it, so a refresh
             # (one read under its lock, one write) needs no further read here.
             self._read.blob = _encode(creds)
@@ -662,8 +665,12 @@ def set_key(name: str, value: str, repo_root: str | None = None, status: str | N
     if status:
         rec.update(status=status, checked_at=now)
     with _locked():
-        _key_store(name).save(rec)
-        _publish_key_revision()
+        store = _key_store(name)
+        if isinstance(store, KeychainStore):
+            store.save(rec, publish_revision=True)
+        else:
+            store.save(rec)
+            _publish_key_revision()
 
 
 _reads: contextvars.ContextVar[dict[str, str | None] | None] = contextvars.ContextVar("keystore_reads", default=None)
