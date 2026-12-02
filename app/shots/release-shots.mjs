@@ -18,10 +18,6 @@ const out = resolve(opt("out", ""));
 const only = opt("only", "") ? opt("only", "").split(",") : null;
 mkdirSync(out, { recursive: true });
 
-const server = await createServer({ root: resolve(here, ".."), configFile: resolve(here, "..", "vite.config.ts"), logLevel: "warn", server: { port: 4197, strictPort: false, host: "127.0.0.1", open: false } });
-await server.listen();
-const base = server.resolvedUrls.local[0].replace(/\/$/, "");
-const browser = await chromium.launch(opt("channel", "") ? { channel: opt("channel", "") } : {});
 const problems = [];
 
 const frames = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
@@ -200,6 +196,17 @@ async function openPlan(page) {
   await page.waitForSelector('[data-testid="plan-bar"], [data-testid="plan-verdict"]');
 }
 
+const unknown = (only ?? []).filter((g) => !(g in groups));
+if (unknown.length) {
+  console.error(`Unknown group(s): ${unknown.join(", ")}. Groups: ${Object.keys(groups).join(", ")}`);
+  process.exit(2);
+}
+
+const server = await createServer({ root: resolve(here, ".."), configFile: resolve(here, "..", "vite.config.ts"), logLevel: "warn", server: { port: 4197, strictPort: false, host: "127.0.0.1", open: false } });
+await server.listen();
+const base = server.resolvedUrls.local[0].replace(/\/$/, "");
+const browser = await chromium.launch(opt("channel", "") ? { channel: opt("channel", "") } : {});
+
 try {
   for (const theme of ["light", "dark"]) {
     for (const [group, scenes] of Object.entries(groups)) {
@@ -232,4 +239,7 @@ try {
   await browser.close();
   await server.close();
 }
-if (problems.length) console.log(`\nPROBLEMS\n${problems.join("\n")}`);
+if (problems.length) {
+  console.log(`\nPROBLEMS\n${problems.join("\n")}`);
+  process.exitCode = 1;
+}
