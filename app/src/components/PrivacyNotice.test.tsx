@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { StrictMode } from "react";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { version } from "../../package.json";
 import { sendActivePingOnOpen, sendActivePingWhenReady, type ActivePingStatus } from "../api/activePing";
 import { DaemonClient } from "../api/client";
@@ -10,7 +10,20 @@ import { PrivacyPolicy } from "../screens/Settings/PrivacyPolicy";
 import { activePingStatus } from "../test/fixtures";
 import { PrivacyNotice } from "./PrivacyNotice";
 
-afterEach(cleanup);
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+async function advanceFrames(ms = 3100) {
+  await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+}
 
 /* A daemon as routes_active_ping serves it: notice_seen is recorded only for
    its current policy_version (else 409), and an environment opt-out it keeps
@@ -59,6 +72,7 @@ it("sends again after recording a displayed notice, once, and hides it on dismis
   render(<StrictMode><PrivacyNotice client={client} onOpenPolicy={() => {}} /></StrictMode>);
 
   const dismiss = await screen.findByRole("button", { name: "Dismiss" });
+  await advanceFrames();
   await waitFor(() => expect(status.notice_seen).toBe(true));
   await waitFor(() => expect(noticeSeenAtSend).toEqual([false, true]));
   expect(displayedOnRecord()).toBe(true);
@@ -89,25 +103,52 @@ it("records the notice and sends only once nothing covers it", async () => {
   const view = render(<PrivacyNotice client={client} covered onOpenPolicy={() => {}} />);
   await screen.findByRole("status");
   // The first-run walkthrough lies over it: not seen yet.
-  await act(async () => { await Promise.resolve(); });
+  await advanceFrames();
   expect([recorded, noticeSeenAtSend]).toEqual([[], []]);
 
   view.rerender(<PrivacyNotice client={client} covered={false} onOpenPolicy={() => {}} />);
+  await advanceFrames();
   await waitFor(() => expect(noticeSeenAtSend).toEqual([true]));
   expect(recorded).toEqual([activePingStatus.policy_version]);
 });
 
-it("shows the newer notice when the policy changed under the one shown", async () => {
+it("does not acknowledge a daemon policy newer than the one bundled in the app", async () => {
   const { client, status, recorded, noticeSeenAtSend } = daemon(false);
   const view = render(<PrivacyNotice client={client} covered onOpenPolicy={() => {}} />);
   await screen.findByRole("status");
   status.policy_version = "2027-01-15";       // the engine was upgraded while the notice was read
 
   view.rerender(<PrivacyNotice client={client} covered={false} onOpenPolicy={() => {}} />);
-  // Refused for the old policy, so the newer one is shown and recorded instead.
-  await waitFor(() => expect(recorded).toEqual(["2027-01-15"]));
-  await waitFor(() => expect(noticeSeenAtSend).toEqual([true]));
+  await advanceFrames();
+  expect(status.notice_seen).toBe(false);
+  expect([recorded, noticeSeenAtSend]).toEqual([[], []]);
   expect(screen.getByRole("status")).toBeTruthy();
+});
+
+it("requires a continuous exposure while the app window is visible and focused", async () => {
+  const { client, status } = daemon(false);
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+  render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />);
+  await screen.findByRole("status");
+  await advanceFrames();
+  expect(status.notice_seen).toBe(false);
+
+  visibility.mockReturnValue("visible");
+  fireEvent(document, new Event("visibilitychange"));
+  await advanceFrames(2000);
+  expect(status.notice_seen).toBe(false);
+
+  vi.mocked(document.hasFocus).mockReturnValue(false);
+  fireEvent.blur(window);
+  await advanceFrames();
+  expect(status.notice_seen).toBe(false);
+
+  vi.mocked(document.hasFocus).mockReturnValue(true);
+  fireEvent.focus(window);
+  await advanceFrames(2000);
+  expect(status.notice_seen).toBe(false);
+  await advanceFrames();
+  expect(status.notice_seen).toBe(true);
 });
 
 it("turning off the Settings switch disables the ping in the daemon", async () => {
@@ -138,6 +179,8 @@ it("the Settings switch shows what the daemon kept, not what was asked", async (
 it("shows the disclosures for the new policy alongside its notice", async () => {
   const { client, recorded } = daemon(false);
   render(<><PrivacyNotice client={client} onOpenPolicy={() => {}} /><PrivacyPolicy initiallyOpen /></>);
+  await screen.findByRole("status");
+  await advanceFrames();
   await waitFor(() => expect(recorded).toEqual([privacyPolicy.version]));
 
   const facts = {
@@ -152,5 +195,5 @@ it("shows the disclosures for the new policy alongside its notice", async () => 
     for (const fact of expected) expect(text, heading).toMatch(fact);
   }
   const changes = screen.getByText("Changes to this page", { selector: "summary" }).closest("details")!;
-  expect(within(changes).getByText(/What changed on December 2, 2026.*updated notice again/)).toBeTruthy();
+  expect(within(changes).getByText(/What changed on December 7, 2026.*after a random delay/)).toBeTruthy();
 });
