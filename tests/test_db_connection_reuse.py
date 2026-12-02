@@ -110,6 +110,11 @@ def test_a_reused_connection_starts_from_new_connection_settings(path):
                  id="raw-method"),
     pytest.param(lambda conn: conn.execute("INSERT INTO t (rowid, x) VALUES (42, 1)"),
                  lambda conn: tuple(conn.execute(COUNTERS).fetchone()) == fresh_counters(), id="write-counters"),
+    pytest.param(lambda conn: pytest.raises(sqlite3.IntegrityError, conn.execute,
+                                            "INSERT INTO t (rowid, x) VALUES (42, 1), (42, 2)"),
+                 lambda conn: tuple(conn.execute(COUNTERS).fetchone()) == fresh_counters(), id="aborted-write",
+                 marks=pytest.mark.variant("a write that rolls back leaves last_insert_rowid() set "
+                                           "while total_changes stays 0")),
 ])
 def test_a_connection_whose_own_state_changed_is_not_reused(path, change, works):
     db = DB(path)
@@ -139,17 +144,26 @@ def test_live_dbs_never_share_a_connection(path):
     assert handle(DB(path)) is idle     # still this thread's to reuse
 
 
-def test_reuse_follows_the_file_on_disk(tmp_path):
-    path = tmp_path / "brindle.db"
-    db = DB(str(path))
-    db.conn.execute("CREATE TABLE marker (x)")
+def test_reuse_follows_the_file_on_disk(path, tmp_path):
+    db = DB(path)
+    idle = handle(db)
     db.conn.close()
-    elsewhere = DB(str(tmp_path / "other.db"))     # another BRINDLE_HOME: its own file
-    assert not elsewhere.conn.execute("SELECT 1 FROM sqlite_master WHERE name='marker'").fetchall()
-    elsewhere.conn.close()
+    again = DB(path)
+    assert handle(again) is idle    # parked, and reusable: what the cases below must not hand out
+    again.conn.close()
+    other = str(tmp_path / "other.db")
+    DB(other).conn.close()      # another BRINDLE_HOME, set up: a file there to be matched against
+    elsewhere = DB(other)
+    assert handle(elsewhere) is not idle
+    assert not elsewhere.conn.execute("SELECT 1 FROM sqlite_master WHERE name='t'").fetchall()
     for suffix in ("", "-wal", "-shm"):
         if os.path.exists(f"{path}{suffix}"):
             os.remove(f"{path}{suffix}")
-    fresh = DB(str(path))   # the same path, a new file: not the closed connection to the old one
-    assert not fresh.conn.execute("SELECT 1 FROM sqlite_master WHERE name='marker'").fetchall()
+    replacement = sqlite3.connect(path)     # a new file at the same path
+    replacement.execute("CREATE TABLE replaced (x)")
+    replacement.close()
+    fresh = DB(path)    # not the idle connection to the old file
+    assert handle(fresh) is not idle
+    assert not fresh.conn.execute("SELECT 1 FROM sqlite_master WHERE name='t'").fetchall()
     fresh.conn.close()
+    elsewhere.conn.close()

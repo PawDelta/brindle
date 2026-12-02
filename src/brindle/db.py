@@ -2528,13 +2528,18 @@ _POOLED_PRAGMAS = frozenset({
 _TAINTING_ACTIONS = frozenset({
     sqlite3.SQLITE_ATTACH, sqlite3.SQLITE_DETACH, sqlite3.SQLITE_CREATE_TEMP_INDEX,
     sqlite3.SQLITE_CREATE_TEMP_TABLE, sqlite3.SQLITE_CREATE_TEMP_TRIGGER, sqlite3.SQLITE_CREATE_TEMP_VIEW,
+    # A write, even one that fails and rolls back its rows, leaves changes()
+    # and last_insert_rowid() set, and nothing resets them.
+    sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE,
 })
 
 
 def _watch(conn: _Connection) -> None:
     """Have SQLite tell us, as it prepares each statement, of any that changes
     the connection's own state (a pragma setting, an attached database, a
-    temporary table), and taint the connection then."""
+    temporary table, the write counters), and taint the connection then. A
+    tainted connection is never reused, so its cached statements are never
+    run again without being prepared, and checked, here."""
     ref = weakref.ref(conn)     # the callback must not keep a dropped connection open
 
     def authorize(action: int, arg1: str | None, arg2: str | None, _db: str | None, _source: str | None) -> int:
@@ -2572,13 +2577,14 @@ def _parked() -> list[_Connection]:
 def _release(conn: sqlite3.Connection) -> None:
     """A closed lease's connection: parked for reuse if DB set it up, nothing
     tainted it, it holds no transaction (closing it rolls that back, as it
-    always did) and it never changed a row, else closed. A connection's
+    always did) and it never wrote, else closed. A connection's
     total_changes, changes() and last_insert_rowid() can't be reset, so one
-    that wrote would show the next DB its writes: only one that still reads
-    as a new connection does is reused (read requests, most of them)."""
+    that wrote, or tried to (``_watch``), would show the next DB its writes:
+    only one that still reads as a new connection does is reused (read
+    requests, most of them)."""
     try:
         reusable = (isinstance(conn, _Connection) and conn._pool_key is not None and not conn._tainted
-                    and not conn.in_transaction and conn.total_changes == 0)
+                    and not conn.in_transaction)
     except sqlite3.Error:
         reusable = False
     if reusable:
