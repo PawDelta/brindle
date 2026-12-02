@@ -1,10 +1,11 @@
 import copy
 from contextlib import closing
+from pathlib import Path
 
 import pytest
 from starlette.testclient import TestClient
 
-from brindle import agents, plan_docs, plans, procs, visual_offers
+from brindle import agents, plan_docs, plans, procs, visual_offers, visuals
 from brindle import db as db_schema
 from brindle.daemon.app import build_app
 from brindle.db import DB
@@ -358,3 +359,60 @@ def test_restore_serializes_local_writes_and_records_an_accepted_revision_after_
     assert (edited["rev"], library.rev) == (4, 4)
     assert library.content["sections"] == edited["sections"]
     assert [plan_docs.revision(db, pid, rev) for rev in (1, 2, 3)] == [*previous, restored]
+
+
+def test_restore_blocked_by_a_background_sync_is_not_reported_as_a_restore_in_progress(db, parts):
+    pid, _, net = parts
+    plan_docs.edit(db, pid, 1, "summary", 0, "Workers", "Hosts")
+    with plan_docs.revision_guard(db, pid):       # a background sync pass holds the shared lock
+        with pytest.raises(ServiceError) as busy:
+            plan_docs.restore(db, pid, 2, 1, **net)
+    assert busy.value.http_status == 409
+    assert busy.value.code != "restore_in_progress"
+
+
+@pytest.mark.variant("a second restore must still be told a restore is running, not just that the plan is busy")
+def test_restore_blocked_by_another_restore_is_still_a_restore_in_progress(db, parts):
+    pid, _, net = parts
+    plan_docs.edit(db, pid, 1, "summary", 0, "Workers", "Hosts")
+    with plan_docs.revision_guard(db, pid, restoring=True):
+        with pytest.raises(ServiceError) as busy:
+            plan_docs.restore(db, pid, 2, 1, **net)
+    assert busy.value.code == "restore_in_progress"
+
+
+def test_forgetting_a_session_removes_its_plans_lock_files(db, parts, tmp_path):
+    pid, _, _ = parts
+    with plan_docs.revision_guard(db, pid):
+        pass
+    path = Path(db.path).resolve()
+    lock = path.with_name(f".{path.name}.plan-revisions") / pid
+    assert lock.exists()
+    visuals.forget_sessions(db, str(tmp_path), [plans.get(db, pid)["root_id"]])
+    assert not lock.exists()
+
+
+def test_a_late_restore_of_a_deleted_plan_leaves_no_lock_file(db, parts, tmp_path):
+    pid, _, net = parts
+    path = Path(db.path).resolve()
+    lock = path.with_name(f".{path.name}.plan-revisions") / pid
+    visuals.forget_sessions(db, str(tmp_path), [plans.get(db, pid)["root_id"]])
+    with pytest.raises(ServiceError) as gone:
+        plan_docs.restore(db, pid, 1, 1, **net)
+    assert gone.value.http_status == 404
+    assert not lock.exists()
+
+
+@pytest.mark.variant("lock cleanup failing after the rows are gone must not abort the rest of the deletion")
+def test_a_lock_file_that_cannot_be_removed_does_not_stop_the_session_going(db, parts, tmp_path, monkeypatch):
+    pid, _, _ = parts
+    with plan_docs.revision_guard(db, pid):
+        pass
+    root_id = plans.get(db, pid)["root_id"]
+
+    def refuse(self, missing_ok=False):
+        raise PermissionError("no")
+
+    monkeypatch.setattr(Path, "unlink", refuse)
+    visuals.forget_sessions(db, str(tmp_path), [root_id])
+    assert db.conn.execute("SELECT 1 FROM plans WHERE id=?", (pid,)).fetchone() is None
