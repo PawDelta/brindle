@@ -63,6 +63,8 @@ def test_unchanged_checkout_skips_status_and_head(db, tmp_path, monkeypatch):
     monkeypatch.setattr(git, "base_ref", lambda *_: "main")
     monkeypatch.setattr(git, "ahead_behind", ahead_behind)
     monkeypatch.setattr(git, "run", git_status)
+    # Git status has already reported the upstream by the time the app opens.
+    status_cache.cached_any_status(checkout, "main")
     feed = Feed(db, panes=lambda: {"s": False}, git_status=status)
     assert [msg["workspace_id"] for msg in feed.tick(0) if msg["type"] == "git"] == ["w"]
     assert calls == ["status", "head"]
@@ -154,6 +156,13 @@ def test_upstream_discovered_during_a_ref_update_is_recounted(db, tmp_path, monk
     (private / "HEAD").write_text("c" * 40)
     db.add_workspace(Workspace("w", "/repo", "s", "worktree", "s", "main", str(tmp_path), None, "s", 0))
     counted = []
+    before = upstream.stat()
+
+    def coarse_stat(stat):
+        def read(path, *args, **kwargs):
+            # Both writes fall in the same filesystem timestamp interval.
+            return before if path == upstream else stat(path, *args, **kwargs)
+        return read
 
     def git_status(args, path):
         unpushed = int(upstream.read_text().startswith("a"))
@@ -164,12 +173,15 @@ def test_upstream_discovered_during_a_ref_update_is_recounted(db, tmp_path, monk
         return SimpleNamespace(stdout=f"## topic...origin/topic [ahead {unpushed}]\n")
 
     monkeypatch.setattr(status_cache, "_deep_entries", lambda *_: None)
+    monkeypatch.setattr(os, "stat", coarse_stat(os.stat))
+    monkeypatch.setattr(os, "lstat", coarse_stat(os.lstat))
     monkeypatch.setattr(git, "base_ref", lambda *_: "main")
     monkeypatch.setattr(git, "ahead_behind", lambda *_: (0, 0))
     monkeypatch.setattr(git, "run", git_status)
     feed = Feed(db, panes=dict)
     assert [msg["status"]["unpushed"] for msg in feed.tick(0) if msg["type"] == "git"] == [1]
     assert [msg["status"]["unpushed"] for msg in feed.tick(5) if msg["type"] == "git"] == [0]
+    assert not [msg for msg in feed.tick(10) if msg["type"] == "git"]
     assert counted == [1, 0]
 
 

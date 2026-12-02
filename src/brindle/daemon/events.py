@@ -12,7 +12,6 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
-import time
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
@@ -54,7 +53,6 @@ def _stamp(path: Path) -> tuple | None:
 class _CheckoutMarker:
     index: tuple | None
     files: tuple
-    upstream: tuple
 
 
 @dataclasses.dataclass(frozen=True)
@@ -104,27 +102,10 @@ def _checkout_marker(path: str, base: str | None, upstream: tuple[str, ...]) -> 
             refs += (f"refs/heads/{base}", f"refs/remotes/origin/{base}")
         files = (private, common, base, dotgit, head_stamp, _stamp(private / "logs" / "HEAD"),
                  _stamp(common / "packed-refs"), _stamp(common / "config"), _stamp(private / "config.worktree"),
-                 _ref_stamps(private, common, refs))
-        return _CheckoutMarker(_stamp(private / "index"), files, _ref_stamps(private, common, upstream))
+                 _ref_stamps(private, common, (*refs, *upstream)))
+        return _CheckoutMarker(_stamp(private / "index"), files)
     except (OSError, ValueError, IndexError, RuntimeError):
         return None
-
-
-def _upstream_settled(stamps: tuple, started_ns: int) -> bool:
-    """Check newly discovered refs for a write during the status read."""
-    try:
-        for path, stamp in stamps:
-            # The nearest existing directory can reveal a ref removed or
-            # packed during the read. Use ctime so a writer can't hide a
-            # change by preserving the ref's mtime.
-            while stamp is None and path != path.parent:
-                path = path.parent
-                stamp = _stamp(path)
-            if stamp is None or stamp[0] >= started_ns:
-                return False
-    except (OSError, ValueError):
-        return False
-    return True
 
 
 @dataclasses.dataclass(frozen=True)
@@ -295,7 +276,6 @@ class Feed:
             previous = shared.observed.get(ws.id)
             root_ids = tuple(roots.get(ws.id, ()))
             upstream = status_cache.upstream_ref_names(ws.path)
-            started_ns = time.time_ns()
             marker = _checkout_marker(ws.path, ws.base_branch, upstream)
             if (marker is not None and previous is not None and previous.settled
                     and previous.marker == marker and previous.roots == root_ids
@@ -314,17 +294,9 @@ class Feed:
                 changed.append(ws)
             else:
                 st = previous.status
-            settled = marker is not None
-            tracked = status_cache.upstream_ref_names(ws.path)
-            if marker is not None and tracked != upstream:
-                # Keep the pre-read marker unless the checkout and its new
-                # upstream both stayed still while Git sampled the counts.
-                after = _checkout_marker(ws.path, ws.base_branch, tracked)
-                if (after is not None and dataclasses.replace(after, upstream=marker.upstream) == marker
-                        and _upstream_settled(after.upstream, started_ns)):
-                    marker = dataclasses.replace(marker, upstream=after.upstream)
-                else:
-                    settled = False
+            # A newly reported upstream has no pre-read stamp. Observe its
+            # refs before sampling again on the next sweep.
+            settled = status_cache.upstream_ref_names(ws.path) == upstream
             observed[ws.id] = _GitObservation(marker, now, root_ids, st, settled)
             snapshot[ws.id] = (ws.repo_root, st)
             if not root_ids or marker is None:
