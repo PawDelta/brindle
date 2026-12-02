@@ -15,6 +15,7 @@ nothing collected before a disable is sent after it."""
 from __future__ import annotations
 
 import datetime as _dt
+import secrets
 from pathlib import Path
 
 from brindle import active_ping, airgap, config
@@ -28,6 +29,10 @@ SENT_UTC = "usage_sent_utc"     # active-ping.json: the UTC day of the last batc
 # active-ping.json: spooled repo roots whose counts were purged while the repo
 # was air-gapped (local only), still known to the daemon until that clears.
 AIRGAP_ROOTS = "usage_airgap_roots"
+# Each kept root's retention, renewed (a new token) every time its air gap is
+# found again while its counts are purged: a retirement weighed on a read
+# made before (prune_retained) retires only the retention it saw.
+AIRGAP_KEPT = "usage_airgap_kept"
 _ON = ("1", "true", "yes", "on")
 
 
@@ -137,19 +142,33 @@ def _retained() -> list[str]:
     return [root for root in kept if isinstance(root, str) and root] if isinstance(kept, list) else []
 
 
+def _retentions(state: dict) -> dict[str, str]:
+    kept = state.get(AIRGAP_KEPT)
+    return {k: v for k, v in kept.items() if isinstance(k, str) and isinstance(v, str)} if isinstance(kept, dict) else {}
+
+
 def _retain_airgapped_locked(roots, known: dict[str, bool] | None = None) -> None:
     """Spooled roots whose counts are being purged: those air-gapped now stay
     known to the daemon (AIRGAP_ROOTS), apart from their counts, so their air
-    gap keeps turning its sends off. ``known``: air gaps already read, before
-    the lock was taken; any other root's is read now. Call with the state's
-    lock held."""
+    gap keeps turning its sends off, each with a new retention (AIRGAP_KEPT),
+    already kept or not. ``known``: air gaps already read, before the lock
+    was taken; a root kept already and not read is renewed as it is (fails
+    closed); any other root's is read now. Call with the state's lock held."""
     known = known or {}
     kept = _retained()
-    add = [root for root in sorted(set(roots)) if root and root not in kept
-           and (known[root] if root in known else _root_airgapped(root))]
-    if add:
+
+    def gapped(root: str) -> bool:
+        if root in known:
+            return known[root]
+        return True if root in kept else _root_airgapped(root)
+
+    renewed = [root for root in sorted(set(roots)) if root and gapped(root)]
+    if renewed:
         path = active_ping._state_path()
-        config._replace_json(path, {**config._read_json(path), AIRGAP_ROOTS: [*kept, *add]})
+        state = config._read_json(path)
+        config._replace_json(path, {
+            **state, AIRGAP_ROOTS: [*kept, *(root for root in renewed if root not in kept)],
+            AIRGAP_KEPT: {**_retentions(state), **{root: secrets.token_hex(8) for root in renewed}}})
 
 
 def prune_retained() -> None:
@@ -160,21 +179,28 @@ def prune_retained() -> None:
     under the lock only those still kept and read as cleared are retired (a
     root kept since, unread, stays: fails closed). Holding nothing; a state
     another holds is left (it retires them, or the next send does)."""
+    path = active_ping._state_path()
     try:
         roots = _retained()
+        seen = _retentions(config._read_json(path))
     except (OSError, ValueError):
         return
     cleared = {root for root in roots if not _root_airgapped(root)}
     if not cleared:
         return
-    path = active_ping._state_path()
     try:
         with active_ping._locked(path):
-            kept = _retained()
-            left = [root for root in kept if root not in cleared]
+            state = config._read_json(path)
+            kept, now = _retained(), _retentions(state)
+            # Only the retention that was read: one renewed since (its air gap
+            # found again while its counts were purged) stays.
+            gone = {root for root in cleared if now.get(root) == seen.get(root)}
+            left = [root for root in kept if root not in gone]
             if left != kept:
-                state = {k: v for k, v in config._read_json(path).items() if k != AIRGAP_ROOTS}
-                config._replace_json(path, {**state, AIRGAP_ROOTS: left} if left else state)
+                state = {k: v for k, v in state.items() if k not in (AIRGAP_ROOTS, AIRGAP_KEPT)}
+                retentions = {root: token for root, token in now.items() if root in left}
+                config._replace_json(path, {**state, **({AIRGAP_ROOTS: left} if left else {}),
+                                            **({AIRGAP_KEPT: retentions} if retentions else {})})
     except OSError:     # another holds the state
         pass
 
@@ -208,7 +234,7 @@ def purge_disabled_locked(*, keep_veto: bool = False) -> None:
     the state's lock held."""
     path = active_ping._state_path()
     state = config._read_json(path)
-    changed = {k: v for k, v in state.items() if k != AIRGAP_ROOTS}
+    changed = {k: v for k, v in state.items() if k not in (AIRGAP_ROOTS, AIRGAP_KEPT)}
     if keep_veto:
         try:
             roots = spool_roots()

@@ -573,6 +573,40 @@ def test_a_kept_air_gapped_root_stalled_on_its_lookup_holds_no_count_up(usage, t
     assert not flushing.is_alive()
 
 
+def test_a_root_air_gapped_again_while_a_prune_reads_stays_kept(usage, tmp_path, monkeypatch):
+    """A prune reads kept root A as cleared and is still reading B when A,
+    counted meanwhile, is air-gapped again and its counts purged: A's veto
+    is renewed then, and the prune, weighed on its earlier read, retires
+    only the retention it saw, so A stays known to the daemon (its last
+    record once its counts are gone) and its air gap keeps turning sends off."""
+    a, b = _repo(tmp_path, "a"), _repo(tmp_path, "b")
+    usage.command("usage-stats", "on")
+    path = active_ping._state_path()
+    config._replace_json(path, {**config._read_json(path), usage_events.AIRGAP_ROOTS: [str(a), str(b)],
+                                "usage_airgap_kept": {str(a): "seen-a", str(b): "seen-b"}})     # AIRGAP_KEPT
+    reading_b, unblock = threading.Event(), threading.Event()
+    real_airgapped = active_ping._root_airgapped
+
+    def airgapped(root):
+        if Path(root) == b:
+            reading_b.set()
+            unblock.wait(WAIT)
+        return real_airgapped(root)
+
+    monkeypatch.setattr(active_ping, "_root_airgapped", airgapped)
+    pruning = threading.Thread(target=usage_events.prune_retained)
+    pruning.start()
+    try:
+        assert reading_b.wait(WAIT), "the prune never read B"
+        usage_events.count("worker_started", a)     # A read as cleared: it counts
+        config.set_local(a, "airgap", True)         # then air-gapped again: its counts purged
+    finally:
+        unblock.set()
+        pruning.join(WAIT)
+    assert not pruning.is_alive()
+    assert str(a) in usage_events._retained() and str(a) in usage_events.spool_roots()
+
+
 def test_a_repo_purge_stalled_on_its_lookup_holds_nothing_up(usage, tmp_path, monkeypatch):
     """A repo-level disable (its setting written) finds the repo's main root
     and its air gap before it takes any lock: while that lookup is stalled
