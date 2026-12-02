@@ -219,6 +219,16 @@ def _iso_ts(value) -> float | None:
         return None
 
 
+# A rollout's first line (its session_meta) never changes once written, and
+# the rollout a session was found in stays its rollout. Without these memos
+# every snapshot render opened and parsed the first line of every rollout in
+# each Codex agent's date range (on the owner's machine ~1,200 files a render,
+# most of the render's time, each read handing the GIL back and forth).
+_META_MEMO_MAX = 8192
+_meta_memo: dict[Path, tuple[float | None, str | None]] = {}
+_found_memo: dict[tuple, Path] = {}
+
+
 def _rollout_meta(path: Path) -> dict | None:
     """The ``session_meta`` payload on a rollout's first line, or None."""
     try:
@@ -232,36 +242,69 @@ def _rollout_meta(path: Path) -> dict | None:
     return payload
 
 
+def _rollout_start(path: Path) -> tuple[float | None, str | None] | None:
+    """When the rollout at ``path`` started and the real path of its cwd,
+    read once per file; None while its first line isn't readable (being
+    written, or not a rollout), so it is read again next time."""
+    known = _meta_memo.get(path)
+    if known is not None:
+        return known
+    meta = _rollout_meta(path)
+    if meta is None:
+        return None
+    cwd = meta.get("cwd")
+    known = (_iso_ts(meta.get("timestamp")), os.path.realpath(cwd) if isinstance(cwd, str) else None)
+    if len(_meta_memo) >= _META_MEMO_MAX:
+        _meta_memo.clear()
+    _meta_memo[path] = known
+    return known
+
+
 def find_codex_rollout(session_ref: str | None, cwd: str | None, since: float,
                        home: Path | None = None, now: float | None = None) -> Path | None:
     """The rollout of the Codex session ``session_ref``, else the first one
     started in ``cwd`` at or after ``since``. Only ``sessions/`` is read."""
     sessions = _codex_sessions(home)
+    key = (str(sessions), session_ref, cwd, since)
+    found_before = _found_memo.get(key)
+    if found_before is not None and found_before.is_file():
+        return found_before
     if not sessions.is_dir():
         return None
     if session_ref and all(c.isalnum() or c == "-" for c in session_ref):
         found = sorted(sessions.glob(f"*/*/*/rollout-*-{session_ref}.jsonl"))
         if found:
-            return found[0]
+            return _remember(key, found[0])
     if not cwd:
         return None
     want = os.path.realpath(cwd)
     now = time.time() if now is None else now
     best: tuple[float, Path] | None = None
+    unread = False      # a rollout whose first line isn't there yet may be the one
     day = max(since - 86400, now - CODEX_LOOKBACK_DAYS * 86400)   # a day early: dirs are local dates
     while day <= now + 86400:
         d = sessions / time.strftime("%Y/%m/%d", time.localtime(day))
         for f in sorted(d.glob("rollout-*.jsonl")) if d.is_dir() else ():
-            meta = _rollout_meta(f)
-            started = _iso_ts(meta.get("timestamp")) if meta else None
-            if (started is None or started < since - CODEX_START_SLACK
-                    or not isinstance(meta.get("cwd"), str)
-                    or os.path.realpath(meta["cwd"]) != want):
+            start = _rollout_start(f)
+            if start is None:
+                unread = True
+                continue
+            started, started_in = start
+            if started is None or started < since - CODEX_START_SLACK or started_in != want:
                 continue
             if best is None or started < best[0]:
                 best = (started, f)
         day += 86400
-    return best[1] if best else None
+    if best is None:
+        return None
+    return best[1] if unread else _remember(key, best[1])
+
+
+def _remember(key: tuple, path: Path) -> Path:
+    if len(_found_memo) >= _META_MEMO_MAX:
+        _found_memo.clear()
+    _found_memo[key] = path
+    return path
 
 
 def _codex_totals(data: bytes, offset: int, current: Usage) -> tuple[Usage, int]:
