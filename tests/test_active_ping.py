@@ -18,7 +18,7 @@ import pytest
 from starlette.testclient import TestClient
 from typer.testing import CliRunner
 
-from brindle import active_ping, cli, config, debuglog, login_shell_env, sidebar_follow
+from brindle import active_ping, cli, config, debuglog, login_shell_env, sidebar_follow, telemetry_region
 from brindle.daemon import lifecycle, peer
 from brindle.daemon.app import build_app
 from brindle.pro import auth
@@ -85,6 +85,8 @@ def ping(tmp_path, monkeypatch):
     monkeypatch.setenv("BRINDLE_PRO_TOKEN", "unrelated-account-token")
     # The daemon read the login shell's opt-outs, and it set none.
     monkeypatch.setattr(login_shell_env, "_opt_outs_read", True)
+    # A region with no opt-in to give (the region tests set theirs).
+    monkeypatch.setattr(telemetry_region, "consent_required", lambda: False)
 
     clock = Clock()
     monkeypatch.setattr(active_ping, "date", SimpleNamespace(today=lambda: clock.day))
@@ -308,6 +310,94 @@ def test_privacy_setting_applies_to_queued_pings_and_both_clients(ping):
     ping.command()
     ping.drain()
     assert len(ping.requests) == 1
+
+
+REAL_CONSENT_REQUIRED = telemetry_region.consent_required    # before `ping` stands a region in
+
+
+def _region(monkeypatch, zone, locales):
+    """This machine's zone and locale names as the region reads them, the region's real rule deciding."""
+    monkeypatch.setattr(telemetry_region, "_system_zone", lambda: zone)
+    monkeypatch.setattr(telemetry_region, "_locale_names", lambda: locales)
+    monkeypatch.setattr(telemetry_region, "consent_required", REAL_CONSENT_REQUIRED)
+    REAL_CONSENT_REQUIRED.cache_clear()
+
+
+@pytest.mark.parametrize("zone, locales", [
+    ("Europe/Berlin", ["en_US.UTF-8"]),
+    pytest.param("America/New_York", ["en_US@rg=gbzzzz"], marks=pytest.mark.variant(
+        "a UK locale region outside a UK zone still requires the opt-in")),
+    # Neither the zone nor a locale region can be told: as the EU.
+    pytest.param("Etc/UTC", ["C.UTF-8"], marks=pytest.mark.variant("an unknown region sent without the opt-in")),
+])
+def test_in_a_consent_region_nothing_goes_after_the_notice_until_privacy_on(ping, monkeypatch, zone, locales):
+    route = "/v1/active-ping"
+    _region(monkeypatch, zone, locales)
+    assert ping.command().stderr.strip() == active_ping.NOTICE_OPT_IN    # seen, and no consent
+    status = ping.app.get(route).json()
+    assert (status["notice_seen"], status["consent_required"], status["consent"]) == (True, True, None)
+    assert (status["active_ping"], status["enabled"]) == (False, False)
+    ping.app.post(route + "/send", json={"surface": "app", "version": "0.7.0"})
+    assert ping.app.post(route + "/funnel", json={"step": "opened"}).json() == {"recorded": False}
+    ping.command("privacy", "forget")       # a never-sent id: nothing to forget
+    ping.clock.day += timedelta(days=1)
+    ping.command()
+    ping.drain()
+    # No ping, so no install record: no id was ever made to send.
+    assert ping.requests == [] and "install" not in _state()
+
+    ping.command("privacy", "on")
+    status = ping.app.get(route).json()
+    assert (status["consent"], status["consent_at"]) == ("granted", ping.clock.day.isoformat())
+    ping.command()
+    ping.drain()
+    [body] = _bodies(ping)
+    assert body["new"] is True and body["surface"] == "cli"
+
+
+def test_outside_a_consent_region_the_ping_goes_after_the_notice_as_before(ping, monkeypatch):
+    _region(monkeypatch, "America/New_York", ["en_US.UTF-8"])
+    assert ping.command().stderr.strip() == active_ping.NOTICE
+    ping.drain()
+    assert len(_bodies(ping)) == 1
+    status = ping.app.get("/v1/active-ping").json()
+    assert (status["consent_required"], status["active_ping"], status["enabled"]) == (False, True, True)
+
+
+def test_funnel_steps_wait_for_consent_and_those_from_before_it_are_dropped(ping, monkeypatch):
+    route = "/v1/active-ping"
+    # Kept from before this machine's region required the opt-in (an earlier release's).
+    assert ping.app.post(route + "/funnel", json={"step": "opened"}).json() == {"recorded": True}
+    monkeypatch.setattr(telemetry_region, "consent_required", lambda: True)
+    ping.app.post(route, json=seen())
+    ping.app.post(route + "/send")
+    ping.drain()
+    assert ping.requests == []          # held: no consent
+    assert ping.app.post(route + "/funnel", json={"step": "sign_in_shown"}).json() == {"recorded": False}
+
+    ping.app.post(route, json={"enabled": True})
+    assert active_ping._unsent_steps(_state()) == {}    # from before the opt-in: dropped, never sent
+    assert ping.app.post(route + "/funnel", json={"step": "signed_in"}).json() == {"recorded": True}
+    ping.app.post(route + "/send")
+    ping.drain()
+    assert [b["step"] for b in _bodies(ping, "/funnel")] == ["signed_in"]
+
+
+def test_an_app_opt_in_through_the_daemon_is_recorded_as_consent(ping, monkeypatch):
+    route = "/v1/active-ping"
+    monkeypatch.setattr(telemetry_region, "consent_required", lambda: True)
+    assert ping.app.post(route, json=seen()).json()["consent"] is None
+    status = ping.app.post(route, json={"enabled": True}).json()
+    assert (status["consent"], status["consent_at"]) == ("granted", ping.clock.day.isoformat())
+    assert (status["active_ping"], status["enabled"]) == (True, True)
+    assert (_state()["consent"], _state()["consent_at"]) == ("granted", ping.clock.day.isoformat())
+    ping.app.post(route + "/send")
+    ping.drain()
+    [sent] = _bodies(ping)
+    # Opting out later works as anywhere: the id sent is forgotten, the consent withdrawn.
+    assert ping.app.post(route, json={"enabled": False}).json()["consent"] is None
+    assert _bodies(ping, "/forget") == [{"install": sent["install"]}]
+    assert "consent" not in _state()
 
 
 def test_bare_privacy_shows_status(ping):

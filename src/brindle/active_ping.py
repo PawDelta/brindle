@@ -24,7 +24,7 @@ from contextlib import ExitStack, contextmanager
 from datetime import date
 from pathlib import Path
 
-from brindle import airgap, config
+from brindle import airgap, config, telemetry_region
 
 # The telemetry contract (pawdelta-web docs/telemetry.md) sets this, the
 # server's and the app's together; a change shows the notice again.
@@ -32,8 +32,23 @@ POLICY_VERSION = "2026-12-07"
 POLICY_URL = "https://pawdelta.com/brindle/privacy/"
 NOTICE = ("brindle sends a random install ID up to once a day from the app and once from the CLI, with "
           "version, OS family, install age, signed-in state and a staff flag for PawDelta staff, plus the "
-          "app's first-use steps and requests to forget old IDs. "
+          "app's first-use steps and requests to forget old IDs, and daily counts of a few actions "
+          "(sessions, workers, reviews, merges, plans, checks; turn them off: brindle usage-stats off). "
           f"Details: brindle privacy ({POLICY_URL}). Turn it off: brindle privacy off")
+# The notice where the region requires an opt-in (telemetry_region): nothing
+# is sent until the person turns it on.
+NOTICE_OPT_IN = ("brindle's install count is off: in your region it is sent only if you turn it on with "
+                 "brindle privacy on (or in the app's Settings). It would send a random install ID up to "
+                 "once a day from the app and once from the CLI, with version, OS family, install age, "
+                 "signed-in state and a staff flag for PawDelta staff, plus the app's first-use steps and "
+                 "requests to forget old IDs. Daily counts of a few actions need their own opt-in: "
+                 f"brindle usage-stats on. Details: brindle privacy ({POLICY_URL})")
+# active-ping.json: an explicit opt-in (`brindle privacy on`, the app's
+# switch), "granted", and its local day (CONSENT_AT). Where the region
+# requires one, nothing is sent without it; seeing the notice isn't one.
+CONSENT = "consent"
+CONSENT_AT = "consent_at"
+GRANTED = "granted"
 # Seconds one request gets in all: name lookup, connecting (a proxy's tunnel
 # and TLS included), writing it and its answer (_connect, _request, _answer).
 NETWORK_DEADLINE = 5.0
@@ -953,7 +968,13 @@ def enabled(*, app: bool = False) -> bool:
     with no repo context (its launch ping, funnel steps, a forget request):
     the user-level settings, the environment opt-outs and the daemon-wide air
     gap (_known_repos_airgapped) only. A command's send also follows the
-    config of the repo it runs in."""
+    config of the repo it runs in. Where the region requires an opt-in, only
+    once it was given (consented)."""
+    return _switched_on(app=app) and consented()
+
+
+def _switched_on(*, app: bool = False) -> bool:
+    """:func:`enabled` but for the region's opt-in: whether the notice may be shown."""
     try:
         return (
             not airgap.enabled()
@@ -962,6 +983,35 @@ def enabled(*, app: bool = False) -> bool:
             and (not _known_repos_airgapped() if app else _repo_allows_ping())
         )
     except Exception:  # noqa: BLE001 - a config or git read that fails: don't send
+        return False
+
+
+def notice_text() -> str:
+    """The notice a command shows: NOTICE, or NOTICE_OPT_IN where the region requires an opt-in."""
+    return NOTICE_OPT_IN if consent_required() else NOTICE
+
+
+def consent_required() -> bool:
+    """Whether this machine's region sends nothing without an explicit
+    opt-in (telemetry_region); one that can't be told does (fails closed)."""
+    try:
+        return telemetry_region.consent_required()
+    except Exception:  # noqa: BLE001 - unknown: as the EU
+        return True
+
+
+def _granted(state: dict) -> bool:
+    return state.get(CONSENT) == GRANTED
+
+
+def consented(state: dict | None = None) -> bool:
+    """Whether sends may go as far as the region's opt-in goes: it needs none,
+    or the person gave it (CONSENT). ``state``: the state as read already."""
+    if not consent_required():
+        return True
+    try:
+        return _granted(config._read_json(_state_path()) if state is None else state)
+    except (OSError, ValueError):
         return False
 
 
@@ -1008,12 +1058,15 @@ def status(*, app: bool = False) -> dict:
         # an air gap, or queued by a yearly rotation): Settings says so.
         forgetting = bool(_pending_forgets(state))
     except (OSError, ValueError):
-        seen = forgetting = False
+        state, seen, forgetting = {}, False, False
     # Whether sends can go now, from here: CI and, for the daemon, an unread
     # login shell hold them too, not only the settings.
     on = _may_send(app)
+    required = consent_required()
+    granted = _granted(state)
     try:
-        setting = bool(config.active_ping_setting())
+        # Where the region requires an opt-in, the switch is on only once given.
+        setting = bool(config.active_ping_setting()) and (granted or not required)
     except Exception:  # noqa: BLE001 - unreadable: shown off, as enabled() takes it
         setting = False
     return {"notice_seen": seen, "enabled": on,
@@ -1021,6 +1074,11 @@ def status(*, app: bool = False) -> dict:
             # on|off`), apart from what holds the sends off elsewhere: the
             # reason, when the switch is on and the sends are off anyway.
             "active_ping": setting,
+            # The region sends nothing without an explicit opt-in, and whether
+            # (and on which day) the person gave it.
+            "consent_required": required,
+            "consent": GRANTED if granted else None,
+            "consent_at": state.get(CONSENT_AT) if granted and isinstance(state.get(CONSENT_AT), str) else None,
             "off_reason": None if on or not setting else _off_reason(app),
             "environment_opt_out": opted_out_by_environment(),
             # The opt-in as set, and off whenever the ping is.
@@ -1126,8 +1184,19 @@ def _update_locked(*, notice_seen: bool = False, enabled: bool | None = None,
     if clear_environment_opt_out:
         changed.pop(ENV_OPT_OUT, None)
         _queued_path().unlink(missing_ok=True)
+    if enabled is True:
+        # An explicit turn-on (only the person's: update refuses an agent's)
+        # is the opt-in a region may require. There, first-use steps kept
+        # from before it are dropped, never sent.
+        if not _granted(changed):
+            if consent_required():
+                changed = _without_unsent_steps(changed)
+            changed.update({CONSENT: GRANTED, CONSENT_AT: _today()})
     if enabled is False:
         changed = _without_unsent_steps(changed)
+        # Withdrawn: a later send needs a new opt-in where one is required.
+        changed.pop(CONSENT, None)
+        changed.pop(CONSENT_AT, None)
     if changed != state:
         config._replace_json(path, changed)
     if enabled is False or usage_stats is False:
@@ -1361,22 +1430,26 @@ def cli_trigger(show_notice, launch) -> None:
         state = config._read_json(path)
         today = _today()
         forget = _forget_due(state, today)
-        # Nothing to show or send (most commands): skip the repo config reads,
-        # the committed one included, which runs git.
-        if (state.get("notice_seen") == POLICY_VERSION and not _due(state, today)
-                and not usage_events.due(state) and not forget):
+        # Nothing to show or send (most commands, and every one in a region
+        # whose opt-in wasn't given): skip the repo config reads, the
+        # committed one included, which runs git.
+        if (state.get("notice_seen") == POLICY_VERSION
+                and (not consented(state) or (not _due(state, today) and not usage_events.due(state)))
+                and not forget):
             return
-        send = enabled()
+        # The notice is shown where the opt-in is still to give too: seeing
+        # it says what would be sent, and gives no consent.
+        send = _switched_on()
         if send and state.get("notice_seen") != POLICY_VERSION:
             with _locked(path):
                 state = config._read_json(path)
-                if state.get("notice_seen") != POLICY_VERSION and show_notice(NOTICE):
+                if state.get("notice_seen") != POLICY_VERSION and show_notice(notice_text()):
                     _acknowledge(state)
                     config._replace_json(path, state)
                     # A send waiting elsewhere (the daemon's, another
                     # command's helper) goes by the notice's while now.
                     _wake_waiting_sends()
-        send = send and (_due(state, today) or usage_events.due(state))
+        send = send and consented(state) and (_due(state, today) or usage_events.due(state))
         # The staff answer is learned by the helper (send_pending), never
         # here: a slow keychain holds up no command.
         if send or forget:

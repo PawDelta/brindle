@@ -1,0 +1,190 @@
+"""Whether this machine's region needs an explicit opt-in before telemetry.
+
+In the EU and EEA (ePrivacy art. 5(3)) and the UK (PECR, which mirrors it),
+the activity ping and its first-use steps go only after the person turns
+them on (brindle.active_ping). Elsewhere they are on after the notice.
+
+The region is read from this machine only, never the network: the system
+time zone (TZ, /etc/localtime, /etc/timezone, or the Windows registry's)
+and the locale's region (LC_ALL, LANG, macOS's AppleLocale, Windows's
+geographic location and locale name). Any one of them in an EU/EEA/UK
+country requires consent; so does a machine where neither the zone nor a
+locale region can be told (fail closed). Read once per process.
+"""
+
+from __future__ import annotations
+
+import functools
+import os
+import plistlib
+import re
+import sys
+from pathlib import Path
+
+# The EU's 27, the EEA's other 3 and the UK (ISO 3166-1 alpha-2). The EU's
+# outermost regions, which have codes of their own, are EU territory; the
+# Crown Dependencies and Gibraltar keep GDPR-style laws of their own and
+# are counted too, as are Åland (Finland) and Svalbard (Norway).
+EU = frozenset({"AT", "BE", "BG", "HR", "CY", "CZ", "DK", "EE", "FI", "FR", "DE", "GR", "HU", "IE", "IT", "LV",
+                "LT", "LU", "MT", "NL", "PL", "PT", "RO", "SK", "SI", "ES", "SE"})
+EEA = frozenset({"IS", "LI", "NO"})
+UK = frozenset({"GB"})
+ATTACHED = frozenset({"GP", "GF", "MQ", "RE", "YT", "MF", "AX",    # outermost regions, Åland
+                      "SJ", "GI", "JE", "GG", "IM"})                 # Svalbard, Gibraltar, Crown Dependencies
+CONSENT_COUNTRIES = EU | EEA | UK | ATTACHED
+# Locale codes that aren't ISO's: Greek locales once used EL, the UK one UK.
+_COUNTRY_ALIASES = {"EL": "GR", "UK": "GB"}
+
+# IANA zone -> country, for every zone (and legacy alias) of the countries above.
+ZONES = {
+    "Europe/Vienna": "AT", "Europe/Brussels": "BE", "Europe/Sofia": "BG", "Europe/Zagreb": "HR",
+    "Asia/Nicosia": "CY", "Asia/Famagusta": "CY", "Europe/Nicosia": "CY", "Europe/Prague": "CZ",
+    "Europe/Copenhagen": "DK", "Europe/Tallinn": "EE", "Europe/Helsinki": "FI", "Europe/Mariehamn": "AX",
+    "Europe/Paris": "FR", "Europe/Berlin": "DE", "Europe/Busingen": "DE", "Europe/Athens": "GR",
+    "Europe/Budapest": "HU", "Europe/Dublin": "IE", "Eire": "IE", "Europe/Rome": "IT", "Europe/Riga": "LV",
+    "Europe/Vilnius": "LT", "Europe/Luxembourg": "LU", "Europe/Malta": "MT", "Europe/Amsterdam": "NL",
+    "Europe/Warsaw": "PL", "Poland": "PL", "Europe/Lisbon": "PT", "Portugal": "PT", "Atlantic/Azores": "PT",
+    "Atlantic/Madeira": "PT", "Europe/Bucharest": "RO", "Europe/Bratislava": "SK", "Europe/Ljubljana": "SI",
+    "Europe/Madrid": "ES", "Africa/Ceuta": "ES", "Atlantic/Canary": "ES", "Europe/Stockholm": "SE",
+    "America/Guadeloupe": "GP", "America/Cayenne": "GF", "America/Martinique": "MQ", "Indian/Reunion": "RE",
+    "Indian/Mayotte": "YT", "America/Marigot": "MF",
+    "Atlantic/Reykjavik": "IS", "Iceland": "IS", "Europe/Vaduz": "LI", "Europe/Oslo": "NO",
+    "Arctic/Longyearbyen": "SJ", "Atlantic/Jan_Mayen": "SJ",
+    "Europe/London": "GB", "Europe/Belfast": "GB", "GB": "GB", "GB-Eire": "GB", "Europe/Gibraltar": "GI",
+    "Europe/Jersey": "JE", "Europe/Guernsey": "GG", "Europe/Isle_of_Man": "IM",
+    # The old region-less names are now aliases of EU zones (tzdata 2024b).
+    "CET": "BE", "MET": "BE", "EET": "GR", "WET": "PT",
+}
+# Zones that name no place: they say nothing of the region.
+_PLACELESS = re.compile(r"(?:Etc/.*|UTC|UCT|GMT|GMT[+-]?0|Greenwich|Universal|Zulu|Factory|localtime|posixrules)",
+                        re.IGNORECASE)
+# Windows time zone key names (TimeZoneKeyName) whose cities are in the
+# countries above, each with the country of its first city.
+WINDOWS_ZONES = {
+    "GMT Standard Time": "IE",              # Dublin, Edinburgh, Lisbon, London
+    "Greenwich Standard Time": "IS",        # Reykjavik (and Monrovia)
+    "W. Europe Standard Time": "NL",        # Amsterdam, Berlin, Rome, Stockholm, Vienna
+    "Central Europe Standard Time": "SK",   # Bratislava, Budapest, Ljubljana, Prague
+    "Romance Standard Time": "BE",          # Brussels, Copenhagen, Madrid, Paris
+    "Central European Standard Time": "PL",     # Warsaw, Zagreb
+    "GTB Standard Time": "GR",              # Athens, Bucharest, Nicosia
+    "FLE Standard Time": "FI",              # Helsinki, Riga, Sofia, Tallinn, Vilnius
+    "Azores Standard Time": "PT",
+}
+_ISO = re.compile(r"[A-Z]{2}")
+
+
+def decide(zone_country: str | None, zone_known: bool, regions: list[str]) -> bool:
+    """Consent is required when the zone's country or any locale region is
+    one of CONSENT_COUNTRIES, or when neither the zone nor any region is
+    known. Pure: the table's whole rule."""
+    if zone_country in CONSENT_COUNTRIES or any(r in CONSENT_COUNTRIES for r in regions):
+        return True
+    return not zone_known and not regions
+
+
+def zone_country(zone: str | None) -> tuple[str | None, bool]:
+    """``zone`` (an IANA name, or a Windows key name) as (its country in the
+    table, or None; whether it names a place at all)."""
+    if not zone:
+        return None, False
+    zone = zone.strip().lstrip(":")
+    if "zoneinfo/" in zone:       # a path: TZ=:/usr/share/zoneinfo/Europe/Paris
+        zone = zone.rsplit("zoneinfo/", 1)[1]
+    if zone in WINDOWS_ZONES or zone in ZONES:
+        return WINDOWS_ZONES.get(zone) or ZONES[zone], True
+    if zone.endswith(" Standard Time"):
+        return None, True       # another Windows zone (its UTC one is "UTC"): a place outside the table
+    if not zone or _PLACELESS.fullmatch(zone) or "/" not in zone:
+        # Placeless, or a POSIX rule ("CET-1CEST") that names no region.
+        return None, False
+    return None, True
+
+
+def locale_region(value: str | None) -> str | None:
+    """The region of a locale name: "de_DE.UTF-8@euro", "en-GB", or a macOS
+    one with a region override, "en_US@rg=gbzzzz" (the override wins).
+    None for "C", "POSIX", "en" and the like."""
+    if not value:
+        return None
+    override = re.search(r"rg=([A-Za-z]{2})", value)
+    if override:
+        code = override.group(1).upper()
+    else:
+        base = re.split(r"[.@]", value.strip(), maxsplit=1)[0]
+        parts = re.split(r"[_-]", base)
+        code = next((p for p in reversed(parts[1:]) if _ISO.fullmatch(p.upper()) and len(p) == 2), "").upper()
+    code = _COUNTRY_ALIASES.get(code, code)
+    return code if _ISO.fullmatch(code) else None
+
+
+LOCALTIME = Path("/etc/localtime")      # a link into zoneinfo (macOS, most Linux)
+TIMEZONE_FILE = Path("/etc/timezone")   # the zone's name (Debian and others)
+MAC_PREFERENCES = "Library/Preferences/.GlobalPreferences.plist"    # under the home: AppleLocale
+
+
+def _system_zone(platform: str = sys.platform) -> str | None:
+    """The system's zone name: TZ when it names one, else the system's own."""
+    tz = os.environ.get("TZ")
+    if tz and zone_country(tz)[1]:
+        return tz
+    if platform == "win32":
+        return _windows_value(r"SYSTEM\CurrentControlSet\Control\TimeZoneInformation", "TimeZoneKeyName", machine=True)
+    try:
+        link = os.readlink(LOCALTIME)
+        if "zoneinfo/" in link:
+            return link.rsplit("zoneinfo/", 1)[1]
+    except OSError:
+        pass
+    try:
+        return TIMEZONE_FILE.read_text(encoding="utf-8").strip() or None
+    except OSError:
+        return None
+
+
+def _locale_names(platform: str = sys.platform) -> list[str]:
+    """Every locale name this machine gives, each read for its region."""
+    names = [os.environ.get(name) for name in ("LC_ALL", "LANG")]
+    if platform == "darwin":
+        try:
+            with open(Path.home() / MAC_PREFERENCES, "rb") as f:
+                value = plistlib.load(f).get("AppleLocale")
+            names.append(value if isinstance(value, str) else None)
+        except (OSError, ValueError, plistlib.InvalidFileException):
+            pass
+    elif platform == "win32":
+        names.append(_windows_value(r"Control Panel\International\Geo", "Name"))
+        names.append(_windows_value(r"Control Panel\International", "LocaleName"))
+    return [n for n in names if n]
+
+
+def _windows_value(key: str, name: str, *, machine: bool = False) -> str | None:
+    try:
+        import winreg
+
+        root = winreg.HKEY_LOCAL_MACHINE if machine else winreg.HKEY_CURRENT_USER
+        with winreg.OpenKey(root, key) as handle:
+            value, _ = winreg.QueryValueEx(handle, name)
+        return value if isinstance(value, str) else None
+    except (ImportError, OSError):
+        return None
+
+
+def _region(name: str) -> str | None:
+    # A Windows Geo name is a bare ISO code.
+    return name.upper() if _ISO.fullmatch(name.upper()) and len(name) == 2 else locale_region(name)
+
+
+@functools.cache
+def consent_required() -> bool:
+    """Whether telemetry here waits for an explicit opt-in (see the module).
+    A read that fails counts as unknown."""
+    try:
+        country, known = zone_country(_system_zone())
+    except Exception:  # noqa: BLE001 - unreadable: unknown
+        country, known = None, False
+    try:
+        regions = [r for r in (_region(n) for n in _locale_names()) if r]
+    except Exception:  # noqa: BLE001 - unreadable: unknown
+        regions = []
+    return decide(country, known, regions)

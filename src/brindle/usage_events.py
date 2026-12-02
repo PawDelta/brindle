@@ -1,8 +1,10 @@
-"""Opt-in usage counts: how many times a day a few things happened on this
+"""Usage counts: how many times a day a few things happened on this
 install, sent at most once a UTC day (pawdelta-web docs/telemetry.md, part 4).
 
-Off unless the person turns it on (``"usage_stats": true`` in
-~/.brindle/config.json), and off whenever the daily active ping is. Counts
+On by default after the notice, except where the region requires an opt-in
+(EU/EEA/UK: brindle.telemetry_region), where they stay off until the person
+turns them on; ``"usage_stats"`` in ~/.brindle/config.json, once set either
+way, wins. Off whenever the daily active ping is. Counts
 only: never which repo, branch, task, model, profile or text. Each count is
 kept locally in the spool under the root of the repo it happened in (the root
 never leaves the machine), and only while that repo's config allows it; the
@@ -50,9 +52,14 @@ def _truthy(value: object) -> bool:
 
 
 def opted_in() -> bool:
-    """The person's own switch, as set (absent: off)."""
+    """The person's own switch, as set; absent, on except where the region
+    requires an opt-in (active_ping.consent_required), where it needs one
+    of its own. Any explicit choice wins."""
     try:
-        return _truthy(config.user_settings().get("usage_stats"))
+        settings = config.user_settings()
+        if "usage_stats" not in settings:
+            return not active_ping.consent_required()
+        return _truthy(settings["usage_stats"])
     except (OSError, ValueError):
         return False
 

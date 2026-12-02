@@ -181,10 +181,39 @@
       "type": "object"
     },
     "ActivePingStatusDTO": {
-      "description": "GET and POST /v1/active-ping: the privacy notice and the activity\nping's and usage counts' state (brindle.active_ping.status).\n``enabled`` and ``usage_stats`` are what is in effect; ``active_ping``\nand ``usage_stats_setting`` the person's own switches, and\n``off_reason`` why the sends are off while their switch is on (one of\nbrindle.active_ping.OFF_REASONS). ``forget_pending``: a request to\nforget an old id is still waiting to be sent.",
+      "description": "GET and POST /v1/active-ping: the privacy notice and the activity\nping's and usage counts' state (brindle.active_ping.status).\n``enabled`` and ``usage_stats`` are what is in effect; ``active_ping``\nand ``usage_stats_setting`` the person's own switches, and\n``off_reason`` why the sends are off while their switch is on (one of\nbrindle.active_ping.OFF_REASONS). ``forget_pending``: a request to\nforget an old id is still waiting to be sent. ``consent_required``:\nthis machine's region sends nothing without an explicit opt-in (then\n``active_ping`` is on only once given); ``consent``: \"granted\" once the\nperson turned it on (``consent_at``, the local day), else None.",
       "properties": {
         "active_ping": {
           "title": "Active Ping",
+          "type": "boolean"
+        },
+        "consent": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Consent"
+        },
+        "consent_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Consent At"
+        },
+        "consent_required": {
+          "default": false,
+          "title": "Consent Required",
           "type": "boolean"
         },
         "enabled": {

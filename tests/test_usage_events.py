@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from brindle import active_ping, config, usage_events
+from brindle import active_ping, config, telemetry_region, usage_events
 from test_active_ping import BASE, WAIT, _repo_config, ping, seen  # noqa: F401 - fixture
 
 ROUTE = "/v1/active-ping"
@@ -48,17 +48,28 @@ def _next_day(ping, days=1):
     ping.clock.day += timedelta(days=days)
 
 
-@pytest.mark.variant("counted before consent, the two days summed wrongly, or app and CLI each sent a batch")
-def test_usage_counts_are_off_until_opted_in_then_go_one_batch_a_day(usage, tmp_path):
+@pytest.mark.parametrize("region", [
+    pytest.param("opt_in", marks=pytest.mark.variant(
+        "counted before consent, the two days summed wrongly, or app and CLI each sent a batch")),
+    pytest.param("default_on", marks=pytest.mark.variant("outside the opt-in region the counts weren't on by default")),
+])
+def test_usage_counts_follow_the_region_then_go_one_batch_a_day(usage, tmp_path, monkeypatch, region):
+    """In a region that requires an opt-in (EU/EEA/UK) the counts are off
+    until the person turns them on, apart from the ping's own opt-in;
+    elsewhere they are on by default after the notice."""
     repo = _repo(tmp_path, "a")
-    usage_events.count("worker_started", repo)
-    _next_day(usage)
-    usage.app.post(ROUTE + "/send")
-    usage.drain()
-    assert not usage_events.spool_path().exists() and _batches(usage) == []
-    assert usage.app.get(ROUTE).json()["usage_stats"] is False
-
-    assert usage.app.post(ROUTE, json={"usage_stats": True}).json()["usage_stats"] is True
+    if region == "opt_in":
+        monkeypatch.setattr(telemetry_region, "consent_required", lambda: True)
+        assert usage.app.post(ROUTE, json={"enabled": True}).json()["enabled"] is True     # the ping's opt-in only
+        usage_events.count("worker_started", repo)
+        _next_day(usage)
+        usage.app.post(ROUTE + "/send")
+        usage.drain()
+        assert not usage_events.spool_path().exists() and _batches(usage) == []
+        assert usage.app.get(ROUTE).json()["usage_stats"] is False
+        assert usage.app.post(ROUTE, json={"usage_stats": True}).json()["usage_stats"] is True
+    else:
+        assert usage.app.get(ROUTE).json()["usage_stats"] is True
     days = []
     for events in (["worker_started", "worker_started", "branch_merged"], ["review_run"], ["plan_proposed"]):
         days.append(usage.clock.day.isoformat())
@@ -84,6 +95,22 @@ def test_usage_counts_are_off_until_opted_in_then_go_one_batch_a_day(usage, tmp_
     usage.drain()
     assert _batches(usage)[1]["events"] == [{"event": "plan_proposed", "count": 1, "day": days[2]}]
     assert not usage_events.spool_path().exists()
+
+
+@pytest.mark.parametrize("consent_required, commands, on", [
+    (True, [("privacy", "on"), ("usage-stats", "on")], True),
+    pytest.param(False, [("usage-stats", "off")], False, marks=pytest.mark.variant(
+        "the region's default overrode the person's own off")),
+    (False, [("privacy", "off"), ("privacy", "on")], False),
+])
+def test_an_explicit_usage_choice_wins_over_the_region_default(usage, monkeypatch, consent_required, commands, on):
+    """The person's choice wins over the region's default either way; and
+    turning the ping off turns the counts off, for good: turning the ping
+    back on doesn't bring the default back."""
+    monkeypatch.setattr(telemetry_region, "consent_required", lambda: consent_required)
+    for args in commands:
+        usage.command(*args)
+    assert usage.app.get(ROUTE).json()["usage_stats"] is on
 
 
 @pytest.mark.parametrize("change", [
