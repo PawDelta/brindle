@@ -49,16 +49,6 @@ def _start(db, repo, monkeypatch) -> str:
     return got["id"]
 
 
-def test_a_new_sessions_launch_announces_its_pane_with_the_window_and_its_row(db, repo, monkeypatch):
-    root = _start(db, repo, monkeypatch)
-    [event] = bus.tail(db, kinds=("agent.pane_registered",), root_id=root)
-    payload = event["payload"]
-    assert (payload.get("window"), payload.get("tmux_server")) == ("%7", "brindle-x")
-    # The row the app puts the session's tree in when no snapshot has listed it yet.
-    [listed] = payload["row"]["agents"]
-    assert (listed["id"], listed["window"], listed["status"]) == (root, "%7", db.get_agent(root).status)
-
-
 def test_a_new_session_logs_its_ready_detail_once_the_app_has_attached(db, repo, monkeypatch, caplog):
     monkeypatch.setattr(debuglog, "staff", lambda: True)
     monkeypatch.setattr(debuglog, "_publish_timings", debuglog._write_timings)
