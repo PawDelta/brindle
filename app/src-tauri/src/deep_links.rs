@@ -129,6 +129,7 @@ pub fn from_args<R: Runtime>(app: &AppHandle<R>, args: impl IntoIterator<Item = 
 pub mod macos {
     use std::cell::Cell;
 
+    use dispatch2::DispatchQueue;
     use objc2::rc::Retained;
     use objc2::runtime::{AnyObject, Bool};
     use objc2::{class, define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
@@ -168,19 +169,20 @@ pub mod macos {
     }
 
     /// A Get URL event's links: kept, and the app's activation marked for when it is ready or
-    /// handed to `after_this_event`, which must run it only once the handler has returned.
-    fn link_arrived<R: tauri::Runtime>(
+    /// handed to `enqueue`, which runs it on the main queue once the handler has returned.
+    fn link_arrived<R: tauri::Runtime, A: FnOnce()>(
         app: &tauri::AppHandle<R>,
         urls: impl IntoIterator<Item = String>,
         pending: &Cell<bool>,
-        after_this_event: impl FnOnce(),
+        activate: A,
+        enqueue: impl FnOnce(A),
     ) -> bool {
         super::arrived(app, urls, |has_window| match activation_for(has_window) {
             // The launch Apple event can arrive before Tauri creates the main window.
             Activation::WhenReady => pending.set(true),
             Activation::AfterThisEvent => {
                 pending.set(false);
-                after_this_event();
+                enqueue(activate);
             }
         })
     }
@@ -233,18 +235,14 @@ pub mod macos {
             #[unsafe(method(brindleGetUrl:reply:))]
             fn get_url(&self, event: &NSAppleEventDescriptor, _reply: Option<&NSAppleEventDescriptor>) {
                 let state = self.ivars();
-                link_arrived(&state.app, url_text(event), &state.activation_pending, || {
-                    // SAFETY: NSObject's selector queues brindleBringToFront: on the main run loop.
-                    let _: () = unsafe {
-                        msg_send![self, performSelectorOnMainThread: sel!(brindleBringToFront:),
-                                  withObject: None::<&AnyObject>, waitUntilDone: Bool::NO]
-                    };
+                let app = state.app.clone();
+                let activate = move || {
+                    let mtm = MainThreadMarker::new().expect("the main queue runs on the main thread");
+                    bring_to_front(&app, mtm);
+                };
+                link_arrived(&state.app, url_text(event), &state.activation_pending, activate, |activate| {
+                    DispatchQueue::main().exec_async(activate)
                 });
-            }
-
-            #[unsafe(method(brindleBringToFront:))]
-            fn bring_to_front_now(&self, _sender: Option<&AnyObject>) {
-                bring_to_front(&self.ivars().app, self.mtm());
             }
         }
     );
@@ -291,12 +289,13 @@ pub mod macos {
         tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::default()).build().unwrap();
         let pending = Cell::new(false);
         let activated = Cell::new(0);
-        // Stands in for the main run loop: requests run when it is drained, after the handler.
+        // Stands in for the main queue: activations run when it is drained, after the handler.
         let queue: RefCell<VecDeque<Box<dyn FnOnce() + '_>>> = RefCell::default();
         // Every later click finds the window: activating inside the handler left it behind.
         for link in ["brindle://plan/b/dsl_one", "brindle://plan/b/dsl_two"] {
-            assert!(link_arrived(app.handle(), [link.into()], &pending, || {
-                queue.borrow_mut().push_back(Box::new(|| activated.set(activated.get() + 1)));
+            let activate = || activated.set(activated.get() + 1);
+            assert!(link_arrived(app.handle(), [link.into()], &pending, activate, |activate| {
+                queue.borrow_mut().push_back(Box::new(activate))
             }));
             assert_eq!(activated.get(), 0, "activation ran inside the Get URL handler");
             assert!(!pending.get());
