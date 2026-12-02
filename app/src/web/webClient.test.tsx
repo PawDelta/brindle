@@ -259,6 +259,28 @@ it("keeps the review open through a doc with no draft yet and a failed draft rea
   expect(JSON.parse(site.sent.find((r) => r.url.endsWith("/design/sign-offs"))!.init.body as string).rev).toBe(2);
 });
 
+it("shows an approval of the frozen version once the Library has it: this account's own, and an optional reviewer's", async () => {
+  // Kai approved version 2 as an optional reviewer before this account (a required one) opened it.
+  const signed = (sign_offs: unknown[]) => reviewing({
+    reviewers: [{ sub: ME, required: true }, { sub: "u_kai", required: false }], draft: { base_rev: 2, frozen: 2 }, sign_offs,
+  });
+  const kai = { sub: "u_kai", rev: 2, at: 10, optional: true };
+  const at: Parameters<typeof server>[0] = { design: signed([kai]), draft: frozenDraft(2, "Frozen.") };
+  const site = server(at);
+  // The Library records the approval, and answers with the view as it now is.
+  const fetch = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    if (init.method === "POST" && String(input).endsWith("/design/sign-offs")) at.design = signed([kai, { sub: ME, rev: 2, at: 20, optional: false }]);
+    return site.fetch(input, init);
+  }) as typeof globalThis.fetch;
+  render(<WebReader doc={DOC} me={ME} api={API} csrf="tok_1" back="/docs" fetch={fetch} />);
+  await expect.poll(() => (screen.queryByTestId("plan-sign-off") as HTMLButtonElement | null)?.disabled).toBe(false);
+
+  await act(async () => fireEvent.click(screen.getByTestId("plan-sign-off")));
+  await expect.poll(() => screen.getByTestId(`signoff-${ME}`).dataset.state).toBe("signed");
+  expect((screen.getByTestId("plan-sign-off") as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByTestId("signoff-u_kai").dataset.state).toBe("signed");
+});
+
 it("masks secrets in what it shows, the frozen version's own text included, as the daemon does", async () => {
   const token = ["gh", "p_", "Q".repeat(12), "7".repeat(12), "z".repeat(12)].join("");
   const design = reviewing({
