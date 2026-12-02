@@ -10,7 +10,8 @@
    sign-in expired), the screen asks the person to sign in and opens the plan once they have. */
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { DaemonError, type SharedDesign } from "../../../api/client";
+import type { Job, SharedDesign } from "../../../api/client";
+import { DaemonError } from "../../../api/errors";
 import { button } from "../../../components/ui";
 import { CloudLoginStatus, useCloudLogin } from "../../Inbox/CloudSignIn";
 import type { PlanLink } from "../../../lib/deeplink";
@@ -19,6 +20,7 @@ import type { ShareLinkDesignClient } from "./client";
 import { linkSource } from "./docSource";
 import { ReaderBar } from "./DocBar";
 import { DesignDoc, MODES, useDoc, type Mode, type Teammate } from "./PlanReader";
+import { ReaderClientContext, type ReaderClient } from "./readerClient";
 
 /* How often a plan open here is read again, so losing access takes it off the screen. */
 const READ_EVERY_MS = 30_000;
@@ -41,7 +43,7 @@ function why(e: unknown): First {
 }
 
 export function SharedLinkReader({ client, link, onBack, backLabel, member }: {
-  client: ShareLinkDesignClient;
+  client: ShareLinkDesignClient & ReaderClient;
   link: PlanLink | null;
   onBack(): void;
   backLabel?: string;
@@ -83,7 +85,9 @@ export function SharedLinkReader({ client, link, onBack, backLabel, member }: {
         ) : first.kind === "reading" ? (
           <p className="text-ink-3">Loading…</p>
         ) : first.kind === "signed-out" ? (
-          <SignInFirst onSignedIn={() => setAsked((n) => n + 1)} />
+          client.accountLogin
+            ? <SignInFirst signIn={() => client.accountLogin!(false)} onSignedIn={() => setAsked((n) => n + 1)} />
+            : <SignInElsewhere openInApp={client.openInApp && (() => client.openInApp!())} />
         ) : first.kind === "failed" ? (
           <div className="flex flex-col items-start gap-s2" role="status" data-testid="deep-link-failed">
             <p className="text-ink-2">{first.error}</p>
@@ -95,9 +99,20 @@ export function SharedLinkReader({ client, link, onBack, backLabel, member }: {
   );
 }
 
-/* Signed out: brindle's own sign-in in the browser, then the plan. */
-function SignInFirst({ onSignedIn }: { onSignedIn(): void }) {
-  const login = useCloudLogin();
+/* Signed out, on a host that can't sign in from here (readerClient.ts): what to do, and Open in
+   brindle where the host has it. */
+function SignInElsewhere({ openInApp }: { openInApp?(): void }) {
+  return (
+    <div className="flex flex-col items-start gap-s2" data-testid="deep-link-sign-in">
+      <p className="text-ink-2">Sign in to brindle to open this plan.</p>
+      {openInApp && <button type="button" className={button} data-testid="plan-open-in-app" onClick={openInApp}>Open in brindle</button>}
+    </div>
+  );
+}
+
+/* Signed out: brindle's own sign-in in the browser (the host's, `signIn`), then the plan. */
+function SignInFirst({ signIn, onSignedIn }: { signIn(): Promise<Job>; onSignedIn(): void }) {
+  const login = useCloudLogin(signIn);
   const done = login.job?.status === "done";
   const then = useRef(onSignedIn);
   then.current = onSignedIn;
@@ -115,7 +130,7 @@ function SignInFirst({ onSignedIn }: { onSignedIn(): void }) {
 }
 
 function LinkDoc({ client, token, id, lead, signedOut }: {
-  client: ShareLinkDesignClient;
+  client: ShareLinkDesignClient & ReaderClient;
   token: string;
   id: string;
   lead: ReactNode;
@@ -143,8 +158,10 @@ function LinkDoc({ client, token, id, lead, signedOut }: {
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="shared-link-reader">
       {doc && teammate ? (
-        <DesignDoc key={doc.id} source={source} teammate={teammate} plan={doc} mode="viewing" writes={writes}
-          chrome={{ lead, title: doc.title, modes: VIEWING, allowed: viewing, onMode: () => {} }} />
+        <ReaderClientContext.Provider value={client}>
+          <DesignDoc key={doc.id} source={source} teammate={teammate} plan={doc} mode="viewing" writes={writes}
+            chrome={{ lead, title: doc.title, modes: VIEWING, allowed: viewing, onMode: () => {} }} />
+        </ReaderClientContext.Provider>
       ) : (
         <>
           <ReaderBar lead={lead} title={SHARED_PLAN} />

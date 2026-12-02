@@ -70,6 +70,19 @@ it("renders the author's approval for a teammate and omits session guidance", as
   expect(screen.queryByTestId("plan-rollout-session")).toBeNull();
 });
 
+it("shows the author's decision to a reviewer who can still cast their own vote", async () => {
+  const author = "teammate:u_author";
+  const doc = { ...plan, me: "u_reader", author, can_comment: true,
+    decisions: plan.decisions.map((d) => ({ ...d, confirmed: null, votes: { b: [author] } })) };
+  render(<SharedDesignReader client={teammateClient(doc)} docId={doc.id} onBack={() => {}} />);
+
+  const card = await screen.findByTestId("plan-decision");
+  expect(card.dataset.state).toBe("decided");
+  expect(screen.getByTestId("plan-next").dataset.left).toBe("0");
+  expect(within(card).getAllByRole<HTMLInputElement>("radio").map(({ checked, disabled }) => [checked, disabled]))
+    .toEqual([[false, false], [false, false]]);
+});
+
 it.each(["comment", "reply", "own answer"] as const)("restores an unsent %s after leaving and reopening the plan", async (kind) => {
   let reader: ReturnType<typeof render>;
   const store = createAppStore();

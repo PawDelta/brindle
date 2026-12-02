@@ -14,7 +14,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from starlette.testclient import TestClient
 
-from brindle import identity_lock, mcp_server, plan_docs, plans, tasks, visual_offers
+from brindle import bus, identity_lock, mcp_server, plan_docs, plans, tasks, visual_offers
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.crdt import SharedDoc
 from brindle.daemon import holds
@@ -1147,6 +1147,24 @@ def test_a_teammates_edit_comes_in_as_a_revision_and_later_sends_go_on_it(db, pa
     assert "A teammate" in messages(db)[-1] and "u_e" not in messages(db)[-1]
     sd.sync(db, pid, **net)
     assert plans.get(db, pid)["rev"] == 3
+
+
+@pytest.mark.variant("A vote sent on its own must refresh the Library even when the revision stays the same")
+def test_syncing_only_an_author_pick_refreshes_the_library_count(db, parts):
+    pid, lib, net = parts
+    lib.author = "user_1"
+    sd.share(db, pid, TEAM, reviewers=[{"sub": "u_a"}], **net)
+    sd.sync(db, pid, **net)
+    plan_docs.confirm(db, pid, 1, "d1", "org")
+    before = bus.tail(db)[-1]["id"]
+
+    assert not sd.sync(db, pid, **net)["pushed"]
+    assert lib.view()["decisions"][0]["votes"] == {"org": ["user_1"]}
+    [event] = bus.tail(db, before, kinds=("visual.plan_changed",))
+    assert event["payload"]["visual"] == pid
+
+    sd.sync(db, pid, **net)
+    assert not bus.tail(db, event["id"], kinds=("visual.plan_changed",))
 
 
 def test_what_the_person_does_on_the_doc_reaches_the_library_once(db, parts, backend):
