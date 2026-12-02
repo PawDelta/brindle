@@ -87,11 +87,10 @@ export function webReaderClient(config: WebReaderConfig, doc: string): WebReader
     })), () => { roster = null; return {} as Record<string, string>; }));
 
   /* The directory's names: the people search for an editor, else the org's members. */
-  const names = async (id: string, view: View) => {
+  const names = async (id: string, view: View, directory?: Awaited<ReturnType<typeof people>>["people"]) => {
     const known = await members();
-    const found = can(view, me, "can_edit")
-      ? await people(id, {}).then((got) => Object.fromEntries(got.people.map((p) => [p.id, p.display_name.trim() || p.email.trim() || "A teammate"])), () => null)
-      : null;
+    const rows = directory ?? (can(view, me, "can_edit") ? await people(id, {}).then((got) => got.people, () => null) : null);
+    const found = rows && Object.fromEntries(rows.map((p) => [p.id, p.display_name.trim() || p.email.trim() || "A teammate"]));
     return found ? { ...known, ...found } : Object.keys(known).length ? known : null;
   };
 
@@ -161,8 +160,8 @@ export function webReaderClient(config: WebReaderConfig, doc: string): WebReader
   /* Who has the design (share_access.summary): its teams and org, and each person given it or asked to sign. */
   async function access(id: string): Promise<ShareAccess> {
     const [meta, view] = await Promise.all([call("GET", doc_(id)), readView(id)]);
-    const [directory, found] = await Promise.all([names(id, { ...view, can_edit: true }).catch(() => null),
-      people(id, {}).then((got) => got.people, () => [])]);
+    const found = await people(id, {}).then((got) => got.people, () => []);
+    const directory = await names(id, view, found).catch(() => null);
     const teams = new Map(found.flatMap((p) => p.teams.map((t) => [t.id, t.name] as const)));
     const owner = isObj(meta.scope) ? meta.scope : {};
     const leftOut = new Set([owner.kind === "user" ? owner.id : undefined, view.author]);
@@ -285,14 +284,21 @@ export function webReaderClient(config: WebReaderConfig, doc: string): WebReader
     },
     /* Stop sharing with everyone: every scope and person but the owner's, as the daemon does (shared_docs._unshare). */
     unshareDesign: async (id) => {
-      const meta = await call("GET", doc_(id));
+      const [meta, view] = await Promise.all([call("GET", doc_(id)), readView(id)]);
       const owner = isObj(meta.scope) ? meta.scope : {};
+      const gone = (e: unknown) => { if (!(e instanceof DaemonError && (e.status === 404 || e.status === 402))) throw e; };
+      // The share link first: it would keep the plan open to anyone who has it.
+      await call("DELETE", design(id, "/share-link")).catch(gone);
+      const targets = new Map<string, string>();
       for (const s of Array.isArray(meta.scopes) ? meta.scopes : []) {
-        if (!isObj(s) || !str(s.kind) || !str(s.id) || (s.kind === owner.kind && s.id === owner.id)) continue;
-        await call("DELETE", doc_(id, `/share/${q(s.kind)}/${q(s.id)}`)).catch((e: unknown) => {
-          if (!(e instanceof DaemonError && e.status === 404)) throw e;
-        });
+        if (isObj(s) && str(s.kind) && str(s.id) && !(s.kind === owner.kind && s.id === owner.id)) targets.set(`${s.kind}/${s.id}`, `${q(s.kind)}/${q(s.id)}`);
       }
+      // People who have the design only through its permissions or as reviewers.
+      const keep = new Set([owner.kind === "user" ? owner.id : undefined, view.author, me]);
+      const sole = [...Object.keys(isObj(view.permissions) ? view.permissions : {}),
+        ...(Array.isArray(view.reviewers) ? view.reviewers : []).flatMap((r) => isObj(r) && str(r.sub) ? [r.sub] : [])];
+      for (const sub of sole) if (!keep.has(sub)) targets.set(`user/${sub}`, `user/${q(sub)}`);
+      for (const path of targets.values()) await call("DELETE", doc_(id, `/share/${path}`)).catch(gone);
       return read(id);
     },
     designShareLink: (id) => readLink(id),

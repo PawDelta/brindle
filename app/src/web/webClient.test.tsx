@@ -180,7 +180,7 @@ it("takes a write's late answer as no newer than a read that started after it", 
 
 
 it("gives the author on the web the author's bar and Share panel, with Build's place opening brindle", async () => {
-  const site = server({ design: view(ME) });
+  const site = server({ design: view(ME, { permissions: { u_zed: { can_comment: true } } }) });
   render(<WebReader doc={DOC} org="org_1" me={ME} api={API} csrf="tok_1" back="/docs" fetch={site.fetch} />);
 
   // Send back stays; Build's slot is Open in brindle; the reviewer's Approve is not offered.
@@ -196,7 +196,9 @@ it("gives the author on the web the author's bar and Share panel, with Build's p
   fireEvent.click(await screen.findByTestId("share-stop-all"));
   fireEvent.click(within(await screen.findByTestId("share-stop-confirm")).getByRole("button", { name: "Stop sharing" }));
   await expect.poll(() => site.sent.filter((r) => r.method === "DELETE").map((r) => r.url.slice(API.length))).toEqual([
-    `/analysis-docs/${DOC}/share/group/platform`, `/analysis-docs/${DOC}/share/user/u_kai`,
+    // The link first, then every scope and person but the owner (a permissions-only person included).
+    `/analysis-docs/${DOC}/design/share-link`, `/analysis-docs/${DOC}/share/group/platform`,
+    `/analysis-docs/${DOC}/share/user/u_kai`, `/analysis-docs/${DOC}/share/user/u_zed`,
   ]);
   await act(async () => {});
 });
