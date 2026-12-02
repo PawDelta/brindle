@@ -33,7 +33,9 @@ def test_region_tables_match_tzdata():
 
 
 def _required(monkeypatch, zone, locales):
-    """consent_required() as this machine would answer with ``zone`` and ``locales``."""
+    """consent_required() as this machine would answer with ``zone`` and
+    ``locales``, Windows having its Pacific zone installed."""
+    monkeypatch.setattr(region, "_windows_zones", lambda: frozenset({"Pacific Standard Time"}))
     monkeypatch.setattr(region, "_system_zone", lambda: zone)
     monkeypatch.setattr(region, "_locale_names", lambda: locales)
     region.consent_required.cache_clear()
@@ -59,7 +61,8 @@ def _row(zone, locales, required, bug):
     _row("Etc/UTC", ["en_JJ.UTF-8"], True, "an unassigned code taken for a country"),
     _row("Europe/Not_A_Zone", [], True, "a zone name tzdata doesn't have taken for a place"),
     _row("W. Europe Standard Time", [], True, "a Windows EU zone not in the table"),
-    _row("Pacific Standard Time", [], True, "a Windows zone outside the table taken for a known place"),
+    _row("Pacific Standard Time", [], False, "an installed Windows zone outside the table counted as unknown"),
+    _row("Nowhere Standard Time", [], True, "a Windows-looking zone Windows doesn't have taken for a place"),
 ])
 def test_region_requires_consent_by_zone_or_locale(monkeypatch, zone, locales, required):
     assert _required(monkeypatch, zone, locales) is required

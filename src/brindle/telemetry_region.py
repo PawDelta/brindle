@@ -98,6 +98,22 @@ def _system_zones() -> frozenset[str]:
         return frozenset()
 
 
+WINDOWS_ZONES_KEY = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Time Zones"
+
+
+@functools.cache
+def _windows_zones() -> frozenset[str]:
+    """The time zone key names Windows has installed (none elsewhere, or
+    unreadable: then only the table's Windows zones are known)."""
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, WINDOWS_ZONES_KEY) as handle:
+            return frozenset(winreg.EnumKey(handle, i) for i in range(winreg.QueryInfoKey(handle)[0]))
+    except (ImportError, OSError):
+        return frozenset()
+
+
 def decide(zone_country: str | None, zone_known: bool, regions: list[str]) -> bool:
     """Consent is required when the zone's country or any locale region is
     one of CONSENT_COUNTRIES, or when neither the zone nor any region is
@@ -117,11 +133,12 @@ def zone_country(zone: str | None) -> tuple[str | None, bool]:
         zone = zone.rsplit("zoneinfo/", 1)[1]
     if zone in WINDOWS_ZONES or zone in ZONES:
         return WINDOWS_ZONES.get(zone) or ZONES[zone], True
-    if _LOCATION.fullmatch(zone) and zone in _system_zones():
-        return None, True       # a real IANA location outside the table
-    # Placeless (UTC, Etc/...), a POSIX rule ("CET-1CEST,M3.5.0/2,M10.5.0/3"),
-    # a name tzdata doesn't have ("Europe/Not_A_Zone"), a Windows zone not in
-    # the table (the Geo name tells the region there), or anything else.
+    if (_LOCATION.fullmatch(zone) and zone in _system_zones()) or (
+            zone.endswith(" Standard Time") and zone in _windows_zones()):
+        return None, True       # a real place outside the table: an IANA location, an installed Windows zone
+    # Placeless (UTC, Etc/..., Windows's "UTC"), a POSIX rule
+    # ("CET-1CEST,M3.5.0/2,M10.5.0/3"), a name tzdata or Windows doesn't
+    # have ("Europe/Not_A_Zone", "Nowhere Standard Time"), or anything else.
     return None, False
 
 
