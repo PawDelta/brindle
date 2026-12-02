@@ -1246,3 +1246,23 @@ it("types a suggestion on the page as a tracked change, formats it there, and se
   await act(async () => fireEvent.click(within(screen.getByTestId("plan-verdict")).getByRole("button", { name: "Send 1 suggestion" })));
   expect(sent).toEqual([[1, { section: "summary", start: 0, before: "Workers", after: "**Agents**" }, "They are agents now."]]);
 });
+
+it("zooms the plan's body with the keys and the control, and remembers the level for the next plan", async () => {
+  const plan = doc(1, "Read this");
+  const client = { ...visuals, ...docWrites(() => plan), plan: async () => plan, decidePlan: async () => plan };
+  const open = () => render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  const zoom = async () => Number((await screen.findByTestId("plan-doc")).querySelector("article")!.dataset.zoom);
+  const view = open();
+  expect(await zoom()).toBe(1);
+  fireEvent.keyDown(await screen.findByTestId("plan-doc"), { key: "=", metaKey: true });
+  expect(await zoom()).toBe(1.25);
+  expect(screen.getByTestId("visual-zoom-reset").textContent).toContain("125");
+  fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+  expect(await zoom()).toBe(1.56);
+  // The next plan opens as this one was left; ⌘0 puts it back.
+  view.unmount();
+  open();
+  expect(await zoom()).toBe(1.56);
+  fireEvent.keyDown(await screen.findByTestId("plan-doc"), { key: "0", ctrlKey: true });
+  expect(await zoom()).toBe(1);
+});
