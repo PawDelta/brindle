@@ -15,6 +15,7 @@ nothing collected before a disable is sent after it."""
 from __future__ import annotations
 
 import datetime as _dt
+import secrets
 from pathlib import Path
 
 from brindle import active_ping, airgap, config
@@ -28,6 +29,10 @@ SENT_UTC = "usage_sent_utc"     # active-ping.json: the UTC day of the last batc
 # active-ping.json: spooled repo roots whose counts were purged while the repo
 # was air-gapped (local only), still known to the daemon until that clears.
 AIRGAP_ROOTS = "usage_airgap_roots"
+# Each kept root's retention, renewed (a new token) every time its air gap is
+# found again while its counts are purged: a retirement weighed on a read
+# made before (prune_retained) retires only the retention it saw.
+AIRGAP_KEPT = "usage_airgap_kept"
 _ON = ("1", "true", "yes", "on")
 
 
@@ -76,19 +81,34 @@ def repo_allows(root: str) -> bool:
     .brindle config (local, shared and as committed, and its main checkout's
     or superproject's) says nothing of ``"usage_stats": false``,
     ``"active_ping": false`` or ``"airgap"``. A root that no longer exists,
-    or a config that can't be read, is off (fails closed). A repo can't turn
-    it on."""
+    or a config that can't be read, is off (fails closed), and so is one
+    that doesn't answer within active_ping.REPO_READ_LIMIT (a network mount
+    that is unreachable: unknown). A repo can't turn it on."""
+    try:
+        return active_ping._read_repo(_repo_allows, root)
+    except Exception:  # noqa: BLE001 - unreadable or unreachable: off
+        return False
+
+
+def _counted_root(repo_root: str | Path) -> str | None:
+    """The main root a count under ``repo_root`` is kept under, or None when
+    that repo doesn't let usage be counted (count's one bounded read)."""
+    root = main_root(repo_root)
+    try:
+        return root if _repo_allows(root) else None
+    except Exception:  # noqa: BLE001 - unreadable: off
+        return None
+
+
+def _repo_allows(root: str) -> bool:
     path = Path(root)
     if not path.is_dir():
         return False
-    try:
-        for folder in active_ping._config_dirs(path):
-            for settings in active_ping._folder_settings(folder):
-                if (settings.get("airgap") or not config.active_ping_on(settings)
-                        or ("usage_stats" in settings and not _truthy(settings["usage_stats"]))):
-                    return False
-    except Exception:  # noqa: BLE001 - unreadable: off
-        return False
+    for folder in active_ping._config_dirs(path):
+        for settings in active_ping._folder_settings(folder):
+            if (settings.get("airgap") or not config.active_ping_on(settings)
+                    or ("usage_stats" in settings and not _truthy(settings["usage_stats"]))):
+                return False
     return True
 
 
@@ -109,13 +129,11 @@ def _write_spool(spool: dict) -> None:
 
 def _root_airgapped(root: str) -> bool:
     """Whether the repo at ``root`` exists and its config (as the daemon reads
-    it) says air gap; a config that can't be read counts as air gap."""
-    path = Path(root)
-    if not path.is_dir():
-        return False
+    it) says air gap; a config that can't be read counts as air gap, and so
+    does one that doesn't answer in time (unknown: fails closed)."""
     try:
-        return any(active_ping._folder_airgapped(folder) for folder in active_ping._config_dirs(path))
-    except Exception:  # noqa: BLE001 - unreadable: fails closed
+        return active_ping._read_repo(active_ping._root_airgapped, root)
+    except Exception:  # noqa: BLE001 - unreadable or unreachable: fails closed
         return True
 
 
@@ -124,37 +142,84 @@ def _retained() -> list[str]:
     return [root for root in kept if isinstance(root, str) and root] if isinstance(kept, list) else []
 
 
-def _retain_airgapped_locked(roots) -> None:
+def _retentions(state: dict) -> dict[str, str]:
+    kept = state.get(AIRGAP_KEPT)
+    return {k: v for k, v in kept.items() if isinstance(k, str) and isinstance(v, str)} if isinstance(kept, dict) else {}
+
+
+def _retain_airgapped_locked(roots, known: dict[str, bool] | None = None) -> None:
     """Spooled roots whose counts are being purged: those air-gapped now stay
     known to the daemon (AIRGAP_ROOTS), apart from their counts, so their air
-    gap keeps turning its sends off. Call with the state's lock held."""
+    gap keeps turning its sends off, each with a new retention (AIRGAP_KEPT),
+    already kept or not. ``known``: air gaps already read, before the lock
+    was taken; a root kept already and not read is renewed as it is (fails
+    closed); any other root's is read now. Call with the state's lock held."""
+    known = known or {}
     kept = _retained()
-    add = [root for root in sorted(set(roots)) if root and root not in kept and _root_airgapped(root)]
-    if add:
+
+    def gapped(root: str) -> bool:
+        if root in known:
+            return known[root]
+        return True if root in kept else _root_airgapped(root)
+
+    renewed = [root for root in sorted(set(roots)) if root and gapped(root)]
+    if renewed:
         path = active_ping._state_path()
-        config._replace_json(path, {**config._read_json(path), AIRGAP_ROOTS: [*kept, *add]})
+        state = config._read_json(path)
+        config._replace_json(path, {
+            **state, AIRGAP_ROOTS: [*kept, *(root for root in renewed if root not in kept)],
+            AIRGAP_KEPT: {**_retentions(state), **{root: secrets.token_hex(8) for root in renewed}}})
 
 
-def prune_retained_locked() -> None:
+def prune_retained() -> None:
     """Retire the roots kept for their air gap once it no longer applies:
-    the folder is gone, or its config no longer says air gap. Call with the
-    state's lock held (every flush does)."""
-    kept = _retained()
-    left = [root for root in kept if _root_airgapped(root)]
-    if left != kept:
-        path = active_ping._state_path()
-        state = {k: v for k, v in config._read_json(path).items() if k != AIRGAP_ROOTS}
-        config._replace_json(path, {**state, AIRGAP_ROOTS: left} if left else state)
+    the folder is gone, or its config no longer says air gap. Each is read
+    (within active_ping.REPO_READ_LIMIT) before the state's lock is taken,
+    never with it held, so a slow mount never holds up a count or a disable;
+    under the lock only those still kept and read as cleared are retired (a
+    root kept since, unread, stays: fails closed). Holding nothing; a state
+    another holds is left (it retires them, or the next send does)."""
+    path = active_ping._state_path()
+    try:
+        roots = _retained()
+        seen = _retentions(config._read_json(path))
+    except (OSError, ValueError):
+        return
+    cleared = {root for root in roots if not _root_airgapped(root)}
+    if not cleared:
+        return
+    try:
+        with active_ping._locked(path):
+            state = config._read_json(path)
+            kept, now = _retained(), _retentions(state)
+            # Only the retention that was read: one renewed since (its air gap
+            # found again while its counts were purged) stays.
+            gone = {root for root in cleared if now.get(root) == seen.get(root)}
+            left = [root for root in kept if root not in gone]
+            if left != kept:
+                state = {k: v for k, v in state.items() if k not in (AIRGAP_ROOTS, AIRGAP_KEPT)}
+                retentions = {root: token for root, token in now.items() if root in left}
+                config._replace_json(path, {**state, **({AIRGAP_ROOTS: left} if left else {}),
+                                            **({AIRGAP_KEPT: retentions} if retentions else {})})
+    except OSError:     # another holds the state
+        pass
 
 
 def _spooled_roots(spool: dict) -> set[str]:
     return {root for days in spool.values() for root in days if isinstance(root, str) and root}
 
 
-def purge_locked() -> None:
-    """Delete the whole spool. Call with the state's lock held."""
+def purge_locked(*, known: dict[str, bool] | None = None) -> None:
+    """Delete the whole spool. ``known``: the spooled roots' air gaps, read
+    before the lock was taken (_retain_airgapped_locked); given, a root
+    spooled since is kept as air-gapped (fails closed) rather than read with
+    the lock held, until a send finds out (prune_retained). Call with
+    the state's lock held."""
     try:
-        _retain_airgapped_locked(_spooled_roots(_read_spool()))
+        roots = _spooled_roots(_read_spool())
+        if known is not None:
+            known = {**{root: True for root in roots}, **known}
+        _retain_airgapped_locked(roots, known)
     except (OSError, ValueError):
         pass
     spool_path().unlink(missing_ok=True)
@@ -169,7 +234,7 @@ def purge_disabled_locked(*, keep_veto: bool = False) -> None:
     the state's lock held."""
     path = active_ping._state_path()
     state = config._read_json(path)
-    changed = {k: v for k, v in state.items() if k != AIRGAP_ROOTS}
+    changed = {k: v for k, v in state.items() if k not in (AIRGAP_ROOTS, AIRGAP_KEPT)}
     if keep_veto:
         try:
             roots = spool_roots()
@@ -185,16 +250,17 @@ def purge_disabled_locked(*, keep_veto: bool = False) -> None:
     spool_path().unlink(missing_ok=True)
 
 
-def purge_root_locked(root: str) -> None:
+def purge_root_locked(root: str, *, airgapped: bool | None = None) -> None:
     """Delete one repo root's entries from the spool (a repo-level disable).
-    Call with the state's lock held."""
+    ``airgapped``: the root's air gap, read before the lock was taken (None:
+    read it now). Call with the state's lock held."""
     try:
         spool = _read_spool()
     except ValueError:      # unreadable: nothing in it can be trusted to keep
         purge_locked()
         return
     if root in _spooled_roots(spool):
-        _retain_airgapped_locked([root])
+        _retain_airgapped_locked([root], None if airgapped is None else {root: airgapped})
     for day in list(spool):
         spool[day].pop(root, None)
         if not spool[day]:
@@ -222,8 +288,11 @@ def count(event: str, repo_root: str | Path | None = None) -> None:
     try:
         if event not in USAGE_EVENTS or not user_allows():
             return
-        root = "" if repo_root is None else main_root(repo_root)
-        if root and not repo_allows(root):
+        # Finding the repo's main root and reading its config are one read,
+        # given active_ping.REPO_READ_LIMIT: a repo on a mount that doesn't
+        # answer is unknown, and its count is lost rather than waited for.
+        root = "" if repo_root is None else active_ping._read_repo(_counted_root, repo_root)
+        if root is None:
             return
         with active_ping._locked(active_ping._state_path(), blocking=True):
             if not user_allows():      # turned off while this waited for the lock
@@ -275,38 +344,63 @@ def flush(*, app: bool = False) -> bool:
     2. the shared UTC-day claim: one batch per install per UTC day;
     3. days older than KEEP_DAYS dropped, then the oldest finished days, at
        most MAX_DAYS, summed across repos and taken out of the spool;
-    4. the POST, still holding the lock. A refused or failed batch is
-       dropped, not retried (the server also counts a day once)."""
+    4. the POST, with the lock let go: once connected, the settings are
+       weighed again under it, then the batch is written and its answer
+       read without it (active_ping.post), so a slow backend never holds up
+       a count; a disable made meanwhile waits for that one request (its
+       deadline at most), and one made before the check sends nothing. A
+       refused or failed batch is dropped, not resent (the server also
+       counts a day once)."""
     path = active_ping._state_path()
+    # A repo kept for its air gap whose air gap has cleared (or that is gone)
+    # stops counting for the daemon's sends, before they are weighed: read
+    # before the lock is taken.
+    prune_retained()
     try:
         with active_ping._locked(path):
-            return _flush_locked(app)
+            claimed = _flush_locked(app)
     except OSError:     # another sender holds the state
         return False
     except Exception:  # noqa: BLE001 - an unreadable state: nothing sent
         return False
+    if claimed is None:
+        return False
+    body, base = claimed
+
+    def allowed() -> bool:
+        state = config._read_json(path)
+        return (user_allows() and active_ping._may_send_locked(app) and state.get("install") == body["install"]
+                and state.get("notice_seen") == active_ping.POLICY_VERSION and not active_ping._quiet_locked(state, app))
+
+    try:
+        active_ping.post("/usage", body, base=base, allowed=allowed)
+    except active_ping._Held:   # turned off since the claim: the batch stays home, dropped
+        return False
+    except Exception:  # noqa: BLE001 - not sent
+        return False
+    return True
 
 
-def _flush_locked(app: bool) -> bool:
-    # A repo kept for its air gap whose air gap has cleared (or that is gone)
-    # stops counting for the daemon's sends, before they are weighed.
-    prune_retained_locked()
+def _flush_locked(app: bool) -> tuple[dict, str] | None:
+    """Steps 1 to 3, with the state's lock held: the batch to send and its
+    backend, claimed (taken out of the spool, the UTC day written), or None."""
     try:
         spool = _read_spool()
     except ValueError:      # unreadable: nothing in it can be trusted to send
         purge_locked()
-        return False
+        return None
     if not spool:
-        return False
+        return None
     if not user_allows():
         purge_locked()
-        return False
+        return None
     if not active_ping._may_send(app):
-        return False
+        return None
     path = active_ping._state_path()
     state = config._read_json(path)
-    if state.get("notice_seen") != active_ping.POLICY_VERSION:
-        return False
+    # Nor right after the notice, or beside a forget request (going or just gone).
+    if state.get("notice_seen") != active_ping.POLICY_VERSION or active_ping._quiet_locked(state, app):
+        return None
 
     allowed: dict[str, bool] = {}
     for day in list(spool):
@@ -333,7 +427,7 @@ def _flush_locked(app: bool) -> bool:
     pinged = active_ping.pinged(active_ping._prepare(dict(state), today))
     if state.get(SENT_UTC) == utc_today or not days or not pinged:
         _write_spool(spool)
-        return False
+        return None
 
     totals: dict[tuple[str, str], int] = {}
     for day in days:
@@ -345,7 +439,7 @@ def _flush_locked(app: bool) -> bool:
                     totals[(day, event)] = totals.get((day, event), 0) + n
     _write_spool(spool)
     if not totals:
-        return False
+        return None
     active_ping._prepare(state, today)
     install = state["install"]
     base = active_ping._base()
@@ -357,5 +451,4 @@ def _flush_locked(app: bool) -> bool:
     body: dict[str, object] = {"install": install, "events": items}
     if staff:
         body["staff"] = True
-    active_ping.post("/usage", body, base=base)
-    return True
+    return body, base

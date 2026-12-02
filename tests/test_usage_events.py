@@ -3,6 +3,7 @@ import shutil
 import threading
 from contextlib import contextmanager
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 
@@ -224,9 +225,10 @@ def test_a_flush_from_one_repo_sends_its_counts_and_drops_a_repo_turned_off(usag
 
 
 def test_turning_usage_off_waits_for_a_flush_in_flight_then_purges(usage, tmp_path, monkeypatch):
-    """The disable asks for the state's lock while the batch's POST is held
-    up: it waits (nothing written, nothing purged), and once the POST is done
-    it turns usage off and purges the spool, in that order."""
+    """The disable asks for the dispatch lock while the batch's request is
+    on its way: it waits (nothing written, nothing purged), and once the
+    answer is in it turns usage off and purges the spool, in that order. The
+    state's lock is free meanwhile: a count isn't held up."""
     repo = _repo(tmp_path, "a")
     usage.command("usage-stats", "on")
     usage_events.count("milestone_checked", repo)
@@ -237,8 +239,8 @@ def test_turning_usage_off_waits_for_a_flush_in_flight_then_purges(usage, tmp_pa
     real_locked, real_purge = active_ping._locked, usage_events.purge_disabled_locked
 
     @contextmanager
-    def locked(path, *, blocking=False):
-        if blocking and threading.current_thread() is off:
+    def locked(path, *, blocking=False, until=None):
+        if blocking and threading.current_thread() is off and path == active_ping._dispatch_path():
             # The disable tries the real lock first without waiting: only a
             # lock the flush holds now (through its POST) counts as asked.
             held = real_locked(path)
@@ -253,7 +255,7 @@ def test_turning_usage_off_waits_for_a_flush_in_flight_then_purges(usage, tmp_pa
                 finally:
                     held.__exit__(None, None, None)
                 return
-        with real_locked(path, blocking=blocking):
+        with real_locked(path, blocking=blocking, until=until):
             yield
 
     def purge(**kwargs):
@@ -275,7 +277,9 @@ def test_turning_usage_off_waits_for_a_flush_in_flight_then_purges(usage, tmp_pa
     assert posting.wait(WAIT), "the flush never posted"
     off.start()
     assert asked.wait(WAIT), "the disable never asked for the lock"
-    # The flush holds the lock through its POST: the disable can't have written or purged.
+    # The flush holds the dispatch lock through its POST: the disable can't
+    # have written or purged; a count goes through.
+    usage_events.count("milestone_checked", repo)
     assert off.is_alive() and usage_events.opted_in() and order == ["posted"]
     release.set()
     flush.join(WAIT)
@@ -351,10 +355,10 @@ def test_a_switch_off_forget_waits_while_a_repo_known_only_by_its_counts_is_air_
 
 
 def test_an_older_forget_finishing_during_a_switch_off_keeps_the_air_gap_kept_for_it(usage, tmp_path, monkeypatch):
-    """An older id's forget request is out, its answer held up, when the
-    switch-off purges a repo known only by its counts (A, air-gapped) and
-    queues the current id's forget. That older dispatch finishing in
-    between must not drop the air gap kept for the new request: it waits."""
+    """An older id's forget dispatch has had its answer, and not yet written
+    what is left, when the switch-off purges a repo known only by its counts
+    (A, air-gapped) and queues the current id's forget. That older dispatch
+    finishing after must not drop the air gap kept for the new request."""
     a = _repo(tmp_path, "a")
     usage.app.post(ROUTE, json={"usage_stats": True})
     first = config._read_json(active_ping._state_path())["install"]
@@ -365,50 +369,32 @@ def test_an_older_forget_finishing_during_a_switch_off_keeps_the_air_gap_kept_fo
     second = config._read_json(active_ping._state_path())["install"]
     _next_day(usage)
     usage.replies["/forget"] = 204
-    posted, answer = threading.Event(), threading.Event()
+    answered, purged = threading.Event(), threading.Event()
+    real_post, real_purge = active_ping.post, active_ping._purge_usage
 
-    def response():
-        if not posted.is_set():
-            posted.set()
-            assert answer.wait(WAIT), "the test never let the older forget's answer come"
-
-    usage.hooks["response"] = response
-    older = threading.Thread(target=active_ping.send_forgets, kwargs={"app": True})
-    older.start()
-    assert posted.wait(WAIT), "the older forget never went"
-    usage_events.count("worker_started", a)
-    config.set_local(a, "airgap", True)
-
-    # The older answer comes right after the switch-off's purge: as soon as
-    # the switch-off thread holds no lock, the older dispatch finishes first.
-    purged = []
-    real_purge, real_today, real_pending = active_ping._purge_usage, active_ping._today, active_ping._pending_forgets
+    def post(*args, **kwargs):
+        status = real_post(*args, **kwargs)
+        if threading.current_thread() is older:
+            # Answered, holding no lock but its dispatch's: the switch-off goes first.
+            answered.set()
+            assert purged.wait(WAIT), "the switch-off never purged"
+        return status
 
     def purge(*args, **kwargs):
         real_purge(*args, **kwargs)
-        purged.append(True)
+        if threading.current_thread().name == "switch-off":
+            purged.set()
 
-    def checkpoint():
-        if threading.current_thread() is off and purged and not answer.is_set():
-            answer.set()
-            if not active_ping._holding():
-                older.join(WAIT)
-
-    def today():
-        checkpoint()
-        return real_today()
-
-    def pending(state):
-        checkpoint()
-        return real_pending(state)
-
+    monkeypatch.setattr(active_ping, "post", post)
     monkeypatch.setattr(active_ping, "_purge_usage", purge)
-    monkeypatch.setattr(active_ping, "_today", today)
-    monkeypatch.setattr(active_ping, "_pending_forgets", pending)
-    off = threading.Thread(target=active_ping.forget, kwargs={"turn_off": True, "app": True})
+    older = threading.Thread(target=active_ping.send_forgets, kwargs={"app": True})
+    older.start()
+    assert answered.wait(WAIT), "the older forget never went"
+    usage_events.count("worker_started", a)
+    config.set_local(a, "airgap", True)
+    off = threading.Thread(target=active_ping.forget, kwargs={"turn_off": True, "app": True}, name="switch-off")
     off.start()
     off.join(WAIT)
-    answer.set()
     older.join(WAIT)
     assert not off.is_alive() and not older.is_alive()
     state = config._read_json(active_ping._state_path())
@@ -431,3 +417,226 @@ def test_a_disable_drops_the_kept_repo_roots_and_turns_usage_off(usage, tmp_path
     usage.command(*disable)
     assert usage_events.AIRGAP_ROOTS not in config._read_json(active_ping._state_path())
     assert config.user_settings()["usage_stats"] is False
+
+
+def _lock_free() -> bool:
+    """Whether another holder could take the state's lock now."""
+    import fcntl
+    import os
+
+    fd = os.open(active_ping._state_path().with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    else:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return True
+    finally:
+        os.close(fd)
+
+
+@pytest.mark.parametrize("route", ["/usage", "/funnel"])
+def test_no_send_waits_on_the_network_holding_the_state_lock(usage, tmp_path, route):
+    """A usage batch or a funnel step connects (the name lookup included)
+    and waits for its answer with the state's lock let go: a count made
+    while the backend is slow goes through at once, and a disable waits for
+    that one request only, then goes."""
+    frees, done = [], []
+    usage.command("usage-stats", "on")
+    if route == "/usage":
+        usage_events.count("worker_started", _repo(tmp_path, "a"))
+        _next_day(usage)
+    else:
+        usage.app.post(ROUTE + "/funnel", json={"step": "signed_in"})
+        usage.clock.seconds += active_ping.APP_DELAY[1]
+
+    def answer():
+        frees.append(_lock_free())
+        if done:
+            return
+        counting = threading.Thread(target=usage_events.count, args=("review_run",))
+        counting.start()
+        counting.join(WAIT)
+        done.append(not counting.is_alive())
+        turning_off.start()
+
+    turning_off = threading.Thread(target=active_ping.update, kwargs={"usage_stats": False})
+    usage.hooks["connect"] = lambda: frees.append(_lock_free())
+    usage.hooks["response"] = answer
+    if route == "/usage":
+        assert usage_events.flush() is True
+    else:
+        assert active_ping.send_funnel() == 1
+    assert [path.rsplit("/", 1)[1] for _, _, path, _, _ in usage.requests] == [route[1:]]
+    turning_off.join(WAIT)
+    assert frees == [True, True] and done == [True]
+    assert not turning_off.is_alive() and usage_events.opted_in() is False
+
+
+def test_a_registered_repo_that_doesnt_answer_holds_only_its_own_counts(usage, tmp_path, monkeypatch):
+    """A registered repo on a network mount that doesn't answer is unknown:
+    its read is given active_ping.REPO_READ_LIMIT, never waited on, so the
+    app's sends go; its own counts (the sends it triggers) fail closed."""
+    from brindle.db import DB
+
+    hung, other = _repo(tmp_path, "hung"), _repo(tmp_path, "other")
+    usage.command("usage-stats", "on")
+    for root in (hung, other):
+        usage_events.count("worker_started", root)
+    db = DB()
+    db.conn.execute("PRAGMA foreign_keys = OFF")
+    from test_active_ping import KNOWN_BY
+
+    db.conn.execute(KNOWN_BY["workspaces"], (str(hung),))
+    db.conn.commit()
+    db.conn.close()
+    unblock = threading.Event()
+    real_settings = active_ping._folder_settings
+
+    def settings(folder):
+        if folder == hung:
+            unblock.wait(WAIT)
+        return real_settings(folder)
+
+    monkeypatch.setattr(active_ping, "_folder_settings", settings)
+    monkeypatch.setattr(active_ping, "REPO_READ_LIMIT", 0.05)
+    _next_day(usage)
+    try:
+        usage.app.post(ROUTE + "/send")
+        usage.drain()
+    finally:
+        unblock.set()
+    [batch] = _batches(usage)
+    assert batch["events"] == [{"event": "worker_started", "count": 1, "day": (usage.clock.day - timedelta(days=1)).isoformat()}]
+    assert len([path for _, _, path, _, _ in usage.requests if path.endswith("/active")]) == 1
+
+
+def test_a_count_under_a_repo_that_doesnt_answer_is_lost_not_waited_for(usage, tmp_path, monkeypatch):
+    """Collecting a count finds the repo's main root and reads its config in
+    one read given active_ping.REPO_READ_LIMIT: a lookup stalled on a mount
+    that doesn't answer loses that count, and holds nothing up."""
+    hung, other = _repo(tmp_path, "hung"), _repo(tmp_path, "other")
+    usage.command("usage-stats", "on")
+    unblock = threading.Event()
+    real_root = usage_events.main_root
+
+    def main_root(path):
+        if Path(path) == hung:
+            unblock.wait(WAIT)
+        return real_root(path)
+
+    monkeypatch.setattr(usage_events, "main_root", main_root)
+    monkeypatch.setattr(active_ping, "REPO_READ_LIMIT", 0.05)
+    try:
+        counting = threading.Thread(target=usage_events.count, args=("worker_started", hung))
+        counting.start()
+        counting.join(WAIT / 2)
+        assert not counting.is_alive()
+        usage_events.count("worker_started", other)
+    finally:
+        unblock.set()
+    assert usage_events.spool_roots() == {str(other)}
+
+
+def test_a_kept_air_gapped_root_stalled_on_its_lookup_holds_no_count_up(usage, tmp_path, monkeypatch):
+    """A root kept for its air gap is looked at again before each of the
+    daemon's sends, to retire it once the air gap clears: that read is made
+    holding no lock, so while it is stalled on a mount that doesn't answer a
+    count goes through at once; the root stays kept until it is known clear."""
+    kept, other = _repo(tmp_path, "kept"), _repo(tmp_path, "other")
+    usage.command("usage-stats", "on")
+    path = active_ping._state_path()
+    config._replace_json(path, {**config._read_json(path), usage_events.AIRGAP_ROOTS: [str(kept)]})
+    looking, unblock = threading.Event(), threading.Event()
+    real_airgapped = active_ping._root_airgapped
+
+    def airgapped(root):
+        if Path(root) == kept:
+            looking.set()
+            unblock.wait(WAIT)
+        return real_airgapped(root)
+
+    monkeypatch.setattr(active_ping, "_root_airgapped", airgapped)
+    monkeypatch.setattr(active_ping, "REPO_READ_LIMIT", WAIT)
+    flushing = threading.Thread(target=usage_events.flush, kwargs={"app": True})
+    flushing.start()
+    try:
+        assert looking.wait(WAIT), "the kept root was never looked at"
+        counting = threading.Thread(target=usage_events.count, args=("worker_started", other))
+        counting.start()
+        counting.join(WAIT / 2)
+        assert not counting.is_alive() and str(other) in usage_events.spool_roots()
+    finally:
+        unblock.set()
+        flushing.join(WAIT)
+    assert not flushing.is_alive()
+
+
+def test_a_root_air_gapped_again_while_a_prune_reads_stays_kept(usage, tmp_path, monkeypatch):
+    """A prune reads kept root A as cleared and is still reading B when A,
+    counted meanwhile, is air-gapped again and its counts purged: A's veto
+    is renewed then, and the prune, weighed on its earlier read, retires
+    only the retention it saw, so A stays known to the daemon (its last
+    record once its counts are gone) and its air gap keeps turning sends off."""
+    a, b = _repo(tmp_path, "a"), _repo(tmp_path, "b")
+    usage.command("usage-stats", "on")
+    path = active_ping._state_path()
+    config._replace_json(path, {**config._read_json(path), usage_events.AIRGAP_ROOTS: [str(a), str(b)],
+                                "usage_airgap_kept": {str(a): "seen-a", str(b): "seen-b"}})     # AIRGAP_KEPT
+    reading_b, unblock = threading.Event(), threading.Event()
+    real_airgapped = active_ping._root_airgapped
+
+    def airgapped(root):
+        if Path(root) == b:
+            reading_b.set()
+            unblock.wait(WAIT)
+        return real_airgapped(root)
+
+    monkeypatch.setattr(active_ping, "_root_airgapped", airgapped)
+    pruning = threading.Thread(target=usage_events.prune_retained)
+    pruning.start()
+    try:
+        assert reading_b.wait(WAIT), "the prune never read B"
+        usage_events.count("worker_started", a)     # A read as cleared: it counts
+        config.set_local(a, "airgap", True)         # then air-gapped again: its counts purged
+    finally:
+        unblock.set()
+        pruning.join(WAIT)
+    assert not pruning.is_alive()
+    assert str(a) in usage_events._retained() and str(a) in usage_events.spool_roots()
+
+
+def test_a_repo_purge_stalled_on_its_lookup_holds_nothing_up(usage, tmp_path, monkeypatch):
+    """A repo-level disable (its setting written) finds the repo's main root
+    and its air gap before it takes any lock: while that lookup is stalled
+    on a mount that doesn't answer, a count and a user-level disable go
+    through at once."""
+    hung, other = _repo(tmp_path, "hung"), _repo(tmp_path, "other")
+    usage.command("usage-stats", "on")
+    looking, unblock = threading.Event(), threading.Event()
+    real_root = usage_events.main_root
+
+    def main_root(path):
+        if Path(path) == hung:
+            looking.set()
+            unblock.wait(WAIT)
+        return real_root(path)
+
+    monkeypatch.setattr(usage_events, "main_root", main_root)
+    purging = threading.Thread(target=active_ping.purge_after_disable, args=("airgap", hung))
+    purging.start()
+    try:
+        assert looking.wait(WAIT), "the purge never looked the repo up"
+        counting = threading.Thread(target=usage_events.count, args=("worker_started", other))
+        counting.start()
+        counting.join(WAIT / 2)
+        assert not counting.is_alive() and usage_events.spool_roots() == {str(other)}
+        turning_off = threading.Thread(target=active_ping.update, kwargs={"usage_stats": False})
+        turning_off.start()
+        turning_off.join(WAIT / 2)
+        assert not turning_off.is_alive() and not usage_events.spool_path().exists()
+    finally:
+        unblock.set()
+        purging.join(WAIT)
+    assert not purging.is_alive()

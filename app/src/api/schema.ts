@@ -9,6 +9,7 @@ export interface ApiSchema {
   AccountDTO: AccountDTO;
   AccountOrgDTO: AccountOrgDTO;
   ActionTerminalDTO: ActionTerminalDTO;
+  ActivePingStatusDTO: ActivePingStatusDTO;
   AgentDTO: AgentDTO;
   AllowAllGrantDTO: AllowAllGrantDTO;
   AllowAllPlanDTO: AllowAllPlanDTO;
@@ -163,6 +164,30 @@ export interface ActionTerminalDTO {
   started: boolean;
   target: string;
   terminal: string;
+}
+/**
+ * GET and POST /v1/active-ping: the privacy notice and the activity
+ * ping's and usage counts' state (brindle.active_ping.status).
+ * ``enabled`` and ``usage_stats`` are what is in effect; ``active_ping``
+ * and ``usage_stats_setting`` the person's own switches, and
+ * ``off_reason`` why the sends are off while their switch is on (one of
+ * brindle.active_ping.OFF_REASONS). ``forget_pending``: a request to
+ * forget an old id is still waiting to be sent.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ActivePingStatusDTO".
+ */
+export interface ActivePingStatusDTO {
+  active_ping: boolean;
+  enabled: boolean;
+  environment_opt_out: boolean;
+  forget_pending: boolean;
+  notice_seen: boolean;
+  off_reason?: string | null;
+  policy_url: string;
+  policy_version: string;
+  usage_stats: boolean;
+  usage_stats_setting: boolean;
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema

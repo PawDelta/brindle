@@ -19,10 +19,15 @@ async def _body(request: Request) -> object:
 
 
 async def get_status(request: Request) -> JSONResponse:
-    from brindle import active_ping
-
     # Off the event loop: it reads every known repo's config and can wait for the login shell.
-    return JSONResponse(await run_in_threadpool(active_ping.status, app=True))
+    return JSONResponse(await _status())
+
+
+async def _status() -> dict:
+    from brindle import active_ping
+    from brindle.service.dto import ActivePingStatusDTO
+
+    return ActivePingStatusDTO.model_validate(await run_in_threadpool(active_ping.status, app=True)).to_json()
 
 
 def _apply(data: dict) -> None:
@@ -45,6 +50,36 @@ def _apply(data: dict) -> None:
         active_ping.schedule_funnel()
 
 
+def _turns_on(data: dict) -> bool:
+    """Whether ``data`` records the notice or turns something on: what an
+    agent's call may never do (an opt-out always goes through)."""
+    return (data.get("notice_seen") is True or data.get("enabled") is True
+            or data.get("active_ping") is True or data.get("usage_stats") is True)
+
+
+async def _agent_refusal(request: Request) -> str | None:
+    """Why the caller may not record the notice or turn anything on: it is,
+    or runs under, a brindle agent, or it can't be identified, on whatever
+    transport it came (fails closed). On the Unix socket the guard has
+    identified it and refused agents already (brindle.daemon.auth). Over
+    TCP, where the token is all an agent would need, the process at the far
+    end of the connection's own socket (peer.PEER_TCP, never the scope's
+    "client", which a forwarding header can rewrite) is looked up and
+    checked the same way. Anything else (no socket named, a platform that
+    can't name a TCP peer, a lookup that finds nobody) is refused."""
+    from brindle.daemon import peer
+
+    if peer.PEER_PID in request.scope:
+        return None
+    ends = request.scope.get(peer.PEER_TCP)
+    if ends is None or not peer.names_tcp_peers():
+        return "the caller can't be identified"
+    pid = await run_in_threadpool(peer.tcp_peer_pid, *ends)
+    if pid is None:
+        return "the caller can't be identified"
+    return await run_in_threadpool(peer.agent_caller, pid)
+
+
 async def update(request: Request) -> JSONResponse:
     from brindle import active_ping
 
@@ -56,18 +91,22 @@ async def update(request: Request) -> JSONResponse:
             or ("policy_version" in data and not isinstance(data["policy_version"], str))):
         return JSONResponse({"error": "Expected notice_seen: true with its policy_version, and/or a boolean "
                                       "enabled (or active_ping) or usage_stats"}, status_code=400)
+    if _turns_on(data):
+        refused = await _agent_refusal(request)
+        if refused:
+            return JSONResponse({"error": f"refused: {refused}; only the person records the notice or turns "
+                                          "the activity ping or usage counts on"}, status_code=403)
     # The app sends the policy version it was built with (the notice it
     # shows), never one this daemon told it: the notice counts as seen only
     # for that policy; any other, or none, is refused (409) and nothing is
     # recorded. (A switch change without the notice needs no version: an
     # opt-out always goes through.)
     if "notice_seen" in data and data.get("policy_version") != active_ping.POLICY_VERSION:
-        status = await run_in_threadpool(active_ping.status, app=True)
-        return JSONResponse({**status, "error": "The privacy policy changed: show the current notice"},
+        return JSONResponse({**await _status(), "error": "The privacy policy changed: show the current notice"},
                             status_code=409)
     await run_in_threadpool(_apply, data)
     # status() can wait for the daemon's login-shell read (its opt-outs): off the event loop.
-    return JSONResponse(await run_in_threadpool(active_ping.status, app=True))
+    return JSONResponse(await _status())
 
 
 async def send(request: Request) -> JSONResponse:

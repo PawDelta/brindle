@@ -26,6 +26,7 @@ from brindle import procs
 from brindle.daemon import process_probe
 
 PEER_PID = "brindle.peer_pid"   # scope key: the pid of a Unix-socket caller
+PEER_TCP = "brindle.peer_tcp"   # scope key: a TCP connection's (far end, this end), from its socket
 SOL_LOCAL = 0                    # macOS <sys/un.h>
 LOCAL_PEERPID = 2
 PANE_TTL = 5.0
@@ -50,20 +51,40 @@ def peer_pid(sock) -> int | None:
     return None
 
 
+def tcp_ends(sock) -> tuple[tuple[str, int], tuple[str, int]] | None:
+    """A TCP socket's (address, port) at the far end and at this one, as the
+    kernel has them, or None for any other socket."""
+    try:
+        if sock.family not in (socket.AF_INET, socket.AF_INET6):
+            return None
+        far, near = sock.getpeername(), sock.getsockname()
+        return (far[0], int(far[1])), (near[0], int(near[1]))
+    except (OSError, AttributeError, IndexError, TypeError, ValueError):
+        return None
+
+
 def with_peer(base: type[asyncio.Protocol]) -> type[asyncio.Protocol]:
     """``base`` (one of uvicorn's HTTP or WebSocket protocols), handing each
-    Unix-socket connection's peer pid to the app as ``scope[PEER_PID]``."""
+    Unix-socket connection's peer pid to the app as ``scope[PEER_PID]``, and
+    each TCP connection's own endpoints, as its socket has them, as
+    ``scope[PEER_TCP]`` (``scope["client"]`` can be rewritten from a
+    forwarding header: it names no caller)."""
 
     class PeerProtocol(base):  # type: ignore[valid-type, misc]
         def connection_made(self, transport) -> None:
             super().connection_made(transport)
             sock = transport.get_extra_info("socket")
-            if sock is None or sock.family != socket.AF_UNIX or (pid := peer_pid(sock)) is None:
+            if sock is None:
+                return
+            key, value = PEER_TCP, tcp_ends(sock)
+            if sock.family == socket.AF_UNIX:
+                key, value = PEER_PID, peer_pid(sock)
+            if value is None:
                 return
             app = self.app
 
             async def app_with_peer(scope, receive, send) -> None:
-                scope[PEER_PID] = pid
+                scope[key] = value
                 await app(scope, receive, send)
 
             self.app = app_with_peer
@@ -263,3 +284,109 @@ def caller_agents(pid: int) -> set[str]:
         return _pane_owners(chain, fresh_only=True, parents=parents) if chain else set()
     except Exception:
         return set()
+
+
+# -- who is on the other end of a loopback TCP connection --------------------------------------
+#
+# The kernel names no TCP peer, so a route that must refuse agents on TCP too
+# (the activity ping's notice and turn-ons, brindle.daemon.routes_active_ping)
+# looks the connection up: the process of this user whose socket's own end is
+# the client's address and whose other end is the daemon's.
+
+TCP_LOOKUP_LIMIT = 5.0      # seconds lsof gets to name the process
+
+
+def names_tcp_peers() -> bool:
+    """Whether this platform can name a TCP peer (macOS with lsof, Linux's /proc)."""
+    if sys.platform == "darwin":
+        return bool(shutil.which("lsof") or os.path.exists("/usr/sbin/lsof"))
+    return sys.platform.startswith("linux") and os.path.isdir("/proc/net")
+
+
+def tcp_peer_pid(client: tuple[str, int], server: tuple[str, int]) -> int | None:
+    """The pid of this user's process whose TCP socket runs from ``client``
+    to ``server`` (both (address, port) as the daemon sees them), or None
+    when it can't be found (it closed already, or the lookup failed)."""
+    try:
+        if sys.platform == "darwin":
+            return _tcp_peer_lsof(client, server)
+        if sys.platform.startswith("linux"):
+            return _tcp_peer_proc(client, server)
+    except Exception:  # noqa: BLE001 - not found
+        return None
+    return None
+
+
+def _endpoint(host: str, port: int) -> str:
+    import ipaddress
+
+    return f"[{host}]:{port}" if ipaddress.ip_address(host).version == 6 else f"{host}:{port}"
+
+
+def _tcp_peer_lsof(client: tuple[str, int], server: tuple[str, int]) -> int | None:
+    from brindle import spawn
+
+    lsof = shutil.which("lsof") or "/usr/sbin/lsof"
+    mine, theirs = _endpoint(*client), _endpoint(*server)
+    listing = spawn.read([lsof, "-w", "-n", "-P", "-a", "-u", str(os.getuid()), f"-iTCP@{mine}", "-Fpn"],
+                         timeout=TCP_LOOKUP_LIMIT)
+    pid = None
+    for line in (listing.stdout or "").splitlines():
+        if line.startswith("p") and line[1:].isdigit():
+            pid = int(line[1:])
+        elif line.startswith("n") and line[1:] == f"{mine}->{theirs}" and pid is not None:
+            return pid
+    return None
+
+
+def _proc_address(hexed: str):
+    import ipaddress
+
+    host, _, port = hexed.partition(":")
+    raw = bytes.fromhex(host)
+    # Each 32-bit word in the kernel's byte order (little-endian on every host brindle runs on).
+    raw = b"".join(raw[i:i + 4][::-1] for i in range(0, len(raw), 4))
+    address = ipaddress.ip_address(raw)
+    if address.version == 6 and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    return address, int(port, 16)
+
+
+def _tcp_peer_proc(client: tuple[str, int], server: tuple[str, int]) -> int | None:
+    import ipaddress
+
+    def norm(end: tuple[str, int]):
+        address = ipaddress.ip_address(end[0])
+        if address.version == 6 and address.ipv4_mapped is not None:
+            address = address.ipv4_mapped
+        return address, int(end[1])
+
+    mine, theirs = norm(client), norm(server)
+    inode = None
+    for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            rows = open(table, encoding="ascii").read().splitlines()[1:]
+        except OSError:
+            continue
+        for row in rows:
+            fields = row.split()
+            if len(fields) > 9 and _proc_address(fields[1]) == mine and _proc_address(fields[2]) == theirs:
+                inode = fields[9]
+                break
+        if inode:
+            break
+    if not inode:
+        return None
+    target = f"socket:[{inode}]"
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            if os.stat(f"/proc/{entry}").st_uid != os.getuid():
+                continue
+            for fd in os.listdir(f"/proc/{entry}/fd"):
+                if os.readlink(f"/proc/{entry}/fd/{fd}") == target:
+                    return int(entry)
+        except OSError:
+            continue
+    return None

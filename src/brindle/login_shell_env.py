@@ -16,9 +16,11 @@ kept: never ``PATH``, ``NODE_OPTIONS``, ``DYLD_*``, ``LD_*`` or a
 
 What was read stays in this process's memory, and leaves it only for the
 environment of a provider CLI: one the daemon launches, or one whose pane
-asks for its own (below). It is never logged, stored, put in a message or
-shown: this module has no logger, and nothing it raises or returns outside
-``for_launch`` and ``fetch`` carries a value.
+asks for its own (below). The daemon's own activity-ping requests go through
+the proxy it names too (``proxy_settings``). It is never logged, stored, put
+in a message or shown: this module has no logger, and nothing it raises or
+returns outside ``for_launch``, ``fetch`` and ``proxy_settings`` carries a
+value.
 
 A launch by the daemon (agents._window_environment: a session's own CLI, and
 every agent of a session it brings back) adds those settings to the provider
@@ -350,6 +352,18 @@ def opt_outs_known(*, wait: bool = True) -> bool:
     if wait:
         wait_loaded()
     return _opt_outs_read and enabled()
+
+
+def proxy_settings(*, wait: bool = True) -> dict[str, str]:
+    """The proxy settings (PROXIES, HOST_LISTS) the daemon's read of the
+    login shell found, for the daemon's own requests (the activity ping's,
+    brindle.active_ping), waiting for that read unless ``wait`` is False.
+    Nothing when turned off, and nothing in any other process."""
+    if not enabled():
+        return {}
+    if wait:
+        wait_loaded()
+    return {n: v for n, v in _values.items() if n in PROXIES or n in HOST_LISTS}
 
 
 def for_launch(provider: str, present: Mapping[str, str] | frozenset[str] = frozenset(),
