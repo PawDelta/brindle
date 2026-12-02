@@ -60,15 +60,23 @@ def ping(tmp_path, monkeypatch):
     monkeypatch.setattr(active_ping, "_now", clock.now)
     requests = []
     jobs = []
+    hooks = {}      # "connect", "response": run as the send connects, and as it waits for the response
 
     class Connection:
         def __init__(self, host, port, **kwargs):
-            self.host = host
+            self.host, self.sock = host, None
+
+        def connect(self):
+            self.sock = True
+            hooks.get("connect", lambda: None)()
 
         def request(self, method, path, body, headers):
+            if self.sock is None:       # as http.client connects on its first request
+                self.connect()
             requests.append((self.host, method, path, body, headers))
 
         def getresponse(self):
+            hooks.get("response", lambda: None)()
             return self
 
         def close(self):
@@ -92,7 +100,7 @@ def ping(tmp_path, monkeypatch):
         while jobs:
             jobs.pop(0)()
 
-    return SimpleNamespace(app=app, command=command, drain=drain, requests=requests, clock=clock)
+    return SimpleNamespace(app=app, command=command, drain=drain, requests=requests, clock=clock, hooks=hooks)
 
 
 @pytest.mark.variant("CLI and app must share one daily claim that rolls over, with only the id in the body")
@@ -857,81 +865,90 @@ def test_a_send_waits_out_a_sign_in_change_half_made(ping, account, monkeypatch)
     pytest.param("login, marker stuck", marks=pytest.mark.variant(
         "a marker that can't be replaced must stop the login before it stores anything")),
     pytest.param("logout, marker stuck", marks=pytest.mark.variant(
-        "a logout whose marker can't be replaced must still drop the kept answer"))])
+        "a logout that can't mark the sign-in changed must change nothing"))])
 def test_a_sign_in_change_however_it_ends_never_leaves_the_old_answer_for_another(ping, account, monkeypatch, change):
     """The real login and logout, with s1's staff answer kept for a queued
     send: a login whose entitlement is refused (it had stored the new
-    credentials, then deletes them), a login or logout whose marker can't
-    be replaced. The send never gives s1's answer for anyone else."""
+    credentials, then deletes them), a login or logout whose marker's folder
+    can't be written to (they change nothing then). The send never gives
+    s1's answer for anyone else."""
     account.sign_in("s1")
     ping.app.get("/v1/debug")       # s1 is staff: kept for the send
     ping.command()                  # its send is queued
     client = auth.Client(None, transport=account.transport)
+    folder = auth.signin_marker().parent
     if change == "login refused":
         monkeypatch.setattr(auth, "_fetch_entitlement", lambda *args, **kwargs: 401)
     else:
-        os.chmod(auth.signin_marker(), 0o400)
-    if change.startswith("login"):
-        monkeypatch.setattr(auth, "start_device_flow",
-                            lambda client: SimpleNamespace(verification_uri="https://pro.example/device", user_code="C"))
-        monkeypatch.setattr(auth, "poll_device_token", lambda client, flow, **kwargs: {
-            "refresh_token": "r-s2", "access_token": "s2", "access_expires_at": account.now.t + 3600})
+        os.chmod(folder, 0o500)
+    monkeypatch.setattr(auth, "start_device_flow",
+                        lambda client: SimpleNamespace(verification_uri="https://pro.example/device", user_code="C"))
+    monkeypatch.setattr(auth, "poll_device_token", lambda client, flow, **kwargs: {
+        "refresh_token": "r-s2", "access_token": "s2", "access_expires_at": account.now.t + 3600})
+    try:
         with pytest.raises(auth.AuthError):
-            auth.login(client, account.store, show=lambda text: None)
-    else:
-        auth.logout(client, account.store)
+            if change.startswith("login"):
+                auth.login(client, account.store, show=lambda text: None)
+            else:
+                auth.logout(client, account.store)
+    finally:
+        os.chmod(folder, 0o700)
     ping.drain()
-    if change == "login, marker stuck":     # nothing changed: s1 is still signed in, and staff
+    if change.endswith("stuck"):     # nothing changed: s1 is still signed in, and staff
         assert (account.store.load()["signin"], _sent(ping)) == ("s1", [{"staff": True}])
     else:
         assert ping.requests == []
 
 
-def test_no_sign_in_comes_in_between_a_sends_decision_and_its_request(ping, account, monkeypatch):
-    """A logout tried once the send has claimed the day on its kept answer,
-    just as its request goes out, waits until the request has gone: it
-    never lands between the decision and the request."""
+def test_a_logout_reaches_the_answer_another_brindle_home_kept(ping, account, monkeypatch, tmp_path):
+    """The keychain holds one sign-in for the OS user, whatever BRINDLE_HOME:
+    a logout from one home, even with the marker file read-only, leaves the
+    staff answer another home kept for a send unusable."""
+    monkeypatch.setattr(auth.keystore, "backend_name", lambda: "keychain")
+    monkeypatch.setattr(auth, "_user_home", lambda: tmp_path / "account")
+    with auth.refresh_lock():       # as a login, which makes the account's folder
+        account.sign_in("s1")
+    first = os.environ["BRINDLE_HOME"]
+    monkeypatch.setenv("BRINDLE_HOME", str(tmp_path / "other-home"))
+    ping.app.post("/v1/active-ping", json=seen())
+    ping.app.get("/v1/debug")       # s1 is staff: kept in the other home
+    ping.command()                  # its send is queued there
+    monkeypatch.setenv("BRINDLE_HOME", first)
+    os.chmod(auth.signin_marker(), 0o400)
+    auth.logout(auth.Client(None, transport=account.transport), account.store)
+    monkeypatch.setenv("BRINDLE_HOME", str(tmp_path / "other-home"))
+    ping.drain()
+    assert ping.requests == []
+
+
+@pytest.mark.parametrize("during", [
+    "connect",
+    pytest.param("response", marks=pytest.mark.variant(
+        "a backend slow to answer held the sign-in lock past what a sign-in change waits"))])
+def test_the_sends_network_waits_hold_up_no_sign_in_change(ping, account, during):
+    """A logout while the send connects, or while its response is slow to
+    come, goes ahead at once: the sign-in lock is free then. One made while
+    it connects is seen before the request is written, so s1's answer
+    doesn't go out; one made while the response comes is after it went."""
     account.sign_in("s1")
     ping.app.get("/v1/debug")
     ping.command()
-    order, reached = [], threading.Event()      # reached: the logout is held off by the send, or is done
-    real_lock, real_post = auth.refresh_lock, active_ping._post
-
-    @contextmanager
-    def asked_lock(*args, **kwargs):
-        if threading.current_thread() is changer:
-            probe = os.open(auth.lock_path(), os.O_RDWR)
-            try:
-                fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                reached.set()       # the send holds it: the logout waits its turn
-            finally:
-                os.close(probe)
-        with real_lock(*args, **kwargs):
-            yield
+    signed_out = []
 
     def logout():
+        probe = os.open(auth.lock_path(), os.O_RDWR)
         try:
-            auth.logout(None, account.store)
-            order.append("signed out")
+            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return      # the send holds it through its network wait: the logout would have to wait
         finally:
-            reached.set()
+            os.close(probe)
+        auth.logout(None, account.store)
+        signed_out.append(True)
 
-    def post(*args, **kwargs):
-        changer.start()
-        reached.wait()
-        order.append("sent")
-        real_post(*args, **kwargs)
-
-    changer = threading.Thread(target=logout)
-    monkeypatch.setattr(auth, "refresh_lock", asked_lock)
-    monkeypatch.setattr(active_ping, "_post", post)
-    try:
-        ping.drain()
-    finally:
-        if changer.is_alive():
-            changer.join()
-    assert order == ["sent", "signed out"]
+    ping.hooks[during] = logout
+    ping.drain()
+    assert (signed_out, len(ping.requests)) == ([True], 0 if during == "connect" else 1)
 
 
 def test_an_opt_out_one_of_bashs_reads_found_is_kept_when_the_other_failed(ping, monkeypatch):

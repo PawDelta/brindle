@@ -1103,14 +1103,21 @@ def signin_marker() -> Path:
 
 
 def _write_marker() -> None:
+    # Put in place whole (a fresh file renamed over it): a reader never sees
+    # it half written, and a marker file that lost its write permission is
+    # still replaced. Only a folder that can't be written to stops it.
     import secrets
+    import tempfile
 
     path = signin_marker()
-    old = os.umask(0o077)
+    fd, temp = tempfile.mkstemp(dir=path.parent, prefix=".signin.")
     try:
-        path.write_text(secrets.token_hex(8))
-    finally:
-        os.umask(old)
+        with os.fdopen(fd, "w") as f:
+            f.write(secrets.token_hex(8))
+        os.replace(temp, path)
+    except BaseException:
+        Path(temp).unlink(missing_ok=True)
+        raise
 
 
 def _note_signin() -> None:
@@ -1125,9 +1132,11 @@ def _invalidate_signin() -> None:
     """Before the stored sign-in changes (login, org switch, logout), with the
     refresh lock held: a fresh marker, so whatever was kept for the sign-in
     being replaced (the daily ping's staff answer, active_ping) stops counting
-    before anything of the new one is stored, however the change ends.
-    Raises when the marker can't be replaced: the caller doesn't change the
-    sign-in then (a logout still forgets the credentials: see logout)."""
+    before anything of the new one is stored, however the change ends. The
+    marker is as wide as the sign-in (the OS user's for the keychain, every
+    $BRINDLE_HOME's answer included). Raises when it can't be replaced: the
+    caller then changes nothing, a logout included, since nothing else that
+    wide could say the sign-in changed."""
     try:
         _write_marker()
     except OSError as e:
@@ -1186,26 +1195,16 @@ def _revoke_quietly(client: Client | None, token: str | None) -> None:
 
 def logout(client: Client | None, store) -> None:
     """Best-effort server-side revocation (which ends the whole session),
-    then always forget local credentials."""
+    then always forget local credentials, once the sign-in marker says the
+    sign-in changed: a marker that can't be replaced fails the logout
+    (marker_unwritable) before anything is revoked or forgotten."""
     with refresh_lock():
+        _invalidate_signin()
         try:
             creds = store.load() or {}
         except Exception:  # noqa: BLE001 - still delete below
             creds = {}
         _revoke_quietly(client, creds.get("refresh_token"))
-        try:
-            _invalidate_signin()
-        except AuthError:
-            # A logout still forgets the credentials: with the marker stuck,
-            # the ping's kept staff answer is dropped instead. Every learner
-            # of it holds this lock (active_ping.learn_staff), so none puts
-            # it back under the old marker.
-            from brindle import active_ping
-
-            try:
-                active_ping.forget_staff()
-            except Exception:  # noqa: BLE001 - its state is unwritable too: its send can't claim a day
-                log.debug("couldn't forget the ping's staff answer")
         store.delete()
         _note_signin()
     license.clear_cache()

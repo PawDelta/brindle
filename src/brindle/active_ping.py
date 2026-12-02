@@ -306,18 +306,6 @@ def learn_staff() -> None:
         pass
 
 
-def forget_staff() -> None:
-    """Drop the kept staff answer: a logout that couldn't replace the marker
-    calls it (auth.logout), under the refresh lock, so the old sign-in's
-    answer can't stand once it's gone. If even this fails, the send can't
-    write its claim to the same file either, so it sends nothing."""
-    path = _state_path()
-    with _locked(path, blocking=True):
-        state = config._read_json(path)
-        if STAFF in state:
-            config._replace_json(path, {k: v for k, v in state.items() if k != STAFF})
-
-
 def _kept_staff(state: dict) -> bool | None:
     """The staff answer kept for the backend the ping goes to and the sign-in
     the marker names now, or None: a login, logout or org switch since it was
@@ -377,12 +365,11 @@ def app_trigger() -> None:
     send_in_background(app=True)
 
 
-def _post(install: str, *, staff: bool) -> None:
+def _connect() -> tuple[http.client.HTTPConnection, str]:
+    """A connection to the ping's backend, opened (TLS included), and the
+    path to send to: no request on it yet (_request)."""
     from brindle.pro import auth
 
-    body: dict[str, str | bool] = {"install": install}
-    if staff:
-        body["staff"] = True
     url = auth.check_url(auth.base_url())
     path = url.path.rstrip("/")
     if not path.endswith("/v1"):
@@ -390,11 +377,21 @@ def _post(install: str, *, staff: bool) -> None:
     connection = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
     client = connection(url.hostname, url.port, timeout=NETWORK_DEADLINE)
     try:
-        client.request("POST", path + "/active", json.dumps(body),
-                       {"Content-Type": "application/json", "User-Agent": "brindle"})
-        client.getresponse().close()
-    finally:
+        client.connect()
+    except BaseException:
         client.close()
+        raise
+    return client, path + "/active"
+
+
+def _request(client: http.client.HTTPConnection, path: str, install: str, *, staff: bool) -> None:
+    """Write the ping on an open connection: a few hundred bytes, which go
+    into the socket's buffer without waiting on the backend."""
+    body: dict[str, str | bool] = {"install": install}
+    if staff:
+        body["staff"] = True
+    client.request("POST", path, json.dumps(body),
+                   {"Content-Type": "application/json", "User-Agent": "brindle"})
 
 
 def _waiting_on_unknown_staff(state: dict) -> bool:
@@ -435,36 +432,47 @@ def _send_claimed(path: Path, *, app: bool) -> None:
     # command made; another process's account call can still land near it by chance.
     from brindle.pro import auth
 
-    # From the decision to the request's end, under the lock every sign-in
-    # change holds while it replaces the credentials and the marker (login,
-    # org switch, logout): the kept answer is weighed against a sign-in
-    # wholly in place, and no other sign-in comes in before it goes out. The
-    # request is held to NETWORK_DEADLINE, well inside what others wait for
-    # this lock. Taken before the state's lock, as a sign-in change does.
-    with auth.refresh_lock():
-        with _locked(path):
-            # Read again now that this trigger holds the send: the first read may be
-            # from before another trigger sent, or before the person opted out.
-            if not _may_send(app):
+    # The decision, and later the request's writing, are each made under the
+    # lock every sign-in change holds while it replaces the credentials and
+    # the marker (login, org switch, logout): the kept answer is weighed
+    # against a sign-in wholly in place, and is written only while it is
+    # still that sign-in's. The network waits (connecting, the response)
+    # hold no lock, so a slow backend never holds up a sign-in change or a
+    # token refresh. Taken before the state's lock, as a sign-in change does.
+    with auth.refresh_lock(), _locked(path):
+        # Read again now that this trigger holds the send: the first read may be
+        # from before another trigger sent, or before the person opted out.
+        if not _may_send(app):
+            return
+        state = config._read_json(path)
+        today = date.today().isoformat()
+        if not _due(state, today):
+            return
+        staff = _kept_staff(state)
+        if staff is None:
+            # Not known for this sign-in: the day stays unclaimed, and a
+            # later trigger sends, an hour on at the earliest.
+            config._replace_json(path, {**state, UNKNOWN_AT: _now()})
+            return
+        install = state.get("install") or secrets.token_hex(16)
+        # Reserve the date before sending. A transport failure can occur
+        # after receipt, so another trigger must leave this day claimed.
+        state.update(install=install, last_sent=today)
+        state.pop(UNKNOWN_AT, None)
+        config._replace_json(path, state)
+    if not _may_send(app):
+        return
+    client, target = _connect()
+    try:
+        with auth.refresh_lock():
+            # A sign-in change (or a new answer) while it connected: the day
+            # stays claimed, and nothing goes out for it.
+            if not _may_send(app) or _kept_staff(config._read_json(path)) is not staff:
                 return
-            state = config._read_json(path)
-            today = date.today().isoformat()
-            if not _due(state, today):
-                return
-            staff = _kept_staff(state)
-            if staff is None:
-                # Not known for this sign-in: the day stays unclaimed, and a
-                # later trigger sends, an hour on at the earliest.
-                config._replace_json(path, {**state, UNKNOWN_AT: _now()})
-                return
-            install = state.get("install") or secrets.token_hex(16)
-            # Reserve the date before sending. A transport failure can occur
-            # after receipt, so another trigger must leave this day claimed.
-            state.update(install=install, last_sent=today)
-            state.pop(UNKNOWN_AT, None)
-            config._replace_json(path, state)
-        if _may_send(app):
-            _post(install, staff=staff)
+            _request(client, target, install, staff=staff)
+        client.getresponse().close()
+    finally:
+        client.close()
 
 
 def send_later(*, app: bool = False) -> None:
