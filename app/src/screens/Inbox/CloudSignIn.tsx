@@ -6,15 +6,19 @@
    the item's review sheet and the places it is completable in the row
    (ItemActions: the Inbox page, the sidebar's session context). */
 
-import { useEffect, useRef } from "react";
-import { useDaemon } from "../../api/context";
+import { useContext, useEffect, useRef } from "react";
+import type { Job } from "../../api/client";
+import { DaemonContext } from "../../api/context";
 import { openExternal } from "../../api/open";
 import { useJob } from "../Branch/useJob";
 
-export function useCloudLogin() {
-  const client = useDaemon();
+/* `signIn`: how to start it, from a screen given its own client (the doc reader's host);
+   else the daemon's. */
+export function useCloudLogin(signIn?: () => Promise<Job>) {
+  const daemon = useContext(DaemonContext);
+  if (!signIn && !daemon) throw new Error("useCloudLogin needs a <DaemonContext.Provider>");
   const login = useJob();
-  const start = () => void login.start("Browser sign-in", () => client.accountLogin(false));
+  const start = () => void login.start("Browser sign-in", signIn ?? (() => daemon!.accountLogin(false)));
   // The sign-in's URL opens once, in the system browser.
   const link = login.job?.status === "running" ? (login.job.progress.find((line) => /^https?:\/\//.test(line)) ?? null) : null;
   const opened = useRef<string | null>(null);

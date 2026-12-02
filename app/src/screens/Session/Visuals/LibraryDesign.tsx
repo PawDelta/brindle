@@ -9,6 +9,7 @@ import { BackButton, message } from "./chrome";
 import { PlanLoading } from "./PlanLoading";
 import { PlanReader } from "./PlanReader";
 import { SharedDesignReader } from "./SharedDesignReader";
+import { appReaderClient } from "./readerClient";
 import { useWork } from "./WorkPanel";
 
 type Whose = { kind: "asking" } | { kind: "author"; visual: VisualDTO } | { kind: "teammate" } | { kind: "failed"; error: string };
@@ -48,9 +49,9 @@ export function LibraryDesign({ client, docId, title, repo, draft, initialShare,
     return () => { live = false; };
   }, [client, docId, draftSession]);
   if (whose.kind === "author") {
-    return <PlanReader client={client} visual={whose.visual} repo={draft?.repo ?? repo} onBack={onBack} backLabel={backLabel} hideSidebar={hideSidebar} work={work} initialShare={initialShare} onChanged={(visual) => setLoaded({ id: docId, whose: { kind: "author", visual } })} />;
+    return <PlanReader client={appReaderClient(client)} visual={whose.visual} repo={draft?.repo ?? repo} onBack={onBack} backLabel={backLabel} hideSidebar={hideSidebar} work={work} initialShare={initialShare} onChanged={(visual) => setLoaded({ id: docId, whose: { kind: "author", visual } })} />;
   }
-  if (whose.kind === "teammate") return <SharedDesignReader client={client} docId={docId} title={title} repo={repo} onBack={onBack} onOpenAccount={onOpenAccount} refresh={refresh} backLabel={backLabel} hideSidebar={hideSidebar} work={work} />;
+  if (whose.kind === "teammate") return <SharedDesignReader client={appReaderClient(client)} docId={docId} title={title} repo={repo} onBack={onBack} onOpenAccount={onOpenAccount} refresh={refresh} backLabel={backLabel} hideSidebar={hideSidebar} work={work} />;
   if (whose.kind === "failed") return <p className="p-s3 text-sm text-ink-3" role="alert">{`Couldn't open this plan: ${whose.error}`}</p>;
   return (
     <div className={`flex min-h-0 min-w-0 flex-1 flex-col ${hideSidebar ? "w-full" : ""}`}>
