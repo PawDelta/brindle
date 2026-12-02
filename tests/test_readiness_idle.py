@@ -1,0 +1,203 @@
+from collections import Counter
+from dataclasses import replace
+from types import SimpleNamespace
+
+import pytest
+
+from brindle.daemon import routes_actions, session_review as review
+from brindle.db import DB, Agent, Task, Workspace
+
+
+@pytest.fixture
+def settled_sync(monkeypatch):
+    inputs = SimpleNamespace(now=100.0, origin="origin-first")
+
+    def clock():
+        return inputs.now
+
+    monkeypatch.setattr(review, "time", SimpleNamespace(monotonic=clock))
+    monkeypatch.setattr(review.session_sync, "time", SimpleNamespace(monotonic=clock, time=clock))
+    monkeypatch.setattr(review.spawn, "room", lambda: 1)
+    monkeypatch.setattr(review.session_sync, "_remote_default", lambda _: "main")
+    monkeypatch.setattr(review.session_sync, "_refs", lambda *_: ("session-head", inputs.origin))
+    monkeypatch.setattr(review.session_sync, "_quiet", lambda *_, **__: True)
+    monkeypatch.setattr(review.session_sync, "sync", lambda *_, **__: review.session_sync.Outcome(
+        "up_to_date", checked=("session-head", inputs.origin)))
+    monkeypatch.setattr(review.spawn, "read", lambda *_, **__: SimpleNamespace(
+        returncode=0, stdout="100", stderr=""))
+    monkeypatch.setattr(review.git, "paths", lambda *_: [])
+    monkeypatch.setattr(review.session_sync, "fetch", lambda *_: True)
+    return inputs
+
+
+def add_root(db, path, now):
+    db.add_workspace(Workspace("ws", str(path), "session", "worktree", "session", "main",
+                               str(path), None, "brindle-session", now))
+    db.add_agent(Agent("root", "ws", "lead", "codex", None, "session", "idle", "", None, now))
+
+
+@pytest.fixture
+def sweep_calls(monkeypatch):
+    calls = Counter()
+
+    def count(owner, name):
+        original = getattr(owner, name)
+
+        def counted(*args):
+            calls[name] += 1
+            return original(*args)
+
+        monkeypatch.setattr(owner, name, counted)
+
+    count(review.session_sync, "refresh_idle_sessions")
+    count(review.session_sync, "refresh_drift_flags")
+    count(review, "poll_merged")
+    count(review, "refresh_pr_states")
+    count(review.session_sync, "tell_refused_fetches")
+    count(routes_actions, "land_phase_prs")
+    return calls
+
+
+def test_idle_readiness_only_runs_when_an_input_changes(db, tmp_path, settled_sync, sweep_calls, monkeypatch):
+    monkeypatch.setattr(review.git, "fetch_refused", lambda _: False)
+    add_root(db, tmp_path, settled_sync.now)
+    calls = sweep_calls
+    watch = review.ReadinessWatch()
+    watch.sweep_safely()
+    assert len(calls) == 6
+    first = calls.copy()
+
+    settled_sync.now += 5
+    watch.sweep_safely()
+    assert calls == first
+
+    db.set_status("root", "processing")
+    settled_sync.now += 5
+    watch.sweep_safely()
+    assert calls == first + first
+
+    settled_sync.origin = "origin-next"
+    settled_sync.now += 5
+    watch.sweep_safely()
+    assert calls == first + first + first
+
+    settled_sync.now += review.session_sync.IDLE_FETCH_SECONDS
+    watch.sweep_safely()
+    assert calls == first + first + first + first
+
+
+def test_completed_goal_checks_checkout_without_repeating_settled_sync(
+        db, tmp_path, settled_sync, sweep_calls, monkeypatch):
+    monkeypatch.setattr(review.git, "fetch_refused", lambda _: False)
+    add_root(db, tmp_path, settled_sync.now)
+    db.add_autopilot("root")
+    db.update_autopilot("root", state="done")
+    watch = review.ReadinessWatch()
+    fingerprint = SimpleNamespace(index=0)
+    working = ("clean",)
+    judged = []
+    prepared = []
+    monkeypatch.setattr(review, "_fingerprint", lambda *_: fingerprint)
+    monkeypatch.setattr(watch, "_working_tree", lambda *_: working)
+    monkeypatch.setattr(review, "session", lambda *_: (db.get_agent("root"), db.get_workspace("ws")))
+    monkeypatch.setattr(review, "reasons",
+                        lambda *_, **__: judged.append(working) or ([] if working == ("clean",) else ["blocked"]))
+    monkeypatch.setattr(routes_actions, "prepare_pr", lambda _, root_id: prepared.append(root_id))
+
+    watch.sweep_safely()
+    first = sweep_calls.copy()
+    assert judged == [("clean",)]
+
+    settled_sync.now += 5
+    watch.sweep_safely()
+    assert sweep_calls["refresh_idle_sessions"] == first["refresh_idle_sessions"]
+    assert sweep_calls["refresh_drift_flags"] == first["refresh_drift_flags"]
+    assert sweep_calls["tell_refused_fetches"] == first["tell_refused_fetches"]
+    assert sweep_calls["refresh_pr_states"] > first["refresh_pr_states"]
+    assert judged == [("clean",)]
+    assert prepared == ["root"]
+
+    working = ("edited",)
+    settled_sync.now += 5
+    watch.sweep_safely()
+    assert judged == [("clean",), ("edited",)]
+
+
+def test_idle_linked_checkout_reads_shared_refusal_marker_without_git(db, tmp_path, settled_sync, monkeypatch):
+    common = tmp_path / "git-common"
+    own = common / "worktrees" / "linked"
+    own.mkdir(parents=True)
+    (common / "refs").mkdir()
+    (own / "commondir").write_text("../..\n")
+    checkout = tmp_path / "linked"
+    checkout.mkdir()
+    (checkout / ".git").write_text("gitdir: ../git-common/worktrees/linked\n")
+    add_root(db, checkout, settled_sync.now)
+    commands = []
+    told = []
+
+    def read_process(argv, **_kwargs):
+        commands.append(argv)
+        output = str(common) if argv[1] == "rev-parse" else "100"
+        return SimpleNamespace(returncode=0, stdout=output, stderr="")
+
+    monkeypatch.setattr(review.spawn, "read", read_process)
+    monkeypatch.setattr(review.agents, "send_message", lambda _, agent_id, *_a: told.append(agent_id))
+    watch = review.ReadinessWatch()
+    watch.sweep_safely()
+    commands.clear()
+    settled_sync.now += 5
+    watch.sweep_safely()
+    assert commands == []
+
+    marker = common / "brindle-fetch-refused"
+    marker.touch()
+    settled_sync.now += 5
+    watch.sweep_safely()
+    assert told == ["root"]
+    marker.unlink()
+    settled_sync.now += 5
+    watch.sweep_safely()
+    assert db.conn.execute("SELECT 1 FROM fetch_refused_notices").fetchone() is None
+    assert commands == []
+
+
+def test_readiness_reads_the_queue_once_for_all_candidates(db, tmp_path, settled_sync, monkeypatch):
+    add_root(db, tmp_path, settled_sync.now)
+    db.add_workspace(replace(db.get_workspace("ws"), id="other-ws", name="other", branch="other"))
+    db.add_agent(replace(db.get_agent("root"), id="other", workspace_id="other-ws"))
+    for root_id in ("root", "other"):
+        db.add_autopilot(root_id)
+        db.update_autopilot(root_id, state="done")
+    held = Task("held", str(tmp_path), None, "root", "ws", "developer", "work", "assign",
+                1, None, None, None, None, "held", settled_sync.now)
+    db.add_task(held)
+    db.add_task(replace(held, id="pending", caller_id="other", caller_ws_id="other-ws", state="pending"))
+    monkeypatch.setattr(review.git, "fetch_refused", lambda _: False)
+    monkeypatch.setattr(review, "_fingerprint", lambda *_: SimpleNamespace(index=0))
+    monkeypatch.setattr(review.ReadinessWatch, "_working_tree", lambda *_: ("clean",))
+    monkeypatch.setattr(review.workspaces, "refresh_branch", lambda _, ws: ws)
+    monkeypatch.setattr(review.status_cache, "tracked_dirty", lambda _: [])
+    monkeypatch.setattr(review, "has_pr_target", lambda _: True)
+    monkeypatch.setattr(review.session_sync, "pr_block", lambda _: None)
+    monkeypatch.setattr(review, "_pr_open_state", lambda *_: False)
+    monkeypatch.setattr(routes_actions, "prepare_pr", lambda *_: None)
+
+    reads = []
+    list_tasks = DB.list_tasks
+
+    def count_read(*args, **kwargs):
+        reads.append(None)
+        return list_tasks(*args, **kwargs)
+
+    monkeypatch.setattr(DB, "list_tasks", count_read)
+    watch = review.ReadinessWatch()
+    watch.sweep_safely()
+    assert watch.ready == {"root": False, "other": False}
+    assert len(reads) == 1
+
+    db.update_task("held", state="cancelled")
+    settled_sync.now += 5
+    watch.sweep_safely()
+    assert watch.ready == {"root": True, "other": False}
+    assert len(reads) == 2

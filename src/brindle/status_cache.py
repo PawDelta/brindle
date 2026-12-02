@@ -53,7 +53,7 @@ WARM_WORKERS = 8
 
 class _Entry(NamedTuple):
     fp: tuple                 # _fingerprint after the status was computed
-    refs: tuple               # _refs_key before it was (or, the upstream new, just after)
+    refs: tuple               # _refs_key before the read, with unfamiliar upstreams marked unsettled
     checked_at: float         # the last look (git's or the safety look's)
     status: git.Status
     deep: int | None          # what git looked at (_deep_hash, stat'ed just before), None if unknown
@@ -121,7 +121,7 @@ def read_head(path: str | Path) -> str | None:
         private = _worktree_gitdir(Path(path))
         common = _common_gitdir(private)
         return _resolve(private, common, (private / "HEAD").read_text().strip())
-    except (OSError, ValueError, IndexError):
+    except (OSError, ValueError, IndexError, RuntimeError):
         return None
 
 
@@ -132,18 +132,30 @@ def _resolve(private: Path, common: Path, value: str) -> str | None:
         seen = set()
         while value.startswith("ref: "):
             ref = value[5:]
-            if ref in seen or not ref.startswith("refs/") or ".." in Path(ref).parts:
+            path = _loose_ref_path(private, common, ref)
+            if path is None or path in seen:
                 return None
-            seen.add(ref)
-            directory = private if ref.startswith(("refs/bisect/", "refs/worktree/", "refs/rewritten/")) else common
+            seen.add(path)
             try:
-                value = (directory / ref).read_text().strip()
+                value = path.read_text().strip()
             except FileNotFoundError:
                 value = next((line.partition(" ")[0] for line in (common / "packed-refs").read_text().splitlines()
                               if line.partition(" ")[2] == ref), "")
         return value if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", value) else None
     except (OSError, ValueError, IndexError):
         return None
+
+
+_BAD_REF_CHARS = re.compile(r"[\x00-\x20\x7f~^:?*\[\\]")
+
+
+def _loose_ref_path(private: Path, common: Path, ref: str) -> Path | None:
+    if (not ref.startswith("refs/") or ref.endswith(".") or ".." in ref or "@{" in ref
+            or _BAD_REF_CHARS.search(ref)
+            or any(not part or part.startswith(".") or part.endswith(".lock") for part in ref.split("/"))):
+        return None
+    directory = private if ref.startswith(("refs/bisect/", "refs/worktree/", "refs/rewritten/")) else common
+    return directory / ref
 
 
 def _ref_file(common_gitdir: Path, ref: str) -> Path:
@@ -218,12 +230,16 @@ def _fingerprint(path: Path, wt_gitdir: Path, common: Path,
     return (index_mtime, head_mtime, logs_head_mtime, ref_mtime, root_mtime, entries)
 
 
+def _short_ref_names(short: str) -> tuple[str, ...]:
+    return (f"refs/{short}", f"refs/tags/{short}", f"refs/heads/{short}",
+            f"refs/remotes/{short}", f"refs/remotes/{short}/HEAD")
+
+
 def _short_ref(wt_gitdir: Path, common: Path, short: str) -> tuple[str, str] | None:
     """(full ref, commit) of a ref name git printed in its short form (the
     upstream in ``git status``'s branch line: already mapped through the
     remote's refspec), tried in git's own order; None when none exists."""
-    for full in (f"refs/{short}", f"refs/tags/{short}", f"refs/heads/{short}",
-                 f"refs/remotes/{short}", f"refs/remotes/{short}/HEAD"):
+    for full in _short_ref_names(short):
         sha = _resolve(wt_gitdir, common, f"ref: {full}")
         if sha:
             return full, sha
@@ -705,18 +721,6 @@ def _deep_fingerprint(path: Path, wt_gitdir: Path, common: Path, ignored: list[s
     return None if entries is None else _deep_hash(path, entries, ignored)
 
 
-def _settled(common: Path, upstream: str, before_ns: int) -> bool:
-    """Whether ``upstream`` (a short name, see ``_short_ref``) has stayed as
-    it was since ``before_ns``: neither its loose ref file (or, where there is
-    none, the folder it would be in) nor packed-refs changed since."""
-    candidates = [common / "packed-refs"]
-    for full in (f"refs/{upstream}", f"refs/tags/{upstream}", f"refs/heads/{upstream}",
-                 f"refs/remotes/{upstream}", f"refs/remotes/{upstream}/HEAD"):
-        loose = common / full
-        candidates.append(loose if loose.exists() else loose.parent)
-    return all((s := _stat(c)) is None or max(s[0], s[1]) < before_ns for c in candidates)
-
-
 def _parse_branch_header(line: str) -> tuple[str | None, bool, int, str | None]:
     """Parses ``git status --porcelain=v1 --branch``'s first line.
     Returns ``(branch, has_upstream, ahead_of_upstream, upstream)``."""
@@ -795,7 +799,6 @@ def _cached_status(path: str | Path, base: str | None, now: float | None = None)
     # has said what is ignored now, that is left out of the fingerprint too,
     # so it is what a safety look leaving out the same will find.
     entries = _deep_entries(path, wt_gitdir, common, hit.ignored if hit is not None else None)
-    before_ns = time.time_ns()
     if hit is not None and refs[0] and refs[1] and hit.refs[:2] == refs[:2]:
         # HEAD and the base are the very commits counted before: no rev-list.
         st = _compute_status(path, base, ref, ahead_behind=(hit.status.behind, hit.status.ahead))
@@ -804,12 +807,9 @@ def _cached_status(path: str | Path, base: str | None, now: float | None = None)
     upstream, ignored = _reported.pop(key, (None, []))
     deep = None if entries is None else _deep_hash(path, entries, ignored)
     if upstream != used:
-        # A new upstream (or the first look's): watched from now on, read just
-        # after git's look. If it changed since git began, what git counted is
-        # unknown: the next safety look asks git again.
-        refs = _refs_key(wt_gitdir, common, ref, upstream)
-        if upstream and not _settled(common, upstream, before_ns):
-            deep = None
+        # Keep the values read before sampling. The next lookup can compare
+        # the newly reported upstream once it has read that ref before Git.
+        refs = (*refs[:2], _UNSETTLED, *refs[3:])
     # `git status` can rewrite the index (refreshing racily-clean stat data)
     # even when nothing changed, so re-fingerprint *after* computing: caching
     # the pre-call fingerprint would make every call look stale.
@@ -966,3 +966,16 @@ def cached_any_status(path: str | Path, base: str | None, now: float | None = No
         return git.status(path, base)
     st = cached_status(path, head[len("ref: refs/heads/"):], now=now)
     return git.Status(st.branch, None, 0, 0, st.dirty_files, st.unpushed)
+
+
+def upstream_ref_names(path: str | Path) -> tuple[str, ...]:
+    """Candidate loose refs for the upstream Git last reported for this checkout.
+
+    Git already applied the remote's fetch refspec when it reported the name.
+    Include missing candidates so a fetch that recreates a ref is also visible.
+    """
+    key = str(Path(path))
+    reported = _reported.get(key)
+    entry = _status_cache.get(key)
+    upstream = reported[0] if reported is not None else entry.upstream if entry is not None else None
+    return _short_ref_names(upstream) if upstream else ()
