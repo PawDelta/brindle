@@ -725,7 +725,33 @@ KEEP_SETTING = object()
 
 def set_user(key: str, value: object) -> Path:
     """Set one key in ``~/.brindle/config.json`` (other keys are kept)."""
-    return update_user(key, lambda _: value)
+    path = update_user(key, lambda _: value)
+    _after_telemetry_write(path, key)
+    return path
+
+
+# Settings whose disable deletes what telemetry kept to send (the usage spool,
+# unsent funnel steps): pawdelta-web docs/telemetry.md, "A disable takes the
+# lock and purges", for every code path that writes them.
+_TELEMETRY_KEYS = ("airgap", "active_ping", "usage_stats")
+
+
+def _after_telemetry_write(path: Path, key: str, repo_root: str | Path | None = None) -> None:
+    """After a setter wrote ``key`` to ``path`` (holding no lock): when the
+    file now turns the ping or usage off, purge at once, under the state's lock."""
+    if key not in _TELEMETRY_KEYS:
+        return
+    try:
+        data = _read_json(path)
+    except (OSError, ValueError):
+        data = {key: False}     # can't be read: off
+    if key not in data:
+        return
+    value = data[key]
+    if bool(value) if key == "airgap" else not active_ping_on({"active_ping": value}):
+        from brindle import active_ping
+
+        active_ping.purge_after_disable(key, repo_root)
 
 
 def update_user(key: str, change) -> Path:
@@ -819,7 +845,9 @@ def _update_setting(path: Path, key: str, change, *, lock=None) -> bool:
 def set_local(repo_root: str | Path, key: str, value: object) -> Path:
     """Set one key in ``.brindle/config.local.json`` (gitignored: this person's
     own settings; other keys are kept)."""
-    return update_local(repo_root, key, lambda _: value)
+    path = update_local(repo_root, key, lambda _: value)
+    _after_telemetry_write(path, key, repo_root)
+    return path
 
 
 def update_local(repo_root: str | Path, key: str, change) -> Path:
@@ -834,7 +862,9 @@ def update_local(repo_root: str | Path, key: str, change) -> Path:
 def set_repo(repo_root: str | Path, key: str, value: object) -> Path:
     """Set one key in the repo's shared ``.brindle/config.json`` (committed:
     everyone's settings; other keys are kept)."""
-    return update_repo(repo_root, key, lambda _: value)
+    path = update_repo(repo_root, key, lambda _: value)
+    _after_telemetry_write(path, key, repo_root)
+    return path
 
 
 def update_repo(repo_root: str | Path, key: str, change) -> Path:

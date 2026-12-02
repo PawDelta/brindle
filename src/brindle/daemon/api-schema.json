@@ -16256,6 +16256,10 @@
     },
     {
       "method": "POST",
+      "path": "/v1/active-ping/funnel"
+    },
+    {
+      "method": "POST",
       "path": "/v1/active-ping/send"
     },
     {

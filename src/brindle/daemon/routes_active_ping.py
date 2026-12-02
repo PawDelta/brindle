@@ -1,9 +1,21 @@
-"""The desktop app's privacy notice and daily active ping."""
+"""The desktop app's privacy notice, daily active ping, usage counts' switch
+and funnel steps."""
 
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
+
+_UPDATE_KEYS = {"notice_seen", "enabled", "active_ping", "usage_stats", "policy_version"}
+
+
+async def _body(request: Request) -> object:
+    if not (await request.body()).strip():
+        return {}
+    try:
+        return await request.json()
+    except ValueError:
+        return None
 
 
 async def get_status(request: Request) -> JSONResponse:
@@ -13,26 +25,42 @@ async def get_status(request: Request) -> JSONResponse:
     return JSONResponse(await run_in_threadpool(active_ping.status, app=True))
 
 
+def _apply(data: dict) -> None:
+    from brindle import active_ping
+
+    # "active_ping" is the contract's name for the app's switch, "enabled" the older one.
+    enabled = data.get("enabled", data.get("active_ping"))
+    if enabled is False:
+        # The Settings switch off: purge, ask the server to forget this install, new id.
+        active_ping.forget(turn_off=True, app=True)
+        enabled = None
+    # An explicit turn-on (the Settings switch) clears a kept environment
+    # opt-out, as `brindle privacy on` does; a variable still set where the
+    # daemon reads it is seen, and kept, again.
+    active_ping.update(notice_seen=data.get("notice_seen") is True, enabled=enabled,
+                       clear_environment_opt_out=enabled is True, usage_stats=data.get("usage_stats"))
+    if data.get("notice_seen") is True:
+        # A step that waited for the notice (the app's first open) goes now.
+        active_ping.send_funnel()
+
+
 async def update(request: Request) -> JSONResponse:
     from brindle import active_ping
 
-    try:
-        data = await request.json()
-    except ValueError:
-        data = None
-    if (not isinstance(data, dict) or set(data) - {"notice_seen", "enabled", "policy_version"}
+    data = await _body(request)
+    if (not isinstance(data, dict) or set(data) - _UPDATE_KEYS
             or ("notice_seen" in data and data["notice_seen"] is not True)
-            or ("enabled" in data and not isinstance(data["enabled"], bool))):
-        return JSONResponse({"error": "Expected notice_seen: true with its policy_version, and/or a boolean enabled"},
-                            status_code=400)
+            or any(key in data and not isinstance(data[key], bool) for key in ("enabled", "active_ping", "usage_stats"))
+            or ("enabled" in data and "active_ping" in data and data["enabled"] != data["active_ping"])):
+        return JSONResponse({"error": "Expected notice_seen: true with its policy_version, and/or a boolean "
+                                      "enabled (or active_ping) or usage_stats"}, status_code=400)
     # The notice counts as seen only for the policy the app actually showed:
     # one the engine has since replaced is shown again, never recorded for it.
     if "notice_seen" in data and data.get("policy_version") != active_ping.POLICY_VERSION:
         status = await run_in_threadpool(active_ping.status, app=True)
         return JSONResponse({**status, "error": "The privacy policy changed: show the current notice"},
                             status_code=409)
-    data.pop("policy_version", None)
-    await run_in_threadpool(active_ping.update, **data)
+    await run_in_threadpool(_apply, data)
     # status() can wait for the daemon's login-shell read (its opt-outs): off the event loop.
     return JSONResponse(await run_in_threadpool(active_ping.status, app=True))
 
@@ -40,14 +68,43 @@ async def update(request: Request) -> JSONResponse:
 async def send(request: Request) -> JSONResponse:
     from brindle import active_ping
 
+    data = await _body(request)
+    if (not isinstance(data, dict) or set(data) - {"surface", "version"}
+            or data.get("surface", "app") != "app"
+            or ("version" in data and not isinstance(data["version"], str))):
+        return JSONResponse({"error": 'Expected {"surface": "app", "version": "<app version>"}'}, status_code=400)
     # The app's session learns the staff answer now (it reads the credentials);
     # the send itself goes out a random while later and reads only what was kept.
-    await run_in_threadpool(active_ping.app_trigger)
+    await run_in_threadpool(active_ping.app_trigger, data.get("version"))
     return JSONResponse({"ok": True})
+
+
+def _funnel(step: str) -> bool:
+    from brindle import active_ping
+
+    recorded = active_ping.record_funnel(step)
+    if recorded:
+        active_ping.learn_staff()
+        active_ping.send_funnel()
+    return recorded
+
+
+async def funnel(request: Request) -> JSONResponse:
+    from brindle import active_ping
+
+    data = await _body(request)
+    if not isinstance(data, dict) or set(data) != {"step"} or data["step"] not in active_ping.FUNNEL_STEPS:
+        return JSONResponse({"error": f"Expected {{\"step\": ...}}, one of {', '.join(active_ping.FUNNEL_STEPS)}"},
+                            status_code=400)
+    # Recorded once per install, never while the ping is off; sent once the
+    # notice is seen (now, or right after it).
+    recorded = await run_in_threadpool(_funnel, data["step"])
+    return JSONResponse({"recorded": recorded})
 
 
 ROUTES = [
     Route("/v1/active-ping", get_status, methods=["GET"]),
     Route("/v1/active-ping", update, methods=["POST"]),
     Route("/v1/active-ping/send", send, methods=["POST"]),
+    Route("/v1/active-ping/funnel", funnel, methods=["POST"]),
 ]
