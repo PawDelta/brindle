@@ -174,6 +174,65 @@ if (params.get("doc") === "spine") {
     text: "Do any of the three customers need missed events replayed after an outage?",
     anchor: anchored("context", plan.sections[0].markdown, "Three customers have asked for push notifications") });
 }
+// Release visual pass (shots/release-shots.mjs), with ?doc=spine: &history=1 gives the plan four
+// revisions (the History menu, its Restore, the full history page), &resolved=1 resolved comments in
+// the margin, &long=1 long titles in the left column, &gate=ready a shared plan whose approvals are in.
+// &live=1 is a Library live draft (Restore refused), set below, after the share block.
+const history = params.get("history") === "1";
+const retriesAt: string[] = [];
+const historyRows: { rev: number; actor: string; at: number; source: string }[] = [];
+let historyMethods: Record<string, unknown> = {};
+if (history) {
+  const [first, current] = plan.sections.find((s) => s.id === "proposed-design")!.markdown.split("\n\n");
+  const back = (steps: string, attempts: number) => `Retries back off exponentially (${steps}) with jitter. After ${attempts} attempts the row moves to \`dead_letter\`.`;
+  retriesAt.push(back("10s, 1m, 5m", 3), back("10s, 1m, 5m, 30m", 4), back("10s, 1m, 5m, 30m, 2h", 5), current);
+  const names = ["The first proposal", "A longer backoff schedule", "Five tries before the dead-letter log", "Six tries, and 4xx fails at once"];
+  plan = { ...plan, rev: retriesAt.length, revisions: retriesAt.map((_, i) => ({ rev: i + 1, title: names[i], author: i % 2 ? "person" : "supervisor", source: i % 2 ? "edit" : "proposal", at: now - 3600 * (retriesAt.length - i), changed: ["proposed-design"] })) };
+  historyRows.push(...retriesAt.map((_, i) => ({ rev: i + 1, actor: i % 2 ? "person" : "supervisor", at: now - 3600 * (retriesAt.length - i), source: i % 2 ? "edit" : "proposal" })));
+  const proposed = plan.sections.find((s) => s.id === "proposed-design")!;
+  const sectionsAt = (rev: number) => plan.sections.map((s) => (s.id === "proposed-design" ? { ...s, markdown: `${first}\n\n${retriesAt[rev - 1]}` } : s));
+  const at = (rev: number) => ({ rev, lede: plan.lede, sections: sectionsAt(rev), markdown: "", decisions: plan.decisions, split: [], ask: plan.ask ?? "" });
+  historyMethods = {
+    planHistory: async () => ({ events: [
+      ...historyRows.map((r) => ({ id: `r${r.rev}`, kind: "revision" as const, actor: r.actor, at: r.at, rev: r.rev, version: null, source: r.source, changed: ["proposed-design"] })),
+      { id: "f1", kind: "freeze" as const, actor: "supervisor", at: now - 3600 * 2.5, rev: null, version: 1 },
+      { id: "s1", kind: "sign_off" as const, actor: "teammate:u_maya", at: now - 3600 * 2.2, rev: null, version: 1 },
+    ] }),
+    planRevisionChanges: async (_id: string, rev: number) => {
+      const after = sectionsAt(rev).find((s) => s.id === proposed.id)!;
+      const before = rev > 1 ? sectionsAt(rev - 1).find((s) => s.id === proposed.id)! : null;
+      let start = 0;
+      let tail = 0;
+      if (before) {
+        while (start < before.markdown.length && before.markdown[start] === after.markdown[start]) start++;
+        while (tail < before.markdown.length - start && tail < after.markdown.length - start && before.markdown.at(-1 - tail) === after.markdown.at(-1 - tail)) tail++;
+      }
+      return { revision: at(rev), previous: rev > 1 ? at(rev - 1) : null, baseline_available: true,
+        changes: before ? [{ section: after.id, before: { title: before.title, markdown: before.markdown }, after: { title: after.title, markdown: after.markdown },
+          spans: [{ kind: "replace", before_start: start, before_end: before.markdown.length - tail, start, end: after.markdown.length - tail, before: before.markdown.slice(start, before.markdown.length - tail), after: after.markdown.slice(start, after.markdown.length - tail) }] }] : [] };
+    },
+    restorePlan: async (_id: string, rev: number) => {
+      retriesAt.push(retriesAt[rev - 1]);
+      historyRows.push({ rev: retriesAt.length, actor: "person", at: Date.now() / 1000, source: "restore" });
+      return (plan = { ...plan, rev: retriesAt.length, sections: sectionsAt(retriesAt.length), revisions: [...plan.revisions!, { rev: retriesAt.length, author: "person", source: "restore", at: Date.now() / 1000, changed: ["proposed-design"] }] });
+    },
+  };
+}
+if (params.get("resolved") === "1") {
+  const body = plan.sections.find((s) => s.id === "proposed-design")?.markdown ?? "";
+  plan = { ...plan, threads: [...(plan.threads ?? []),
+    { id: 20, kind: "comment", rev: plan.rev, author: "person", status: "resolved", at: now - 5000, resolved_at: now - 4000, resolved_by: "person", text: "Cap payloads at 256 KB?", anchor: anchored("proposed-design", body, "signs each payload"),
+      replies: [{ id: 21, author: "supervisor", at: now - 4500, text: "Yes: the cap is in Open questions now." }] },
+    { id: 22, kind: "comment", rev: plan.rev, author: "teammate:u_maya", author_name: "Maya Okafor", status: "resolved", at: now - 4800, resolved_at: now - 3000, resolved_by: "teammate:u_maya", resolved_by_name: "Maya Okafor", text: "Name the header in the signing step.", anchor: anchored("proposed-design", body, "POSTs it to the team's endpoint") },
+    { id: 23, kind: "comment", rev: plan.rev, author: "person", status: "resolved", at: now - 4700, resolved_at: now - 2000, resolved_by: "person", text: "Is 7 days enough to prune?", anchor: anchored("risks", plan.sections.find((s) => s.id === "risks")!.markdown, "7 days") },
+  ] };
+}
+if (params.get("long") === "1") {
+  const titles = ["Where should delivery state live: in the existing database next to the events, or in a dedicated queue that fans out across replicas?", "How should failed deliveries show up for an admin who never opens Settings and learns of an outage from a customer?", "How should it reach teams, and in what order, across staff accounts, design partners and everyone?"];
+  plan = { ...plan, decisions: plan.decisions.map((d, i) => ({ ...d, title: titles[i] })),
+    alongside: [{ task_id: "t_90", title: "Backfill missing delivery rows for the three customers who asked for push notifications before launch", reason: "A hotfix for the failing release build that cannot wait for the plan to be approved and merged", state: "working", can_stop: true },
+      { task_id: "t_91", title: "Rotate the staging signing keys", reason: "Separate work", state: "queued", can_stop: true }] };
+}
 // Where each worker is once the plan is approved.
 const live: Partial<Plan["split"][number]>[] = [
   { task_id: "t_41", agent_id: "a7aaa807", state: "merged", test_state: "passing" },
@@ -216,6 +275,7 @@ Object.assign(client, {
   docExportConfig: async () => (free ? notEntitled() : { google_client_id: "preview-google", microsoft_client_id: "preview-microsoft" }),
   exportDoc: async () => ({ filename: "doc.md", mime: "text/markdown" }),
   exportVisual: async () => ({ filename: "visual.html", mime: "text/html", content_b64: "" }),
+  ...historyMethods,
 });
 
 // ?share=1: a team to share into and its people, so the plan's Share panel opens (plan-shots' and the theme audit's
@@ -227,8 +287,9 @@ if (params.get("share") === "1") {
   const people = [person("maya", "Maya Okafor", "Engineering lead", "required"), person("jonas", "Jonas Berg", "Backend", "optional"),
     person("priya", "Priya Raman", "Security"), person("tom", "Tom Alvarez", "Design"), person("ana", "Ana Silva", "Platform")];
   // Shared already: its gate holds the two on the plan.
-  plan = { ...plan, gate: { state: "ready", required: 1, signed: 0, waiting_on: ["maya"], reviewers: [
-    { sub: "maya", required: true, status: "waiting" }, { sub: "jonas", required: false, status: "signed_off" }] } };
+  const ready = params.get("gate") === "ready";
+  plan = { ...plan, gate: { state: params.get("gate") === "waiting" ? "waiting" : "ready", required: 1, signed: ready ? 1 : 0, waiting_on: ready ? [] : ["maya"], reviewers: [
+    { sub: "maya", required: true, status: ready ? "signed_off" : "waiting" }, { sub: "jonas", required: false, status: "signed_off" }] } };
   Object.assign(client, {
     docScopes: async () => ({ scopes: [{ kind: "team", id: team.id, name: team.name, can_share: true }] }),
     libraryPeople: async () => ({ people: people.map((p) => ({ sub: p.id, email: p.email, display_name: p.display_name })), me: "person" }),
@@ -244,17 +305,22 @@ if (params.get("share") === "1") {
 // ?doc=spine&shared=1: that plan as a teammate with comment access reads it (SharedDesignReader): not a
 // reviewer, so their sign-off is optional, on a version frozen with one required reviewer yet to sign.
 const shared = params.get("shared") === "1";
+// &role=required|optional|viewonly: which reader this is (release visual pass); optional is the default.
+const role = params.get("role") ?? "optional";
 if (shared) {
   const me = "u_priya";
   const author = "u_david";
   const people = [[me, "Priya Raman"], [author, "David Chen"], ["u_maya", "Maya Okafor"]];
   let design: SharedDesign = {
     ...plan, session: "", me, author, queued: 0, split: [], threads: [], can_edit: false, can_comment: true, can_suggest: false,
-    can_sign_off: true, sign_off: "optional", signed_off: false,
+    can_sign_off: role !== "viewonly", sign_off: role === "viewonly" ? null : role === "required" ? "required" : "optional", signed_off: false,
     teammate_names: Object.fromEntries(people),
     decisions: plan.decisions.map((d) => ({ ...d, confirmed: d.mine, votes: { [d.mine!]: [author] } })),
-    gate: { state: "waiting", required: 1, signed: 0, waiting_on: ["u_maya"], reviewers: [{ sub: "u_maya", required: true, status: "waiting" }] },
+    gate: role === "required"
+      ? { state: "waiting", required: 1, signed: 0, waiting_on: [me], reviewers: [{ sub: me, required: true, status: "waiting" }] }
+      : { state: "waiting", required: 1, signed: 0, waiting_on: ["u_maya"], reviewers: [{ sub: "u_maya", required: true, status: "waiting" }] },
   };
+  if (role === "viewonly") design = { ...design, can_comment: false };
   // The freeze banner prints the live state's author and writers as they are, so they are names here.
   const writer = people[1][1];
   const text = daemon.seedLive(design.id, Object.fromEntries(design.sections.map((s) => [s.id, s.markdown])), { author: writer, me });
@@ -262,10 +328,14 @@ if (shared) {
   daemon.setLiveState(design.id, { lock: "sign_off", version });
   Object.assign(client, {
     libraryDesignPlan: async () => Promise.reject(new DaemonError("not_found", "Not shared from this machine.", 404)),
+    // The Inbox's route (InboxDesign) reads the Library doc first, to place it in a project's folder; this one has none.
+    doc: async () => ({ id: design.id, title: design.title }),
     sharedDesign: async () => design,
     writeSharedDesign: async () => {
-      design = { ...design, can_sign_off: false, signed_off: true, sign_off: null, sign_offs: [{ sub: me, rev: design.rev, at: now, optional: true }] };
-      daemon.setLiveState(design.id, { version: { ...version, signOffs: [me], optionalSignOffs: [me] } });
+      const optional = role !== "required";
+      design = { ...design, can_sign_off: false, signed_off: true, sign_off: null, sign_offs: [{ sub: me, rev: design.rev, at: now, optional }],
+        gate: optional ? design.gate : { state: "ready", required: 1, signed: 1, waiting_on: [], reviewers: [{ sub: me, required: true, status: "signed_off" }] } };
+      daemon.setLiveState(design.id, { version: { ...version, signOffs: [me], optionalSignOffs: optional ? [me] : [] } });
       return design;
     },
     libraryPeople: async () => ({ me, people: people.map(([sub, display_name]) => ({ sub, display_name, email: null })) }),
@@ -319,12 +389,26 @@ if (queued) {
   }
 }
 
+// &live=1: the Library holds a live draft that takes no whole-revision restore, so History's Restore is off, with its reason.
+if (params.get("live") === "1") plan = { ...plan, gate: { state: "waiting", required: 0, signed: 0, live: true, live_restore: false, reviewers: [] } };
+// &wrongorg=1: the shared plan opens under another org than the one this person is working in (Switch org).
+const wrongOrg = params.get("wrongorg") === "1";
+if (wrongOrg) {
+  const gone = () => Promise.reject(new DaemonError("not_found", "This plan isn't available under your current org.", 404));
+  Object.assign(client, { doc: gone, libraryDesignPlan: gone, sharedDesign: gone });
+}
+// &inbox=1 (with shared=1): the person starts in the Inbox, where a review of this plan is waiting.
+const fromInbox = params.get("inbox") === "1";
+if (fromInbox) {
+  daemon.data.inbox = [{ kind: "review_requested", reason: "Review requested", doc: plan.id, detail: plan.title, from_person: { sub: "u_david", name: "David Chen" }, item_key: `review:${plan.id}`, read: false, inbox_group: "needs_you" }];
+}
+
 Object.assign(window, { fake: daemon });
 const store = createAppStore();
 const sync = startSync({ client, store, connect: daemon.connect });
 createRoot(document.getElementById("root")!).render(
   <PtyViewsProvider value={daemon.ptyViews()}>
-    <App store={store} client={client} refresh={sync.refresh} initialRoute={shared ? { screen: "shared-design", doc: plan.id, title: plan.title } : { screen: "session", root: "sup-42", repo: REPO, agent: "sup-42" }} pickFolder={() => Promise.resolve(null)} />
+    <App store={store} client={client} refresh={sync.refresh} initialRoute={fromInbox ? { screen: "inbox" } : shared || wrongOrg ? { screen: "shared-design", doc: plan.id, title: plan.title } :{ screen: "session", root: "sup-42", repo: REPO, agent: "sup-42" }} pickFolder={() => Promise.resolve(null)} />
   </PtyViewsProvider>,
 );
 void sync.idle().then(() => setTimeout(() => (document.documentElement.dataset.ready = "1"), 1500));
