@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import secrets
+import time
 from pathlib import Path
 
 from brindle import active_ping, airgap, config
@@ -83,11 +84,9 @@ def repo_allows(root: str) -> bool:
     ``"active_ping": false`` or ``"airgap"``. A root that no longer exists,
     or a config that can't be read, is off (fails closed), and so is one
     that doesn't answer within active_ping.REPO_READ_LIMIT (a network mount
-    that is unreachable: unknown). A repo can't turn it on."""
-    try:
-        return active_ping._read_repo(_repo_allows, root)
-    except Exception:  # noqa: BLE001 - unreadable or unreachable: off
-        return False
+    that is unreachable: unknown). A repo can't turn it on. Under the state's
+    lock, the verdict read before it was taken (active_ping._repo_verdict)."""
+    return active_ping._repo_verdict("usage", root, _repo_allows, closed=False)
 
 
 def _counted_root(repo_root: str | Path) -> str | None:
@@ -130,11 +129,34 @@ def _write_spool(spool: dict) -> None:
 def _root_airgapped(root: str) -> bool:
     """Whether the repo at ``root`` exists and its config (as the daemon reads
     it) says air gap; a config that can't be read counts as air gap, and so
-    does one that doesn't answer in time (unknown: fails closed)."""
+    does one that doesn't answer in time (unknown: fails closed). Under the
+    state's lock, the verdict read before it was taken (snapshot_roots)."""
+    return active_ping._root_verdict(root)
+
+
+def snapshot_roots() -> None:
+    """Read, holding no lock, the air gap of every repo root the spool makes
+    known (spool_roots), for a purge made under the state's lock to keep
+    (purge_disabled_locked, _retain_airgapped_locked)."""
     try:
-        return active_ping._read_repo(active_ping._root_airgapped, root)
-    except Exception:  # noqa: BLE001 - unreadable or unreachable: fails closed
-        return True
+        roots = spool_roots()
+    except Exception:  # noqa: BLE001 - unreadable: each fails closed under the lock
+        return
+    for root in sorted(roots):
+        _root_airgapped(root)
+
+
+def _snapshot_flush() -> None:
+    """Read, holding no lock, what a flush weighs under the state's lock:
+    whether each spooled repo allows its counts, and the air gap of each
+    that doesn't (kept once its counts are dropped)."""
+    try:
+        roots = _spooled_roots(_read_spool())
+    except (OSError, ValueError):
+        return
+    for root in sorted(roots):
+        if not repo_allows(root):
+            _root_airgapped(root)
 
 
 def _retained() -> list[str]:
@@ -294,7 +316,9 @@ def count(event: str, repo_root: str | Path | None = None) -> None:
         root = "" if repo_root is None else active_ping._read_repo(_counted_root, repo_root)
         if root is None:
             return
-        with active_ping._locked(active_ping._state_path(), blocking=True):
+        # Waited for active_ping.LOCK_WAIT at most: past it, the count is lost.
+        with active_ping._locked(active_ping._state_path(), blocking=True,
+                                 until=time.monotonic() + active_ping.LOCK_WAIT):
             if not user_allows():      # turned off while this waited for the lock
                 return
             try:
@@ -356,6 +380,9 @@ def flush(*, app: bool = False) -> bool:
     # stops counting for the daemon's sends, before they are weighed: read
     # before the lock is taken.
     prune_retained()
+    # Every repo verdict the checks under the lock use is read now, holding none.
+    active_ping._snapshot_repos(app)
+    _snapshot_flush()
     try:
         with active_ping._locked(path):
             claimed = _flush_locked(app)
@@ -373,7 +400,7 @@ def flush(*, app: bool = False) -> bool:
                 and state.get("notice_seen") == active_ping.POLICY_VERSION and not active_ping._quiet_locked(state, app))
 
     try:
-        active_ping.post("/usage", body, base=base, allowed=allowed)
+        active_ping.post("/usage", body, base=base, allowed=allowed, app=app)
     except active_ping._Held:   # turned off since the claim: the batch stays home, dropped
         return False
     except Exception:  # noqa: BLE001 - not sent

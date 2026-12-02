@@ -42,8 +42,10 @@ def _apply(data: dict) -> None:
     # An explicit turn-on (the Settings switch) clears a kept environment
     # opt-out, as `brindle privacy on` does; a variable still set where the
     # daemon reads it is seen, and kept, again.
+    # The caller was identified as a person already (update's _agent_refusal).
     active_ping.update(notice_seen=data.get("notice_seen") is True, enabled=enabled,
-                       clear_environment_opt_out=enabled is True, usage_stats=data.get("usage_stats"))
+                       clear_environment_opt_out=enabled is True, usage_stats=data.get("usage_stats"),
+                       caller_checked=True)
     if data.get("notice_seen") is True:
         # A step that waited for the notice (the app's first open) goes a
         # random while from now (its own), never right beside it.

@@ -127,7 +127,15 @@ def ping(tmp_path, monkeypatch):
     def queue(*owned, **kwargs):    # a command's helper is handed its reservation (owned)
         jobs.append(lambda: active_ping.send_if_due(**kwargs))
 
-    monkeypatch.setattr(cli, "_launch_active_ping", queue)
+    def helper(owned):      # as the command's helper (send_pending): learn the staff answer, then send
+        jobs.append(lambda: (active_ping.learn_staff(), active_ping.send_if_due()))
+
+    # Each check reads the repos afresh (a test changes a config between two
+    # steps), and none is left from another test.
+    monkeypatch.setattr(active_ping, "REPO_CACHE_SECONDS", 0.0, raising=False)
+    monkeypatch.setattr(active_ping, "_verdicts", {}, raising=False)
+    monkeypatch.setattr(active_ping, "_session_repo", None, raising=False)
+    monkeypatch.setattr(cli, "_launch_active_ping", helper)
     monkeypatch.setattr(active_ping, "send_in_background", queue)
     # The funnel's sender runs in drain too, its waits passing on the clock.
     monkeypatch.setattr(active_ping, "schedule_funnel", lambda: jobs.append(active_ping._send_funnel_steps))
@@ -166,7 +174,8 @@ def test_cli_first_run_and_app_each_ping_once_a_day_with_v2_fields(ping, monkeyp
     # Let the helper send as soon as it is launched to check the notice
     # has already been saved and the state lock released.
     with monkeypatch.context() as launch:
-        launch.setattr(cli, "_launch_active_ping", lambda owned: active_ping.send_if_due())
+        launch.setattr(cli, "_launch_active_ping",
+                       lambda owned: (active_ping.learn_staff(), active_ping.send_if_due()))
         ping.command()
     assert ping.app.get(route).json()["notice_seen"] is True
     [(host, method, path, body, headers)] = ping.requests
@@ -999,6 +1008,9 @@ def test_the_apps_send_stays_home_until_the_login_shells_opt_outs_are_read(ping,
     ping.app.post(route + "/send")
     ping.drain()
     assert ping.requests == []
+    # The status says the sends can't go, and why, beside the person's own switch.
+    status = ping.app.get(route).json()
+    assert (status["enabled"], status["active_ping"], status["off_reason"]) == (False, True, "login_shell_unread")
     ping.command()
     ping.drain()
     assert len(ping.requests) == 1
@@ -1020,8 +1032,10 @@ def test_a_send_waits_out_a_sign_in_change_half_made(ping, account, monkeypatch)
     the old sign-in's answers (staff, signed_in) for the new one: it goes
     without them."""
     account.sign_in("s1")
-    ping.app.get("/v1/debug")       # s1 is staff: kept for the send
-    ping.command()                  # its send is queued
+    ping.app.get("/v1/debug")       # s1 is staff
+    # The command's helper keeps s1's answers as it starts; its send comes a while later.
+    monkeypatch.setattr(cli, "_launch_active_ping", lambda owned: active_ping.learn_staff())
+    ping.command()
     reached = threading.Event()     # the send asked for the refresh lock, or ran to its end without it
     real_lock = auth.refresh_lock
 
@@ -1033,7 +1047,7 @@ def test_a_send_waits_out_a_sign_in_change_half_made(ping, account, monkeypatch)
 
     def send():
         try:
-            ping.drain()
+            active_ping.send_if_due()
         finally:
             reached.set()
 
@@ -1446,14 +1460,12 @@ def test_a_ping_claimed_before_a_forget_never_posts_the_forgotten_id(ping):
     pytest.param("during connect", marks=pytest.mark.variant(
         "an air gap that took effect while the forget connected didn't stop its request")),
     pytest.param("login shell", marks=pytest.mark.variant(
-        "the daemon's forget ignored BRINDLE_AIRGAP exported in the login shell")),
-    pytest.param("shell unread", marks=pytest.mark.variant(
-        "the daemon's forget went when it couldn't read the login shell's air gap"))])
+        "the daemon's forget ignored BRINDLE_AIRGAP exported in the login shell"))])
 def test_the_daemons_forget_never_goes_while_a_repo_it_knows_is_air_gapped(ping, tmp_path, monkeypatch, when):
     """The app's switch off: its forget request is the daemon's, so an air
     gap in any repo the daemon knows holds it (the id waits), whether it
     was there at the claim or took effect while the request connected; so
-    does one in the login shell, or a login shell it couldn't read."""
+    does one in the login shell."""
     from brindle.db import DB
 
     root = tmp_path / "repo"
@@ -1473,8 +1485,6 @@ def test_the_daemons_forget_never_goes_while_a_repo_it_knows_is_air_gapped(ping,
         ping.hooks.pop("connect", None)
         if when == "login shell":
             monkeypatch.setattr(login_shell_env, "_opt_outs", {"BRINDLE_AIRGAP": "1"})
-        elif when == "shell unread":
-            monkeypatch.setattr(login_shell_env, "_opt_outs_read", False)
         else:
             _repo_config(root, "config.json", {"airgap": True})
 
@@ -1487,6 +1497,156 @@ def test_the_daemons_forget_never_goes_while_a_repo_it_knows_is_air_gapped(ping,
         ping.hooks["connect"] = air_gap
     ping.app.post(route, json={"enabled": False})
     assert (_bodies(ping, "/forget"), _state()["forget_pending"], opened) == ([], [{"install": old, "base": BASE}], [])
+
+
+def _lock_free(path: Path) -> bool:
+    """Whether another holder could take the flock at ``path`` now."""
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    else:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return True
+    finally:
+        os.close(fd)
+
+
+@pytest.mark.parametrize("send", ["app send", "funnel step", "forget"])
+def test_no_repo_config_is_read_holding_a_lock_others_wait_on(ping, tmp_path, monkeypatch, send):
+    """The daemon's sends read the repos it knows (a network mount may take
+    REPO_READ_LIMIT each) before they take the refresh, state or dispatch
+    lock, never while they hold one: no count, disable or sign-in change
+    waits behind a slow repo. Under the locks they use what was read."""
+    from brindle import usage_events
+    from brindle.db import DB
+
+    root = tmp_path / "repo"
+    (root / ".git").mkdir(parents=True)
+    db = DB()
+    db.conn.execute("PRAGMA foreign_keys = OFF")
+    db.conn.execute(KNOWN_BY["workspaces"], (str(root),))
+    db.conn.commit()
+    db.conn.close()
+    route = "/v1/active-ping"
+    ping.app.post(route, json=seen())
+    ping.command("usage-stats", "on")
+    ping.command()
+    ping.drain()
+    locks = {"state": active_ping._state_path().with_suffix(".lock"),
+             "dispatch": active_ping._dispatch_path().with_suffix(".lock"), "refresh": auth.lock_path()}
+    held = []
+    real = active_ping._root_airgapped
+
+    def airgapped(path):
+        held.append([name for name, lock in locks.items() if not _lock_free(lock)])
+        return real(path)
+
+    monkeypatch.setattr(active_ping, "_root_airgapped", airgapped)
+    if send == "app send":
+        usage_events.count("worker_started")
+        ping.clock.day += timedelta(days=1)
+        ping.app.post(route + "/send")
+        expected = ["active", "usage"]
+    elif send == "funnel step":
+        ping.app.post(route + "/funnel", json={"step": "signed_in"})
+        expected = ["funnel"]
+    else:
+        ping.app.post(route, json={"active_ping": False})
+        expected = ["forget"]
+    ping.drain()
+    assert sorted({path.rsplit("/", 1)[1] for *_, path, _, _ in ping.requests[1:]}) == expected
+    assert held and all(names == [] for names in held), held
+
+
+def test_a_count_a_step_or_an_opt_out_never_waits_past_its_deadline_for_the_state(ping, monkeypatch):
+    """Another process holding the state's lock (stopped mid-write) holds no
+    command up: a count or a funnel step waits LOCK_WAIT at most and is let
+    go; an opt-out seen meanwhile is queued, honoured at once, and written
+    (with its purge) once the lock is free."""
+    from brindle import usage_events
+
+    ping.app.post("/v1/active-ping", json=seen())
+    ping.command("usage-stats", "on")
+    monkeypatch.setattr(active_ping, "LOCK_WAIT", 0.05, raising=False)
+
+    def finishes(call) -> bool:
+        running = threading.Thread(target=call)
+        running.start()
+        running.join(WAIT)
+        return not running.is_alive()
+
+    fd = os.open(active_ping._state_path().with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    try:
+        assert finishes(lambda: usage_events.count("worker_started"))
+        assert finishes(lambda: active_ping.record_funnel("opened"))
+        with monkeypatch.context() as env:
+            env.setenv("DO_NOT_TRACK", "1")
+            assert finishes(active_ping.note_environment_opt_out)
+        assert active_ping.opted_out_by_environment()
+    finally:
+        os.close(fd)
+    assert not usage_events.spool_path().exists() and "opened" not in _state().get("funnel", {})
+    active_ping.note_environment_opt_out()
+    assert _state()["environment_opt_out"] is True and usage_events.opted_in() is False
+
+
+def test_a_command_leaves_reading_the_credentials_to_its_helper(ping, monkeypatch):
+    """The staff answer (a keychain read, maybe slow) is learned by the
+    command's detached helper before it waits and sends, never by the
+    command itself."""
+    calls, launched = [], []
+    monkeypatch.setattr(active_ping, "learn_staff", lambda: calls.append("learn"))
+    monkeypatch.setattr(active_ping, "send_later", lambda **kwargs: calls.append("send"))
+    monkeypatch.setattr(cli, "_launch_active_ping", launched.append)
+    ping.app.post("/v1/active-ping", json=seen())
+    ping.command()
+    assert launched and calls == []
+    active_ping.send_pending()
+    assert calls == ["learn", "send"]
+
+
+def test_a_session_in_a_repo_with_the_ping_off_records_no_first_session(ping, tmp_path):
+    """The app's first_session step follows the config of the repo its
+    session started in: one with ``active_ping: false`` records, and so
+    sends, none; a later session in a repo that allows it does."""
+    off, on = tmp_path / "off", tmp_path / "on"
+    for root in (off, on):
+        (root / ".git").mkdir(parents=True)
+    _repo_config(off, "config.json", {"active_ping": False})
+    route = "/v1/active-ping"
+    ping.app.post(route, json=seen())
+    active_ping.note_session_started(off)       # as POST /sessions does
+    assert ping.app.post(route + "/funnel", json={"step": "first_session"}).json() == {"recorded": False}
+    ping.drain()
+    assert _bodies(ping, "/funnel") == []
+    active_ping.note_session_started(on)
+    assert ping.app.post(route + "/funnel", json={"step": "first_session"}).json() == {"recorded": True}
+    ping.drain()
+    assert [body["step"] for body in _bodies(ping, "/funnel")] == ["first_session"]
+
+
+def test_the_apps_switch_off_forgets_even_when_the_login_shell_is_unread(ping, monkeypatch):
+    """The forget the person asked for in Settings goes unless an air gap
+    known to hold stops it: a login shell the daemon couldn't read (its
+    opt-outs unknown) doesn't. One that failed then goes again at the app's
+    next launch, the shell still unread."""
+    route = "/v1/active-ping"
+    ping.app.post(route, json=seen())
+    ping.command()
+    ping.drain()
+    old = _bodies(ping)[0]["install"]
+    monkeypatch.setattr(login_shell_env, "_opt_outs_read", False)
+    ping.replies["/forget"] = 503
+    ping.app.post(route, json={"active_ping": False})
+    assert _bodies(ping, "/forget") == [{"install": old}]
+    ping.replies["/forget"] = 204
+    ping.clock.day += timedelta(days=1)
+    ping.app.post(route + "/send")      # the app's next launch
+    ping.drain()
+    assert _bodies(ping, "/forget") == [{"install": old}] * 2 and "forget_pending" not in _state()
 
 
 @pytest.mark.parametrize("reply", [
@@ -1633,14 +1793,16 @@ def test_a_step_recorded_before_the_notice_goes_a_while_after_it_is_seen(ping, m
     assert [body["step"] for body in _bodies(ping, "/funnel")] == ["opened"]
 
 
-def test_an_agents_call_persists_an_opt_out_but_never_turns_anything_on(ping, monkeypatch):
-    """A command an agent runs (BRINDLE_AGENT_ID) can turn usage counts and
-    the ping off, and that sticks; it can't turn them on, nor clear an
-    opt-out kept from the environment."""
+@pytest.mark.parametrize("agent", [("BRINDLE_AGENT_ID", "a-1"), ("CLAUDECODE", "1")])
+def test_an_agents_call_persists_an_opt_out_but_never_turns_anything_on(ping, monkeypatch, agent):
+    """A command an agent runs (a brindle agent's BRINDLE_AGENT_ID, or any
+    coding agent's terminal: agent_terminal) can turn usage counts and the
+    ping off, and that sticks; it can't turn them on, nor clear an opt-out
+    kept from the environment, through the command or active_ping.update."""
     route = "/v1/active-ping"
     ping.app.post(route, json=seen())
     ping.command("usage-stats", "on")
-    monkeypatch.setenv("BRINDLE_AGENT_ID", "a-1")
+    monkeypatch.setenv(*agent)
     ping.command("usage-stats", "off")
     assert config.user_settings()["usage_stats"] is False
     ping.command("privacy", "off")
@@ -1651,6 +1813,9 @@ def test_an_agents_call_persists_an_opt_out_but_never_turns_anything_on(ping, mo
     before = (config.user_settings(), _state())
     for args in (("privacy", "on"), ("usage-stats", "on")):
         assert CliRunner().invoke(cli.app, args).exit_code != 0, args
+    for turn_on in ({"enabled": True, "clear_environment_opt_out": True}, {"usage_stats": True}):
+        with pytest.raises(PermissionError):
+            active_ping.update(**turn_on)
     assert (config.user_settings(), _state()) == before
     assert ping.app.get(route).json()["environment_opt_out"] is True
 
@@ -1697,6 +1862,8 @@ def test_nothing_goes_from_ci_but_a_privacy_commands_forget(ping, monkeypatch):
     ping.command()
     ping.app.post(route + "/send")
     ping.drain()
+    status = ping.app.get(route).json()
+    assert (status["enabled"], status["active_ping"], status["off_reason"]) == (False, True, "ci")
     ping.app.post(route, json={"active_ping": False})       # the daemon's forget: held
     assert [path.rsplit("/", 1)[1] for _, _, path, _, _ in ping.requests] == ["active"]
     ping.command("privacy", "forget")

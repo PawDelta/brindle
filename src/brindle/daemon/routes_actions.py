@@ -305,6 +305,10 @@ def start_session(db: DB, params: dict, body: Body) -> Any:
     if isinstance(got, svc.Opened):
         return {"opened": SessionDTO.from_agent(got.root).to_json()}
     if isinstance(got, svc.Started):
+        from brindle import active_ping
+
+        # The app's first_session step follows this repo's config.
+        active_ping.note_session_started(repo_root)
         got.agent.name = name
         if name:
             db.update_agent(got.agent.id, name=name)
@@ -341,6 +345,9 @@ def start_demo(db: DB, params: dict, body: Body) -> Any:
         _DEMO_LOCK.release()
     if not isinstance(got, svc.Started):     # a repo no session ran in has none to open or choose
         return got
+    from brindle import active_ping
+
+    active_ping.note_session_started(got.workspace.repo_root)     # the app's first_session step follows it
     return {**got.to_json(), "repo": got.workspace.repo_root, "notes": _notes(got.notes)}
 
 
