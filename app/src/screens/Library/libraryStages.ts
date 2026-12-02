@@ -11,11 +11,10 @@
 import type { AnalysisDoc, AnalysisDocDetail, DaemonClient, DocScope, FolderGroup, LibraryFolder, TrackerLink, WorkItemLink } from "../../api/client";
 import type { DesignTaskDTO, InboxItemDTO, RepoDTO } from "../../api/schema";
 import type { LibraryStage } from "../../routes";
-import { BULLET, FENCE, HEADING, NUMBERED, RULE } from "../Knowledge/Markdown";
 
 export type DesignReview = NonNullable<AnalysisDocDetail["design"]>;
 /* What the Library reads from a design's detail. */
-export type DesignRecord = Pick<AnalysisDocDetail, "design" | "tasks" | "threads" | "sections" | "decisions" | "verdict" | "work_item" | "can_edit" | "can_comment">
+export type DesignRecord = Pick<AnalysisDocDetail, "design" | "tasks" | "threads" | "decisions" | "verdict" | "work_item" | "can_edit" | "can_comment">
   & Partial<Pick<AnalysisDocDetail, "shared_with">>;
 /* The five stages a design reaches, in order: the board's columns. */
 export type DesignStage = Exclude<LibraryStage, "needs-you">;
@@ -82,7 +81,7 @@ export function stageCounts(docs: AnalysisDoc[], queue: Queue, records: Map<stri
 export async function loadRecords(client: Pick<DaemonClient, "doc"> & Partial<Pick<DaemonClient, "libraryWorkItems">>, docs: AnalysisDoc[], repo?: string): Promise<Map<string, DesignRecord>> {
   const saved = docs.filter((d) => !d.draft);
   const [got, work] = await Promise.all([
-    Promise.all(saved.map((d) => client.doc(d.id, repo).then((x): DesignRecord => ({ design: x.design, tasks: x.tasks, threads: x.threads, sections: x.sections, decisions: x.decisions, verdict: x.verdict, work_item: x.work_item, can_edit: x.can_edit, can_comment: x.can_comment, shared_with: x.shared_with }), () => null))),
+    Promise.all(saved.map((d) => client.doc(d.id, repo).then((x): DesignRecord => ({ design: x.design, tasks: x.tasks, threads: x.threads, decisions: x.decisions, verdict: x.verdict, work_item: x.work_item, can_edit: x.can_edit, can_comment: x.can_comment, shared_with: x.shared_with }), () => null))),
     // The linked work item is a nicety: a failed or refused read leaves the column empty, never the list.
     client.libraryWorkItems ? loadWorkItems(client.libraryWorkItems.bind(client), saved.map((d) => d.id), repo) : Promise.resolve({}),
   ]);
@@ -164,43 +163,12 @@ export function signOffs(design?: DesignReview | null): { people: { sub: string;
   return { people, signed: required.filter((p) => p.signed).length, required: required.length };
 }
 
-const questionKey = (text: string) => text.trim().toLowerCase().replace(/[?.!]+$/, "").trimEnd().replace(/\s+/g, " ");
-
-function authoredQuestions(markdown: string, decisionTitles: Set<string>): number {
-  let count = 0;
-  let fence: string | undefined;
-  let inParagraph = false;
-  for (const line of markdown.split(/\r\n?|\n/)) {
-    const delimiter = FENCE.exec(line)?.[1];
-    if (fence || delimiter) {
-      if (!fence || delimiter === fence) fence = fence ? undefined : delimiter;
-      inParagraph = false;
-      continue;
-    }
-    const item = BULLET.exec(line)?.[1] ?? NUMBERED.exec(line)?.[1];
-    const text = (item ?? line).trim();
-    if (!text || HEADING.test(line) || RULE.test(line)) {
-      inParagraph = false;
-      continue;
-    }
-    const key = questionKey(text);
-    if ((item !== undefined || !inParagraph) && key !== "none" && !decisionTitles.has(key)) count++;
-    inParagraph = item !== undefined || !text.endsWith("?");
-  }
-  return count;
-}
-
-/* Count a question represented by a structured decision through that decision's live state. */
+/* Structured decisions drive the count. Extracted questions can restate decisions without identifying them. */
 export function openItems(doc: AnalysisDoc, record?: DesignRecord | null): { threads: number; decide: number; questions: number } {
   const threads = (record?.design?.threads ?? record?.threads ?? []).filter((t) => t.status !== "resolved").length;
   const sharedDecisions = record?.design?.decisions;
   const decisions = sharedDecisions ?? record?.decisions ?? [];
-  const decisionTitles = new Set(decisions.map((d) => questionKey(d.title ?? "")).filter(Boolean));
-  // The extracted summary may paraphrase decisions. The plan keeps independent questions in its own section.
-  const section = (record?.design?.sections ?? record?.sections)?.find((s) => s.id === "open-questions");
-  const questions = decisions.length && section && (!section.kind || section.kind === "markdown")
-    ? authoredQuestions(section.markdown, decisionTitles)
-    : (doc.open_questions ?? []).filter((q) => !decisionTitles.has(questionKey(q))).length;
+  const questions = decisions.length ? 0 : doc.open_questions?.length ?? 0;
   if (record?.design?.ready || record?.verdict?.approved) return { threads, decide: 0, questions };
   const author = doc.created_by;
   const decide = sharedDecisions

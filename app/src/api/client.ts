@@ -1008,14 +1008,13 @@ export interface AnalysisDocDetail extends AnalysisDoc {
   shared_with: DocScope[];
   /* Optional plan record fields, using the plan engine's DTO names. */
   revisions?: { rev: number; author: string; source: string; changed: string[]; at: number }[];
-  sections?: PlanDTO["sections"];
   threads?: { id: number; author: string; text: string; replies: { text: string }[]; status?: string }[];
   decisions?: { id: string; title: string; mine?: string | null; confirmed?: string | null; options: { id: string; label: string }[] }[];
   verdict?: { approved: boolean; picks?: Record<string, string> } | null;
   /* A shared design's review state (shared-designs-api.md: GET /analysis-docs/{id} `design`):
      the revision on screen, who is asked to review (`required` or optional) and who has signed it. */
   design?: { rev?: number; reviewers?: { sub: string; required?: boolean }[]; sign_offs?: { sub: string; rev?: number }[]; pending_reviewers?: unknown[]; pending_policies?: unknown[]; ready?: boolean; folder?: DesignFolderRef | null; threads?: { status?: string }[];
-    can_edit?: boolean; can_comment?: boolean; sections?: PlanDTO["sections"];
+    can_edit?: boolean; can_comment?: boolean;
     /* `confirmed` belongs to this reader. `votes` maps options to voter subjects. */
     decisions?: { id: string; title?: string; confirmed?: string | null; votes?: Record<string, string[]> }[] } | null;
   /* The plan's tasks when the design is a plan on this machine, in their board state (GET /analysis-docs/{id} `tasks`). */
@@ -2862,7 +2861,7 @@ export class DaemonClient {
       const plan = await this.plan(doc.source.ref).catch(() => null);
       if (plan?.state === "approved" && plan.session === doc.source.session && plan.markdown && doc.files.some((f) => f.md === plan.markdown || f.md.startsWith(`${plan.markdown.trimEnd()}\n\n## What the person approved (r${plan.rev})`))) {
         const record = plan as Plan & Pick<AnalysisDocDetail, "revisions" | "threads">;
-        return { ...doc, revisions: record.revisions, sections: plan.sections, threads: record.threads, decisions: plan.decisions, verdict: plan.verdict };
+        return { ...doc, revisions: record.revisions, threads: record.threads, decisions: plan.decisions, verdict: plan.verdict };
       }
     }
     return doc;

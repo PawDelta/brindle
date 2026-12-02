@@ -40,29 +40,17 @@ it("approval clears decision and extracted question counts for a shared plan wit
   expect(openItems(doc, { design: { ...design, ready: true } })).toEqual({ threads: 0, decide: 0, questions: 0 });
 });
 
-it("keeps independent questions alongside structured decisions and after approval", () => {
-  const doc: AnalysisDoc = { id: "plan", kind: "design", created_by: "author",
-    open_questions: ["Where do  jobs run?", "Where do jobs log errors?"] };
-  const design = { ready: false, decisions: [{ id: "runner", title: "Where do jobs run", votes: { daemon: ["author"] } }] };
-
-  expect(openItems(doc, { design })).toEqual({ threads: 0, decide: 0, questions: 1 });
-  expect(openItems(doc, { design: { ...design, ready: true } })).toEqual({ threads: 0, decide: 0, questions: 1 });
-  expect(openItems(doc, { verdict: { approved: true } }).questions).toBe(2);
-});
-
-it("counts authored open questions when extracted wording differs from a decision title", () => {
+it("uses extracted open questions only when the plan has no structured decisions", () => {
   const doc: AnalysisDoc = { id: "plan", kind: "design", created_by: "author",
     open_questions: ["Where do jobs run?", "Who reviews the logs?"] };
   const design = {
     ready: false,
-    sections: [{ id: "open-questions", title: "Open questions", markdown: "- Who reviews the logs?" }],
     decisions: [{ id: "runner", title: "Job runner", votes: { daemon: ["author"] } }],
   };
 
-  expect(openItems(doc, { design })).toEqual({ threads: 0, decide: 0, questions: 1 });
-  expect(openItems(doc, { design: { ...design, ready: true } })).toEqual({ threads: 0, decide: 0, questions: 1 });
-  const emptySection = [{ ...design.sections[0], markdown: "None." }];
-  expect(openItems(doc, { design: { ...design, ready: true, sections: emptySection } }).questions).toBe(0);
+  expect(openItems(doc, { design })).toEqual({ threads: 0, decide: 0, questions: 0 });
+  expect(openItems(doc, { design: { ...design, ready: true } })).toEqual({ threads: 0, decide: 0, questions: 0 });
+  expect(openItems(doc, { verdict: { approved: true } }).questions).toBe(2);
 });
 
 it("uses a shared plan author's picks for the Library count while the plan is still in review", () => {
