@@ -172,7 +172,8 @@ export function webReaderClient(config: WebReaderConfig, doc: string): WebReader
     return {
       shared: true, kept_here: null,
       scopes: scopes.filter((s) => s.kind === "group" || s.kind === "org").map((s) => ({
-        kind: s.kind as string, id: s.id as string, ...(s.kind === "group" && teams.has(s.id as string) ? { name: teams.get(s.id as string) } : {}),
+        kind: s.kind as string, id: s.id as string, access: savedLevel(s.access),
+        ...(s.kind === "group" && teams.has(s.id as string) ? { name: teams.get(s.id as string) } : {}),
       })),
       people: subs.filter((sub) => !leftOut.has(sub)).map((sub) => {
         const grant = isObj(grants[sub]) ? grants[sub] as View : {};
@@ -190,6 +191,10 @@ export function webReaderClient(config: WebReaderConfig, doc: string): WebReader
     return raw as ShareAccessLevel;
   }
 
+  function savedLevel(raw: unknown): ShareAccessLevel {
+    return raw === "comment" || raw === "edit" ? raw : "view";
+  }
+
   const answered = async (id: string, answer: View) => {
     if (!isObj(answer.design)) return readView(id);
     reviewAgain(id);
@@ -203,7 +208,7 @@ export function webReaderClient(config: WebReaderConfig, doc: string): WebReader
     return {
       url: raw.url, created_at: typeof raw.created_at === "number" ? raw.created_at : null,
       access: LINK_ACCESS.includes(raw.access as string) ? raw.access : "anyone",
-      permission: raw.permission === "edit" ? "edit" : "view", scope: isObj(raw.scope) ? raw.scope : null,
+      permission: savedLevel(raw.permission), scope: isObj(raw.scope) ? raw.scope : null,
     } as DesignShareLink["link"];
   }
   async function linkCall(method: Method, id: string, body?: unknown) {

@@ -2336,6 +2336,7 @@
           "default": "view",
           "enum": [
             "view",
+            "comment",
             "edit"
           ],
           "title": "Permission",
@@ -2427,6 +2428,7 @@
               "default": "view",
               "enum": [
                 "view",
+                "comment",
                 "edit"
               ],
               "title": "Permission",
@@ -7127,6 +7129,14 @@
               "title": "Can Hold Approval",
               "type": "boolean"
             },
+            "change_request_threads": {
+              "default": [],
+              "items": {
+                "type": "integer"
+              },
+              "title": "Change Request Threads",
+              "type": "array"
+            },
             "live": {
               "default": false,
               "title": "Live",
@@ -9101,6 +9111,14 @@
           "default": false,
           "title": "Can Hold Approval",
           "type": "boolean"
+        },
+        "change_request_threads": {
+          "default": [],
+          "items": {
+            "type": "integer"
+          },
+          "title": "Change Request Threads",
+          "type": "array"
         },
         "live": {
           "default": false,
@@ -13390,9 +13408,10 @@
     "ShareLinkSettingsDTO": {
       "properties": {
         "permission": {
-          "default": "view",
+          "default": "comment",
           "enum": [
             "view",
+            "comment",
             "edit"
           ],
           "title": "Permission",
@@ -14071,6 +14090,14 @@
               "default": false,
               "title": "Can Hold Approval",
               "type": "boolean"
+            },
+            "change_request_threads": {
+              "default": [],
+              "items": {
+                "type": "integer"
+              },
+              "title": "Change Request Threads",
+              "type": "array"
             },
             "live": {
               "default": false,
