@@ -4,8 +4,18 @@ from collections import Counter
 
 import pytest
 
-from brindle import config, provider_health, provider_switch, quota
+from brindle import autopilot, config, preflight, provider_health, provider_switch, providers, quota, sessions
 from brindle.db import Agent, Workspace
+
+
+def _workspace(db, repo, now):
+    db.add_workspace(Workspace("ws", str(repo), "repo", "root", "main", None,
+                               str(repo), None, "repo", now))
+
+
+def _root(db, root_id, now, *, provider="claude", status="running", parent=None):
+    db.add_agent(Agent(root_id, "ws", "supervisor", provider, parent,
+                       "interactive", status, f"@{root_id}", None, now))
 
 
 @pytest.mark.parametrize("source", [
@@ -18,12 +28,10 @@ def test_sweep_skips_unchanged_inputs(db, monkeypatch, source):
     until = now + 3600
     updated_at = now
     calls = Counter()
-    db.add_workspace(Workspace("ws", "/repo", "repo", "root", "main", None,
-                               "/repo", None, "repo", now))
+    _workspace(db, "/repo", now)
 
     def add_root(root_id, *, status="running", parent=None):
-        db.add_agent(Agent(root_id, "ws", "supervisor", "claude", parent,
-                           "interactive", status, f"@{root_id}", None, now))
+        _root(db, root_id, now, status=status, parent=parent)
 
     add_root("root")
     add_root("peer")
@@ -103,3 +111,64 @@ def test_sweep_skips_unchanged_inputs(db, monkeypatch, source):
     provider_switch.sweep(db, next_check)
     assert provider_switch.open_offer(db, "root") is None
     assert calls["model"] == calls["env"] == 1
+
+
+def test_sweep_refreshes_targets_after_install_signin_and_policy_changes(db, tmp_path, monkeypatch):
+    now = 1_800_000_000.0
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _workspace(db, repo, now)
+    _root(db, "root", now)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "tmux").touch(mode=0o755)
+    monkeypatch.setenv("PATH", str(bin_dir))
+    monkeypatch.setattr(preflight, "_binary", lambda provider: "codex" if provider == "codex"
+                        else str(bin_dir / provider))
+    signed_in = True
+    monkeypatch.setattr(providers, "signed_out", lambda provider, env=None: None if signed_in else "signed out")
+    monkeypatch.setattr(quota, "get", lambda provider, **kwargs: (
+        quota.Quota(provider, [], limited_until=now + 3600) if provider == "claude" else None
+    ))
+
+    assert provider_switch.sweep(db, now) == []
+    (bin_dir / "codex").touch(mode=0o755)
+    [offer] = provider_switch.sweep(db, now + 30)
+    assert offer.to_provider == "codex"
+    assert [item.request_id for item in provider_switch.inbox_items(db, str(repo), now=now + 30)] == [offer.id]
+
+    signed_in = False
+    providers.invalidate_signed_in("codex")
+    provider_switch.sweep(db, now + 60)
+    assert provider_switch.inbox_items(db, str(repo), now=now + 60) == []
+
+    signed_in = True
+    providers.invalidate_signed_in("codex")
+    provider_switch.sweep(db, now + 90)
+    assert [item.request_id for item in provider_switch.inbox_items(db, str(repo), now=now + 90)] == [offer.id]
+
+    config.set_repo(str(repo), "exclude_providers", ["codex"])
+    provider_switch.sweep(db, now + 120)
+    assert provider_switch.inbox_items(db, str(repo), now=now + 120) == []
+
+
+def test_sweep_offers_to_return_after_replacement_sets_a_goal(db, repo, monkeypatch):
+    now = 1_800_000_000.0
+    _workspace(db, repo, now)
+    _root(db, "old", now, status="paused")
+    _root(db, "replacement", now, provider="codex")
+    db.add_autopilot("replacement")
+    db.update_autopilot("replacement", state="blocked", note=sessions.HANDED_AWAY + "another")
+    with db.tx() as conn:
+        conn.execute(
+            "INSERT INTO provider_switches (id, root_id, kind, from_provider, to_provider, state, "
+            "limited_until, new_root_id, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            ("original", "old", "switch", "claude", "codex", "done", now - 1, "replacement", now, now),
+        )
+    monkeypatch.setattr(provider_switch, "_targets", lambda *args, **kwargs: ["claude"])
+    monkeypatch.setattr(quota, "get", lambda *args, **kwargs: None)
+
+    assert provider_switch.sweep(db, now) == []
+    autopilot.set_goal(db, "replacement", "An independent goal", [("check", "true", None)])
+    [back] = provider_switch.sweep(db, now + 30)
+    assert (back.root_id, back.back_of) == ("replacement", "original")

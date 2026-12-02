@@ -482,28 +482,69 @@ _current_sweep: ContextVar[_Sweep | None] = ContextVar("provider_switch_sweep", 
 _last_sweep: dict[str, tuple[tuple, float, float]] = {}
 
 
-def _revision(path: Path) -> tuple[int, int] | None:
+def _revision(path: Path) -> tuple[int, int, int] | None:
     try:
         revision = path.stat()
-    except OSError:
+    except (OSError, ValueError):
         return None
-    return revision.st_ino, revision.st_mtime_ns
+    return revision.st_ino, revision.st_mtime_ns, revision.st_ctime_ns
+
+
+def _readiness_paths() -> set[Path]:
+    from brindle import provider_homes, providers, providers_install
+
+    paths = providers_install.installation_paths()
+    paths.add(providers._invalidation_file())
+    paths.update(providers._invalidation_file(provider) for provider in SUPERVISOR_PROVIDERS)
+    for provider in ("claude", "codex"):
+        home = provider_homes.home(provider)
+        if home is not None:
+            paths.update(home / marker for marker in (
+                provider_homes.LOGIN_STARTED, provider_homes.SIGNED_IN, provider_homes.SIGNED_OUT))
+            paths.add(home / ("auth.json" if provider == "codex" else ".credentials.json"))
+            paths.add(home / ("config.toml" if provider == "codex" else ".claude.json"))
+    claude = provider_homes.source("claude")
+    codex = provider_homes.source("codex")
+    agy = Path(providers.agy_settings_path())
+    claude_config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home()) / provider_homes.CLAUDE_JSON
+    paths.update((claude / ".credentials.json", claude_config,
+                  codex / "auth.json", codex / "config.toml", agy, agy.parent))
+    paths.update(map(Path, providers.managed_settings_paths()))
+    if override := os.environ.get("BRINDLE_CODEX_AUTH"):
+        paths.add(Path(override).expanduser())
+    return paths
+
+
+def _routing_paths(repos: set[str]) -> set[Path]:
+    from brindle import airgap, config
+
+    # Downloaded org policies and entitlements are atomically replaced here.
+    paths = {config.user_config_path(), config.brindle_home() / "pro"}
+    for repo in repos:
+        scopes = config.scope_paths(repo)
+        paths.update((scopes["repo"], scopes["local"], scopes["repo"].parent / airgap.POLICY_FILE))
+    return paths
 
 
 def _offer_inputs(db: DB) -> frozenset[tuple]:
+    from brindle import sessions
+
     # A completed switch can still produce a back offer.
     return frozenset(tuple(row) for row in db.conn.execute(
-        "SELECT id, state, kind, root_id, from_provider, to_provider, limited_until, new_root_id, updated_at "
-        "FROM provider_switches WHERE state IN ('open', 'switching') "
-        "OR (kind='switch' AND state='done' AND id NOT IN ("
-        "SELECT back_of FROM provider_switches WHERE back_of IS NOT NULL))"))
+        "SELECT s.id, s.state, s.kind, s.root_id, s.from_provider, s.to_provider, s.limited_until, "
+        "s.new_root_id, s.updated_at, "
+        "CASE WHEN a.state='blocked' AND substr(a.note, 1, length(?))=? THEN 1 ELSE 0 END "
+        "FROM provider_switches AS s LEFT JOIN autopilot AS a ON s.state='done' AND a.root_id=s.new_root_id "
+        "WHERE s.state IN ('open', 'switching') OR (s.kind='switch' AND s.state='done' AND s.id NOT IN ("
+        "SELECT back_of FROM provider_switches WHERE back_of IS NOT NULL))",
+        (sessions.HANDED_AWAY, sessions.HANDED_AWAY)))
 
 
 def sweep(db: DB, now: float) -> list[Offer]:
     """New offers for active roots, or carry them out with automatic consent.
     Offers whose limit isn't confirmed (any more) are withdrawn first, so the
     first sweep after a start clears what an earlier build offered wrongly."""
-    from brindle import config, provider_health, signin_pause
+    from brindle import provider_health, signin_pause
 
     # Read only the fields that affect route selection, without hydrating
     # Agent rows for workers or sessions that cannot switch.
@@ -513,8 +554,11 @@ def sweep(db: DB, now: float) -> list[Offer]:
         "WHERE a.parent_id IS NULL AND a.mode='interactive' "
         "AND a.status NOT IN ('paused', 'done') AND a.dismissed_at IS NULL "
         "ORDER BY a.created_at, a.id"))
-    revisions = tuple(_revision(path) for path in (
-        quota.path(), provider_health.path(), config.user_config_path(), signin_pause._path()))
+    paths = {quota.path(), provider_health.path(), signin_pause._path()}
+    if roots:
+        paths.update(_readiness_paths())
+        paths.update(_routing_paths({repo for _, _, _, repo in roots if repo}))
+    revisions = frozenset((path, _revision(path)) for path in paths)
     before = _offer_inputs(db)
     inputs = (revisions, roots, before)
     if (previous := _last_sweep.get(db.path)) is not None:
