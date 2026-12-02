@@ -114,11 +114,11 @@ def test_turned_off_nothing_is_read_or_added(monkeypatch):
 def test_the_pings_opt_outs_come_from_an_interactive_shell_and_a_failed_read_is_no_answer():
     """The read the ping needs: an interactive login shell (~/.zshrc), with no
     stdin and its output captured, under its own limit, printing only the
-    opt-outs. A shell that hangs, fails or is cut short gives no answer
+    opt-outs and proxy settings. A shell that hangs, fails or is cut short gives no answer
     (incomplete), which is not the same as a complete "no opt-out"."""
     environ = {"SHELL": "/bin/zsh", "HOME": "/Users/p", "BRINDLE_PRO_TOKEN": "FAKE_PRO_TOKEN"}
-    run = shell({"DO_NOT_TRACK": "1", "HTTPS_PROXY": PROXY})
-    assert login_shell_env.read_opt_outs(run, environ) == ({"DO_NOT_TRACK": "1"}, True)
+    run = shell({"DO_NOT_TRACK": "1", "HTTPS_PROXY": PROXY, "HTTP_PROXY": "file:///etc/passwd"})
+    assert login_shell_env.read_opt_outs(run, environ) == ({"DO_NOT_TRACK": "1", "HTTPS_PROXY": PROXY}, True)
     [(argv, kw)] = run.calls
     assert argv[:4] == ["/bin/zsh", "-i", "-l", "-c"]
     assert "input" not in kw and 0 < kw["timeout"] <= login_shell_env.OPT_OUT_LIMIT
@@ -155,13 +155,34 @@ def test_bash_is_asked_as_a_login_and_a_non_login_shell(login, plain, found):
 
 @pytest.mark.skipif(shutil.which("zsh") is None, reason="needs zsh")
 @pytest.mark.variant("a real zsh: only it shows ~/.zshrc is read, which the fake shell can't")
-def test_an_opt_out_only_zshrc_exports_is_read(tmp_path):
-    """A real zsh in a home of its own: DO_NOT_TRACK exported in ~/.zshrc,
-    which a plain login shell never reads, reaches the ping."""
+def test_an_opt_out_only_zshrc_exports_is_read(tmp_path, monkeypatch):
+    proxies = {"HTTPS_PROXY": PROXY, "HTTP_PROXY": PROXY, "NO_PROXY": ".corp.example"}
+    (tmp_path / ".zshrc").write_text("".join(f"export {name}={value}\n" for name, value in proxies.items()))
+    monkeypatch.setenv("SHELL", shutil.which("zsh"))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    login_shell_env.load(spawn.read)
+    assert login_shell_env.opt_outs_known()
+    assert login_shell_env.proxy_settings() == proxies
+    assert login_shell_env.for_launch("claude", environ={}) == {}
     (tmp_path / ".zshrc").write_text("export DO_NOT_TRACK=1\n")
-    environ = {"SHELL": shutil.which("zsh"), "HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
-    assert "DO_NOT_TRACK" not in login_shell_env.read(spawn.read, environ)
-    assert login_shell_env.read_opt_outs(spawn.read, environ) == ({"DO_NOT_TRACK": "1"}, True)
+    login_shell_env.load(spawn.read)
+    assert login_shell_env.read_value("DO_NOT_TRACK") == "1"
+
+
+def test_turning_off_the_ping_skips_only_the_interactive_read(monkeypatch):
+    monkeypatch.setenv("SHELL", "/bin/zsh")
+    config.set_user("active_ping", False)
+    run = shell({"HTTPS_PROXY": PROXY})
+    login_shell_env.load(run)
+    assert all("-i" not in argv for argv, _ in run.calls)
+    assert login_shell_env.for_launch("claude", environ={}) == {"HTTPS_PROXY": PROXY}
+    assert not login_shell_env.opt_outs_known()
+
+    interactive = shell({"HTTPS_PROXY": "http://interactive.example:8080"})
+    monkeypatch.setattr(login_shell_env, "_run", interactive)
+    config.set_user("active_ping", True)
+    assert login_shell_env.opt_outs_known()
+    assert login_shell_env.proxy_settings() == {"HTTPS_PROXY": "http://interactive.example:8080"}
 
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")

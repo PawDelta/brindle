@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Annotated, Optional
+from typing import Annotated, Optional, TextIO
 
 import typer
 
@@ -948,11 +948,19 @@ def handover(
         _attach(h.workspace, h.agent.tmux_window)
 
 
-def _stderr_is_terminal() -> bool:
+def _is_terminal(stream: TextIO | None) -> bool:
     try:
-        return sys.stderr is not None and sys.stderr.isatty()
+        return stream is not None and stream.isatty()
     except (ValueError, OSError):   # closed
         return False
+
+
+def _stderr_is_terminal() -> bool:
+    return _is_terminal(sys.stderr)
+
+
+def _stdout_is_terminal() -> bool:
+    return _is_terminal(sys.stdout)
 
 
 def _in_ci() -> bool:
@@ -962,14 +970,13 @@ def _in_ci() -> bool:
 
 
 def _show_privacy_notice(notice: str) -> bool:
-    # Only a person at a terminal reads the notice. Error output that is a
-    # pipe, a file, /dev/null or closed (the app's setup probe, a script)
-    # can't acknowledge it on their behalf, and the first send waits. Nor can
+    # Both output streams must be terminals to acknowledge the notice.
+    # Pagers, redirections and setup probes leave the first send waiting. Nor can
     # a CI job, whose log may well be a terminal, or a coding agent or
     # terminal wrapper that runs the command in a terminal of its own.
     from brindle.active_ping import agent_terminal
 
-    if _in_ci() or not _stderr_is_terminal() or agent_terminal():
+    if _in_ci() or not (_stdout_is_terminal() and _stderr_is_terminal()) or agent_terminal():
         return False
     typer.echo(notice, err=True)
     return True
@@ -1518,7 +1525,7 @@ def cost_estimate_cmd(
 
 
 @app.command()
-def privacy(action: Annotated[str, typer.Argument(metavar="{on|off|status|forget|usage}")],
+def privacy(action: Annotated[str, typer.Argument(metavar="[on|off|status|forget|usage]")] = "status",
             usage: Annotated[Optional[str], typer.Argument(metavar="[on|off|status]",
                                                            help="With `usage`: the usage counts' switch.")] = None) -> None:
     """Set install activity pings (on or off), show their status, or ask the
@@ -1552,8 +1559,12 @@ def privacy(action: Annotated[str, typer.Argument(metavar="{on|off|status|forget
     if forgot == "forgotten":
         typer.echo("The server was asked to forget this install, and it has a new install ID.")
     elif forgot == "pending":
-        typer.echo("This install has a new install ID. The request to forget the old one couldn't be "
-                   "sent now; brindle will send it later.")
+        if active_ping._airgapped():
+            typer.echo("This install has a new install ID. The request to forget the old one is waiting "
+                       "and is never sent while air-gap mode is on.")
+        else:
+            typer.echo("This install has a new install ID. The request to forget the old one couldn't be "
+                       "sent now and is still waiting.")
     elif forgot == "nothing":
         typer.echo("This install never sent a ping, so there was nothing to forget; it has a new install ID.")
     typer.echo(f"Usage counts are {'on' if status['usage_stats'] else 'off'} "
