@@ -59,8 +59,9 @@ it("can explicitly disable reporting when an older daemon only returns effective
   expect(savedSetting).toBe(false);
 });
 
-it("starts usage sharing off and restores the daemon's saved choice after remount", async () => {
+it("saves and withdraws usage sharing while the background service is paused", async () => {
   let usageStats = false;
+  let activePing = true;
   const client = new DaemonClient({
     baseUrl: "http://daemon.test",
     token: "test",
@@ -69,8 +70,12 @@ it("starts usage sharing off and restores the daemon's saved choice after remoun
       if (init?.method === "POST") {
         const update = JSON.parse(String(init.body));
         if (typeof update.usage_stats === "boolean") usageStats = update.usage_stats;
+        if (typeof update.active_ping === "boolean") activePing = update.active_ping;
       }
-      return Response.json({ ...activePingStatus, usage_stats: usageStats });
+      return Response.json({
+        ...activePingStatus, enabled: false, active_ping: activePing,
+        off_reason: "repo_unreachable", usage_stats: false, usage_stats_setting: usageStats,
+      });
     },
   });
   const name = "Share usage counts";
@@ -83,4 +88,5 @@ it("starts usage sharing off and restores the daemon's saved choice after remoun
   fireEvent.click(await screen.findByRole("switch", { name, checked: true }));
   await screen.findByRole("switch", { name, checked: false });
   expect(usageStats).toBe(false);
+  expect(screen.getByRole("switch", { name: "Active-install count", checked: true })).toBeTruthy();
 });

@@ -7,7 +7,7 @@ import { PrivacyPolicy } from "./PrivacyPolicy";
 
 const offReasons: Readonly<Record<string, string>> = {
   ci: "Continuous integration (CI) blocks sending.",
-  environment_opt_out: "Sending is paused by an opt-out from DO_NOT_TRACK or BRINDLE_NO_ACTIVE_PING.",
+  environment_opt_out: "Sending is paused by an opt-out brindle detected or remembered from your environment or air-gap settings.",
   airgap: "Sending is paused by air-gap mode.",
   login_shell_unread: "Sending is paused because brindle couldn’t read your login shell profile.",
   repo_airgap: "Sending is paused by air-gap mode in a repository known to brindle.",
@@ -15,6 +15,8 @@ const offReasons: Readonly<Record<string, string>> = {
   repo_config: "Sending is paused by repository settings.",
   unreadable: "Sending is paused because brindle couldn’t verify the settings.",
 };
+
+const serviceOnlyReasons = new Set(["login_shell_unread", "repo_airgap", "repo_unreachable"]);
 
 export function Privacy({ client, openUrl, policyOpenRequest }: { client: DaemonClient; openUrl?: OpenUrl; policyOpenRequest?: number }) {
   const [status, setStatus] = useState<ActivePingStatus | null>(null);
@@ -49,6 +51,8 @@ export function Privacy({ client, openUrl, policyOpenRequest }: { client: Daemon
     }
   }
 
+  const usageStats = status?.usage_stats_setting ?? (status?.enabled ? status.usage_stats : undefined);
+
   return (
     <section id="privacy" aria-labelledby="privacy-title" className="flex flex-col gap-s1">
       <h2 id="privacy-title" className={h2}>Privacy</h2>
@@ -63,9 +67,13 @@ export function Privacy({ client, openUrl, policyOpenRequest }: { client: Daemon
               )}
               <p id="active-ping-status" role="status" className="text-sm text-ink-3"
                 data-state={status.enabled ? "enabled" : status.active_ping ? "blocked" : "off"}>
-                {status.enabled ? "Sending allowed." : "Sending off."}
                 {!status.enabled && status.off_reason && (
-                  <> <span data-state={status.off_reason}>{offReasons[status.off_reason] ?? "Sending is blocked by the background service."}</span></>
+                  <span data-state={status.off_reason}>{offReasons[status.off_reason] ?? "Sending is paused by the background service."}</span>
+                )}
+                {status.enabled && "Sending allowed."}
+                {!status.enabled && !status.off_reason && (status.active_ping ? "Sending paused." : "Sending off.")}
+                {!status.enabled && status.off_reason && serviceOnlyReasons.has(status.off_reason) && (
+                  <> The command line can still send under its own privacy checks. Turn off the active-install count to stop both.</>
                 )}
               </p>
               {status.forget_pending && (
@@ -81,7 +89,7 @@ export function Privacy({ client, openUrl, policyOpenRequest }: { client: Daemon
               <button type="button" role="switch" aria-label="Active-install count"
                 aria-describedby="active-ping-description active-ping-status"
                 aria-checked={status.active_ping} disabled={saving} className={button} onClick={() => void save({ active_ping: !status.active_ping })}>
-                {status.active_ping ? status.enabled ? "On" : "Paused" : "Off"}
+                {status.active_ping ? "On" : "Off"}
               </button>
             )}
           </div>
@@ -90,11 +98,18 @@ export function Privacy({ client, openUrl, policyOpenRequest }: { client: Daemon
               <div className="text-sm font-medium">Share usage counts</div>
               <p className="text-sm text-ink-3" id="usage-counts-description">Shares daily counts of sessions started, workers started, reviews run, branches merged, plans proposed and milestone checks run.</p>
             </div>
-            <button type="button" role="switch" aria-label="Share usage counts" aria-describedby="usage-counts-description"
-              aria-checked={status.enabled && status.usage_stats === true} disabled={saving || !status.enabled} className={button}
-              onClick={() => void save({ usage_stats: !status.usage_stats })}>
-              {status.enabled && status.usage_stats ? "On" : "Off"}
-            </button>
+            {usageStats === undefined ? (
+              <button type="button" aria-describedby="usage-counts-description" disabled={saving} className={button}
+                onClick={() => void save({ usage_stats: false })}>
+                Turn off usage counts
+              </button>
+            ) : (
+              <button type="button" role="switch" aria-label="Share usage counts" aria-describedby="usage-counts-description active-ping-status"
+                aria-checked={usageStats} disabled={saving} className={button}
+                onClick={() => void save({ usage_stats: !usageStats })}>
+                {usageStats ? "On" : "Off"}
+              </button>
+            )}
           </div>
         </div>
       )}

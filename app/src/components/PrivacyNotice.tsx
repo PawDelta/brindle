@@ -5,12 +5,27 @@ import { privacyPolicy } from "../content/privacyPolicy";
 import { quiet } from "./ui";
 
 const NOTICE_EXPOSURE_MS = 3000;
+const DIALOGS = '[role="dialog"], [role="alertdialog"], dialog[open]';
+
+function isCovered(banner: HTMLElement): boolean {
+  return Array.from(document.querySelectorAll(DIALOGS)).some((dialog) => {
+    if (dialog.closest('[hidden], [aria-hidden="true"]')) return false;
+    const { display, visibility } = getComputedStyle(dialog);
+    if (display === "none" || visibility === "hidden") return false;
+    if (dialog.getAttribute("aria-modal") === "true" || (dialog.localName === "dialog" && dialog.matches(":modal"))) return true;
+    const bounds = banner.getBoundingClientRect();
+    const overlay = dialog.getBoundingClientRect();
+    return overlay.top < bounds.bottom && overlay.bottom > bounds.top
+      && overlay.left < bounds.right && overlay.right > bounds.left;
+  });
+}
 
 /* The notice shows while the count is on and the current policy is unseen.
    Measure exposure in the foreground, with the banner clear of overlays. */
 export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { client: DaemonClient; onOpenPolicy: () => void; covered?: boolean }) {
   const [notice, setNotice] = useState<{ client: DaemonClient } | null>(null);
   const displayed = useRef<typeof notice>(null);
+  const banner = useRef<HTMLParagraphElement>(null);
 
   useEffect(() => {
     let live = true;
@@ -35,6 +50,11 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
       frame = undefined;
       if (!isVisible()) {
         reset();
+        return;
+      }
+      if (!banner.current || isCovered(banner.current)) {
+        visibleSince = undefined;
+        frame = requestAnimationFrame(measure);
         return;
       }
       visibleSince ??= now;
@@ -64,7 +84,7 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
   if (!notice || notice.client !== client) return null;
   const dismiss = () => setNotice(null);
   return (
-    <p className="flex shrink-0 items-center justify-between gap-s2 border-b border-line px-s3 py-s1 text-xs text-ink-2" role="status">
+    <p ref={banner} className="flex shrink-0 items-center justify-between gap-s2 border-b border-line px-s3 py-s1 text-xs text-ink-2" role="status">
       <span>
         The app and CLI can each send a random install ID once a day with the source, version, OS family,
         install age and signed-in state. The app can also send first-use steps. See our{" "}
