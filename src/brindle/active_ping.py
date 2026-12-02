@@ -1439,10 +1439,10 @@ def _proxies_known() -> bool:
 # job, DO_NOT_TRACK or another opt-out in an environment (kept), air-gap mode
 # for the user or this process, the daemon's login shell unread (its read
 # failed: its opt-outs unknown), an air gap in a repo the daemon knows, a repo
-# it knows that doesn't answer (app), this folder's repo config (CLI), or a
-# config that couldn't be read.
+# it knows that doesn't answer or whose config can't be read or parsed (app),
+# this folder's repo config (CLI), or a config that couldn't be read.
 OFF_REASONS = ("ci", "environment_opt_out", "airgap", "login_shell_unread", "repo_airgap", "repo_unreachable",
-               "repo_config", "unreadable")
+               "repo_unreadable", "repo_config", "unreadable")
 
 
 def _off_reason(app: bool) -> str:
@@ -1469,16 +1469,16 @@ def _off_reason(app: bool) -> str:
 def _held_by_repos() -> str:
     """Why the known repos hold the daemon's sends, by the reason each
     verdict carries (_repo_reading): "repo_unreachable" when every one that
-    holds them doesn't answer, "unreadable" when each doesn't answer or its
-    config can't be read or parsed, else "repo_airgap" (one was read to be
-    air-gapped, or the list couldn't be read)."""
+    holds them doesn't answer, "repo_unreadable" when each doesn't answer or
+    its config can't be read or parsed, else "repo_airgap" (one was read to
+    be air-gapped, or the list couldn't be read)."""
     from brindle import usage_events
 
     roots = sorted(_known_repo_roots() | usage_events.spool_roots())
     holding = [why for verdict, why in map(_root_reading, roots) if verdict]
     if not holding or None in holding:
         return "repo_airgap"
-    return "repo_unreachable" if all(why == UNREACHABLE for why in holding) else "unreadable"
+    return "repo_unreachable" if all(why == UNREACHABLE for why in holding) else "repo_unreadable"
 
 
 def update(*, notice_seen: bool = False, enabled: bool | None = None,
@@ -1529,11 +1529,10 @@ def _update_locked(*, notice_seen: bool = False, enabled: bool | None = None,
     # update_user, not set_user: set_user's own purge (purge_after_disable)
     # takes this lock, which is held here and purges below.
     # An explicit turn-on (update refused an agent's) clears the sticky
-    # opt-out first, so one made while it is written stands.
-    if enabled is True:
-        config.clear_opt_out("active_ping")
-    if usage_stats is True:
-        config.clear_opt_out("usage_stats")
+    # opt-out once it is written (below): only the opt-out files it saw
+    # now, so one that fails keeps the opt-out and a newer one stands.
+    seen = {key: config.opt_out_marks(key) for key, on in (("active_ping", enabled), ("usage_stats", usage_stats))
+            if on is True}
     if enabled is not None:
         config.update_user("active_ping", lambda _: enabled, opt_out=enabled is False)
     if usage_stats is not None:
@@ -1563,6 +1562,8 @@ def _update_locked(*, notice_seen: bool = False, enabled: bool | None = None,
         changed.pop(CONSENT_AT, None)
     if changed != state:
         config._replace_json(path, changed)
+    for key, marks in seen.items():     # the turn-on and its consent are written
+        config.clear_opt_out(key, marks)
     if enabled is False or usage_stats is False:
         # The ping's switch-off is forget(turn_off): its forget request is
         # queued in this same transaction, so a forget dispatch finishing

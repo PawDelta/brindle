@@ -174,8 +174,8 @@ export interface ActionTerminalDTO {
  * brindle.active_ping.OFF_REASONS). ``forget_pending``: a request to
  * forget an old id is still waiting to be sent; ``forget_blocked``, why
  * it can't be sent from here (brindle.active_ping.FORGET_BLOCKS): "ci",
- * "airgap", a repo whose air gap is unknown because it doesn't answer
- * ("repo_unreadable"), settings that can't be read ("unreadable"),
+ * "airgap", a repo whose air gap is unknown because it doesn't answer or
+ * its settings can't be read or parsed ("repo_unreadable"), settings that can't be read ("unreadable"),
  * or the daemon's read of the login profile failed
  * ("login_profile_unread") or is turned off ("login_profile_off"), so
  * the person runs `brindle privacy forget` in a terminal; else None.

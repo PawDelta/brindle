@@ -678,7 +678,7 @@ def test_no_send_waits_on_the_network_holding_the_state_lock(usage, tmp_path, ro
 @pytest.mark.parametrize("unknown, off_reason", [
     ("doesn't answer", "repo_unreachable"),
     # Re-review 2, blocker 3: the reason travels with the repo's verdict.
-    pytest.param("malformed settings", "unreadable", marks=pytest.mark.variant(
+    pytest.param("malformed settings", "repo_unreadable", marks=pytest.mark.variant(
         "a repo config that couldn't be parsed was reported as an air gap")),
 ])
 def test_a_registered_repo_that_doesnt_answer_holds_every_app_send(usage, tmp_path, monkeypatch, unknown, off_reason):

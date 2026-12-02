@@ -14,6 +14,8 @@ import os
 import sys
 import tempfile
 import threading
+import time
+import uuid
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -662,55 +664,57 @@ def user_settings() -> dict:
     return data
 
 
-# Telemetry switches whose opt-out is kept in a file of its own beside the
-# settings (opt_out_path): written without the settings' locks, so neither
-# a stalled writer in this process nor another process's stale copy of
-# config.json can hold it up or undo it. Only an explicit turn-on (``brindle
-# privacy on`` or ``usage-stats on``, the app's switch) clears it.
+# Telemetry switches whose opt-out is kept in files of their own beside the
+# settings (opt_out_dir): written without the settings' locks, so neither a
+# stalled writer in this process nor another process's stale copy of
+# config.json can hold it up or undo it. Each opt-out makes a file of its
+# own (``<key>.<unique>``, created whole), and only an explicit turn-on
+# (``brindle privacy on`` or ``usage-stats on``, the app's switch) removes
+# them: just those it saw before it wrote, once its write is done, so a
+# turn-on that fails keeps the opt-out and a newer opt-out always stands.
 OPT_OUT_KEYS = ("active_ping", "usage_stats")
 
 
-def opt_out_path(key: str) -> Path:
-    return brindle_home() / "opt-outs" / key
+def opt_out_dir() -> Path:
+    return brindle_home() / "opt-outs"
+
+
+def opt_out_marks(key: str) -> list[str] | None:
+    """The names of ``key``'s opt-out files, or None when the folder can't
+    be listed (then it counts as opted out)."""
+    try:
+        with os.scandir(opt_out_dir()) as entries:
+            return sorted(e.name for e in entries if e.name.startswith(key + "."))
+    except FileNotFoundError:
+        return []
+    except OSError:
+        return None
 
 
 def opted_out_keys() -> list[str]:
     """The OPT_OUT_KEYS whose sticky opt-out is set; one that can't be
     looked at counts as set (off)."""
-    found = []
-    for key in OPT_OUT_KEYS:
-        try:
-            os.stat(opt_out_path(key))
-        except FileNotFoundError:
-            continue
-        except OSError:
-            pass
-        found.append(key)
-    return found
+    return [key for key in OPT_OUT_KEYS if (marks := opt_out_marks(key)) is None or marks]
 
 
 def mark_opted_out(key: str) -> None:
-    """Keep ``key``'s opt-out in its own file, written through a unique
-    temp file replaced into place, taking no lock; never raises (the
-    settings write that follows records the opt-out too)."""
-    path = opt_out_path(key)
+    """Keep ``key``'s opt-out in a file of its own, created whole under a
+    name no other opt-out has, taking no lock; never raises (the settings
+    write that follows records the opt-out too)."""
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=key + ".", suffix=".tmp")
-        try:
-            os.close(fd)
-            os.replace(tmp, path)
-        except BaseException:
-            Path(tmp).unlink(missing_ok=True)
-            raise
+        opt_out_dir().mkdir(parents=True, exist_ok=True)
+        name = f"{key}.{time.time_ns()}.{os.getpid()}.{uuid.uuid4().hex}"
+        os.close(os.open(opt_out_dir() / name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
     except OSError:
         pass
 
 
-def clear_opt_out(key: str) -> None:
-    """An explicit turn-on of ``key``: its sticky opt-out goes. Called
-    before the turn-on is written, so an opt-out made meanwhile stands."""
-    opt_out_path(key).unlink(missing_ok=True)
+def clear_opt_out(key: str, marks: list[str] | None) -> None:
+    """An explicit turn-on of ``key``, its write done: the opt-out files it
+    saw before writing (``marks``, from opt_out_marks) go, and only those,
+    so one made while it wrote stands."""
+    for name in marks or ():
+        (opt_out_dir() / name).unlink(missing_ok=True)
 
 
 _ON = ("1", "true", "yes", "on")
@@ -840,6 +844,11 @@ def update_user(key: str, change, *, opt_out: bool = False) -> Path:
             return path     # a writer here holds it: the opt-out's own file carries it
         try:
             changed = _update_setting(path, key, change, lock=nullcontext())
+        except (OSError, ValueError):
+            # config.json can't be read (malformed) or written: the opt-out's
+            # own file carries it, and what follows it (a purge, a forget)
+            # still goes ahead.
+            return path
         finally:
             _USER_WRITE.release()
     else:

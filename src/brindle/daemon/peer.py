@@ -299,19 +299,28 @@ def _agent_executable(pid: int) -> str | None:
 # also hold it: -Wignore, -mfoo, -Bm foo), node's, bun's and deno's.
 _PYTHON_VALUE = frozenset("cmWX")
 _PYTHON_LONG_VALUE = frozenset({"--check-hash-based-pycs"})
+# Node's: every option `node --help` (v24) shows with a required value,
+# older ones (policies) and V8's that take a number. An option missing here
+# is still safe: the argument after it is checked as well (_js_targets).
 _NODE_VALUE = frozenset({
     "-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions", "--input-type",
-    "--title", "--env-file", "--env-file-if-exists", "--inspect-port", "--debug-port", "--diagnostic-dir",
-    "--disable-warning", "--icu-data-dir", "--openssl-config", "--redirect-warnings", "--report-dir",
-    "--report-directory", "--report-filename", "--report-signal", "--secure-heap", "--secure-heap-min",
-    "--snapshot-blob", "--test-name-pattern", "--test-reporter", "--test-reporter-destination",
-    "--test-shard", "--test-skip-pattern", "--trace-event-categories", "--trace-event-file-pattern",
-    "--unhandled-rejections", "--use-largepages", "--watch-path", "--experimental-config-file",
-    "--heapsnapshot-signal", "--heapsnapshot-near-heap-limit", "--cpu-prof-dir", "--cpu-prof-name",
-    "--cpu-prof-interval", "--heap-prof-dir", "--heap-prof-name", "--heap-prof-interval",
-    "--localstorage-file", "--experimental-sea-config", "--max-http-header-size", "--experimental-policy",
-    "--policy-integrity", "--tls-cipher-list", "--tls-keylog", "--dns-result-order", "--watch-kill-signal",
-    "--allow-fs-read", "--allow-fs-write", "--stack-trace-limit"})
+    "--experimental-default-type", "--experimental-config-file", "--experimental-sea-config",
+    "--experimental-test-isolation", "--build-snapshot-config", "--snapshot-blob", "--title", "--env-file",
+    "--env-file-if-exists", "--inspect-port", "--debug-port", "--inspect-publish-uid", "--diagnostic-dir",
+    "--disable-proto", "--disable-warning", "--dns-result-order", "--icu-data-dir", "--openssl-config",
+    "--redirect-warnings", "--report-dir", "--report-directory", "--report-filename", "--report-signal",
+    "--secure-heap", "--secure-heap-min", "--cpu-prof-dir", "--cpu-prof-name", "--cpu-prof-interval",
+    "--heap-prof-dir", "--heap-prof-name", "--heap-prof-interval", "--heapsnapshot-signal",
+    "--heapsnapshot-near-heap-limit", "--localstorage-file", "--max-http-header-size",
+    "--max-old-space-size-percentage", "--network-family-autoselection-attempt-timeout",
+    "--test-concurrency", "--test-coverage-branches", "--test-coverage-exclude", "--test-coverage-functions",
+    "--test-coverage-include", "--test-coverage-lines", "--test-name-pattern", "--test-reporter",
+    "--test-reporter-destination", "--test-shard", "--test-skip-pattern", "--test-timeout",
+    "--tls-cipher-list", "--tls-keylog", "--trace-event-categories", "--trace-event-file-pattern",
+    "--trace-require-module", "--unhandled-rejections", "--use-largepages", "--v8-pool-size",
+    "--watch-kill-signal", "--watch-path", "--allow-fs-read", "--allow-fs-write", "--experimental-policy",
+    "--policy-integrity", "--max-old-space-size", "--max-semi-space-size", "--stack-size",
+    "--stack-trace-limit"})
 _BUN_VALUE = frozenset({
     "-r", "--require", "--preload", "--import", "--cwd", "-c", "--config", "--env-file", "--tsconfig-override",
     "-d", "--define", "-l", "--loader", "--main-fields", "--conditions", "--jsx-factory", "--jsx-fragment",
@@ -363,32 +372,41 @@ def _python_target(args) -> tuple[str, str] | None:
     return None
 
 
-def _js_target(args, interpreter: str) -> tuple[str, str] | None:
-    """What node's, bun's or deno's command line runs: ("script", its path,
-    a package or a specifier holding one), or None (code given inline, a
-    subcommand that runs no script, nothing)."""
+def _js_targets(args, interpreter: str):
+    """What node's, bun's or deno's command line may run (its path, a
+    package or a specifier holding one), yielded in turn: the script; and,
+    when an option no table here knows came before it (it may have taken
+    that argument as its value), the argument after it too. Nothing for
+    code given inline, a subcommand that runs no script, or none given."""
     value = {"node": _NODE_VALUE, "bun": _BUN_VALUE, "deno": _DENO_VALUE}[interpreter]
     subcommands = {"bun": _BUN_SUBCOMMANDS, "deno": _DENO_SUBCOMMANDS}.get(interpreter, frozenset())
-    first = True
+    first, unknown = True, False
     for arg in args:
         if arg == "--":
-            return ("script", next(args, ""))
+            yield next(args, "")
+            return
         if arg.startswith("-") and arg != "-":
             option = arg.split("=", 1)[0]
             if option in _EVAL:
-                return None
-            if "=" not in arg and option in value:
-                next(args, None)
+                return
+            if "=" not in arg:
+                if option in value:
+                    next(args, None)
+                else:
+                    unknown = True
             continue
         if arg == "-":
-            return None
+            return
         if first and arg in subcommands:
             first = False
             if arg in _RUNS_A_SCRIPT.get(interpreter, ()):
                 continue
-            return None
-        return ("script", arg)
-    return None
+            return
+        first = False
+        yield arg
+        if not unknown:
+            return
+        unknown = False
 
 
 def _agent_script(argv: list[str], interpreter: str) -> str | None:
@@ -399,13 +417,20 @@ def _agent_script(argv: list[str], interpreter: str) -> str | None:
     args = iter(argv[1:])
     family = "python" if interpreter.startswith(("python", "pypy")) else (
         "node" if interpreter.startswith("node") else interpreter)
-    target = _python_target(args) if family == "python" else _js_target(args, family)
-    if target is None:
-        return None
-    kind, arg = target
-    if kind == "module":
-        module = arg.split(".")[0]
-        return module if module in AGENT_EXECUTABLES else None
+    if family == "python":
+        target = _python_target(args)
+        if target is None:
+            return None
+        kind, arg = target
+        if kind == "module":
+            module = arg.split(".")[0]
+            return module if module in AGENT_EXECUTABLES else None
+        return _agent_file(arg)
+    return next(filter(None, map(_agent_file, _js_targets(args, family))), None)
+
+
+def _agent_file(arg: str) -> str | None:
+    """The agent a script argument runs, by its file's name or its package."""
     name = _base(arg)
     name = name.rsplit(".", 1)[0] if name.endswith((".js", ".mjs", ".cjs", ".ts", ".py")) else name
     if name in AGENT_EXECUTABLES:

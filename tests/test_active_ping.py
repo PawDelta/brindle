@@ -2435,6 +2435,17 @@ def _fake_kernel(monkeypatch, chain, platform):
         _mine("/bin/zsh"), _mine("/opt/homebrew/bin/tmux")], {}, False,
                  id="node --require hook.js claude-code", marks=pytest.mark.variant(
                      "node's --require value was taken for the script")),
+    # Review round 3: node 22's --experimental-default-type takes a separate value.
+    pytest.param("darwin", [_mine("/bin/zsh"), _mine("/usr/local/bin/node", argv=[
+        "node", "--experimental-default-type", "module", "/u/.npm-global/bin/claude"]),
+        _mine("/bin/zsh"), _mine("/opt/homebrew/bin/tmux")], {}, False,
+                 id="node --experimental-default-type module claude", marks=pytest.mark.variant(
+                     "node's --experimental-default-type value was taken for the script")),
+    pytest.param("darwin", [_mine("/bin/zsh"), _mine("/usr/local/bin/node", argv=[
+        "node", "--a-future-option", "its-value", "/u/node_modules/@google/gemini-cli/dist/index.js"]),
+        _mine("/bin/zsh"), _mine("/opt/homebrew/bin/tmux")], {}, False,
+                 id="node with an option no table knows", marks=pytest.mark.variant(
+                     "the value of an option missing from the tables hid the script after it")),
     pytest.param("darwin", [_mine("/bin/zsh"), _mine("/Users/u/.bun/bin/bun", argv=[
         "bun", "--cwd", "/u", "run", "/u/.bun/install/global/node_modules/@google/gemini-cli/dist/index.js"]),
         _mine("/bin/zsh"), _mine("/opt/homebrew/bin/tmux")], {}, False,
@@ -2471,6 +2482,56 @@ def test_a_turn_on_walks_the_callers_whole_ancestry(ping, monkeypatch, platform,
     config.set_user("active_ping", False)
     result = CliRunner().invoke(cli.app, ("privacy", "on"))
     assert (result.exit_code == 0, config.user_settings()["active_ping"]) == (turned_on, turned_on), result.output
+
+
+@pytest.mark.parametrize("while_it_writes", [
+    "the write fails",
+    pytest.param("opted out again", marks=pytest.mark.variant(
+        "a turn-on that cleared every opt-out file once written dropped one made while it wrote")),
+])
+def test_a_turn_on_ends_an_opt_out_only_once_it_is_written(ping, monkeypatch, while_it_writes):
+    """Review round 3, blocker 1: an opt-out whose settings write didn't get
+    this process's writer lock is kept only in its own file (config.json
+    leaves the ping unset: on by default). A turn-on removes that file only
+    once its own write is done, and only the files it saw before writing:
+    one whose write fails leaves the ping off, and an opt-out made while it
+    writes stands."""
+    monkeypatch.setattr(config, "FILE_LOCK_WAIT", 0.01)
+    with config._USER_WRITE:        # a writer of this process holds it
+        config.update_user("active_ping", lambda _: False, opt_out=True)
+    assert "active_ping" not in config._read_json(config.user_config_path())
+    assert config.active_ping_setting() is False
+    replace = config._replace_json
+
+    def write(path, data):
+        if path == config.user_config_path():
+            if while_it_writes == "the write fails":
+                raise OSError(28, "No space left on device")
+            config.mark_opted_out("active_ping")
+        return replace(path, data)
+
+    monkeypatch.setattr(config, "_replace_json", write)
+    if while_it_writes == "the write fails":
+        with pytest.raises(OSError):
+            active_ping.update(enabled=True, clear_environment_opt_out=True)
+    else:
+        active_ping.update(enabled=True, clear_environment_opt_out=True)
+    assert config.active_ping_setting() is False
+
+
+def test_a_switch_off_goes_through_when_the_settings_file_is_malformed(ping):
+    """Review round 3, blocker 3: an opt-out kept in its own file finishes
+    what follows it (the purge, the forget) when config.json can't be
+    parsed, rather than failing at the settings write."""
+    route = "/v1/active-ping"
+    ping.app.post(route, json=seen())
+    ping.app.post(route + "/send")
+    ping.drain()
+    old = _state()["install"]
+    config.user_config_path().write_text('{"active_ping": tru')
+    assert active_ping.forget(turn_off=True) in ("forgotten", "pending")
+    assert "active_ping" in config.opted_out_keys()
+    assert _state()["install"] != old
 
 
 def test_a_funnel_step_goes_only_with_the_apps_delayed_send(ping):
