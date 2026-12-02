@@ -13,6 +13,7 @@ import asyncio
 import dataclasses
 import logging
 from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 from pathlib import Path
 from threading import Lock
 from weakref import WeakValueDictionary
@@ -26,9 +27,8 @@ log = logging.getLogger(__name__)
 TAIL_SECONDS = 0.25
 LIVENESS_SECONDS = 2.0
 GIT_SECONDS = 5.0
-# Working-tree edits need not touch Git's metadata. Recheck them periodically,
-# with a shorter interval while a workspace has a live agent.
-GIT_LIVE_SECONDS = 15.0
+# Working-tree edits need not touch Git's metadata. Check live workspaces
+# every sweep, and periodically recheck the rest.
 GIT_IDLE_SECONDS = 60.0
 # A checkout whose status can't be read (its folder or git files gone: a
 # benchmark's temp repo the OS cleaned up, say) is looked at again after twice
@@ -53,7 +53,9 @@ def _stamp(path: Path) -> tuple | None:
 class _CheckoutMarker:
     index_path: Path | None
     index: tuple | None
+    common: Path | None
     files: tuple
+    upstream: tuple = ()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -63,31 +65,52 @@ class _Failing:
     marker: _CheckoutMarker
 
 
-def _checkout_marker(path: str, base: str | None) -> _CheckoutMarker:
+@lru_cache(maxsize=512)
+def _symbolic_target(path: Path, stamp: tuple) -> str | None:
+    # The stamp invalidates the cached text when a symbolic ref is rewritten.
+    try:
+        value = path.read_text().strip()
+    except (OSError, ValueError):
+        return None
+    return value[5:] if value.startswith("ref: ") else None
+
+
+def _ref_stamps(private: Path, common: Path, refs: tuple[str, ...]) -> tuple:
+    from brindle import status_cache
+
+    stamps = {}
+    pending = list(refs)
+    while pending:
+        path = status_cache._loose_ref_path(private, common, pending.pop())
+        if path is None or path in stamps:
+            continue
+        stamp = stamps[path] = _stamp(path)
+        if stamp is not None and (target := _symbolic_target(path, stamp)):
+            pending.append(target)
+    return tuple(stamps.items())
+
+
+def _checkout_marker(path: str, base: str | None, upstream: tuple[str, ...]) -> _CheckoutMarker:
     from brindle import status_cache
 
     checkout = Path(path)
     dotgit = _stamp(checkout / ".git")
     try:
         private = status_cache._worktree_gitdir(checkout)
+        common = status_cache._common_gitdir(private)
     except (OSError, ValueError, IndexError, RuntimeError):
-        return _CheckoutMarker(None, None, (path, base, dotgit))
+        return _CheckoutMarker(None, None, None, (path, base, dotgit))
     head = private / "HEAD"
-    reflog = _stamp(private / "logs" / "HEAD")
-    ref = packed = None
-    # A commit on a symbolic HEAD may move only its ref when reflogs are off.
-    if reflog is None:
-        try:
-            branch = status_cache._branch_of(head.read_text().strip())
-            if branch and not Path(branch).is_absolute() and ".." not in Path(branch).parts:
-                common = status_cache._common_gitdir(private)
-                ref = _stamp(common / "refs" / "heads" / branch)
-                if ref is None:
-                    packed = _stamp(common / "packed-refs")
-        except (OSError, ValueError, RuntimeError):
-            pass
+    head_stamp = _stamp(head)
+    target = _symbolic_target(head, head_stamp) if head_stamp is not None else None
+    refs = (target,) if target else ()
+    if base:
+        refs += (f"refs/heads/{base}", f"refs/remotes/origin/{base}")
     index = private / "index"
-    return _CheckoutMarker(index, _stamp(index), (path, base, dotgit, _stamp(head), reflog, ref, packed))
+    files = (path, base, dotgit, head_stamp, _stamp(private / "logs" / "HEAD"),
+             _stamp(common / "packed-refs"), _stamp(common / "config"), _stamp(private / "config.worktree"),
+             _ref_stamps(private, common, refs))
+    return _CheckoutMarker(index, _stamp(index), common, files, _ref_stamps(private, common, upstream))
 
 
 @dataclasses.dataclass(frozen=True)
@@ -249,22 +272,22 @@ class Feed:
         for agent in self.db.list_agents():
             if agent.parent_id is None:
                 roots.setdefault(agent.workspace_id, []).append(agent.id)
-            if agent.status not in ("paused", "done"):
+            if agent.status != "done":
                 candidates.setdefault(agent.workspace_id, []).append(agent)
         observed = {}
+        alive = self._alive or {}
         for ws in self.db.find_workspaces():
             previous = shared.observed.get(ws.id)
             root_ids = tuple(roots.get(ws.id, ()))
-            marker = _checkout_marker(ws.path, ws.base_branch)
+            upstream = status_cache.upstream_ref_names(ws.path)
+            marker = _checkout_marker(ws.path, ws.base_branch, upstream)
             if (previous is not None and previous.marker == marker and previous.roots == root_ids
-                    and ws.id not in shared.failing):
-                age = now - previous.checked_at
-                if age < GIT_LIVE_SECONDS or (age < GIT_IDLE_SECONDS and not any(
-                    agents.is_alive(agent, self._last_panes) for agent in candidates.get(ws.id, ())
-                )):
-                    observed[ws.id] = previous
-                    snapshot[ws.id] = (ws.repo_root, previous.status)
-                    continue
+                    and ws.id not in shared.failing and now - previous.checked_at < GIT_IDLE_SECONDS
+                    and not any(alive[agent.id] if agent.id in alive else agents.is_alive(agent, self._last_panes)
+                                for agent in candidates.get(ws.id, ()))):
+                observed[ws.id] = previous
+                snapshot[ws.id] = (ws.repo_root, previous.status)
+                continue
             st = self._read_status(status, ws, now, marker)
             if st is None:
                 if previous is not None:
@@ -274,6 +297,12 @@ class Feed:
                 changed.append(ws)
             else:
                 st = previous.status
+            # Git status can tell us about a new upstream. Keep the other
+            # stamps from before the read so changes during it remain visible.
+            tracked = status_cache.upstream_ref_names(ws.path)
+            if tracked != upstream and marker.index_path is not None and marker.common is not None:
+                stamps = _ref_stamps(marker.index_path.parent, marker.common, tracked)
+                marker = dataclasses.replace(marker, upstream=stamps)
             observed[ws.id] = _GitObservation(marker, now, root_ids, st)
             snapshot[ws.id] = (ws.repo_root, st)
             if not root_ids or marker.index_path is None:

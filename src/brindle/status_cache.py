@@ -132,18 +132,25 @@ def _resolve(private: Path, common: Path, value: str) -> str | None:
         seen = set()
         while value.startswith("ref: "):
             ref = value[5:]
-            if ref in seen or not ref.startswith("refs/") or ".." in Path(ref).parts:
+            path = _loose_ref_path(private, common, ref)
+            if path is None or path in seen:
                 return None
-            seen.add(ref)
-            directory = private if ref.startswith(("refs/bisect/", "refs/worktree/", "refs/rewritten/")) else common
+            seen.add(path)
             try:
-                value = (directory / ref).read_text().strip()
+                value = path.read_text().strip()
             except FileNotFoundError:
                 value = next((line.partition(" ")[0] for line in (common / "packed-refs").read_text().splitlines()
                               if line.partition(" ")[2] == ref), "")
         return value if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", value) else None
     except (OSError, ValueError, IndexError):
         return None
+
+
+def _loose_ref_path(private: Path, common: Path, ref: str) -> Path | None:
+    if not ref.startswith("refs/") or ".." in Path(ref).parts:
+        return None
+    directory = private if ref.startswith(("refs/bisect/", "refs/worktree/", "refs/rewritten/")) else common
+    return directory / ref
 
 
 def _ref_file(common_gitdir: Path, ref: str) -> Path:
@@ -218,12 +225,16 @@ def _fingerprint(path: Path, wt_gitdir: Path, common: Path,
     return (index_mtime, head_mtime, logs_head_mtime, ref_mtime, root_mtime, entries)
 
 
+def _short_ref_names(short: str) -> tuple[str, ...]:
+    return (f"refs/{short}", f"refs/tags/{short}", f"refs/heads/{short}",
+            f"refs/remotes/{short}", f"refs/remotes/{short}/HEAD")
+
+
 def _short_ref(wt_gitdir: Path, common: Path, short: str) -> tuple[str, str] | None:
     """(full ref, commit) of a ref name git printed in its short form (the
     upstream in ``git status``'s branch line: already mapped through the
     remote's refspec), tried in git's own order; None when none exists."""
-    for full in (f"refs/{short}", f"refs/tags/{short}", f"refs/heads/{short}",
-                 f"refs/remotes/{short}", f"refs/remotes/{short}/HEAD"):
+    for full in _short_ref_names(short):
         sha = _resolve(wt_gitdir, common, f"ref: {full}")
         if sha:
             return full, sha
@@ -710,8 +721,7 @@ def _settled(common: Path, upstream: str, before_ns: int) -> bool:
     it was since ``before_ns``: neither its loose ref file (or, where there is
     none, the folder it would be in) nor packed-refs changed since."""
     candidates = [common / "packed-refs"]
-    for full in (f"refs/{upstream}", f"refs/tags/{upstream}", f"refs/heads/{upstream}",
-                 f"refs/remotes/{upstream}", f"refs/remotes/{upstream}/HEAD"):
+    for full in _short_ref_names(upstream):
         loose = common / full
         candidates.append(loose if loose.exists() else loose.parent)
     return all((s := _stat(c)) is None or max(s[0], s[1]) < before_ns for c in candidates)
@@ -966,3 +976,16 @@ def cached_any_status(path: str | Path, base: str | None, now: float | None = No
         return git.status(path, base)
     st = cached_status(path, head[len("ref: refs/heads/"):], now=now)
     return git.Status(st.branch, None, 0, 0, st.dirty_files, st.unpushed)
+
+
+def upstream_ref_names(path: str | Path) -> tuple[str, ...]:
+    """Candidate loose refs for the upstream Git last reported for this checkout.
+
+    Git already applied the remote's fetch refspec when it reported the name.
+    Include missing candidates so a fetch that recreates a ref is also visible.
+    """
+    key = str(Path(path))
+    reported = _reported.get(key)
+    entry = _status_cache.get(key)
+    upstream = reported[0] if reported is not None else entry.upstream if entry is not None else None
+    return _short_ref_names(upstream) if upstream else ()

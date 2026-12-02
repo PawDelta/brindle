@@ -1,4 +1,5 @@
 import os
+from types import SimpleNamespace
 
 from brindle import git, status_cache
 from brindle.daemon.events import Feed
@@ -17,6 +18,15 @@ def test_unchanged_checkout_skips_status_and_head(db, tmp_path, monkeypatch):
     branch = common / "refs" / "heads" / "s"
     branch.parent.mkdir(parents=True)
     branch.write_text("a" * 40)
+    base = branch.with_name("main")
+    base.write_text("b" * 40)
+    upstream = common / "refs" / "remotes" / "upstream" / "s"
+    upstream.parent.mkdir(parents=True)
+    upstream.write_text("c" * 40)
+    packed = common / "packed-refs"
+    reflog = private / "logs" / "HEAD"
+    reflog.parent.mkdir()
+    reflog.write_text("existing reflog")
     index = private / "index"
     index.write_bytes(b"index")
     db.add_workspace(Workspace("w", "/repo", "s", "worktree", "s", "main", str(checkout), None, "s", 0))
@@ -30,12 +40,30 @@ def test_unchanged_checkout_skips_status_and_head(db, tmp_path, monkeypatch):
 
     dirty = []
 
-    def status(path, base):
+    def status(path, base_branch):
         calls.append("status")
-        return git.Status("s", base, 1 if branch.read_text().startswith("a") else 2, 0, dirty, None)
+        return status_cache.cached_any_status(path, base_branch)
+
+    def git_status(args, path):
+        assert args[0] == "status"
+        upstream_oid = upstream.read_text() if upstream.exists() else packed.read_text()
+        ahead = {"c": 2, "f": 1, "a": 0}[upstream_oid[0]]
+        return SimpleNamespace(stdout=f"## s...upstream/s [ahead {ahead}]\n" + "".join(f" M {p}\n" for p in dirty))
+
+    def ahead_behind(*_):
+        return (int(base.read_text().startswith("e")), 1 if branch.read_text().startswith("a") else 2)
+
+    def rewrite(path, value):
+        stamp = path.stat()
+        path.write_text(value)
+        os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 1_000_000_000))
 
     monkeypatch.setattr(status_cache, "read_head", head)
-    feed = Feed(db, panes=lambda: {"s": True}, git_status=status)
+    monkeypatch.setattr(status_cache, "_deep_entries", lambda *_: None)
+    monkeypatch.setattr(git, "base_ref", lambda *_: "main")
+    monkeypatch.setattr(git, "ahead_behind", ahead_behind)
+    monkeypatch.setattr(git, "run", git_status)
+    feed = Feed(db, panes=lambda: {"s": False}, git_status=status)
     assert [msg["workspace_id"] for msg in feed.tick(0) if msg["type"] == "git"] == ["w"]
     assert calls == ["status", "head"]
     calls.clear()
@@ -45,7 +73,7 @@ def test_unchanged_checkout_skips_status_and_head(db, tmp_path, monkeypatch):
 
     other_db = DB(db.path)
     try:
-        other = Feed(other_db, repo_root="/repo", panes=lambda: {"s": True}, git_status=status)
+        other = Feed(other_db, repo_root="/repo", panes=lambda: {"s": False}, git_status=status)
         assert [msg["workspace_id"] for msg in other.tick(7) if msg["type"] == "git"] == ["w"]
         assert calls == []
 
@@ -58,19 +86,30 @@ def test_unchanged_checkout_skips_status_and_head(db, tmp_path, monkeypatch):
         assert [msg["status"]["dirty_files"] for msg in first] == [["staged.py"]]
         assert calls == ["status", "head"]
 
-        # With no HEAD reflog a commit may move only the symbolic HEAD's ref.
+        # These changes only touch shared refs. This worktree's private files stay put.
+        for now, ref, oid, field, expected in (
+            (15, base, "e", "behind", 1),
+            (20, upstream, "f", "unpushed", 1),
+            (25, branch, "d", "ahead", 2),
+        ):
+            calls.clear()
+            rewrite(ref, oid * 40)
+            assert [msg["status"][field] for msg in feed.tick(now) if msg["type"] == "git"] == [expected]
+            assert calls == ["status", "head"]
+
+        packed.write_text(f"{'f' * 40} refs/remotes/upstream/s\n")
+        upstream.unlink()
+        assert not [msg for msg in feed.tick(30) if msg["type"] == "git"]
         calls.clear()
-        stamp = branch.stat()
-        branch.write_text("b" * 40)
-        os.utime(branch, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 1_000_000_000))
-        assert [msg["status"]["ahead"] for msg in feed.tick(15) if msg["type"] == "git"] == [2]
+        rewrite(packed, f"{'a' * 40} refs/remotes/upstream/s\n")
+        assert [msg["status"]["unpushed"] for msg in feed.tick(35) if msg["type"] == "git"] == [0]
         assert calls == ["status", "head"]
     finally:
         other_db.conn.close()
 
 
 def test_working_tree_edits_are_recounted_sooner_with_a_live_agent(db, tmp_path):
-    from brindle.daemon.events import GIT_IDLE_SECONDS, GIT_LIVE_SECONDS
+    from brindle.daemon.events import GIT_IDLE_SECONDS, GIT_SECONDS
 
     calls = []
 
@@ -95,7 +134,7 @@ def test_working_tree_edits_are_recounted_sooner_with_a_live_agent(db, tmp_path)
     for name in ("live", "idle"):
         (tmp_path / name / "edited.py").write_text("edited")
 
-    messages = feed.tick(GIT_LIVE_SECONDS)
+    messages = feed.tick(GIT_SECONDS)
     assert calls == ["live"]
     assert [(msg["workspace_id"], msg["status"]["dirty_files"])
             for msg in messages if msg["type"] == "git"] == [("live", ["edited.py"])]
