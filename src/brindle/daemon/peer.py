@@ -382,6 +382,8 @@ def _js_target(args, interpreter: str) -> str | None:
             return next(args, "")
         if arg.startswith("-") and arg != "-":
             option = arg.split("=", 1)[0]
+            if interpreter == "node" and option.startswith("--"):
+                option = option.replace("_", "-")     # node takes --icu_data_dir as --icu-data-dir
             if option in _EVAL:
                 return None
             if "=" not in arg and option in value:

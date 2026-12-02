@@ -2441,6 +2441,11 @@ def _fake_kernel(monkeypatch, chain, platform):
         _mine("/bin/zsh"), _mine("/opt/homebrew/bin/tmux")], {}, False,
                  id="node --experimental-default-type module claude", marks=pytest.mark.variant(
                      "node's --experimental-default-type value was taken for the script")),
+    pytest.param("darwin", [_mine("/bin/zsh"), _mine("/usr/local/bin/node", argv=[
+        "node", "--icu_data_dir", "/u/icu", "/u/.npm-global/bin/claude"]),
+        _mine("/bin/zsh"), _mine("/opt/homebrew/bin/tmux")], {}, False,
+                 id="node --icu_data_dir /u/icu claude", marks=pytest.mark.variant(
+                     "node's underscore spelling of a value option took its value for the script")),
     # Review round 4: a person's shell under a node helper that is passed an
     # agent's name is a person's (a switch's next argument is the script).
     pytest.param("darwin", [_mine("/bin/zsh"), _mine("/usr/local/bin/node", argv=[
