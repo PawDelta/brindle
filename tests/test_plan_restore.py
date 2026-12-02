@@ -272,6 +272,31 @@ def test_only_a_library_editor_can_restore_someone_elses_plan(db, parts, backend
     assert library.content == first
 
 
+def test_a_teammate_sees_live_restore_and_restores_into_a_live_draft_through_post_restore(db, parts, backend):
+    pid, library, net = parts
+    shared_docs.share(db, pid, TEAM, **net)
+    first = copy.deepcopy(library.content)
+    library.rev = 2
+    library.content["sections"][0]["markdown"] = "New version."
+    library.open_draft()
+    library.permissions["user_1"] = {"can_edit": True, "can_comment": True}
+    features = ["live_restore"]
+    posted = []
+    backend.routes[f"GET {DESIGN}/revisions/1"] = lambda _body, _headers: (200, first)
+    backend.routes[f"GET {DESIGN}"] = lambda _body, _headers: (200, {**library.view(), "features": features})
+
+    def restore(form, _headers):
+        posted.append(form)
+        library.rev, library.content = library.rev + 1, copy.deepcopy(first)
+        return 200, {**library.view(), "features": features}
+
+    backend.routes[f"POST {DESIGN}/restore"] = restore
+    gate = shared_reader.read(DOC, **net)["gate"]
+    assert gate["live"] and gate["live_restore"]
+    shared_reader.restore(DOC, 2, 1, **net)
+    assert posted == [{"rev": 2, "from_rev": 1}]
+
+
 @pytest.mark.parametrize("dismiss", [
     pytest.param(False, marks=pytest.mark.variant("a live session must keep editing and syncing after a restore")),
     pytest.param(True, marks=pytest.mark.variant("dismissal after Library acceptance must keep the session closed")),
