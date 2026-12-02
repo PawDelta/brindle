@@ -32,10 +32,13 @@ def _apply(data: dict) -> None:
     enabled = data.get("enabled", data.get("active_ping"))
     if enabled is False:
         # The Settings switch off: purge, ask the server to forget this install, new id.
-        active_ping.forget(turn_off=True)
+        active_ping.forget(turn_off=True, app=True)
         enabled = None
+    # An explicit turn-on (the Settings switch) clears a kept environment
+    # opt-out, as `brindle privacy on` does; a variable still set where the
+    # daemon reads it is seen, and kept, again.
     active_ping.update(notice_seen=data.get("notice_seen") is True, enabled=enabled,
-                       usage_stats=data.get("usage_stats"))
+                       clear_environment_opt_out=enabled is True, usage_stats=data.get("usage_stats"))
     if data.get("notice_seen") is True:
         # A step that waited for the notice (the app's first open) goes now.
         active_ping.send_funnel()

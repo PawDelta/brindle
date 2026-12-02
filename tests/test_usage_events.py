@@ -1,6 +1,7 @@
 import json
 import shutil
 import threading
+from contextlib import contextmanager
 from datetime import timedelta
 
 import pytest
@@ -14,10 +15,9 @@ ROUTE = "/v1/active-ping"
 @pytest.fixture
 def usage(ping):
     """The ping fixture at noon (the local and UTC days agree), the notice
-    seen and the staff answer kept (not staff), as a trigger keeps it."""
+    seen, no staff answer kept (a batch goes without staff)."""
     ping.clock.seconds = 12 * 3600.0
     ping.app.post(ROUTE, json=seen())
-    active_ping.learn_staff()
     return ping
 
 
@@ -123,6 +123,23 @@ def test_a_repo_that_forces_usage_off_or_cant_be_read_isnt_counted(usage, tmp_pa
     assert not usage_events.spool_path().exists()
 
 
+@pytest.mark.parametrize("scope", [
+    "repo", pytest.param("user", marks=pytest.mark.variant("a user-level disable through config kept the spool"))])
+def test_a_setting_written_off_through_config_purges_at_once(usage, tmp_path, scope):
+    """`brindle config`'s setters (the daemon's settings route included) are
+    disables too: the repo's entries, or the whole spool, go at the write."""
+    a, b = _repo(tmp_path, "a"), _repo(tmp_path, "b")
+    usage.app.post(ROUTE, json={"usage_stats": True})
+    usage_events.count("worker_started", a)
+    usage_events.count("worker_started", b)
+    if scope == "repo":
+        config.set_local(a, "usage_stats", False)
+        assert list(_spool()[usage.clock.day.isoformat()]) == [str(b)]
+    else:
+        config.set_user("active_ping", False)
+        assert not usage_events.spool_path().exists()
+
+
 def test_a_flush_from_one_repo_sends_its_counts_and_drops_a_repo_turned_off(usage, tmp_path, monkeypatch):
     """Counted in repo A and in a worktree of repo B (kept under B's root);
     A's local config then turns usage off by hand: a command in B sends B's
@@ -148,29 +165,52 @@ def test_a_flush_from_one_repo_sends_its_counts_and_drops_a_repo_turned_off(usag
     assert not usage_events.spool_path().exists()
 
 
-def test_turning_usage_off_purges_the_spool_and_waits_for_a_flush_in_flight(usage, tmp_path):
+def test_turning_usage_off_waits_for_a_flush_in_flight_then_purges(usage, tmp_path, monkeypatch):
+    """The disable asks for the state's lock while the batch's POST is held
+    up: it waits (nothing written, nothing purged), and once the POST is done
+    it turns usage off and purges the spool, in that order."""
     repo = _repo(tmp_path, "a")
     usage.command("usage-stats", "on")
     usage_events.count("milestone_checked", repo)
     _next_day(usage)
     usage_events.count("milestone_checked", repo)       # today's: waits in the spool
-    posting, release = threading.Event(), threading.Event()
+    order = []
+    posting, release, asked = threading.Event(), threading.Event(), threading.Event()
+    real_locked, real_purge = active_ping._locked, usage_events.purge_locked
+
+    @contextmanager
+    def locked(path, *, blocking=False):
+        if blocking and threading.current_thread() is off:
+            asked.set()
+        with real_locked(path, blocking=blocking):
+            yield
+
+    def purge():
+        order.append("purged")
+        real_purge()
 
     def block():
+        order.append("posted")
         posting.set()
         assert release.wait(WAIT), "the test never let the batch go"
 
+    monkeypatch.setattr(active_ping, "_locked", locked)
+    monkeypatch.setattr(usage_events, "purge_locked", purge)
     usage.hooks["request"] = block
     flush = threading.Thread(target=usage_events.flush)
+    off = threading.Thread(target=usage_events.set_opt_in, args=(False,))
     flush.start()
     assert posting.wait(WAIT), "the flush never posted"
-    off = threading.Thread(target=usage.command, args=("usage-stats", "off"))
     off.start()
+    assert asked.wait(WAIT), "the disable never asked for the lock"
+    # The flush holds the lock through its POST: the disable can't have written or purged.
+    assert off.is_alive() and usage_events.opted_in() and order == ["posted"]
     release.set()
     flush.join(WAIT)
     off.join(WAIT)
     assert not off.is_alive() and not flush.is_alive()
     usage.hooks.pop("request")
+    assert order == ["posted", "purged"]
     assert not usage_events.spool_path().exists()
     assert usage.app.get(ROUTE).json()["usage_stats"] is False
     _next_day(usage)

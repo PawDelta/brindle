@@ -292,7 +292,7 @@ def _repo_config(folder, filename, settings):
     (folder / ".brindle" / filename).write_text(json.dumps(settings))
 
 
-def _linked_worktree(tmp_path):
+def _linked_worktree(tmp_path, settings=None):
     """A linked worktree of a checkout whose own config turns the ping off."""
     main, tree = tmp_path / "main", tmp_path / "tree"
     gitdir = main / ".git" / "worktrees" / "tree"
@@ -300,7 +300,7 @@ def _linked_worktree(tmp_path):
     (gitdir / "commondir").write_text("../..\n")
     tree.mkdir()
     (tree / ".git").write_text(f"gitdir: {gitdir}\n")
-    _repo_config(main, "config.json", {"active_ping": False})
+    _repo_config(main, "config.json", settings or {"active_ping": False})
     return tree
 
 
@@ -368,10 +368,15 @@ def test_every_opt_out_holds_a_true_first_run_and_the_app(ping, monkeypatch, tmp
     ping.command()
     ping.app.post(route + "/send")
     # A funnel step while it's off isn't even recorded.
-    assert ping.app.post(route + "/funnel", json={"step": "opened"}).json() == {"recorded": False}
+    recorded = ping.app.post(route + "/funnel", json={"step": "opened"}).json()["recorded"]
     ping.drain()
-    assert ping.app.get(route).json()["enabled"] is False
-    assert ping.requests == []
+    # A repo's config holds the sends it triggers (the command line run in
+    # it); the app's launch ping and funnel steps have no repo context, and
+    # this repo isn't one the daemon knows.
+    repo_scoped = kind in ("repo", "worktree", "submodule")
+    assert (ping.app.get(route).json()["enabled"], recorded) == (repo_scoped, repo_scoped)
+    assert sorted((path.rsplit("/", 1)[1], json.loads(body).get("surface")) for *_, path, body, _ in ping.requests) == (
+        [("active", "app"), ("funnel", None)] if repo_scoped else [])
 
 
 @pytest.mark.parametrize("nested_config", [
@@ -389,7 +394,6 @@ def test_repo_airgap_applies_before_the_cli_loads_config(ping, tmp_path, monkeyp
         (nested / ".brindle" / "config.json").write_text("{}")
     monkeypatch.chdir(nested)
     ping.command()
-    ping.app.post(route + "/send")
     ping.drain()
     assert ping.requests == []
 
@@ -553,33 +557,28 @@ def _sent(ping):
     pytest.param((403, {}), marks=pytest.mark.variant("a refusal other than 401 isn't a non-staff answer"))])
 def test_the_ping_never_asks_the_account_and_uses_the_answer_kept_from_ordinary_use(ping, account, reply):
     """No call with the account's tokens goes out at send time: with no
-    answer kept for this sign-in nothing is sent, and the day is left
-    unclaimed, for a trigger an hour on at the earliest. The app's ordinary
-    staff check keeps /me's answer for that later send; a failed one keeps
-    nothing, so it never marks the install staff or not staff."""
+    answer kept for this sign-in the ping goes without staff (an unknown
+    answer never holds a send). The app's ordinary staff check keeps /me's
+    answer for the later sends; a failed one keeps nothing, so it never
+    marks the install staff."""
     account.sign_in("s1")
     account.me["reply"] = reply
     ping.command()
     ping.drain()
-    assert (account.asked, ping.requests) == ([], [])
+    assert (account.asked, _sent(ping)) == ([], [{}])
+    # Whether a sign-in is stored is kept apart from the staff answer, by the trigger.
+    assert json.loads(ping.requests[0][3])["signed_in"] is True
 
     ping.app.get("/v1/debug")       # Settings and the app's launch ask whether the account is staff
     assert account.asked == ["me"]
-    ping.clock.seconds += active_ping.UNKNOWN_WAIT - 1      # not yet an hour on: nothing tries
-    ping.command()
-    ping.app.post("/v1/active-ping/send")
-    ping.drain()
-    assert ping.requests == []
-    ping.clock.seconds += 1     # the same day, an hour on
+    ping.clock.day += timedelta(days=1)
     ping.command()
     ping.app.post("/v1/active-ping/send")
     ping.drain()
     assert account.asked == ["me"]
-    if reply[0] == 200:
-        assert _sent(ping) == [{"staff": True}] * 2       # the command line's day, then the app's
-        assert ping.requests[0][4] == HEADERS
-    else:
-        assert ping.requests == []
+    # The command line's day, then the app's.
+    assert _sent(ping)[1:] == ([{"staff": True}] * 2 if reply[0] == 200 else [{}] * 2)
+    assert ping.requests[1][4] == HEADERS
 
 
 @pytest.mark.parametrize("change", [
@@ -603,10 +602,8 @@ def test_a_kept_staff_answer_counts_only_for_its_own_sign_in(ping, account, chan
     if when == "before the trigger":
         ping.command()
     ping.drain()
-    expected = {"signed out": [{}], "another sign-in": [], "token refreshed": [{"staff": True}]}[change]
-    if when == "while its send waits" and change == "signed out":
-        expected = []       # not known for the sign-in now: the day waits for a later trigger
-    assert _sent(ping) == expected
+    # Not known for the sign-in now: the ping goes without staff, never with s1's answer.
+    assert _sent(ping) == [{"staff": True} if change == "token refreshed" else {}]
 
 
 def test_account_reads_keep_the_staff_answer_only_for_the_stored_sign_in(ping, account):
@@ -673,8 +670,8 @@ def test_a_check_that_fails_after_an_account_change_holds_off_only_its_own_accou
     debuglog._staff.clear()     # the next command is another process
     ping.command()
     ping.drain()
-    # Signed out, the day's ping goes; B has no answer kept yet, so its day is skipped.
-    assert _sent(ping) == {"signed out": [{}], "another account": []}[change]
+    # The day's ping goes, without staff: B has no answer kept yet.
+    assert _sent(ping) == [{}]
     assert debuglog.staff() is False
     assert account.asked == (["me"] if change == "signed out" else ["me", "me"])
 
@@ -722,10 +719,11 @@ def test_a_refresh_outage_is_not_a_non_staff_answer(ping, account):
     pytest.param("shell air gap", marks=pytest.mark.variant("an air gap seen in the login shell wasn't kept")),
     pytest.param("config air gap", marks=pytest.mark.variant(
         "an air gap in ~/.brindle/config.json, turned off later, wasn't kept"))])
-def test_an_environment_opt_out_is_kept_until_privacy_on(ping, monkeypatch, seen_by):
+def test_an_environment_opt_out_is_kept_until_an_explicit_turn_on(ping, monkeypatch, seen_by):
     """DO_NOT_TRACK seen once, by any command (one that never sends
     included) or by the daemon in the login shell, holds every sender off
-    after it is gone; the app's switch can't undo it, only `brindle privacy on`."""
+    after it is gone, until an explicit turn-on: the app's switch here
+    (`brindle privacy on` too)."""
     route = "/v1/active-ping"
     with monkeypatch.context() as env:
         if seen_by in ("command", "internal command"):
@@ -745,12 +743,25 @@ def test_an_environment_opt_out_is_kept_until_privacy_on(ping, monkeypatch, seen
     ping.app.post(route + "/send")
     ping.drain()
     assert ping.requests == []
-    assert ping.app.post(route, json={"enabled": True}).json()["enabled"] is False
 
-    ping.command("privacy", "on")
+    assert ping.app.post(route, json={"enabled": True}).json()["enabled"] is True
     ping.command()
     ping.drain()
     assert len(ping.requests) == 1
+
+
+@pytest.mark.variant("a turn-on that cleared the kept opt-out let a variable still set send")
+def test_a_turn_on_while_the_opt_out_is_still_set_stays_off(ping, monkeypatch):
+    route = "/v1/active-ping"
+    monkeypatch.setenv("DO_NOT_TRACK", "1")
+    ping.app.post(route, json=seen())
+    status = ping.app.post(route, json={"enabled": True}).json()
+    assert (status["enabled"], status["environment_opt_out"]) == (False, True)
+    ping.command("privacy", "on")
+    ping.command()
+    ping.app.post(route + "/send")
+    ping.drain()
+    assert ping.requests == []
 
 
 # How each table that records a repo first learns of one, with the repo's root as ?.
@@ -766,8 +777,11 @@ KNOWN_BY = {
 
 @pytest.mark.parametrize("table, opt_out", [
     ("workspaces", ("config.json", {"airgap": True})),
-    pytest.param("workspaces", ("config.local.json", {"active_ping": False}), marks=pytest.mark.variant("the local config's opt-out")),
-    pytest.param("workspaces", "worktree", marks=pytest.mark.variant("a linked worktree's main checkout's opt-out")),
+    pytest.param("workspaces", ("config.local.json", {"airgap": True}), marks=pytest.mark.variant(
+        "the local config's air gap")),
+    pytest.param("workspaces", ("config.local.json", {"active_ping": False}), marks=pytest.mark.variant(
+        "a repo's active_ping false held the app's sends, which no repo triggers")),
+    pytest.param("workspaces", "worktree", marks=pytest.mark.variant("a linked worktree's main checkout's air gap")),
     pytest.param("workspaces", "committed", marks=pytest.mark.variant(
         "a working tree that dropped the committed config hid the repo's air gap")),
     pytest.param("session_repos", ("config.json", {"airgap": True}), marks=pytest.mark.variant(
@@ -780,14 +794,15 @@ KNOWN_BY = {
         "positive control: a known repo that allows it doesn't stop the send")),
 ])
 def test_the_apps_sends_honour_every_known_repo(ping, tmp_path, opt_out, table, request):
-    """The app has no current folder: before its first send, an air gap or
-    opt-out in any repo brindle knows turns its sends off. One that allows
-    it leaves them on."""
+    """The app has no current folder: before its first send, an air gap in
+    any repo brindle knows turns its sends off (daemon-wide). A repo's
+    ``active_ping: false`` holds only the sends it triggers, and the app's
+    have no repo context."""
     from brindle.db import DB
 
-    unlocked = opt_out == "unlocked"
+    unlocked = opt_out in ("unlocked", ("config.local.json", {"active_ping": False}))
     if opt_out == "worktree":
-        root = _linked_worktree(tmp_path)
+        root = _linked_worktree(tmp_path, {"airgap": True})
     elif opt_out == "committed":
         from conftest import sh
 
@@ -798,7 +813,7 @@ def test_the_apps_sends_honour_every_known_repo(ping, tmp_path, opt_out, table, 
     else:
         root = tmp_path / "repo"
         (root / ".git").mkdir(parents=True)
-        if not unlocked:
+        if opt_out != "unlocked":
             _repo_config(root, *opt_out)
     db = DB()
     db.conn.execute("PRAGMA foreign_keys = OFF")
@@ -849,10 +864,10 @@ def test_a_send_waits_out_a_sign_in_change_half_made(ping, account, monkeypatch)
     """A queued send that comes while another account's sign-in is being put
     in place (as a login does under the refresh lock: its credentials saved,
     the marker not yet replaced) waits for the change, and then never sends
-    the old sign-in's non-staff answer for the new one."""
-    account.me["reply"] = (200, {"staff": False})
+    the old sign-in's answers (staff, signed_in) for the new one: it goes
+    without them."""
     account.sign_in("s1")
-    ping.app.get("/v1/debug")       # s1 isn't staff: kept for the send
+    ping.app.get("/v1/debug")       # s1 is staff: kept for the send
     ping.command()                  # its send is queued
     reached = threading.Event()     # the send asked for the refresh lock, or ran to its end without it
     real_lock = auth.refresh_lock
@@ -878,7 +893,8 @@ def test_a_send_waits_out_a_sign_in_change_half_made(ping, account, monkeypatch)
         reached.wait()
         auth._note_signin()
     sender.join()
-    assert ping.requests == []
+    [(*_, body, _)] = ping.requests
+    assert not {"staff", "signed_in"} & set(json.loads(body))
 
 
 @pytest.mark.parametrize("change", [
@@ -918,7 +934,7 @@ def test_a_sign_in_change_however_it_ends_never_leaves_the_old_answer_for_anothe
     if change.endswith("stuck"):     # nothing changed: s1 is still signed in, and staff
         assert (account.store.load()["signin"], _sent(ping)) == ("s1", [{"staff": True}])
     else:
-        assert ping.requests == []
+        assert _sent(ping) == [{}]
 
 
 def test_a_logout_reaches_the_answer_another_brindle_home_kept(ping, account, monkeypatch, tmp_path):
@@ -939,7 +955,7 @@ def test_a_logout_reaches_the_answer_another_brindle_home_kept(ping, account, mo
     auth.logout(auth.Client(None, transport=account.transport), account.store)
     monkeypatch.setenv("BRINDLE_HOME", str(tmp_path / "other-home"))
     ping.drain()
-    assert ping.requests == []
+    assert _sent(ping) == [{}]
 
 
 @pytest.mark.parametrize("during", [
@@ -969,7 +985,7 @@ def test_the_sends_network_waits_hold_up_no_sign_in_change(ping, account, during
 
     ping.hooks[during] = logout
     ping.drain()
-    assert (signed_out, len(ping.requests)) == ([True], 0 if during == "connect" else 1)
+    assert (signed_out, _sent(ping)) == ([True], [{}] if during == "connect" else [{"staff": True}])
 
 
 def test_no_sign_in_change_lands_while_the_send_writes_its_request(ping, account):
@@ -1155,6 +1171,71 @@ def test_privacy_off_asks_the_server_to_forget_the_old_id_then_rotates(ping):
     ping.command()
     ping.drain()
     assert len(_bodies(ping)) == 1
+
+
+def test_a_forget_dispatch_waits_for_one_in_flight_and_never_sends_an_id_twice(ping, monkeypatch):
+    """The day's dispatch of a waiting forget is held up in its POST; a
+    privacy command's dispatch waits for it, then finds nothing left to send."""
+    ping.app.post("/v1/active-ping", json=seen())
+    ping.command()
+    ping.drain()
+    old = _bodies(ping)[0]["install"]
+    ping.replies["/forget"] = 503
+    ping.command("privacy", "forget")       # couldn't go: waits
+    ping.replies["/forget"] = 204
+    ping.clock.day += timedelta(days=1)
+    posting, release, asked = threading.Event(), threading.Event(), threading.Event()
+    real_locked = active_ping._locked
+
+    @contextmanager
+    def locked(path, *, blocking=False):
+        if threading.current_thread() is second and path.name == "active-ping-forget.json":
+            asked.set()
+        with real_locked(path, blocking=blocking):
+            yield
+
+    def block():
+        ping.hooks.pop("request")
+        posting.set()
+        assert release.wait(WAIT), "the test never let the forget go"
+
+    monkeypatch.setattr(active_ping, "_locked", locked)
+    ping.hooks["request"] = block
+    first = threading.Thread(target=active_ping.send_forgets)
+    second = threading.Thread(target=active_ping.send_forgets, kwargs={"force": True})
+    first.start()
+    assert posting.wait(WAIT), "the day's dispatch never posted"
+    second.start()
+    assert asked.wait(WAIT), "the second dispatch never asked for the forget lock"
+    assert second.is_alive() and len(_bodies(ping, "/forget")) == 1     # the first's is being written
+    release.set()
+    first.join(WAIT)
+    second.join(WAIT)
+    assert not first.is_alive() and not second.is_alive()
+    assert _bodies(ping, "/forget") == [{"install": old}] * 2      # the one that couldn't go, then one
+    assert "forget_pending" not in _state()
+
+
+def test_a_ping_claimed_before_a_forget_never_posts_the_forgotten_id(ping):
+    """The day's ping has claimed its day for the id, and is connecting when
+    `brindle privacy forget` replaces that id and asks the server to forget
+    it: the ping's request never goes out for the forgotten id."""
+    ping.app.post("/v1/active-ping", json=seen())
+    ping.command()
+    ping.drain()
+    old = _bodies(ping)[0]["install"]
+    ping.clock.day += timedelta(days=1)
+    forgot = []
+
+    def forget_now():
+        ping.hooks.pop("connect")
+        forgot.append(active_ping.forget())
+
+    ping.hooks["connect"] = forget_now
+    ping.command()
+    ping.drain()
+    assert forgot == ["forgotten"]
+    assert (_bodies(ping, "/forget"), len(_bodies(ping))) == ([{"install": old}], 1)
 
 
 def test_a_forget_that_cant_go_now_waits_never_in_an_air_gap_and_goes_once_a_day(ping, monkeypatch, tmp_path):

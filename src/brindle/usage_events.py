@@ -109,6 +109,21 @@ def purge_locked() -> None:
     spool_path().unlink(missing_ok=True)
 
 
+def purge_root_locked(root: str) -> None:
+    """Delete one repo root's entries from the spool (a repo-level disable).
+    Call with the state's lock held."""
+    try:
+        spool = _read_spool()
+    except ValueError:      # unreadable: nothing in it can be trusted to keep
+        purge_locked()
+        return
+    for day in list(spool):
+        spool[day].pop(root, None)
+        if not spool[day]:
+            del spool[day]
+    _write_spool(spool)
+
+
 def spool_roots() -> set[str]:
     """Every repo root with counts waiting in the spool."""
     try:
@@ -220,9 +235,9 @@ def _flush_locked(app: bool) -> bool:
         del spool[day]
 
     utc_today = _utc_today()
-    staff = active_ping._kept_staff(state)
+    staff = active_ping._kept_staff(state) is True     # unknown: sent without it
     days = sorted(d for d in spool if d < today)[:MAX_DAYS]
-    if state.get(SENT_UTC) == utc_today or not days or staff is None:
+    if state.get(SENT_UTC) == utc_today or not days:
         _write_spool(spool)
         return False
 
