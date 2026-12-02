@@ -62,7 +62,10 @@ def _row(zone, locales, required, bug):
     _row("CET-1CEST,M3.5.0/2,M10.5.0/3", [], True, "a POSIX TZ rule (it has a slash) taken for a place"),
     _row("Etc/UTC", ["en_JJ.UTF-8"], True, "an unassigned code taken for a country"),
     _row("Europe/Not_A_Zone", [], True, "a zone name tzdata doesn't have taken for a place"),
-    _row("W. Europe Standard Time", [], True, "a Windows EU zone not in the table"),
+    _row("W. Europe Standard Time", ["en_US"], True,
+         "a Windows EU zone not in the table, or a foreign locale outside the key's countries lifting it"),
+    _row("Mauritius Standard Time", ["en_MU"], False,
+         "a shared Windows key held though the locale names its non-consent country"),
     _row("Nowhere Standard Time", [], True, "a Windows-looking zone Windows doesn't have taken for a place"),
 ])
 def test_region_requires_consent_by_zone_or_locale(monkeypatch, zone, locales, required):

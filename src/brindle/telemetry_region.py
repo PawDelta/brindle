@@ -56,24 +56,25 @@ ZONES = {
     "CET": "BE", "MET": "BE", "EET": "GR", "WET": "PT",
 }
 # Windows time zone key names (TimeZoneKeyName) that CLDR's windowsZones.xml
-# maps to any territory among the countries above, each with one of them.
-# A zone shared with other countries (E. Africa: Kenya too) holds them as
-# well: the key alone can't tell them apart, so it fails closed.
-WINDOWS_ZONES = {
-    "GMT Standard Time": "IE",              # ES GB GG IE IM JE PT
-    "Greenwich Standard Time": "IS",        # IS
-    "W. Europe Standard Time": "NL",        # AT DE GI IT LI LU MT NL NO SE SJ
-    "Central Europe Standard Time": "SK",   # CZ HU SI SK
-    "Romance Standard Time": "BE",          # BE DK ES FR
-    "Central European Standard Time": "PL",     # HR PL
-    "GTB Standard Time": "GR",              # CY GR RO
-    "FLE Standard Time": "FI",              # AX BG EE FI LT LV
-    "Azores Standard Time": "PT",           # PT
-    "Mauritius Standard Time": "RE",        # RE (Réunion)
-    "E. Africa Standard Time": "YT",        # YT (Mayotte)
-    "SA Western Standard Time": "GP",       # GP MF MQ
-    "SA Eastern Standard Time": "GF",       # GF (Cayenne)
-}
+# maps to any territory among the countries above, each with every territory
+# it maps to. A key shared with other countries (Mauritius Standard Time:
+# Mauritius, Réunion, Seychelles) is held unless a locale or Geo region names
+# one of its other countries (zone_country).
+WINDOWS_ZONES = {name: frozenset(territories.split()) for name, territories in {
+    "GMT Standard Time": "ES FO GB GG IE IM JE PT",
+    "Greenwich Standard Time": "BF CI GH GL GM GN GW IS LR ML MR SH SL SN TG",
+    "W. Europe Standard Time": "AD AT CH DE GI IT LI LU MC MT NL NO SE SJ SM VA",
+    "Central Europe Standard Time": "AL CZ HU ME RS SI SK",
+    "Romance Standard Time": "BE DK ES FR",
+    "Central European Standard Time": "BA HR MK PL",
+    "GTB Standard Time": "CY GR RO",
+    "FLE Standard Time": "AX BG EE FI LT LV UA",
+    "Azores Standard Time": "GL PT",
+    "Mauritius Standard Time": "MU RE SC",
+    "E. Africa Standard Time": "AQ DJ ER ET KE KM MG SO TZ UG YT",
+    "SA Western Standard Time": "AG AI AW BB BL BO BQ BR CA CW DM DO GD GP GY KN LC MF MQ MS PR SX TT VC VG VI",
+    "SA Eastern Standard Time": "AQ BR FK GF SR",
+}.items()}
 # Every assigned ISO 3166-1 alpha-2 code (tzdata's iso3166.tab), and Kosovo's
 # XK, which locales use: a code outside them names no country.
 COUNTRIES = frozenset("""
@@ -129,16 +130,22 @@ def decide(zone_country: str | None, zone_known: bool, regions: list[str]) -> bo
     return not zone_known and not regions
 
 
-def zone_country(zone: str | None) -> tuple[str | None, bool]:
+def zone_country(zone: str | None, regions: list[str] = ()) -> tuple[str | None, bool]:
     """``zone`` (an IANA name, or a Windows key name) as (its country in the
-    table, or None; whether it names a place at all)."""
+    table, or None; whether it names a place at all). A Windows key shared
+    by a consent country and others is the other country a locale or Geo
+    region in ``regions`` names, and else a consent country (held)."""
     if not zone:
         return None, False
     zone = zone.strip().lstrip(":")
     if "zoneinfo/" in zone:       # a path: TZ=:/usr/share/zoneinfo/Europe/Paris
         zone = zone.rsplit("zoneinfo/", 1)[1]
-    if zone in WINDOWS_ZONES or zone in ZONES:
-        return WINDOWS_ZONES.get(zone) or ZONES[zone], True
+    if zone in ZONES:
+        return ZONES[zone], True
+    if zone in WINDOWS_ZONES:
+        territories = WINDOWS_ZONES[zone]
+        named = next((r for r in regions if r in territories and r not in CONSENT_COUNTRIES), None)
+        return named or min(territories & CONSENT_COUNTRIES), True
     if (_LOCATION.fullmatch(zone) and zone in _system_zones()) or (
             zone.endswith(" Standard Time") and zone in _windows_zones()):
         return None, True       # a real place outside the table: an IANA location, an installed Windows zone
@@ -237,11 +244,11 @@ def consent_required() -> bool:
     """Whether telemetry here waits for an explicit opt-in (see the module).
     A read that fails counts as unknown."""
     try:
-        country, known = zone_country(_system_zone())
-    except Exception:  # noqa: BLE001 - unreadable: unknown
-        country, known = None, False
-    try:
         regions = [r for r in map(locale_region, _locale_names()) if r] + _bare_regions()
     except Exception:  # noqa: BLE001 - unreadable: unknown
         regions = []
+    try:
+        country, known = zone_country(_system_zone(), regions)
+    except Exception:  # noqa: BLE001 - unreadable: unknown
+        country, known = None, False
     return decide(country, known, regions)
