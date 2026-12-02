@@ -552,7 +552,7 @@ it.each([
 });
 
 it("an open plan lists the work running alongside it, and Stop on one reads the plan again", async () => {
-  const row = { task_id: "t1", title: "bump the release version", reason: "fix the failing release build", state: "queued" as const, can_stop: true };
+  const row = { task_id: "t1", title: "Bump the release version after verifying the desktop packages for every supported platform", reason: "fix the failing release build", state: "queued" as const, can_stop: true };
   let current = doc(1, "Workers run on your machine.", { alongside: [row] });
   const stopped: string[] = [];
   const client: PlansClient & PlanDocClient & VisualsClient & Pick<DaemonClient, "stopAlongside"> = {
@@ -567,7 +567,11 @@ it("an open plan lists the work running alongside it, and Stop on one reads the 
   render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
   const item = await screen.findByTestId("alongside-t1");
   expect(item.dataset.state).toBe("queued");
-  await act(async () => fireEvent.click(within(item).getByRole("button", { name: "Stop bump the release version" })));
+  const task = within(item);
+  expect(task.getByText(row.state)).toBeTruthy();
+  const stop = task.getByRole("button", { name: `Stop ${row.title}` });
+  expect(task.getByTitle(row.title).textContent).toBe(row.title);
+  await act(async () => fireEvent.click(stop));
   expect(stopped).toEqual(["t1"]);
   await waitFor(() => expect(screen.getByTestId("alongside-t1").dataset.state).toBe("cancelled"));
   expect(within(screen.getByTestId("alongside-t1")).queryByRole("button")).toBeNull();

@@ -196,14 +196,14 @@ export function Alongside({ rows, onStop }: { rows: PlanAlongsideDTO[]; onStop?(
     }
   };
   return (
-    <section aria-label="Running alongside this plan" className="grid gap-1.5" data-testid="plan-alongside">
+    <section aria-label="Running alongside this plan" className="grid min-w-0 grid-cols-1 gap-1.5" data-testid="plan-alongside">
       <h3 className="text-xs font-semibold text-ink-2">Running alongside this plan</h3>
-      <ul className="grid gap-1">
+      <ul className="grid grid-cols-1 gap-1">
         {rows.map((r) => (
           <li key={r.task_id} className="flex items-baseline gap-3 text-[12.5px]" data-testid={`alongside-${r.task_id}`} data-state={r.state}>
-            <span className="min-w-0 flex-1 truncate">
-              <span className="text-ink">{r.title}</span>
-              <span className="text-ink-3">{` · ${r.reason}`}</span>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-ink" title={r.title}>{r.title}</span>
+              <span className="block [overflow-wrap:anywhere] text-ink-3">{r.reason}</span>
             </span>
             <span className={`shrink-0 font-mono text-[11px] ${stateTone[r.state] ?? "text-ink-2"}`}>{r.state}</span>
             {onStop && r.can_stop && (

@@ -646,14 +646,15 @@ def test_org_budgets_fail_closed_when_the_policy_was_never_fetched(budgets, monk
     budgets.routes[f"GET /orgs/{ORG}/policy"] = [auth.TransportError("down")]
     d = plugin(budgets).org_budgets()
     assert not d.allowed and "never been fetched" in d.reason
-    # ... and a budget that can't be read means the budget is exhausted, not unlimited
+    # The budget lookup carries the policy denial through to the gate.
     from types import SimpleNamespace
 
     from brindle import budget
 
     monkeypatch.setattr(budget, "entitled", lambda: False)
     lim = budget.limits(SimpleNamespace(budget={}), REPO)
-    assert (lim.month_usd, lim.goal_usd) == (0.0, 0.0)
+    assert lim.org_unavailable == d.reason
+    assert not lim.any()
 
 
 @pytest.mark.parametrize("over", [

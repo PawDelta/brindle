@@ -104,7 +104,7 @@ const under = "text-[11px] leading-[1.45] text-ink-2";
 export const BAR = "min-h-12";
 
 export function PlanLeftFrame({ children, loading }: { children: ReactNode; loading?: boolean }) {
-  return <div data-testid={loading ? undefined : "plan-left"} className="col-start-1 row-span-2 row-start-1 flex min-h-0 flex-col bg-canvas-2 font-sans text-[12.5px] leading-[1.45] text-ink">
+  return <div data-testid={loading ? undefined : "plan-left"} className="col-start-1 row-span-2 row-start-1 flex min-h-0 min-w-0 flex-col bg-canvas-2 font-sans text-[12.5px] leading-[1.45] text-ink">
     {children}
   </div>;
 }
@@ -128,7 +128,7 @@ export function PlanLeft({ plan, settled, chosen, jump, rows, version, summary, 
   const workTitle = workItem?.title?.trim();
   return (
     <PlanLeftFrame>
-      <div className="grid min-h-0 flex-1 content-start gap-[22px] overflow-auto pb-5 pl-[22px] pr-4 pt-[30px]">
+      <div className="grid min-h-0 flex-1 grid-cols-1 content-start gap-[22px] overflow-auto pb-5 pl-[22px] pr-4 pt-[30px]">
         <section className="grid gap-2" data-testid="plan-left-decisions">
           <h3 className={heading}>Decisions <span className="font-normal normal-case tracking-normal">{picks.filter(Boolean).length} of {picks.length} decided</span></h3>
           {plan.decisions.map(d => (
@@ -142,9 +142,9 @@ export function PlanLeft({ plan, settled, chosen, jump, rows, version, summary, 
         <section className="grid gap-1.5" data-testid="plan-left-revisions">
           <h3 className={heading}>Revisions</h3>
           {revisions.sort((a, b) => b.rev - a.rev).map(({ rev, title, at }) => (
-            <div className="grid grid-cols-[38px_1fr] items-baseline gap-x-2" key={rev}>
+            <div className="grid grid-cols-[38px_minmax(0,1fr)] items-baseline gap-x-2" key={rev}>
               <span className="font-mono text-[11px] text-ink-2">rev {rev}</span>
-              <span className="min-w-0 [overflow-wrap:anywhere]">{title}</span>
+              <span className="truncate" title={title}>{title}</span>
               {at !== undefined && <span className={`col-start-2 ${under}`}>{ago(at)}</span>}
             </div>
           ))}
