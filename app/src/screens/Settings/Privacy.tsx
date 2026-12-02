@@ -30,8 +30,9 @@ export function Privacy({ client, openUrl, policyOpenRequest }: { client: Daemon
     setSaving(true);
     setError("");
     try {
-      await client.activePing().update({ enabled });
-      if (generation.current === current) setStatus({ ...status, enabled });
+      // What the daemon says now: an opt-out it keeps can leave the ping off whatever was asked.
+      const saved = await client.activePing().update({ enabled });
+      if (generation.current === current) setStatus(saved);
     } catch {
       if (generation.current === current) setError("Couldn’t save privacy settings.");
     } finally {
@@ -49,7 +50,7 @@ export function Privacy({ client, openUrl, policyOpenRequest }: { client: Daemon
               <div className="text-sm font-medium">Anonymous usage ping</div>
               <p className="text-sm text-ink-3" id="active-ping-description">Sends an anonymous random install id, once a day. An install signed in to a brindle staff account also sends that it is staff.</p>
               {status.environment_opt_out && (
-                <p className="text-sm text-ink-3" data-state="environment-opt-out">Turned off by DO_NOT_TRACK or BRINDLE_NO_ACTIVE_PING. To turn it back on, run <code>brindle privacy on</code> in a terminal.</p>
+                <p className="text-sm text-ink-3" data-state="environment-opt-out">Turned off by DO_NOT_TRACK, BRINDLE_NO_ACTIVE_PING or air-gap mode. To turn it back on, run <code>brindle privacy on</code> in a terminal.</p>
               )}
             </div>
             <button type="button" role="switch" aria-label="Anonymous usage ping" aria-describedby="active-ping-description"

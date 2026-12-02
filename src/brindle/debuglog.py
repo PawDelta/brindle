@@ -304,14 +304,22 @@ def remember_staff(base: str, creds: dict, value: bool) -> None:
     key = _signin_key(base, creds)
     if key is not None:
         _set_record(_staff_answer_path(), "answers", key, value is True)
+        # And where the daily ping reads it, so its send never reads the
+        # credentials: for the sign-in stored now, under its marker.
+        from brindle import active_ping
+
+        active_ping.learn_staff()
 
 
 def cached_staff() -> bool | None:
     """Whether the signed-in account is staff, from the answer kept the last
     time ``/me`` answered for this sign-in, without asking anything: False
-    when signed out, None when the credentials can't be read or no answer was
-    kept for this sign-in (another account's never counts). The daily ping
-    uses this, so no call made with the account's tokens goes out with it."""
+    when signed out, None when the credentials can't be read, no answer was
+    kept for this sign-in (another account's never counts), or the sign-in
+    is on another backend than the one the daily ping goes to (its answer
+    says nothing of that one). The ping's trigger keeps this answer for its
+    send (active_ping.learn_staff), so no call made with the account's
+    tokens goes out with it."""
     from brindle.pro import auth
 
     try:
@@ -319,7 +327,10 @@ def cached_staff() -> bool | None:
         creds = store.load() or {}
         if not (creds.get("refresh_token") or creds.get("entitlement")):
             return False
-        key = _signin_key(auth.base_url(creds.get("base_url")), creds)
+        base = auth.base_url(creds.get("base_url"))
+        if base != auth.base_url():
+            return None
+        key = _signin_key(base, creds)
     except Exception:  # noqa: BLE001 - unreadable: unknown
         return None
     value = _records(_staff_answer_path(), "answers").get(key) if key is not None else None

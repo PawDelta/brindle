@@ -9,16 +9,19 @@ export interface ActivePingStatus {
   policy_version: string;
 }
 
-type ActivePingUpdate = { notice_seen?: true; enabled?: boolean };
+/* notice_seen goes with the policy_version of the notice actually shown: the
+   daemon refuses (409) one that isn't its current policy. */
+type ActivePingUpdate = { notice_seen: true; policy_version: string } | { enabled: boolean };
 
 export function activePing(
   get: (path: string) => Promise<ActivePingStatus>,
-  post: (path: string, body?: ActivePingUpdate) => Promise<unknown>,
+  post: <T>(path: string, body?: ActivePingUpdate) => Promise<T>,
 ) {
   return {
     read: () => get("/active-ping"),
-    update: (body: ActivePingUpdate) => post("/active-ping", body),
-    send: () => post("/active-ping/send"),
+    /* The daemon's status after the change, which can differ from what was asked (an opt-out it keeps). */
+    update: (body: ActivePingUpdate) => post<ActivePingStatus>("/active-ping", body),
+    send: () => post<unknown>("/active-ping/send"),
   };
 }
 
@@ -41,10 +44,12 @@ export async function sendActivePingWhenReady(client: DaemonClient): Promise<voi
   await sendActivePingOnOpen(client);
 }
 
-export async function recordActivePingNotice(client: DaemonClient): Promise<void> {
+/* Record the notice for `policyVersion`, the policy it showed, then send.
+   Rejects with the daemon's 409 when that is no longer the current policy. */
+export async function recordActivePingNotice(client: DaemonClient, policyVersion: string): Promise<void> {
   // Let the daemon check the prior notice state for this launch's send.
   await launches.get(client);
   const ping = client.activePing();
-  await ping.update({ notice_seen: true });
+  await ping.update({ notice_seen: true, policy_version: policyVersion });
   await ping.send();
 }

@@ -771,6 +771,7 @@ def login(client: Client, store, *, show: Callable[[str], None] = print,
     with refresh_lock():
         try:
             _check(watch)
+            _invalidate_signin()
         except AuthError:
             _revoke_quietly(client, creds.get("refresh_token"))
             raise
@@ -1024,6 +1025,7 @@ def switch_org(client: Client, store, org_id: str | None, *,
             cur.pop("org_id", None)
         else:
             cur["org_id"] = org_id
+        _invalidate_signin()
         store.save(cur)
         _note_signin()
     license.clear_cache()
@@ -1100,18 +1102,45 @@ def signin_marker() -> Path:
     return lock_path().with_name("signin.changed")
 
 
-def _note_signin() -> None:
-    """Mark the sign-in replaced (login, logout, org switch). Call with the refresh lock held."""
+def _write_marker() -> None:
+    # Put in place whole (a fresh file renamed over it): a reader never sees
+    # it half written, and a marker file that lost its write permission is
+    # still replaced. Only a folder that can't be written to stops it.
     import secrets
+    import tempfile
 
     path = signin_marker()
-    old = os.umask(0o077)
+    fd, temp = tempfile.mkstemp(dir=path.parent, prefix=".signin.")
     try:
-        path.write_text(secrets.token_hex(8))
+        with os.fdopen(fd, "w") as f:
+            f.write(secrets.token_hex(8))
+        os.replace(temp, path)
+    except BaseException:
+        Path(temp).unlink(missing_ok=True)
+        raise
+
+
+def _note_signin() -> None:
+    """Mark the sign-in replaced (login, logout, org switch). Call with the refresh lock held."""
+    try:
+        _write_marker()
     except OSError:
         log.debug("couldn't mark the sign-in changed")
-    finally:
-        os.umask(old)
+
+
+def _invalidate_signin() -> None:
+    """Before the stored sign-in changes (login, org switch, logout), with the
+    refresh lock held: a fresh marker, so whatever was kept for the sign-in
+    being replaced (the daily ping's staff answer, active_ping) stops counting
+    before anything of the new one is stored, however the change ends. The
+    marker is as wide as the sign-in (the OS user's for the keychain, every
+    $BRINDLE_HOME's answer included). Raises when it can't be replaced: the
+    caller then changes nothing, a logout included, since nothing else that
+    wide could say the sign-in changed."""
+    try:
+        _write_marker()
+    except OSError as e:
+        raise AuthError("couldn't mark the sign-in as changing", code="marker_unwritable") from e
 
 
 def authed(client: Client, store, method: str, path: str, form: dict | None = None,
@@ -1166,8 +1195,11 @@ def _revoke_quietly(client: Client | None, token: str | None) -> None:
 
 def logout(client: Client | None, store) -> None:
     """Best-effort server-side revocation (which ends the whole session),
-    then always forget local credentials."""
+    then always forget local credentials, once the sign-in marker says the
+    sign-in changed: a marker that can't be replaced fails the logout
+    (marker_unwritable) before anything is revoked or forgotten."""
     with refresh_lock():
+        _invalidate_signin()
         try:
             creds = store.load() or {}
         except Exception:  # noqa: BLE001 - still delete below
