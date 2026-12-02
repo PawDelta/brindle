@@ -155,6 +155,10 @@ _NOT_SET = frozenset({"", "0", "false", "no", "off"})
 # active-ping.json: the time (epoch seconds) the current notice was recorded
 # as seen: a send waiting for its while starts it again from then (send_later).
 NOTICE_AT = "notice_seen_at"
+# active-ping.json: which notice was seen ("default", or OPT_IN: the one
+# saying nothing is sent until the person turns it on), _notice_current.
+NOTICE_KIND = "notice_kind"
+OPT_IN = "opt_in"
 # active-ping.json: the time (epoch seconds) before which no send for the
 # current id goes, a random while after a forget request was sent, so an old
 # id's forget and the new id's ping never go one right after the other.
@@ -1013,9 +1017,16 @@ def _environment_says_off() -> bool:
 
     for name in OPT_OUTS:
         for value in (os.environ.get(name), login_shell_env.read_value(name, wait=_shell_wait())):
-            if value is not None and value.strip().lower() in _YES:
+            if says_off(value):
                 return True
     return bool(config.user_settings().get("airgap"))
+
+
+def says_off(value: str | None) -> bool:
+    """Whether an opt-out variable's ``value`` turns the ping off: any value
+    set but one that plainly means unset ("0", "false", "no", "off"), so
+    DO_NOT_TRACK=2 or =enabled is honoured, not taken for "no opt-out"."""
+    return value is not None and value.strip().lower() not in _NOT_SET
 
 
 def note_environment_opt_out() -> None:
@@ -1200,9 +1211,30 @@ def _switched_on(*, app: bool = False) -> bool:
         return False
 
 
-def notice_text() -> str:
-    """The notice a command shows: NOTICE, or NOTICE_OPT_IN where the region requires an opt-in."""
-    return NOTICE_OPT_IN if consent_required() else NOTICE
+def _notice_kind(state: dict | None = None) -> str:
+    """The notice that applies now: "opt_in" (NOTICE_OPT_IN, nothing is sent)
+    where the region requires an opt-in not yet given, else "default"
+    (NOTICE: what is sent). Once the person turned the count on, the opt-in
+    notice ("count is off...") would be untrue."""
+    return OPT_IN if consent_required() and not consented(state) else "default"
+
+
+def notice_text(state: dict | None = None) -> str:
+    """The notice a command shows (_notice_kind): NOTICE_OPT_IN where the
+    region requires an opt-in still to give, else NOTICE."""
+    return NOTICE_OPT_IN if _notice_kind(state) == OPT_IN else NOTICE
+
+
+def _notice_current(state: dict) -> bool:
+    """Whether the person saw the notice for this policy that tells what goes
+    now. The opt-in notice says nothing is sent: it covers a machine whose
+    region requires the opt-in, never one a later process reads as outside
+    it (another zone or locale), which shows the default notice before its
+    first send. An opt-in given covers both. Seen before the opt-in notice
+    existed (no NOTICE_KIND): the default."""
+    if state.get("notice_seen") != POLICY_VERSION:
+        return False
+    return state.get(NOTICE_KIND) != OPT_IN or _granted(state) or consent_required()
 
 
 def consent_required() -> bool:
@@ -1268,7 +1300,7 @@ def status(*, app: bool = False) -> dict:
     note_environment_opt_out()
     try:
         state = config._read_json(_state_path())
-        seen = state.get("notice_seen") == POLICY_VERSION
+        seen = _notice_current(state)
         # A request to forget an old id still waiting to go (failed, held by
         # an air gap, or queued by a yearly rotation): Settings says so.
         # A switch-off's forget queued while the lock was held counts too.
@@ -1415,7 +1447,7 @@ def _update_locked(*, notice_seen: bool = False, enabled: bool | None = None,
         _usage_off_locked()
     state = config._read_json(path)
     changed = dict(state)
-    acknowledged = notice_seen and changed.get("notice_seen") != POLICY_VERSION
+    acknowledged = notice_seen and not _notice_current(changed)
     if acknowledged:
         _acknowledge(changed)
     if clear_environment_opt_out:
@@ -1670,17 +1702,17 @@ def cli_trigger(show_notice, launch) -> None:
         # Nothing to show or send (most commands, and every one in a region
         # whose opt-in wasn't given): skip the repo config reads, the
         # committed one included, which runs git.
-        if (state.get("notice_seen") == POLICY_VERSION
+        if (_notice_current(state)
                 and (not consented(state) or (not _due(state, today) and not usage_events.due(state)))
                 and not forget):
             return
         # The notice is shown where the opt-in is still to give too: seeing
         # it says what would be sent, and gives no consent.
         send = _switched_on()
-        if send and state.get("notice_seen") != POLICY_VERSION:
+        if send and not _notice_current(state):
             with _locked(path):
                 state = config._read_json(path)
-                if state.get("notice_seen") != POLICY_VERSION and show_notice(notice_text()):
+                if not _notice_current(state) and show_notice(notice_text(state)):
                     _acknowledge(state)
                     config._replace_json(path, state)
                     # A send waiting elsewhere (the daemon's, another
@@ -2081,7 +2113,7 @@ def _due(state: dict, today: str, surface: str = "cli") -> bool:
     """Whether ``surface``'s day is still to claim: each surface claims its own
     (``last_sent`` for the command line, ``last_sent_app`` for the app)."""
     last = state.get(LAST_SENT[surface])
-    return state.get("notice_seen") == POLICY_VERSION and (not isinstance(last, str) or last < today)
+    return _notice_current(state) and (not isinstance(last, str) or last < today)
 
 
 def send_if_due(*, app: bool = False, version: str | None = None) -> None:
@@ -2472,7 +2504,7 @@ def _record_step(step: str, allowed) -> bool:
             if step in funnel:
                 return False
             mark = {"day": today, "sent": False}
-            if state.get("notice_seen") == POLICY_VERSION:
+            if _notice_current(state):
                 mark[FUNNEL_AFTER] = _now() + _delay(True)
             state[FUNNEL] = {**funnel, step: mark}
             config._replace_json(path, state)
@@ -2496,6 +2528,7 @@ def _acknowledge(state: dict) -> None:
     was recorded."""
     now = _now()
     state["notice_seen"] = POLICY_VERSION
+    state[NOTICE_KIND] = _notice_kind(state)
     state[NOTICE_AT] = now
     state[NOT_BEFORE] = {surface: max(now + _delay(surface == "app"), _not_before(state, surface == "app") or 0.0)
                          for surface in ("app", "cli")}
@@ -2516,7 +2549,7 @@ def _next_step_after(floor: float | None = None) -> float | None:
     step with no time yet (recorded by an earlier release) counts as due
     now: send_funnel gives it one."""
     state = config._read_json(_state_path())
-    if state.get("notice_seen") != POLICY_VERSION:
+    if not _notice_current(state):
         return None
     times = [_step_after(mark) or 0.0 for mark in _unsent_steps(state).values()]
     times = [t for t in times if floor is None or t > floor]
@@ -2544,7 +2577,7 @@ def send_funnel(*, blocking: bool = False) -> int:
             if not _may_send_locked(True):
                 return 0
             state = config._read_json(path)
-            if state.get("notice_seen") != POLICY_VERSION or _quiet_locked(state, True):
+            if not _notice_current(state) or _quiet_locked(state, True):
                 return 0
             today = _today()
             _prepare(state, today)
@@ -2573,7 +2606,7 @@ def send_funnel(*, blocking: bool = False) -> int:
     def allowed() -> bool:
         now = config._read_json(path)
         return (_may_send_locked(True) and now.get("install") == install
-                and now.get("notice_seen") == POLICY_VERSION and not _quiet_locked(now, True))
+                and _notice_current(now) and not _quiet_locked(now, True))
 
     sent = 0
     for step in steps:

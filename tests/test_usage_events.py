@@ -168,11 +168,15 @@ def test_an_opt_out_made_after_counting_wins_at_the_flush(usage, tmp_path, monke
 @pytest.mark.parametrize("settings", [
     pytest.param({"usage_stats": False}, marks=pytest.mark.variant(
         "the repo's config was checked only at the flush, not when counting")),
-    pytest.param("{not json", marks=pytest.mark.variant("an unreadable repo config counted as on"))])
-def test_a_repo_that_forces_usage_off_or_cant_be_read_isnt_counted(usage, tmp_path, settings):
+    pytest.param("{not json", marks=pytest.mark.variant("an unreadable repo config counted as on")),
+    # Second reviewer (E): a CI job spooled counts that could never go.
+    pytest.param("CI", marks=pytest.mark.variant("a CI job's count was spooled"))])
+def test_a_repo_that_forces_usage_off_or_cant_be_read_isnt_counted(usage, tmp_path, monkeypatch, settings):
     repo = _repo(tmp_path, "a")
     _repo_config(repo, "config.local.json", settings if isinstance(settings, dict) else {})
-    if isinstance(settings, str):
+    if settings == "CI":
+        monkeypatch.setenv("CI", "true")
+    elif isinstance(settings, str):
         (repo / ".brindle" / "config.local.json").write_text(settings)
     usage.app.post(ROUTE, json={"usage_stats": True})
     usage_events.count("worker_started", repo)

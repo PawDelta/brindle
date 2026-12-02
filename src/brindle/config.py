@@ -8,13 +8,20 @@ keys override shared ones; for command lists, local may instead give
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
 import tempfile
 import threading
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:     # Windows: the thread locks alone
+    fcntl = None
 
 from brindle import spawn
 from brindle.model_names import canonical
@@ -795,7 +802,7 @@ def forget_user(key: str, *, matches=None) -> bool:
     CLI call (``brindle doctor`` from a session). When given, ``matches``
     checks the current value under the writer lock before removing it."""
     path = user_config_path()
-    with _USER_WRITE:
+    with _USER_WRITE, file_lock(path):
         data = _read_json(path)
         if key not in data or (matches is not None and not matches(data[key])):
             return False
@@ -820,13 +827,41 @@ def _sync_setting(key: str) -> None:
 _REPO_WRITE = threading.Lock()
 
 
+@contextmanager
+def file_lock(path: Path):
+    """Hold the lock every process takes to read, change and replace the
+    settings file ``path`` (a flock on a file of its own under
+    ``~/.brindle/locks``, so a repo gets no stray file): without it, a process
+    that read the file before another's change replaced it with its stale
+    copy, and an opt-out written meanwhile (``active_ping: false``) was lost.
+    Held for a read and a write only. When the lock can't be taken (no flock,
+    an unwritable home) the write still goes ahead: a turn-off never fails."""
+    fd = None
+    if fcntl is not None:
+        try:
+            locks = brindle_home() / "locks"
+            locks.mkdir(parents=True, exist_ok=True)
+            name = hashlib.sha256(str(Path(path).resolve()).encode()).hexdigest()[:24]
+            fd = os.open(locks / f"{name}.lock", os.O_CREAT | os.O_RDWR, 0o600)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        except OSError:
+            if fd is not None:
+                os.close(fd)
+            fd = None
+    try:
+        yield
+    finally:
+        if fd is not None:
+            os.close(fd)     # closing drops the flock
+
+
 def _change_json(path: Path, change, *, lock=None) -> bool:
     """Read ``path``, apply ``change`` to its dict and replace the file, one at a
-    time (daemon actions run in threads) through a unique temp file in the same
+    time (daemon actions run in threads; other processes take file_lock) through a unique temp file in the same
     directory, so a reader never sees half a file and no write is lost. The
     repo lock is looked up when called (not bound as a default), so the module's
     current ``_REPO_WRITE`` is the one every writer shares."""
-    with (lock if lock is not None else _REPO_WRITE):
+    with (lock if lock is not None else _REPO_WRITE), file_lock(path):
         data = _read_json(path)
         if change(data) is KEEP_SETTING:
             return False

@@ -365,6 +365,34 @@ def test_in_a_consent_region_nothing_goes_after_the_notice_until_privacy_on(ping
     assert body["new"] is True and body["surface"] == "cli"
 
 
+def test_after_privacy_on_a_consent_region_shows_the_notice_of_what_is_sent(ping, request, monkeypatch):
+    """Final privacy review, finding 1 (probes/p1_eu_consent_notice.py): turned
+    on before any command, the next one said "the install count is off" and
+    then sent the ping."""
+    _region(request, monkeypatch, "Europe/Paris", ["fr_FR.UTF-8"])
+    ping.command("privacy", "on")
+    assert ping.command().stderr.strip() == active_ping.NOTICE
+    ping.drain()
+    assert len(_bodies(ping)) == 1
+
+
+def test_the_opt_in_notice_seen_is_no_notice_where_a_later_process_reads_no_opt_in(ping, request, monkeypatch):
+    """Second reviewer (C), p2_eu.py: the opt-in notice ("nothing is sent")
+    was recorded as the notice seen; a later process that read the region as
+    outside the opt-in (a TZ of its own) then sent without telling of it."""
+    route = "/v1/active-ping"
+    _region(request, monkeypatch, "Europe/Berlin", ["de_DE.UTF-8"])
+    assert ping.command().stderr.strip() == active_ping.NOTICE_OPT_IN
+    _region(request, monkeypatch, "America/New_York", ["en_US.UTF-8"])
+    assert ping.app.get(route).json()["notice_due"] is True
+    ping.app.post(route + "/send", json={"surface": "app", "version": "0.7.0"})
+    ping.drain()
+    assert ping.requests == []
+    assert ping.command().stderr.strip() == active_ping.NOTICE
+    ping.drain()
+    assert len(_bodies(ping)) == 1
+
+
 @pytest.mark.variant("a US zone and locale were held for an opt-in, or shown the opt-in notice")
 def test_outside_a_consent_region_the_ping_goes_after_the_notice_as_before(ping, request, monkeypatch):
     _region(request, monkeypatch, "America/New_York", ["en_US.UTF-8"])
@@ -529,6 +557,12 @@ def _submodule(tmp_path):
     pytest.param(("env", "DO_NOT_TRACK", "1"), marks=pytest.mark.variant("standard environment opt-out")),
     pytest.param(("env", "DO_NOT_TRACK", "true"), marks=pytest.mark.variant("DO_NOT_TRACK=true was not an opt-out")),
     pytest.param(("env", "DO_NOT_TRACK", "YES"), marks=pytest.mark.variant("DO_NOT_TRACK=yes, in any case")),
+    # Second reviewer (D), p4.sh: any value but a plain "no" is an opt-out.
+    pytest.param(("env", "DO_NOT_TRACK", "2"), marks=pytest.mark.variant("DO_NOT_TRACK=2 was not an opt-out")),
+    pytest.param(("env", "BRINDLE_NO_ACTIVE_PING", "enabled"), marks=pytest.mark.variant(
+        "BRINDLE_NO_ACTIVE_PING=enabled was not an opt-out")),
+    pytest.param(("ping's shell view", "DO_NOT_TRACK", "y"), marks=pytest.mark.variant(
+        "the login shell's DO_NOT_TRACK=y was not an opt-out for the app's sends")),
     pytest.param(("login shell", "DO_NOT_TRACK", "1"), marks=pytest.mark.variant(
         "the desktop daemon ignored an opt-out set in the person's shell profile")),
     pytest.param(("ping's shell view", "BRINDLE_AIRGAP", "on"), marks=pytest.mark.variant(

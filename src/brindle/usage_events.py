@@ -81,7 +81,7 @@ def _notice_allows() -> bool:
     the state's lock held."""
     if "usage_stats" in config.user_settings():
         return True
-    return config._read_json(active_ping._state_path()).get("notice_seen") == active_ping.POLICY_VERSION
+    return active_ping._notice_current(config._read_json(active_ping._state_path()))
 
 
 def main_root(path: str | Path) -> str:
@@ -326,9 +326,10 @@ def spool_roots() -> set[str]:
 def count(event: str, repo_root: str | Path | None = None) -> None:
     """Count one ``event`` today, under ``repo_root``'s main root ("" with no
     repo). Only while the person is opted in and that repo's config allows it
-    at this moment. Never raises: counting is never worth a failure."""
+    at this moment, and never in a CI job (active_ping.in_ci), whose counts
+    could never go. Never raises: counting is never worth a failure."""
     try:
-        if event not in USAGE_EVENTS or not user_allows():
+        if event not in USAGE_EVENTS or active_ping.in_ci() or not user_allows():
             return
         # Finding the repo's main root and reading its config are one read,
         # given active_ping.REPO_READ_LIMIT: a repo on a mount that doesn't
@@ -427,7 +428,7 @@ def flush(*, app: bool = False) -> bool:
         # connected keeps the whole batch home.
         state = config._read_json(path)
         return (user_allows() and active_ping._may_send_locked(app) and state.get("install") == body["install"]
-                and state.get("notice_seen") == active_ping.POLICY_VERSION and not active_ping._quiet_locked(state, app)
+                and active_ping._notice_current(state) and not active_ping._quiet_locked(state, app)
                 and all(repo_allows(root) for root in roots))
 
     try:
@@ -458,7 +459,7 @@ def _flush_locked(app: bool) -> tuple[dict, str, list[str]] | None:
     path = active_ping._state_path()
     state = config._read_json(path)
     # Nor right after the notice, or beside a forget request (going or just gone).
-    if state.get("notice_seen") != active_ping.POLICY_VERSION or active_ping._quiet_locked(state, app):
+    if not active_ping._notice_current(state) or active_ping._quiet_locked(state, app):
         return None
 
     allowed: dict[str, bool] = {}

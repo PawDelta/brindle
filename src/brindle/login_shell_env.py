@@ -242,12 +242,11 @@ def _read_output(run: Callable | None = None, environ: Mapping[str, str] | None 
     return proc.stdout
 
 
-_YES = frozenset({"1", "true", "yes", "on"})
-
-
 def _yes(value: str) -> bool:
-    # As the ping reads a value (active_ping.opted_out_by_environment).
-    return value.strip().lower() in _YES
+    # As the ping reads a value (active_ping.says_off): any value set but a plain "no".
+    from brindle import active_ping
+
+    return active_ping.says_off(value)
 
 
 # What the daemon's one read found: in memory only, for this process's launches.

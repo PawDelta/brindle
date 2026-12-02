@@ -47,6 +47,46 @@ def test_forget_user_never_shows_a_reader_half_a_config(monkeypatch):
     assert json.loads(path.read_text()) == {"keep": 1}
 
 
+@pytest.mark.slow("spawns a second process that holds the settings file between its read and its write")
+def test_an_opt_out_survives_another_process_saving_a_stale_copy(brindle_home, monkeypatch):
+    """Final privacy review, finding 1 (probes/p5_lost_optout.py): another
+    process (the daemon saving a theme) read config.json, then this one wrote
+    ``active_ping: false``, then the other replaced the file with its copy,
+    and the ping came back on. Every process's writer lock keeps both."""
+    import fcntl
+    import json
+    import multiprocessing
+
+    import config_lock_procs
+
+    path = config.user_config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"active_ping": True}))
+    ctx = multiprocessing.get_context("spawn")
+    have_read, go, done = ctx.Event(), ctx.Event(), ctx.Event()
+    other = ctx.Process(target=config_lock_procs.stale_setting_write, args=(have_read, go, done))
+    real_flock = fcntl.flock
+
+    def flock(fd, op):
+        # This process found the other holding the file: let it finish its write.
+        try:
+            real_flock(fd, op | fcntl.LOCK_NB)
+        except BlockingIOError:
+            go.set()
+            real_flock(fd, op)
+
+    monkeypatch.setattr(fcntl, "flock", flock)
+    other.start()
+    try:
+        assert have_read.wait(30), "the other process never read the settings"
+        config.update_user("active_ping", lambda _: False, opt_out=True)
+    finally:
+        go.set()
+        other.join(30)
+    assert done.is_set() and other.exitcode == 0
+    assert json.loads(path.read_text()) == {"active_ping": False, "visuals": "on"}
+
+
 @pytest.mark.variant("the only assertion that repeated reads of one commit run `git show` once; other tests run these lines without counting git calls")
 def test_branch_config_read_is_cached(tmp_path, monkeypatch):
     sh("git init -q -b main && git config user.email a@b.c && git config user.name n", tmp_path)
