@@ -21,6 +21,7 @@ import { ExportMenu, type ExportClient } from "./ExportMenu";
 import { Markdown } from "./Markdown";
 import { docMatch, useLibrarySearch, type LibraryHit, type SearchClient } from "./librarySearch";
 import { ReaderChrome } from "../Session/Visuals/VisualReader";
+import { useDocZoom } from "../Session/Visuals/DocZoom";
 import { libraryChanged, setReaderDoc, useLibraryChanges, useLibraryPicks, useLibraryPlanChanges } from "../../store/libraryReader";
 import { LIBRARY_STAGES, type LibraryStage } from "../../routes";
 import { atStage, folderOf, folderPlacement, groupDocs, inBoardScope, loadRecords, placedFolders, repoName, scopeName, scopeSpec, signOffRows, withScopes, type DesignRecord, type GroupBy, type Queue } from "../Library/libraryStages";
@@ -205,6 +206,7 @@ export function Reader({ client, repo, id, targets, titles, pickFolder, onBack, 
   const [stranded, setStranded] = useState<string | null>(null);
   const [readVersion, setReadVersion] = useState(0);
   const reload = () => setReadVersion((version) => version + 1);
+  const zoom = useDocZoom("library");
 
   useEffect(() => {
     if (local) return;
@@ -282,11 +284,14 @@ export function Reader({ client, repo, id, targets, titles, pickFolder, onBack, 
   }) : [];
 
   return (
+    <div {...zoom.rootProps} className="outline-none">
     <section className="flex flex-col gap-s2" aria-label="Plan" data-testid="reader">
       <div className="flex flex-wrap items-center justify-between gap-s1">
         <button type="button" className={quiet} onClick={onBack}>
           ← Library
         </button>
+        <div className="flex flex-wrap items-center gap-s1">
+        {zoom.controls}
         {!local && <div className="relative flex flex-wrap gap-1">
           <button type="button" className={button} disabled={!doc || busy} aria-expanded={menu === "share"} onClick={() => setMenu(menu === "share" ? null : "share")}>
             Share
@@ -300,6 +305,7 @@ export function Reader({ client, repo, id, targets, titles, pickFolder, onBack, 
             Delete
           </button>
         </div>}
+        </div>
       </div>
       {menu === "share" && (
         <div className={`${card} flex flex-wrap items-center gap-1 px-s2 py-s1 text-sm`} role="group" aria-label="Share with">
@@ -339,7 +345,7 @@ export function Reader({ client, repo, id, targets, titles, pickFolder, onBack, 
       {!doc && !error && <p className="text-sm text-ink-3">Opening…</p>}
       {doc && (
         <div className="grid gap-s2 lg:grid-cols-[minmax(0,1fr)_16rem]">
-          <article className={`${card} flex min-w-0 flex-col gap-s2 px-s3 py-s2`} data-testid="doc-body">
+          <article className={`${card} flex min-w-0 flex-col gap-s2 px-s3 py-s2`} data-testid="doc-body" data-zoom={zoom.zoom} style={zoom.bodyStyle}>
             <h2 className="text-xl font-semibold tracking-tight">{doc.title || doc.id}</h2>
             {files.map((f, i) => (
               <div key={`${f.name}${i}`} className="flex flex-col gap-s1">
@@ -420,6 +426,7 @@ export function Reader({ client, repo, id, targets, titles, pickFolder, onBack, 
         </div>
       )}
     </section>
+    </div>
   );
 }
 
