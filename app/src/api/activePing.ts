@@ -2,7 +2,10 @@ import { version } from "../../package.json";
 import type { DaemonClient } from "./client";
 import type { ActivePingStatusDTO } from "./schema";
 
-export type ActivePingStatus = ActivePingStatusDTO;
+// A daemon found on PATH can predate the saved settings and blocker fields.
+type OptionalStatusFields = "active_ping" | "environment_opt_out" | "usage_stats_setting" | "forget_pending";
+export type ActivePingStatus = Omit<ActivePingStatusDTO, OptionalStatusFields> &
+  Partial<Pick<ActivePingStatusDTO, OptionalStatusFields>>;
 
 /* notice_seen goes with the policy_version of the notice actually shown: the
    daemon refuses (409) one that isn't its current policy. */

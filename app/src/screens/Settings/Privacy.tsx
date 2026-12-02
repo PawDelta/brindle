@@ -31,15 +31,13 @@ export function Privacy({ client, openUrl, policyOpenRequest }: { client: Daemon
     return () => { ++generation.current; };
   }, [client]);
 
-  async function toggle(setting: "active_ping" | "usage_stats") {
+  async function save(update: { active_ping: boolean } | { usage_stats: boolean }) {
     if (!status || saving) return;
     const current = generation.current;
     setSaving(true);
     setError("");
     try {
-      const saved = await client.activePing().update(setting === "active_ping"
-        ? { active_ping: !status.active_ping }
-        : { usage_stats: !status.usage_stats });
+      const saved = await client.activePing().update(update);
       if (generation.current === current) setStatus(saved);
     } catch {
       if (generation.current === current) setError("Couldn’t save privacy settings.");
@@ -57,6 +55,9 @@ export function Privacy({ client, openUrl, policyOpenRequest }: { client: Daemon
             <div>
               <div className="text-sm font-medium">Active-install count</div>
               <p className="text-sm text-ink-3" id="active-ping-description">Shares a random install ID and basic app, system and sign-in details once a day, plus one-time steps such as your first session.</p>
+              {status.active_ping === undefined && (
+                <p id="active-ping-legacy" className="text-sm text-ink-3">This version of the background service can’t show your saved preference.</p>
+              )}
               {status.active_ping && status.off_reason && (
                 <p id="active-ping-off-reason" className="text-sm text-ink-3" data-state={status.off_reason}>{offReasons[status.off_reason] ?? "Sending is paused."}</p>
               )}
@@ -64,11 +65,18 @@ export function Privacy({ client, openUrl, policyOpenRequest }: { client: Daemon
                 <p role="status" className="text-sm text-ink-3" data-state="forget-pending">A request to forget a previous install ID is pending.</p>
               )}
             </div>
-            <button type="button" role="switch" aria-label="Active-install count"
-              aria-describedby={status.active_ping && status.off_reason ? "active-ping-description active-ping-off-reason" : "active-ping-description"}
-              aria-checked={status.active_ping} disabled={saving} className={button} onClick={() => void toggle("active_ping")}>
-              {status.active_ping ? "On" : "Off"}
-            </button>
+            {status.active_ping === undefined ? (
+              <button type="button" aria-describedby="active-ping-description active-ping-legacy"
+                disabled={saving} className={button} onClick={() => void save({ active_ping: false })}>
+                Turn off active-install count
+              </button>
+            ) : (
+              <button type="button" role="switch" aria-label="Active-install count"
+                aria-describedby={status.active_ping && status.off_reason ? "active-ping-description active-ping-off-reason" : "active-ping-description"}
+                aria-checked={status.active_ping} disabled={saving} className={button} onClick={() => void save({ active_ping: !status.active_ping })}>
+                {status.active_ping ? "On" : "Off"}
+              </button>
+            )}
           </div>
           <div className="flex items-center justify-between gap-s3">
             <div>
@@ -76,7 +84,8 @@ export function Privacy({ client, openUrl, policyOpenRequest }: { client: Daemon
               <p className="text-sm text-ink-3" id="usage-counts-description">Shares daily counts of sessions started, workers started, reviews run, branches merged, plans proposed and milestone checks run.</p>
             </div>
             <button type="button" role="switch" aria-label="Share usage counts" aria-describedby="usage-counts-description"
-              aria-checked={status.enabled && status.usage_stats === true} disabled={saving || !status.enabled} className={button} onClick={() => void toggle("usage_stats")}>
+              aria-checked={status.enabled && status.usage_stats === true} disabled={saving || !status.enabled} className={button}
+              onClick={() => void save({ usage_stats: !status.usage_stats })}>
               {status.enabled && status.usage_stats ? "On" : "Off"}
             </button>
           </div>
