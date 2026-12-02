@@ -1502,6 +1502,31 @@ describe("visuals", () => {
     await waitFor(() => expect(screen.queryByTestId("org-switch-prompt")).toBeNull());
   });
 
+  // A share from before its org was recorded: no guessing at the one team, active or not; Account, where the author picks.
+  it.each(["org_team", "org_personal"])("sends the author of a plan shared under an unrecorded org, signed in to %s, to Account", async (signedIn) => {
+    const plan: Plan = {
+      id: "v_legacy", session: "sup1", title: "Hello world", rev: 1, state: "open", markdown: "Hi", created_at: now, queued: 0,
+      lede: "", split: [], decisions: [], sections: [{ id: "only", title: "Summary", markdown: "Say hello." }],
+    };
+    const orgs = [
+      { id: "org_personal", name: "Sam", plan: "team", personal: true, role: "owner" },
+      { id: "org_team", name: "Acme", plan: "team", personal: false, role: "owner" },
+    ];
+    const as = (org: string) => ({ signed_in: true, org_id: org, role: "owner", orgs: orgs.map((o) => ({ ...o, current: o.id === org })) });
+    const daemon = new FakeDaemon({ account: as(signedIn), orgs: Object.fromEntries(orgs.map((o) => [o.id, { account: as(o.id), costEntitled: true }])) });
+    daemon.visualRows = [{ ...visual, id: plan.id, session: plan.session, kind: "plan", title: plan.title, unread: false }];
+    const client = daemon.client();
+    vi.spyOn(client, "plan").mockResolvedValue(plan);
+    const openAccount = vi.fn();
+    render(<LibraryDesign client={client} docId={plan.id} draft={{ repo: REPO, session: plan.session, shared: true }} onBack={() => {}} onOpenAccount={openAccount} />);
+    await waitFor(() => expect(document.querySelector("#plan-only")).not.toBeNull());
+    const prompt = await screen.findByTestId("org-switch-prompt");
+    expect(within(prompt).queryByRole("button", { name: "Switch org" })).toBeNull();
+    fireEvent.click(within(prompt).getByRole("link"));
+    expect(openAccount).toHaveBeenCalledOnce();
+    expect(daemon.orgSwitches).toEqual([]);
+  });
+
   it("counts unsent picks, sends them back, and drops a read older than the verdict", async () => {
     const plan: Plan = {
       id: "v_p1", session: "sup1", title: "Org presets", rev: 1, state: "open", markdown: "…", created_at: now, queued: 2,

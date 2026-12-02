@@ -41,12 +41,13 @@ export function OrgSwitchPrompt({ client, surface, org, refresh, onSwitched, onO
   const orgs = account.orgs ?? [];
   const active = orgs.find(org => org.id === account.org_id || org.current);
   // `org`: the one org this is about (a plan's share). Already in it: nothing to switch; one the
-  // account no longer lists: Account, where the person picks.
+  // account no longer lists, or a share that never recorded its org: Account, where the person picks.
+  const share = surface === "share";
   const named = org ? orgs.find(o => o.id === org) : undefined;
   if (org && (org === account.org_id || named?.current)) return null;
   const teams = orgs.filter(org => !org.personal && (org.plan === "team" || org.plan === "enterprise"));
-  if (!org && !teams.some(org => !org.current && org.id !== account.org_id)) return null;
-  const team = org ? named : teams.length === 1 ? teams[0] : undefined;
+  if (!org && !share && !teams.some(org => !org.current && org.id !== account.org_id)) return null;
+  const team = org ? named : share ? undefined : teams.length === 1 ? teams[0] : undefined;
   if (!team && !onOpenAccount) return null;
 
   const switchTo = async (org: string) => {
