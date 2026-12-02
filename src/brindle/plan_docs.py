@@ -44,11 +44,14 @@ becomes its suggestion."""
 from __future__ import annotations
 
 import base64
+import fcntl
 import json
 import re
 import secrets
 import sqlite3
 import time
+from contextlib import contextmanager
+from pathlib import Path
 from typing import Any, Callable
 
 from brindle import bus, textdiff, visuals
@@ -460,6 +463,25 @@ def _editable(p: dict) -> None:
         raise ServiceError("redirected", "the supervisor is revising this plan; edit its next revision", 409)
 
 
+@contextmanager
+def revision_guard(db: DB, plan_id: str, *, restoring: bool = False):
+    """Keep a restore exclusive across processes without holding a SQLite transaction over the Library call."""
+    if not isinstance(plan_id, str) or not visuals.ID.fullmatch(plan_id):
+        raise ServiceError("not_found", "no such plan", 404)
+    path = Path(db.path).resolve()
+    guards = path.with_name(f".{path.name}.plan-revisions")
+    guards.mkdir(mode=0o700, exist_ok=True)
+    with (guards / plan_id).open("a+b") as guard:
+        operation = fcntl.LOCK_EX if restoring else fcntl.LOCK_SH
+        try:
+            fcntl.flock(guard, operation | fcntl.LOCK_NB)
+        except BlockingIOError as e:
+            message = ("This plan is being updated or synced. Read it again before restoring." if restoring
+                       else "A restore is in progress. Read the new revision before changing the plan.")
+            raise ServiceError("restore_in_progress", message, 409) from e
+        yield
+
+
 def _anchor(p: dict, cur: dict, raw: Any) -> dict:
     from brindle import plans
 
@@ -783,6 +805,11 @@ def require_revision_write(draft_state: Any) -> None:
 
 def restore(db: DB, plan_id: str, rev: Any, from_rev: Any, *, client=None, store=None) -> dict:
     """Append a preserved revision's content to the plan, if the confirmed head still matches."""
+    with revision_guard(db, plan_id, restoring=True):
+        return _restore(db, plan_id, rev, from_rev, client=client, store=store)
+
+
+def _restore(db: DB, plan_id: str, rev: Any, from_rev: Any, *, client, store) -> dict:
     from brindle import plans
     from brindle.pro import shared_docs
 
@@ -873,7 +900,7 @@ def _apply(db: DB, p: dict, cur: dict, sid: str, pos: int, before: str, after: s
         raise ServiceError("too_big", f"a plan may be at most {plans.MAX_MARKDOWN // 1024} KB of markdown", 400)
     visuals._refuse_secrets([("your edit", after)])
     now, rev = time.time(), p["rev"] + 1
-    with db.tx() as c:
+    with revision_guard(db, p["id"]), db.tx() as c:
         # Claimed from the revision on screen, while open: a second edit made
         # against the same revision (another window) is refused, never merged blind.
         claimed = c.execute("UPDATE plans SET rev=?, markdown=?, updated_at=? WHERE id=? AND rev=? AND state='open'",

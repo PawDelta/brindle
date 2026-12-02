@@ -1583,6 +1583,11 @@ def sync(db: DB, plan_id: str, *, client=None, store=None, now: float | None = N
     things changed here) and ``pushed``. Refused for want of a Team plan the
     server confirms has ended, it syncs nothing and the plan becomes a
     personal doc; any other failure is raised."""
+    with plan_docs.revision_guard(db, plan_id):
+        return _sync(db, plan_id, client=client, store=store, now=now, include_access=include_access)
+
+
+def _sync(db: DB, plan_id: str, *, client, store, now: float | None, include_access: bool) -> dict:
     p = plan_docs._plan(db, plan_id)
     client, store = ad._session(client, store)
     access, names = None, None
@@ -1810,7 +1815,7 @@ def stop_sharing(db: DB, plan_id: str, rev: Any, *, store=None) -> None:
     p = plan_docs._plan(db, plan_id)
     plan_docs._on_screen(p, rev)
     who = account(store)
-    with db.tx() as c:
+    with plan_docs.revision_guard(db, p["id"]), db.tx() as c:
         row = c.execute("SELECT * FROM plan_shares WHERE plan_id=?", (p["id"],)).fetchone()
         allowed = p["state"] == "open" and row is not None and row["doc_id"] is not None and may_stop(row, who)
         if allowed:
@@ -1943,6 +1948,8 @@ def sync_open(db: DB, *, client=None, store=None) -> int:
             sync(db, row["plan_id"], client=client, store=store)
             done += 1
         except Exception as e:  # noqa: BLE001 - offline, another account's plan: the next pass tries again
+            if isinstance(e, ServiceError) and e.code == "restore_in_progress":
+                continue
             log.debug("brindle: couldn't sync shared plan %s", row["plan_id"], exc_info=True)
             _note_unconfirmed(db, row["plan_id"], e, store, ent)
             continue

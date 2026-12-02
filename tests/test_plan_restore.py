@@ -1,10 +1,12 @@
 import copy
+from contextlib import closing
 
 import pytest
 from starlette.testclient import TestClient
 
 from brindle import plan_docs, plans, visual_offers
 from brindle.daemon.app import build_app
+from brindle.db import DB
 from brindle.pro import shared_docs, shared_reader
 from brindle.service.errors import ServiceError
 from pro_fixtures import backend, fixed_identity, pro_env, signing_key  # noqa: F401 - fixtures
@@ -146,3 +148,40 @@ def test_only_a_library_editor_can_restore_someone_elses_plan(db, parts, backend
     restored = shared_reader.restore(DOC, 2, 1, **net)
     assert restored["rev"] == 3
     assert library.content == first
+
+
+def test_restore_serializes_a_concurrent_local_edit_and_sync(db, parts, backend):
+    pid, library, net = parts
+    shared_docs.share(db, pid, TEAM, **net)
+    plan_docs.edit(db, pid, 1, "summary", 0, "Workers", "Hosts")
+    shared_docs.sync(db, pid, **net)
+    previous = [plan_docs.revision(db, pid, rev) for rev in (1, 2)]
+    blocked = []
+    path = f"POST {DESIGN}/revisions"
+
+    def revise_and_try_local_write(form, headers):
+        result = library.revise(form, headers)
+        other = DB(db.path)
+        with closing(other.conn):
+            for operation in (
+                lambda: plan_docs.edit(other, pid, 2, "summary", 0, "Hosts", "Services"),
+                lambda: shared_docs.sync(other, pid, **net),
+                lambda: plan_docs.restore(other, pid, 2, 1, **net),
+            ):
+                try:
+                    operation()
+                except ServiceError as e:
+                    blocked.append((e.http_status, e.code))
+        return result
+
+    backend.routes[path] = revise_and_try_local_write
+    restored = plan_docs.restore(db, pid, 2, 1, **net)
+    assert (restored["rev"], library.rev) == (3, 3)
+    assert blocked == [(409, "restore_in_progress")] * 3
+
+    backend.routes[path] = library.revise
+    edited = plan_docs.edit(db, pid, 3, "summary", 0, "Workers", "Services")
+    assert shared_docs.sync(db, pid, **net)["pushed"]
+    assert (edited["rev"], library.rev) == (4, 4)
+    assert library.content["sections"] == edited["sections"]
+    assert [plan_docs.revision(db, pid, rev) for rev in (1, 2, 3)] == [*previous, restored]
