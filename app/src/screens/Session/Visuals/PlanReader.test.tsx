@@ -693,7 +693,7 @@ it("a design doc Request changes the engine refuses as nothing to send shows the
 it("a design doc's build button follows the gate: reviewers listed, disabled with the reason, enabled when ready", async () => {
   const row = (sub: string, status: "signed_off" | "waiting", required = true) => ({ sub, required, status });
   let plan = doc(1, "Workers run on your machine.", { gate: { state: "waiting", reason: "Waiting on u_a (1 of 2 required sign-offs).", required: 2, signed: 1, waiting_on: ["u_a"],
-    reviewers: [row("u_b", "signed_off"), { ...row("u_a", "waiting"), you: true }, row("u_c", "waiting", false)] } });
+    reviewers: [{ ...row("u_b", "signed_off"), picked_after: 1 }, { ...row("u_a", "waiting"), you: true }, row("u_c", "waiting", false)] } });
   const decided: boolean[] = [];
   const client: PlansClient & PlanDocClient & VisualsClient & PlanSharingClient = { ...visuals, ...docWrites(() => plan), plan: async () => plan,
     sharePlan: async () => plan, setPlanReviewers: async () => plan, syncPlan: async () => plan, overridePlanPolicy: async () => plan,
@@ -710,6 +710,8 @@ it("a design doc's build button follows the gate: reviewers listed, disabled wit
   const build = (await screen.findByTestId("plan-build")) as HTMLButtonElement;
   expect(build.disabled).toBe(true);
   expect(build.title).not.toContain("u_a");
+  // u_b approved, then changed a pick: the approval stands and the author's sheet says so on that row.
+  expect(screen.getAllByTestId("signoff-u_b").map((r) => [r.dataset.state, r.dataset.pickedAfter])).toContainEqual(["signed", "true"]);
   await openShare();
   expect(screen.getByTestId("share-person-u_a").dataset.state).toBe("waiting");
   expect(screen.getByTestId("share-person-u_c").dataset.signOff).toBe("optional");

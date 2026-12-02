@@ -383,6 +383,14 @@ export interface SignOffRow {
   state: "signed" | "waiting" | "changes" | "waived" | "earlier";
   /* "6 min ago", or the earlier version they signed. */
   note?: string;
+  /* Approved, then changed a decision pick on this revision: the approval stands, and the author is told. */
+  pickedAfter?: boolean;
+}
+
+/* What a row says beside its name. */
+export function signOffText(r: SignOffRow) {
+  return r.state === "signed" ? `✓ approved${r.note ? ` ${r.note}` : ""}${r.pickedAfter ? " · then changed a pick" : ""}`
+    : r.state === "changes" ? "changes requested" : r.state === "waived" ? "waived" : r.state === "earlier" ? r.note ?? "approved earlier" : r.required ? "waiting" : "not approved";
 }
 
 export function SignOffSheet({ version, rows, count }: {
@@ -401,12 +409,12 @@ export function SignOffSheet({ version, rows, count }: {
         {(["required", "optional"] as const).map(group => <div key={group} data-group={group} className="grid gap-2">
           <div className="text-[11.5px]"><b>{group === "required" ? "Required" : "Optional"}</b><span className="text-ink-3"> · {group === "required" ? "the build waits for them" : "recorded, never hold the build"}</span></div>
         {rows.filter(r => r.required === (group === "required")).map((r) => (
-          <span key={r.key} className="flex items-center gap-2 text-ink-2" data-testid={`signoff-${r.key}`} data-state={r.state} data-sign-off={r.required ? "required" : "optional"}>
+          <span key={r.key} className="flex items-center gap-2 text-ink-2" data-testid={`signoff-${r.key}`} data-state={r.state} data-sign-off={r.required ? "required" : "optional"} data-picked-after={r.pickedAfter || undefined}>
             <Avatar who={r.who} />
             <span className="min-w-0 truncate font-medium text-ink">{r.name}</span>
             <span className="flex-1" />
             <span className={`flex-none whitespace-nowrap ${r.state === "signed" ? "text-pass" : r.state === "changes" ? "text-sap" : "text-ink-3"}`}>
-              {r.state === "signed" ? `✓ approved${r.note ? ` ${r.note}` : ""}` : r.state === "changes" ? "changes requested" : r.state === "waived" ? "waived" : r.state === "earlier" ? r.note ?? "approved earlier" : r.required ? "waiting" : "not approved"}
+              {signOffText(r)}
             </span>
           </span>
         ))}</div>)}

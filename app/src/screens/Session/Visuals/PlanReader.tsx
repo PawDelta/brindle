@@ -509,12 +509,17 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const docLive: LiveClient | null = liveClient ?? (receivedPlan.gate ? reviewChannel(client) : null);
   const [liveState, setLiveState] = useState<LiveDocState | null>(null);
   const [liveCapability, setLiveCapability] = useState<LiveCapability>("unknown");
-  const useLiveReview = !!docLive && liveCapability !== "unsupported";
+  // Approvals go to frozen versions only on a plan the Library holds a live draft of (the gate says
+  // so, or the relay's state just did). A local live channel alone isn't one: without a draft the
+  // head revision's sign-offs are the review, so nobody's approval is dropped and nobody is locked out.
+  const liveText = !!docLive && liveCapability !== "unsupported";
+  const useLiveReview = liveText && (!!receivedPlan.gate?.live || !!liveState);
   // The host's account calls (sign in, switch org) and "Open in brindle": through the reader's
   // client (readerClient.ts), whichever server it reaches.
   const host = useReaderClient();
   // A host with the live review but not the app's live channel can't co-edit: no Editing there.
-  const noCoEditing = useLiveReview && !(host ?? client)?.visualLive;
+  // That's the live text, not the review: it holds before any draft or relay state too.
+  const noCoEditing = liveText && !(host ?? client)?.visualLive;
   // A version frozen for sign-off can't change in any view: the reader only reads (and comments).
   const locked = useLiveReview && liveState?.lock === "sign_off";
   const mode: Mode = locked || (noCoEditing && chosenMode === "editing") ? "viewing" : chosenMode;
@@ -534,7 +539,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   // While the text is live it reads as everyone has typed it (DocPresence keeps it), not as the
   // revision: Done editing, and a Reopen, show the live text, never the older revision's.
   const [liveTexts, setLiveTexts] = useState<Map<string, string> | null>(null);
-  const shownTexts = frozenTexts ?? (useLiveReview && !locked ? liveTexts : null);
+  const shownTexts = frozenTexts ?? (liveText && !locked ? liveTexts : null);
   // Counts this person's changes to the review while a version is frozen: each asks the live
   // channel for the version again, so its sign-offs are the Library's now.
   const [refreshes, setRefreshes] = useState(0);
@@ -1125,7 +1130,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   );
   // A doc in team review, in Editing mode, is edited live with everyone writing in it: its text
   // is the daemon's live document (DocEditor), each change going out as it is typed.
-  const live = mode === "editing" && useLiveReview ? docLive : null;
+  const live = mode === "editing" && liveText ? docLive : null;
   // What teammates see beside this person's caret and in the doc's presence.
   const myName = personName(teammate?.me ? nameOf(teammate.me) : me ? nameOf(me) : "Author");
   const liveEditor = (section: string, title: string, variant: "page" | "source") => live && (
@@ -1205,10 +1210,17 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   // The one number in the toolbar: the frozen version while there is one, else the revision.
   const versionLabel = frozen ? `Version ${frozen.id}` : `rev ${plan.rev}`;
   // Freeze, reopen and sign-off can add timeline entries within a revision.
+  // So do teammates' picks (brindle.pro.shared_docs records each one there).
   const historyVersion = JSON.stringify([
     plan.rev, plan.state, frozen?.id, frozen?.signOffs, frozen?.optionalSignOffs, teammate?.signOffs,
-    gate?.reviewers?.map((reviewer) => [reviewer.sub, reviewer.status]),
+    gate?.reviewers?.map((reviewer) => [reviewer.sub, reviewer.status]), plan.decisions.map((d) => d.votes),
   ]);
+  // A pick on the history, as the plan on screen names it: the option (or own answer), on its decision.
+  const choiceOf = (decision: string, option: string) => {
+    const d = plan.decisions.find((x) => x.id === decision);
+    const picked = d?.options.find((o) => o.id === option)?.label ?? d?.answers?.find((a) => a.id === option)?.text;
+    return d && picked ? `“${picked}” on “${d.title}”` : undefined;
+  };
   const reviewerNames = signers.filter((r) => r.required).map((r) => (r.sub ? firstName(r.sub) : r.name ?? "")).filter(Boolean);
 
   // The status line.
@@ -1252,6 +1264,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const sheetRows: SignOffRow[] = signers.map((r) => ({
     key: r.sub!, who: r.you ? "person" : nameOf(r.sub!), name: r.you ? "You" : personName(nameOf(r.sub!)), required: r.required,
     state: r.status === "signed_off" ? "signed" : r.status === "changes_requested" ? "changes" : r.status === "waived" ? "waived" : "waiting",
+    pickedAfter: r.picked_after != null,
   }));
   const sheetRev = frozen?.id ?? plan.rev;
   const optionalSigners = frozen?.optionalSignOffs ?? (teammate?.signOffs ?? [])
@@ -1400,6 +1413,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
           <span>{gate.unconfirmed.message}</span>
           {gate.unconfirmed.approval_held && <span>Your build request is saved. The build starts once the Library confirms this revision is ready.</span>}
           {(gate.unconfirmed.reason === "sign_in" || gate.unconfirmed.reason === "other_account") && signIn && <LibrarySignIn signIn={signIn} />}
+          {gate.unconfirmed.reason === "other_org" && orgChoices.length > 0 && host?.switchOrg &&
+            <SwitchSharingOrg orgs={orgChoices} client={host as Required<Pick<ReaderClient, "switchOrg">>} onSwitched={refreshAccount} />}
           {gate.unconfirmed.can_stop_sharing && !next && sharing?.stopSharingPlan && builds && (
             <span>
               <button type="button" className={`${quiet} -my-0.5 text-xs`} disabled={busy} title="Your teammates lose this plan the next time brindle reaches the Library" data-again="stop" onClick={() => void stopSharing()}>Stop sharing and build</button>
@@ -1629,7 +1644,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     const versionMenu = source.history ? (
       <Menu label={<span data-testid="plan-rev">{`${versionLabel} · History`}</span>} buttonClass={`${quiet} px-[9px] text-xs !text-ink-3`} title="See earlier revisions and what changed"
         place="down" avoid={planHeading} panelClass="w-[380px] max-w-[86vw] max-h-[60vh] overflow-auto" open={historyOpen} onOpenChange={setHistoryOpen} keepMounted testid="plan-history-menu">
-        <DocumentHistory client={source.history} planId={plan.id} refresh={historyVersion} enabled={historyOpen} nameOf={nameOf}
+        <DocumentHistory client={source.history} planId={plan.id} refresh={historyVersion} enabled={historyOpen} nameOf={nameOf} choiceOf={choiceOf}
           onCompare={(comparison, close) => { setHistorical(comparison ? { comparison, close } : null); if (comparison) setHistoryOpen(false); }} />
       </Menu>
     ) : <span className="whitespace-nowrap px-[9px] text-xs text-ink-3" data-testid="plan-rev">{versionLabel}</span>;
@@ -1847,7 +1862,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
             onDraftSend={(text) => void sendDraft(text)} onDraftCancel={() => setDrafting(null)} draftChange={draftChange}
             actions={actions} limits={teammate ? { reply: canComment, resolve: (t) => canComment && t.author === "person" } : undefined} onShow={showThread} shared={sharedFiles} onCollapse={() => { setDrafting(null); collapse(true); }}
             active={followed ? Number(followed.thread) : null} judge={teammate ? authorName : undefined}
-            historyPanel={source.history && <DocumentHistory client={source.history} planId={plan.id} refresh={historyVersion} nameOf={nameOf}
+            historyPanel={source.history && <DocumentHistory client={source.history} planId={plan.id} refresh={historyVersion} nameOf={nameOf} choiceOf={choiceOf}
               onCompare={(comparison, close) => setHistorical(comparison ? { comparison, close } : null)} />}
             history={history} historyRev={historyRev} onHistoryPick={setHistoryRev} workItems={workItems} work={work} canLink={!teammate || canComment} />
         ) : (

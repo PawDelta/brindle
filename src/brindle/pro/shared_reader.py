@@ -102,7 +102,7 @@ def _gate(view: dict, me: str) -> dict:
     else:
         state, reason = "ready", None
     return {"state": state, "reason": reason, "required": len(required), "signed": met, "waiting_on": unmet,
-            "reviewers": rows, "policies": policies}
+            "reviewers": rows, "policies": policies, "live": bool(view.get("draft"))}
 
 
 def _can(view: dict, me: str, name: str) -> bool:
