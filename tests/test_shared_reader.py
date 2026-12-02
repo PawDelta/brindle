@@ -8,6 +8,7 @@ from starlette.testclient import TestClient
 
 from brindle.config import brindle_home
 from brindle.daemon.app import build_app
+from brindle.redact import REDACTED
 from brindle.pro import analysis_docs as ad
 from brindle.pro import auth, credentials, doc_questions
 from pro_fixtures import backend, claims, fixed_identity, pro_env, sign, signing_key  # noqa: F401
@@ -111,6 +112,21 @@ def test_teammate_reads_writes_as_themselves_and_nothing_is_kept(db, lib, app):
     assert not db.conn.execute("SELECT 1 FROM plan_shares").fetchone()
     assert _home_files() == before
     assert not [k for k, _, _ in lib.calls.calls if k.startswith((f"POST {DESIGN}/edits", f"POST {DESIGN}/revisions"))]
+
+
+def test_shared_viewer_reads_the_library_resolver_name_with_secrets_masked(lib, app):
+    secret = "ghp_" + "aB3d" * 9
+    lib.permissions["user_1"]["can_comment"] = False
+    lib.threads = [{"id": 1, "kind": "comment", "rev": 1, "author": "u_author", "text": "Check retention.",
+                    "anchor": SECTION, "status": "resolved", "resolved_by": "u_resolver",
+                    "resolved_by_name": f"  Maya {secret}  ", "resolved_at": 5.0}]
+
+    viewed = app.get(ROUTE).json()
+    assert viewed["can_comment"] is False
+    [thread] = viewed["threads"]
+    assert (thread["resolved_by"], thread["resolved_by_name"], thread["resolved_at"]) == (
+        "u_resolver", f"Maya {REDACTED}", 5.0,
+    )
 
 
 def test_commenter_can_sign_off_when_the_library_allows_it(lib, app):

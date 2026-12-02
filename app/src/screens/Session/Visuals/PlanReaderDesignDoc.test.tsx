@@ -528,7 +528,7 @@ it.each([
   design.can_suggest = comment;
   design.threads = [
     { ...thread, status: "resolved" },
-    { ...thread, id: 5, author: "u_author", status: "resolved" },
+    { ...thread, id: 5, author: "u_author", status: "resolved", resolved_by: "u_resolver", resolved_by_name: "Maya Okafor" },
   ];
   render(<SharedDesignReader client={client} docId={design.id} onBack={() => {}} />);
   const margin = await screen.findByTestId("plan-margin");
@@ -539,6 +539,7 @@ it.each([
   fireEvent.click(other.getByRole("button", { expanded: false }));
   expect(own.getByRole("button", { expanded: true })).toBeTruthy();
   expect(other.getByRole("button", { expanded: true })).toBeTruthy();
+  expect(other.getByText("Maya Okafor")).toBeTruthy();
   expect(!!own.queryByRole("button", { name: "Reopen" })).toBe(comment);
   expect(other.queryByRole("button", { name: "Reopen" })).toBeNull();
 });

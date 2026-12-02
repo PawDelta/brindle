@@ -1321,6 +1321,7 @@ CREATE TABLE IF NOT EXISTS plan_threads (
     attachments TEXT NOT NULL,     -- JSON [{name, ref}]
     status TEXT NOT NULL,          -- open | resolved | accepted | rejected
     resolved_by TEXT,
+    resolved_by_name TEXT,
     resolved_at REAL,
     sent_rev INTEGER,              -- the verdict that carried it to the supervisor
     failed_question_id INTEGER,    -- the question whose delivery this system reply reports
@@ -2571,6 +2572,8 @@ class DB:
             self.conn.execute("ALTER TABLE plan_threads ADD COLUMN author_name TEXT")
         if "resolved_by" not in thread_cols:
             self.conn.execute("ALTER TABLE plan_threads ADD COLUMN resolved_by TEXT")
+        if "resolved_by_name" not in thread_cols:
+            self.conn.execute("ALTER TABLE plan_threads ADD COLUMN resolved_by_name TEXT")
         if "resolved_at" not in thread_cols:
             self.conn.execute("ALTER TABLE plan_threads ADD COLUMN resolved_at REAL")
         for flag in ("question", "from_supervisor"):

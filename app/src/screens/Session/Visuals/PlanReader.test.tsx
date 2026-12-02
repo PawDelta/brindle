@@ -511,6 +511,22 @@ it("design doc reader", async () => {
 const doc = (rev: number, text: string, more: Partial<Plan> = {}): Plan => ({ id: visual.id, session: "boss", title: "Cloud workers", rev, state: "open", markdown: "…", lede: "", queued: 0, created_at: 1, split: [],
   sections: [{ id: "summary", title: "Summary", markdown: text }], decisions: [], threads: [], ...more });
 
+it("puts resolved comments from an ordinary heading in its margin instead of the review rail", async () => {
+  const plan = doc(1, "Workers run on your machine.", { threads: [
+    { id: 1, kind: "comment", rev: 1, author: "person", text: "Check retention.", at: 1, status: "resolved",
+      anchor: { kind: "text", section: "summary", quote: "your machine", state: "current" } },
+  ] });
+  const client = { ...visuals, ...docWrites(() => plan), plan: async () => plan, decidePlan: async () => plan };
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  const margin = await screen.findByTestId("plan-margin");
+  const group = within(margin).getByRole("button", { expanded: false });
+  expect(group.closest("aside")?.dataset.anchor).toBe('[id="plan-title-summary"]');
+  expect(screen.queryByTestId("thread-1")).toBeNull();
+  fireEvent.click(group);
+  expect(within(margin).getByRole("note").dataset.status).toBe("resolved");
+  expect(screen.queryByTestId("plan-resolved")).toBeNull();
+});
+
 const unsharedClient = (plan: Plan) => ({
   ...visuals, ...docWrites(() => plan), plan: async () => plan, decidePlan: async () => plan,
   sharePlan: async () => plan, setPlanReviewers: async () => plan, syncPlan: async () => plan,

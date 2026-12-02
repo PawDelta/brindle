@@ -542,7 +542,7 @@ function ResolvedNote({ thread: t, resolver, reopen, busy }: {
     <div className="grid min-w-0 gap-1 border-l border-line pl-[13px] [overflow-wrap:anywhere]"
       role="note" aria-label="Resolved comment thread" data-testid={`thread-${t.id}`} data-status={t.status}>
       <button type="button" aria-expanded={expanded} className={`${link} text-left`} onClick={() => setExpanded(!expanded)}>
-        <span aria-hidden>✓ </span>{resolver ? `Resolved by ${resolver}` : "Resolved"}{at && ` · ${at}`}
+        <span aria-hidden>✓ </span>{resolver ? <>Resolved by <span>{resolver}</span></> : "Resolved"}{at && ` · ${at}`}
       </button>
       {expanded ? (
         <>

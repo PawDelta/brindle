@@ -741,11 +741,13 @@ def _when(at: Any, now: float) -> float:
     return float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else now
 
 
-def resolution(thread: dict) -> tuple[str | None, float | None]:
+def resolution(thread: dict) -> tuple[str | None, str | None, float | None]:
     if thread.get("kind") != "comment" or thread.get("status") != "resolved":
-        return None, None
+        return None, None, None
     by, at = thread.get("resolved_by"), thread.get("resolved_at")
+    name = thread.get("resolved_by_name")
     return (by if isinstance(by, str) and by.strip() else None,
+            (mask(name.strip()) or None) if isinstance(name, str) else None,
             float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else None)
 
 
@@ -777,12 +779,12 @@ def _anchor(raw: Any, cur: dict | None) -> dict | None:
 
 def _insert(c, plan_id: str, remote_id: int, known: dict, *, parent: int | None, rev: int, kind: str,
             anchor: dict | None, author: str, text: str, after: str | None, status: str, at: float,
-            resolved_by: str | None = None, resolved_at: float | None = None) -> int:
+            resolved_by: str | None = None, resolved_by_name: str | None = None, resolved_at: float | None = None) -> int:
     local = int(c.execute(
         "INSERT INTO plan_threads (plan_id, parent_id, rev, kind, anchor, author, body, after, attachments, status,"
-        " created_at, updated_at, resolved_by, resolved_at) VALUES (?,?,?,?,?,?,?,?,'[]',?,?,?,?,?)",
+        " created_at, updated_at, resolved_by, resolved_by_name, resolved_at) VALUES (?,?,?,?,?,?,?,?,'[]',?,?,?,?,?,?)",
         (plan_id, parent, rev, kind, json.dumps(anchor) if anchor else None, author, text, after, status, at,
-         at, resolved_by, resolved_at)).lastrowid)
+         at, resolved_by, resolved_by_name, resolved_at)).lastrowid)
     c.execute("INSERT INTO plan_share_threads (plan_id, remote_id, local_id, status) VALUES (?,?,?,?)",
               (plan_id, remote_id, local, status))
     known[remote_id] = {"local_id": local, "status": status}
@@ -796,7 +798,7 @@ def _pull_thread(c, plan_id: str, rev: int, cur: dict | None, known: dict, t: An
     if not isinstance(t, dict) or not isinstance(t.get("id"), int):
         return 0
     rid, kind, status = t["id"], t.get("kind"), t.get("status")
-    by, at = resolution(t)
+    by, name, at = resolution(t)
     resolver = plan_docs.PERSON if by == owner else _author(by)
     changes, row = 0, known.get(rid)
     if row is None:
@@ -808,20 +810,20 @@ def _pull_thread(c, plan_id: str, rev: int, cur: dict | None, known: dict, t: An
             return 0
         _insert(c, plan_id, rid, known, parent=None, rev=rev, kind=kind, anchor=anchor, author=author, text=text,
                 after=after if kind == "suggestion" else None, status=status, at=_when(t.get("at"), now),
-                resolved_by=resolver, resolved_at=at)
+                resolved_by=resolver, resolved_by_name=name, resolved_at=at)
         changes, row = 1, known[rid]
     elif row["status"] != status and status in STATUSES:
-        c.execute("UPDATE plan_threads SET status=?, updated_at=?, resolved_by=?, resolved_at=? WHERE id=?",
-                  (status, now, resolver, at, row["local_id"]))
+        c.execute("UPDATE plan_threads SET status=?, updated_at=?, resolved_by=?, resolved_by_name=?, resolved_at=? WHERE id=?",
+                  (status, now, resolver, name, at, row["local_id"]))
         c.execute("UPDATE plan_share_threads SET status=? WHERE plan_id=? AND remote_id=?", (status, plan_id, rid))
         row["status"] = status
         changes = 1
-    elif status == "resolved" and (resolver is not None or at is not None):
+    elif status == "resolved" and (resolver is not None or name is not None or at is not None):
         # Also fill in already-synced resolutions. A pending local reopen still stands.
         changes += c.execute(
-            "UPDATE plan_threads SET resolved_by=?, resolved_at=? WHERE id=? AND status='resolved'"
-            " AND (resolved_by IS NOT ? OR resolved_at IS NOT ?)",
-            (resolver, at, row["local_id"], resolver, at),
+            "UPDATE plan_threads SET resolved_by=?, resolved_by_name=?, resolved_at=? WHERE id=? AND status='resolved'"
+            " AND (resolved_by IS NOT ? OR resolved_by_name IS NOT ? OR resolved_at IS NOT ?)",
+            (resolver, name, at, row["local_id"], resolver, name, at),
         ).rowcount
     for r in t.get("replies") or []:
         author = _author(r.get("author")) if isinstance(r, dict) else None

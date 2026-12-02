@@ -80,9 +80,9 @@ def _thread(t: Any, me: str) -> dict | None:
            "replies": [r for r in (_reply(x, me) for x in t.get("replies") or []) if r]}
     if t["kind"] == "suggestion":
         out.update(before=anchor.get("quote", ""), after=mask(t.get("after") or ""))
-    by, at = sd.resolution(t)
-    if by is not None or at is not None:
-        out.update(resolved_by=_who(by, me) if by is not None else None, resolved_at=at)
+    by, name, at = sd.resolution(t)
+    if by is not None or name is not None or at is not None:
+        out.update(resolved_by=_who(by, me) if by is not None else None, resolved_by_name=name, resolved_at=at)
     return out
 
 

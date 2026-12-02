@@ -296,7 +296,7 @@ export function Review({ plan, tab, onTab, todo, decided, onJump, where, draft, 
   const threads = plan.threads ?? [];
   const pendingNotes = usePendingNotes();
   const open = threads.filter((t) => t.status === "open");
-  const answered = threads.filter((t) => t.status !== "open");
+  const answered = threads.filter((t) => t.kind === "suggestion" && t.status !== "open");
   const counts: Record<ReviewTab, string | null> = { comments: String(open.length), decisions: todo.length ? `${decided}/${todo.length}` : null, history: null, tasks: null };
   const nextNumber = Math.max(0, ...threads.map((t) => t.id)) + 1;
   const { repliesReach } = useContext(Mentions);

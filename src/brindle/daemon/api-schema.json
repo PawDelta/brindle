@@ -7941,6 +7941,18 @@
               "default": null,
               "title": "Resolved By"
             },
+            "resolved_by_name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Resolved By Name"
+            },
             "rev": {
               "title": "Rev",
               "type": "integer"
@@ -10690,6 +10702,18 @@
           ],
           "default": null,
           "title": "Resolved By"
+        },
+        "resolved_by_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Resolved By Name"
         },
         "rev": {
           "title": "Rev",
@@ -14848,6 +14872,18 @@
               ],
               "default": null,
               "title": "Resolved By"
+            },
+            "resolved_by_name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Resolved By Name"
             },
             "rev": {
               "title": "Rev",
