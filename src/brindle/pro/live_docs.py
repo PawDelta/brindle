@@ -60,7 +60,8 @@ import ssl
 import time
 from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
-from contextvars import copy_context
+from contextlib import contextmanager
+from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -74,6 +75,8 @@ log = logging.getLogger(__name__)
 PING_EVERY = 30.0           # the relay's protocol: a daemon pings every 30 s
 SWEEP_EVERY = 15.0          # how often docs with unsent edits are looked for
 BACKOFF = (1.0, 2.0, 5.0, 15.0, 30.0)   # between connection attempts, in turn
+_RECONNECT_TIMING = "live_docs_reconnect"
+_reconnecting = ContextVar("live_docs_reconnecting", default=False)
 MAX_CLAIMS = 8              # analysis_live.MAX_REPLICAS: numbers one connection may claim
 MAX_REGISTER = 2            # analysis_live: "register" lists at most two marks
 SPARE_WINDOWS = 1           # numbers kept free, so a window opened offline can still type
@@ -556,6 +559,16 @@ def _unb64(value: Any) -> bytes:
     return base64.b64decode(value, validate=True)
 
 
+@contextmanager
+def _reconnect_work():
+    """Label synchronous work across awaits without charging the waits."""
+    token = _reconnecting.set(True)
+    try:
+        yield
+    finally:
+        _reconnecting.reset(token)
+
+
 @dataclass(eq=False)
 class DocLink:
     """One doc's relay connection, and the app windows open on it."""
@@ -659,15 +672,15 @@ class DocLink:
     async def connect(self) -> None:
         """Join the doc's room: claim this account's numbers, register what
         is missing, bring the replica up to the relay's draft, then send the outbox."""
-        async with self.lock:
-            # A join registers one mark: the supervisor's number takes a second, straight after.
-            # Only then is the draft taken, so anything re-typed already has both numbers to go under.
-            later = not self.reader and await self.manager.work(_missing_supervisor, self.doc_id)
-            await self._join(take=not later)
-            if later and self.conn is not None:
-                await self.close()
-                await self._join()
-        await self.flush()
+        with _reconnect_work():
+            async with self.lock:
+                # Register the supervisor's number in a second join, before taking the draft.
+                later = not self.reader and await self.manager.work(_missing_supervisor, self.doc_id)
+                await self._join(take=not later)
+                if later and self.conn is not None:
+                    await self.close()
+                    await self._join()
+            await self.flush()
 
     async def _join(self, take: bool = True) -> None:
         in_use = {w.peer for w in self.windows if w.peer is not None}
@@ -859,7 +872,8 @@ class DocLink:
                 log.info("brindle: the live relay link for %s broke: %s", self.doc_id, e)
             except Exception:  # noqa: BLE001 - a link must not take the daemon down
                 log.warning("brindle: the live relay link for %s failed", self.doc_id, exc_info=True)
-            self._unsent = await self.manager.work(unsent, self.doc_id)
+            with _reconnect_work():
+                self._unsent = await self.manager.work(unsent, self.doc_id)
             if self.wanted() and not self.manager.stopping and not self.rebase:
                 await self.manager.wait(BACKOFF[min(attempt, len(BACKOFF) - 1)])
                 attempt += 1
@@ -913,7 +927,11 @@ class Manager:
                 self._db = self._db_factory()
             return fn(self._db, *args)
 
-        return await asyncio.get_running_loop().run_in_executor(self._pool, copy_context().run, call)
+        loop = asyncio.get_running_loop()
+        context = copy_context()
+        if _reconnecting.get():
+            return await loop.run_in_executor(self._pool, context.run, sweep_timing.run, _RECONNECT_TIMING, call)
+        return await loop.run_in_executor(self._pool, context.run, call)
 
     def link(self, doc_id: str) -> DocLink:
         if doc_id not in self.links:
@@ -1159,7 +1177,7 @@ class RelayTransport:
         from brindle.pro import analysis_docs as ad
         from brindle.pro import auth
 
-        base, token = await asyncio.to_thread(self._bearer)
+        base, token = await asyncio.to_thread(sweep_timing.run, _RECONNECT_TIMING, self._bearer)
         url = base + ad._doc_path(doc_id, "/design/live")
         auth.check_url(url)
         airgap.guard(url, "the live relay")
@@ -1167,7 +1185,7 @@ class RelayTransport:
         secure = parts.scheme == "https"
         context = None
         if secure:
-            context = ssl.create_default_context()
+            context = sweep_timing.run(_RECONNECT_TIMING, ssl.create_default_context)
             context.minimum_version = ssl.TLSVersion.TLSv1_2
         port = parts.port or (443 if secure else 80)
         reader, writer = await asyncio.open_connection(parts.hostname, port, ssl=context)

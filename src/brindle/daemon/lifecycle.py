@@ -1105,6 +1105,13 @@ def _app_parent() -> int | None:
     return int(value) if value.isdigit() else None
 
 
+async def _report_sweeps() -> None:
+    """Report completed work even while the watch is awaiting maintenance."""
+    while True:
+        await _elapse(sweep_timing.REPORT_INTERVAL)
+        sweep_timing.report()
+
+
 async def _watch(server, activity: Activity, idle_exit: bool, *,
                  wait=_elapse, clock=time.monotonic, parent: int | None = None) -> None:
     """The daemon's periodic checks. ``parent``: the app whose child this
@@ -1144,7 +1151,6 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
             sweep_timing.run("daemon_health", monitor.tick, activity, due)
         except Exception:  # noqa: BLE001 - health logging must never stop the watch
             log.debug("brindle: couldn't record the daemon's health", exc_info=True)
-        sweep_timing.report()
         with spawn.waits_for_room():                    # background work: it waits for room
             await asyncio.to_thread(sweep_timing.run, "readiness", ready.sweep_safely)
         await asyncio.to_thread(_purge_typed_words)
@@ -1525,6 +1531,7 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
     async def run() -> None:
         resumer = await _recover_after_start(activity, recovery, idle_exit=idle_exit)
         watcher = asyncio.create_task(_watch(server, activity, idle_exit, parent=parent))
+        reporter = asyncio.create_task(_report_sweeps())
         resizer = asyncio.create_task(asyncio.to_thread(_reset_window_sizes))
         sweeper = asyncio.create_task(asyncio.to_thread(_upgrade_sweep))
         hook = asyncio.create_task(asyncio.to_thread(_keep_codex_hook))   # an update may have changed it
@@ -1534,6 +1541,7 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
             await server.serve(sockets=socks)
         finally:
             watcher.cancel()
+            reporter.cancel()
             resizer.cancel()
             sweeper.cancel()
             hook.cancel()

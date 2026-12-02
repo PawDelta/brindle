@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from functools import wraps
 
 _MINUTE = 60_000_000_000
+REPORT_INTERVAL = 60.0
 _BUCKETS = 5
 _SLOW_CPU = 250_000_000
 log = logging.getLogger(__name__)
@@ -59,7 +60,6 @@ class SweepTimings:
         self._active = threading.local()
         self._lock = threading.Lock()
         self._buckets: deque[tuple[int, dict[str, _Totals]]] = deque(maxlen=_BUCKETS)
-        self._next_report = wall() + _MINUTE
 
     def subprocess_started(self) -> None:
         active = getattr(self._active, "run", None)
@@ -111,10 +111,6 @@ class SweepTimings:
         return {name: row.to_json() for name, row in ranked}
 
     def report(self) -> None:
-        now = self.wall()
-        if now < self._next_report:
-            return
-        self._next_report = now + _MINUTE
         top = list(self.snapshot().items())[:5]
         if top:
             log.warning("daemon sweep summary at=%.3f %s", time.time(), " | ".join(
