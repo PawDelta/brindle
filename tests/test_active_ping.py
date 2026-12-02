@@ -2311,22 +2311,34 @@ def test_an_agents_call_persists_an_opt_out_but_never_turns_anything_on(ping, mo
     # Review round 1: an ancestor gone was taken for another user's.
     pytest.param("gone", False, marks=pytest.mark.variant(
         "a walk cut short by an ancestor that exited let a turn-on through")),
+    # Review round 2: Linux shows a nondumpable process's /proc entry as root's.
+    pytest.param("this user's, nondumpable", False, marks=pytest.mark.variant(
+        "one of this user's processes whose /proc entry shows as root's was taken for another user's")),
 ])
-def test_a_shell_macos_hides_turns_the_ping_on_only_under_another_users_process(ping, monkeypatch,
-                                                                                above_the_shell, turned_on):
-    """A command from the person's shell (/bin/zsh, whose environment macOS
-    hides: it reads as empty): the walk ends at ``login`` (root's: where
-    this user's processes start), a verified end, and the ping turns on;
-    stopped by an ancestor that is gone, it can't tell, and refuses."""
+def test_a_shell_whose_environment_is_hidden_turns_the_ping_on_only_under_another_users_process(
+        ping, monkeypatch, tmp_path, above_the_shell, turned_on):
+    """A command from the person's shell, whose environment reads as empty
+    (macOS hides /bin/zsh's): the walk ends at ``login`` (root's: where this
+    user's processes start), a verified end, and the ping turns on; stopped
+    by an ancestor that is gone, or by one of this user's that can't be read
+    (its /proc entry root's, its credentials this user's), it refuses. The
+    kernel is Linux's, its /proc in ``tmp_path``."""
+    from types import SimpleNamespace
+
     from brindle.daemon import process_probe
 
     shell, login = os.getppid(), 4240
     monkeypatch.setattr(cli, "_coding_agent_ancestor", CODING_AGENT_ANCESTOR)
+    monkeypatch.setattr(process_probe, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(process_probe, "PROC", tmp_path)
+    # The environment probe: the shell's reads as empty, the one above as another user's.
     monkeypatch.setattr(process_probe, "_read", lambda pid, *, environment, command: (
         (login, b"", b"") if pid == shell else None))
     monkeypatch.setattr(process_probe, "executable", lambda pid: "/bin/zsh" if pid == shell else None)
-    monkeypatch.setattr(process_probe, "owner", lambda pid: (
-        os.getuid() if pid == shell else 0 if above_the_shell == "root's login" else None))
+    if above_the_shell != "gone":
+        uid = 0 if above_the_shell == "root's login" else os.getuid()
+        (tmp_path / str(login)).mkdir()
+        (tmp_path / str(login) / "status").write_text(f"Name:\tlogin\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n")
     config.set_user("active_ping", False)
     result = CliRunner().invoke(cli.app, ("privacy", "on"))
     assert (result.exit_code == 0, config.user_settings()["active_ping"]) == (turned_on, turned_on)

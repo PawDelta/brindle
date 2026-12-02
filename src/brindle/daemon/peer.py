@@ -272,11 +272,11 @@ def coding_agent_refusal(pid: int, *, fail_closed: bool) -> str | None:
                 return f"it runs under a coding agent ({name})"
             found = process_probe.environment(pid)
             if found is None:
-                # Another user's (such as root's login): the top of what this
-                # user runs, so the walk is done. One gone (or the caller
-                # itself unreadable): the walk is incomplete.
-                uid = None if first else process_probe.owner(pid)
-                verified = uid is not None and uid != os.getuid()
+                # Wholly another user's (such as root's login): the top of
+                # what this user runs, so the walk is done. One gone, one of
+                # this user's that can't be read (nondumpable, setuid), or
+                # the caller itself unreadable: the walk is incomplete.
+                verified = not first and process_probe.foreign(pid) is True
                 return unknown if fail_closed and not verified else None
             ppid, environ = found
             if (marker := active_ping.agent_marker(environ)) is not None:
