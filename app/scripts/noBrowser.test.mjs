@@ -1,19 +1,41 @@
 import { spawnSync } from "node:child_process";
-import { dirname, resolve } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { browsersBlocked } from "./noBrowserGuard.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const app = resolve(here, "..");
-const preload = resolve(here, "noBrowserPreload.cjs");
+// The preload ships with brindle (src/brindle/data/no_browser), not with any one repo.
+const preload = resolve(app, "..", "src", "brindle", "data", "no_browser", "preload.cjs");
 
-/* Runs node as a sandboxed worker would: the flag set, the preload in NODE_OPTIONS.
-   Everything under test exits before Playwright resolves a browser, so none starts. */
-/** @param {string[]} args @param {boolean} [withPreload] */
+/* A fake Playwright whose launch only writes a marker file, so a guard that regresses
+   shows up as a marker instead of a Chrome crash dialog. */
+let fixture = "";
+const marker = () => join(fixture, "launched");
+beforeAll(() => {
+  fixture = mkdtempSync(join(tmpdir(), "no-browser-"));
+  for (const pkg of ["@playwright/test", "playwright-core"]) {
+    const dir = join(fixture, "node_modules", pkg);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: pkg, main: "index.js" }));
+    writeFileSync(
+      join(dir, "index.js"),
+      `const fs = require("node:fs");
+exports.chromium = { launch: async (opts) => { fs.writeFileSync(${JSON.stringify(join(fixture, "launched"))}, JSON.stringify(opts)); } };\n`,
+    );
+  }
+});
+afterAll(() => rmSync(fixture, { recursive: true, force: true }));
+afterEach(() => rmSync(marker(), { force: true }));
+
+/** Runs node in the fixture as a sandboxed worker would (flag set, preload in NODE_OPTIONS).
+ * @param {string[]} args @param {boolean} [withPreload] */
 function asWorker(args, withPreload = true) {
-  const env = { ...process.env, BRINDLE_NO_BROWSER: "1", ...(withPreload ? { NODE_OPTIONS: `--require=${preload}` } : {}) };
-  return spawnSync(process.execPath, args, { cwd: app, env, encoding: "utf8", timeout: 20000 });
+  const env = { ...process.env, BRINDLE_NO_BROWSER: "1", NODE_OPTIONS: withPreload ? `--require="${preload}"` : "" };
+  return spawnSync(process.execPath, args, { cwd: fixture, env, encoding: "utf8", timeout: 20000 });
 }
 
 describe("browser block for sandboxed workers", () => {
@@ -33,21 +55,29 @@ describe("browser block for sandboxed workers", () => {
   });
 
   it("the shots runner with --channel chrome exits at once, before setup or launch", () => {
-    const res = asWorker(["shots/shots.mjs", "--channel", "chrome"], false);
+    const res = spawnSync(process.execPath, ["shots/shots.mjs", "--channel", "chrome"], {
+      cwd: app, env: { ...process.env, BRINDLE_NO_BROWSER: "1" }, encoding: "utf8", timeout: 20000,
+    });
     expect(res.status).toBe(1);
     expect(res.stderr).toContain("browsers are disabled");
   });
 
+  it("fixture check: without the preload the fake launch runs (so a regression would show)", () => {
+    const res = asWorker(["-e", `require("@playwright/test").chromium.launch({ channel: "chrome" })`], false);
+    expect(res.status).toBe(0);
+    expect(existsSync(marker())).toBe(true);
+  });
+
   it.each([
-    ["a system channel", "{ channel: 'chrome' }"],
-    ["an explicit executable", "{ executablePath: '/nonexistent/chrome' }"],
-  ])("a new script launching %s is stopped by the preload before Playwright loads", (_name, opts) => {
-    const cjs = asWorker(["-e", `require('@playwright/test').chromium.launch(${opts})`]);
-    expect(cjs.status).toBe(1);
-    expect(cjs.stderr).toContain("browsers are disabled");
-    const esm = asWorker(["--input-type=module", "-e", `const { chromium } = await import('@playwright/test'); await chromium.launch(${opts})`]);
-    expect(esm.status).toBe(1);
-    expect(esm.stderr).toContain("browsers are disabled");
+    ["require by package name", ["-e", `require("@playwright/test").chromium.launch({ channel: "chrome" })`]],
+    ["import by package name", ["--input-type=module", "-e", `const { chromium } = await import("playwright-core"); await chromium.launch({ executablePath: "/x/chrome" })`]],
+    ["require by path into the package", ["-e", `require("./node_modules/playwright-core/index.js").chromium.launch({ channel: "chrome" })`]],
+    ["import by path into the package", ["--input-type=module", "-e", `const m = await import("./node_modules/@playwright/test/index.js"); await m.default.chromium.launch({ channel: "chrome" })`]],
+  ])("a script that loads Playwright (%s) exits before any launch", (_name, args) => {
+    const res = asWorker(args);
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain("browsers are disabled");
+    expect(existsSync(marker())).toBe(false);
   });
 
   it("the preload leaves other node programs alone", () => {

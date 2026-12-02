@@ -122,10 +122,11 @@ def _no_browser_env(ctx: LaunchContext) -> dict[str, str]:
     }
     # Any node process that loads Playwright (system channel, executablePath, a new
     # script) exits before a browser is resolved; the managed-path override can't cover those.
-    preload = os.path.join(ctx.cwd or "", "app", "scripts", "noBrowserPreload.cjs")
-    if ctx.cwd and os.path.isfile(preload):
-        base = (ctx.profile.env or {}).get("NODE_OPTIONS", os.environ.get("NODE_OPTIONS", ""))
-        env["NODE_OPTIONS"] = " ".join(p for p in (base, f"--require={preload}") if p)
+    # The preload ships with brindle, so it applies in any repo, whatever its checkout holds.
+    preload = os.path.join(os.path.dirname(__file__), "data", "no_browser", "preload.cjs")
+    quoted = preload.replace("\\", "\\\\").replace('"', '\\"')
+    base = (ctx.profile.env or {}).get("NODE_OPTIONS", os.environ.get("NODE_OPTIONS", ""))
+    env["NODE_OPTIONS"] = " ".join(p for p in (base, f'--require="{quoted}"') if p)
     return env
 
 

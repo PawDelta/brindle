@@ -96,9 +96,8 @@ def test_worker_and_check_env_share_build_caches(db, repo, tmp_path, monkeypatch
 
 def test_no_browser_block_for_sandboxed_codex_worker_not_claude(db, repo):
     ws = workspaces.create(db, str(repo), "feat/nobrowser").workspace
-    preload = Path(ws.path) / "app" / "scripts" / "noBrowserPreload.cjs"
-    preload.parent.mkdir(parents=True)
-    preload.write_text("")
+    preload = Path(providers.__file__).parent / "data" / "no_browser" / "preload.cjs"
+    assert preload.is_file()   # shipped with brindle, so a worker in any repo gets it
     ctx = LaunchContext("w1", load_profile("developer"), "Task", cwd=ws.path)
     codex = Codex().command(ctx)
     assert "shell_environment_policy.set.BRINDLE_NO_BROWSER=\"1\"" in codex
