@@ -38,6 +38,9 @@ STAFF = "staff"
 # The day is left unclaimed, and no send is tried again for UNKNOWN_WAIT.
 UNKNOWN_AT = "staff_unknown_at"
 UNKNOWN_WAIT = 3600.0
+# Seconds a trigger waits for the refresh lock to learn the staff answer
+# (learn_staff): a command isn't held up behind another process's refresh.
+LEARN_WAIT = 2.0
 # How long a send waits after its trigger, in seconds, chosen at random each
 # time: the app's (its daemon's) after the app's launch, a command's (its
 # detached helper's) after the command.
@@ -290,23 +293,24 @@ def learn_staff() -> None:
     """A trigger's own process (a command, the app's session) keeps the staff
     answer for the current sign-in, from what ``/me`` answered before
     (debuglog.cached_staff: the credentials, no network), for the send. The
-    marker is read first: a sign-in change after it leaves the answer kept
-    under the old mark, which the send then won't use."""
+    marker and the credentials are read under the refresh lock, which every
+    sign-in change holds, so they are one sign-in's; waiting LEARN_WAIT at
+    most, else nothing is learned (the send then finds no answer)."""
     from brindle import debuglog
     from brindle.pro import auth
 
     try:
-        mark = _signin_mark()
-        note_staff(auth.base_url(), debuglog.cached_staff(), mark)
+        with auth.refresh_lock(LEARN_WAIT):
+            note_staff(auth.base_url(), debuglog.cached_staff(), _signin_mark())
     except Exception:  # noqa: BLE001 - nothing learned: the send finds no answer
         pass
 
 
 def forget_staff() -> None:
-    """Drop the kept staff answer: a sign-in change that couldn't replace the
-    marker calls it (auth._note_signin), under the refresh lock, so the old
-    sign-in's answer can't stand for the new one. If even this fails, the
-    send can't write its claim to the same file either, so it sends nothing."""
+    """Drop the kept staff answer: a logout that couldn't replace the marker
+    calls it (auth.logout), under the refresh lock, so the old sign-in's
+    answer can't stand once it's gone. If even this fails, the send can't
+    write its claim to the same file either, so it sends nothing."""
     path = _state_path()
     with _locked(path, blocking=True):
         state = config._read_json(path)
@@ -431,33 +435,36 @@ def _send_claimed(path: Path, *, app: bool) -> None:
     # command made; another process's account call can still land near it by chance.
     from brindle.pro import auth
 
-    # Under the lock every sign-in change holds while it replaces the
-    # credentials and the marker (login, org switch, logout): the kept answer
-    # is weighed against a sign-in wholly in place, never one half replaced.
-    # Taken before the state's lock, as a sign-in change does (forget_staff).
-    with auth.refresh_lock(), _locked(path):
-        # Read again now that this trigger holds the send: the first read may be
-        # from before another trigger sent, or before the person opted out.
-        if not _may_send(app):
-            return
-        state = config._read_json(path)
-        today = date.today().isoformat()
-        if not _due(state, today):
-            return
-        staff = _kept_staff(state)
-        if staff is None:
-            # Not known for this backend: the day stays unclaimed, and a later
-            # trigger sends, an hour on at the earliest.
-            config._replace_json(path, {**state, UNKNOWN_AT: _now()})
-            return
-        install = state.get("install") or secrets.token_hex(16)
-        # Reserve the date before sending. A transport failure can occur
-        # after receipt, so another trigger must leave this day claimed.
-        state.update(install=install, last_sent=today)
-        state.pop(UNKNOWN_AT, None)
-        config._replace_json(path, state)
-    if _may_send(app):
-        _post(install, staff=staff)
+    # From the decision to the request's end, under the lock every sign-in
+    # change holds while it replaces the credentials and the marker (login,
+    # org switch, logout): the kept answer is weighed against a sign-in
+    # wholly in place, and no other sign-in comes in before it goes out. The
+    # request is held to NETWORK_DEADLINE, well inside what others wait for
+    # this lock. Taken before the state's lock, as a sign-in change does.
+    with auth.refresh_lock():
+        with _locked(path):
+            # Read again now that this trigger holds the send: the first read may be
+            # from before another trigger sent, or before the person opted out.
+            if not _may_send(app):
+                return
+            state = config._read_json(path)
+            today = date.today().isoformat()
+            if not _due(state, today):
+                return
+            staff = _kept_staff(state)
+            if staff is None:
+                # Not known for this sign-in: the day stays unclaimed, and a
+                # later trigger sends, an hour on at the earliest.
+                config._replace_json(path, {**state, UNKNOWN_AT: _now()})
+                return
+            install = state.get("install") or secrets.token_hex(16)
+            # Reserve the date before sending. A transport failure can occur
+            # after receipt, so another trigger must leave this day claimed.
+            state.update(install=install, last_sent=today)
+            state.pop(UNKNOWN_AT, None)
+            config._replace_json(path, state)
+        if _may_send(app):
+            _post(install, staff=staff)
 
 
 def send_later(*, app: bool = False) -> None:

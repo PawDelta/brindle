@@ -771,6 +771,7 @@ def login(client: Client, store, *, show: Callable[[str], None] = print,
     with refresh_lock():
         try:
             _check(watch)
+            _invalidate_signin()
         except AuthError:
             _revoke_quietly(client, creds.get("refresh_token"))
             raise
@@ -1024,6 +1025,7 @@ def switch_org(client: Client, store, org_id: str | None, *,
             cur.pop("org_id", None)
         else:
             cur["org_id"] = org_id
+        _invalidate_signin()
         store.save(cur)
         _note_signin()
     license.clear_cache()
@@ -1100,26 +1102,36 @@ def signin_marker() -> Path:
     return lock_path().with_name("signin.changed")
 
 
-def _note_signin() -> None:
-    """Mark the sign-in replaced (login, logout, org switch). Call with the refresh lock held."""
+def _write_marker() -> None:
     import secrets
 
     path = signin_marker()
     old = os.umask(0o077)
     try:
         path.write_text(secrets.token_hex(8))
-    except OSError:
-        log.debug("couldn't mark the sign-in changed")
-        # The daily ping goes by the marker to tell sign-ins apart: with it
-        # unchanged, drop the staff answer kept for the old sign-in instead.
-        from brindle import active_ping
-
-        try:
-            active_ping.forget_staff()
-        except Exception:  # noqa: BLE001 - its state is unwritable too: its send can't claim a day
-            log.debug("couldn't forget the ping's staff answer")
     finally:
         os.umask(old)
+
+
+def _note_signin() -> None:
+    """Mark the sign-in replaced (login, logout, org switch). Call with the refresh lock held."""
+    try:
+        _write_marker()
+    except OSError:
+        log.debug("couldn't mark the sign-in changed")
+
+
+def _invalidate_signin() -> None:
+    """Before the stored sign-in changes (login, org switch, logout), with the
+    refresh lock held: a fresh marker, so whatever was kept for the sign-in
+    being replaced (the daily ping's staff answer, active_ping) stops counting
+    before anything of the new one is stored, however the change ends.
+    Raises when the marker can't be replaced: the caller doesn't change the
+    sign-in then (a logout still forgets the credentials: see logout)."""
+    try:
+        _write_marker()
+    except OSError as e:
+        raise AuthError("couldn't mark the sign-in as changing", code="marker_unwritable") from e
 
 
 def authed(client: Client, store, method: str, path: str, form: dict | None = None,
@@ -1181,6 +1193,19 @@ def logout(client: Client | None, store) -> None:
         except Exception:  # noqa: BLE001 - still delete below
             creds = {}
         _revoke_quietly(client, creds.get("refresh_token"))
+        try:
+            _invalidate_signin()
+        except AuthError:
+            # A logout still forgets the credentials: with the marker stuck,
+            # the ping's kept staff answer is dropped instead. Every learner
+            # of it holds this lock (active_ping.learn_staff), so none puts
+            # it back under the old marker.
+            from brindle import active_ping
+
+            try:
+                active_ping.forget_staff()
+            except Exception:  # noqa: BLE001 - its state is unwritable too: its send can't claim a day
+                log.debug("couldn't forget the ping's staff answer")
         store.delete()
         _note_signin()
     license.clear_cache()
