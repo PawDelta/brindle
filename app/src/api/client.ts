@@ -529,7 +529,7 @@ export type Plan = Omit<PlanDTO, "outbox"> & { outbox?: PlanDeliveryItem[] };
 export type PlanComment = PlanCommentDTO;
 export type PlanDeliveryItem = Omit<import("./schema").PlanDeliveryItemDTO, "body"> & {
   body: { rev?: number; decision?: string; option?: string; parent?: number; thread_item?: number; text?: string;
-    before?: string; after?: string; section?: string; anchor?: { section?: string; decision?: string } };
+    before?: string; after?: string; section?: string; request_changes?: boolean; anchor?: { section?: string; decision?: string } };
 };
 export type SharedDesign = Omit<SharedDesignDTO, "outbox"> & { outbox?: PlanDeliveryItem[] };
 
@@ -932,7 +932,7 @@ export type DesignShareLink = DesignShareLinkDTO;
 export type SharePerson = SharePersonDTO;
 export type PeopleQuery = { q?: string; team?: string; role?: string; on_plan?: string; include_unshared?: string };
 
-/* What one person may do with a shared plan. Whether the build waits for their sign-off is separate. */
+/* What a person or scope may do with a shared plan. Sign-off is separate. */
 export type ShareAccessLevel = "view" | "comment" | "edit";
 /* Who has a plan (brindle/pro/share_access.py): the teams and org it is shared into, each person
    given it or asked to sign off (never its owner), and, before its first share, whether that share
@@ -943,7 +943,7 @@ export interface ShareAccess {
   shared: boolean;
   kept_here: boolean | null;
   /* `name`: the team's or org's, when the host knows it. */
-  scopes: { kind: string; id: string; name?: string }[];
+  scopes: { kind: string; id: string; name?: string; access?: ShareAccessLevel }[];
   people: ({ sub: string; name: string | null; access: ShareAccessLevel; sign_off: "required" | "optional" | null }
     & Partial<Pick<ShareQueued, "op" | "state" | "error">>)[];
 }
@@ -2462,12 +2462,6 @@ export class DaemonClient {
     return this.postInbox<Plan>(`/plans/${encodeURIComponent(id)}/cancel`, { rev });
   }
 
-  /* Stop a task running alongside an open plan (brindle/plans.py stop_alongside): a queued one is
-     cancelled, a started one's workspace removed; a 409 once it has ended. */
-  stopAlongside(id: string, task: string) {
-    return this.postInbox<Plan>(`/plans/${encodeURIComponent(id)}/alongside/${encodeURIComponent(task)}/stop`, {});
-  }
-
   /* The design doc's writes (brindle/plan_docs.py). Each names the revision on screen where the
      engine checks it (a newer one is a 409) and answers with the plan as it is now. */
   commentPlan(id: string, rev: number, anchor: PlanAnchor, text: string, question = false) {
@@ -2521,8 +2515,8 @@ export class DaemonClient {
   }
 
   /* Team review through the Library (brindle/pro/shared_docs.py): each answers with the plan, its build gate included. */
-  sharePlan(id: string, scope: { kind: string; id: string }, reviewers?: PlanReviewerChoice[]) {
-    return this.post<Plan>(`/plans/${encodeURIComponent(id)}/share`, { scope, reviewers });
+  sharePlan(id: string, scope: { kind: string; id: string }, reviewers?: PlanReviewerChoice[], access?: ShareAccessLevel, onlyIfExists?: boolean) {
+    return this.post<Plan>(`/plans/${encodeURIComponent(id)}/share`, { scope, reviewers, access, only_if_exists: onlyIfExists });
   }
 
   setPlanReviewers(id: string, reviewers: PlanReviewerChoice[]) {

@@ -104,6 +104,17 @@ change on the page, and signed off under its live board, in both themes.
 (waiting to send, sent, a refused pick) in light, with 2x crops, from the same `visuals.tsx`
 (`&queued=waiting|sent|refused`).
 
+## The release visual pass
+
+`node shots/release-shots.mjs --out <dir> [--channel chrome] [--only zoom,history,...]` is the
+screen-by-screen pass for a release, run before it ships: the plan reader's zoom, History (menu, Restore,
+full page), resolved comments, Share, the left column with long titles, the bottom bar for each role
+(author waiting/ready, required, optional, view-only) and the Inbox review row, in both themes, over the
+fake daemon and `visuals.tsx`'s flags (`&history=1`, `&resolved=1`, `&long=1`, `&gate=waiting|ready`,
+`&role=required|optional|viewonly`, `&live=1`, `&wrongorg=1`, `&inbox=1`). Groups: `zoom`, `history`,
+`resolved`, `share`, `org`, `left`, `bars`, `inbox`, `inboxorg`. A failed scene saves a `FAILED-*.png` and
+is listed under PROBLEMS at the end. Add a scene here when a release changes a screen.
+
 ## The Library and sharing review
 
 `node shots/library-ux-shots.mjs [--out <dir>] [--only current|mockups] [--channel chrome]`

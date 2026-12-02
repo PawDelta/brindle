@@ -179,12 +179,15 @@ it("reads a spine plan as the planning doc: numbered sections, each decision in 
 });
 
 it("a Build the engine refuses for a reason other than a newer revision shows that reason", async () => {
-  const plan = spine({ decisions: [], threads: [] });
+  const plan = spine({ decisions: [], threads: [],
+    gate: { state: "ready", required: 0, signed: 0, waiting_on: [],
+      reviewers: [{ sub: "sam", required: false, status: "waiting" }] } });
   const why = "Risks and what's hard to undo is required by the Design review template: fill it in before this is signed off";
   const client: PlansClient & PlanDocClient & VisualsClient = { ...visuals, ...writes(plan), plan: async () => plan,
     decidePlan: async () => { throw new DaemonError("required_sections_missing", why, 409); } };
   render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
   const approve = (await screen.findByTestId("plan-build")) as HTMLButtonElement;
+  expect(screen.getByTestId("plan-left").querySelector("[data-waiting]")).toBeNull();
   expect(approve.disabled).toBe(false);
   await act(async () => fireEvent.click(approve));
   expect(within(screen.getByTestId("plan-verdict")).getByRole("alert").textContent).toContain("Risks and what's hard to undo");
@@ -460,22 +463,23 @@ it("hovering an unfollowed margin note connects its words without lighting them 
   expect(words(2).dataset.hovered).toBe("true");
 });
 
-it("marks the latest open plan-level note from a reviewer requesting changes", async () => {
+it("marks the explicit change request from an optional reviewer on the author's plan", async () => {
   const plan = spine();
   const overview = { ...plan.threads![0], anchor: { kind: "section" as const, section: "lede" } };
   await openSpine({ ...plan,
-    gate: { state: "changes_requested", required: 2, signed: 0, reviewers: [
-      { sub: "maya", required: true, status: "changes_requested" },
+    gate: { state: "waiting", required: 1, signed: 0, change_request_threads: [2], reviewers: [
+      { sub: "maya", required: false, status: "changes_requested" },
       { sub: "priya", required: true, status: "waiting" },
     ] },
     threads: [
-      { ...overview, id: 1, author: "teammate:maya" },
+      { ...overview, id: 1, author: "teammate:maya", at: 4 },
       { ...overview, id: 2, author: "teammate:maya", at: 2 },
       { ...plan.threads![0], id: 3, author: "teammate:maya", at: 3 },
       { ...overview, id: 4, author: "teammate:priya", at: 4 },
     ],
   });
 
+  expect(screen.getByTestId("plan-status").querySelector('[data-stage="changes-requested"]')).toBeTruthy();
   const marker = (id: number) => screen.getByTestId(`thread-${id}`).dataset.request;
   expect(marker(2)).toBe("true");
   for (const id of [1, 3, 4]) expect(marker(id)).toBeUndefined();

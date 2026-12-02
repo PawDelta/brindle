@@ -3,7 +3,7 @@ feed (``GET /me/inbox``, docs/shared-designs-api.md in the web repo) reports
 for the signed-in person, with read state kept per person on the server.
 
 The daemon's watch polls the feed next to the review queue (``poll``); the
-Inbox shows sign-off progress and comment threads from it (``items``) and
+Inbox shows sign-off progress, change requests and comment threads from it (``items``) and
 takes each review request's sender and read state from it (``review_row``).
 A row is marked read with ``POST /me/inbox/read`` (``mark_read``): the server
 keeps that per account, so a row read on one machine is read on every other.
@@ -31,6 +31,7 @@ READ = "/me/inbox/read"
 CHANGED = "inbox.changed"
 NEEDS_YOU, FROM_TEAM = "needs_you", "from_team"
 REVIEW, SIGNED, COMMENT = "review_requested", "signed_off", "shared_doc_comment"   # the feed's kinds
+CHANGES = "changes_requested"
 SHARED, ACCESS = "shared_with_you", "access_requested"
 PROGRESS = "signoff_progress"       # the Inbox's own kind for a design's sign-offs ("signed_off" is the
                                     # author's local card once every sign-off is in)
@@ -38,7 +39,7 @@ NEW_KINDS = (PROGRESS, COMMENT, SHARED, ACCESS)     # Inbox kinds that only exis
 # Rows that ask nothing of the person: a teammate's action, or an admin's notice
 # (the owner-approved Inbox lists notices under From the team). Every other kind
 # waits on them, a review request among them: the plan can't go on until they review it.
-TEAM_KINDS = (PROGRESS, COMMENT, SIGNED, SHARED, "changes_requested", "org_notice")
+TEAM_KINDS = (PROGRESS, COMMENT, SIGNED, SHARED, CHANGES, "org_notice")
 MAX_KEYS = 200                      # per POST /me/inbox/read
 
 _lock = threading.Lock()
@@ -74,7 +75,7 @@ def _rows(raw: object) -> list[dict]:
     rows = raw.get("items") if isinstance(raw, dict) else None
     out = []
     for r in rows if isinstance(rows, list) else []:
-        if not isinstance(r, dict) or r.get("kind") not in (REVIEW, SIGNED, COMMENT, SHARED, ACCESS):
+        if not isinstance(r, dict) or r.get("kind") not in (REVIEW, SIGNED, COMMENT, CHANGES, SHARED, ACCESS):
             continue
         doc, key = r.get("doc_id"), r.get("item_key")
         if not isinstance(doc, str) or not doc or not isinstance(key, str) or not key:
@@ -205,7 +206,7 @@ def review_row(sub: str | None, doc_id: str) -> dict | None:
 
 
 def items(sub: str | None) -> list[InboxItemDTO]:
-    """Sign-off progress and comment threads for ``sub``'s Inbox, from the
+    """Sign-off progress, change requests and comments for ``sub``'s Inbox, from the
     last feed read, newest first. Nothing for no account, or one never read."""
     if not sub:
         return []
@@ -230,11 +231,12 @@ def items(sub: str | None) -> list[InboxItemDTO]:
                 from_person=r["requester"] if access else r["sender"], item_key=r["key"], read=r["read"],
                 access_role=r["role"] if access else None, share_role=share_role)))
             continue
-        if r["kind"] != COMMENT:
+        if r["kind"] not in (COMMENT, CHANGES):
             continue
-        what = "Suggested" if r["suggestion"] else "Commented"
+        what = "Changes requested" if r["kind"] == CHANGES else "Suggested" if r["suggestion"] else "Commented"
         out.append((r["created_at"], InboxItemDTO(
-            kind=COMMENT, reason=what if r["count"] == 1 else f"{r['count']} comments", inbox_group=FROM_TEAM,
+            kind=r["kind"], reason=what if r["kind"] == CHANGES or r["count"] == 1 else f"{r['count']} comments",
+            inbox_group=FROM_TEAM,
             doc=r["doc_id"], detail=r["title"], from_person=r["author"], item_key=r["key"], read=r["read"],
             thread_id=r["thread_id"], excerpt=r["excerpt"])))
     out.sort(key=lambda t: -t[0])

@@ -1710,6 +1710,24 @@ def test_nothing_is_sent_without_team_or_from_another_account(db, parts, backend
     assert not sent(backend, f"GET {DESIGN}")
 
 
+def test_local_author_sees_an_optional_reviewers_request_on_its_imported_thread(db, parts):
+    pid, lib, net = parts
+    sd.share(db, pid, TEAM, reviewers=[{"sub": "u_a", "required": False}], **net)
+    lib.threads.append({"id": 91, "rev": lib.rev, "author": "u_a", "kind": "comment", "request": True,
+                        "text": "Cover rollback.", "status": "open", "at": 9,
+                        "anchor": {"kind": "section", "section": "lede"}, "replies": []})
+    sd.sync(db, pid, **net)
+    read = plans.to_dto(db, plans.get(db, pid))
+    local_id = read["threads"][0]["id"]
+    assert local_id != 91
+    assert read["gate"]["state"] == "ready"
+    assert read["gate"]["change_request_threads"] == [local_id]
+
+    lib.threads[0]["status"] = "resolved"
+    sd.sync(db, pid, **net)
+    assert plans.to_dto(db, plans.get(db, pid))["gate"]["change_request_threads"] == []
+
+
 @pytest.mark.variant("a pick changed after approving must reach the author, not strand the plan")
 def test_a_reviewers_changed_pick_after_approving_reaches_the_authors_history(db, parts):
     pid, lib, net = parts
