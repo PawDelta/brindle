@@ -113,6 +113,42 @@ it("lists designs with Needs you pinned and the rest by folder, and Board shows 
   expect(all.querySelector('[data-doc="cloud"]')!.getAttribute("data-needs-you")).toBe("review");
 });
 
+it("shows a personally filed team share on the team board for its author and teammate", async () => {
+  const team = { kind: "group", id: "forecasting", name: "Demand Forecasting" };
+  const owner = { kind: "user", id: "u1" };
+  const shared = { id: "forecast", title: "Forecast plan", scope: owner };
+
+  for (const viewer of [owner, { kind: "user", id: "u2" }]) {
+    const isAuthor = viewer.id === owner.id;
+    const own = { id: "private", title: "Private plan", scope: viewer };
+    // The author's Library can represent the share by its local id, while the team listing uses the server id.
+    const listed = isAuthor ? { ...shared, id: "kept-forecast" } : shared;
+    const client: DocsClient = {
+      ...library(),
+      docs: async ({ scope } = {}) => ({
+        docs: scope === "user" ? (isAuthor ? [own, listed] : [own]) : scope === "team:forecasting" ? [shared] : [own, listed],
+      }),
+      docScopes: async () => ({ scopes: [viewer, team] }),
+      doc: async (id) => ({
+        ...(id === own.id ? own : { ...shared, id }), files: [], mentions: [],
+        design: { folder: { scope: id === own.id ? viewer : owner, id: "designs" } },
+        shared_with: id === own.id ? [] : [{ kind: team.kind, id: team.id }],
+      }),
+    };
+    render(<DocsView client={client} />);
+    fireEvent.click(within(screen.getByRole("group", { name: "View" })).getByRole("button", { name: "Board" }));
+    await screen.findByTestId("library-board");
+    const scopes = within(screen.getByRole("group", { name: "Scope" }));
+    const cards = () => [...(screen.queryByTestId("library-board")?.querySelectorAll("[data-doc]") ?? [])].map((card) => card.getAttribute("data-doc"));
+    fireEvent.click(scopes.getByRole("button", { name: "Mine" }));
+    await waitFor(() => expect(cards()).toEqual([own.id]));
+    fireEvent.click(await scopes.findByRole("button", { name: team.name }));
+    await waitFor(() => expect(cards()).toEqual([listed.id]));
+    cleanup();
+    localStorage.clear();
+  }
+});
+
 type LibraryRoute = Extract<Route, { screen: "knowledge" }>;
 /* The sidebar's rail and the designs side by side, as the app has them, over one daemon. */
 function Library({ client }: { client: DocsClient & DaemonClient }) {
@@ -125,6 +161,16 @@ function Library({ client }: { client: DocsClient & DaemonClient }) {
     </>
   );
 }
+
+it("a design in review opens from In review in the design reader the Inbox uses, not the plain doc reader", async () => {
+  // The Library lists "cloud" with its reader model's kind (none here) and no grants: its record's review state says it is a design.
+  const designReader = vi.fn((id: string) => <div data-testid="design-reader" data-doc={id} />);
+  render(<DocsView client={library()} stage="in-review" queue={new Map()} repos={repos} designReader={designReader} />);
+  await waitFor(() => expect(rows()).toContain("cloud"));
+  fireEvent.click(within(row("cloud")).getByRole("button"));
+  expect((await screen.findByTestId("design-reader")).dataset.doc).toBe("cloud");
+  expect(screen.queryByTestId("reader")).toBeNull();
+});
 
 it("a folder made and a design moved there from the reader show in that folder at once, and picking a sidebar row closes the reader", async () => {
   render(<Library client={library()} />);

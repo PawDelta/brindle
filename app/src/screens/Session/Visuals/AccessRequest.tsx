@@ -34,8 +34,9 @@ export function AccessRequest({ client, doc, repo }: { client: SharedDesignClien
   return <div className="flex flex-wrap items-center gap-2 px-s2 py-1 text-xs">
     {(["comment", "edit"] as const).filter((role) => role !== "comment" || !doc.can_comment).map((role) => {
       const requested = request?.status === "pending" && (request.role === role || request.role === "edit");
-      return <button key={role} type="button" className={button} disabled={busy || requested} onClick={() => void ask(role)}>
-        {requested ? `${role === "edit" ? "Edit" : "Comment"} access requested` : `Ask to ${role}`}
+      const label = requested ? `${role === "edit" ? "Edit" : "Comment"} access requested` : `Ask to ${role}`;
+      return <button key={role} type="button" className={button} title={label} disabled={busy || requested} onClick={() => void ask(role)}>
+        <span className="truncate">{label}</span>
       </button>;
     })}
     {error && <span role="alert">{error}</span>}

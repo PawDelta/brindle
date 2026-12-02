@@ -1,3 +1,4 @@
+import "./noBrowser.mjs";
 import { chromium } from "@playwright/test";
 import { mkdir } from "node:fs/promises";
 

@@ -3,6 +3,7 @@
    Production panels, DOM terminal renderer, and WCAG sRGB contrast with ancestor opacity.
    Text uses 4.5, large text (24px, or bold 18.667px) and UI marks use 3.
    Disabled controls are measured too; failures are evidence, never CSS changes. */
+import "../scripts/noBrowser.mjs";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";

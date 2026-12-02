@@ -1232,22 +1232,29 @@ def _all_docs(request: Request, query: dict[str, str], *, plan_repos: bool = Fal
                                                for d in got.get("docs") or []], plan_repos=plan_repos)
 
 
-def _local_plan_drafts(db: DB, session: str | None) -> list[dict]:
+def _local_plan_drafts(db: DB, session: str | None, listed: set) -> list[dict]:
+    """This Mac's plans still being written or reviewed, opened from the
+    session they belong to. A plan shared from here is the Library's doc
+    ``listed`` there; one the Library didn't list (the org signed in now has
+    no Library, or isn't the one it was shared from) stays listed from here,
+    ``draft.shared``, with the org it was shared under (``draft.org``) to
+    switch back to, rather than vanishing from its author's Library."""
     from brindle import identity_lock, visuals
 
     if not visuals.enabled():
         return []
     rows = db.conn.execute(
-        "SELECT p.id, p.root_id, p.created_at, p.updated_at, v.title, v.repo_root"
+        "SELECT p.id, p.root_id, p.created_at, p.updated_at, v.title, v.repo_root, s.doc_id AS shared, s.org_id"
         " FROM plans p JOIN visuals v ON v.id=p.id"
+        " LEFT JOIN plan_shares s ON s.plan_id=p.id AND s.doc_id IS NOT NULL"
         " WHERE p.state IN ('writing', 'open', 'redirected')"
-        " AND NOT EXISTS (SELECT 1 FROM plan_shares s WHERE s.plan_id=p.id AND s.doc_id IS NOT NULL)"
         + (" AND p.root_id=?" if session else ""), (session,) if session else (),
     ).fetchall()
     return [{"doc_id": r["id"], "kind": "design", "title": r["title"],
              "created_at": r["created_at"], "updated_at": r["updated_at"],
-             "draft": {"repo": r["repo_root"], "session": r["root_id"]}}
-            for r in rows if not identity_lock.locked_by(r["root_id"])]
+             "draft": {"repo": r["repo_root"], "session": r["root_id"],
+                       **({"shared": True} if r["shared"] else {}), **({"org": r["org_id"]} if r["shared"] and r["org_id"] else {})}}
+            for r in rows if (not r["shared"] or r["shared"] not in listed) and not identity_lock.locked_by(r["root_id"])]
 
 
 def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
@@ -1288,17 +1295,33 @@ def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
     return placed
 
 
+DESIGN_GRANTS = ("can_edit", "can_comment")
+
+
+def _designs_marked(docs: list) -> list:
+    """The Library lists a shared design with this reader's grants on it
+    (``can_edit``, ``can_comment``: it gives no other doc those) and with its
+    reader model's kind (feature, bugfix, ...), never "design". The app opens
+    what is listed as ``kind: "design"`` in the design reader (the author's
+    plan, or a reviewer's Approve and comments); anything else in the plain
+    doc reader, with no review actions. So a design is listed as one."""
+    return [dict(d, kind="design") if isinstance(d, dict) and any(g in d for g in DESIGN_GRANTS) else d
+            for d in docs]
+
+
 @_json
 def analysis_docs(db: DB, request: Request) -> Any:
-    """The library's docs (``{"docs": [...]}``, each as the server lists it),
-    filtered by ``scope`` (user, team:<id> or org:<id>; none: every scope the
-    person reads, see docs_scopes), ``topic``, ``kind`` and ``session``.
+    """The library's docs (``{"docs": [...]}``, each as the server lists it,
+    a design marked ``kind: "design"``), filtered by ``scope`` (user,
+    team:<id> or org:<id>; none: every scope the person reads, see
+    docs_scopes), ``topic``, ``kind`` and ``session``.
     The Library list can also request local plan drafts with ``drafts=true``."""
     q = request.query_params
     query = {k: q[k] for k in ("topic", "kind", "session") if q.get(k)}
     scope = q.get("scope")
     if scope and scope != "user":
-        return docs_api("GET", "/analysis-docs", repo=_repo(request), scope=scope, query=query)
+        got = docs_api("GET", "/analysis-docs", repo=_repo(request), scope=scope, query=query)
+        return dict(got, docs=_designs_marked(got["docs"])) if isinstance(got.get("docs"), list) else got
     include_drafts = q.get("drafts") == "true" and not query.get("topic") and query.get("kind", "design") == "design"
     error = None
     try:
@@ -1308,9 +1331,11 @@ def analysis_docs(db: DB, request: Request) -> Any:
             raise
         error = e
         docs = []
-    drafts = _local_plan_drafts(db, query.get("session")) if include_drafts else []
+    listed = {d.get("doc_id") for d in docs if isinstance(d, dict)}
+    drafts = _local_plan_drafts(db, query.get("session"), listed) if include_drafts else []
     if error and not drafts:
         raise error
+    docs = _designs_marked(docs)
     if include_drafts:
         docs = _with_plan_repos(db, docs, _repo(request))
     if drafts:

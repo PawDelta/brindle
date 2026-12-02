@@ -8,7 +8,8 @@ const DismissSent = createContext<(id: string) => void>(() => {});
 
 export function QueueCount({ items = [] }: { items?: PlanChange[] }) {
   const count = items.filter(item => item.state === "waiting" || item.state === "sending").length;
-  return count ? <span data-queue-count={count} className="whitespace-nowrap text-xs text-ink-3">Offline · {count} waiting to send</span> : null;
+  const label = `Offline · ${count} waiting to send`;
+  return count ? <span data-queue-count={count} title={label} className="truncate text-xs text-ink-3">{label}</span> : null;
 }
 
 export function UnattachedSentNotes() {
