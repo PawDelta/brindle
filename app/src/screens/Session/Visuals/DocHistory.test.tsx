@@ -57,13 +57,17 @@ it("asks before restoring an older revision and sends the confirmed revision pai
 
 it("keeps View available and explains why Restore is disabled while frozen", async () => {
   const client: HistoryClient = { planHistory: async () => ({ events }), planRevisionChanges: async (_, rev) => comparison(rev) };
-  render(<DocumentHistory client={client} planId="doc" latest={3} restore={{ run: async () => false, blocked: "Frozen" }} />);
+  render(<DocumentHistory client={client} planId="doc" latest={3} restore={{ run: async () => false, blocked: "Frozen" }} onOpenPage={() => {}} />);
   await settle();
   const older = screen.getByTestId("doc-history").querySelector('[data-revision="2"]') as HTMLElement;
   const [view, restore] = within(older).getAllByRole<HTMLButtonElement>("button");
   expect(view.disabled).toBe(false);
   expect(restore.disabled).toBe(true);
-  expect(document.getElementById(restore.getAttribute("aria-describedby")!)?.textContent).toBeTruthy();
+  const footer = screen.getByTestId("history-footer");
+  const reason = document.getElementById(restore.getAttribute("aria-describedby")!);
+  expect(footer.contains(reason)).toBe(true);
+  expect(footer.textContent).toContain(String(events.filter((entry) => entry.kind === "revision").length));
+  expect(screen.getByTestId("history-scroll").contains(footer)).toBe(false);
 });
 
 it("loads one timeline and lets a revision show its changes and its read-only original", async () => {

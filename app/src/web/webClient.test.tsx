@@ -23,7 +23,7 @@ const view = (author: string, extra: Record<string, unknown> = {}) => ({
 
 /* The website's server: answers by method and path from `at` (which a test changes, as another
    window would), and keeps every request it was sent. `draftFails`: that many draft reads fail first. */
-function server(at: { design: Record<string, unknown>; draft?: Record<string, unknown>; draftFails?: number }) {
+function server(at: { design: Record<string, unknown>; draft?: Record<string, unknown>; draftFails?: number; revisions?: Record<number, Record<string, unknown>> }) {
   const sent: { method: string; url: string; init: RequestInit }[] = [];
   const fetch = async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = String(input), method = init.method ?? "GET";
@@ -33,7 +33,14 @@ function server(at: { design: Record<string, unknown>; draft?: Record<string, un
       at.draftFails!--;
       return new Response(JSON.stringify({ error: "upstream" }), { status: 502 });
     }
-    const answer = path.endsWith("/design/draft") ? at.draft ?? null : method !== "GET" || path === `/analysis-docs/${DOC}/design` ? at.design
+    if (method === "POST" && path === `/analysis-docs/${DOC}/design/revisions`) {
+      const { rev, lede, sections, decisions, split, ask } = JSON.parse(String(init.body));
+      if (rev !== at.design.rev) return new Response(JSON.stringify({ error: "stale" }), { status: 409 });
+      at.design = { ...at.design, rev: rev + 1, lede, sections, decisions, split, ask };
+      return new Response(JSON.stringify(at.design));
+    }
+    const revision = /\/design\/revisions\/(\d+)$/.exec(path);
+    const answer = revision ? at.revisions?.[Number(revision[1])] : path.endsWith("/design/draft") ? at.draft ?? null : method !== "GET" || path === `/analysis-docs/${DOC}/design` ? at.design
       : path.endsWith("/people") ? { people: [{ id: "u_kai", display_name: "Kai", email: "kai@x.io", teams: [{ id: "platform", name: "Platform" }] }] }
         : path.endsWith("/members") ? { members: [] }
         : path === `/analysis-docs/${DOC}` ? { scope: { kind: "user", id: "u_sam" }, scopes: [{ kind: "group", id: "platform" }, { kind: "user", id: "u_kai" }] } : null;
@@ -57,16 +64,63 @@ it("sends a review write to its Library route with the sign-in cookie and the si
   expect(shown.rev).toBe(2);
 });
 
-it("counts a required reviewer's open comment after their approval as changes requested", () => {
+it("shows a frozen revision and a reviewer's post-approval request in the website history", async () => {
   const signedThenAsked = view("u_sam", {
+    revisions: [{ rev: 1, author: "u_sam", source: "proposal", at: 1 }, { rev: 2, author: "u_sam", source: "freeze", at: 2 }],
     sign_offs: [{ sub: "u_kai", rev: 2, at: 10 }],
-    threads: [{ id: 7, kind: "comment", status: "open", author: "u_kai", text: "Not yet", at: 20, rev: 2, anchor: { kind: "section", section: "context" } }],
+    threads: [
+      { id: 7, kind: "comment", status: "open", author: "u_kai", text: "Not yet", at: 20, rev: 2, anchor: { kind: "section", section: "lede" } },
+      { id: 8, kind: "comment", status: "open", author: "u_other", text: "A comment", at: 21, rev: 2, anchor: { kind: "section", section: "lede" } },
+    ],
   });
 
   const gate = sharedDesign(DOC, signedThenAsked, ME).gate!;
 
   expect(gate.state).toBe("changes_requested");
   expect(gate.reviewers?.find((r) => r.sub === "u_kai")?.status).toBe("changes_requested");
+  const site = server({ design: signedThenAsked });
+  const client = webReaderClient({ api: API, csrf: "tok_1", me: ME, fetch: site.fetch }, DOC);
+  const { events } = await client.sharedDesignHistory(DOC);
+  expect(events.filter((e) => e.kind === "changes" || e.kind === "freeze")).toMatchObject([
+    { kind: "changes", actor: "u_kai", at: 20, rev: 2 },
+    { kind: "freeze", actor: "u_sam", at: 2, version: 2 },
+  ]);
+});
+
+it("returns comparison offsets that select the changed word after a non-BMP character", async () => {
+  const old = view("u_sam", { sections: [{ id: "context", title: "Context", markdown: "🦊 Use direct delivery." }] });
+  const current = view("u_sam", { sections: [{ id: "context", title: "Context", markdown: "🦊 Use queued delivery." }] });
+  const site = server({ design: current, revisions: { 1: old, 2: current } });
+  const client = webReaderClient({ api: API, csrf: "tok_1", me: ME, fetch: site.fetch }, DOC);
+  const comparison = await client.sharedDesignRevisionChanges(DOC, 2);
+  const passage = comparison.changes.find((change) => change.section === "context")!;
+  const [span] = passage.spans;
+  expect(Array.from(passage.before!.markdown).slice(span.before_start, span.before_end).join("")).toBe("direct");
+  expect(Array.from(passage.after!.markdown).slice(span.start, span.end).join("")).toBe("queued");
+});
+
+it("restores immutable Library content as a new revision and rejects a viewer, a draft or a stale head", async () => {
+  const split = [{ id: "work", title: "Delivery", files: ["src/deliver.py"] }];
+  const old = view("u_sam", { lede: "  The earlier proposal.  ", split });
+  const at = { design: view("u_sam"), revisions: { 1: old } };
+  const site = server(at);
+  const client = webReaderClient({ api: API, csrf: "tok_1", me: ME, fetch: site.fetch }, DOC);
+
+  for (const [fields, code] of [
+    [{ can_edit: false }, "forbidden"],
+    [{ draft: { base_rev: 2, frozen: 2 } }, "frozen"],
+    [{ draft: { base_rev: 2, frozen: null } }, "live_draft"],
+    [{ rev: 3 }, "stale"],
+  ] as const) {
+    at.design = view("u_sam", fields);
+    await expect(client.restoreSharedDesign(DOC, 2, 1)).rejects.toMatchObject({ code });
+  }
+  expect(site.sent.some(({ method }) => method === "POST")).toBe(false);
+
+  at.design = view("u_sam");
+  const restored = await client.restoreSharedDesign(DOC, 2, 1);
+  expect(restored.rev).toBe(3);
+  expect(at.design).toMatchObject({ lede: old.lede, sections: old.sections, split });
 });
 
 it("offers the author's app-only action as a brindle://doc link, in the bar and in the Viewing menu", async () => {
@@ -95,7 +149,11 @@ const reviewing = (extra: Record<string, unknown>) => view("u_sam", { reviewers:
 const readAgain = () => act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
 
 it("follows the author's Freeze and Reopen in another window at the reader's next read", async () => {
-  const at = { design: reviewing({ draft: { base_rev: 2, frozen: null } }), draft: { base_rev: 2, rev: 2, frozen: null, writers: [] } as Record<string, unknown> };
+  const at = {
+    design: reviewing({ draft: { base_rev: 2, frozen: null } }),
+    draft: { base_rev: 2, rev: 2, frozen: null, writers: [] } as Record<string, unknown>,
+    revisions: { 1: view("u_sam"), 2: view("u_sam") },
+  };
   const site = server(at);
   render(<WebReader doc={DOC} me={ME} api={API} csrf="tok_1" back="/docs" fetch={site.fetch} />);
   // The text is live and nothing is frozen: there is no version to approve yet.
@@ -106,6 +164,15 @@ it("follows the author's Freeze and Reopen in another window at the reader's nex
   await readAgain();
   await expect.poll(() => (screen.getByTestId("plan-sign-off") as HTMLButtonElement).disabled).toBe(false);
   expect(screen.queryAllByText(/The words frozen for sign-off/).length).toBeGreaterThan(0);
+  fireEvent.click(screen.getByTestId("plan-rev").closest("button")!);
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Open full history" })));
+  const history = screen.getByRole("region", { name: "History" });
+  await act(async () => fireEvent.click(history.querySelector<HTMLButtonElement>('[data-revision="1"] button')!));
+  const preview = within(history).getByRole("region", { name: "Revision preview" });
+  const restore = within(preview).getByRole("button", { name: "Restore" });
+  expect(restore).toHaveProperty("disabled", true);
+  expect(preview.contains(document.getElementById(restore.getAttribute("aria-describedby")!))).toBe(true);
+  fireEvent.click(within(history).getByRole("button", { name: "Back to the plan" }));
 
   at.design = reviewing({ draft: { base_rev: 2, frozen: null } });
   at.draft = { base_rev: 2, rev: 2, frozen: null, writers: [] };

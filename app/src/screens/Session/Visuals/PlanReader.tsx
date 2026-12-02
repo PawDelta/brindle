@@ -565,7 +565,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const link = useShareLink(shareLink, `${sharingOpen}:${!!receivedPlan.gate}:${unshared}:${scopeReads}`);
   const [briefOpen, setBriefOpen] = useState(false);
   const [stripHost, setStripHost] = useState<HTMLDivElement | null>(null);
-  const [historical, setHistorical] = useState<{ comparison: DocRevisionComparison; close(): void } | null>(null);
+  const [historical, setHistorical] = useState<{ comparison: DocRevisionComparison; close(): void; original?: boolean } | null>(null);
   const plan = useLiveReview ? { ...receivedPlan, gate: liveReviewGate(receivedPlan.gate, liveState) } : receivedPlan;
   const reviewVersion = useLiveReview ? liveState?.version?.id : undefined;
   const pendingSignOff = receivedPlan.outbox?.some(item => item.tail === "/sign-offs" &&
@@ -629,9 +629,18 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const docZoom = useDocZoom("plan");
   const barHeight = useBarHeight();
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [fullHistory, setFullHistory] = useState(false);
+  const historyLabel = useRef<HTMLSpanElement>(null);
   const pendingNotes = usePendingNotes();
   const [more, setMore] = useState<"menu" | "confirm" | null>(null);
   const doc = useRef<HTMLDivElement>(null);
+  const planScroll = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    if (!fullHistory && doc.current && planScroll.current != null) {
+      doc.current.scrollTop = historical ? 0 : planScroll.current;
+      planScroll.current = null;
+    }
+  }, [fullHistory, historical]);
   const planHeading = useRef<HTMLHeadingElement>(null);
   // The planning doc's reading column, whose words the margin's notes sit beside.
   const page = useRef<HTMLDivElement>(null);
@@ -1567,13 +1576,46 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     ? { blocked: restoreBlocked, busy, run: (rev: number, from: number) => write(() => source.restore!(rev, from)) }
     : undefined;
   const versionMenu = source.history ? (
-    <Menu label={<span data-testid="plan-rev">{`rev ${plan.rev} · History`}</span>} buttonClass={`${quiet} px-[9px] text-xs !text-ink-3`} title="See earlier revisions and what changed"
-      place="down" avoid={planHeading} panelClass="w-[380px] max-w-[86vw] max-h-[60vh] overflow-auto" open={historyOpen} onOpenChange={setHistoryOpen} keepMounted testid="plan-history-menu">
+    <Menu label={<span ref={historyLabel} data-testid="plan-rev">{`rev ${plan.rev} · History`}</span>} buttonClass={`${quiet} px-[9px] text-xs !text-ink-3`} title="See earlier revisions and what changed"
+      place="down" avoid={planHeading} panelClass="w-[380px] max-w-[86vw] max-h-[60vh] grid-rows-[minmax(0,1fr)] !p-0" open={historyOpen} onOpenChange={setHistoryOpen} keepMounted testid="plan-history-menu">
       <DocumentHistory client={source.history} planId={plan.id} latest={plan.rev} refresh={historyVersion} enabled={historyOpen}
         nameOf={nameOf} choiceOf={choiceOf} restore={restoreRevision}
-        onCompare={(comparison, close) => { setHistorical(comparison ? { comparison, close } : null); if (comparison) setHistoryOpen(false); }} />
+        onOpenPage={() => {
+          if (!fullHistory) planScroll.current = doc.current?.scrollTop ?? 0;
+          setHistoryOpen(false);
+          setFullHistory(true);
+        }}
+        onCompare={(comparison, close) => {
+          setHistorical(comparison ? { comparison, close } : null);
+          if (comparison) {
+            setHistoryOpen(false);
+            setFullHistory(false);
+          }
+        }} />
     </Menu>
   ) : <span className="whitespace-nowrap px-[9px] text-xs text-ink-3" data-testid="plan-rev">{versionLabel}</span>;
+  const historyPage = fullHistory && source.history && (
+    <div className="flex min-h-0 flex-1">
+      <DocumentHistory client={source.history} planId={plan.id} latest={plan.rev} refresh={historyVersion}
+        nameOf={nameOf} choiceOf={choiceOf} restore={restoreRevision} page={{
+          title: plan.title, revisions: plan.revisions,
+          onBack: () => {
+            setHistoryOpen(false);
+            setFullHistory(false);
+            historyLabel.current?.closest("button")?.focus();
+          },
+          onView: (comparison) => {
+            setHistorical({ comparison, original: true, close: () => setHistorical(null) });
+            setHistoryOpen(false);
+            setFullHistory(false);
+          },
+        }} />
+      {sharePanelOpen && sharePanel}
+    </div>
+  );
+  const viewedRevision = historical && <DocHistoryComparison key={historical.comparison.revision.rev}
+    comparison={historical.comparison} onClose={historical.close} initialOriginal={historical.original}
+    zoom={{ level: docZoom.zoom, style: docZoom.bodyStyle }} />;
 
   function planningDoc() {
     const parts = spineParts(textPlan.sections);
@@ -1693,13 +1735,15 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       <>
         {chrome && (
           // The Markdown view and a past revision have no section anchors to go to: the title is plain there.
-          <ReaderBar planningDoc lead={chrome.lead} title={chrome.title} sections={raw || historical ? undefined : parts.map((p) => p.section)} scrollPane={doc}
+          <ReaderBar planningDoc lead={chrome.lead} title={chrome.title} sections={raw || historical || fullHistory ? undefined : parts.map((p) => p.section)} scrollPane={doc}
             zoom={docZoom.controls} onJump={(id) => show(doc.current?.querySelector(quoted(`plan-${id}`)))} version={versionMenu} presence={presence} actions={toolbarActions} queue={<QueueCount items={plan.outbox} />} comments={commentsButton}
             modes={{ current: mode, picker: <ModeMenu modes={chrome.modes} current={mode} allowed={(m) => (locked ? m === "viewing" : chrome.allowed(m) && !(noCoEditing && m === "editing"))} onPick={chrome.onMode} markdown={{ pressed: raw, toggle: () => setRaw(!raw) }}
               openInApp={host?.openInApp && (() => host.openInApp!())} /> }}
             share={shareMenu} />
         )}
         {!chrome && presence && <div className="hidden">{presence}</div>}
+        {historyPage}
+        <div className={fullHistory ? "hidden" : "contents"} hidden={fullHistory}>
         <div ref={setStripHost} className="contents" />
         {typing && !historical && <FormatBar />}
         <PlanningDocFrame setHost={railWidth.setHost} folded={railWidth.folded}>
@@ -1710,7 +1754,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
           <div className={planBodyClass(railWidth.folded)}>
           <div ref={doc} className={planScrollPane(railWidth.folded)} data-testid="plan-doc" data-mode={historical ? "viewing" : mode}
             onMouseUp={historical ? undefined : pick} onKeyUp={historical ? undefined : pick} onClick={historical ? undefined : followAnchor}>
-            {historical ? <DocHistoryComparison key={historical.comparison.revision.rev} comparison={historical.comparison} onClose={historical.close} zoom={{ level: docZoom.zoom, style: docZoom.bodyStyle }} /> : (
+            {viewedRevision || (
               // The page ends one bar's height above the bar, so its end reads as the end.
               // The text column and its margin of notes, which narrows with the text in a narrow window.
               // Paragraphs stop at 78ch (lines of up to 98 characters) beside the comments, 86ch (109)
@@ -1769,7 +1813,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
             )}
             {highlightBar}
           </div>
-          {sharePanel}
+          {!fullHistory && sharePanel}
           </div>
           <PlanBar folded={railWidth.folded} panel={reviewerDraft} barRef={barHeight.setBar}>
         {teammate && <SignOffDelivery rev={frozen?.id ?? plan.rev} />}
@@ -1807,6 +1851,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
         </footer>
           </PlanBar>
         </PlanningDocFrame>
+        </div>
       </>
     );
   }
@@ -1842,12 +1887,14 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
           share={shareMenu} />
       )}
       {!chrome && presence && <div className="hidden">{presence}</div>}
+      {historyPage}
+      <div className={fullHistory ? "hidden" : "contents"} hidden={fullHistory}>
       {(teammate || plan.state === "approved") && top}
       <div ref={setStripHost} className="contents" />
       {typing && !historical && <FormatBar hint={raw ? "The buttons write the Markdown for you: Bold wraps the selection in **." : undefined} />}
       <div ref={railWidth.setHost} className={`flex min-h-0 flex-1 ${railWidth.folded ? "flex-col" : ""}`}>
         <div ref={doc} className="relative min-h-0 min-w-0 flex-1 overflow-auto" data-testid="plan-doc" data-mode={historical ? "viewing" : mode} onMouseUp={historical ? undefined : pick} onKeyUp={historical ? undefined : pick} onClick={historical ? undefined : followAnchor}>
-          {historical ? <DocHistoryComparison key={historical.comparison.revision.rev} comparison={historical.comparison} onClose={historical.close} zoom={{ level: docZoom.zoom, style: docZoom.bodyStyle }} /> : (
+          {viewedRevision || (
             <article data-zoom={docZoom.zoom} className={resolvedNotes.length ? "flex gap-5 pr-5 max-[600px]:gap-3 max-[600px]:pr-3" : undefined}>
             <div ref={page} className={`flex min-w-0 flex-1 flex-col gap-5 pb-10 pl-14 pt-7 font-serif text-[15px] leading-[1.65] text-ink-2 ${resolvedNotes.length ? "max-[600px]:pl-8" : "pr-12"}`}
               style={docZoom.bodyStyle}>
@@ -1915,7 +1962,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
         ))}
           {highlightBar}
         </div>
-        {sharePanel}
+        {!fullHistory && sharePanel}
         <ReviewRail {...railProps}>
       {teammate && <SignOffDelivery rev={frozen?.id ?? plan.rev} />}
       {footerNotes("px-4")}
@@ -1968,6 +2015,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
         {error && !net && error !== gate?.unconfirmed?.message && <p role="alert" className="col-span-full text-xs text-sap">{error}</p>}
       </footer>
       </ReviewRail></div>
+      </div>
       </div>
     </ShowPlanChanges.Provider>
     </Mentions.Provider>
