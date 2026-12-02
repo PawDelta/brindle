@@ -211,6 +211,22 @@ def test_cli_first_run_and_app_each_ping_once_a_day_with_v2_fields(ping, monkeyp
          "signed_in": False}]
 
 
+@pytest.mark.parametrize("args, shown", [
+    (("diff", "--help"), False),
+    pytest.param(("new", "x", "--pr", "1", "--attach"), False, marks=pytest.mark.variant(
+        "`new --attach` attaches to tmux, hiding the notice it used up")),
+    pytest.param(("new", "x", "--pr", "1"), True, marks=pytest.mark.variant(
+        "`new` without --attach must still show the notice and ping")),
+])
+def test_a_command_that_takes_the_screen_never_uses_up_the_notice(ping, args, shown):
+    """A pager (`diff`) or a tmux attach (`new --attach`) would hide the
+    notice the moment it is written: it isn't shown or recorded, so a
+    later command shows it. (Each `new` here stops at its usage error,
+    after its trigger.)"""
+    assert (active_ping.NOTICE in CliRunner().invoke(cli.app, args).stderr) is shown
+    assert ping.app.get("/v1/active-ping").json()["notice_seen"] is shown
+
+
 @pytest.mark.variant("a policy bump must hold sends until the new notice is shown")
 def test_new_policy_notice_holds_sends(ping, monkeypatch):
     route = "/v1/active-ping"
@@ -412,9 +428,7 @@ def _submodule(tmp_path):
     pytest.param(("env", "DO_NOT_TRACK", "YES"), marks=pytest.mark.variant("DO_NOT_TRACK=yes, in any case")),
     pytest.param(("login shell", "DO_NOT_TRACK", "1"), marks=pytest.mark.variant(
         "the desktop daemon ignored an opt-out set in the person's shell profile")),
-    pytest.param(("interactive shell", "DO_NOT_TRACK", "1"), marks=pytest.mark.variant(
-        "an opt-out only ~/.zshrc sets, which a plain login shell never reads")),
-    pytest.param(("interactive shell", "BRINDLE_AIRGAP", "on"), marks=pytest.mark.variant(
+    pytest.param(("ping's shell view", "BRINDLE_AIRGAP", "on"), marks=pytest.mark.variant(
         "an air gap the person's shell sets, which the daemon never saw")),
     pytest.param(("user config", "airgap", True), marks=pytest.mark.variant(
         "an air gap in ~/.brindle/config.json, whatever folder the daemon runs in")),
@@ -437,7 +451,7 @@ def test_every_opt_out_holds_a_true_first_run_and_the_app(ping, monkeypatch, tmp
         monkeypatch.setenv(*what)
     elif kind == "login shell":
         monkeypatch.setattr(login_shell_env, "_values", dict([what]))
-    elif kind == "interactive shell":
+    elif kind == "ping's shell view":
         monkeypatch.setattr(login_shell_env, "_opt_outs", dict([what]))
     elif kind == "user config":
         config.set_user(*what)
@@ -1100,41 +1114,76 @@ def test_a_send_waits_out_a_sign_in_change_half_made(ping, account, monkeypatch)
 @pytest.mark.parametrize("change", [
     "login refused",
     pytest.param("login, marker stuck", marks=pytest.mark.variant(
-        "a marker that can't be replaced must stop the login before it stores anything")),
+        "a marker that can't be replaced failed the login (marker_unwritable)")),
     pytest.param("logout, marker stuck", marks=pytest.mark.variant(
-        "a logout that can't mark the sign-in changed must change nothing"))])
+        "a marker that can't be replaced failed the logout, leaving the person signed in"))])
 def test_a_sign_in_change_however_it_ends_never_leaves_the_old_answer_for_another(ping, account, monkeypatch, change):
     """The real login and logout, with s1's staff answer kept for a queued
     send: a login whose entitlement is refused (it had stored the new
-    credentials, then deletes them), a login or logout whose marker's folder
-    can't be written to (they change nothing then). The send never gives
-    s1's answer for anyone else."""
+    credentials, then deletes them), a login or logout whose marker can't be
+    replaced (best effort: it goes ahead, and this home's kept answer is
+    dropped instead). The send never gives s1's answer for anyone else."""
     account.sign_in("s1")
     ping.app.get("/v1/debug")       # s1 is staff: kept for the send
     ping.command()                  # its send is queued
     client = auth.Client(None, transport=account.transport)
-    folder = auth.signin_marker().parent
+
+    def stuck():
+        raise PermissionError("the marker's folder can't be written to")
+
     if change == "login refused":
         monkeypatch.setattr(auth, "_fetch_entitlement", lambda *args, **kwargs: 401)
     else:
-        os.chmod(folder, 0o500)
+        monkeypatch.setattr(auth, "_write_marker", stuck)
+        monkeypatch.setattr(auth, "_fetch_entitlement", lambda *args, **kwargs: ("signed-entitlement", None))
     monkeypatch.setattr(auth, "start_device_flow",
                         lambda client: SimpleNamespace(verification_uri="https://pro.example/device", user_code="C"))
     monkeypatch.setattr(auth, "poll_device_token", lambda client, flow, **kwargs: {
         "refresh_token": "r-s2", "access_token": "s2", "access_expires_at": account.now.t + 3600})
-    try:
+    if change == "login refused":
         with pytest.raises(auth.AuthError):
-            if change.startswith("login"):
-                auth.login(client, account.store, show=lambda text: None)
-            else:
-                auth.logout(client, account.store)
-    finally:
-        os.chmod(folder, 0o700)
-    ping.drain()
-    if change.endswith("stuck"):     # nothing changed: s1 is still signed in, and staff
-        assert (account.store.load()["signin"], _sent(ping)) == ("s1", [{"staff": True}])
+            auth.login(client, account.store, show=lambda text: None)
+    elif change.startswith("login"):
+        auth.login(client, account.store, show=lambda text: None)
+        assert account.store.load()["access_token"] == "s2"
     else:
-        assert _sent(ping) == [{}]
+        auth.logout(client, account.store)
+        assert not account.store.load()
+    ping.drain()
+    assert _sent(ping) == [{}]
+
+
+def test_learning_the_staff_answer_never_waits_for_the_shell_read_holding_the_sign_in_lock(ping, account, monkeypatch):
+    """The daemon's read of the login shell is still running when a request
+    learns the staff answer: it keeps the answer only after letting go of the
+    sign-in lock, so a login or logout meanwhile isn't held up by the shell."""
+    account.sign_in("s1")
+    ping.app.get("/v1/debug")       # /me answered: staff, kept for the send...
+    state = _state()
+    config._replace_json(active_ping._state_path(), {k: v for k, v in state.items()
+                                                     if k not in (active_ping.STAFF, active_ping.SIGNED_IN)})
+    gate, joined = threading.Event(), threading.Event()     # ...and to be kept again now
+
+    class Loader(threading.Thread):
+        def join(self, timeout=None):
+            if threading.current_thread() is learner:
+                joined.set()
+            return super().join(timeout)
+
+    loader = Loader(target=gate.wait, args=(WAIT,), daemon=True)
+    learner = threading.Thread(target=active_ping.learn_staff, daemon=True)
+    monkeypatch.setattr(login_shell_env, "_loading", loader)
+    loader.start()
+    learner.start()
+    try:
+        assert joined.wait(WAIT), "learning never waited for the shell's read"
+        with auth.refresh_lock(0):      # free: a login can go ahead now
+            pass
+    finally:
+        gate.set()
+        learner.join(WAIT)
+        loader.join(WAIT)
+    assert not learner.is_alive() and _state()[active_ping.STAFF]["value"] is True
 
 
 def test_a_logout_reaches_the_answer_another_brindle_home_kept(ping, account, monkeypatch, tmp_path):
@@ -1227,17 +1276,14 @@ def test_no_sign_in_change_lands_while_the_send_writes_its_request(ping, account
     assert order == ["written", "signed out"]
 
 
-def test_an_opt_out_one_of_bashs_reads_found_is_kept_when_the_other_failed(ping, monkeypatch):
-    """The daemon's bash read as a login shell finds DO_NOT_TRACK, its
-    non-login read fails: the app can't count on the reads, and the opt-out
-    is kept for good at once, so a command (another process, which never
-    read the shell) sends nothing either."""
+def test_an_opt_out_the_login_read_found_is_kept_for_a_command_too(ping, monkeypatch):
+    """The daemon's login read finds DO_NOT_TRACK: the opt-out is kept for
+    good at once, so a command (another process, which never read the
+    shell) sends nothing either."""
     from test_login_shell_env import shell
 
     monkeypatch.setenv("SHELL", "/bin/bash")
-    login, plain = shell({"DO_NOT_TRACK": "1"}), shell({}, "hang")
-    login_shell_env.load(lambda argv, **kw: (login if "-l" in argv else plain)(argv, **kw))
-    assert not login_shell_env.opt_outs_known()
+    login_shell_env.load(shell({"DO_NOT_TRACK": "1"}))
     monkeypatch.setattr(login_shell_env, "_values", {})
     monkeypatch.setattr(login_shell_env, "_opt_outs", {})
     ping.app.post("/v1/active-ping", json=seen())
@@ -1799,13 +1845,13 @@ def test_a_send_waiting_for_the_login_shell_read_never_holds_the_lock_that_read_
     ping.clock.seconds += active_ping.APP_DELAY[1]      # the step is due
     gate, joined = threading.Event(), threading.Event()
 
-    def read_opt_outs(run=None):
+    def read_output(run=None):
         assert gate.wait(WAIT), "the test never let the shell answer"
-        return {"DO_NOT_TRACK": "1"}, True
+        mark = login_shell_env.MARK.encode() + b"\0"
+        return b"\0" + mark + b"DO_NOT_TRACK=1\0" + mark
 
     monkeypatch.setattr(login_shell_env, "enabled", lambda: True)
-    monkeypatch.setattr(login_shell_env, "read", lambda run=None: {})
-    monkeypatch.setattr(login_shell_env, "read_opt_outs", read_opt_outs)
+    monkeypatch.setattr(login_shell_env, "_read_output", read_output)
     monkeypatch.setattr(login_shell_env, "_opt_outs_read", False)
 
     class Loader(threading.Thread):
@@ -2043,6 +2089,39 @@ def _daemon_on_tcp():
         sock.close()
 
 
+@pytest.mark.parametrize("where", [
+    "caller",
+    pytest.param("ancestor", marks=pytest.mark.variant(
+        "a command a coding agent ran (its marker on the agent, the caller's parent) took the notice")),
+])
+def test_a_caller_under_a_coding_agent_never_records_the_notice(ping, monkeypatch, where):
+    """A caller whose environment, or an ancestor's, shows a coding agent's
+    marker (CLAUDECODE, ...) can't record the notice or turn anything on,
+    even on the Unix socket that identified it as no brindle agent; its
+    opt-outs still go."""
+    from brindle.daemon import process_probe
+    from brindle.procs import Proc
+
+    if where == "caller":
+        monkeypatch.setenv("CLAUDECODE", "1")
+        app = ping.app
+    else:
+        table = {4242: Proc(4242, 4241, "node PATH=/usr/bin"), 4241: Proc(4241, 1, "claude CLAUDECODE=1 HOME=/u")}
+        monkeypatch.setattr(process_probe, "process", lambda pid, **kwargs: table.get(pid))
+
+        async def as_4242(scope, receive, send):
+            if scope["type"] in ("http", "websocket"):
+                scope[peer.PEER_PID] = 4242
+            await inner(scope, receive, send)
+
+        inner = build_app("token")
+        app = TestClient(as_4242, headers={"Authorization": "Bearer token"})
+    assert app.post("/v1/active-ping", json=seen()).status_code == 403
+    assert app.post("/v1/active-ping", json={"usage_stats": True}).status_code == 403
+    assert app.post("/v1/active-ping", json={"active_ping": False}).status_code == 200
+    assert active_ping.status()["notice_seen"] is False
+
+
 @pytest.mark.parametrize("caller", [
     "agent",
     pytest.param("person", marks=pytest.mark.variant("the person's own process, found the same way, goes through")),
@@ -2089,29 +2168,40 @@ def test_a_name_lookup_that_never_answers_gives_up_by_the_deadline(monkeypatch):
     assert time.monotonic() - started < WAIT / 2
 
 
-@pytest.mark.parametrize("proxy", [
-    "env",
-    pytest.param("login_shell", marks=pytest.mark.variant("the daemon reads its proxy from the login shell")),
-    pytest.param("no_proxy", marks=pytest.mark.variant("a host NO_PROXY names goes direct")),
-    pytest.param("socks", marks=pytest.mark.variant("a proxy it can't speak: nothing sent, never direct")),
+_PROXY = "http://who:pw@proxy.corp:3128"
+
+
+@pytest.mark.parametrize("env, shell_exports, goes", [
+    ({"HTTPS_PROXY": _PROXY}, {}, "tunnel"),
+    pytest.param({}, {"HTTPS_PROXY": _PROXY}, "tunnel", marks=pytest.mark.variant(
+        "the daemon reads its proxy from the login shell")),
+    pytest.param({"HTTPS_PROXY": _PROXY, "NO_PROXY": "pro.example"}, {}, "direct", marks=pytest.mark.variant(
+        "a host NO_PROXY names goes direct")),
+    pytest.param({"HTTPS_PROXY": "socks5://proxy.corp:1080"}, {}, "nothing", marks=pytest.mark.variant(
+        "a proxy it can't speak: nothing sent, never direct")),
+    pytest.param({"NO_PROXY": "other.example"}, {"HTTPS_PROXY": _PROXY}, "tunnel", marks=pytest.mark.variant(
+        "any proxy setting in the daemon's environment hid the login shell's proxy: sent direct")),
+    pytest.param({}, {"https_proxy": "who:pw@proxy.corp:3128"}, "tunnel", marks=pytest.mark.variant(
+        "a lower-case, schemeless proxy from the login shell was dropped: sent direct")),
+    pytest.param({}, {"HTTPS_PROXY": "http://proxy.corp:port"}, "nothing", marks=pytest.mark.variant(
+        "a proxy the login shell names that is no URL was dropped as no launch proxy: sent direct")),
 ])
-def test_the_ping_goes_through_the_proxy_the_environment_names(ping, monkeypatch, proxy):
-    """HTTPS_PROXY (from the process, or the daemon's read of the login
-    shell) carries the ping, tunnelled to the backend; NO_PROXY sends it
-    direct; a proxy it can't speak sends nothing rather than go around it."""
-    value = "socks5://proxy.corp:1080" if proxy == "socks" else "http://who:pw@proxy.corp:3128"
-    if proxy == "login_shell":
-        monkeypatch.setattr(login_shell_env, "_values", {"HTTPS_PROXY": value})
-    else:
-        monkeypatch.setenv("HTTPS_PROXY", value)
-    if proxy == "no_proxy":
-        monkeypatch.setenv("NO_PROXY", "pro.example")
+def test_the_ping_goes_through_the_proxy_the_environment_names(ping, monkeypatch, env, shell_exports, goes):
+    """HTTPS_PROXY (in either case, from the process, or the daemon's read
+    of the login shell: each setting from wherever it is set) carries the
+    ping, tunnelled to the backend; NO_PROXY sends it direct; a proxy it
+    can't speak sends nothing rather than go around it."""
+    from test_login_shell_env import shell
+
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("SHELL", "/bin/zsh")
+    login_shell_env.load(shell(shell_exports))
     ping.app.post("/v1/active-ping", json=seen())
     ping.command()
     ping.drain()
     tunnel = ("pro.example", 443, {"Proxy-Authorization": "Basic " + base64.b64encode(b"who:pw").decode()})
-    assert ping.hops == {"env": [("proxy.corp", tunnel)], "login_shell": [("proxy.corp", tunnel)],
-                         "no_proxy": [("pro.example", None)], "socks": []}[proxy]
+    assert ping.hops == {"tunnel": [("proxy.corp", tunnel)], "direct": [("pro.example", None)], "nothing": []}[goes]
 
 
 def _serve_once(phase, stop):

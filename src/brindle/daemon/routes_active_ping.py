@@ -68,18 +68,26 @@ async def _agent_refusal(request: Request) -> str | None:
     end of the connection's own socket (peer.PEER_TCP, never the scope's
     "client", which a forwarding header can rewrite) is looked up and
     checked the same way. Anything else (no socket named, a platform that
-    can't name a TCP peer, a lookup that finds nobody) is refused."""
+    can't name a TCP peer, a lookup that finds nobody) is refused. Then,
+    on either transport, a caller whose environment (or an ancestor's)
+    shows a coding agent's marker (CLAUDECODE, CODEX_*, ...: what keeps a
+    command from showing the notice, active_ping.agent_terminal) is
+    refused too, where that environment can be read."""
     from brindle.daemon import peer
 
-    if peer.PEER_PID in request.scope:
-        return None
-    ends = request.scope.get(peer.PEER_TCP)
-    if ends is None or not peer.names_tcp_peers():
-        return "the caller can't be identified"
-    pid = await run_in_threadpool(peer.tcp_peer_pid, *ends)
+    pid = request.scope.get(peer.PEER_PID)
     if pid is None:
-        return "the caller can't be identified"
-    return await run_in_threadpool(peer.agent_caller, pid)
+        ends = request.scope.get(peer.PEER_TCP)
+        if ends is None or not peer.names_tcp_peers():
+            return "the caller can't be identified"
+        pid = await run_in_threadpool(peer.tcp_peer_pid, *ends)
+        if pid is None:
+            return "the caller can't be identified"
+        refused = await run_in_threadpool(peer.agent_caller, pid)
+        if refused:
+            return refused
+    marker = await run_in_threadpool(peer.coding_agent_marker, pid)
+    return None if marker is None else f"the caller runs under a coding agent ({marker} is set)"
 
 
 async def update(request: Request) -> JSONResponse:

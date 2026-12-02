@@ -314,6 +314,9 @@ def new(
     """Create a worktree on a new branch and start a supervisor in it."""
     from brindle.providers import NOT_SUPERVISOR, SUPERVISOR_PROVIDERS
 
+    if _person_command("new"):
+        # Here, not in the group's callback: only now is --attach known.
+        _active_ping_command(takes_screen=attach)
     provider = provider or provider_alias
     if provider and provider in NOT_SUPERVISOR:
         _fail(f"the {provider} provider can't run the supervisor; use one of: "
@@ -1002,8 +1005,12 @@ def _active_ping_command(takes_screen: bool = False) -> None:
 
 
 # Commands that take the terminal over as they start: bare `brindle` (not
-# `--version`), and the ones that attach to tmux or draw a live dashboard.
-_TAKES_SCREEN = frozenset({"start", "supervisor", "continue", "attach", "watch", "demo", "handover"})
+# `--version`), and the ones that attach to tmux, draw a live dashboard, open
+# a pager (`diff`) or may open a terminal editor (`open`).
+_TAKES_SCREEN = frozenset({"start", "supervisor", "continue", "attach", "watch", "demo", "handover", "diff", "open"})
+# Commands that take it over only when asked to (`new --attach`): each
+# triggers the ping itself once its options are known.
+_TRIGGERS_ITSELF = frozenset({"new"})
 
 
 # Commands that tools run (hooks, status lines, the MCP server, the app's
@@ -1058,7 +1065,7 @@ def default(
         from brindle.active_ping import note_environment_opt_out
 
         note_environment_opt_out()
-    if person:
+    if person and name not in _TRIGGERS_ITSELF:
         _active_ping_command(takes_screen=name in _TAKES_SCREEN or (not name and not show_version))
     provider = provider or provider_alias
     global _group_supervisor
@@ -1539,6 +1546,13 @@ def privacy(action: Annotated[str, typer.Argument(metavar="[on|off|status|forget
     if action not in ("on", "off", "status", "forget") or usage is not None:
         raise typer.BadParameter("expected on, off, status, forget or usage [on|off|status]")
     forgot = None
+    # Whether a forget makes a new install ID: only when there is one to replace.
+    from brindle import config as config_module
+
+    try:
+        had_id = bool(config_module._read_json(active_ping._state_path()).get("install"))
+    except (OSError, ValueError):
+        had_id = False
     if action == "on" and (os.environ.get("BRINDLE_AGENT_ID") or active_ping.agent_terminal()):
         # An opt-out from an agent's call is kept; only the person turns it back on.
         _fail("brindle: running as an agent, so the activity ping was not turned on; "
@@ -1556,24 +1570,28 @@ def privacy(action: Annotated[str, typer.Argument(metavar="[on|off|status|forget
         typer.echo("It was turned off by DO_NOT_TRACK, BRINDLE_NO_ACTIVE_PING or air-gap mode. "
                    + ("Unset it, then run `brindle privacy on`." if action == "on"
                       else "Run `brindle privacy on` to turn it back on."))
+    new_id = " It has a new install ID." if had_id else ""
     if forgot == "forgotten":
-        typer.echo("The server was asked to forget this install, and it has a new install ID.")
+        typer.echo("The server was asked to forget this install." + new_id)
     elif forgot == "pending":
         if active_ping._airgapped():
-            typer.echo("This install has a new install ID. The request to forget the old one is waiting "
-                       "and is never sent while air-gap mode is on.")
+            typer.echo("The request to forget this install's earlier install ID is waiting and is never "
+                       "sent while air-gap mode is on." + new_id)
         else:
-            typer.echo("This install has a new install ID. The request to forget the old one couldn't be "
-                       "sent now and is still waiting.")
+            typer.echo("The request to forget this install's earlier install ID couldn't be sent now and "
+                       "is still waiting." + new_id)
     elif forgot == "nothing":
-        typer.echo("This install never sent a ping, so there was nothing to forget; it has a new install ID.")
+        typer.echo("This install never sent a ping, so there was nothing to forget." + new_id)
     typer.echo(f"Usage counts are {'on' if status['usage_stats'] else 'off'} "
                "(`brindle usage-stats on|off`).")
     typer.echo("The ping sends, up to once a day from the app and once from the command line, a random "
                "install ID with whether it came from the app or the command line, the brindle version, "
-               "the operating system family, how many days since the install's first day, and whether "
-               "you are signed in. An install signed in to a brindle staff account also sends that it is "
-               "staff. No account, email, repository or code is sent.")
+               "the operating system family, an age range for the install (first day, up to a week, up "
+               "to a month, or older), and whether you are signed in. An install signed in to a brindle "
+               "staff account also sends that it is staff. The app also sends each first-use step once "
+               "(opened, sign-in shown, signed in, first session) with the same install ID, and a request "
+               "to forget an earlier install ID after `brindle privacy off` or `forget`, or when the ID "
+               "is replaced each year. No account, email, repository or code is sent.")
     typer.echo(f"Privacy policy: {status['policy_url']}")
 
 

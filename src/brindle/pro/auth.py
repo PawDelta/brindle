@@ -1134,13 +1134,20 @@ def _invalidate_signin() -> None:
     being replaced (the daily ping's staff answer, active_ping) stops counting
     before anything of the new one is stored, however the change ends. The
     marker is as wide as the sign-in (the OS user's for the keychain, every
-    $BRINDLE_HOME's answer included). Raises when it can't be replaced: the
-    caller then changes nothing, a logout included, since nothing else that
-    wide could say the sign-in changed."""
+    $BRINDLE_HOME's answer included). Best effort: a marker that can't be
+    replaced never fails a login, logout or org switch. What this home kept
+    for the ping is dropped instead (active_ping.drop_staff), so it isn't
+    taken for the new sign-in's."""
     try:
         _write_marker()
-    except OSError as e:
-        raise AuthError("couldn't mark the sign-in as changing", code="marker_unwritable") from e
+    except OSError:
+        log.debug("couldn't mark the sign-in as changing")
+        try:
+            from brindle import active_ping
+
+            active_ping.drop_staff()
+        except Exception:  # noqa: BLE001 - the ping's own bookkeeping never fails a sign-in change
+            pass
 
 
 def authed(client: Client, store, method: str, path: str, form: dict | None = None,
@@ -1196,8 +1203,7 @@ def _revoke_quietly(client: Client | None, token: str | None) -> None:
 def logout(client: Client | None, store) -> None:
     """Best-effort server-side revocation (which ends the whole session),
     then always forget local credentials, once the sign-in marker says the
-    sign-in changed: a marker that can't be replaced fails the logout
-    (marker_unwritable) before anything is revoked or forgotten."""
+    sign-in changed (best effort: _invalidate_signin)."""
     with refresh_lock():
         _invalidate_signin()
         try:

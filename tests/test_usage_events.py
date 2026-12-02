@@ -511,8 +511,69 @@ def test_a_registered_repo_that_doesnt_answer_holds_every_app_send(usage, tmp_pa
     finally:
         unblock.set()
     assert usage.requests == []
-    assert (status["enabled"], status["active_ping"], status["off_reason"]) == (False, True, "repo_airgap")
+    assert (status["enabled"], status["active_ping"], status["off_reason"]) == (False, True, "repo_unreachable")
     assert config._read_json(active_ping._state_path())["forget_pending"]
+
+
+def test_a_registered_repo_whose_folder_is_gone_keeps_its_last_air_gap(usage, tmp_path):
+    """A registered repo read as air-gapped whose folder then goes away (an
+    unmounted volume) still holds the app's sends: its last verdict is kept,
+    never taken for "no air gap"."""
+    from brindle.db import DB
+    from test_active_ping import KNOWN_BY
+
+    gapped = _repo(tmp_path, "gapped")
+    _repo_config(gapped, "config.json", {"airgap": True})
+    db = DB()
+    db.conn.execute("PRAGMA foreign_keys = OFF")
+    db.conn.execute(KNOWN_BY["workspaces"], (str(gapped),))
+    db.conn.commit()
+    db.conn.close()
+    assert usage.app.get(ROUTE).json()["off_reason"] == "repo_airgap"
+    shutil.move(gapped, tmp_path / "unmounted")
+    active_ping.forget_repo_verdicts()
+    sent = len(usage.requests)
+    usage.app.post(ROUTE + "/send")
+    usage.drain()
+    assert usage.requests[sent:] == []
+    assert usage.app.get(ROUTE).json()["off_reason"] == "repo_airgap"
+
+
+def test_a_repo_read_still_stuck_starts_no_other_for_that_repo(monkeypatch):
+    """A repo read past its limit (a mount that doesn't answer) is left
+    running; while it is, a later read of that repo is Unreachable at once,
+    with no thread of its own: requests never pile up a thread each."""
+    monkeypatch.setattr(active_ping, "REPO_READ_LIMIT", 0.05)
+    calls, unblock = [], threading.Event()
+
+    def read(root):
+        calls.append(root)
+        unblock.wait(WAIT)
+        return False
+
+    try:
+        for _ in range(2):
+            with pytest.raises(active_ping.Unreachable):
+                active_ping._read_repo(read, "/Volumes/gone")
+    finally:
+        unblock.set()
+        for thread in threading.enumerate():
+            if thread.name == "brindle-repo-read":
+                thread.join(WAIT)
+    assert calls == ["/Volumes/gone"]
+
+
+def test_a_repo_that_turns_usage_off_while_the_batch_connects_keeps_it_home(usage, tmp_path):
+    """Each repo the batch's counts came from is read again once connected,
+    and checked under the dispatch lock just before the POST: one whose
+    config turned usage off meanwhile keeps the whole batch home."""
+    repo = _repo(tmp_path, "a")
+    usage.command("usage-stats", "on")
+    usage_events.count("worker_started", repo)
+    _next_day(usage)
+    usage.hooks["connect"] = lambda: _repo_config(repo, "config.local.json", {"usage_stats": False})
+    usage_events.flush()
+    assert _batches(usage) == []
 
 
 def test_a_count_under_a_repo_that_doesnt_answer_is_lost_not_waited_for(usage, tmp_path, monkeypatch):

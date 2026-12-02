@@ -80,8 +80,8 @@ FUNNEL = "funnel"                   # active-ping.json: {step: {"day": <local da
 FORGET_PENDING = "forget_pending"
 FORGET_TRIED = "forget_tried"       # the local day the pending forgets were last tried
 # Any one set to any of these turns the ping off, in the environment or in
-# the login shell the desktop app's daemon reads (login_shell_env, an
-# interactive one included), and is kept once seen (note_environment_opt_out).
+# the login shell the desktop app's daemon reads (login_shell_env, never
+# an interactive one), and is kept once seen (note_environment_opt_out).
 OPT_OUTS = ("BRINDLE_NO_ACTIVE_PING", "DO_NOT_TRACK", airgap.ENV)
 _YES = frozenset({"1", "true", "yes", "on"})
 ENV_OPT_OUT = "environment_opt_out"     # active-ping.json: an opt-out kept from an environment
@@ -154,13 +154,19 @@ NOT_BEFORE = "first_send_after"
 FORGET_AFTER = "forget_after"
 
 
+def agent_marker(environ) -> str | None:
+    """The first coding-agent marker (AGENT_ENV, AGENT_ENV_PREFIXES) set to a
+    value in ``environ``, or None."""
+    return next((name for name, value in environ.items()
+                 if value.strip() and (name in AGENT_ENV or name.startswith(AGENT_ENV_PREFIXES))), None)
+
+
 def agent_terminal() -> bool:
     """Whether a coding agent or a terminal wrapper (TERM=dumb) seems to run
     this process: then nobody is there to read the notice."""
     if (os.environ.get("TERM") or "").strip().lower() == "dumb":
         return True
-    return any(value.strip() and (name in AGENT_ENV or name.startswith(AGENT_ENV_PREFIXES))
-               for name, value in os.environ.items())
+    return agent_marker(os.environ) is not None
 
 
 def in_ci() -> bool:
@@ -298,14 +304,16 @@ def _guarded() -> bool:
 
 
 @contextmanager
-def _locked(path: Path, *, blocking: bool = False, until: float | None = None):
+def _locked(path: Path, *, blocking: bool = False, until: float | None = None, shell: bool = True):
     # The daemon's read of the login shell takes the state's lock when it
     # finds an opt-out (login_shell_env.load): it is waited for before this
     # thread takes its first lock, and never while it holds one (the reads
     # made under a lock don't wait: _shell_wait), so neither waits on the other.
+    # ``shell`` False: a caller that holds another lock (the refresh lock)
+    # doesn't wait for it, and waits for this lock only until ``until``.
     from brindle import login_shell_env
 
-    if not _holding():
+    if shell and not _holding():
         login_shell_env.wait_loaded()
     # Lock a separate inode so atomic replacement of the state preserves the lock.
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -460,6 +468,8 @@ def _cwd_airgapped() -> bool:
 
 # Each repo verdict read (_repo_verdict): (kind, path) -> (verdict, time.monotonic() its read started).
 _verdicts: dict[tuple[str, str], tuple[bool, float]] = {}
+# The (kind, path) whose newest verdict is the safe answer for a repo that didn't answer in time.
+_unreachable: set[tuple[str, str]] = set()
 _verdicts_guard = threading.Lock()
 
 
@@ -487,14 +497,21 @@ def _repo_verdict(kind: str, path: str | Path, read, *, closed: bool) -> bool:
         seen[key] = kept
         return kept[0]
     started = time.monotonic()
+    unreachable = False
     try:
         verdict = bool(_read_repo(read, path))
-    except Exception:  # noqa: BLE001 - unreadable or unreachable: the safe answer
+    except Unreachable:     # doesn't answer: the safe answer, for a reason of its own (_off_reason)
+        verdict, unreachable = closed, True
+    except Exception:  # noqa: BLE001 - unreadable: the safe answer
         verdict = closed
     with _verdicts_guard:
         newest = _verdicts.get(key)
         if newest is None or newest[1] <= started:
             _verdicts[key] = (verdict, started)
+            if unreachable:
+                _unreachable.add(key)
+            else:
+                _unreachable.discard(key)
     seen[key] = (verdict, started)
     return verdict
 
@@ -527,6 +544,7 @@ def forget_repo_verdicts() -> None:
     """Read every repo afresh: a setting was just written (purge_after_disable)."""
     with _verdicts_guard:
         _verdicts.clear()
+        _unreachable.clear()
 
 
 def _root_verdict(root: str | Path) -> bool:
@@ -535,25 +553,27 @@ def _root_verdict(root: str | Path) -> bool:
     return _repo_verdict("airgap", root, _root_airgapped, closed=True)
 
 
-def _snapshot_repos(app: bool, *, fresh: bool = False) -> None:
+def _snapshot_repos(app: bool, *, fresh: bool = False, extra=None) -> None:
     """Read, holding no lock, every repo verdict that a send's checks made
     under the state's and the dispatch lock use (_repo_verdict): for the
     daemon's (``app``) every known repo's air gap and the forget's kept ones,
     for a command's its folder's repo config. ``fresh``: each read now,
     none taken from the cache (REPO_CACHE_SECONDS): a send's read once
     connected, the last before its write, sees an air gap set (or a repo
-    gone unreachable) while it connected."""
+    gone unreachable) while it connected. ``extra``: the request's own
+    reads, made in the same pass (a usage batch's repos, usage_events.flush)."""
     if _guarded():
         return
     _new_pass()
     _held.fresh = fresh
     try:
-        if app:
-            _known_repos_airgapped()
-            _forget_vetoed()
-        else:
-            _repo_allows_ping()
-            _cwd_airgapped()
+        for check in ((_known_repos_airgapped, _forget_vetoed) if app else (_repo_allows_ping, _cwd_airgapped)):
+            try:
+                check()
+            except Exception:  # noqa: BLE001 - each check under the lock fails closed
+                pass
+        if extra is not None:
+            extra()
     except Exception:  # noqa: BLE001 - each check under the lock fails closed
         pass
     finally:
@@ -587,35 +607,96 @@ class Unreachable(Exception):
     doesn't answer): neither on nor off is known of it."""
 
 
+class _Read:
+    """One repo read on a thread of its own (_read_repo)."""
+
+    def __init__(self, root: str) -> None:
+        self.root, self.started, self.done = root, time.monotonic(), threading.Event()
+        self.found: dict[str, object] = {}
+
+
+# The repo reads still running: a read past its limit (a mount that doesn't
+# answer) stays here until it ends, however long.
+_reads: set[_Read] = set()
+_reads_guard = threading.Lock()
+
+
 def _read_repo(read, root: str | Path):
     """``read(root)``, given REPO_READ_LIMIT seconds on a thread of its own:
     past that, Unreachable (the read is left to finish on its own). What it
-    raises is raised here."""
-    found: dict[str, object] = {}
-    done = threading.Event()
+    raises is raised here. No new thread starts for a root whose earlier
+    read is still stuck (running past its limit): Unreachable at once, so a
+    mount that doesn't answer never gathers a thread per request. Each read
+    is its own (never an older one's answer, which may predate a change)."""
+    current = _Read(str(root))
+    with _reads_guard:
+        if any(r.root == current.root and current.started - r.started >= REPO_READ_LIMIT for r in _reads):
+            raise Unreachable(current.root)
+        _reads.add(current)
 
     def run() -> None:
         try:
-            found["value"] = read(root)
+            current.found["value"] = read(root)
         except BaseException as error:  # noqa: BLE001 - handed to the caller
-            found["error"] = error
+            current.found["error"] = error
         finally:
-            done.set()
+            with _reads_guard:
+                _reads.discard(current)
+            current.done.set()
 
-    threading.Thread(target=run, daemon=True, name="brindle-repo-read").start()
-    if not done.wait(REPO_READ_LIMIT):
-        raise Unreachable(str(root))
-    if "error" in found:
-        raise found["error"]  # type: ignore[misc]
-    return found["value"]
+    try:
+        threading.Thread(target=run, daemon=True, name="brindle-repo-read").start()
+    except BaseException:
+        with _reads_guard:
+            _reads.discard(current)
+        raise
+    if not current.done.wait(REPO_READ_LIMIT):
+        raise Unreachable(current.root)
+    if "error" in current.found:
+        raise current.found["error"]  # type: ignore[misc]
+    return current.found["value"]
+
+
+def _kept_airgaps_path() -> Path:
+    # Each repo root's last air-gap verdict read from its config
+    # (_root_airgapped): {root: bool}, beside the ping's state.
+    return _state_path().with_name("active-ping-repos.json")
+
+
+def _keep_airgap(root: str, verdict: bool) -> None:
+    """Keep ``root``'s air-gap verdict, for when its folder is gone (an
+    unmounted volume). Under a lock of its own, never the state's, and
+    without waiting for the login shell's read: the caller is a repo read's
+    own thread. Best effort: one not kept leaves the last one."""
+    path = _kept_airgaps_path()
+    try:
+        if config._read_json(path).get(root) is verdict:
+            return
+        fd = os.open(path.with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            kept = config._read_json(path)
+            if kept.get(root) is not verdict:
+                config._replace_json(path, {**kept, root: verdict})
+        finally:
+            os.close(fd)
+    except (OSError, ValueError):
+        pass
 
 
 def _root_airgapped(root: str | Path) -> bool:
-    """Whether the repo at ``root`` exists and its config (a linked
+    """Whether the repo at ``root`` is air-gapped: its config (a linked
     worktree's main checkout's, a submodule's superproject's, and the shared
-    config as committed included) says air gap. Raises when it can't be read."""
+    config as committed included) says air gap. A root that isn't there now
+    (an unmounted volume) goes by the verdict its config gave when it last
+    was (_keep_airgap), air-gapped if that said so; one never read isn't.
+    Raises when it can't be read."""
     path = Path(root)
-    return path.is_dir() and any(_folder_airgapped(folder) for folder in _config_dirs(path))
+    if not path.is_dir():
+        return config._read_json(_kept_airgaps_path()).get(str(root)) is True
+    verdict = any(_folder_airgapped(folder) for folder in _config_dirs(path))
+    _keep_airgap(str(root), verdict)
+    return verdict
 
 
 def _known_repos_airgapped() -> bool:
@@ -626,7 +707,8 @@ def _known_repos_airgapped() -> bool:
     from that repo"). An unreadable list counts as air-gapped, and so does a
     repo whose config can't be read or doesn't answer within REPO_READ_LIMIT
     (a network mount: its air gap is unknown, so it fails closed). A root
-    that no longer exists isn't. Read under the state's or the dispatch lock,
+    that isn't there now goes by its last verdict (_root_airgapped). Read
+    under the state's or the dispatch lock,
     each repo's verdict is the one this thread's pass read before it was
     taken (_repo_verdict, _new_pass), and an air gap (or an unreadable list)
     that pass found holds whatever the list says now."""
@@ -835,8 +917,8 @@ def _may_send(app: bool) -> bool:
 def _retire_cleared_roots(app: bool) -> None:
     """For the daemon's sends, before each is claimed, holding no lock:
     retire the repos kept known only for an air gap (usage_events) whose air
-    gap has cleared or whose folder is gone, so that no later repo at the
-    same path inherits their veto. Each is read before the state's lock is
+    gap has cleared, so that no later repo at the same path inherits their
+    veto (a folder that isn't there now goes by its last verdict). Each is read before the state's lock is
     taken (usage_events.prune_retained). A failure keeps them (fails closed)."""
     if not app:
         return
@@ -889,11 +971,12 @@ def status(*, app: bool = False) -> dict:
 
 # Why the sends are off while the person's own switch is on (status): a CI
 # job, DO_NOT_TRACK or another opt-out in an environment (kept), air-gap mode
-# for the user or this process, the daemon's login shell unread (its opt-outs
-# unknown), an air gap in a repo the daemon knows or one that doesn't answer
-# (app), this folder's repo config (CLI), or a config that couldn't be read.
-OFF_REASONS = ("ci", "environment_opt_out", "airgap", "login_shell_unread", "repo_airgap", "repo_config",
-               "unreadable")
+# for the user or this process, the daemon's login shell unread (its read
+# failed: its opt-outs unknown), an air gap in a repo the daemon knows, a repo
+# it knows that doesn't answer (app), this folder's repo config (CLI), or a
+# config that couldn't be read.
+OFF_REASONS = ("ci", "environment_opt_out", "airgap", "login_shell_unread", "repo_airgap", "repo_unreachable",
+               "repo_config", "unreadable")
 
 
 def _off_reason(app: bool) -> str:
@@ -909,10 +992,23 @@ def _off_reason(app: bool) -> str:
         if app and not login_shell_env.opt_outs_known(wait=_shell_wait()):
             return "login_shell_unread"
         if app:
-            return "repo_airgap" if _known_repos_airgapped() else "unreadable"
+            if not _known_repos_airgapped():
+                return "unreadable"
+            return "repo_unreachable" if _only_unreachable() else "repo_airgap"
         return "repo_config" if not _repo_allows_ping() else "unreadable"
     except Exception:  # noqa: BLE001 - a config or git read that failed
         return "unreadable"
+
+
+def _only_unreachable() -> bool:
+    """Whether every known repo that holds the daemon's sends holds them only
+    because it doesn't answer (_unreachable), not for an air gap it was read
+    to have (or a list that couldn't be read)."""
+    from brindle import usage_events
+
+    holding = [root for root in sorted(_known_repo_roots() | usage_events.spool_roots()) if _root_verdict(root)]
+    with _verdicts_guard:
+        return bool(holding) and all(("airgap", str(root)) in _unreachable for root in holding)
 
 
 def update(*, notice_seen: bool = False, enabled: bool | None = None,
@@ -1114,14 +1210,39 @@ def learn_staff() -> None:
     (debuglog.cached_staff: the credentials, no network), for the send. The
     marker and the credentials are read under the refresh lock, which every
     sign-in change holds, so they are one sign-in's; waiting LEARN_WAIT at
-    most, else nothing is learned (the send then finds no answer)."""
+    most, else nothing is learned (the send then finds no answer). They are
+    kept once that lock is let go: keeping them takes the state's lock,
+    which waits for the daemon's read of the login shell (_locked), and
+    nothing waits on that read holding the refresh lock. A sign-in change
+    in between replaces the marker, so what is kept counts for nothing."""
     from brindle import debuglog
     from brindle.pro import auth
 
     try:
         with auth.refresh_lock(LEARN_WAIT):
-            note_staff(auth.base_url(), debuglog.cached_staff(), _signin_mark(), _stored_sign_in())
+            learned = (auth.base_url(), debuglog.cached_staff(), _signin_mark(), _stored_sign_in())
+        note_staff(*learned)
     except Exception:  # noqa: BLE001 - nothing learned: the send finds no answer
+        pass
+
+
+def drop_staff() -> None:
+    """Forget the staff answer and signed-in state kept for the send: the
+    sign-in is changing and its marker couldn't be replaced (auth), so they
+    can't be told apart from the new sign-in's. Called holding the refresh
+    lock: it never waits for the login shell's read, and waits LOCK_WAIT at
+    most for the state's lock. Best effort."""
+    path = _state_path()
+    try:
+        state = config._read_json(path)
+        if STAFF not in state and SIGNED_IN not in state:
+            return
+        with _locked(path, blocking=True, until=time.monotonic() + LOCK_WAIT, shell=False):
+            state = config._read_json(path)
+            changed = {k: v for k, v in state.items() if k not in (STAFF, SIGNED_IN)}
+            if changed != state:
+                config._replace_json(path, changed)
+    except (OSError, ValueError, TimeoutError):
         pass
 
 
@@ -1265,37 +1386,50 @@ class NoRoute(Exception):
     the proxy itself): nothing is sent, never around the proxy."""
 
 
+PROXY_NAMES = ("https_proxy", "http_proxy", "all_proxy", "no_proxy")
+
+
 def _proxy_settings() -> dict[str, str]:
-    """The proxy settings a request goes by: this process's environment's,
-    or, when it sets none (the app's daemon, started without the person's
-    shell), the ones the daemon read from the login shell."""
+    """The proxy settings a request goes by, each of PROXY_NAMES in either
+    case (lower case first, as curl and urllib read them): this process's
+    environment's, else the one the daemon read from the login shell (the
+    app's daemon is started without the person's shell). Raises NoRoute in
+    the daemon while its read of the login shell failed or hasn't answered:
+    a proxy it may name is unknown, and nothing goes direct past it."""
     from brindle import login_shell_env
 
-    names = (*login_shell_env.PROXIES, *login_shell_env.HOST_LISTS)
-    own = {name: os.environ[name] for name in names if os.environ.get(name)}
-    if own:
-        return own
-    return login_shell_env.proxy_settings(wait=not _holding())
+    wait = not _holding()
+    if not login_shell_env.proxies_known(wait=wait):
+        raise NoRoute("the login shell's proxy settings are unknown")
+    shell = login_shell_env.proxy_settings(wait=wait)
+    found: dict[str, str] = {}
+    for name in PROXY_NAMES:
+        for source in (os.environ, shell):
+            value = source.get(name) or source.get(name.upper())
+            if value:
+                found[name] = value
+                break
+    return found
 
 
 def _proxy_for(scheme: str, host: str, port: int) -> urllib.parse.SplitResult | None:
     """The proxy a request to ``scheme://host:port`` goes through, as
-    HTTPS_PROXY, HTTP_PROXY, ALL_PROXY and NO_PROXY say (lower case first,
-    as curl and urllib read them), or None to go direct."""
+    HTTPS_PROXY, HTTP_PROXY, ALL_PROXY and NO_PROXY say (_proxy_settings),
+    or None to go direct. A proxy these requests can't go through (socks,
+    TLS to the proxy itself, a value that is no URL) raises NoRoute."""
     settings = _proxy_settings()
-
-    def value(name: str) -> str | None:
-        return settings.get(name.lower()) or settings.get(name.upper())
-
-    proxies = {key: found for key, found in (("no", value("no_proxy")),) if found}
-    if proxies and urllib.request.proxy_bypass_environment(f"{host}:{port}", proxies):
+    no_proxy = settings.get("no_proxy")
+    if no_proxy and (urllib.request.proxy_bypass_environment(f"{host}:{port}", {"no": no_proxy})
+                     or urllib.request.proxy_bypass_environment(host, {"no": no_proxy})):
         return None
-    if proxies and urllib.request.proxy_bypass_environment(host, proxies):
-        return None
-    chosen = value(f"{scheme}_proxy") or value("all_proxy")
+    chosen = settings.get(f"{scheme}_proxy") or settings.get("all_proxy")
     if not chosen:
         return None
-    proxy = urllib.parse.urlsplit(chosen if "://" in chosen else "http://" + chosen)
+    try:
+        proxy = urllib.parse.urlsplit(chosen.strip() if "://" in chosen else "http://" + chosen.strip())
+        proxy.port      # raises on a port that is no port
+    except ValueError:
+        raise NoRoute("not a proxy URL") from None
     if proxy.scheme != "http" or not proxy.hostname:
         raise NoRoute(proxy.scheme)
     return proxy
@@ -1507,7 +1641,8 @@ class _Held(Exception):
     """A request whose send was no longer allowed when it came to be written."""
 
 
-def post(route: str, body: dict, *, allowed=None, base: str | None = None, app: bool | None = None) -> int | None:
+def post(route: str, body: dict, *, allowed=None, base: str | None = None, app: bool | None = None,
+         reads=None) -> int | None:
     """POST ``body`` to one of the telemetry routes, on ``base`` (the backend
     now if None); the response's status, or None when it couldn't be sent or
     answered, all within one deadline (NETWORK_DEADLINE). Never called with
@@ -1519,7 +1654,8 @@ def post(route: str, body: dict, *, allowed=None, base: str | None = None, app: 
     dispatch lock first: it waits for a request already checked, and every
     one checked after it sees it. ``app``: whose send it is (the daemon's or
     a command's), for the repo verdicts ``allowed`` uses, read afresh once
-    connected, before those locks are taken (_snapshot_repos)."""
+    connected, before those locks are taken (_snapshot_repos), with the
+    request's own (``reads``) in the same pass."""
     try:
         client, target = _connect(route, base)
     except Exception:  # noqa: BLE001 - offline, no backend, no usable proxy: not sent
@@ -1527,7 +1663,7 @@ def post(route: str, body: dict, *, allowed=None, base: str | None = None, app: 
     until = _deadlines.get(id(client))
     try:
         if app is not None:
-            _snapshot_repos(app, fresh=True)
+            _snapshot_repos(app, fresh=True, extra=reads)
         with _locked(_dispatch_path(), blocking=True, until=until):
             if allowed is not None:
                 with _locked(_state_path(), blocking=True, until=until):
