@@ -24,7 +24,8 @@ It also stops the Ollama server brindle started once no running session uses
 it (see brindle.native.serve.stop_unused), and reaps what outlived its work
 (see brindle.reap): orphan and finished workers' tmux sessions, empty shells,
 supervisors idle for days (paused, resumable), old coordinator rows, and
-workers whose branch already landed.
+workers whose branch already landed. It also closes sidebars left behind
+after their chats stopped.
 
 Interactive agents (supervisor chats) are never closed here; only their
 leftover processes are stopped.
@@ -406,6 +407,7 @@ def sweep(db: DB, now: float | None = None) -> list[str]:
     # shells, idle supervisors, old coordinator rows, superseded workers.
     from brindle import reap
 
+    done.extend(reap.reconcile_sidebars(db, now, panes))
     done.extend(reap.run(db, now))
     return done
 

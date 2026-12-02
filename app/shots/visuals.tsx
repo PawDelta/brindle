@@ -229,9 +229,7 @@ if (params.get("resolved") === "1") {
 }
 if (params.get("long") === "1") {
   const titles = ["Where should delivery state live: in the existing database next to the events, or in a dedicated queue that fans out across replicas?", "How should failed deliveries show up for an admin who never opens Settings and learns of an outage from a customer?", "How should it reach teams, and in what order, across staff accounts, design partners and everyone?"];
-  plan = { ...plan, decisions: plan.decisions.map((d, i) => ({ ...d, title: titles[i] })),
-    alongside: [{ task_id: "t_90", title: "Backfill missing delivery rows for the three customers who asked for push notifications before launch", reason: "A hotfix for the failing release build that cannot wait for the plan to be approved and merged", state: "working", can_stop: true },
-      { task_id: "t_91", title: "Rotate the staging signing keys", reason: "Separate work", state: "queued", can_stop: true }] };
+  plan = { ...plan, decisions: plan.decisions.map((d, i) => ({ ...d, title: titles[i] })) };
 }
 // Where each worker is once the plan is approved.
 const live: Partial<Plan["split"][number]>[] = [
