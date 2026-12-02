@@ -66,7 +66,8 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
   return (
     <p className="flex shrink-0 items-center justify-between gap-s2 border-b border-line px-s3 py-s1 text-xs text-ink-2" role="status">
       <span>
-        We've updated our{" "}
+        The app and CLI can each send a random install ID once a day with the source, version, OS family,
+        install age and signed-in state. The app can also send first-use steps. See our{" "}
         <a
           href="#privacy-policy"
           className="text-pass underline underline-offset-2"
@@ -77,7 +78,7 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
           }}
         >
           privacy policy
-        </a>: brindle sends a daily install count. Turn it off in Settings › Privacy.
+        </a>. Turn it off in Settings › Privacy.
       </span>
       <button
         type="button"
