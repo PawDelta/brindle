@@ -519,6 +519,9 @@ class PlanThreadDTO(_DTO):
     after: str | None = None
     attachments: list[str] = []
     status: Literal["open", "resolved", "accepted", "rejected"]
+    resolved_by: str | None = None
+    resolved_by_name: str | None = None
+    resolved_at: float | None = None
     sent: bool = False
     at: float
     replies: list[PlanReplyDTO] = []
