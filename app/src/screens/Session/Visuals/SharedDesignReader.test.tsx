@@ -283,7 +283,7 @@ it("a teammate signs off through the Library, keeps a draft across a stale write
   expect(screen.getByText("Workers run here.")).toBeTruthy();
   expect(screen.getAllByText("David Chen").length).toBeGreaterThan(0);
   expect(screen.getAllByText("reply@example.test").length).toBeGreaterThan(0);
-  expect(screen.queryByRole("radio", { name: "Editing" })).toBeNull();
+  expect((screen.getByRole("radio", { name: "Editing" }) as HTMLButtonElement).disabled).toBe(true);
 
   // A comment that meets a moved revision: read again, and what was written is still there.
   await act(async () => fireEvent.click(within(screen.getByTestId("plan-doc")).getByRole("button", { name: "Comment" })));

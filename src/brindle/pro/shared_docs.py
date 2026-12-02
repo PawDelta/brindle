@@ -101,7 +101,8 @@ CLAIM_FOR = 60.0             # seconds a create or push in flight holds the plan
 _creating: set[str] = set()
 _creating_lock = threading.Lock()
 FIRST_REVISION = 1           # what the Library numbers a new document's head
-REVIEW = ("rev", "reviewers", "sign_offs", "pending_reviewers", "ready", "policy_reviewers", "pending_policies")
+REVIEW = ("rev", "reviewers", "sign_offs", "pending_reviewers", "ready", "policy_reviewers", "pending_policies",
+          "features")      # features: whether the Library offers live_restore (plan_docs.live_restore)
 STATUSES = ("open", "resolved", "accepted", "rejected")
 REVIEWER_GRANT = {"can_suggest": True, "can_comment": True}   # a reviewer must be able to answer
 SENDING = "sending"          # plan_share_threads.status of a write sent, its answer not yet back (remote_id: -local)
@@ -157,6 +158,18 @@ def _own(share: dict, ent) -> None:
     if share["org_id"] is not None and share["org_id"] != ent.org_id:
         raise RuntimeError(f"this plan was shared from your account in another organization: switch back to "
                            f"{share['org_id']} to change its share")
+
+
+def restore_link(db: DB, p: dict) -> dict | None:
+    """The active share of a plan to restore, if its cached review permits it."""
+    share = link(db, p["id"])
+    if share is None or lapse_stands(share, p):
+        return None
+    if not share["doc_id"]:
+        raise ServiceError("stale", "The plan is still being shared. Read it again before restoring.", 409)
+    review = share["review"] or {}
+    plan_docs.require_revision_write(review.get("draft"), restoring_live=plan_docs.live_restore(review))
+    return share
 
 
 def _issued(client, store):
@@ -336,13 +349,15 @@ def _remember(db: DB, plan_id: str, view: dict, *, connection=None) -> bool:
         if share_ is not None:
             # A Library read can observe a freeze/reopen made in another window or on another
             # machine. Keep the observation time; the draft API doesn't provide an action time.
-            old = json.loads(share_["review"] or "{}").get("draft")
+            old = json.loads(share_["review"] or "{}")
             draft = view.get("draft")
             if isinstance(draft, dict) and "frozen" in draft:
                 kept["draft"] = {"frozen": draft["frozen"]}
                 _observe_frozen(c, plan_id, share_, draft["frozen"], view.get("author"), time.time())
-            elif old is not None:
-                kept["draft"] = old
+            elif "draft" in view and draft is None:
+                kept["draft"] = None
+            elif "draft" in old:
+                kept["draft"] = old["draft"]
             _record_signatures(c, plan_id, share_, view)
         review = json.dumps(kept, sort_keys=True)
         c.execute("UPDATE plan_shares SET unconfirmed=NULL, access_refused=CASE WHEN ? THEN NULL ELSE access_refused"
@@ -390,6 +405,14 @@ def _record_signatures(c, plan_id: str, share_, view: dict) -> None:
             plan_docs.record_event(c, plan_id, f"signature:{s['rev']}:{s['sub']}:{s['at']}",
                                    "sign_off", actor, s["at"], version=s["rev"],
                                    rev=share_["local_rev"] if s["rev"] == share_["remote_rev"] else None)
+    # The Library's durable request-changes events (never removed, so a resolved request stays), not the
+    # review gate, which forgets a request once its thread is resolved or the revision approved over.
+    for e in view.get("change_requests") or []:
+        if (isinstance(e, dict) and isinstance(e.get("by"), str) and type(e.get("rev")) is int
+                and type(e.get("thread")) is int and type(e.get("at")) in (int, float)):
+            actor = plan_docs.PERSON if e["by"] == share_["owner"] else plan_docs.TEAMMATE + e["by"]
+            plan_docs.record_event(c, plan_id, f"changes:{e['thread']}", "changes", actor, e["at"],
+                                   rev=share_["local_rev"] if e["rev"] == share_["remote_rev"] else None)
 
 
 def remember_live_review(db: DB, doc_id: str, view: dict) -> None:
@@ -741,6 +764,16 @@ def _when(at: Any, now: float) -> float:
     return float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else now
 
 
+def resolution(thread: dict) -> tuple[str | None, str | None, float | None]:
+    if thread.get("kind") != "comment" or thread.get("status") != "resolved":
+        return None, None, None
+    by, at = thread.get("resolved_by"), thread.get("resolved_at")
+    name = thread.get("resolved_by_name")
+    return (by if isinstance(by, str) and by.strip() else None,
+            (mask(name.strip()) or None) if isinstance(name, str) else None,
+            float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else None)
+
+
 def _anchor(raw: Any, cur: dict | None) -> dict | None:
     """A pulled anchor in the local shape, or None when it isn't one (a bad
     row would otherwise break reading the whole plan). The Library doesn't
@@ -768,25 +801,28 @@ def _anchor(raw: Any, cur: dict | None) -> dict | None:
 
 
 def _insert(c, plan_id: str, remote_id: int, known: dict, *, parent: int | None, rev: int, kind: str,
-            anchor: dict | None, author: str, text: str, after: str | None, status: str, at: float) -> int:
+            anchor: dict | None, author: str, text: str, after: str | None, status: str, at: float,
+            resolved_by: str | None = None, resolved_by_name: str | None = None, resolved_at: float | None = None) -> int:
     local = int(c.execute(
         "INSERT INTO plan_threads (plan_id, parent_id, rev, kind, anchor, author, body, after, attachments, status,"
-        " created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,'[]',?,?,?)",
+        " created_at, updated_at, resolved_by, resolved_by_name, resolved_at) VALUES (?,?,?,?,?,?,?,?,'[]',?,?,?,?,?,?)",
         (plan_id, parent, rev, kind, json.dumps(anchor) if anchor else None, author, text, after, status, at,
-         at)).lastrowid)
+         at, resolved_by, resolved_by_name, resolved_at)).lastrowid)
     c.execute("INSERT INTO plan_share_threads (plan_id, remote_id, local_id, status) VALUES (?,?,?,?)",
               (plan_id, remote_id, local, status))
     known[remote_id] = {"local_id": local, "status": status}
     return local
 
 
-def _pull_thread(c, plan_id: str, rev: int, cur: dict | None, known: dict, t: Any, now: float) -> int:
+def _pull_thread(c, plan_id: str, rev: int, cur: dict | None, known: dict, t: Any, now: float, owner: str) -> int:
     """Add a Library thread and its replies, once, or carry a change of its
     status. A change made here first (the person accepted the suggestion)
     stands until the Library's own status changes. Returns how many changed."""
     if not isinstance(t, dict) or not isinstance(t.get("id"), int):
         return 0
     rid, kind, status = t["id"], t.get("kind"), t.get("status")
+    by, name, at = resolution(t)
+    resolver = plan_docs.PERSON if by == owner else _author(by)
     changes, row = 0, known.get(rid)
     if row is None:
         anchor, author = _anchor(t.get("anchor"), cur), _author(t.get("author"))
@@ -796,13 +832,22 @@ def _pull_thread(c, plan_id: str, rev: int, cur: dict | None, known: dict, t: An
             log.info("shared doc thread %s skipped: not a thread this brindle reads", rid)
             return 0
         _insert(c, plan_id, rid, known, parent=None, rev=rev, kind=kind, anchor=anchor, author=author, text=text,
-                after=after if kind == "suggestion" else None, status=status, at=_when(t.get("at"), now))
+                after=after if kind == "suggestion" else None, status=status, at=_when(t.get("at"), now),
+                resolved_by=resolver, resolved_by_name=name, resolved_at=at)
         changes, row = 1, known[rid]
     elif row["status"] != status and status in STATUSES:
-        c.execute("UPDATE plan_threads SET status=?, updated_at=? WHERE id=?", (status, now, row["local_id"]))
+        c.execute("UPDATE plan_threads SET status=?, updated_at=?, resolved_by=?, resolved_by_name=?, resolved_at=? WHERE id=?",
+                  (status, now, resolver, name, at, row["local_id"]))
         c.execute("UPDATE plan_share_threads SET status=? WHERE plan_id=? AND remote_id=?", (status, plan_id, rid))
         row["status"] = status
         changes = 1
+    elif status == "resolved" and (resolver is not None or name is not None or at is not None):
+        # Also fill in already-synced resolutions. A pending local reopen still stands.
+        changes += c.execute(
+            "UPDATE plan_threads SET resolved_by=?, resolved_by_name=?, resolved_at=? WHERE id=? AND status='resolved'"
+            " AND (resolved_by IS NOT ? OR resolved_by_name IS NOT ? OR resolved_at IS NOT ?)",
+            (resolver, name, at, row["local_id"], resolver, name, at),
+        ).rowcount
     for r in t.get("replies") or []:
         author = _author(r.get("author")) if isinstance(r, dict) else None
         text = mask(r.get("text")) if author else None
@@ -919,7 +964,7 @@ def _pull(db: DB, p: dict, share_: dict, view: dict, *, doc_id: str, owner: str)
         known = _known(c, p["id"])
         _link_own(c, p["id"], share_["owner"], known, view.get("threads"))
         for t in view.get("threads") or []:
-            changes += _pull_thread(c, p["id"], rev, cur, known, t, now)
+            changes += _pull_thread(c, p["id"], rev, cur, known, t, now, owner)
         changes += _pull_votes(c, p["id"], share_["owner"], rev, view.get("decisions") or [], now, view.get("rev"))
         from brindle import plan_answers
 
@@ -1056,6 +1101,16 @@ def _landed(db: DB, plan_id: str, since: int, newest: int, view: dict) -> int | 
                  if _same(plan_docs.revision(db, plan_id, n), theirs, with_section)), None)
 
 
+def library_rev(db: DB, share: dict, local_rev: int) -> int | None:
+    """The Library revision that holds local revision ``local_rev``, from the links publish, import and
+    restore recorded (db.plan_share_revs; the share's current pair covers a link made before that table)."""
+    if local_rev == share["local_rev"] and share["remote_rev"]:
+        return share["remote_rev"]
+    row = db.conn.execute("SELECT remote_rev FROM plan_share_revs WHERE plan_id=? AND doc_id=? AND local_rev=?",
+                          (share["plan_id"], share["doc_id"], local_rev)).fetchone()
+    return row["remote_rev"] if row else None
+
+
 def _set_head(c, plan_id: str, remote_rev: int, local_rev: int) -> None:
     c.execute("UPDATE plan_shares SET remote_rev=?, local_rev=? WHERE plan_id=?", (remote_rev, local_rev, plan_id))
 
@@ -1148,15 +1203,64 @@ def _send_thread(db: DB, plan_id: str, owner: str, head: _Head, t: Any, on: dict
         log.info("shared doc %s: %s refused (%s)", head.doc_id, tail, resp.get("error"))
 
 
-def _send_revision(db: DB, plan_id: str, head: _Head, rev: int) -> bool:
-    """Put local revision ``rev`` on the Library's head. False if the head
-    moved since it was read: a conflict for now, the next sync looks again."""
-    sent = _payload(_content(plan_docs.revision(db, plan_id, rev)), head.client)
-    status, resp = head.write("/revisions", sent)
+def _write_revision(write, content: dict, client) -> tuple[int, dict, dict]:
+    sent = _payload(_content(content), client)
+    status, resp = write("/revisions", sent)
     if _refused_section(status, resp, sent):
-        status, resp = head.write("/revisions", _without_section(sent))
+        sent = _without_section(sent)
+        status, resp = write("/revisions", sent)
         if status == 200:
-            _no_decision_section.add(_server_key(head.client))
+            _no_decision_section.add(_server_key(client))
+    return status, resp, sent
+
+
+def restore_revision(db: DB, p: dict, share: dict, old: dict, *, from_rev: int | None = None,
+                     client=None, store=None) -> dict:
+    """Publish the restored content on the confirmed Library head before changing the local plan.
+    Into an open live draft it goes through ``POST /restore`` when the Library offers it."""
+    client, store = ad._session(client, store)
+    _own(share, _require_team(store))
+    doc_id = share["doc_id"]
+    view = review_policies.ask(db, p, "GET", _path(doc_id), document=True, design=True,
+                               client=client, store=store)
+    live = isinstance(view.get("draft"), dict) and from_rev is not None and plan_docs.live_restore(view)
+    plan_docs.require_revision_write(view.get("draft"), restoring_live=live)
+    if view["rev"] != share["remote_rev"] or share["local_rev"] != p["rev"]:
+        raise ServiceError("stale", "The plan and Library must be in sync before restoring. Read the plan again.", 409)
+    with db.snapshot() as c:
+        current = plan_docs._plan(db, p["id"])
+        plan_docs._editable(current)
+        plan_docs._on_screen(current, p["rev"])
+        _require_share_head(c, p["id"], share)
+    head = _Head(db, p, doc_id, view, client, store)
+    if live:
+        # from_rev names a Library revision; ``from_rev`` here is this plan's own numbering.
+        theirs = library_rev(db, share, from_rev)
+        if theirs is None:
+            raise ServiceError("not_in_library", f"r{from_rev} was never sent to the Library, so it can't be restored "
+                               "into its live draft. Choose a revision the Library holds.", 409)
+        status, result = head.write("/restore", {"from_rev": theirs})
+        sent = {"from_rev": theirs}
+    else:
+        status, result, sent = _write_revision(head.write, old, client)
+    if status == 409 and result.get("error") in ("frozen", "live_draft"):
+        plan_docs.require_revision_write({"frozen": result["error"] == "frozen"})
+    if status != 200:
+        raise ad.Refused.from_response(status, result, {"rev": view["rev"], **sent})
+    return result
+
+
+def record_restore(db: DB, c, plan_id: str, share: dict, view: dict, rev: int) -> None:
+    """Advance the share and its approval state in the transaction appending the local revision."""
+    _require_share_head(c, plan_id, share)
+    _set_head(c, plan_id, view["rev"], rev)
+    _remember(db, plan_id, view, connection=c)
+
+
+def _send_revision(db: DB, plan_id: str, head: _Head, rev: int) -> bool:
+    """Put local revision ``rev`` on the Library's head. False if it moved since the read."""
+    content = plan_docs.revision(db, plan_id, rev)
+    status, resp, sent = _write_revision(head.write, content, head.client)
     if status == 409 and resp.get("error") == "stale":
         head.view = {**head.view, "rev": resp.get("rev")}
         return False
@@ -1533,6 +1637,11 @@ def sync(db: DB, plan_id: str, *, client=None, store=None, now: float | None = N
     things changed here) and ``pushed``. Refused for want of a Team plan the
     server confirms has ended, it syncs nothing and the plan becomes a
     personal doc; any other failure is raised."""
+    with plan_docs.revision_guard(db, plan_id):
+        return _sync(db, plan_id, client=client, store=store, now=now, include_access=include_access)
+
+
+def _sync(db: DB, plan_id: str, *, client, store, now: float | None, include_access: bool) -> dict:
     p = plan_docs._plan(db, plan_id)
     client, store = ad._session(client, store)
     access, names = None, None
@@ -1760,7 +1869,7 @@ def stop_sharing(db: DB, plan_id: str, rev: Any, *, store=None) -> None:
     p = plan_docs._plan(db, plan_id)
     plan_docs._on_screen(p, rev)
     who = account(store)
-    with db.tx() as c:
+    with plan_docs.revision_guard(db, p["id"]), db.tx() as c:
         row = c.execute("SELECT * FROM plan_shares WHERE plan_id=?", (p["id"],)).fetchone()
         allowed = p["state"] == "open" and row is not None and row["doc_id"] is not None and may_stop(row, who)
         if allowed:
@@ -1893,6 +2002,8 @@ def sync_open(db: DB, *, client=None, store=None) -> int:
             sync(db, row["plan_id"], client=client, store=store)
             done += 1
         except Exception as e:  # noqa: BLE001 - offline, another account's plan: the next pass tries again
+            if isinstance(e, ServiceError) and e.code == "restore_in_progress":
+                continue
             log.debug("brindle: couldn't sync shared plan %s", row["plan_id"], exc_info=True)
             _note_unconfirmed(db, row["plan_id"], e, store, ent)
             continue

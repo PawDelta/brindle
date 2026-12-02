@@ -9,10 +9,8 @@ losing access means losing the doc. Review changes stay in the signed-in
 account's outbox until the Library takes or refuses them. The reader gets
 delivery receipts for the revision and item it changed.
 
-A teammate reads, comments, suggests, votes and signs off. They never approve
-or build, and the reader has no edit mode: nothing here calls ``/edits`` or
-``/revisions``, and it only resolves or reopens a thread, because accepting a
-suggestion makes a new revision.
+A teammate reads, comments, suggests, votes and signs off. Editors can
+restore a retained revision. The reader only resolves or reopens a thread.
 """
 
 from __future__ import annotations
@@ -80,6 +78,9 @@ def _thread(t: Any, me: str) -> dict | None:
            "replies": [r for r in (_reply(x, me) for x in t.get("replies") or []) if r]}
     if t["kind"] == "suggestion":
         out.update(before=anchor.get("quote", ""), after=mask(t.get("after") or ""))
+    by, name, at = sd.resolution(t)
+    if by is not None or name is not None or at is not None:
+        out.update(resolved_by=_who(by, me) if by is not None else None, resolved_by_name=name, resolved_at=at)
     return out
 
 
@@ -401,7 +402,7 @@ def timeline(doc_id: str, *, client=None, store=None) -> dict:
     client, store = ad._session(client, store)
     me = ad.require_entitlement(store).sub
     view = ad.api("GET", sd._path(doc_id), client=client, store=store)
-    revisions, sign_offs = view.get("revisions"), view.get("sign_offs")
+    revisions, sign_offs, requests = view.get("revisions"), view.get("sign_offs"), view.get("change_requests")
     events = [{"id": f"revision:{r['rev']}", "kind": "revision", "actor": _who(r.get("author"), me),
                "rev": r["rev"], "version": None, "at": _at(r.get("at")),
                "source": r.get("source"), "changed": r.get("changed") or []}
@@ -411,6 +412,12 @@ def timeline(doc_id: str, *, client=None, store=None) -> dict:
                 "rev": s["rev"], "version": None, "at": _at(s.get("at"))}
                for s in (sign_offs if isinstance(sign_offs, list) else [])
                if isinstance(s, dict) and isinstance(s.get("rev"), int) and isinstance(s.get("sub"), str)]
+    # From the Library's durable change_requests events: a resolved request stays in history.
+    events += [{"id": f"changes:{e['thread']}", "kind": "changes", "actor": _who(e["by"], me),
+                "rev": e["rev"], "version": None, "at": _at(e.get("at"))}
+               for e in (requests if isinstance(requests, list) else [])
+               if isinstance(e, dict) and isinstance(e.get("rev"), int) and isinstance(e.get("by"), str)
+               and isinstance(e.get("thread"), int)]
     return {"events": sorted(events, key=lambda e: (e["at"], e["id"]), reverse=True)}
 
 
@@ -427,6 +434,34 @@ def comparison(doc_id: str, rev: int, *, client=None, store=None) -> dict:
         return {"rev": n, **sd._readable(content)}
 
     return plan_docs.compare_revisions(revision(rev), revision(max(retained)) if retained else None)
+
+
+def restore(doc_id: str, rev: Any, from_rev: Any, *, client=None, store=None) -> dict:
+    """Restore through the Library with the same head check as an ordinary revision."""
+    rev = _rev(rev)
+    from_rev = plan_docs.restore_source(rev, from_rev)
+    client, store = ad._session(client, store)
+    me = ad.require_entitlement(store).sub
+    view = ad.api("GET", sd._path(doc_id), client=client, store=store)
+    if not _can(view, me, "can_edit"):
+        raise ServiceError("forbidden", "Editing access is required to restore a revision.", 403)
+    live = isinstance(view.get("draft"), dict) and plan_docs.live_restore(view)
+    plan_docs.require_revision_write(view.get("draft"), restoring_live=live)
+    if view["rev"] != rev:
+        raise ServiceError("stale", "The Library has moved on. Read the plan again before restoring.", 409)
+
+    def write(tail, body):
+        return ad._call("POST", sd._path(doc_id, tail), {"rev": rev, **body}, client=client, store=store)
+
+    if live:     # into the open draft: the Library makes the revision from the earlier one itself
+        sent = {"from_rev": from_rev}
+        status, restored = write("/restore", sent)
+    else:
+        old = ad.api("GET", sd._path(doc_id, f"/revisions/{from_rev}"), client=client, store=store)
+        status, restored, sent = sd._write_revision(write, old, client)
+    if status != 200:
+        raise ad.Refused.from_response(status, restored, {"rev": rev, **sent})
+    return _dto(doc_id, _titled(doc_id, restored, client, store), me)
 
 
 def comment(doc_id: str, rev: Any, anchor: Any, text: Any, *, question: bool = False, client=None, store=None) -> dict:

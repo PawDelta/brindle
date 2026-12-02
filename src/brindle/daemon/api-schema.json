@@ -7097,7 +7097,7 @@
           "type": "object"
         },
         "PlanGateDTO": {
-          "description": "A shared plan's build gate (brindle.plans.gate). ``reason``: why it\ncan't build now; ``signed`` of ``required`` sign-offs are in. ``policies``:\nevery org review rule covering it, including those a listed reviewer meets.\n``approval_refused``: why an Approve held for the Library wasn't applied.\n``live``: the Library holds a live draft of it, so approvals go to its\nfrozen versions; otherwise sign-offs on the head revision count.",
+          "description": "A shared plan's build gate (brindle.plans.gate). ``reason``: why it\ncan't build now; ``signed`` of ``required`` sign-offs are in. ``policies``:\nevery org review rule covering it, including those a listed reviewer meets.\n``approval_refused``: why an Approve held for the Library wasn't applied.\n``live``: the Library holds a live draft of it, so approvals go to its\nfrozen versions; otherwise sign-offs on the head revision count.\n``live_restore``: with a live draft, the Library also takes a restore of\nan earlier revision into it.",
           "properties": {
             "approval_held": {
               "anyOf": [
@@ -7130,6 +7130,11 @@
             "live": {
               "default": false,
               "title": "Live",
+              "type": "boolean"
+            },
+            "live_restore": {
+              "default": false,
+              "title": "Live Restore",
               "type": "boolean"
             },
             "policies": {
@@ -7761,7 +7766,8 @@
               "enum": [
                 "proposal",
                 "edit",
-                "suggestion"
+                "suggestion",
+                "restore"
               ],
               "title": "Source",
               "type": "string"
@@ -7916,6 +7922,42 @@
               },
               "title": "Replies",
               "type": "array"
+            },
+            "resolved_at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Resolved At"
+            },
+            "resolved_by": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Resolved By"
+            },
+            "resolved_by_name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Resolved By Name"
             },
             "rev": {
               "title": "Rev",
@@ -9030,7 +9072,7 @@
           "type": "object"
         }
       },
-      "description": "A shared plan's build gate (brindle.plans.gate). ``reason``: why it\ncan't build now; ``signed`` of ``required`` sign-offs are in. ``policies``:\nevery org review rule covering it, including those a listed reviewer meets.\n``approval_refused``: why an Approve held for the Library wasn't applied.\n``live``: the Library holds a live draft of it, so approvals go to its\nfrozen versions; otherwise sign-offs on the head revision count.",
+      "description": "A shared plan's build gate (brindle.plans.gate). ``reason``: why it\ncan't build now; ``signed`` of ``required`` sign-offs are in. ``policies``:\nevery org review rule covering it, including those a listed reviewer meets.\n``approval_refused``: why an Approve held for the Library wasn't applied.\n``live``: the Library holds a live draft of it, so approvals go to its\nfrozen versions; otherwise sign-offs on the head revision count.\n``live_restore``: with a live draft, the Library also takes a restore of\nan earlier revision into it.",
       "properties": {
         "approval_held": {
           "anyOf": [
@@ -9063,6 +9105,11 @@
         "live": {
           "default": false,
           "title": "Live",
+          "type": "boolean"
+        },
+        "live_restore": {
+          "default": false,
+          "title": "Live Restore",
           "type": "boolean"
         },
         "policies": {
@@ -9891,7 +9938,8 @@
           "enum": [
             "proposal",
             "edit",
-            "suggestion"
+            "suggestion",
+            "restore"
           ],
           "title": "Source",
           "type": "string"
@@ -10296,7 +10344,8 @@
           "enum": [
             "proposal",
             "edit",
-            "suggestion"
+            "suggestion",
+            "restore"
           ],
           "title": "Source",
           "type": "string"
@@ -10642,6 +10691,42 @@
           },
           "title": "Replies",
           "type": "array"
+        },
+        "resolved_at": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Resolved At"
+        },
+        "resolved_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Resolved By"
+        },
+        "resolved_by_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Resolved By Name"
         },
         "rev": {
           "title": "Rev",
@@ -13957,7 +14042,7 @@
           "type": "object"
         },
         "PlanGateDTO": {
-          "description": "A shared plan's build gate (brindle.plans.gate). ``reason``: why it\ncan't build now; ``signed`` of ``required`` sign-offs are in. ``policies``:\nevery org review rule covering it, including those a listed reviewer meets.\n``approval_refused``: why an Approve held for the Library wasn't applied.\n``live``: the Library holds a live draft of it, so approvals go to its\nfrozen versions; otherwise sign-offs on the head revision count.",
+          "description": "A shared plan's build gate (brindle.plans.gate). ``reason``: why it\ncan't build now; ``signed`` of ``required`` sign-offs are in. ``policies``:\nevery org review rule covering it, including those a listed reviewer meets.\n``approval_refused``: why an Approve held for the Library wasn't applied.\n``live``: the Library holds a live draft of it, so approvals go to its\nfrozen versions; otherwise sign-offs on the head revision count.\n``live_restore``: with a live draft, the Library also takes a restore of\nan earlier revision into it.",
           "properties": {
             "approval_held": {
               "anyOf": [
@@ -13990,6 +14075,11 @@
             "live": {
               "default": false,
               "title": "Live",
+              "type": "boolean"
+            },
+            "live_restore": {
+              "default": false,
+              "title": "Live Restore",
               "type": "boolean"
             },
             "policies": {
@@ -14621,7 +14711,8 @@
               "enum": [
                 "proposal",
                 "edit",
-                "suggestion"
+                "suggestion",
+                "restore"
               ],
               "title": "Source",
               "type": "string"
@@ -14776,6 +14867,42 @@
               },
               "title": "Replies",
               "type": "array"
+            },
+            "resolved_at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Resolved At"
+            },
+            "resolved_by": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Resolved By"
+            },
+            "resolved_by_name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Resolved By Name"
             },
             "rev": {
               "title": "Rev",
@@ -16928,6 +17055,10 @@
     },
     {
       "method": "POST",
+      "path": "/v1/plans/{id}/restore"
+    },
+    {
+      "method": "POST",
       "path": "/v1/plans/{id}/reviewers"
     },
     {
@@ -17269,6 +17400,10 @@
     {
       "method": "POST",
       "path": "/v1/shared-designs/{doc_id}/receipts"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/shared-designs/{doc_id}/restore"
     },
     {
       "method": "GET",

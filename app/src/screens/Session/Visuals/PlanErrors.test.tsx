@@ -31,10 +31,9 @@ async function open(state: "waiting" | "refused", { failFirstAcknowledgment = fa
       }
     },
     libraryPeople: async () => ({ people: [] }),
-    ...(designDoc && {
-      sharedDesignHistory: async () => ({ events: [] }),
-      sharedDesignRevisionChanges: async () => { throw new Error("No revisions to compare"); },
-    }) };
+    sharedDesignHistory: async () => ({ events: [] }),
+    sharedDesignRevisionChanges: async () => { throw new Error("No revisions to compare"); },
+  };
   await act(async () => { render(<SharedDesignReader client={client} docId={doc.id} onBack={() => {}} />); });
   async function refresh(changes: Partial<SharedDesign>) {
     current = { ...current, ...changes };
@@ -80,7 +79,7 @@ it("opens the refused pick on its card with its previous choice marked", async (
   expect(card.getByText("Not sent")).toBeTruthy();
   expect(card.getByRole("radio").querySelector(".border-dashed")).toBeTruthy();
   fireEvent.click(card.getByRole("button", { name: "See what changed" }));
-  expect(screen.getByRole("tab", { name: /History/ }).getAttribute("aria-selected")).toBe("true");
+  expect(screen.getByTestId("plan-history-menu").hidden).toBe(false);
 });
 
 it("places the design decision's refusal details between the question and choices", async () => {

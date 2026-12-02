@@ -1293,7 +1293,7 @@ CREATE TABLE IF NOT EXISTS plan_revisions (
     plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
     rev INTEGER NOT NULL,
     author TEXT NOT NULL,          -- supervisor | person | teammate:<sub> (from the Library)
-    source TEXT NOT NULL,          -- proposal | edit | suggestion
+    source TEXT NOT NULL,          -- proposal | edit | suggestion | restore
     title TEXT,
     lede TEXT NOT NULL,
     sections TEXT NOT NULL,        -- JSON [{id, title, kind, markdown, caption}]
@@ -1320,6 +1320,9 @@ CREATE TABLE IF NOT EXISTS plan_threads (
     after TEXT,                    -- a suggestion's replacement for the anchored text
     attachments TEXT NOT NULL,     -- JSON [{name, ref}]
     status TEXT NOT NULL,          -- open | resolved | accepted | rejected
+    resolved_by TEXT,
+    resolved_by_name TEXT,
+    resolved_at REAL,
     sent_rev INTEGER,              -- the verdict that carried it to the supervisor
     failed_question_id INTEGER,    -- the question whose delivery this system reply reports
     created_at REAL NOT NULL,
@@ -1425,6 +1428,45 @@ CREATE TABLE IF NOT EXISTS plan_shares (
     review_asked INTEGER NOT NULL DEFAULT 0,  -- 1 once any review state seen here had required reviewers or org rules
     names_pending TEXT              -- set when an unavailable directory left names to resolve
 );
+-- Which Library revision holds each local revision of a shared plan, as the share's
+-- (local_rev, remote_rev) link had it whenever publish, import or restore set it: the two
+-- numberings differ (a plan shared at its local r2 is the Library's r1). Scoped to the
+-- Library document, and dropped with the share, so a re-share never matches an old row. The
+-- triggers keep it whatever writes the link, the pair a change leaves behind included; the
+-- newest link wins for a local revision. Shares from before the table get their current pair.
+CREATE TABLE IF NOT EXISTS plan_share_revs (
+    plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+    doc_id TEXT NOT NULL,
+    local_rev INTEGER NOT NULL,
+    remote_rev INTEGER NOT NULL,
+    PRIMARY KEY (plan_id, doc_id, local_rev)
+);
+CREATE TRIGGER IF NOT EXISTS plan_share_revs_insert AFTER INSERT ON plan_shares
+WHEN NEW.doc_id IS NOT NULL AND NEW.remote_rev > 0 AND NEW.local_rev > 0
+BEGIN
+    INSERT INTO plan_share_revs (plan_id, doc_id, local_rev, remote_rev)
+    VALUES (NEW.plan_id, NEW.doc_id, NEW.local_rev, NEW.remote_rev)
+    ON CONFLICT (plan_id, doc_id, local_rev) DO UPDATE SET remote_rev = excluded.remote_rev;
+END;
+CREATE TRIGGER IF NOT EXISTS plan_share_revs_update AFTER UPDATE OF doc_id, remote_rev, local_rev ON plan_shares
+BEGIN
+    DELETE FROM plan_share_revs WHERE plan_id = OLD.plan_id AND doc_id IS NOT NEW.doc_id;
+    INSERT INTO plan_share_revs (plan_id, doc_id, local_rev, remote_rev)
+    SELECT OLD.plan_id, OLD.doc_id, OLD.local_rev, OLD.remote_rev
+     WHERE OLD.doc_id IS NOT NULL AND OLD.doc_id IS NEW.doc_id AND OLD.remote_rev > 0 AND OLD.local_rev > 0
+    ON CONFLICT (plan_id, doc_id, local_rev) DO NOTHING;
+    INSERT INTO plan_share_revs (plan_id, doc_id, local_rev, remote_rev)
+    SELECT NEW.plan_id, NEW.doc_id, NEW.local_rev, NEW.remote_rev
+     WHERE NEW.doc_id IS NOT NULL AND NEW.remote_rev > 0 AND NEW.local_rev > 0
+    ON CONFLICT (plan_id, doc_id, local_rev) DO UPDATE SET remote_rev = excluded.remote_rev;
+END;
+CREATE TRIGGER IF NOT EXISTS plan_share_revs_delete AFTER DELETE ON plan_shares
+BEGIN
+    DELETE FROM plan_share_revs WHERE plan_id = OLD.plan_id;
+END;
+INSERT OR IGNORE INTO plan_share_revs (plan_id, doc_id, local_rev, remote_rev)
+SELECT plan_id, doc_id, local_rev, remote_rev FROM plan_shares
+ WHERE doc_id IS NOT NULL AND remote_rev > 0 AND local_rev > 0;
 -- A change to one person's share still on its way to the Library
 -- (brindle.pro.share_invites): written before the Library hears of it, so
 -- the share panel answers at once and the daemon lands it in the background,
@@ -2567,6 +2609,12 @@ class DB:
         thread_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_threads)")}
         if "author_name" not in thread_cols:
             self.conn.execute("ALTER TABLE plan_threads ADD COLUMN author_name TEXT")
+        if "resolved_by" not in thread_cols:
+            self.conn.execute("ALTER TABLE plan_threads ADD COLUMN resolved_by TEXT")
+        if "resolved_by_name" not in thread_cols:
+            self.conn.execute("ALTER TABLE plan_threads ADD COLUMN resolved_by_name TEXT")
+        if "resolved_at" not in thread_cols:
+            self.conn.execute("ALTER TABLE plan_threads ADD COLUMN resolved_at REAL")
         for flag in ("question", "from_supervisor"):
             if flag not in thread_cols:
                 self.conn.execute(f"ALTER TABLE plan_threads ADD COLUMN {flag} INTEGER NOT NULL DEFAULT 0")
