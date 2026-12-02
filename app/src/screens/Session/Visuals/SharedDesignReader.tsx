@@ -7,14 +7,14 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { LibraryPerson, PlanDeliveryItem, SharedDesign } from "../../../api/client";
-import { DaemonError } from "../../../api/client";
-import { OrgSwitchPrompt, type OrgSwitchClient } from "../../../components/OrgSwitchPrompt";
-import type { ShareLinkClient, SharedDesignClient } from "./client";
+import { DaemonError } from "../../../api/errors";
+import { OrgSwitchPrompt } from "../../../components/OrgSwitchPrompt";
 import { designLinkTarget } from "./ShareLink";
-import type { LiveClient } from "./DocEditor";
+import { ReaderClientContext, reviewChannel, type DesignReaderClient } from "./readerClient";
 import { BackButton, useEscBack } from "./chrome";
 import { sharedSource } from "./docSource";
 import { ReaderBar } from "./DocBar";
+import { PlanLoading } from "./PlanLoading";
 import { DesignDoc, MODES, useDoc, type Mode, type Teammate } from "./PlanReader";
 import type { Work } from "./WorkPanel";
 import { displayName } from "./PlanCards";
@@ -70,7 +70,8 @@ function named(doc: SharedDesign, directory: LibraryPerson[]): SharedDesign {
 }
 
 export function SharedDesignReader({ client, docId, title, repo, onBack, onOpenAccount, refresh, backLabel, hideSidebar = false, work }: {
-  client: SharedDesignClient & Partial<LiveClient & ShareLinkClient & OrgSwitchClient>;
+  /* The design through its host's server (readerClient.ts). */
+  client: DesignReaderClient;
   /* The design's work items, when it was opened from the Library. */
   work?: Work;
   docId: string;
@@ -116,7 +117,9 @@ export function SharedDesignReader({ client, docId, title, repo, onBack, onOpenA
       ? { ...doc, outbox: [...(doc.outbox ?? []), sending.item] } : doc;
     return { ...named(current, directory), title: title ?? doc.title };
   }, [doc, directory, title, sending]);
-  const allowed = (m: Mode) => m === "viewing" || (!!shown?.can_suggest && m === "suggesting") || (m === "editing" && !!shown?.can_edit && !!client.visualLive);
+  // Editing is the live text, typed with everyone: only on a host that co-edits (readerClient.ts).
+  const coEdits = !!client.visualLive;
+  const allowed = (m: Mode) => m === "viewing" || (!!shown?.can_suggest && m === "suggesting") || (m === "editing" && !!shown?.can_edit && coEdits);
   const current = allowed(mode) ? mode : "viewing";
   const teammate: Teammate | undefined = shown ? {
     me: shown.me,
@@ -136,13 +139,14 @@ export function SharedDesignReader({ client, docId, title, repo, onBack, onOpenA
   );
   const heading = title ?? shown?.title ?? "Plan";
   return (
+    <ReaderClientContext.Provider value={client}>
     <div className={`flex min-h-0 min-w-0 flex-1 flex-col ${hideSidebar ? "w-full" : ""}`} data-testid="shared-design-reader">
       {doc && shown && teammate ? (
         <PlanDeliveryProvider key={shown.id} rev={shown.rev} items={shown.outbox ?? []}><DesignDoc source={source} teammate={teammate} plan={shown} mode={current} writes={writes} work={work}
           shareLink={shown.can_edit ? designLinkTarget(client, docId, repo) : undefined}
-          liveClient={client.visualLive ? client as LiveClient : undefined}
-          chrome={{ lead, title: heading, actions: <AccessRequest key={docId} client={client} doc={doc} repo={repo} />, modes: (client.visualLive ? MODES : COLUMN_MODES).map((m) => m.id === "viewing" && !shown.can_comment ? { ...m, hint: "Read this plan" } : m), allowed, onMode: setMode }} /></PlanDeliveryProvider>
-      ) : (
+          liveClient={reviewChannel(client) ?? undefined}
+          chrome={{ lead, title: heading, actions: <AccessRequest key={docId} client={client} doc={doc} repo={repo} />, modes: (coEdits ? MODES : COLUMN_MODES).map((m) => m.id === "viewing" && !shown.can_comment ? { ...m, hint: "Read this plan" } : m), allowed, onMode: setMode }} /></PlanDeliveryProvider>
+      ) : error ? (
         <>
           <ReaderBar lead={lead} title={heading} />
           {error && failure?.source === source && failure.error.refusedChanges?.map(item =>
@@ -153,15 +157,16 @@ export function SharedDesignReader({ client, docId, title, repo, onBack, onOpenA
             <p key={item.client_id} data-state="unconfirmed" className="px-s3 text-sm text-ink-2">
               <strong>Delivery unconfirmed</strong> · {changeNames[item.tail]} · Revision {item.rev}. Delivery will be checked when access returns.
             </p>)}
-          {error ? (
-            <div className="mx-s3 max-w-[780px] pt-8">
-              <p className="pb-s3 text-sm text-ink-3" role="alert">{error}</p>
-              <OrgSwitchPrompt key={docId} client={client} surface="plan" refresh={refresh}
-                onOpenAccount={onOpenAccount} onSwitched={() => setOrgVersion(version => version + 1)} />
-            </div>
-          ) : <p className="p-s3 text-sm text-ink-3">Loading…</p>}
+          <div className="mx-s3 max-w-[780px] pt-8">
+            <p className="pb-s3 text-sm text-ink-3" role="alert">{error}</p>
+            <OrgSwitchPrompt key={docId} client={client} surface="plan" refresh={refresh}
+              onOpenAccount={onOpenAccount} onSwitched={() => setOrgVersion(version => version + 1)} />
+          </div>
         </>
+      ) : (
+        <PlanLoading lead={lead} title={heading} history={!!source.history} />
       )}
     </div>
+    </ReaderClientContext.Provider>
   );
 }

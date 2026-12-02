@@ -58,6 +58,14 @@ from brindle.service.errors import ServiceError
 PERSON = "person"
 SUPERVISOR = "supervisor"
 TEAMMATE = "teammate:"       # + their account: comments and votes pulled from the Library (brindle.pro.shared_docs)
+# A teammate's pick on a decision, on the history (pick_key). One made after they had approved the
+# revision ends in ":after": the author's Approvals sheet says so on their row (plans._gate).
+PICK = "pick"
+AFTER_APPROVAL = ":after"
+
+
+def pick_key(decision: str, option: str, voter: str, at: float, *, after: bool) -> str:
+    return f"{PICK}:{decision}:{option}:{voter}:{at}{AFTER_APPROVAL if after else ''}"
 KINDS = ("markdown", "mermaid", "svg")
 DIAGRAMS = ("mermaid", "svg")
 LEDE = "lede"
@@ -687,8 +695,10 @@ def comment(db: DB, plan_id: str, rev: Any = None, anchor: Any = None, text: Any
                 origin=origin)
 
 
-def resolve(db: DB, plan_id: str, thread_id: Any, resolved: bool = True) -> None:
-    """Resolve a comment thread, or (``resolved=False``) reopen it."""
+def resolve(db: DB, plan_id: str, thread_id: Any, resolved: bool = True, *, author: str) -> None:
+    """A person resolves a comment thread or reopens it with ``resolved=False``."""
+    if author != PERSON:
+        raise ServiceError("forbidden", "only people can resolve or reopen plan comments", 403)
     p = _plan(db, plan_id)
     thread = _thread(db, p, thread_id)
     if thread["kind"] != "comment":
@@ -1137,7 +1147,9 @@ def timeline(db: DB, plan_id: str) -> dict:
                "rev": r["rev"], "version": None, "at": r["created_at"], "source": r["source"],
                "changed": r["changed"]} for r in _history(db, p)]
     events += [{"id": r["event_key"], "observed": bool(r["observed"]),
-                **{k: r[k] for k in ("kind", "actor", "rev", "version", "at")}}
+                **{k: r[k] for k in ("kind", "actor", "rev", "version", "at")},
+                **({**dict(zip(("decision", "option"), r["event_key"].split(":")[1:3])),
+                    "after_approval": r["event_key"].endswith(AFTER_APPROVAL)} if r["kind"] == PICK else {})}
                for r in db.conn.execute("SELECT * FROM plan_history_events WHERE plan_id=?", (p["id"],))]
     return {"events": sorted(events, key=lambda e: (e["at"], e["id"]), reverse=True)}
 

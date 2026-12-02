@@ -7097,7 +7097,7 @@
           "type": "object"
         },
         "PlanGateDTO": {
-          "description": "A shared plan's build gate (brindle.plans.gate). ``reason``: why it\ncan't build now; ``signed`` of ``required`` sign-offs are in. ``policies``:\nevery org review rule covering it, including those a listed reviewer meets.\n``approval_refused``: why an Approve held for the Library wasn't applied.",
+          "description": "A shared plan's build gate (brindle.plans.gate). ``reason``: why it\ncan't build now; ``signed`` of ``required`` sign-offs are in. ``policies``:\nevery org review rule covering it, including those a listed reviewer meets.\n``approval_refused``: why an Approve held for the Library wasn't applied.\n``live``: the Library holds a live draft of it, so approvals go to its\nfrozen versions; otherwise sign-offs on the head revision count.",
           "properties": {
             "approval_held": {
               "anyOf": [
@@ -7125,6 +7125,11 @@
             "can_hold_approval": {
               "default": false,
               "title": "Can Hold Approval",
+              "type": "boolean"
+            },
+            "live": {
+              "default": false,
+              "title": "Live",
               "type": "boolean"
             },
             "policies": {
@@ -7410,7 +7415,7 @@
           "type": "object"
         },
         "PlanGateRowDTO": {
-          "description": "One row of a plan's build gate: a reviewer (``sub``) or an org review\nrule no one on the list meets (``name``). ``meets``: the rules this\nreviewer's sign-off also counts for. ``met_by``: who met a rule.\n``changes_by``: the rule's signers who have since asked for changes.",
+          "description": "One row of a plan's build gate: a reviewer (``sub``) or an org review\nrule no one on the list meets (``name``). ``meets``: the rules this\nreviewer's sign-off also counts for. ``met_by``: who met a rule.\n``changes_by``: the rule's signers who have since asked for changes.\n``picked_after``: the Library revision a reviewer approved and then\nchanged a decision pick on (the approval stands); None if they didn't.",
           "properties": {
             "changes_by": {
               "default": [],
@@ -7447,6 +7452,18 @@
               ],
               "default": null,
               "title": "Name"
+            },
+            "picked_after": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Picked After"
             },
             "required": {
               "title": "Required",
@@ -7966,6 +7983,7 @@
                 "key_unavailable",
                 "library_error",
                 "other_account",
+                "other_org",
                 "access_refused"
               ],
               "title": "Reason",
@@ -8779,7 +8797,7 @@
           "type": "object"
         },
         "PlanGateRowDTO": {
-          "description": "One row of a plan's build gate: a reviewer (``sub``) or an org review\nrule no one on the list meets (``name``). ``meets``: the rules this\nreviewer's sign-off also counts for. ``met_by``: who met a rule.\n``changes_by``: the rule's signers who have since asked for changes.",
+          "description": "One row of a plan's build gate: a reviewer (``sub``) or an org review\nrule no one on the list meets (``name``). ``meets``: the rules this\nreviewer's sign-off also counts for. ``met_by``: who met a rule.\n``changes_by``: the rule's signers who have since asked for changes.\n``picked_after``: the Library revision a reviewer approved and then\nchanged a decision pick on (the approval stands); None if they didn't.",
           "properties": {
             "changes_by": {
               "default": [],
@@ -8816,6 +8834,18 @@
               ],
               "default": null,
               "title": "Name"
+            },
+            "picked_after": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Picked After"
             },
             "required": {
               "title": "Required",
@@ -8985,6 +9015,7 @@
                 "key_unavailable",
                 "library_error",
                 "other_account",
+                "other_org",
                 "access_refused"
               ],
               "title": "Reason",
@@ -8999,7 +9030,7 @@
           "type": "object"
         }
       },
-      "description": "A shared plan's build gate (brindle.plans.gate). ``reason``: why it\ncan't build now; ``signed`` of ``required`` sign-offs are in. ``policies``:\nevery org review rule covering it, including those a listed reviewer meets.\n``approval_refused``: why an Approve held for the Library wasn't applied.",
+      "description": "A shared plan's build gate (brindle.plans.gate). ``reason``: why it\ncan't build now; ``signed`` of ``required`` sign-offs are in. ``policies``:\nevery org review rule covering it, including those a listed reviewer meets.\n``approval_refused``: why an Approve held for the Library wasn't applied.\n``live``: the Library holds a live draft of it, so approvals go to its\nfrozen versions; otherwise sign-offs on the head revision count.",
       "properties": {
         "approval_held": {
           "anyOf": [
@@ -9027,6 +9058,11 @@
         "can_hold_approval": {
           "default": false,
           "title": "Can Hold Approval",
+          "type": "boolean"
+        },
+        "live": {
+          "default": false,
+          "title": "Live",
           "type": "boolean"
         },
         "policies": {
@@ -9414,7 +9450,7 @@
       "type": "object"
     },
     "PlanGateRowDTO": {
-      "description": "One row of a plan's build gate: a reviewer (``sub``) or an org review\nrule no one on the list meets (``name``). ``meets``: the rules this\nreviewer's sign-off also counts for. ``met_by``: who met a rule.\n``changes_by``: the rule's signers who have since asked for changes.",
+      "description": "One row of a plan's build gate: a reviewer (``sub``) or an org review\nrule no one on the list meets (``name``). ``meets``: the rules this\nreviewer's sign-off also counts for. ``met_by``: who met a rule.\n``changes_by``: the rule's signers who have since asked for changes.\n``picked_after``: the Library revision a reviewer approved and then\nchanged a decision pick on (the approval stands); None if they didn't.",
       "properties": {
         "changes_by": {
           "default": [],
@@ -9451,6 +9487,18 @@
           ],
           "default": null,
           "title": "Name"
+        },
+        "picked_after": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Picked After"
         },
         "required": {
           "title": "Required",
@@ -10661,6 +10709,7 @@
             "key_unavailable",
             "library_error",
             "other_account",
+            "other_org",
             "access_refused"
           ],
           "title": "Reason",
@@ -13908,7 +13957,7 @@
           "type": "object"
         },
         "PlanGateDTO": {
-          "description": "A shared plan's build gate (brindle.plans.gate). ``reason``: why it\ncan't build now; ``signed`` of ``required`` sign-offs are in. ``policies``:\nevery org review rule covering it, including those a listed reviewer meets.\n``approval_refused``: why an Approve held for the Library wasn't applied.",
+          "description": "A shared plan's build gate (brindle.plans.gate). ``reason``: why it\ncan't build now; ``signed`` of ``required`` sign-offs are in. ``policies``:\nevery org review rule covering it, including those a listed reviewer meets.\n``approval_refused``: why an Approve held for the Library wasn't applied.\n``live``: the Library holds a live draft of it, so approvals go to its\nfrozen versions; otherwise sign-offs on the head revision count.",
           "properties": {
             "approval_held": {
               "anyOf": [
@@ -13936,6 +13985,11 @@
             "can_hold_approval": {
               "default": false,
               "title": "Can Hold Approval",
+              "type": "boolean"
+            },
+            "live": {
+              "default": false,
+              "title": "Live",
               "type": "boolean"
             },
             "policies": {
@@ -14221,7 +14275,7 @@
           "type": "object"
         },
         "PlanGateRowDTO": {
-          "description": "One row of a plan's build gate: a reviewer (``sub``) or an org review\nrule no one on the list meets (``name``). ``meets``: the rules this\nreviewer's sign-off also counts for. ``met_by``: who met a rule.\n``changes_by``: the rule's signers who have since asked for changes.",
+          "description": "One row of a plan's build gate: a reviewer (``sub``) or an org review\nrule no one on the list meets (``name``). ``meets``: the rules this\nreviewer's sign-off also counts for. ``met_by``: who met a rule.\n``changes_by``: the rule's signers who have since asked for changes.\n``picked_after``: the Library revision a reviewer approved and then\nchanged a decision pick on (the approval stands); None if they didn't.",
           "properties": {
             "changes_by": {
               "default": [],
@@ -14258,6 +14312,18 @@
               ],
               "default": null,
               "title": "Name"
+            },
+            "picked_after": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Picked After"
             },
             "required": {
               "title": "Required",
@@ -14777,6 +14843,7 @@
                 "key_unavailable",
                 "library_error",
                 "other_account",
+                "other_org",
                 "access_refused"
               ],
               "title": "Reason",

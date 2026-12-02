@@ -628,14 +628,29 @@ def test_design_doc_round_trip_comment_reply_and_next_revision(db, session):
     sid = plan_docs.suggest(db, pid, 1, "goal", 0, "Presets", "Rules", "clearer")
     plans.decide(db, pid, 1, False, approval=PERSON_IN_APP)
     [msg] = messages(db)[len(before):]                     # one message for the batch, naming the thread
-    with pytest.raises(ToolError):                        # a suggestion can't be resolved ...
-        mcp_server.reply_plan_thread(pid, sid, "no", resolve=True)
-    assert not next(t for t in plan_docs.fields(db, plans.get(db, pid))["threads"] if t["id"] == sid)["replies"]
     assert f"[thread #{tid}]" in msg and "Which orgs?" in msg
 
-    assert f"#{tid}" in mcp_server.reply_plan_thread(pid, tid, "All of them.", resolve=True)
-    thread = next(t for t in plan_docs.fields(db, plans.get(db, pid))["threads"] if t["id"] == tid)
-    assert thread["status"] == "resolved" and thread["replies"][0]["author"] == plan_docs.SUPERVISOR
+    def thread():
+        return next(t for t in plan_docs.fields(db, plans.get(db, pid))["threads"] if t["id"] == tid)
+
+    with pytest.raises(ServiceError) as denied:
+        plans.reply(db, boss, pid, tid, "All of them.", resolve=True)
+    assert denied.value.code == "forbidden"
+    after_refusal = thread()
+    assert after_refusal["status"] == "open" and not after_refusal["replies"]
+
+    mcp_server.reply_plan_thread(pid, tid, "All of them.")
+    with pytest.raises(ServiceError) as denied:
+        plan_docs.resolve(db, pid, tid, author=plan_docs.SUPERVISOR)
+    assert denied.value.code == "forbidden"
+    after_reply = thread()
+    assert after_reply["status"] == "open" and after_reply["replies"][0]["author"] == plan_docs.SUPERVISOR
+
+    with TestClient(build_app(TOKEN), headers=AUTH) as client:
+        assert client.post(f"/v1/plans/{pid}/threads/{sid}/resolve").status_code == 400
+        response = client.post(f"/v1/plans/{pid}/threads/{tid}/resolve")
+    assert response.status_code == 200
+    assert thread()["status"] == "resolved"
 
     sections[0]["markdown"] = "Presets per org, all orgs."
     assert mcp_server.propose_plan("# Org presets", DECISIONS, sections=sections, plan_id=pid).split()[3] == "r2"

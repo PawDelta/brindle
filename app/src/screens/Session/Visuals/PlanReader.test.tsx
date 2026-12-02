@@ -3,7 +3,6 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { EditorView } from "@codemirror/view";
 import { afterEach, expect, it, vi } from "vitest";
 import { DaemonError, type AccountInfo, type DaemonClient, type DesignShareLink, type DocRevisionComparison, type DocScope, type LibraryPerson, type Plan, type ShareQueued, type VisualDTO } from "../../../api/client";
-import { DaemonContext } from "../../../api/context";
 import type { PlanReplyDTO } from "../../../api/schema";
 import { createAppStore } from "../../../store/store";
 import { StoreContext } from "../../../store/useStore";
@@ -694,7 +693,7 @@ it("a design doc Request changes the engine refuses as nothing to send shows the
 it("a design doc's build button follows the gate: reviewers listed, disabled with the reason, enabled when ready", async () => {
   const row = (sub: string, status: "signed_off" | "waiting", required = true) => ({ sub, required, status });
   let plan = doc(1, "Workers run on your machine.", { gate: { state: "waiting", reason: "Waiting on u_a (1 of 2 required sign-offs).", required: 2, signed: 1, waiting_on: ["u_a"],
-    reviewers: [row("u_b", "signed_off"), { ...row("u_a", "waiting"), you: true }, row("u_c", "waiting", false)] } });
+    reviewers: [{ ...row("u_b", "signed_off"), picked_after: 1 }, { ...row("u_a", "waiting"), you: true }, row("u_c", "waiting", false)] } });
   const decided: boolean[] = [];
   const client: PlansClient & PlanDocClient & VisualsClient & PlanSharingClient = { ...visuals, ...docWrites(() => plan), plan: async () => plan,
     sharePlan: async () => plan, setPlanReviewers: async () => plan, syncPlan: async () => plan, overridePlanPolicy: async () => plan,
@@ -711,6 +710,8 @@ it("a design doc's build button follows the gate: reviewers listed, disabled wit
   const build = (await screen.findByTestId("plan-build")) as HTMLButtonElement;
   expect(build.disabled).toBe(true);
   expect(build.title).not.toContain("u_a");
+  // u_b approved, then changed a pick: the approval stands and the author's sheet says so on that row.
+  expect(screen.getAllByTestId("signoff-u_b").map((r) => [r.dataset.state, r.dataset.pickedAfter])).toContainEqual(["signed", "true"]);
   await openShare();
   expect(screen.getByTestId("share-person-u_a").dataset.state).toBe("waiting");
   expect(screen.getByTestId("share-person-u_c").dataset.signOff).toBe("optional");
@@ -803,10 +804,15 @@ it("a plan being written offers no sign-off, the same plan can be signed once pr
   expect((await screen.findByTestId("plan-decided")).dataset.state).toBe("writing");
   expect(screen.queryByTestId("plan-build")).toBeNull();
 
-  plan = doc(1, "Workers run on your machine.");     // its first proposal fills the same plan
+  const hasReviewRail = () => screen.queryByTestId("review-rail") !== null;
+  const draftHasReviewRail = hasReviewRail();
+  plan = doc(1, "Workers run on your machine.", {
+    sections: [{ id: "context", title: "Context", markdown: "Workers run on your machine." }],
+  });
   await act(async () => view.rerender(reader({ ...visual, rev: 2 })));
   await screen.findByTestId("plan-build");
   expect(screen.queryByTestId("plan-decided")).toBeNull();
+  expect(draftHasReviewRail).toBe(hasReviewRail());
 
   plan = { ...plan, state: "superseded" };
   await act(async () => view.rerender(reader({ ...visual, rev: 3 })));
@@ -906,10 +912,9 @@ it.each([
       return { scopes: [{ kind: "group" as const, id: "core", name: "Core", can_share: true }] };
     },
     account: async () => ({ signed_in: false }),
+    accountLogin: async () => ({ job: "j1", kind: "account.login" }),
   };
-  render(inTestStore(<DaemonContext.Provider value={client as unknown as DaemonClient}>
-    <PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />
-  </DaemonContext.Provider>, createAppStore()));
+  render(inTestStore(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />, createAppStore()));
   await openShare();
   const popover = screen.getByRole("dialog", { name: "Share" });
   await waitFor(() => expect(popover.dataset.state).toBe(reason));
@@ -937,9 +942,7 @@ it("switches from a personal org and opens Share even when the new org has no gr
       return { messages: [] };
     },
   };
-  render(inTestStore(<DaemonContext.Provider value={client as unknown as DaemonClient}>
-    <PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />
-  </DaemonContext.Provider>, store));
+  render(inTestStore(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />, store));
   await openShare();
   const popover = screen.getByRole("dialog", { name: "Share" });
   await waitFor(() => expect(popover.dataset.state).toBe("personal"));
@@ -1020,9 +1023,9 @@ it("a doc the Library can't confirm says why in plain words, with Sign in, and S
   const calls: string[] = [];
   const client = { ...visuals, ...docWrites(() => plan), plan: async () => plan, decidePlan: async (_id: string, verdict: { approved: boolean }) => { calls.push(`decide ${verdict.approved}`); return plan; },
     sharePlan: async () => plan, setPlanReviewers: async () => plan, syncPlan: async () => plan, signOffPlan: async () => plan, overridePlanPolicy: async () => plan, docScopes: async () => ({ scopes: [] }), libraryPeople: async () => ({ people: [] }),
-    stopSharingPlan: async () => { calls.push("stop"); return plan; } };
-  const daemon = { accountLogin: async () => { calls.push("login"); return { job: "j1" }; } } as unknown as DaemonClient;
-  render(<DaemonContext.Provider value={daemon}><StoreContext.Provider value={createAppStore()}><PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} /></StoreContext.Provider></DaemonContext.Provider>);
+    stopSharingPlan: async () => { calls.push("stop"); return plan; },
+    accountLogin: async () => { calls.push("login"); return { job: "j1", kind: "account.login" }; } };
+  render(<StoreContext.Provider value={createAppStore()}><PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} /></StoreContext.Provider>);
   const why = await screen.findByTestId("plan-unconfirmed");
   expect(why.dataset.reason).toBe("sign_in");
   expect(why.dataset.held).toBe("true");
