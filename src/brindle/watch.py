@@ -51,9 +51,9 @@ class TmuxLook:
 
     def __init__(self) -> None:
         self.panes: tmux.PaneSnapshot | None = None
-        self.at = 0.0          # when the panes were read
+        self.at = 0.0          # when this look took its snapshot
         self.taken = 0         # fresh looks so far
-        self.fresh = False     # whether the last take() read tmux
+        self.fresh = False     # whether the last take() replaced its snapshot
 
     def invalidate(self) -> None:
         self.panes = None
@@ -65,7 +65,7 @@ class TmuxLook:
             self.fresh = False
             return self.panes
         self.panes = None
-        panes = tmux.list_panes()
+        panes = tmux.shared_panes()
         self.panes, self.at, self.fresh = panes, now, True
         self.taken += 1
         return panes
