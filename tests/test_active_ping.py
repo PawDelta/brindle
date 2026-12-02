@@ -1266,12 +1266,15 @@ def test_the_daemons_forget_never_goes_while_a_repo_it_knows_is_air_gapped(ping,
         ping.hooks.pop("connect", None)
         _repo_config(root, "config.json", {"airgap": True})
 
+    opened = []
     if when == "before":
         air_gap()
+        # Held at the claim: the daemon doesn't even connect.
+        ping.hooks["connect"] = lambda: opened.append(True)
     else:
         ping.hooks["connect"] = air_gap
     ping.app.post(route, json={"enabled": False})
-    assert (_bodies(ping, "/forget"), _state()["forget_pending"]) == ([], [old])
+    assert (_bodies(ping, "/forget"), _state()["forget_pending"], opened) == ([], [old], [])
 
 
 @pytest.mark.variant("a 503 forget lost, sent again the same day, or sent from an air-gapped repo")

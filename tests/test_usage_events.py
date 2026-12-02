@@ -145,7 +145,8 @@ def test_a_setting_written_off_through_config_purges_at_once(usage, tmp_path, sc
 def test_a_repo_known_only_by_its_counts_keeps_its_air_gap_once_they_are_purged(usage, tmp_path):
     """Repo A is known to the daemon only because it counted; an air gap
     written to it purges its counts, and still turns every daemon send off:
-    the app's ping, a funnel step, B's usage batch."""
+    the app's ping, a funnel step, B's usage batch. Once A's air gap clears,
+    the daemon's sends go again and A is no longer kept."""
     a, b = _repo(tmp_path, "a"), _repo(tmp_path, "b")
     usage.app.post(ROUTE, json={"usage_stats": True})
     usage_events.count("worker_started", a)
@@ -158,6 +159,28 @@ def test_a_repo_known_only_by_its_counts_keeps_its_air_gap_once_they_are_purged(
     assert usage.app.post(ROUTE + "/funnel", json={"step": "opened"}).json() == {"recorded": False}
     assert usage_events.flush(app=True) is False
     assert usage.requests == []
+
+    config.set_local(a, "airgap", False)
+    usage.app.post(ROUTE + "/send")
+    usage.drain()
+    assert sorted(path.rsplit("/", 1)[1] for _, _, path, _, _ in usage.requests) == ["active", "usage"]
+    assert usage_events.spool_roots() == set()
+
+
+@pytest.mark.variant("every repo that ever counted stayed known to the daemon, so a later air gap at its path held every send")
+def test_a_repo_whose_counts_were_sent_isnt_kept_as_known(usage, tmp_path):
+    """C counts once and its batch is sent; an unrelated repo later at C's
+    path is air-gapped (outside the daemon's registry): the daemon's sends
+    still go, as C left nothing behind."""
+    c = _repo(tmp_path, "c")
+    usage.app.post(ROUTE, json={"usage_stats": True})
+    usage_events.count("worker_started", c)
+    _next_day(usage)
+    assert usage_events.flush(app=True) is True
+    _repo_config(c, "config.json", {"airgap": True})
+    usage.app.post(ROUTE + "/send")
+    usage.drain()
+    assert [path.rsplit("/", 1)[1] for _, _, path, _, _ in usage.requests] == ["usage", "active"]
 
 
 def test_a_flush_from_one_repo_sends_its_counts_and_drops_a_repo_turned_off(usage, tmp_path, monkeypatch):

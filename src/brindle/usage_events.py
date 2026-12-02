@@ -25,7 +25,9 @@ MAX_DAYS = 2        # days a batch may carry (the server refuses more)
 MAX_COUNT = 500     # the largest count of one event on one day the server takes
 KEEP_DAYS = 7       # a finished day not sent after this many days is dropped
 SENT_UTC = "usage_sent_utc"     # active-ping.json: the UTC day of the last batch, shared by app and CLI
-COUNTED_ROOTS = "usage_roots"   # active-ping.json: every repo root a count was spooled under (local only)
+# active-ping.json: spooled repo roots whose counts were purged while the repo
+# was air-gapped (local only), still known to the daemon until that clears.
+AIRGAP_ROOTS = "usage_airgap_roots"
 _ON = ("1", "true", "yes", "on")
 
 
@@ -105,8 +107,56 @@ def _write_spool(spool: dict) -> None:
         path.unlink(missing_ok=True)
 
 
+def _root_airgapped(root: str) -> bool:
+    """Whether the repo at ``root`` exists and its config (as the daemon reads
+    it) says air gap; a config that can't be read counts as air gap."""
+    path = Path(root)
+    if not path.is_dir():
+        return False
+    try:
+        return any(active_ping._folder_airgapped(folder) for folder in active_ping._config_dirs(path))
+    except Exception:  # noqa: BLE001 - unreadable: fails closed
+        return True
+
+
+def _retained() -> list[str]:
+    kept = config._read_json(active_ping._state_path()).get(AIRGAP_ROOTS)
+    return [root for root in kept if isinstance(root, str) and root] if isinstance(kept, list) else []
+
+
+def _retain_airgapped_locked(roots) -> None:
+    """Spooled roots whose counts are being purged: those air-gapped now stay
+    known to the daemon (AIRGAP_ROOTS), apart from their counts, so their air
+    gap keeps turning its sends off. Call with the state's lock held."""
+    kept = _retained()
+    add = [root for root in sorted(set(roots)) if root and root not in kept and _root_airgapped(root)]
+    if add:
+        path = active_ping._state_path()
+        config._replace_json(path, {**config._read_json(path), AIRGAP_ROOTS: [*kept, *add]})
+
+
+def prune_retained_locked() -> None:
+    """Retire the roots kept for their air gap once it no longer applies:
+    the folder is gone, or its config no longer says air gap. Call with the
+    state's lock held (every flush does)."""
+    kept = _retained()
+    left = [root for root in kept if _root_airgapped(root)]
+    if left != kept:
+        path = active_ping._state_path()
+        state = {k: v for k, v in config._read_json(path).items() if k != AIRGAP_ROOTS}
+        config._replace_json(path, {**state, AIRGAP_ROOTS: left} if left else state)
+
+
+def _spooled_roots(spool: dict) -> set[str]:
+    return {root for days in spool.values() for root in days if isinstance(root, str) and root}
+
+
 def purge_locked() -> None:
     """Delete the whole spool. Call with the state's lock held."""
+    try:
+        _retain_airgapped_locked(_spooled_roots(_read_spool()))
+    except (OSError, ValueError):
+        pass
     spool_path().unlink(missing_ok=True)
 
 
@@ -118,6 +168,8 @@ def purge_root_locked(root: str) -> None:
     except ValueError:      # unreadable: nothing in it can be trusted to keep
         purge_locked()
         return
+    if root in _spooled_roots(spool):
+        _retain_airgapped_locked([root])
     for day in list(spool):
         spool[day].pop(root, None)
         if not spool[day]:
@@ -126,19 +178,15 @@ def purge_root_locked(root: str) -> None:
 
 
 def spool_roots() -> set[str]:
-    """Every repo root counts were ever spooled under (the daemon knows these
-    repos too): the ones with counts waiting, and those recorded apart from
-    their counts in active-ping.json (COUNTED_ROOTS), which no purge of the
-    counts takes away. So a repo whose counts were purged when it turned
-    air-gap on still turns the daemon's sends off."""
-    roots: set[str] = set()
+    """The repo roots the usage spool makes known to the daemon: those with
+    counts waiting, and those whose counts were purged while air-gapped
+    (AIRGAP_ROOTS, kept until their air gap clears or the folder goes). A
+    root whose counts were sent is not kept."""
+    roots = set(_retained())
     try:
-        roots |= {root for days in _read_spool().values() for root in days if isinstance(root, str) and root}
+        roots |= _spooled_roots(_read_spool())
     except (OSError, ValueError):
         pass
-    recorded = config._read_json(active_ping._state_path()).get(COUNTED_ROOTS)
-    if isinstance(recorded, list):
-        roots |= {root for root in recorded if isinstance(root, str) and root}
     return roots
 
 
@@ -162,14 +210,6 @@ def count(event: str, repo_root: str | Path | None = None) -> None:
             day = spool.setdefault(active_ping._today(), {})
             events = day.setdefault(root, {})
             events[event] = int(events.get(event, 0)) + 1 if isinstance(events.get(event), int) else 1
-            if root:
-                # Recorded first, apart from the counts: the daemon keeps
-                # honouring this repo's air gap once its counts are gone.
-                path = active_ping._state_path()
-                state = config._read_json(path)
-                recorded = state.get(COUNTED_ROOTS) if isinstance(state.get(COUNTED_ROOTS), list) else []
-                if root not in recorded:
-                    config._replace_json(path, {**state, COUNTED_ROOTS: [*recorded, root]})
             _write_spool(spool)
     except Exception:  # noqa: BLE001 - a count lost is all
         pass
@@ -221,6 +261,9 @@ def flush(*, app: bool = False) -> bool:
 
 
 def _flush_locked(app: bool) -> bool:
+    # A repo kept for its air gap whose air gap has cleared (or that is gone)
+    # stops counting for the daemon's sends, before they are weighed.
+    prune_retained_locked()
     try:
         spool = _read_spool()
     except ValueError:      # unreadable: nothing in it can be trusted to send
@@ -246,6 +289,9 @@ def _flush_locked(app: bool) -> bool:
                 del roots[root]
         if not roots:
             del spool[day]
+    # Those deleted for an air gap stay known to the daemon (read the state again after).
+    _retain_airgapped_locked([root for root, ok in allowed.items() if not ok])
+    state = config._read_json(path)
 
     today = active_ping._today()
     oldest = (_dt.date.fromisoformat(today) - _dt.timedelta(days=KEEP_DAYS)).isoformat()
