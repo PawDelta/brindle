@@ -690,7 +690,7 @@ it("a design doc Request changes the engine refuses as nothing to send shows the
 it("a design doc's build button follows the gate: reviewers listed, disabled with the reason, enabled when ready", async () => {
   const row = (sub: string, status: "signed_off" | "waiting", required = true) => ({ sub, required, status });
   let plan = doc(1, "Workers run on your machine.", { gate: { state: "waiting", reason: "Waiting on u_a (1 of 2 required sign-offs).", required: 2, signed: 1, waiting_on: ["u_a"],
-    reviewers: [{ ...row("u_b", "signed_off"), picked_after: true }, { ...row("u_a", "waiting"), you: true }, row("u_c", "waiting", false)] } });
+    reviewers: [{ ...row("u_b", "signed_off"), picked_after: 1 }, { ...row("u_a", "waiting"), you: true }, row("u_c", "waiting", false)] } });
   const decided: boolean[] = [];
   const client: PlansClient & PlanDocClient & VisualsClient & PlanSharingClient = { ...visuals, ...docWrites(() => plan), plan: async () => plan,
     sharePlan: async () => plan, setPlanReviewers: async () => plan, syncPlan: async () => plan, overridePlanPolicy: async () => plan,

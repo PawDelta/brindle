@@ -4,13 +4,18 @@ import type { LiveDocState, Plan } from "./client";
    gate includes org policy checks; without one, only explicit current signers can count. */
 export function liveReviewGate(gate: Plan["gate"], state: LiveDocState | null): Plan["gate"] {
   if (!gate) return gate;
+  // A pick changed after approving, as the daemon read it: only on the version shown (the HTTP read
+  // and the live channel can be on different ones), and only for someone who approved that version.
+  const version = state?.version?.id;
+  const repickedHere = (sub: string | null | undefined) => !!sub && version != null
+    && gate.reviewers?.some((row) => row.sub === sub && row.picked_after === version);
   // The relay's gate says who approved the frozen version. What only the daemon knows still shows:
   // a reviewer who changed a pick after approving, and why this account can't confirm the review.
   if (state?.version && state.gate) {
-    const repicked = new Set(gate.reviewers?.filter((row) => row.picked_after && row.sub).map((row) => row.sub));
     return { ...state.gate, approval_held: gate.approval_held,
       can_hold_approval: gate.can_hold_approval && state.gate.state === "waiting",
-      reviewers: state.gate.reviewers?.map((row) => row.sub && repicked.has(row.sub) && row.status === "signed_off" ? { ...row, picked_after: true } : row),
+      reviewers: state.gate.reviewers?.map((row) => ({ ...row,
+        picked_after: row.status === "signed_off" && repickedHere(row.sub) ? version : null })),
       unconfirmed: gate.unconfirmed ? { ...gate.unconfirmed, approval_held: false } : state.gate.unconfirmed };
   }
   const signed = new Set(state?.version?.signOffs ?? []);
@@ -19,7 +24,7 @@ export function liveReviewGate(gate: Plan["gate"], state: LiveDocState | null): 
     const met_by = row.met_by?.filter((sub) => signed.has(sub));
     const met = row.sub ? signed.has(row.sub) : !!met_by?.length && met_by.length === row.met_by?.length;
     return { ...row, met_by, status: row.status === "waived" ? row.status : met ? "signed_off" as const : "waiting" as const, changes_by: [],
-      picked_after: met && row.picked_after };
+      picked_after: met && repickedHere(row.sub) ? version : null };
   });
   const policies = gate.policies?.map((row) => {
     if (row.status === "changes_requested") return row;

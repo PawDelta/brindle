@@ -814,7 +814,7 @@ def _pull_votes(c, plan_id: str, owner: str, rev: int, decisions: list, now: flo
         if held.get((d, voter)) != option and visuals.OPTION_ID.fullmatch(d) and visuals.OPTION_ID.fullmatch(option):
             after = voter[len(plan_docs.TEAMMATE):] in approved
             plan_docs.record_event(c, plan_id, plan_docs.pick_key(d, option, voter, now, after=after), plan_docs.PICK,
-                                   voter, now, rev=rev)
+                                   voter, now, rev=rev, version=remote_rev if type(remote_rev) is int else None)
     return 1
 
 

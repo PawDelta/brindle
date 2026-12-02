@@ -554,8 +554,8 @@ class PlanGateRowDTO(_DTO):
     rule no one on the list meets (``name``). ``meets``: the rules this
     reviewer's sign-off also counts for. ``met_by``: who met a rule.
     ``changes_by``: the rule's signers who have since asked for changes.
-    ``picked_after``: a reviewer who approved, then changed a decision pick on
-    this revision (the approval stands)."""
+    ``picked_after``: the Library revision a reviewer approved and then
+    changed a decision pick on (the approval stands); None if they didn't."""
 
     sub: str | None = None
     name: str | None = None
@@ -565,7 +565,7 @@ class PlanGateRowDTO(_DTO):
     changes_by: list[str] = []
     meets: list[str] = []
     you: bool = False
-    picked_after: bool = False
+    picked_after: int | None = None
 
 
 class PlanPolicyWaiverDTO(_DTO):

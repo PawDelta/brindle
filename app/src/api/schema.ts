@@ -1283,8 +1283,8 @@ export interface PlanPolicyWaiverDTO {
  * rule no one on the list meets (``name``). ``meets``: the rules this
  * reviewer's sign-off also counts for. ``met_by``: who met a rule.
  * ``changes_by``: the rule's signers who have since asked for changes.
- * ``picked_after``: a reviewer who approved, then changed a decision pick on
- * this revision (the approval stands).
+ * ``picked_after``: the Library revision a reviewer approved and then
+ * changed a decision pick on (the approval stands); None if they didn't.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "PlanGateRowDTO".
@@ -1294,7 +1294,7 @@ export interface PlanGateRowDTO {
   meets?: string[];
   met_by?: string[];
   name?: string | null;
-  picked_after?: boolean;
+  picked_after?: number | null;
   required: boolean;
   status: "signed_off" | "changes_requested" | "waiting" | "waived";
   sub?: string | null;

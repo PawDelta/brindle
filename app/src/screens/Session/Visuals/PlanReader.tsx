@@ -1243,7 +1243,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const sheetRows: SignOffRow[] = signers.map((r) => ({
     key: r.sub!, who: r.you ? "person" : nameOf(r.sub!), name: r.you ? "You" : personName(nameOf(r.sub!)), required: r.required,
     state: r.status === "signed_off" ? "signed" : r.status === "changes_requested" ? "changes" : r.status === "waived" ? "waived" : "waiting",
-    pickedAfter: r.picked_after,
+    pickedAfter: r.picked_after != null,
   }));
   const sheetRev = frozen?.id ?? plan.rev;
   const optionalSigners = frozen?.optionalSignOffs ?? (teammate?.signOffs ?? [])

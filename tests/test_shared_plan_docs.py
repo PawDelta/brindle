@@ -1699,14 +1699,14 @@ def test_a_reviewers_changed_pick_after_approving_reaches_the_authors_history(db
     lib.votes = {"d1": {"org": ["u_a"]}}
     lib.sign_offs.append({"rev": lib.rev, "sub": "u_a", "at": 9.0})
     sd.sync(db, pid, **net)
-    assert row() == [("u_a", "signed_off", False)]
+    assert row() == [("u_a", "signed_off", None)]
     # Changed again once that approval was known here: changed after approving, and the approval stands.
     lib.votes = {"d1": {"repo": ["u_a"]}}
     sd.sync(db, pid, **net)
     sd.sync(db, pid, **net)                                         # once, however often it runs
     assert picks() == [("teammate:u_a", "org", 1, False), ("teammate:u_a", "repo", 1, False), ("teammate:u_a", "repo", 1, True)]
     gate = plans.to_dto(db, plans.get(db, pid))["gate"]
-    assert gate["state"] == "ready" and row() == [("u_a", "signed_off", True)]
+    assert gate["state"] == "ready" and row() == [("u_a", "signed_off", 1)]     # on the Library revision approved
 
     # A teammate's edit makes r2. A pick on it, before u_a approves r2, isn't after an approval:
     # theirs of r1 says nothing about r2.
@@ -1716,7 +1716,7 @@ def test_a_reviewers_changed_pick_after_approving_reaches_the_authors_history(db
     sd.sync(db, pid, **net)
     assert plans.get(db, pid)["rev"] == 2
     assert [p for p in picks() if p[2] == 2] == [("teammate:u_a", "org", 2, False)]
-    assert row() == [("u_a", "waiting", False)]
+    assert row() == [("u_a", "waiting", None)]
 
 
 def test_a_share_from_this_account_in_another_org_says_so_instead_of_a_stale_review(db, parts, backend):

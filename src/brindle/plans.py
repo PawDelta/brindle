@@ -448,14 +448,16 @@ def _gate(c, p: dict) -> dict | None:
         asked[sub] = max(asked.get(sub, r["at"]), r["at"])
     rows, policies, required, met, unmet, changes = tally(people, rules, signed, asked, current, row["owner"])
     # An approval stands when a decision pick changes after it (decisions stay the author's), but the
-    # author is told on that reviewer's row: picks on this revision made after they approved it.
+    # author is told on that reviewer's row: picks on the Library revision they approved, made after.
+    # The row carries that revision, so a reader showing another version never shows it there.
     from brindle.plan_docs import AFTER_APPROVAL, PICK
+    head = review.get("rev") if current else None
     repicked = {r["actor"][len(TEAMMATE):] for r in c.execute(
-        "SELECT actor FROM plan_history_events WHERE plan_id=? AND kind=? AND rev=? AND event_key LIKE ?",
-        (p["id"], PICK, p["rev"], "%" + AFTER_APPROVAL))}
+        "SELECT actor FROM plan_history_events WHERE plan_id=? AND kind=? AND version=? AND event_key LIKE ?",
+        (p["id"], PICK, head, "%" + AFTER_APPROVAL))} if type(head) is int else set()
     for r in rows:
         if r["sub"] is not None and r["status"] == SIGNED and r["sub"] in repicked:
-            r["picked_after"] = True
+            r["picked_after"] = head
     if p["state"] == "approved":
         state, reason = "closed", "The review is closed: this plan is building."
     elif p["state"] == CLOSED:
