@@ -1589,9 +1589,9 @@ def privacy(action: Annotated[str, typer.Argument(metavar="[on|off|status|forget
     elif forgot == "nothing":
         typer.echo("This install never sent a ping, so there was nothing to forget." + new_id)
     elif forgot == "busy":
-        typer.echo("Another brindle process held the activity ping's files, so the switch-off was written to "
-                   "your settings and is honoured by every send; the request to forget this install wasn't "
-                   "made. Run `brindle privacy forget` to make it.")
+        typer.echo("Another brindle process held the activity ping's files: the switch-off is written to your "
+                   "settings and honoured by every send, and what it deletes, with the request to forget this "
+                   "install, is carried out as soon as they are free. `brindle privacy forget` sends it now.")
     if forgot is None and status["forget_pending"]:
         typer.echo("A request to forget an earlier install ID is waiting to be sent"
                    + (": never from a CI job unless you run `brindle privacy forget` there." if active_ping.in_ci()

@@ -344,6 +344,10 @@ def _locked(path: Path, *, blocking: bool = False, until: float | None = None, s
         _held.depth = getattr(_held, "depth", 0) + 1
         _held.guards = getattr(_held, "guards", 0) + guards
         try:
+            if path == _state_path():
+                # A disable that timed out goes first (_record_opt_out); one
+                # that can't be carried out stops this holder (fails closed).
+                _drain_disables()
             yield
         finally:
             _held.depth -= 1
@@ -421,17 +425,93 @@ def _disabling(disables: bool = True):
         yield
 
 
-def _record_opt_out(*, enabled: bool | None, usage_stats: bool | None) -> None:
+def _record_opt_out(*, enabled: bool | None, usage_stats: bool | None, forget: bool = False) -> None:
     """A disable that didn't get the locks in time (_Busy): its switch is
     written to the person's settings without them (an opt-out always is),
-    which every send weighs again under the state's lock before it goes;
-    a later disable, or a send under that lock, purges what waits."""
+    which every send weighs again under the state's lock before it goes,
+    and what it purges (and a switch-off's forget) is queued (_queue_disable)
+    for whoever takes the state's lock next, before anything can go."""
     from brindle import usage_events
 
     if enabled is False:
         config.update_user("active_ping", lambda _: False, opt_out=True)
     if usage_stats is False or (enabled is False and usage_events.opted_in()):
         config.update_user("usage_stats", lambda _: False, opt_out=True)
+    _queue_disable(steps=enabled is False, consent=enabled is False,
+                   usage=enabled is False or usage_stats is False, forget=forget)
+
+
+# A disable's purge (and a switch-off's forget) that didn't get the state's
+# lock in time (_record_opt_out): {"steps", "consent", "usage", "spool",
+# "forget": true}, beside the state, written under a lock of its own and
+# carried out by the next holder of the state's lock (_drain_disables).
+DISABLES_QUEUED = "active-ping-disables.json"
+
+
+def _disables_path() -> Path:
+    return _state_path().with_name(DISABLES_QUEUED)
+
+
+@contextmanager
+def _disables_lock():
+    path = _disables_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path.with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield path
+    finally:
+        os.close(fd)
+
+
+def _queue_disable(**parts: bool) -> None:
+    """Queue the parts of a disable that need the state's lock: ``steps``
+    (drop the unsent funnel steps), ``consent`` (withdraw it), ``usage``
+    (the whole usage spool, as a user-level disable purges it), ``spool``
+    (the spool, keeping its repos' air gaps, as a repo's purges it) and
+    ``forget`` (a switch-off's forget request and new id)."""
+    try:
+        with _disables_lock() as path:
+            queued = config._read_json(path)
+            config._replace_json(path, {**queued, **{name: True for name, on in parts.items() if on}})
+    except (OSError, ValueError):
+        pass
+
+
+def _queued_forget() -> bool:
+    try:
+        return config._read_json(_disables_path()).get("forget") is True
+    except (OSError, ValueError):
+        return False
+
+
+def _drain_disables() -> None:
+    """Carry out the disables queued (_queue_disable), holding the state's
+    lock (_locked takes it): before any send or turn-on that holds it can go
+    by the state, the steps, spool and consent a disable dropped are gone and
+    a switch-off's forget is queued, as if it had got the lock in time."""
+    from brindle import usage_events
+
+    if not _disables_path().exists():
+        return
+    with _disables_lock() as path:
+        queued = config._read_json(path)
+        if queued:
+            state_path = _state_path()
+            state = config._read_json(state_path)
+            changed = _without_unsent_steps(state) if queued.get("steps") else dict(state)
+            if queued.get("consent"):
+                changed.pop(CONSENT, None)
+                changed.pop(CONSENT_AT, None)
+            if changed != state:
+                config._replace_json(state_path, changed)
+            if queued.get("usage"):
+                _purge_usage(forget_follows=queued.get("forget") is True)
+            elif queued.get("spool"):
+                usage_events.purge_locked()
+            if queued.get("forget"):
+                _queue_forget_locked(_today())
+        path.unlink(missing_ok=True)
 
 
 def _shell_wait() -> bool:
@@ -999,10 +1079,13 @@ def purge_after_disable(key: str, repo_root: str | Path | None = None) -> None:
             _purge_usage()
     except _Busy:
         # The setting is written already, and every send weighs it under the
-        # state's lock; the purge is left to the next one that holds it. A
-        # user-level disable of the ping turns the usage counts off with it.
+        # state's lock; the purge is queued for the next one that holds it
+        # (_drain_disables). A user-level disable of the ping turns the usage
+        # counts off with it.
         if repo_root is None and key != "usage_stats" and usage_events.opted_in():
             config.update_user("usage_stats", lambda _: False, opt_out=True)
+        _queue_disable(steps=repo_root is None and key != "usage_stats", usage=repo_root is None,
+                       spool=repo_root is not None)
     except (OSError, ValueError):
         pass
 
@@ -1107,7 +1190,8 @@ def status(*, app: bool = False) -> dict:
         seen = state.get("notice_seen") == POLICY_VERSION
         # A request to forget an old id still waiting to go (failed, held by
         # an air gap, or queued by a yearly rotation): Settings says so.
-        forgetting = bool(_pending_forgets(state))
+        # A switch-off's forget queued while the lock was held counts too.
+        forgetting = bool(_pending_forgets(state)) or _queued_forget()
     except (OSError, ValueError):
         state, seen, forgetting = {}, False, False
     # Whether sends can go now, from here: CI and, for the daemon, an unread
@@ -2486,12 +2570,13 @@ def _forget_targets(state: dict, old: str) -> list[dict]:
 
 def forget(*, turn_off: bool = False, app: bool = False) -> str:
     """:func:`_forget`; "busy" when the switch-off didn't get its locks in
-    time (_disabling): the ping's switch is written off all the same
-    (_record_opt_out), and no forget request is made."""
+    time (_disabling): the ping's switch is written off all the same, and
+    its purge and forget request are queued for the next holder of the
+    state's lock (_record_opt_out), sent from there as any waiting forget."""
     try:
         return _forget(turn_off=turn_off, app=app)
     except _Busy:
-        _record_opt_out(enabled=False, usage_stats=None)
+        _record_opt_out(enabled=False, usage_stats=None, forget=True)
         return "busy"
 
 
@@ -2509,7 +2594,6 @@ def _forget(*, turn_off: bool = False, app: bool = False) -> str:
     was never sent, and no older one waits)."""
     from brindle import usage_events
 
-    path = _state_path()
     today = _today()
     if turn_off:
         usage_events.snapshot_roots()   # read before the lock: the purge keeps their air gaps
@@ -2518,27 +2602,37 @@ def _forget(*, turn_off: bool = False, app: bool = False) -> str:
         # and the forget request it queues: one transaction.
         if turn_off:
             _update_locked(enabled=False)
-        state = config._read_json(path)
-        old = state.get("install")
-        targets = _forget_targets(state, old) if old else []
-        if old:
-            _prepare(state, today)
-            state.update(install=secrets.token_hex(16), install_created=today)
-            state[FORGET_ROTATED] = state["install"]
-            state[SENT_TO] = {"install": state["install"], "bases": []}
-        pending = _pending_forgets(state)
-        if targets:
-            state[FORGET_PENDING] = [*pending, *(t for t in targets if t not in pending)]
-            state.pop(FORGET_TRIED, None)
-        elif not pending:
-            # No forget waits: an air gap a switch-off kept for one goes.
-            state.pop(FORGET_VETO, None)
-        config._replace_json(path, state)
+        targets, pending = _queue_forget_locked(today)
     if not targets and not pending:
         return "nothing"
     # Older ids still waiting go too (an id this one replaced, a daemon's
     # forget held in CI), even when this one was never sent.
     return "forgotten" if send_forgets(force=True, app=app) else "pending"
+
+
+def _queue_forget_locked(today: str) -> tuple[list[dict], list[dict]]:
+    """The forget request for the current id, queued with the state's lock
+    held (_forget, _drain_disables): a new id, and the old one waiting in
+    FORGET_PENDING for each backend it went to. Returns (that id's targets,
+    every forget now waiting)."""
+    path = _state_path()
+    state = config._read_json(path)
+    old = state.get("install")
+    targets = _forget_targets(state, old) if old else []
+    if old:
+        _prepare(state, today)
+        state.update(install=secrets.token_hex(16), install_created=today)
+        state[FORGET_ROTATED] = state["install"]
+        state[SENT_TO] = {"install": state["install"], "bases": []}
+    pending = _pending_forgets(state)
+    if targets:
+        state[FORGET_PENDING] = [*pending, *(t for t in targets if t not in pending)]
+        state.pop(FORGET_TRIED, None)
+    elif not pending:
+        # No forget waits: an air gap a switch-off kept for one goes.
+        state.pop(FORGET_VETO, None)
+    config._replace_json(path, state)
+    return targets, _pending_forgets(state)
 
 
 def send_forgets(*, force: bool = False, app: bool = False) -> bool:
