@@ -4,12 +4,14 @@
 
 from __future__ import annotations
 
+import contextvars
 import dataclasses
 import json
 import logging
 import math
 import os
 import posixpath
+import queue
 import threading
 import time
 from collections.abc import Awaitable, Callable
@@ -1009,10 +1011,35 @@ def _refresh_usable(repo: str) -> None:
     _start_usable_refresh(repo)
 
 
+class _UsableWorker:
+    """Runs the usable-CLI refreshes in turn on one long-lived thread, so its
+    DB.reader connection serves every refresh instead of a thread (and a
+    connection) per refresh. Started at the first refresh, and again if it
+    ever ended. Each refresh runs in a fresh context, so no request's
+    deadline cuts the CLIs' checks short."""
+
+    def __init__(self) -> None:
+        self.jobs: queue.SimpleQueue[str] = queue.SimpleQueue()
+        self.lock = threading.Lock()
+        self.thread: threading.Thread | None = None
+
+    def submit(self, repo: str) -> None:
+        self.jobs.put(repo)
+        with self.lock:
+            if self.thread is None or not self.thread.is_alive():
+                self.thread = threading.Thread(target=self._run, name="brindle-usable-refresh", daemon=True)
+                self.thread.start()
+
+    def _run(self) -> None:
+        while True:
+            contextvars.Context().run(_run_usable_refresh, self.jobs.get())
+
+
+_usable_worker = _UsableWorker()
+
+
 def _start_usable_refresh(repo: str) -> None:
-    # A plain thread: a fresh context, so no request's deadline cuts the CLIs' checks short.
-    threading.Thread(target=_run_usable_refresh, args=(repo,), name="brindle-usable-refresh",
-                     daemon=True).start()
+    _usable_worker.submit(repo)
 
 
 def _run_usable_refresh(repo: str) -> None:

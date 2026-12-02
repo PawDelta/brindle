@@ -2,11 +2,13 @@
 daemon's reads stop opening (and SQLite stops parsing the schema for) a new
 connection per request."""
 
+import os
 import sqlite3
 import threading
 
 import pytest
 
+from brindle import db as db_module
 from brindle.db import DB
 
 
@@ -49,3 +51,43 @@ def test_a_write_through_a_plain_db_shows_in_the_next_read(db):
     finally:
         reader.done()
     assert _cached(DB.reader(), "t.jsonl") == 1
+
+
+def test_a_file_replaced_while_the_reader_opens_is_read_not_the_old_one(brindle_home, monkeypatch):
+    path, replacement = brindle_home / "r.db", brindle_home / "replacement.db"
+    DB(str(path)).conn.close()
+    other = DB(str(replacement))
+    other.set_usage_cache("t.jsonl", 1, 1, 1, 0, 0, None, None)
+    other.conn.close()
+    connect, file_id, opened = sqlite3.connect, db_module._file_id, []
+
+    def connecting(*args, **kwargs):
+        opened.append(args[0])
+        return connect(*args, **kwargs)
+
+    def identity(p):
+        if opened and replacement.exists():     # the file is replaced once the reader's open has begun
+            os.replace(replacement, path)
+        return file_id(p)
+
+    monkeypatch.setattr(sqlite3, "connect", connecting)
+    monkeypatch.setattr(db_module, "_file_id", identity)
+    assert _cached(DB.reader(str(path)), "t.jsonl") == 1    # the file there now, not the one it replaced
+
+
+def test_usable_refreshes_run_on_one_thread_with_one_reader(db, monkeypatch):
+    from brindle.daemon import routes_read
+
+    seen, both = [], threading.Event()
+
+    def refresh(repo):
+        seen.append((threading.get_ident(), DB.reader().conn))
+        if len(seen) == 2:
+            both.set()
+
+    monkeypatch.setattr(routes_read, "_run_usable_refresh", refresh)
+    worker = routes_read._UsableWorker()
+    worker.submit("/one")
+    worker.submit("/two")
+    assert both.wait(10)
+    assert seen[0][0] == seen[1][0] and seen[0][1] is seen[1][1]

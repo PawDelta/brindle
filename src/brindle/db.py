@@ -2447,12 +2447,24 @@ class DB:
             _readers.pid, _readers.conns = os.getpid(), {}  # a fork child's inherited ones aren't its own
         held = _readers.conns.get(p)
         if held is None or held[0] != _file_id(p):  # first use, or the file there was replaced
-            conn = cls(p).conn
-            conn.execute("PRAGMA query_only=ON")
-            held = _readers.conns[p] = (_file_id(p), conn)
+            held = _readers.conns[p] = cls._open_reader(p)
         db = object.__new__(cls)
         db.path, db.conn, db._reads_only = p, held[1], True
         return db
+
+    @classmethod
+    def _open_reader(cls, p: str) -> tuple[tuple[int, int] | None, sqlite3.Connection]:
+        """A new read-only connection to the file at ``p``, with that file's
+        identity. A file replaced while the connection opened could be either
+        one, so that connection is closed and another opened."""
+        while True:
+            before = _file_id(p)
+            conn = cls(p).conn
+            after = _file_id(p)
+            if before is None or before == after:   # None: this open made the file
+                conn.execute("PRAGMA query_only=ON")
+                return after, conn
+            conn.close()
 
     @property
     def writer(self) -> "DB":
