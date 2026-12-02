@@ -55,6 +55,10 @@ export interface AppState {
      still land with the chat as the last daemon left it, so the row is kept over such a snapshot's rows
      until one begun after it is applied. */
   sessionViews: Record<string, { began: number; workspace: WorkspaceDTO }>;
+  /* Agent id → the pane its launch announced (agent.pane_registered) and that event's id: a new session's
+     pane shows from the event, not from a whole snapshot rendered after it (seconds each on a busy machine),
+     and a snapshot whose reads began before the event keeps it. Gone once a later read is applied. */
+  panes: Record<string, { event: number; window: string; tmux_server: string | null }>;
   /* Visual id → the bus event that took it out of the Inbox (read, answered, dismissed): an inbox read
      begun before that event still has it, and mustn't put it back. Gone once a later read is applied. */
   settledVisuals: Record<string, number>;
@@ -97,6 +101,7 @@ export const initialState: AppState = {
   snapshotVersion: 0,
   snapshotBegan: 0,
   sessionViews: {},
+  panes: {},
   settledVisuals: {},
   recent: [],
   error: null,
@@ -140,11 +145,15 @@ export function reduce(state: AppState, action: Action): AppState {
       // A chat read alone after this read began is newer than its row here (sessionViews).
       const sessionViews = Object.fromEntries(Object.entries(state.sessionViews)
         .filter(([, v]) => action.began !== undefined && v.began > action.began));
-      const workspaces = Object.values(sessionViews).reduce((rows, v) => withChat(rows, v.workspace), action.workspaces);
+      // A pane announced after these reads began is newer than their rows (panes).
+      const announcedSince = action.since ?? state.lastEventId;
+      const panes = Object.fromEntries(Object.entries(state.panes).filter(([, p]) => p.event > announcedSince));
+      const workspaces = withPanes(
+        Object.values(sessionViews).reduce((rows, v) => withChat(rows, v.workspace), action.workspaces), panes);
       return { ...state, ...liveSnapshot(workspaces, inbox, state.pastWorkers), stale: false,
         synced: state.synced || action.inbox !== undefined, error: null,
         snapshotVersion: state.snapshotVersion + 1, snapshotBegan: Math.max(state.snapshotBegan, action.began ?? 0),
-        settledVisuals, sessionViews };
+        settledVisuals, sessionViews, panes };
     }
     case "session_view": {
       // A whole snapshot begun after the session was back has it already, with the rest.
@@ -175,6 +184,17 @@ function withChat(rows: WorkspaceDTO[], row: WorkspaceDTO): WorkspaceDTO[] {
     const agents = w.agents ?? [];
     return { ...w, agents: agents.some((a) => a.id === chat.id) ? agents.map((a) => (a.id === chat.id ? chat : a)) : [...agents, chat] };
   });
+}
+
+/* `rows` with each announced pane (AppState.panes) on its agent, where the agent is listed. */
+function withPanes(rows: WorkspaceDTO[], panes: AppState["panes"]): WorkspaceDTO[] {
+  if (Object.keys(panes).length === 0) return rows;
+  return rows.map((ws) => (ws.agents?.some((a) => a.id in panes)
+    ? { ...ws, agents: ws.agents.map((a) => {
+        const pane = panes[a.id];
+        return pane ? { ...a, window: pane.window, tmux_server: pane.tmux_server } : a;
+      }) }
+    : ws));
 }
 
 /* One boundary for every live surface, including Inbox badges. Do not drop
@@ -262,6 +282,13 @@ function applyEvent(state: AppState, e: BusEvent): AppState {
           agents: ws.agents?.map((a) => (a.id === e.agent_id ? { ...a, status, status_since: e.ts } : a)),
         })), state.inbox, state.pastWorkers),
       };
+    }
+    case "agent.pane_registered": {
+      // A launch's window is up: its pane shows now; the read this asks for fills in the rest.
+      const { window, tmux_server: server } = e.payload;
+      if (!e.agent_id || typeof window !== "string" || !window) return { ...state, stale: true };
+      const panes = { ...state.panes, [e.agent_id]: { event: e.id, window, tmux_server: typeof server === "string" ? server : null } };
+      return { ...state, stale: true, panes, workspaces: withPanes(state.workspaces, panes) };
     }
     case "visual.read":
     case "visual.answered":
