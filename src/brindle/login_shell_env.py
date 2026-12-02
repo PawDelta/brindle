@@ -41,6 +41,16 @@ a refusal, or no answer within FETCH_SECONDS, the command starts as it did
 before: without them.
 
 ``login_shell_env: "off"`` in ~/.brindle/config.json turns all of it off.
+
+The activity ping's opt-outs (PING_OPT_OUTS) are read once more, on their
+own, from an interactive login shell (``$SHELL -i -l -c``): ~/.zshrc and
+~/.bashrc, where most people export DO_NOT_TRACK, are read only by an
+interactive shell. That read prints those names only, runs with stdin,
+stdout and stderr all away from any terminal, gets OPT_OUT_LIMIT seconds,
+and gives nothing when it fails or runs over. It runs even with
+``login_shell_env: "off"`` (an opt-out is only ever honoured, never sent
+anywhere), and what it finds is only ever read by the ping (read_value),
+never added to a launch.
 """
 
 from __future__ import annotations
@@ -65,8 +75,10 @@ PATHS = ("NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BU
          "CLAUDE_CODE_CLIENT_CERT", "CLAUDE_CODE_CLIENT_KEY")
 PASSPHRASE = "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE"
 # The activity ping's opt-outs (brindle.active_ping), set in a shell profile:
-# the desktop app's daemon honours them too, and so do the CLIs it launches.
-OPT_OUTS = ("BRINDLE_NO_ACTIVE_PING", "DO_NOT_TRACK")
+# the desktop app's daemon honours them too, and so do the CLIs it launches,
+# all but the air gap, which only the ping reads from here (PING_ONLY).
+OPT_OUTS = ("BRINDLE_NO_ACTIVE_PING", "DO_NOT_TRACK", "BRINDLE_AIRGAP")
+PING_ONLY = frozenset({"BRINDLE_AIRGAP"})
 # Claude Code's client certificate: no other provider's CLI is handed it.
 CLAUDE_ONLY = frozenset({"CLAUDE_CODE_CLIENT_CERT", "CLAUDE_CODE_CLIENT_KEY", PASSPHRASE})
 # Every name that is ever read. Nothing is added by config, a profile or the shell.
@@ -87,10 +99,21 @@ _SHELL_ENV = ("HOME", "USER", "LOGNAME", "SHELL", "PATH", "TMPDIR", "LANG")
 # them and never read. No single quote in it: it is handed to the shell
 # inside one, which zsh, bash and fish read alike.
 MARK = "brindle-login-shell-env"
-_PRINT = (f'printf "\\0%s\\0" {MARK}; '
-          "for n in " + " ".join(sorted(ALLOWED)) + '; do eval "v=\\${$n-}"; '
-          'if [ -n "$v" ]; then printf "%s=%s\\0" "$n" "$v"; fi; done; '
-          f'printf "%s\\0" {MARK}')
+
+
+def _printer(names) -> str:
+    return (f'printf "\\0%s\\0" {MARK}; '
+            "for n in " + " ".join(sorted(names)) + '; do eval "v=\\${$n-}"; '
+            'if [ -n "$v" ]; then printf "%s=%s\\0" "$n" "$v"; fi; done; '
+            f'printf "%s\\0" {MARK}')
+
+
+_PRINT = _printer(ALLOWED)
+# The ping's opt-outs, read from an interactive login shell (see the module's
+# docstring): only for the ping, never handed to a launched CLI.
+PING_OPT_OUTS = OPT_OUTS
+OPT_OUT_LIMIT = 3.0     # seconds the interactive shell gets: a slow ~/.zshrc gives nothing
+_PRINT_OPT_OUTS = _printer(PING_OPT_OUTS)
 
 
 def enabled() -> bool:
@@ -140,11 +163,15 @@ def valid(name: str, value: str) -> bool:
     return name == PASSPHRASE or name in OPT_OUTS or _path(name, value)
 
 
-def parse(output: bytes) -> dict[str, str]:
-    """The allowed, valid settings among the NUL-terminated NAME=value records
-    between the shell's two MARK records. What the person's profile printed
-    before the first or after the last is not looked at; output without both
-    (a shell cut short) gives nothing."""
+def _opt_out(name: str, value: str) -> bool:
+    return name in PING_OPT_OUTS and _plain(value)
+
+
+def parse(output: bytes, accept: Callable[[str, str], bool] = valid) -> dict[str, str]:
+    """The settings ``accept`` takes (allowed, valid ones) among the
+    NUL-terminated NAME=value records between the shell's two MARK records.
+    What the person's profile printed before the first or after the last is
+    not looked at; output without both (a shell cut short) gives nothing."""
     mark = MARK.encode()
     _, began, rest = output.partition(b"\0" + mark + b"\0")
     records = rest.split(b"\0")
@@ -153,7 +180,7 @@ def parse(output: bytes) -> dict[str, str]:
     found: dict[str, str] = {}
     for record in records[:records.index(mark)]:
         name, eq, value = record.decode("utf-8", "replace").partition("=")
-        if eq and valid(name, value):
+        if eq and accept(name, value):
             found[name] = value
     return found
 
@@ -197,8 +224,37 @@ def read(run: Callable | None = None, environ: Mapping[str, str] | None = None) 
     return parse(proc.stdout)
 
 
+def read_opt_outs(run: Callable | None = None, environ: Mapping[str, str] | None = None) -> dict[str, str] | None:
+    """The ping's opt-outs (PING_OPT_OUTS) as an interactive login shell sets
+    them, ~/.zshrc and ~/.bashrc included: {} when it sets none. Its stdin is
+    closed and its output and errors are captured (no terminal to read or
+    write: it runs in a session of its own). None when it can't be run, runs
+    past OPT_OUT_LIMIT, exits non-zero or is cut short: no information, which
+    the ping never takes for "no opt-out"."""
+    environ = os.environ if environ is None else environ
+    shell = _login_shell(environ)
+    if shell is None:
+        return None
+    try:
+        proc = (run or _run)([shell, "-i", "-l", "-c", f"/bin/sh -c '{_PRINT_OPT_OUTS}'"], text=False,
+                             timeout=OPT_OUT_LIMIT, env={k: environ[k] for k in _SHELL_ENV if k in environ})
+    except Exception:  # noqa: BLE001 - a hang, a missing shell, no room: nothing is read
+        return None
+    if proc.returncode != 0 or not isinstance(proc.stdout, bytes):
+        return None
+    mark = MARK.encode() + b"\0"
+    if proc.stdout.count(mark) < 2:     # cut short before its closing mark
+        return None
+    return parse(proc.stdout, _opt_out)
+
+
 # What the daemon's one read found: in memory only, for this process's launches.
 _values: dict[str, str] = {}
+# What its interactive read found of the ping's opt-outs: for the ping only.
+_opt_outs: dict[str, str] = {}
+# Whether that read answered (opt-outs or none): until it has, the ping
+# can't tell "no opt-out" from "couldn't look" (opt_outs_known).
+_opt_outs_read = False
 _loading: threading.Thread | None = None
 # Whether this process is the one that reads (the daemon): its own launches add
 # the settings, so their panes have nothing to ask for (asks_daemon).
@@ -206,10 +262,13 @@ _reader = False
 
 
 def load(run: Callable | None = None) -> None:
-    """The daemon's start: read the login shell's settings once, unless turned off."""
-    global _values, _reader
+    """The daemon's start: read the login shell's settings once, unless turned
+    off, and the ping's opt-outs from an interactive one whatever the setting."""
+    global _values, _opt_outs, _opt_outs_read, _reader
     _reader = True
     _values = read(run) if enabled() else {}
+    found = read_opt_outs(run)
+    _opt_outs, _opt_outs_read = found or {}, found is not None
 
 
 def load_in_background() -> None:
@@ -222,11 +281,22 @@ def load_in_background() -> None:
 
 
 def read_value(name: str) -> str | None:
-    """What the daemon's read of the login shell found for ``name`` (waiting
-    for that read, at most the shell's limit); None in any other process."""
+    """What the daemon's reads of the login shell found for ``name`` (waiting
+    for them, at most the shells' limits): the interactive shell's, which
+    runs ~/.zshrc after the login profile, else the plain login shell's.
+    None in any other process."""
     if _loading is not None:
         _loading.join()
-    return _values.get(name)
+    return _opt_outs.get(name, _values.get(name))
+
+
+def opt_outs_known() -> bool:
+    """Whether this process (the daemon) read the ping's opt-outs from the
+    interactive login shell, waiting for that read: False when it failed,
+    ran over or never ran, so the app's send stays home."""
+    if _loading is not None:
+        _loading.join()
+    return _opt_outs_read
 
 
 def for_launch(provider: str, present: Mapping[str, str] | frozenset[str] = frozenset(),
@@ -242,7 +312,8 @@ def for_launch(provider: str, present: Mapping[str, str] | frozenset[str] = froz
         _loading.join()
     environ = os.environ if environ is None else environ
     return {n: v for n, v in _values.items()
-            if n not in present and not environ.get(n) and (provider == "claude" or n not in CLAUDE_ONLY)}
+            if n not in present and n not in PING_ONLY and not environ.get(n)
+            and (provider == "claude" or n not in CLAUDE_ONLY)}
 
 
 def kept(provider: str) -> frozenset[str]:

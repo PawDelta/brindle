@@ -955,11 +955,24 @@ def _stderr_is_terminal() -> bool:
         return False
 
 
+# The variables CI services set: CI itself (most of them), and the ones of
+# services that don't, or didn't always.
+CI_ENV = ("CI", "CONTINUOUS_INTEGRATION", "BUILDKITE", "CIRCLECI", "GITHUB_ACTIONS", "GITLAB_CI",
+          "JENKINS_URL", "TEAMCITY_VERSION", "TF_BUILD", "TRAVIS", "APPVEYOR",
+          "BITBUCKET_BUILD_NUMBER", "CODEBUILD_BUILD_ID", "DRONE", "SEMAPHORE")
+_NOT_SET = frozenset({"", "0", "false", "no", "off"})
+
+
+def _in_ci() -> bool:
+    return any((os.environ.get(name) or "").strip().lower() not in _NOT_SET for name in CI_ENV)
+
+
 def _show_privacy_notice(notice: str) -> bool:
     # Only a person at a terminal reads the notice. Error output that is a
     # pipe, a file, /dev/null or closed (the app's setup probe, a script)
-    # can't acknowledge it on their behalf, and the first send waits.
-    if not _stderr_is_terminal():
+    # can't acknowledge it on their behalf, and the first send waits. Nor can
+    # a CI job, whose log may well be a terminal.
+    if _in_ci() or not _stderr_is_terminal():
         return False
     typer.echo(notice, err=True)
     return True
@@ -981,9 +994,10 @@ def _active_ping_command() -> None:
 
 # Commands that tools run (hooks, status lines, the MCP server, the app's
 # daemon, CI, cloud credential helpers) or that brindle runs for its own
-# reasons (every hidden `_` command), and `privacy`, which sets or shows the
-# ping: none of them is a person using brindle, so none shows the notice or sends.
-_NO_ACTIVE_PING = frozenset({"mcp", "daemon", "privacy", "ci", "cloud-credential"})
+# reasons (every hidden `_` command), tmux's key bindings and hooks (`sidebar`,
+# from prefix S), and `privacy`, which sets or shows the ping: none of them is
+# a person using brindle at a prompt, so none shows the notice or sends.
+_NO_ACTIVE_PING = frozenset({"mcp", "daemon", "privacy", "ci", "cloud-credential", "sidebar"})
 # Nor is any command an agent runs in its pane (agents.agent_env), the
 # sidebar brindle starts beside a session (`watch --sidebar`, restarts too),
 # or a tool's probe (BRINDLE_PROBE=1: the desktop app's setup checks, the
@@ -1024,7 +1038,7 @@ def default(
     # home that is gone: it never makes it again.
     name = ctx.invoked_subcommand or ""
     person = _person_command(name)
-    if (any(os.environ.get(var) for var in ("DO_NOT_TRACK", "BRINDLE_NO_ACTIVE_PING"))
+    if (any(os.environ.get(var) for var in ("DO_NOT_TRACK", "BRINDLE_NO_ACTIVE_PING", "BRINDLE_AIRGAP"))
             and (not name.startswith("_") or _brindle_home_exists())):
         from brindle.active_ping import note_environment_opt_out
 
@@ -1503,12 +1517,12 @@ def privacy(action: Annotated[str, typer.Argument(metavar="{on|off|status}")]) -
     if action not in ("on", "off", "status"):
         raise typer.BadParameter("expected on, off or status")
     if action != "status":
-        # On also clears an opt-out kept from DO_NOT_TRACK or BRINDLE_NO_ACTIVE_PING.
+        # On also clears an opt-out kept from DO_NOT_TRACK, BRINDLE_NO_ACTIVE_PING or an air gap.
         active_ping.update(enabled=action == "on", clear_environment_opt_out=action == "on")
     status = active_ping.status()
     typer.echo(f"Install activity ping is {'on' if status['enabled'] else 'off'}.")
     if status["environment_opt_out"]:
-        typer.echo("It was turned off by DO_NOT_TRACK or BRINDLE_NO_ACTIVE_PING. "
+        typer.echo("It was turned off by DO_NOT_TRACK, BRINDLE_NO_ACTIVE_PING or air-gap mode. "
                    + ("Unset it, then run `brindle privacy on`." if action == "on"
                       else "Run `brindle privacy on` to turn it back on."))
     typer.echo("The ping sends a random install ID, up to once per calendar day. An install signed in "

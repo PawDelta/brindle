@@ -6,8 +6,10 @@ import fcntl
 import http.client
 import json
 import os
+import random
 import secrets
 import threading
+import time
 from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
@@ -16,18 +18,44 @@ from brindle import airgap, config
 
 POLICY_VERSION = "2026-12-02"
 POLICY_URL = "https://pawdelta.com/brindle/privacy/"
-NOTICE = (f"brindle sends an anonymous daily install count (see {POLICY_URL}). "
+NOTICE = (f"brindle sends a daily install count (see {POLICY_URL}). "
           "Turn it off: brindle privacy off")
 NETWORK_DEADLINE = 5.0
-# Either one set to any of these turns the ping off, in the environment or
-# in the login shell the desktop app's daemon reads (login_shell_env).
-OPT_OUTS = ("BRINDLE_NO_ACTIVE_PING", "DO_NOT_TRACK")
-_YES = frozenset({"1", "true", "yes"})
+# Any one set to any of these turns the ping off, in the environment or in
+# the login shell the desktop app's daemon reads (login_shell_env, an
+# interactive one included), and is kept once seen (note_environment_opt_out).
+OPT_OUTS = ("BRINDLE_NO_ACTIVE_PING", "DO_NOT_TRACK", airgap.ENV)
+_YES = frozenset({"1", "true", "yes", "on"})
 ENV_OPT_OUT = "environment_opt_out"     # active-ping.json: an opt-out kept from an environment
+# active-ping.json: the staff answer a command or the app's session kept for
+# the send, {"base": <backend>, "value": <bool>}, so the send itself never
+# reads the credentials (learn_staff, note_staff).
+STAFF = "staff"
+# active-ping.json: when a send last found no staff answer for its backend.
+# The day is left unclaimed, and no send is tried again for UNKNOWN_WAIT.
+UNKNOWN_AT = "staff_unknown_at"
+UNKNOWN_WAIT = 3600.0
+# How long a send waits after its trigger, in seconds, chosen at random each
+# time: the app's (its daemon's) after the app's launch, a command's (its
+# detached helper's) after the command.
+APP_DELAY = (5 * 60.0, 30 * 60.0)
+CLI_DELAY = (60.0, 10 * 60.0)
 
 
 def _state_path() -> Path:
     return config.brindle_home() / "active-ping.json"
+
+
+def _now() -> float:
+    return time.time()
+
+
+def _wait(seconds: float) -> None:
+    threading.Event().wait(seconds)
+
+
+def _delay(app: bool) -> float:
+    return random.uniform(*(APP_DELAY if app else CLI_DELAY))
 
 
 @contextmanager
@@ -42,27 +70,54 @@ def _locked(path: Path, *, blocking: bool = False):
         os.close(fd)
 
 
-def _config_dirs(cwd: Path) -> list[Path]:
+def _config_dirs(start: Path) -> list[Path]:
     """Every folder whose .brindle config could apply here: each one from
-    ``cwd`` up to its checkout's root (all the way up outside git), and a
-    linked worktree's main checkout. A nested .brindle never hides the root's."""
+    ``start`` up to its checkout's root (all the way up outside git), a
+    linked worktree's main checkout, and past a submodule (whose .git is a
+    file that names no linked worktree) up to its superproject's root. A
+    nested .brindle never hides the root's."""
     dirs = []
-    for folder in (cwd, *cwd.parents):
+    for folder in (start, *start.parents):
         dirs.append(folder)
-        if (folder / ".git").exists():
-            main = config.linked_main(folder)
-            if main is not None:
-                dirs.append(main)
+        git = folder / ".git"
+        if not git.exists():
+            continue
+        main = config.linked_main(folder)
+        if main is not None:
+            dirs.append(main)
+            break
+        if git.is_dir():
             break
     return dirs
 
 
+def _head_branch(root: Path) -> str | None:
+    """The branch (or commit) checked out at ``root``, read from its git files."""
+    git = root / ".git"
+    try:
+        gitdir = root / git.read_text(encoding="utf-8").split("gitdir:", 1)[1].strip() if git.is_file() else git
+        head = (gitdir / "HEAD").read_text(encoding="utf-8").strip()
+    except (OSError, IndexError):
+        return None
+    if head.startswith("ref: "):
+        return head.removeprefix("ref: ").removeprefix("refs/heads/") or None
+    return head or None
+
+
+def _folder_settings(folder: Path) -> list[dict]:
+    found = [config._read_json(folder / config.CONFIG_DIR / name)
+             for name in (config.CONFIG_FILE, config.LOCAL_CONFIG_FILE)]
+    if (folder / ".git").exists():
+        # The shared config as committed, too: a working tree that dropped or
+        # changed it doesn't undo the repo's choice.
+        branch = _head_branch(folder)
+        if branch is not None:
+            found.append(config._read_shared(folder, branch))
+    return found
+
+
 def _folder_allows_ping(folder: Path) -> bool:
-    for filename in (config.CONFIG_FILE, config.LOCAL_CONFIG_FILE):
-        settings = config._read_json(folder / config.CONFIG_DIR / filename)
-        if settings.get("airgap") or settings.get("active_ping") is False:
-            return False
-    return True
+    return not any(s.get("airgap") or not config.active_ping_on(s) for s in _folder_settings(folder))
 
 
 def _repo_allows_ping() -> bool:
@@ -72,49 +127,55 @@ def _repo_allows_ping() -> bool:
 
 
 def _known_repo_roots() -> set[str]:
-    """Every repo brindle knows of: its workspaces', the ones attached to a
-    session, and any its history names."""
+    """Every repo brindle knows of: each one named in any table that records a
+    repo (a ``repo_root`` column): workspaces, a session's attached repos,
+    history, tasks, jobs, and every table added later too."""
     from brindle.db import DB
 
     db = DB()
     try:
-        return {row[0] for row in db.conn.execute(
-            "SELECT repo_root FROM workspaces UNION SELECT repo_root FROM session_repos "
-            "UNION SELECT repo_root FROM history") if row[0]}
+        tables = [name for (name,) in db.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")]
+        recording = [t for t in tables
+                     if any(col[1] == "repo_root" for col in db.conn.execute(f'PRAGMA table_info("{t}")'))]
+        if not recording:
+            return set()
+        union = " UNION ".join(f'SELECT repo_root FROM "{t}"' for t in recording)
+        return {row[0] for row in db.conn.execute(union) if isinstance(row[0], str) and row[0]}
     finally:
         db.conn.close()
 
 
 def _known_repos_allow_ping() -> bool:
     """The app has no current repo: an air gap or ``active_ping: false`` in
-    any known repo's .brindle config (a linked worktree's main checkout's
-    included) turns its sends off. An unreadable list turns them off too."""
+    any known repo's .brindle config (a linked worktree's main checkout's, a
+    submodule's superproject's, and the shared config as committed included)
+    turns its sends off. An unreadable list turns them off too."""
     try:
         roots = _known_repo_roots()
     except Exception:  # noqa: BLE001 - can't tell which repos to honour: don't send
         return False
-    for root in roots:
-        main = config.linked_main(root)
-        if not all(_folder_allows_ping(Path(folder)) for folder in (root, *([main] if main else []))):
-            return False
-    return True
+    return all(_folder_allows_ping(folder) for root in roots for folder in _config_dirs(Path(root)))
 
 
 def _environment_says_off() -> bool:
+    """An opt-out in this process's environment or the login shell's, or air
+    gap in ~/.brindle/config.json, read wherever this process runs."""
     from brindle import login_shell_env
 
     for name in OPT_OUTS:
         for value in (os.environ.get(name), login_shell_env.read_value(name)):
             if value is not None and value.strip().lower() in _YES:
                 return True
-    return False
+    return bool(config.user_settings().get("airgap"))
 
 
 def note_environment_opt_out() -> None:
-    """An opt-out seen in this process's environment (or the login shell's)
-    is kept in the state file, for every sender to honour, the desktop
-    daemon included, which never sees shell variables. Only ``brindle
-    privacy on`` clears it. Call it before taking the state's lock."""
+    """An opt-out seen in this process's environment (or the login shell's,
+    or an air gap in ~/.brindle/config.json) is kept in the state file, for
+    every sender to honour, the desktop daemon included, which never sees
+    shell variables. Only ``brindle privacy on`` clears it. Call it before
+    taking the state's lock."""
     try:
         if not _environment_says_off():
             return
@@ -145,8 +206,17 @@ def enabled(*, app: bool = False) -> bool:
             and _repo_allows_ping()
             and (not app or _known_repos_allow_ping())
         )
-    except (OSError, ValueError):
+    except Exception:  # noqa: BLE001 - a config or git read that fails: don't send
         return False
+
+
+def _may_send(app: bool) -> bool:
+    """:func:`enabled`, and for the app's send its daemon's read of the login
+    shell's opt-outs answered: one that failed, ran over or never ran leaves
+    the app's send home, never taken for "no opt-out"."""
+    from brindle import login_shell_env
+
+    return enabled(app=app) and (not app or login_shell_env.opt_outs_known())
 
 
 def status(*, app: bool = False) -> dict:
@@ -178,14 +248,65 @@ def update(*, notice_seen: bool = False, enabled: bool | None = None,
             config._replace_json(path, changed)
 
 
+def note_staff(base: str, value: bool | None) -> None:
+    """Keep whether the account signed in on ``base`` is staff (None: not
+    known) where the send reads it. Called by a command or the app's session
+    that learned it, never by the send. A state held by another trigger is
+    left as it is: the next trigger learns it again."""
+    try:
+        path = _state_path()
+        kept = None if value is None else {"base": base, "value": value is True}
+        if config._read_json(path).get(STAFF) == kept:
+            return
+        with _locked(path):
+            state = config._read_json(path)
+            changed = {k: v for k, v in state.items() if k != STAFF}
+            if kept is not None:
+                changed[STAFF] = kept
+            if changed != state:
+                config._replace_json(path, changed)
+    except (OSError, ValueError):
+        pass
+
+
+def learn_staff() -> None:
+    """A trigger's own process (a command, the app's session) keeps the staff
+    answer for the current sign-in, from what ``/me`` answered before
+    (debuglog.cached_staff: the credentials, no network), for the send."""
+    from brindle import debuglog
+    from brindle.pro import auth
+
+    try:
+        note_staff(auth.base_url(), debuglog.cached_staff())
+    except Exception:  # noqa: BLE001 - nothing learned: the send finds no answer
+        pass
+
+
+def _kept_staff(state: dict) -> bool | None:
+    """The staff answer kept for the backend the ping goes to, or None."""
+    from brindle.pro import auth
+
+    kept = state.get(STAFF)
+    if not isinstance(kept, dict) or not isinstance(kept.get("value"), bool):
+        return None
+    try:
+        return kept["value"] if kept.get("base") == auth.base_url() else None
+    except Exception:  # noqa: BLE001 - no backend to compare with
+        return None
+
+
 def cli_trigger(show_notice, launch) -> None:
     """Show and record any new notice before dispatching the day's send."""
     try:
         note_environment_opt_out()
-        if not enabled():
-            return
         path = _state_path()
         state = config._read_json(path)
+        # Nothing to show or send (most commands): skip the repo config reads,
+        # the committed one included, which runs git.
+        if state.get("notice_seen") == POLICY_VERSION and not _due(state, date.today().isoformat()):
+            return
+        if not enabled():
+            return
         if state.get("notice_seen") != POLICY_VERSION:
             with _locked(path):
                 state = config._read_json(path)
@@ -193,9 +314,22 @@ def cli_trigger(show_notice, launch) -> None:
                     state["notice_seen"] = POLICY_VERSION
                     config._replace_json(path, state)
         if _due(state, date.today().isoformat()):
+            learn_staff()
             launch()
     except Exception:
         pass
+
+
+def app_trigger() -> None:
+    """The app asks for its day's send: its session keeps the staff answer
+    now, and the send goes out a while later (send_in_background)."""
+    try:
+        note_environment_opt_out()
+        if _may_send(True) and _due(config._read_json(_state_path()), date.today().isoformat()):
+            learn_staff()
+    except Exception:  # noqa: BLE001 - the send checks everything again itself
+        pass
+    send_in_background(app=True)
 
 
 def _post(install: str, *, staff: bool) -> None:
@@ -218,15 +352,23 @@ def _post(install: str, *, staff: bool) -> None:
         client.close()
 
 
+def _waiting_on_unknown_staff(state: dict) -> bool:
+    try:
+        return 0 <= _now() - float(state.get(UNKNOWN_AT) or 0) < UNKNOWN_WAIT
+    except (TypeError, ValueError):
+        return False
+
+
 def _due(state: dict, today: str) -> bool:
-    return state.get("notice_seen") == POLICY_VERSION and state.get("last_sent", "") < today
+    return (state.get("notice_seen") == POLICY_VERSION and state.get("last_sent", "") < today
+            and not _waiting_on_unknown_staff(state))
 
 
 def send_if_due(*, app: bool = False) -> None:
     """``app``: the desktop app's send (see :func:`enabled`)."""
     try:
         note_environment_opt_out()
-        if not enabled(app=app):
+        if not _may_send(app):
             return
         path = _state_path()
         if not _due(config._read_json(path), date.today().isoformat()):
@@ -240,39 +382,64 @@ def send_if_due(*, app: bool = False) -> None:
 
 
 def _send_claimed(path: Path, *, app: bool) -> None:
-    from brindle import debuglog
-
-    # Read again now that this trigger holds the send: the first read may be
-    # from before another trigger sent, or before the person opted out.
-    if not enabled(app=app) or not _due(config._read_json(path), date.today().isoformat()):
-        return
-    # Never a call with the account's tokens here: one just before the ping
-    # would let the backend tie them. Only the answer kept from the account's
-    # ordinary use; with none for this sign-in the day is skipped.
-    staff = debuglog.cached_staff()
+    # What is guaranteed: the send itself makes no call with the account's
+    # tokens and never reads the credentials; the staff answer is the one a
+    # command or the app's session kept (learn_staff, and debuglog.remember_staff
+    # on /me). It goes out a random while after its trigger (APP_DELAY,
+    # CLI_DELAY), so not right beside the account calls the app's launch or the
+    # command made; another process's account call can still land near it by chance.
     with _locked(path):
-        if not enabled(app=app):
+        # Read again now that this trigger holds the send: the first read may be
+        # from before another trigger sent, or before the person opted out.
+        if not _may_send(app):
             return
         state = config._read_json(path)
         today = date.today().isoformat()
         if not _due(state, today):
             return
+        staff = _kept_staff(state)
+        if staff is None:
+            # Not known for this backend: the day stays unclaimed, and a later
+            # trigger sends, an hour on at the earliest.
+            config._replace_json(path, {**state, UNKNOWN_AT: _now()})
+            return
         install = state.get("install") or secrets.token_hex(16)
         # Reserve the date before sending. A transport failure can occur
         # after receipt, so another trigger must leave this day claimed.
         state.update(install=install, last_sent=today)
+        state.pop(UNKNOWN_AT, None)
         config._replace_json(path, state)
-    if staff is not None and enabled(app=app):
+    if _may_send(app):
         _post(install, staff=staff)
 
 
+def send_later(*, app: bool = False) -> None:
+    """Wait a random while (APP_DELAY, CLI_DELAY), holding nothing, then send if due."""
+    _wait(_delay(app))
+    send_if_due(app=app)
+
+
+# The one send this process has waiting or in flight (send_in_background).
+_scheduled: threading.Thread | None = None
+_scheduling = threading.Lock()
+
+
 def send_in_background(*, app: bool = False) -> None:
-    try:
-        threading.Thread(target=send_if_due, kwargs={"app": app}, daemon=True,
-                         name="brindle-active-ping").start()
-    except RuntimeError:
-        pass
+    """Send a while from now, on a thread. A trigger that finds this process's
+    send still waiting or sending leaves it be: it reads everything afresh
+    when it goes."""
+    global _scheduled
+    with _scheduling:
+        if _scheduled is not None and _scheduled.is_alive():
+            return
+        thread = threading.Thread(target=send_later, kwargs={"app": app}, daemon=True,
+                                  name="brindle-active-ping")
+        try:
+            thread.start()
+        except RuntimeError:
+            return
+        _scheduled = thread
 
 
 if __name__ == "__main__":
-    send_if_due()
+    send_later()

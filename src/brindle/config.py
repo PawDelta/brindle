@@ -649,9 +649,27 @@ def user_settings() -> dict:
     return _read_json(user_config_path())
 
 
+_ON = ("1", "true", "yes", "on")
+
+
+def active_ping_on(settings: dict) -> bool:
+    """Whether ``settings`` (the person's, or a repo's) leave the daily active
+    ping on: on when ``active_ping`` isn't there, or is a true value (true, 1,
+    or "1", "true", "yes", "on" in any case). Any other value is off:
+    "false", 0, "off", null alike."""
+    if "active_ping" not in settings:
+        return True
+    value = settings["active_ping"]
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return value == 1
+    return isinstance(value, str) and value.strip().lower() in _ON
+
+
 def active_ping_setting() -> bool:
     """Whether the person's settings allow the daily active ping."""
-    return user_settings().get("active_ping") is not False
+    return active_ping_on(user_settings())
 
 
 SUPERVISOR_KEY = "supervisor"      # ~/.brindle/config.json: the CLI the person last picked for the supervisor
