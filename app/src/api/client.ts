@@ -529,7 +529,7 @@ export type Plan = Omit<PlanDTO, "outbox"> & { outbox?: PlanDeliveryItem[] };
 export type PlanComment = PlanCommentDTO;
 export type PlanDeliveryItem = Omit<import("./schema").PlanDeliveryItemDTO, "body"> & {
   body: { rev?: number; decision?: string; option?: string; parent?: number; thread_item?: number; text?: string;
-    before?: string; after?: string; section?: string; anchor?: { section?: string; decision?: string } };
+    before?: string; after?: string; section?: string; request_changes?: boolean; anchor?: { section?: string; decision?: string } };
 };
 export type SharedDesign = Omit<SharedDesignDTO, "outbox"> & { outbox?: PlanDeliveryItem[] };
 

@@ -96,6 +96,21 @@ it("shows a frozen revision and a reviewer's post-approval request in the websit
   ]);
 });
 
+it("uses the Library's action order for change requests and sign-offs made in the same second", () => {
+  const sameSecond = view(ME, {
+    reviewers: [{ sub: "u_kai", required: false }],
+    sign_offs: [{ sub: "u_kai", rev: 2, at: 20 }],
+    threads: [{ id: 7, kind: "comment", request: true, status: "open", author: "u_kai", text: "Cover rollback.",
+      at: 20, rev: 2, anchor: { kind: "section", section: "lede" } }],
+  });
+
+  const requestAfterSignOff = sharedDesign(DOC, { ...sameSecond, active_change_requests: [7] }, ME);
+  const signOffAfterRequest = sharedDesign(DOC, { ...sameSecond, active_change_requests: [] }, ME);
+  expect(requestAfterSignOff.gate?.change_request_threads).toEqual([7]);
+  expect(signOffAfterRequest.gate?.change_request_threads).toEqual([]);
+  expect(sharedDesign(DOC, sameSecond, ME).gate?.change_request_threads).toEqual([7]);
+});
+
 it("lists a change request in the website history from the Library's durable events after it was resolved and approved over", async () => {
   const resolved = view("u_sam", {
     reviewers: [{ sub: "u_kai", required: true }],

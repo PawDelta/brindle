@@ -19,6 +19,7 @@ export interface DocSource<P extends Plan = Plan> {
   people?: SharePeopleTarget;
   read(): Promise<P>;
   comment(rev: number, anchor: PlanAnchor, text: string, question: boolean): Promise<P>;
+  requestChanges?(rev: number, anchor: PlanAnchor, text: string): Promise<P>;
   /* `question`: the reply asks the supervisor (it says @brindle). Only the author's own plan routes
      one; the Library's reply has no route for it, so a shared design's reply stays a reply. */
   reply(rev: number, thread: number, text: string, question?: boolean): Promise<P>;
@@ -136,6 +137,7 @@ export function sharedSource(client: SharedDesignClient, id: string, repo?: stri
     restore: client.restoreSharedDesign && ((rev, from) => client.restoreSharedDesign!(id, rev, from, repo)),
     read: () => client.sharedDesign(id, repo),
     comment: (rev, anchor, text, question) => send("comments", { rev, anchor, text, ...(question ? { question } : {}) }),
+    requestChanges: (rev, anchor, text) => send("comments", { rev, anchor, text, request_changes: true }),
     reply: (rev, thread, text) => send("comments", { rev, parent: thread, text }),
     resolve: (rev, thread, resolved) => send(`threads/${thread}`, { rev, action: resolved ? "resolve" : "reopen" }),
     suggest: (rev, change, text = "") => send("suggestions", { rev, ...change, text }),

@@ -50,6 +50,8 @@ it("a shared plan with an open build gate needs a current sign-off to reach Appr
   expect(stageOf("private", queue, { design })).toBe("drafting");
   expect(stageOf("plan", queue, { ...shared, design: { ...optional, sign_offs: [{ sub: "sam", rev: 1 }] } })).toBe("in-review");
   expect(stageOf("plan", queue, { ...shared, design: { ...optional, sign_offs: [{ sub: "sam", rev: 2 }] } })).toBe("approved");
+  const returned = docQueue([{ kind: "changes_requested", reason: "r", doc: "plan" }]);
+  expect(stageOf("plan", returned, { ...shared, design: { ...optional, sign_offs: [{ sub: "sam", rev: 2 }] } })).toBe("in-review");
 });
 
 it("uses extracted open questions only when the plan has no structured decisions", () => {

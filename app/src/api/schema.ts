@@ -1204,6 +1204,7 @@ export interface PlanGateDTO {
   approval_held?: HeldApprovalDTO | null;
   approval_refused?: string | null;
   can_hold_approval?: boolean;
+  change_request_threads?: number[];
   live?: boolean;
   live_restore?: boolean;
   policies?: PlanGatePolicyDTO[];

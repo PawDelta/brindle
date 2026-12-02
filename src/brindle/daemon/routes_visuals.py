@@ -1062,11 +1062,16 @@ def shared_design_comment(db: DB, params: dict, body: dict) -> Any:
     """A comment, a reply (``parent``), or a question for the person's own
     supervisor, which starts it only once this answer has been written."""
     doc, repo, parent = params["doc_id"], _get(body, "repo"), _get(body, "parent", int)
+    request_changes = _get(body, "request_changes", bool, default=False)
+    question = _get(body, "question", bool, default=False)
+    if request_changes and (parent is not None or question):
+        raise ServiceError("invalid", "a change request needs its own comment", 400)
     if parent is not None:
         return _plan_change(db, body, lambda r: r.reply(doc, body.get("rev"), parent, body.get("text")))
-    question = _get(body, "question", bool, default=False)
+
     def work(r):
-        return r.comment(doc, body.get("rev"), _get(body, "anchor", dict), body.get("text"), question=question)
+        return r.comment(doc, body.get("rev"), _get(body, "anchor", dict), body.get("text"), question=question,
+                         request_changes=request_changes)
 
     design = _shared_design(repo, work) if question else _plan_change(db, body, work)
     if not question:

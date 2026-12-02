@@ -64,6 +64,7 @@ export function stageOf(id: string, queue: Queue, record?: DesignRecord | null):
   if (tasks.length > 0 && tasks.every((t) => t.state === "merged")) return "shipped";
   if (tasks.some((t) => t.state !== "queued")) return "building";
   const design = record?.design;
+  if (queue.get(id) === "changes" && !record?.verdict?.approved) return "in-review";
   if (approved(record) || (!design && queue.get(id) === "signed")) return "approved";
   if (needsYou(id, queue) || record?.shared_with?.length || design?.reviewers?.length
     || design?.pending_reviewers?.length || design?.pending_policies?.length) return "in-review";
