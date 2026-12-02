@@ -211,6 +211,37 @@ def test_recorded_open_pr_survives_a_commit_lookup_miss(db, tmp_path, monkeypatc
     )
 
 
+def test_merge_failure_keeps_its_pr_head_when_a_status_read_fails(db, tmp_path, monkeypatch):
+    from brindle.daemon import session_review
+    from brindle.db import Workspace
+
+    ws = Workspace("home", str(tmp_path), "session", "worktree", "session", None,
+                   str(tmp_path), None, "session", 0)
+    db.add_workspace(ws)
+    db.add_agent(Agent("root", ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, 0))
+    url = "https://github.com/o/r/pull/587"
+    db.conn.execute("INSERT INTO session_prs (root_id, branch, url, pushed_sha, opened_at)"
+                    " VALUES ('root', 'session', ?, 'recorded-head', 1)", (url,))
+    db.conn.execute("INSERT INTO session_pr_merges (url, state, error) VALUES (?, 'failed', 'merge rejected')", (url,))
+    # A plain push updates the forge head without updating brindle's recorded push.
+    payload = {"state": "OPEN", "headRefOid": "pushed-head"}
+    monkeypatch.setattr(git, "head", lambda path: "pushed-head")
+    monkeypatch.setattr(workspaces, "pull_request_checks", lambda *args: payload)
+
+    def card_after_read():
+        session_review._read_pr_state(url, ws.repo_root)
+        [card] = inbox._pr_items(db, "root", ws.branch, ws, {})
+        assert card.kind == "pr_failed"
+        return card.url, card.pr_head_sha, card.detail
+
+    first = card_after_read()
+    assert first[:2] == (url, "pushed-head")
+    payload = None
+    assert card_after_read() == first
+    payload = {"state": "OPEN", "headRefOid": "pushed-head"}
+    assert card_after_read() == first
+
+
 def test_admin_notice_keeps_its_sender_through_status_parsing(db, monkeypatch):
     from brindle.pro import status
 

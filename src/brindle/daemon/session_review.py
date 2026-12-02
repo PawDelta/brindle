@@ -362,13 +362,15 @@ def pr_state_of(url: str, payload: dict | None, *, previous: dict[str, Any] | No
     found = re.search(r"/pull/(\d+)", url)
     if not found:
         return None
+    if payload and payload.get("state") not in (None, "OPEN"):
+        return None
     out: dict[str, Any] = {"number": int(found.group(1)), "state": "unknown", "done": 0, "total": 0}
+    head = (payload or {}).get("headRefOid")
+    # A status read can lose check information without observing a new commit.
+    if last_head := head or (previous or {}).get("head_sha"):
+        out["head_sha"] = last_head
     if not payload:
         return out
-    if payload.get("state") not in (None, "OPEN"):
-        return None
-    if head := payload.get("headRefOid"):
-        out["head_sha"] = head
     mergeable = payload.get("mergeable")
     if mergeable == "CONFLICTING" or (
         mergeable == "UNKNOWN" and head and previous

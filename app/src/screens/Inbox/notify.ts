@@ -29,13 +29,13 @@ export interface InboxSink {
 export const READY_TITLE = "Ready for a pull request";
 const PR_OPENED_HISTORY_KEY = "brindle.inbox.pr-opened-history";
 const PR_FAILURE_HISTORY_KEY = "brindle.inbox.pr-failure-history";
-const PR_HISTORY_LIMIT = 500;
+const PR_FAILURE_HISTORY_LIMIT = 500;
 
 function loadPrHistory(storageKey: string): Set<string> {
   try {
     const saved: unknown = JSON.parse(localStorage.getItem(storageKey) ?? "[]");
     if (Array.isArray(saved)) {
-      return new Set(saved.filter((key): key is string => typeof key === "string").slice(-PR_HISTORY_LIMIT));
+      return new Set(saved.filter((key): key is string => typeof key === "string"));
     }
   } catch {
     // The watcher can still remember PRs for this launch.
@@ -43,13 +43,9 @@ function loadPrHistory(storageKey: string): Set<string> {
   return new Set();
 }
 
-function savePrHistory(storageKey: string, history: Set<string>): void {
-  for (const key of history) {
-    if (history.size <= PR_HISTORY_LIMIT) break;
-    history.delete(key);
-  }
+function savePrHistory(storageKey: string, history: string[]): void {
   try {
-    localStorage.setItem(storageKey, JSON.stringify([...history]));
+    localStorage.setItem(storageKey, JSON.stringify(history));
   } catch {
     // Storage may be unavailable, but this launch still has its history.
   }
@@ -98,8 +94,9 @@ export function watchInbox(store: AppStore, sink: InboxSink): () => void {
           failuresChanged = true;
         }
       }
-      if (prsChanged) savePrHistory(PR_OPENED_HISTORY_KEY, seenPrs);
-      if (failuresChanged) savePrHistory(PR_FAILURE_HISTORY_KEY, seenFailures);
+      // An open PR can be absent from snapshots, so retain its URL even across a long gap.
+      if (prsChanged) savePrHistory(PR_OPENED_HISTORY_KEY, [...seenPrs]);
+      if (failuresChanged) savePrHistory(PR_FAILURE_HISTORY_KEY, [...seenFailures].slice(-PR_FAILURE_HISTORY_LIMIT));
       seen = keys;
     }
     // The badge counts the app's own update item too (store/appUpdates.ts).

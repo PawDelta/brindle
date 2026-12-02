@@ -78,6 +78,32 @@ it("announces each PR once per kind across push gaps and CI reruns", () => {
   stop();
 });
 
+it("remembers an open PR after hundreds of later openings and a relaunch", () => {
+  let store = createAppStore();
+  const notify = vi.fn();
+  const sink = { notify, count: () => {} };
+  const snapshot = (...inbox: InboxItemDTO[]) => store.dispatch({ type: "snapshot", workspaces: [], inbox });
+  const opened: InboxItemDTO = { kind: "pr_opened", reason: "PR opened", url: "https://github.com/o/r/pull/1" };
+  const later = Array.from({ length: 501 }, (_, index) => ({ ...opened, url: `https://github.com/o/r/pull/${index + 2}` }));
+  const stop = watchInbox(store, sink);
+  snapshot();
+  snapshot(opened);
+  snapshot(opened, ...later);
+  expect(notify).toHaveBeenCalledTimes(later.length + 1);
+
+  const running: InboxItemDTO = { ...opened, checks_state: "running" };
+  snapshot(running, ...later);
+  expect(notify).toHaveBeenCalledTimes(later.length + 1);
+  stop();
+
+  store = createAppStore();
+  const stopRelaunched = watchInbox(store, sink);
+  snapshot(...later); // The first PR's card is temporarily absent on launch.
+  snapshot(running, ...later);
+  expect(notify).toHaveBeenCalledTimes(later.length + 1);
+  stopRelaunched();
+});
+
 it("remembers a PR failure across relaunches when a worker hides the card", () => {
   const failed = {
     kind: "pr_failed", reason: "PR needs attention", url: "https://github.com/o/r/pull/549",
