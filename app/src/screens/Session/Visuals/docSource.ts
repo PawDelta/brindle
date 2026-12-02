@@ -127,6 +127,7 @@ export function sharedSource(client: SharedDesignClient, id: string, repo?: stri
       signOff: (sub, must) => client.setDesignPersonSignOff!(id, sub, must, repo),
       revoke: (sub) => client.removeDesignPerson!(id, sub, repo),
       revokeScope: (scope) => client.removeDesignScope!(id, scope, repo),
+      stopAll: client.unshareDesign && (() => client.unshareDesign!(id, repo)),
     } : undefined,
     history: client.sharedDesignHistory && client.sharedDesignRevisionChanges ? {
       planHistory: (docId) => client.sharedDesignHistory!(docId, repo),

@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
 import { LoroDoc } from "loro-crdt";
 import { sharedDesign } from "./libraryView";
@@ -34,7 +34,9 @@ function server(at: { design: Record<string, unknown>; draft?: Record<string, un
       return new Response(JSON.stringify({ error: "upstream" }), { status: 502 });
     }
     const answer = path.endsWith("/design/draft") ? at.draft ?? null : method !== "GET" || path === `/analysis-docs/${DOC}/design` ? at.design
-      : path.endsWith("/people") ? { people: [] } : path.endsWith("/members") ? { members: [] } : null;
+      : path.endsWith("/people") ? { people: [{ id: "u_kai", display_name: "Kai", email: "kai@x.io", teams: [{ id: "platform", name: "Platform" }] }] }
+        : path.endsWith("/members") ? { members: [] }
+        : path === `/analysis-docs/${DOC}` ? { scope: { kind: "user", id: "u_sam" }, scopes: [{ kind: "group", id: "platform" }, { kind: "user", id: "u_kai" }] } : null;
     return new Response(JSON.stringify(answer ?? { error: "not_found" }), { status: answer ? 200 : 404 });
   };
   return { sent, fetch: fetch as typeof globalThis.fetch };
@@ -174,4 +176,86 @@ it("takes a write's late answer as no newer than a read that started after it", 
   await act(async () => {});
   expect(states.at(-1)?.version?.signOffs).toEqual(["u_kai"]);
   review.close();
+});
+
+
+it("gives the author on the web the author's bar and Share panel, with Build's place opening brindle", async () => {
+  const site = server({ design: view(ME, { permissions: { u_zed: { can_comment: true } } }) });
+  render(<WebReader doc={DOC} org="org_1" me={ME} api={API} csrf="tok_1" back="/docs" fetch={site.fetch} />);
+
+  // Send back stays; Build's slot is Open in brindle; the reviewer's Approve is not offered.
+  await screen.findByTestId("plan-open-in-app");
+  expect(screen.getByTestId("plan-send-back")).toBeTruthy();
+  expect(screen.queryByTestId("plan-sign-off")).toBeNull();
+  expect(screen.queryByTestId("plan-build")).toBeNull();
+
+  // Share lists the author's own row, the team by name, and Stop sharing.
+  fireEvent.click(screen.getByRole("button", { name: "Share" }));
+  await screen.findByTestId("share-owner");
+  expect(await screen.findByText("Platform")).toBeTruthy();
+  fireEvent.click(await screen.findByTestId("share-stop-all"));
+  fireEvent.click(within(await screen.findByTestId("share-stop-confirm")).getByRole("button", { name: "Stop sharing" }));
+  await expect.poll(() => site.sent.filter((r) => r.method === "DELETE").map((r) => r.url.slice(API.length))).toContain(`/analysis-docs/${DOC}/design/share-link`);
+  await act(async () => {});
+});
+
+it("keeps a reviewer's bar and Share panel as they were", async () => {
+  const site = server({ design: view("u_sam", { can_edit: true, reviewers: [{ sub: ME, required: true }] }) });
+  render(<WebReader doc={DOC} org="org_1" me={ME} api={API} csrf="tok_1" back="/docs" fetch={site.fetch} />);
+
+  await screen.findByTestId("plan-sign-off");
+  expect(screen.queryByTestId("plan-send-back")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Share" }));
+  await screen.findByText("Who has access");
+  expect(screen.queryByTestId("share-owner")).toBeNull();
+  expect(screen.queryByTestId("share-stop-all")).toBeNull();
+  await act(async () => {});
+});
+
+
+/* A Library that keeps who has the design, as the real one does: revoking changes it. `refuse`: a path whose DELETE is refused. */
+function library(refuse = "") {
+  const state = {
+    link: { url: "https://pawdelta.com/brindle/s/x", access: "anyone" } as Record<string, unknown> | null,
+    scopes: [{ kind: "group", id: "platform" }], grants: { u_perm: { can_comment: true } } as Record<string, unknown>, reviewers: [{ sub: "u_rev", required: true }],
+  };
+  const fetch = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    const path = String(input).slice(API.length), method = init.method ?? "GET";
+    const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+    if (method === "DELETE") {
+      if (path.includes(refuse) && refuse) return reply({ error: "forbidden" }, 402);
+      if (path.endsWith("/share-link")) state.link = null;
+      const m = /\/share\/(\w+)\/([^/]+)$/.exec(path);
+      if (m?.[1] === "group") state.scopes = state.scopes.filter((s) => s.id !== m[2]);
+      if (m?.[1] === "user") { delete state.grants[m[2]]; state.reviewers = state.reviewers.filter((r) => r.sub !== m[2]); }
+      return reply({});
+    }
+    if (path === `/analysis-docs/${DOC}`) return reply({ scope: { kind: "user", id: ME }, scopes: state.scopes });
+    return reply(view(ME, { permissions: state.grants, reviewers: state.reviewers }));
+  }) as typeof globalThis.fetch;
+  return { state, fetch };
+}
+
+it("stops sharing by revoking the link and every person but the owner, reviewer-only and permission-only included", async () => {
+  const lib = library();
+  const client = webReaderClient({ api: API, csrf: "t", me: ME, fetch: lib.fetch }, DOC);
+  const after = await client.unshareDesign(DOC);
+
+  expect(lib.state.link).toBeNull();
+  expect(lib.state.scopes).toEqual([]);
+  expect(lib.state.grants).toEqual({});
+  expect(lib.state.reviewers).toEqual([]);
+  // The owner still reads it.
+  expect(after.author).toBe("person");
+});
+
+it("says so when the Library refuses to revoke, instead of reporting the plan unshared", async () => {
+  const lib = library("/share/user/u_rev");
+  const client = webReaderClient({ api: API, csrf: "t", me: ME, fetch: lib.fetch }, DOC);
+  await expect(client.unshareDesign(DOC)).rejects.toMatchObject({ status: 402 });
+  expect(lib.state.reviewers.length).toBe(1);
+
+  const linkRefused = library("/share-link");
+  await expect(webReaderClient({ api: API, csrf: "t", me: ME, fetch: linkRefused.fetch }, DOC).unshareDesign(DOC)).rejects.toMatchObject({ status: 402 });
+  expect(linkRefused.state.link).not.toBeNull();
 });

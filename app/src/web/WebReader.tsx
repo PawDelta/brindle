@@ -8,11 +8,13 @@ import { quiet } from "../components/ui";
 import { SharedDesignReader } from "../screens/Session/Visuals/SharedDesignReader";
 import { Menu, menuTitle } from "../screens/Session/Visuals/PlanDesignDoc";
 import { webReaderClient, type WebReaderConfig } from "./webClient";
+import { PERSON } from "./libraryView";
 
 export interface WebReaderProps extends WebReaderConfig {
   doc: string;
   /* The page Back goes to (the website's docs list), and what it is called there. */
   back: string;
+  /* Where Back goes, in words; the app's: "Back" for the author, "Inbox" for a reviewer. */
   backLabel?: string;
   /* The website's export: its download URL for this doc, and the sign-in destinations it offers. */
   exportUrl?: string;
@@ -43,13 +45,13 @@ function WebExport({ url, to, org }: { url: string; to: string[]; org?: string }
   );
 }
 
-export function WebReader({ doc, back, backLabel = "All docs", exportUrl, exportTo = [], api, csrf, me, org, fetch, open }: WebReaderProps) {
+export function WebReader({ doc, back, backLabel, exportUrl, exportTo = [], api, csrf, me, org, fetch, open }: WebReaderProps) {
   const client = useMemo(() => webReaderClient({ api, csrf, me, org, fetch, open }, doc), [api, csrf, me, org, fetch, open, doc]);
   return (
     <div className="flex h-full min-h-0 w-full flex-col bg-canvas text-ink" data-testid="web-reader">
-      <SharedDesignReader client={client} docId={doc} hideSidebar backLabel={backLabel}
+      <SharedDesignReader client={client} docId={doc} hideSidebar backLabel={backLabel ?? ((d) => (d?.author === PERSON ? "Back" : "Inbox"))}
         onBack={() => window.location.assign(back)}
-        actions={exportUrl && <WebExport url={exportUrl} to={exportTo} org={org} />} />
+        actions={(d) => exportUrl && d.author === PERSON && <WebExport url={exportUrl} to={exportTo} org={org} />} />
     </div>
   );
 }

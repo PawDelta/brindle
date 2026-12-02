@@ -47,7 +47,7 @@ type Method = "GET" | "POST" | "PUT" | "DELETE";
 export type WebReaderClient = DesignReaderClient & Required<Pick<DesignReaderClient,
   "sharedDesignHistory" | "sharedDesignRevisionChanges" | "designPeople" | "designAccess"
   | "inviteDesignPerson" | "setDesignPersonAccess" | "setDesignPersonSignOff" | "removeDesignPerson" | "removeDesignScope"
-  | "designShareLink" | "copyDesignShareLink" | "updateDesignShareLink" | "revokeDesignShareLink" | "liveReview" | "openInApp">>;
+  | "unshareDesign" | "designShareLink" | "copyDesignShareLink" | "updateDesignShareLink" | "revokeDesignShareLink" | "liveReview" | "openInApp">>;
 
 export function webReaderClient(config: WebReaderConfig, doc: string): WebReaderClient {
   const send = config.fetch ?? ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
@@ -77,10 +77,22 @@ export function webReaderClient(config: WebReaderConfig, doc: string): WebReader
   const doc_ = (id: string, tail = "") => `/analysis-docs/${q(id)}${tail}`;
   const design = (id: string, tail = "") => doc_(id, `/design${tail}`);
 
-  /* The directory's names, for an editor (the people search is editors' only). */
-  const names = async (id: string, view: View) => (can(view, me, "can_edit")
-    ? people(id, {}).then((got) => Object.fromEntries(got.people.map((p) => [p.id, p.display_name.trim() || p.email.trim() || "A teammate"])), () => null)
-    : null);
+  /* The org's members by sub, this account too (the people search below leaves nobody out, but is editors' only). */
+  let roster: Promise<Record<string, string>> | null = null;
+  const members = (): Promise<Record<string, string>> => (roster ??= !config.org ? Promise.resolve({} as Record<string, string>) : call("GET", `/orgs/${q(config.org)}/members`).then((got) => Object.fromEntries(
+    (Array.isArray(got.members) ? got.members : []).flatMap((m) => {
+      if (!isObj(m) || !str(m.sub)) return [];
+      const name = [m.display_name, m.name, [m.first_name, m.last_name].filter(str).join(" "), m.email].find((n) => str(n) && n.trim());
+      return name ? [[m.sub, (name as string).trim()]] : [];
+    })), () => { roster = null; return {} as Record<string, string>; }));
+
+  /* The directory's names: the people search for an editor, else the org's members. */
+  const names = async (id: string, view: View, directory?: Awaited<ReturnType<typeof people>>["people"]) => {
+    const known = await members();
+    const rows = directory ?? (can(view, me, "can_edit") ? await people(id, {}).then((got) => got.people, () => null) : null);
+    const found = rows && Object.fromEntries(rows.map((p) => [p.id, p.display_name.trim() || p.email.trim() || "A teammate"]));
+    return found ? { ...known, ...found } : Object.keys(known).length ? known : null;
+  };
 
   /* The design as `view` leaves it, titled from the doc's own entry when the view has none. */
   async function shown(id: string, view: View): Promise<SharedDesign> {
@@ -148,7 +160,9 @@ export function webReaderClient(config: WebReaderConfig, doc: string): WebReader
   /* Who has the design (share_access.summary): its teams and org, and each person given it or asked to sign. */
   async function access(id: string): Promise<ShareAccess> {
     const [meta, view] = await Promise.all([call("GET", doc_(id)), readView(id)]);
-    const directory = await names(id, { ...view, can_edit: true }).catch(() => null);
+    const found = await people(id, {}).then((got) => got.people, () => []);
+    const directory = await names(id, view, found).catch(() => null);
+    const teams = new Map(found.flatMap((p) => p.teams.map((t) => [t.id, t.name] as const)));
     const owner = isObj(meta.scope) ? meta.scope : {};
     const leftOut = new Set([owner.kind === "user" ? owner.id : undefined, view.author]);
     const scopes = (Array.isArray(meta.scopes) ? meta.scopes : []).filter((s): s is View => isObj(s) && str(s.id));
@@ -157,7 +171,9 @@ export function webReaderClient(config: WebReaderConfig, doc: string): WebReader
     const subs = [...new Set([...scopes.filter((s) => s.kind === "user").map((s) => s.id as string), ...Object.keys(grants), ...reviewers.keys()])];
     return {
       shared: true, kept_here: null,
-      scopes: scopes.filter((s) => s.kind === "group" || s.kind === "org").map((s) => ({ kind: s.kind as string, id: s.id as string })),
+      scopes: scopes.filter((s) => s.kind === "group" || s.kind === "org").map((s) => ({
+        kind: s.kind as string, id: s.id as string, ...(s.kind === "group" && teams.has(s.id as string) ? { name: teams.get(s.id as string) } : {}),
+      })),
       people: subs.filter((sub) => !leftOut.has(sub)).map((sub) => {
         const grant = isObj(grants[sub]) ? grants[sub] as View : {};
         const signer = reviewers.get(sub);
@@ -266,6 +282,26 @@ export function webReaderClient(config: WebReaderConfig, doc: string): WebReader
       await call("DELETE", doc_(id, `/share/${scope.kind}/${q(scope.id)}`));
       return read(id);
     },
+    /* Stop sharing with everyone: every scope and person but the owner's, as the daemon does (shared_docs._unshare). */
+    unshareDesign: async (id) => {
+      const [meta, view] = await Promise.all([call("GET", doc_(id)), readView(id)]);
+      const owner = isObj(meta.scope) ? meta.scope : {};
+      // Only a link, scope or person already gone counts as done; a refusal stops here and says so.
+      const gone = (e: unknown) => { if (!(e instanceof DaemonError && e.status === 404)) throw e; };
+      // The share link first: it would keep the plan open to anyone who has it.
+      await call("DELETE", design(id, "/share-link")).catch(gone);
+      const targets = new Map<string, string>();
+      for (const s of Array.isArray(meta.scopes) ? meta.scopes : []) {
+        if (isObj(s) && str(s.kind) && str(s.id) && !(s.kind === owner.kind && s.id === owner.id)) targets.set(`${s.kind}/${s.id}`, `${q(s.kind)}/${q(s.id)}`);
+      }
+      // People who have the design only through its permissions or as reviewers.
+      const keep = new Set([owner.kind === "user" ? owner.id : undefined, view.author, me]);
+      const sole = [...Object.keys(isObj(view.permissions) ? view.permissions : {}),
+        ...(Array.isArray(view.reviewers) ? view.reviewers : []).flatMap((r) => isObj(r) && str(r.sub) ? [r.sub] : [])];
+      for (const sub of sole) if (!keep.has(sub)) targets.set(`user/${sub}`, `user/${q(sub)}`);
+      for (const path of targets.values()) await call("DELETE", doc_(id, `/share/${path}`)).catch(gone);
+      return read(id);
+    },
     designShareLink: (id) => readLink(id),
     copyDesignShareLink: async (id, _repo, scope?: ShareLinkScope) => {
       const state = await readLink(id);
@@ -345,12 +381,16 @@ export function webReaderClient(config: WebReaderConfig, doc: string): WebReader
       settling = false;
       frozen = pinned;
       live = true;
+      const known = await members();
+      if (closed || n !== latest) return;
+      const nameOf = (sub: string) => (sub === me ? known[sub] ?? "You" : known[sub] ?? "A teammate");
       const history = Array.isArray(view.revisions) ? view.revisions.filter(isObj) : [];
       const author = history[0]?.author ?? view.author;
-      const writers = (Array.isArray(draft.writers) ? draft.writers : []).flatMap((w) => isObj(w) && str(w.sub) ? [w.sub === me ? PERSON : w.sub] : []);
+      const writers = (Array.isArray(draft.writers) ? draft.writers : []).flatMap((w) => isObj(w) && str(w.sub) ? [nameOf(w.sub)] : []);
       const signs = (Array.isArray(view.sign_offs) ? view.sign_offs : []).filter((s): s is View => isObj(s) && s.rev === pinned && str(s.sub));
       handlers.onState({
-        author: author === me ? PERSON : String(author ?? ""),
+        // The strip says "Frozen by {author}": by name, as the daemon's live state does; `PERSON` is only this account in the signer lists.
+        author: str(author) ? nameOf(author) : "",
         lock: pinned !== null ? "sign_off" : draft.author_offline ? "author_offline" : null,
         version: pinned === null ? null : {
           id: pinned, writers, snapshot: str(draft.snapshot) ? draft.snapshot : "",
