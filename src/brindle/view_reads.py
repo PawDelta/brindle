@@ -126,23 +126,27 @@ class ViewReads(DB):
     def merged_sha(self, workspace_id: str) -> str | None:
         return self._merges.get(workspace_id)
 
-    @cached_property
-    def _usage(self):
-        # Only the agents' own transcripts, by key: ``usage_cache`` keeps a row
-        # for every transcript ever summed (10k+ on a long-lived install).
-        # Loading it whole made the rendering step through every row, and the
-        # sqlite module lets go of the GIL at each step: in the daemon, beside
-        # its busy sweep and poll threads, getting it back each time made a
-        # 15 ms load take seconds.
-        paths = [a.transcript_path for a in self._agents.values() if a.transcript_path]
-        if not paths:
-            return {}
-        return {r["path"]: r for r in self.conn.execute(
-            "SELECT * FROM usage_cache WHERE path IN (SELECT value FROM json_each(?))", (json.dumps(paths),))}
+    _usage_paths: frozenset[str] = frozenset()
+    _usage: dict = {}
+
+    def prepare_usage(self, shown: list[Agent]) -> None:
+        """Read, in one query by key, the usage rows of the transcripts of the
+        agents this rendering shows. ``usage_cache`` keeps a row for every
+        transcript ever summed (10k+ on a long-lived install): loading it whole
+        made the rendering step through every row, and the sqlite module lets
+        go of the GIL at each step. In the daemon, beside its busy sweep and
+        poll threads, getting it back each time made a 15 ms load take seconds."""
+        paths = sorted({a.transcript_path for a in shown if a.transcript_path})
+        self._usage_paths = frozenset(paths)
+        self._usage = {r["path"]: r for r in self.conn.execute(
+            "SELECT * FROM usage_cache WHERE path IN (SELECT value FROM json_each(?))",
+            (json.dumps(paths),))} if paths else {}
 
     def get_usage_cache(self, path: str):
-        # Another file (a subagent's transcript, a Codex rollout, one not summed yet): its own row.
-        return self._usage.get(path) or super().get_usage_cache(path)
+        if path in self._usage_paths:
+            return self._usage.get(path)
+        # Another file (a subagent's transcript, a Codex rollout): its own row, by key.
+        return super().get_usage_cache(path)
 
     @cached_property
     def _autopilots(self):

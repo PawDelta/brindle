@@ -50,6 +50,14 @@ def test_rendering_reads_no_usage_of_transcripts_it_does_not_show(db, tmp_path, 
                        parent_id=None, mode="assign", status="done", tmux_window="", result="done",
                        created_at=time.time() - 3600, transcript_path=str(transcript)))
 
+    # Closed workers the sidebar no longer shows, each with a transcript of its own.
+    hidden = [str(tmp_path / f"closed-{i}.jsonl") for i in range(300)]
+    for i, path in enumerate(hidden):
+        db.add_agent(Agent(id=f"ag-closed-{i}", workspace_id=ws.id, profile="developer", provider="claude",
+                           parent_id=None, mode="assign", status="done", tmux_window="", result="done",
+                           created_at=time.time() - 7200, transcript_path=path))
+        db.update_agent(f"ag-closed-{i}", dismissed_at=time.time() - 3600)
+
     def render():
         rows = view.snapshot(db, str(tmp_path), read_screens=False, known_git=view.KnownGit(db))
         [agent] = [a for w in rows for a in w["agents"]]
@@ -61,9 +69,9 @@ def test_rendering_reads_no_usage_of_transcripts_it_does_not_show(db, tmp_path, 
     with db.tx():
         db.conn.executemany(
             "INSERT INTO usage_cache (path, size, input_tokens, output_tokens, updated_at) VALUES (?, 1, 1, 1, 0)",
-            [(str(tmp_path / f"gone-{i}.jsonl"),) for i in range(500)])
+            [(str(tmp_path / f"gone-{i}.jsonl"),) for i in range(500)] + [(path,) for path in hidden])
     after = _vm_steps(db, render)
 
-    # Transcripts no shown agent has add nothing to the rendering's reads.
+    # Transcripts no shown agent has (no agent's, or a hidden agent's) add nothing to the rendering's reads.
     assert after - before < 500, (before, after)
     status_cache.clear()
