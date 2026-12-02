@@ -602,7 +602,7 @@ export function KnowledgeScreen({ client, pickFolder, view, stage, folder, inRep
             // session's), else the design's own (the repo picked, or its folder's), else this page's.
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
               <Reading onReading={onReading} />
-              <LibraryDesign key={id} client={client} docId={id} title={title} repo={fromRepo ?? place ?? repo ?? undefined} onBack={back} onOpenAccount={onOpenAccount} refresh={refresh} {...options} />
+              <LibraryDesign key={id} client={client} docId={id} title={title} repo={fromRepo ?? place ?? repo ?? undefined} onBack={back} onOpenAccount={onOpenAccount} refresh={refresh} backLabel="Back" {...options} />
             </div>
           )} />
       </section>

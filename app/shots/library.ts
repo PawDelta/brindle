@@ -91,6 +91,8 @@ export function installLibrary(client: DaemonClient): void {
     // Opened from the Library or from a link, a design reads as its author's plan (the same one for any id).
     libraryDesignPlan: async (id: string) => planOf(id),
     plan: async (id: string) => planOf(id),
+    // A share link names a design this account also has in its Library, so it opens as the Library opens it.
+    shareLinkDesign: async () => ({ id: "d_cloud", title: "Cloud workers for Pro" }),
     docScopes: async () => ({ scopes: [MINE, TEAM, ORG] }),
     docResults: async () => ({ days: 30, minimum: 5, enough: true, briefed: 18, large: 31, compared: 18, similar: 11, with_brief: 1.4, without_brief: 2.3 }),
     libraryFolders: async () => ({ scopes: folders }),
