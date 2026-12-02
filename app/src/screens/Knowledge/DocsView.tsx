@@ -23,7 +23,7 @@ import { docMatch, useLibrarySearch, type LibraryHit, type SearchClient } from "
 import { ReaderChrome } from "../Session/Visuals/VisualReader";
 import { libraryChanged, setReaderDoc, useLibraryChanges, useLibraryPicks, useLibraryPlanChanges } from "../../store/libraryReader";
 import { LIBRARY_STAGES, type LibraryStage } from "../../routes";
-import { atStage, folderOf, folderPlacement, groupDocs, loadRecords, placedFolders, repoName, scopeName, scopeSpec, signOffRows, withScopes, type DesignRecord, type GroupBy, type Queue } from "../Library/libraryStages";
+import { atStage, folderOf, folderPlacement, groupDocs, inBoardScope, loadRecords, placedFolders, repoName, scopeName, scopeSpec, signOffRows, withScopes, type DesignRecord, type GroupBy, type Queue } from "../Library/libraryStages";
 import { LibraryList, type BulkDocsClient } from "../Library/LibraryList";
 import { LibraryBoard } from "../Library/LibraryBoard";
 
@@ -512,9 +512,12 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
   }, [client, repo, learn]);
 
   const includeDrafts = !!designReader;
+  const boardScope = layout === "board" ? scope : "";
+  // The full listing keeps an author's local copy of a team share, with its own repo and folder.
+  const listingScope = boardScope && boardScope !== "user" ? undefined : scope || undefined;
   const load = useCallback(() => {
     let live = true;
-    client.docs({ repo, scope: scope || undefined, session, drafts: includeDrafts || undefined }).then(
+    client.docs({ repo, scope: listingScope, session, drafts: includeDrafts || undefined }).then(
       (got) => {
         if (!live) return;
         setListing({ state: "loaded", docs: got.docs });
@@ -525,7 +528,7 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
     return () => {
       live = false;
     };
-  }, [client, repo, scope, session, includeDrafts]);
+  }, [client, repo, listingScope, session, includeDrafts]);
 
   /* The folders, for the groups' names and the folder or repo the sidebar picked; read again with
      every design's record when the sidebar makes a folder or moves a design (libraryChanged). */
@@ -571,11 +574,11 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
   const docs = listing.state === "loaded" ? listing.docs : EMPTY_DOCS;
   /* What each listed design's detail says (its review, its plan's tasks, its folder): read once per
      listing, and again after a change in the sidebar. */
-  const [records, setRecords] = useState<Map<string, DesignRecord>>(() => new Map());
+  const [{ records, recordedDocs }, setRecords] = useState(() => ({ records: new Map<string, DesignRecord>(), recordedDocs: EMPTY_DOCS }));
   useEffect(() => {
     let live = true;
-    if (docs.length === 0) { setRecords(new Map()); return; }
-    loadRecords(client, docs, repo).then((got) => live && setRecords(got));
+    if (docs.length === 0) { setRecords({ records: new Map(), recordedDocs: docs }); return; }
+    loadRecords(client, docs, repo).then((got) => live && setRecords({ records: got, recordedDocs: docs }));
     return () => {
       live = false;
     };
@@ -585,20 +588,26 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
     const place = folderPlacement(placed);
     return new Map(docs.map((d) => [d.id, place(d, records.get(d.id))]));
   }, [docs, records, placed]);
+  const loadingBoardScope = !!boardScope && docs.length > 0 && recordedDocs !== docs;
+  const scopedDocs = useMemo(() => {
+    if (!boardScope) return docs;
+    if (loadingBoardScope) return EMPTY_DOCS;
+    return docs.filter((d) => inBoardScope(boardScope, d, records.get(d.id)));
+  }, [boardScope, docs, loadingBoardScope, records]);
   const [reviewer, setReviewer] = useState("");
-  const reviewers = [...new Set([...records.values()].flatMap((r) => (r.design?.reviewers ?? []).map((x) => x.sub)))];
+  const reviewers = [...new Set(scopedDocs.flatMap((d) => (records.get(d.id)?.design?.reviewers ?? []).map((x) => x.sub)))];
   const q = query.trim().toLowerCase();
   const narrowed = !!(scope || session || stage || folder || inRepo);
   // The Sources are searched only for a query, over the whole Library.
-  const search = useLibrarySearch(client, docs, repo, q, !narrowed && !!q);
-  const authors = [...new Set(docs.flatMap((d) => d.created_by ? [d.created_by] : []))];
+  const search = useLibrarySearch(client, scopedDocs, repo, q, !narrowed && !!q);
+  const authors = [...new Set(scopedDocs.flatMap((d) => d.created_by ? [d.created_by] : []))];
   const recent = (at: number | undefined) => !changed || (at !== undefined && at >= Date.now() / 1000 - Number(changed) * 86400);
   const docRepo = (d: AnalysisDoc) => placements.get(d.id)?.repo ?? d.draft?.repo ?? d.plan_repo;
   const drafts = new Map(docs.flatMap((d) => d.draft ? [[d.id, d.draft] as const] : []));
   const inPlace = (d: AnalysisDoc) => (!folder || (placements.get(d.id)?.key ?? folderOf(records.get(d.id))) === folder)
     && (!inRepo || docRepo(d) === inRepo);
-  const matches = new Map(docs.map((d) => [d.id, docMatch(d, search.details?.get(d.id), q)]));
-  const shown = docs.filter((d) => (!author || d.created_by === author) && (!stage || atStage(stage, d.id, queue, records.get(d.id))) && (!reviewer || !!records.get(d.id)?.design?.reviewers?.some((r) => r.sub === reviewer)) && recent(d.updated_at ?? d.created_at) && inPlace(d) && matches.get(d.id) !== null);
+  const matches = new Map(scopedDocs.map((d) => [d.id, docMatch(d, search.details?.get(d.id), q)]));
+  const shown = scopedDocs.filter((d) => (!author || d.created_by === author) && (!stage || atStage(stage, d.id, queue, records.get(d.id))) && (!reviewer || !!records.get(d.id)?.design?.reviewers?.some((r) => r.sub === reviewer)) && recent(d.updated_at ?? d.created_at) && inPlace(d) && matches.get(d.id) !== null);
   // Decisions, imported passages and kept visuals show only for a search, over the whole Library.
   const sourceHits = q ? search.hits.filter((d) => !reviewer && (!author || author === d.author) && recent(d.changed)) : [];
   const groups = groupDocs(shown, groupBy, queue, records, placed, repos);
@@ -684,7 +693,7 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
       )}
       <div className="flex items-center gap-3 px-8 pt-5">
         <h2 className="text-[22px] font-semibold tracking-[-0.015em]">{heading}</h2>
-        {listing.state === "loaded" && <span className="text-xs text-ink-3" data-testid="library-count">{counted}</span>}
+        {listing.state === "loaded" && !loadingBoardScope && <span className="text-xs text-ink-3" data-testid="library-count">{counted}</span>}
         {picked?.private && <span className="text-xs text-ink-3">only you see this folder</span>}
         <span className="flex-1" />
         <Seg<Layout> name="View" value={layout} options={[["list", "List"], ["board", "Board"]]} onChange={pickLayout} />
@@ -726,7 +735,7 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
           </button>
         </div>
       )}
-      {listing.state === "loading" && <p className="px-8 text-sm text-ink-3">Loading…</p>}
+      {(listing.state === "loading" || loadingBoardScope) && <p className="px-8 text-sm text-ink-3">Loading…</p>}
       {listing.state === "loaded" && docs.length === 0 && sourceHits.length === 0 && !search.searching && !q && (
         <div data-testid="library-empty" className={`${card} mx-8 flex flex-col gap-s1 py-s3`}>
           <h2 className={h2}>No plans saved yet</h2>
@@ -738,7 +747,7 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
           </ol>
         </div>
       )}
-      {listing.state === "loaded" && (docs.length > 0 || q) && shown.length === 0 && sourceHits.length === 0 && !search.searching && <p className="px-8 text-sm text-ink-2">No plan matches.</p>}
+      {listing.state === "loaded" && !loadingBoardScope && (docs.length > 0 || q) && shown.length === 0 && sourceHits.length === 0 && !search.searching && <p className="px-8 text-sm text-ink-2">No plan matches.</p>}
       {layout === "list" && (
         <LibraryList
           key={JSON.stringify([repo, scope, session, picks, stage, folder, inRepo, q, author, reviewer, changed])}

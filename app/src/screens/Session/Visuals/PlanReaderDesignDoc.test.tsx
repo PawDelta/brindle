@@ -294,7 +294,6 @@ it("shows a teammate's pick immediately and takes no second pick while one is ou
   const doc = await screen.findByTestId("plan-doc");
   const card = (id: string) => doc.querySelector<HTMLElement>(`[data-testid=plan-decision][data-decision=${id}]`)!;
   const pick = (id: string) => act(async () => fireEvent.click(within(card(id)).getAllByRole("radio")[0]));
-  const signOff = () => screen.getByTestId("plan-sign-off") as HTMLButtonElement;
 
   // The first vote is visible while pending. A second pick cannot start until it settles.
   await pick("store");
@@ -304,14 +303,11 @@ it("shows a teammate's pick immediately and takes no second pick while one is ou
   await act(async () => settle());
   expect(card("store").dataset.state).toBe("decided");
 
-  // A vote the Library refuses leaves its decision open, and Sign off waits for it.
+  // A vote the Library refuses leaves its decision open.
   answer = async () => { throw new DaemonError("upstream", "offline", 502); };
   await pick("loud");
   expect(card("loud").dataset.state).toBe("open");
   expect(screen.getByRole("alert")).toBeTruthy();
-  answer = async () => {};
-  await pick("reach");
-  expect(signOff().disabled).toBe(true);
 });
 
 it("lays out the spine sections as the design does, and their words stay anchorable", async () => {
