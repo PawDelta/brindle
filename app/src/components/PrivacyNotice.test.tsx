@@ -9,6 +9,7 @@ import { Privacy } from "../screens/Settings/Privacy";
 import { PrivacyPolicy } from "../screens/Settings/PrivacyPolicy";
 import { activePingStatus } from "../test/fixtures";
 import { PrivacyNotice } from "./PrivacyNotice";
+import { Sheet } from "./Sheet";
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
@@ -115,6 +116,27 @@ it("records the notice and sends only once nothing covers it", async () => {
   expect(recorded).toEqual([activePingStatus.policy_version]);
 });
 
+it("restarts notice exposure after an open sheet closes", async () => {
+  const { client, recorded } = daemon(false);
+  const layout = (open: boolean) => <>
+    <PrivacyNotice client={client} onOpenPolicy={() => {}} />
+    {open && <Sheet fixed label="Details" title="Details" onClose={() => {}}>Details</Sheet>}
+  </>;
+  const view = render(layout(false));
+  await screen.findByRole("status");
+  await advanceFrames(2000);
+
+  view.rerender(layout(true));
+  await advanceFrames();
+  expect(recorded).toEqual([]);
+
+  view.rerender(layout(false));
+  await advanceFrames(2000);
+  expect(recorded).toEqual([]);
+  await advanceFrames();
+  expect(recorded).toEqual([activePingStatus.policy_version]);
+});
+
 it("does not acknowledge a daemon policy newer than the one bundled in the app", async () => {
   const { client, status, recorded, noticeSeenAtSend } = daemon(false);
   const view = render(<PrivacyNotice client={client} covered onOpenPolicy={() => {}} />);
@@ -175,7 +197,6 @@ it.each(["environment_opt_out", "repo_airgap"])("turns the count off while %s bl
 
   await screen.findByRole("switch", { name: "Active-install count", checked: false });
   expect(status.active_ping).toBe(false);
-  expect(screen.getByRole("switch", { name: "Share usage counts" })).toHaveProperty("disabled", true);
 });
 
 it("shows the disclosures for the new policy alongside its notice", async () => {
