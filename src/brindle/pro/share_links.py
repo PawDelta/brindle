@@ -28,6 +28,7 @@ from brindle.service.errors import ServiceError
 # An org's link policy refusing (share links off, or kept to its members): shown as the Library words it.
 POLICY_REFUSALS = ("share_links_off", "org_only", "sign_in_required", "sso_required")
 ACCESS = ("anyone", "org", "off")
+PERMISSIONS = ("view", "comment", "edit")
 NO_PLAN = "share links come with brindle Pro and up"
 LINKS_OFF = "Share links are turned off by your organization's admin."
 
@@ -92,7 +93,7 @@ def _link(raw: Any) -> dict | None:
     return {"url": raw["url"],
             "created_at": float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else None,
             "access": raw["access"] if raw.get("access") in ACCESS else "anyone",
-            "permission": raw.get("permission") if raw.get("permission") in ("view", "edit") else "view",
+            "permission": raw.get("permission") if raw.get("permission") in PERMISSIONS else "view",
             "scope": raw.get("scope") if isinstance(raw.get("scope"), dict) else None}
 
 
@@ -181,8 +182,8 @@ def copy(doc_id: str, *, scope=None, team=None, permission=None, client=None, st
         if team:
             body["team"] = team
         if permission is not None:
-            if permission not in ("view", "edit"):
-                raise ServiceError("invalid_request", "choose view or edit for this link", 422)
+            if permission not in PERMISSIONS:
+                raise ServiceError("invalid_request", "choose view, comment or edit for this link", 422)
             body = {**(body or {}), "permission": permission}
         link = state["link"]
         existing = (link or {}).get("scope") or {}

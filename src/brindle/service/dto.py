@@ -759,7 +759,7 @@ class SharePeopleDTO(_DTO):
 class ShareLinkSettingsDTO(_DTO):
     scope: Literal["org", "team"] | None = None
     team: str | None = None
-    permission: Literal["view", "edit"] = "view"
+    permission: Literal["view", "comment", "edit"] = "comment"
 
 
 class DesignLinkScopeDTO(_DTO):
@@ -772,7 +772,7 @@ class DesignLinkDTO(_DTO):
     url: str
     created_at: float | None = None
     access: Literal["anyone", "org", "off"]
-    permission: Literal["view", "edit"] = "view"
+    permission: Literal["view", "comment", "edit"] = "view"
     scope: DesignLinkScopeDTO | None = None
 
 

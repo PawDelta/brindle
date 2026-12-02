@@ -610,26 +610,70 @@ def _own_share_back_on(scope: dict, client, store) -> bool:
         return False
 
 
+def _scope_exists(db: DB, p: dict, doc_id: str, scope: dict, client, store) -> bool | None:
+    meta = review_policies.ask(db, p, "GET", ad._doc_path(doc_id), document=True, client=client, store=store)
+    scopes = meta.get("scopes")
+    if not isinstance(scopes, list):
+        return None
+    return any(isinstance(s, dict) and s.get("kind") == scope["kind"] and s.get("id") == scope["id"] for s in scopes)
+
+
+def _doc_with_scope(db: DB, p: dict, scope: dict, client, store) -> str | None:
+    """Find an existing scope on the plan's Library document."""
+    current = link(db, p["id"])
+    if not current or not current["doc_id"]:
+        return None
+    _own(current, _require_team(store))
+    doc_id = current["doc_id"]
+    return doc_id if _scope_exists(db, p, doc_id, scope, client, store) else None
+
+
 def share(db: DB, plan_id: str, scope: Any, *, reviewers: Any = None, permissions: dict | None = None,
-          folder: dict | None = None, client=None, store=None, now: float | None = None) -> dict:
+          access: str | None = None, only_if_exists: bool = False, folder: dict | None = None,
+          client=None, store=None, now: float | None = None) -> dict | None:
     """Save the plan to the Library and share it with ``scope`` (a team or
     the org). Safe to run again: a plan keeps its one document, so this also
     adds a scope or finishes a share that failed partway. ``reviewers``:
     ``[{sub, required?}]``; ``permissions``: ``{sub: {can_edit, can_suggest,
     can_comment}}`` for other teammates; ``folder``: ``{scope, id}`` instead
-    of the default ``Designs`` folder. Returns the link."""
+    of the default ``Designs`` folder. ``access`` sets the scope's role. When
+    omitted the Library keeps an existing role or defaults a new share to
+    comment. A role-only update to an existing scope keeps the plan's format
+    team. ``only_if_exists`` also prevents a stale role edit from sharing
+    again if the scope is already gone. Returns the current link."""
     p = plan_docs._plan(db, plan_id)
     if reviewers is not None:
         _review_open(p)
     scope = _scope(scope)
+    body: dict[str, Any] = {"scope": scope}
+    if access is not None:
+        if access not in ("view", "comment", "edit"):
+            raise ServiceError("invalid", "access is view, comment or edit", 400)
+        body["access"] = access
     team = scope["id"] if scope["kind"] == "group" else None
     client, store = ad._session(client, store)
     people = None if reviewers is None else _reviewers(reviewers)
-    doc_id = ensure_doc(db, p, team, folder, client=client, store=store, now=now)
+    role_only = access is not None and people is None and not permissions and folder is None
+    if only_if_exists and not role_only:
+        raise ServiceError("invalid", "an update-only share needs a scope access change", 400)
+    existing_doc = _doc_with_scope(db, p, scope, client, store) if role_only else None
+    if existing_doc is not None:
+        body["only_if_exists"] = True
+    elif only_if_exists:
+        return link(db, p["id"])
+    doc_id = existing_doc or ensure_doc(db, p, team, folder, client=client, store=store, now=now)
 
     def send() -> None:
-        review_policies.ask(db, p, "POST", ad._doc_path(doc_id, "/share"), {"scope": scope}, document=False,
-                            client=client, store=store)
+        try:
+            review_policies.ask(db, p, "POST", ad._doc_path(doc_id, "/share"), body, document=False,
+                                client=client, store=store)
+        except ad.Refused as e:
+            # The Library also reports concurrent design changes as conflicts. A confirmed
+            # removal can complete quietly because the panel reloads access after the write.
+            if existing_doc is None or (e.status, e.code) != (409, "conflict"):
+                raise
+            if _scope_exists(db, p, doc_id, scope, client, store) is not False:
+                raise
 
     try:
         send()
@@ -640,7 +684,8 @@ def share(db: DB, plan_id: str, scope: Any, *, reviewers: Any = None, permission
         if not (_share_switch_off(e) and _own_share_back_on(scope, client, store)):
             raise
         send()
-    doc_templates.set_team(db, p["id"], team)       # its gates follow that team's format from now on
+    if existing_doc is None:
+        doc_templates.set_team(db, p["id"], team)  # new destination: its gates follow that team's format
     if people or permissions:
         _grant(db, p, doc_id, people or [], permissions, client, store)
     if people is not None:

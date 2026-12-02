@@ -53,8 +53,8 @@ export function planSource(client: PlanReaderClient, id: string): DocSource {
       signOff: (sub, must) => client.setPlanPersonSignOff!(id, sub, must),
       revoke: (sub) => client.removePlanPerson!(id, sub),
       revokeScope: (scope) => client.removePlanScope!(id, scope),
-      shareScope: client.sharePlan && (async (scope) => {
-        const plan = await client.sharePlan!(id, scope);
+      shareScope: client.sharePlan && (async (scope, access, onlyIfExists) => {
+        const plan = await client.sharePlan!(id, scope, undefined, access, onlyIfExists);
         libraryChanged();
         return plan;
       }),

@@ -13,7 +13,7 @@ it("copies the selected organization or team URL from the plan menu", async () =
     planShareLink: async () => ({ available: true, scoped: true, link: null }),
     copyPlanShareLink: async (_id, _repo, selection) => ({ available: true, scoped: true, link: {
       url: `https://plans.pawdelta.com/acme/${selection?.scope === "team" && selection.team === "g" ? "core/" : selection?.scope === "org" ? "" : "invalid/"}plan/token`,
-      access: "org", created_at: 1,
+      access: "org", created_at: 1, permission: selection?.permission ?? "view",
     } }),
     revokePlanShareLink: async () => ({ available: true, link: null }),
   }, "p1")!;
@@ -22,6 +22,7 @@ it("copies the selected organization or team URL from the plan menu", async () =
   fireEvent.change(picker, { target: { value: "team:g" } });
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Copy link" })));
   expect(copied).toEqual(["https://plans.pawdelta.com/acme/core/plan/token"]);
+  expect((screen.getByRole("combobox", { name: "Link access" }) as HTMLSelectElement).value).toBe("comment");
   fireEvent.change(picker, { target: { value: "org" } });
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Copy link" })));
   expect(copied[1]).toBe("https://plans.pawdelta.com/acme/plan/token");
