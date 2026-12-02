@@ -1614,17 +1614,18 @@ class ReadinessWatch:
                 repr([tuple(r) for r in db.conn.execute("SELECT branch, url, merged_at FROM session_prs"
                                                         " WHERE root_id = ?", (root_id,))]))
 
-    def sweep(self, db: DB) -> list[str]:
+    def sweep(self, db: DB, *, sync_pending: bool = True) -> list[str]:
         """The sessions that just became ready (each announced on the bus)."""
-        try:
-            sweep_timing.run("sync_idle_sessions", session_sync.refresh_idle_sessions, db,
-                             self.idle_fetched_at, self.sync_seen)
-        except Exception:  # noqa: BLE001 - one missed sync never stops the sweep
-            log.exception("brindle: couldn't sync idle sessions")
-        try:
-            sweep_timing.run("refresh_session_drift", session_sync.refresh_drift_flags, db, self.sync_seen)
-        except Exception:  # noqa: BLE001 - one missed measurement never stops the sweep
-            log.exception("brindle: couldn't refresh session drift flags")
+        if sync_pending:
+            try:
+                sweep_timing.run("sync_idle_sessions", session_sync.refresh_idle_sessions, db,
+                                 self.idle_fetched_at, self.sync_seen)
+            except Exception:  # noqa: BLE001 - one missed sync never stops the sweep
+                log.exception("brindle: couldn't sync idle sessions")
+            try:
+                sweep_timing.run("refresh_session_drift", session_sync.refresh_drift_flags, db, self.sync_seen)
+            except Exception:  # noqa: BLE001 - one missed measurement never stops the sweep
+                log.exception("brindle: couldn't refresh session drift flags")
         if spawn.room() < 1:
             return []
         poll_merged(db)
@@ -1632,10 +1633,11 @@ class ReadinessWatch:
             refresh_pr_states(db)
         except Exception:  # noqa: BLE001 - a missed refresh never stops the sweep
             log.exception("brindle: couldn't refresh session PR checks")
-        try:
-            session_sync.tell_refused_fetches(db)
-        except Exception:  # noqa: BLE001 - a missed notice never stops the sweep
-            log.exception("brindle: couldn't tell a supervisor about a refused fetch")
+        if sync_pending:
+            try:
+                session_sync.tell_refused_fetches(db)
+            except Exception:  # noqa: BLE001 - a missed notice never stops the sweep
+                log.exception("brindle: couldn't tell a supervisor about a refused fetch")
         from brindle.daemon import routes_actions
 
         try:
@@ -1699,10 +1701,11 @@ class ReadinessWatch:
             roots = tuple(tuple(row) for row in db.conn.execute(
                 "SELECT id, workspace_id, status FROM agents"
                 " WHERE parent_id IS NULL AND status != 'done' AND dismissed_at IS NULL ORDER BY id"))
-            if (roots == self._swept_roots and not self._pr_work_pending(db)
-                    and not session_sync.sweep_pending(db, self.idle_fetched_at, self.sync_seen)):
+            sync_pending = (roots != self._swept_roots
+                            or session_sync.sweep_pending(db, self.idle_fetched_at, self.sync_seen))
+            if not sync_pending and not self._pr_work_pending(db):
                 return
-            self.sweep(db)
+            self.sweep(db, sync_pending=sync_pending)
             self._swept_roots = roots
         except Exception:  # noqa: BLE001 - a missed notice never stops the daemon
             self._swept_roots = None
