@@ -352,6 +352,7 @@ def test_a_turn_on_while_a_timed_out_disable_finishes_carries_its_purge_out_once
     assert [json.loads(body)["install"] for _, _, path, body, _ in usage.requests if path.endswith("/active")] == [new]
 
 
+@pytest.mark.variant("purging an unregistered repo's counts must preserve its veto until a later send sees it clear")
 def test_a_repo_known_only_by_its_counts_keeps_its_air_gap_once_they_are_purged(usage, tmp_path):
     """Repo A is known to the daemon only because it counted; an air gap
     written to it purges its counts, and still turns every daemon send off:
@@ -425,6 +426,7 @@ def test_a_flush_from_one_repo_sends_its_counts_and_drops_a_repo_turned_off(usag
     assert not usage_events.spool_path().exists()
 
 
+@pytest.mark.variant("the usage opt-out must persist immediately while the spool purge waits for the in-flight batch")
 def test_turning_usage_off_waits_for_a_flush_in_flight_then_purges(usage, tmp_path, monkeypatch):
     """The disable asks for the dispatch lock while the batch's request is
     on its way: it waits (only its sticky opt-out written, nothing purged), and once the
@@ -556,6 +558,7 @@ def test_a_switch_off_forget_waits_while_a_repo_known_only_by_its_counts_is_air_
     assert not {"forget_pending", active_ping.FORGET_VETO} & set(config._read_json(active_ping._state_path()))
 
 
+@pytest.mark.variant("finishing an older deletion must preserve the veto for the new deletion queued by switch-off")
 def test_an_older_forget_finishing_during_a_switch_off_keeps_the_air_gap_kept_for_it(usage, tmp_path, monkeypatch):
     """An older id's forget dispatch has had its answer, and not yet written
     what is left, when the switch-off purges a repo known only by its counts
@@ -638,7 +641,10 @@ def _lock_free() -> bool:
         os.close(fd)
 
 
-@pytest.mark.parametrize("route", ["/usage", "/funnel"])
+@pytest.mark.parametrize("route", [
+    pytest.param("/usage", marks=pytest.mark.variant("usage connect and response must leave the spool's state lock free")),
+    pytest.param("/funnel", marks=pytest.mark.variant("the separate funnel sender must also leave the state lock free")),
+])
 def test_no_send_waits_on_the_network_holding_the_state_lock(usage, tmp_path, route):
     """A usage batch or a funnel step connects (the name lookup included)
     and waits for its answer with the state's lock let go: a count made
@@ -731,7 +737,7 @@ def test_a_registered_repo_that_doesnt_answer_holds_every_app_send(usage, tmp_pa
 
 
 @pytest.mark.parametrize("kept", [
-    "read",
+    pytest.param("read", marks=pytest.mark.variant("a registered repo disappearing after a daemon read must retain its veto")),
     pytest.param("an older form", marks=pytest.mark.variant(
         "a verdict kept as a bare true (before reads carried their order) was taken for no air gap")),
     pytest.param("read over a clock-ordered no", marks=pytest.mark.variant(
@@ -810,6 +816,7 @@ def test_an_older_read_finishing_late_never_replaces_the_kept_air_gap(usage, tmp
     assert active_ping._root_airgapped(root) is True
 
 
+@pytest.mark.variant("wall-clock rollback must not make the older read override the newer air gap")
 def test_a_read_after_the_clock_went_back_still_replaces_the_kept_air_gap(tmp_path, monkeypatch):
     """The wall clock goes back between two reads of a repo (an NTP step): the
     later read, which saw the air gap set, is still the one kept for when the
@@ -825,7 +832,7 @@ def test_a_read_after_the_clock_went_back_still_replaces_the_kept_air_gap(tmp_pa
 
 
 @pytest.mark.parametrize("limit", [
-    "full",
+    pytest.param("full", marks=pytest.mark.variant("a repo worker still running past the full read limit must be reused as unreachable")),
     pytest.param("the request's budget", marks=pytest.mark.variant(
         "a read cut short by its request's deadline wasn't stuck until the full limit, so another started")),
 ])
@@ -891,7 +898,7 @@ def _on_lock(monkeypatch, dispatch=None, state=None):
 
 
 @pytest.mark.parametrize("when", [
-    "connect",
+    pytest.param("connect", marks=pytest.mark.variant("a repo opt-out during connect must veto the entire pending batch")),
     pytest.param("dispatch lock", marks=pytest.mark.variant(
         "a repo that turned usage off while the batch waited for the dispatch lock (after its last read)")),
     pytest.param("state lock", marks=pytest.mark.variant(
@@ -935,7 +942,7 @@ class _Clock:
 
 
 @pytest.mark.parametrize("first", [
-    "refuses",
+    pytest.param("refuses", marks=pytest.mark.variant("a definite repo refusal must short-circuit without reading the rest of the batch")),
     pytest.param("spends the deadline", marks=pytest.mark.variant(
         "the last check gave each repo a full read limit past the request's own deadline")),
 ])
@@ -1034,6 +1041,7 @@ def test_a_kept_air_gapped_root_stalled_on_its_lookup_holds_no_count_up(usage, t
     assert not flushing.is_alive()
 
 
+@pytest.mark.variant("a prune's stale clear verdict must not retire an air gap renewed while it reads another repo")
 def test_a_root_air_gapped_again_while_a_prune_reads_stays_kept(usage, tmp_path, monkeypatch):
     """A prune reads kept root A as cleared and is still reading B when A,
     counted meanwhile, is air-gapped again and its counts purged: A's veto
