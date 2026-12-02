@@ -14,7 +14,7 @@ const UNTITLED = "Plan";
 const ANCHOR_KINDS = ["text", "diagram", "decision", "section"];
 const ANCHOR_FIELDS = ["kind", "section", "start", "end", "quote", "decision", "option", "state"];
 const STATUSES = ["open", "resolved", "accepted", "rejected"];
-const REVISION_SOURCES = ["proposal", "edit", "suggestion"];
+const REVISION_SOURCES = ["proposal", "edit", "suggestion", "freeze"];
 const ANSWER_ID = /^own-[A-Za-z0-9_-]{1,28}$/;
 const SIGNED = "signed_off", CHANGES = "changes_requested", WAITING = "waiting", WAIVED = "waived";
 const MET = [SIGNED, WAIVED];

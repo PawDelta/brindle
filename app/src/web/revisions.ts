@@ -4,7 +4,7 @@
    as the daemon works it out for the app. */
 
 import type { DocHistoryEntry, DocRevisionComparison } from "../api/client";
-import { content, PERSON, type View } from "./libraryView";
+import { content, gate, PERSON, type View } from "./libraryView";
 
 const isObj = (raw: unknown): raw is View => typeof raw === "object" && raw !== null && !Array.isArray(raw);
 const list = (raw: unknown): unknown[] => (Array.isArray(raw) ? raw : []);
@@ -12,21 +12,50 @@ const at = (raw: unknown) => (typeof raw === "number" ? raw : 0);
 const who = (sub: unknown, me: string) => (sub === me ? PERSON : String(sub));
 
 export function timeline(view: View, me: string): { events: DocHistoryEntry[] } {
+  const revisions = list(view.revisions).filter((r): r is View & { rev: number } => isObj(r) && Number.isInteger(r.rev));
+  const signatures = list(view.sign_offs).flatMap((s): DocHistoryEntry[] =>
+    isObj(s) && typeof s.rev === "number" && Number.isInteger(s.rev) && typeof s.sub === "string" ? [{
+      id: `sign_off:${s.rev}:${s.sub}`, kind: "sign_off", actor: who(s.sub, me), rev: s.rev, version: null, at: at(s.at),
+    }] : []);
   const events: DocHistoryEntry[] = [
-    ...list(view.revisions).flatMap((r) => isObj(r) && Number.isInteger(r.rev) ? [{
-      id: `revision:${r.rev}`, kind: "revision" as const, actor: who(r.author, me), rev: r.rev as number, version: null, at: at(r.at),
-      source: typeof r.source === "string" ? r.source : undefined, changed: list(r.changed),
-    }] : []),
-    ...list(view.sign_offs).flatMap((s) => isObj(s) && Number.isInteger(s.rev) && typeof s.sub === "string" ? [{
-      id: `sign_off:${s.rev}:${s.sub}`, kind: "sign_off" as const, actor: who(s.sub, me), rev: s.rev as number, version: null, at: at(s.at),
-    }] : []),
-  ] as DocHistoryEntry[];
+    ...revisions.map((r) => ({
+      id: `revision:${r.rev}`, kind: "revision" as const, actor: who(r.author, me), rev: r.rev, version: null, at: at(r.at),
+      source: typeof r.source === "string" ? r.source : undefined,
+      changed: list(r.changed).filter((value): value is string => typeof value === "string"),
+    })),
+    ...revisions.filter((r) => r.source === "freeze").map((r) => ({
+      id: `freeze:${r.rev}`, kind: "freeze" as const, actor: who(r.author, me), rev: r.rev, version: r.rev, at: at(r.at),
+    })),
+    ...signatures,
+  ];
+
+  // The Library stores a change request as an overview comment. Match the newest open
+  // overview comment from each reviewer whose review gate records a change request.
+  const requesting = new Set(gate(view, me).reviewers?.flatMap((r) =>
+    r.status === "changes_requested" ? r.sub ? [r.sub] : r.changes_by ?? [] : []));
+  const approved = new Map(signatures.filter((s) => s.rev === view.rev).map((s) => [s.actor, s.at]));
+  const requests = new Map<string, DocHistoryEntry>();
+  for (const t of list(view.threads)) {
+    if (!isObj(t) || typeof t.author !== "string" || !requesting.has(t.author) ||
+        t.status !== "open" || t.kind !== "comment" || t.question || !Number.isInteger(t.id) ||
+        !isObj(t.anchor) || t.anchor.kind !== "section" || (t.anchor.section && t.anchor.section !== "lede")) continue;
+    const latest = requests.get(t.author);
+    const actor = who(t.author, me);
+    const when = at(t.at);
+    const signedAt = approved.get(actor);
+    if ((latest && when < latest.at) || (signedAt !== undefined && when <= signedAt)) continue;
+    requests.set(t.author, {
+      id: `changes:${t.id}`, kind: "changes", actor,
+      rev: typeof t.rev === "number" ? t.rev : null, version: null, at: when,
+    });
+  }
+  events.push(...requests.values());
   return { events: events.sort((a, b) => b.at - a.at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0)) };
 }
 
 type Op = [kind: "replace" | "delete" | "insert", a: number, b: number, x: number, y: number];
 
-/* Where two texts differ, word by word, in character offsets: difflib's opcodes without "equal". */
+/* Where two texts differ, word by word, in Unicode code points, as in plan_docs.compare_revisions. */
 export function opcodes(left: string, right: string): Op[] {
   if (left === right) return [];
   const a = left.match(/\s+|[^\s]+/g) ?? [], b = right.match(/\s+|[^\s]+/g) ?? [];
@@ -35,8 +64,8 @@ export function opcodes(left: string, right: string): Op[] {
   let ha = a.length, hb = b.length;
   while (ha > lo && hb > lo && a[ha - 1] === b[hb - 1]) { ha--; hb--; }
   const offA = [0], offB = [0];
-  for (const t of a) offA.push(offA[offA.length - 1] + t.length);
-  for (const t of b) offB.push(offB[offB.length - 1] + t.length);
+  for (const t of a) offA.push(offA[offA.length - 1] + Array.from(t).length);
+  for (const t of b) offB.push(offB[offB.length - 1] + Array.from(t).length);
   const n = ha - lo, m = hb - lo;
   // The middle, matched by longest common subsequence; one replacement when it is too big to match.
   const pairs: [number, number][] = [];
@@ -86,9 +115,13 @@ export function compare(current: Revision, previous: Revision | null): DocRevisi
     const old = before.get(id), now = after.get(id);
     if (same(old, now) || !baseline) continue;
     const left = old?.markdown ?? "", right = now?.markdown ?? "";
+    const leftChars = Array.from(left), rightChars = Array.from(right);
     changes.push({
       section: id, before: old ?? null, after: now ?? null,
-      spans: opcodes(left, right).map(([kind, a, b, x, y]) => ({ kind, before_start: a, before_end: b, start: x, end: y, before: left.slice(a, b), after: right.slice(x, y) })),
+      spans: opcodes(left, right).map(([kind, a, b, x, y]) => ({
+        kind, before_start: a, before_end: b, start: x, end: y,
+        before: leftChars.slice(a, b).join(""), after: rightChars.slice(x, y).join(""),
+      })),
     });
   }
   return {

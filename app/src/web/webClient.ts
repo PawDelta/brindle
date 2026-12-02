@@ -45,7 +45,7 @@ const LINK_ACCESS = ["anyone", "org", "team", "off"];
 
 type Method = "GET" | "POST" | "PUT" | "DELETE";
 export type WebReaderClient = DesignReaderClient & Required<Pick<DesignReaderClient,
-  "sharedDesignHistory" | "sharedDesignRevisionChanges" | "designPeople" | "designAccess"
+  "sharedDesignHistory" | "sharedDesignRevisionChanges" | "restoreSharedDesign" | "designPeople" | "designAccess"
   | "inviteDesignPerson" | "setDesignPersonAccess" | "setDesignPersonSignOff" | "removeDesignPerson" | "removeDesignScope"
   | "designShareLink" | "copyDesignShareLink" | "updateDesignShareLink" | "revokeDesignShareLink" | "liveReview" | "openInApp">>;
 
@@ -231,8 +231,25 @@ export function webReaderClient(config: WebReaderConfig, doc: string): WebReader
     throw new DaemonError("invalid", "This change can't be made here.", 400);
   }
 
+  const readRevision = (id: string, rev: number) => call("GET", design(id, `/revisions/${rev}`));
   async function revision(id: string, rev: number) {
-    return { rev, ...content(await call("GET", design(id, `/revisions/${rev}`))) };
+    return { rev, ...content(await readRevision(id, rev)) };
+  }
+
+  async function restore(id: string, rev: number, from: number): Promise<SharedDesign> {
+    if (!Number.isSafeInteger(rev) || !Number.isSafeInteger(from) || from <= 0 || from >= rev) {
+      throw new DaemonError("invalid", "Choose an earlier revision to restore.", 400);
+    }
+    const view = await readView(id);
+    if (!can(view, me, "can_edit")) throw new DaemonError("forbidden", "Editing access is required to restore a revision.", 403);
+    if (isObj(view.draft)) {
+      if (view.draft.frozen) throw new DaemonError("frozen", "This version is frozen for approval. Reopen it before changing the plan.", 409);
+      throw new DaemonError("live_draft", "The Library has a live draft and cannot restore a whole revision.", 409);
+    }
+    if (view.rev !== rev) throw new DaemonError("stale", "The Library has moved on. Read the plan again before restoring.", 409);
+    // Send the archived content, preserving fields that the reading projection masks or omits.
+    const { lede, sections, decisions, split, ask } = await readRevision(id, from);
+    return viewAfter(id, await call("POST", design(id, "/revisions"), { rev, lede, sections, decisions, split, ask }));
   }
 
   const client: WebReaderClient = {
@@ -254,6 +271,7 @@ export function webReaderClient(config: WebReaderConfig, doc: string): WebReader
       const [current, previous] = await Promise.all([revision(id, rev), older.length ? revision(id, Math.max(...older)) : null]);
       return compare(current, previous);
     },
+    restoreSharedDesign: restore,
     designPeople: (id, query = {}) => people(id, query) as never,
     designAccess: (id) => access(id),
     inviteDesignPerson: async (id, sub, accessLevel, signOff) => shown(id, await answered(id, await call("POST", doc_(id, "/share"),
