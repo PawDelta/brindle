@@ -57,8 +57,10 @@ export interface AppState {
   sessionViews: Record<string, { began: number; workspace: WorkspaceDTO }>;
   /* Agent id → the pane its launch announced (agent.pane_registered) and that event's id: a new session's
      pane shows from the event, not from a whole snapshot rendered after it (seconds each on a busy machine),
-     and a snapshot whose reads began before the event keeps it. Gone once a later read is applied. */
-  panes: Record<string, { event: number; window: string; tmux_server: string | null }>;
+     and a snapshot whose reads began before the event keeps it. Gone once a later read is applied. `row`:
+     the agent's workspace as the snapshot lists it, the agent alone in it, for rows that don't list it yet
+     (a session just started: its tree, hence its pane, would wait for a snapshot that does). */
+  panes: Record<string, { event: number; window: string; tmux_server: string | null; row: WorkspaceDTO | null }>;
   /* Visual id → the bus event that took it out of the Inbox (read, answered, dismissed): an inbox read
      begun before that event still has it, and mustn't put it back. Gone once a later read is applied. */
   settledVisuals: Record<string, number>;
@@ -186,15 +188,34 @@ function withChat(rows: WorkspaceDTO[], row: WorkspaceDTO): WorkspaceDTO[] {
   });
 }
 
-/* `rows` with each announced pane (AppState.panes) on its agent, where the agent is listed. */
+/* `rows` with each announced pane (AppState.panes) on its agent: where the agent is listed, on its entry;
+   where it isn't, its event's row put in (the agent added to its workspace, or the workspace added). */
 function withPanes(rows: WorkspaceDTO[], panes: AppState["panes"]): WorkspaceDTO[] {
-  if (Object.keys(panes).length === 0) return rows;
-  return rows.map((ws) => (ws.agents?.some((a) => a.id in panes)
+  const announced = Object.entries(panes);
+  if (announced.length === 0) return rows;
+  const listed = new Set(rows.flatMap((ws) => (ws.agents ?? []).map((a) => a.id)));
+  let out = rows.map((ws) => (ws.agents?.some((a) => a.id in panes)
     ? { ...ws, agents: ws.agents.map((a) => {
         const pane = panes[a.id];
         return pane ? { ...a, window: pane.window, tmux_server: pane.tmux_server } : a;
       }) }
     : ws));
+  for (const [id, { row, window, tmux_server }] of announced) {
+    const agent = row?.agents?.find((a) => a.id === id);
+    if (listed.has(id) || !row || !agent) continue;
+    const placed = { ...agent, window, tmux_server };
+    out = out.some((ws) => ws.id === row.id)
+      ? out.map((ws) => (ws.id === row.id ? { ...ws, agents: [...(ws.agents ?? []), placed] } : ws))
+      : [...out, { ...row, agents: [placed] }];
+  }
+  return out;
+}
+
+/* A pane event's `row`, where it is one (a workspace with its agents). */
+function paneRow(row: unknown): WorkspaceDTO | null {
+  if (typeof row !== "object" || row === null) return null;
+  const ws = row as Partial<WorkspaceDTO>;
+  return typeof ws.id === "string" && Array.isArray(ws.agents) ? (ws as WorkspaceDTO) : null;
 }
 
 /* One boundary for every live surface, including Inbox badges. Do not drop
@@ -285,9 +306,10 @@ function applyEvent(state: AppState, e: BusEvent): AppState {
     }
     case "agent.pane_registered": {
       // A launch's window is up: its pane shows now; the read this asks for fills in the rest.
-      const { window, tmux_server: server } = e.payload;
+      const { window, tmux_server: server, row } = e.payload;
       if (!e.agent_id || typeof window !== "string" || !window) return { ...state, stale: true };
-      const panes = { ...state.panes, [e.agent_id]: { event: e.id, window, tmux_server: typeof server === "string" ? server : null } };
+      const pane = { event: e.id, window, tmux_server: typeof server === "string" ? server : null, row: paneRow(row) };
+      const panes = { ...state.panes, [e.agent_id]: pane };
       return { ...state, stale: true, panes, workspaces: withPanes(state.workspaces, panes) };
     }
     case "visual.read":

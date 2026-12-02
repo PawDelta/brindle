@@ -15,7 +15,7 @@ it("typed_words_reach_the_engine", async () => {
   vi.stubGlobal("matchMedia", () => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }));
   const agent = { id: "sup1", provider: "claude", status: "idle", window: "s:@1", tmux_server: "brindle" } as AgentDTO;
   const vouched: [string | null, boolean][] = [], written: string[] = [];
-  const client = { meta: async () => ({ visuals: true }), agent: async () => agent,
+  const client = { meta: async () => ({ visuals: true }), agent: async () => agent, sessionAttached() {},
     transcript: async () => ({ cursor: "history:3", reset: true, messages: [
       { role: "user", text: "Keep my earlier request", history: true },
       { role: "restart", text: "", history: true },

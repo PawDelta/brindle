@@ -1240,6 +1240,39 @@ describe("App", () => {
     expect(daemon.requests.some((r) => r.path.endsWith("/pause"))).toBe(false);
   });
 
+  it("shows a new session's terminal from its launch's pane event, before any snapshot lists the session", async () => {
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [], workspaces: [{ ...root, agents: [] }] });
+    const { client, store, sync } = connectDaemon(daemon);
+    renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "new", repo: REPO }} />);
+    const prompt = await screen.findByLabelText("What should brindle work on?");
+    await act(async () => { await sync.idle(); });
+    // Every snapshot from here on is held back: only the event can say where the new session is.
+    const snapshot = client.snapshot.bind(client);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    vi.spyOn(client, "snapshot").mockImplementation(async () => { await held; return snapshot(); });
+    const pane = () => within(screen.getByRole("region", { name: "Session" }));
+    try {
+      fireEvent.change(prompt, { target: { value: "Fix the flaky test" } });
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      await waitFor(() => expect(pane().getByTestId("state-card").dataset.kind).toBe("starting"));
+      expect(store.getState().workspaces.flatMap((ws) => ws.agents ?? []).some((a) => a.id === "new1")).toBe(false);
+
+      const launched = daemon.data.workspaces.flatMap((ws) => ws.agents ?? []).find((a) => a.id === "new1")!;
+      await act(async () => {
+        daemon.publish("agent.pane_registered", {
+          root_id: "new1", agent_id: "new1", workspace_id: "proj", repo_root: REPO,
+          payload: { window: launched.window, tmux_server: launched.tmux_server, row: { ...root, agents: [launched] } },
+        });
+      });
+      await waitFor(() => expect(pane().getByTestId("terminal").textContent).toBe("new1"));
+      expect(pane().queryByTestId("state-card")).toBeNull();
+    } finally {
+      release();
+      sync.stop();
+    }
+  });
+
   it.each(["running", "exited"])("keeps a newly launched pane starting until its own window arrives (%s)", async (registered) => {
     const daemon = new FakeDaemon({
       repos: [{ repo_root: REPO, name: "proj" }, { repo_root: OTHER, name: "other" }],

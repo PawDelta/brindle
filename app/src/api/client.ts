@@ -1854,6 +1854,8 @@ export class DaemonClient {
   private readonly fetchImpl: typeof fetch;
   private readonly connect?: WebSocketFactory;
   private inboxAcknowledgements = 0;
+  /* Sessions this client started whose terminal hasn't attached yet (sessionAttached): when each was asked for. */
+  private readonly starting = new Map<string, number>();
 
   /* Sync reads begun before an action settled cannot restore its old card.
      Ordinary stream traffic leaves this generation alone. */
@@ -1930,8 +1932,21 @@ export class DaemonClient {
 
   /* Throws a DaemonError with `conflict` set when sessions already run in the
      repo: ask, then call again with `choice` and `session_id`. */
-  startSession(body: StartSession) {
-    return this.post<StartResult>("/sessions", body);
+  async startSession(body: StartSession) {
+    const clicked = Date.now() / 1000;
+    const started = await this.post<StartResult>("/sessions", body);
+    if (!("opened" in started)) this.starting.set(started.id, clicked);
+    return started;
+  }
+
+  /* Session `root`'s terminal has attached to its pane. For one this client started (startSession), the engine
+     hears it with when that start was asked for: the end of its "ready detail" log line. Once per start; a
+     failure is only a missed log line. */
+  sessionAttached(root: string): void {
+    const clicked = this.starting.get(root);
+    if (clicked === undefined) return;
+    this.starting.delete(root);
+    void this.post<unknown>("/sessions/attached", { root, at: Date.now() / 1000, clicked }).catch(() => undefined);
   }
 
   setRepoGitIdentity(repo: string, name: string, email: string) {

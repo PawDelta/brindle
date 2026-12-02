@@ -821,10 +821,12 @@ def _launch_deferred(path: str, agent: Agent, ws: Workspace, prompt: str | None,
                     background_setup=background_setup, model_checked=True)
             # The status may have been published before the window was registered.
             # Wake snapshot readers once they can see the pane, even if status is unchanged.
-            # The pane itself rides along: the app shows it from this event rather than
-            # wait for a whole snapshot rendered after it (seconds each on a busy machine).
+            # The pane itself rides along, with its workspace's row: the app shows it from this
+            # event rather than wait for a whole snapshot rendered after it (seconds each on a
+            # busy machine), which a new session's row may not even be in yet.
             up = own.get_agent(agent.id)
-            pane = {"window": up.tmux_window, "tmux_server": up.tmux_server} if up and up.tmux_window else {}
+            pane = {"window": up.tmux_window, "tmux_server": up.tmux_server,
+                    "row": _pane_row(own, up)} if up and up.tmux_window else {}
             bus.publish_agent(own, "agent.pane_registered", agent.id, **pane)
             if launched:
                 launched()
@@ -835,6 +837,23 @@ def _launch_deferred(path: str, agent: Agent, ws: Workspace, prompt: str | None,
             own.set_status(agent.id, "failed")
     finally:
         own.conn.close()
+
+
+def _pane_row(db: DB, agent: Agent) -> dict | None:
+    """``agent``'s workspace as the snapshot lists it, with ``agent`` alone in
+    it, running: no git started (the counts this process knows, else none) and
+    no screen read. None where it can't be rendered (the next snapshot lists it)."""
+    from brindle import view
+
+    try:
+        ws = db.get_workspace(agent.workspace_id)
+        if ws is None:
+            return None
+        return view.workspace_entry(db, ws, detail=True, agent_list=[agent], alive={agent.id},
+                                    read_screens=False, counts=view.KnownGit(db)(ws))
+    except Exception:  # noqa: BLE001 - the row is a head start; the event goes out without it
+        log.warning("brindle: couldn't render %s's row for its pane event", agent.id, exc_info=True)
+        return None
 
 
 def milestone_claim_lock(root_id: str, *, wait: bool = True):

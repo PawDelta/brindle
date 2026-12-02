@@ -424,24 +424,31 @@ _create_steps: contextvars.ContextVar[dict[str, Any] | None] = contextvars.Conte
 
 @dataclass
 class _Ready:
-    """A new session's way from its start request to a pane the person can
-    use, in wall-clock seconds since the epoch (its CLI's start hook, which
-    says it is up, runs in another process): the start answered, its window
-    opened and announced (the app shows the pane from that event), its CLI
-    came up (agents.CLI_STARTED_MARK)."""
+    """A new session's way from the person's click to a pane they can use, in
+    wall-clock seconds since the epoch (the app and its CLI's start hook are
+    other processes on this Mac): the click (the app's word), the start
+    request here, its answer, its window opened and announced (the app shows
+    the pane from that event), its CLI up (agents.CLI_STARTED_MARK), and the
+    app's terminal attached to the pane (note_attached)."""
     began: float
     root: str = ""
     answered: float | None = None
     window: float | None = None
     launch_steps: dict[str, float] | None = None
+    clicked: float | None = None
+    attached: float | None = None
 
-    def detail(self, booted: float | None) -> dict[str, Any]:
+    def detail(self, cli_started: float | None) -> dict[str, Any]:
+        zero = self.began if self.clicked is None else self.clicked
+
         def since(t: float | None) -> float | None:
-            return None if t is None else t - self.began
+            return None if t is None else t - zero
 
-        up = max(self.window, booted) if self.window is not None and booted is not None else None
-        out: dict[str, Any] = {"root": self.root, "answered_s": since(self.answered),
-                               "window_s": since(self.window), "booted_s": since(booted), "ready_s": since(up)}
+        up = None if self.attached is None or cli_started is None else max(self.attached, cli_started)
+        out: dict[str, Any] = {"root": self.root, "from": "request" if self.clicked is None else "click",
+                               "request_s": since(self.began), "answered_s": since(self.answered),
+                               "window_s": since(self.window), "cli_started_s": since(cli_started),
+                               "attached_s": since(self.attached), "ready_s": since(up)}
         if self.launch_steps:
             out["launch_steps"] = {k: round(v, 3) for k, v in self.launch_steps.items()}
         return out
@@ -458,8 +465,8 @@ def create_timing() -> Iterator[dict[str, Any]]:
     """Time a session's start, step by step (create_step), and log what each
     took as a "create detail" line, as a resume logs its "resume detail"
     (debuglog.recovery_timing: staff only). Nested: the outer one's.
-    A session it starts is followed until its pane is usable: note_ready
-    logs that as its "ready detail" line."""
+    A session it starts is followed until the app's terminal is attached to
+    its pane and its CLI is up: its "ready detail" line (note_attached)."""
     outer = _create_steps.get()
     if outer is not None:
         yield outer
@@ -481,31 +488,56 @@ def create_timing() -> Iterator[dict[str, Any]]:
             _log_steps("create detail", steps)
 
 
+def following(root: str) -> bool:
+    """Whether new session ``root`` is being followed to its "ready detail" line."""
+    return root in _readying
+
+
+def note_attached(db: DB, root: str, at: float, clicked: float | None = None) -> bool:
+    """The app's word that new session ``root``'s terminal is attached to its
+    pane, at ``at``, its start clicked at ``clicked`` (the app's clock: this
+    Mac's). Logs its "ready detail" line once its CLI is up too. False for a
+    session not being followed (not started here, or already logged)."""
+    with _readying_lock:
+        r = _readying.get(root)
+        if r is None:
+            return False
+        r.attached, r.clicked = at, clicked if clicked is not None else r.clicked
+    _settle(db, r, time.time())
+    return True
+
+
 def note_ready(db: DB) -> None:
-    """Log the "ready detail" line of each new session whose pane is now
-    usable: its window announced and its CLI up (its start hook ran), in
-    seconds since its start request arrived, with what the launch behind the
-    answer took; one not there within READY_LINGER, as far as it got. The
-    daemon's reads call this; with no session starting it reads nothing."""
+    """Log the "ready detail" line of each new session the app has attached to
+    (note_attached) whose CLI is up now; one not there within READY_LINGER, as
+    far as it got. The daemon's reads call this; with no session starting it
+    reads nothing."""
     if not _readying:
         return
     with _readying_lock:
         pending = list(_readying.values())
     now = time.time()
     for r in pending:
-        raw = db.mark(r.root, agents.CLI_STARTED_MARK) if r.window is not None else None
-        try:
-            booted = float(raw) if raw else None
-        except ValueError:
-            booted = None
-        if booted is not None and booted < r.began:
-            booted = None       # an earlier start's
-        if booted is None and now - r.began < READY_LINGER:
-            continue
-        with _readying_lock:
-            if _readying.pop(r.root, None) is None:
-                continue        # another read logged it
-        _log_steps("ready detail", r.detail(booted))
+        _settle(db, r, now)
+
+
+def _settle(db: DB, r: _Ready, now: float) -> None:
+    """Log ``r``'s "ready detail" line, once, when both the app's terminal is
+    attached and its CLI is up (its start hook ran), or READY_LINGER after its
+    start request, as far as it got."""
+    raw = db.mark(r.root, agents.CLI_STARTED_MARK) if r.window is not None else None
+    try:
+        cli_started = float(raw) if raw else None
+    except ValueError:
+        cli_started = None
+    if cli_started is not None and cli_started < r.began:
+        cli_started = None      # an earlier start's
+    if (r.attached is None or cli_started is None) and now - r.began < READY_LINGER:
+        return
+    with _readying_lock:
+        if _readying.pop(r.root, None) is None:
+            return              # logged already
+    _log_steps("ready detail", r.detail(cli_started))
 
 
 @contextlib.contextmanager

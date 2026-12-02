@@ -77,8 +77,36 @@ async def viewed_session(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True})
 
 
+async def session_attached(request: Request) -> JSONResponse:
+    """The app's terminal is attached to new session ``root``'s pane, at ``at``,
+    its start clicked at ``clicked`` (epoch seconds, the app's clock): the end
+    of its "ready detail" line (service.sessions.note_attached). Always 200
+    for a well-formed word: ``followed`` says whether the session was."""
+    from brindle.db import DB
+    from brindle.service import sessions as svc_sessions
+
+    body = await request.json()
+    root, at, clicked = body.get("root"), body.get("at"), body.get("clicked")
+    number = (int, float)
+    if not isinstance(root, str) or not root or not isinstance(at, number) or isinstance(at, bool) \
+            or not (clicked is None or isinstance(clicked, number) and not isinstance(clicked, bool)):
+        return JSONResponse({"error": "root must be a session id, at and clicked epoch seconds"}, status_code=400)
+    if not svc_sessions.following(root):
+        return JSONResponse({"followed": False})
+
+    def attached() -> bool:     # reads its CLI's mark: off the loop, on its own connection
+        db = DB()
+        try:
+            return svc_sessions.note_attached(db, root, float(at), None if clicked is None else float(clicked))
+        finally:
+            db.conn.close()
+
+    return JSONResponse({"followed": await asyncio.to_thread(attached)})
+
+
 ROUTES = [Route("/v1/meta", meta), Route("/v1/recovery/prioritize", prioritize_recovery, methods=["POST"]),
           Route("/v1/recovery/viewed", viewed_session, methods=["POST"]),
+          Route("/v1/sessions/attached", session_attached, methods=["POST"]),
           *routes_read.ROUTES, *ACTIVE_PING_ROUTES, *JOB_ROUTES,
           WebSocketRoute("/v1/events", events), WebSocketRoute("/v1/pty_view", pty_view),
           *__import__("brindle.daemon.routes_theme", fromlist=["ROUTES"]).ROUTES, *GOAL_ROUTES, *ACTIONS, *HOLD_ROUTES, *LAUNCH_ENV_ROUTES, *ORG_PERMISSION_ROUTES, *VISUAL_ROUTES]
