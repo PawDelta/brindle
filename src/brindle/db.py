@@ -2441,7 +2441,7 @@ class DB:
         sees what was committed before it. Never close its connection: call
         ``done()`` when the request ends, which closes only the writer."""
         p = str(path) if path is not None else str(db_path())
-        if p == ":memory:":
+        if p in (":memory:", ""):      # "" is a temporary database: no file, so no identity to check
             raise ValueError("a reader needs a database file")
         if getattr(_readers, "pid", None) != os.getpid():
             _readers.pid, _readers.conns = os.getpid(), {}  # a fork child's inherited ones aren't its own

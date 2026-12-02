@@ -77,18 +77,31 @@ def test_a_file_replaced_while_the_reader_opens_is_read_not_the_old_one(brindle_
     assert _cached(DB.reader(str(path)), "t.jsonl") == 1    # the file there now, not the one it replaced
 
 
+def test_a_reader_refuses_a_database_with_no_file():
+    with pytest.raises(ValueError):
+        DB.reader("")       # a temporary database: no file, so never an identity to check
+
+
 def test_usable_refreshes_run_on_one_thread_with_one_reader(db, monkeypatch, daemon_read_caches_fresh):
     from brindle.daemon import routes_read
 
-    seen, both = [], threading.Event()
+    seen, finished, both = [], [], threading.Event()
+    run = routes_read._run_usable_refresh
 
     def probe(db_, repo):
         seen.append((threading.get_ident(), db_.conn))
-        if len(seen) == 2:
-            both.set()
         return {"usable": [], "default": None}
 
+    def refresh(repo):
+        try:
+            run(repo)
+        finally:        # the whole refresh, its cache update and in-flight flag included, is over
+            finished.append(repo)
+            if len(finished) == 2:
+                both.set()
+
     monkeypatch.setattr(routes_read, "_usable_answer", probe)
+    monkeypatch.setattr(routes_read, "_run_usable_refresh", refresh)
     # The daemon's own dispatch, not the tests' run-it-now stand-in.
     monkeypatch.setattr(routes_read, "_start_usable_refresh", daemon_read_caches_fresh)
     routes_read._refresh_usable("/one")
