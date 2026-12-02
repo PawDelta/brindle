@@ -1,4 +1,6 @@
+import fcntl
 import json
+import os
 import shutil
 import threading
 from contextlib import contextmanager
@@ -179,8 +181,11 @@ def test_a_repo_that_forces_usage_off_or_cant_be_read_isnt_counted(usage, tmp_pa
 
 @pytest.mark.parametrize("scope", [
     pytest.param("repo", marks=pytest.mark.variant("a repo-level disable kept its counts, or purged another repo's")),
-    pytest.param("user", marks=pytest.mark.variant("a user-level disable through config kept the spool"))])
-def test_a_setting_written_off_through_config_purges_at_once(usage, tmp_path, scope):
+    pytest.param("user", marks=pytest.mark.variant("a user-level disable through config kept the spool")),
+    pytest.param("repos, lock held", marks=pytest.mark.variant(
+        "two air gaps written while the lock was held: one was lost, an unrelated repo's counts went with "
+        "them, or the air gap of one whose volume went before the purge was dropped"))])
+def test_a_setting_written_off_through_config_purges_at_once(usage, tmp_path, monkeypatch, scope):
     """`brindle config`'s setters (the daemon's settings route included) are
     disables too: the repo's entries, or the whole spool, go at the write."""
     a, b = _repo(tmp_path, "a"), _repo(tmp_path, "b")
@@ -190,9 +195,157 @@ def test_a_setting_written_off_through_config_purges_at_once(usage, tmp_path, sc
     if scope == "repo":
         config.set_local(a, "usage_stats", False)
         assert list(_spool()[usage.clock.day.isoformat()]) == [str(b)]
+    elif scope == "repos, lock held":
+        from test_active_ping import under_held_state_lock
+
+        c = _repo(tmp_path, "c")
+        usage_events.count("worker_started", c)
+        under_held_state_lock(monkeypatch, lambda: config.set_local(a, "airgap", True),
+                              lambda: config.set_local(c, "airgap", True))
+        shutil.move(a, tmp_path / "unmounted")      # A's volume goes before the purge is carried out
+        active_ping.forget_repo_verdicts()
+        usage.app.post(ROUTE + "/send")     # the next holder of the lock
+        usage.drain()
+        assert list(_spool()[usage.clock.day.isoformat()]) == [str(b)]
+        assert sorted(usage_events._retained()) == [str(a), str(c)]
     else:
         config.set_user("active_ping", False)
         assert not usage_events.spool_path().exists()
+
+
+def test_a_count_made_while_a_timed_out_disable_writes_its_switch_is_purged_with_it(usage, monkeypatch):
+    """`brindle usage-stats off` misses the lock's deadline and queues its
+    purge; before its switch-off reaches the settings file, another process
+    takes the lock and counts (the switch still allows it). Once the switch
+    is written, that count is purged as the rest: turned back on, the next
+    day's batch carries nothing from before the disable."""
+    usage.app.post(ROUTE, json={"usage_stats": True})
+    disabler = threading.current_thread()
+    paused, resume = threading.Event(), threading.Event()
+    real = config.update_user
+
+    def update_user(key, change, **kwargs):
+        if key == "usage_stats" and threading.current_thread() is not disabler and not paused.is_set():
+            paused.set()        # published its purge; its switch-off not written yet
+            assert resume.wait(WAIT)
+        return real(key, change, **kwargs)
+
+    monkeypatch.setattr(config, "update_user", update_user)
+    monkeypatch.setattr(active_ping, "DISABLE_WAIT", 0.0)
+    worker = threading.Thread(target=lambda: usage.command("usage-stats", "off"), daemon=True)
+    held = os.open(active_ping._state_path().with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        worker.start()
+        reached = paused.wait(WAIT)
+    finally:
+        os.close(held)
+    try:
+        assert reached
+        usage_events.count("worker_started")      # takes the lock while the switch still allows it
+    finally:
+        resume.set()
+        worker.join(WAIT)
+    assert not worker.is_alive() and config.user_settings()["usage_stats"] is False
+    usage.command("usage-stats", "on")
+    _next_day(usage)
+    usage.app.post(ROUTE + "/send")
+    usage.drain()
+    assert _batches(usage) == []
+
+
+@pytest.mark.variant("a turn-on that drained while a timed-out disable marked its purge ready missed it, "
+                     "and a later holder carried it out over the turn-on")
+def test_a_turn_on_while_a_timed_out_disable_finishes_carries_its_purge_out_once(usage, monkeypatch):
+    """In a region that requires consent, `brindle privacy off` misses the
+    lock's deadline; its switch-off is written, and it is marking its queued
+    purge ready just as the app's Settings switch turns the ping back on,
+    whose drain carries that purge out (the switch read off). Nothing of it
+    is left to carry out again after the turn-on: the consent it gave stands
+    and the next day's ping goes, under the id the one forget left."""
+    monkeypatch.setattr(telemetry_region, "consent_required", lambda: True)
+    assert usage.app.post(ROUTE, json={"enabled": True}).json()["enabled"] is True
+    old = config._read_json(active_ping._state_path())["install"]
+    paused, resume, advanced = threading.Event(), threading.Event(), threading.Event()
+    real_update, real_read = config.update_user, config._read_json
+    disabler: list[threading.Thread] = []
+    raced: list[bool] = []
+
+    def update_user(key, change, **kwargs):
+        result = real_update(key, change, **kwargs)
+        if key == "active_ping" and threading.current_thread() in disabler and not paused.is_set():
+            paused.set()        # its switch-off written; its purge not yet marked ready
+            assert resume.wait(WAIT)
+        return result
+
+    def read_json(path, *args, **kwargs):
+        data = real_read(path, *args, **kwargs)
+        if (Path(path).parent == active_ping._disables_dir() and paused.is_set() and not resume.is_set()
+                and getattr(turning_on, "now", False) and active_ping._holding()):
+            resume.set()        # the turn-on's drain has read the intent: publication moves on
+            raced.append(advanced.wait(WAIT))
+        return data
+
+    turning_on, real_turn_on = threading.local(), active_ping.update
+
+    def update(**kwargs):       # the turn-on's own write: its drain is the one raced
+        turning_on.now = kwargs.get("enabled") is True
+        try:
+            return real_turn_on(**kwargs)
+        finally:
+            turning_on.now = False
+
+    monkeypatch.setattr(config, "update_user", update_user)
+    monkeypatch.setattr(config, "_read_json", read_json)
+    monkeypatch.setattr(active_ping, "update", update)
+    monkeypatch.setattr(active_ping, "DISABLE_WAIT", 0.0)
+    real_replace, real_open = os.replace, os.open
+
+    def published(path):        # the disable has marked its purge ready (however it does)
+        if threading.current_thread() in disabler and paused.is_set() and \
+                Path(path).parent == active_ping._disables_dir():
+            advanced.set()
+
+    def replace(src, dst, *args, **kwargs):
+        real_replace(src, dst, *args, **kwargs)
+        published(dst)
+
+    def open_(path, *args, **kwargs):
+        fd = real_open(path, *args, **kwargs)
+        published(path)
+        return fd
+
+    monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(os, "open", open_)
+
+    def disable():
+        try:
+            usage.command("privacy", "off")
+        finally:
+            advanced.set()
+
+    worker = threading.Thread(target=disable, daemon=True)
+    disabler.append(worker)
+    held = os.open(active_ping._state_path().with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        worker.start()
+        reached = paused.wait(WAIT)
+    finally:
+        os.close(held)
+    try:
+        assert reached
+        assert usage.app.post(ROUTE, json={"enabled": True}).json()["enabled"] is True    # the Settings switch
+    finally:
+        resume.set()
+        worker.join(WAIT)
+    assert not worker.is_alive() and raced == [True]
+    _next_day(usage)
+    usage.app.post(ROUTE + "/send")
+    usage.drain()
+    new = config._read_json(active_ping._state_path())["install"]
+    assert _forgets(usage) == [{"install": old}]
+    assert [json.loads(body)["install"] for _, _, path, body, _ in usage.requests if path.endswith("/active")] == [new]
 
 
 def test_a_repo_known_only_by_its_counts_keeps_its_air_gap_once_they_are_purged(usage, tmp_path):
@@ -565,11 +718,17 @@ def test_a_registered_repo_that_doesnt_answer_holds_every_app_send(usage, tmp_pa
         "a verdict kept as a bare true (before reads carried their order) was taken for no air gap")),
     pytest.param("read over a clock-ordered no", marks=pytest.mark.variant(
         "a no kept under the wall clock's order outranked the newer read that saw the air gap")),
+    pytest.param("read by a command", marks=pytest.mark.variant(
+        "a repo only a command read (in its folder) before its volume went was taken for no air gap")),
+    pytest.param("an empty mount point", marks=pytest.mark.variant(
+        "the empty folder an unmounted volume leaves replaced the kept air gap with a no")),
 ])
-def test_a_registered_repo_whose_folder_is_gone_keeps_its_last_air_gap(usage, tmp_path, kept):
-    """A registered repo read as air-gapped whose folder then goes away (an
-    unmounted volume) still holds the app's sends: its last verdict is kept,
-    in whichever form it was kept, never taken for "no air gap"."""
+def test_a_registered_repo_whose_folder_is_gone_keeps_its_last_air_gap(usage, tmp_path, monkeypatch, kept):
+    """A registered repo read as air-gapped, by the daemon or by a command
+    run in it, whose folder then goes away (an unmounted volume, or the
+    empty mount point it leaves) still holds the app's sends: its last
+    verdict is kept, in whichever form it was kept, never taken for "no air
+    gap"."""
     from brindle.db import DB
     from test_active_ping import KNOWN_BY
 
@@ -581,13 +740,21 @@ def test_a_registered_repo_whose_folder_is_gone_keeps_its_last_air_gap(usage, tm
     db.conn.close()
     if kept == "an older form":
         config._replace_json(active_ping._kept_airgaps_path(), {str(gapped): True})
+    elif kept == "read by a command":
+        _repo_config(gapped, "config.local.json", {"airgap": True})
+        monkeypatch.chdir(gapped)
+        _next_day(usage)        # a command with a ping due reads its folder's repo config
+        usage.command()
+        monkeypatch.chdir(tmp_path)
     else:
-        if kept != "read":      # kept by the earlier form, ordered by the wall clock's nanoseconds
+        if kept == "read over a clock-ordered no":      # kept by the earlier form, ordered by the wall clock's ns
             config._replace_json(active_ping._kept_airgaps_path(),
                                  {str(gapped): {"airgap": False, "read_at": 1_800_000_000_000_000_000}})
         _repo_config(gapped, "config.json", {"airgap": True})
         assert usage.app.get(ROUTE).json()["off_reason"] == "repo_airgap"
     shutil.move(gapped, tmp_path / "unmounted")
+    if kept == "an empty mount point":
+        gapped.mkdir()
     active_ping.forget_repo_verdicts()
     sent = len(usage.requests)
     usage.app.post(ROUTE + "/send")

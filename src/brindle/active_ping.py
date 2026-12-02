@@ -28,7 +28,7 @@ from brindle import airgap, config, telemetry_region
 
 # The telemetry contract (pawdelta-web docs/telemetry.md) sets this, the
 # server's and the app's together; a change shows the notice again.
-POLICY_VERSION = "2026-12-07"
+POLICY_VERSION = "2026-12-02"
 POLICY_URL = "https://pawdelta.com/brindle/privacy/"
 NOTICE = ("brindle sends a random install ID up to once a day from the app and once from the CLI, with "
           "version, OS family, install age, signed-in state and a staff flag for PawDelta staff, plus the "
@@ -344,6 +344,10 @@ def _locked(path: Path, *, blocking: bool = False, until: float | None = None, s
         _held.depth = getattr(_held, "depth", 0) + 1
         _held.guards = getattr(_held, "guards", 0) + guards
         try:
+            if path == _state_path():
+                # A disable that timed out goes first (_record_opt_out); one
+                # that can't be carried out stops this holder (fails closed).
+                _drain_disables()
             yield
         finally:
             _held.depth -= 1
@@ -394,16 +398,197 @@ def _dispatch_path() -> Path:
     return _state_path().with_name("active-ping-dispatch.json")
 
 
+# Seconds a disable waits for the dispatch and the state's lock: a request in
+# flight holds the first NETWORK_DEADLINE at most, a state write far less.
+DISABLE_WAIT = NETWORK_DEADLINE + LOCK_WAIT
+
+
+class _Busy(Exception):
+    """A disable that didn't get its locks within DISABLE_WAIT (_disabling)."""
+
+
 @contextmanager
 def _disabling(disables: bool = True):
     """The state's lock, for a write that turns something off (``disables``):
     taken after the dispatch lock, so a request already checked and on its way
-    finishes first, and every one checked after sees the disable."""
+    finishes first, and every one checked after sees the disable. A disable
+    waits for them DISABLE_WAIT at most, never for good: past that, _Busy,
+    and its caller records the opt-out without them (_record_opt_out)."""
+    until = time.monotonic() + DISABLE_WAIT if disables else None
     with ExitStack() as held:
-        if disables:
-            held.enter_context(_locked(_dispatch_path(), blocking=True))
-        held.enter_context(_locked(_state_path(), blocking=True))
+        try:
+            if disables:
+                held.enter_context(_locked(_dispatch_path(), blocking=True, until=until))
+            held.enter_context(_locked(_state_path(), blocking=True, until=until))
+        except TimeoutError:
+            raise _Busy() from None
         yield
+
+
+def _record_opt_out(*, enabled: bool | None, usage_stats: bool | None, forget: bool = False) -> None:
+    """A disable that didn't get the locks in time (_Busy): its switch is
+    written to the person's settings without them (an opt-out always is),
+    which every send weighs again under the state's lock before it goes,
+    and what it purges (and a switch-off's forget) is queued (_queue_disable)
+    for whoever takes the state's lock next, before anything can go. In two
+    steps around the settings' write: the intent is published first, with
+    the switches it ``awaits`` (a holder that comes before the write leaves
+    it be, as those switches still allow what it does, and its purge comes
+    after), then marked ready (_READY, beside it) once the switch-off is
+    written. One whose switches already read off is carried out unmarked
+    (_drain_disables): one left by a process that stopped between the two."""
+    from brindle import usage_events
+
+    usage_off = usage_stats is False or (enabled is False and usage_events.opted_in())
+    awaits = [key for key, off in (("active_ping", enabled is False), ("usage_stats", usage_off)) if off]
+    queued = _queue_disable(awaits=awaits, steps=enabled is False, consent=enabled is False,
+                            usage=enabled is False or usage_stats is False, forget=forget)
+    if enabled is False:
+        config.update_user("active_ping", lambda _: False, opt_out=True)
+    if usage_off:
+        config.update_user("usage_stats", lambda _: False, opt_out=True)
+    if queued is not None:
+        # The intent itself never moves (a drain that has it in hand keeps
+        # it): readiness is a marker of its own, harmless once it is gone.
+        try:
+            os.close(os.open(queued.with_suffix(_READY), os.O_CREAT | os.O_WRONLY, 0o600))
+        except OSError:
+            pass
+
+
+# The disables that didn't get the state's lock in time (_record_opt_out,
+# purge_after_disable): one file each, in this folder beside the state, each
+# published whole (a temp file replaced into place), taking no lock and
+# never moved or rewritten after, so none waits on another and none is lost
+# or carried out twice; carried out, each in turn, by the next holder of the
+# state's lock (_drain_disables), which consumes it by deleting it.
+DISABLES_QUEUED = "active-ping-disables"
+_INTENT, _READY = ".json", ".ready"
+
+
+def _disables_dir() -> Path:
+    return _state_path().with_name(DISABLES_QUEUED)
+
+
+def _queue_disable(**intent) -> Path | None:
+    """Publish one disable's parts that need the state's lock: ``steps``
+    (drop the unsent funnel steps), ``consent`` (withdraw it), ``usage``
+    (the whole spool, as a user-level disable purges it), ``root`` with
+    ``airgapped`` (one repo's entries, its air gap as read before: a repo
+    disable's), ``spool`` with ``known`` (the whole spool, keeping the air
+    gaps read before: a repo disable whose root couldn't be resolved) and
+    ``forget`` (a switch-off's forget request and new id). ``awaits``: the
+    user switches whose write is still to come (_record_opt_out); none,
+    ready at once. Returns the file published."""
+    folder = _disables_dir()
+    path = folder / f"{time.time_ns():020d}-{secrets.token_hex(8)}{_INTENT}"
+    try:
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        config._replace_json(path, intent)
+    except (OSError, ValueError):
+        return None
+    return path
+
+
+def _queued_disables() -> list[Path]:
+    try:      # in the order published; never a temp file still being written
+        return sorted(_disables_dir().glob("*" + _INTENT), key=lambda path: path.name)
+    except OSError:
+        return []
+
+
+def _intent_ready(queued: Path, intent: dict) -> bool:
+    """Marked ready once its switch-off was written, or its switches read
+    off now (none awaited: ready from the start)."""
+    return queued.with_suffix(_READY).exists() or _switched_off(intent.get("awaits") or [])
+
+
+def _switched_off(keys) -> bool:
+    """Whether the person's settings read every one of ``keys``
+    (``active_ping``, ``usage_stats``) off: written explicitly, so a
+    region's default isn't taken for the write. Unreadable: off."""
+    try:
+        settings = config.user_settings()
+    except (OSError, ValueError):
+        return True
+    for key in keys if isinstance(keys, list) else []:
+        if key == "active_ping" and config.active_ping_on(settings):
+            return False
+        if key == "usage_stats" and ("usage_stats" not in settings or config.active_ping_on(
+                {"active_ping": settings["usage_stats"]})):
+            return False
+    return True
+
+
+def _queued_forget() -> bool:
+    for queued in _queued_disables():
+        try:
+            intent = config._read_json(queued)
+            if intent.get("forget") is True and _intent_ready(queued, intent):
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
+def _drain_disables() -> None:
+    """Carry out each disable queued (_queue_disable), holding the state's
+    lock (_locked takes it): before any send or turn-on that holds it can go
+    by the state, the steps, counts and consent a disable dropped are gone and
+    a switch-off's forget is queued, as if it had got the lock in time."""
+    from brindle import usage_events
+
+    for queued in _queued_disables():
+        try:
+            intent = config._read_json(queued)
+        except ValueError:      # published whole, so never: the widest purge, no forget
+            intent = {"steps": True, "consent": True, "usage": True}
+        if not _intent_ready(queued, intent):
+            # Its switch-off isn't written yet: what this holder does is
+            # still allowed, and is purged once it is (marked, or read off).
+            continue
+        state_path = _state_path()
+        state = config._read_json(state_path)
+        changed = dict(_without_unsent_steps(state) if intent.get("steps") else state)     # never state itself
+        if intent.get("consent"):
+            changed.pop(CONSENT, None)
+            changed.pop(CONSENT_AT, None)
+        if changed != state:
+            config._replace_json(state_path, changed)
+        if intent.get("usage"):
+            _purge_usage(forget_follows=intent.get("forget") is True)
+        elif isinstance(intent.get("root"), str):
+            gapped = intent.get("airgapped")
+            usage_events.purge_root_locked(intent["root"], airgapped=gapped if isinstance(gapped, bool) else None)
+        elif intent.get("spool"):
+            known = intent.get("known")
+            usage_events.purge_locked(known={r: v for r, v in known.items() if isinstance(v, bool)}
+                                      if isinstance(known, dict) else {})
+        if intent.get("forget"):
+            _queue_forget_locked(_today())
+        queued.unlink(missing_ok=True)
+        queued.with_suffix(_READY).unlink(missing_ok=True)
+    # A marker made after its intent was carried out (its switches read off
+    # first) is left with nothing to mark: an intent is never published again.
+    try:
+        for marker in _disables_dir().glob("*" + _READY):
+            if not marker.with_suffix(_INTENT).exists():
+                marker.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _materialize_queued_disables() -> None:
+    """Carry out the disables queued (_drain_disables) now, taking the
+    state's lock (LOCK_WAIT at most): a dispatch that reads the state
+    without it (send_forgets) then sees a queued forget as waiting."""
+    if not _queued_disables() or _holding():
+        return
+    try:
+        with _locked(_state_path(), blocking=True, until=time.monotonic() + LOCK_WAIT):
+            pass
+    except TimeoutError:
+        pass
 
 
 def _shell_wait() -> bool:
@@ -459,16 +644,27 @@ def _folder_settings(folder: Path) -> list[dict]:
     return found
 
 
-def _folder_allows_ping(folder: Path) -> bool:
-    return not any(s.get("airgap") or not config.active_ping_on(s) for s in _folder_settings(folder))
-
-
 def _path_allows_ping(path: str | Path) -> bool:
-    return all(_folder_allows_ping(folder) for folder in _config_dirs(Path(path)))
+    return not any(s.get("airgap") or not config.active_ping_on(s) for found in _path_settings(path) for s in found)
 
 
 def _path_airgapped(path: str | Path) -> bool:
-    return any(_folder_airgapped(folder) for folder in _config_dirs(Path(path)))
+    return any(s.get("airgap") for found in _path_settings(path) for s in found)
+
+
+def _path_settings(path: str | Path) -> list[list[dict]]:
+    """The settings of each folder whose config applies at ``path``
+    (_config_dirs). A command's read keeps, as the daemon's does
+    (_root_airgapped), the air-gap verdict of each checkout root among them,
+    for when its folder is gone (an unmounted volume the daemon never read)."""
+    dirs = _config_dirs(Path(path))
+    roots = [i for i, folder in enumerate(dirs) if (folder / ".git").exists()]
+    read_at = _airgap_ticket() if roots else None
+    found = [_folder_settings(folder) for folder in dirs]
+    if read_at is not None:
+        for i in roots:     # a root's own config dirs are the ones from it up (_config_dirs)
+            _keep_airgap(str(dirs[i]), any(s.get("airgap") for settings in found[i:] for s in settings), read_at)
+    return found
 
 
 def _repo_allows_ping() -> bool:
@@ -764,10 +960,15 @@ def _root_airgapped(root: str | Path) -> bool:
     config as committed included) says air gap. A root that isn't there now
     (an unmounted volume) goes by the verdict its config gave the last read
     to start while it was (_keep_airgap), air-gapped if that said so; one
-    never read isn't. Raises when it can't be read."""
+    never read isn't. A folder there with no checkout in it (the empty
+    mount point an unmounted volume leaves) never replaces that verdict.
+    Raises when it can't be read."""
     path = Path(root)
     if not path.is_dir():
         return _kept_airgap(config._read_json(_kept_airgaps_path()).get(str(root)))
+    if not (path / ".git").exists():
+        return (_kept_airgap(config._read_json(_kept_airgaps_path()).get(str(root)))
+                or any(_folder_airgapped(folder) for folder in _config_dirs(path)))
     read_at = _airgap_ticket()
     verdict = any(_folder_airgapped(folder) for folder in _config_dirs(path))
     if read_at is not None:
@@ -953,6 +1154,19 @@ def purge_after_disable(key: str, repo_root: str | Path | None = None) -> None:
                     config._replace_json(path, changed)
                 _usage_off_locked()
             _purge_usage()
+    except _Busy:
+        # The setting is written already, and every send weighs it under the
+        # state's lock; the purge is queued for the next one that holds it
+        # (_drain_disables). A user-level disable of the ping turns the usage
+        # counts off with it.
+        if repo_root is None:
+            _queue_disable(steps=key != "usage_stats", usage=True)
+        elif root is not None:      # that repo's entries, its air gap as read before the lock
+            _queue_disable(root=root, airgapped=gapped)
+        else:
+            _queue_disable(spool=True, known=known)
+        if repo_root is None and key != "usage_stats" and usage_events.opted_in():
+            config.update_user("usage_stats", lambda _: False, opt_out=True)
     except (OSError, ValueError):
         pass
 
@@ -1057,7 +1271,8 @@ def status(*, app: bool = False) -> dict:
         seen = state.get("notice_seen") == POLICY_VERSION
         # A request to forget an old id still waiting to go (failed, held by
         # an air gap, or queued by a yearly rotation): Settings says so.
-        forgetting = bool(_pending_forgets(state))
+        # A switch-off's forget queued while the lock was held counts too.
+        forgetting = bool(_pending_forgets(state)) or _queued_forget()
     except (OSError, ValueError):
         state, seen, forgetting = {}, False, False
     # Whether sends can go now, from here: CI and, for the daemon, an unread
@@ -1089,7 +1304,18 @@ def status(*, app: bool = False) -> dict:
             "usage_stats": on and usage_events.opted_in(),
             "usage_stats_setting": usage_events.opted_in(),
             "forget_pending": forgetting,
+            # Why the daemon can't send a waiting forget: its read of the
+            # login profile failed, so a proxy it may name is unknown and
+            # nothing goes around it (_proxy_settings). `brindle privacy
+            # forget` in a terminal goes by that terminal's own environment.
+            "forget_blocked": "login_profile_unread" if forgetting and app and not _proxies_known() else None,
             "policy_url": POLICY_URL, "policy_version": POLICY_VERSION}
+
+
+def _proxies_known() -> bool:
+    from brindle import login_shell_env
+
+    return login_shell_env.proxies_known(wait=_shell_wait())
 
 
 # Why the sends are off while the person's own switch is on (status): a CI
@@ -1155,12 +1381,19 @@ def update(*, notice_seen: bool = False, enabled: bool | None = None,
     if (enabled or usage_stats or clear_environment_opt_out) and (
             os.environ.get("BRINDLE_AGENT_ID") or (not caller_checked and agent_terminal())):
         raise PermissionError("an agent can't turn the activity ping or usage counts on")
+    if not notice_seen and enabled is None and usage_stats is None and not clear_environment_opt_out:
+        return      # nothing to write: no lock to wait for
     disables = enabled is False or usage_stats is False
     if disables:
         usage_events.snapshot_roots()   # read before the lock: the purge keeps their air gaps
-    with _disabling(disables):
-        acknowledged = _update_locked(notice_seen=notice_seen, enabled=enabled,
-                                      clear_environment_opt_out=clear_environment_opt_out, usage_stats=usage_stats)
+    try:
+        with _disabling(disables):
+            acknowledged = _update_locked(notice_seen=notice_seen, enabled=enabled,
+                                          clear_environment_opt_out=clear_environment_opt_out,
+                                          usage_stats=usage_stats)
+    except _Busy:
+        _record_opt_out(enabled=enabled, usage_stats=usage_stats)
+        return
     if acknowledged:
         # A send this process has waiting goes by the notice's while now (send_later).
         _wake_waiting_sends()
@@ -1433,7 +1666,7 @@ def cli_trigger(show_notice, launch) -> None:
         path = _state_path()
         state = config._read_json(path)
         today = _today()
-        forget = _forget_due(state, today)
+        forget = _forget_due(state, today) or _queued_forget()
         # Nothing to show or send (most commands, and every one in a region
         # whose opt-in wasn't given): skip the repo config reads, the
         # committed one included, which runs git.
@@ -2417,6 +2650,18 @@ def _forget_targets(state: dict, old: str) -> list[dict]:
 
 
 def forget(*, turn_off: bool = False, app: bool = False) -> str:
+    """:func:`_forget`; "busy" when the switch-off didn't get its locks in
+    time (_disabling): the ping's switch is written off all the same, and
+    its purge and forget request are queued for the next holder of the
+    state's lock (_record_opt_out), sent from there as any waiting forget."""
+    try:
+        return _forget(turn_off=turn_off, app=app)
+    except _Busy:
+        _record_opt_out(enabled=False, usage_stats=None, forget=True)
+        return "busy"
+
+
+def _forget(*, turn_off: bool = False, app: bool = False) -> str:
     """Ask the server to forget this install, then give it a new id, which
     never creates an install record (FORGET_ROTATED). ``turn_off`` first
     turns the ping off (purging as any disable does). The request goes to
@@ -2430,7 +2675,6 @@ def forget(*, turn_off: bool = False, app: bool = False) -> str:
     was never sent, and no older one waits)."""
     from brindle import usage_events
 
-    path = _state_path()
     today = _today()
     if turn_off:
         usage_events.snapshot_roots()   # read before the lock: the purge keeps their air gaps
@@ -2439,27 +2683,37 @@ def forget(*, turn_off: bool = False, app: bool = False) -> str:
         # and the forget request it queues: one transaction.
         if turn_off:
             _update_locked(enabled=False)
-        state = config._read_json(path)
-        old = state.get("install")
-        targets = _forget_targets(state, old) if old else []
-        if old:
-            _prepare(state, today)
-            state.update(install=secrets.token_hex(16), install_created=today)
-            state[FORGET_ROTATED] = state["install"]
-            state[SENT_TO] = {"install": state["install"], "bases": []}
-        pending = _pending_forgets(state)
-        if targets:
-            state[FORGET_PENDING] = [*pending, *(t for t in targets if t not in pending)]
-            state.pop(FORGET_TRIED, None)
-        elif not pending:
-            # No forget waits: an air gap a switch-off kept for one goes.
-            state.pop(FORGET_VETO, None)
-        config._replace_json(path, state)
+        targets, pending = _queue_forget_locked(today)
     if not targets and not pending:
         return "nothing"
     # Older ids still waiting go too (an id this one replaced, a daemon's
     # forget held in CI), even when this one was never sent.
     return "forgotten" if send_forgets(force=True, app=app) else "pending"
+
+
+def _queue_forget_locked(today: str) -> tuple[list[dict], list[dict]]:
+    """The forget request for the current id, queued with the state's lock
+    held (_forget, _drain_disables): a new id, and the old one waiting in
+    FORGET_PENDING for each backend it went to. Returns (that id's targets,
+    every forget now waiting)."""
+    path = _state_path()
+    state = config._read_json(path)
+    old = state.get("install")
+    targets = _forget_targets(state, old) if old else []
+    if old:
+        _prepare(state, today)
+        state.update(install=secrets.token_hex(16), install_created=today)
+        state[FORGET_ROTATED] = state["install"]
+        state[SENT_TO] = {"install": state["install"], "bases": []}
+    pending = _pending_forgets(state)
+    if targets:
+        state[FORGET_PENDING] = [*pending, *(t for t in targets if t not in pending)]
+        state.pop(FORGET_TRIED, None)
+    elif not pending:
+        # No forget waits: an air gap a switch-off kept for one goes.
+        state.pop(FORGET_VETO, None)
+    config._replace_json(path, state)
+    return targets, _pending_forgets(state)
 
 
 def send_forgets(*, force: bool = False, app: bool = False) -> bool:
@@ -2482,6 +2736,9 @@ def send_forgets(*, force: bool = False, app: bool = False) -> bool:
     flight, each id waiting for that one's request for it and sent only if
     it is still waiting then; a background one leaves it be."""
     try:
+        # A switch-off's forget queued while the lock was held (_record_opt_out)
+        # is made a waiting one first, whatever the switches say now.
+        _materialize_queued_disables()
         path = _state_path()
         state = config._read_json(path)
         if not state.get(FORGET_PENDING) or (not force and state.get(FORGET_TRIED) == _today()):

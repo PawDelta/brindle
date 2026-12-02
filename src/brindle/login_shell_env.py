@@ -45,8 +45,11 @@ before: without them.
 ``login_shell_env: "off"`` in ~/.brindle/config.json turns all of it off.
 
 The activity ping (brindle.active_ping) takes its opt-outs and proxy
-settings from that same one read: brindle never runs an interactive shell,
-so ~/.zshrc and ~/.bashrc never run. Of the read's output the ping keeps,
+settings from that same one read. brindle never runs an interactive shell,
+but a login shell runs the person's login profile and anything it sources
+(~/.zprofile and ~/.zlogin, plus ~/.zshenv, for zsh; ~/.bash_profile, which
+often sources ~/.bashrc, for bash; fish reads config.fish), so what those
+set counts as theirs. Of the read's output the ping keeps,
 apart from what a launch is given, the opt-outs and every proxy setting
 whatever its value (_ping_setting): a proxy it can't use must stop its
 send, never be dropped so that the send goes direct. Only a read that
@@ -219,9 +222,10 @@ def read(run: Callable | None = None, environ: Mapping[str, str] | None = None) 
 
 
 def _read_output(run: Callable | None = None, environ: Mapping[str, str] | None = None) -> bytes | None:
-    """The login shell's output (``$SHELL -l -c``, never ``-i``: no ~/.zshrc
-    or ~/.bashrc runs), or None when it can't be run, runs past LIMIT, exits
-    non-zero or is cut short before its closing mark."""
+    """The login shell's output (``$SHELL -l -c``, never ``-i``: it runs the
+    person's login profile and anything that sources, such as ~/.bashrc from
+    ~/.bash_profile, or fish's config.fish), or None when it can't be run,
+    runs past LIMIT, exits non-zero or is cut short before its closing mark."""
     environ = os.environ if environ is None else environ
     shell = _login_shell(environ)
     if shell is None:

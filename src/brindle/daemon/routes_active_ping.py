@@ -59,7 +59,7 @@ def _turns_on(data: dict) -> bool:
             or data.get("active_ping") is True or data.get("usage_stats") is True)
 
 
-async def _agent_refusal(request: Request) -> str | None:
+async def _agent_refusal(request: Request, *, identified_only: bool = False) -> str | None:
     """Why the caller may not record the notice or turn anything on: it is,
     or runs under, a brindle agent, or it can't be identified, on whatever
     transport it came (fails closed). On the Unix socket the guard has
@@ -72,17 +72,20 @@ async def _agent_refusal(request: Request) -> str | None:
     on either transport, a caller whose environment (or an ancestor's)
     shows a coding agent's marker (CLAUDECODE, CODEX_*, ...: what keeps a
     command from showing the notice, active_ping.agent_terminal) is
-    refused too, where that environment can be read."""
+    refused too, where that environment can be read. ``identified_only``:
+    a caller that can't be identified goes through (a send or a funnel
+    step, which needs no person's say: only an agent's own call is refused)."""
     from brindle.daemon import peer
 
+    unknown = None if identified_only else "the caller can't be identified"
     pid = request.scope.get(peer.PEER_PID)
     if pid is None:
         ends = request.scope.get(peer.PEER_TCP)
         if ends is None or not peer.names_tcp_peers():
-            return "the caller can't be identified"
+            return unknown
         pid = await run_in_threadpool(peer.tcp_peer_pid, *ends)
         if pid is None:
-            return "the caller can't be identified"
+            return unknown
         refused = await run_in_threadpool(peer.agent_caller, pid)
         if refused:
             return refused
@@ -127,6 +130,9 @@ async def send(request: Request) -> JSONResponse:
             or data.get("surface", "app") != "app"
             or ("version" in data and not isinstance(data["version"], str))):
         return JSONResponse({"error": 'Expected {"surface": "app", "version": "<app version>"}'}, status_code=400)
+    refused = await _agent_refusal(request, identified_only=True)
+    if refused:
+        return JSONResponse({"error": f"refused: {refused}; only the app sends the activity ping"}, status_code=403)
     # The app's session learns the staff answer now (it reads the credentials);
     # the send itself goes out a random while later and reads only what was kept.
     await run_in_threadpool(active_ping.app_trigger, data.get("version"))
@@ -153,6 +159,10 @@ async def funnel(request: Request) -> JSONResponse:
     if not isinstance(data, dict) or set(data) != {"step"} or data["step"] not in active_ping.FUNNEL_STEPS:
         return JSONResponse({"error": f"Expected {{\"step\": ...}}, one of {', '.join(active_ping.FUNNEL_STEPS)}"},
                             status_code=400)
+    refused = await _agent_refusal(request, identified_only=True)
+    if refused:
+        return JSONResponse({"error": f"refused: {refused}; only the app records a first-use step"},
+                            status_code=403)
     # Recorded once per install, never while the ping is off; sent once the
     # notice is seen (now, or right after it).
     recorded = await run_in_threadpool(_funnel, data["step"])
