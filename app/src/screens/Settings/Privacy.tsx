@@ -5,6 +5,14 @@ import type { OpenUrl } from "../../api/open";
 import { button, card, h2 } from "../../components/ui";
 import { PrivacyPolicy } from "./PrivacyPolicy";
 
+const offReasons: Readonly<Record<string, string>> = {
+  environment_opt_out: "Sending is paused by an opt-out from DO_NOT_TRACK or BRINDLE_NO_ACTIVE_PING.",
+  airgap: "Sending is paused by air-gap mode.",
+  repo_airgap: "Sending is paused by air-gap mode in a repository known to brindle.",
+  repo_config: "Sending is paused by repository settings.",
+  unreadable: "Sending is paused because brindle couldn’t verify the settings.",
+};
+
 export function Privacy({ client, openUrl, policyOpenRequest }: { client: DaemonClient; openUrl?: OpenUrl; policyOpenRequest?: number }) {
   const [status, setStatus] = useState<ActivePingStatus | null>(null);
   const [saving, setSaving] = useState(false);
@@ -29,9 +37,8 @@ export function Privacy({ client, openUrl, policyOpenRequest }: { client: Daemon
     setSaving(true);
     setError("");
     try {
-      // What the daemon says now: an opt-out it keeps can leave the ping off whatever was asked.
       const saved = await client.activePing().update(setting === "active_ping"
-        ? { active_ping: !status.enabled }
+        ? { active_ping: !status.active_ping }
         : { usage_stats: !status.usage_stats });
       if (generation.current === current) setStatus(saved);
     } catch {
@@ -50,13 +57,17 @@ export function Privacy({ client, openUrl, policyOpenRequest }: { client: Daemon
             <div>
               <div className="text-sm font-medium">Active-install count</div>
               <p className="text-sm text-ink-3" id="active-ping-description">Shares a random install ID and basic app, system and sign-in details once a day, plus one-time steps such as your first session.</p>
-              {status.environment_opt_out && (
-                <p className="text-sm text-ink-3" data-state="environment-opt-out">Turned off by DO_NOT_TRACK, BRINDLE_NO_ACTIVE_PING or air-gap mode. Remove the setting before turning the count back on.</p>
+              {status.active_ping && status.off_reason && (
+                <p id="active-ping-off-reason" className="text-sm text-ink-3" data-state={status.off_reason}>{offReasons[status.off_reason] ?? "Sending is paused."}</p>
+              )}
+              {status.forget_pending && (
+                <p role="status" className="text-sm text-ink-3" data-state="forget-pending">A request to forget a previous install ID is pending.</p>
               )}
             </div>
-            <button type="button" role="switch" aria-label="Active-install count" aria-describedby="active-ping-description"
-              aria-checked={status.enabled} disabled={saving} className={button} onClick={() => void toggle("active_ping")}>
-              {status.enabled ? "On" : "Off"}
+            <button type="button" role="switch" aria-label="Active-install count"
+              aria-describedby={status.active_ping && status.off_reason ? "active-ping-description active-ping-off-reason" : "active-ping-description"}
+              aria-checked={status.active_ping} disabled={saving} className={button} onClick={() => void toggle("active_ping")}>
+              {status.active_ping ? "On" : "Off"}
             </button>
           </div>
           <div className="flex items-center justify-between gap-s3">

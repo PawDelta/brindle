@@ -184,7 +184,7 @@ const LEDE: Record<SettingsTab, string> = {
   permissions: "How Claude's permission requests are handled, your rules, and your organization's limits.",
   format: "The templates plans start from, how they are named, and what an empty required section stops.",
   storage: "What brindle keeps on this machine.",
-  privacy: "Manage anonymous usage reporting.",
+  privacy: "Manage the active-install count and optional usage counts.",
   project: "This repo's settings: what the team sets, what is just for you, and what follows your own.",
   organization: "What your organization sets for everyone. Only owners and admins can change it.",
   about: "The engine's version and health, and this app.",

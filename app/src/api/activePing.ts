@@ -1,15 +1,8 @@
 import { version } from "../../package.json";
 import type { DaemonClient } from "./client";
+import type { ActivePingStatusDTO } from "./schema";
 
-export interface ActivePingStatus {
-  notice_seen: boolean;
-  enabled: boolean;
-  usage_stats: boolean;
-  /* A remembered opt-out, cleared by explicitly turning the count on. */
-  environment_opt_out?: boolean;
-  policy_url: string;
-  policy_version: string;
-}
+export type ActivePingStatus = ActivePingStatusDTO;
 
 /* notice_seen goes with the policy_version of the notice actually shown: the
    daemon refuses (409) one that isn't its current policy. */
