@@ -8,6 +8,9 @@ import type { WebSocketFactory, WebSocketLike } from "./events";
 import { startupStep } from "./startup";
 import { libraryReadLabel, libraryTiming } from "./libraryTiming";
 import { activePing } from "./activePing";
+import { fromBase64, toBase64 } from "./base64";
+import { DaemonError } from "./errors";
+import { LIVE_RELOAD } from "./liveProtocol";
 import type {
   AccountDTO,
   AgentDTO,
@@ -1798,9 +1801,8 @@ export interface LiveHandlers {
   onClose?(code: number): void;
 }
 
-/* The live channel's close code when the daemon replaced the doc's text with the server relay's:
-   whatever was loaded is gone, so open the channel again (pro/live_docs.py RELOAD). */
-export const LIVE_RELOAD = 4205;
+/* The live channel's close code when the daemon replaced the doc's text (api/liveProtocol.ts). */
+export { LIVE_RELOAD };
 
 export interface LiveChannel {
   /* A local change, as LoroDoc.subscribeLocalUpdates hands it over. */
@@ -1814,18 +1816,8 @@ export interface LiveChannel {
   close(): void;
 }
 
-/* Bytes as base64 and back: the live channel's frames are text, as the shell's stream sends them. */
-export function toBase64(bytes: Uint8Array): string {
-  let text = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(text);
-}
-export function fromBase64(data: string): Uint8Array {
-  const text = atob(data);
-  const bytes = new Uint8Array(text.length);
-  for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
-  return bytes;
-}
+/* Bytes as base64 and back (api/base64.ts): the live channel's frames are text. */
+export { fromBase64, toBase64 };
 
 /* GET/POST/DELETE /github/connection. `expires_at` is an ISO date or unix seconds (the contract doesn't say), or null. */
 export interface GithubConnection {
@@ -1840,32 +1832,8 @@ export interface GithubConnection {
 
 export type GithubConnect = { route: "gh" } | { route: "token"; token: string };
 
-export class DaemonError extends Error {
-  refusedChanges?: { client_id: string; tail: string; rev: number }[];
-  unconfirmedChanges?: DaemonError["refusedChanges"];
-  /* The engine's ServiceError code ("not_found", "conflict", ...), "unreachable"
-     when no response came back, or "http" for a response without an error body. */
-  readonly code: string;
-  readonly status: number;
-  /* Set on a 409 that lists choices instead of an error (code "conflict"). */
-  readonly conflict?: SessionConflict;
-  /* Set on a 409 "preflight": what the provider needs before it can be launched. */
-  readonly preflight?: PreflightDTO;
-  /* Set on a 409 "not_ready": what keeps the session from a PR (session_review.NotReady). */
-  readonly reasons?: string[];
-  /* Set on a 409 "preflight" of POST /demo: the practice repo kept for that launch. */
-  repo?: string;
-
-  constructor(code: string, message: string, status: number, conflict?: SessionConflict, preflight?: PreflightDTO, reasons?: string[]) {
-    super(message);
-    this.name = "DaemonError";
-    this.code = code;
-    this.status = status;
-    this.conflict = conflict;
-    this.preflight = preflight;
-    this.reasons = reasons;
-  }
-}
+/* A server's refusal (api/errors.ts). */
+export { DaemonError };
 
 type Query = Record<string, string | number | null | undefined>;
 
