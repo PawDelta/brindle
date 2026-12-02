@@ -38,7 +38,7 @@ def ping(tmp_path, monkeypatch):
             self.host = host
 
         def request(self, method, path, body, headers):
-            requests.append((self.host, method, path, json.loads(body), headers))
+            requests.append((self.host, method, path, body, headers))
 
         def getresponse(self):
             return self
@@ -68,27 +68,31 @@ def ping(tmp_path, monkeypatch):
 
 
 @pytest.mark.variant("CLI and app must share one daily claim that rolls over, with only the id in the body")
-def test_cli_notice_and_app_share_one_ping_per_day(ping):
+def test_cli_first_run_and_app_share_one_ping_per_day(ping, monkeypatch):
     route = "/v1/active-ping"
     assert ping.app.get(route).json()["notice_seen"] is False
     assert ping.app.post(route + "/send").is_success
     ping.drain()
     assert ping.requests == []
 
-    assert ping.command().stderr.strip() == active_ping.NOTICE
-    ping.drain()
-    assert ping.requests == []
+    # Let the helper send as soon as it is launched to check the notice
+    # has already been saved and the state lock released.
+    with monkeypatch.context() as launch:
+        launch.setattr(cli, "_launch_active_ping", active_ping.send_if_due)
+        ping.command()
     assert ping.app.get(route).json()["notice_seen"] is True
+    [(host, method, path, body, headers)] = ping.requests
+    assert (host, method, path) == ("pro.example", "POST", "/api/brindle/v1/active")
+    install = json.loads(body)["install"]
+    assert re.fullmatch(r"[0-9a-f]{32}", install)
+    assert body == f'{{"install": "{install}"}}'
+    assert headers == {"Content-Type": "application/json", "User-Agent": "brindle"}
+    assert stat.S_IMODE(active_ping._state_path().stat().st_mode) == 0o600
 
     assert active_ping.NOTICE not in ping.command().stderr
     assert ping.app.post(route + "/send").is_success
     ping.drain()
-    [(host, method, path, body, headers)] = ping.requests
-    assert (host, method, path) == ("pro.example", "POST", "/api/brindle/v1/active")
-    assert set(body) == {"install"}
-    assert re.fullmatch(r"[0-9a-f]{32}", body["install"])
-    assert headers == {"Content-Type": "application/json", "User-Agent": "brindle"}
-    assert stat.S_IMODE(active_ping._state_path().stat().st_mode) == 0o600
+    assert len(ping.requests) == 1
 
     ping.clock.day += timedelta(days=1)
     assert ping.app.post(route + "/send").is_success
@@ -106,9 +110,6 @@ def test_new_policy_notice_holds_sends(ping, monkeypatch):
     ping.drain()
     assert ping.requests == []
     assert ping.command().stderr.strip() == active_ping.NOTICE
-    ping.drain()
-    assert ping.requests == []
-    ping.command()
     ping.drain()
     assert len(ping.requests) == 1
 
@@ -129,10 +130,13 @@ def test_service_startup_does_not_mark_the_cli_notice_seen(ping, monkeypatch):
         assert ping.app.get("/v1/active-ping").json()["notice_seen"] is False
 
     assert ping.command().stderr.strip() == active_ping.NOTICE
+    ping.drain()
+    assert len(ping.requests) == 1
+    ping.clock.day += timedelta(days=1)
     for args in starts:
         ping.command(*args)
     ping.drain()
-    assert ping.requests == []
+    assert len(ping.requests) == 1
 
 
 def test_privacy_setting_applies_to_queued_pings_and_both_clients(ping):
@@ -157,10 +161,15 @@ def test_privacy_setting_applies_to_queued_pings_and_both_clients(ping):
     pytest.param("BRINDLE_NO_ACTIVE_PING", marks=pytest.mark.variant("brindle environment opt-out")),
     pytest.param("DO_NOT_TRACK", marks=pytest.mark.variant("standard environment opt-out")),
 ])
-def test_environment_disables_cli_and_app(ping, monkeypatch, variable):
+def test_environment_disables_cli_first_run_and_app(ping, monkeypatch, variable):
     route = "/v1/active-ping"
-    ping.app.post(route, json={"notice_seen": True})
     monkeypatch.setenv(variable, "1")
+    ping.command()
+    ping.drain()
+    assert ping.requests == []
+    assert ping.app.get(route).json()["notice_seen"] is False
+
+    ping.app.post(route, json={"notice_seen": True})
     ping.command()
     ping.app.post(route + "/send")
     ping.drain()
@@ -286,7 +295,7 @@ def test_the_cli_helper_keeps_the_launchers_isolation(tmp_path):
     assert launched.stdout.split() == ["1", "1"], launched.stderr
 
 
-def test_staff_install_is_excluded_without_claiming_the_day(ping, monkeypatch):
+def test_staff_install_posts_staff_flag(ping, monkeypatch):
     route = "/v1/active-ping"
     credentials = {"refresh_token": "staff-refresh", "access_token": "staff-access",
                    "access_expires_at": time.time() + 3600}
@@ -299,9 +308,20 @@ def test_staff_install_is_excluded_without_claiming_the_day(ping, monkeypatch):
     ping.command()
     ping.app.post(route + "/send")
     ping.drain()
+    [(_, _, _, body, _)] = ping.requests
+    payload = json.loads(body)
+    assert payload.pop("staff") is True
+    assert payload == {"install": config._read_json(active_ping._state_path())["install"]}
+
+
+@pytest.mark.variant("an unknown staff status must not claim the day or send as a non-staff install")
+def test_unknown_staff_status_leaves_the_day_unclaimed(ping, monkeypatch):
+    monkeypatch.setattr(debuglog, "staff", lambda: None)
+    ping.command()
+    ping.drain()
     assert ping.requests == []
 
-    credentials.clear()
-    ping.app.post(route + "/send")
+    monkeypatch.setattr(debuglog, "staff", lambda: False)
+    ping.command()
     ping.drain()
     assert len(ping.requests) == 1
