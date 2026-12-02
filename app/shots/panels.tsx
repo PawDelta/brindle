@@ -43,7 +43,7 @@ const access: ShareAccess = { shared: true, kept_here: null, scopes: [{ kind: "g
   { sub: "sam", name: null, access: "comment", sign_off: "optional" },
 ] };
 const target = (shared: boolean): SharePeopleTarget => ({
-  search: async () => ({ people }), access: async () => (shared ? access : { shared: false, kept_here: true, scopes: [], people: [] }),
+  members: async () => ({ people }), access: async () => (shared ? access : { shared: false, kept_here: true, scopes: [], people: [] }),
   invite: async () => plan, change: async () => plan, signOff: async () => plan, revoke: async () => plan, revokeScope: async () => plan,
   shareScope: async () => plan, stopAll: async () => plan,
 });
