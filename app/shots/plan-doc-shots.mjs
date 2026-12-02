@@ -8,6 +8,7 @@
    --sign-off-only) a teammate's optional sign-off on a shared plan: the Sign off button and the
    sign-off sheet before and after they sign, each also cropped at 2x. */
 
+import "../scripts/noBrowser.mjs";
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
