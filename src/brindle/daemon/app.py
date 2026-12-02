@@ -13,7 +13,7 @@ from starlette.routing import Route, WebSocketRoute
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 import brindle
-from brindle import airgap, chat, library_timing, spawn, visuals
+from brindle import airgap, chat, library_timing, spawn, sweep_timing, visuals
 from brindle.config import db_path
 from brindle.daemon import routes_read
 from brindle.daemon.auth import Guard
@@ -52,6 +52,7 @@ async def meta(request: Request) -> JSONResponse:
         "recovery": recovery.progress() if recovery else None,
         # The sessions the daemon's start brings back, or brought: kept once recovery has ended.
         "recovery_sessions": recovery.brought() if recovery else [],
+        "sweep_timings": sweep_timing.snapshot(),  # recent local daemon totals, in milliseconds
     })
 
 

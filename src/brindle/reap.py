@@ -61,7 +61,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from brindle import agents, git, procs, tmux
+from brindle import agents, git, procs, sweep_timing, tmux
 from brindle.config import brindle_home, load_repo_config
 from brindle.db import DB, Agent, Workspace
 
@@ -160,6 +160,7 @@ def _sidebar_location(pane: str, sessions: list[tmux.SessionInfo],
     return locations or None
 
 
+@sweep_timing.timed("reconcile_sidebars")
 def reconcile_sidebars(db: DB, now: float, panes: tmux.PaneSnapshot) -> list[str]:
     """Close a registered sidebar left behind after its chat stopped."""
     from brindle import pipeline
@@ -683,6 +684,7 @@ def plan(db: DB, now: float, panes, sessions: list[tmux.SessionInfo],
     return out
 
 
+@sweep_timing.timed("reap")
 def run(db: DB, now: float | None = None, *, dry_run: bool = False) -> list[str]:
     """Reap what's left over. Returns what it did (or, ``dry_run``, would do),
     one line each. A session-wide tmux hang raises TmuxTimeout, as the
