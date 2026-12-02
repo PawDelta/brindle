@@ -90,6 +90,8 @@ fn arrived<R: Runtime>(
     if let Some(window) = &window {
         let _ = window.unminimize();
         let _ = window.show();
+        // macOS focuses the window once the link's Apple event is done (macos::bring_to_front).
+        #[cfg(not(target_os = "macos"))]
         let _ = window.set_focus();
     }
     #[cfg(target_os = "macos")]
@@ -133,7 +135,7 @@ pub mod macos {
     use objc2_foundation::{
         ns_string, NSAppleEventDescriptor, NSAppleEventManager, NSNotification, NSNotificationCenter, NSObject,
     };
-    use tauri::AppHandle;
+    use tauri::{AppHandle, Manager};
 
     // Get URL uses 'GURL' as both the event class and the event ID.
     const GET_URL: u32 = u32::from_be_bytes(*b"GURL");
@@ -146,15 +148,43 @@ pub mod macos {
         text?.stringValue().map(|text| text.to_string())
     }
 
-    fn activate_app(_mtm: MainThreadMarker) {
-        // SAFETY: AppKit is called on the main thread with the declared selectors and types.
+    /// When a link's arrival brings the app forward.
+    #[derive(Debug, PartialEq, Eq)]
+    enum Activation {
+        /// No main window yet (a cold start): once the app is ready.
+        WhenReady,
+        /// After the Get URL handler returns. A request made inside it, while the browser's
+        /// open is still in flight, is refused on current macOS; LaunchServices only brings
+        /// the app forward itself when it launches it, so a running app stayed behind.
+        AfterThisEvent,
+    }
+
+    fn activation_for(has_window: bool) -> Activation {
+        if has_window {
+            Activation::AfterThisEvent
+        } else {
+            Activation::WhenReady
+        }
+    }
+
+    /// Activate the app and raise its main window above the active app's windows.
+    fn bring_to_front(app: &AppHandle, _mtm: MainThreadMarker) {
+        let window = app.get_webview_window("main").and_then(|window| window.ns_window().ok());
+        // SAFETY: AppKit is called on the main thread with the declared selectors and types, and
+        // `window` is the main window's live NSWindow, which Tauri retains while the window exists.
         unsafe {
-            let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
-            let supports_activate: Bool = msg_send![&*app, respondsToSelector: sel!(activate)];
+            let ns_app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
+            let supports_activate: Bool = msg_send![&*ns_app, respondsToSelector: sel!(activate)];
             if supports_activate.as_bool() {
-                let _: () = msg_send![&*app, activate];
-            } else {
-                let _: () = msg_send![&*app, activateIgnoringOtherApps: Bool::YES];
+                // Cooperative: honoured when the browser yielded activation to us.
+                let _: () = msg_send![&*ns_app, activate];
+            }
+            // Deprecated but still honoured for an app answering another app's open request.
+            let _: () = msg_send![&*ns_app, activateIgnoringOtherApps: Bool::YES];
+            if let Some(window) = window.and_then(|window| (window as *const AnyObject).as_ref()) {
+                let _: () = msg_send![window, makeKeyAndOrderFront: None::<&AnyObject>];
+                // Raises the window even if activation is refused: the link's page is in sight.
+                let _: () = msg_send![window, orderFrontRegardless];
             }
         }
     }
@@ -185,13 +215,23 @@ pub mod macos {
             #[unsafe(method(brindleGetUrl:reply:))]
             fn get_url(&self, event: &NSAppleEventDescriptor, _reply: Option<&NSAppleEventDescriptor>) {
                 let state = self.ivars();
-                super::arrived(&state.app, url_text(event), |has_window| {
+                super::arrived(&state.app, url_text(event), |has_window| match activation_for(has_window) {
                     // The launch Apple event can arrive before Tauri creates the main window.
-                    state.activation_pending.set(!has_window);
-                    if has_window {
-                        activate_app(self.mtm());
+                    Activation::WhenReady => state.activation_pending.set(true),
+                    Activation::AfterThisEvent => {
+                        state.activation_pending.set(false);
+                        // SAFETY: NSObject's selector queues brindleBringToFront: on the main run loop.
+                        let _: () = unsafe {
+                            msg_send![self, performSelectorOnMainThread: sel!(brindleBringToFront:),
+                                      withObject: None::<&AnyObject>, waitUntilDone: Bool::NO]
+                        };
                     }
                 });
+            }
+
+            #[unsafe(method(brindleBringToFront:))]
+            fn bring_to_front_now(&self, _sender: Option<&AnyObject>) {
+                bring_to_front(&self.ivars().app, self.mtm());
             }
         }
     );
@@ -199,7 +239,7 @@ pub mod macos {
     impl Listener {
         pub fn activate_if_pending(&self) {
             if self.ivars().activation_pending.replace(false) {
-                activate_app(self.mtm());
+                bring_to_front(&self.ivars().app, self.mtm());
             }
         }
     }
@@ -223,6 +263,14 @@ pub mod macos {
             );
             listener
         }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn a_running_app_is_brought_forward_after_the_link_event_not_inside_it() {
+        // Every later click finds the window: activating inside the handler left it behind.
+        assert_eq!(activation_for(true), Activation::AfterThisEvent);
+        assert_eq!(activation_for(false), Activation::WhenReady);
     }
 
     #[cfg(test)]
