@@ -11,7 +11,7 @@ import { DaemonError } from "../api/errors";
 import { LIVE_RELOAD } from "../api/liveProtocol";
 import type { DesignShareLink, LibraryPerson, PeopleQuery, ShareAccess, ShareAccessLevel, ShareLinkScope, SharedDesign } from "../api/client";
 import type { DesignReaderClient, LiveReview, LiveReviewHandlers } from "../screens/Session/Visuals/readerClient";
-import { can, content, PERSON, sharedDesign, type View } from "./libraryView";
+import { can, content, sharedDesign, type View } from "./libraryView";
 import { compare, timeline } from "./revisions";
 
 /* The header the site's CSRF token travels in, on every request that writes. */
@@ -407,13 +407,15 @@ export function webReaderClient(config: WebReaderConfig, doc: string): WebReader
       const writers = (Array.isArray(draft.writers) ? draft.writers : []).flatMap((w) => isObj(w) && str(w.sub) ? [nameOf(w.sub)] : []);
       const signs = (Array.isArray(view.sign_offs) ? view.sign_offs : []).filter((s): s is View => isObj(s) && s.rev === pinned && str(s.sub));
       handlers.onState({
-        // The strip says "Frozen by {author}": by name, as the daemon's live state does; `PERSON` is only this account in the signer lists.
+        // The strip says "Frozen by {author}": by name, as the daemon's live state does.
         author: str(author) ? nameOf(author) : "",
         lock: pinned !== null ? "sign_off" : draft.author_offline ? "author_offline" : null,
+        // The signers as the daemon sends them (pro/live_docs.py): every signer's account id, this
+        // account's too, in signOffs, and the optional ones again in optionalSignOffs.
         version: pinned === null ? null : {
           id: pinned, writers, snapshot: str(draft.snapshot) ? draft.snapshot : "",
-          signOffs: signs.filter((s) => !s.optional).map((s) => (s.sub === me ? PERSON : s.sub as string)),
-          optionalSignOffs: signs.filter((s) => s.optional).map((s) => (s.sub === me ? PERSON : s.sub as string)),
+          signOffs: signs.map((s) => s.sub as string),
+          optionalSignOffs: signs.filter((s) => s.optional).map((s) => s.sub as string),
         },
       });
     }
