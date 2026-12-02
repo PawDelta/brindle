@@ -2456,14 +2456,15 @@ class DB:
     def _open_reader(cls, p: str) -> tuple[tuple[int, int] | None, sqlite3.Connection]:
         """A new read-only connection to the file at ``p``, with that file's
         identity. A file replaced while the connection opened could be either
-        one, so that connection is closed and another opened."""
+        one, so that connection is closed and another opened. So is one that
+        made the file: the file it made may have been replaced already, and
+        the next open has an identity to check."""
         while True:
             before = _file_id(p)
             conn = cls(p).conn
-            after = _file_id(p)
-            if before is None or before == after:   # None: this open made the file
+            if before is not None and before == _file_id(p):
                 conn.execute("PRAGMA query_only=ON")
-                return after, conn
+                return before, conn
             conn.close()
 
     @property

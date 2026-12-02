@@ -53,9 +53,11 @@ def test_a_write_through_a_plain_db_shows_in_the_next_read(db):
     assert _cached(DB.reader(), "t.jsonl") == 1
 
 
-def test_a_file_replaced_while_the_reader_opens_is_read_not_the_old_one(brindle_home, monkeypatch):
+@pytest.mark.parametrize("there", [True, False], ids=["existing", "made-by-the-open"])
+def test_a_file_replaced_while_the_reader_opens_is_read_not_the_old_one(brindle_home, monkeypatch, there):
     path, replacement = brindle_home / "r.db", brindle_home / "replacement.db"
-    DB(str(path)).conn.close()
+    if there:
+        DB(str(path)).conn.close()
     other = DB(str(replacement))
     other.set_usage_cache("t.jsonl", 1, 1, 1, 0, 0, None, None)
     other.conn.close()
@@ -75,19 +77,21 @@ def test_a_file_replaced_while_the_reader_opens_is_read_not_the_old_one(brindle_
     assert _cached(DB.reader(str(path)), "t.jsonl") == 1    # the file there now, not the one it replaced
 
 
-def test_usable_refreshes_run_on_one_thread_with_one_reader(db, monkeypatch):
+def test_usable_refreshes_run_on_one_thread_with_one_reader(db, monkeypatch, daemon_read_caches_fresh):
     from brindle.daemon import routes_read
 
     seen, both = [], threading.Event()
 
-    def refresh(repo):
-        seen.append((threading.get_ident(), DB.reader().conn))
+    def probe(db_, repo):
+        seen.append((threading.get_ident(), db_.conn))
         if len(seen) == 2:
             both.set()
+        return {"usable": [], "default": None}
 
-    monkeypatch.setattr(routes_read, "_run_usable_refresh", refresh)
-    worker = routes_read._UsableWorker()
-    worker.submit("/one")
-    worker.submit("/two")
+    monkeypatch.setattr(routes_read, "_usable_answer", probe)
+    # The daemon's own dispatch, not the tests' run-it-now stand-in.
+    monkeypatch.setattr(routes_read, "_start_usable_refresh", daemon_read_caches_fresh)
+    routes_read._refresh_usable("/one")
+    routes_read._refresh_usable("/two")
     assert both.wait(10)
     assert seen[0][0] == seen[1][0] and seen[0][1] is seen[1][1]
