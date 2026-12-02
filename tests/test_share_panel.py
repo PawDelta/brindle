@@ -16,11 +16,14 @@ class Library:
         self.reviewers = {}
         self.permissions = {}
         self.link = None
+        self.scopes = []
         self.fail = "b"
         self.people = [{"id": sub, "display_name": sub.upper(), "email": f"{sub}@example.com",
                         "teams": [{"id": "core", "name": "Core"}], "role": "member",
                         "on_plan": False, "on_plan_role": None} for sub in ("a", "b")]
         path = "/analysis-docs/doc_1/design"
+        remote.routes["POST /analysis-docs/doc_1/share"] = self.share
+        remote.routes["GET /analysis-docs/doc_1"] = lambda f, h: (200, {"scopes": self.scopes})
         remote.routes[f"GET {path}"] = lambda f, h: (200, self.view())
         remote.routes[f"GET {path}/people"] = lambda f, h: (200, {"people": self.people})
         remote.routes[f"GET {path}/people?q=a&team=core&role=member&on_plan=false"] = lambda f, h: (200, {"people": self.people[:1]})
@@ -37,6 +40,11 @@ class Library:
                 "reviewers": [{"sub": sub, "required": required} for sub, required in self.reviewers.items()],
                 "permissions": self.permissions,
                 "sign_offs": [], "pending_reviewers": list(self.reviewers), "policy_reviewers": [], "ready": False}
+
+    def share(self, form, headers):
+        scope = form["scope"]
+        self.scopes = [{**scope, "access": form.get("access", "comment")}]
+        return 200, {"id": "doc_1", "scopes": self.scopes, "design": self.view()}
 
     def put(self, sub, form):
         if self.fail == sub:
@@ -71,6 +79,10 @@ def test_share_panel_proxies_preserve_other_people_on_failure_and_update_link_ac
     with db.tx() as c:
         c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner, local_rev, remote_rev) VALUES (?, 'doc_1', 'user_1', 1, 1)", (pid,))
     with TestClient(build_app(TOKEN), headers=AUTH) as app:
+        scope = {"kind": "group", "id": "core"}
+        shared = app.post(f"/v1/plans/{pid}/share", json={"scope": scope, "access": "view"})
+        assert shared.status_code == 200, shared.json()
+        assert app.get(f"/v1/plans/{pid}/access").json()["scopes"] == [{**scope, "access": "view"}]
         for base in ("/v1/library/designs/doc_1", f"/v1/plans/{pid}"):
             got = app.get(f"{base}/people?q=a&team=core&role=member&on_plan=false")
             assert got.status_code == 200 and got.json()["people"] == library.people[:1]
@@ -88,7 +100,8 @@ def test_share_panel_proxies_preserve_other_people_on_failure_and_update_link_ac
             assert library.reviewers == {"b": False}
             assert app.delete(f"{base}/reviewers/b").status_code == 200
             library.fail = "b"
-            link = app.post(f"{base}/share-link", json={"permission": "view"}).json()["link"]
+            link = app.post(f"{base}/share-link", json={"permission": "comment"}).json()["link"]
+            assert link["permission"] == "comment"
             for permission in ("edit", "view"):
                 changed = app.put(f"{base}/share-link", json={"permission": permission})
                 assert changed.status_code == 200

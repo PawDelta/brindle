@@ -932,7 +932,7 @@ export type DesignShareLink = DesignShareLinkDTO;
 export type SharePerson = SharePersonDTO;
 export type PeopleQuery = { q?: string; team?: string; role?: string; on_plan?: string; include_unshared?: string };
 
-/* What one person may do with a shared plan. Whether the build waits for their sign-off is separate. */
+/* What a person or scope may do with a shared plan. Sign-off is separate. */
 export type ShareAccessLevel = "view" | "comment" | "edit";
 /* Who has a plan (brindle/pro/share_access.py): the teams and org it is shared into, each person
    given it or asked to sign off (never its owner), and, before its first share, whether that share
@@ -943,7 +943,7 @@ export interface ShareAccess {
   shared: boolean;
   kept_here: boolean | null;
   /* `name`: the team's or org's, when the host knows it. */
-  scopes: { kind: string; id: string; name?: string }[];
+  scopes: { kind: string; id: string; name?: string; access?: ShareAccessLevel }[];
   people: ({ sub: string; name: string | null; access: ShareAccessLevel; sign_off: "required" | "optional" | null }
     & Partial<Pick<ShareQueued, "op" | "state" | "error">>)[];
 }
@@ -2506,8 +2506,8 @@ export class DaemonClient {
   }
 
   /* Team review through the Library (brindle/pro/shared_docs.py): each answers with the plan, its build gate included. */
-  sharePlan(id: string, scope: { kind: string; id: string }, reviewers?: PlanReviewerChoice[]) {
-    return this.post<Plan>(`/plans/${encodeURIComponent(id)}/share`, { scope, reviewers });
+  sharePlan(id: string, scope: { kind: string; id: string }, reviewers?: PlanReviewerChoice[], access?: ShareAccessLevel) {
+    return this.post<Plan>(`/plans/${encodeURIComponent(id)}/share`, { scope, reviewers, access });
   }
 
   setPlanReviewers(id: string, reviewers: PlanReviewerChoice[]) {

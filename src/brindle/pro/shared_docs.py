@@ -611,24 +611,31 @@ def _own_share_back_on(scope: dict, client, store) -> bool:
 
 
 def share(db: DB, plan_id: str, scope: Any, *, reviewers: Any = None, permissions: dict | None = None,
-          folder: dict | None = None, client=None, store=None, now: float | None = None) -> dict:
+          access: str | None = None, folder: dict | None = None, client=None, store=None, now: float | None = None) -> dict:
     """Save the plan to the Library and share it with ``scope`` (a team or
     the org). Safe to run again: a plan keeps its one document, so this also
     adds a scope or finishes a share that failed partway. ``reviewers``:
     ``[{sub, required?}]``; ``permissions``: ``{sub: {can_edit, can_suggest,
     can_comment}}`` for other teammates; ``folder``: ``{scope, id}`` instead
-    of the default ``Designs`` folder. Returns the link."""
+    of the default ``Designs`` folder. ``access`` sets the scope's role. When
+    omitted the Library keeps an existing role or defaults a new share to
+    comment. Returns the link."""
     p = plan_docs._plan(db, plan_id)
     if reviewers is not None:
         _review_open(p)
     scope = _scope(scope)
+    body: dict[str, Any] = {"scope": scope}
+    if access is not None:
+        if access not in ("view", "comment", "edit"):
+            raise ServiceError("invalid", "access is view, comment or edit", 400)
+        body["access"] = access
     team = scope["id"] if scope["kind"] == "group" else None
     client, store = ad._session(client, store)
     people = None if reviewers is None else _reviewers(reviewers)
     doc_id = ensure_doc(db, p, team, folder, client=client, store=store, now=now)
 
     def send() -> None:
-        review_policies.ask(db, p, "POST", ad._doc_path(doc_id, "/share"), {"scope": scope}, document=False,
+        review_policies.ask(db, p, "POST", ad._doc_path(doc_id, "/share"), body, document=False,
                             client=client, store=store)
 
     try:
