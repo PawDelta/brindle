@@ -669,24 +669,25 @@ def _may_send(app: bool) -> bool:
             and (not app or login_shell_env.opt_outs_known(wait=_shell_wait())))
 
 
-def _retire_cleared_roots_locked(app: bool) -> None:
-    """For the daemon's sends, before each is weighed under the state's lock:
+def _retire_cleared_roots(app: bool) -> None:
+    """For the daemon's sends, before each is claimed, holding no lock:
     retire the repos kept known only for an air gap (usage_events) whose air
     gap has cleared or whose folder is gone, so that no later repo at the
-    same path inherits their veto. A failure keeps them (fails closed)."""
+    same path inherits their veto. Each is read before the state's lock is
+    taken (usage_events.prune_retained). A failure keeps them (fails closed)."""
     if not app:
         return
     from brindle import usage_events
 
     try:
-        usage_events.prune_retained_locked()
+        usage_events.prune_retained()
     except Exception:  # noqa: BLE001 - kept: they go on counting as known
         pass
 
 
 def _may_send_locked(app: bool) -> bool:
-    """:func:`_may_send` for a send that holds the state's lock."""
-    _retire_cleared_roots_locked(app)
+    """:func:`_may_send` for a send that holds the state's lock (the roots
+    kept for an air gap were retired before it was taken: _retire_cleared_roots)."""
     return _may_send(app)
 
 
@@ -1379,14 +1380,9 @@ def send_if_due(*, app: bool = False, version: str | None = None) -> None:
     try:
         note_environment_opt_out()
         path = _state_path()
-        if app:
-            # The launch ping may stop at the first check below, before any
-            # locked send: a cleared air gap's repo is retired here too.
-            try:
-                with _locked(path):
-                    _retire_cleared_roots_locked(app)
-            except OSError:     # another sender holds the state: it retires them
-                pass
+        # Before anything is weighed: a cleared air gap's repo is retired
+        # (read holding no lock).
+        _retire_cleared_roots(app)
         if not _may_send(app):
             return
         if _due(config._read_json(path), _today(), "app" if app else "cli"):
@@ -1741,6 +1737,7 @@ def send_funnel(*, blocking: bool = False) -> int:
     answer is waited for after the lock is let go. ``blocking``: wait for
     the state's lock (the funnel's own sender, _send_funnel_steps). The
     number of steps sent."""
+    _retire_cleared_roots(True)     # read before the state's lock is taken
     path = _state_path()
     try:
         with _locked(path, blocking=blocking):
@@ -1815,8 +1812,8 @@ def _airgapped(app: bool = False) -> bool:
 
 
 def _airgapped_locked(app: bool = False) -> bool:
-    """:func:`_airgapped` for a send that holds the state's lock."""
-    _retire_cleared_roots_locked(app)
+    """:func:`_airgapped` for a send that holds the state's lock (the roots
+    kept for an air gap were retired before it was taken: _retire_cleared_roots)."""
     return _airgapped(app)
 
 
@@ -1915,6 +1912,7 @@ def send_forgets(*, force: bool = False, app: bool = False) -> bool:
             return not state.get(FORGET_PENDING)
         if in_ci() and (app or not force):
             return False
+        _retire_cleared_roots(app)      # read before the state's lock is taken
         with _locked(_forget_dispatch_path(), blocking=force):
             # Claimed under the dispatch lock: a ping between its last check
             # and its answer finishes first, and is seen (FORGET_AFTER).

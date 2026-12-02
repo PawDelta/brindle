@@ -2045,25 +2045,30 @@ def test_a_waiter_on_a_descriptor_past_selects_limit_waits_and_wakes(ping, monke
 
     high = 1500
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
-    if hard != resource.RLIM_INFINITY and hard <= high:
+    room = high + 64 if hard == resource.RLIM_INFINITY else min(high + 64, hard)
+    if room <= high:
         pytest.skip("this system's descriptor limit is below select()'s")
-    if soft != resource.RLIM_INFINITY and soft <= high:
-        resource.setrlimit(resource.RLIMIT_NOFILE, (high + 64, hard))
+    if soft != resource.RLIM_INFINITY and soft < room:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (room, hard))
     real_open = os.open
+    moved = []
 
     def open_high(path, flags, *args, **kwargs):
         fd = real_open(path, flags, *args, **kwargs)
         if Path(path).parent == active_ping._state_path().with_name("active-ping-waiters") and (
                 flags & os.O_ACCMODE) == os.O_RDONLY:
-            os.dup2(fd, high)
+            # The lowest free descriptor at ``high`` or above: none in use is touched.
+            up = fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, high)
             os.close(fd)
-            return high
+            moved.append(up)
+            return up
         return fd
 
     monkeypatch.setattr(os, "open", open_high)
     try:
         waiter = active_ping._Waiter()
         try:
+            assert moved and moved[0] >= high
             active_ping._wake_waiting_sends()
             started = time.monotonic()
             waiter.wait(WAIT)

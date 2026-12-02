@@ -539,6 +539,40 @@ def test_a_count_under_a_repo_that_doesnt_answer_is_lost_not_waited_for(usage, t
     assert usage_events.spool_roots() == {str(other)}
 
 
+def test_a_kept_air_gapped_root_stalled_on_its_lookup_holds_no_count_up(usage, tmp_path, monkeypatch):
+    """A root kept for its air gap is looked at again before each of the
+    daemon's sends, to retire it once the air gap clears: that read is made
+    holding no lock, so while it is stalled on a mount that doesn't answer a
+    count goes through at once; the root stays kept until it is known clear."""
+    kept, other = _repo(tmp_path, "kept"), _repo(tmp_path, "other")
+    usage.command("usage-stats", "on")
+    path = active_ping._state_path()
+    config._replace_json(path, {**config._read_json(path), usage_events.AIRGAP_ROOTS: [str(kept)]})
+    looking, unblock = threading.Event(), threading.Event()
+    real_airgapped = active_ping._root_airgapped
+
+    def airgapped(root):
+        if Path(root) == kept:
+            looking.set()
+            unblock.wait(WAIT)
+        return real_airgapped(root)
+
+    monkeypatch.setattr(active_ping, "_root_airgapped", airgapped)
+    monkeypatch.setattr(active_ping, "REPO_READ_LIMIT", WAIT)
+    flushing = threading.Thread(target=usage_events.flush, kwargs={"app": True})
+    flushing.start()
+    try:
+        assert looking.wait(WAIT), "the kept root was never looked at"
+        counting = threading.Thread(target=usage_events.count, args=("worker_started", other))
+        counting.start()
+        counting.join(WAIT / 2)
+        assert not counting.is_alive() and str(other) in usage_events.spool_roots()
+    finally:
+        unblock.set()
+        flushing.join(WAIT)
+    assert not flushing.is_alive()
+
+
 def test_a_repo_purge_stalled_on_its_lookup_holds_nothing_up(usage, tmp_path, monkeypatch):
     """A repo-level disable (its setting written) finds the repo's main root
     and its air gap before it takes any lock: while that lookup is stalled
