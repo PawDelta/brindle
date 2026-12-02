@@ -145,6 +145,9 @@ def fake_coverage_run(commands):
     pytest.param("worker", None, "return LIMIT\n", "return LIMIT + 1\n", "tests/test_a.py::test_a",
                  marks=pytest.mark.variant("A function-body change on a worker's branch must run only the tests that "
                                            "executed it, not every importer")),
+    pytest.param("worker-other-session", None, "return LIMIT\n", "return LIMIT + 1\n", "tests/test_a.py::test_a",
+                 marks=pytest.mark.variant("A full run on a sibling branch with different pytest configuration "
+                                           "must leave the worker's ancestor map available for scoping")),
     # Every case of a parametrized test, by its node id without parameters.
     pytest.param("merge-main", None, "operation(2.5)", "operation(3.5)", "tests/test_b.py::test_b",
                  marks=pytest.mark.variant("The session checkout's check after a merge of main must scope by the map "
@@ -165,7 +168,7 @@ def fake_coverage_run(commands):
     pytest.param("pre_pr_full", None, "return LIMIT\n", "return LIMIT + 1\n", None,
                  marks=pytest.mark.variant("pre_pr_full: true must keep the full pre-PR run; ignoring the opt-in "
                                            "narrows checks in a repo with no CI")),
-], ids=["worker-node", "merge-main-node", "import", "outdated-map", "pre_pr", "pre_pr_full"])
+], ids=["worker-node", "other-session-map", "merge-main-node", "import", "outdated-map", "pre_pr", "pre_pr_full"])
 def test_coverage_map_selects_the_tests_that_ran_the_changed_function(db, repo, monkeypatch, where, drift, old, new,
                                                                        ran):
     """A full run records which tests executed each function; a change to one
@@ -190,7 +193,14 @@ def test_coverage_map_selects_the_tests_that_ran_the_changed_function(db, repo, 
         (repo / "src/pkg/hub.py").write_text(hub)
         sh("git commit -qam drift", repo)
 
-    if where == "worker":
+    if where == "worker-other-session":
+        other = workspaces.create(db, str(repo), "other-session").workspace
+        (Path(other.path) / "tests/conftest.py").write_text("collect_ignore = ['test_c.py']\n")
+        sh("git add tests/conftest.py && git commit -qm 'change collection'", Path(other.path))
+        assert gates.run_checked(db, other, PYTEST, {}, 30)[0]
+        assert "--cov-context=test" in commands[-1]
+
+    if where.startswith("worker"):
         ws = workspaces.create(db, str(repo), "feat").workspace
         db.add_agent(Agent("w1", ws.id, "developer", "claude", None, "assign", "done", "@0", None, time.time()))
         (Path(ws.path) / "src/pkg/hub.py").write_text(hub.replace(old, new))
@@ -209,7 +219,8 @@ def test_coverage_map_selects_the_tests_that_ran_the_changed_function(db, repo, 
         session_sync.run_checks(db, root.id, before)
 
     assert "--cov-context=test" in commands[0]
-    assert commands[1:] == [commands[0] if ran is None else f"{PYTEST} {ran}"]
+    assert commands[2 if where == "worker-other-session" else 1:] == [
+        commands[0] if ran is None else f"{PYTEST} {ran}"]
 
 
 RUN_Y = "\n\n\ndef run():\n    return Y\n"
@@ -362,7 +373,7 @@ def test_a_conftest_change_runs_the_tests_using_its_fixtures(repo, monkeypatch, 
     tests = ["tests/test_db.py", "tests/test_cache_a.py", "tests/test_cache_b.py", "tests/test_client.py",
              "tests/test_store.py", "tests/test_plain.py", "tests/test_blob_a.py", "tests/test_conn_a.py"]
     base = sh("git rev-parse HEAD", repo)
-    monkeypatch.setattr(coverage_map, "load", lambda root, check: {"commit": base, "tests": tests, "files": known})
+    monkeypatch.setattr(coverage_map, "load", lambda *_: {"commit": base, "tests": tests, "files": known})
     (repo / "tests/conftest.py").write_text(CONFTEST.replace(old, new))
     ws = SimpleNamespace(path=str(repo), repo_root=str(repo))
 
@@ -389,7 +400,7 @@ def test_serial_check_scopes_the_tests_root(repo, monkeypatch, reached):
     base = sh("git rev-parse HEAD", repo)
     node = "tests/test_serial.py::test_serial"
     data = {"commit": base, "tests": [node], "files": {"pkg/core.py": {"core": [0] if reached else []}}}
-    monkeypatch.setattr(coverage_map, "load", lambda root, check: data)
+    monkeypatch.setattr(coverage_map, "load", lambda *_: data)
     monkeypatch.setenv("PATH", f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}")
     (repo / "pkg/core.py").write_text(source.replace("1", "2"))
     ws = SimpleNamespace(path=str(repo), repo_root=str(repo))
@@ -423,7 +434,7 @@ def test_a_script_changed_since_the_map_runs_the_tests_that_run_it(repo, monkeyp
     known = {name: {q: [] for q in coverage_map.line_scopes(text)} for name, text in files.items() if "/test_" not in name}
     known["pkg/mod.py"]["f"] = [0]
     data = {"commit": sh("git rev-parse HEAD", repo), "tests": ["tests/test_driver.py"], "files": known}
-    monkeypatch.setattr(coverage_map, "load", lambda root, check: data)
+    monkeypatch.setattr(coverage_map, "load", lambda *_: data)
     (repo / "scripts/build.py").write_text("X = 2\n")
     sh("git commit -qam 'main changed the script'", repo)
     base = sh("git rev-parse HEAD", repo)
@@ -461,7 +472,7 @@ def test_a_hub_change_runs_at_most_max_tests_most_specific_to_it(repo, monkeypat
              "tests/test_own.py": {q: [1] for q in coverage_map.line_scopes(own)}}
     base = sh("git rev-parse HEAD", repo)
     data = {"commit": base, "tests": names, "cases": [5 if t in owned else 1 for t in names], "files": known}
-    monkeypatch.setattr(coverage_map, "load", lambda root, check: data)
+    monkeypatch.setattr(coverage_map, "load", lambda *_: data)
     (repo / "pkg/hub.py").write_text(hub.replace("1", "2"))
     (repo / "tests/test_own.py").write_text(own.replace("1", "2"))
     ws = SimpleNamespace(path=str(repo), repo_root=str(repo))
@@ -529,7 +540,7 @@ def test_capped_selection_keeps_max_tests_with_tests_that_exist(repo, monkeypatc
     for i, t in enumerate(tests):
         known[coverage_map.test_file(t)][t.split("::")[1]] = [i]
     data = {"commit": sh("git rev-parse HEAD", repo), "tests": tests, "cases": cases, "files": known}
-    monkeypatch.setattr(coverage_map, "load", lambda root, check: data)
+    monkeypatch.setattr(coverage_map, "load", lambda *_: data)
     if renamed:   # on main, after the map was recorded: the branch starts from here
         path, old, new = renamed
         (repo / path).write_text((repo / path).read_text().replace(old, new))
