@@ -29,6 +29,7 @@
 
 import { Suspense, lazy, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode, type TextareaHTMLAttributes } from "react";
 import { LoroDoc } from "loro-crdt";
+import { mask } from "../../../lib/redact";
 import type { AccountInfo, DocRevisionComparison, DocScope, Job, LibraryPerson, LiveDocState, Plan, PlanAnchor, PlanChange, SharedDesign, VisualDTO } from "../../../api/client";
 import { fromBase64 } from "../../../api/base64";
 import { DaemonError } from "../../../api/errors";
@@ -525,13 +526,14 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const mode: Mode = locked || (noCoEditing && chosenMode === "editing") ? "viewing" : chosenMode;
   const frozen = useLiveReview && liveState?.lock === "sign_off" ? liveState.version : null;
   // A frozen version reads as its own text (its snapshot), which may have moved on from the
-  // revision's: what is signed is what is shown, on the page and in the Markdown view.
+  // revision's: what is signed is what is shown, on the page and in the Markdown view. It is shown
+  // with secrets masked, as the revision's own text is (the snapshot itself stays as it is).
   const frozenTexts = useMemo(() => {
     if (!frozen?.snapshot) return null;
     try {
       const snapshot = new LoroDoc();
       snapshot.import(fromBase64(frozen.snapshot));
-      return new Map(Object.entries(snapshot.toJSON() as Record<string, unknown>).filter((e): e is [string, string] => typeof e[1] === "string"));
+      return new Map(Object.entries(snapshot.toJSON() as Record<string, unknown>).flatMap(([k, v]) => (typeof v === "string" ? [[k, mask(v)] as [string, string]] : [])));
     } catch {
       return null;
     }

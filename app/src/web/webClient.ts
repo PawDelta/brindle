@@ -113,11 +113,17 @@ export function webReaderClient(config: WebReaderConfig, doc: string): WebReader
     return view;
   }
 
+  /* After a write: an open review reads the view again. A write's own answer isn't told to it,
+     since that answer can arrive after a read that started later and saw more (a Reopen). */
+  const reviewAgain = (id: string) => {
+    if (watchers.get(id)?.size) readView(id).catch(() => {});
+  };
+
   const read = async (id: string) => shown(id, await readView(id));
-  /* A write whose answer is the design view (the doc as of now); read again when it isn't one (an older Library). */
+  /* A write whose answer is the design view; read again when it isn't one (an older Library). */
   const viewAfter = async (id: string, answer: View) => {
     if (typeof answer.rev !== "number") return shown(id, await readView(id));
-    tell(id, answer, ticket(id));
+    reviewAgain(id);
     return shown(id, answer);
   };
 
@@ -170,7 +176,7 @@ export function webReaderClient(config: WebReaderConfig, doc: string): WebReader
 
   const answered = async (id: string, answer: View) => {
     if (!isObj(answer.design)) return readView(id);
-    tell(id, answer.design, ticket(id));
+    reviewAgain(id);
     return answer.design;
   };
   const person = (id: string, sub: string) => design(id, `/permissions/${q(sub)}`);
@@ -286,7 +292,7 @@ export function webReaderClient(config: WebReaderConfig, doc: string): WebReader
   };
 
   /* The live review over plain HTTP. It follows the design as this page reads it: every read of the
-     view (the reader's own reads as it reads the design again, each write's answer, and its own
+     view (the reader's own reads as it reads the design again, a read after each write, and its own
      after a sign-off, Freeze or Reopen) tells the open reviews of that doc, so a Freeze or Reopen
      made elsewhere shows at the reader's next read. A view names the draft (its base revision and
      the version frozen, if any); its text, writers and snapshot come from GET /draft, taken only

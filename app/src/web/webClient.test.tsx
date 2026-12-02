@@ -4,6 +4,7 @@ import { LoroDoc } from "loro-crdt";
 import { sharedDesign } from "./libraryView";
 import { CSRF_HEADER, webReaderClient } from "./webClient";
 import { WebReader } from "./WebReader";
+import type { LiveDocState } from "../api/client";
 
 afterEach(cleanup);
 
@@ -129,13 +130,48 @@ it("keeps the review open through a doc with no draft yet and a failed draft rea
   expect(JSON.parse(site.sent.find((r) => r.url.endsWith("/design/sign-offs"))!.init.body as string).rev).toBe(2);
 });
 
-it("masks secrets in what it shows, as the daemon does", () => {
+it("masks secrets in what it shows, the frozen version's own text included, as the daemon does", async () => {
   const token = ["gh", "p_", "Q".repeat(12), "7".repeat(12), "z".repeat(12)].join("");
-  const shown = sharedDesign(DOC, view("u_sam", {
+  const design = reviewing({
     sections: [{ id: "context", title: "Context", markdown: `Deploy with ${token}.` }],
     threads: [{ id: 7, kind: "comment", status: "open", author: "u_kai", text: `use ${token}`, at: 20, rev: 2, anchor: { kind: "section", section: "context" } }],
-  }), ME);
+    draft: { base_rev: 2, frozen: 2 },
+  });
+  expect(JSON.stringify(sharedDesign(DOC, design, ME))).not.toContain(token);
 
-  expect(JSON.stringify(shown)).not.toContain(token);
-  expect(shown.sections[0].markdown).toContain("Deploy with");
+  const site = server({ design, draft: frozenDraft(2, `Frozen deploy with ${token}.`) });
+  render(<WebReader doc={DOC} me={ME} api={API} csrf="tok_1" back="/docs" fetch={site.fetch} />);
+  await expect.poll(() => screen.queryAllByText(/Frozen deploy with/).length).toBeGreaterThan(0);
+  expect(document.body.textContent).not.toContain(token);
+});
+
+it("takes a write's late answer as no newer than a read that started after it", async () => {
+  let release = () => {};
+  const held = new Promise<void>((done) => { release = done; });
+  const at = { design: reviewing({ draft: { base_rev: 2, frozen: 2 } }), draft: frozenDraft(2, "Frozen.") };
+  const site = server(at);
+  // The comment lands in the Library now; its answer (the view as of then) comes back late.
+  const fetch = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    if (init.method !== "POST") return site.fetch(input, init);
+    const answer = await site.fetch(input, init);
+    await held;
+    return answer;
+  }) as typeof globalThis.fetch;
+  const client = webReaderClient({ api: API, csrf: "tok_1", me: ME, fetch }, DOC);
+  const states: LiveDocState[] = [];
+  const review = client.liveReview(DOC, { onState: (s) => states.push(s) });
+  await expect.poll(() => states.length).toBe(1);
+
+  const writing = client.writeSharedDesign(DOC, "comments", { rev: 2, anchor: { kind: "section", section: "context" }, text: "Hm." });
+  // Then Kai approves the frozen version, and the reader reads it.
+  at.design = reviewing({ draft: { base_rev: 2, frozen: 2 }, sign_offs: [{ sub: "u_kai", rev: 2, at: 30 }] });
+  await client.sharedDesign(DOC);
+  await expect.poll(() => states.at(-1)?.version?.signOffs).toEqual(["u_kai"]);
+
+  release();
+  await writing;
+  await expect.poll(() => site.sent.filter((r) => r.url.endsWith("/design/draft")).length).toBeGreaterThanOrEqual(3);
+  await act(async () => {});
+  expect(states.at(-1)?.version?.signOffs).toEqual(["u_kai"]);
+  review.close();
 });

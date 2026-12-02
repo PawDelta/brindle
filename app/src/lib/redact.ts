@@ -1,4 +1,4 @@
-/* The daemon's redaction (brindle/redact.py `mask`, `mask_data`), for the reader on the website: the
+/* The daemon's redaction (brindle/redact.py `mask`, `mask_data`), for the doc reader: on the website, the
    same content the app shows a teammate is shown here, so the same secrets are masked in it. The
    daemon also masks the values of its own environment's secret variables; a browser has none, so
    that part has nothing to port. Keep the patterns in step with redact.py. */

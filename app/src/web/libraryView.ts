@@ -6,7 +6,7 @@
 
 import type { SharedDesign } from "../api/client";
 import type { PlanDecisionDTO, PlanGateDTO, PlanSectionDTO, PlanThreadDTO } from "../api/schema";
-import { mask, maskData } from "./redact";
+import { mask, maskData } from "../lib/redact";
 
 export type View = Record<string, unknown>;
 export const PERSON = "person";
