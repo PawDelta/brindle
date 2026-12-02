@@ -6,6 +6,33 @@ import { Privacy } from "./Privacy";
 
 afterEach(cleanup);
 
+it.each(["ci", "login_shell_unread", "repo_airgap"])("shows blocked sending while the saved switch is on (%s)", async (reason) => {
+  let savedSetting = true;
+  const client = new DaemonClient({
+    baseUrl: "http://daemon.test",
+    token: "test",
+    fetch: async (_input, init) => {
+      if (init?.method === "POST") savedSetting = JSON.parse(String(init.body)).active_ping;
+      return Response.json({
+        ...activePingStatus,
+        enabled: false,
+        active_ping: savedSetting,
+        off_reason: savedSetting ? reason : null,
+      });
+    },
+  });
+  render(<Privacy client={client} />);
+  const name = "Active-install count";
+  const count = await screen.findByRole("switch", { name, checked: true });
+  const sendingStatus = screen.getByRole("status");
+  expect(sendingStatus.dataset.state).toBe("blocked");
+  expect(sendingStatus.querySelector("[data-state]")?.getAttribute("data-state")).toBe(reason);
+
+  fireEvent.click(count);
+  await screen.findByRole("switch", { name, checked: false });
+  expect(screen.getByRole("status").dataset.state).toBe("off");
+});
+
 it("can explicitly disable reporting when an older daemon only returns effective state", async () => {
   let savedSetting = true;
   const client = new DaemonClient({

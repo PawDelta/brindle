@@ -6,8 +6,10 @@ import { button, card, h2 } from "../../components/ui";
 import { PrivacyPolicy } from "./PrivacyPolicy";
 
 const offReasons: Readonly<Record<string, string>> = {
+  ci: "Continuous integration (CI) blocks sending.",
   environment_opt_out: "Sending is paused by an opt-out from DO_NOT_TRACK or BRINDLE_NO_ACTIVE_PING.",
   airgap: "Sending is paused by air-gap mode.",
+  login_shell_unread: "Sending is paused because brindle couldn’t read your interactive shell profile.",
   repo_airgap: "Sending is paused by air-gap mode in a repository known to brindle.",
   repo_config: "Sending is paused by repository settings.",
   unreadable: "Sending is paused because brindle couldn’t verify the settings.",
@@ -58,23 +60,27 @@ export function Privacy({ client, openUrl, policyOpenRequest }: { client: Daemon
               {status.active_ping === undefined && (
                 <p id="active-ping-legacy" className="text-sm text-ink-3">This version of the background service can’t show your saved preference.</p>
               )}
-              {status.active_ping && status.off_reason && (
-                <p id="active-ping-off-reason" className="text-sm text-ink-3" data-state={status.off_reason}>{offReasons[status.off_reason] ?? "Sending is paused."}</p>
-              )}
+              <p id="active-ping-status" role="status" className="text-sm text-ink-3"
+                data-state={status.enabled ? "enabled" : status.active_ping ? "blocked" : "off"}>
+                {status.enabled ? "Sending allowed." : "Sending off."}
+                {!status.enabled && status.off_reason && (
+                  <> <span data-state={status.off_reason}>{offReasons[status.off_reason] ?? "Sending is blocked by the background service."}</span></>
+                )}
+              </p>
               {status.forget_pending && (
                 <p role="status" className="text-sm text-ink-3" data-state="forget-pending">A request to forget a previous install ID is pending.</p>
               )}
             </div>
             {status.active_ping === undefined ? (
-              <button type="button" aria-describedby="active-ping-description active-ping-legacy"
+              <button type="button" aria-describedby="active-ping-description active-ping-status active-ping-legacy"
                 disabled={saving} className={button} onClick={() => void save({ active_ping: false })}>
                 Turn off active-install count
               </button>
             ) : (
               <button type="button" role="switch" aria-label="Active-install count"
-                aria-describedby={status.active_ping && status.off_reason ? "active-ping-description active-ping-off-reason" : "active-ping-description"}
+                aria-describedby="active-ping-description active-ping-status"
                 aria-checked={status.active_ping} disabled={saving} className={button} onClick={() => void save({ active_ping: !status.active_ping })}>
-                {status.active_ping ? "On" : "Off"}
+                {status.active_ping ? status.enabled ? "On" : "Paused" : "Off"}
               </button>
             )}
           </div>
