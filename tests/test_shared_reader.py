@@ -114,6 +114,7 @@ def test_teammate_reads_writes_as_themselves_and_nothing_is_kept(db, lib, app):
     assert not [k for k, _, _ in lib.calls.calls if k.startswith((f"POST {DESIGN}/edits", f"POST {DESIGN}/revisions"))]
 
 
+@pytest.mark.variant("the Library's resolver name must pass through with secrets masked")
 def test_shared_viewer_reads_the_library_resolver_name_with_secrets_masked(lib, app):
     secret = "ghp_" + "aB3d" * 9
     lib.permissions["user_1"]["can_comment"] = False

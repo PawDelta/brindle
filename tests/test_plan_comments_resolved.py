@@ -1,5 +1,7 @@
 from types import SimpleNamespace
 
+import pytest
+
 from starlette.testclient import TestClient
 
 from brindle import plan_docs, plans, visual_offers
@@ -7,6 +9,7 @@ from brindle.daemon.app import build_app
 from test_plans import AUTH, TOKEN, session, work  # noqa: F401 - fixtures
 
 
+@pytest.mark.variant("reopening must clear who resolved the thread and when")
 def test_resolve_records_the_person_and_time_and_reopen_clears_both(db, session, monkeypatch):
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")

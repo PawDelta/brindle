@@ -57,6 +57,7 @@ def test_restore_refuses_a_plan_with_a_cached_review_lock(db, session):
     assert plan_docs.revision(db, pid)["rev"] == 2
 
 
+@pytest.mark.variant("approvals must reset after a shared restore and the restore must not push twice")
 def test_a_restored_shared_plan_syncs_as_a_new_revision_and_needs_new_sign_offs(db, parts):
     pid, library, net = parts
     shared_docs.share(db, pid, TEAM, reviewers=[{"sub": "user_1", "required": True}], **net)
@@ -73,6 +74,7 @@ def test_a_restored_shared_plan_syncs_as_a_new_revision_and_needs_new_sign_offs(
     assert plans.gate(db, plans.get(db, pid))["signed"] == 0
 
 
+@pytest.mark.variant("a Library freeze not yet synced locally must still block restore")
 def test_restore_refuses_a_library_freeze_that_hasnt_arrived_locally(db, parts, backend):
     pid, library, net = parts
     shared_docs.share(db, pid, TEAM, **net)
@@ -271,7 +273,7 @@ def test_only_a_library_editor_can_restore_someone_elses_plan(db, parts, backend
 
 
 @pytest.mark.parametrize("dismiss", [
-    False,
+    pytest.param(False, marks=pytest.mark.variant("a live session must keep editing and syncing after a restore")),
     pytest.param(True, marks=pytest.mark.variant("dismissal after Library acceptance must keep the session closed")),
 ])
 def test_restore_serializes_local_writes_and_records_an_accepted_revision_after_dismissal(
