@@ -299,9 +299,8 @@ def _agent_executable(pid: int) -> str | None:
 # also hold it: -Wignore, -mfoo, -Bm foo), node's, bun's and deno's.
 _PYTHON_VALUE = frozenset("cmWX")
 _PYTHON_LONG_VALUE = frozenset({"--check-hash-based-pycs"})
-# Node's: every option `node --help` (v24) shows with a required value,
-# older ones (policies) and V8's that take a number. An option missing here
-# is still safe: the argument after it is checked as well (_js_targets).
+# Node's: every option `node --help` (v22) shows with a required value, and
+# older ones (policies). V8's take theirs only as --name=value.
 _NODE_VALUE = frozenset({
     "-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions", "--input-type",
     "--experimental-default-type", "--experimental-config-file", "--experimental-sea-config",
@@ -319,14 +318,13 @@ _NODE_VALUE = frozenset({
     "--tls-cipher-list", "--tls-keylog", "--trace-event-categories", "--trace-event-file-pattern",
     "--trace-require-module", "--unhandled-rejections", "--use-largepages", "--v8-pool-size",
     "--watch-kill-signal", "--watch-path", "--allow-fs-read", "--allow-fs-write", "--experimental-policy",
-    "--policy-integrity", "--max-old-space-size", "--max-semi-space-size", "--stack-size",
-    "--stack-trace-limit"})
+    "--policy-integrity"})
 _BUN_VALUE = frozenset({
     "-r", "--require", "--preload", "--import", "--cwd", "-c", "--config", "--env-file", "--tsconfig-override",
     "-d", "--define", "-l", "--loader", "--main-fields", "--conditions", "--jsx-factory", "--jsx-fragment",
     "--jsx-import-source", "--jsx-runtime", "--port", "--install", "-F", "--filter", "--elide-lines",
     "--console-depth", "--shell", "--fetch-preconnect", "--max-http-header-size", "--dns-result-order",
-    "--unhandled-rejections", "--title", "--user-agent", "--inspect", "--inspect-wait", "--inspect-brk"})
+    "--unhandled-rejections", "--title", "--user-agent"})
 _DENO_VALUE = frozenset({
     "-c", "--config", "--import-map", "--lock", "--cert", "--location", "--seed", "--ext", "-L", "--log-level",
     "--preload", "--require", "--minimum-dependency-age", "--tunnel"})
@@ -372,41 +370,32 @@ def _python_target(args) -> tuple[str, str] | None:
     return None
 
 
-def _js_targets(args, interpreter: str):
-    """What node's, bun's or deno's command line may run (its path, a
-    package or a specifier holding one), yielded in turn: the script; and,
-    when an option no table here knows came before it (it may have taken
-    that argument as its value), the argument after it too. Nothing for
-    code given inline, a subcommand that runs no script, or none given."""
+def _js_target(args, interpreter: str) -> str | None:
+    """What node's, bun's or deno's command line runs: its script (a path,
+    a package or a specifier holding one), or None (code given inline, a
+    subcommand that runs no script, nothing)."""
     value = {"node": _NODE_VALUE, "bun": _BUN_VALUE, "deno": _DENO_VALUE}[interpreter]
     subcommands = {"bun": _BUN_SUBCOMMANDS, "deno": _DENO_SUBCOMMANDS}.get(interpreter, frozenset())
-    first, unknown = True, False
+    first = True
     for arg in args:
         if arg == "--":
-            yield next(args, "")
-            return
+            return next(args, "")
         if arg.startswith("-") and arg != "-":
             option = arg.split("=", 1)[0]
             if option in _EVAL:
-                return
-            if "=" not in arg:
-                if option in value:
-                    next(args, None)
-                else:
-                    unknown = True
+                return None
+            if "=" not in arg and option in value:
+                next(args, None)
             continue
         if arg == "-":
-            return
+            return None
         if first and arg in subcommands:
             first = False
             if arg in _RUNS_A_SCRIPT.get(interpreter, ()):
                 continue
-            return
-        first = False
-        yield arg
-        if not unknown:
-            return
-        unknown = False
+            return None
+        return arg
+    return None
 
 
 def _agent_script(argv: list[str], interpreter: str) -> str | None:
@@ -426,7 +415,8 @@ def _agent_script(argv: list[str], interpreter: str) -> str | None:
             module = arg.split(".")[0]
             return module if module in AGENT_EXECUTABLES else None
         return _agent_file(arg)
-    return next(filter(None, map(_agent_file, _js_targets(args, family))), None)
+    script = _js_target(args, family)
+    return _agent_file(script) if script is not None else None
 
 
 def _agent_file(arg: str) -> str | None:

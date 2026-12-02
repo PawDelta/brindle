@@ -2441,11 +2441,18 @@ def _fake_kernel(monkeypatch, chain, platform):
         _mine("/bin/zsh"), _mine("/opt/homebrew/bin/tmux")], {}, False,
                  id="node --experimental-default-type module claude", marks=pytest.mark.variant(
                      "node's --experimental-default-type value was taken for the script")),
+    # Review round 4: a person's shell under a node helper that is passed an
+    # agent's name is a person's (a switch's next argument is the script).
     pytest.param("darwin", [_mine("/bin/zsh"), _mine("/usr/local/bin/node", argv=[
-        "node", "--a-future-option", "its-value", "/u/node_modules/@google/gemini-cli/dist/index.js"]),
+        "node", "--no-warnings", "/u/bin/helper.js", "claude"]),
+        _mine("/bin/zsh"), _mine("/opt/homebrew/bin/tmux")], {}, True,
+                 id="node --no-warnings helper.js claude", marks=pytest.mark.variant(
+                     "an argument after the script was taken for an agent's script")),
+    pytest.param("darwin", [_mine("/bin/zsh"), _mine("/opt/homebrew/bin/bun", argv=[
+        "bun", "--inspect", "/u/.bun/install/global/node_modules/@google/gemini-cli/dist/index.js"]),
         _mine("/bin/zsh"), _mine("/opt/homebrew/bin/tmux")], {}, False,
-                 id="node with an option no table knows", marks=pytest.mark.variant(
-                     "the value of an option missing from the tables hid the script after it")),
+                 id="bun --inspect gemini-cli", marks=pytest.mark.variant(
+                     "bun's --inspect (a value only as =) took the script for its value")),
     pytest.param("darwin", [_mine("/bin/zsh"), _mine("/Users/u/.bun/bin/bun", argv=[
         "bun", "--cwd", "/u", "run", "/u/.bun/install/global/node_modules/@google/gemini-cli/dist/index.js"]),
         _mine("/bin/zsh"), _mine("/opt/homebrew/bin/tmux")], {}, False,
