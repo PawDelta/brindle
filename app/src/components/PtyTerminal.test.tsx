@@ -893,6 +893,10 @@ it("asks the view to look at its crop when the cursor leaves the columns shown, 
   expect(looks).toBe(1);
   await draw("\x1b[1;77H");
   expect(looks).toBe(2);
+  // Panned to the end (columns 10-79 shown): a write filling the last cell leaves xterm's cursor at 80 with a wrap pending, still on column 79.
+  act(() => handlers!.onCrop!({ cols: 10, left: 10 }));
+  await draw("\x1b[3;80Hx");
+  expect(looks).toBe(2);
   // A hidden cursor is no cursor: tmux pans to none.
   await draw("\x1b[?25l\x1b[1;79H");
   expect(looks).toBe(2);

@@ -550,7 +550,8 @@ export function PtyTerminal({ at, open, copy, paste, attachments, openUrl, onVie
     const lookAtCursor = term.onWriteParsed(() => {
       const buffer = term.buffer.active;
       if (gone || !crop.cols || !cursorShown || buffer.type !== "alternate") return;
-      const x = buffer.cursorX;
+      // A write that fills the last cell leaves the cursor at term.cols (a wrap pending): still on that cell.
+      const x = Math.min(buffer.cursorX, term.cols - 1);
       if (x >= crop.left && x < crop.left + shownCols()) return void (looked = "");
       const at = `${x},${crop.left}`;
       if (at === looked) return;
