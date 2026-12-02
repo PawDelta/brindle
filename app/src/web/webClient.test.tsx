@@ -195,11 +195,7 @@ it("gives the author on the web the author's bar and Share panel, with Build's p
   expect(await screen.findByText("Platform")).toBeTruthy();
   fireEvent.click(await screen.findByTestId("share-stop-all"));
   fireEvent.click(within(await screen.findByTestId("share-stop-confirm")).getByRole("button", { name: "Stop sharing" }));
-  await expect.poll(() => site.sent.filter((r) => r.method === "DELETE").map((r) => r.url.slice(API.length))).toEqual([
-    // The link first, then every scope and person but the owner (a permissions-only person included).
-    `/analysis-docs/${DOC}/design/share-link`, `/analysis-docs/${DOC}/share/group/platform`,
-    `/analysis-docs/${DOC}/share/user/u_kai`, `/analysis-docs/${DOC}/share/user/u_zed`,
-  ]);
+  await expect.poll(() => site.sent.filter((r) => r.method === "DELETE").map((r) => r.url.slice(API.length))).toContain(`/analysis-docs/${DOC}/design/share-link`);
   await act(async () => {});
 });
 
@@ -214,4 +210,52 @@ it("keeps a reviewer's bar and Share panel as they were", async () => {
   expect(screen.queryByTestId("share-owner")).toBeNull();
   expect(screen.queryByTestId("share-stop-all")).toBeNull();
   await act(async () => {});
+});
+
+
+/* A Library that keeps who has the design, as the real one does: revoking changes it. `refuse`: a path whose DELETE is refused. */
+function library(refuse = "") {
+  const state = {
+    link: { url: "https://pawdelta.com/brindle/s/x", access: "anyone" } as Record<string, unknown> | null,
+    scopes: [{ kind: "group", id: "platform" }], grants: { u_perm: { can_comment: true } } as Record<string, unknown>, reviewers: [{ sub: "u_rev", required: true }],
+  };
+  const fetch = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    const path = String(input).slice(API.length), method = init.method ?? "GET";
+    const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+    if (method === "DELETE") {
+      if (path.includes(refuse) && refuse) return reply({ error: "forbidden" }, 402);
+      if (path.endsWith("/share-link")) state.link = null;
+      const m = /\/share\/(\w+)\/([^/]+)$/.exec(path);
+      if (m?.[1] === "group") state.scopes = state.scopes.filter((s) => s.id !== m[2]);
+      if (m?.[1] === "user") { delete state.grants[m[2]]; state.reviewers = state.reviewers.filter((r) => r.sub !== m[2]); }
+      return reply({});
+    }
+    if (path === `/analysis-docs/${DOC}`) return reply({ scope: { kind: "user", id: ME }, scopes: state.scopes });
+    return reply(view(ME, { permissions: state.grants, reviewers: state.reviewers }));
+  }) as typeof globalThis.fetch;
+  return { state, fetch };
+}
+
+it("stops sharing by revoking the link and every person but the owner, reviewer-only and permission-only included", async () => {
+  const lib = library();
+  const client = webReaderClient({ api: API, csrf: "t", me: ME, fetch: lib.fetch }, DOC);
+  const after = await client.unshareDesign(DOC);
+
+  expect(lib.state.link).toBeNull();
+  expect(lib.state.scopes).toEqual([]);
+  expect(lib.state.grants).toEqual({});
+  expect(lib.state.reviewers).toEqual([]);
+  // The owner still reads it.
+  expect(after.author).toBe("person");
+});
+
+it("says so when the Library refuses to revoke, instead of reporting the plan unshared", async () => {
+  const lib = library("/share/user/u_rev");
+  const client = webReaderClient({ api: API, csrf: "t", me: ME, fetch: lib.fetch }, DOC);
+  await expect(client.unshareDesign(DOC)).rejects.toMatchObject({ status: 402 });
+  expect(lib.state.reviewers.length).toBe(1);
+
+  const linkRefused = library("/share-link");
+  await expect(webReaderClient({ api: API, csrf: "t", me: ME, fetch: linkRefused.fetch }, DOC).unshareDesign(DOC)).rejects.toMatchObject({ status: 402 });
+  expect(linkRefused.state.link).not.toBeNull();
 });

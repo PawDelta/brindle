@@ -286,7 +286,8 @@ export function webReaderClient(config: WebReaderConfig, doc: string): WebReader
     unshareDesign: async (id) => {
       const [meta, view] = await Promise.all([call("GET", doc_(id)), readView(id)]);
       const owner = isObj(meta.scope) ? meta.scope : {};
-      const gone = (e: unknown) => { if (!(e instanceof DaemonError && (e.status === 404 || e.status === 402))) throw e; };
+      // Only a link, scope or person already gone counts as done; a refusal stops here and says so.
+      const gone = (e: unknown) => { if (!(e instanceof DaemonError && e.status === 404)) throw e; };
       // The share link first: it would keep the plan open to anyone who has it.
       await call("DELETE", design(id, "/share-link")).catch(gone);
       const targets = new Map<string, string>();
