@@ -35,7 +35,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from brindle import spawn
+from brindle import spawn, sweep_timing
 
 # Seconds ``ps`` may take, waiting for room included (see brindle.spawn).
 PS_LIMIT = 30.0
@@ -117,6 +117,7 @@ def table() -> dict[int, Proc]:
         return dict(_latest)
 
 
+@sweep_timing.timed("process_table")
 def _read_table() -> dict[int, Proc]:
     out: dict[int, Proc] = {}
     proc = PROC
@@ -228,6 +229,7 @@ def agent_panes_stamp() -> str:
         return ""
 
 
+@sweep_timing.timed("process_agent_pids")
 def agent_pids(agent_ids: set[str] | list[str], pane_pids: dict[str, list[int]] | None = None,
                procs: dict[int, Proc] | None = None, through_ancestors: bool = False) -> dict[str, set[int]]:
     """Process ids by agent. ``pane_pids``: agent id -> the pids of its tmux
@@ -469,6 +471,7 @@ def _describe(d: Path, status: dict[str, list[str]]) -> str:
             f"Seccomp {field(status, 'Seccomp')}, started {start} after boot, argv[0] {argv0}")
 
 
+@sweep_timing.timed("process_cwds")
 def cwds(ignore: frozenset[str] | set[str] | list[str] = frozenset()) -> dict[int, str]:
     """The current folder of every process of this user, whatever started it
     (a detached dev server, a shell on any tmux server or terminal). Raises
@@ -604,6 +607,7 @@ def birth_of(pid: int) -> str | None:
     return " ".join(started) if len(started) == 5 else None
 
 
+@sweep_timing.timed("process_lineage")
 def lineage() -> dict[int, Proc]:
     """Every process with its parent, its command line and its birth (when
     the kernel started it: with the pid, who a process is), each process's

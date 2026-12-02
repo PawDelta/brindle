@@ -45,6 +45,7 @@ from typing import Any
 from uuid import uuid4
 
 from brindle import agents, autopilot, bus, gates, git, knowledge, pipeline, session_sync, spawn, status_cache, tasks, workspaces
+from brindle import sweep_timing
 from brindle.config import brindle_home, load_repo_config
 from brindle.db import DB, Agent, Autopilot, Workspace
 from brindle.service.errors import ServiceError
@@ -397,6 +398,7 @@ def pr_state_of(url: str, payload: dict | None, *, previous: dict[str, Any] | No
     return out
 
 
+@sweep_timing.timed("read_pr_checks")
 def _read_pr_state(url: str, cwd: str) -> None:
     try:
         # The pool's threads copy no context: bound the read with its own slot.
@@ -470,6 +472,7 @@ _head_roots: dict[tuple[str, str], str] = {}     # the session each lookup is fo
 _head_changed: set[tuple[str, str]] = set()      # lookups whose answer changed, until refresh_pr_states announces
 
 
+@sweep_timing.timed("read_head_pr")
 def _read_head_pr(key: tuple[str, str]) -> None:
     sha, cwd = key
     started = time.monotonic()
@@ -700,6 +703,7 @@ def pr_problem(db: DB, root_id: str, url: str) -> tuple[str, str | None] | None:
     return None
 
 
+@sweep_timing.timed("refresh_pr_states")
 def refresh_pr_states(db: DB) -> None:
     """Daemon thread, every sweep: keep each open session PR's checks fresh
     and merge ready ones when enabled. Announce (``session.pr_checks``, which
@@ -759,6 +763,7 @@ _merge_checks: dict[tuple[str, str, str, str], Future] = {}
 _merge_order: dict[str, list[tuple[str, str, str, str]]] = {}
 
 
+@sweep_timing.timed("poll_merged_prs")
 def poll_merged(db: DB) -> None:
     """Check open PRs concurrently, with one bounded wait for the round.
 
@@ -778,7 +783,8 @@ def poll_merged(db: DB) -> None:
             for root_id in session_sync.unlanded(db):    # a merge whose landing an earlier round missed
                 _sync_after_merge(db, root_id)
             with spawn.deadline(MERGE_CHECK_SECONDS) as limit:
-                check = spawn.carry(workspaces.pull_request_merged)
+                read = sweep_timing.timed("check_pr_merged")(workspaces.pull_request_merged)
+                check = spawn.carry(read)
                 priority = {key: n for n, key in enumerate(_merge_order.get(path, []))}
                 rows = db.conn.execute("SELECT root_id, branch, url FROM session_prs"
                                        " WHERE url IS NOT NULL AND merged_at IS NULL").fetchall()
@@ -1583,11 +1589,12 @@ class ReadinessWatch:
     def sweep(self, db: DB) -> list[str]:
         """The sessions that just became ready (each announced on the bus)."""
         try:
-            session_sync.refresh_idle_sessions(db, self.idle_fetched_at, self.sync_seen)
+            sweep_timing.run("sync_idle_sessions", session_sync.refresh_idle_sessions, db,
+                             self.idle_fetched_at, self.sync_seen)
         except Exception:  # noqa: BLE001 - one missed sync never stops the sweep
             log.exception("brindle: couldn't sync idle sessions")
         try:
-            session_sync.refresh_drift_flags(db, self.sync_seen)
+            sweep_timing.run("refresh_session_drift", session_sync.refresh_drift_flags, db, self.sync_seen)
         except Exception:  # noqa: BLE001 - one missed measurement never stops the sweep
             log.exception("brindle: couldn't refresh session drift flags")
         if spawn.room() < 1:
@@ -1604,7 +1611,7 @@ class ReadinessWatch:
         from brindle.daemon import routes_actions
 
         try:
-            routes_actions.land_phase_prs(db)
+            sweep_timing.run("land_phase_prs", routes_actions.land_phase_prs, db)
         except Exception:  # noqa: BLE001 - a missed landing is tried again next sweep
             log.exception("brindle: couldn't land a goal phase's PR")
         now: dict[str, bool] = {}

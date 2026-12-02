@@ -46,7 +46,7 @@ from pathlib import Path
 
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from brindle import spawn, tmux
+from brindle import spawn, sweep_timing, tmux
 from brindle.daemon import peer
 
 log = logging.getLogger(__name__)
@@ -733,11 +733,11 @@ async def _crops(ws: WebSocket, view: PtyView, redrawn: asyncio.Event) -> None:
             pass
         redrawn.clear()
         cols = view.crop.cols
-        crop = await asyncio.to_thread(view.look)
+        crop = await asyncio.to_thread(sweep_timing.run, "pty_view_crop", view.look)
         if crop is not None:
             await ws.send_json({"crop": crop.json()})
             if crop.cols != cols:
-                await asyncio.to_thread(view.fit)
+                await asyncio.to_thread(sweep_timing.run, "pty_view_fit", view.fit)
         await _pause(LOOK_GAP)
 
 
