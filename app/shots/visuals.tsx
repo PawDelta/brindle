@@ -186,7 +186,7 @@ if (history) {
   const [first, current] = plan.sections.find((s) => s.id === "proposed-design")!.markdown.split("\n\n");
   const back = (steps: string, attempts: number) => `Retries back off exponentially (${steps}) with jitter. After ${attempts} attempts the row moves to \`dead_letter\`.`;
   retriesAt.push(back("10s, 1m, 5m", 3), back("10s, 1m, 5m, 30m", 4), back("10s, 1m, 5m, 30m, 2h", 5), current);
-  const names = ["The first proposal", "A longer retry schedule", "Five tries before the dead-letter log", "Six tries, and 4xx fails at once"];
+  const names = ["The first proposal", "A longer backoff schedule", "Five tries before the dead-letter log", "Six tries, and 4xx fails at once"];
   plan = { ...plan, rev: retriesAt.length, revisions: retriesAt.map((_, i) => ({ rev: i + 1, title: names[i], author: i % 2 ? "person" : "supervisor", source: i % 2 ? "edit" : "proposal", at: now - 3600 * (retriesAt.length - i), changed: ["proposed-design"] })) };
   historyRows.push(...retriesAt.map((_, i) => ({ rev: i + 1, actor: i % 2 ? "person" : "supervisor", at: now - 3600 * (retriesAt.length - i), source: i % 2 ? "edit" : "proposal" })));
   const proposed = plan.sections.find((s) => s.id === "proposed-design")!;
