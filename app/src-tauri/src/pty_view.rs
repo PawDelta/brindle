@@ -408,7 +408,7 @@ pub const LAYOUT_FORMAT: &str = "#{@brindle_sidebar}\t#{pane_left}\t#{pane_right
 /// layout change, a resize, a pan, an option set, any redraw of a window
 /// wider than the client) and sends it (`TITLE_START`) only when it
 /// changed, so the view's idle redraws (a spinner, an age) send none. A
-/// A cursor moving in a window panned to its end (its offset unchanged)
+/// cursor moving in a window panned to its end (its offset unchanged)
 /// sends none, on any tmux (3.8 included: only a changed offset flags a
 /// redraw), so the page, which sees the cursor, asks for a look
 /// (`PtyView::look`) when it leaves the columns shown. No redraw probes.
