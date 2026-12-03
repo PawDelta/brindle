@@ -77,6 +77,10 @@ def main() -> int:
     results.append(store.load() == CREDS and kept == {"someone": {"personal": True}})
     print(f"\n== around a sign-in's save: {results[-1]}")
     icacls(store.dir, "/T")
+    keystore.set_key("ANTHROPIC_API_KEY", "made-up-model-key")
+    results.append(keystore.get_key("ANTHROPIC_API_KEY") == "made-up-model-key")
+    print(f"\n== a model key, set and got (keystore.set_key, get_key): {results[-1]}")
+    icacls(home / keystore.KEYS_SERVICE, "/T")
     print("\nresults:", results)
     return 0 if all(results) else 1
 
