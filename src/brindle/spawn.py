@@ -342,7 +342,8 @@ def _load() -> float:
     over the last second or so (at most :func:`_cores`). Not the load
     average: on macOS that counts throttled runnable threads too, and read 96
     on a machine whose CPUs were 63% idle. Where the CPU time can't be read,
-    the one-minute load average, capped at the core count."""
+    the one-minute load average, capped at the core count; where there is
+    neither (Windows), 0.0: unknown."""
     global _sample
     with _sample_lock:
         now = time.monotonic()
@@ -370,7 +371,7 @@ def _load() -> float:
 def _loadavg() -> float:
     try:
         return min(os.getloadavg()[0], float(_cores()))
-    except OSError:
+    except (OSError, AttributeError):      # Windows has no os.getloadavg
         return 0.0
 
 

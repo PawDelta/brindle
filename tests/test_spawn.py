@@ -119,6 +119,28 @@ def _a_high_load_average_with_idle_cpus_leaves_room(monkeypatch):
     assert spawn.no_room() is None
 
 
+def _with_no_load_average_a_worker_start_is_still_decided(db, repo, monkeypatch):
+    """Native Windows has neither CPU ticks here nor os.getloadavg: every start
+    raised AttributeError. Unknown load admits a start while there is room, and
+    doesn't count as light load (which would double the machine worker limit)."""
+    from brindle import disk, fair_share
+    from brindle.daemon import health
+
+    monkeypatch.delattr(os, "getloadavg", raising=False)
+    monkeypatch.setattr(disk, "low_disk", lambda root=None: None)
+    monkeypatch.setattr(spawn, "_load", REAL_LOAD)
+    monkeypatch.setattr(spawn, "_cpu_ticks", lambda: None)
+    monkeypatch.setattr(spawn, "_sample", None)
+    monkeypatch.setattr(spawn, "_cores", lambda: 4)
+    monkeypatch.setattr(spawn, "pressure", lambda: 0)
+    monkeypatch.setattr(spawn, "_running", 1)
+    assert spawn.no_room(str(repo)) is None and spawn.check_no_room(str(repo)) is None
+    assert fair_share.start_reason(db, None, str(repo), "developer") is None
+    assert fair_share.limit() == 4 and health._load() == 0.0
+    monkeypatch.setattr(spawn, "_running", 4)      # the other limits still hold
+    assert spawn.no_room(str(repo))
+
+
 def _a_start_whose_room_sample_outlasts_its_deadline_is_refused(monkeypatch):
     """Sampling the CPU can take a moment; a start admitted after it once ran
     past its request's deadline (or its stop) and committed the request."""
@@ -493,6 +515,8 @@ def _row(scenario, id, why=None, **params):
     _row(_a_worker_keeps_waiting_past_its_room_wait_limit, "room-wait-not-for-disk",
          "Disk pressure must keep a worker queued independently of CPU admission", maximum=None, disk=True),
     _row(_a_high_load_average_with_idle_cpus_leaves_room, "room-idle-cpu-high-loadavg"),
+    _row(_with_no_load_average_a_worker_start_is_still_decided, "room-no-load-average",
+         "native Windows has no os.getloadavg: starts raised AttributeError"),
     _row(_a_start_whose_room_sample_outlasts_its_deadline_is_refused, "room-sample-past-deadline",
          "A deadline expiring during CPU sampling must prevent the action from starting"),
     _row(_checks_and_setup_run_at_normal_priority, "normal-priority-checks",
