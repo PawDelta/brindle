@@ -103,7 +103,7 @@ def test_a_process_ignoring_sigterm_is_killed_after_the_grace_period(monkeypatch
     import signal
 
     sent = []
-    monkeypatch.setattr(procs, "os", SimpleNamespace(kill=lambda pid, sig: sent.append((pid, sig))))
+    monkeypatch.setattr(procs.pidctl, "os", SimpleNamespace(kill=lambda pid, sig: sent.append((pid, sig))))
     monkeypatch.setattr(procs, "alive", lambda pid: True)   # it ignores SIGTERM: still running
     assert procs.terminate([4242], grace=0) == 1
     assert sent == [(4242, signal.SIGTERM), (4242, signal.SIGKILL)]

@@ -679,10 +679,13 @@ def _divert() -> None:
 def claim_stdio() -> tuple[int, int]:
     """Private, close-on-exec duplicates of stdin and stdout; fds 0 and 1 are
     diverted while this process serves on them."""
-    import fcntl
-
-    in_fd = fcntl.fcntl(0, fcntl.F_DUPFD_CLOEXEC, 3)
-    out_fd = fcntl.fcntl(1, fcntl.F_DUPFD_CLOEXEC, 3)
+    try:
+        import fcntl
+    except ImportError:     # Windows: os.dup's aren't inherited either
+        in_fd, out_fd = os.dup(0), os.dup(1)
+    else:
+        in_fd = fcntl.fcntl(0, fcntl.F_DUPFD_CLOEXEC, 3)
+        out_fd = fcntl.fcntl(1, fcntl.F_DUPFD_CLOEXEC, 3)
     _divert()
     return in_fd, out_fd
 
