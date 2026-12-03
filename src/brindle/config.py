@@ -20,12 +20,7 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 
-try:
-    import fcntl
-except ImportError:     # Windows: the thread locks alone
-    fcntl = None
-
-from brindle import spawn
+from brindle import filelock, spawn
 from brindle.model_names import canonical
 from brindle.worker_models import TIER_PREFERENCES
 
@@ -916,71 +911,34 @@ _REPO_WRITE = threading.Lock()
 FILE_LOCK_WAIT = 2.0
 
 
-def _flock_within(fd: int, seconds: float) -> bool:
-    """Take ``fd``'s lock within ``seconds``: True once held, False past
-    that. The wait is a thread's of its own, on a descriptor of its own that
-    shares ``fd``'s open file (so the lock it takes is ``fd``'s); a lock it
-    gets after the caller gave up is let go at once."""
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return True
-    except BlockingIOError:
-        pass
-    mine = os.dup(fd)
-    got, guard, late = threading.Event(), threading.Lock(), []
-
-    def take() -> None:
-        try:
-            fcntl.flock(mine, fcntl.LOCK_EX)
-            with guard:
-                if late:
-                    fcntl.flock(mine, fcntl.LOCK_UN)
-                else:
-                    got.set()
-        except OSError:
-            pass
-        finally:
-            os.close(mine)
-
-    threading.Thread(target=take, daemon=True, name="brindle-settings-lock").start()
-    if got.wait(seconds):
-        return True
-    with guard:
-        if got.is_set():
-            return True
-        late.append(True)
-    return False
-
-
 @contextmanager
 def file_lock(path: Path):
     """Hold the lock every process takes to read, change and replace the
-    settings file ``path`` (a flock on a file of its own under
+    settings file ``path`` (a lock on a file of its own under
     ``~/.brindle/locks``, so a repo gets no stray file): without it, a process
     that read the file before another's change replaced it with its stale
     copy, and an opt-out written meanwhile (``active_ping: false``) was lost.
-    Held for a read and a write only. When the lock can't be taken (no flock,
-    an unwritable home) or isn't let go within FILE_LOCK_WAIT, the write
+    Held for a read and a write only. When the lock can't be taken (an
+    unwritable home) or isn't let go within FILE_LOCK_WAIT, the write
     still goes ahead (a turn-off never fails or hangs), and _change_json
     keeps a holder that resumes later from replacing it with a stale copy."""
     fd = None
-    if fcntl is not None:
-        try:
-            locks = brindle_home() / "locks"
-            locks.mkdir(parents=True, exist_ok=True)
-            name = hashlib.sha256(str(Path(path).resolve()).encode()).hexdigest()[:24]
-            fd = os.open(locks / f"{name}.lock", os.O_CREAT | os.O_RDWR, 0o600)
-            if not _flock_within(fd, FILE_LOCK_WAIT):
-                raise BlockingIOError("the settings lock is held")
-        except OSError:
-            if fd is not None:
-                os.close(fd)
-            fd = None
+    try:
+        locks = brindle_home() / "locks"
+        locks.mkdir(parents=True, exist_ok=True)
+        name = hashlib.sha256(str(Path(path).resolve()).encode()).hexdigest()[:24]
+        fd = os.open(locks / f"{name}.lock", os.O_CREAT | os.O_RDWR, 0o600)
+        if not filelock.acquire_within(fd, FILE_LOCK_WAIT):
+            raise BlockingIOError("the settings lock is held")
+    except OSError:
+        if fd is not None:
+            os.close(fd)
+        fd = None
     try:
         yield
     finally:
         if fd is not None:
-            os.close(fd)     # closing drops the flock
+            os.close(fd)     # closing drops the lock
 
 
 def _file_identity(path: Path) -> tuple[int, int, int] | None:

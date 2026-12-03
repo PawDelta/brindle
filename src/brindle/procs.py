@@ -28,14 +28,13 @@ import logging
 import os
 import re
 import shutil
-import signal
 import subprocess
 import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from brindle import spawn, sweep_timing
+from brindle import filelock, pidctl, spawn, sweep_timing
 
 # Seconds ``ps`` may take, waiting for room included (see brindle.spawn).
 PS_LIMIT = 30.0
@@ -519,7 +518,7 @@ def alive(pid: int) -> bool:
     exited but isn't reaped yet (a zombie, e.g. an orphan waiting on its
     new parent) still answers kill(0); it runs nothing, so it isn't alive."""
     try:
-        os.kill(pid, 0)
+        pidctl.probe(pid)
     except ProcessLookupError:
         return False
     except PermissionError:
@@ -547,7 +546,7 @@ def terminate(pids: set[int] | list[int], grace: float = 3.0, owned: dict[int, s
         if not still(pid):
             continue
         try:
-            os.kill(pid, signal.SIGTERM)
+            pidctl.terminate(pid)
             sent.append(pid)
         except (ProcessLookupError, PermissionError):
             pass
@@ -557,7 +556,7 @@ def terminate(pids: set[int] | list[int], grace: float = 3.0, owned: dict[int, s
     for pid in sent:
         if alive(pid) and still(pid):
             try:
-                os.kill(pid, signal.SIGKILL)
+                pidctl.kill(pid)
             except (ProcessLookupError, PermissionError):
                 pass
     return len(sent)
@@ -666,13 +665,10 @@ def _update_handed(change) -> object:
     """Apply ``change`` to the records ({pid: [birth, noted at]}) under
     an exclusive lock, written to a temporary file of its own and moved into
     place; returns what ``change`` returned."""
-    import fcntl
     import json
 
     path = _handed_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path.with_name(path.name + ".lock"), "a") as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+    with filelock.locked(path.with_name(path.name + ".lock")):
         try:
             records = {int(k): v for k, v in json.loads(path.read_text()).items()}
         except (OSError, ValueError, AttributeError):
