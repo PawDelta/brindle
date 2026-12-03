@@ -95,7 +95,7 @@ def entries() -> list[dict]:
 def _move(source: Path, dest: Path) -> None:
     # Checking existence before rename is insufficient: even an empty directory
     # created after the check must survive. Unsupported filesystems fail closed.
-    libc = ctypes.CDLL(None, use_errno=True)
+    libc = ctypes.CDLL(None, use_errno=True) if sys.platform in ("darwin", "linux") else None  # Windows: TypeError
     if sys.platform == "darwin" and hasattr(libc, "renamex_np"):
         rename = libc.renamex_np
         rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
