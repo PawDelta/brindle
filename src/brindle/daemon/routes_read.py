@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import asyncio
-import collections
 import contextlib
 import contextvars
 import dataclasses
@@ -19,7 +18,7 @@ import posixpath
 import queue
 import threading
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache, wraps
 from typing import Any
@@ -1702,18 +1701,12 @@ class LocalReadLane:
     request's deadline, or once its client has gone: it is answered busy at
     once instead.
 
-    LISTs are read together (_ListBatch): every app window asks for every
-    repo's list on each event, a few dozen at once, each a millisecond of
-    work once the shared look at tmux's panes is taken. A list asked while
-    another list read waits for its slot or is under way joins it, and that
-    read's one thread reads them one after another, so a refresh takes one
-    slot and one look at the panes instead of queueing a few dozen reads
-    behind the few that hold slots waiting for that look. A list asked for
-    again while the same one (path and query) is still to be read shares its
-    answer: that read begins after both were asked, so its rows are as new
-    for each, and a burst of windows reads each list once, not once per
-    window. A list already being read is never shared: one asked after it
-    began reads again."""
+    A LIST asked for again while the same one (path and query) still waits
+    for a slot shares its answer: that read begins after both were asked,
+    so its rows are as new for each. Every app window asks for every repo's
+    list on each event, so a burst of windows reads each list once, not once
+    per window. A list already being read is never shared: one asked after
+    it began reads again."""
 
     QUICK_SLOTS = 2
     ONE, RENDER, LIST = range(3)
@@ -1725,7 +1718,7 @@ class LocalReadLane:
         # The slot taken is the bound: the thread itself needs no second
         # token, and must not take one of Starlette's.
         self.threads = anyio.CapacityLimiter(math.inf)
-        self._lists: _ListBatch | None = None     # the lists read together now, until closed
+        self._waiting_lists: dict[tuple[str, str], _SharedRead] = {}
         self._turned = [0, 0, 0]    # reads of each kind answered busy so far
 
     def _gates(self, kind: int) -> tuple[anyio.CapacityLimiter, ...]:
@@ -1759,17 +1752,20 @@ class LocalReadLane:
     async def run(self, handler: Callable[[Request], JSONResponse], request: Request, *,
                   kind: int) -> Response:
         dl = spawn.current()
+        key: tuple[str, str] = ("", "")
+        shared: _SharedRead | None = None
         if kind == self.LIST:
-            return await self._list(handler, request, dl)
-        async with self._slot(kind, dl) as admitted:
-            if not admitted:
-                return self._turn_away(kind)
-            return await anyio.to_thread.run_sync(handler, request, limiter=self.threads)
-
-    @contextlib.asynccontextmanager
-    async def _slot(self, kind: int, dl: spawn.Deadline | None) -> AsyncIterator[bool]:
-        """A slot for a read of ``kind``, held inside; False if the request's
-        deadline passed or its client went away first."""
+            key = (request.url.path, request.url.query)
+            joined = self._waiting_lists.get(key)
+            if joined is not None:
+                with _until_due(dl):
+                    await joined.done.wait()
+                if not joined.done.is_set() or (dl is not None and dl.stopped):
+                    return self._turn_away(kind)
+                if joined.response is not None:
+                    return joined.response.copy()
+                return await self.run(handler, request, kind=kind)     # given up before it began
+            shared = self._waiting_lists[key] = _SharedRead()
         held: list[anyio.CapacityLimiter] = []
         worker = False
         try:
@@ -1779,41 +1775,23 @@ class LocalReadLane:
                     held.append(limiter)
                 await self.workers.take(kind)
                 worker = True
-            yield worker and not (dl is not None and dl.stopped)
+            if shared is not None and self._waiting_lists.get(key) is shared:
+                del self._waiting_lists[key]    # begun: a list asked from now on reads again
+            if not worker or (dl is not None and dl.stopped):
+                return self._turn_away(kind)
+            response = await anyio.to_thread.run_sync(handler, request, limiter=self.threads)
+            if shared is not None:
+                shared.response = _Answer(response)
+            return response
         finally:
+            if shared is not None:
+                if self._waiting_lists.get(key) is shared:
+                    del self._waiting_lists[key]
+                shared.done.set()
             if worker:
                 self.workers.give()
             for limiter in reversed(held):
                 limiter.release()
-
-    async def _list(self, handler: Callable[[Request], JSONResponse], request: Request,
-                    dl: spawn.Deadline | None) -> Response:
-        key = (request.url.path, request.url.query)
-        batch = self._lists
-        read = batch.join(key, handler, request) if batch is not None else None
-        if read is not None:    # read with the lists already waiting or under way
-            with _until_due(dl):
-                await read.done.wait()
-            if not read.done.is_set() or (dl is not None and dl.stopped):
-                return self._turn_away(self.LIST)
-            if read.response is None:       # its batch gave up before reading it
-                return await self._list(handler, request, dl)
-            return read.response.copy()
-        batch = self._lists = _ListBatch()
-        read = batch.join(key, handler, request)
-        assert read is not None
-        try:
-            async with self._slot(self.LIST, dl) as admitted:
-                if not admitted:
-                    return self._turn_away(self.LIST)
-                await anyio.to_thread.run_sync(batch.drain, asyncio.get_running_loop(), limiter=self.threads)
-        finally:
-            if self._lists is batch:
-                self._lists = None
-            for left in batch.close():
-                left.done.set()     # never read: their askers read anew
-        assert read.response is not None
-        return read.response.first
 
 
 @contextlib.contextmanager
@@ -1860,58 +1838,10 @@ class _Answer:
                         headers=dict(self.first.headers))
 
 
-class _ListRead:
-    """One session list a _ListBatch reads, shared by the identical lists asked before it began."""
-
-    def __init__(self, handler: Callable[[Request], JSONResponse], request: Request) -> None:
-        self.handler, self.request = handler, request
+class _SharedRead:
+    def __init__(self) -> None:
         self.done = anyio.Event()
         self.response: _Answer | None = None
-
-
-class _ListBatch:
-    """The session lists read on one slot by one thread, one after another:
-    those asked while it waits for its slot or reads (LocalReadLane, LISTs).
-    Closed once its thread finds none left, or its asker gives up."""
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()      # the loop adds, the thread takes
-        self._queue: collections.deque[tuple[tuple[str, str], _ListRead]] = collections.deque()
-        self._waiting: dict[tuple[str, str], _ListRead] = {}    # not yet begun
-        self._closed = False
-
-    def join(self, key: tuple[str, str], handler: Callable[[Request], JSONResponse],
-             request: Request) -> _ListRead | None:
-        """The read that will answer ``key``; None once closed."""
-        with self._lock:
-            if self._closed:
-                return None
-            read = self._waiting.get(key)
-            if read is None:
-                read = self._waiting[key] = _ListRead(handler, request)
-                self._queue.append((key, read))
-            return read
-
-    def drain(self, loop: asyncio.AbstractEventLoop) -> None:
-        """On its thread: read every list asked, those asked meanwhile too."""
-        while True:
-            with self._lock:
-                if not self._queue:
-                    self._closed = True
-                    return
-                key, read = self._queue.popleft()
-                del self._waiting[key]      # begun: the same list asked from now on reads again
-            read.response = _Answer(read.handler(read.request))     # errors come back as a response
-            loop.call_soon_threadsafe(read.done.set)
-
-    def close(self) -> list[_ListRead]:
-        """Close it: the reads it never began."""
-        with self._lock:
-            self._closed = True
-            left = [read for _, read in self._queue]
-            self._queue.clear()
-            self._waiting.clear()
-        return left
 
 
 class _Slots:
