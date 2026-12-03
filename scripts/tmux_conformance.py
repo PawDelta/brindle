@@ -2,6 +2,7 @@
 """Does a tmux-compatible binary support the tmux that brindle uses?
 
     python scripts/tmux_conformance.py [--tmux BINARY] [--json REPORT]
+                                       [--start-dir-mode {flag,wrapper}]
 
 Each case runs the commands brindle runs (src/brindle/tmux.py, daemon/pty_view.py,
 doctor.py, sidebar_logo.py), with the same flags, and checks what they printed or
@@ -9,6 +10,13 @@ did. Everything happens on private servers (``-L``), killed at the end. As
 brindle does, it passes no ``-f``: those servers read your tmux config, so a
 surprising failure is worth a second run without one. Standard library only, and
 no import of brindle: it must run where brindle doesn't yet.
+
+``--start-dir-mode wrapper`` is for a binary whose ``-c <start-directory>`` is
+broken: instead of ``-c DIR``, cases start the pane's program through a small
+Python wrapper that changes to DIR first (where a case starts the default shell,
+it runs the tmux command from DIR; a command-less respawn-pane gets DIR through
+``-e``, which the wrapper reads). The case that tests ``-c`` itself passes the
+flag in both modes. Each case belongs to a group, summarised at the end.
 Exits 0 only if every case passes, 1 if any fails, 2 if the binary can't be run
 (or ``-L`` doesn't give it a private server).
 """
@@ -33,6 +41,13 @@ WINDOWS = os.name == "nt"
 COMMAND_SECONDS = 20.0     # one tmux command
 WAIT_SECONDS = 15.0        # for something to show up
 POLL_SECONDS = 0.05
+
+# --start-dir-mode wrapper: ``python -c WRAPPER DIR ARGV...`` runs ARGV in DIR
+# (or in the directory the variable names), argv untouched, exit status kept. One
+# line, so #{pane_start_command} stays one line.
+START_DIR_VAR = "CONF_START_DIR"
+WRAPPER = (f"import os,subprocess,sys;a=sys.argv[2:];os.chdir(os.environ.pop('{START_DIR_VAR}',sys.argv[1]));"
+           "sys.exit(subprocess.call(a)) if os.name=='nt' else os.execvp(a[0],a)")
 
 # The program every pane runs (see Server.pane): one script, a mode per behaviour,
 # so no pane command needs a shell, quoting, or anything but this Python.
@@ -97,6 +112,14 @@ elif mode == "wait-then-exit":
     say("CONF_BACK=" + os.environ.get("CONF_BACK", "<unset>"))
     subprocess.call(args[2:] + ["wait-for", args[0]])
     sys.exit(int(args[1]))
+elif mode == "late-line":
+    # read nothing until the file args[0] exists, then one line, as typed: no
+    # termios call, which could throw away what was typed before this
+    pause = threading.Event()
+    while not os.path.exists(args[0]):
+        pause.wait(0.05)
+    say("GOT=[%s]" % sys.stdin.readline().rstrip("\r\n"))
+    hold()
 elif mode == "gate":
     say("GATE-CLOSED")
     code = subprocess.call(args[1:] + ["wait-for", args[0]])
@@ -152,8 +175,9 @@ def show(argv: list[str]) -> str:
 class Server:
     """One private tmux server, and a record of the commands a case ran on it."""
 
-    def __init__(self, binary: str, workdir: str, log: list[tuple[str, str]]) -> None:
+    def __init__(self, binary: str, workdir: str, log: list[tuple[str, str]], start_dir_mode: str = "flag") -> None:
         self.binary = binary
+        self.start_dir_mode = start_dir_mode
         self.name = f"conform-{uuid.uuid4().hex[:8]}"
         self.dir = workdir
         self.helper = os.path.join(workdir, "pane_helper.py")
@@ -166,7 +190,7 @@ class Server:
     def env(self) -> dict[str, str]:
         return {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE")}
 
-    def run(self, *args: str, input: str | None = None) -> subprocess.CompletedProcess:
+    def run(self, *args: str, input: str | None = None, cwd: str | None = None) -> subprocess.CompletedProcess:
         argv = self.argv(*args)
         # Output to files, not pipes: a server started by this command may keep its
         # handles open, and reading a pipe would then never end. (That brindle's own
@@ -174,7 +198,7 @@ class Server:
         with tempfile.TemporaryFile(dir=self.dir) as out, tempfile.TemporaryFile(dir=self.dir) as err:
             feed = {"stdin": subprocess.DEVNULL} if input is None else {"input": input.encode("utf-8")}
             try:
-                code = subprocess.run(argv, stdout=out, stderr=err, env=self.env(), timeout=COMMAND_SECONDS,
+                code = subprocess.run(argv, stdout=out, stderr=err, env=self.env(), cwd=cwd, timeout=COMMAND_SECONDS,
                                       **feed).returncode
             except subprocess.TimeoutExpired:
                 self.log.append((show(argv), "no answer: the command hung"))
@@ -186,9 +210,9 @@ class Server:
         self.log.append((show(argv), f"exit {code}\n{proc.stdout}{proc.stderr}".strip()))
         return proc
 
-    def ok(self, *args: str, input: str | None = None) -> str:
+    def ok(self, *args: str, input: str | None = None, cwd: str | None = None) -> str:
         """Run, requiring exit 0; stdout without its trailing newline."""
-        proc = self.run(*args, input=input)
+        proc = self.run(*args, input=input, cwd=cwd)
         check(proc.returncode == 0, f"exit {proc.returncode}: {proc.stderr.strip()}")
         return proc.stdout.rstrip("\n")
 
@@ -204,24 +228,36 @@ class Server:
         """The argv of a pane running the helper's ``mode``."""
         return [sys.executable, "-u", "-X", "utf8", self.helper, mode, *args]
 
+    def program(self, directory: str, command: list[str]) -> list[str]:
+        """The argv to give tmux so that ``command`` runs in ``directory``."""
+        if self.start_dir_mode == "flag":
+            return list(command)
+        return [sys.executable, "-I", "-c", WRAPPER, directory, *command]
+
+    def start_in(self, directory: str, command: list[str]) -> list[str]:
+        """The end of a new-session / new-window / split-window / respawn-pane
+        command line that runs ``command`` in ``directory``."""
+        flag = ["-c", directory] if self.start_dir_mode == "flag" else []
+        return [*flag, "--", *self.program(directory, command)]
+
     def session(self, name: str = "", *command: str, width: int = 120, height: int = 40) -> tuple[str, str]:
         """A detached session; (its name, its first pane's id)."""
         name = name or f"s{uuid.uuid4().hex[:6]}"
-        self.ok("new-session", "-d", "-s", name, "-n", "shell", "-c", self.dir, "-x", str(width), "-y", str(height),
-                "--", *(command or self.pane("say", "idle")))
+        self.ok("new-session", "-d", "-s", name, "-n", "shell", "-x", str(width), "-y", str(height),
+                *self.start_in(self.dir, list(command) or self.pane("say", "idle")))
         self.socket = self.run("display-message", "-p", "#{socket_path}").stdout.strip()
         return name, self.display(f"={name}:", "#{pane_id}")
 
     def window(self, session: str, name: str, *command: str) -> str:
         """new-window as brindle's: the new pane's id."""
         pane = self.ok("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", f"={session}:", "-n", name,
-                       "-c", self.dir, "--", *(command or self.pane("say", name)))
+                       *self.start_in(self.dir, list(command) or self.pane("say", name)))
         check(bool(re.fullmatch(r"%\d+", pane)), f"new-window -P -F '#{{pane_id}}' printed {pane!r}")
         return pane
 
     def split(self, target: str, *command: str, flags: tuple[str, ...] = ("-h", "-b", "-l", "30")) -> str:
-        pane = self.ok("split-window", "-d", *flags, "-P", "-F", "#{pane_id}", "-t", target, "-c", self.dir,
-                       "--", *(command or self.pane("say", "split")))
+        pane = self.ok("split-window", "-d", *flags, "-P", "-F", "#{pane_id}", "-t", target,
+                       *self.start_in(self.dir, list(command) or self.pane("say", "split")))
         check(bool(re.fullmatch(r"%\d+", pane)), f"split-window -P -F '#{{pane_id}}' printed {pane!r}")
         return pane
 
@@ -301,12 +337,19 @@ def until(probe, what: str):
         pause.wait(POLL_SECONDS)
 
 
-CASES: list[tuple[str, object]] = []
+CASES: list[tuple[str, str, object]] = []
+GROUP = ""      # of the cases being defined; set by group()
+
+
+def group(name: str) -> None:
+    """The group of the cases that follow, in the report and its summary."""
+    global GROUP
+    GROUP = name
 
 
 def case(name: str):
     def add(fn):
-        CASES.append((name, fn))
+        CASES.append((name, GROUP, fn))
         return fn
     return add
 
@@ -316,6 +359,9 @@ def same_dir(got: str, want: str) -> bool:
 
 
 # --- sessions and environment --------------------------------------------------
+
+group("create")
+
 
 @case("commands return with piped stdout/stderr (as brindle captures them)")
 def _(t: Server) -> None:
@@ -336,8 +382,10 @@ def _(t: Server) -> None:
 
 @case("new-session -d -s -n -c -x -y -e (default shell in the first window)")
 def _(t: Server) -> None:
-    t.ok("new-session", "-d", "-s", "brindle_a", "-n", "shell", "-c", t.dir, "-x", "111", "-y", "33",
-         "-e", "CONF_A=one two", "-e", "CONF_B=x=y")
+    # no command to wrap: without -c, the directory is the one tmux is run from
+    flag = t.start_dir_mode == "flag"
+    t.ok("new-session", "-d", "-s", "brindle_a", "-n", "shell", *(("-c", t.dir) if flag else ()),
+         "-x", "111", "-y", "33", "-e", "CONF_A=one two", "-e", "CONF_B=x=y", cwd=None if flag else t.dir)
     equal(t.display("=brindle_a:", "#{window_name} #{window_width} #{window_height}"), "shell 111 33",
           "name and size of the first window")
     equal(t.display("=brindle_a:", "#{pane_dead}"), "0", "the default shell is running")
@@ -353,6 +401,46 @@ def _(t: Server) -> None:
     t.ok("has-session", "-t", "=brindle_exact")
     t.fails("has-session", "-t", "=brindle_exac")
     t.fails("has-session", "-t", "=brindle_missing")
+
+
+group("start-dir")
+
+
+@case("-c <start-directory> itself: new-session, new-window, split-window, respawn-pane (any --start-dir-mode)")
+def _(t: Server) -> None:
+    # none of these names holds another: an older respawn's output can't pass for a newer one's
+    where, second, third = (os.path.join(t.dir, f"conform {n} start") for n in ("one", "two", "three"))
+    for directory in (where, second, third):
+        os.makedirs(directory, exist_ok=True)
+    t.ok("new-session", "-d", "-s", "brindle_c", "-c", where, "--", *t.pane("info"))
+    first = t.display("=brindle_c:", "#{pane_id}")
+    window = t.ok("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "=brindle_c:", "-c", where,
+                  "--", *t.pane("info"))
+    split = t.ok("split-window", "-d", "-P", "-F", "#{pane_id}", "-t", first, "-c", where, "--", *t.pane("info"))
+    for pane in (first, window, split):
+        check("CWD=conform one start" in t.see(pane, "CWD="), f"-c not honoured in pane {pane}")
+    t.ok("respawn-pane", "-k", "-t", first, "-c", second, "--", *t.pane("info"))
+    t.see(first, "CWD=conform two start")
+    t.ok("respawn-pane", "-k", "-t", first, "-c", third)       # no command: the previous one again
+    t.see(first, "CWD=conform three start")
+
+
+group("input")
+
+
+@case("send-keys right after new-session -d are not lost")
+def _(t: Server) -> None:
+    ready = os.path.join(t.dir, f"ready-{t.name}")
+    t.ok("new-session", "-d", "-s", "brindle_early", "--", *t.pane("late-line", ready))
+    # nothing in between: the pane's program may not even have started
+    t.ok("send-keys", "-t", "=brindle_early:", "-l", "early keys")
+    t.ok("send-keys", "-t", "=brindle_early:", "Enter")
+    with open(ready, "w", encoding="utf-8"):
+        pass
+    t.see(t.display("=brindle_early:", "#{pane_id}"), "GOT=[early keys]")
+
+
+group("environment")
 
 
 @case("set-environment / show-environment -t and -g")
@@ -380,6 +468,9 @@ def _(t: Server) -> None:
           "order of the two listings")
 
 
+group("chain")
+
+
 @case("chain ';' runs each command and stops at the first failure")
 def _(t: Server) -> None:
     name, _pane = t.session()
@@ -402,13 +493,16 @@ def _(t: Server) -> None:
 
 # --- windows and panes ---------------------------------------------------------
 
+group("create")
+
+
 @case("new-window -d -P -F: cwd, name, focus unchanged, TMUX_PANE")
 def _(t: Server) -> None:
     name, first = t.session()
     sub = os.path.join(t.dir, "conform cwd")
     os.makedirs(sub, exist_ok=True)
-    pane = t.ok("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", f"={name}:", "-n", "agent", "-c", sub,
-                "--", *t.pane("info", "TMUX_PANE", "TMUX"))
+    pane = t.ok("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", f"={name}:", "-n", "agent",
+                *t.start_in(sub, t.pane("info", "TMUX_PANE", "TMUX")))
     screen = t.see(pane, "TMUX=")
     check("CWD=conform cwd" in screen, "the pane didn't start in -c's directory")
     check(f"TMUX_PANE={pane}" in screen, "TMUX_PANE isn't the pane's id")
@@ -431,9 +525,13 @@ def _(t: Server) -> None:
 def _(t: Server) -> None:
     name, _pane = t.session()
     command = t.pane("say", "LONG-OK")
-    command.append("p" * (8000 - sum(len(a.encode()) + 1 for a in command) - 1))
+    # 8000 bytes as tmux gets them, the wrapper's included
+    command.append("p" * (8000 - sum(len(a.encode()) + 1 for a in t.program(t.dir, command)) - 1))
     pane = t.window(name, "long", *command)
     t.see(pane, "LONG-OK")
+
+
+group("option")
 
 
 @case("a pane tags itself: set-option -p -t $TMUX_PANE")
@@ -460,6 +558,9 @@ def _(t: Server) -> None:
           [f"{first}\tshell\t0\ta-1", f"{other}\tother\t0\t"], "list-panes -s with the tag")
     gone = t.run("show-options", "-p", "-q", "-t", "%999999", "-v", "@brindle_agent")
     check(gone.returncode != 0 or not gone.stdout.strip(), "a missing pane has a tag")
+
+
+group("format")
 
 
 @case("list-panes -a -F: ids, liveness, tags, activity, tab-separated")
@@ -595,6 +696,9 @@ def _(t: Server) -> None:
     check(t.ok("list-sessions", "-F", "#{pid}").isdigit(), "#{pid}")
 
 
+group("client")
+
+
 @case("list-clients with no client prints nothing")
 def _(t: Server) -> None:
     name, pane = t.session()
@@ -603,11 +707,14 @@ def _(t: Server) -> None:
     equal(t.ok("list-clients", "-t", pane, "-F", "#{client_name}"), "", "by pane target")
 
 
+group("layout")
+
+
 @case("split-window -d -h -b -l 30 -e: left sidebar, focus kept")
 def _(t: Server) -> None:
     _name, first = t.session()
-    pane = t.ok("split-window", "-d", "-h", "-b", "-l", "30", "-P", "-F", "#{pane_id}", "-t", first, "-c", t.dir,
-                "-e", "CONF_SPLIT=yes", "--", *t.pane("info", "CONF_SPLIT"))
+    pane = t.ok("split-window", "-d", "-h", "-b", "-l", "30", "-P", "-F", "#{pane_id}", "-t", first,
+                "-e", "CONF_SPLIT=yes", *t.start_in(t.dir, t.pane("info", "CONF_SPLIT")))
     t.see(pane, "CONF_SPLIT=yes")
     equal(t.display(pane, "#{pane_left} #{pane_width} #{pane_top}"), "0 30 0", "left, width, top")
     equal(t.display(pane, "#{window_id}\t#{pane_active}").split("\t")[1], "0", "the new pane isn't active")
@@ -685,13 +792,16 @@ def _(t: Server) -> None:
     equal(t.display(agent, "#{window_id}"), window, "the window outlives the view session")
 
 
+group("create")
+
+
 @case("respawn-pane -k -c -e -- replaces the program")
 def _(t: Server) -> None:
     _name, pane = t.session()
     t.see(pane, "idle")
     t.fails("respawn-pane", "-t", pane, "--", *t.pane("say", "never"))
-    t.ok("respawn-pane", "-k", "-t", pane, "-c", t.dir, "-e", "CONF_RESPAWN=r1", "--",
-         *t.pane("info", "CONF_RESPAWN"))
+    t.ok("respawn-pane", "-k", "-t", pane, "-e", "CONF_RESPAWN=r1",
+         *t.start_in(t.dir, t.pane("info", "CONF_RESPAWN")))
     screen = t.see(pane, "CONF_RESPAWN=r1")
     check("CWD=" + os.path.basename(t.dir) in screen, "-c not honoured")
 
@@ -703,9 +813,12 @@ def _(t: Server) -> None:
     t.ok("set-option", "-p", "-t", pane, "remain-on-exit", "on")
     t.ok("wait-for", "-S", "conform-die")
     until(lambda: t.display(pane, "#{pane_dead}") == "1", "the pane to die")
-    t.ok("respawn-pane", "-t", pane, "-c", t.dir, "-e", "CONF_BACK=1", "--", *t.pane("info", "CONF_BACK"))
+    t.ok("respawn-pane", "-t", pane, "-e", "CONF_BACK=1", *t.start_in(t.dir, t.pane("info", "CONF_BACK")))
     t.see(pane, "CONF_BACK=1")
     equal(t.display(pane, "#{pane_dead}"), "0", "alive again")
+
+
+group("exit-code")
 
 
 @case("remain-on-exit on: dead pane kept with its exit status and output")
@@ -743,6 +856,9 @@ def _(t: Server) -> None:
         else:
             until(lambda: t.run("display-message", "-p", "-t", pane, "#{pane_dead}").stdout.strip() == "1",
                   "the failed pane to stay, dead")
+
+
+group("kill")
 
 
 @case("kill-pane / kill-window / kill-session remove their target")
@@ -783,6 +899,9 @@ def _(t: Server) -> None:
         until(gone, "a nonzero exit saying 'no server running' (or 'error connecting to ...')")
 
 
+group("layout")
+
+
 @case("resize-pane -x / -y and -Z zoom toggle")
 def _(t: Server) -> None:
     _name, first = t.session()
@@ -817,6 +936,9 @@ def _(t: Server) -> None:
 
 
 # --- options -------------------------------------------------------------------
+
+group("option")
+
 
 @case("session options: the theme apply_theme sets")
 def _(t: Server) -> None:
@@ -878,6 +1000,9 @@ def _(t: Server) -> None:
     equal(t.ok("show-options", "-gs", "focus-events"), "focus-events on", "doctor's reading")
 
 
+group("exit-code")
+
+
 @case("exit codes: bad targets, unknown option, unknown command")
 def _(t: Server) -> None:
     t.session()
@@ -912,6 +1037,9 @@ def _(t: Server) -> None:
 def counting(t: Server, option: str) -> str:
     """A run-shell hook command that records that it fired."""
     return f"run-shell -b '{t.shell_command('set-option', '-g', option, 'fired')}'"
+
+
+group("hook")
 
 
 @case("run-shell -b runs a command, ## stays literal, formats expand")
@@ -972,11 +1100,14 @@ def _(t: Server) -> None:
     # -c and -e but NO command, which must run the pane's previous command again
     again = os.path.join(t.dir, "conform respawn")
     os.makedirs(again, exist_ok=True)
+    # wrapper mode: the previous command is the wrapper, which reads where to run
+    where = ("-c", again) if t.start_dir_mode == "flag" else ("-e", f"{START_DIR_VAR}={again}")
     script = t.shell_command("set-option", "-g", "@conf_died", "#{pane_dead_status}", ";",
-                             "respawn-pane", "-t", pane, "-c", again, "-e", "CONF_BACK=1")
+                             "respawn-pane", "-t", pane, *where, "-e", "CONF_BACK=1")
     t.ok("set-option", "-p", "-t", pane, "remain-on-exit", "failed", ";",
          "set-hook", "-p", "-t", pane, "pane-died", f"run-shell -b {shlex.quote(script)}", ";",
-         "respawn-pane", "-k", "-t", pane, "-c", t.dir, "--", *t.pane("wait-then-exit", "conform-die", "7", *t.argv()))
+         "respawn-pane", "-k", "-t", pane,
+         *t.start_in(t.dir, t.pane("wait-then-exit", "conform-die", "7", *t.argv())))
     t.see(pane, "CONF_BACK=<unset>")
     t.ok("wait-for", "-S", "conform-die")
     until(lambda: t.option("@conf_died") == "7", "pane-died to report the exit status 7")
@@ -1004,6 +1135,9 @@ def _(t: Server) -> None:
     until(lambda: t.option("@conf_fmt") == "#{x}-" + pane, "## to be a literal # and #{pane_id} expanded")
 
 
+group("wait")
+
+
 @case("wait-for: -S before the wait is remembered")
 def _(t: Server) -> None:
     t.session()
@@ -1022,6 +1156,9 @@ def _(t: Server) -> None:
     t.see(pane, "GATE-OPEN 0")
 
 
+group("hook")
+
+
 @case("if-shell runs a shell command and picks a branch")
 def _(t: Server) -> None:
     name, _first = t.session()
@@ -1032,6 +1169,9 @@ def _(t: Server) -> None:
 
 
 # --- screen and input ----------------------------------------------------------
+
+group("capture")
+
 
 @case("capture-pane -p with -J joins wrapped lines, without it one per row")
 def _(t: Server) -> None:
@@ -1079,6 +1219,9 @@ def typed(t: Server, pane: str, want: bytes) -> bytes:
     return until(read, f"{len(want)} bytes of input")
 
 
+group("input")
+
+
 @case("send-keys -l types literally, with and without --")
 def _(t: Server) -> None:
     pane = keys_pane(t)
@@ -1098,6 +1241,9 @@ def _(t: Server) -> None:
         got = typed(t, pane, sent + codes[0])[len(sent):]
         check(got in codes, f"{key} sent {got!r}")
         sent += got
+
+
+group("paste")
 
 
 @case("paste: load-buffer -, send-keys -l lead, paste-buffer -p -d, Enter")
@@ -1168,6 +1314,9 @@ def bound(t: Server, table: str, *keys: str) -> None:
     for key in keys:
         check(re.search(rf"-T\s+{re.escape(table)}\s+{re.escape(key)}\s", listing),
               f"{key} isn't bound in table {table}")
+
+
+group("config")
 
 
 @case("bind-key: brindle's copy-mode, root mouse and prefix S bindings")
@@ -1262,15 +1411,15 @@ class Client:
     """A real client of ``t``, running in a pane of a second private server."""
 
     def __init__(self, t: Server, session: str, *then: str) -> None:
-        self.outer = Server(t.binary, t.dir, t.log)
+        self.outer = Server(t.binary, t.dir, t.log, t.start_dir_mode)
         features = ("RGB,256,mouse,title,bpaste,focus,sync,usstyle,strikethrough,overline,cstyle,"
                     "clipboard,hyperlinks")
         # a bare ";" would end the outer server's new-session: escaped, the client gets it
         command = [t.binary, "-u", "-T", features, "-L", t.name, "attach-session", "-t", f"={session}:",
                    *("\\;" if a == ";" else a for a in then)]
         try:        # from here on, whatever fails, the outer server is killed
-            self.outer.ok("new-session", "-d", "-s", "outer", "-x", "100", "-y", "30", "-c", t.dir, "--",
-                          *self.outer.pane("client", *command))
+            self.outer.ok("new-session", "-d", "-s", "outer", "-x", "100", "-y", "30",
+                          *self.outer.start_in(t.dir, self.outer.pane("client", *command)))
             try:
                 until(lambda: t.run("list-clients", "-F", "#{session_name}").stdout.split(), "a client to attach")
             except Failed as e:
@@ -1294,6 +1443,9 @@ class Client:
 
     def close(self) -> None:
         self.outer.kill()
+
+
+group("client")
 
 
 @case("attach-session -T: list-clients formats and session_attached")
@@ -1372,9 +1524,9 @@ if not WINDOWS:     # socket paths are a Unix thing; brindle passes -S only for 
 
 # --- running -------------------------------------------------------------------
 
-def run_case(binary: str, workdir: str, name: str, fn) -> dict:
+def run_case(binary: str, workdir: str, start_dir_mode: str, name: str, group_name: str, fn) -> dict:
     log: list[tuple[str, str]] = []
-    server = Server(binary, workdir, log)
+    server = Server(binary, workdir, log, start_dir_mode)
     why = ""
     try:
         fn(server)
@@ -1383,7 +1535,8 @@ def run_case(binary: str, workdir: str, name: str, fn) -> dict:
     finally:
         server.kill()
     command, output = log[-1] if log else ("", "")      # the last command the case ran
-    return {"name": name, "ok": not why, "command": command, "output": f"{why}\n{output}".strip()}
+    return {"name": name, "group": group_name, "ok": not why, "command": command,
+            "output": f"{why}\n{output}".strip()}
 
 
 def isolation_problem(binary: str, workdir: str) -> str:
@@ -1417,6 +1570,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="check a tmux-compatible binary against brindle's tmux usage")
     parser.add_argument("--tmux", default="tmux", help="the binary to check (default: tmux)")
     parser.add_argument("--json", help="write a report here")
+    parser.add_argument("--start-dir-mode", choices=("flag", "wrapper"), default="flag",
+                        help="how cases start a pane in a directory: tmux's -c (default), or a Python wrapper "
+                             "that changes to it, for a binary whose -c is broken")
     parser.add_argument("-k", dest="only", default="", help="only cases whose name contains this")
     args = parser.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):     # a Windows console may not be UTF-8
@@ -1449,10 +1605,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: can't run {args.tmux!r} safely on a private server: {problem}", file=sys.stderr)
             return 2
         results = []
-        for name, fn in CASES:
+        for name, group_name, fn in CASES:
             if args.only not in name:
                 continue
-            result = run_case(binary, workdir, name, fn)
+            result = run_case(binary, workdir, args.start_dir_mode, name, group_name, fn)
             results.append(result)
             print(f"{'PASS' if result['ok'] else 'FAIL'}  {name}", flush=True)
 
@@ -1460,10 +1616,14 @@ def main(argv: list[str] | None = None) -> int:
     for r in failed:
         print(f"\n--- FAIL: {r['name']}\n    command: {r['command']}")
         print("\n".join(f"    {line}" for line in r["output"].splitlines()[:30]))
-    print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed")
+    print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed (--start-dir-mode {args.start_dir_mode})")
+    for group_name in dict.fromkeys(r["group"] for r in results):
+        outcomes = [r["ok"] for r in results if r["group"] == group_name]
+        print(f"  {group_name:<12} {sum(outcomes)} passed, {len(outcomes) - sum(outcomes)} failed")
     if args.json:
         with open(args.json, "w", encoding="utf-8") as f:
             json.dump({"tmux": args.tmux, "version": version, "platform": platform.platform(),
+                       "start_dir_mode": args.start_dir_mode,
                        "passed": len(results) - len(failed), "failed": len(failed), "cases": results}, f, indent=2)
     return 1 if failed or not results else 0
 
