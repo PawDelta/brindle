@@ -913,7 +913,7 @@ export class FakeDaemon {
       costEntitled: false,
       usage: { providers: ["claude", "codex", "antigravity", "native"].map((provider) => ({ provider, known: false, limited: false, limited_until: null, updated_at: null, windows: [] })), near: [] },
       accountAfterLogin: { signed_in: true, name: "sam@example.com", plan: "pro" },
-      loginUrl: "https://pawdelta.com/api/brindle/v1/authorize?client_id=brindle-cli&state=s1",
+      loginUrl: "https://getbrindle.io/api/v1/authorize?client_id=brindle-cli&state=s1",
       sessionReview: {},
       sessionFiles: {},
       sessionBase: {},
@@ -2158,7 +2158,7 @@ export class FakeDaemon {
     };
     setTimeout(() => {
       if (device) {
-        this.publish("job.progress", { payload: { job, text: "Open https://pawdelta.com/device and enter the code ABCD-EFGH." } });
+        this.publish("job.progress", { payload: { job, text: "Open https://getbrindle.io/api/v1/device/approve and enter the code ABCD-EFGH." } });
       } else {
         this.publish("job.progress", { payload: { job, url: this.data.loginUrl } });
       }
