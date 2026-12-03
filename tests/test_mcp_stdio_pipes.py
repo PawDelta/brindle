@@ -46,6 +46,7 @@ def _talk(conn, run, client) -> None:
         thread.join()
 
 
+@pytest.mark.variant("a changed install makes a server with threaded pipes hand over, which it can't")
 def test_a_client_is_answered(db, monkeypatch, pipes):
     """An initialize and a tool call, though the install changed: there is no
     exec to hand this connection over with, so it goes on serving."""
@@ -73,6 +74,7 @@ def test_a_client_is_answered(db, monkeypatch, pipes):
     assert replaced == []
 
 
+@pytest.mark.variant("a blocked write stalls the loop, so the cancel is read only after the response settled as sent")
 def test_a_cancel_is_read_while_a_response_waits_for_a_slow_client(pipes):
     to_server, to_client, from_client, from_server = pipes
     conn = mcp_stdio.Connection(to_server, to_client, wants_reload=lambda reloaded: False, replace=lambda: False)

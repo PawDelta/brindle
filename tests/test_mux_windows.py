@@ -196,7 +196,6 @@ def test_a_powershell_prompt_is_an_idle_session(psmux):
 
 @workaround
 @pytest.mark.parametrize("act, command", [
-    (lambda: tmux.send_keys("%300001", "Enter"), "send-keys -t $3:.%1 Enter"),
     pytest.param(lambda: tmux.kill_window("@300001"), "kill-window -t $3:@1",
                  marks=pytest.mark.variant("a window's target has another form")),
     pytest.param(lambda: tmux._set_for_launch("%300001", "0123456789ab", "@k", "v"), "set-option -p -t $3:.%1 @k v",
@@ -247,7 +246,7 @@ def test_a_server_that_is_gone_is_not_one_without_panes(psmux):
 @pytest.mark.variant("text psmux would drop as an option")
 def test_typed_text_may_start_with_a_dash(psmux):
     tmux.send_keys("%300001", "-l", "-n x")
-    assert psmux.calls[-1][-3:] == ("-l", "--", "-n x")
+    assert psmux.calls[-1] == ("send-keys", "-t", "$3:.%1", "-l", "--", "-n x")     # and to its pane's session
 
 
 @workaround
@@ -450,6 +449,7 @@ def test_a_views_output_is_decoded(psmux):
 
 
 @workaround
+@pytest.mark.variant("a long paste split over several commands loses or reorders bytes, or a command is too long")
 def test_a_views_input_is_exact(psmux):
     data = b"\x1b[200~" + "é;\r\n".encode() * 2000 + b"\x1b[201~"
     commands = tmux.DIALECT.view_input("%300001", data)
@@ -531,6 +531,7 @@ def test_a_chat_opens_without_the_sidebar(psmux):
 
 
 @workaround
+@pytest.mark.variant("with no override, the check looks for tmux where only psmux is installed")
 def test_the_first_run_check_looks_for_psmux(psmux, monkeypatch):
     monkeypatch.delenv("BRINDLE_TMUX_BIN")
     monkeypatch.setattr(doctor.shutil, "which", lambda name, *a, **k: name if name == "psmux" else None)

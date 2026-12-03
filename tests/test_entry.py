@@ -1,6 +1,8 @@
 """The shared entry point's start-up: stdio encoding on Windows."""
 import io
 
+import pytest
+
 from brindle import entry
 
 
@@ -23,6 +25,7 @@ def test_windows_stdio_is_reconfigured_to_utf8_with_replace():
     stderr.flush()
 
 
+@pytest.mark.variant("the platform check is lost and POSIX streams are reconfigured too")
 def test_posix_stdio_is_left_alone():
     stdout = _legacy_stream()
 
