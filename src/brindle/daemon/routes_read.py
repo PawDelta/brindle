@@ -1696,7 +1696,8 @@ class LocalReadLane:
     snapshot and the inbox that shares its rendering: every session of every
     repo, seconds each on a busy machine) may hold at most ``capacity -
     QUICK_SLOTS`` slots, so the other reads always find one free instead of
-    waiting behind a burst of renders. No read waits for a slot past its
+    waiting behind a burst of renders; renders and lists together hold at
+    most ``capacity - 1``, so a ONE never waits for either. No read waits for a slot past its
     request's deadline, or once its client has gone: it is answered busy at
     once instead.
 
@@ -1713,6 +1714,7 @@ class LocalReadLane:
     def __init__(self, capacity: int = READERS):     # one read-only connection per slot (DB.reader)
         self.workers = _Slots(capacity)
         self.renders = anyio.CapacityLimiter(max(1, capacity - self.QUICK_SLOTS))
+        self.bulk = anyio.CapacityLimiter(max(1, capacity - 1))     # renders and lists together
         # The slot taken is the bound: the thread itself needs no second
         # token, and must not take one of Starlette's.
         self.threads = anyio.CapacityLimiter(math.inf)
@@ -1731,7 +1733,7 @@ class LocalReadLane:
         its own."""
         if self.turned_away == seen:
             return None
-        for stats in (self.workers.statistics(), self.renders.statistics()):
+        for stats in (self.workers.statistics(), self.renders.statistics(), self.bulk.statistics()):
             if stats.tasks_waiting or stats.borrowed_tokens >= stats.total_tokens:
                 return None
         return self.turned_away
@@ -1753,12 +1755,13 @@ class LocalReadLane:
                     return joined.response.copy()
                 return await self.run(handler, request, kind=kind)     # given up before it began
             shared = self._waiting_lists[key] = _SharedRead()
-        rendering = worker = False
+        held: list[anyio.CapacityLimiter] = []
+        worker = False
         try:
             with _until_due(dl):
-                if kind == self.RENDER:
-                    await self.renders.acquire()
-                    rendering = True
+                for limiter in {self.ONE: (), self.RENDER: (self.renders, self.bulk), self.LIST: (self.bulk,)}[kind]:
+                    await limiter.acquire()
+                    held.append(limiter)
                 await self.workers.take(kind)
                 worker = True
             if shared is not None and self._waiting_lists.get(key) is shared:
@@ -1776,8 +1779,8 @@ class LocalReadLane:
                 shared.done.set()
             if worker:
                 self.workers.give()
-            if rendering:
-                self.renders.release()
+            for limiter in reversed(held):
+                limiter.release()
 
 
 @contextlib.contextmanager

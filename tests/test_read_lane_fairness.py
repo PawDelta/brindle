@@ -85,19 +85,24 @@ def _asked(name, repo=None):
     return SimpleNamespace(name=name, url=SimpleNamespace(path="/v1/sessions", query=f"repo={repo or name}"))
 
 
-def test_a_freed_slot_goes_to_the_open_sessions_read_before_queued_session_lists():
-    """A burst of windows asks for every repo's session list at once: the
-    session on screen, asked for after them, takes the next slot that frees."""
+@pytest.mark.parametrize("asked, freed, then", [
+    # A burst of windows asks for every repo's session list at once: they never take the last slot,
+    # so the session on screen, asked for after them, is read at once.
+    ([("list1", "LIST"), ("list2", "LIST"), ("list3", "LIST"), ("view", "ONE")], None, "view"),
+    # With one-row reads in the other slots, a freed slot goes to the session on screen, not to the
+    # list that waited longer.
+    ([("view1", "ONE"), ("goal", "ONE"), ("list1", "LIST"), ("list2", "LIST"), ("view2", "ONE")], "view1", "view2"),
+])
+def test_the_open_sessions_read_never_waits_behind_session_lists(asked, freed, then):
     lane = routes_read.LocalReadLane(capacity=3)
-    gates = {name: threading.Event() for name in ("list1", "list2", "list3", "list4", "view")}
+    gates = {name: threading.Event() for name, _ in asked}
     started, changed = [], threading.Condition()
 
     def handler(request):
-        name = request.name
         with changed:
-            started.append(name)
+            started.append(request.name)
             changed.notify_all()
-        gates[name].wait()
+        gates[request.name].wait()
 
     def until_started(n):
         with changed:
@@ -106,14 +111,13 @@ def test_a_freed_slot_goes_to_the_open_sessions_read_before_queued_session_lists
     async def main():
         async with anyio.create_task_group() as tg:
             try:
-                for name in ("list1", "list2", "list3", "list4"):
-                    tg.start_soon(functools.partial(lane.run, handler, _asked(name), kind=lane.LIST))
-                await anyio.wait_all_tasks_blocked()
-                tg.start_soon(functools.partial(lane.run, handler, _asked("view"), kind=lane.ONE))
-                await anyio.wait_all_tasks_blocked()
-                gates["list1"].set()
-                await anyio.to_thread.run_sync(until_started, 4)
-                assert started[3] == "view"
+                for name, kind in asked:
+                    tg.start_soon(functools.partial(lane.run, handler, _asked(name), kind=getattr(lane, kind)))
+                    await anyio.wait_all_tasks_blocked()
+                if freed is not None:
+                    gates[freed].set()
+                await anyio.to_thread.run_sync(until_started, lane.workers.total_tokens + (freed is not None))
+                assert started[-1] == then
             finally:
                 for gate in gates.values():
                     gate.set()
