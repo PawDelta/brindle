@@ -351,7 +351,7 @@ def test_a_panes_program_runs_to_its_exit_status(psmux, tmp_path):
 
 
 @pytest.mark.variant("psmux's panes start out ignoring Ctrl-C")
-def test_ctrl_c_is_turned_back_on_before_the_program_starts(psmux, monkeypatch, tmp_path):
+def test_ctrl_c_is_on_only_while_the_program_runs(psmux, monkeypatch, tmp_path):
     done = []
     kernel32 = SimpleNamespace(SetConsoleCtrlHandler=lambda handler, ignore: done.append((handler, ignore)))
     monkeypatch.setattr(ctypes, "windll", SimpleNamespace(kernel32=kernel32), raising=False)
@@ -359,7 +359,7 @@ def test_ctrl_c_is_turned_back_on_before_the_program_starts(psmux, monkeypatch, 
     monkeypatch.setattr(tmux, "subprocess", SimpleNamespace(
         Popen=lambda *a, **k: done.append("started") or SimpleNamespace(wait=lambda: 0)))
     tmux.DIALECT.run_child(["prog"], str(tmp_path), {})
-    assert done == [(None, False), "started"]
+    assert done == [(None, False), "started", (None, True)]
 
 
 # ---- reading ----

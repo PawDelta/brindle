@@ -2071,7 +2071,8 @@ class Psmux(Dialect):
                 base64.urlsafe_b64encode(os.path.abspath(path).encode()).decode()]
 
     GATE = "brindle-gate"       # in front of a held command: this, then the gate's path (gated)
-    GATE_POLL = 0.05            # how often pane_main looks for the gate's file
+    GATE_POLL = 0.05            # between looks for a gate's file (pane_main), or a killed pane
+    GONE_LOOKS = 40             # looks for a killed pane before it counts as still there
 
     @staticmethod
     def launch_dir() -> Path:
@@ -2094,7 +2095,11 @@ class Psmux(Dialect):
 
     def discard_gated_launch(self, pane: str, launch: str) -> bool:
         """``#{&&:..}`` around a nested ``#{!:..}`` is always 0: read the pane's start
-        command and session_attached, decide here, and kill-pane right after."""
+        command and session_attached, decide here, and kill-pane right after. kill-pane
+        keeps a ``remain-on-exit`` pane, dead, so that is turned off first; and it
+        answers before the pane is gone (about 0.2 s), so the pane is watched for."""
+        from threading import Event
+
         def ours() -> str | None:
             """session_attached of ``pane``, or None when it isn't this launch's."""
             listing = _tmux("list-panes", "-a", "-F", "#{pane_id}\t#{session_attached}\t#{pane_start_command}")
@@ -2106,9 +2111,16 @@ class Psmux(Dialect):
             return None
 
         try:
-            if ours() == "0":
-                _tmux("kill-pane", "-t", pane)
-            return ours() is None
+            attached = ours()
+            if attached != "0":
+                return attached is None
+            _tmux("set-option", "-p", "-t", pane, "remain-on-exit", "off")
+            _tmux("kill-pane", "-t", pane)
+            for _ in range(self.GONE_LOOKS):
+                if ours() is None:
+                    return True
+                Event().wait(self.GATE_POLL)
+            return False
         except (OSError, TmuxError):
             return False
 
@@ -2175,13 +2187,18 @@ class Psmux(Dialect):
         CREATE_NEW_PROCESS_GROUP, so every pane process starts out ignoring Ctrl-C
         and a child would inherit that: on Windows it is turned back on first.
         Ctrl-C then reaches the child by itself; this process takes SIGINT with a
-        handler that does nothing. 127 when the program can't be started."""
+        handler that does nothing. Once the child ends Ctrl-C is turned off again:
+        one that comes late must stop neither this process nor the psmux command
+        that keeps the exit status. 127 when the program can't be started."""
+        kernel32 = None
+        if sys.platform == "win32":
+            import ctypes
+
+            kernel32 = ctypes.windll.kernel32
         previous = signal.signal(signal.SIGINT, lambda *_: None)
         try:
-            if sys.platform == "win32":
-                import ctypes
-
-                ctypes.windll.kernel32.SetConsoleCtrlHandler(None, False)
+            if kernel32:
+                kernel32.SetConsoleCtrlHandler(None, False)
             program = argv[0]
             if not os.path.dirname(program):    # CreateProcess finds no .cmd, and not on ``env``'s PATH
                 search = next((v for k, v in env.items() if k.upper() == "PATH"), None)
@@ -2191,6 +2208,8 @@ class Psmux(Dialect):
             print(f"brindle: couldn't start {argv[0]}: {e}", file=sys.stderr)
             return 127
         finally:
+            if kernel32:
+                kernel32.SetConsoleCtrlHandler(None, True)
             signal.signal(signal.SIGINT, previous)
 
     # ---- reading: screens, activity, servers ----
