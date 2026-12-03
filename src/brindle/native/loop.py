@@ -62,7 +62,7 @@ class NativeAgent:
                  policy: Callable[[str, dict], str | None] | None = None,
                  log: Callable[[str], None] | None = None,
                  on_text: Callable[[str], None] | None = None,
-                 app: Callable[[str, str, dict], asks.Pending | None] | None = None,
+                 app: Callable[[str, str, dict, bool], asks.Pending | None] | None = None,
                  allowed: Callable[[], list[str]] | None = None):
         self.client = client
         self.toolbox = toolbox
@@ -75,8 +75,9 @@ class NativeAgent:
         self._on_status = on_status or (lambda s: None)
         self._inbox = inbox or (lambda: [])
         self._ask = ask  # None: nobody to ask, so 'ask' means refuse
-        # Opens a request in the app first (asks.open_request): its id, the tool and arguments.
-        # None, or None from it: no app to ask, straight to ``ask``.
+        # Opens a request in the app first (asks.open_request): its id, the tool and arguments,
+        # and whether a pattern allowed for it could take effect (not where the shared policy
+        # asked). None, or None from it: no app to ask, straight to ``ask``.
         self._app = app
         self._allowed = allowed  # the patterns kept by allow_pattern (asks.allowed), read again after one
         self._policy = policy  # The runner owns identity and shared policy; CLI helpers do not.
@@ -151,10 +152,13 @@ class NativeAgent:
         if call.name not in self.toolbox.tools:
             return self.toolbox.call(call.name, call.arguments)  # the "unknown tool" error
         verdict = self._policy(call.name, call.arguments) if self._policy is not None else None
+        # The shared policy's own verdict stands every time: a pattern kept for the
+        # profile (Permissions) is never read for this call, so none may be kept for it.
+        keepable = verdict is None
         if verdict is None:
             verdict = self.permissions.decide(call.name, call.arguments)
         if verdict == "ask":
-            verdict = self._ask_app(call)
+            verdict = self._ask_app(call, keepable)
         if verdict == "ask":
             if self._ask is not None:
                 self._on_status("waiting")
@@ -174,16 +178,18 @@ class NativeAgent:
         self._log(f"{call.name} {_brief(call.arguments)}")
         return self.toolbox.call(call.name, call.arguments)
 
-    def _ask_app(self, call: ToolCall) -> str:
+    def _ask_app(self, call: ToolCall, keepable: bool = True) -> str:
         """Record the request (``permission_request``) and, while the app can
         answer it (brindle.native.asks), wait for that answer: 'allow',
         'deny', or 'ask' when none came, for the old way (``ask``). The hold
         is opened before the event is written, so an answer sent as soon as
-        the app shows it has somewhere to go."""
+        the app shows it has somewhere to go. ``keepable``: whether the app
+        may offer allow_pattern (``keepable`` on the event)."""
         request_id = uuid.uuid4().hex[:16]
-        pending = self._app(request_id, call.name, call.arguments) if self._app is not None else None
+        pending = self._app(request_id, call.name, call.arguments, keepable) if self._app is not None else None
         self._record("permission_request", id=request_id, tool=call.name, **asks.fields(call.name, call.arguments),
-                     tool_call_id=call.id, name=call.name, arguments=call.arguments, via="app" if pending else "inbox")
+                     tool_call_id=call.id, name=call.name, arguments=call.arguments, keepable=keepable,
+                     via="app" if pending else "inbox")
         if pending is None:
             return "ask"
         self._on_status("waiting")

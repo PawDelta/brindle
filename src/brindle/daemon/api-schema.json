@@ -16814,6 +16814,10 @@
     },
     {
       "method": "POST",
+      "path": "/v1/holds/{id}/ack"
+    },
+    {
+      "method": "POST",
       "path": "/v1/holds/{id}/end"
     },
     {

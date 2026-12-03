@@ -18,8 +18,10 @@ The types, and what each adds:
 - ``permission_request``: the call needs someone's yes: ``id`` (what the
   app answers, brindle.native.asks), ``tool``, its ``command`` (Bash) or
   ``pattern`` (a path or glob), ``via`` (``app``: held for the app's
-  answer; ``inbox``: the Inbox card), and ``tool_call_id``, ``name``,
-  ``arguments``; its ``tool_result`` says how it went.
+  answer; ``inbox``: the Inbox card), ``keepable`` (whether allow_pattern
+  may be answered: not where the shared permission policy asked), and
+  ``tool_call_id``, ``name``, ``arguments``; its ``tool_result`` says how
+  it went.
 - ``tool_result``: ``tool_call_id``, ``name``, ``content``, ``is_error``.
 - ``usage``: tokens of one model call (``input_tokens``, ``output_tokens``,
   ``cache_read_tokens``, ``model``, ``kind``: ``reply`` or ``summary``) and

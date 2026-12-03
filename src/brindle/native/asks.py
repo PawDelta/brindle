@@ -71,6 +71,8 @@ class Channel(Protocol):
 
     def wait(self, seconds: float) -> tuple[bool, str | None]: ...
 
+    def ack(self) -> bool: ...
+
     def end(self) -> None: ...
 
 
@@ -91,6 +93,10 @@ class Pending:
             while (left := deadline - self.clock()) > 0:
                 held, answer = self.channel.wait(min(left, WAIT_STEP))
                 if answer in ANSWERS:
+                    if answer == "allow_pattern":
+                        # Got it: only now is its pattern kept (holds.Holds.ack), before the
+                        # loop reads the kept ones again. Unconfirmed, it keeps nothing.
+                        self.channel.ack()
                     return answer
                 if not held:
                     break
@@ -113,16 +119,20 @@ def open_request(channel: Channel, seconds: float, *, clock: Callable[[], float]
 class HoldChannel:
     """A request held by the daemon (brindle.daemon.holds), from the runner."""
 
-    def __init__(self, agent_id: str, request_id: str, request_digest: str) -> None:
+    def __init__(self, agent_id: str, request_id: str, request_digest: str, keepable: bool = True) -> None:
         from brindle.daemon.holds import Holder
 
         self.holder = Holder(agent_id, request_id, request_digest)
+        self.keepable = keepable
 
     def register(self, seconds: float) -> bool:
-        return self.holder.register(time.time() + seconds)
+        return self.holder.register(time.time() + seconds, keepable=self.keepable)
 
     def wait(self, seconds: float) -> tuple[bool, str | None]:
         return self.holder.wait(seconds)
+
+    def ack(self) -> bool:
+        return self.holder.ack()
 
     def end(self) -> None:
         self.holder.end()

@@ -381,11 +381,13 @@ def ask_person(db: DB, agent_id: str, ws: Workspace, tool: str, args: dict) -> b
     return answer in ("allow_once", "allow_always")
 
 
-def ask_app(db: DB, agent_id: str, ws: Workspace, request_id: str, tool: str, args: dict) -> asks.Pending | None:
+def ask_app(db: DB, agent_id: str, ws: Workspace, request_id: str, tool: str, args: dict,
+            keepable: bool = True) -> asks.Pending | None:
     """The request held for the app's answer (brindle.native.asks) for the
     repo's ``native_permission_wait_seconds``; None when nothing can hold it.
     If the app doesn't answer, the supervisor is told before the Inbox card
-    (ask_person) takes over."""
+    (ask_person) takes over. ``keepable``: whether the hold may keep a
+    pattern (holds.Hold.keepable)."""
     from brindle import permission_routing
     from brindle.config import load_repo_config
 
@@ -393,7 +395,7 @@ def ask_app(db: DB, agent_id: str, ws: Workspace, request_id: str, tool: str, ar
         permission_routing.tell_waiting_on_person(db, agent_id, asks.default_rule(tool, args))
 
     seconds = load_repo_config(ws.repo_root).native_permission_wait_seconds
-    return asks.open_request(asks.HoldChannel(agent_id, request_id, asks.digest(tool, args)), seconds,
+    return asks.open_request(asks.HoldChannel(agent_id, request_id, asks.digest(tool, args), keepable), seconds,
                              on_fallback=tell)
 
 
@@ -460,7 +462,7 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
         inbox=lambda: _drain(db, agent_id),
         log=log, on_text=show, ask=lambda tool, args: ask_person(db, agent_id, ws, tool, args),
         policy=lambda tool, args: permission_decision(db, agent_id, ws, tool, args),
-        app=lambda request_id, tool, args: ask_app(db, agent_id, ws, request_id, tool, args),
+        app=lambda request_id, tool, args, keepable: ask_app(db, agent_id, ws, request_id, tool, args, keepable),
         allowed=lambda: asks.allowed(ws.repo_root, profile_name),
     )
     if resume and loop.load(resume):

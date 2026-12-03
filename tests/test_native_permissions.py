@@ -4,11 +4,13 @@ taking only the first answer."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import secrets
 import time
 
 import pytest
+from starlette.routing import Router
 from starlette.testclient import TestClient
 
 from brindle.daemon import holds
@@ -36,19 +38,22 @@ class _InProcessHold:
     """The daemon's hold, in this process: the route answers the same HOLDS.
     ``on_wait`` runs at the loop's first wait, as the person answering."""
 
-    def __init__(self, agent_id, request_id, digest, on_wait):
+    def __init__(self, agent_id, request_id, digest, on_wait, keepable=True):
         self.agent_id, self.request_id, self.digest = agent_id, request_id, digest
-        self.nonce, self.on_wait = secrets.token_urlsafe(16), on_wait
+        self.nonce, self.on_wait, self.keepable = secrets.token_urlsafe(16), on_wait, keepable
 
     def register(self, seconds):
         return holds.HOLDS.register(self.agent_id, self.request_id, self.digest, self.nonce,
-                                    holds.HOLDS.clock() + seconds)
+                                    holds.HOLDS.clock() + seconds, keepable=self.keepable)
 
     def wait(self, seconds):
         if self.on_wait is not None:
             on_wait, self.on_wait = self.on_wait, None
             on_wait(self.request_id)
         return holds.HOLDS.take(self.request_id, self.nonce)
+
+    def ack(self):
+        return holds.HOLDS.ack(self.request_id, self.nonce)
 
     def end(self):
         holds.HOLDS.end(self.request_id, self.nonce)
@@ -64,15 +69,15 @@ def native(db, tmp_path, monkeypatch):
     return transcript
 
 
-def _loop(transcript, commands, ran, app, ask):
+def _loop(transcript, commands, ran, app, ask, policy=None, allowed=()):
     """``commands``: Bash commands, or (tool, arguments) for a Write."""
     bash = Tool("Bash", "run", {}, lambda args: ran.append(args["command"]) or ToolResult("ok"))
     write = Tool("Write", "write", {}, lambda args: ran.append(args["path"]) or ToolResult("ok"))
     calls = [Reply("", [ToolCall(f"t{i}", *(c if isinstance(c, tuple) else ("Bash", {"command": c})))],
                    "tool_calls") for i, c in enumerate(commands)]
     return NativeAgent(_Scripted([*calls, Reply("done", [], "stop")]), Toolbox().add(bash, write),
-                       Permissions("default", []), "sys", transcript=transcript, ask=ask, app=app,
-                       allowed=lambda: asks.allowed("/repo", "dev"))
+                       Permissions("default", list(allowed)), "sys", transcript=transcript, ask=ask, app=app,
+                       policy=policy, allowed=lambda: asks.allowed("/repo", "dev"))
 
 
 def _requests(transcript):
@@ -86,7 +91,7 @@ def test_an_answer_through_the_route_unblocks_the_loop(native):
             replies.append(client.post("/v1/agents/n1/permission", headers=AUTH, json={
                 "request": request_id, "answer": "allow_pattern", "pattern": "Bash(git status:*)"}).json())
 
-        def app(request_id, tool, args):
+        def app(request_id, tool, args, keepable):
             return asks.open_request(_InProcessHold("n1", request_id, asks.digest(tool, args), answer), 60)
 
         loop = _loop(native, ["git status --short", "git status"], ran, app,
@@ -116,7 +121,7 @@ def test_no_answer_in_the_wait_falls_back_to_the_inbox(native):
 
     told, asked, ran = [], [], []
 
-    def app(request_id, tool, args):
+    def app(request_id, tool, args, keepable):
         return asks.open_request(Silent(), 300, clock=lambda: now[0], on_fallback=lambda: told.append(tool))
 
     loop = _loop(native, ["make deploy"], ran, app, lambda tool, args: asked.append(args["command"]) or True)
@@ -136,7 +141,7 @@ def test_a_second_answer_is_ignored(native):
             post(request_id, "allow_once")
             post(request_id, "deny")         # before the loop took the first
 
-        def app(request_id, tool, args):
+        def app(request_id, tool, args, keepable):
             return asks.open_request(_InProcessHold("n1", request_id, asks.digest(tool, args), both), 60)
 
         loop = _loop(native, ["pytest"], ran, app, lambda tool, args: False)
@@ -192,7 +197,7 @@ def test_a_grant_is_kept_only_with_an_answer_the_loop_took(native, monkeypatch, 
             if expires == "before the loop takes it":
                 expire()
 
-        def app(request_id, tool, args):
+        def app(request_id, tool, args, keepable):
             return asks.open_request(_InProcessHold("n1", request_id, asks.digest(tool, args), on_wait), 30)
 
         _loop(native, ["make deploy"], ran, app, lambda tool, args: fallback.append(tool) or False).run("go")
@@ -214,7 +219,7 @@ def test_a_pattern_for_another_event_reusing_the_id_is_refused(native):
                                     "arguments": {"command": "git status"}}) + "\n")
             on_wait(request_id)
 
-        def app(request_id, tool, args):
+        def app(request_id, tool, args, keepable):
             return asks.open_request(_InProcessHold("n1", request_id, asks.digest(tool, args),
                                                     forged_then_answer), 60)
 
@@ -234,10 +239,54 @@ def test_allowing_with_no_pattern_keeps_exactly_the_call(native, call, other):
     with TestClient(build_app(TOKEN)) as client:
         on_wait, statuses = _answering(client, {"answer": "allow_pattern"})
 
-        def app(request_id, tool, args):
+        def app(request_id, tool, args, keepable):
             return asks.open_request(_InProcessHold("n1", request_id, asks.digest(tool, args), on_wait), 60)
 
         _loop(native, [call], ran, app, lambda tool, args: False).run("go")
     assert statuses == [200] and len(ran) == 1
     kept = Permissions("default", asks.allowed("/repo", "dev"))
     assert (kept.decide(*call), kept.decide(*other)) == ("allow", "ask")
+
+
+def test_an_answer_lost_on_the_wait_reply_keeps_no_grant(native):
+    nonce = secrets.token_urlsafe(16)
+    assert holds.HOLDS.register("n1", "r1", asks.digest("Bash", {"command": "make deploy"}), nonce, time.time() + 60)
+    with TestClient(build_app(TOKEN)) as client:
+        assert client.post("/v1/agents/n1/permission", headers=AUTH,
+                           json={"request": "r1", "answer": "allow_pattern"}).status_code == 200
+
+    async def wait_with_the_reply_lost():
+        body = json.dumps({"nonce": nonce, "seconds": 1}).encode()
+
+        async def receive():
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        async def send(message):
+            raise OSError("the runner went away")
+
+        await Router(routes=holds.ROUTES)({"type": "http", "method": "POST", "path": f"{holds.PREFIX}/r1/wait",
+                                           "headers": [], "query_string": b"", "root_path": ""}, receive, send)
+
+    with pytest.raises(OSError):
+        asyncio.run(wait_with_the_reply_lost())
+    holds.HOLDS.end("r1", nonce)     # the runner never got it: it stops holding, for the Inbox card
+    assert asks.allowed("/repo", "dev") == []
+
+
+def test_a_call_the_shared_policy_asks_about_keeps_no_pattern(native):
+    asks.add_allowed("/repo", "dev", "Bash(make:*)")         # kept for the profile earlier
+    verdicts = {"make deploy": "ask", "make clean": "deny"}  # the shared policy's, which stand
+    ran = []
+    with TestClient(build_app(TOKEN)) as client:
+        on_wait, statuses = _answering(client, {"answer": "allow_pattern", "pattern": "Bash(make deploy)"},
+                                       then="allow_once")
+
+        def app(request_id, tool, args, keepable=True):
+            return asks.open_request(_InProcessHold("n1", request_id, asks.digest(tool, args), on_wait, keepable), 60)
+
+        _loop(native, ["make deploy", "make clean"], ran, app, lambda tool, args: False,
+              policy=lambda tool, args: verdicts.get(args["command"]), allowed=asks.allowed("/repo", "dev")).run("go")
+    assert statuses == [409]
+    assert ran == ["make deploy"]       # allowed once; the policy's deny wins over the kept pattern
+    assert asks.allowed("/repo", "dev") == ["Bash(make:*)"]
+    assert [r["keepable"] for r in _requests(native)] == [False]

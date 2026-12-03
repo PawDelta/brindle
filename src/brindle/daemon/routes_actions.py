@@ -666,11 +666,15 @@ def answer_native_permission(db: DB, params: dict, body: Body) -> Any:
         raise ServiceError("conflict", f"{a.id}'s request {request_id} is in the Inbox: answer it there", 409)
     rule, keep = None, None
     if answer == "allow_pattern":
+        if not hold.keepable:
+            raise ServiceError("conflict", f"{a.id}'s request {request_id} is asked by the shared permission "
+                                           "policy, which a kept pattern can't change: allow it once", 409)
         rule = _native_rule(db, a, request_id, hold.digest, _get(body, "pattern"))
         keep = functools.partial(asks.add_allowed, _workspace(db, a.workspace_id).repo_root, a.profile, rule)
     # Claimed and settled in one step, and the grant kept only once the loop has
-    # taken this answer (before it reads the grants again): a stale, expired or
-    # already-answered hold, or one that ends before the loop takes it, keeps nothing.
+    # taken this answer and confirmed it (holds.Holds.ack, before it reads the grants
+    # again): a stale, expired or already-answered hold, one that ends first, or an
+    # answer lost on its way to the loop keeps nothing.
     if not HOLDS.deliver(a.id, request_id, hold.digest, answer, on_consume=keep):
         return {"ignored": True, "request": request_id, "outcome": HOLDS.outcome(request_id) or "answered"}
     bus.publish_agent(db, "permission.answered", a.id, request_id=request_id, choice=answer, via="app")
