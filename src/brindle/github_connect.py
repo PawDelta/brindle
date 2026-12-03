@@ -431,7 +431,7 @@ def _daemon(method: str, body: dict | None = None) -> dict:
     token = (lifecycle.read_info() or {}).get("token")
     if not token:
         raise closed
-    conn = holds._UnixConnection(str(lifecycle.socket_path()), CONNECT_SECONDS)
+    conn = holds.daemon_connection(CONNECT_SECONDS)
     try:
         conn.request(method, CONNECTION_PATH, json.dumps(body or {}),
                      {"Content-Type": "application/json", "Authorization": f"Bearer {token}"})

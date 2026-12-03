@@ -27,10 +27,16 @@ caller itself:
   agent's pane uses like any other.
 - ``POST /v1/launch-env`` (:mod:`brindle.daemon.launch_env`): an agent's pane
   asking, as it starts, for the proxy and certificate settings the daemon
-  would have given it. Answered only to a process of the pane brindle recorded
+  would have given it (never on Windows: no pid to check). Answered only to a process of the pane brindle recorded
   for the agent it names (the peer pid's ancestry, ``peer.caller_agents``, as
   for a hold), and only with that agent's own allowlisted settings. Nothing
   else is readable through it, and it changes nothing.
+
+Windows has no Unix socket (``peer.TCP_ONLY``): those routes take the token
+there, over TCP. It shows the same user, not which process, so the agent
+check can't run: the token is the only gate on every other route, and those
+that must know the calling agent (registering a hold, a supervisor's answer,
+jobs, launch settings) refuse.
 
 The telemetry settings route checks its own turn-ons so an authenticated
 caller can always turn counts off.
@@ -127,11 +133,15 @@ class Guard:
             # answer: over the Unix socket only, with no browser Origin, and
             # checked by its own nonce instead (brindle.daemon.holds). So for the
             # others of _hold_route, each of which checks its caller itself.
-            if peer.PEER_PID in scope and "origin" not in headers:
-                await self.app(scope, receive, send)
-            else:
+            # Where there is no Unix socket they come over TCP, with the token
+            # instead; a route that needs the caller's pid then refuses.
+            if "origin" in headers or not (peer.PEER_PID in scope or peer.TCP_ONLY):
                 await _reject(send, 403, "forbidden", "this route is for brindle's own hooks and git helper, "
                                                       "on the Unix socket")
+            elif peer.PEER_PID not in scope and not self._bearer_ok(headers):
+                await _unauthorized(send)
+            else:
+                await self.app(scope, receive, send)
             return
         if _job_kill(scope):
             pid = scope.get(peer.PEER_PID)
@@ -172,9 +182,8 @@ class Guard:
             await _reject(send, 403, "agent_caller",
                           f"refused: {refused}; the daemon serves the app and people, not agents")
             return
-        scheme, _, token = headers.get("authorization", "").partition(" ")
-        if scheme.lower() != "bearer" or not self._token_ok(token):
-            await _reject(send, 401, "unauthorized", "missing or wrong token (see ~/.brindle/daemon.json)")
+        if not self._bearer_ok(headers):
+            await _unauthorized(send)
             return
         await self.app(scope, receive, send)
 
@@ -235,6 +244,10 @@ class Guard:
         self._caller_checks.pop(pid, None)
         self._caller_deadlines.pop(pid, None)
 
+    def _bearer_ok(self, headers: dict[str, str]) -> bool:
+        scheme, _, token = headers.get("authorization", "").partition(" ")
+        return scheme.lower() == "bearer" and self._token_ok(token)
+
     def _token_ok(self, token: object) -> bool:
         return isinstance(token, str) and hmac.compare_digest(token.strip().encode(), self._token)
 
@@ -268,7 +281,11 @@ class Guard:
         await self.app(scope, route_receive, route_send)
 
 
-async def _reject(send: Send, status: int, code: str, message: str) -> None:
+async def _unauthorized(send: Send) -> None:
+    await _reject(send, 401, "unauthorized", "missing or wrong token (see ~/.brindle/daemon.json)")
+
+
+async def _reject(send: Send,status: int, code: str, message: str) -> None:
     body = json.dumps({"error": {"code": code, "message": message}}).encode()
     await send({"type": "http.response.start", "status": status,
                 "headers": [(b"content-type", b"application/json"),
