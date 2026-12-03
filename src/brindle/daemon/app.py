@@ -45,7 +45,7 @@ async def meta(request: Request) -> JSONResponse:
         "api_version": API_VERSION,
         "pid": os.getpid(),
         "db_path": str(db_path()),
-        "tmux": shutil.which(doctor.mux_name()) is not None,
+        "tmux": shutil.which(doctor.mux_bin()) is not None,
         "airgap": airgap.enabled(),
         "pty_view": True,       # WS /v1/pty_view: the Windows app's WSL bridge
         "visuals": visuals.enabled(),   # the visuals capability: the app shows the feature only when on

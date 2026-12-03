@@ -460,3 +460,12 @@ def test_the_first_run_check_looks_for_psmux(psmux, monkeypatch):
     monkeypatch.delenv("BRINDLE_TMUX_BIN")
     monkeypatch.setattr(doctor.shutil, "which", lambda name, *a, **k: name if name == "psmux" else None)
     assert doctor.preflight("native") == []
+
+
+def test_the_first_run_check_takes_the_binary_brindle_runs(psmux, monkeypatch, tmp_path):
+    exe = tmp_path / "elsewhere" / "psmux.exe"
+    exe.parent.mkdir()
+    exe.write_text("")
+    exe.chmod(0o755)
+    monkeypatch.setenv("BRINDLE_TMUX_BIN", str(exe))     # not on PATH: the override is what runs
+    assert doctor.preflight("native") == []
