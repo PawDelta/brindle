@@ -343,11 +343,13 @@ def cloud_from_env(env: Mapping[str, str]) -> str | None:
 def _has_legacy_audience(workflow: str) -> bool:
     # BaseLoader reads GitLab tags such as !reference without interpreting them.
     try:
-        jobs = yaml.load(workflow, Loader=yaml.BaseLoader)
-        audience = jobs["brindle-ci"]["id_tokens"][ID_TOKEN_ENV]["aud"]
+        for document in yaml.load_all(workflow, Loader=yaml.BaseLoader):
+            if isinstance(document, dict) and "brindle-ci" in document:
+                audience = document["brindle-ci"]["id_tokens"][ID_TOKEN_ENV]["aud"]
+                return audience == LEGACY_OIDC_AUDIENCE
     except (yaml.YAMLError, KeyError, TypeError):
         return False
-    return audience == LEGACY_OIDC_AUDIENCE
+    return False
 
 
 def init_gitlab(*, cwd: str, is_entitled: Callable[[], bool] | None = None,

@@ -179,19 +179,23 @@ def test_the_cloud_is_selected_by_the_cicd_variables():
     assert ci_hosts.cloud_from_env({}) is None
 
 
-@pytest.mark.parametrize("previous_audience,expected_audience", [
-    (None, "https://getbrindle.io"),
-    pytest.param("https://pawdelta.com/brindle", "https://pawdelta.com/brindle", marks=pytest.mark.variant(
+@pytest.mark.parametrize("previous_audience,expected_audience,header", [
+    (None, "https://getbrindle.io", ""),
+    pytest.param("https://pawdelta.com/brindle", "https://pawdelta.com/brindle", "", marks=pytest.mark.variant(
         "adding cloud sign-in to an existing workflow preserves its legacy brindle audience")),
-    pytest.param('"https://pawdelta.com/brindle" # brindle identity', "https://pawdelta.com/brindle",
+    pytest.param('"https://pawdelta.com/brindle" # brindle identity', "https://pawdelta.com/brindle", "",
                  id="quoted-legacy-audience", marks=pytest.mark.variant(
                      "legacy audience detection accepts YAML quoting and inline comments")),
+    pytest.param("https://pawdelta.com/brindle", "https://pawdelta.com/brindle",
+                 "spec:\n  inputs:\n    environment:\n      default: test\n---\n",
+                 id="gitlab-inputs-header", marks=pytest.mark.variant(
+                     "legacy audience detection reaches the job document after the GitLab inputs header")),
 ])
-def test_init_writes_the_cloud_template_and_warns(tmp_path, previous_audience, expected_audience):
+def test_init_writes_the_cloud_template_and_warns(tmp_path, previous_audience, expected_audience, header):
     said = []
     if previous_audience:
         workflow = ci_hosts.GITLAB_TEMPLATE.replace(ci_client.OIDC_AUDIENCE, previous_audience)
-        (tmp_path / ".gitlab-ci.yml").write_text(workflow)
+        (tmp_path / ".gitlab-ci.yml").write_text(header + workflow)
     path = ci_hosts.init_gitlab(cwd=str(tmp_path), is_entitled=lambda: True, say=said.append, env=AZURE,
                                 force=bool(previous_audience), preview=True)   # foundry is in preview
     job = yaml.safe_load(path.read_text())["brindle-ci"]
