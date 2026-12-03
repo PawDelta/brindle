@@ -33,45 +33,60 @@ def test_readers_stay_within_the_read_lane_whatever_threads_read(db, monkeypatch
     from brindle.daemon.routes_read import LocalReadLane
 
     bound = LocalReadLane().workers.total_tokens
-    opened, open_reader = [], DB._open_reader.__func__
+    opened, live, open_reader = [], [], DB._open_reader.__func__
 
     def tracked(cls, p):
         held = open_reader(cls, p)
         opened.append(weakref.ref(held[1]))
+        live.append(_open(opened))      # how many are open the moment this one is
         return held
 
     monkeypatch.setattr(DB, "_open_reader", classmethod(tracked))
     threads, errors = 3 * bound, []
-    all_lent, all_back, release = threading.Barrier(threads), threading.Barrier(threads + 1), threading.Event()
+    asking, all_back, release = threading.Barrier(threads + 1), threading.Barrier(threads + 1), threading.Event()
 
     def read():
         try:
-            reader = DB.reader()
+            asking.wait(30)
+            reader = DB.reader()    # every slot is lent: waits for one to come back
             try:
                 _cached(reader, "t.jsonl")
-                all_lent.wait(30)       # every thread holds one at once: more readers than the lane has slots
             finally:
                 reader.done()
         except BaseException as e:  # noqa: BLE001 - reported below
             errors.append(e)
-            all_lent.abort()
         all_back.wait(30)
         release.wait()      # the thread lives on, idle, as a pool's worker thread does
 
-    outer = DB.reader()     # a read still in flight, so what comes back may be kept
+    lent = [DB.reader() for _ in range(bound)]  # every slot the lane has
     workers = [threading.Thread(target=read) for _ in range(threads)]
     for t in workers:
         t.start()
     try:
+        asking.wait(30)
+        for reader in lent:     # come back one at a time while the threads ask
+            reader.done()
         all_back.wait(30)
         assert not errors, errors
-        assert _open(opened) <= bound + 1     # the kept ones and the outer read's own
+        assert max(live) <= bound
+        assert _open(opened) == 0       # no read in flight: none held open, though every thread lives on
     finally:
         release.set()
         for t in workers:
             t.join()
-    outer.done()
-    assert _open(opened) == 0       # no read in flight: none held open at rest
+
+
+@pytest.mark.variant("a reader dropped without done() must not keep its slot, or every read would wait for good")
+def test_a_reader_dropped_without_done_gives_its_slot_back(db):
+    lent = [DB.reader() for _ in range(db_module.READERS)]
+    lent.pop()      # dropped, never done()
+    got = []
+    asker = threading.Thread(target=lambda: got.append(DB.reader()), daemon=True)
+    asker.start()
+    asker.join(10)
+    assert got, "the dropped reader's slot never came back"
+    for reader in lent + got:
+        reader.done()
 
 
 @pytest.mark.variant("a second thread must get a connection of its own, never the first thread's")

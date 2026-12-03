@@ -52,7 +52,7 @@ from brindle.daemon.routes_actions import (
     doc_switches, docs_api, docs_everywhere, docs_org_api, docs_scopes, library_on_this_mac, own_scope,
     read_edit_target,
 )
-from brindle.db import DB
+from brindle.db import DB, READERS
 from brindle.pro import license
 from brindle.service import inbox
 from brindle.service import sessions as svc_sessions
@@ -1682,7 +1682,7 @@ class LocalReadLane:
     Reads that wait on the network stay on Starlette's own pool, so a slow
     server never holds these up."""
 
-    def __init__(self, capacity: int = 6):
+    def __init__(self, capacity: int = READERS):     # one read-only connection per slot (DB.reader)
         self.workers = anyio.CapacityLimiter(capacity)
 
 
