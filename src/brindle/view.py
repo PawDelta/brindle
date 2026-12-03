@@ -473,9 +473,9 @@ def _stopped_root(db: DB, a: Agent, alive: set[str], now: float,
         for m in members:
             if m.status in ("paused", "done"):
                 continue
-            db.end_native_subagents(m.id)
-            db.set_status(m.id, "done" if m.mode != "interactive" and m.result is not None
-                          else "paused")
+            db.writer.end_native_subagents(m.id)
+            db.writer.set_status(m.id, "done" if m.mode != "interactive" and m.result is not None
+                                 else "paused")
     return True
 
 

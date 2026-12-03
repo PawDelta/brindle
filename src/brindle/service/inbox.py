@@ -838,7 +838,7 @@ def drop_orphan_requests(db: DB, agent: Agent) -> None:
     live = {h.request_id for h in HOLDS.of_agent(agent.id)}
     for row in rows:
         if row["channel"] in ("hook", "supervisor") and row["tool_use_id"] not in live:
-            db.pop_permission_request(agent.id, lambda r, t=row["tool_use_id"]: r["tool_use_id"] == t)
+            db.writer.pop_permission_request(agent.id, lambda r, t=row["tool_use_id"]: r["tool_use_id"] == t)
 
 
 def pending_permissions(db: DB, agent: Agent) -> list[Pending]:
@@ -860,7 +860,7 @@ def pending_permissions(db: DB, agent: Agent) -> list[Pending]:
             if row["channel"] in ("hook", "supervisor"):
                 if agent.provider == "claude":
                     # Kept: its PostToolUse pairs with it (agents.note_permission_outcome).
-                    db.update_permission_request(agent.id, row["tool_use_id"], channel="prompt")
+                    db.writer.update_permission_request(agent.id, row["tool_use_id"], channel="prompt")
                 else:
                     drop_orphan_requests(db, agent)
             continue

@@ -220,6 +220,7 @@ def _the_app_daemon_pauses_on_its_way_out_and_the_next_start_resumes(db, root, m
 
     request.addfinalizer(drain)
     monkeypatch.setattr(lifecycle.asyncio, "new_event_loop", new_event_loop)
+    monkeypatch.setattr(lifecycle, "tune_gc", lambda: None)    # leave this test process's collector be
     servers = []
     real_make = lifecycle.make_server
     monkeypatch.setattr(lifecycle, "make_server", lambda app: servers.append(real_make(app)) or servers[-1])

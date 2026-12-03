@@ -184,6 +184,7 @@ def build_app(token: str, port: int | None = None, poller=None) -> ASGIApp:
     app = Starlette(routes=ROUTES)
     app.state.poller = poller
     app.state.heavy_read_lane = routes_read.HeavyReadLane()
+    app.state.local_read_lane = routes_read.LocalReadLane()
     app.state.snapshot_view = routes_read.SnapshotView()
     app.state.kept_folders = KeptFolders()
     app.state.org_members = OrgMembersCache()
