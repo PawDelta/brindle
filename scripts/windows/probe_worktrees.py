@@ -519,11 +519,53 @@ def scope_rules_know_windows_paths():
 
 @case
 def trash_restore():
+    """A worktree with a read-only file to the trash and back."""
     root = repo("restore")
     path = tree(root, "r")
+    (path / "ro.txt").write_text("x", encoding="utf-8")
+    g(["add", "ro.txt"], path)
+    g(["commit", "-q", "-m", "read-only"], path)
+    os.chmod(path / "ro.txt", stat.S_IREAD)
     put = tried(lambda: trash.put(root, path))
-    entries = tried(lambda: len(trash.entries()))
-    return put == "ok", {"trash.put": put, "trash.entries": entries}
+    entries = trash.entries()
+    back = tried(lambda: trash.restore(entries[0]["id"])) if entries else "no entry"
+    restored = (path / "ro.txt").exists() and git.worktree_for_branch(root, "r") == str(path)
+    return put == "ok" and back.startswith("ok") and restored and not trash.entries(), {
+        "trash.put": put, "trash.restore": back, "restored and registered": str(restored),
+        "entries left": str(len(trash.entries()))}
+
+
+@case
+def remove_workspace_with_powershell_in_it():
+    """workspaces.remove (forced, as a sweep forces) while a PowerShell process has its location in the
+    worktree: kept whole with its row and said why; removed once that process has gone."""
+    import uuid
+
+    root = repo("pwshheld")
+    path = tree(root, "held")
+    (path / "notes.txt").write_text("work", encoding="utf-8")
+    db = DB()
+    ws = Workspace(id="p/held", repo_root=str(root), name="held", kind="worktree", branch="held",
+                   base_branch="main", path=str(path), port_base=1,
+                   tmux_session=f"brindle-probe-{uuid.uuid4().hex[:8]}", created_at=time.time(), session_root=None)
+    db.add_workspace(ws)
+    before = sorted(x.name for x in path.iterdir())
+    shell = subprocess.Popen(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                              "Write-Output held; [Console]::In.ReadLine() | Out-Null"],
+                             cwd=path, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    shell.stdout.readline()
+    try:
+        held = tried(lambda: workspaces.remove(db, ws, force=True, delete_branch=False))
+        whole = path.exists() and sorted(x.name for x in path.iterdir()) == before
+        row = db.get_workspace(ws.id) is not None
+        registered = git.worktree_for_branch(root, "held") is not None
+    finally:
+        let_go(shell)
+    later = tried(lambda: workspaces.remove(db, ws, force=True, delete_branch=False))
+    gone = not path.exists() and db.get_workspace(ws.id) is None
+    return held.startswith("WorkspaceError") and whole and row and registered and later.startswith("ok") and gone, {
+        "with PowerShell in it": held, "folder whole": str(whole), "row kept": str(row),
+        "still registered": str(registered), "once it has gone": later, "removed then": str(gone)}
 
 
 @case

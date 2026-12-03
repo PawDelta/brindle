@@ -12,6 +12,7 @@ import errno
 import json
 import os
 import shutil
+import stat
 import sys
 import tempfile
 import time
@@ -34,8 +35,74 @@ class TrashUnavailable(TrashError):
     no exclusive rename): nothing was moved."""
 
 
+class TrashInUse(TrashError):
+    """Windows: a process holds the folder or a file in it open (an editor, a
+    shell whose location is in it, a server), so it can't be moved or deleted.
+    Nothing was moved or deleted: the folder is kept whole for a later try."""
+
+
 # Errors of an exclusive rename that mean "not possible here", not "refused".
 _UNSUPPORTED = {errno.EXDEV, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL, errno.ENOSYS}
+# Windows errors of a move or delete that mean a process holds something open:
+# ERROR_ACCESS_DENIED (a folder in use, or a file in it open), ERROR_SHARING_VIOLATION,
+# ERROR_LOCK_VIOLATION. ERROR_NOT_SAME_DEVICE is another volume.
+_HELD = {5, 32, 33}
+_NOT_SAME_DEVICE = 17
+_ONEXC = sys.version_info >= (3, 12)     # shutil.rmtree's onerror is deprecated from 3.12
+
+
+def _windows() -> bool:
+    return sys.platform == "win32"
+
+
+def _in_use(path: Path, e: OSError) -> TrashInUse:
+    return TrashInUse(e.errno, f"{path} is in use: a process has it, or a file in it, open (an editor, a "
+                      f"shell whose location is in it, a server it left running), so it is kept whole. "
+                      f"Close that, then remove it again. "
+                      f"Windows said: {e.strerror}", str(path))
+
+
+def rmtree(path: str | Path) -> None:
+    """``shutil.rmtree``, which on Windows clears a file's read-only bit when
+    deleting it is refused for that (git keeps its objects read-only) and
+    deletes it then. Elsewhere exactly ``shutil.rmtree``."""
+    def writable(func, name, info):
+        error = info if isinstance(info, BaseException) else info[1]
+        if not (_windows() and isinstance(error, PermissionError)):
+            raise error
+        os.chmod(name, stat.S_IREAD | stat.S_IWRITE | (stat.S_IEXEC if os.path.isdir(name) else 0))
+        func(name)
+
+    if _ONEXC:
+        shutil.rmtree(path, onexc=writable)
+    else:
+        shutil.rmtree(path, onerror=writable)
+
+
+def delete_whole(path: str | Path) -> None:
+    """Delete a checkout the trash can't take (another volume), on Windows:
+    not recoverable. It is first renamed beside itself, which Windows refuses
+    while anything holds the folder or a file in it open, so a folder in use
+    is kept whole (TrashInUse) instead of half deleted; the renamed folder is
+    then deleted, read-only files included. A repository's own checkout (a
+    ``.git`` folder, not a worktree's ``.git`` file) is never deleted here."""
+    source = Path(path).absolute()
+    if source.is_symlink() or not source.is_dir():
+        raise TrashError(f"not a worktree directory: {source}")
+    if (source / ".git").is_dir():
+        raise TrashError(f"{source} is a repository's own checkout, not a worktree: kept")
+    doomed = source.with_name(f".{source.name}.brindle-removing-{uuid.uuid4().hex[:8]}")
+    try:
+        os.rename(source, doomed)
+    except OSError as e:
+        if getattr(e, "winerror", None) in _HELD or isinstance(e, PermissionError):
+            raise _in_use(source, e) from e
+        raise TrashError(e.errno, f"could not remove {source}: {e.strerror}", str(source)) from e
+    try:
+        rmtree(doomed)
+    except OSError as e:
+        raise TrashError(e.errno, f"{source} was moved aside to {doomed} for deletion, which stopped part way "
+                         f"({e.strerror}); delete that folder by hand", str(doomed)) from e
 
 
 def directory() -> Path:
@@ -92,10 +159,28 @@ def entries() -> list[dict]:
     return sorted(result, key=lambda e: e["removed_at"])
 
 
+def _move_windows(source: Path, dest: Path) -> None:
+    """os.rename on Windows is MoveFileExW without MOVEFILE_REPLACE_EXISTING:
+    exclusive (an existing ``dest``, even an empty folder, is refused) and
+    refused across volumes. A folder held open is refused whole."""
+    try:
+        os.rename(source, dest)
+    except OSError as e:
+        winerror = getattr(e, "winerror", None)
+        if winerror == _NOT_SAME_DEVICE or e.errno == errno.EXDEV:
+            raise TrashUnavailable(e.errno, e.strerror, str(dest)) from e
+        if winerror in _HELD or isinstance(e, PermissionError):
+            raise _in_use(source, e) from e
+        raise TrashError(e.errno, e.strerror, str(dest)) from e
+
+
 def _move(source: Path, dest: Path) -> None:
     # Checking existence before rename is insufficient: even an empty directory
     # created after the check must survive. Unsupported filesystems fail closed.
-    libc = ctypes.CDLL(None, use_errno=True) if sys.platform in ("darwin", "linux") else None  # Windows: TypeError
+    if _windows():
+        _move_windows(source, dest)
+        return
+    libc = ctypes.CDLL(None, use_errno=True) if sys.platform in ("darwin", "linux") else None
     if sys.platform == "darwin" and hasattr(libc, "renamex_np"):
         rename = libc.renamex_np
         rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
@@ -256,13 +341,13 @@ def put(root: str | Path, path: str | Path, *, force: bool = False) -> None:
                     raise
         except BaseException:
             if not (dest / "tree").exists():
-                shutil.rmtree(dest)
+                rmtree(dest)
                 _unpin(root, ident)
             raise
 
 
 def _check_restored_registration(admin: Path, dest: Path, entry: dict, registered: list[dict]) -> None:
-    if (admin / "gitdir").read_text().strip() != str(dest / ".git") or not any(
+    if (admin / "gitdir").read_text().strip() != (dest / ".git").as_posix() or not any(
         Path(w["worktree"]).resolve() == dest.resolve() and w.get("HEAD") == entry["sha"]
         and w.get("branch") == entry["branch"] and "locked" in w for w in registered
     ):
@@ -314,7 +399,9 @@ def restore(ident: str) -> str:
                         temporary_lock = not (prepared / "locked").exists()
                         if temporary_lock:
                             _replace(prepared / "locked", lambda out: out.write(b"brindle restore in progress\n"))
-                        _replace(prepared / "gitdir", lambda out: out.write((str(dest / ".git") + "\n").encode()))
+                        # In git's own spelling: on Windows git takes a gitdir written with
+                        # backslashes for a worktree named ...\.git.
+                        _replace(prepared / "gitdir", lambda out: out.write(((dest / ".git").as_posix() + "\n").encode()))
                         _move(prepared, admin)
                         admin_created = True
                     _replace(tree / ".git", lambda out: out.write(f"gitdir: {admin}\n".encode()))
@@ -339,9 +426,9 @@ def restore(ident: str) -> str:
                         (admin / "locked").unlink()
         except BaseException:
             if admin_created and not published:
-                shutil.rmtree(admin)
+                rmtree(admin)
             raise
-        shutil.rmtree(folder)
+        rmtree(folder)
         _unpin(root, ident)
         return str(dest)
 
@@ -357,7 +444,7 @@ def retain(*, now: float | None = None, cap: int = SIZE_CAP, empty: bool = False
         for entry in current:
             if not (empty or now - entry["removed_at"] > RETENTION or total > cap):
                 continue
-            shutil.rmtree(directory() / entry["id"])
+            rmtree(directory() / entry["id"])
             _unpin(entry["repo_root"], entry["id"])
             total -= entry["size"]
             removed.append(entry["id"])

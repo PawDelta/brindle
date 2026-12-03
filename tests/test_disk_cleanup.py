@@ -49,9 +49,9 @@ def test_corrupt_trash_does_not_block_retention(brindle_home, monkeypatch, metad
 
 
 @pytest.mark.variant("Windows: ctypes.CDLL(None) raises TypeError, so _move must not load libc there "
-                     "and removal must reach the in-place fallback other tests already cover")
+                     "and removal must still succeed")
 def test_a_worktree_is_removed_where_the_trash_has_no_exclusive_rename(db, repo, monkeypatch):
-    """Windows, where ctypes.CDLL(None) raises TypeError: removal falls back to deleting in place
+    """Windows, where ctypes.CDLL(None) raises TypeError: removal still works
     (scripts/windows/action-sweep.json: POST /v1/workspaces/{id}/remove answered 500)."""
     import sys
     import types
@@ -69,6 +69,131 @@ def test_a_worktree_is_removed_where_the_trash_has_no_exclusive_rename(db, repo,
     workspaces.remove(db, ws, force=True)
     assert not Path(ws.path).exists()
     assert git.worktree_for_branch(repo, ws.branch) is None
+
+
+def _as_on_windows(monkeypatch, held: Path | None = None):
+    """The trash as on Windows (trash.sys says win32), with Windows' file
+    system faked where this one differs: a read-only file can't be deleted,
+    and a file a process holds open can't be deleted, nor any folder above it
+    moved."""
+    import stat
+    import sys
+
+    from brindle import trash
+
+    monkeypatch.setattr(trash, "sys", types.SimpleNamespace(platform="win32", float_info=sys.float_info))
+    unlink, rename = os.unlink, os.rename
+    held_id = (held.stat().st_dev, held.stat().st_ino) if held is not None else None
+
+    def windows_unlink(name, *, dir_fd=None):
+        info = os.lstat(name, dir_fd=dir_fd)
+        if (info.st_dev, info.st_ino) == held_id or not (stat.S_ISLNK(info.st_mode) or info.st_mode & stat.S_IWRITE):
+            raise PermissionError(errno.EACCES, "Access is denied", name)
+        unlink(name, dir_fd=dir_fd)
+
+    def windows_rename(source, dest, **kwargs):
+        if held is not None and held.resolve().is_relative_to(Path(source).resolve()):
+            raise PermissionError(errno.EACCES, "The process cannot access the file because it is being used "
+                                  "by another process", str(source))
+        rename(source, dest, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", windows_unlink)
+    monkeypatch.setattr(os, "rename", windows_rename)
+
+
+def test_a_worktree_with_read_only_files_goes_to_the_trash_and_back_on_windows(db, repo, monkeypatch):
+    """scripts/windows/suite-triage.json, worktree-removal-trash: the move to the
+    trash raised TypeError on Windows; and git keeps files read-only there,
+    which a plain rmtree can't delete once the entry is restored."""
+    from brindle import trash
+
+    ws = workspaces.create(db, str(repo), "read-only").workspace
+    path = Path(ws.path)
+    (path / "pinned.txt").write_text("kept as is")
+    git.run(["add", "pinned.txt"], path)
+    git.run(["commit", "-m", "a read-only file"], path)
+    (path / "pinned.txt").chmod(0o444)
+    _as_on_windows(monkeypatch)
+    git.remove_worktree(repo, path)
+    assert not path.exists()
+    [entry] = trash.entries()
+    assert trash.restore(entry["id"]) == str(path.absolute())
+    assert (path / "pinned.txt").read_text() == "kept as is"
+    assert git.worktree_for_branch(repo, ws.branch) == str(path)
+    assert not trash.entries() and not list(trash.directory().glob("*/tree"))
+
+
+def test_an_unforced_removal_on_windows_keeps_a_folder_git_does_not_know(repo, monkeypatch):
+    """The trash on another volume, unforced: a folder that is no worktree of git's
+    (it lost its .git) is kept, as git worktree remove refuses it, never deleted."""
+    from brindle import trash
+
+    folder = repo / ".brindle" / "worktrees" / "stray"
+    folder.mkdir(parents=True)
+    (folder / "work.txt").write_text("not committed anywhere")
+    with open(repo / ".git" / "info" / "exclude", "a") as exclude:
+        exclude.write("/.brindle/\n")      # ignored, as brindle's worktrees folder is: the checkout reads clean
+    _as_on_windows(monkeypatch)
+
+    def on_another_volume(*a, **k):
+        raise trash.TrashUnavailable("trash is on another volume")
+
+    monkeypatch.setattr(trash, "put", on_another_volume)
+    with pytest.raises(git.GitError):
+        git.remove_worktree(repo, folder)
+    assert (folder / "work.txt").read_text() == "not committed anywhere"
+
+
+def test_a_pinned_checks_checkout_held_open_on_windows_is_kept_whole_and_the_check_stands(db, repo, monkeypatch):
+    """scripts/windows/suite-triage.json, rewind-and-pinned-checks-with-a-file-open: a
+    process the check started still holds a file of the temporary checkout. Its
+    removal raised out of the with block (failing a check that ran) and left the
+    folder half deleted."""
+    import shutil
+
+    from brindle.config import RepoConfig
+
+    ws = workspaces.create(db, str(repo), "pinned").workspace
+    sha = git.out(["rev-parse", "HEAD"], ws.path)
+    git.run(["commit", "--allow-empty", "-m", "later"], ws.path)
+    with monkeypatch.context() as windows:
+        _as_on_windows(windows)
+        with workspaces.checkout_for_check(ws, sha, RepoConfig()) as pinned:
+            checkout = Path(pinned.path)
+            before = sorted(p.name for p in checkout.iterdir())
+            _as_on_windows(windows, held=checkout / ".git")
+        assert sorted(p.name for p in checkout.iterdir()) == before
+        assert any(Path(w["worktree"]).resolve() == checkout.resolve() for w in git.list_worktrees(repo))
+    shutil.rmtree(checkout.parent)
+    git.run(["worktree", "prune"], repo)
+
+
+@pytest.mark.parametrize("volume", ["same", "other"])
+def test_a_worktree_held_open_on_windows_is_kept_whole_with_its_row(db, repo, monkeypatch, volume):
+    """A process holding a file of the worktree open: Windows refuses to move
+    the folder (same volume: the trash) or to delete that file (another
+    volume, where it was deleted in place file by file). Either way the
+    folder stays whole, the reason says it is in use, and the workspace row
+    and git's registration stay for a later removal."""
+    from brindle import trash
+
+    ws = workspaces.create(db, str(repo), "held-open").workspace
+    path = Path(ws.path)
+    (path / "server.log").write_text("open in another process")
+    (path / "notes.txt").write_text("work")
+    before = sorted(p.name for p in path.iterdir())
+    _as_on_windows(monkeypatch, held=path / "server.log")
+    if volume == "other":
+        def on_another_volume(*a, **k):
+            raise trash.TrashUnavailable("trash is on another volume")
+        monkeypatch.setattr(trash, "put", on_another_volume)
+    with pytest.raises(workspaces.WorkspaceError) as kept:
+        workspaces.remove(db, ws, force=True)
+    assert sorted(p.name for p in path.iterdir()) == before
+    assert db.get_workspace(ws.id) is not None
+    assert git.worktree_for_branch(repo, ws.branch) == str(path)
+    assert not trash.entries()
+    assert isinstance(kept.value.__cause__.__cause__, trash.TrashInUse)
 
 
 @pytest.mark.parametrize("action", ["restore",
