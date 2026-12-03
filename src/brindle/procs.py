@@ -24,6 +24,7 @@ its ancestors are never included.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -143,6 +144,31 @@ def _read_table() -> dict[int, Proc]:
     return out
 
 
+_WINDOWS_LIST = ("$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; "
+                 "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,CommandLine "
+                 "| ConvertTo-Json -Compress")
+
+
+def windows_table() -> dict[int, Proc]:
+    """Every Windows process with its parent and command line, for reading
+    only (``brindle doctor``): no environment can be read, and a parent's pid
+    is never updated, so a tree walked from it isn't safe to stop (:func:`table`
+    is what stopping uses, and doesn't list Windows). Raises OSError or
+    ValueError when the list can't be read, never returning a partial one."""
+    done = spawn.read(["powershell", "-NoProfile", "-NonInteractive", "-Command", _WINDOWS_LIST],
+                      timeout=PS_LIMIT)
+    if done.returncode:
+        raise OSError(f"Get-CimInstance failed ({done.stderr.strip()[:200] or done.returncode})")
+    out = {}
+    for row in json.loads(done.stdout):
+        cmd = (row["CommandLine"] or "").replace('\\"', '"')     # Windows' quoting inside an argument
+        out[row["ProcessId"]] = Proc(row["ProcessId"], row["ParentProcessId"], cmd, cmd)
+    own = out.get(os.getpid())
+    if own is None or not own.cmd:
+        raise OSError("the process list is incomplete: this process isn't in it")
+    return out
+
+
 def _ancestors(procs: dict[int, Proc]) -> set[int]:
     out, pid = set(), os.getpid()
     while pid in procs and pid not in out:
@@ -176,7 +202,9 @@ def _home_matches(p: Proc, from_config: bool = False) -> bool:
              or re.search(r'BRINDLE_HOME = \\?"([^"\\]*)', p.text))
     else:
         m = re.search(r"(?:^|\s)BRINDLE_HOME=(\S+)", p.text)
-    return (m.group(1) if m else None) == os.environ.get("BRINDLE_HOME")
+    found, home = m.group(1) if m else None, os.environ.get("BRINDLE_HOME")
+    # In the JSON config a Windows path's backslashes are doubled.
+    return found == home or bool(from_config and home and found == json.dumps(home)[1:-1])
 
 
 def root_agent(p: Proc) -> str | None:

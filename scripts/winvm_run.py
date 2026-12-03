@@ -31,7 +31,8 @@ def remote_dir(repo: Path) -> str:
 
 
 def ssh(command: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["ssh", "-F", CONFIG, HOST, command], capture_output=True, text=True)
+    # The VM's output isn't always UTF-8 (Windows code pages).
+    return subprocess.run(["ssh", "-F", CONFIG, HOST, command], capture_output=True, text=True, errors="replace")
 
 
 def sync(repo: Path, remote: str) -> None:
