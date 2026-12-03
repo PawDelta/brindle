@@ -224,11 +224,15 @@ def desktop_app_caller(pid: int) -> bool:
     Recognize the executable's package layout or Cargo build directory. This
     is a best-effort path check and uses only the kernel's executable path.
     A copy of another binary renamed to the app's name in a matching layout
-    can pass, as with other renamed binaries.
+    can pass. A detached process that execs the genuine app binary also
+    passes this check.
     """
     executable = process_probe.executable(pid)
     if not executable:
         return False
+    if sys.platform.startswith("linux"):
+        # /proc/<pid>/exe appends this suffix after the package replaces the file.
+        executable = executable.removesuffix(" (deleted)")
     path = PurePath(executable)
     if not path.is_absolute() or path.name != "brindle-desktop":
         return False

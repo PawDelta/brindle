@@ -65,7 +65,8 @@ export function Privacy({ client, openUrl, policyOpenRequest }: { client: Daemon
       await saveActivePingSettings(client, update);
     } catch (cause) {
       if (generation.current === current) {
-        setError(cause instanceof DaemonError && cause.code === "privacy_wsl_terminal_required"
+        setError(cause instanceof DaemonError
+          && (cause.code === "privacy_wsl_terminal_required" || cause.code === "privacy_app_unverified")
           ? cause.message
           : "Couldn’t save privacy settings.");
       }

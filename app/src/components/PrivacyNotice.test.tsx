@@ -31,7 +31,7 @@ async function advanceFrames(ms = 3100) {
 /* A daemon as routes_active_ping serves it: notice_seen is recorded only for
    its current policy_version (else 409), and an environment opt-out it keeps
    holds the ping off whatever the switch asks. */
-function daemon(noticeSeen: boolean, more: Partial<ActivePingStatus> = {}, wsl = false) {
+function daemon(noticeSeen: boolean, more: Partial<ActivePingStatus> = {}, refusal?: { code: string; message: string }) {
   const status: ActivePingStatus = { ...activePingStatus, notice_seen: noticeSeen, ...more };
   const noticeSeenAtSend: boolean[] = [];
   const recorded: string[] = [];
@@ -50,10 +50,8 @@ function daemon(noticeSeen: boolean, more: Partial<ActivePingStatus> = {}, wsl =
       if (pathname !== "/v1/active-ping") return new Response(null, { status: 404 });
       if (init?.method === "POST") {
         const update = JSON.parse(String(init.body));
-        if (wsl && (update.notice_seen === true || update.enabled === true)) {
-          return Response.json({ error: {
-            code: "privacy_wsl_terminal_required", message: "Turn this on with brindle privacy on in your WSL terminal",
-          } }, { status: 403 });
+        if (refusal && (update.notice_seen === true || update.enabled === true)) {
+          return Response.json({ error: refusal }, { status: 403 });
         }
         if (update.notice_seen === true) {
           if (update.policy_version !== status.policy_version) {
@@ -126,10 +124,18 @@ it("requires explicit consent on a fresh regional install before recording and s
   expect(noticeSeenAtSend).toEqual([true]);
 });
 
-it.each([false, true])("shows WSL instructions when the daemon refuses the banner action (opt-in: %s)", async (optIn) => {
+it.each([
+  { optIn: false, code: "privacy_wsl_terminal_required", message: "Run brindle privacy on in your WSL terminal" },
+  { optIn: true, code: "privacy_wsl_terminal_required", message: "Run brindle privacy on in your WSL terminal" },
+  { optIn: false, code: "privacy_app_unverified", message: "Restart brindle and try again." },
+  { optIn: true, code: "privacy_app_unverified", message: "Restart brindle and try again." },
+])("shows $code instructions when the daemon refuses the banner action (opt-in: $optIn)", async ({ optIn, code, message }) => {
+  const daemonMessage = code === "privacy_wsl_terminal_required"
+    ? "Turn this on with brindle privacy on in your WSL terminal"
+    : message;
   const { client, status, noticeSeenAtSend } = daemon(false, {
     enabled: !optIn, active_ping: !optIn, consent_required: optIn, consent: null,
-  }, true);
+  }, { code, message: daemonMessage });
   render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />);
   const banner = await screen.findByRole("status");
   if (optIn) {
@@ -139,7 +145,7 @@ it.each([false, true])("shows WSL instructions when the daemon refuses the banne
   }
 
   const instruction = within(banner).getByRole("alert");
-  expect(instruction.textContent).toMatch(/Run brindle privacy on in your WSL terminal/);
+  expect(instruction.textContent).toContain(message);
   expect(status.notice_seen).toBe(false);
   expect(status.consent).toBeNull();
   expect(noticeSeenAtSend).toEqual([]);

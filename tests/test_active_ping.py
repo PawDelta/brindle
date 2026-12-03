@@ -2855,6 +2855,9 @@ def test_tcp_telemetry_resolves_the_socket_peer(ping, monkeypatch, caller):
                  marks=pytest.mark.variant("the macOS desktop binary can grant consent over TCP")),
     pytest.param("linux", "unix", [_mine(LINUX_DESKTOP_APP, linux=True)], False, 200, id="linux-app-unix",
                  marks=pytest.mark.variant("the Linux desktop binary can turn telemetry on over the Unix socket")),
+    pytest.param("linux", "unix", [_mine(f"{LINUX_DESKTOP_APP} (deleted)", linux=True)], False, 200,
+                 id="linux-app-upgraded",
+                 marks=pytest.mark.variant("the running Linux desktop app can grant consent after a package upgrade")),
     pytest.param("linux", "unix", [_mine("/tmp/.mount_brindlX/usr/bin/brindle-desktop", linux=True)], False, 200,
                  id="appimage", marks=pytest.mark.variant("the Linux AppImage runs from its mounted image")),
     pytest.param("linux", "tcp", [_mine("/tmp/appimage_extracted_a1b2/usr/bin/brindle-desktop", linux=True)],
@@ -2921,7 +2924,7 @@ def test_daemon_telemetry_checks_the_named_peer(ping, monkeypatch, platform, tra
 
 @pytest.mark.parametrize("wsl", [
     True,
-    pytest.param(False, marks=pytest.mark.variant("the generic refusal also gives the switch's command")),
+    pytest.param(False, marks=pytest.mark.variant("an unverified desktop caller gets restart and terminal guidance")),
 ])
 def test_forwarded_telemetry_turn_on_points_to_the_terminal(ping, monkeypatch, wsl):
     from brindle import providers
@@ -2946,13 +2949,18 @@ def test_forwarded_telemetry_turn_on_points_to_the_terminal(ping, monkeypatch, w
         if wsl:
             assert error["code"] == "privacy_wsl_terminal_required"
             assert "WSL terminal" in error["message"]
-            error = error["message"]
-        assert command in error
+        else:
+            assert error["code"] == "privacy_app_unverified"
+            assert error["message"] == (
+                "brindle couldn't confirm this request came from the brindle app. Restart brindle, "
+                "or run brindle privacy on (or brindle usage-stats on) in your terminal."
+            )
+        assert command in error["message"]
         assert config.user_settings()[setting] is False
     refused = app.post(route, json=seen())
     assert refused.status_code == 403
     error = refused.json()["error"]
-    assert "brindle privacy on" in (error["message"] if wsl else error)
+    assert "brindle privacy on" in error["message"]
     assert not active_ping.status()["notice_seen"]
 
 

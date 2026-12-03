@@ -8,6 +8,17 @@ const NOTICE_EXPOSURE_MS = 3000;
 const OVERLAYS = '[role="dialog"], [role="alertdialog"], dialog[open], [role="menu"], [role="listbox"], [popover], [data-popover]';
 const DECLINED_POLICY = "brindle.privacy.declinedPolicy";
 
+type NoticeError = { policyVersion: string } & (
+  { kind: "wsl" | "turn-on" } | { kind: "app"; message: string }
+);
+
+function noticeRefusal(cause: unknown, policyVersion: string): NoticeError | null {
+  if (!(cause instanceof DaemonError)) return null;
+  if (cause.code === "privacy_wsl_terminal_required") return { policyVersion, kind: "wsl" };
+  if (cause.code === "privacy_app_unverified") return { policyVersion, kind: "app", message: cause.message };
+  return null;
+}
+
 function isCovered(banner: HTMLElement): boolean {
   return Array.from(document.querySelectorAll(OVERLAYS)).some((dialog) => {
     if (dialog.closest('[hidden], [aria-hidden="true"]')) return false;
@@ -25,7 +36,7 @@ function isCovered(banner: HTMLElement): boolean {
 export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { client: DaemonClient; onOpenPolicy: () => void; covered?: boolean }) {
   const [notice, setNotice] = useState<{ client: DaemonClient; status: ActivePingStatus } | null>(null);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<{ policyVersion: string; kind: "wsl" | "turn-on" } | null>(null);
+  const [error, setError] = useState<NoticeError | null>(null);
   const generation = useRef(0);
   const displayed = useRef<typeof notice>(null);
   const banner = useRef<HTMLDivElement>(null);
@@ -82,9 +93,9 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
       displayed.current = notice;
       const current = generation.current;
       void recordActivePingNotice(client, privacyPolicy.version).catch((cause: unknown) => {
-        if (generation.current === current && cause instanceof DaemonError
-            && cause.code === "privacy_wsl_terminal_required") {
-          setError({ policyVersion: notice.status.policy_version, kind: "wsl" });
+        if (generation.current === current) {
+          const refusal = noticeRefusal(cause, notice.status.policy_version);
+          if (refusal) setError(refusal);
         }
       });
     };
@@ -106,7 +117,7 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
 
   if (!notice || notice.client !== client) return null;
   const policyVersion = notice.status.policy_version;
-  const errorKind = error?.policyVersion === policyVersion ? error.kind : null;
+  const currentError = error?.policyVersion === policyVersion ? error : null;
   const dismiss = () => setNotice(null);
   const decline = () => {
     localStorage.setItem(DECLINED_POLICY, notice.status.policy_version);
@@ -124,8 +135,7 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
       }
     } catch (cause) {
       if (generation.current === current) {
-        const kind = cause instanceof DaemonError && cause.code === "privacy_wsl_terminal_required" ? "wsl" : "turn-on";
-        setError({ policyVersion, kind });
+        setError(noticeRefusal(cause, policyVersion) ?? { policyVersion, kind: "turn-on" });
       }
     } finally {
       if (generation.current === current) setSaving(false);
@@ -148,15 +158,17 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
           }}
         >
           privacy policy
-        </a>. {errorKind === "wsl" ? (
+        </a>. {currentError?.kind === "wsl" ? (
           <span role="alert">Run <code>brindle privacy on</code> in your WSL terminal {optIn
             ? "to turn on the active-install count."
             : "to manage the active-install count. The notice is shown in your WSL terminal."}</span>
+        ) : currentError?.kind === "app" ? (
+          <span role="alert">{currentError.message}</span>
         ) : optIn ? "Usage counts have a separate switch in Settings › Privacy." : "Manage sharing in Settings › Privacy."}
       </span>
       {optIn ? (
         <div className="flex items-center gap-s1">
-          {errorKind === "turn-on" && <span role="alert">Couldn’t turn on the active-install count.</span>}
+          {currentError?.kind === "turn-on" && <span role="alert">Couldn’t turn on the active-install count.</span>}
           <button type="button" className={button} disabled={saving} onClick={() => void turnOn()}>Turn on</button>
           <button type="button" className={quiet} disabled={saving} onClick={decline}>No thanks</button>
         </div>
