@@ -117,7 +117,7 @@ def _json(fn: Callable[[DB, Request], Any], *, reads: bool = False) -> Callable[
     """A sync handler (Starlette runs it on a thread) whose return value is the
     JSON body and whose exceptions become the service's error JSON. Owns the
     request's DB, including on error responses. ``reads``: the request reads
-    through its thread's DB.reader() (what little it writes goes through
+    through a DB.reader() (what little it writes goes through
     ``db.writer``) instead of opening a connection of its own."""
     @wraps(fn)
     def handler(request: Request) -> JSONResponse:
@@ -1012,9 +1012,8 @@ def _refresh_usable(repo: str) -> None:
 
 
 class _UsableWorker:
-    """Runs the usable-CLI refreshes in turn on one long-lived thread, so its
-    DB.reader connection serves every refresh instead of a thread (and a
-    connection) per refresh. Started at the first refresh, and again if it
+    """Runs the usable-CLI refreshes in turn on one long-lived thread instead
+    of a thread per refresh. Started at the first refresh, and again if it
     ever ended. Each refresh runs in a fresh context, so no request's
     deadline cuts the CLIs' checks short."""
 

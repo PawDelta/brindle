@@ -2412,9 +2412,62 @@ def adopt_visual_grants(c: sqlite3.Connection, root: str | None = None) -> None:
         c.execute("UPDATE visual_person_words SET source=? WHERE root_id=? AND source='grant'", (source, row["root_id"]))
 
 
-# Each thread's read-only connections (DB.reader), by file: {path: ((device, inode), connection)}.
-# A thread's own, so two threads never share one; they close when their thread ends.
-_readers = threading.local()
+# How many idle read-only connections (DB.reader) are kept per file while reads
+# are in flight: the local read lane's size (routes_read.LocalReadLane). One
+# returned beyond that is closed at once.
+READERS_KEPT = 6
+
+
+class _Readers:
+    """The read-only connections DB.reader hands out, by file: one is lent to
+    one request at a time (whatever thread serves it) and comes back at
+    ``done()``. They live only while reads are in flight: when the last one
+    comes back, every kept connection is closed. A connection left open at rest
+    would hold its SQLite lock on the file, and while any connection of this
+    process holds one, SQLite parks the fd of every other connection that
+    closes (it can't close it without dropping that lock) instead of closing
+    it, so the daemon's open files would sit at its busiest moment for good."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.pid = os.getpid()
+        self.idle: dict[str, list[tuple[tuple[int, int] | None, sqlite3.Connection]]] = {}
+        self.lent = 0
+
+    def take(self, p: str) -> tuple[tuple[int, int] | None, sqlite3.Connection] | None:
+        """A kept connection to ``p``, or None; either way one more is lent."""
+        with self.lock:
+            if self.pid != os.getpid():     # a fork child's inherited ones aren't its own
+                self.pid, self.idle, self.lent = os.getpid(), {}, 0
+            self.lent += 1
+            kept = self.idle.get(p)
+            return kept.pop() if kept else None
+
+    def give_back(self, p: str, held: tuple[tuple[int, int] | None, sqlite3.Connection] | None) -> None:
+        """``held`` (None: the lend failed before a connection) has come back."""
+        with self.lock:
+            if self.pid != os.getpid():
+                closing = []        # the parent's: not ours to keep or close
+            else:
+                self.lent -= 1
+                kept = self.idle.setdefault(p, [])
+                closing = [] if held is None else [held]
+                if self.lent == 0:
+                    closing += [h for each in self.idle.values() for h in each]
+                    self.idle = {}
+                elif held is not None and len(kept) < READERS_KEPT:
+                    kept.append(held)
+                    closing = []
+        for _, conn in closing:
+            conn.close()
+
+    def count(self) -> int:
+        """Connections kept now (lent ones aren't counted)."""
+        with self.lock:
+            return sum(len(each) for each in self.idle.values())
+
+
+_readers = _Readers()
 
 
 def _file_id(path: str) -> tuple[int, int] | None:
@@ -2428,28 +2481,34 @@ def _file_id(path: str) -> tuple[int, int] | None:
 class DB:
     _reads_only = False         # a DB.reader(): its connection refuses writes
     _writer: "DB | None" = None   # the plain DB a reader's writes went to, until done()
+    _held: tuple[tuple[int, int] | None, sqlite3.Connection] | None = None  # a reader's lent connection
 
     @classmethod
     def reader(cls, path: str | None = None) -> "DB":
-        """This thread's read-only connection to the database at ``path``,
-        as a DB: opened (and set up, as any DB() is) the first time the
-        thread asks, then the same connection every time after, so SQLite
-        parses the schema once per thread instead of once per request.
-        ``PRAGMA query_only`` makes SQLite refuse any write on it: what a
-        read path writes goes through ``writer``. Each statement commits on
-        its own (no transaction is left open between calls), so every read
-        sees what was committed before it. Never close its connection: call
-        ``done()`` when the request ends, which closes only the writer."""
+        """A read-only connection to the database at ``path``, as a DB, lent
+        until ``done()``: one another read gave back while reads were in
+        flight, else a new one (set up, as any DB() is). Overlapping reads,
+        the app's bursts, so share a few connections instead of each opening
+        one and SQLite parsing the schema again. ``PRAGMA query_only`` makes
+        SQLite refuse any write on it: what a read path writes goes through
+        ``writer``. Each statement commits on its own (no transaction is left
+        open between calls), so every read sees what was committed before it.
+        Never close its connection: call ``done()`` when the request ends."""
         p = str(path) if path is not None else str(db_path())
         if p in (":memory:", ""):      # "" is a temporary database: no file, so no identity to check
             raise ValueError("a reader needs a database file")
-        if getattr(_readers, "pid", None) != os.getpid():
-            _readers.pid, _readers.conns = os.getpid(), {}  # a fork child's inherited ones aren't its own
-        held = _readers.conns.get(p)
-        if held is None or held[0] != _file_id(p):  # first use, or the file there was replaced
-            held = _readers.conns[p] = cls._open_reader(p)
+        held = _readers.take(p)
+        try:
+            if held is not None and held[0] != _file_id(p):  # the file there was replaced
+                held[1].close()
+                held = None
+            if held is None:
+                held = cls._open_reader(p)
+        except BaseException:
+            _readers.give_back(p, None)
+            raise
         db = object.__new__(cls)
-        db.path, db.conn, db._reads_only = p, held[1], True
+        db.path, db.conn, db._reads_only, db._held = p, held[1], True, held
         return db
 
     @classmethod
@@ -2478,11 +2537,17 @@ class DB:
         return self._writer
 
     def done(self) -> None:
-        """A reader's request has ended: close the DB its writes opened. Its
-        own connection stays open for the thread's next reader()."""
+        """A reader's request has ended: close the DB its writes opened and
+        give its connection back, for a read still in flight to reuse (closed
+        once none is). Calling it again does nothing."""
         writer, self._writer = self._writer, None
-        if writer is not None:
-            writer.conn.close()
+        held, self._held = self._held, None
+        try:
+            if writer is not None:
+                writer.conn.close()
+        finally:
+            if held is not None:
+                _readers.give_back(self.path, held)
 
     def __init__(self, path: str | None = None) -> None:
         p = str(path) if path is not None else str(db_path())
