@@ -138,6 +138,7 @@ def psmux(monkeypatch, brindle_home):
 # ---- commands ----
 
 @workaround
+@pytest.mark.variant("psmux goes on past a rejected command and keeps the escape")
 def test_a_chain_is_sent_one_command_at_a_time(psmux):
     psmux.answers["rename-window"] = (1, "", "no")
     chain = tmux._chain([["set-option", "-g", "@a", "x;"], ["rename-window", "y"], ["kill-server"]])
@@ -154,6 +155,7 @@ def test_the_scrub_reads_the_environment_of_its_own_session(psmux):
 
 
 @workaround
+@pytest.mark.variant("psmux's global scope has a target, which the fallback must still know")
 def test_a_session_not_made_yet_inherits_this_processs_environment(psmux, monkeypatch):
     monkeypatch.setenv("ONLY_HERE", "1")
     psmux.answers["show-environment"] = (1, "", "psmux: no server running on session 'x__brindle_new'")
@@ -168,12 +170,14 @@ def test_no_one_sessions_process_stands_for_the_server(psmux):
 
 
 @workaround
+@pytest.mark.variant("a time that never moves")
 def test_a_listing_says_nothing_of_activity(psmux):
     """The window's creation time, read as its last output, makes a busy pane look quiet."""
     assert tmux.list_panes().activity == {}
 
 
 @workaround
+@pytest.mark.variant("the launcher's placeholder for no agent")
 def test_a_pane_started_for_no_agent_is_not_an_agents(psmux):
     for pane, agent in zip(psmux.panes, ("-", "agent-1")):
         pane["pane_start_command"] = f"C:\\py\\python.exe -I -m brindle.tmux {tmux.AGENT_TAG} {agent} 0123456789ab eA=="
