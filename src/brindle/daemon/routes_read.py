@@ -4,8 +4,12 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import contextvars
 import dataclasses
+import heapq
+import itertools
 import json
 import logging
 import math
@@ -14,15 +18,16 @@ import posixpath
 import queue
 import threading
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache, wraps
 from typing import Any
 
 import anyio
+import anyio.lowlevel
 import anyio.to_thread
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from brindle import (
@@ -1680,26 +1685,222 @@ class LocalReadLane:
     it back on every row): a live sample during an app read burst had 15
     handler threads each mostly waiting for it, every reply late together.
     Reads that wait on the network stay on Starlette's own pool, so a slow
-    server never holds these up."""
+    server never holds these up.
+
+    A slot that comes free goes to the waiting read of the highest kind: a
+    ONE (one row the person is looking at: the session on screen, a goal, an
+    agent, the repo list), then a RENDER, then a LIST (the session list of
+    each repo, which the app asks for all at once, a few dozen in a burst of
+    windows); in arrival order within a kind. So the session on screen waits
+    for one read to finish, never for a queue of others. Whole renders (the
+    snapshot and the inbox that shares its rendering: every session of every
+    repo, seconds each on a busy machine) may hold at most ``capacity -
+    QUICK_SLOTS`` slots, so the other reads always find one free instead of
+    waiting behind a burst of renders; renders and lists together hold at
+    most ``capacity - 1``, so a ONE never waits for either. No read waits for a slot past its
+    request's deadline, or once its client has gone: it is answered busy at
+    once instead.
+
+    A LIST asked for again while the same one (path and query) still waits
+    for a slot shares its answer: that read begins after both were asked,
+    so its rows are as new for each. Every app window asks for every repo's
+    list on each event, so a burst of windows reads each list once, not once
+    per window. A list already being read is never shared: one asked after
+    it began reads again."""
+
+    QUICK_SLOTS = 2
+    ONE, RENDER, LIST = range(3)
 
     def __init__(self, capacity: int = READERS):     # one read-only connection per slot (DB.reader)
-        self.workers = anyio.CapacityLimiter(capacity)
+        self.workers = _Slots(capacity)
+        self.renders = anyio.CapacityLimiter(max(1, capacity - self.QUICK_SLOTS))
+        self.bulk = anyio.CapacityLimiter(max(1, capacity - 1))     # renders and lists together
+        # The slot taken is the bound: the thread itself needs no second
+        # token, and must not take one of Starlette's.
+        self.threads = anyio.CapacityLimiter(math.inf)
+        self._waiting_lists: dict[tuple[str, str], _SharedRead] = {}
+        self._turned = [0, 0, 0]    # reads of each kind answered busy so far
+
+    def _gates(self, kind: int) -> tuple[anyio.CapacityLimiter, ...]:
+        """What a read of ``kind`` takes before its slot."""
+        return {self.ONE: (), self.RENDER: (self.renders, self.bulk), self.LIST: (self.bulk,)}[kind]
+
+    def _turn_away(self, kind: int) -> JSONResponse:
+        self._turned[kind] += 1
+        return _busy(LANES[kind])
+
+    def turned_away(self) -> tuple[int, ...]:
+        """How many reads of each kind were answered busy: a mark for ``freed_since``."""
+        return tuple(self._turned)
+
+    def freed_since(self, seen: tuple[int, ...]) -> tuple[int, ...] | None:
+        """A new mark once a kind of read answered busy since ``seen`` would
+        be taken at once again (room for it, nothing waiting ahead of it),
+        whatever the other kinds still hold: the time to tell the app to read
+        again (the events feed sends a resnapshot), so what it couldn't read
+        comes back with no timer of its own. A kind still full keeps its old
+        mark, to be told once it frees in turn."""
+        freed = tuple(
+            turned if turned != was and self._admits(kind) else was
+            for kind, (turned, was) in enumerate(zip(self._turned, seen)))
+        return None if freed == tuple(seen) else freed
+
+    def _admits(self, kind: int) -> bool:
+        return all(not stats.tasks_waiting and stats.borrowed_tokens < stats.total_tokens
+                   for stats in (*(g.statistics() for g in self._gates(kind)), self.workers.statistics()))
+
+    async def run(self, handler: Callable[[Request], JSONResponse], request: Request, *,
+                  kind: int) -> Response:
+        dl = spawn.current()
+        key: tuple[str, str] = ("", "")
+        shared: _SharedRead | None = None
+        if kind == self.LIST:
+            key = (request.url.path, request.url.query)
+            joined = self._waiting_lists.get(key)
+            if joined is not None:
+                with _until_due(dl):
+                    await joined.done.wait()
+                if not joined.done.is_set() or (dl is not None and dl.stopped):
+                    return self._turn_away(kind)
+                if joined.response is not None:
+                    return joined.response.copy()
+                return await self.run(handler, request, kind=kind)     # given up before it began
+            shared = self._waiting_lists[key] = _SharedRead()
+        held: list[anyio.CapacityLimiter] = []
+        worker = False
+        try:
+            with _until_due(dl):
+                for limiter in self._gates(kind):
+                    await limiter.acquire()
+                    held.append(limiter)
+                await self.workers.take(kind)
+                worker = True
+            if shared is not None and self._waiting_lists.get(key) is shared:
+                del self._waiting_lists[key]    # begun: a list asked from now on reads again
+            if not worker or (dl is not None and dl.stopped):
+                return self._turn_away(kind)
+            response = await anyio.to_thread.run_sync(handler, request, limiter=self.threads)
+            if shared is not None:
+                shared.response = _Answer(response)
+            return response
+        finally:
+            if shared is not None:
+                if self._waiting_lists.get(key) is shared:
+                    del self._waiting_lists[key]
+                shared.done.set()
+            if worker:
+                self.workers.give()
+            for limiter in reversed(held):
+                limiter.release()
 
 
-def _local_read(handler: Callable[[Request], JSONResponse]) -> Callable[[Request], Awaitable[JSONResponse]]:
+@contextlib.contextmanager
+def _until_due(dl: spawn.Deadline | None) -> Iterator[None]:
+    """Stop waiting inside once the request's deadline passes or it is
+    stopped (its client went away): the stop comes from another task or
+    thread, so it cancels the wait rather than leaving it to be noticed."""
+    with anyio.move_on_after(math.inf if dl is None else max(0.0, dl.left())) as scope:
+        if dl is None:
+            yield
+            return
+        loop, here = asyncio.get_running_loop(), threading.get_ident()
+
+        def wake() -> None:
+            if threading.get_ident() == here:
+                scope.cancel()      # stopped from this loop (the client went away)
+            else:
+                loop.call_soon_threadsafe(scope.cancel)
+
+        forget = dl.on_stop(wake)
+        try:
+            yield
+        finally:
+            forget()
+
+
+# The kinds of read by name, as a busy answer and the events feed's reads_free name them.
+LANES = ("one", "render", "list")
+
+
+def _busy(lane: str) -> JSONResponse:
+    """Busy, naming the ``lane`` (a kind of read) whose freeing the app waits for."""
+    err = ServiceError("busy", "The daemon is busy reading; try again", 503, lane=lane)
+    return JSONResponse(err.to_json(), status_code=err.http_status)
+
+
+@dataclasses.dataclass
+class _Answer:
+    """A read's response, sent again to the reads that shared it."""
+    first: Response
+
+    def copy(self) -> Response:
+        return Response(self.first.body, status_code=self.first.status_code,
+                        headers=dict(self.first.headers))
+
+
+class _SharedRead:
+    def __init__(self) -> None:
+        self.done = anyio.Event()
+        self.response: _Answer | None = None
+
+
+class _Slots:
+    """``total_tokens`` slots, given to waiters lowest ``rank`` first, then in
+    arrival order. Used from the event loop only (no lock)."""
+
+    def __init__(self, total: int) -> None:
+        self.total_tokens = total
+        self.borrowed_tokens = 0
+        self._waiting: list[list] = []      # heap of [rank, seq, event, granted]
+        self._seq = itertools.count()
+
+    def statistics(self) -> anyio.CapacityLimiterStatistics:
+        """As an anyio.CapacityLimiter's (borrowers not tracked)."""
+        return anyio.CapacityLimiterStatistics(self.borrowed_tokens, self.total_tokens, (),
+                                               sum(1 for w in self._waiting if w[2] is not None))
+
+    async def take(self, rank: int) -> None:
+        if self.borrowed_tokens < self.total_tokens and not self.statistics().tasks_waiting:
+            await anyio.lowlevel.checkpoint_if_cancelled()
+            self.borrowed_tokens += 1
+            return
+        entry = [rank, next(self._seq), anyio.Event(), False]
+        heapq.heappush(self._waiting, entry)
+        try:
+            await entry[2].wait()
+        except BaseException:
+            if entry[3]:
+                self.give()         # handed the slot as it was cancelled: pass it on
+            else:
+                entry[2] = None     # skipped when its turn comes
+            raise
+
+    def give(self) -> None:
+        while self._waiting:
+            entry = heapq.heappop(self._waiting)
+            if entry[2] is not None:
+                entry[3] = True
+                entry[2].set()      # the slot passes to it as it is
+                return
+        self.borrowed_tokens -= 1
+
+
+def _local_read(handler: Callable[[Request], JSONResponse], *,
+                kind: int = LocalReadLane.ONE) -> Callable[[Request], Awaitable[Response]]:
+    """A local read on the lane, of ``kind`` (LocalReadLane.ONE, RENDER or LIST)."""
     @wraps(handler)
-    async def endpoint(request: Request) -> JSONResponse:
+    async def endpoint(request: Request) -> Response:
         lane: LocalReadLane = request.app.state.local_read_lane
-        return await anyio.to_thread.run_sync(handler, request, limiter=lane.workers)
+        return await lane.run(handler, request, kind=kind)
     return endpoint
 
 
 ROUTES = [
     Route("/v1/repos", _local_read(repos)),
-    Route("/v1/sessions", _local_read(list_sessions)),
-    Route("/v1/snapshot", _local_read(snapshot)),
+    Route("/v1/sessions", _local_read(list_sessions, kind=LocalReadLane.LIST)),
+    Route("/v1/snapshot", _local_read(snapshot, kind=LocalReadLane.RENDER)),
     Route("/v1/goal", _local_read(goal)),
-    Route("/v1/inbox", _local_read(inbox_)),
+    Route("/v1/inbox", _local_read(inbox_, kind=LocalReadLane.RENDER)),    # shares the snapshot's rendering
     Route("/v1/agents/{id}", _local_read(agent)),
     Route("/v1/agents/{id}/transcript", agent_transcript),
     Route("/v1/workspaces/{id:path}/diff", diff),

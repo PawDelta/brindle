@@ -30,7 +30,7 @@ import { usePtyViews } from "../../api/ptyView";
 import type { GoalDTO, MilestoneDTO, WorkspaceDTO } from "../../api/schema";
 import { alert, button, card, mainTone, mono, pill, quiet } from "../../components/ui";
 import { rootOf } from "../../store/overview";
-import type { AppStore } from "../../store/store";
+import { BusyReads, type AppStore } from "../../store/store";
 import { isGoalActivity, usePrReadiness, type Readiness } from "./review";
 
 const GOAL_JOBS = new Set(["goal.check", "session.pr"]);
@@ -458,6 +458,7 @@ function createGoalRead(client: DaemonClient, repo: string, root: string, store:
   let generation = 0;
   let pending = false;
   let dirty = false;
+  const busy = new BusyReads(() => store.getState());
   let stop: (() => void) | undefined;
   const publish = (next: GoalReadState) => {
     state = next;
@@ -469,9 +470,22 @@ function createGoalRead(client: DaemonClient, repo: string, root: string, store:
     pending = true;
     dirty = false;
     const mine = generation;
+    const lanes = busy.mark();
     void client.goal(repo, root).then(
-      (goal) => { if (mine === generation && !dirty) publish({ goal, error: null }); },
-      (error: unknown) => { if (mine === generation && !dirty) publish({ ...state, error: message(error) }); },
+      (goal) => {
+        if (mine !== generation || dirty) return;
+        busy.clear();
+        publish({ goal, error: null });
+      },
+      (error: unknown) => {
+        if (mine !== generation) return;
+        // Busy: the goal shown stays, with no error; it reads again once the lane that refused it frees
+        // (at once if it already has), and not before, even if something asked for it meanwhile.
+        const held = busy.hold(error, lanes);
+        if (held === "wait") dirty = false;
+        else if (held === "again") dirty = true;
+        else if (!dirty) publish({ ...state, error: message(error) });
+      },
     ).finally(() => {
       if (mine !== generation) return;
       pending = false;
@@ -500,7 +514,9 @@ function createGoalRead(client: DaemonClient, repo: string, root: string, store:
         again ||= mark !== gitMark;
         gitMark = mark;
       }
-      if (again) refresh();
+      // While it waits on a busy lane, only that lane freeing reads it again (even when the store is
+      // already stale): anything sooner would be refused again.
+      if (busy.holding ? busy.freed() : again) refresh();
     });
     const tick = window.setInterval(refresh, ACTIVITY_REFRESH_MS);
     return () => {

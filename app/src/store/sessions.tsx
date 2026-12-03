@@ -13,7 +13,8 @@ import type { SessionDTO } from "../api/schema";
 import type { Route } from "../routes";
 import { unknownAncestors, type Hidden } from "../screens/Session/tree";
 import { isPaused } from "./overview";
-import { useAppState } from "./useStore";
+import { BusyReads } from "./store";
+import { useAppState, useStore } from "./useStore";
 import { startupStep } from "../api/startup";
 
 export interface SessionsFeed {
@@ -80,6 +81,10 @@ export function SessionsProvider({ client, children }: { client: DaemonClient | 
   const [error, setError] = useState<string | null>(null);
   // Only the newest load applies its result: an older one finishing late is dropped.
   const latest = useRef(0);
+  const store = useStore();
+  const storeNow = useRef(store);
+  storeNow.current = store;
+  const busy = useRef(new BusyReads(() => storeNow.current.getState()));
   // One load out at a time: the stream replays its backlog an event at a time
   // (at launch, after a reconnect), and a load per event, all at once, once
   // took every file descriptor the app's shell had (each request is a
@@ -94,13 +99,16 @@ export function SessionsProvider({ client, children }: { client: DaemonClient | 
   // Closed roots → the newest load started before the engine said so: only a later load settles them.
   const closedAt = useRef(new Map<string, number>());
 
-  const load = useCallback(async (): Promise<boolean> => {
+  /* "waiting": answered busy, and loads again once the lane that refused it frees. */
+  const load = useCallback(async (): Promise<boolean | "waiting"> => {
     if (!client) return false;
     const seq = ++latest.current;
+    const lanes = busy.current.mark();
     try {
       const found = await client.repos();
       const lists = await Promise.all(found.map((r) => client.sessions(r.repo_root)));
       if (seq !== latest.current) return false;
+      busy.current.clear();
       setRepos(found);
       setSessions(Object.fromEntries(found.map((r, i) => [r.repo_root, lists[i]])));
       setError(null);
@@ -112,8 +120,13 @@ export function SessionsProvider({ client, children }: { client: DaemonClient | 
       }
       return true;
     } catch (e) {
-      if (seq === latest.current) setError(message(e));
-      return false;
+      if (seq !== latest.current) return false;
+      // Busy: the lists shown stay, with no error; they load again once the lane that refused them
+      // frees (at once if it already has).
+      const held = busy.current.hold(e, lanes);
+      if (held === "error") setError(message(e));
+      else if (held === "again") again.current = true;
+      return held === "wait" ? "waiting" : false;
     }
   }, [client]);
 
@@ -127,7 +140,10 @@ export function SessionsProvider({ client, children }: { client: DaemonClient | 
       try {
         do {
           again.current = false;
-          ok = await load();
+          const loaded = await load();
+          ok = loaded === true;
+          // Held on a busy lane: what came in meanwhile loads once the lane frees, not refused again now.
+          if (loaded === "waiting") break;
         } while (again.current);
         return ok;
       } finally {
@@ -143,13 +159,24 @@ export function SessionsProvider({ client, children }: { client: DaemonClient | 
   const lastEventId = useAppState((s) => s.lastEventId);
   const connection = useAppState((s) => s.connection);
   const stale = useAppState((s) => s.stale);
+  const readsFree = useAppState((s) => s.readsFree);
   // A session's chat can also exit with no bus event, only a liveness change
   // (sessions.live drops a root whose process is gone): watch the listed roots'.
   const roots = Object.values(sessions).flatMap((list) => list.map((s) => s.id));
   const rootsAlive = useAppState((s) => roots.map((id) => `${id}:${s.alive[id] ?? "?"}`).join(","));
+  // Not while they wait on a busy lane: they would only be refused again (a new client loads anyway).
+  const loader = useRef(reload);
   useEffect(() => {
-    void reload();
+    const fresh = reload !== loader.current;
+    loader.current = reload;
+    if (fresh || !busy.current.holding) void reload();
   }, [reload, lastEventId, connection, stale, rootsAlive]);
+  // Lists the daemon answered busy load again when their lane frees, and not for another lane's; or
+  // when a new events connection opens, which only says a lane is free for reads it saw refused.
+  const opens = useAppState((s) => s.connectionOpens);
+  useEffect(() => {
+    if (busy.current.freed()) void reload();
+  }, [reload, readsFree, opens]);
 
   // A closed agent leaves the snapshot but its running children stay: look up
   // its own parent so they hang under the session still. A lookup that fails
