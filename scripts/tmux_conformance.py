@@ -5,9 +5,12 @@
 
 Each case runs the commands brindle runs (src/brindle/tmux.py, daemon/pty_view.py,
 doctor.py, sidebar_logo.py), with the same flags, and checks what they printed or
-did. Everything happens on private servers (``-L``), killed at the end. Standard
-library only, and no import of brindle: it must run where brindle doesn't yet.
-Exits 0 only if every case passes, 1 if any fails, 2 if the binary can't be run.
+did. Everything happens on private servers (``-L``), killed at the end. As
+brindle does, it passes no ``-f``: those servers read your tmux config, so a
+surprising failure is worth a second run without one. Standard library only, and
+no import of brindle: it must run where brindle doesn't yet.
+Exits 0 only if every case passes, 1 if any fails, 2 if the binary can't be run
+(or ``-L`` doesn't give it a private server).
 """
 
 from __future__ import annotations
@@ -83,15 +86,15 @@ elif mode == "argv":
     for i, a in enumerate(args):
         say("ARG%d=[%s]" % (i, a))
     hold()
-elif mode == "exit":
-    say("exiting")
-    sys.exit(int(args[0]))
 elif mode == "die":
     import signal
     os.kill(os.getpid(), signal.SIGTERM)
     hold()
 elif mode == "wait-then-exit":
-    # exit with args[1] once the tmux wait-for channel args[0] is signalled
+    # say where and with what it runs, then exit with args[1] once the tmux
+    # wait-for channel args[0] is signalled
+    say("CWD=" + os.path.basename(os.getcwd()))
+    say("CONF_BACK=" + os.environ.get("CONF_BACK", "<unset>"))
     subprocess.call(args[2:] + ["wait-for", args[0]])
     sys.exit(int(args[1]))
 elif mode == "gate":
@@ -232,6 +235,14 @@ class Server:
     def option(self, name: str, *scope: str) -> str:
         return self.run("show-options", *(scope or ("-g",)), "-q", "-v", name).stdout.strip()
 
+    def check_with(self, *args: str) -> str:
+        """A command brindle itself doesn't run, used only to see what one it does
+        run did: a failure here says so."""
+        proc = self.run(*args)
+        check(proc.returncode == 0, f"the command under test was accepted, but {args[0]} (used only to check it; "
+                                    f"brindle doesn't run it) failed: {proc.stderr.strip()}")
+        return proc.stdout.rstrip("\n")
+
     def panes(self, target: str, fmt: str = "#{pane_id}") -> list[str]:
         return self.ok("list-panes", "-t", target, "-F", fmt).splitlines()
 
@@ -254,7 +265,14 @@ class Server:
     def shell_command(self, *args: str) -> str:
         """A tmux command on this server, as a line for run-shell / if-shell.
         Double quotes only: sh, cmd and PowerShell all read them (no ``$`` inside)."""
-        binary = self.binary.replace("\\", "/") if WINDOWS else self.binary
+        binary = self.binary
+        if WINDOWS:
+            # PowerShell reads a quoted first word as a string, not a command: use the
+            # bare name when the path has spaces and PATH finds the same file by it
+            name = os.path.basename(binary)
+            if " " in binary and os.path.normcase(shutil.which(name) or "") == os.path.normcase(binary):
+                binary = name
+            binary = binary.replace("\\", "/")
         if " " in binary:
             binary = f'"{binary}"'
         words = [a if re.fullmatch(r"[\w./:%-]+", a) else f'"{a}"' for a in args]
@@ -916,7 +934,8 @@ def _(t: Server) -> None:
 def pin_hook(t: Server, hook: str, command: str, trigger: str) -> None:
     _name, first = t.session()
     side = t.split(first)
-    resize = f"resize-pane -t {side} -x 30"
+    # pinned to a width the sidebar doesn't already have: only the hook can give it
+    resize = f"resize-pane -t {side} -x 36"
     proc = t.run("set-hook", "-w", "-t", first, hook, command.format(resize=resize))
     if proc.returncode != 0:
         # brindle falls back to the next of SIDEBAR_PIN_HOOKS; only the last must work
@@ -928,11 +947,11 @@ def pin_hook(t: Server, hook: str, command: str, trigger: str) -> None:
         until(lambda: t.display(first, "#{window_width}") == "180", "the window to grow")
     else:
         t.ok("resize-pane", "-t", side, "-x", "50")
-    until(lambda: t.display(side, "#{pane_width}") == "30", f"{hook} to resize the sidebar back to 30")
+    until(lambda: t.display(side, "#{pane_width}") == "36", f"{hook} to resize the sidebar to 36")
     t.ok("set-hook", "-w", "-t", first, "-u", hook)
-    t.ok("resize-pane", "-t", side, "-x", "44")
+    t.ok("resize-pane", "-t", side, "-x", "50")
     t.ok("resize-window", "-t", first, "-x", "160", "-y", "45")
-    check(t.display(side, "#{pane_width}") != "30", "set-hook -u left the hook in place")
+    check(t.display(side, "#{pane_width}") != "36", "set-hook -u left the hook in place")
 
 
 @case("hook window-resized pins the sidebar; set-hook -u removes it")
@@ -949,16 +968,21 @@ def _(t: Server) -> None:
 def _(t: Server) -> None:
     name, _first = t.session()
     pane = t.split(f"={name}:", *t.pane("say", "stand-in"))
-    # as the sidebar's: record the status, then respawn the same command, from inside the hook
-    script = t.shell_command("set-option", "-g", "@conf_died", "#{pane_dead_status}", ";", "respawn-pane", "-t", pane)
+    # as the sidebar's: from inside the hook, record the status, then respawn-pane with
+    # -c and -e but NO command, which must run the pane's previous command again
+    again = os.path.join(t.dir, "conform respawn")
+    os.makedirs(again, exist_ok=True)
+    script = t.shell_command("set-option", "-g", "@conf_died", "#{pane_dead_status}", ";",
+                             "respawn-pane", "-t", pane, "-c", again, "-e", "CONF_BACK=1")
     t.ok("set-option", "-p", "-t", pane, "remain-on-exit", "failed", ";",
          "set-hook", "-p", "-t", pane, "pane-died", f"run-shell -b {shlex.quote(script)}", ";",
          "respawn-pane", "-k", "-t", pane, "-c", t.dir, "--", *t.pane("wait-then-exit", "conform-die", "7", *t.argv()))
-    first_pid = t.display(pane, "#{pane_pid}")
+    t.see(pane, "CONF_BACK=<unset>")
     t.ok("wait-for", "-S", "conform-die")
     until(lambda: t.option("@conf_died") == "7", "pane-died to report the exit status 7")
-    until(lambda: t.display(pane, "#{pane_dead} #{pane_pid}").split()[0] == "0"
-          and t.display(pane, "#{pane_pid}") != first_pid, "the hook to respawn the pane")
+    screen = t.see(pane, "CONF_BACK=1")        # only the previous command prints this
+    check("CWD=conform respawn" in screen, "the command-less respawn ignored -c")
+    equal(t.display(pane, "#{pane_dead}"), "0", "alive again")
 
 
 @case("command strings quoted as shlex.quote does; ## in if-shell's command")
@@ -1104,10 +1128,10 @@ def _(t: Server) -> None:
     with open(path, "w", encoding="utf-8", newline="\n") as f:
         f.write("from a file ✓")
     t.ok("load-buffer", "-b", "brindle-file", path)
-    equal(t.ok("show-buffer", "-b", "brindle-file"), "from a file ✓", "file contents")
+    equal(t.check_with("show-buffer", "-b", "brindle-file"), "from a file ✓", "file contents")
     big = "0123456789abcdef" * 4096
     t.ok("load-buffer", "-b", "brindle-big", "-", input=big)
-    equal(t.ok("show-buffer", "-b", "brindle-big"), big, "64 KiB through stdin")
+    equal(t.check_with("show-buffer", "-b", "brindle-big"), big, "64 KiB through stdin")
     for name in ("brindle-file", "brindle-big"):
         t.ok("delete-buffer", "-b", name)
         t.fails("show-buffer", "-b", name)
@@ -1127,7 +1151,7 @@ def _(t: Server) -> None:
     equal(t.display(pane, "#{selection_present}"), "1", "#{selection_present}")
     t.ok("send-keys", "-X", "-t", pane, "copy-pipe-and-cancel")
     equal(t.display(pane, "#{pane_in_mode}"), "0", "copy-pipe-and-cancel leaves the mode")
-    equal(t.ok("show-buffer").strip(), "COPY-THIS-LINE", "what was copied")
+    equal(t.check_with("show-buffer").strip(), "COPY-THIS-LINE", "what was copied")
     t.ok("copy-mode", "-t", pane)
     t.ok("if-shell", "-F", "-t", pane, "#{pane_in_mode}", f"send-keys -X -t {pane} cancel")
     equal(t.display(pane, "#{pane_in_mode}"), "0", "cancel")
@@ -1140,7 +1164,7 @@ MOUSE = '"#{||:#{pane_in_mode},#{mouse_any_flag}}"'
 
 
 def bound(t: Server, table: str, *keys: str) -> None:
-    listing = t.ok("list-keys", "-T", table)
+    listing = t.check_with("list-keys", "-T", table)
     for key in keys:
         check(re.search(rf"-T\s+{re.escape(table)}\s+{re.escape(key)}\s", listing),
               f"{key} isn't bound in table {table}")
@@ -1244,14 +1268,14 @@ class Client:
         # a bare ";" would end the outer server's new-session: escaped, the client gets it
         command = [t.binary, "-u", "-T", features, "-L", t.name, "attach-session", "-t", f"={session}:",
                    *("\\;" if a == ";" else a for a in then)]
-        self.outer.ok("new-session", "-d", "-s", "outer", "-x", "100", "-y", "30", "-c", t.dir, "--",
-                      *self.outer.pane("client", *command))
-        try:
-            until(lambda: t.run("list-clients", "-F", "#{session_name}").stdout.split(), "a client to attach")
-        except Failed as e:
-            said = self.outer.screen("=outer:").strip()
-            self.close()
-            raise Failed(f"{e}; the client said: {said or '(nothing)'}") from None
+        try:        # from here on, whatever fails, the outer server is killed
+            self.outer.ok("new-session", "-d", "-s", "outer", "-x", "100", "-y", "30", "-c", t.dir, "--",
+                          *self.outer.pane("client", *command))
+            try:
+                until(lambda: t.run("list-clients", "-F", "#{session_name}").stdout.split(), "a client to attach")
+            except Failed as e:
+                said = self.outer.screen("=outer:").strip()
+                raise Failed(f"{e}; the client said: {said or '(nothing)'}") from None
         except BaseException:
             self.close()
             raise
@@ -1362,6 +1386,33 @@ def run_case(binary: str, workdir: str, name: str, fn) -> dict:
     return {"name": name, "ok": not why, "command": command, "output": f"{why}\n{output}".strip()}
 
 
+def isolation_problem(binary: str, workdir: str) -> str:
+    """Why the cases mustn't run: each ends in ``kill-server``, which would take
+    the person's own sessions if this binary ignored ``-L``. Empty when ``-L``
+    keeps servers apart. Never runs kill-server before it knows that."""
+    log: list[tuple[str, str]] = []
+    one, other = Server(binary, workdir, log), Server(binary, workdir, log)
+    session = f"conform-probe-{uuid.uuid4().hex[:8]}"
+    try:
+        made = one.run("new-session", "-d", "-s", session)
+        if made.returncode != 0:
+            return f"new-session -d -s failed (exit {made.returncode}): {made.stderr.strip()}"
+        one.socket = one.run("display-message", "-p", "#{socket_path}").stdout.strip()
+        if session not in one.run("list-sessions").stdout:
+            return "list-sessions doesn't show the session new-session just made"
+        if session in other.run("list-sessions").stdout:
+            return "-L is ignored: a second server name sees the first one's session"
+    except Failed as e:
+        return str(e)
+    finally:
+        try:
+            one.run("kill-session", "-t", session)      # ours alone, wherever it landed
+        except (Failed, OSError):
+            pass
+    one.kill()      # only now known to be private: removes its socket file
+    return ""
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="check a tmux-compatible binary against brindle's tmux usage")
     parser.add_argument("--tmux", default="tmux", help="the binary to check (default: tmux)")
@@ -1393,6 +1444,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: {args.tmux!r} -V failed (exit {probe.returncode}): {probe.stderr.strip()}", file=sys.stderr)
             return 2
         print(f"{binary}: {version} on {platform.platform()}\n")
+        problem = isolation_problem(binary, workdir)
+        if problem:
+            print(f"error: can't run {args.tmux!r} safely on a private server: {problem}", file=sys.stderr)
+            return 2
         results = []
         for name, fn in CASES:
             if args.only not in name:
