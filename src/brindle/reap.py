@@ -255,7 +255,7 @@ def _paused_sessions(db: DB, tree: list[Agent], panes,
 def _kill(s: tmux.SessionInfo, stop_procs: bool) -> Callable[[], None]:
     def act() -> None:
         if stop_procs:
-            procs.terminate(procs.descendants([p.pid for p in s.panes if not p.dead]))
+            procs.stop_panes([p.pid for p in s.panes if not p.dead])
         tmux.kill_session(s.name)
     return act
 

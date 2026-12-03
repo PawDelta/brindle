@@ -2938,6 +2938,8 @@ def _resume(db: DB, root_id: str, *, watch_pane: bool, only, recovery_env, settl
             try:
                 procs.stop([a.id], grace=2.0)   # before its window closes (see pause)
                 stopped = True
+            except procs.Unlisted:      # whose is whose is unknown: its window stays too
+                return
             except Exception:
                 stopped = False
             if a.tmux_window and same_server(a) and owns_pane(db, a):
@@ -7838,7 +7840,13 @@ def unreported_note_expired(agent: Agent) -> bool:
 
 def command_running(db: DB, agent: Agent) -> bool:
     """Whether a command the agent started (possibly in the background) is
-    still running under it. Never raises: when unsure, it says no."""
+    still running under it. Never raises: when unsure, it says no, as always
+    on Windows, where a command can't be told from what brings it up (a
+    console's host, Git's bash)."""
+    from brindle import pidctl
+
+    if pidctl.WINDOWS:
+        return False
     try:
         from brindle import procs
 

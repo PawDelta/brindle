@@ -13,7 +13,7 @@ import errno
 import os
 import signal
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 
 WINDOWS = sys.platform == "win32"
 
@@ -199,8 +199,9 @@ def _join_tree(tree: dict[int, int], parents: dict[int, int], born: Callable[[in
     return added
 
 
-def _windows_parents(k) -> dict[int, int]:
-    """Every process now, and the pid of the one that started it."""
+def _windows_parents(k, without: frozenset[str] = frozenset()) -> dict[int, int]:
+    """Every process now, and the pid of the one that started it. ``without``:
+    the programs (``psmux.exe``) left out."""
     import ctypes
     from ctypes import wintypes
 
@@ -217,56 +218,101 @@ def _windows_parents(k) -> dict[int, int]:
         entry, found = Entry(dwSize=ctypes.sizeof(Entry)), {}
         more = k.Process32FirstW(snapshot, ctypes.byref(entry))
         while more:
-            found[entry.pid] = entry.parent
+            if entry.exe.lower() not in without:
+                found[entry.pid] = entry.parent
             more = k.Process32NextW(snapshot, ctypes.byref(entry))
         return found
     finally:
         k.CloseHandle(snapshot)
 
 
-def _windows_kill_tree(pid: int) -> None:
-    """End ``pid`` and its descendants, parents first, then look again until
-    nothing new has joined (one may start a child as it is ended). Every
-    handle stays open till the end, so no pid of the tree is anyone else's
-    meanwhile. Like ``killpg``, it raises only when it ended nothing."""
-    import ctypes
-    from ctypes import wintypes
+class _Held:
+    """Processes by handles that stay open till the end, so that no pid looked
+    at is anyone else's meanwhile."""
 
-    k = _kernel32()
-    handles: dict[int, int | None] = {}
+    def __init__(self, k) -> None:
+        self.k = k
+        self.handles: dict[int, int | None] = {}
 
-    def born(p: int) -> int | None:
-        if p not in handles:
-            handles[p] = k.OpenProcess(_QUERY | _TERMINATE | _SYNCHRONIZE, False, p)
+    def __enter__(self) -> _Held:
+        return self
+
+    def __exit__(self, *exc) -> None:
+        for handle in self.handles.values():
+            if handle:
+                self.k.CloseHandle(handle)
+
+    def born(self, pid: int) -> int | None:
+        """When ``pid`` began, None when it can't be told."""
+        import ctypes
+        from ctypes import wintypes
+
+        if pid not in self.handles:
+            self.handles[pid] = self.k.OpenProcess(_QUERY | _TERMINATE | _SYNCHRONIZE, False, pid)
         times = [wintypes.FILETIME() for _ in range(4)]     # creation, exit, kernel, user
-        if not handles[p] or not k.GetProcessTimes(handles[p], *map(ctypes.byref, times)):
+        if not self.handles[pid] or not self.k.GetProcessTimes(self.handles[pid], *map(ctypes.byref, times)):
             return None
         return times[0].dwHighDateTime << 32 | times[0].dwLowDateTime
 
-    try:
-        began = born(pid)
-        if began is None:
-            raise _windows_error(pid)
-        tree = {pid: began}
+    def end(self, tree: dict[int, int], join: Callable[[], list[int]]) -> tuple[int, OSError | None]:
+        """End ``tree`` (pid: when it began, parents first) and what ``join``
+        adds to it, then look again until nothing new has joined (one may start
+        a child as it is ended). Returns how many it ended, and a refusal."""
         # The whole tree is read before any of it ends: a child that goes with its parent (a
         # launcher's job object, as a venv's python.exe has) leaves the list, and what it
         # started could no longer be found.
-        new = [pid, *_join_tree(tree, _windows_parents(k), born)]
-        ended, refused = False, None
+        new = [*tree]
+        new += join()
+        ended, refused = 0, None
         while new:
             for p in new:
                 try:
-                    _windows_end(k, handles[p], p)
-                    ended = True
+                    _windows_end(self.k, self.handles[p], p)
+                    ended += 1
                 except OSError as e:
                     if not isinstance(e, ProcessLookupError):
                         refused = e
             for p in new:
-                k.WaitForSingleObject(handles[p], _END_MS)     # until then it may still start one
-            new = _join_tree(tree, _windows_parents(k), born)
+                self.k.WaitForSingleObject(self.handles[p], _END_MS)     # until then it may still start one
+            new = join()
+        return ended, refused
+
+
+def _windows_kill_tree(pid: int) -> None:
+    """End ``pid`` and its descendants. Like ``killpg``, it raises only when
+    it ended nothing."""
+    k = _kernel32()
+    with _Held(k) as held:
+        began = held.born(pid)
+        if began is None:
+            raise _windows_error(pid)
+        tree = {pid: began}
+        ended, refused = held.end(tree, lambda: _join_tree(tree, _windows_parents(k), held.born))
         if not ended:
             raise refused or ProcessLookupError(errno.ESRCH, f"process {pid} has exited")
-    finally:
-        for handle in handles.values():
-            if handle:
-                k.CloseHandle(handle)
+
+
+def windows_end(owned: dict[int, int], listed: Collection[int] | None = None,
+                without: frozenset[str] = frozenset()) -> int:
+    """End the processes ``owned`` (pid: when it began, in microseconds, as
+    Windows' process list has it) that are still those: each is identified by
+    the handle it is then ended by, so a pid that came round again is left
+    alone, as is one that can't be asked. Returns how many it ended.
+
+    ``listed``: every pid in the list ``owned`` was chosen from. What the owned
+    ones have started since that list goes too, except the programs
+    ``without``; whatever was in the list and wasn't chosen stays, with all it
+    started. Without ``listed``, only ``owned`` go."""
+    k = _kernel32()
+    with _Held(k) as held:
+        born = {pid: held.born(pid) for pid in owned}
+        tree = {pid: began for pid, began in sorted(born.items(), key=lambda one: one[1] or 0)
+                if began is not None and began // 10 == owned[pid]}
+
+        def since(pid: int) -> int | None:
+            return None if listed is None or pid in listed else held.born(pid)
+
+        def join() -> list[int]:
+            return _join_tree(tree, _windows_parents(k, without), since) if listed is not None else []
+
+        return held.end(tree, join)[0] if tree else 0

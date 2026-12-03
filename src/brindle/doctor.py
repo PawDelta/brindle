@@ -703,7 +703,7 @@ def _process_check(db: DB | None) -> list[Check]:
             how = "`brindle prune` stops them."
             if pidctl.WINDOWS:
                 pids = ", ".join(str(pid) for pid, aid in sorted(roots.items()) if aid in stray[:5])
-                how = f"`brindle prune` can't stop them on native Windows yet: end them yourself (pids {pids})."
+                how = f"`brindle prune` stops them (pids {pids})."
             out.append(Check(WARN, "leftover processes",
                              f"{len(stray)} agent(s) have processes running but aren't active: "
                              f"{', '.join(stray[:5])}. {how}"))

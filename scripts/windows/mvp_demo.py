@@ -6,7 +6,8 @@ Copies HEAD to the VM as scripts/winvm_run.py does (the same ssh config and fold
 installs brindle there from that copy, and runs this file's other half in the VM:
 a clean BRINDLE_HOME, a fresh git repo, a private psmux server, the daemon as the app
 starts it, one supervisor chat started through the daemon's API, one worker on Haiku, its
-branch reviewed and merged by brindle's own pipeline, and the app's reads of it all. It
+branch reviewed and merged by brindle's own pipeline, the app's reads of it all, the
+session closed, and a practice run started and ended, with another psmux server beside. It
 uses the Claude Code sign-in the VM has, for a few short turns. --keep leaves the demo's
 folder in the VM. --app also installs the desktop app there, opens it on the VM's desktop,
 looks for its connection to the daemon and uninstalls it.
@@ -79,9 +80,45 @@ BLOCKERS = [{"where": where, "problem": problem, "found": found, "test": test} f
      "test_start_answers_once_the_session_row_exists_and_launches_behind_it"),
     ("quota._when", "strftime's %-I, which Windows refuses: every assign failed once a limit's reset was known",
      "run", "test_a_limits_reset_time_is_told_without_glibcs_strftime"),
+    ("procs.table", "ran ps: no agent could be stopped, no session closed and no practice run ended", "run",
+     "tests/test_pidctl.py::test_closing_an_agent_on_windows_ends_its_panes_tree_and_nothing_else"),
+    ("tmux.kill_window", "psmux closed the session's active window, not the stopped agent's", "run",
+     "tests/test_mux_windows.py::test_a_panes_window_is_closed_not_the_sessions_active_one"),
+    ("demo.discard", "read-only files, shell windows and psmux's spare server, which is in the folder, kept the practice "
+     "repo from being removed", "run",
+     "test_an_ended_practice_run_leaves_at_most_a_folder_psmux_is_in"),
 )]
 
 # -- in the VM ------------------------------------------------------------------------------------
+
+
+LISTING = ("$ErrorActionPreference='Stop'; Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,"
+           "CommandLine,@{n='Began';e={if ($_.CreationDate) {$_.CreationDate.ToFileTimeUtc()}}} | ConvertTo-Json -Compress")
+
+
+def processes() -> dict[tuple[int, int], dict]:
+    """Every process by its pid and when it began, by Windows' own list (brindle's reading of it isn't used)."""
+    done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", LISTING], capture_output=True,
+                          encoding="utf-8", errors="replace", check=True)
+    return {(p["ProcessId"], p["Began"] or 0): p for p in json.loads(done.stdout)}
+
+
+def under(pids: set[int], listed: dict[tuple[int, int], dict]) -> dict[tuple[int, int], str]:
+    """``pids`` and what they started, each with its program's name."""
+    found = {key: p["Name"] for key, p in listed.items() if key[0] in pids}
+    look = list(found)
+    while look:
+        pid, began = look.pop()
+        for key, p in listed.items():
+            if p["ParentProcessId"] == pid and key[1] >= began and key not in found:
+                found[key] = p["Name"]
+                look.append(key)
+    return found
+
+
+def counted(names) -> str:
+    names = sorted(names)
+    return ", ".join(f"{name} ({names.count(name)})" for name in dict.fromkeys(names))
 
 
 class Failed(Exception):
@@ -164,9 +201,9 @@ class Demo:
 
     # What brindle says
 
-    def call(self, path: str, body: dict | None = None):
+    def call(self, path: str, body: dict | None = None, method: str | None = None):
         ask = urllib.request.Request(f"http://127.0.0.1:{self.info['port']}{path}",
-                                     data=None if body is None else json.dumps(body).encode(),
+                                     data=None if body is None else json.dumps(body).encode(), method=method,
                                      headers={"Authorization": f"Bearer {self.info['token']}",
                                               "Content-Type": "application/json"})
         try:
@@ -195,7 +232,8 @@ class Demo:
     def state(self) -> str:
         agents = [dict(row) for row in self.rows("SELECT id, profile, mode, status, pipeline, merge_failed, failed_why, "
                                                  "hooks_off FROM agents")]
-        return "agents: " + json.dumps(agents)
+        events = [tuple(row) for row in self.rows("SELECT * FROM events ORDER BY id DESC LIMIT 12")]
+        return f"agents: {json.dumps(agents)}. Last events, newest first: {events}"
 
     def git(self, *args: str) -> str:
         done = subprocess.run(["git", "-C", str(self.repo), *args], capture_output=True, encoding="utf-8",
@@ -400,13 +438,79 @@ class Demo:
             if (folder / "uninstall.exe").exists():
                 subprocess.run([str(folder / "uninstall.exe"), "/S"])
 
+    # Closing
+
+    def psmux(self, server: str, *args: str) -> str:
+        return subprocess.run(["psmux", "-L", server, *args], env=self.env, capture_output=True, encoding="utf-8",
+                              errors="replace").stdout
+
+    def agents_processes(self) -> dict[tuple[int, int], str]:
+        """What runs in the agents' panes of this run's own psmux server."""
+        panes = {int(pid) for pid in self.psmux(self.server, "list-panes", "-a", "-F", "#{pane_pid}").split()}
+        listed = processes()
+        return under({pid for (pid, _), p in listed.items()
+                      if pid in panes and "-m brindle.tmux" in (p["CommandLine"] or "")}, listed)
+
+    def beside(self) -> dict[tuple[int, int], str]:
+        """Another psmux server's processes, the server and its shell."""
+        listed = processes()
+        pane = {int(pid) for pid in self.psmux(self.server + "-beside", "list-panes", "-a", "-F", "#{pane_pid}").split()}
+        return under({p["ParentProcessId"] for (pid, _), p in listed.items() if pid in pane}, listed)
+
+    def gone(self, close) -> str:
+        """Run ``close``: every process of the agents' panes goes, and another psmux server stays as it was."""
+        mine, others = self.agents_processes(), self.beside()
+        if "claude.exe" not in {name.lower() for name in mine.values()} or len(others) < 2:
+            raise Failed(f"nothing to prove it by: the agents run {counted(mine.values())}; beside them "
+                         f"{counted(others.values())}")
+        close()
+        self.until("end of the agents' processes", 0.5, lambda: not set(mine) & set(processes()))
+        if lost := set(others) - set(processes()):
+            raise Failed(f"processes of another psmux server ended too: {counted(others[key] for key in lost)}")
+        return (f"all {len(mine)} processes of its panes are gone: {counted(mine.values())}. Another psmux server, "
+                f"started beside it, still runs: {counted(others.values())}")
+
+    def closed(self) -> str:
+        self.psmux(self.server + "-beside", "new-session", "-d", "-s", "beside")
+
+        def close() -> None:
+            self.call(f"/v1/sessions/{self.root}/close", {})
+
+        said = self.gone(close)
+        if not self.agent(self.root)["dismissed_at"]:
+            raise Failed("the session isn't closed in brindle's database")
+        left = self.psmux(self.server, "list-panes", "-a", "-F", "#{session_name} #{pane_id} #{pane_start_command}")
+        if f" {self.root} " in left:
+            raise Failed(f"its window was left: {left}")
+        return said
+
+    def practice(self) -> str:
+        got = self.call("/v1/demo", {})
+        if not got.get("id"):
+            raise Failed(f"no practice run started: {json.dumps(got)[:1500]}")
+        self.root = got["id"]
+        self.until("practice run's supervisor", 4, lambda: any(
+            name.lower() == "claude.exe" for name in self.agents_processes().values()))
+        repos = list((self.home / "demo").glob("textkit-*"))
+
+        def end() -> None:
+            removed = self.call("/v1/demo", method="DELETE")["removed"]
+            left = [f for _, _, files in os.walk(self.home / "demo") for f in files]
+            if len(repos) != 1 or [Path(r) for r in removed] != repos or left:
+                raise Failed(f"the practice repo wasn't removed: {removed}, left {left[:9]}")
+
+        said = self.gone(end)
+        return said + (". Its practice repo is emptied; psmux's spare server is in the folder" if repos[0].exists()
+                       else ". Its practice repo is removed")
+
     # Cleaning up
 
     def stop(self) -> None:
         if self.daemon is not None and self.daemon.poll() is None:
             subprocess.run([str(self.bin / "brindle.exe"), "daemon", "stop"], env=self.env, cwd=self.base)
-        # Only this run's own psmux server, by its own name.
-        subprocess.run(["psmux", "-L", self.server, "kill-server"], env=self.env, capture_output=True)
+        # Only this run's own psmux servers, by their own names.
+        self.psmux(self.server, "kill-server")
+        self.psmux(self.server + "-beside", "kill-server")
 
 
 TRACE = """
@@ -519,6 +623,8 @@ def in_vm(commit: str, keep: bool, installer: Path | None) -> int:
         demo.step("brindle merges the branch", demo.merged)
         demo.step("the merged commit is on the session branch", demo.on_branch)
         demo.step("the session's terminal is still live after the merge", demo.visible)
+        demo.step("the session closes", demo.closed)
+        demo.step("a practice run starts and ends", demo.practice)
         demo.step("no WSL process was started", lambda: no_wsl(starts))
     except Failed as e:
         if not demo.steps or demo.steps[-1]["ok"]:
@@ -535,7 +641,7 @@ def in_vm(commit: str, keep: bool, installer: Path | None) -> int:
         else:
             shutil.rmtree(demo.base, onexc=writable)
     print(MARK + json.dumps(redacted({
-        "ok": all(s["ok"] for s in demo.steps) and len(demo.steps) == 11,
+        "ok": all(s["ok"] for s in demo.steps) and len(demo.steps) == 13,
         "wsl": wsl, "app_gui": gui, "steps": demo.steps, "versions": versions(commit), "blockers_fixed": BLOCKERS})))
     return 0
 

@@ -11,7 +11,7 @@
     {
       "difference": "One server process per session: %N and @N restart in each session, and a bare -t %1 means the newest session's, so keys or a kill can reach another agent.",
       "call_sites": ["every tmux.py function taking a pane or window id", "agents.py (tmux_window in the database)"],
-      "how": "Psmux.native / packed / send: brindle sees one id made of the session number and psmux's number (%300002); commands get $3:.%2 or $3:@4. Both forms reached windows that weren't active, for send-keys, set-option -p, capture-pane, kill-pane, kill-window, respawn-pane, resize-window, select-window, rename-window and if-shell."
+      "how": "Psmux.native / packed / send: brindle sees one id made of the session number and psmux's number (%300002); commands get $3:.%2 or $3:@4. Both forms reached windows that weren't active, for send-keys, set-option -p, capture-pane, kill-pane, kill-window (the window form alone), respawn-pane, resize-window, select-window, rename-window and if-shell."
     },
     {
       "difference": "Paste buffers are per session: load-buffer without -t fills the newest session's, and paste-buffer then says 'no buffer'.",
@@ -139,7 +139,7 @@
       "name": "kill-pane / kill-window / kill-session remove their target", "group": "kill", "ok": false,
       "resolution": "workaround",
       "call_sites": ["tmux.kill_window", "tmux.kill_pane", "tmux.close", "daemon/terminal.py"],
-      "how": "A bare @N is refused, or means the newest session's. kill-window -t $3:@2 and kill-pane -t $3:.%4 (Psmux.native) removed exactly their target with another session present. kill-pane ends the launcher and its child. It leaves a remain-on-exit pane that is alone in its window behind, dead, and a second kill-pane does nothing; a pane that shares its window goes, live or dead. Psmux._close_pane reads list-panes -a right before and sends kill-window for a window's only pane."
+      "how": "A bare @N is refused, or means the newest session's. kill-window -t $3:@2 and kill-pane -t $3:.%4 (Psmux.native) removed exactly their target with another session present. kill-window -t $3:.%4 kills the session's active window, whichever pane is named: Psmux.send reads list-panes -a right before and sends the pane's window id, or nothing when the pane has gone. kill-pane ends the launcher and its child. It leaves a remain-on-exit pane that is alone in its window behind, dead, and a second kill-pane does nothing; a pane that shares its window goes, live or dead. Psmux._close_pane reads list-panes -a right before and sends kill-window for a window's only pane."
     },
     {
       "name": "chained kill-pane ; kill-window ; kill-session", "group": "kill", "ok": false,
