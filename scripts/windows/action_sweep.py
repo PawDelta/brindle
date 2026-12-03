@@ -775,7 +775,9 @@ def in_vm(commit: str, keep: bool) -> int:
     except Failed:
         pass
     finally:
-        tail = "\n".join(sweep.logged(0).splitlines()[-30:])
+        # Python quotes each frame's source line (and carets) under it, 4 spaces in: left out, as the
+        # frames and the exception say where and what. The code it quotes is the repo's own.
+        tail = "\n".join(line for line in sweep.logged(0).splitlines()[-30:] if not re.match(r"    \S", line))
         everything = frames(sweep.logged(0))
         sweep.stop()
         if sweep.daemon is not None:        # stopped, but Windows keeps its database open until it has gone
