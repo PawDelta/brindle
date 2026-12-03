@@ -56,7 +56,9 @@ UNWRITTEN = (NotImplementedError, AssertionError, pty_view.ViewError)
 def workaround(test):
     if test.__name__ not in NOT_IMPLEMENTED:
         return test
-    return pytest.mark.xfail(raises=UNWRITTEN, strict=True, reason="not written yet")(test)
+    # Not strict while the five groups are written in parallel: a finished test shows as
+    # XPASS and stays listed until its group merges; the milestone check wants the list empty.
+    return pytest.mark.xfail(raises=UNWRITTEN, strict=False, reason="not written yet")(test)
 
 
 class FakePsmux:
