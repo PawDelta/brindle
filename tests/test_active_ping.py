@@ -28,6 +28,7 @@ SCHEDULE_FUNNEL = active_ping.schedule_funnel           # the funnel's real send
 STDERR_IS_TERMINAL = getattr(cli, "_stderr_is_terminal", None)  # the real check, before `ping` stands in a terminal
 STDOUT_IS_TERMINAL = getattr(cli, "_stdout_is_terminal", None)
 CODING_AGENT_ANCESTOR = getattr(cli, "_coding_agent_ancestor", None)    # the real ancestry check, likewise
+AGENT_CALLER = peer.agent_caller        # the real brindle-agent check, before `ping` passes every caller
 WAIT = 5.0      # seconds a coordination step may take before the test fails there
 HEADERS = {"Content-Type": "application/json", "User-Agent": "brindle"}
 BASE = "https://pro.example/api/brindle/v1"     # the backend the ping fixture's sends go to
@@ -2310,12 +2311,7 @@ def test_a_step_recorded_before_the_notice_goes_a_while_after_it_is_seen(ping, m
     pytest.param("stripped", id="stripped, under the agent's CLI", marks=pytest.mark.variant(
         "env -i under Claude Code, through a shell whose environment macOS hides, turned them on")),
     pytest.param("brindle ancestry", id="stripped, a brindle agent's", marks=pytest.mark.variant(
-        "a brindle agent's command with its markers stripped: the CLI never checked the ancestry")),
-    # Final review, finding 4 (probes/p6_agent_on.py): who ran it can't be checked.
-    pytest.param("detached", id="detached", marks=pytest.mark.variant(
-        "a command detached from the agent that ran it (parent launchd) turned them on")),
-    pytest.param("gone", id="parent unreadable", marks=pytest.mark.variant(
-        "a command whose parent can't be read was taken for a person's"))])
+        "a brindle agent's command with its markers stripped: the CLI never checked the ancestry"))])
 def test_an_agents_call_persists_an_opt_out_but_never_turns_anything_on(ping, monkeypatch, agent):
     """A command an agent runs (a brindle agent's BRINDLE_AGENT_ID, any
     coding agent's terminal: agent_terminal, or a process under one: its
@@ -2333,8 +2329,6 @@ def test_an_agents_call_persists_an_opt_out_but_never_turns_anything_on(ping, mo
         monkeypatch.setattr(cli, "_coding_agent_ancestor", CODING_AGENT_ANCESTOR)
         kernel = {parent: (1, b"HOME=/u\0CLAUDECODE=1\0")} if agent == "parent" else {
             parent: (grandparent, b""), grandparent: (1, b"HOME=/u\0")}     # a shell macOS hides: empty
-        if agent == "gone":
-            kernel = {}
         monkeypatch.setattr(process_probe, "_read", lambda pid, *, environment, command: (
             (kernel[pid][0], b"", kernel[pid][1] if environment else b"") if pid in kernel else None))
         monkeypatch.setattr(process_probe, "identity", lambda pid: (
@@ -2343,8 +2337,6 @@ def test_an_agents_call_persists_an_opt_out_but_never_turns_anything_on(ping, mo
         monkeypatch.setattr(process_probe, "executable", lambda pid: build if pid == grandparent else "/bin/zsh")
         if agent == "brindle ancestry":
             monkeypatch.setattr(peer, "agent_caller", lambda pid: "the caller runs under brindle agent a-1")
-        elif agent == "detached":
-            monkeypatch.setattr(cli.os, "getppid", lambda: 1)
     else:
         monkeypatch.setenv(*agent)
     ping.command("usage-stats", "off")
@@ -2419,7 +2411,8 @@ def _fake_kernel(monkeypatch, chain, platform):
     monkeypatch.setattr(process_probe, "name", lambda pid: (
         os.path.basename(table[pid]["exe"]) if table.get(pid, {}).get("exe") else table.get(pid, {}).get("comm")))
     monkeypatch.setattr(peer, "sys", SimpleNamespace(platform=platform))
-    # No brindle agent's pane anywhere (the walk past them is what is tested).
+    # The real brindle-agent check, with no brindle agent's pane anywhere (the walk past them is what is tested).
+    monkeypatch.setattr(peer, "agent_caller", AGENT_CALLER)
     monkeypatch.setattr(peer, "_agent_panes", peer._Panes)
     monkeypatch.setattr(peer, "_pane_cache", None)
     monkeypatch.setattr(peer, "_pane_refresh", None)
@@ -2429,15 +2422,9 @@ def _fake_kernel(monkeypatch, chain, platform):
     # Re-review blocker B1 (p_login.sh, a1_login.sh): macOS starts a terminal's
     # shell through login, root's for this user (euid 0, ruid this user's).
     pytest.param("darwin", [_mine("/bin/zsh"), LOGIN, _mine(TERMINAL)], {}, True,
-                 id="Terminal.app, through login"),
-    pytest.param("darwin", [_mine("/bin/zsh"), LOGIN,
-                            _mine("/Users/u/Library/Application Support/iTerm2/iTermServer-3.5.10")], {}, True,
-                 id="iTerm2, through login under its session server", marks=pytest.mark.variant(
-                     "iTerm2 holds its shells in a session server outside its app bundle")),
-    pytest.param("darwin", [_mine("/bin/zsh", {"TERM_PROGRAM": "vscode"}), _mine(
-        "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Plugin).app/Contents/MacOS/"
-        "Code Helper (Plugin)"), _mine("/Applications/Visual Studio Code.app/Contents/MacOS/Code")], {}, True,
-                 id="VS Code's terminal", marks=pytest.mark.variant("an IDE's pty host under its app")),
+                 id="Terminal.app, through login", marks=pytest.mark.variant(
+                     "login, root's for this user, ended the walk and refused the person's terminal")),
+    # p_tmux_detached.sh: detached tmux, its server under launchd, no agent in the chain.
     pytest.param("darwin", [_mine("/bin/zsh", {"TMUX": "/tmp/tmux-501/default,1,0"}),
                             _mine("/opt/homebrew/bin/tmux")], {}, True,
                  id="tmux", marks=pytest.mark.variant("tmux's server detaches to launchd")),
@@ -2447,31 +2434,41 @@ def _fake_kernel(monkeypatch, chain, platform):
                            _roots(comm="sshd", linux=True)], {}, True,
                  id="Linux, over ssh", marks=pytest.mark.variant(
                      "an unreadable sshd-session of this user's ended the walk unverified")),
-    pytest.param("linux", [_mine("/usr/bin/bash", linux=True), _mine("/usr/libexec/gnome-terminal-server", linux=True),
-                           _mine("/usr/lib/systemd/systemd", linux=True)], {}, True,
-                 id="Linux desktop terminal", marks=pytest.mark.variant(
-                     "a terminal emulator under the user's service manager")),
-    pytest.param("linux", [_mine("/usr/bin/brindle-desktop", linux=True), _mine("/usr/bin/gnome-shell", linux=True),
-                           _mine("/usr/lib/systemd/systemd", linux=True)], {}, True,
-                 id="brindle's app on Linux", marks=pytest.mark.variant(
-                     "the app's own turn-on, which the daemon walks the same way")),
     # Re-review minor 5: a person's own variables are no agent's.
     pytest.param("darwin", [_mine("/bin/zsh", {"CODEX_HOME": "/u/.codex"}), LOGIN, _mine(TERMINAL)],
                  {"CODEX_HOME": "/u/.codex", "TERM": "dumb"}, True,
                  id="a person's CODEX_HOME and TERM=dumb", marks=pytest.mark.variant(
                      "CODEX_HOME in a profile, or Emacs's TERM=dumb, refused every terminal")),
+    # Best effort (rv12): a top the walk doesn't recognise, or can't read, is no agent's.
+    # linux_scenarios.out 1b: `ssh host brindle privacy on`, whose parent is sshd's nondumpable session.
+    pytest.param("linux", [_nondumpable("sshd-session"), _roots(comm="sshd-session", linux=True),
+                           _roots(comm="sshd", linux=True)], {}, True,
+                 id="a one-shot ssh command", marks=pytest.mark.variant(
+                     "the brindle-agent check couldn't read a nondumpable caller and refused the person")),
+    # linux_scenarios2.out 3b: tmux's server reparented to the user's systemd (a subreaper).
+    pytest.param("linux", [_mine("/usr/bin/bash", {"TMUX": "/tmp/tmux-1000/default,1,0"}, linux=True),
+                           _mine("/usr/bin/tmux", linux=True), _mine("/usr/lib/systemd/systemd", linux=True)],
+                 {}, True, id="tmux under systemd --user", marks=pytest.mark.variant(
+                     "a top of this user's that names no terminal (systemd --user) refused the person")),
+    # linux_scenarios.out 5: VS Code Remote-SSH's server, node daemonized from ssh to init.
+    pytest.param("linux", [_mine("/usr/bin/bash", linux=True), _mine("/home/u/.vscode-server/bin/abc/node", argv=[
+        "/home/u/.vscode-server/bin/abc/node", "/home/u/.vscode-server/bin/abc/out/server-main.js"], linux=True)],
+                 {}, True, id="VS Code Remote-SSH", marks=pytest.mark.variant(
+                     "a node server that runs no agent, detached to init, refused the person")),
+    # a4_people.sh: tmux whose binary was replaced (brew upgrade) while its server runs.
+    pytest.param("darwin", [_mine("/bin/zsh", {"TMUX": "/tmp/tmux-501/default,1,0"}),
+                            _mine(None, argv=["tmux"])], {}, True,
+                 id="tmux whose binary was replaced", marks=pytest.mark.variant(
+                     "a top whose file can't be read refused the person")),
+    # p_detach.sh: a shell launchd or init took over (docker exec's shell, a reparent) shows no agent.
+    pytest.param("darwin", [_mine("/bin/sh")], {}, True,
+                 id="init after a reparent", marks=pytest.mark.variant(
+                     "a shell launchd took over was refused with no agent found")),
     # The agent shapes, still refused.
     pytest.param("darwin", [_mine("/bin/bash"), LOGIN, _mine("/usr/bin/script"), _mine("/bin/zsh"),
                             _mine(CLAUDE_BUILD), _mine(TERMINAL)], {}, False,
                  id="an agent's own login -pf", marks=pytest.mark.variant(
                      "the walk ended at login and never reached the agent above it")),
-    # Fable B2a, a4_detached.sh and p_detach.sh: a subshell whose parent exited.
-    pytest.param("darwin", [_mine("/bin/sh")], {}, False,
-                 id="detached: a shell launchd took over", marks=pytest.mark.variant(
-                     "a stripped, detached subshell turned the ping on")),
-    pytest.param("darwin", [_mine("/bin/bash"), LOGIN, _mine("/usr/bin/script")], {}, False,
-                 id="detached, then login -pf", marks=pytest.mark.variant(
-                     "login anywhere in the walk was taken for a person's session")),
     # Fable B2b, a5_node_agent.sh: npm and pip agents run under node and python.
     pytest.param("darwin", [_mine("/bin/zsh"), _mine("/opt/homebrew/Cellar/node/23.1.0/bin/node",
                                                       argv=["node", "--no-warnings", "/opt/homebrew/bin/gemini"]),
@@ -2542,25 +2539,25 @@ def _fake_kernel(monkeypatch, chain, platform):
         _mine("/bin/zsh"), _mine("/opt/homebrew/bin/tmux")], {}, False,
                  id="GitHub Copilot's CLI under node", marks=pytest.mark.variant(
                      "an agent CLI missing from AGENT_EXECUTABLES/AGENT_PACKAGES passed")),
-    # Review round 1: an ancestor gone was taken for another user's.
-    pytest.param("darwin", [_mine("/bin/zsh"), LOGIN, GONE], {}, False,
+    # An agent found above what can't be read: an ancestor gone ends the walk with none found.
+    pytest.param("darwin", [_mine("/bin/zsh"), _nondumpable("sshd-session"), _mine("/usr/local/bin/codex")],
+                 {}, False, id="an agent above an unreadable ancestor", marks=pytest.mark.variant(
+                     "the walk stopped at this user's nondumpable process and missed the agent above it")),
+    pytest.param("darwin", [_mine("/bin/zsh"), LOGIN, GONE], {}, True,
                  id="an ancestor gone", marks=pytest.mark.variant(
-                     "a walk cut short by an ancestor that exited let a turn-on through")),
-    pytest.param("linux", [_mine("/bin/sh", linux=True), _roots(comm="cron", linux=True)], {}, False,
-                 id="a crontab's job", marks=pytest.mark.variant("a root scheduler taken for a person's login")),
-    # Review round 2: one of this user's that can't be read isn't another user's.
-    pytest.param("linux", [_mine("/usr/bin/bash", linux=True), _nondumpable("sshd-session")], {}, False,
-                 id="Linux, this user's nondumpable process on top", marks=pytest.mark.variant(
-                     "one of this user's processes whose /proc entry shows as root's was taken for another user's")),
+                     "a walk cut short by an ancestor that exited refused the person")),
+    pytest.param("darwin", [GONE], {}, True,
+                 id="the command's parent gone", marks=pytest.mark.variant(
+                     "a caller the brindle-agent check couldn't read refused the person")),
 ])
 def test_a_turn_on_walks_the_callers_whole_ancestry(ping, monkeypatch, platform, chain, environ, turned_on):
-    """`brindle privacy on` from a person's terminal turns the ping on: the
-    walk (peer.turn_on_refusal, run for real on a faked process table)
+    """`brindle privacy on` turns the ping on unless an agent is detected:
+    the walk (peer.turn_on_refusal, run for real on a faked process table)
     climbs past what it can't read (login, root's for this user; Linux's
-    nondumpable sshd session) to launchd or init, and finds a person's
-    session there (a terminal, an IDE, tmux, sshd). Under an agent's CLI
-    (by its file, or the script node or python runs), from a shell launchd
-    took over, or with an ancestor gone, it refuses."""
+    nondumpable sshd session) and refuses under an agent's CLI (by its
+    file, or the script node or python runs) found anywhere above. It is
+    best effort: whatever it ends on (launchd or init, a top it doesn't
+    recognise or can't read, an ancestor gone) goes through."""
     monkeypatch.setattr(cli, "_coding_agent_ancestor", CODING_AGENT_ANCESTOR)
     for name, value in environ.items():
         monkeypatch.setenv(name, value)
@@ -2776,7 +2773,7 @@ def test_a_caller_under_a_coding_agent_never_records_the_notice(ping, monkeypatc
         monkeypatch.setenv("CLAUDECODE", "1")
         app = ping.app
     else:
-        # A person's session at the top (tmux's server), as a turn-on's walk needs.
+        # tmux's server at the top: what refuses is the marker or CLI below it.
         kernel = {4242: (4241, b"node\0", b"PATH=/usr/bin\0"), 4241: (4240, b"claude\0", parent_env),
                   4240: (1, b"tmux\0", b"")}
         monkeypatch.setattr(process_probe, "identity", lambda pid: (
@@ -2808,23 +2805,27 @@ def test_a_caller_under_a_coding_agent_never_records_the_notice(ping, monkeypatc
 
 
 @pytest.mark.parametrize("caller", [
-    "agent",
+    pytest.param("agent", marks=pytest.mark.variant("a brindle agent's process at the far end of a TCP connection")),
     pytest.param("person", marks=pytest.mark.variant("the person's own process, found the same way, goes through")),
     pytest.param("unidentified", marks=pytest.mark.variant("a TCP caller the lookup can't find is refused")),
     pytest.param("in_process", marks=pytest.mark.variant("a request on no socket at all is refused")),
+    pytest.param("unreadable", marks=pytest.mark.variant(
+        "a TCP peer found whose ancestry can't be read was refused, though no agent was detected")),
 ])
 def test_only_a_person_on_tcp_records_the_notice_or_turns_anything_on(ping, monkeypatch, caller):
     """The app talks to the daemon over TCP, where the token is all an agent
     would need: the process at the far end of the connection's own socket is
-    looked up (for real here) and checked as the Unix socket's guard checks
-    its caller. One that is an agent's, or that can't be identified at all,
+    looked up (for real here) and checked as a command's turn-on is (best
+    effort: a peer found whose ancestry can't be read goes through). One
+    that is an agent's, or a request with no process found behind it,
     can't record the notice or turn anything on; its opt-outs still go."""
     asked = []
+    unread = "the caller can't be checked (it exited, or isn't this user's process)"   # agent_caller's unread caller
     monkeypatch.setattr(peer, "agent_caller", lambda pid: asked.append(pid) or (
-        "an agent's process" if caller == "agent" else None))
+        "an agent's process" if caller == "agent" else unread if caller == "unreadable" else None))
     if caller == "unidentified":
         monkeypatch.setattr(peer, "tcp_peer_pid", lambda client, server: None)
-    refused = caller != "person"
+    refused = caller not in ("person", "unreadable")
     if caller == "in_process":
         direct = TestClient(build_app("token"), headers={"Authorization": "Bearer token"})
         codes = [direct.post("/v1/active-ping", json=body).status_code
@@ -2836,7 +2837,7 @@ def test_only_a_person_on_tcp_records_the_notice_or_turns_anything_on(ping, monk
     assert codes[:3] == ([403] * 3 if refused else [200] * 3)
     assert codes[3] == 200
     assert active_ping.status()["notice_seen"] is not refused
-    assert set(asked) == ({os.getpid()} if caller in ("agent", "person") else set())
+    assert set(asked) == ({os.getpid()} if caller in ("agent", "person", "unreadable") else set())
 
 
 def test_a_name_lookup_that_never_answers_gives_up_by_the_deadline(monkeypatch):

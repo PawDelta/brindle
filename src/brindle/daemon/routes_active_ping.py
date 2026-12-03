@@ -61,25 +61,27 @@ def _turns_on(data: dict) -> bool:
 
 async def _agent_refusal(request: Request, *, identified_only: bool = False) -> str | None:
     """Why the caller may not record the notice or turn anything on: it is,
-    or runs under, a brindle agent, or it can't be identified, on whatever
-    transport it came (fails closed). On the Unix socket the guard has
-    identified it and refused agents already (brindle.daemon.auth). Over
-    TCP, where the token is all an agent would need, the process at the far
-    end of the connection's own socket (peer.PEER_TCP, never the scope's
-    "client", which a forwarding header can rewrite) is looked up and
-    checked the same way. Anything else (no socket named, a platform that
-    can't name a TCP peer, a lookup that finds nobody) is refused. Then,
-    on either transport, a caller whose environment (or an ancestor's)
-    shows a coding agent's marker (CLAUDECODE, CODEX_SANDBOX, ...:
-    active_ping.agent_marker), or that runs under a coding agent's CLI, is
-    refused too; for a turn-on, so is one whose processes can't be read or
-    whose ancestry starts from no person's session (peer.coding_agent_refusal).
-    ``identified_only``: a caller that can't be identified goes through (a
-    send or a funnel step, which needs no person's say: only an agent's own
-    call is refused)."""
+    or runs under, a brindle agent, or no process at all can be found
+    behind the request. On the Unix socket the guard has identified it and
+    refused agents already (brindle.daemon.auth). Over TCP, where the token
+    is all an agent would need, the process at the far end of the
+    connection's own socket (peer.PEER_TCP, never the scope's "client",
+    which a forwarding header can rewrite) is looked up and checked the
+    same way. A request with no process to check (no socket named, a
+    platform that can't name a TCP peer, a lookup that finds nobody) is
+    refused. Then, on either transport, a caller whose environment (or an
+    ancestor's) shows a coding agent's marker (CLAUDECODE, CODEX_SANDBOX,
+    ...: active_ping.agent_marker), or that runs under a coding agent's
+    CLI, is refused too (peer.coding_agent_refusal). That walk is best
+    effort: it refuses the agents it detects, and an agent that hides how
+    it was started can still get around it. ``identified_only``: a request
+    with no process to check goes through (a send or a funnel step, which
+    needs no person's say: only an agent's own call is refused)."""
     from brindle.daemon import peer
 
-    unknown = None if identified_only else "the caller can't be identified"
+    unknown = None if identified_only else (
+        "no process could be found behind the request; run `brindle privacy on` "
+        "or `brindle usage-stats on` from your own terminal instead")
     pid = request.scope.get(peer.PEER_PID)
     if pid is None:
         ends = request.scope.get(peer.PEER_TCP)
@@ -88,12 +90,21 @@ async def _agent_refusal(request: Request, *, identified_only: bool = False) -> 
         pid = await run_in_threadpool(peer.tcp_peer_pid, *ends)
         if pid is None:
             return unknown
+        if not identified_only:
+            # A turn-on from a peer found: the same best-effort check as a command's
+            # (an ancestry that can't be read refuses nothing it hasn't detected).
+            why = await run_in_threadpool(peer.turn_on_refusal, pid)
+            return None if why is None else _the_caller(why)
         refused = await run_in_threadpool(peer.agent_caller, pid)
         if refused:
             return refused
-    # A turn-on fails closed: a caller whose processes can't be read is refused too.
-    why = await run_in_threadpool(lambda: peer.coding_agent_refusal(pid, fail_closed=not identified_only))
-    return None if why is None else f"the caller {why.removeprefix('it ')}"
+    why = await run_in_threadpool(peer.coding_agent_refusal, pid)
+    return None if why is None else _the_caller(why)
+
+
+def _the_caller(why: str) -> str:
+    """A refusal said of the caller: peer's "it runs under ..." as "the caller runs under ..."."""
+    return f"the caller {why.removeprefix('it ')}" if why.startswith("it ") else why
 
 
 async def update(request: Request) -> JSONResponse:

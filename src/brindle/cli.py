@@ -1636,7 +1636,9 @@ def _run_by_an_agent() -> str | None:
 def _coding_agent_ancestor() -> str | None:
     """Why the process that ran this command may not turn anything on
     (peer.turn_on_refusal): a brindle agent's through its ancestry, whatever
-    its environment says; a coding agent's; or one that can't be checked."""
+    its environment says, or a coding agent's. Best effort: it refuses the
+    agents it detects, and one that hides how it was started can still get
+    around it."""
     from brindle.daemon import peer
 
     return peer.turn_on_refusal(os.getppid())
