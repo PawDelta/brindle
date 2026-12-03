@@ -225,7 +225,7 @@ def _windows_parents(k) -> dict[int, int]:
 
 
 def _windows_kill_tree(pid: int) -> None:
-    """End ``pid`` and its descendants, parents first, looking again until
+    """End ``pid`` and its descendants, parents first, then look again until
     nothing new has joined (one may start a child as it is ended). Every
     handle stays open till the end, so no pid of the tree is anyone else's
     meanwhile. Like ``killpg``, it raises only when it ended nothing."""
@@ -247,7 +247,11 @@ def _windows_kill_tree(pid: int) -> None:
         began = born(pid)
         if began is None:
             raise _windows_error(pid)
-        tree, new = {pid: began}, [pid]
+        tree = {pid: began}
+        # The whole tree is read before any of it ends: a child that goes with its parent (a
+        # launcher's job object, as a venv's python.exe has) leaves the list, and what it
+        # started could no longer be found.
+        new = [pid, *_join_tree(tree, _windows_parents(k), born)]
         ended, refused = False, None
         while new:
             for p in new:

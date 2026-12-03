@@ -5,12 +5,16 @@ import shlex
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 from pathlib import Path
 
 import pytest
 
 from brindle.db import DB
+
+# Native Windows has no tmux, /bin/sh or user ids: the fixtures leave out what needs them.
+_WINDOWS = sys.platform == "win32"
 
 
 def full_text(db, agent_id, body):
@@ -116,7 +120,7 @@ def _tmux_path() -> str | None:
     from brindle import tmux
 
     if not _TMUX_PATH:
-        _TMUX_PATH.append(shutil.which(tmux._bin()))
+        _TMUX_PATH.append(None if _WINDOWS else shutil.which(tmux._bin()))
     return _TMUX_PATH[0]
 
 
@@ -265,6 +269,9 @@ def private_tmux_server():
 
     from brindle import tmux
 
+    if _WINDOWS:     # no tmux: no server to make, reap or watch
+        yield
+        return
     _reap_dead_test_servers()
     _KNOWN_SOCKETS.update(_socket_names())
     old = os.environ.get("BRINDLE_TMUX_SOCKET")
@@ -356,6 +363,9 @@ def pytest_runtest_teardown(item, nextitem):
 
     yield
     _START_TEST_SERVER.clear()
+    if _WINDOWS:
+        _TEST_SERVER.clear()
+        return
     while _TEST_SERVER:
         name = _TEST_SERVER.pop()
         # Most tests never start their server (it starts lazily): no socket,
@@ -411,7 +421,10 @@ def no_real_agent_cli(tmp_path, monkeypatch):
         argv = [os.fspath(a) for a in ([args] if isinstance(args, (str, os.PathLike)) else args)]
         exe = executable(argv)
         overrides = (os.environ.get("BRINDLE_CLAUDE_BIN"), os.environ.get("BRINDLE_CODEX_BIN"))
-        if os.path.basename(exe) in ("claude", "codex") or exe in overrides:
+        program = os.path.basename(exe)
+        if _WINDOWS:     # claude.exe, codex.cmd
+            program = os.path.splitext(program)[0].lower()
+        if program in ("claude", "codex") or exe in overrides:
             refuse(exe, argv)
         # The headless runner is a child process that resolves the binary itself.
         # Only the binary of the provider the launch uses matters: a test that
@@ -824,8 +837,9 @@ def cli_sign_in_unknown(monkeypatch):
 @pytest.fixture(scope="session")
 def _claude_stub_dir(tmp_path_factory):
     path = tmp_path_factory.mktemp("installed-clis")
-    stub = path / "claude"
-    stub.write_text("#!/bin/sh\nexit 1\n")
+    # Windows finds a program by its extension.
+    stub = path / ("claude.cmd" if _WINDOWS else "claude")
+    stub.write_text("@exit /b 1\n" if _WINDOWS else "#!/bin/sh\nexit 1\n")
     stub.chmod(0o755)
     # macOS's /usr/bin/git is a shim that looks up the developer tools on
     # every run (about 55ms a call, against 20ms for the git it runs): put
@@ -894,7 +908,7 @@ def _build_repo(base: Path, path_first: Path | None = None) -> Path:
     (work / ".env").write_text("SECRET=1\n")
     git("add", "-A")
     git("commit", "-qm", "init")
-    git("remote", "add", "origin", str(origin))
+    git("remote", "add", "origin", origin.as_posix())     # as ``repo`` looks for it in .git/config
     git("push", "-q", "-u", "origin", "main")
     git("remote", "set-head", "origin", "main")
     return work
@@ -928,5 +942,5 @@ def repo(tmp_path):
     work = tmp_path / "proj"
     config = work / ".git" / "config"
     config.write_text(config.read_text().replace(
-        f"url = {template / 'origin.git'}\n", f"url = {tmp_path / 'origin.git'}\n"))
+        f"url = {(template / 'origin.git').as_posix()}\n", f"url = {(tmp_path / 'origin.git').as_posix()}\n"))
     return work
