@@ -11,6 +11,7 @@ import json
 import os
 
 import pytest
+import yaml
 
 from brindle import ci_client, ci_federation as fed, ci_hosts, secrets
 from brindle.ci_client import CIError
@@ -178,11 +179,24 @@ def test_the_cloud_is_selected_by_the_cicd_variables():
     assert ci_hosts.cloud_from_env({}) is None
 
 
-def test_init_writes_the_cloud_template_and_warns(tmp_path):
+@pytest.mark.parametrize("previous_audience,expected_audience", [
+    (None, "https://getbrindle.io"),
+    pytest.param("https://pawdelta.com/brindle", "https://pawdelta.com/brindle", marks=pytest.mark.variant(
+        "adding cloud sign-in to an existing workflow preserves its legacy brindle audience")),
+])
+def test_init_writes_the_cloud_template_and_warns(tmp_path, previous_audience, expected_audience):
     said = []
+    if previous_audience:
+        workflow = ci_hosts.GITLAB_TEMPLATE.replace(ci_client.OIDC_AUDIENCE, previous_audience)
+        (tmp_path / ".gitlab-ci.yml").write_text(workflow)
     path = ci_hosts.init_gitlab(cwd=str(tmp_path), is_entitled=lambda: True, say=said.append, env=AZURE,
-                                preview=True)   # foundry is in preview
-    assert path.read_text() == ci_hosts.render_template("foundry")
+                                force=bool(previous_audience), preview=True)   # foundry is in preview
+    job = yaml.safe_load(path.read_text())["brindle-ci"]
+    assert job["id_tokens"] == {
+        "BRINDLE_ID_TOKEN": {"aud": expected_audience},
+        "BRINDLE_AZURE_ID_TOKEN": {"aud": "api://AzureADTokenExchange"},
+    }
+    assert job["variables"]["CLAUDE_CODE_USE_FOUNDRY"] == "1"
     assert any("lifetime must cover the job timeout" in s for s in said)
 
 

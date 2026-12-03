@@ -32,6 +32,7 @@ FEATURE = "ci_enterprise"
 GITLAB_PATH_RE = ci_client.PROJECT_RE   # group[/subgroup...]/project
 GITLAB_CI_FILE = ".gitlab-ci.yml"
 ID_TOKEN_ENV = "BRINDLE_ID_TOKEN"        # the id_tokens: variable of the template
+LEGACY_OIDC_AUDIENCE = "https://pawdelta.com/brindle"
 PROJECT_TOKEN_ENV = "BRINDLE_GITLAB_TOKEN"   # a project access token (api scope), preferred over CI_JOB_TOKEN
 API_MAX_RESPONSE = 1024 * 1024
 API_TIMEOUT = 30.0
@@ -249,7 +250,7 @@ def get_host(name: str | None = None, env: Mapping[str, str] | None = None, *,
     return GitLabHost(request, env)
 
 
-GITLAB_TEMPLATE = """\
+GITLAB_TEMPLATE = f"""\
 # brindle CI on GitLab (written by `brindle ci init --host gitlab`).
 # Set BRINDLE_PRO_TOKEN (the org CI token) as a masked, protected CI/CD variable, and
 # BRINDLE_GITLAB_TOKEN (a project access token with the api scope) so brindle can open
@@ -263,8 +264,8 @@ brindle-ci:
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
   id_tokens:
-    BRINDLE_ID_TOKEN:
-      aud: https://pawdelta.com/brindle
+    {ID_TOKEN_ENV}:
+      aud: {ci_client.OIDC_AUDIENCE}
   variables:
     GIT_DEPTH: "0"
   script:
@@ -303,12 +304,14 @@ CLOUD_ID_TOKENS = {   # cloud: (id_tokens variable, aud, CLAUDE_CODE_USE_* varia
 }
 
 
-def render_template(cloud: str | None = None) -> str:
+def render_template(cloud: str | None = None, *, audience: str = ci_client.OIDC_AUDIENCE) -> str:
     """The brindle job template; with ``cloud`` (bedrock, vertex or foundry),
     also the ``id_tokens`` entry and ``CLAUDE_CODE_USE_*`` variable that make
     the job sign in to Claude on that cloud with no stored cloud secret."""
+    token_entry = f"    {ID_TOKEN_ENV}:\n      aud: {audience}\n"
+    text = GITLAB_TEMPLATE.replace(f"    {ID_TOKEN_ENV}:\n      aud: {ci_client.OIDC_AUDIENCE}\n", token_entry, 1)
     if cloud is None:
-        return GITLAB_TEMPLATE
+        return text
     if cloud not in CLOUD_ID_TOKENS:
         raise CIError(f"cloud must be one of {', '.join(CLOUD_ID_TOKENS)}")
     var, aud, use, ids = CLOUD_ID_TOKENS[cloud]
@@ -318,9 +321,8 @@ def render_template(cloud: str | None = None) -> str:
         f"# WARNING: GitLab can't mint a new ID token mid-job, so brindle writes this one once and\n"
         f"# never refreshes it. Its lifetime must cover the job timeout: set the {cloud} identity\n"
         f"# provider's maximum token lifetime, and this job's `timeout:`, to match.\n")
-    text = GITLAB_TEMPLATE.replace("\nstages:", "\n" + comment + "\nstages:", 1)
-    text = text.replace("      aud: https://pawdelta.com/brindle\n",
-                        f"      aud: https://pawdelta.com/brindle\n    {var}:\n      aud: {aud}\n", 1)
+    text = text.replace("\nstages:", "\n" + comment + "\nstages:", 1)
+    text = text.replace(token_entry, f"{token_entry}    {var}:\n      aud: {aud}\n", 1)
     return text.replace('    GIT_DEPTH: "0"\n', f'    GIT_DEPTH: "0"\n    {use}: "1"\n', 1)
 
 
@@ -345,7 +347,8 @@ def init_gitlab(*, cwd: str, is_entitled: Callable[[], bool] | None = None,
     entitlement, and never overwrites an existing file unless ``force``.
     ``cloud`` adds that cloud's keyless sign-in (see :func:`render_template`);
     it defaults to the cloud ``env`` selects. A preview cloud needs ``preview``
-    (see :func:`ci_client.preview_check`)."""
+    (see :func:`ci_client.preview_check`). Replacing an older brindle
+    template preserves its ID token audience."""
     ci_client.refuse_airgap()
     get_host(GITLAB, {}, is_entitled=is_entitled)
     path = Path(cwd) / GITLAB_CI_FILE
@@ -358,7 +361,11 @@ def init_gitlab(*, cwd: str, is_entitled: Callable[[], bool] | None = None,
     cloud = cloud or cloud_from_env(env)
     if warning := ci_client.preview_check(cloud, preview=preview, env=env):
         say(warning)
-    path.write_text(render_template(cloud), encoding="utf-8")
+    audience = ci_client.OIDC_AUDIENCE
+    legacy_entry = f"\n    {ID_TOKEN_ENV}:\n      aud: {LEGACY_OIDC_AUDIENCE}\n"
+    if force and path.exists() and legacy_entry in path.read_text(encoding="utf-8"):
+        audience = LEGACY_OIDC_AUDIENCE
+    path.write_text(render_template(cloud, audience=audience), encoding="utf-8")
     say(f"wrote {GITLAB_CI_FILE}")
     say(f"set {ci_client.ENV_TOKEN} (the org CI token), {PROJECT_TOKEN_ENV} and your model keys as masked "
         "CI/CD variables, then commit the file")
