@@ -334,10 +334,41 @@ pub(crate) fn start_command(bin: &Path, path: &OsStr, engine: Option<&Path>) -> 
     let direct = engine
         .filter(|engine| crate::engine::is_launcher(engine, bin))
         .and_then(|engine| crate::engine::launcher_exec(engine, path));
-    match direct {
+    let cmd = match direct {
         Some((python, before, path)) => daemon_process(&python, &before, &path),
         None => daemon_command(bin, path),
-    }
+    };
+    #[cfg(unix)]
+    let cmd = {
+        // Bind telemetry turn-ons to the binary that started this daemon. A digest
+        // survives app restarts and AppImage remounts without trusting path layouts.
+        const KEY: &str = "BRINDLE_TELEMETRY_APP_SHA256";
+        let mut cmd = cmd;
+        cmd.env_remove(KEY);
+        if let Some(digest) = telemetry_app_digest() {
+            cmd.env(KEY, digest);
+        }
+        cmd
+    };
+    cmd
+}
+
+#[cfg(unix)]
+fn telemetry_app_digest() -> Option<&'static str> {
+    use sha2::{Digest, Sha256};
+    static DIGEST: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    DIGEST
+        .get_or_init(|| {
+            #[cfg(target_os = "linux")]
+            let executable = PathBuf::from("/proc/self/exe");
+            #[cfg(not(target_os = "linux"))]
+            let executable = std::env::current_exe().ok()?;
+            let mut file = File::open(executable).ok()?;
+            let mut hasher = Sha256::new();
+            io::copy(&mut file, &mut hasher).ok()?;
+            Some(format!("{:x}", hasher.finalize()))
+        })
+        .as_deref()
 }
 
 /// `program`, given `before` ahead of `daemon --idle-exit`: see `daemon_command`.

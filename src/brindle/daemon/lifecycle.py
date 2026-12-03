@@ -1511,6 +1511,7 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
     from brindle.daemon.auth import new_token
 
     parent = _app_parent()      # before anything is started that would inherit it
+    app_digest = os.environ.pop("BRINDLE_TELEMETRY_APP_SHA256", None)
     _raise_file_limit()
     token = new_token()
     socks, info = prepare(token, unix=unix, tcp=tcp)
@@ -1528,7 +1529,7 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
     from brindle import debuglog
 
     debuglog.Uploader().start()
-    activity = Activity(build_app(token, port=info["port"], poller=poller))
+    activity = Activity(build_app(token, port=info["port"], poller=poller, app_digest=app_digest))
     activity.state.resuming = idle_exit
     server = make_server(activity)
     recovery = Recovery()

@@ -8,7 +8,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from brindle.daemon import peer
-from brindle.daemon.auth import CALLER_UNCHECKED, TELEMETRY_CALLER_CHECK
+from brindle.daemon.auth import CALLER_UNCHECKED, TELEMETRY_APP_DIGEST, TELEMETRY_CALLER_CHECK
 
 _UPDATE_KEYS = {"notice_seen", "enabled", "active_ping", "usage_stats", "policy_version"}
 
@@ -97,7 +97,8 @@ async def _agent_refusal(request: Request, *, identified_only: bool = False) -> 
             raise HTTPException(503, "caller verification is temporarily unavailable")
         if refused:
             return refused
-        if not await run_in_threadpool(peer.desktop_app_caller, pid):
+        app_digest = request.scope[TELEMETRY_APP_DIGEST]
+        if app_digest is None or not await run_in_threadpool(peer.desktop_app_caller, pid, app_digest):
             return "the request must come from the brindle desktop app"
     elif tcp:
         try:

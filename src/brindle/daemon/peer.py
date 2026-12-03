@@ -11,16 +11,17 @@ turn-ons on both transports. See :mod:`brindle.daemon.routes_active_ping`."""
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import os
 import re
 import shutil
 import socket
+import stat
 import struct
 import sys
 import time
 from collections.abc import Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
-from pathlib import PurePath
 from threading import Lock
 
 from brindle import procs
@@ -218,26 +219,18 @@ def agent_caller(pid: int) -> str | None:
     return next((f"the caller runs under brindle agent {aid}" for aid in sorted(owners)), None)
 
 
-def desktop_app_caller(pid: int) -> bool:
-    """Whether the kernel names the native Tauri app's executable for this peer.
-
-    Recognize the executable's package layout or Cargo build directory. This
-    is a best-effort path check and uses only the kernel's executable path.
-    """
-    executable = process_probe.executable(pid)
-    if not executable:
+def desktop_app_caller(pid: int, expected_digest: str) -> bool:
+    """Compare the peer image to the digest registered at daemon startup."""
+    image = process_probe.executable_file(pid)
+    if image is None:
         return False
-    path = PurePath(executable)
-    if not path.is_absolute() or path.name != "brindle-desktop":
+    try:
+        with os.fdopen(os.open(image, os.O_RDONLY | os.O_NONBLOCK), "rb") as file:
+            if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+                return False
+            return hashlib.file_digest(file, "sha256").hexdigest() == expected_digest
+    except OSError:
         return False
-    if path.parent.name in ("debug", "release"):
-        return True     # Cargo's output directory, including custom target locations
-    if sys.platform == "darwin":
-        return path.parts[-3:-1] == ("Contents", "MacOS") and path.parent.parent.parent.suffix == ".app"
-    if sys.platform.startswith("linux"):
-        return (path.parent == PurePath("/usr/bin") or
-                (path.parts[-3:-1] == ("usr", "bin") and path.parent.parent.parent.name.startswith(".mount_")))
-    return False
 
 
 def coding_agent_marker(pid: int) -> str | None:
