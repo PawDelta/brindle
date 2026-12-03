@@ -43,7 +43,6 @@ Like every events plugin, ``emit`` never raises into brindle.
 from __future__ import annotations
 
 import csv
-import fcntl
 import hashlib
 import io
 import json
@@ -60,6 +59,7 @@ from pathlib import Path
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
+from brindle import filelock
 from brindle.events import Event, EventsPlugin
 
 log = logging.getLogger(__name__)
@@ -192,11 +192,11 @@ def _open_private(path: Path, flags: int) -> int:
 def _locked(path: Path):
     fd = _open_private(_lock_path(path), os.O_RDWR | os.O_CREAT)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        filelock.acquire(fd)
         try:
             yield
         finally:
-            fcntl.flock(fd, fcntl.LOCK_UN)
+            filelock.release(fd)
     finally:
         os.close(fd)
 

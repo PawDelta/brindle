@@ -51,7 +51,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from brindle.config import CONFIG_DIR, WEIGHTS, RepoConfig, config_root, load_repo_config, workspace_config
-from brindle import bus, escapes, knowledge, spawn
+from brindle import bus, escapes, knowledge, pidctl, spawn
 from brindle.db import SMALL_FIX, DB, Agent, Autopilot, GoalArchive, Milestone, Workspace, check_state
 from brindle.profiles import load_profile
 
@@ -1810,10 +1810,8 @@ def run_check(cmd: str, cwd: str, env: dict[str, str], timeout: int,
 
 
 def _kill_group(proc: subprocess.Popen) -> None:
-    import signal
-
     try:
-        os.killpg(proc.pid, signal.SIGKILL)
+        pidctl.kill_tree(proc.pid)
     except (ProcessLookupError, PermissionError):
         proc.kill()
 
