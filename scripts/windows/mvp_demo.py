@@ -13,6 +13,8 @@ folder in the VM.
 Every fact in the report is read from the run: the daemon's API, brindle's database, git
 and Windows' own record of the processes started. Exits 0 only when every step passed.
 """
+from __future__ import annotations      # the Mac's own python3 may be 3.9
+
 import json
 import os
 import platform
