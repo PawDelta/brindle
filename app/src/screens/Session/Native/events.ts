@@ -21,7 +21,21 @@ export type NativeEvent = Base &
     | { type: "turn_start"; content: string }
     | { type: "assistant"; content: string | null; stop_reason?: string | null; tool_calls?: ToolCallRef[]; message?: { id?: string; model?: string | null; usage?: Record<string, number> } }
     | ({ type: "tool_call" } & ToolCallRef)
-    | { type: "permission_request"; tool_call_id: string; name: string; arguments: Record<string, unknown> }
+    | {
+        type: "permission_request";
+        tool_call_id: string;
+        name: string;
+        arguments: Record<string, unknown>;
+        /* What the app answers (brindle.native.asks): POST /v1/agents/{id}/permission {request: id}.
+           Missing on transcripts written before the app could answer. */
+        id?: string;
+        tool?: string;
+        /* The call as the request shows it: its command (Bash), else the path or glob it acts on. */
+        command?: string;
+        pattern?: string;
+        /* "app": held for the app's answer; "inbox": the Inbox card answers it. */
+        via?: "app" | "inbox";
+      }
     | { type: "tool_result"; tool_call_id: string; name: string; content: string; is_error: boolean }
     | { type: "usage"; kind: "reply" | "summary"; model?: string | null; input_tokens: number; output_tokens: number; cache_read_tokens: number; total: { input_tokens: number; output_tokens: number; cache_read_tokens: number } }
     | { type: "note"; kind: "message" | "nudge" | "fold" | "max_steps" | string; text: string }

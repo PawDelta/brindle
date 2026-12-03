@@ -29,6 +29,16 @@ export interface Step {
   result: { content: string; isError: boolean } | null;
   /* The call needed someone's yes (permission_request). */
   asked: boolean;
+  /* That request as the event gave it: the id an answer names, and where it is held. */
+  request: PermissionRequest | null;
+}
+
+export interface PermissionRequest {
+  id: string | null;
+  via: "app" | "inbox" | null;
+  /* What the request shows: a command (Bash), else the path or glob. */
+  command: string | null;
+  pattern: string | null;
 }
 
 /* A run of tool calls with nothing said between them: one block. */
@@ -137,7 +147,7 @@ export function reduce(state: Conversation, e: NativeEvent): Conversation {
       if (e.content?.trim()) turn.items.push({ kind: "said", text: e.content, at: e.ts });
       break;
     case "tool_call": {
-      const step: Step = { id: e.id, name: e.name, args: e.arguments ?? {}, start: e.ts, end: null, result: null, asked: false };
+      const step: Step = { id: e.id, name: e.name, args: e.arguments ?? {}, start: e.ts, end: null, result: null, asked: false, request: null };
       const tail = turn.items[turn.items.length - 1];
       if (tail?.kind === "steps") turn.items[turn.items.length - 1] = { kind: "steps", steps: [...tail.steps, step] };
       else turn.items.push({ kind: "steps", steps: [step] });
@@ -145,7 +155,10 @@ export function reduce(state: Conversation, e: NativeEvent): Conversation {
     }
     case "permission_request": {
       const step = stepOf(turn, e.tool_call_id);
-      if (step) step.asked = true;
+      if (step) {
+        step.asked = true;
+        step.request = { id: e.id ?? null, via: e.via ?? null, command: e.command ?? null, pattern: e.pattern ?? null };
+      }
       break;
     }
     case "tool_result": {

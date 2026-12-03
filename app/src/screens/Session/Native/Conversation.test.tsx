@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Conversation } from "./Conversation";
+import type { NativeEvent } from "./events";
 import { FAILED, LONG, WAITING, WORKING } from "./fixtures";
 import { build } from "./turns";
 
@@ -21,6 +22,36 @@ describe("native conversation", () => {
     const failed = screen.getAllByTestId("step").filter((r) => r.dataset.state === "failed");
     expect(failed.map((r) => within(r).queryByTestId("output") !== null)).toEqual([true, true]);
     expect(within(failed[1]).getByTestId("output").textContent).toMatch(/old_string was not found/);
+  });
+
+  it("opens a call that fails while it is drawn running, and keeps it closed once closed by hand", () => {
+    const at = WORKING[WORKING.length - 1];
+    const fail: NativeEvent = { v: 1, seq: at.seq + 1, ts: at.ts + 3, type: "tool_result", tool_call_id: "t2", name: "Bash", content: "2 failed, 212 passed\n[exit code 1]", is_error: true };
+    const next: NativeEvent = { v: 1, seq: at.seq + 2, ts: at.ts + 4, type: "tool_call", id: "r7", name: "Read", arguments: { path: "billing/money.py" } };
+    const row = () => screen.getAllByTestId("step").find((r) => r.textContent?.includes("pytest -q") && !r.textContent.includes("test_rollup"))!;
+    const { rerender } = render(<Conversation conversation={build(WORKING)} agent="developer" />);
+    expect(within(row()).queryByTestId("output")).toBeNull();
+    rerender(<Conversation conversation={build([...WORKING, fail])} agent="developer" />);
+    expect(row().dataset.state).toBe("failed");
+    expect(within(row()).queryByTestId("output")).not.toBeNull();
+    fireEvent.click(within(row()).getAllByRole("button")[0]);
+    rerender(<Conversation conversation={build([...WORKING, fail, next])} agent="developer" />);
+    expect(within(row()).queryByTestId("output")).toBeNull();
+  });
+
+  it("opens reads in a row into a row per read, and numbers an edit's diff from where it applied", () => {
+    render(<Conversation conversation={build(WORKING)} agent="developer" />);
+    const reads = screen.getByTestId("reads");
+    fireEvent.click(within(reads).getAllByRole("button")[0]);
+    const each = within(reads).getAllByTestId("step");
+    expect(each).toHaveLength(6);
+    fireEvent.click(within(each[2]).getAllByRole("button")[0]);
+    expect(within(each[2]).getByTestId("output").textContent).toContain("billing/money.py");
+
+    const edit = screen.getAllByTestId("step").find((r) => r.textContent?.includes("billing/rollup.py") && r.textContent.includes("+2"))!;
+    fireEvent.click(within(edit).getAllByRole("button")[0]);
+    const removed = within(edit).getByTestId("diff").querySelectorAll("[data-line=del]");
+    expect([...removed].map((l) => l.firstElementChild?.textContent)).toEqual(["40", "41"]);
   });
 
   it("answers the permission from its buttons and keys, and holds the call off the steps", async () => {
@@ -44,7 +75,11 @@ describe("native conversation", () => {
     expect(screen.getByTestId("earlier-turns").textContent).toContain("1 earlier turn");
     expect(screen.getByTestId("summarised")).toBeTruthy();
     // Two finished turns below the rule fold; the running one keeps its rows.
-    expect(screen.getAllByTestId("folded-work")).toHaveLength(2);
+    const folded = screen.getAllByTestId("folded-work");
+    expect(folded).toHaveLength(2);
+    // Each says what its work did: the worker it handed the task to, then the branch it merged and its edit.
+    expect(folded.map((f) => [...f.querySelectorAll("[data-did]")].map((d) => (d as HTMLElement).dataset.did))).toEqual([["assign"], ["merge", "edit"]]);
+    expect(folded.map((f) => f.textContent)).toEqual([expect.stringMatching(/developer.*feat\/invoice-csv/), expect.stringContaining("feat/invoice-csv")]);
     expect(screen.getAllByTestId("turn").at(-1)!.querySelectorAll("[data-testid=step]").length).toBe(2);
   });
 });

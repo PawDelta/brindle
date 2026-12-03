@@ -15,11 +15,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, CloseIcon } from "../../../components/icons";
 import { button, main, quiet } from "../../../components/ui";
-import { hunksOf, type FileDiff } from "../../Branch/parseDiff";
-import { HunkLines } from "../SessionDiffEditor";
 import type { PermissionChoice, PermissionPort } from "./permission";
 import { Prose } from "./Prose";
-import { CAP, diffOf, duration, outcomeOf, outputOf, stepTime, targetIsCode, targetOf, verbOf, type Outcome } from "./steps";
+import { CAP, didOf, diffOf, duration, numbered, type Did, outcomeOf, outputOf, stepTime, targetIsCode, targetOf, verbOf, type Outcome } from "./steps";
 import { foldOf, isOpen, layout, pendingPermission, stopped, type Conversation as State, type Failure, type Item, type Message, type Step, type Turn } from "./turns";
 
 /* Level 1: a fill a step off the page, no edge, no shadow. */
@@ -45,7 +43,8 @@ export interface ConversationProps {
   where?: string;
   /* The time now (Unix seconds), for how long a running call has run. */
   now?: number | null;
-  /* How the permission card answers; null while it isn't known (the card's buttons wait). */
+  /* How the permission card answers (permission.permissionPort for the pending call); null when
+     its request can't be answered here by its id: the card then points to the Inbox. */
   permission?: PermissionPort | null;
   resending?: Resending | null;
   onResendNow?: () => void;
@@ -204,21 +203,41 @@ function Bubble({ message }: { message: Message }) {
   );
 }
 
-/* A finished turn's work on one line: how many steps, what they changed, how long. */
-function Folded({ turn, steps, work, open, onToggle }: { turn: Turn; steps: Step[]; work: Item[]; open: boolean; onToggle(): void }) {
-  let add = 0;
-  let del = 0;
-  let files = 0;
-  let failed = 0;
-  for (const s of steps) {
-    const o = outcomeOf(s);
-    if (o?.kind === "diff") {
-      add += o.add;
-      del += o.del;
-      files++;
-    }
-    if (o?.kind === "fail") failed++;
+function Counts({ add, del }: { add: number; del: number }) {
+  return (
+    <span className="ml-1 font-mono text-[12px]">
+      <span className="text-pass">+{add}</span> <span className="text-fail">−{del}</span>
+    </span>
+  );
+}
+
+/* One thing a folded turn's work did, in a few words. */
+function DidView({ did }: { did: Did }) {
+  switch (did.kind) {
+    case "merge":
+      return (
+        <>
+          merged {did.branch}
+          {did.add !== null && did.del !== null && <Counts add={did.add} del={did.del} />}
+        </>
+      );
+    case "assign":
+      return <>assigned {did.who}{did.branch && ` on ${did.branch}`}</>;
+    case "edit":
+      return (
+        <>
+          edited {did.files} {did.files === 1 ? "file" : "files"}
+          <Counts add={did.add} del={did.del} />
+        </>
+      );
+    case "failed":
+      return <span className="text-fail">{did.n} failed</span>;
   }
+}
+
+/* A finished turn's work on one line: how many steps, what they did, how long. */
+function Folded({ turn, steps, work, open, onToggle }: { turn: Turn; steps: Step[]; work: Item[]; open: boolean; onToggle(): void }) {
+  const did = didOf(steps);
   const n = steps.length;
   const said = work.filter((i) => i.kind !== "steps").length;
   return (
@@ -227,15 +246,12 @@ function Folded({ turn, steps, work, open, onToggle }: { turn: Turn; steps: Step
         <span className="text-ink-3">{open ? <ChevronDownIcon size={12} /> : <ChevronRightIcon size={12} />}</span>
         <span className="font-medium text-ink">{n > 0 ? `${n} ${n === 1 ? "step" : "steps"}` : `${said} ${said === 1 ? "message" : "messages"}`}</span>
         <span className="min-w-0 flex-1 truncate text-ink-2">
-          {files > 0 && (
-            <>
-              edited {files} {files === 1 ? "file" : "files"}{" "}
-              <span className="ml-1 font-mono text-[12px]">
-                <span className="text-pass">+{add}</span> <span className="text-fail">−{del}</span>
-              </span>
-            </>
-          )}
-          {failed > 0 && <span className="ml-2 text-fail">{failed} failed</span>}
+          {did.map((d, i) => (
+            <span key={i} data-did={d.kind}>
+              {i > 0 && <span className="mx-1.5 text-ink-3">·</span>}
+              <DidView did={d} />
+            </span>
+          ))}
         </span>
         {turn.end !== null && <span className="font-mono text-[12px] text-ink-3">{duration(turn.end - turn.start)}</span>}
       </button>
@@ -263,18 +279,19 @@ function rowsOf(steps: Step[]): Row[] {
 function StepsBlock({ steps, now }: { steps: Step[]; now: number | null }) {
   return (
     <div className={`flex flex-col rounded-card ${soft} p-1`} data-testid="steps">
-      {rowsOf(steps).map((row) => (row.kind === "reads" ? <Reads key={row.steps[0].id} steps={row.steps} /> : <StepRow key={row.step.id} step={row.step} now={now} />))}
+      {rowsOf(steps).map((row) => (row.kind === "reads" ? <Reads key={row.steps[0].id} steps={row.steps} now={now} /> : <StepRow key={row.step.id} step={row.step} now={now} />))}
     </div>
   );
 }
 
 const rowClass = "flex h-8 w-full items-center gap-2 rounded-ctl pl-2 pr-2.5 text-left text-[13px]";
 
-function Reads({ steps }: { steps: Step[] }) {
+/* Reads in a row on one line; opened, a row per read, each opening on what it read. */
+function Reads({ steps, now }: { steps: Step[]; now: number | null }) {
   const [open, setOpen] = useState(false);
   const paths = steps.map(targetOf);
   return (
-    <div data-testid="step" data-state="done">
+    <div data-testid="reads" data-state="done">
       <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className={rowClass}>
         <span className="text-ink-3">{open ? <ChevronDownIcon size={12} /> : <ChevronRightIcon size={12} />}</span>
         <span className="w-[46px] shrink-0 font-medium text-ink">Read</span>
@@ -285,8 +302,8 @@ function Reads({ steps }: { steps: Step[] }) {
         </span>
       </button>
       {open && (
-        <div className="px-1 pb-1 pt-0.5">
-          <Output lines={paths} />
+        <div className="flex flex-col pl-4">
+          {steps.map((s) => <StepRow key={s.id} step={s} now={now} />)}
         </div>
       )}
     </div>
@@ -295,8 +312,15 @@ function Reads({ steps }: { steps: Step[] }) {
 
 function StepRow({ step, now }: { step: Step; now: number | null }) {
   const outcome = outcomeOf(step);
-  // A failed call opens on what came back; the rest open on a click.
-  const [open, setOpen] = useState(outcome?.kind === "fail");
+  const failed = outcome?.kind === "fail";
+  // A call opens on what came back when it fails, whether it was drawn failed or
+  // failed while running; the rest open on a click. Closed by hand, it stays closed.
+  const [open, setOpen] = useState(failed);
+  const [wasFailed, setWasFailed] = useState(failed);
+  if (failed !== wasFailed) {
+    setWasFailed(failed);
+    if (failed) setOpen(true);
+  }
   const diff = step.result && !step.result.isError ? diffOf(step) : null;
   const output = diff ? [] : outputOf(step);
   const time = stepTime(step, now);
@@ -312,7 +336,7 @@ function StepRow({ step, now }: { step: Step; now: number | null }) {
         {time && <span className="w-[38px] shrink-0 text-right font-mono text-[12px] text-ink-3">{time}</span>}
       </button>
       {open && opens && (
-        <div className="px-1 pb-1 pt-0.5">{diff ? <DiffWell path={targetOf(step)} lines={diff.lines} /> : <Output lines={output} failed={step.result?.isError} />}</div>
+        <div className="px-1 pb-1 pt-0.5">{diff ? <DiffWell lines={diff.lines} start={diff.start} /> : <Output lines={output} failed={step.result?.isError} />}</div>
       )}
     </div>
   );
@@ -384,13 +408,21 @@ function Output({ lines, failed = false }: { lines: string[]; failed?: boolean }
   );
 }
 
-/* An Edit's or a Write's change, drawn by the review sheet's own hunk renderer. */
-function DiffWell({ path, lines }: { path: string; lines: string[] }) {
+/* An Edit's or a Write's change in a well: the file's line numbers, the sign, the text;
+   added lines on the pass tint, removed ones on the fail tint. */
+function DiffWell({ lines, start }: { lines: string[]; start: number | null }) {
   const [shown, more] = useCap(lines);
-  const file: FileDiff = { path, oldPath: null, status: "modified", added: 0, removed: 0, binary: false, lines: ["@@ @@", ...shown], blob: null };
   return (
-    <div className={`${well} overflow-x-auto py-1.5 text-[12.5px]`} data-testid="diff">
-      <HunkLines file={file} hunk={hunksOf(file)[0]} split={false} />
+    <div className={`${well} overflow-x-auto py-1.5 font-mono text-[12.5px] leading-[20px]`} data-testid="diff">
+      <div className="w-max min-w-full">
+        {numbered(shown, start).map((l, i) => (
+          <div key={i} className={`flex ${l.sign === "+" ? "bg-pass-soft" : l.sign === "-" ? "bg-fail-soft" : ""}`} data-line={l.sign === "+" ? "add" : l.sign === "-" ? "del" : "context"}>
+            <span className="w-[42px] shrink-0 select-none pr-2 text-right text-ink-3">{l.n}</span>
+            <span className={`w-4 shrink-0 select-none ${l.sign === "+" ? "text-pass" : "text-fail"}`}>{l.sign === " " ? "" : l.sign}</span>
+            <span className="whitespace-pre pr-3 text-ink">{l.text || " "}</span>
+          </div>
+        ))}
+      </div>
       {more && <div className="px-3">{more}</div>}
     </div>
   );
@@ -462,7 +494,7 @@ function Permission({ step, agent, where, port }: { step: Step; agent: string; w
       ) : (
         <div className="mt-2.5 flex flex-col gap-1">
           <div className="px-1 font-mono text-[12.5px] text-ink">{targetOf(step)}</div>
-          {diff && <DiffWell path={targetOf(step)} lines={diff.lines} />}
+          {diff && <DiffWell lines={diff.lines} start={diff.start} />}
         </div>
       )}
       <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -482,6 +514,7 @@ function Permission({ step, agent, where, port }: { step: Step; agent: string; w
           <Key>enter</Key> allow <span className="mx-1 text-ink-3">·</span> <Key>esc</Key> deny
         </span>
       </div>
+      {!port && <p className="mt-2 px-1 text-[12px] text-ink-2" data-testid="permission-elsewhere">Answer it from its card in the Inbox.</p>}
       {error && <p className="mt-2 px-1 text-[12px] text-fail" role="alert">{error}</p>}
     </div>
   );

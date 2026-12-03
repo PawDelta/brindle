@@ -19,19 +19,23 @@ const VERBS: Record<string, string> = {
   report_result: "Report",
   submit_review: "Review",
   workspace_diff: "Diff",
+  merge_workspace: "Merge",
   read_analysis_doc: "Read",
   assign: "Assign",
   handoff: "Assign",
 };
 
-export const verbOf = (name: string) => VERBS[name] ?? name;
+/* brindle's tools by their own names, whether the loop calls them plainly or through MCP. */
+const tool = (name: string) => name.replace(/^mcp__brindle__/, "");
+
+export const verbOf = (name: string) => VERBS[tool(name)] ?? name;
 
 const str = (v: unknown) => (typeof v === "string" ? v : v == null ? "" : JSON.stringify(v));
 
 /* What the call acts on, on one line. */
 export function targetOf(step: Step): string {
   const a = step.args;
-  switch (step.name) {
+  switch (tool(step.name)) {
     case "Bash":
       return str(a.command);
     case "Glob":
@@ -48,7 +52,9 @@ export function targetOf(step: Step): string {
       return str(a.workspace) || "this branch";
     case "assign":
     case "handoff":
-      return str(a.task).split("\n")[0];
+      return [str(a.agent_profile), str(a.task).split("\n")[0]].filter(Boolean).join(" · ");
+    case "merge_workspace":
+      return str(a.workspace);
     default:
       if (typeof a.path === "string") return a.path;
       return Object.entries(a).map(([k, v]) => `${k}=${str(v)}`).join(" ");
@@ -56,7 +62,51 @@ export function targetOf(step: Step): string {
 }
 
 /* Whether the target is code (a path, a command) and set in mono, or words. */
-export const targetIsCode = (step: Step) => !["send_message", "report_result", "submit_review", "assign", "handoff"].includes(step.name);
+export const targetIsCode = (step: Step) => !["send_message", "report_result", "submit_review", "assign", "handoff"].includes(tool(step.name));
+
+/* What a finished turn's work did, for its folded line: the branches it merged,
+   the work it handed out, the files it edited, the calls that failed. A merge's
+   +/− is there only when its reply carries git's counts. */
+export type Did =
+  | { kind: "merge"; branch: string; add: number | null; del: number | null }
+  | { kind: "assign"; who: string; branch: string | null }
+  | { kind: "edit"; files: number; add: number; del: number }
+  | { kind: "failed"; n: number };
+
+export function didOf(steps: Step[]): Did[] {
+  const did: Did[] = [];
+  let files = 0;
+  let add = 0;
+  let del = 0;
+  let failed = 0;
+  for (const s of steps) {
+    const o = outcomeOf(s);
+    if (o?.kind === "fail") failed++;
+    if (o?.kind === "diff") {
+      files++;
+      add += o.add;
+      del += o.del;
+    }
+    const content = s.result && !s.result.isError ? s.result.content : null;
+    if (content === null) continue;
+    const name = tool(s.name);
+    if (name === "merge_workspace" && /^Merged\b/.test(content)) {
+      const counts = (word: string) => {
+        const m = new RegExp(String.raw`(\d+) ${word}`).exec(content);
+        return m ? Number(m[1]) : null;
+      };
+      did.push({ kind: "merge", branch: /^Merged (\S+)/.exec(content)![1], add: counts("insertions?\\(\\+\\)"), del: counts("deletions?\\(-\\)") });
+    } else if (name === "assign" || name === "handoff") {
+      // "Started worker <id> (<profile>) in workspace <ws> on branch <branch>." (mcp_server.assign)
+      const who = str(s.args.agent_profile) || /\(([^)\s]+)\)/.exec(content)?.[1] || "a worker";
+      const branch = str(s.args.branch) || /\bon branch (\S+?)\.?(?:\s|$)/.exec(content)?.[1] || null;
+      did.push({ kind: "assign", who, branch });
+    }
+  }
+  if (files) did.push({ kind: "edit", files, add, del });
+  if (failed) did.push({ kind: "failed", n: failed });
+  return did;
+}
 
 export type Outcome =
   | { kind: "pass"; text?: string }
@@ -66,14 +116,16 @@ export type Outcome =
   | { kind: "diff"; add: number; del: number }
   | null;
 
-/* A diff of an Edit or Write as unified lines (" ", "-", "+"), with what it adds and removes.
+/* A diff of an Edit or Write as unified lines (" ", "-", "+"), with what it adds and
+   removes, and the file's line it starts at: 1 for a Write; for an Edit, the line
+   its result names ("... from line 40", native/tools.py), null before it has run.
    An Edit's old and new text share their first and last lines when the agent quoted
    them to make the match unique: those stay as context. */
-export function diffOf(step: Step): { lines: string[]; add: number; del: number } | null {
+export function diffOf(step: Step): { lines: string[]; add: number; del: number; start: number | null } | null {
   const a = step.args;
   if (step.name === "Write" && typeof a.content === "string") {
     const lines = splitLines(a.content);
-    return { lines: lines.map((l) => `+${l}`), add: lines.length, del: 0 };
+    return { lines: lines.map((l) => `+${l}`), add: lines.length, del: 0, start: 1 };
   }
   if (step.name !== "Edit" || typeof a.old_string !== "string" || typeof a.new_string !== "string") return null;
   const old = splitLines(a.old_string);
@@ -88,7 +140,25 @@ export function diffOf(step: Step): { lines: string[]; add: number; del: number 
     lines: [...old.slice(0, head).map((l) => ` ${l}`), ...removed.map((l) => `-${l}`), ...added.map((l) => `+${l}`), ...old.slice(old.length - tail).map((l) => ` ${l}`)],
     add: added.length,
     del: removed.length,
+    start: startOf(step),
   };
+}
+
+const startOf = (step: Step) => {
+  const m = step.result && !step.result.isError ? /\bfrom line (\d+)\b/.exec(step.result.content) : null;
+  return m ? Number(m[1]) : null;
+};
+
+/* The diff's lines numbered as the design numbers them: context and added lines by the
+   new file, removed lines by the old one, both from `start`; no numbers without it. */
+export function numbered(lines: string[], start: number | null): { n: number | null; sign: " " | "+" | "-"; text: string }[] {
+  let old = start ?? 0;
+  let neu = start ?? 0;
+  return lines.map((l) => {
+    const sign = l[0] === "+" || l[0] === "-" ? l[0] : " ";
+    const n = sign === "-" ? old++ : sign === "+" ? neu++ : (old++, neu++);
+    return { n: start === null ? null : n, sign, text: l.slice(1) };
+  });
 }
 
 const splitLines = (text: string) => {

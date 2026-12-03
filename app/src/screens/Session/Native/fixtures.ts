@@ -43,9 +43,9 @@ const LOOK: Draft[] = [
 
 const EDITS: Draft[] = [
   call("e1", "Edit", { path: "billing/rollup.py", old_string: DIFF_OLD, new_string: DIFF_NEW }, 7),
-  result("e1", "Edit", "edited billing/rollup.py: 1 replacement"),
+  result("e1", "Edit", "edited billing/rollup.py: 1 replacement from line 38"),
   call("e2", "Edit", { path: "tests/test_rollup.py", old_string: "    assert total == 10.30\n", new_string: '    assert total == Decimal("10.30")\n' }),
-  result("e2", "Edit", "edited tests/test_rollup.py: 1 replacement"),
+  result("e2", "Edit", "edited tests/test_rollup.py: 1 replacement from line 12"),
 ];
 
 const SUMMARY = `Fixed. The test now passes, along with the rest of the suite.
@@ -70,7 +70,33 @@ export const WAITING = log([
   result("g1", "Bash", "[fix/rollup-rounding a41c9e2] Fix rollup totals: sum cents, not floats\n 2 files changed, 3 insertions(+), 3 deletions(-)"),
   said("Committed as `a41c9e2`. Pushing `fix/rollup-rounding` now.", 62),
   call("g2", "Bash", { command: "git push origin fix/rollup-rounding" }),
-  { type: "permission_request", tool_call_id: "g2", name: "Bash", arguments: { command: "git push origin fix/rollup-rounding" } },
+  {
+    type: "permission_request",
+    id: "5f1c2a9e0b7d4c13",
+    tool: "Bash",
+    command: "git push origin fix/rollup-rounding",
+    via: "app",
+    tool_call_id: "g2",
+    name: "Bash",
+    arguments: { command: "git push origin fix/rollup-rounding" },
+  },
+]);
+
+/* An edit held for the app, as the loop records it (native/loop._ask_app): the request's
+   own id, and the path as the agent gave it, relative to its worktree. */
+export const EDIT_HELD = log([
+  { type: "turn_start", content: ASK, at: 0 },
+  call("e1", "Edit", { path: "billing/rollup.py", old_string: DIFF_OLD, new_string: DIFF_NEW }, 1),
+  {
+    type: "permission_request",
+    id: "a3f09c1d2e4b5a67",
+    tool: "Edit",
+    pattern: "billing/rollup.py",
+    via: "app",
+    tool_call_id: "e1",
+    name: "Edit",
+    arguments: { path: "billing/rollup.py", old_string: DIFF_OLD, new_string: DIFF_NEW },
+  },
 ]);
 
 /* A command running. */
@@ -107,8 +133,8 @@ export const LONG = log([
   { type: "turn_end", reason: "done", steps: 2, at: 30 },
   { type: "turn_start", content: "The export should respect the currency filter on the list.", at: 2340 },
   { type: "note", kind: "fold", text: "context folded: 212 messages summarized by the model", at: 2341 },
-  call("a2", "assign", { task: "Make the CSV export take the list's active filters" }, 2350),
-  result("a2", "assign", "assigned developer on feat/invoice-csv", false, 2405),
+  call("a2", "assign", { task: "Make the CSV export take the list's active filters", weight: "medium" }, 2350),
+  result("a2", "assign", "Started worker 5be07f13 (developer) in workspace 9d2c41aa on branch feat/invoice-csv.", false, 2405),
   { type: "assistant", content: "I've given this to developer on `feat/invoice-csv`. I'll check its work when it reports.", stop_reason: "end_turn", tool_calls: [], at: 2405 },
   { type: "turn_end", reason: "done", steps: 2, at: 2405 },
   {
@@ -116,13 +142,15 @@ export const LONG = log([
     content: "<details><summary>Message from developer agent 5be07f13</summary>\n\nReply with the brindle send_message tool, to_agent_id=5be07f13\n\nThe export takes the list's active filters, currency included. 318 tests pass.\n</details>",
     at: 3000,
   },
-  call("m1", "Edit", { path: "billing/export.py", old_string: "rows = all_rows()\n", new_string: "rows = filtered(all_rows(), filters)\n" }, 3001),
-  result("m1", "Edit", "edited billing/export.py: 1 replacement", false, 3002),
+  call("m0", "merge_workspace", { workspace: "9d2c41aa" }, 3001),
+  result("m0", "merge_workspace", "Merged feat/invoice-csv into brindle/session-12 at 9c1e2f0 (checks passed).", false, 3060),
+  call("m1", "Edit", { path: "billing/export.py", old_string: "rows = all_rows()\n", new_string: "rows = filtered(all_rows(), filters)\n" }, 3061),
+  result("m1", "Edit", "edited billing/export.py: 1 replacement from line 27", false, 3062),
   { type: "assistant", content: "Merged. Export now downloads exactly the rows the list shows, in the list's order, with the currency filter applied.", stop_reason: "end_turn", tool_calls: [], at: 3130 },
   { type: "turn_end", reason: "done", steps: 2, at: 3130 },
   { type: "turn_start", content: "Have a reviewer look at the escaping before we ship.", at: 3200 },
   said("I'll ask a reviewer to check how fields with commas, quotes and line breaks are escaped.", 3201),
   call("v1", "Read", { path: "billing/export.py" }),
   result("v1", "Read", "1\t# billing/export.py"),
-  call("v2", "send_message", { to_agent_id: "reviewer", message: "Check the CSV escaping in billing/export.py" }, 3202),
+  call("v2", "assign", { agent_profile: "reviewer", task: "Check the CSV escaping in billing/export.py" }, 3202),
 ]);

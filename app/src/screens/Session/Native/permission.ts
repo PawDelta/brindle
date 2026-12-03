@@ -1,8 +1,19 @@
-/* How the permission card answers. A native call that needs a person is held
-   by the engine like a hook's (native/runner.ask_person → agents._hold_for_app),
-   so it is answered the way the Inbox answers one: POST /inbox/{agent}/permission
-   with the request exactly as shown (permissionAnswer). The card only knows the
-   event; this finds the inbox item that is that call, and answers it. */
+/* How the permission card answers. The card knows its call's
+   permission_request event, and answers that request by the id the event
+   carries (brindle.native.asks), never by what the call touches:
+
+   - via "app": held for the app. POST /agents/{agent}/permission
+     {request: id, answer} (DaemonClient.answerNativePermission); "Always
+     allow" is the engine's allow_pattern, which keeps exactly this call
+     (asks.default_rule) when no pattern is sent.
+   - via "inbox": the Inbox card holds it. Answered through that card
+     (POST /inbox/{agent}/permission, permissionAnswer), found by the same
+     request id, and only by it.
+
+   A request with no id (a transcript from before the app could answer), or
+   whose card can't be found by its id, gets no port: the card shows the
+   call and sends the person to the Inbox, rather than answering something
+   else. */
 
 import type { DaemonClient } from "../../../api/client";
 import type { InboxItemDTO } from "../../../api/schema";
@@ -17,23 +28,28 @@ export interface PermissionPort {
   answer(choice: PermissionChoice): Promise<unknown>;
 }
 
-/* What the engine shows as a request's target (permissions.Request.target): a command, else a path. */
-const targetOf = (step: Step) => {
-  const a = step.args;
-  return typeof a.command === "string" ? a.command : typeof a.path === "string" ? a.path : null;
-};
+type Client = Pick<DaemonClient, "answerNativePermission" | "inboxAction">;
 
-/* The agent's permission item that is this call: same tool and target, answerable here. */
-export function permissionItemFor(items: InboxItemDTO[], agentId: string, step: Step): InboxItemDTO | null {
-  const target = targetOf(step);
-  return (
-    items.find((i) => {
-      const p = i.permission;
-      if (i.kind !== "permission" || i.agent_id !== agentId || !p || p.via !== "hook" || p.terminal) return false;
-      if (p.tool && p.tool !== step.name) return false;
-      return target === null || p.target == null || p.target === target;
-    }) ?? null
-  );
+/* The port that answers `step`'s request, or null when nothing can be answered by its id. */
+export function permissionPort(client: Client, agentId: string, step: Step, inbox: InboxItemDTO[] = []): PermissionPort | null {
+  const request = step.request;
+  if (!request?.id) return null;
+  const id = request.id;
+  if (request.via === "app") {
+    // The engine's default pattern is this exact call: shown as the call, and
+    // not offered when the request names nothing (a bare tool would allow every call).
+    const spec = (request.command ?? request.pattern ?? "").split(/\s+/).filter(Boolean).join(" ");
+    return {
+      always: spec || null,
+      answer: (choice) =>
+        client.answerNativePermission(agentId, { request: id, answer: choice === "allow_always" ? "allow_pattern" : choice }),
+    };
+  }
+  const item = inbox.find((i) => {
+    const p = i.permission;
+    return i.kind === "permission" && i.agent_id === agentId && !!p && p.via === "hook" && !p.terminal && p.request_id === id;
+  });
+  return item ? inboxPermissionPort(client, item) : null;
 }
 
 /* "brindle's permission rule: allow bash prefix 'git push origin'" → "git push origin *": the rule's own pattern. */
@@ -44,7 +60,7 @@ export function alwaysPattern(rule: string | null | undefined): string | null {
   return /\bprefix\b/.test(rule) ? `${quoted[1]} *` : quoted[1];
 }
 
-export function inboxPermissionPort(client: Pick<DaemonClient, "inboxAction">, item: InboxItemDTO): PermissionPort {
+function inboxPermissionPort(client: Pick<DaemonClient, "inboxAction">, item: InboxItemDTO): PermissionPort {
   const always = item.permission?.choices?.find((c) => c.choice === "allow_always");
   return {
     always: always ? (alwaysPattern(always.rule) ?? "") : null,
