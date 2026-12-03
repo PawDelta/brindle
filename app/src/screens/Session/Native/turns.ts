@@ -1,0 +1,249 @@
+/* The native event stream (events.ts) folded into turns: what was asked, and
+   everything done about it in order: what the agent said, its runs of tool
+   calls, messages that arrived mid-turn, and how it ended. `reduce` takes one
+   event at a time, so a replay and a live follow build the same thing; it
+   copies only the turn an event touches. */
+
+import type { NativeDelta, NativeEvent } from "./events";
+
+/* Who sent a message: null for the person; else the agent (its profile) or "brindle". */
+export interface Message {
+  kind: "message";
+  text: string;
+  from: string | null;
+  at: number;
+}
+
+export interface Said {
+  kind: "said";
+  text: string;
+  at: number;
+}
+
+export interface Step {
+  id: string;
+  name: string;
+  args: Record<string, unknown>;
+  start: number;
+  end: number | null;
+  result: { content: string; isError: boolean } | null;
+  /* The call needed someone's yes (permission_request). */
+  asked: boolean;
+  /* That request as the event gave it: the id an answer names, and where it is held. */
+  request: PermissionRequest | null;
+}
+
+export interface PermissionRequest {
+  id: string | null;
+  via: "app" | "inbox" | null;
+  /* What the request shows: a command (Bash), else the path or glob. */
+  command: string | null;
+  pattern: string | null;
+}
+
+/* A run of tool calls with nothing said between them: one block. */
+export interface Steps {
+  kind: "steps";
+  steps: Step[];
+}
+
+/* The loop's own word in a turn (it stopped at its step limit). */
+export interface Note {
+  kind: "note";
+  text: string;
+  at: number;
+}
+
+/* The turn failed (an `error` event): an endpoint that stopped answering, or the loop's own failure. */
+export interface Failure {
+  kind: "error";
+  error: string;
+  message: string;
+  at: number;
+}
+
+export type Item = Said | Steps | Message | Note | Failure;
+
+export interface Turn {
+  seq: number;
+  /* What started it; null for a transcript that begins mid-turn. */
+  prompt: Message | null;
+  items: Item[];
+  start: number;
+  end: number | null;
+  reason: string | null;
+  /* The context was summarised during this turn (a `fold` note). */
+  summarised: { at: number; text: string } | null;
+}
+
+export interface Conversation {
+  turns: Turn[];
+  /* The last event's seq: the `since` to follow from. */
+  seq: number;
+  /* The reply being streamed now (deltas after `seq`), and the last delta read. */
+  live: string;
+  dseq: number;
+}
+
+export const EMPTY: Conversation = { turns: [], seq: 0, live: "", dseq: 0 };
+
+/* A message as brindle delivers it: plain from the person, or from another
+   agent wrapped by agents.format_message ("<details><summary>Message from
+   <profile> agent <id></summary> ... </details>") and/or after the line
+   agents.message_lead types ("brindle delivered this message from <profile> agent <id>:"). */
+export function parseMessage(raw: string, at: number): Message {
+  let text = raw.replace(/\r\n?/g, "\n").trim();
+  let from: string | null = null;
+  const lead = /^brindle delivered this message(?: from (.+?))?:\s*\n?/.exec(text);
+  if (lead) {
+    from = lead[1] ? who(lead[1]) : "brindle";
+    text = text.slice(lead[0].length).trim();
+  }
+  const wrapped = /^<details><summary>Message from (.+?)<\/summary>\s*([\s\S]*?)\s*<\/details>$/.exec(text);
+  if (wrapped) {
+    from = who(wrapped[1]);
+    text = wrapped[2].replace(/^Reply with the brindle send_message tool[^\n]*\n*/, "").trim();
+  }
+  return { kind: "message", text, from, at };
+}
+
+/* "developer agent 5be07f13" → "developer"; "agent 5be07f13" stays as it is. */
+const who = (sender: string) => sender.replace(/^(\S+) agent \S+$/, "$1");
+
+const newTurn = (seq: number, at: number, prompt: Message | null): Turn => ({ seq, prompt, items: [], start: at, end: null, reason: null, summarised: null });
+
+/* The last turn, copied so it can change, with a new one opened first when there is none. */
+function lastTurn(turns: Turn[], e: NativeEvent): [Turn[], Turn] {
+  const next = turns.slice();
+  const last = next.length ? { ...next[next.length - 1], items: next[next.length - 1].items.slice() } : newTurn(e.seq, e.ts, null);
+  if (next.length) next[next.length - 1] = last;
+  else next.push(last);
+  return [next, last];
+}
+
+/* `turn`'s step `id`, copied into its block so it can change; null when the call isn't in the turn. */
+function stepOf(turn: Turn, id: string): Step | null {
+  for (let i = turn.items.length - 1; i >= 0; i--) {
+    const item = turn.items[i];
+    if (item.kind !== "steps") continue;
+    const at = item.steps.findIndex((s) => s.id === id);
+    if (at < 0) continue;
+    const steps = item.steps.slice();
+    steps[at] = { ...steps[at] };
+    turn.items[i] = { kind: "steps", steps };
+    return steps[at];
+  }
+  return null;
+}
+
+export function reduce(state: Conversation, e: NativeEvent): Conversation {
+  if (e.seq <= state.seq) return state;    // already read: a replay overlapping a follow
+  const base = { ...state, seq: e.seq, live: "", dseq: 0 };
+  if (e.type === "turn_start") return { ...base, turns: [...state.turns, newTurn(e.seq, e.ts, parseMessage(e.content, e.ts))] };
+  if (e.type === "usage") return { ...base, live: state.live, dseq: state.dseq };
+  const [turns, turn] = lastTurn(state.turns, e);
+  switch (e.type) {
+    case "assistant":
+      if (e.content?.trim()) turn.items.push({ kind: "said", text: e.content, at: e.ts });
+      break;
+    case "tool_call": {
+      const step: Step = { id: e.id, name: e.name, args: e.arguments ?? {}, start: e.ts, end: null, result: null, asked: false, request: null };
+      const tail = turn.items[turn.items.length - 1];
+      if (tail?.kind === "steps") turn.items[turn.items.length - 1] = { kind: "steps", steps: [...tail.steps, step] };
+      else turn.items.push({ kind: "steps", steps: [step] });
+      break;
+    }
+    case "permission_request": {
+      const step = stepOf(turn, e.tool_call_id);
+      if (step) {
+        step.asked = true;
+        step.request = { id: e.id ?? null, via: e.via ?? null, command: e.command ?? null, pattern: e.pattern ?? null };
+      }
+      break;
+    }
+    case "tool_result": {
+      const step = stepOf(turn, e.tool_call_id);
+      if (step) {
+        step.end = e.ts;
+        step.result = { content: e.content ?? "", isError: !!e.is_error };
+      }
+      break;
+    }
+    case "note":
+      if (e.kind === "message") turn.items.push(parseMessage(e.text, e.ts));
+      else if (e.kind === "fold") turn.summarised = { at: e.ts, text: e.text };
+      else if (e.kind === "max_steps") turn.items.push({ kind: "note", text: e.text, at: e.ts });
+      // A nudge is the loop talking to its model, not to anyone reading.
+      break;
+    case "turn_end":
+      turn.end = e.ts;
+      turn.reason = e.reason;
+      break;
+    case "error":
+      turn.items.push({ kind: "error", error: e.kind, message: e.message, at: e.ts });
+      break;
+  }
+  return { ...base, turns };
+}
+
+/* Streamed text of the reply being written: only deltas after the last event read, each once. */
+export function withDeltas(state: Conversation, deltas: NativeDelta[]): Conversation {
+  let { live, dseq } = state;
+  for (const d of deltas) {
+    if (d.after !== state.seq || d.dseq <= dseq) continue;
+    live += d.text;
+    dseq = d.dseq;
+  }
+  return live === state.live ? state : { ...state, live, dseq };
+}
+
+export const build = (events: NativeEvent[], deltas: NativeDelta[] = []): Conversation => withDeltas(events.reduce(reduce, EMPTY), deltas);
+
+/* -- reading a conversation ------------------------------------------------ */
+
+export const isOpen = (turn: Turn) => turn.end === null;
+
+/* The call waiting on someone's yes: asked, unanswered, in a turn still running. */
+export function pendingPermission(c: Conversation): Step | null {
+  const turn = c.turns[c.turns.length - 1];
+  if (!turn || !isOpen(turn)) return null;
+  for (const item of turn.items) {
+    if (item.kind !== "steps") continue;
+    const step = item.steps.find((s) => s.asked && !s.result);
+    if (step) return step;
+  }
+  return null;
+}
+
+/* The failure that stopped the last turn, if that is how it ended. */
+export function stopped(c: Conversation): Failure | null {
+  const turn = c.turns[c.turns.length - 1];
+  if (!turn || turn.reason !== "error") return null;
+  const failure = [...turn.items].reverse().find((i): i is Failure => i.kind === "error");
+  return failure ?? null;
+}
+
+/* Turns kept open below the chip when the context was never summarised. */
+export const KEEP_TURNS = 12;
+
+/* How the column lays the turns out: the earlier ones in one chip at the top
+   (every turn before the one whose context was last summarised, and any past
+   KEEP_TURNS), the rule where it was summarised, and the turns shown. */
+export function layout(c: Conversation): { folded: Turn[]; summary: { at: number; text: string } | null; shown: Turn[] } {
+  let cut = -1;
+  c.turns.forEach((t, i) => {
+    if (t.summarised) cut = i;
+  });
+  const summary = cut >= 0 ? c.turns[cut].summarised : null;
+  const from = Math.max(cut, 0, c.turns.length - KEEP_TURNS);
+  return { folded: c.turns.slice(0, from), summary, shown: c.turns.slice(from) };
+}
+
+/* A finished turn as it folds: its question, its work on one line, and its answer (the last thing it said). */
+export function foldOf(turn: Turn): { answer: Said | null; work: Item[]; steps: Step[] } {
+  const last = turn.items.length - 1;
+  const answer = last >= 0 && turn.items[last].kind === "said" ? (turn.items[last] as Said) : null;
+  const work = answer ? turn.items.slice(0, last) : turn.items.slice();
+  const steps = work.flatMap((i) => (i.kind === "steps" ? i.steps : []));
+  return { answer, work, steps };
+}
