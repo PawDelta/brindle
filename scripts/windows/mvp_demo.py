@@ -187,6 +187,8 @@ class Demo:
             "checks": ["git grep -q Notes -- NOTES.md"], "review": True, "review_profile": "review.claude-sonnet.low",
             "supervisor_profile": "dev.claude-haiku", "routing": {"light": ["dev.claude-haiku"]},
             "local_models": False, "fetch": False, "max_agents": 1,
+            # The session is on main, as a repo's first is, where the pipeline merges only when told to (as brindle.demo does).
+            "auto_merge_default_branch": True,
         }, indent=2) + "\n", encoding="utf-8")
         subprocess.run(["git", "init", "-q", "-b", "main", str(self.repo)], check=True)
         self.git("config", "user.name", "brindle demo")
