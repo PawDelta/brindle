@@ -20,41 +20,7 @@ import brindle
 # curses and tty aren't in Windows' stdlib either (tty imports termios).
 POSIX_ONLY = {"fcntl", "termios", "pty", "resource", "pwd", "grp", "tty", "curses"}
 
-NOT_CONVERTED: set[str] = {
-    "brindle.active_ping",
-    "brindle.cloud_credential",
-    "brindle.cloud_login",
-    "brindle.codemap",
-    "brindle.coverage_map",
-    "brindle.cull",
-    "brindle.daemon.lifecycle",
-    "brindle.daemon.pty_view",
-    "brindle.debuglog",
-    "brindle.fair_share",
-    "brindle.gates",
-    "brindle.history",
-    "brindle.intent",
-    "brindle.model_access",
-    "brindle.pipeline",
-    "brindle.plan_docs",
-    "brindle.plans",
-    "brindle.pool",
-    "brindle.pro.audit_chain",
-    "brindle.pro.audit_export",
-    "brindle.pro.auth",
-    "brindle.pro.team_events",
-    "brindle.pro.team_seat",
-    "brindle.provider_health",
-    "brindle.providers_install",
-    "brindle.quota",
-    "brindle.reap",
-    "brindle.sidebar_follow",
-    "brindle.sidebar_logo",
-    "brindle.tasks",
-    "brindle.trash",
-    "brindle.updates",
-    "brindle.watch",
-}
+NOT_CONVERTED: set[str] = set()
 
 
 def _modules() -> list[str]:
