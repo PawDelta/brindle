@@ -358,8 +358,29 @@ def test_ctrl_c_is_on_only_while_the_program_runs(psmux, monkeypatch, tmp_path):
     monkeypatch.setattr(tmux, "sys", SimpleNamespace(platform="win32", stderr=sys.stderr))
     monkeypatch.setattr(tmux, "subprocess", SimpleNamespace(
         Popen=lambda *a, **k: done.append("started") or SimpleNamespace(wait=lambda: 0)))
-    tmux.DIALECT.run_child(["prog"], str(tmp_path), {})
+    tmux.DIALECT.run_child([sys.executable], str(tmp_path), {})
     assert done == [(None, False), "started", (None, True)]
+
+
+@pytest.mark.parametrize("argument, starts", [
+    pytest.param("plain words", True, marks=pytest.mark.variant("a program of the same name in the worktree")),
+    pytest.param("two\nlines", False, marks=pytest.mark.variant("cmd.exe would cut or run a batch file's argument")),
+])
+def test_a_program_is_the_one_on_path_and_gets_its_arguments_whole(psmux, monkeypatch, tmp_path, argument, starts):
+    for folder in ("worktree", "bin"):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "claude.CMD").write_text("")
+        (tmp_path / folder / "claude.CMD").chmod(0o755)
+    started = []
+    monkeypatch.chdir(tmp_path / "worktree")
+    monkeypatch.setattr(ctypes, "windll", SimpleNamespace(
+        kernel32=SimpleNamespace(SetConsoleCtrlHandler=lambda *a: None)), raising=False)
+    monkeypatch.setattr(tmux, "sys", SimpleNamespace(platform="win32", stderr=sys.stderr))
+    monkeypatch.setattr(tmux, "subprocess", SimpleNamespace(
+        Popen=lambda argv, **k: started.append(argv) or SimpleNamespace(wait=lambda: 0)))
+    env = {"Path": os.pathsep.join([".", str(tmp_path / "bin")]), "PATHEXT": ".CMD"}
+    tmux.DIALECT.run_child(["claude", argument], str(tmp_path / "worktree"), env)
+    assert started == ([[str(tmp_path / "bin" / "claude.CMD"), argument]] if starts else [])
 
 
 # ---- reading ----

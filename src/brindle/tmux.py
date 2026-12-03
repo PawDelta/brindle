@@ -2133,6 +2133,7 @@ class Psmux(Dialect):
         starts with ``@brindle_exit`` unset."""
         import base64
         import json
+        from contextlib import suppress
         from threading import Event
 
         tag, agent, _launch, encoded = argv
@@ -2153,8 +2154,6 @@ class Psmux(Dialect):
             os.environ["BRINDLE_TMUX_SOCKET"] = spec["server"]
         else:
             os.environ.pop("BRINDLE_TMUX_SOCKET", None)
-        # run_child looks a bare name up on PATH, never in the worktree it starts in.
-        os.environ["NoDefaultCurrentDirectoryInExePath"] = "1"
 
         def option(*args: str) -> bool:
             try:
@@ -2177,10 +2176,35 @@ class Psmux(Dialect):
                 gate = Path(spec["gate"])
                 while not gate.exists():
                     Event().wait(self.GATE_POLL)
-                gate.unlink(missing_ok=True)
+                with suppress(OSError):     # a scanner may hold a new file: leaving it harms nothing
+                    gate.unlink()
             status = self.run_child(spec["argv"], spec["cwd"], env)
         option(*target, "@brindle_exit", str(status))
         return status
+
+    # What cmd.exe, which runs a .cmd or .bat, reads in an argument whatever Popen's quoting.
+    CMD_READS = frozenset('\r\n"%&|<>^')
+
+    @staticmethod
+    def find_program(name: str, env: dict[str, str]) -> str:
+        """``name`` as given when it has a folder, else the file it names in ``env``'s
+        PATH. Only absolute folders are looked in, never the worktree the pane is
+        in: CreateProcess and 3.11's shutil.which both try that one first."""
+        if os.path.dirname(name):
+            return name
+        named = {k.upper(): v for k, v in env.items()}
+        endings = [""]
+        if sys.platform == "win32":     # an npm folder has ``claude``, a shell script, beside ``claude.cmd``
+            pathext = (named.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD").split(";")
+            if os.path.splitext(name)[1].upper() not in [e.upper() for e in pathext]:
+                endings = pathext
+        for folder in named.get("PATH", "").split(os.pathsep):
+            if os.path.isabs(folder):
+                for ending in endings:
+                    path = os.path.join(folder, name + ending)
+                    if os.path.isfile(path) and os.access(path, os.X_OK):
+                        return path
+        raise FileNotFoundError(f"{name} is not on PATH")
 
     def run_child(self, argv: list[str], cwd: str, env: dict[str, str]) -> int:
         """Run ``argv`` in this console to its end. psmux starts its server with
@@ -2189,7 +2213,8 @@ class Psmux(Dialect):
         Ctrl-C then reaches the child by itself; this process takes SIGINT with a
         handler that does nothing. Once the child ends Ctrl-C is turned off again:
         one that comes late must stop neither this process nor the psmux command
-        that keeps the exit status. 127 when the program can't be started."""
+        that keeps the exit status. 127 when the program can't be started, which
+        includes a batch file given an argument cmd.exe would change (CMD_READS)."""
         kernel32 = None
         if sys.platform == "win32":
             import ctypes
@@ -2199,10 +2224,11 @@ class Psmux(Dialect):
         try:
             if kernel32:
                 kernel32.SetConsoleCtrlHandler(None, False)
-            program = argv[0]
-            if not os.path.dirname(program):    # CreateProcess finds no .cmd, and not on ``env``'s PATH
-                search = next((v for k, v in env.items() if k.upper() == "PATH"), None)
-                program = shutil.which(program, path=search) or program
+            program = self.find_program(argv[0], env)
+            if program.lower().endswith((".cmd", ".bat")) and any(self.CMD_READS.intersection(a) for a in argv[1:]):
+                print(f"brindle: not starting {program}: cmd.exe runs it and would change its arguments, or run "
+                      "part of them. Install the program's own .exe instead.", file=sys.stderr)
+                return 127
             return subprocess.Popen([program, *argv[1:]], cwd=cwd, env=env).wait()
         except OSError as e:
             print(f"brindle: couldn't start {argv[0]}: {e}", file=sys.stderr)
