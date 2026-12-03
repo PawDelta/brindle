@@ -17,7 +17,7 @@
 <p align="center">
   <a href="https://getbrindle.io/">Website</a> ·
   <a href="https://getbrindle.io/docs/">Docs</a> ·
-  <a href="https://pawdelta.com/brindle/downloads/">Download the app</a> ·
+  <a href="https://getbrindle.io/downloads/">Download the app</a> ·
   <a href="https://getbrindle.io/changelog/">Changelog</a>
 </p>
 
@@ -119,7 +119,7 @@ supervisor, workers and reviewer (`npm install -g @anthropic-ai/claude-code`, th
 details; the CLI needs no account.
 
 **The app** (macOS and Linux). Download it from
-[pawdelta.com/brindle/downloads](https://pawdelta.com/brindle/downloads/), open
+[getbrindle.io/downloads](https://getbrindle.io/downloads/), open
 it, and under **New session** choose **Watch the practice run** to see a full
 run before pointing it at your own code.
 
