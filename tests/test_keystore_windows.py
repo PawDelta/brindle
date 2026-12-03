@@ -18,7 +18,7 @@ from brindle.service.errors import from_exception
 SECRET = "refresh-token-0123456789abcd"
 CREDS = {"refresh_token": SECRET}
 ME, EVERYONE = "S-1-5-21-1-2-3-1001", "S-1-1-0"
-SYSTEM, ADMINISTRATORS, ANOTHER_USER = "S-1-5-18", "S-1-5-32-544", "S-1-5-21-1-2-3-1002"
+SYSTEM, ADMINISTRATORS = "S-1-5-18", "S-1-5-32-544"
 ICACLS_LIMIT = 30.0
 
 
@@ -67,6 +67,9 @@ class _FakeAcls:
     def set_owner(self, path, sid):
         self.owners[self._key(path)] = sid
 
+    def another_user(self, path):
+        return "S-1-5-21-1-2-3-1002"
+
     def inherited(self, path):
         path.mkdir(parents=True)
         self.acls[self._key(path)] = (False, [(ME, True), (EVERYONE, True)])
@@ -91,6 +94,9 @@ class _RealAcls:
 
     def set_owner(self, path, sid):
         self._icacls(path, "/setowner", f"*{sid}")
+
+    def another_user(self, path):     # one there is, or icacls refuses it: Guest
+        return private_file._windows_acl(os.fspath(path)).user.rpartition("-")[0] + "-501"
 
     def grant_everyone(self, path):
         self._icacls(path, "/grant", f"*{EVERYONE}:R")
@@ -127,7 +133,7 @@ def test_a_tight_store_may_be_owned_by_administrators_or_system_but_no_other_use
     for owner in (ADMINISTRATORS, SYSTEM):
         acls.set_owner(getattr(store, which), owner)
         assert store.load() == CREDS
-    acls.set_owner(getattr(store, which), ANOTHER_USER)
+    acls.set_owner(getattr(store, which), acls.another_user(store.dir))
     with pytest.raises(CredentialError):
         store.load()
 
