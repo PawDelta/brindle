@@ -2862,8 +2862,12 @@ def test_tcp_telemetry_resolves_the_socket_peer(ping, monkeypatch, caller):
                  marks=pytest.mark.variant("an executable with the app's name outside its expected layout is refused")),
     pytest.param("darwin", "tcp", [_mine(DESKTOP_APP), _mine("/opt/bin/codex")], False, 403, id="coding-agent",
                  marks=pytest.mark.variant("TCP must check an ancestor's coding-agent CLI with no marker")),
+    pytest.param("darwin", "tcp", [_mine(DESKTOP_APP), _mine("/bin/zsh", {"BRINDLE_AGENT_ID": "a-1"})], False, 403,
+                 id="tcp-brindle-agent", marks=pytest.mark.variant(
+                     "the TCP guard refuses an app under a brindle agent even without a coding-agent marker")),
     pytest.param("darwin", "unix", [_mine(DESKTOP_APP), _mine("/bin/zsh", {"BRINDLE_AGENT_ID": "a-1"})], False, 403,
-                 id="brindle-agent", marks=pytest.mark.variant("the Unix socket refuses an agent's turn-on but accepts its opt-outs")),
+                 id="unix-brindle-agent", marks=pytest.mark.variant(
+                     "the Unix socket refuses an agent's turn-on but accepts its opt-outs")),
     pytest.param("darwin", "tcp", [GONE], False, 403, id="unreadable",
                  marks=pytest.mark.variant("a named TCP peer that can't be read must be refused")),
     pytest.param("darwin", "tcp", [_mine(DESKTOP_APP)], True, 503, id="pane-failure"),
