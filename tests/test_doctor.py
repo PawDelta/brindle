@@ -6,7 +6,7 @@ import os
 import shutil
 import subprocess
 
-from brindle import config, doctor, pidctl, spawn
+from brindle import config, doctor, local_setup, pidctl, spawn
 
 
 def test_windows_check_concurrency_reads_ram_without_sysconf(monkeypatch):
@@ -20,6 +20,7 @@ def test_windows_check_concurrency_reads_ram_without_sysconf(monkeypatch):
     monkeypatch.setattr(ctypes, "WinDLL", lambda *a, **k: Kernel32(), raising=False)
     monkeypatch.setattr(os, "cpu_count", lambda: 16)
     assert config.host_check_concurrency() == 6
+    assert local_setup.machine_memory_gb() == 16     # the local-model guard's own read
 
 
 def test_windows_leftover_processes_are_read_from_command_lines(db, monkeypatch):
