@@ -61,7 +61,7 @@ Write the fewest tests that would fail without your change, and keep them fast.
 ## The desktop app (`app/`)
 
 The desktop app lives in `app/` beside the engine, and this agreement covers
-contributions to it like any other. It needs Node 22 and stable Rust:
+contributions to it like any other. It needs Node 26 and stable Rust:
 
 ```sh
 npm --prefix app ci
