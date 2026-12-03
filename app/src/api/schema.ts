@@ -185,6 +185,9 @@ export interface ActionTerminalDTO {
  * this machine's region sends nothing without an explicit opt-in (then
  * ``active_ping`` is on only once given); ``consent``: "granted" once the
  * person turned it on (``consent_at``, the local day), else None.
+ * ``notice_in_terminal``: this daemon can't take the notice's record from
+ * the caller (the Windows app, over TCP into WSL), so the notice is shown
+ * in the WSL terminal only, and the app shows none.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "ActivePingStatusDTO".
@@ -199,6 +202,7 @@ export interface ActivePingStatusDTO {
   forget_blocked?: string | null;
   forget_pending: boolean;
   notice_due?: boolean;
+  notice_in_terminal?: boolean;
   notice_seen: boolean;
   off_reason?: string | null;
   policy_url: string;

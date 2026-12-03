@@ -7,9 +7,6 @@ import { button, quiet } from "./ui";
 const NOTICE_EXPOSURE_MS = 3000;
 const OVERLAYS = '[role="dialog"], [role="alertdialog"], dialog[open], [role="menu"], [role="listbox"], [popover], [data-popover]';
 const DECLINED_POLICY = "brindle.privacy.declinedPolicy";
-/* The policy whose notice this app showed when its engine (in WSL) couldn't
-   take the record from it: not shown again here; the WSL terminal records it. */
-const SHOWN_POLICY = "brindle.privacy.shownPolicy";
 
 type NoticeError = { policyVersion: string } & (
   { kind: "wsl" | "turn-on" } | { kind: "app"; message: string }
@@ -53,8 +50,10 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
     setError(null);
     const showStatus = (status: ActivePingStatus) => {
       // Once per person and policy: seen on any install of theirs (the engine
-      // says), whichever notice it was, isn't shown again.
-      const show = !status.notice_seen && localStorage.getItem(SHOWN_POLICY) !== status.policy_version
+      // says), whichever notice it was, isn't shown again. An engine that
+      // can't take the record from the app (in WSL) has the WSL terminal show
+      // it instead: shown there once, not here as well.
+      const show = !status.notice_seen && !status.notice_in_terminal
         && (needsCountConsent(status)
           ? localStorage.getItem(DECLINED_POLICY) !== status.policy_version
           : status.enabled);
@@ -102,7 +101,6 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
       // this person shows it again. That is no consent: nothing is sent then.
       void recordActivePingNotice(client, privacyPolicy.version, !optIn).catch((cause: unknown) => {
         const refusal = noticeRefusal(cause, notice.status.policy_version);
-        if (refusal?.kind === "wsl") localStorage.setItem(SHOWN_POLICY, notice.status.policy_version);
         if (generation.current === current && refusal) setError(refusal);
       });
     };

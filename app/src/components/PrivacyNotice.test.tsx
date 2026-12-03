@@ -156,19 +156,17 @@ it.each([
 });
 
 it.each([
-  { code: "privacy_wsl_terminal_required", again: false },
-  { code: "privacy_app_unverified", again: true },
-])("after $code refuses the record, the next launch shows it again: $again", async ({ code, again }) => {
-  const { client } = daemon(false, {}, { code, message: "refused" });
-  const first = render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />);
-  await screen.findByRole("status");
-  await advanceFrames();
-  await screen.findByRole("alert");
-  first.unmount();
-
+  { optIn: false },
+  { optIn: true },
+])("shows no banner where the engine has the WSL terminal show the notice (opt-in: $optIn)", async ({ optIn }) => {
+  const { client, recorded, noticeSeenAtSend } = daemon(false, {
+    notice_in_terminal: true, enabled: !optIn, active_ping: !optIn, consent_required: optIn, consent: null,
+  });
   render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />);
   await act(async () => {});
-  expect(screen.queryByRole("status") !== null).toBe(again);
+  await advanceFrames();
+  expect(screen.queryByRole("status")).toBeNull();
+  expect([recorded, noticeSeenAtSend]).toEqual([[], []]);
 });
 
 it("remembers a declined opt_in across launches until the daemon policy changes", async () => {

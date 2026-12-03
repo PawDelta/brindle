@@ -25,14 +25,28 @@ async def _body(request: Request) -> object:
 
 async def get_status(request: Request) -> JSONResponse:
     # Off the event loop: it reads every known repo's config and can wait for the login shell.
-    return JSONResponse(await _status())
+    return JSONResponse(await _status(request))
 
 
-async def _status() -> dict:
+def _unnamed_wsl_caller(request: Request) -> bool:
+    """A request over TCP to a daemon in WSL from a process WSL can't see:
+    the Windows app's. update refuses its notice record (no caller to check:
+    privacy_wsl_terminal_required), so the WSL terminal shows the notice."""
+    ends = request.scope.get(peer.PEER_TCP)
+    if ends is None or peer.PEER_PID in request.scope:
+        return False
+    from brindle.providers import is_wsl
+
+    return is_wsl() and (not peer.names_tcp_peers() or peer.tcp_peer_pid(*ends) is None)
+
+
+async def _status(request: Request) -> dict:
     from brindle import active_ping
     from brindle.service.dto import ActivePingStatusDTO
 
-    return ActivePingStatusDTO.model_validate(await run_in_threadpool(active_ping.status, app=True)).to_json()
+    status = await run_in_threadpool(active_ping.status, app=True)
+    in_terminal = await run_in_threadpool(_unnamed_wsl_caller, request)
+    return ActivePingStatusDTO.model_validate({**status, "notice_in_terminal": in_terminal}).to_json()
 
 
 def _apply(data: dict) -> None:
@@ -153,11 +167,11 @@ async def update(request: Request) -> JSONResponse:
     # recorded. (A switch change without the notice needs no version: an
     # opt-out always goes through.)
     if "notice_seen" in data and data.get("policy_version") != active_ping.POLICY_VERSION:
-        return JSONResponse({**await _status(), "error": "The privacy policy changed: show the current notice"},
+        return JSONResponse({**await _status(request), "error": "The privacy policy changed: show the current notice"},
                             status_code=409)
     await run_in_threadpool(_apply, data)
     # status() can wait for the daemon's login-shell read (its opt-outs): off the event loop.
-    return JSONResponse(await _status())
+    return JSONResponse(await _status(request))
 
 
 async def send(request: Request) -> JSONResponse:
