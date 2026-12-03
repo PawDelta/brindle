@@ -165,7 +165,7 @@ def test_history_share_card(db, repo):
     assert "✓ 2/2 milestones verified" in card
     assert "2 workers · 2 branches merged · 1 review (1 by a different model)" in card
     assert "1.5× parallel" in card
-    assert card.endswith("https://getbrindle.io/")
+    assert card.splitlines()[-1] == "Built with brindle: https://getbrindle.io/"
 
 
 def test_demo_repo_has_failing_goal(brindle_home):
