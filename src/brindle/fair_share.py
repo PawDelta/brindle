@@ -18,10 +18,10 @@ and starts, in this order, as slots free; the decision is made again under
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import time
 from collections.abc import Iterator
 
+from brindle import filelock
 from brindle.db import DB, Task
 
 WORKER_MODES = ("handoff", "handoff_detached", "assign")
@@ -76,12 +76,8 @@ def machine_lock() -> Iterator[None]:
 
     locks = brindle_home() / "locks"
     locks.mkdir(parents=True, exist_ok=True)
-    with open(locks / "fair-share.lock", "w") as f:
-        fcntl.flock(f.fileno(), fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+    with open(locks / "fair-share.lock", "w") as f, filelock.held(f):
+        yield
 
 
 def _runnable(db: DB, t: Task) -> bool:

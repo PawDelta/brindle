@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import ctypes
 import errno
-import fcntl
 import json
 import os
 import shutil
@@ -20,7 +19,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from brindle import config, git
+from brindle import config, filelock, git
 
 RETENTION = 30 * 86400
 SIZE_CAP = 10 * 1024 ** 3
@@ -47,8 +46,7 @@ def directory() -> Path:
 def _locked():
     root = directory()
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with (root / ".lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with (root / ".lock").open("a") as lock, filelock.held(lock):
         yield
 
 
