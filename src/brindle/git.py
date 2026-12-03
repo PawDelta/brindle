@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from brindle import filelock, pidctl, spawn
+from brindle.paths import native as _native
 
 TIMEOUT = 120
 BASE_CONFIG_KEY = "brindle-base"
@@ -383,13 +384,14 @@ def main_repo_root(path: str | Path) -> str:
     common = out(["rev-parse", "--path-format=absolute", "--git-common-dir"], path)
     common_path = Path(common)
     if common_path.name == ".git":
-        return str(common_path.parent)
+        return _native(str(common_path.parent))
     # Bare repo or unusual layout: fall back to the current toplevel.
-    return out(["rev-parse", "--show-toplevel"], path)
+    return toplevel(path)
 
 
 def toplevel(path: str | Path) -> str:
-    return out(["rev-parse", "--show-toplevel"], path)
+    """The checkout's root, in brindle's spelling (``paths.native``)."""
+    return _native(out(["rev-parse", "--show-toplevel"], path))
 
 
 # -- what the git files say, with no git process ---------------------------
@@ -1122,6 +1124,8 @@ def _remove_in_place(root: str | Path, path: str | Path, force: bool) -> None:
 
 
 def list_worktrees(root: str | Path) -> list[dict[str, str]]:
+    """``git worktree list --porcelain``, one dict per worktree; its
+    ``worktree`` path in brindle's spelling (``paths.native``)."""
     result: list[dict[str, str]] = []
     cur: dict[str, str] = {}
     for line in out(["worktree", "list", "--porcelain"], root).splitlines():
@@ -1131,7 +1135,7 @@ def list_worktrees(root: str | Path) -> list[dict[str, str]]:
             cur = {}
             continue
         key, _, value = line.partition(" ")
-        cur[key] = value or "true"
+        cur[key] = _native(value) if key == "worktree" else value or "true"
     if cur:
         result.append(cur)
     return result

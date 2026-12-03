@@ -2,71 +2,226 @@
 # runs these and no others. Add a file once it passes there. Only lines starting
 # "tests/" are read.
 tests/e2e/test_analysis_docs_e2e.py
+tests/e2e/test_ci.py
+tests/e2e/test_plan_share_hotfix_walkthrough.py
+tests/test_account_seats.py
+tests/test_account_upgrade_enterprise.py
 tests/test_agent_setup_client.py
+tests/test_agent_waiting.py
+tests/test_agy_gemini_key.py
+tests/test_analysis_brief.py
+tests/test_analysis_docs_policy.py
+tests/test_approve_when_signed.py
 tests/test_assembler.py
+tests/test_available_models_report.py
 tests/test_bench_recovery.py
 tests/test_bump_version.py
 tests/test_bus.py
+tests/test_busy_spawns_daemon.py
 tests/test_check_docs.py
 tests/test_check_new_tests.py
 tests/test_check_test_quality.py
+tests/test_ci_adapters.py
 tests/test_ci_cloud_init.py
 tests/test_ci_cloud_tokens.py
+tests/test_ci_federation.py
 tests/test_ci_gitlab.py
+tests/test_codemap_docs.py
+tests/test_company.py
 tests/test_compliance_guards.py
+tests/test_conflict_resolve.py
+tests/test_coordinator.py
+tests/test_cost_centers.py
+tests/test_cost_estimate.py
+tests/test_cost_visibility.py
 tests/test_crdt.py
 tests/test_daemon_sweep_timing.py
 tests/test_daemon_threads.py
 tests/test_db_schema_compat.py
+tests/test_decision_own_answers.py
+tests/test_delegation.py
 tests/test_deploy_templates.py
 tests/test_doc_history.py
+tests/test_doc_requests.py
+tests/test_doc_templates.py
+tests/test_doctor.py
 tests/test_doctor_context.py
+tests/test_duplicate_supervisors.py
 tests/test_duration_guard.py
 tests/test_entitlement_providers.py
+tests/test_entry.py
 tests/test_filelock.py
 tests/test_find_redundant_tests.py
+tests/test_gates.py
+tests/test_goals_sync.py
+tests/test_heavy_escalation.py
+tests/test_import_upload.py
+tests/test_inbox_stale.py
+tests/test_jobs_executor.py
+tests/test_joined_team_seat.py
+tests/test_keys_cli.py
 tests/test_keystore_windows.py
+tests/test_learning_share.py
+tests/test_library_bulk.py
+tests/test_library_delete_shared.py
+tests/test_library_error_mapping.py
 tests/test_library_folders.py
 tests/test_live_docs.py
 tests/test_live_route.py
 tests/test_load_speed_doctor.py
+tests/test_load_speed_new_session.py
+tests/test_load_speed_pages.py
 tests/test_load_speed_review.py
+tests/test_login_pause.py
+tests/test_mcp_server.py
 tests/test_mcp_servers_kept.py
 tests/test_mcp_stdio_pipes.py
 tests/test_merge_lock.py
+tests/test_merge_sync.py
+tests/test_message_pull.py
+tests/test_milestone_profiles.py
+tests/test_models_catalog.py
+tests/test_mux_windows.py
+tests/test_mvp_demo.py
 tests/test_native_config.py
 tests/test_native_fold.py
 tests/test_native_stream.py
+tests/test_needs_you.py
+tests/test_new_session_speed.py
 tests/test_new_tests.py
 tests/test_no_commit_report.py
+tests/test_notices.py
+tests/test_open_session_resume_speed.py
+tests/test_org_status.py
 tests/test_org_task_budget.py
 tests/test_packaging.py
 tests/test_periodic_cost_events.py
+tests/test_permission_asks.py
+tests/test_permission_groups.py
+tests/test_permission_routing.py
 tests/test_permission_substitution.py
 tests/test_pidctl.py
+tests/test_pipeline_merge_race.py
+tests/test_pipeline_scratch_files.py
+tests/test_plan_cancel.py
 tests/test_plan_comments_resolved.py
+tests/test_plan_decision_picks.py
 tests/test_plan_design_doc.py
 tests/test_plan_drafts.py
+tests/test_plan_first.py
+tests/test_plan_hold_scope.py
+tests/test_plan_holds.py
+tests/test_plan_outbox.py
 tests/test_plan_person_edits.py
+tests/test_plan_query_counts.py
 tests/test_plan_rebase.py
+tests/test_plan_share_link.py
 tests/test_plan_text_diff_speed.py
+tests/test_plan_writing_exit.py
+tests/test_policy_audit.py
 tests/test_pool_cleanup_reservations.py
+tests/test_pr_check.py
+tests/test_pricing.py
+tests/test_pro_features.py
 tests/test_pro_learners.py
+tests/test_pro_login_browser.py
+tests/test_pro_org_profiles.py
+tests/test_pro_remote_learning.py
+tests/test_pro_repo_key.py
+tests/test_pro_settings_sync.py
 tests/test_pro_transport_keepalive.py
+tests/test_provider_closing.py
+tests/test_provider_health.py
 tests/test_providers.py
 tests/test_pytest_shard.py
 tests/test_queue_dead_sessions.py
+tests/test_read_lane_fairness.py
+tests/test_readiness_idle.py
+tests/test_recipient_access.py
+tests/test_redact.py
+tests/test_relaunch_parallel.py
+tests/test_remote_control.py
 tests/test_restart_speed_regression.py
+tests/test_review_after_checks.py
+tests/test_review_policies.py
+tests/test_review_provider.py
+tests/test_review_queue_delivery.py
+tests/test_reviewer_dedupe.py
+tests/test_role_policy.py
 tests/test_route_health.py
 tests/test_self_serve_setup.py
+tests/test_service_sessions.py
+tests/test_session_move.py
+tests/test_session_pr_ready_notice.py
 tests/test_session_pr_tracking.py
+tests/test_settings_load_speed.py
+tests/test_share_add_background.py
+tests/test_share_compat.py
+tests/test_share_delivery.py
+tests/test_share_grants_access.py
+tests/test_share_panel.py
+tests/test_share_panel_access.py
+tests/test_share_people_regression.py
+tests/test_share_people_search.py
+tests/test_share_refusals.py
+tests/test_share_revoke_after_approval.py
+tests/test_share_speed.py
+tests/test_shared_reader.py
+tests/test_sidebar_follow_fast.py
+tests/test_snapshot_after_create_speed.py
 tests/test_snapshot_render_speed.py
 tests/test_stats_profiles.py
+tests/test_stuck_workers.py
+tests/test_supervisor_live.py
+tests/test_supervisor_restart_policy.py
+tests/test_supervisor_restart_seed.py
+tests/test_supervisor_rules.py
 tests/test_supervisor_visibility.py
+tests/test_tasks.py
+tests/test_team_events_by_model.py
+tests/test_teammate_names.py
 tests/test_tmux_panes_shared.py
 tests/test_unreported_commits.py
+tests/test_updates.py
 tests/test_usage.py
+tests/test_usage_tracking.py
 tests/test_visuals_order.py
 tests/test_watch_costs.py
+tests/test_web_chat.py
+tests/test_web_diff.py
 tests/test_windows_agent_launch.py
+tests/test_windows_file_routes.py
 tests/test_windows_import.py
+tests/test_work_item_links.py
+tests/test_worker_prompt_inbox.py
+
+# These pass on Windows with psmux 3.4.0 installed, or with core.autocrlf=true.
+# The windows job has neither, so the word in front keeps it from reading them.
+needs-psmux tests/e2e/test_cost.py
+needs-psmux tests/test_analysis_editing.py
+needs-psmux tests/test_attach.py
+needs-psmux tests/test_budgets.py
+needs-psmux tests/test_cascade.py
+needs-psmux tests/test_codex_notify.py
+needs-psmux tests/test_daemon_cull_sweep.py
+needs-psmux tests/test_efficiency_review.py
+needs-psmux tests/test_efficiency_routing.py
+needs-psmux tests/test_efficiency_split.py
+needs-psmux tests/test_efficiency_supervisor.py
+needs-psmux tests/test_identity_isolation.py
+needs-psmux tests/test_knowledge.py
+needs-psmux tests/test_load_speed.py
+needs-psmux tests/test_model_access_errors.py
+needs-psmux tests/test_model_versions.py
+needs-psmux tests/test_permission_wakes_supervisor.py
+needs-psmux tests/test_plan_session_closed.py
+needs-psmux tests/test_pro_learning_surface.py
+needs-psmux tests/test_review_efficiency.py
+needs-autocrlf tests/test_rule_checks.py
+needs-psmux tests/test_service_inbox.py
+needs-psmux tests/test_signin.py
+needs-psmux tests/test_stale_supervisors.py
+needs-psmux tests/test_supervisor_restart_scale.py
+needs-psmux tests/test_usage_pause.py
+needs-psmux tests/test_web_server.py
+needs-psmux tests/test_worker_goal_loop.py
