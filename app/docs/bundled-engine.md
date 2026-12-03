@@ -282,6 +282,27 @@ check `codesign --verify --deep --strict` on the built .app.
 whole bundle, the engine included. A quarantined download runs from a
 translocated copy until it's moved, which is why `install_cli` refuses then.
 
+**Quarantine on the engine** (`engine::released`, `engine::clear_quarantine`).
+A browser download marks every file in the app with `com.apple.quarantine`.
+macOS checks the app at its first launch, and the person approves it, but the
+engine's executables are exec'd by path, not opened by LaunchServices. macOS
+judges each quarantined one again: with 0.6.11–0.6.13 it killed the bundled
+tmux ("Gatekeeper rejection") and offered to move the whole app to the Trash.
+In-app updates carry no quarantine, so only fresh downloads hit it. So the
+first time the running app finds its own engine (`bundled_engine`, from its
+own executable), it takes the mark off everything under
+`Contents/Resources/engine` and the helper app, and nothing else. An engine
+or helper that a symlink leads outside the app's `Contents` is refused and left
+as it is. The executables (`bin`, `python/bin`, the helper's `MacOS`) are each
+checked on every start and cleared last, so a start with none marked costs a
+lookup each, and a clear that stopped partway is redone. Moving tmux and
+Python to where macOS might count them as part of the approved app was not
+chosen: it can't be confirmed without a real quarantined download, and it would
+move the `python3` path that agents' configs already name. If the mark can't be
+cleared (a translocated copy is read-only), `bundled_engine` is an error:
+neither the daemon, a view's tmux nor the CLI link runs the engine (nor a tmux
+from PATH in its place), and the app says to move brindle to Applications.
+
 ## Keychain continuity
 
 brindle keeps its Pro sign-in in the login Keychain
