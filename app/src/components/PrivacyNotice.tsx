@@ -144,10 +144,7 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
   return (
     <div ref={banner} className="flex shrink-0 flex-wrap items-center justify-between gap-s2 border-b border-line px-s3 py-s1 text-xs text-ink-2" role="status">
       <span className="min-w-56 flex-1">
-        {optIn
-          ? "The active-install count, first-use steps and usage counts are off. If you turn on the active-install count, the app and CLI can each send a random install ID once a day with the source, version, OS family, install age, signed-in state and days since the install’s previous count (0 to 31 UTC days). The app can also send first-use steps."
-          : "The app and CLI can each send a random install ID once a day with the source, version, OS family, install age, signed-in state and days since the install’s previous count (0 to 31 UTC days). The app can also send first-use steps and, where enabled, daily usage counts."}
-        {" See our "}
+        {"brindle’s privacy policy has changed. "}
         <a
           href="#privacy-policy"
           className="text-pass underline underline-offset-2"
@@ -157,14 +154,14 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
             onOpenPolicy();
           }}
         >
-          privacy policy
+          Read it
         </a>. {currentError?.kind === "wsl" ? (
           <span role="alert">Run <code>brindle privacy on</code> in your WSL terminal {optIn
             ? "to turn on the active-install count."
             : "to manage the active-install count. The notice is shown in your WSL terminal."}</span>
         ) : currentError?.kind === "app" ? (
           <span role="alert">{currentError.message}</span>
-        ) : optIn ? "Usage counts have a separate switch in Settings › Privacy." : "Manage sharing in Settings › Privacy."}
+        ) : optIn ? "Anonymous counts are off unless you turn them on." : null}
       </span>
       {optIn ? (
         <div className="flex items-center gap-s1">

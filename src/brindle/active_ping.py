@@ -30,22 +30,11 @@ from brindle import airgap, config, telemetry_region
 # server's and the app's together; a change shows the notice again.
 POLICY_VERSION = "2026-12-02"
 POLICY_URL = "https://pawdelta.com/brindle/privacy/"
-NOTICE = ("brindle sends a random install ID up to once a day from the app and once from the CLI, with "
-          "version, OS family, install age, signed-in state, days since the install's previous count "
-          "(0 to 31 UTC days) and a staff flag for PawDelta staff, plus the "
-          "app's first-use steps and requests to forget old IDs, and daily counts of a few actions "
-          "(sessions, workers, reviews, merges, plans, checks; turn them off: brindle usage-stats off). "
-          f"Details: brindle privacy ({POLICY_URL}). Turn it off: brindle privacy off")
+NOTICE = f"brindle's privacy policy has changed: {POLICY_URL}"
 # The notice where the region requires an opt-in (telemetry_region): nothing
 # is sent until the person turns it on.
-NOTICE_OPT_IN = ("brindle's install count is off: in your region it is sent only if you turn it on with "
-                 "brindle privacy on (or in Settings on macOS and Linux). On the Windows preview, read this "
-                 "notice and turn counts on in your WSL terminal. This would send a random install ID up to "
-                 "once a day from the app and once from the CLI, with version, OS family, install age, "
-                 "signed-in state, days since the install's previous count (0 to 31 UTC days) and a staff "
-                 "flag for PawDelta staff, plus the app's first-use steps and "
-                 "requests to forget old IDs. Daily counts of a few actions need their own opt-in: "
-                 f"brindle usage-stats on. Details: brindle privacy ({POLICY_URL})")
+NOTICE_OPT_IN = (f"brindle's privacy policy has changed: {POLICY_URL} "
+                 "Anonymous counts are off unless you turn them on: brindle privacy on")
 # active-ping.json: an explicit opt-in (`brindle privacy on`, the app's
 # switch), "granted", and its local day (CONSENT_AT). Where the region
 # requires one, nothing is sent without it; seeing the notice isn't one.
