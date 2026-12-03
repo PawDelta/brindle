@@ -3,8 +3,9 @@
 Usage (from the repo root there): python scripts\\windows\\check_keystore.py
 
 In a throwaway BRINDLE_HOME: a folder brindle makes itself, one that was there with the
-ACL of a wide parent (and a file in it), one Python's mkdir(0o700) made, and one given
-to Everyone, which must be refused. Then what a sign-in does around the save: the refresh
+ACL of a wide parent (and a file in it), the same owned by Administrators (as an elevated
+process leaves it), one Python's mkdir(0o700) made, and one given to Everyone, which must
+be refused. Then what a sign-in does around the save: the refresh
 lock, the marker, the entitlement cache and the org choice. Exits 1 if any went wrong.
 """
 import os
@@ -19,6 +20,13 @@ CREDS = {"refresh_token": "made-up-not-a-secret"}
 def icacls(*args) -> None:
     done = subprocess.run(["icacls", *map(str, args)], capture_output=True, text=True, errors="replace")
     print((done.stdout + done.stderr).strip())
+
+
+def show_owners(*paths: Path) -> None:
+    for path in paths:
+        done = subprocess.run(["powershell", "-NoProfile", "-Command", f"(Get-Acl -LiteralPath '{path}').Owner"],
+                              capture_output=True, text=True, errors="replace")
+        print(f"owner of {path}: {(done.stdout + done.stderr).strip()}")
 
 
 def round_trip(title: str, store) -> bool:
@@ -55,6 +63,17 @@ def main() -> int:
     print("\n== before, a folder that inherits from a wide parent:")
     icacls(old.dir, "/T")
     results.append(round_trip("that folder, tightened", old))
+
+    elevated = keystore.FileStore(wide / "elevated")
+    elevated.dir.mkdir()
+    (elevated.dir / "older.json").write_text("{}")
+    print("\n== before, the same as this process leaves it (elevated: Administrators'):")
+    show_owners(home, elevated.dir, elevated.dir / "older.json")
+    icacls(elevated.dir, "/setowner", "*S-1-5-32-544", "/T")
+    show_owners(elevated.dir)
+    icacls(elevated.dir, "/T")
+    results.append(round_trip("that folder, taken over and tightened", elevated))
+    show_owners(elevated.dir, elevated.path)
 
     python = keystore.FileStore(home / "python")
     python.dir.mkdir(mode=0o700)
