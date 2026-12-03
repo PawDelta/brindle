@@ -23,6 +23,7 @@
    button: nothing to type but a URL to clone, no popup. */
 
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { reportFunnelStep } from "../../api/activePing";
 import type { DaemonClient, KeyInfo, PermissionPreset, ProviderConnection, ProviderInstalled } from "../../api/client";
 import type { OpenUrl, PickFolder } from "../../api/open";
 import { plain } from "../../api/wording";
@@ -104,6 +105,9 @@ export function BrindleSignIn({ client, openUrl, onSignedIn, kicker = "Step 1 of
   const { job, busy, start } = useJob();
   const opened = useRef<string | null>(null);
   const url = job?.status === "running" ? (job.progress.find((line) => /^https?:\/\//.test(line)) ?? null) : null;
+  useEffect(() => {
+    void reportFunnelStep(client, "sign_in_shown");
+  }, [client]);
   // The authorize URL arrives on the bus: open it once.
   useEffect(() => {
     if (!url || opened.current === url) return;

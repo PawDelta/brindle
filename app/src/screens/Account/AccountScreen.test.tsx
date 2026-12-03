@@ -34,10 +34,10 @@ function setup() {
   const { client, store, sync } = connectDaemon(daemon);
   const openUrl = vi.fn((_url: string) => Promise.resolve());
   const onNavigate = vi.fn();
-  render(
+  const view = render(
     inTestContext(<><AccountPanel client={client} openUrl={openUrl} onNavigate={onNavigate} /></>, { client, store }, { sessions: true }),
   );
-  return { daemon, openUrl, onNavigate, stop: () => sync.stop() };
+  return { daemon, openUrl, onNavigate, unmount: view.unmount, stop: () => sync.stop() };
 }
 
 const posts = (daemon: FakeDaemon, path: string) => daemon.requests.filter((r) => r.method === "POST" && r.path === path);
@@ -180,7 +180,7 @@ describe("account screen", () => {
   });
 
   it("signs in through the system browser, shows the plan and what it unlocks, the spend the engine allows, switches org and signs out", async () => {
-    const { daemon, openUrl, onNavigate } = setup();
+    const { daemon, openUrl, onNavigate, unmount, stop } = setup();
     // Signed out: the free tier's features locked, cost reports locked by the engine, the plans a click away.
     await screen.findByTestId("sign-in");
     // The plans as the pricing page has them: the free one in a sentence, the four cards as columns
@@ -204,9 +204,11 @@ describe("account screen", () => {
     const state = screen.getByTestId("sign-in-state");
     expect(state.textContent).toContain(daemon.data.loginUrl);
     expect(openUrl).toHaveBeenCalledTimes(4);
+    expect(posts(daemon, "/active-ping/funnel")).toHaveLength(0);
     daemon.data.costEntitled = true;
     daemon.completeLogin();
     const plan = await screen.findByTestId("plan");
+    expect(posts(daemon, "/active-ping/funnel").map((request) => request.body)).toEqual([{ step: "signed_in" }]);
     expect(plan.textContent).toContain("sam@example.com");
     expect(daemon.requests.filter((r) => r.path === "/account").at(-1)?.query).toEqual({ repo: REPO });
     fireEvent.click(within(plan).getByTestId("manage-billing"));
@@ -299,6 +301,11 @@ describe("account screen", () => {
     await waitFor(() => expect(screen.getByTestId("sign-in-state").textContent).toContain("enter the code ABCD-EFGH"));
     expect(posts(daemon, "/account/login").at(-1)?.body).toEqual({ device: true });
     expect(openUrl.mock.calls.map((c) => c[0])).toEqual([ACCOUNT_URL, PRICING_URL, PRICING_URL, daemon.data.loginUrl, ACCOUNT_URL, ACCOUNT_URL, `${DOCS_URL}recommended-use/`, `${DOCS_URL}commands/#paid-commands`, ENTERPRISE_URL]);
+    unmount();
+    daemon.completeLogin();
+    await waitFor(() => expect(posts(daemon, "/active-ping/funnel").map((request) => request.body))
+      .toEqual([{ step: "signed_in" }, { step: "signed_in" }]));
+    stop();
   });
 
   it("offers Enterprise nothing to buy, not even the quiet link", async () => {

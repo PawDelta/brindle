@@ -180,6 +180,118 @@
       "title": "ActionTerminalDTO",
       "type": "object"
     },
+    "ActivePingStatusDTO": {
+      "description": "GET and POST /v1/active-ping: the privacy notice and the activity\nping's and usage counts' state (brindle.active_ping.status).\n``enabled`` and ``usage_stats`` are what is in effect; ``active_ping``\nand ``usage_stats_setting`` the person's own switches, and\n``off_reason`` why the sends are off while their switch is on (one of\nbrindle.active_ping.OFF_REASONS). ``forget_pending``: a request to\nforget an old id is still waiting to be sent; ``forget_blocked``, why\nit can't be sent from here (brindle.active_ping.FORGET_BLOCKS): \"ci\",\n\"airgap\", a repo whose air gap is unknown because it doesn't answer or\nits settings can't be read or parsed (\"repo_unreadable\"), settings that can't be read (\"unreadable\"),\nor the daemon's read of the login profile failed\n(\"login_profile_unread\") or is turned off (\"login_profile_off\"), so\nthe person runs `brindle privacy forget` in a terminal; else None.\n``notice_due``: the app\nshows the notice (unseen, and only the region's opt-in, if anything,\nholds the sends). ``consent_required``:\nthis machine's region sends nothing without an explicit opt-in (then\n``active_ping`` is on only once given); ``consent``: \"granted\" once the\nperson turned it on (``consent_at``, the local day), else None.",
+      "properties": {
+        "active_ping": {
+          "title": "Active Ping",
+          "type": "boolean"
+        },
+        "consent": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Consent"
+        },
+        "consent_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Consent At"
+        },
+        "consent_required": {
+          "default": false,
+          "title": "Consent Required",
+          "type": "boolean"
+        },
+        "enabled": {
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "environment_opt_out": {
+          "title": "Environment Opt Out",
+          "type": "boolean"
+        },
+        "forget_blocked": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Forget Blocked"
+        },
+        "forget_pending": {
+          "title": "Forget Pending",
+          "type": "boolean"
+        },
+        "notice_due": {
+          "default": false,
+          "title": "Notice Due",
+          "type": "boolean"
+        },
+        "notice_seen": {
+          "title": "Notice Seen",
+          "type": "boolean"
+        },
+        "off_reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Off Reason"
+        },
+        "policy_url": {
+          "title": "Policy Url",
+          "type": "string"
+        },
+        "policy_version": {
+          "title": "Policy Version",
+          "type": "string"
+        },
+        "usage_stats": {
+          "title": "Usage Stats",
+          "type": "boolean"
+        },
+        "usage_stats_setting": {
+          "title": "Usage Stats Setting",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "notice_seen",
+        "enabled",
+        "active_ping",
+        "environment_opt_out",
+        "usage_stats",
+        "usage_stats_setting",
+        "forget_pending",
+        "policy_url",
+        "policy_version"
+      ],
+      "title": "ActivePingStatusDTO",
+      "type": "object"
+    },
     "AgentDTO": {
       "$defs": {
         "NativeSubagentDTO": {
@@ -16407,6 +16519,10 @@
     {
       "method": "POST",
       "path": "/v1/active-ping"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/active-ping/funnel"
     },
     {
       "method": "POST",

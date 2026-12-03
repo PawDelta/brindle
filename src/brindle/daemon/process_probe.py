@@ -50,6 +50,98 @@ def _procargs(pid: int) -> tuple[bytes, bytes]:
     return raw[start:offset], raw[offset:]
 
 
+PROC = Path("/proc")
+
+
+def _shortinfo(pid: int) -> tuple[int, int, tuple[int, ...]]:
+    """macOS proc_bsdshortinfo (sys/proc_info.h) of ``pid``: (its pid as
+    found, parent, (uid, ruid, svuid)); four uint32s, comm[16], flags, uid,
+    gid, ruid, rgid, svuid, svgid and a reserved uint32. Raises OSError
+    (ESRCH when it is gone)."""
+    info = ctypes.create_string_buffer(64)
+    if _libproc().proc_pidinfo(pid, 13, 0, info, len(info)) != len(info):
+        raise OSError(ctypes.get_errno(), "process probe failed")
+    found, ppid = struct.unpack_from("II", info.raw)
+    uid, _, ruid, _, svuid = struct.unpack_from("5I", info.raw, 36)
+    return found, ppid, (uid, ruid, svuid)
+
+
+def identity(pid: int) -> tuple[int, tuple[int, ...]] | None:
+    """(parent, credentials) of any process, this user's or not, as the
+    kernel keeps them: its effective, real and saved uid (and Linux's
+    filesystem uid), read from macOS's proc_bsdshortinfo or Linux's
+    /proc/<pid>/status, which any user may read. None when it is gone.
+    Anything that can't be read or parsed propagates (unverified)."""
+    if pid <= 0:
+        return None
+    try:
+        if sys.platform == "darwin":
+            found, ppid, uids = _shortinfo(pid)
+            return (ppid, uids) if found == pid else None
+        status = (PROC / str(pid) / "status").read_text()
+        fields = dict(line.split(":", 1) for line in status.splitlines() if ":" in line)
+        uids = tuple(int(uid) for uid in fields["Uid"].split())
+        if len(uids) != 4:
+            raise ValueError(f"unexpected Uid line: {fields['Uid']!r}")
+        return int(fields["PPid"]), uids
+    except OSError as exc:
+        if exc.errno in (errno.ESRCH, errno.ENOENT):
+            return None
+        raise
+
+
+def foreign(pid: int) -> bool | None:
+    """Whether process ``pid`` is wholly another user's: none of its
+    credentials (effective, real and saved uid, and Linux's filesystem uid)
+    is this user's. None when it is gone. The Linux /proc/<pid> entry's own
+    owner can't tell: a nondumpable process of this user shows as root's
+    there, so the credentials are read from its status. Anything that can't
+    be read or parsed propagates (unverified)."""
+    found = identity(pid)
+    return None if found is None else os.getuid() not in found[1]
+
+
+def arguments(pid: int) -> list[str] | None:
+    """The command line of one of this user's processes, split at the
+    kernel's own field boundaries, or None when it is gone, another user's
+    or can't be read (nondumpable, hardened)."""
+    try:
+        found = _read(pid, environment=False, command=True)
+    except OSError:
+        return None
+    if found is None:
+        return None
+    return [field.decode(errors="replace") for field in found[1].split(b"\0") if field]
+
+
+def _read(pid: int, *, environment: bool, command: bool) -> tuple[int, bytes, bytes] | None:
+    """(parent, command line, environment) of one of this user's processes,
+    the last two as the kernel keeps them (NUL-terminated fields), each
+    empty unless asked for; None when it is gone or another user's. Other
+    probe failures propagate."""
+    if pid <= 0:
+        return None
+    try:
+        if sys.platform == "darwin":
+            found, ppid, (uid, *_) = _shortinfo(pid)
+            if found != pid or uid != os.getuid():
+                return None
+            args, env = _procargs(pid) if environment or command else (b"", b"")
+            return ppid, args if command else b"", env if environment else b""
+        path = Path("/proc") / str(pid)
+        if path.stat().st_uid != os.getuid():
+            return None
+        stat = (path / "stat").read_text()
+        ppid = int(stat.rsplit(")", 1)[1].split()[1])
+        args = (path / "cmdline").read_bytes() if command else b""
+        env = (path / "environ").read_bytes() if environment else b""
+        return ppid, args, env
+    except OSError as exc:
+        if exc.errno in (errno.ESRCH, errno.ENOENT):
+            return None
+        raise
+
+
 def process(pid: int, *, environment: bool = False, command: bool = False) -> Proc | None:
     """Read one of this user's processes, never enumerate other processes.
 
@@ -60,34 +152,28 @@ def process(pid: int, *, environment: bool = False, command: bool = False) -> Pr
     None means the process is gone or belongs to another user. Other probe
     failures propagate so the guard does not cache them as identity refusals.
     """
-    if pid <= 0:
+    found = _read(pid, environment=environment, command=command)
+    if found is None:
         return None
-    try:
-        if sys.platform == "darwin":
-            # proc_bsdshortinfo (sys/proc_info.h): four uint32s, comm[16],
-            # flags, uid, gid, ruid, rgid, svuid, svgid and a reserved uint32.
-            info = ctypes.create_string_buffer(64)
-            if _libproc().proc_pidinfo(pid, 13, 0, info, len(info)) != len(info):
-                raise OSError(ctypes.get_errno(), "process probe failed")
-            found, ppid = struct.unpack_from("II", info.raw)
-            uid = struct.unpack_from("I", info.raw, 36)[0]
-            if found != pid or uid != os.getuid():
-                return None
-            args, env = _procargs(pid) if environment or command else (b"", b"")
-        else:
-            path = Path("/proc") / str(pid)
-            if path.stat().st_uid != os.getuid():
-                return None
-            stat = (path / "stat").read_text()
-            ppid = int(stat.rsplit(")", 1)[1].split()[1])
-            args = (path / "cmdline").read_bytes() if command else b""
-            env = (path / "environ").read_bytes() if environment else b""
-        parts = ([args] if command else []) + ([env] if environment else [])
-        return Proc(pid, ppid, " ".join(p.replace(b"\0", b" ").decode(errors="replace") for p in parts))
-    except OSError as exc:
-        if exc.errno in (errno.ESRCH, errno.ENOENT):
-            return None
-        raise
+    ppid, args, env = found
+    parts = ([args] if command else []) + ([env] if environment else [])
+    return Proc(pid, ppid, " ".join(p.replace(b"\0", b" ").decode(errors="replace") for p in parts))
+
+
+def environment(pid: int) -> tuple[int, dict[str, str]] | None:
+    """(parent, environment) of one of this user's processes, each variable
+    split at the kernel's own field boundaries (never at whitespace, which a
+    value may hold), or None when it is gone or another user's."""
+    found = _read(pid, environment=True, command=False)
+    if found is None:
+        return None
+    ppid, _, raw = found
+    variables: dict[str, str] = {}
+    for field in raw.split(b"\0"):
+        name, eq, value = field.decode(errors="replace").partition("=")
+        if eq and name and name not in variables:
+            variables[name] = value
+    return ppid, variables
 
 
 def executable(pid: int) -> str | None:
@@ -102,6 +188,22 @@ def executable(pid: int) -> str | None:
             size = lib.proc_pidpath(pid, buf, len(buf))
             return buf.raw[:size].decode(errors="replace") if size > 0 else None
         return os.readlink(Path("/proc") / str(pid) / "exe")
+    except OSError:
+        return None
+
+
+def name(pid: int) -> str | None:
+    """The name of the file process ``pid`` runs (:func:`executable`'s
+    base name), or for another user's process on Linux, whose file can't be
+    read, the name the kernel keeps for it (/proc/<pid>/comm, at most 15
+    characters); None when neither can be read."""
+    exe = executable(pid)
+    if exe:
+        return os.path.basename(exe)
+    if sys.platform == "darwin":
+        return None
+    try:
+        return (PROC / str(pid) / "comm").read_text().strip() or None
     except OSError:
         return None
 

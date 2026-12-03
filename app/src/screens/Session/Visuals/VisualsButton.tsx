@@ -49,7 +49,7 @@ export function VisualsButton({ visuals, onOpen }: { visuals: VisualDTO[] | null
         )}
       </button>
       {open && (
-        <div className={`${panel} absolute right-0 top-full z-20 mt-1 flex w-80 flex-col gap-px p-1`} role="group" aria-label="Docs" data-testid="visuals-panel">
+        <div className={`${panel} absolute right-0 top-full z-20 mt-1 flex w-80 flex-col gap-px p-1`} role="group" aria-label="Docs" data-testid="visuals-panel" data-popover>
           {holding && <Holding v={holding} onPick={pick} />}
           {pending.length === 0 && !holding && <p className="px-s1 py-1 text-xs text-ink-3">Nothing waits on you here.</p>}
           {pending.map((v) => (

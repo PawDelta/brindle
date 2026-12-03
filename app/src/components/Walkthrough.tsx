@@ -135,10 +135,19 @@ function cardPlace(box: Box | null): CSSProperties {
   return { left: clampX(box.left), top: below + 180 <= h ? below : clampY(box.top - GAP - 180) };
 }
 
-export function Walkthrough({ autoStart = false, onStep }: { autoStart?: boolean; onStep?: (step: WalkthroughStep) => boolean | void }) {
+export function Walkthrough({ autoStart = false, onStep, onOpenChange }: {
+  autoStart?: boolean;
+  onStep?: (step: WalkthroughStep) => boolean | void;
+  /* Whether it is open (lying over the app), each time that changes and once at mount. */
+  onOpenChange?: (open: boolean) => void;
+}) {
   // A fresh cursor also restarts navigation when Help is pressed on the first step.
   const [cursor, setCursor] = useState<{ index: number } | null>(() => (autoStart && !readWalkthroughDone() ? { index: 0 } : null));
   const step = cursor?.index ?? null;
+  const isOpen = cursor !== null;
+  useLayoutEffect(() => {
+    onOpenChange?.(isOpen);
+  }, [isOpen, onOpenChange]);
   const [box, setBox] = useState<Box | null>(null);
   const next = useRef<HTMLButtonElement>(null);
   const navigated = useRef<typeof cursor>(null);

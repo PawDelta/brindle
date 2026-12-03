@@ -37,7 +37,7 @@
    nothing but brindle's sign-in until the account reads signed in. */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { sendActivePingOnOpen, sendActivePingWhenReady } from "./api/activePing";
+import { reportFunnelStep, sendActivePingOnOpen, sendActivePingWhenReady } from "./api/activePing";
 import { DaemonError, type DaemonClient, type Meta, type ProviderInstalled } from "./api/client";
 import { plain } from "./api/wording";
 import { startupStep } from "./api/startup";
@@ -54,7 +54,7 @@ import { PrivacyNotice } from "./components/PrivacyNotice";
 import { AppCovered, ReconnectOverlay, useReconnect } from "./components/ReconnectOverlay";
 import type { LibraryCounts } from "./components/LibraryRail";
 import { Sidebar } from "./components/Sidebar";
-import { Walkthrough, type WalkthroughStep } from "./components/Walkthrough";
+import { readWalkthroughDone, Walkthrough, type WalkthroughStep } from "./components/Walkthrough";
 import { TerminalPanel, TerminalProvider, shellPlace } from "./components/TerminalPanel";
 import { alert, button } from "./components/ui";
 import { escapeOwned } from "./escape";
@@ -402,6 +402,8 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
   const { phase: reconnect, focusBefore } = useReconnect(connection);
   const away = reconnect !== "none";
   const held = reconnect === "shown" || reconnect === "long";
+  // The walkthrough lies over the app while open: the privacy notice under it isn't seen yet.
+  const [walkthroughOpen, setWalkthroughOpen] = useState(() => firstRun && !readWalkthroughDone());
 
   // A session's view and the empty state keep their own height (the surface
   // fills it, a sheet lies over it), the Inbox too (its queue scrolls, a
@@ -433,7 +435,7 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
             </div>
           )}
           <AppUpdateBanner openUrl={openUrl} />
-          {client && <PrivacyNotice client={client} onOpenPolicy={() => navigate({ screen: "settings", section: "privacy" })} />}
+          {client && <PrivacyNotice client={client} covered={walkthroughOpen || held} onOpenPolicy={() => navigate({ screen: "settings", section: "privacy" })} />}
           {/* The banner's upgrade follows the engine's terminal stream, which a page with no engine doesn't have.
               While the engine is away after having answered, the overlay speaks for it instead (no raw error strip). */}
           {away ? null : client ? <Banner status={bannerStatus(engine, connection)} connection={connection} onRetry={check} client={client} store={store} /> : <EngineBanner status={bannerStatus(engine, connection)} connection={connection} onRetry={check} />}
@@ -469,7 +471,7 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
             <TerminalPanel />
           </div>
         </div>
-        {client && <Walkthrough autoStart={firstRun} onStep={showWalkthroughStep} />}
+        {client && <Walkthrough autoStart={firstRun} onStep={showWalkthroughStep} onOpenChange={setWalkthroughOpen} />}
         <ReconnectOverlay phase={reconnect} focusBefore={focusBefore} onRetry={check} />
       </div>
       </AppCovered.Provider>
@@ -1053,7 +1055,9 @@ function SignInGate({ client, openUrl = openExternal, onAgentRefused, children }
 export default function App(props: AppProps) {
   const { client } = props;
   useEffect(() => {
-    if (client) void sendActivePingOnOpen(client);
+    if (!client) return;
+    void reportFunnelStep(client, "opened");
+    void sendActivePingOnOpen(client);
   }, [client]);
   return (
     <StoreContext.Provider value={props.store}>
