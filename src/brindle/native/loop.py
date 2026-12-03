@@ -18,12 +18,12 @@ summary built by brindle stands in.
 from __future__ import annotations
 
 import json
-import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
 from brindle.native.client import Client, ClientError, Reply, ToolCall, Usage
+from brindle.native.events import EventLog
 from brindle.native.permissions import Permissions
 from brindle.native.tools import Toolbox, ToolResult
 from brindle.redact import mask_data
@@ -66,6 +66,8 @@ class NativeAgent:
         self.system_prompt = system_prompt
         self.config = config or LoopConfig()
         self.transcript = Path(transcript) if transcript else None
+        # The transcript's events (brindle.native.events): what the app follows live.
+        self.events = EventLog(self.transcript) if self.transcript else None
         self._on_status = on_status or (lambda s: None)
         self._inbox = inbox or (lambda: [])
         self._ask = ask  # None: nobody to ask, so 'ask' means refuse
@@ -86,13 +88,14 @@ class NativeAgent:
         that answer is returned. Raises ClientError if the endpoint fails
         for good."""
         self._on_status("processing")
-        self._user(prompt)
+        self._user(prompt, "turn_start")
         cutoffs = 0
+        start, reason = self.steps, "error"
         try:
             for _ in range(self.config.max_steps):
                 self._drain_inbox()
                 self._fit_context()
-                extra = {"on_text": self._on_text} if self._on_text else {}
+                extra = {"on_text": self._stream} if self._on_text else {}
                 reply = self.client.complete(self.system_prompt, self.messages, self.toolbox.specs(), **extra)
                 self.steps += 1
                 self.usage = self.usage + reply.usage
@@ -100,23 +103,39 @@ class NativeAgent:
                 self._assistant(reply)
                 if reply.tool_calls:
                     for call in reply.tool_calls:
+                        self._record("tool_call", id=call.id, name=call.name, arguments=call.arguments)
                         self._tool(call, self._execute(call))
                     continue
                 if reply.stop_reason == "length" and cutoffs < self.config.continue_on_length:
                     cutoffs += 1
-                    self._user("Your reply was cut off by the output limit. Continue from where it stopped.")
+                    self._user("Your reply was cut off by the output limit. Continue from where it stopped.", "nudge")
                     continue
                 if reply.truncated_call and cutoffs < self.config.continue_on_length:
                     cutoffs += 1
                     self._user("Your last tool call didn't come through: the reply ended at an unfinished "
-                               "<tool_call>. Make the call again, as a proper tool call.")
+                               "<tool_call>. Make the call again, as a proper tool call.", "nudge")
                     continue
+                reason = "done"
                 return reply.text
-            self._record({"type": "note", "text": f"stopped after {self.config.max_steps} model calls"})
+            reason = "max_steps"
+            self._record("note", kind="max_steps", text=f"stopped after {self.config.max_steps} model calls")
             last = self.messages[-1]
             return (last.get("content") or "") if last["role"] == "assistant" else ""
+        except Exception as e:
+            self._record("error", kind=type(e).__name__, message=str(e))
+            raise
         finally:
+            self._record("turn_end", reason=reason, steps=self.steps - start)
             self._on_status("idle")
+
+    def _stream(self, delta: str) -> None:
+        """A streamed text delta: to the sidecar the app follows, then to ``on_text``."""
+        if self.events is not None:
+            try:
+                self.events.deltas.write(delta)
+            except OSError:
+                pass    # the live view is an extra: never stops the reply
+        self._on_text(delta)
 
     def _execute(self, call: ToolCall) -> ToolResult:
         if call.parse_error:
@@ -127,6 +146,7 @@ class NativeAgent:
         if verdict is None:
             verdict = self.permissions.decide(call.name, call.arguments)
         if verdict == "ask":
+            self._record("permission_request", tool_call_id=call.id, name=call.name, arguments=call.arguments)
             if self._ask is not None:
                 self._on_status("waiting")
                 try:
@@ -147,9 +167,14 @@ class NativeAgent:
 
     # -- messages ------------------------------------------------------------
 
-    def _user(self, text: str) -> None:
+    def _user(self, text: str, kind: str) -> None:
+        """A user message: the turn's prompt (``turn_start``), or one that
+        came mid-turn (a ``note`` of ``kind``: a delivered message, a nudge)."""
         self.messages.append({"role": "user", "content": text})
-        self._record({"type": "user", "content": text})
+        if kind == "turn_start":
+            self._record("turn_start", content=text)
+        else:
+            self._record("note", kind=kind, text=text)
 
     def _assistant(self, reply: Reply) -> None:
         message = {"role": "assistant", "content": reply.text, "tool_calls": reply.tool_calls}
@@ -158,29 +183,33 @@ class NativeAgent:
         self.messages.append(message)
         # ``message`` has the shape brindle.usage reads from Claude Code's own
         # transcripts, so a native worker's usage shows up like any other.
-        self._record({"type": "assistant", "content": reply.text, "stop_reason": reply.stop_reason,
-                      "tool_calls": [{"id": c.id, "name": c.name, "arguments": c.arguments} for c in reply.tool_calls],
-                      "message": {"id": f"native-{self.steps}", "model": reply.model, "usage": {
-                          "input_tokens": reply.usage.input_tokens, "output_tokens": reply.usage.output_tokens,
-                          "cache_read_input_tokens": reply.usage.cache_read_tokens}}})
+        self._record("assistant", content=reply.text, stop_reason=reply.stop_reason,
+                     tool_calls=[{"id": c.id, "name": c.name, "arguments": c.arguments} for c in reply.tool_calls],
+                     message={"id": f"native-{self.steps}", "model": reply.model, "usage": {
+                         "input_tokens": reply.usage.input_tokens, "output_tokens": reply.usage.output_tokens,
+                         "cache_read_input_tokens": reply.usage.cache_read_tokens}})
+        self._record_usage(reply, "reply")
+
+    def _record_usage(self, reply: Reply, kind: str) -> None:
+        u, total = reply.usage, self.usage
+        self._record("usage", kind=kind, model=reply.model, input_tokens=u.input_tokens,
+                     output_tokens=u.output_tokens, cache_read_tokens=u.cache_read_tokens,
+                     total={"input_tokens": total.input_tokens, "output_tokens": total.output_tokens,
+                            "cache_read_tokens": total.cache_read_tokens})
 
     def _tool(self, call: ToolCall, result: ToolResult) -> None:
         self.messages.append({"role": "tool", "tool_call_id": call.id, "name": call.name,
                               "content": result.content, "is_error": result.is_error})
-        self._record({"type": "tool", "tool_call_id": call.id, "name": call.name,
-                      "content": result.content, "is_error": result.is_error})
+        self._record("tool_result", tool_call_id=call.id, name=call.name,
+                     content=result.content, is_error=result.is_error)
 
     def _drain_inbox(self) -> None:
         for text in self._inbox():
-            self._user(text if text.startswith(DELIVERY_PREFIX) else f"{DELIVERY_PREFIX}:\n\n{text}")
+            self._user(text if text.startswith(DELIVERY_PREFIX) else f"{DELIVERY_PREFIX}:\n\n{text}", "message")
 
-    def _record(self, entry: dict) -> None:
-        if not self.transcript:
-            return
-        entry["ts"] = time.time()
-        self.transcript.parent.mkdir(parents=True, exist_ok=True)
-        with self.transcript.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(mask_data(entry)) + "\n")   # a masked copy; the live call is unchanged
+    def _record(self, type_: str, **fields) -> None:
+        if self.events is not None:
+            self.events.record(type_, **fields)   # a masked copy; the live call is unchanged
 
     # -- saving the conversation (so a paused worker resumes where it was) ---
 
@@ -259,7 +288,7 @@ class NativeAgent:
         # folded away: drop leading orphans.
         while len(self.messages) > 3 and self.messages[3]["role"] == "tool":
             del self.messages[3]
-        self._record({"type": "note", "text": f"context folded: {len(folded)} messages summarized by {by}"})
+        self._record("note", kind="fold", text=f"context folded: {len(folded)} messages summarized by {by}")
 
     def _model_summary(self, head: list[dict], folded: list[dict]) -> list[str] | None:
         """Ask the model to summarize ``folded``; None if it can't (endpoint
@@ -282,6 +311,7 @@ class NativeAgent:
         except (ClientError, OSError):
             return None
         self.usage = self.usage + reply.usage
+        self._record_usage(reply, "summary")
         if reply.tool_calls:
             return None
         lines = [ln.rstrip() for ln in (reply.text or "").splitlines() if ln.strip()]

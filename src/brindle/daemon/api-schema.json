@@ -16567,6 +16567,10 @@
       "path": "/v1/agents/{id}/close"
     },
     {
+      "method": "GET",
+      "path": "/v1/agents/{id}/events"
+    },
+    {
       "method": "POST",
       "path": "/v1/agents/{id}/kill"
     },
