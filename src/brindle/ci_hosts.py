@@ -21,6 +21,8 @@ import urllib.parse
 from pathlib import Path
 from typing import Callable, Mapping
 
+import yaml
+
 from brindle import ci_client, ci_federation
 from brindle.ci_client import CIError
 from brindle.pro import auth, license
@@ -338,6 +340,16 @@ def cloud_from_env(env: Mapping[str, str]) -> str | None:
     return None
 
 
+def _has_legacy_audience(workflow: str) -> bool:
+    # BaseLoader reads GitLab tags such as !reference without interpreting them.
+    try:
+        jobs = yaml.load(workflow, Loader=yaml.BaseLoader)
+        audience = jobs["brindle-ci"]["id_tokens"][ID_TOKEN_ENV]["aud"]
+    except (yaml.YAMLError, KeyError, TypeError):
+        return False
+    return audience == LEGACY_OIDC_AUDIENCE
+
+
 def init_gitlab(*, cwd: str, is_entitled: Callable[[], bool] | None = None,
                 say: Callable[[str], None] = print, force: bool = False,
                 env: Mapping[str, str] | None = None, cloud: str | None = None,
@@ -362,8 +374,7 @@ def init_gitlab(*, cwd: str, is_entitled: Callable[[], bool] | None = None,
     if warning := ci_client.preview_check(cloud, preview=preview, env=env):
         say(warning)
     audience = ci_client.OIDC_AUDIENCE
-    legacy_entry = f"\n    {ID_TOKEN_ENV}:\n      aud: {LEGACY_OIDC_AUDIENCE}\n"
-    if force and path.exists() and legacy_entry in path.read_text(encoding="utf-8"):
+    if force and path.exists() and _has_legacy_audience(path.read_text(encoding="utf-8")):
         audience = LEGACY_OIDC_AUDIENCE
     path.write_text(render_template(cloud, audience=audience), encoding="utf-8")
     say(f"wrote {GITLAB_CI_FILE}")

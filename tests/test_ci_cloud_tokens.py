@@ -183,6 +183,9 @@ def test_the_cloud_is_selected_by_the_cicd_variables():
     (None, "https://getbrindle.io"),
     pytest.param("https://pawdelta.com/brindle", "https://pawdelta.com/brindle", marks=pytest.mark.variant(
         "adding cloud sign-in to an existing workflow preserves its legacy brindle audience")),
+    pytest.param('"https://pawdelta.com/brindle" # brindle identity', "https://pawdelta.com/brindle",
+                 id="quoted-legacy-audience", marks=pytest.mark.variant(
+                     "legacy audience detection accepts YAML quoting and inline comments")),
 ])
 def test_init_writes_the_cloud_template_and_warns(tmp_path, previous_audience, expected_audience):
     said = []
