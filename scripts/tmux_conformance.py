@@ -17,6 +17,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -251,14 +252,13 @@ class Server:
                 pass
 
     def shell_command(self, *args: str) -> str:
-        """A tmux command on this server, as a line for run-shell / if-shell. Only
-        the binary can need quoting; callers pass plain words (and tmux formats)."""
-        binary = self.binary
+        """A tmux command on this server, as a line for run-shell / if-shell.
+        Double quotes only: sh, cmd and PowerShell all read them (no ``$`` inside)."""
+        binary = self.binary.replace("\\", "/") if WINDOWS else self.binary
         if " " in binary:
             binary = f'"{binary}"'
-        elif WINDOWS:
-            binary = binary.replace("\\", "/")
-        return " ".join([binary, "-L", self.name, *args])
+        words = [a if re.fullmatch(r"[\w./:%-]+", a) else f'"{a}"' for a in args]
+        return " ".join([binary, "-L", self.name, *words])
 
 
 def check(condition: object, message: str) -> None:
@@ -899,9 +899,7 @@ def counting(t: Server, option: str) -> str:
 @case("run-shell -b runs a command, ## stays literal, formats expand")
 def _(t: Server) -> None:
     _name, pane = t.session()
-    command = t.shell_command("set-option", "-g", "@conf_run", "'#{pane_id}-##'" if not WINDOWS
-                              else '"#{pane_id}-##"')
-    t.ok("run-shell", "-b", "-t", pane, command)
+    t.ok("run-shell", "-b", "-t", pane, t.shell_command("set-option", "-g", "@conf_run", "#{pane_id}-##"))
     until(lambda: t.option("@conf_run") == f"{pane}-#", "run-shell to expand the formats and run")
 
 
@@ -947,18 +945,39 @@ def _(t: Server) -> None:
     pin_hook(t, "window-layout-changed", "if-shell -F '#{{?window_zoomed_flag,0,1}}' '{resize}'", "layout")
 
 
-@case("pane-died hook (set-hook -p) with #{pane_dead_status} respawns the pane")
+@case("pane-died hook (set-hook -p): gets #{pane_dead_status} and respawns the pane")
 def _(t: Server) -> None:
     name, _first = t.session()
     pane = t.split(f"={name}:", *t.pane("say", "stand-in"))
-    record = t.shell_command("set-option", "-g", "@conf_died", "#{pane_dead_status}")
+    # as the sidebar's: record the status, then respawn the same command, from inside the hook
+    script = t.shell_command("set-option", "-g", "@conf_died", "#{pane_dead_status}", ";", "respawn-pane", "-t", pane)
     t.ok("set-option", "-p", "-t", pane, "remain-on-exit", "failed", ";",
-         "set-hook", "-p", "-t", pane, "pane-died", f"run-shell -b '{record}'", ";",
+         "set-hook", "-p", "-t", pane, "pane-died", f"run-shell -b {shlex.quote(script)}", ";",
          "respawn-pane", "-k", "-t", pane, "-c", t.dir, "--", *t.pane("wait-then-exit", "conform-die", "7", *t.argv()))
+    first_pid = t.display(pane, "#{pane_pid}")
     t.ok("wait-for", "-S", "conform-die")
     until(lambda: t.option("@conf_died") == "7", "pane-died to report the exit status 7")
-    t.ok("respawn-pane", "-t", pane, "--", *t.pane("say", "revived"))
-    t.see(pane, "revived")
+    until(lambda: t.display(pane, "#{pane_dead} #{pane_pid}").split()[0] == "0"
+          and t.display(pane, "#{pane_pid}") != first_pid, "the hook to respawn the pane")
+
+
+@case("command strings quoted as shlex.quote does; ## in if-shell's command")
+def _(t: Server) -> None:
+    name, pane = t.session()
+    script = t.shell_command("set-option", "-g", "@conf_quote", "it's here")
+    t.ok("set-hook", "-t", name, "session-window-changed", f"run-shell -b {shlex.quote(script)}")
+    other = t.window(name, "other")
+    t.ok("select-window", "-t", other)
+    until(lambda: t.option("@conf_quote") == "it's here", "the quoted hook command to arrive intact")
+    # nested as bind_session_keys nests them: a command, in a command, in a command
+    inner = "set-option -g @conf_nest " + shlex.quote("a 'b' ; c")
+    outer = f"if-shell -F '1' {shlex.quote(inner)}"
+    t.ok("if-shell", "-F", "1", f"if-shell -F '1' {shlex.quote(outer)} ''", "")
+    equal(t.option("@conf_nest"), "a 'b' ; c", "the innermost argument")
+    # if-shell expands formats before the shell runs: ## stays for the next tmux
+    record = t.shell_command("set-option", "-g", "@conf_fmt", "##{x}-#{pane_id}")
+    t.ok("if-shell", "-t", pane, record, "")
+    until(lambda: t.option("@conf_fmt") == "#{x}-" + pane, "## to be a literal # and #{pane_id} expanded")
 
 
 @case("wait-for: -S before the wait is remembered")
@@ -1152,7 +1171,10 @@ def _(t: Server) -> None:
         t.ok("bind-key", "-T", "root", key, "if-shell", "-F", "-t", "=", CHAT_PANE, chat, default)
     bound(t, "root", *mouse)
     hide = "if-shell -F '#{@brindle_sidebar}' 'select-pane -t :.+'; resize-pane -Z"
-    toggle = f"if-shell -F '#{{window_zoomed_flag}}' 'resize-pane -Z' '{hide.replace(chr(39), chr(34))}'"
+    has_sidebar = "tmux list-panes -t '#{window_id}' -F '##{@brindle_sidebar}' | grep -q ."
+    pull = "run-shell -b " + shlex.quote("brindle sidebar --session '#{session_name}' >/dev/null 2>&1 || true")
+    unzoomed = f"if-shell {shlex.quote(has_sidebar)} {shlex.quote(hide)} {shlex.quote(pull)}"
+    toggle = f"if-shell -F '#{{window_zoomed_flag}}' 'resize-pane -Z' {shlex.quote(unzoomed)}"
     t.ok("bind-key", "S", "if-shell", "-F", "#{@brindle}", toggle, "")
     bound(t, "prefix", "S")
 
@@ -1230,6 +1252,9 @@ class Client:
             said = self.outer.screen("=outer:").strip()
             self.close()
             raise Failed(f"{e}; the client said: {said or '(nothing)'}") from None
+        except BaseException:
+            self.close()
+            raise
 
     def __enter__(self) -> "Client":
         return self
@@ -1239,6 +1264,9 @@ class Client:
 
     def type(self, text: str) -> None:
         self.outer.ok("send-keys", "-t", "=outer:", "-l", text)
+
+    def press(self, key: str) -> None:
+        self.outer.ok("send-keys", "-t", "=outer:", key)
 
     def close(self) -> None:
         self.outer.kill()
@@ -1263,6 +1291,20 @@ def _(t: Server) -> None:
         until(lambda: t.display(f"={name}:", "#{window_width}") == "100", "the window to take the client's width")
         client.type("x")
         until(lambda: "x" in t.screen(pane), "typed input to reach the pane")
+
+
+@case("a bound key fires for a client: prefix S, guarded by if-shell -F @brindle")
+def _(t: Server) -> None:
+    name, _pane = t.session()
+    t.ok("bind-key", "S", "if-shell", "-F", "#{@brindle}", "set-option -g @conf_key ours",
+         "set-option -g @conf_key other")
+    t.ok("set-option", "-g", "prefix", "C-b")
+    with Client(t, name) as client:
+        for brindle, want in (("0", "other"), ("1", "ours")):
+            t.ok("set-option", "-t", name, "@brindle", brindle)
+            client.press("C-b")
+            client.type("S")
+            until(lambda: t.option("@conf_key") == want, f"the binding to take the {want!r} branch")
 
 
 @case("switch-client -c / -E and the client-session-changed hook")
@@ -1309,17 +1351,15 @@ if not WINDOWS:     # socket paths are a Unix thing; brindle passes -S only for 
 def run_case(binary: str, workdir: str, name: str, fn) -> dict:
     log: list[tuple[str, str]] = []
     server = Server(binary, workdir, log)
+    why = ""
     try:
         fn(server)
-        ok, why = True, ""
     except Exception as e:     # one case's failure, whatever it is, never ends the run
-        ok, why = False, str(e) if isinstance(e, Failed) else f"{type(e).__name__}: {e}"
-    command, output = log[-1] if log else ("", "")
-    commands = [c for c, _ in log]
-    server.kill()
-    if ok:
-        return {"name": name, "ok": True, "command": commands[-1] if commands else "", "output": output}
-    return {"name": name, "ok": False, "command": command, "output": f"{why}\n{output}".strip()}
+        why = str(e) if isinstance(e, Failed) else f"{type(e).__name__}: {e}"
+    finally:
+        server.kill()
+    command, output = log[-1] if log else ("", "")      # the last command the case ran
+    return {"name": name, "ok": not why, "command": command, "output": f"{why}\n{output}".strip()}
 
 
 def main(argv: list[str] | None = None) -> int:
