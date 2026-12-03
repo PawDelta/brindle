@@ -155,9 +155,11 @@ def ping(tmp_path, monkeypatch):
     # The funnel's sender runs in drain too, its waits passing on the clock.
     monkeypatch.setattr(active_ping, "schedule_funnel", lambda: jobs.append(active_ping._send_funnel_steps))
     monkeypatch.setattr(active_ping, "_wait", lambda seconds: setattr(clock, "seconds", clock.seconds + seconds))
-    # The app's requests come from a person's process the daemon has identified
-    # (as on its Unix socket); those of an agent, or of a caller it can't
-    # identify, are tested on a real socket (test_only_a_person_on_tcp_...).
+    # Model normal desktop calls. The caller tests replace these process probes.
+    from brindle.daemon import process_probe
+
+    executable = process_probe.executable
+    monkeypatch.setattr(process_probe, "executable", lambda pid: DESKTOP_APP if pid == os.getpid() else executable(pid))
     monkeypatch.setattr(peer, "agent_caller", lambda pid: None)
     app = TestClient(_identified(build_app("token")), headers={"Authorization": "Bearer token"})
 
@@ -2312,13 +2314,11 @@ def test_a_step_recorded_before_the_notice_goes_a_while_after_it_is_seen(ping, m
         "env -i under Claude Code, through a shell whose environment macOS hides, turned them on")),
     pytest.param("brindle ancestry", id="stripped, a brindle agent's", marks=pytest.mark.variant(
         "a brindle agent's command with its markers stripped: the CLI never checked the ancestry"))])
-def test_an_agents_call_persists_an_opt_out_but_never_turns_anything_on(ping, monkeypatch, agent):
-    """A command an agent runs (a brindle agent's BRINDLE_AGENT_ID, any
-    coding agent's terminal: agent_terminal, or a process under one: its
-    marker on an ancestor, as the daemon checks its callers) can turn usage
-    counts and the ping off, and that sticks; it can't turn them on, nor
-    clear an opt-out kept from the environment, through the command or
-    active_ping.update."""
+def test_cli_detected_agent_can_opt_out_and_cannot_turn_counts_on(ping, monkeypatch, agent):
+    """The CLI accepts opt-outs from detected agents and refuses their turn-ons.
+
+    The detected marker or readable ancestry also protects a kept opt-out.
+    """
     from brindle.daemon import process_probe
 
     route = "/v1/active-ping"
@@ -2360,6 +2360,7 @@ def test_an_agents_call_persists_an_opt_out_but_never_turns_anything_on(ping, mo
 ME = 501       # this user in a faked process table (whoever runs the tests, root included)
 TERMINAL = "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal"
 CLAUDE_BUILD = "/Users/u/.local/share/claude/versions/2.1.334"
+DESKTOP_APP = "/Applications/brindle.app/Contents/MacOS/brindle-desktop"
 
 
 def _mine(exe, env=None, argv=None, linux=False):
@@ -2423,6 +2424,17 @@ def _fake_kernel(monkeypatch, chain, platform, *, pid=None):
     pytest.param("darwin", [_mine("/bin/zsh"), LOGIN, _mine(TERMINAL)], {}, True,
                  id="Terminal.app, through login", marks=pytest.mark.variant(
                      "login, root's for this user, ended the walk and refused the person's terminal")),
+    pytest.param("darwin", [_mine("/bin/zsh"), LOGIN,
+                            _mine("/Applications/iTerm.app/Contents/MacOS/iTerm2")], {}, True,
+                 id="iTerm2", marks=pytest.mark.variant("iTerm2's own process must be accepted through login")),
+    pytest.param("darwin", [_mine("/bin/zsh"), _mine(
+        "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Plugin).app/Contents/MacOS/Code Helper (Plugin)"
+    )], {}, True, id="VS Code desktop", marks=pytest.mark.variant(
+        "a person's VS Code integrated terminal is accepted without an IDE agent marker")),
+    pytest.param("linux", [_mine("/usr/bin/bash", linux=True), _mine("/usr/bin/gnome-terminal-server", linux=True),
+                           _mine("/usr/lib/systemd/systemd", linux=True)], {}, True,
+                 id="Linux desktop", marks=pytest.mark.variant(
+                     "a Linux desktop terminal under the user's service manager is accepted")),
     # p_tmux_detached.sh: detached tmux, its server under launchd, no agent in the chain.
     pytest.param("darwin", [_mine("/bin/zsh", {"TMUX": "/tmp/tmux-501/default,1,0"}),
                             _mine("/opt/homebrew/bin/tmux")], {}, True,
@@ -2759,7 +2771,7 @@ def _daemon_on_tcp():
     pytest.param("stripped", b"HOME=/u\0", True, marks=pytest.mark.variant(
         "a caller under Claude Code's CLI, its markers stripped, turned the ping on")),
 ])
-def test_a_caller_under_a_coding_agent_never_records_the_notice(ping, monkeypatch, where, parent_env, refused):
+def test_daemon_telemetry_checks_for_coding_agent_markers_and_executables(ping, monkeypatch, where, parent_env, refused):
     """A caller whose environment, or an ancestor's, shows a coding agent's
     marker (CLAUDECODE, ...) can't record the notice, turn anything on,
     trigger the app's send or record a first-use step, even on the Unix
@@ -2785,7 +2797,7 @@ def test_a_caller_under_a_coding_agent_never_records_the_notice(ping, monkeypatc
 
         monkeypatch.setattr(process_probe, "_read", read)
         build = "/Users/u/.local/share/claude/versions/2.1.334" if where == "stripped" else "/usr/bin/env"
-        monkeypatch.setattr(process_probe, "executable", lambda pid: {4242: "/usr/local/bin/node"}.get(pid, build))
+        monkeypatch.setattr(process_probe, "executable", lambda pid: {4242: DESKTOP_APP}.get(pid, build))
 
         async def as_4242(scope, receive, send):
             if scope["type"] in ("http", "websocket"):
@@ -2809,7 +2821,7 @@ def test_a_caller_under_a_coding_agent_never_records_the_notice(ping, monkeypatc
     pytest.param("unidentified", marks=pytest.mark.variant("a TCP caller the lookup can't find is refused")),
     pytest.param("in_process", marks=pytest.mark.variant("a request on no socket at all is refused")),
 ])
-def test_only_a_person_on_tcp_records_the_notice_or_turns_anything_on(ping, monkeypatch, caller):
+def test_tcp_telemetry_resolves_the_socket_peer(ping, monkeypatch, caller):
     """The app talks to the daemon over TCP, where the token is all an agent
     would need: the process at the far end of the connection's own socket is
     looked up (for real here). A process that is an agent's, or a request
@@ -2835,20 +2847,31 @@ def test_only_a_person_on_tcp_records_the_notice_or_turns_anything_on(ping, monk
     assert set(asked) == ({os.getpid()} if caller in ("agent", "person") else set())
 
 
-@pytest.mark.parametrize("chain, pane_failure, expected", [
-    pytest.param([_mine("/bin/zsh")], False, 200, id="person",
-                 marks=pytest.mark.variant("a readable TCP caller with no agent in its ancestry can turn counts on")),
-    pytest.param([_mine("/bin/zsh"), _mine("/opt/bin/codex")], False, 403, id="coding-agent",
+@pytest.mark.parametrize("platform, transport, chain, pane_failure, expected", [
+    pytest.param("darwin", "tcp", [_mine(DESKTOP_APP)], False, 200, id="mac-app-tcp",
+                 marks=pytest.mark.variant("the macOS desktop binary can grant consent over TCP")),
+    pytest.param("linux", "unix", [_mine("/usr/bin/brindle-desktop", linux=True)], False, 200, id="linux-app-unix",
+                 marks=pytest.mark.variant("the Linux desktop binary can turn telemetry on over the Unix socket")),
+    pytest.param("linux", "unix", [_mine("/tmp/.mount_brindlX/usr/bin/brindle-desktop", linux=True)], False, 200,
+                 id="appimage", marks=pytest.mark.variant("the Linux AppImage runs from its mounted image")),
+    pytest.param("darwin", "tcp", [_mine("/usr/bin/curl")], False, 403, id="detached-curl",
+                 marks=pytest.mark.variant("a detached curl with no visible agent in its ancestry cannot grant consent")),
+    pytest.param("darwin", "unix", [_mine("/usr/bin/curl", argv=[DESKTOP_APP]), _mine("/bin/zsh")], False, 403,
+                 id="ide-curl", marks=pytest.mark.variant("an IDE shell's plain curl, even with the app's argv, is refused")),
+    pytest.param("darwin", "unix", [_mine("/tmp/brindle-desktop")], False, 403, id="app-name-only",
+                 marks=pytest.mark.variant("an executable with the app's name outside its expected layout is refused")),
+    pytest.param("darwin", "tcp", [_mine(DESKTOP_APP), _mine("/opt/bin/codex")], False, 403, id="coding-agent",
                  marks=pytest.mark.variant("TCP must check an ancestor's coding-agent CLI with no marker")),
-    pytest.param([_mine("/bin/zsh"), _mine("/bin/zsh", {"BRINDLE_AGENT_ID": "a-1"})], False, 403,
-                 id="brindle-agent", marks=pytest.mark.variant("TCP must recognize a brindle agent's ancestor")),
-    pytest.param([GONE], False, 403, id="unreadable",
+    pytest.param("darwin", "unix", [_mine(DESKTOP_APP), _mine("/bin/zsh", {"BRINDLE_AGENT_ID": "a-1"})], False, 403,
+                 id="brindle-agent", marks=pytest.mark.variant("the Unix socket refuses an agent's turn-on but accepts its opt-outs")),
+    pytest.param("darwin", "tcp", [GONE], False, 403, id="unreadable",
                  marks=pytest.mark.variant("a named TCP peer that can't be read must be refused")),
-    pytest.param([_mine("/bin/zsh")], True, 503, id="pane-failure"),
+    pytest.param("darwin", "tcp", [_mine(DESKTOP_APP)], True, 503, id="pane-failure"),
 ])
-def test_tcp_telemetry_checks_the_named_peers_ancestry(ping, monkeypatch, chain, pane_failure, expected):
+def test_daemon_telemetry_checks_the_named_peer(ping, monkeypatch, platform, transport, chain, pane_failure, expected):
     pid = 7000
-    _fake_kernel(monkeypatch, chain, "darwin", pid=pid)
+    _fake_kernel(monkeypatch, chain, platform, pid=pid)
+    monkeypatch.setattr(telemetry_region, "consent_required", lambda: True)
     monkeypatch.setattr(peer, "names_tcp_peers", lambda: True)
     monkeypatch.setattr(peer, "tcp_peer_pid", lambda client, server: pid)
 
@@ -2860,15 +2883,27 @@ def test_tcp_telemetry_checks_the_named_peers_ancestry(ping, monkeypatch, chain,
 
     inner = build_app("token")
 
-    async def tcp(scope, receive, send):
-        scope[peer.PEER_TCP] = (("127.0.0.1", 40000), ("127.0.0.1", 40001))
+    async def connected(scope, receive, send):
+        if transport == "unix":
+            scope[peer.PEER_PID] = pid
+        else:
+            scope[peer.PEER_TCP] = (("127.0.0.1", 40000), ("127.0.0.1", 40001))
         await inner(scope, receive, send)
 
-    app = TestClient(tcp, headers={"Authorization": "Bearer token"})
+    app = TestClient(connected, headers={"Authorization": "Bearer token"})
     for body in (seen(), {"active_ping": True}, {"usage_stats": True}):
         assert app.post("/v1/active-ping", json=body).status_code == expected
-    assert active_ping.status()["notice_seen"] is (expected == 200)
+    status = active_ping.status()
+    accepted = expected == 200
+    assert status["notice_seen"] is accepted
+    assert (status["consent"] == "granted") is accepted
+    assert status["usage_stats_setting"] is accepted
+
+    active_ping.update(enabled=True, usage_stats=True)
+    assert app.post("/v1/active-ping", json={"usage_stats": False}).status_code == 200
+    assert config.user_settings()["usage_stats"] is False
     assert app.post("/v1/active-ping", json={"active_ping": False}).status_code == 200
+    assert config.user_settings()["active_ping"] is False
 
 
 def test_a_name_lookup_that_never_answers_gives_up_by_the_deadline(monkeypatch):

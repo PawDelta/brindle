@@ -5,8 +5,8 @@ Agents run as the same OS user as the person, so they can read the token in
 connecting process (LOCAL_PEERPID on macOS, SO_PEERCRED on Linux), so the
 guard refuses a caller that is, or descends from, a live brindle agent's
 process (its tmux pane, its CLI, its MCP server: see :mod:`brindle.procs`),
-or one whose environment carries BRINDLE_AGENT_ID. A platform that names no
-peer keeps token-only, as TCP does."""
+or one whose environment carries BRINDLE_AGENT_ID. Telemetry settings check
+turn-ons on both transports. See :mod:`brindle.daemon.routes_active_ping`."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ import sys
 import time
 from collections.abc import Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
+from pathlib import PurePath
 from threading import Lock
 
 from brindle import procs
@@ -210,11 +211,33 @@ def agent_caller(pid: int) -> str | None:
         elif not (i and _claude_daemon(p)) and (aid := _launched_by(p)) is not None:
             return f"the caller runs under brindle agent {aid}"
     if not chain:
-        # Gone already (a request sent before exiting) or not this user's:
-        # the daemon's guard refuses it unchecked, or an agent could fire and exit.
+        # The daemon refuses a caller it can't read, including a process that
+        # exits before the check. The CLI's best-effort walk can continue.
         return CALLER_UNREAD
     owners = _pane_owners(chain, parents=parents)
     return next((f"the caller runs under brindle agent {aid}" for aid in sorted(owners)), None)
+
+
+def desktop_app_caller(pid: int) -> bool:
+    """Whether the kernel names the native Tauri app's executable for this peer.
+
+    Recognize the executable's package layout or Cargo build directory. This
+    is a best-effort path check and uses only the kernel's executable path.
+    """
+    executable = process_probe.executable(pid)
+    if not executable:
+        return False
+    path = PurePath(executable)
+    if not path.is_absolute() or path.name != "brindle-desktop":
+        return False
+    if path.parent.name in ("debug", "release"):
+        return True     # Cargo's output directory, including custom target locations
+    if sys.platform == "darwin":
+        return path.parts[-3:-1] == ("Contents", "MacOS") and path.parent.parent.parent.suffix == ".app"
+    if sys.platform.startswith("linux"):
+        return (path.parent == PurePath("/usr/bin") or
+                (path.parts[-3:-1] == ("usr", "bin") and path.parent.parent.parent.name.startswith(".mount_")))
+    return False
 
 
 def coding_agent_marker(pid: int) -> str | None:
@@ -480,8 +503,7 @@ def coding_agent_refusal(pid: int) -> str | None:
 def turn_on_refusal(pid: int) -> str | None:
     """Why process ``pid`` (for a command, its parent) may not turn the
     activity ping or usage counts on: it belongs to a brindle agent, found
-    through its whole ancestry (agent_caller, which an agent can't strip
-    as it can its own environment's markers), or to a coding agent
+    through its readable ancestry or live panes (agent_caller), or to a coding agent
     (coding_agent_refusal). Best effort: a caller whose ancestry can't be
     read, or whose agent panes can't be, refuses nothing it hasn't
     detected. An opt-out never asks."""

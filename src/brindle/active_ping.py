@@ -1499,11 +1499,10 @@ def update(*, notice_seen: bool = False, enabled: bool | None = None,
     holds it finishes first and nothing collected before is sent after;
     turning the ping off turns ``usage_stats`` off too. A disable first
     waits for a request in flight (_disabling), so none goes after it.
-    An opt-out is written whoever asks; a turn-on from a brindle agent's call (with
-    BRINDLE_AGENT_ID) or from a process a coding agent runs (agent_marker)
-    raises PermissionError and changes nothing. ``caller_checked``: the
-    daemon's, which identified the person who asked (its own environment
-    says nothing of them)."""
+    Opt-outs are written whoever asks. A turn-on raises PermissionError if
+    this process has BRINDLE_AGENT_ID or, unless ``caller_checked``, a known
+    coding-agent marker. The daemon checks the caller separately because its
+    own environment does not describe the caller."""
     from brindle import usage_events
 
     if (enabled or usage_stats or clear_environment_opt_out) and (
