@@ -463,6 +463,22 @@ def _a_git_status_stopped_partway_leaves_no_index_lock(repo, tmp_path):
     assert not (repo / ".git" / "index.lock").exists()
 
 
+def test_windows_text_children_speak_utf8_not_the_code_page(monkeypatch):
+    monkeypatch.setattr(spawn.pidctl, "WINDOWS", True)
+    monkeypatch.setattr(subprocess, "_text_encoding", lambda: "cp1252")   # what text mode consults
+    echo = [sys.executable, "-c", "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())"]
+    pipes = {"stdin": subprocess.PIPE, "stdout": subprocess.PIPE, "text": True}
+
+    for run in (spawn.action, spawn.read):
+        assert run(echo, input="é😀").stdout == "é😀"
+        with pytest.raises(UnicodeEncodeError):     # input stays strict: nothing is quietly replaced
+            run(echo, input="\udc80")
+    with spawn.start(echo, write=False, **pipes) as p:
+        assert p.communicate("é😀")[0] == "é😀"
+    with spawn.start(echo, write=False, **pipes) as p, pytest.raises(UnicodeEncodeError):
+        p.stdin.write("\udc80")
+
+
 def _row(scenario, id, why=None, **params):
     return pytest.param(scenario, params, id=id, marks=[pytest.mark.variant(why)] if why else [])
 
