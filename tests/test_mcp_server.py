@@ -173,6 +173,7 @@ def test_record_decision_and_supersede_in_attached_repo(db, decision_repos):
     assert knowledge.decisions(db, knowledge.repo_key(home.repo_root)) == []
 
 
+@pytest.mark.variant("naming an attached repo must not let a worker or sub-supervisor past the root-supervisor guard")
 def test_record_decision_in_attached_repo_refuses_worker(db, decision_repos, monkeypatch):
     home, target = decision_repos
     for agent_id, profile, parent, mode, repo in (
