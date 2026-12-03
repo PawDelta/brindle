@@ -1,6 +1,7 @@
 import contextvars
 import os
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -827,13 +828,19 @@ def _claude_stub_dir(tmp_path_factory):
     stub.write_text("#!/bin/sh\nexit 1\n")
     stub.chmod(0o755)
     # macOS's /usr/bin/git is a shim that looks up the developer tools on
-    # every run (about 55ms a call, against 20ms for the git it runs): link
+    # every run (about 55ms a call, against 20ms for the git it runs): put
     # that same git here, first on the tests' PATH. Nothing changes elsewhere.
+    # A launcher, not a symlink: git finds its helpers (submodule, credential
+    # helpers) and repo templates relative to the path it was started by, and
+    # started through a symlink it falls back to Xcode.app's, which a machine
+    # with only the Command Line Tools doesn't have.
     if shutil.which("git") == "/usr/bin/git" and shutil.which("xcrun"):
         found = _REAL_RUN(["xcrun", "--find", "git"], capture_output=True, text=True)
         real = found.stdout.strip()
         if found.returncode == 0 and real and os.access(real, os.X_OK):
-            (path / "git").symlink_to(real)
+            launcher = path / "git"
+            launcher.write_text(f'#!/bin/sh\nexec {shlex.quote(real)} "$@"\n')
+            launcher.chmod(0o755)
     return path
 
 
