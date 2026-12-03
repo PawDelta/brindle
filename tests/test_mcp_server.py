@@ -3,7 +3,8 @@ import mcp_types as types
 import pytest
 from mcp.shared.message import SessionMessage
 
-from brindle import config, mcp_server, upgrade
+from brindle import config, knowledge, mcp_server, repos, upgrade
+from brindle.db import Agent, Task, Workspace
 
 
 class _FakeConnection:
@@ -105,7 +106,6 @@ def test_a_tools_changed_watch_that_fails_never_stops_the_server(monkeypatch, tr
 
 def test_worker_wait_on_and_list_agents_display(db, tmp_path, monkeypatch):
     import time
-    from brindle.db import Agent, Workspace
 
     now = [time.time()]
     monkeypatch.setattr(mcp_server.time, "time", lambda: now[0])
@@ -125,3 +125,84 @@ def test_worker_wait_on_and_list_agents_display(db, tmp_path, monkeypatch):
     listing = mcp_server.list_agents()
     assert "w1 (you) developer/claude waiting" in listing
     assert "waiting on artifact build (7 min)" in listing
+
+
+@pytest.fixture
+def decision_repos(db, tmp_path, monkeypatch):
+    def workspace(name, branch):
+        path = tmp_path / name
+        path.mkdir()
+        ws = Workspace(name, str(path.resolve()), name, "main", branch, None,
+                       str(path.resolve()), None, "", 0)
+        db.add_workspace(ws)
+        return ws
+
+    home = workspace("home", "main")
+    target = workspace("website", "session-web")
+    db.add_agent(Agent("boss", home.id, "supervisor", "claude", None, "interactive",
+                       "idle", "", None, 0))
+    db.add_session_repo("boss", "web", target.repo_root, branch=target.branch)
+    monkeypatch.setattr(repos, "entitled", lambda: True)
+    monkeypatch.setenv("BRINDLE_AGENT_ID", "boss")
+    return home, target
+
+
+def test_record_decision_and_supersede_in_attached_repo(db, decision_repos):
+    home, target = decision_repos
+    for ws in (home, target):
+        reader, worker = f"{ws.id}-reader", f"{ws.id}-worker"
+        db.add_agent(Agent(reader, ws.id, "supervisor", "claude", None, "interactive",
+                           "processing", "", None, 0))
+        db.add_agent(Agent(worker, ws.id, "developer", "claude", reader, "assign",
+                           "processing", "", None, 0))
+        db.add_task(Task(worker, ws.repo_root, worker, reader, ws.id, "developer", "build",
+                         "assign", True, f"feat-{ws.id}", None, None, None, "started", 0, 0))
+
+    key = knowledge.repo_key(target.repo_root)
+    mcp_server.record_decision("Runtime", "Python", "Available locally", repo="web")
+    [first] = knowledge.decisions(db, key)
+    assert db.pop_pending(f"{target.id}-reader") is not None
+    assert db.pop_pending(f"{home.id}-reader") is None
+
+    mcp_server.record_decision("Runtime", "Node", "Use the existing toolchain",
+                               supersedes=first["id"][:8], repo=target.repo_root)
+    [current] = knowledge.decisions(db, key)
+    assert current["body"] == "Node"
+    assert current["supersedes"] == first["id"]
+    assert knowledge.get_decision(db, first["id"])["status"] == "superseded"
+    assert knowledge.decisions(db, knowledge.repo_key(home.repo_root)) == []
+
+
+def test_record_decision_in_attached_repo_refuses_worker(db, decision_repos, monkeypatch):
+    home, target = decision_repos
+    for agent_id, profile, parent, mode, repo in (
+        ("worker", "developer", "boss", "assign", "web"),
+        ("sub-supervisor", "supervisor", "boss", "interactive", "web"),
+        ("detached-worker", "developer", None, "assign", "home"),
+    ):
+        db.add_agent(Agent(agent_id, home.id, profile, "claude", parent, mode, "processing",
+                           "", None, 0))
+        monkeypatch.setenv("BRINDLE_AGENT_ID", agent_id)
+        mcp_server.record_decision("Runtime", "Python", "", repo=repo)
+        assert knowledge.decisions(db, knowledge.repo_key(target.repo_root)) == []
+        assert knowledge.decisions(db, knowledge.repo_key(home.repo_root)) == []
+
+
+def test_decision_tools_refuse_unattached_repo(db, decision_repos):
+    home, target = decision_repos
+    with pytest.raises(repos.RepoError) as error:
+        repos.resolve(db, "boss", home.repo_root, "unknown")
+
+    assert mcp_server.record_decision("Runtime", "Python", "", repo="unknown") == str(error.value)
+    assert mcp_server.decisions(repo="unknown") == str(error.value)
+    assert knowledge.decisions(db, knowledge.repo_key(home.repo_root)) == []
+    assert knowledge.decisions(db, knowledge.repo_key(target.repo_root)) == []
+
+
+def test_decisions_filters_by_attached_repo(db, decision_repos):
+    home, target = decision_repos
+    own, _ = knowledge.record_decision(db, knowledge.repo_key(home.repo_root), "Runtime", "Python")
+    selected, _ = knowledge.record_decision(db, knowledge.repo_key(target.repo_root), "Runtime", "Node")
+    reply = mcp_server.decisions(query="Runtime", repo="web")
+    assert selected["id"][:8] in reply
+    assert own["id"][:8] not in reply
