@@ -1685,6 +1685,11 @@ def forget_tasks(agent_id: str) -> None:
             path.unlink()
 
 
+def task_file_agents() -> dict[Path, str]:
+    """Every task file (_task_file) there is, with the agent it was written for."""
+    return {path: path.name.split("-", 1)[0] for path in _task_folder().glob("*-*.md")}
+
+
 def _replace_json(config: str, data: dict, mode: int) -> None:
     """Write ``data`` as ``config`` atomically with ``mode``, through a temp
     file beside it that never has a wider mode and is always removed."""

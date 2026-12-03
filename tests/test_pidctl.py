@@ -163,9 +163,17 @@ def machine(db, monkeypatch):
 
 @pytest.mark.variant("the one close that must reach all of the tree: the others each miss a part of it")
 def test_closing_an_agent_on_windows_ends_its_panes_tree_and_nothing_else(db, machine):
+    from brindle.config import brindle_home
+
+    # A task too long for its command line (providers._task_file): its pane's launcher, which
+    # would have removed it once the CLI exited, ends with the tree.
+    (brindle_home() / "tasks").mkdir()
+    task = brindle_home() / "tasks" / "a1-0123456789ab.md"
+    task.write_text("the task", encoding="utf-8")
     agents.close(db, "a1")
     assert sorted(machine.kernel.ended) == [30, 31, 32, 39]
     assert machine.closed == ["%7"]
+    assert not task.exists()
 
 
 @pytest.mark.variant("a pid reused between the process list and the kill is another's process")

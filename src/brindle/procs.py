@@ -668,7 +668,12 @@ def stop(agent_ids: set[str] | list[str], pane_pids: dict[str, list[int]] | None
     if pidctl.WINDOWS:
         listed = table()
         found = agent_pids(agent_ids, pane_pids, listed)
-        return end({p for pids in found.values() for p in pids}, listed)
+        ended = end({p for pids in found.values() for p in pids}, listed)
+        from brindle import providers
+
+        for agent_id in agent_ids:   # its CLI has ended with the rest, before its pane could remove the task's file
+            providers.forget_tasks(agent_id)
+        return ended
     found = agent_pids(agent_ids, pane_pids)
     return terminate({p for pids in found.values() for p in pids}, grace)
 
