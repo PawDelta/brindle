@@ -823,6 +823,7 @@ def spawn(
     return agent
 
 
+@processes.after_response()     # the request whose context this thread copied is over, its deadline stopped
 def _launch_deferred(path: str, agent: Agent, ws: Workspace, prompt: str | None, watch_pane: bool,
                      background_setup: bool, launched: Callable[[], None] | None = None) -> None:
     """Launch ``agent``'s CLI after its start has answered, on this thread's

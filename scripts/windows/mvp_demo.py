@@ -52,7 +52,8 @@ TASK = (f"This is a tiny demo. Make exactly one assign call now, and do nothing 
 # What Claude Code asks before a session: a screen with any of it isn't a working session's.
 FIRST_RUN = ("trust the files in this folder", "trust this folder", "Is this a project you created or one you trust",
              "Choose the text style", "Select login method", "Security notes:", "Press Enter to continue")
-# Fixed in brindle for native Windows. Each test is in tests/test_windows_agent_launch.py and fails without its fix.
+# Fixed in brindle for native Windows. Each test fails without its fix, and is in tests/test_windows_agent_launch.py
+# unless it names another file.
 # "run": a real run on the VM failed there. "read": found by reading the code the demo's path leads through.
 BLOCKERS = [{"where": where, "problem": problem, "found": found, "test": test} for where, problem, found, test in (
     ("active_ping._Waiter", "os.mkfifo: the delayed send's thread crashed", "run", "test_a_send_waits_without_fifos"),
@@ -71,6 +72,9 @@ BLOCKERS = [{"where": where, "problem": problem, "found": found, "test": test} f
      "test_the_persons_instructions_are_copied_without_nofollow"),
     ("provider_homes._no_links", "a junction wasn't taken for a link", "read",
      "test_nothing_is_copied_through_a_junction"),
+    ("agents._launch_deferred", "kept the answered request's stopped deadline, so a session in a repo with no remote "
+     "never launched (on any platform)", "run", "tests/test_load_speed_new_session.py::"
+     "test_start_answers_once_the_session_row_exists_and_launches_behind_it"),
 )]
 
 # -- in the VM ------------------------------------------------------------------------------------
