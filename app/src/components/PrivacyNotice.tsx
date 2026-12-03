@@ -144,7 +144,7 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
   return (
     <div ref={banner} className="flex shrink-0 flex-wrap items-center justify-between gap-s2 border-b border-line px-s3 py-s1 text-xs text-ink-2" role="status">
       <span className="min-w-56 flex-1">
-        {"brindle’s privacy policy has changed. "}
+        {"brindle’s "}
         <a
           href="#privacy-policy"
           className="text-pass underline underline-offset-2"
@@ -154,8 +154,8 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
             onOpenPolicy();
           }}
         >
-          Read it
-        </a>. {currentError?.kind === "wsl" ? (
+          privacy policy
+        </a>{" has changed."} {currentError?.kind === "wsl" ? (
           <span role="alert">Run <code>brindle privacy on</code> in your WSL terminal {optIn
             ? "to turn on the active-install count."
             : "to manage the active-install count. The notice is shown in your WSL terminal."}</span>
