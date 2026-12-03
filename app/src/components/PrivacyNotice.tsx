@@ -44,11 +44,14 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
 
   useEffect(() => {
     const current = ++generation.current;
-    let settingsChanged = false;
+    let settingsChanges = 0;
+    let reads = 0;
+    let held = false;
     setNotice(null);
     setSaving(false);
     setError(null);
     const showStatus = (status: ActivePingStatus) => {
+      held = status.notice_held === true;
       // Once per person and policy: seen on any install of theirs (the engine
       // says), whichever notice it was, isn't shown again. An engine that
       // can't take the record from the app (in WSL) has the WSL terminal show
@@ -61,13 +64,32 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
       setNotice(show ? { client, status } : null);
     };
     const unsubscribe = subscribeToActivePingSettings(client, (status) => {
-      settingsChanged = true;
+      settingsChanges += 1;
       showStatus(status);
     });
-    void client.activePing().read().then((status) => {
-      if (generation.current === current && !settingsChanged) showStatus(status);
-    }, () => undefined);
-    return () => { ++generation.current; unsubscribe(); };
+    /* Only the latest read counts, and none that a settings save overtook. */
+    const read = () => {
+      const mine = ++reads;
+      const changes = settingsChanges;
+      void client.activePing().read().then((status) => {
+        if (generation.current === current && mine === reads && changes === settingsChanges) showStatus(status);
+      }, () => undefined);
+    };
+    /* A held notice is asked about again each time the app comes forward:
+       by then the sign-in has usually settled, and the engine knows whether
+       the account signed in now saw it. */
+    const onForeground = () => {
+      if (held && document.visibilityState === "visible") read();
+    };
+    read();
+    window.addEventListener("focus", onForeground);
+    document.addEventListener("visibilitychange", onForeground);
+    return () => {
+      ++generation.current;
+      unsubscribe();
+      window.removeEventListener("focus", onForeground);
+      document.removeEventListener("visibilitychange", onForeground);
+    };
   }, [client]);
 
   useLayoutEffect(() => {

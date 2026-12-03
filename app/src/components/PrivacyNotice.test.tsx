@@ -156,18 +156,28 @@ it.each([
 });
 
 it.each([
-  { held: "notice_in_terminal", optIn: false },
-  { held: "notice_in_terminal", optIn: true },
-  { held: "notice_held", optIn: false },
-])("shows no banner where the engine says $held (opt-in: $optIn)", async ({ held, optIn }) => {
+  { optIn: false },
+  { optIn: true },
+])("shows no banner where the engine has the WSL terminal show the notice (opt-in: $optIn)", async ({ optIn }) => {
   const { client, recorded, noticeSeenAtSend } = daemon(false, {
-    [held]: true, enabled: !optIn, active_ping: !optIn, consent_required: optIn, consent: null,
+    notice_in_terminal: true, enabled: !optIn, active_ping: !optIn, consent_required: optIn, consent: null,
   });
   render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />);
   await act(async () => {});
   await advanceFrames();
   expect(screen.queryByRole("status")).toBeNull();
   expect([recorded, noticeSeenAtSend]).toEqual([[], []]);
+});
+
+it("holds the notice while the sign-in keeps changing, and shows it once the app comes forward settled", async () => {
+  const { client, status } = daemon(false, { notice_held: true });
+  render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />);
+  await act(async () => {});
+  expect(screen.queryByRole("status")).toBeNull();
+  // The sign-in settled on an account that never saw it.
+  status.notice_held = false;
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  expect(await screen.findByRole("status")).toBeTruthy();
 });
 
 it("remembers a declined opt_in across launches until the daemon policy changes", async () => {
