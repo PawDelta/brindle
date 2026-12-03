@@ -15,6 +15,7 @@ import shutil
 import stat
 import subprocess
 import time
+from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -161,8 +162,14 @@ def held(db: DB, provider: str | None = None) -> Path | None:
 
 def end(db: DB) -> list[Path]:
     """End running or held practice runs, returning the repos removed."""
-    return [root for root in sorted((brindle_home() / "demo").glob("textkit-*"), reverse=True)
-            if discard(db, root)]
+    roots = sorted((brindle_home() / "demo").glob("textkit-*"), reverse=True)
+    if pidctl.WINDOWS:      # what _remove left of one already ended
+        for root in roots:
+            if not db.find_workspaces(os.path.realpath(root)):
+                with suppress(OSError):
+                    root.rmdir()        # only when it's empty
+        roots = [root for root in roots if root.exists() and any(root.iterdir())]
+    return [root for root in roots if discard(db, root)]
 
 
 def discard(db: DB, root: Path) -> bool:
@@ -207,18 +214,21 @@ def discard(db: DB, root: Path) -> bool:
     if not is_demo_repo(root) or os.path.realpath(root) != repo:
         return False
     if pidctl.WINDOWS:
-        _let_go(root, spaces)
-    shutil.rmtree(root)
+        _remove(root, spaces)
+    else:
+        shutil.rmtree(root)
     for ws in spaces:
         db.delete_workspace(ws.id)
     return True
 
 
-def _let_go(root: Path, spaces: list[Workspace]) -> None:
-    """What keeps Windows from removing the closed practice repo ``root``: a
-    process in the folder (its sessions' shell windows), and read-only files
-    (git's objects)."""
-    from brindle import tmux
+def _remove(root: Path, spaces: list[Workspace]) -> None:
+    """Remove the closed practice repo ``root`` on Windows, which keeps
+    read-only files (git's objects) and any folder a process is in: its
+    sessions' shell windows, closed here, and psmux's spare server, which takes
+    the folder of the session that started it and isn't brindle's to end. So
+    the emptied folder may stay (end removes it later). AgentError when a file does."""
+    from brindle import agents, tmux
 
     for session in {ws.tmux_session for ws in spaces if ws.tmux_session}:
         tmux.kill_session(session)
@@ -227,6 +237,12 @@ def _let_go(root: Path, spaces: list[Workspace]) -> None:
             path = os.path.join(folder, name)
             if not os.path.islink(path):
                 os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
+    try:
+        shutil.rmtree(root)
+    except OSError as e:
+        if any(files for _, _, files in os.walk(root)):
+            raise agents.AgentError(f"the practice repo {root} is still in use, so it wasn't removed "
+                                    f"({e.strerror}). Try again.") from e
 
 
 def create(local: bool = False, provider: str | None = None) -> Path:

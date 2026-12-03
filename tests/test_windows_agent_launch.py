@@ -313,7 +313,7 @@ def test_repository_hooks_are_forwarded_without_symlinks(repo, tmp_path, monkeyp
     assert git.out(["log", "-1", "--format=%B"], repo).strip() == "A change"
 
 
-def test_an_ended_practice_run_leaves_no_session_or_read_only_file_behind(db, brindle_home, monkeypatch):
+def test_an_ended_practice_run_leaves_at_most_a_folder_psmux_is_in(db, brindle_home, monkeypatch):
     monkeypatch.setattr(pidctl, "WINDOWS", True)
     root = brindle_home / "demo" / "textkit-1"
     (root / ".git").mkdir(parents=True)
@@ -321,14 +321,21 @@ def test_an_ended_practice_run_leaves_no_session_or_read_only_file_behind(db, br
     git_object.write_text("as git leaves its objects")
     git_object.chmod(0o444)
     db.add_workspace(Workspace("w-1", str(root), "main", "root", "main", None, str(root), None, "brindle_demo", 1.0))
-    holding = ["brindle_demo"]
-    monkeypatch.setattr(tmux, "kill_session", holding.remove)
+    holding, in_use = ["brindle_demo"], True
+    monkeypatch.setattr(tmux, "kill_session", lambda name: name in holding and holding.remove(name))
 
     def rmtree(path):       # as Windows refuses, on any platform
         assert not holding and os.access(git_object, os.W_OK)
-        real(path)
+        if not in_use:
+            git_object.unlink()
+            git_object.parent.rmdir()
+        raise PermissionError(13, "in use by another process", str(path))      # psmux's spare server's folder
 
-    real = demo.shutil.rmtree
     monkeypatch.setattr(demo.shutil, "rmtree", rmtree)
-    assert demo.discard(db, root)
-    assert not root.exists() and db.get_workspace("w-1") is None
+    with pytest.raises(agents.AgentError):      # files left: not ended, and it can be asked again
+        demo.end(db)
+    assert db.get_workspace("w-1")
+    in_use = False
+    assert demo.end(db) == [root]
+    assert not any(root.iterdir()) and db.get_workspace("w-1") is None
+    assert demo.end(db) == [] and not root.exists()

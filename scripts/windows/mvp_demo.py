@@ -84,8 +84,9 @@ BLOCKERS = [{"where": where, "problem": problem, "found": found, "test": test} f
      "tests/test_pidctl.py::test_closing_an_agent_on_windows_ends_its_panes_tree_and_nothing_else"),
     ("tmux.kill_window", "psmux closed the session's active window, not the stopped agent's", "run",
      "tests/test_mux_windows.py::test_a_panes_window_is_closed_not_the_sessions_active_one"),
-    ("demo.discard", "the practice repo's read-only files and shell windows kept it from being removed", "read",
-     "test_an_ended_practice_run_leaves_no_session_or_read_only_file_behind"),
+    ("demo.discard", "read-only files, shell windows and psmux's spare server, which is in the folder, kept the practice "
+     "repo from being removed", "run",
+     "test_an_ended_practice_run_leaves_at_most_a_folder_psmux_is_in"),
 )]
 
 # -- in the VM ------------------------------------------------------------------------------------
@@ -494,10 +495,13 @@ class Demo:
 
         def end() -> None:
             removed = self.call("/v1/demo", method="DELETE")["removed"]
-            if len(repos) != 1 or [Path(r) for r in removed] != repos or repos[0].exists():
-                raise Failed(f"the practice repo wasn't removed: {removed}")
+            left = [f for _, _, files in os.walk(self.home / "demo") for f in files]
+            if len(repos) != 1 or [Path(r) for r in removed] != repos or left:
+                raise Failed(f"the practice repo wasn't removed: {removed}, left {left[:9]}")
 
-        return self.gone(end) + ". Its practice repo is removed"
+        said = self.gone(end)
+        return said + (". Its practice repo is emptied; psmux's spare server is in the folder" if repos[0].exists()
+                       else ". Its practice repo is removed")
 
     # Cleaning up
 
