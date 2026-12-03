@@ -30,6 +30,7 @@ tests/test_live_docs.py
 tests/test_live_route.py
 tests/test_load_speed_doctor.py
 tests/test_load_speed_review.py
+tests/test_mcp_stdio_pipes.py
 tests/test_merge_lock.py
 tests/test_native_config.py
 tests/test_native_fold.py
