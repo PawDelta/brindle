@@ -89,6 +89,23 @@ def test_a_windows_tree_is_its_descendants_and_no_process_of_a_reused_pid(monkey
         pidctl.kill_tree(10)
 
 
+def test_a_windows_tree_outlives_no_one_whose_parent_went_with_the_leader(monkeypatch):
+    kernel = _Kernel32(p10=(1, 50), p11=(10, 60), p12=(11, 70))
+    terminate = kernel.TerminateProcess
+
+    def takes_its_child(pid, code):     # as a launcher's job object does (a venv's python.exe)
+        if pid == 10:
+            kernel.rows[11][2] = 1
+        return terminate(pid, code)
+
+    kernel.TerminateProcess = takes_its_child
+    _on_windows(monkeypatch, kernel)
+    monkeypatch.setattr(pidctl, "_windows_parents",     # an exited process is no longer listed
+                        lambda k: {pid: row[0] for pid, row in k.rows.items() if row[2] == 259})
+    pidctl.kill_tree(10)
+    assert kernel.ended == [10, 12]
+
+
 def test_a_windows_process_that_ends_as_it_is_killed_is_gone_not_refused(monkeypatch):
     kernel = _Kernel32(p10=(1, 50))
 
