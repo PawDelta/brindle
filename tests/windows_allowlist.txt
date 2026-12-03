@@ -69,6 +69,8 @@ tests/test_library_folders.py
 tests/test_live_docs.py
 tests/test_live_route.py
 tests/test_load_speed_doctor.py
+tests/test_load_speed_new_session.py
+tests/test_load_speed_pages.py
 tests/test_load_speed_review.py
 tests/test_login_pause.py
 tests/test_mcp_server.py
@@ -147,6 +149,7 @@ tests/test_role_policy.py
 tests/test_route_health.py
 tests/test_self_serve_setup.py
 tests/test_service_sessions.py
+tests/test_session_move.py
 tests/test_session_pr_ready_notice.py
 tests/test_session_pr_tracking.py
 tests/test_settings_load_speed.py
