@@ -1680,26 +1680,60 @@ class LocalReadLane:
     it back on every row): a live sample during an app read burst had 15
     handler threads each mostly waiting for it, every reply late together.
     Reads that wait on the network stay on Starlette's own pool, so a slow
-    server never holds these up."""
+    server never holds these up.
+
+    Whole renders (the snapshot and the inbox that shares its rendering:
+    every session of every repo, seconds each on a busy machine) may hold at
+    most ``capacity - QUICK_SLOTS`` slots, so the quick reads (the session on
+    screen, the session lists, a goal or an agent) always find
+    one free instead of waiting behind a burst of renders. No read waits for
+    a slot past its request's deadline, or once its client has gone: it is
+    answered busy at once instead."""
+
+    QUICK_SLOTS = 2
 
     def __init__(self, capacity: int = READERS):     # one read-only connection per slot (DB.reader)
         self.workers = anyio.CapacityLimiter(capacity)
+        self.renders = anyio.CapacityLimiter(max(1, capacity - self.QUICK_SLOTS))
+        # The slot taken is the bound: the thread itself needs no second
+        # token, and must not take one of Starlette's.
+        self.threads = anyio.CapacityLimiter(math.inf)
+
+    async def run(self, handler: Callable[[Request], JSONResponse], request: Request, *,
+                  render: bool) -> JSONResponse:
+        dl = spawn.current()
+        held: list[anyio.CapacityLimiter] = []
+        try:
+            with anyio.move_on_after(math.inf if dl is None else max(0.0, dl.left())):
+                for limiter in (self.renders, self.workers) if render else (self.workers,):
+                    await limiter.acquire()
+                    held.append(limiter)
+            if self.workers not in held or (dl is not None and dl.stopped):
+                err = ServiceError("busy", "The daemon is busy reading; try again", 503)
+                return JSONResponse(err.to_json(), status_code=err.http_status)
+            return await anyio.to_thread.run_sync(handler, request, limiter=self.threads)
+        finally:
+            for limiter in reversed(held):
+                limiter.release()
 
 
-def _local_read(handler: Callable[[Request], JSONResponse]) -> Callable[[Request], Awaitable[JSONResponse]]:
+def _local_read(handler: Callable[[Request], JSONResponse], *,
+                render: bool = False) -> Callable[[Request], Awaitable[JSONResponse]]:
+    """A local read on the lane. ``render``: a whole render (the snapshot),
+    which never takes the quick reads' slots."""
     @wraps(handler)
     async def endpoint(request: Request) -> JSONResponse:
         lane: LocalReadLane = request.app.state.local_read_lane
-        return await anyio.to_thread.run_sync(handler, request, limiter=lane.workers)
+        return await lane.run(handler, request, render=render)
     return endpoint
 
 
 ROUTES = [
     Route("/v1/repos", _local_read(repos)),
     Route("/v1/sessions", _local_read(list_sessions)),
-    Route("/v1/snapshot", _local_read(snapshot)),
+    Route("/v1/snapshot", _local_read(snapshot, render=True)),
     Route("/v1/goal", _local_read(goal)),
-    Route("/v1/inbox", _local_read(inbox_)),
+    Route("/v1/inbox", _local_read(inbox_, render=True)),    # shares the snapshot's rendering
     Route("/v1/agents/{id}", _local_read(agent)),
     Route("/v1/agents/{id}/transcript", agent_transcript),
     Route("/v1/workspaces/{id:path}/diff", diff),
