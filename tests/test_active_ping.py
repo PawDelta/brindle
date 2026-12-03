@@ -2910,6 +2910,30 @@ def test_daemon_telemetry_checks_the_named_peer(ping, monkeypatch, platform, tra
     assert config.user_settings()["active_ping"] is False
 
 
+def test_wsl_forwarded_telemetry_turn_on_points_to_the_terminal(ping, monkeypatch):
+    monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu")
+    monkeypatch.setattr(peer, "names_tcp_peers", lambda: True)
+    monkeypatch.setattr(peer, "tcp_peer_pid", lambda client, server: None)
+    inner = build_app("token")
+
+    async def forwarded(scope, receive, send):
+        scope[peer.PEER_TCP] = (("127.0.0.1", 40000), ("127.0.0.1", 40001))
+        await inner(scope, receive, send)
+
+    app = TestClient(forwarded, headers={"Authorization": "Bearer token"})
+    route = "/v1/active-ping"
+    active_ping.update(enabled=True, usage_stats=True)
+    for setting in ("usage_stats", "active_ping"):
+        assert app.post(route, json={setting: False}).status_code == 200
+        refused = app.post(route, json={setting: True})
+        assert refused.status_code == 403
+        assert refused.json()["error"] == {
+            "code": "privacy_wsl_terminal_required",
+            "message": "Turn this on with brindle privacy on in your WSL terminal",
+        }
+        assert config.user_settings()[setting] is False
+
+
 def test_a_name_lookup_that_never_answers_gives_up_by_the_deadline(monkeypatch):
     """The lookup runs within the request's one deadline: a resolver that
     hangs can't hold a send, or whatever waits on it, for ever."""

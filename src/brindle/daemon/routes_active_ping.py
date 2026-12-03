@@ -7,6 +7,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from brindle.daemon import peer
 from brindle.daemon.auth import CALLER_UNCHECKED, TELEMETRY_CALLER_CHECK
 
 _UPDATE_KEYS = {"notice_seen", "enabled", "active_ping", "usage_stats", "policy_version"}
@@ -80,8 +81,6 @@ async def _agent_refusal(request: Request, *, identified_only: bool = False) -> 
     it was started can avoid detection. ``identified_only`` is for sends and
     funnel steps. Those may proceed without a named caller or the app executable,
     and the Unix socket guard already checks them for brindle agents."""
-    from brindle.daemon import peer
-
     unknown = None if identified_only else "no process could be found behind the request"
     pid = request.scope.get(peer.PEER_PID)
     tcp = pid is None
@@ -130,6 +129,14 @@ async def update(request: Request) -> JSONResponse:
     if _turns_on(data):
         refused = await _agent_refusal(request)
         if refused:
+            if peer.PEER_TCP in request.scope and peer.PEER_PID not in request.scope:
+                from brindle.providers import is_wsl
+
+                if is_wsl():
+                    return JSONResponse({"error": {
+                        "code": "privacy_wsl_terminal_required",
+                        "message": "Turn this on with brindle privacy on in your WSL terminal",
+                    }}, status_code=403)
             return JSONResponse({"error": f"Refused because {refused}. Turn it on in brindle's Settings "
                                           "or run `brindle privacy on` in your own terminal."}, status_code=403)
     # The app sends the policy version it was built with (the notice it

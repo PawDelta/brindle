@@ -72,6 +72,38 @@ it("can persist an old engine opt-out when sending is paused without a reason", 
   await waitFor(() => expect(preference).toBe(false));
 });
 
+it("shows the WSL terminal instruction for turn-ons and still saves opt-outs", async () => {
+  const status = {
+    ...activePingStatus, enabled: true, active_ping: true, usage_stats: true, usage_stats_setting: true,
+  };
+  const fake = new FakeDaemon({ activePing: status });
+  const message = "Turn this on with brindle privacy on in your WSL terminal";
+  const client = new DaemonClient({
+    baseUrl: fake.client().baseUrl,
+    token: fake.token,
+    fetch: async (input, init) => {
+      if (init?.method === "POST" && new URL(String(input)).pathname === "/v1/active-ping") {
+        const update = JSON.parse(String(init.body));
+        if (update.enabled === true || update.usage_stats === true) {
+          return Response.json({ error: { code: "privacy_wsl_terminal_required", message } }, { status: 403 });
+        }
+      }
+      return fake.fetch(input, init);
+    },
+  });
+  render(<Privacy client={client} />);
+  for (const name of ["Share usage counts", "Active-install count"]) {
+    fireEvent.click(await screen.findByRole("switch", { name, checked: true }));
+    const off = await screen.findByRole("switch", { name, checked: false });
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.click(off);
+    expect((await screen.findByRole("alert")).textContent).toBe(message);
+    screen.getByRole("switch", { name, checked: false });
+  }
+  expect(status.usage_stats_setting).toBe(false);
+  expect(status.active_ping).toBe(false);
+});
+
 it("requests a fresh send after Settings grants consent when the notice was already seen", async () => {
   const status = {
     ...activePingStatus, enabled: false, active_ping: false, consent_required: true, notice_seen: true,

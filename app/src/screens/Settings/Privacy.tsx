@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { needsCountConsent, saveActivePingSettings, subscribeToActivePingSettings, type ActivePingStatus } from "../../api/activePing";
 import type { DaemonClient } from "../../api/client";
+import { DaemonError } from "../../api/errors";
 import type { OpenUrl } from "../../api/open";
 import { button, card, h2 } from "../../components/ui";
 import { PrivacyPolicy } from "./PrivacyPolicy";
@@ -62,8 +63,12 @@ export function Privacy({ client, openUrl, policyOpenRequest }: { client: Daemon
     setError("");
     try {
       await saveActivePingSettings(client, update);
-    } catch {
-      if (generation.current === current) setError("Couldn’t save privacy settings.");
+    } catch (cause) {
+      if (generation.current === current) {
+        setError(cause instanceof DaemonError && cause.code === "privacy_wsl_terminal_required"
+          ? cause.message
+          : "Couldn’t save privacy settings.");
+      }
     } finally {
       if (generation.current === current) setSaving(false);
     }
