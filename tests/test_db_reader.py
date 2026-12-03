@@ -1,10 +1,11 @@
-"""DB.reader: one long-lived read-only connection per thread and file, so the
-daemon's reads stop opening (and SQLite stops parsing the schema for) a new
-connection per request."""
+"""DB.reader: read-only connections that overlapping reads share, so the
+daemon's bursts of reads stop opening (and SQLite stops parsing the schema for)
+a new connection per request, closed once no read is in flight."""
 
 import os
 import sqlite3
 import threading
+import weakref
 
 import pytest
 
@@ -16,14 +17,88 @@ def _cached(reader: DB, path: str) -> int:
     return reader.conn.execute("SELECT COUNT(*) FROM usage_cache WHERE path=?", (path,)).fetchone()[0]
 
 
+def _open(conns: list) -> int:
+    """How many of the weakly held connections ``conns`` are still open."""
+    alive = 0
+    for ref in conns:
+        conn = ref()
+        try:
+            alive += conn is not None and conn.total_changes >= 0
+        except sqlite3.ProgrammingError:    # closed
+            pass
+    return alive
+
+
+def test_readers_stay_within_the_read_lane_whatever_threads_read(db, monkeypatch):
+    from brindle.daemon.routes_read import LocalReadLane
+
+    bound = LocalReadLane().workers.total_tokens
+    opened, live, open_reader = [], [], DB._open_reader.__func__
+
+    def tracked(cls, p):
+        held = open_reader(cls, p)
+        opened.append(weakref.ref(held[1]))
+        live.append(_open(opened))      # how many are open the moment this one is
+        return held
+
+    monkeypatch.setattr(DB, "_open_reader", classmethod(tracked))
+    threads, errors = 3 * bound, []
+    asking, all_back, release = threading.Barrier(threads + 1), threading.Barrier(threads + 1), threading.Event()
+
+    def read():
+        try:
+            asking.wait(30)
+            reader = DB.reader()    # every slot is lent: waits for one to come back
+            try:
+                _cached(reader, "t.jsonl")
+            finally:
+                reader.done()
+        except BaseException as e:  # noqa: BLE001 - reported below
+            errors.append(e)
+        all_back.wait(30)
+        release.wait()      # the thread lives on, idle, as a pool's worker thread does
+
+    lent = [DB.reader() for _ in range(bound)]  # every slot the lane has
+    workers = [threading.Thread(target=read) for _ in range(threads)]
+    for t in workers:
+        t.start()
+    try:
+        asking.wait(30)
+        for reader in lent:     # come back one at a time while the threads ask
+            reader.done()
+        all_back.wait(30)
+        assert not errors, errors
+        assert max(live) <= bound
+        assert _open(opened) == 0       # no read in flight: none held open, though every thread lives on
+    finally:
+        release.set()
+        for t in workers:
+            t.join()
+
+
+@pytest.mark.variant("a reader dropped without done() must not keep its slot, or every read would wait for good")
+def test_a_reader_dropped_without_done_gives_its_slot_back(db):
+    lent = [DB.reader() for _ in range(db_module.READERS)]
+    lent.pop()      # dropped, never done()
+    got = []
+    asker = threading.Thread(target=lambda: got.append(DB.reader()), daemon=True)
+    asker.start()
+    asker.join(10)
+    assert got, "the dropped reader's slot never came back"
+    for reader in lent + got:
+        reader.done()
+
+
 @pytest.mark.variant("a second thread must get a connection of its own, never the first thread's")
 def test_two_threads_get_different_connections(db):
-    mine = DB.reader().conn
+    mine = DB.reader()
     theirs = []
-    thread = threading.Thread(target=lambda: theirs.append(DB.reader().conn))
+    thread = threading.Thread(target=lambda: theirs.append(DB.reader()))
     thread.start()
     thread.join()
-    assert theirs[0] is not mine
+    assert theirs[0].conn is not mine.conn
+    theirs[0].done()
+    mine.done()
 
 
 @pytest.mark.variant("SQLite itself must refuse a write on the reader's connection")
@@ -32,11 +107,13 @@ def test_a_write_through_the_reader_is_refused(db):
     with pytest.raises(sqlite3.OperationalError):
         reader.conn.execute("INSERT INTO usage_cache (path, size, input_tokens, output_tokens, updated_at) "
                             "VALUES ('t.jsonl', 1, 1, 1, 0)")
+    reader.done()
     assert _cached(db, "t.jsonl") == 0
 
 
 @pytest.mark.variant("request cleanup must preserve the same reader connection and its visibility of committed writes")
 def test_a_write_through_a_plain_db_shows_in_the_next_read(db):
+    in_flight = DB.reader()     # another read still running, so the connection is kept for the next
     reader = DB.reader()
     assert _cached(reader, "t.jsonl") == 0
     try:
@@ -48,6 +125,8 @@ def test_a_write_through_a_plain_db_shows_in_the_next_read(db):
     next_reader = DB.reader()
     assert next_reader.conn is reader.conn
     assert _cached(next_reader, "t.jsonl") == 1
+    next_reader.done()
+    in_flight.done()
 
 
 @pytest.mark.parametrize("there", [
@@ -76,7 +155,9 @@ def test_a_file_replaced_while_the_reader_opens_is_read_not_the_old_one(brindle_
 
     monkeypatch.setattr(sqlite3, "connect", connecting)
     monkeypatch.setattr(db_module, "_file_id", identity)
-    assert _cached(DB.reader(str(path)), "t.jsonl") == 1    # the file there now, not the one it replaced
+    reader = DB.reader(str(path))
+    assert _cached(reader, "t.jsonl") == 1    # the file there now, not the one it replaced
+    reader.done()
 
 
 def test_a_reader_refuses_a_database_with_no_file():
@@ -84,14 +165,14 @@ def test_a_reader_refuses_a_database_with_no_file():
         DB.reader("")       # a temporary database: no file, so never an identity to check
 
 
-def test_usable_refreshes_run_on_one_thread_with_one_reader(db, monkeypatch, daemon_read_caches_fresh):
+def test_usable_refreshes_run_on_one_thread(db, monkeypatch, daemon_read_caches_fresh):
     from brindle.daemon import routes_read
 
     seen, finished, both = [], [], threading.Event()
     run = routes_read._run_usable_refresh
 
     def probe(db_, repo):
-        seen.append((threading.get_ident(), db_.conn))
+        seen.append(threading.get_ident())
         return {"usable": [], "default": None}
 
     def refresh(repo):
@@ -109,4 +190,4 @@ def test_usable_refreshes_run_on_one_thread_with_one_reader(db, monkeypatch, dae
     routes_read._refresh_usable("/one")
     routes_read._refresh_usable("/two")
     assert both.wait(10)
-    assert seen[0][0] == seen[1][0] and seen[0][1] is seen[1][1]
+    assert seen[0] == seen[1]
