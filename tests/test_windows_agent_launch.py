@@ -150,6 +150,28 @@ def test_a_repo_command_runs_in_cmd(ws, monkeypatch):
     # One string, so the command's own quotes reach cmd as written.
     assert started == [f'{comspec} /d /s /c "{command}"'] * 2
 
+    # cmd would run only the first of two lines and report its success: run neither, and fail.
+    two = spawn.shell_line("ruff check\r\npytest")
+    assert "\n" not in two and "ruff" not in two and two.endswith('exit /b 1"')
+    assert spawn.shell_line("ver\n") == spawn.shell_line("ver")     # a YAML block's last newline is no second line
+
+
+def test_a_version_probe_that_failed_is_asked_again(tmp_path, monkeypatch):
+    monkeypatch.setattr(pidctl, "WINDOWS", True)
+    exe = tmp_path / "claude.exe"
+    exe.write_text("")
+    answers = [OSError("busy"), subprocess.CompletedProcess([], 0, "2.1.139 (Claude Code)", "")]
+
+    def read(argv, **kw):
+        answer = answers.pop(0)
+        if isinstance(answer, OSError):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(spawn, "read", read)
+    assert providers_install.probe_version(str(exe)) is None
+    assert providers_install.probe_version(str(exe)) == "2.1.139"     # else no launch until the file changed
+
 
 def test_a_claude_code_that_would_skip_the_hooks_is_not_launched(ws, monkeypatch):
     monkeypatch.setattr(providers_install, "probe_version", lambda path: "2.1.138")

@@ -603,9 +603,17 @@ def shell_line(command: str) -> list[str] | str:
     setup, teardown), in the platform's shell: /bin/sh, or cmd.exe on native
     Windows. There it is one string: cmd reads the line itself, taking off the
     outer quotes (/s) and leaving the rest as written, where a list would have
-    the command's own quotes escaped in a way cmd doesn't read."""
+    the command's own quotes escaped in a way cmd doesn't read.
+
+    cmd stops at a line break and exits as the first line did, so a command of
+    several lines would pass with the rest never run: what is started for one
+    says so and fails."""
     if pidctl.WINDOWS:
         cmd = os.environ.get("COMSPEC") or r"C:\Windows\System32\cmd.exe"     # never a bare name: see CreateProcess
+        command = command.strip("\r\n")
+        if "\n" in command or "\r" in command:
+            command = ("echo brindle: cmd.exe runs only the first line of a command, so one of several lines is not "
+                       "run on Windows. Put it on one line, or call a script. 1>&2 & exit /b 1")
         return f'{subprocess.list2cmdline([cmd])} /d /s /c "{command}"'
     return ["/bin/sh", "-c", command]
 
