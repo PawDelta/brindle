@@ -697,7 +697,7 @@ What a Linux machine needs to run the app:
 - **Tray icon**: the "needs you" count shows through libayatana-appindicator
   (GNOME needs the AppIndicator extension to show tray icons at all).
 
-### Windows (WSL)
+### Windows
 
 The same tag runs the workflow's `windows` job, which builds the NSIS installer
 (`brindle_<version>_x64-setup.exe`). With the Azure Artifact Signing secrets
@@ -710,9 +710,25 @@ platforms (a pushed tag, the bucket set) the signed installer is published as
 installer is unsigned and kept as a workflow artifact only, nothing is
 published, and it shows a SmartScreen warning.
 
-The Windows app is a thin client of an engine running inside WSL
-(`src-tauri/src/wsl.rs`): it uses `$BRINDLE_WSL_DISTRO`, else WSL's default
-distribution, starts `brindle daemon --tcp --idle-exit` there with `wsl.exe`,
+The Windows app runs its engine natively or inside WSL
+(`src-tauri/src/native_engine.rs`, `choose`): in WSL when
+`$BRINDLE_WSL_DISTRO` is set, else natively when it finds a native brindle,
+else in WSL when WSL has a distribution, else natively (the first run installs
+it). The choice stands once a daemon was found, until the app restarts.
+
+Natively it starts `brindle daemon --idle-exit`: the engine in `engine\` beside
+the app's executable (nothing builds one for Windows yet), else `$BRINDLE_BIN`,
+else the first `brindle.exe` on PATH, in uv's tool directory or in
+`%USERPROFILE%\.local\bin`. It reads the port and token from
+`%USERPROFILE%\.brindle\daemon.json`, and uses them only while the process
+named there runs and began when the file says. The first run installs uv,
+psmux (with winget) and brindle through PowerShell.
+`scripts/windows/check_app.py` type-checks the Windows code on another OS, with
+the C compiler stubbed; only the workflow's `windows` job builds it and runs
+its tests there.
+
+In WSL the app is a thin client (`src-tauri/src/wsl.rs`): it uses
+`$BRINDLE_WSL_DISTRO`, else WSL's default distribution, starts `brindle daemon --tcp --idle-exit` there with `wsl.exe`,
 reads its port and token from `\\wsl$\<distro>\home\<user>\.brindle\daemon.json`
 and talks to it on 127.0.0.1 (WSL2 forwards localhost). A daemon counts as
 running when it answers an authenticated `GET /v1/meta`. The first run checks

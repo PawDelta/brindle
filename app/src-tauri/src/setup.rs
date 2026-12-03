@@ -12,10 +12,11 @@
 //! (`claude auth status`, as doctor does); when it's signed out the screen
 //! tells the person to run `claude` once themselves.
 //!
-//! On Windows brindle runs inside WSL (see `wsl`): the detection asks the
-//! distribution (`detect_script`), and the install runs there through
-//! wsl.exe, on pipes rather than a pty, with the same events for its pane.
-//! The local detection and install are unused there.
+//! On Windows the install runs on pipes rather than a pty, with the same
+//! events for its pane. Where brindle runs natively the detection is the one
+//! here and the install is PowerShell's (`native_engine::INSTALL_SCRIPT`);
+//! where it runs inside WSL the detection asks the distribution
+//! (`detect_script`) and the install runs there through wsl.exe (see `wsl`).
 #![cfg_attr(windows, allow(dead_code))]
 
 use std::collections::HashMap;
@@ -146,11 +147,12 @@ fn is_executable(path: &Path) -> bool {
 /// `cmd` as a shell finds it: a path as is, a bare name on `path`.
 fn locate(cmd: &OsStr, path: &OsStr) -> Option<PathBuf> {
     let cmd = Path::new(cmd);
+    let files = if cfg!(windows) { crate::native_engine::command_files(cmd) } else { vec![cmd.to_path_buf()] };
     if cmd.components().count() > 1 {
-        return is_executable(cmd).then(|| cmd.to_path_buf());
+        return files.into_iter().find(|p| is_executable(p));
     }
     std::env::split_paths(path)
-        .map(|dir| dir.join(cmd))
+        .flat_map(|dir| files.iter().map(move |file| dir.join(file)).collect::<Vec<_>>())
         .find(|p| is_executable(p))
 }
 
@@ -190,7 +192,9 @@ pub fn detect(here: &Machine) -> Detection {
         .iter()
         .map(|spec| {
             let named = spec.env.and_then(|name| (here.var)(name)).filter(|v| !v.is_empty());
-            let found = locate(named.as_deref().unwrap_or(OsStr::new(spec.name)), here.path).or_else(|| {
+            // The multiplexer is psmux on native Windows (tmux.DIALECT).
+            let name = if cfg!(windows) && spec.name == "tmux" { "psmux" } else { spec.name };
+            let found = locate(named.as_deref().unwrap_or(OsStr::new(name)), here.path).or_else(|| {
                 // An override that isn't there doesn't fall back (providers.codex_binary).
                 let (_, bundled) = here.bundled.iter().find(|(name, _)| *name == spec.name)?;
                 (named.is_none() && is_executable(bundled)).then(|| bundled.clone())
@@ -314,6 +318,7 @@ fn probe(bin: &Path, args: &[&str], path: &OsStr, how: Probe, timeout: Duration)
         Probe::Stderr => cmd.stderr(Stdio::piped()),
         Probe::Brindle => cmd.stderr(Stdio::null()).env("BRINDLE_PROBE", "1"),
     };
+    crate::native_engine::hide_console(&mut cmd);
     let mut child = cmd.spawn().ok()?;
     let deadline = Instant::now() + timeout;
     while child.try_wait().ok()?.is_none() {
@@ -361,7 +366,11 @@ pub fn with_uv_tool_bin(path: OsString) -> Result<OsString, String> {
 /// the daemon run with: `child_path`, plus wherever uv installs tools, so a
 /// brindle installed into a UV_TOOL_BIN_DIR off PATH is found too.
 pub fn tool_path() -> Result<OsString, String> {
-    with_uv_tool_bin(child_path(std::env::var_os("PATH").as_deref(), &home_dir())?)
+    let path = with_uv_tool_bin(child_path(std::env::var_os("PATH").as_deref(), &home_dir())?)?;
+    if cfg!(windows) {
+        return crate::native_engine::with_winget_links(path, std::env::var_os("LOCALAPPDATA").as_deref());
+    }
+    Ok(path)
 }
 
 /// The install: scripts/install.sh without its download and its closing
@@ -687,8 +696,11 @@ impl Installer {
     }
 }
 
-#[cfg(not(windows))]
 fn detect_here() -> Result<Detection, String> {
+    #[cfg(windows)]
+    if crate::native_engine::mode() == crate::native_engine::Mode::Wsl {
+        return crate::wsl::detect_output().map(|report| detect_in(&report));
+    }
     let path = tool_path()?;
     Ok(detect(&Machine {
         os: this_os(),
@@ -697,12 +709,6 @@ fn detect_here() -> Result<Detection, String> {
         var: &|name| std::env::var_os(name),
         run: &|bin, args, how| probe(bin, args, &path, how, PROBE_TIMEOUT),
     }))
-}
-
-/// Inside the WSL distribution brindle runs in.
-#[cfg(windows)]
-fn detect_here() -> Result<Detection, String> {
-    crate::wsl::detect_output().map(|report| detect_in(&report))
 }
 
 /// What brindle needs and what is here.
@@ -720,7 +726,10 @@ fn install_here() -> Result<Command, String> {
 
 #[cfg(windows)]
 fn install_here() -> Result<Command, String> {
-    crate::wsl::install_command()
+    match crate::native_engine::mode() {
+        crate::native_engine::Mode::Native => Ok(crate::native_engine::install_command(&tool_path()?)),
+        crate::native_engine::Mode::Wsl => crate::wsl::install_command(),
+    }
 }
 
 /// Start the install (uv, tmux, brindle) on a pty; `setup_install_attach` shows it.
