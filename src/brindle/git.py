@@ -85,15 +85,29 @@ def run_env(args: list[str], cwd: str | Path, env: dict[str, str] | None,
             input: str | None = None, no_terminal: bool = False) -> subprocess.CompletedProcess:
     """``run`` with its own environment (e.g. ``GIT_INDEX_FILE`` for a scratch
     index that leaves the checkout's real index alone; see brindle.rewind).
-    ``no_terminal``: nothing it starts can ask at the terminal (a read can't anyway)."""
+    ``no_terminal``: nothing it starts can ask at the terminal (a read can't anyway).
+
+    On Windows git speaks bytes: text mode there would write each line of
+    ``input`` ending CRLF (``update-ref --stdin`` refuses that, ``mktree``
+    keeps the CR in a name) and drop the CRs of what git prints (a diff of
+    CRLF content). So it is UTF-8 both ways, line ends as they are."""
     to = TIMEOUT if timeout is None else timeout
     reading = is_read(args)
     start = spawn.read if reading else spawn.action
     detached = {"no_terminal": True} if no_terminal and not reading else {}
+    as_bytes = pidctl.WINDOWS
+    data: str | bytes | None = input
+    if as_bytes:
+        detached["text"] = False
+        data = input.encode("utf-8") if input is not None else None
     if not reading:
         invalidate_branches()
     try:
-        proc = start(["git", *args], cwd=cwd, env=env, input=input, timeout=to, **detached)
+        proc = start(["git", *args], cwd=cwd, env=env, input=data, timeout=to, **detached)
+        if as_bytes:
+            proc = subprocess.CompletedProcess(proc.args, proc.returncode,
+                                               (proc.stdout or b"").decode("utf-8", "replace"),
+                                               (proc.stderr or b"").decode("utf-8", "replace"))
         if not reading:
             invalidate_branches()    # and after, so a lookup during the action can't re-cache old refs
     except spawn.Busy as e:
@@ -1113,7 +1127,27 @@ def remove_worktree(root: str | Path, path: str | Path, force: bool = False) -> 
 def _remove_in_place(root: str | Path, path: str | Path, force: bool) -> None:
     """0.6.2's removal, for a checkout the trash can't take (another volume,
     or no exclusive rename there): not recoverable. Unforced, git refuses a
-    checkout with changes or a lock."""
+    checkout with changes or a lock.
+
+    On Windows git (and rmtree) would delete file by file, leaving a folder
+    half deleted when a process holds one of its files: there trash.delete_whole
+    keeps a folder in use whole, after the checks git's unforced removal makes."""
+    from brindle import trash
+
+    if trash._windows():
+        if not force:
+            registered = next((w for w in list_worktrees(root) if Path(w["worktree"]).resolve()
+                               == Path(path).resolve()), None)
+            if registered and "locked" in registered:
+                raise GitError(f"worktree kept: it is locked: {path}")
+            if dirty_files(path):
+                raise GitError(f"worktree kept: it has changes or untracked files: {path}")
+        try:
+            trash.delete_whole(path)
+        except OSError as e:
+            raise GitError(f"worktree kept: {e}") from e
+        run(["worktree", "prune"], root, check=False)
+        return
     if force:
         shutil.rmtree(path, ignore_errors=True)
         if os.path.lexists(path):

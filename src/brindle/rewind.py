@@ -424,9 +424,18 @@ def rewind(db: DB, agent_id: str, to: int, *, profile: str | None = None,
 
     if agents.is_alive(agent):
         agents._stop(db, agent)
+    try:
+        restore(ws, snapshots[to])
+    except git.GitError as e:
+        # Windows: a process (an editor, a server it left running, a scanner)
+        # holds one of its files open, so git can't replace it. The worker
+        # stays recorded, not rewound, so the same rewind can run again.
+        raise RewindError(
+            f"{agent_id} was stopped, but its worktree {ws.path} couldn't be rewound to turn {to}: a file "
+            f"in it may be open in another process. Its files may be part way between the two turns. Close "
+            f"what holds it, then rewind again. git said: {e}") from e
     db.set_status(agent.id, "rewound")
     db.update_agent(agent.id, dismissed_at=time.time())
-    restore(ws, snapshots[to])
     mode = "assign" if agent.mode in ("handoff", "handoff_detached") else agent.mode
     fresh = agents.spawn(
         db, ws, profile or agent.profile, prompt=text, parent_id=agent.parent_id, mode=mode,

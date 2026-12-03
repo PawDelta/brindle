@@ -129,19 +129,32 @@ def checkout_for_check(ws: Workspace, sha: str, cfg: RepoConfig):
     if git.head(ws.path) == sha:
         yield ws
         return
-    with tempfile.TemporaryDirectory(prefix="brindle-phase-") as directory:
-        path = str(Path(directory) / "checkout")
-        try:
-            git.run(["worktree", "add", "--detach", "--", path, sha], ws.path)
-            pinned = replace(ws, path=path)
-            _copy_local_files(ws.repo_root, path, cfg.copy)
-            if cfg.setup:
-                setup = run_setup_commands(pinned, cfg)
-                if not setup.ok:
-                    raise WorkspaceError(f"couldn't set up the checkout for {sha[:12]}:\n{setup.log}")
-            yield pinned
-        finally:
+    from brindle import trash
+
+    directory = tempfile.mkdtemp(prefix="brindle-phase-")
+    path = str(Path(directory) / "checkout")
+    try:
+        git.run(["worktree", "add", "--detach", "--", path, sha], ws.path)
+        pinned = replace(ws, path=path)
+        _copy_local_files(ws.repo_root, path, cfg.copy)
+        if cfg.setup:
+            setup = run_setup_commands(pinned, cfg)
+            if not setup.ok:
+                raise WorkspaceError(f"couldn't set up the checkout for {sha[:12]}:\n{setup.log}")
+        yield pinned
+    finally:
+        if not trash._windows():
             git.run(["worktree", "remove", "--force", "--", path], ws.path, check=False)
+        elif os.path.isdir(path):
+            # Deleted whole or not at all: a process the check started may still
+            # hold one of its files, and the check's own result stands either way.
+            try:
+                trash.delete_whole(path)
+            except OSError as e:
+                log.warning("brindle: the pinned check's checkout was kept: %s", e)
+            git.run(["worktree", "prune"], ws.path, check=False)
+        if not trash._windows() or not os.path.lexists(path):
+            trash.rmtree(directory)
 
 
 def resolve(db: DB, ref: str, cwd: str | None = None) -> Workspace:
@@ -883,6 +896,9 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
         _rescue_sidebar(db, ws)
         tmux.kill_session(ws.tmux_session)
     if exists:
+        recorded = db.get_workspace(ws.id)   # right before it goes: still the folder brindle recorded
+        if recorded is not None and not paths.same(recorded.path, ws.path):
+            raise WorkspaceError(f"{ws.name}'s worktree {ws.path} is kept: its record now says {recorded.path}")
         try:
             git.remove_worktree(ws.repo_root, ws.path, force=force)
         except git.GitError as e:
