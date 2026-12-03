@@ -399,6 +399,15 @@ def versions(commit: str) -> dict:
             "brindle": __version__, "brindle_commit": commit}
 
 
+def writable(remove, path: str, error: Exception) -> None:
+    """rmtree's second try: git's object files are read-only, which Windows doesn't delete."""
+    try:
+        os.chmod(path, 0o700)
+        remove(path)
+    except OSError:
+        print(f"left {path}: {error}")
+
+
 def in_vm(commit: str, keep: bool, installer: Path | None) -> int:
     demo = Demo(commit)
     starts, gui = None, "not driven"
@@ -434,7 +443,7 @@ def in_vm(commit: str, keep: bool, installer: Path | None) -> int:
         if keep:
             print(f"kept {demo.base}")
         else:
-            shutil.rmtree(demo.base, ignore_errors=True)
+            shutil.rmtree(demo.base, onexc=writable)
     print(MARK + json.dumps({
         "ok": all(s["ok"] for s in demo.steps) and len(demo.steps) == 11,
         "wsl": any(name.startswith(("wsl", "vmmem")) for name in started),
