@@ -125,10 +125,11 @@ jobs:
       - run: uv sync
         if: env.CODE == 'true'
       # PowerShell, not bash: Git's sh and Unix tools stay off PATH, as for a Windows user.
-      # -v and the limit: a test that hangs ends the step in minutes, and the log's last line names it.
-      - run: uv run pytest (Get-Content tests/windows_allowlist.txt | Where-Object { $_ -like "tests/*" }) -v -p no:cacheprovider
+      # In parallel: one at a time the list takes about half an hour on this runner.
+      # -v and the limit: a test that hangs ends the step, and the log names the ones that never ended.
+      - run: uv run pytest (Get-Content tests/windows_allowlist.txt | Where-Object { $_ -like "tests/*" }) -v -n 4 -p no:cacheprovider
         shell: pwsh
-        timeout-minutes: 15
+        timeout-minutes: 25
         if: env.CODE == 'true'
 
   test:
