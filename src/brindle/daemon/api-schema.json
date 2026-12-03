@@ -565,6 +565,14 @@
           "title": "Subagents",
           "type": "array"
         },
+        "surface": {
+          "enum": [
+            "native",
+            "terminal"
+          ],
+          "title": "Surface",
+          "type": "string"
+        },
         "tmux_server": {
           "anyOf": [
             {
@@ -630,6 +638,7 @@
         "id",
         "profile",
         "provider",
+        "surface",
         "status",
         "mode"
       ],
@@ -16242,6 +16251,14 @@
               "title": "Subagents",
               "type": "array"
             },
+            "surface": {
+              "enum": [
+                "native",
+                "terminal"
+              ],
+              "title": "Surface",
+              "type": "string"
+            },
             "tmux_server": {
               "anyOf": [
                 {
@@ -16307,6 +16324,7 @@
             "id",
             "profile",
             "provider",
+            "surface",
             "status",
             "mode"
           ],
@@ -16565,6 +16583,10 @@
     {
       "method": "POST",
       "path": "/v1/agents/{id}/close"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/agents/{id}/events"
     },
     {
       "method": "POST",
