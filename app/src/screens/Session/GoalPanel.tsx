@@ -458,7 +458,7 @@ function createGoalRead(client: DaemonClient, repo: string, root: string, store:
   let generation = 0;
   let pending = false;
   let dirty = false;
-  const busy = new BusyReads(() => store.getState().readsFree);
+  const busy = new BusyReads(() => store.getState());
   let stop: (() => void) | undefined;
   const publish = (next: GoalReadState) => {
     state = next;

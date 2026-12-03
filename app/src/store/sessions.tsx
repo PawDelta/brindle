@@ -84,7 +84,7 @@ export function SessionsProvider({ client, children }: { client: DaemonClient | 
   const store = useStore();
   const storeNow = useRef(store);
   storeNow.current = store;
-  const busy = useRef(new BusyReads(() => storeNow.current.getState().readsFree));
+  const busy = useRef(new BusyReads(() => storeNow.current.getState()));
   // One load out at a time: the stream replays its backlog an event at a time
   // (at launch, after a reconnect), and a load per event, all at once, once
   // took every file descriptor the app's shell had (each request is a

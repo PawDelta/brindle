@@ -106,6 +106,9 @@ describe("startSync", () => {
     // Another lane frees while a stale refresh's render is out: that says nothing new about the rows,
     // so its answer is not followed by a second render.
     ["stale refresh", ["one"], "answered", 1],
+    // The events connection drops and comes back before the first read's busy answer arrives: the new
+    // one never says the lane freed for a read refused before it opened, so it reads once more.
+    ["first read", "reconnect", "busy", 2],
   ] as const)("a %s with %j meanwhile, %s, reads the snapshot %i times", async (began, meanwhile, reply, reads) => {
     const daemon = new FakeDaemon({ workspaces: [root, worker], inbox: [question] });
     const store = createAppStore();
@@ -128,6 +131,10 @@ describe("startSync", () => {
     }
     expect(snapshot).toHaveBeenCalledTimes(1);
     if (meanwhile === "event") daemon.publish("agent.status", { repo_root: REPO, agent_id: "w1", payload: { status: "processing" } });
+    else if (meanwhile === "reconnect") {
+      daemon.sockets[0].hangUp();
+      await vi.waitFor(() => expect([daemon.sockets.length, store.getState().connection]).toEqual([2, "open"]));     // open again before the busy answer
+    }
     else daemon.send({ type: "resnapshot", reason: "reads_free", lanes: [...meanwhile] });
     await flush();
     finish();

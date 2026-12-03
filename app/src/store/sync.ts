@@ -27,7 +27,7 @@ export interface Sync {
 export function startSync({ client, store, repo, connect, backoff }: SyncOptions): Sync {
   let running: Promise<void> | null = null;
   let again = false;
-  const busy = new BusyReads(() => store.getState().readsFree);
+  const busy = new BusyReads(() => store.getState());
 
   /* True when the reads were answered busy and now wait for their lane to free. */
   const fetchOnce = async (): Promise<boolean> => {

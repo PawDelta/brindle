@@ -1,6 +1,6 @@
 import { inTestContext } from "../test/harness";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, onTestFinished } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { DaemonClient } from "../api/client";
 import { BASE_URL, FakeDaemon, TOKEN, flush } from "../test/fakeDaemon";
 import { REPO } from "../test/fixtures";
@@ -59,6 +59,9 @@ describe("SessionsProvider", () => {
     ["their lane freeing", true],
     // An event while the load is out: the busy answer is not followed by another load, refused again.
     ["an event", false],
+    // The events connection drops and comes back while the load is out: the new one never says the
+    // lane freed for a read refused before it opened, so the busy answer is followed by a load.
+    ["a reconnect", true],
   ])("after %s while a load is out that comes back busy, loads the lists again at once: %s", async (meanwhile, again) => {
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }] });
     let refuse!: () => void;
@@ -72,7 +75,7 @@ describe("SessionsProvider", () => {
       },
     });
     const store = createAppStore();
-    const sync = startSync({ client: daemon.client(), store, connect: daemon.connect });
+    const sync = startSync({ client: daemon.client(), store, connect: daemon.connect, backoff: () => 0 });
     onTestFinished(() => sync.stop());
     await sync.idle();
     let feed!: ReturnType<typeof useSessions>;
@@ -85,8 +88,13 @@ describe("SessionsProvider", () => {
     });
     expect(asked).toBe(1);
     await act(async () => {
-      if (again) daemon.send({ type: "resnapshot", reason: "reads_free", lanes: ["list"] });
-      else daemon.publish("agent.reported", { repo_root: REPO, agent_id: "w1" });
+      if (meanwhile === "their lane freeing") daemon.send({ type: "resnapshot", reason: "reads_free", lanes: ["list"] });
+      else if (meanwhile === "an event") daemon.publish("agent.reported", { repo_root: REPO, agent_id: "w1" });
+      else {
+        daemon.sockets[0].hangUp();
+        await vi.waitFor(() => expect([daemon.sockets.length, store.getState().connection]).toEqual([2, "open"]));     // open again before the busy answer
+      }
+      await flush();
       await sync.idle();
     });
     await act(async () => {

@@ -309,6 +309,9 @@ describe("GoalPanel", () => {
     ["its lane freeing", true],
     // A goal event while the read is out: the busy answer is not followed by another read, refused again.
     ["a goal event", false],
+    // The events connection drops and comes back while the read is out: the new one never says the
+    // lane freed for a read refused before it opened, so it reads once more.
+    ["a reconnect", true],
   ])("after %s while a goal read is out that comes back busy, reads it again at once: %s", async (meanwhile, again) => {
     const daemon = new FakeDaemon({ goal: structuredClone(goal) });
     let answer!: (r: Response) => void;
@@ -323,13 +326,17 @@ describe("GoalPanel", () => {
       },
     });
     const store = createAppStore();
-    const sync = startSync({ client: daemon.client(), store, connect: daemon.connect });
+    const sync = startSync({ client: daemon.client(), store, connect: daemon.connect, backoff: () => 0 });
     onTestFinished(() => sync.stop());
     await sync.idle();
     render(<GoalPanel client={client} repo={REPO} root={ROOT} store={store} />);
     await waitFor(() => expect(goals).toBe(1));
-    if (again) daemon.send({ type: "resnapshot", reason: "reads_free", lanes: ["one"] });
-    else daemon.publish("autopilot.progress", { repo_root: REPO, root_id: ROOT });
+    if (meanwhile === "its lane freeing") daemon.send({ type: "resnapshot", reason: "reads_free", lanes: ["one"] });
+    else if (meanwhile === "a goal event") daemon.publish("autopilot.progress", { repo_root: REPO, root_id: ROOT });
+    else {
+      daemon.sockets[0].hangUp();
+      await vi.waitFor(() => expect([daemon.sockets.length, store.getState().connection]).toEqual([2, "open"]));     // open again before the busy answer
+    }
     await flush();
     await sync.idle();
     answer(new Response(JSON.stringify({ error: { code: "busy", message: "The daemon is busy reading", lane: "one" } }), { status: 503 }));
@@ -343,6 +350,10 @@ describe("GoalPanel", () => {
       await flush();
       await sync.idle();
       expect(goals).toBe(1);
+      // A new events connection would never say its lane freed: the reconnect reads it.
+      daemon.sockets[0].hangUp();
+      await waitFor(() => expect(screen.getByText("1 of 2 milestones complete")).toBeTruthy());
+      expect(goals).toBe(2);
     }
   });
 
