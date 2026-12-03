@@ -27,7 +27,6 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 import contextlib
 import contextvars
-import fcntl
 import hashlib
 import json
 import os
@@ -38,9 +37,9 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Iterator
+from typing import IO, TYPE_CHECKING, Callable, Iterator
 
-from brindle import spawn
+from brindle import filelock, spawn
 
 if TYPE_CHECKING:
     from brindle.db import Workspace
@@ -413,26 +412,32 @@ def refreshes_held() -> Iterator[list[tuple[str, str | None]]]:
         _held.reset(token)
 
 
+# Whether a child can be handed a held lock with its descriptor. On Windows a
+# lock belongs to the process that took it, so there the runner takes it itself.
+_HANDS_LOCK_OVER = sys.platform != "win32"
+
+
 def _request_refresh(checkout: str, repo_root: str | None, *, background: bool) -> None:
     """Reserve a checkout and transfer ownership to a detached runner."""
     checkout = str(Path(checkout).resolve())
     if not _automatic_rebuild_allowed(checkout) or graph_path(checkout) is None:
         return
-    lock_path, pending, guard_path = _refresh_files(checkout)
-    with guard_path.open("a") as guard:
-        fcntl.flock(guard, fcntl.LOCK_EX)
-        lock = lock_path.open("a")
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            lock.close()
-            pending.write_text(checkout, encoding="utf-8")   # the follow-up rebuilds from here
+    with _refresh_files(checkout)[2].open("a") as guard:
+        filelock.acquire(guard)
+        lock = _claim(checkout)
+        if lock is None:
             return
-        pending.unlink(missing_ok=True)
         try:
             if background:
                 from brindle.config import brindle_home
 
+                if _HANDS_LOCK_OVER:
+                    fd, handed = lock.fileno(), (lock.fileno(),)
+                else:
+                    # Only a check that no build is running: of the runners
+                    # started before one has the lock, one gets it.
+                    lock.close()
+                    fd, handed = -1, ()
                 log = brindle_home() / "graphify.log"
                 with log.open("a", encoding="utf-8") as out:
                     spawn.start(
@@ -440,9 +445,9 @@ def _request_refresh(checkout: str, repo_root: str | None, *, background: bool) 
                          "import sys; from brindle import redact; redact.guard_std(); "
                          "from brindle.codemap import _run_refresh; "
                          "_run_refresh(sys.argv[1], sys.argv[2] or None, int(sys.argv[3]))",
-                         checkout, repo_root or "", str(lock.fileno())],
+                         checkout, repo_root or "", str(fd)],
                         cwd=checkout, start_new_session=True,
-                        pass_fds=(lock.fileno(),), stdin=subprocess.DEVNULL,
+                        pass_fds=handed, stdin=subprocess.DEVNULL,
                         stdout=out, stderr=out,
                     )
         except BaseException:
@@ -467,16 +472,40 @@ def _refresh_files(checkout: str) -> tuple[Path, Path, Path]:
     return root / (key + ".lock"), root / (key + ".pending"), root / (key + ".guard")
 
 
+def _claim(checkout: str) -> IO[str] | None:
+    """Called with the checkout's guard held: its build lock, taken, or None
+    after leaving the build that has it a follow-up."""
+    lock_path, pending, _ = _refresh_files(checkout)
+    lock = lock_path.open("a")
+    try:
+        filelock.acquire(lock, blocking=False)
+    except BlockingIOError:
+        lock.close()
+        pending.write_text(checkout, encoding="utf-8")   # the follow-up rebuilds from here
+        return None
+    pending.unlink(missing_ok=True)
+    return lock
+
+
 def _run_refresh(checkout: str, repo_root: str | None, fd: int) -> None:
-    """Hold the inherited lock through graphify, postprocessing and follow-ups."""
+    """Hold the lock (``fd``'s, inherited; -1: none was handed over, so take
+    it) through graphify, postprocessing and follow-ups."""
     _, pending, guard_path = _refresh_files(checkout)
+    if fd < 0:
+        with guard_path.open("a") as guard:
+            filelock.acquire(guard)
+            claimed = _claim(checkout)
+            if claimed is None:
+                return
+            fd = os.dup(claimed.fileno())
+            claimed.close()
     with os.fdopen(fd, "a") as lock:
         while True:
             post = _start_refresh(checkout, repo_root, lock.fileno())
             if post is not None:
                 post()
             with guard_path.open("a") as guard:
-                fcntl.flock(guard, fcntl.LOCK_EX)
+                filelock.acquire(guard)
                 if not pending.exists():
                     # Serialize release with callers' lock check and marker write.
                     lock.close()
@@ -515,7 +544,7 @@ def _start_refresh(checkout: str, repo_root: str | None, lock_fd: int) -> Callab
         ["nice", "-n", "10", "graphify", "update", checkout, "--force"],
         cwd=checkout,
         start_new_session=True,
-        pass_fds=(lock_fd,),
+        pass_fds=(lock_fd,) if _HANDS_LOCK_OVER else (),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,     # copied to graphify.log masked, by _post
         stderr=subprocess.STDOUT,
