@@ -2401,9 +2401,10 @@ def finished_reporting(a: Agent) -> bool:
 
 
 def session_paused(db: DB, a: Agent) -> bool:
-    """Whether ``a``'s session is paused: it starts nothing until its resume."""
+    """Whether ``a``'s session is paused (or its chat failed at launch,
+    failed_at_launch): it starts nothing until its resume."""
     root = db.get_agent(root_of(db, a.id))
-    return root is not None and root.status == "paused"
+    return root is not None and (root.status == "paused" or failed_at_launch(db, root))
 
 
 def pause(db: DB, root_id: str, *, stop_procs: bool = True,
@@ -3260,16 +3261,9 @@ def ended_at_launch(db: DB, agent: Agent) -> bool:
     chat that had started, one whose launch isn't recorded (unknown: paused
     as before), or a row that has moved on. The person's own pause or close
     doesn't come here."""
-    def at(mark: str) -> float | None:
-        try:
-            return float(db.mark(agent.id, mark) or "")
-        except ValueError:
-            return None
-
     if agent.mode != "interactive" or agent.parent_id is not None or agent.status in ("paused", "done"):
         return False
-    launched, started = at(LAUNCHED_MARK), at(CLI_STARTED_MARK)
-    if launched is None or (started is not None and started >= launched):
+    if not _never_started(db, agent):
         return False
     if agent.status != "failed":
         from brindle import launch_health
@@ -3277,12 +3271,40 @@ def ended_at_launch(db: DB, agent: Agent) -> bool:
         why = launch_health.last_error(agent) or "its CLI ended as it started"
         db.claim_exited(agent.id, agent.status, "launch: " + why)
     now = db.get_agent(agent.id)      # as it is now: this call's claim, an earlier one, or neither
-    if now is None or now.status != "failed" or not (now.failed_why or "").startswith("launch: "):
+    if now is None or not failed_at_launch(db, now):
         return False
     for worker in tree(db, agent.id)[1:]:
         if worker.status not in ("paused", "done") and worker.dismissed_at is None:
-            pause_worker(db, worker)
+            if finished_reporting(worker):      # as pause leaves one that had reported: not to be relaunched
+                _stop(db, worker)
+                db.set_status(worker.id, "done")
+            else:
+                pause_worker(db, worker)
     return True
+
+
+def _never_started(db: DB, agent: Agent) -> bool:
+    """Whether ``agent``'s CLI never came up on its last launch: a launch is
+    recorded (LAUNCHED_MARK), and no CLI start (CLI_STARTED_MARK) since. A
+    launch not recorded is unknown: False."""
+    def at(mark: str) -> float | None:
+        try:
+            return float(db.mark(agent.id, mark) or "")
+        except ValueError:
+            return None
+
+    launched, started = at(LAUNCHED_MARK), at(CLI_STARTED_MARK)
+    return launched is not None and (started is None or started < launched)
+
+
+def failed_at_launch(db: DB, agent: Agent | None) -> bool:
+    """Whether ``agent`` is a session's chat that ended_at_launch marked failed
+    and that hasn't run since: like a paused session, it starts nothing (no
+    queued task, no fix round) until its relaunch, which records its status
+    anew. A chat failed for anything else (delivery, sign-in) doesn't match."""
+    return (agent is not None and agent.mode == "interactive" and agent.parent_id is None
+            and agent.status == "failed" and (agent.failed_why or "").startswith("launch: ")
+            and _never_started(db, agent))
 
 
 def attach_target(db: DB, ws: Workspace) -> str | None:

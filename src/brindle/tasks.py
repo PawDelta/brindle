@@ -1676,13 +1676,15 @@ def start_when_room(db: DB, task_id: str, poll: float = ROOM_POLL) -> bool:
 
 def session_paused(db: DB, t: Task) -> bool:
     """Whether ``t``'s session (its caller, or the caller's root) is paused:
-    a paused session starts nothing, whatever wakes its queued tasks."""
+    a paused session starts nothing, whatever wakes its queued tasks. Nor
+    does one whose chat failed at launch (agents.failed_at_launch)."""
     if not t.caller_id:
         return False
-    from brindle import autopilot
+    from brindle import agents, autopilot
 
     caller, root = db.get_agent(t.caller_id), db.get_agent(autopilot.root_of(db, t.caller_id))
-    return any(a is not None and a.status == "paused" for a in (caller, root))
+    return (any(a is not None and a.status == "paused" for a in (caller, root))
+            or agents.failed_at_launch(db, root))
 
 
 def plan_holds(db: DB, t: Task) -> bool:

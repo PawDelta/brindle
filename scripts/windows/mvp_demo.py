@@ -585,8 +585,10 @@ def no_wsl(starts: Starts) -> str:
         raise Failed(f"the trace missed processes this run started ({', '.join(unseen)}), so it proves nothing")
     if wsl := starts.wsl():
         raise Failed(f"WSL processes were started: {wsl}")
-    return (f"Windows' process trace saw no wsl*, vmmem* or System32\\bash.exe start, and did see this run's "
-            + ", ".join(f"{name} ({n})" for name, n in ours.items()))
+    # The trace is the whole machine's: its counts include what else runs there (another
+    # brindle, the desktop app), so they show it was seeing, not how many this run started.
+    return ("Windows' process trace saw no wsl*, vmmem* or System32\\bash.exe start, and did see, machine-wide "
+            "with this run's among them, " + ", ".join(f"{name} ({n})" for name, n in ours.items()))
 
 
 def versions(commit: str) -> dict:

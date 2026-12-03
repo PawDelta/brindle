@@ -9,8 +9,8 @@ from types import SimpleNamespace
 import pytest
 from conftest import run_scenario
 
-from brindle import agents, cull, procs, status_cache, tmux, view, workspaces
-from brindle.db import Agent, Workspace
+from brindle import agents, cull, procs, status_cache, tasks, tmux, view, workspaces
+from brindle.db import Agent, Task, Workspace
 
 SLEEPER = "import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); time.sleep(60)"
 
@@ -253,9 +253,21 @@ def test_a_session_whose_cli_ended_at_launch_is_failed_with_what_its_pane_said(d
     is failed with the pane's last words instead, and its pane is kept, also
     when the CLI itself exits as it starts (a bad argument), and by every
     later sweep or _ended. A resumed session's worker doesn't run on: it is
-    paused, its own window closed."""
+    paused, its own window closed; and the task it queued waits for its
+    relaunch, as a paused session's does."""
     add(db, ws, "abc12345", mode="interactive", status="processing", profile="supervisor", tmux_window="%1")
     add(db, ws, "w1", parent_id="abc12345", status="processing", tmux_window="%2", status_since=time.time())
+    db.add_task(Task("t1", ws.repo_root, None, "abc12345", ws.id, "developer", "do", "assign", 1, None, None,
+                     None, None, "pending", time.time()))
+    db.update_task("t1", waiting="no room", waiting_since=time.time())
+    started = []
+
+    def start_queued(db, t):
+        started.append(t.id)
+        raise agents.AgentError("a worker would start under a chat that never came up")
+
+    monkeypatch.setattr(tasks, "task_wait", lambda *a, **k: None)          # room on the machine
+    monkeypatch.setattr(tasks, "start_queued", start_queued)
     launched = time.time() - 7000
     db.set_mark("abc12345", agents.LAUNCHED_MARK, f"{launched:.3f}")
     if its_cli == "started, then ended":
@@ -281,6 +293,7 @@ def test_a_session_whose_cli_ended_at_launch_is_failed_with_what_its_pane_said(d
     agents.ended(db, "abc12345")
     a = db.get_agent("abc12345")
     assert (a.status, killed, db.get_agent("w1").status) == ("failed", ["%2"], "paused")
+    assert (started, db.get_task("t1").state) == ([], "pending")
     assert a.failed_why.startswith("launch: brindle: couldn't start") and "WinError 206" in a.failed_why
 
 
