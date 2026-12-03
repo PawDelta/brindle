@@ -428,10 +428,15 @@ def accounts(ping, monkeypatch, tmp_path):
     from brindle.pro import credentials
 
     kept = {}       # access token (the account) -> the policy version it keeps
+    asked = []      # each call to the account's record
+    backend = SimpleNamespace(deployed=True)
 
     def request(method, url, form, headers):
         if not url.endswith("/me/privacy-notice"):
             return 404, {}
+        asked.append(method)
+        if not backend.deployed:
+            return 404, {"error": "not_found"}
         who = headers["Authorization"].removeprefix("Bearer ")
         if method == "PUT":
             if form["policy_version"] != active_ping.POLICY_VERSION:
@@ -453,7 +458,7 @@ def accounts(ping, monkeypatch, tmp_path):
         if sync is not None:
             sync(force=True)
 
-    return SimpleNamespace(kept=kept, install=install, sign_in=sign_in)
+    return SimpleNamespace(kept=kept, asked=asked, backend=backend, install=install, sign_in=sign_in)
 
 
 def test_once_per_person_seen_on_another_install_with_the_same_account_is_not_shown_here(ping, accounts):
@@ -472,6 +477,33 @@ def test_once_per_person_seen_on_another_install_with_the_same_account_is_not_sh
     accounts.install("work", machine="work")
     accounts.sign_in("bob")
     assert active_ping.NOTICE in ping.command().stderr
+
+
+def test_once_per_person_an_account_endpoint_not_deployed_falls_back_to_the_machines_record(ping, accounts):
+    accounts.backend.deployed = False
+    accounts.install("app")
+    accounts.sign_in("ann")
+    assert active_ping.NOTICE in ping.command().stderr
+    ping.drain()
+    tried = len(accounts.asked)
+    assert tried >= 1
+    # The rest of the day: no notice, and the account isn't asked again by each command.
+    for _ in range(3):
+        assert active_ping.NOTICE not in ping.command().stderr
+        ping.drain()
+    accounts.install("cli")
+    accounts.sign_in("ann")
+    assert active_ping.NOTICE not in ping.command().stderr
+    accounts.install("app")
+    ping.command()
+    ping.drain()
+    assert len(accounts.asked) == tried + 1     # the second home's login only
+    # Deployed later: the next day's helper tells the account what was seen here.
+    accounts.backend.deployed = True
+    ping.clock.day += timedelta(days=1)
+    ping.command()
+    ping.drain()
+    assert accounts.kept == {"ann": active_ping.POLICY_VERSION}
 
 
 @pytest.mark.parametrize("cli", [
