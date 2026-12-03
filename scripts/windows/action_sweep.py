@@ -102,6 +102,41 @@ def frames(text: str) -> list[dict]:
                 exception = line.strip()
                 break
         found.append({"frames": stack[-5:], "exception": exception[:400]})
+    return found + boxed(text)
+
+
+def short(path: str) -> str:
+    path = path.replace("\\", "/")
+    return path.split("/site-packages/")[-1].split("/src/")[-1]
+
+
+def boxed(text: str) -> list[dict]:
+    """The tracebacks a rich log handler drew (once the daemon has imported the MCP server, which
+    installs one): in an 80-column box, each frame's "path:line in function" wrapped over lines that
+    start at the box's edge, its code indented below; the exception under the box."""
+    found, lines = [], text.splitlines()
+    for i, line in enumerate(lines):
+        if "Traceback (most recent" not in line or "┌" not in line:
+            continue
+        left = line.index("┌")
+        stack, header, j = [], "", i + 1
+        while j < len(lines) and "└" not in lines[j]:
+            cell = lines[j][left + 1:].rsplit("│", 1)[0]       # after the box's left edge
+            cell = cell[1:] if cell.startswith(" ") else cell   # and its one space of padding
+            if cell.strip() and not cell.startswith(" "):
+                header += cell.rstrip()
+            elif header:
+                m = re.match(r"(.+\.py):(\d+)\s*in\s*(\S+)", header)
+                if m:
+                    stack.append(f"{short(m.group(1))}:{m.group(2)} in {m.group(3)}")
+                header = ""
+            j += 1
+        said = []
+        for after in lines[j + 1:]:
+            if not after[:left].strip() == "" or not after.strip() or "┌" in after or after.strip().startswith("The above"):
+                break
+            said.append(after.strip())
+        found.append({"frames": stack[-5:], "exception": " ".join(said)[:400]})
     return found
 
 
@@ -169,7 +204,7 @@ class Sweep(Demo):
         elif isinstance(got, dict) and (got.get("conflict") or got.get("preflight")):
             entry["code"] = "conflict" if got.get("conflict") else "preflight"
             entry["message"] = json.dumps(got)[:300]
-        elif status == 0 or not isinstance(got, (dict, list)):
+        elif status == 0 or isinstance(got, str):      # JSON's null is an answer too
             entry["code"], entry["message"] = ("unreachable" if status == 0 else "not_json"), str(got)[:300]
         if status == 202 and isinstance(got, dict) and got.get("job"):
             entry["job"] = self.job_end(got["job"], job_s)
@@ -335,11 +370,11 @@ class Sweep(Demo):
         self.hit("PUT", "/v1/routing", body={"repo": r, "scope": "local", "tiers": {"light": ["dev.claude-haiku"]}})
         self.hit("PUT", "/v1/routing/goal", body={"repo": r, "scope": "user", "weights": None})
         fmt = self.hit("GET", "/v1/doc-format", query={"level": "user"})
-        self.hit("PUT", "/v1/doc-format", body={"level": "user", "format": (fmt or {}).get("format") or "",
+        self.hit("PUT", "/v1/doc-format", body={"level": "user", "format": (fmt or {}).get("format") if isinstance((fmt or {}).get("format"), dict) else {},
                                                  "version": (fmt or {}).get("version")})
-        self.hit("PUT", "/v1/analysis-docs/switches", body={"name": "library", "on": True, "repo": r})
+        self.hit("PUT", "/v1/analysis-docs/switches", body={"name": "store", "on": False, "repo": r})
         self.hit("POST", "/v1/active-ping", body={"enabled": False})
-        self.hit("POST", "/v1/active-ping/funnel", body={"step": "sweep"})
+        self.hit("POST", "/v1/active-ping/funnel", body={"step": "opened"})
         self.hit("POST", "/v1/profiles", body={"repo": r, "name": "sweeper", "works_like": "developer",
                                                "description": "the action sweep's agent"})
         self.hit("GET", "/v1/profiles/{name}", "/v1/profiles/sweeper", query={"repo": r})
@@ -352,7 +387,7 @@ class Sweep(Demo):
         self.hit("PATCH", "/v1/permissions", body={"unmatched": policy.get("unmatched") or "ask"})
         if policy.get("preset"):
             self.hit("PUT", "/v1/permissions/preset", body={"preset": policy["preset"]})
-        self.hit("PUT", "/v1/permissions/groups", body={"groups": policy.get("groups") or []})
+        self.hit("PUT", "/v1/permissions/groups", body={"groups": policy.get("groups") if isinstance(policy.get("groups"), dict) else {}})
         rule = self.hit("POST", "/v1/permissions/rules", body={"kind": "bash", "match": "echo sweep2", "decision": "allow"})
         rule_id = rule.get("id") if isinstance(rule, dict) and rule.get("id") else FAKE
         self.hit("PUT", "/v1/permissions/rules/{id}", f"/v1/permissions/rules/{rule_id}", body={"label": "sweep"})
@@ -366,17 +401,22 @@ class Sweep(Demo):
         self.hit("POST", "/v1/permissions/asks/decide", body={"key": FAKE, "scope": "exact", "mode": "once"})
         self.hit("POST", "/v1/permissions/asks/allow-all", body={"repo": r})
         self.hit("POST", "/v1/permissions/asks/unblock", body={"repo": r})
-        # Keys: the file store is under this run's BRINDLE_HOME on Windows.
-        self.hit("PUT", "/v1/keys/{name}", "/v1/keys/OPENAI_API_KEY", body={"value": "sk-sweep-not-a-key"})
-        self.hit("POST", "/v1/keys/{name}/test", "/v1/keys/OPENAI_API_KEY")
-        self.hit("POST", "/v1/keys/{name}/import", "/v1/keys/GEMINI_API_KEY")
-        opened = self.hit("POST", "/v1/keys/{name}/set", "/v1/keys/OPENAI_API_KEY")
-        if isinstance(opened, dict) and opened.get("terminal"):
+        # Keys: the file store is under this run's BRINDLE_HOME on Windows. A name with no
+        # provider check, so a made-up value is stored and nothing is sent anywhere.
+        key = "/v1/keys/AZURE_OPENAI_API_KEY"
+        self.hit("PUT", "/v1/keys/{name}", key, body={"value": "sweep-not-a-key"})
+        self.hit("POST", "/v1/keys/{name}/test", f"{key}/test")
+        self.hit("POST", "/v1/keys/{name}/import", "/v1/keys/GEMINI_API_KEY/import")
+        opened = self.hit("POST", "/v1/keys/{name}/set", f"{key}/set")
+        if isinstance(opened, dict) and opened.get("terminal"):     # an action terminal: typed into over the API
+            self.hit("POST", "/v1/terminals/{id}/input", f"/v1/terminals/{opened['terminal']}/input",
+                     body={"text": "sweep-typed", "submit": False}, note="the key prompt's")
             self.hit("DELETE", "/v1/terminals/{id}", f"/v1/terminals/{opened['terminal']}", note="the key prompt's")
-        self.hit("DELETE", "/v1/keys/{name}", "/v1/keys/OPENAI_API_KEY")
+        self.hit("DELETE", "/v1/keys/{name}", key)
         self.hit("DELETE", "/v1/github/connection")
         self.hit("DELETE", "/v1/providers/{provider}", "/v1/providers/codex")
-        self.hit("POST", "/v1/providers/{provider}/use-mine", "/v1/providers/codex", body={"path": "C:\\sweep\\codex.exe"})
+        self.hit("POST", "/v1/providers/{provider}/use-mine", "/v1/providers/codex/use-mine",
+                 body={"path": "C:\\sweep\\codex.exe"})
         self.hit("POST", "/v1/providers/{provider}/preflight", "/v1/providers/claude/preflight",
                  body={"repo": r, "profile": "dev.claude-haiku"})
         self.hit("POST", "/v1/providers/{provider}/trust", "/v1/providers/claude/trust", body={"repo": r})
@@ -485,7 +525,7 @@ class Sweep(Demo):
         self.hit("POST", "/v1/goal/check", body={"root": root})
         self.hit("POST", "/v1/goal/enabled", body={"root": root, "enabled": False})
         self.hit("POST", "/v1/goal/plan-offer", body={"root": root, "offer": FAKE, "accept": False})
-        self.hit("POST", "/v1/coordinator/undo", body={"repo": str(self.repo), "event": 1})
+        self.hit("POST", "/v1/coordinator/undo", body={"repo": str(self.repo), "event": FAKE})
         self.hit("POST", "/v1/sessions/{root}/provider-switch", f"{s}/provider-switch", body={"offer": FAKE, "accept": False})
         self.hit("POST", "/v1/sessions/{root}/transfer", f"{s}/transfer", body={"target_path": str(self.repo2)})
         self.hit("POST", "/v1/sessions/{root}/pause", f"{s}/pause")
@@ -533,7 +573,7 @@ class Sweep(Demo):
         r, f = str(self.repo), FAKE
         calls = [
             ("POST", "/v1/account/logout", None), ("POST", "/v1/inbox/read", {"item_keys": [f]}),
-            ("POST", "/v1/inbox/{id}/{action}", {}), ("POST", "/v1/handovers/{id}", {"choice": "keep"}),
+            ("POST", "/v1/inbox/{id}/{action}", {}), ("POST", "/v1/handovers/{id}", {"choice": "wait"}),
             ("POST", "/v1/github/credential", {"action": "get", "request": "protocol=https\nhost=example.invalid\n"}),
             ("PUT", "/v1/org-settings", {"name": "x", "value": True}), ("PUT", "/v1/org-permissions/policy", {}),
             ("PUT", "/v1/org-permissions/role-assignment", {}), ("PUT", "/v1/review-policies", {"repo": r}),
@@ -543,12 +583,12 @@ class Sweep(Demo):
             ("PUT", "/v1/analysis-docs/destination", {"repo": r, "kind": "folder", "target": str(self.base / "out")}),
             ("DELETE", "/v1/analysis-docs/destination", {"repo": r}),
             ("GET", "/v1/analysis-docs/{id}", None), ("DELETE", "/v1/analysis-docs/{id}", {}),
-            ("POST", "/v1/analysis-docs/{id}/export", {"format": "markdown", "destination": "folder", "dir": str(self.base)}),
+            ("POST", "/v1/analysis-docs/{id}/export", {"format": "md", "destination": "folder", "dir": str(self.base)}),
             ("PUT", "/v1/analysis-docs/{id}/folder", {"scope": "personal", "folder": f}),
             ("POST", "/v1/analysis-docs/{id}/share", {"scope": "org"}), ("DELETE", "/v1/analysis-docs/{id}/share", {"scope": "org"}),
             ("POST", "/v1/library/folders", {"scope": "personal", "name": "sweep"}),
             ("POST", "/v1/library/docs/bulk", {"action": "delete", "ids": [f], "repo": r}),
-            ("POST", "/v1/library/docs/export", {"ids": [f], "format": "markdown", "destination": "folder", "repo": r}),
+            ("POST", "/v1/library/docs/export", {"ids": [f], "format": "md", "destination": "folder", "repo": r}),
             ("GET", "/v1/kept-visuals/{id}", None), ("GET", "/v1/kept-visuals/{id}/html", None),
             ("POST", "/v1/visuals/{id}/answer", {"rev": 1, "option": "a"}), ("POST", "/v1/visuals/{id}/dismiss", {"rev": 1}),
             ("POST", "/v1/visuals/{id}/keep", {}), ("DELETE", "/v1/visuals/{id}/keep", {}),

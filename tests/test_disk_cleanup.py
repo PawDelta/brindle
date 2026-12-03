@@ -48,6 +48,27 @@ def test_corrupt_trash_does_not_block_retention(brindle_home, monkeypatch, metad
     assert (trash.directory() / "broken" / "tree").is_dir()
 
 
+def test_a_worktree_is_removed_where_the_trash_has_no_exclusive_rename(db, repo, monkeypatch):
+    """Windows, where ctypes.CDLL(None) raises TypeError: removal falls back to deleting in place
+    (scripts/windows/action-sweep.json: POST /v1/workspaces/{id}/remove answered 500)."""
+    import sys
+    import types
+
+    from brindle import trash
+
+    ws = workspaces.create(db, str(repo), "no-trash-here").workspace
+    def no_default_library(name, *a, **k):
+        if name is None:
+            raise TypeError("argument of type 'NoneType' is not iterable")
+        return cdll(name, *a, **k)
+    cdll = trash.ctypes.CDLL
+    monkeypatch.setattr(trash.ctypes, "CDLL", no_default_library)
+    monkeypatch.setattr(trash, "sys", types.SimpleNamespace(platform="win32", float_info=sys.float_info))
+    workspaces.remove(db, ws, force=True)
+    assert not Path(ws.path).exists()
+    assert git.worktree_for_branch(repo, ws.branch) is None
+
+
 @pytest.mark.parametrize("action", ["restore",
     pytest.param("expiry", marks=pytest.mark.variant("Expired trash must be removed without affecting recoverable entries")),
     "refused", "path",
