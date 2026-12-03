@@ -156,6 +156,30 @@ def test_graphify_single_flight(mapped, monkeypatch):
     assert len(started) == 3
 
 
+def test_runners_claim_the_lock_themselves_where_it_cannot_be_handed_over(mapped, monkeypatch):
+    """Windows: two runners started before either has the lock still build in turn."""
+    monkeypatch.setattr(codemap, "_HANDS_LOCK_OVER", False)
+    monkeypatch.setattr("brindle.git.paths", lambda *a, **kw: [])
+    runners, builds = [], []
+
+    def start(argv, **kw):
+        assert not kw["pass_fds"]
+        runners.append((argv[-3], argv[-2], int(argv[-1])))
+
+    def build(checkout, repo_root, lock_fd):
+        builds.append(checkout)
+        if len(builds) == 1:
+            codemap._run_refresh(*runners.pop())   # the second runner, while this one builds
+            assert len(builds) == 1
+
+    monkeypatch.setattr(codemap.spawn, "start", start)
+    monkeypatch.setattr(codemap, "_start_refresh", build)
+    codemap.refresh_later(str(mapped), str(mapped))
+    codemap.refresh_later(str(mapped), str(mapped))
+    codemap._run_refresh(*runners.pop(0))
+    assert len(builds) == 2 and not runners       # the loser's request became a follow-up
+
+
 @pytest.mark.parametrize("tracked", [
     pytest.param(True, marks=pytest.mark.variant("issue 235: automatic graphify must preserve tracked semantic artifacts")),
     pytest.param(False, marks=pytest.mark.variant("disabling graphify refresh must preserve untracked artifacts too")),

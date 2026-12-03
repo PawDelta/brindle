@@ -11,7 +11,6 @@ run when several are found, and which providers are turned off."""
 
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import re
@@ -25,7 +24,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from brindle import provider_homes, spawn
+from brindle import filelock, provider_homes, spawn
 
 PROVIDERS = ("claude", "codex", "opencode", "antigravity")
 NAMES = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "antigravity": "Antigravity"}
@@ -380,7 +379,7 @@ def update_gate(provider: str, *, updating: bool = False):
     directory = _path().parent / "locks"
     directory.mkdir(parents=True, exist_ok=True)
     with (directory / f"provider-update-{provider}.lock").open("a") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB if updating else fcntl.LOCK_SH)
+        filelock.acquire(handle, shared=not updating, blocking=not updating)
         yield
 
 

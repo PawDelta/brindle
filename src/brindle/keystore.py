@@ -36,15 +36,10 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from brindle import spawn
+from brindle import filelock, spawn
 
 STORE_LIMIT = 30.0   # seconds a keychain / secret-tool lookup may take, waiting for room included
 STORE_WRITE_LIMIT = 30.0   # seconds a write may take once it has started (a brindle.spawn action)
-
-try:
-    import fcntl
-except ImportError:     # Windows: threads are still serialized
-    fcntl = None
 
 ACCOUNT = "default"
 MAX_BLOB = 64 * 1024
@@ -632,26 +627,24 @@ def _locked():
     a lock file, across the CLI and hook processes.
     Reads under this lock bypass caches to observe changes from other processes."""
     with _key_lock:
-        fd = None
-        if fcntl is not None:
-            from brindle.config import brindle_home
+        from brindle.config import brindle_home
 
-            home = brindle_home()
-            try:
-                home.mkdir(mode=0o700, parents=True, exist_ok=True)
-                fd = os.open(home / "keys.lock", os.O_RDWR | os.O_CREAT, 0o600)
-                fcntl.flock(fd, fcntl.LOCK_EX)
-            except OSError as e:
-                # Without it another process could delete the key mid-update and have it recreated.
-                if fd is not None:
-                    os.close(fd)
-                raise CredentialError(f"couldn't lock the key store ({type(e).__name__})") from None
+        fd = None
+        home = brindle_home()
+        try:
+            home.mkdir(mode=0o700, parents=True, exist_ok=True)
+            fd = os.open(home / "keys.lock", os.O_RDWR | os.O_CREAT, 0o600)
+            filelock.acquire(fd)
+        except OSError as e:
+            # Without it another process could delete the key mid-update and have it recreated.
+            if fd is not None:
+                os.close(fd)
+            raise CredentialError(f"couldn't lock the key store ({type(e).__name__})") from None
         try:
             with uncached_reading():
                 yield
         finally:
-            if fd is not None:
-                os.close(fd)     # closing drops the flock
+            os.close(fd)     # closing drops the lock
 
 
 def set_key(name: str, value: str, repo_root: str | None = None, status: str | None = None) -> None:

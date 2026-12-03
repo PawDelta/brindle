@@ -44,15 +44,15 @@ anything: no pane list is not the same as every pane being dead.
 
 from __future__ import annotations
 
-import fcntl
 import os
 import re
 import signal
+import sys
 import time
 from contextlib import ExitStack
 from pathlib import Path
 
-from brindle import agents, config, git, procs, status_cache, sweep_timing, tmux
+from brindle import agents, config, filelock, git, procs, status_cache, sweep_timing, tmux
 from brindle.config import CONFIG_DIR, WORKTREES_DIR, brindle_home, load_repo_config, worktrees_dir
 from brindle.db import DB, Agent, GoalArchiveError, Workspace
 from brindle.pro import route_health
@@ -81,7 +81,7 @@ def claim(now: float) -> bool:
     try:
         stamp.parent.mkdir(parents=True, exist_ok=True)
         with open(stamp.with_name(stamp.name + ".lock"), "a") as lock:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            filelock.acquire(lock)
             try:
                 swept = stamp.stat().st_mtime
             except FileNotFoundError:
@@ -1493,9 +1493,11 @@ def clean_locks(db: DB, now: float | None = None) -> int:
                 continue
             with open(path, "a") as f:
                 try:
-                    fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    filelock.acquire(f, blocking=False)
                 except BlockingIOError:
                     continue
+                if sys.platform == "win32":
+                    f.close()   # an open file can't be unlinked there; if another has it open, unlink refuses
                 path.unlink()
                 removed += 1
         except OSError:
@@ -1522,12 +1524,14 @@ def _clean_old_locks(now: float) -> int:
                 continue
             with open(path) as f:
                 try:
-                    fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    filelock.acquire(f, blocking=False)
                 except BlockingIOError:
                     continue
                 # a concurrent cleanup may have replaced the file since we opened it
                 if not os.path.samestat(os.stat(path), os.fstat(f.fileno())):
                     continue
+                if sys.platform == "win32":
+                    f.close()   # as in clean_locks
                 path.unlink()
                 removed += 1
         except OSError:

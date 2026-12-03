@@ -503,7 +503,7 @@ def test_unidentified_wait_has_no_legacy_kill(db, running_job, monkeypatch, wait
     def signaled(*args, **kwargs):
         raise AssertionError("a process was signaled without verified job identity")
 
-    for module, name in ((os, "kill"), (os, "killpg"), (spawn, "terminate_job_wrapper"), (spawn, "_signal_group")):
+    for module, name in ((os, "kill"), (os, "killpg"), (spawn, "terminate_job_wrapper"), (spawn, "_end_group")):
         monkeypatch.setattr(module, name, signaled)
     with pytest.raises(RuntimeError):
         jobs.kill_agent_wait(db, job.owner_agent_id, requested_by="owner", caller_agent_id=job.owner_agent_id)

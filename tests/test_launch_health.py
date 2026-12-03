@@ -26,7 +26,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import agents, cli, cull, pool, procs, providers, secrets, sessions, tmux, workspaces
+from brindle import agents, cli, cull, filelock, pool, procs, providers, secrets, sessions, tmux, workspaces
 from brindle.db import Agent
 from brindle.providers import ClaudeCode, trust_folder
 
@@ -187,7 +187,7 @@ def test_concurrent_trusts_all_land(tmp_path, claude_config, monkeypatch):
 
     def second_is_blocked():            # parked in the lock's flock, not yet in the critical section
         frame = sys._current_frames().get(second.ident)
-        return frame is not None and frame.f_code.co_name == "held"
+        return frame is not None and frame.f_code is filelock.acquire.__code__
 
     def replace(config, data, mode):
         name = threading.current_thread().name

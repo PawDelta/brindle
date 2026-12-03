@@ -25,7 +25,6 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import signal
 import subprocess
 import time
 import urllib.error
@@ -34,7 +33,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlparse
 
-from brindle import spawn
+from brindle import pidctl, spawn
 from brindle.config import RepoConfig, brindle_home
 from brindle.native.client import Endpoint
 from brindle.profiles import list_profiles
@@ -251,14 +250,14 @@ def _stop_group(pid: int, grace: float) -> None:
     from brindle import procs
 
     try:
-        os.killpg(pid, signal.SIGTERM)
+        pidctl.terminate_tree(pid)
     except (ProcessLookupError, PermissionError):
         return
     deadline = time.monotonic() + grace
     while time.monotonic() < deadline and procs.alive(pid):
         time.sleep(0.1)
     try:
-        os.killpg(pid, signal.SIGKILL)
+        pidctl.kill_tree(pid)
     except (ProcessLookupError, PermissionError):
         pass
 
