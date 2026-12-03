@@ -526,6 +526,134 @@ def trash_restore():
     return put == "ok", {"trash.put": put, "trash.entries": entries}
 
 
+@case
+def checkout_for_a_pinned_check():
+    """workspaces.checkout_for_check, its folder let go of and with a file in it open in another process."""
+    from types import SimpleNamespace
+
+    from brindle.config import RepoConfig
+
+    root = repo("pinned")
+    sha = g(["rev-parse", "HEAD"], root)
+    path = tree(root, "pinned")
+    (path / "b.txt").write_bytes(b"later\n")
+    g(["add", "-A"], path)
+    g(["commit", "-q", "-m", "second"], path)
+    ws = Workspace(id="p/pinned", repo_root=str(root), name="pinned", kind="worktree", branch="pinned",
+                   base_branch="main", path=str(path), port_base=1, tmux_session="s", created_at=time.time(),
+                   session_root=None)
+    used = SimpleNamespace(path=None, holder=None, only_the_old_commit=False)
+
+    def check(held: bool) -> None:
+        with workspaces.checkout_for_check(ws, sha, RepoConfig()) as pinned:
+            used.path = Path(pinned.path)
+            used.only_the_old_commit = not (used.path / "b.txt").exists()
+            if held:
+                used.holder = holder("f = open('a.txt')", used.path)
+
+    saw = {}
+    for how, held in (("free", False), ("a file open in another process", True)):
+        said = tried(lambda held=held: check(held))
+        saw[how] = {"said": said, "folder left": str(used.path.exists()), "pinned": str(used.only_the_old_commit),
+                    "registered": str(used.path.name in g(["worktree", "list"], root).replace("\\", "/"))}
+        if used.holder:
+            let_go(used.holder)
+    wanted = {"said": "ok", "folder left": "False", "pinned": "True", "registered": "False"}
+    return all(v == wanted for v in saw.values()), saw
+
+
+@case
+def baseline_in_a_scratch_worktree():
+    """brindle baseline: a command run on the base commit, in a worktree made for it and removed after."""
+    from brindle import baseline
+
+    root = repo("baseline")
+    path = tree(root, "fix")
+    code = "import os, sys; print(os.path.exists('a.txt')); sys.exit(1)"
+    results = []
+    said = tried(lambda: results.extend(baseline.run([[sys.executable, "-c", code]], cwd=path, base="main")))
+    left = len(g(["worktree", "list"], root).splitlines()) - 2
+    ran = [(r.returncode, r.stdout.split()) for r in results]
+    return said == "ok" and ran == [(1, ["True"])] and not left, {
+        "said": said, "ran": str(ran), "worktrees left": str(left)}
+
+
+@case
+def pool_rebind():
+    """A pool worktree turned into a branch's, after its base moved on."""
+    from brindle import pool
+    from brindle.db import PoolEntry
+
+    root = repo("pool")
+    first = g(["rev-parse", "HEAD"], root)
+    path = tree(root, "brindle-pool/one")
+    (root / "b.txt").write_bytes(b"later\n")
+    g(["add", "b.txt"], root)
+    g(["commit", "-q", "-m", "second"], root)
+    entry = PoolEntry(path=str(path), repo_root=str(root), base_branch="main", base_sha=first,
+                      branch="brindle-pool/one", fingerprint="", port_base=1, ready=1, created_at=time.time())
+    said = tried(lambda: pool.rebind(str(root), entry, "feat/new", g(["rev-parse", "HEAD"], root)))
+    branch, moved = g(["branch", "--show-current"], path), (path / "b.txt").exists()
+    return said == "ok" and branch == "feat/new" and moved, {"said": said, "branch": branch, "moved on": str(moved)}
+
+
+@case
+def rewind_snapshot_and_restore():
+    """A turn's snapshot (an edit, a new file) put back after more edits, free and with the file open elsewhere."""
+    from types import SimpleNamespace
+
+    from brindle import rewind
+
+    root = repo("rewind")
+    path = tree(root, "turns")
+    ws = Workspace(id="p/turns", repo_root=str(root), name="turns", kind="worktree", branch="turns",
+                   base_branch="main", path=str(path), port_base=1, tmux_session="s", created_at=time.time(),
+                   session_root=None)
+    agent = SimpleNamespace(id="probe", mode=sorted(rewind.SNAPSHOT_MODES)[0])
+    (path / "a.txt").write_bytes(b"turn one\n")
+    (path / "new.txt").write_bytes(b"new\n")
+    saw = {"snapshot": tried(lambda: rewind.snapshot(None, agent, ws, summary="one"))}
+    turns = rewind.turns(str(root), agent.id)
+
+    def back(held: bool) -> str:
+        (path / "a.txt").write_bytes(b"turn two, longer\n")
+        (path / "new.txt").unlink(missing_ok=True)
+        (path / "extra.txt").write_bytes(b"extra\n")
+        p = holder("f = open('a.txt')", path) if held else None
+        said = tried(lambda: rewind.restore(ws, turns[-1][1]))
+        if p:
+            let_go(p)
+        edit = (path / "a.txt").read_bytes()
+        same = {"edit": edit.replace(b"\r\n", b"\n") == b"turn one\n", "new file": (path / "new.txt").exists(),
+                "later file gone": not (path / "extra.txt").exists()}
+        wrong = ", ".join(what for what, right in same.items() if not right) or "nothing"
+        added = b"\r" in edit
+        return f"{said}; not as it was: {wrong}; a CR was added: {added}"
+
+    if turns:
+        saw["restore"] = back(False)
+        saw["restore, a file open in another process"] = back(True)
+    return len(saw) == 3 and all("not as it was: nothing" in v for v in list(saw.values())[1:]), saw
+
+
+@case
+def sync_by_rebase_and_merge():
+    """git.sync: a branch brought up to its base both ways."""
+    root = repo("sync")
+    saw = {}
+    for how in ("rebase", "merge"):
+        path = tree(root, how)
+        (path / f"{how}.txt").write_bytes(b"mine\n")
+        g(["add", "-A"], path)
+        g(["commit", "-q", "-m", how], path)
+        (root / f"base-{how}.txt").write_bytes(b"base\n")
+        g(["add", f"base-{how}.txt"], root)
+        g(["commit", "-q", "-m", f"base {how}"], root)
+        said = tried(lambda how=how, path=path: git.sync(path, "main", how))
+        saw[how] = f"{said}; has both: {(path / f'base-{how}.txt').exists() and (path / f'{how}.txt').exists()}"
+    return all(v.startswith("ok") and v.endswith("True") for v in saw.values()), saw
+
+
 def main() -> int:
     wanted = sys.argv[1:]
     for fn in CASES:

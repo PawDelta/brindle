@@ -8,7 +8,9 @@
    "psmux 3.4.0 is installed; bash, sh, node and npm are not on PATH. x64 Python 3.12 runs under emulation, so timings are slow.",
    "Three words the repo's rules refuse are spelled with a star in recorded test names and errors; the user's folder reads <user>.",
    "A bucket's count is of the failures whose first error it explains. What a test would do after its first obstacle is unknown: see unmasked_pass.",
-   "tests that need BRINDLE_CI_TESTS=1 are deselected, as in the ordinary suite."
+   "tests that need BRINDLE_CI_TESTS=1 are deselected, as in the ordinary suite.",
+   "25 files fail at collection (bucket posix-imports) and count as one error each, so 934 tests never ran on Windows: 6048 are collected on macOS, 5114 have an outcome here. The most are in test_active_ping (232), test_daemon_actions (177), test_daemon_api (94), test_disk_cleanup (77), test_sessions (76), test_usage_events (53) and test_reap_stale (46).",
+   "The run was made while the driver left out finished tests with pytest's --deselect, which goes by the start of a name. No test was lost to it: each file without a collection error has as many outcomes as macOS collects. The driver now goes by whole names."
   ]
  },
  "ci_like_pass": {
@@ -309,6 +311,60 @@
    ]
   },
   {
+   "id": "mcp-never-reloads",
+   "name": "A running 'brindle mcp' never moves to a new install",
+   "at_fault": "by design so far: src/brindle/mcp_stdio.py _should_reload answers no on Windows, which has no exec in place. src/brindle/upgrade.py _exec still calls os.execv (reached from the sidebar, which is off there): the probe shows it ends the process while the successor runs under another pid",
+   "reached_in": "an update while sessions run. By reading: they stay on old code, and once an update has migrated the database every brindle tool is refused until the session's MCP server is reconnected",
+   "severity": "breaks a core flow (an upgrade with sessions running)",
+   "fix_files": [
+    "src/brindle/mcp_stdio.py",
+    "src/brindle/upgrade.py",
+    "src/brindle/mcp_server.py"
+   ],
+   "match": [
+    {
+     "file": "(none)"
+    }
+   ],
+   "failures": 0,
+   "test_files": []
+  },
+  {
+   "id": "rewind-and-pinned-checks-with-a-file-open",
+   "name": "A file another process holds open stops a rewind half way, and fails a pinned check that ran",
+   "at_fault": "src/brindle/rewind.py:341 restore and 395 rewind_agent: git reset --hard can't replace the file, after the worker was stopped, marked rewound and dismissed. src/brindle/workspaces.py:127 checkout_for_check: the temporary folder's removal raises out of the with block, and the folder is left",
+   "reached_in": "rewinding a worker while an editor, a server it left running or a scanner has one of its files open: no fresh worker starts, and the worktree keeps the later turn's files. The check before a session's pull request when a process it started still holds a file. Both run on the VM (probes rewind_snapshot_and_restore, checkout_for_a_pinned_check); with nothing held open both work",
+   "severity": "degrades (a rewind leaves no worker)",
+   "fix_files": [
+    "src/brindle/rewind.py",
+    "src/brindle/workspaces.py"
+   ],
+   "match": [
+    {
+     "file": "(none)"
+    }
+   ],
+   "failures": 0,
+   "test_files": []
+  },
+  {
+   "id": "signin-generation-pwrite",
+   "name": "The fallback that marks a sign-in as replaced uses os.pwrite",
+   "at_fault": "src/brindle/pro/auth.py:1149 _bump_lock_generation: os.pwrite doesn't exist on Windows, and _invalidate_signin catches only OSError, so the AttributeError goes up",
+   "reached_in": "login, org switch and logout, when the marker file can't be replaced (a process has it open: replace-onto-open-file). That fallback is meant never to fail a login. 6 tests of test_active_ping in unmasked_pass; in the ordinary run that file can't be imported",
+   "severity": "degrades (a login, org switch or logout fails now and then)",
+   "fix_files": [
+    "src/brindle/pro/auth.py"
+   ],
+   "match": [
+    {
+     "file": "(none)"
+    }
+   ],
+   "failures": 0,
+   "test_files": []
+  },
+  {
    "id": "windows-paths-in-permissions",
    "name": "Permission rules don't read Windows paths as they read POSIX ones",
    "at_fault": "src/brindle/permissions.py (globs on paths, _bounded_glob roots, shell words with backslashes, _credential_store for Read and cat), src/brindle/permission_grants.py, src/brindle/permission_groups.py",
@@ -406,7 +462,7 @@
    "id": "dir-descriptors",
    "name": "Directory descriptors and POSIX open flags",
    "at_fault": "src/brindle/attachments.py:219 and src/brindle/daemon/routes_actions.py:829 (O_DIRECTORY, dir_fd); src/brindle/jobs.py:1021 (O_NOFOLLOW, O_NONBLOCK); src/brindle/jobs_progress.py:354 (O_NONBLOCK)",
-   "reached_in": "attaching a screenshot or file to a chat, editing a file from the app's diff view. Jobs are refused on Windows before they get that far",
+   "reached_in": "attaching a screenshot or file to a chat, editing a file from the app's diff view. Jobs are refused on Windows before they get that far. test_jobs_waits:211 is inferred: the daemon's sweep swallows the error and opens no incident",
    "severity": "degrades (attachments and the app's file edit fail outright)",
    "fix_files": [
     "src/brindle/attachments.py",
@@ -427,10 +483,11 @@
      "where": "src/brindle/jobs"
     },
     {
-     "file": "tests/test_jobs_waits.py"
+     "file": "tests/test_jobs_waits.py",
+     "where": "test_jobs_waits\\.py:211"
     }
    ],
-   "failures": 13,
+   "failures": 11,
    "test_files": [
     "tests/test_chat_send.py",
     "tests/test_jobs_history.py",
@@ -561,25 +618,6 @@
    ]
   },
   {
-   "id": "mcp-never-reloads",
-   "name": "A running 'brindle mcp' never moves to a new install",
-   "at_fault": "by design so far: src/brindle/mcp_stdio.py _should_reload answers no on Windows, which has no exec in place. src/brindle/upgrade.py _exec still calls os.execv (reached from the sidebar, which is off there): the probe shows it ends the process while the successor runs under another pid",
-   "reached_in": "an update while sessions run. By reading: they stay on old code, and once an update has migrated the database every brindle tool is refused until the session's MCP server is reconnected",
-   "severity": "breaks a core flow (an upgrade with sessions running)",
-   "fix_files": [
-    "src/brindle/mcp_stdio.py",
-    "src/brindle/upgrade.py",
-    "src/brindle/mcp_server.py"
-   ],
-   "match": [
-    {
-     "file": "(none)"
-    }
-   ],
-   "failures": 0,
-   "test_files": []
-  },
-  {
    "id": "codex-hook-launcher",
    "name": "Codex's permission hook is a /bin/sh script on Windows too",
    "at_fault": "src/brindle/codex_hook.py: _write_launcher writes <brindle home>/bin/codex-hook with '#!/bin/sh', hook_command puts 'BRINDLE_HOME=... ' in front, and _runnable_script refuses a script whose interpreter is missing",
@@ -645,28 +683,6 @@
    ]
   },
   {
-   "id": "symlinked-credential-file",
-   "name": "A symlink in place of a credential file is followed",
-   "at_fault": "getattr(os, 'O_NOFOLLOW', 0) is 0 on Windows: src/brindle/pro/_files.py:35, src/brindle/pro/license.py:395, src/brindle/keystore.py:448",
-   "reached_in": "reading the license, the team cache and stored keys. Making a symlink needs a privilege or developer mode",
-   "severity": "cosmetic (hardening)",
-   "fix_files": [
-    "src/brindle/pro/_files.py",
-    "src/brindle/pro/license.py",
-    "src/brindle/keystore.py"
-   ],
-   "match": [
-    {
-     "file": "tests/test_pro_license.py",
-     "test": "refuses_a_symlink"
-    }
-   ],
-   "failures": 1,
-   "test_files": [
-    "tests/test_pro_license.py"
-   ]
-  },
-  {
    "id": "replace-onto-open-file",
    "name": "os.replace onto a file another process has open is refused",
    "at_fault": "every os.replace site (audit.os_replace); src/brindle/daemon/lifecycle.py:189, src/brindle/db.py:2542",
@@ -687,6 +703,28 @@
    "test_files": [
     "tests/test_daemon_windows.py",
     "tests/test_db_reader.py"
+   ]
+  },
+  {
+   "id": "symlinked-credential-file",
+   "name": "A symlink in place of a credential file is followed",
+   "at_fault": "getattr(os, 'O_NOFOLLOW', 0) is 0 on Windows: src/brindle/pro/_files.py:35, src/brindle/pro/license.py:395, src/brindle/keystore.py:448",
+   "reached_in": "reading the license, the team cache and stored keys. Making a symlink needs a privilege or developer mode",
+   "severity": "cosmetic (hardening)",
+   "fix_files": [
+    "src/brindle/pro/_files.py",
+    "src/brindle/pro/license.py",
+    "src/brindle/keystore.py"
+   ],
+   "match": [
+    {
+     "file": "tests/test_pro_license.py",
+     "test": "refuses_a_symlink"
+    }
+   ],
+   "failures": 1,
+   "test_files": [
+    "tests/test_pro_license.py"
    ]
   },
   {
@@ -785,7 +823,7 @@
      "error": "has no attribute '(wrapper|curs_set|KEY_RESIZE|KEY_DOWN|initscr)'"
     }
    ],
-   "failures": 61,
+   "failures": 63,
    "test_files": [
     "tests/test_active_ping.py",
     "tests/test_analysis_docs.py",
@@ -806,6 +844,7 @@
     "tests/test_github_connect.py",
     "tests/test_idle_spawns_sidebar.py",
     "tests/test_jobs_kill.py",
+    "tests/test_jobs_waits.py",
     "tests/test_library_location.py",
     "tests/test_local_model_guard.py",
     "tests/test_local_models.py",
@@ -1690,6 +1729,66 @@
     "evidence": "probe merge_into_and_sync. With a file of the target open elsewhere the merge is refused, aborted cleanly, with no tracked changes left (merge_into_with_a_file_open_in_the_target)"
    },
    {
+    "what": "git.sync: rebase onto the base, and merge of it",
+    "works": "yes",
+    "evidence": "probe sync_by_rebase_and_merge, without a remote"
+   },
+   {
+    "what": "workspaces.checkout_for_check 127: worktree add --detach and remove --force in a temporary folder",
+    "works": "no",
+    "evidence": "probe checkout_for_a_pinned_check: yes with nothing held open. With a file of it open in another process the with block raises PermissionError after the check ran and the folder is left; the registration goes. Bucket rewind-and-pinned-checks-with-a-file-open"
+   },
+   {
+    "what": "baseline.py run 137, 160: worktree add --detach and remove --force",
+    "works": "yes",
+    "evidence": "probe baseline_in_a_scratch_worktree: the command ran on the base and nothing was left. By reading: _environment looks for .venv/bin/python, which is .venv/Scripts there, so 'uv run' isn't given the environment in use and makes one of its own; test_baseline's failures are the tests' stub"
+   },
+   {
+    "what": "workspaces.create's repair of a damaged worktree 341-403 (checkout HEAD, unlink .git, prune, add_worktree, remove_worktree --force, all at the same path)",
+    "works": "unknown",
+    "evidence": "read only: it ends in remove_worktree, which doesn't work (above), and disk.live_in always says in use, so a repair that can't be made in place is refused"
+   },
+   {
+    "what": "pool.fill_one 108: worktree add",
+    "works": "yes",
+    "evidence": "read: the same git command as add_worktree, which works. That the pool's path is stored in another spelling than git's is in path-spelling"
+   },
+   {
+    "what": "pool.rebind 227: checkout -B and branch -m in place",
+    "works": "yes",
+    "evidence": "probe pool_rebind"
+   },
+   {
+    "what": "pool.remove_entry 262, discard and the sweep's removal 408",
+    "works": "no",
+    "evidence": "read: git.remove_worktree forced, which fails (above)"
+   },
+   {
+    "what": "rewind.snapshot, restore, rewind_agent",
+    "works": "no",
+    "evidence": "probe rewind_snapshot_and_restore: yes with nothing held open, though core.autocrlf=true gives an edit written with LF back with CRLF. With a file open in another process git reset --hard is refused, the files stay as the later turn left them. Bucket rewind-and-pinned-checks-with-a-file-open"
+   },
+   {
+    "what": "git.delete_branch 1149, 'git branch -D' in pool.py and ci_client.py",
+    "works": "unknown",
+    "evidence": "read only: plain git commands with no text input"
+   },
+   {
+    "what": "git worktree prune (disk.py 490, worktree_cleanup.py 443, workspaces.py 893, pool.py, git.py)",
+    "works": "unknown",
+    "evidence": "read only. It drops a registration whose folder is gone; a folder left by a refused removal keeps its files and is no longer known to git"
+   },
+   {
+    "what": "session_sync.py 557, 616, 619: merges of the base and 'merge -s ours'",
+    "works": "unknown",
+    "evidence": "merge_local_base works (probe merge_into_and_sync); the rest is read only and the tests' second clone is wrong there"
+   },
+   {
+    "what": "ci_client.py: checkout -B, reset --hard, branch -D of its own setup branch (456-502, 1732-1758)",
+    "works": "unknown",
+    "evidence": "read only: run in a CI checkout"
+   },
+   {
     "what": "disk.drop_branch, trash._unpin (update-ref --stdin)",
     "works": "no",
     "evidence": "probe drop_branch; bucket git-text-input"
@@ -1770,6 +1869,10 @@
     "evidence": "known, fixed by another worker (fix/win-keystore-owner, 39d83893)"
    }
   ],
+  "tmux_error_text": {
+   "where": "src/brindle/tmux.py:210 puts a failed command's whole argv in TmuxError, on every platform",
+   "evidence": "seen in test_secrets, which itself sends 'set-environment -g NAME value' with a made-up secret. The product's own set-environment (291) ignores failures, so it doesn't raise. By reading: ensure_session's new-session and split_left pass -e NAME=VALUE and do raise, and the workspace's variables include those of its services (services.env), which can hold a password"
+  },
   "rmtree": {
    "works": "no",
    "evidence": "probe rmtree_of_a_git_repo: PermissionError on read-only objects; with ignore_errors the tree is left",
@@ -1845,6 +1948,21 @@
    "note": "pro/auth.py 1149 falls back to os.pwrite when the replace is refused, which raises AttributeError there"
   }
  },
+ "fix_order": {
+  "rule": "Tasks are independent unless shares_files_with names another: those are done one after the other, the lower order first. 'report' fills shares_files_with from the files each task changes (for a task of test-only buckets, its test files too), and test_files from its buckets.",
+  "must_come_first": "0, then 1, 2, 3: by behaviour too, not only by file. With 2 and 3 in and 1 not, the pool's sweep could remove worktrees that aren't its own.",
+  "source_chains": [
+   "git.py and workspaces.py: 1, 2, 14",
+   "db.py: 1, 13",
+   "disk.py: 2, 3",
+   "spawn.py: 2, 8",
+   "providers.py: 4, 12",
+   "lifecycle.py: 7, 13",
+   "private_file.py: 9, 13",
+   "routes_actions.py: 10, 12"
+  ],
+  "tests": "Tasks 16 to 23 meet in many test files (test_agents, test_cull, test_spawn). 16 first, then 17, then the others in turn; or split by file instead of by cause."
+ },
  "fix_split": [
   {
    "order": 0,
@@ -1852,7 +1970,23 @@
    "buckets": [
     "process-table"
    ],
-   "files": []
+   "files": [],
+   "test_files": [
+    "tests/test_antigravity_routing.py",
+    "tests/test_cleanup_leftovers.py",
+    "tests/test_cull.py",
+    "tests/test_native_subagents.py",
+    "tests/test_pipeline.py",
+    "tests/test_pipeline_verdict_replay.py",
+    "tests/test_pro_rollout.py",
+    "tests/test_session_close_keeps_goal.py",
+    "tests/test_sidebar_close.py",
+    "tests/test_sidebar_persist.py",
+    "tests/test_spawn.py",
+    "tests/test_subagent.py",
+    "tests/test_task_deps.py"
+   ],
+   "shares_files_with": []
   },
   {
    "order": 1,
@@ -1865,21 +1999,59 @@
     "src/brindle/db.py",
     "src/brindle/workspaces.py",
     "src/brindle/pool.py"
+   ],
+   "test_files": [
+    "tests/core/test_flows.py",
+    "tests/e2e/test_core_cli.py",
+    "tests/e2e/test_orchestration.py",
+    "tests/test_cli.py",
+    "tests/test_load_speed_new_session.py",
+    "tests/test_load_speed_pages.py",
+    "tests/test_model_availability.py",
+    "tests/test_pipeline_idempotent.py",
+    "tests/test_session_move.py",
+    "tests/test_worktree_cleanup.py"
+   ],
+   "shares_files_with": [
+    2,
+    13,
+    14
    ]
   },
   {
    "order": 2,
-   "task": "Worktree removal and trash: a move without libc, a remover that clears read-only, a folder left when something holds it is said and tried again by a sweep, bytes to and from git's stdin. After task 1",
+   "task": "Worktree removal and trash: a move without libc, a remover that clears read-only, a folder left when something holds it is said and tried again by a sweep, bytes to and from git's stdin. The same for a pinned check's temporary checkout, and a rewind that says what holds a file before it stops the worker. After task 1",
    "buckets": [
     "worktree-removal-trash",
-    "git-text-input"
+    "git-text-input",
+    "rewind-and-pinned-checks-with-a-file-open"
    ],
    "files": [
     "src/brindle/trash.py",
     "src/brindle/git.py",
     "src/brindle/spawn.py",
     "src/brindle/disk.py",
-    "src/brindle/sessions.py"
+    "src/brindle/sessions.py",
+    "src/brindle/workspaces.py",
+    "src/brindle/rewind.py"
+   ],
+   "test_files": [
+    "tests/core/test_flows.py",
+    "tests/test_daemon_soak.py",
+    "tests/test_efficiency_fast_path.py",
+    "tests/test_efficiency_handoff.py",
+    "tests/test_learning_plugin.py",
+    "tests/test_merge_order.py",
+    "tests/test_pipeline_idempotent.py",
+    "tests/test_rewind.py",
+    "tests/test_workspaces.py",
+    "tests/test_worktree_pool.py"
+   ],
+   "shares_files_with": [
+    1,
+    3,
+    8,
+    14
    ]
   },
   {
@@ -1892,6 +2064,22 @@
     "src/brindle/procs.py",
     "src/brindle/disk.py",
     "src/brindle/worktree_cleanup.py"
+   ],
+   "test_files": [
+    "tests/e2e/test_core_cli.py",
+    "tests/e2e/test_orchestration.py",
+    "tests/test_cleanup_leftovers.py",
+    "tests/test_cli.py",
+    "tests/test_history.py",
+    "tests/test_learning_signals.py",
+    "tests/test_pipeline_idempotent.py",
+    "tests/test_plugins.py",
+    "tests/test_remnants.py",
+    "tests/test_services.py",
+    "tests/test_worktree_cleanup.py"
+   ],
+   "shares_files_with": [
+    2
    ]
   },
   {
@@ -1902,6 +2090,16 @@
    ],
    "files": [
     "src/brindle/providers.py"
+   ],
+   "test_files": [
+    "tests/test_api_key_approval.py",
+    "tests/test_launch_health.py",
+    "tests/test_mcp_servers_kept.py",
+    "tests/test_provider_homes_mcp.py",
+    "tests/test_providers.py"
+   ],
+   "shares_files_with": [
+    12
    ]
   },
   {
@@ -1916,7 +2114,18 @@
     "src/brindle/permission_groups.py",
     "src/brindle/guardrails.py",
     "src/brindle/antigravity.py"
-   ]
+   ],
+   "test_files": [
+    "tests/test_antigravity.py",
+    "tests/test_guardrails_scope.py",
+    "tests/test_native_loop.py",
+    "tests/test_opencode_provider.py",
+    "tests/test_permission_presets.py",
+    "tests/test_permissions.py",
+    "tests/test_permissions_check.py",
+    "tests/test_permissions_shell_regression.py"
+   ],
+   "shares_files_with": []
   },
   {
    "order": 6,
@@ -1926,7 +2135,11 @@
    ],
    "files": [
     "src/brindle/codex_hook.py"
-   ]
+   ],
+   "test_files": [
+    "tests/test_permission_providers.py"
+   ],
+   "shares_files_with": []
   },
   {
    "order": 7,
@@ -1939,6 +2152,10 @@
     "src/brindle/mcp_stdio.py",
     "src/brindle/upgrade.py",
     "src/brindle/wake.py"
+   ],
+   "test_files": [],
+   "shares_files_with": [
+    13
    ]
   },
   {
@@ -1954,6 +2171,23 @@
     "src/brindle/detect.py",
     "src/brindle/mcp_server.py",
     "src/brindle/native/tools.py"
+   ],
+   "test_files": [
+    "tests/e2e/test_orchestration.py",
+    "tests/test_autopilot.py",
+    "tests/test_check_queue.py",
+    "tests/test_escapes.py",
+    "tests/test_history.py",
+    "tests/test_init.py",
+    "tests/test_milestone_gate.py",
+    "tests/test_native_loop.py",
+    "tests/test_pipeline.py",
+    "tests/test_reliability.py",
+    "tests/test_reviewer_and_audit_guidance.py",
+    "tests/test_workspaces.py"
+   ],
+   "shares_files_with": [
+    2
    ]
   },
   {
@@ -1961,6 +2195,7 @@
    "task": "The audit chain and private Pro files without fchmod, pwrite and O_NOFOLLOW",
    "buckets": [
     "audit-chain",
+    "signin-generation-pwrite",
     "symlinked-credential-file"
    ],
    "files": [
@@ -1970,6 +2205,16 @@
     "src/brindle/pro/license.py",
     "src/brindle/keystore.py",
     "src/brindle/private_file.py"
+   ],
+   "test_files": [
+    "tests/e2e/test_paid_tiers.py",
+    "tests/test_airgap.py",
+    "tests/test_audit_chain.py",
+    "tests/test_audit_export.py",
+    "tests/test_pro_license.py"
+   ],
+   "shares_files_with": [
+    13
    ]
   },
   {
@@ -1983,6 +2228,18 @@
     "src/brindle/daemon/routes_actions.py",
     "src/brindle/jobs.py",
     "src/brindle/jobs_progress.py"
+   ],
+   "test_files": [
+    "tests/test_chat_send.py",
+    "tests/test_jobs_history.py",
+    "tests/test_jobs_mcp.py",
+    "tests/test_jobs_progress.py",
+    "tests/test_jobs_waits.py",
+    "tests/test_spawn.py",
+    "tests/test_visuals.py"
+   ],
+   "shares_files_with": [
+    12
    ]
   },
   {
@@ -1995,7 +2252,12 @@
    "files": [
     "src/brindle/native/lsp.py",
     "src/brindle/native/serve.py"
-   ]
+   ],
+   "test_files": [
+    "tests/test_local_models.py",
+    "tests/test_native_lsp.py"
+   ],
+   "shares_files_with": []
   },
   {
    "order": 12,
@@ -2012,6 +2274,16 @@
     "src/brindle/prompt_answer.py",
     "src/brindle/pipeline.py",
     "src/brindle/visual_offers.py"
+   ],
+   "test_files": [
+    "tests/test_dashboard_perf.py",
+    "tests/test_launch_health.py",
+    "tests/test_prompt_answer.py",
+    "tests/test_visual_offers.py"
+   ],
+   "shares_files_with": [
+    4,
+    10
    ]
   },
   {
@@ -2024,6 +2296,15 @@
     "src/brindle/private_file.py",
     "src/brindle/daemon/lifecycle.py",
     "src/brindle/db.py"
+   ],
+   "test_files": [
+    "tests/test_daemon_windows.py",
+    "tests/test_db_reader.py"
+   ],
+   "shares_files_with": [
+    1,
+    7,
+    9
    ]
   },
   {
@@ -2033,6 +2314,11 @@
    "files": [
     "src/brindle/git.py",
     "src/brindle/workspaces.py"
+   ],
+   "test_files": [],
+   "shares_files_with": [
+    1,
+    2
    ]
   },
   {
@@ -2042,7 +2328,9 @@
    "files": [
     ".github/workflows/ci.yml",
     "tests/windows_allowlist.txt"
-   ]
+   ],
+   "test_files": [],
+   "shares_files_with": []
   },
   {
    "order": 16,
@@ -2059,30 +2347,349 @@
     "tests/workspace_template.py",
     "tests/fast_repo.py",
     "tests/git_snapshots.py"
+   ],
+   "test_files": [
+    "tests/e2e/test_core_cli.py",
+    "tests/e2e/test_orchestration.py",
+    "tests/test_agents.py",
+    "tests/test_ask_user_question.py",
+    "tests/test_auth_failure_handling.py",
+    "tests/test_autopilot.py",
+    "tests/test_build_caches.py",
+    "tests/test_check_scope.py",
+    "tests/test_cli.py",
+    "tests/test_cross_session_dependency_base.py",
+    "tests/test_escapes.py",
+    "tests/test_git_reads.py",
+    "tests/test_handover.py",
+    "tests/test_history.py",
+    "tests/test_hook_permissions.py",
+    "tests/test_idle_spawns_daemon.py",
+    "tests/test_kb.py",
+    "tests/test_limit_report.py",
+    "tests/test_model_tier_ceilings.py",
+    "tests/test_multi_repo.py",
+    "tests/test_native_provider.py",
+    "tests/test_permission_grants.py",
+    "tests/test_permission_policy.py",
+    "tests/test_permission_presets.py",
+    "tests/test_permission_providers.py",
+    "tests/test_pipeline.py",
+    "tests/test_release_workflow.py",
+    "tests/test_reviewer_and_audit_guidance.py",
+    "tests/test_rewind.py",
+    "tests/test_session_and_worktree_safety.py",
+    "tests/test_session_sync.py",
+    "tests/test_spawn.py",
+    "tests/test_subagent.py",
+    "tests/test_task_deps.py",
+    "tests/test_tmux.py",
+    "tests/test_visual_export.py",
+    "tests/test_workspace_sharing.py",
+    "tests/test_workspaces.py"
+   ],
+   "shares_files_with": [
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23
    ]
   },
   {
    "order": 17,
-   "task": "Test files that can't be imported or that use POSIX names: daemon API and actions, sessions, reaping, disk cleanup first, since they cover the flows above",
+   "task": "Test files that can't be imported or that use POSIX names (every file in test_files; 25 of them don't import at all, 934 tests). First test_daemon_api, test_daemon_actions, test_sessions, test_reap_stale, test_disk_cleanup, test_worktree_cleanup and test_procs: they cover the flows above. test_active_ping holds the most tests",
    "buckets": [
     "posix-imports"
    ],
-   "files": [
-    "tests/test_daemon_api.py",
+   "files": [],
+   "test_files": [
+    "tests/test_active_ping.py",
+    "tests/test_analysis_docs.py",
+    "tests/test_api_key_approval.py",
+    "tests/test_attachments.py",
+    "tests/test_chat_ctrl_c.py",
+    "tests/test_chat_selection.py",
+    "tests/test_check_queue.py",
+    "tests/test_config.py",
+    "tests/test_cull.py",
     "tests/test_daemon_actions.py",
-    "tests/test_sessions.py",
-    "tests/test_reap_stale.py",
+    "tests/test_daemon_api.py",
+    "tests/test_daemon_idle_cpu.py",
+    "tests/test_daemon_pty_view.py",
+    "tests/test_daemon_soak.py",
+    "tests/test_debuglog.py",
     "tests/test_disk_cleanup.py",
+    "tests/test_github_connect.py",
+    "tests/test_idle_spawns_sidebar.py",
+    "tests/test_jobs_kill.py",
+    "tests/test_jobs_waits.py",
+    "tests/test_library_location.py",
+    "tests/test_local_model_guard.py",
+    "tests/test_local_models.py",
+    "tests/test_local_setup.py",
+    "tests/test_open_pr_button.py",
+    "tests/test_org_permissions.py",
+    "tests/test_org_settings.py",
+    "tests/test_peer.py",
+    "tests/test_permission_providers.py",
+    "tests/test_plan_governance.py",
+    "tests/test_pro_auth.py",
+    "tests/test_procs.py",
+    "tests/test_provider_switch.py",
+    "tests/test_quota.py",
+    "tests/test_reap_stale.py",
+    "tests/test_remnants.py",
+    "tests/test_routing_goal.py",
+    "tests/test_sessions.py",
+    "tests/test_sidebar_nav.py",
+    "tests/test_spawn.py",
+    "tests/test_supervisor_restart_history.py",
+    "tests/test_tmux_hang.py",
+    "tests/test_update_resume.py",
+    "tests/test_upgrade.py",
+    "tests/test_usage_events.py",
+    "tests/test_visuals.py",
+    "tests/test_warm_token.py",
+    "tests/test_watch.py",
     "tests/test_worktree_cleanup.py"
+   ],
+   "shares_files_with": [
+    16,
+    18,
+    22
    ]
   },
   {
    "order": 18,
+   "task": "Stub CLIs and fake processes with a Windows side: one helper in conftest.py that writes a .cmd or .exe stub, and fakes of Popen with args and stdin",
+   "buckets": [
+    "test-stub-clis",
+    "test-fake-processes"
+   ],
+   "files": [
+    "tests/conftest.py"
+   ],
+   "test_files": [
+    "tests/e2e/test_profiles_guardrails.py",
+    "tests/test_agents.py",
+    "tests/test_antigravity_routing.py",
+    "tests/test_baseline.py",
+    "tests/test_build_caches.py",
+    "tests/test_check_queue.py",
+    "tests/test_cloud_login.py",
+    "tests/test_codemap.py",
+    "tests/test_codex_credentials.py",
+    "tests/test_company_login.py",
+    "tests/test_cull.py",
+    "tests/test_doctor_signin.py",
+    "tests/test_efficiency_prompt_cache.py",
+    "tests/test_headless.py",
+    "tests/test_hook_permissions.py",
+    "tests/test_init.py",
+    "tests/test_launch_health.py",
+    "tests/test_learned_rules.py",
+    "tests/test_local_models.py",
+    "tests/test_model_names.py",
+    "tests/test_permission_providers.py",
+    "tests/test_pipeline.py",
+    "tests/test_plan_docs.py",
+    "tests/test_pr.py",
+    "tests/test_pro_managed_models.py",
+    "tests/test_pro_team.py",
+    "tests/test_provider_install.py",
+    "tests/test_provider_switch_idle.py",
+    "tests/test_provider_updates.py",
+    "tests/test_routing.py",
+    "tests/test_services.py",
+    "tests/test_session_sync.py",
+    "tests/test_silent_wake.py",
+    "tests/test_spawn.py",
+    "tests/test_tmux_hang.py",
+    "tests/test_wake.py",
+    "tests/test_worker_wake.py"
+   ],
+   "shares_files_with": [
+    16,
+    17,
+    19,
+    22,
+    23
+   ]
+  },
+  {
+   "order": 19,
+   "task": "Tests whose fakes answer as tmux: give them a Psmux side, or keep to POSIX what is off on Windows by design. After task 15, which puts psmux in CI",
+   "buckets": [
+    "test-fakes-tmux"
+   ],
+   "files": [],
+   "test_files": [
+    "tests/core/test_flows.py",
+    "tests/e2e/test_profiles_guardrails.py",
+    "tests/test_agents.py",
+    "tests/test_agy_session_start.py",
+    "tests/test_chat_send.py",
+    "tests/test_guardrails_scope.py",
+    "tests/test_load_speed_resume.py",
+    "tests/test_mcp_stale_engine.py",
+    "tests/test_org_key.py",
+    "tests/test_overhead_fixes.py",
+    "tests/test_pro_managed_models.py",
+    "tests/test_profile_auth.py",
+    "tests/test_secrets_env.py",
+    "tests/test_sidebar_logo.py",
+    "tests/test_sidebar_persist.py",
+    "tests/test_tmux.py",
+    "tests/test_tmux_env_argv.py",
+    "tests/test_tmux_long_command.py"
+   ],
+   "shares_files_with": [
+    16,
+    18,
+    20,
+    22
+   ]
+  },
+  {
+   "order": 20,
+   "task": "Test clients that wait on pipes, and hang there: read them in threads, as mcp_stdio does",
+   "buckets": [
+    "test-asyncio-pipes"
+   ],
+   "files": [],
+   "test_files": [
+    "tests/test_mcp_stale_engine.py",
+    "tests/test_mcp_stall.py",
+    "tests/test_task_deps.py"
+   ],
+   "shares_files_with": [
+    16,
+    19
+   ]
+  },
+  {
+   "order": 21,
+   "task": "Scoped check commands: expect cmd.exe's quoting on Windows",
+   "buckets": [
+    "test-scope-quoting"
+   ],
+   "files": [],
+   "test_files": [
+    "tests/test_check_scope.py",
+    "tests/test_coverage_map.py",
+    "tests/test_scoped_checks.py"
+   ],
+   "shares_files_with": [
+    16
+   ]
+  },
+  {
+   "order": 22,
+   "task": "Tests of file names, separators, modes, home folders and open files: names Windows can hold, compared as paths, with the access list looked at instead of the mode. test-modes also has a question to answer: that each private file really is private there",
+   "buckets": [
+    "test-file-names",
+    "test-separators",
+    "test-modes",
+    "test-home-folders",
+    "test-unlink-open"
+   ],
+   "files": [],
+   "test_files": [
+    "tests/e2e/test_paid_tiers.py",
+    "tests/test_build_caches.py",
+    "tests/test_ci_client.py",
+    "tests/test_cloud_credential.py",
+    "tests/test_codex_credentials.py",
+    "tests/test_cull.py",
+    "tests/test_daemon_lifecycle_lock.py",
+    "tests/test_git_sweep_idle.py",
+    "tests/test_history.py",
+    "tests/test_inbox_team.py",
+    "tests/test_keystore.py",
+    "tests/test_legacy.py",
+    "tests/test_overhead_fixes.py",
+    "tests/test_permissions.py",
+    "tests/test_plan_ask_intent.py",
+    "tests/test_plan_docs.py",
+    "tests/test_plan_restore.py",
+    "tests/test_pro_auth.py",
+    "tests/test_pro_license.py",
+    "tests/test_pro_team.py",
+    "tests/test_profiles.py",
+    "tests/test_signin_pause.py",
+    "tests/test_visuals.py",
+    "tests/test_watch.py"
+   ],
+   "shares_files_with": [
+    16,
+    17,
+    18,
+    19
+   ]
+  },
+  {
+   "order": 23,
+   "task": "Tests of what only macOS, Linux or WSL has: skip them on Windows with the reason, after looking at each for a Windows counterpart the product lacks",
+   "buckets": [
+    "test-other-platform"
+   ],
+   "files": [],
+   "test_files": [
+    "tests/test_cloud_login.py",
+    "tests/test_company_login.py",
+    "tests/test_corporate_usage.py",
+    "tests/test_demo.py",
+    "tests/test_fair_share.py",
+    "tests/test_git_reads.py",
+    "tests/test_login_shell_env.py",
+    "tests/test_picker.py",
+    "tests/test_telemetry_region.py"
+   ],
+   "shares_files_with": [
+    16,
+    18
+   ]
+  },
+  {
+   "order": 24,
    "task": "Trace the not-traced failures (test_spawn, test_agents and test_remnants first), and what psmux leaves behind when a session is closed",
    "buckets": [
     "not-traced"
    ],
-   "files": []
+   "files": [],
+   "test_files": [
+    "tests/test_agents.py",
+    "tests/test_cloud_credential.py",
+    "tests/test_company_identity.py",
+    "tests/test_company_login.py",
+    "tests/test_cull.py",
+    "tests/test_daemon_events.py",
+    "tests/test_launch_health.py",
+    "tests/test_load_speed_startup.py",
+    "tests/test_model_availability.py",
+    "tests/test_opencode_provider.py",
+    "tests/test_plans.py",
+    "tests/test_remnants.py",
+    "tests/test_resource_leaks.py",
+    "tests/test_secrets.py",
+    "tests/test_shared_plan_docs.py",
+    "tests/test_spawn.py",
+    "tests/test_tmux.py"
+   ],
+   "shares_files_with": []
+  },
+  {
+   "order": 25,
+   "task": "Not only Windows: keep the values of -e NAME=VALUE and set-environment out of TmuxError's text (audit.tmux_error_text)",
+   "buckets": [],
+   "files": [
+    "src/brindle/tmux.py"
+   ],
+   "test_files": [],
+   "shares_files_with": []
   }
  ],
  "totals": {
@@ -6305,14 +6912,14 @@
      "outcome": "failed",
      "error": "AttributeError: <module 'os' (frozen)> has no attribute 'killpg'",
      "where": "tests/test_jobs_waits.py:24",
-     "bucket": "dir-descriptors"
+     "bucket": "posix-imports"
     },
     {
      "test": "test_monitor_jobs_and_escalate_owner_supervisor_person[False]",
      "outcome": "failed",
      "error": "AttributeError: <module 'os' (frozen)> has no attribute 'killpg'",
      "where": "tests/test_jobs_waits.py:24",
-     "bucket": "dir-descriptors"
+     "bucket": "posix-imports"
     },
     {
      "test": "test_daemon_escalates_overdue_job_past_unavailable_recipients",

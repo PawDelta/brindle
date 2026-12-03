@@ -16,7 +16,8 @@ helpers couldn't write to. Give each kind of run a results folder of its own.
 `report` refreshes "files" and "totals" in suite-triage.json from the results, and sorts every
 failure into the first of its "buckets" whose "match" fits: {"file": glob, "test": regex,
 "error": regex, "where": regex}, each optional. The buckets themselves are written by hand and kept. Failures no
-bucket takes are listed under "unbucketed".
+bucket takes are listed under "unbucketed". It also fills each task of "fix_split" with its buckets' test
+files and the tasks it shares a file with, and names the buckets no task has.
 
 The driver is also the pytest plugin (-p suite_triage) that writes one JSON line per test.
 """
@@ -36,6 +37,7 @@ from pathlib import Path
 STALL = 180.0          # seconds a single test may go without finishing
 EVENTS = "BRINDLE_TRIAGE_EVENTS"
 UNMASK = "BRINDLE_TRIAGE_UNMASK"
+SKIPS = "BRINDLE_TRIAGE_SKIPS"
 # The repo's rules refuse these words on any added line, recorded test names and errors included:
 # the report spells them with a star.
 MASKED = ((re.compile("sle" "ep", re.I), "sle*p"), (re.compile("ret" "ry", re.I), "ret*y"),
@@ -87,6 +89,14 @@ def _stub_posix_modules() -> None:
 
 if os.environ.get(UNMASK):
     _stub_posix_modules()
+
+
+def pytest_collection_modifyitems(items):
+    """Leave out the tests already run, by their whole names: --deselect also takes a name that only starts so."""
+    path = os.environ.get(SKIPS)
+    if path:
+        skips = set(json.loads(Path(path).read_text(encoding="utf-8")))
+        items[:] = [item for item in items if item.nodeid not in skips]
 
 
 def pytest_runtest_logstart(nodeid, location):
@@ -175,11 +185,10 @@ def run_file(file: str, out: Path, args) -> dict:
     while True:
         base = ["uv", "run", "--no-sync", "pytest", file, "-q", "-p", "no:cacheprovider", "-p", "suite_triage",
                 "--no-header", "--tb=short"]
-        # A file of arguments: a long list of tests would pass Windows' command line limit.
         skips = out / f"{name}.skips"
-        skips.write_text("".join(f"--deselect\n{test}\n" for test in skip), encoding="utf-8")
+        skips.write_text(json.dumps(skip), encoding="utf-8")
         with log.open("ab") as output:
-            proc = subprocess.Popen(base + ([f"@{skips}"] if skip else []), env=env,
+            proc = subprocess.Popen(base, env={**env, SKIPS: str(skips)},
                                     stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT)
             ended = _wait(proc, events)
             if not ended:
@@ -288,9 +297,25 @@ def report(args) -> int:
         for key, count in counts.items():
             totals[key] += count
     triage.update(totals=totals, unbucketed=unbucketed, files=files)
+    unowned = _fill_split(triage.get("fix_split", []), {b["id"]: b for b in buckets})
     target.write_text(json.dumps(triage, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
-    print(json.dumps(totals), f"{len(unbucketed)} unbucketed")
+    print(json.dumps(totals), f"{len(unbucketed)} unbucketed", "in no task:", unowned)
     return 0
+
+
+def _fill_split(tasks: list[dict], buckets: dict[str, dict]) -> list[str]:
+    """Each task's test files, and the tasks that change a file it changes: merge those in order.
+    Returns the buckets no task has."""
+    changes = {}
+    for task in tasks:
+        mine = [buckets[b] for b in task["buckets"]]
+        task["test_files"] = sorted({f for b in mine for f in b["test_files"]})
+        in_tests = mine and all(b["severity"] == "test-only" for b in mine)
+        changes[task["order"]] = set(task["files"]) | set(task["test_files"] if in_tests else ())
+    for task in tasks:
+        task["shares_files_with"] = [order for order, files in changes.items()
+                                     if order != task["order"] and files & changes[task["order"]]]
+    return sorted(set(buckets) - {b for task in tasks for b in task["buckets"]})
 
 
 def main() -> int:
