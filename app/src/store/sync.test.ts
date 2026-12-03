@@ -1,7 +1,7 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createAppStore } from "./store";
 import { startSync } from "./sync";
-import { BASE_URL, FakeDaemon, flush } from "../test/fakeDaemon";
+import { BASE_URL, FakeDaemon, flush, gatedConnect } from "../test/fakeDaemon";
 import { question, waiting, REPO, root, worker } from "../test/fixtures";
 import { DaemonClient, DaemonError } from "../api/client";
 
@@ -142,6 +142,30 @@ describe("startSync", () => {
     await sync.idle();
     expect(snapshot).toHaveBeenCalledTimes(reads);
     expect(store.getState().error).toBeNull();
+  });
+
+  it("a busy answer that arrives while the events connection is down reads nothing until a new one opens, then reads", async () => {
+    const daemon = new FakeDaemon({ workspaces: [root, worker], inbox: [question] });
+    const store = createAppStore();
+    const client = new DaemonClient({ baseUrl: BASE_URL, token: daemon.token, fetch: (input, init) => daemon.fetch(input, init) });
+    let refuse!: () => void;
+    const busy = Object.assign(new DaemonError("busy", "The daemon is busy reading", 503), { lane: "render" });
+    const snapshot = vi.spyOn(client, "snapshot").mockImplementationOnce(() => new Promise((_, reject) => { refuse = () => reject(busy); }));
+    const gate = gatedConnect(daemon);
+    const sync = startSync({ client, store, repo: REPO, connect: gate.connect, backoff: () => 0 });
+    onTestFinished(() => sync.stop());
+    await flush();
+    expect(snapshot).toHaveBeenCalledTimes(1);
+    gate.down();
+    await vi.waitFor(() => expect(store.getState().connection).toBe("connecting"));
+    refuse();
+    await flush();
+    await sync.idle();
+    expect(snapshot).toHaveBeenCalledTimes(1);     // no connection yet to read for
+    expect(store.getState().error).toBeNull();
+    gate.up();
+    await vi.waitFor(() => expect(store.getState().workspaces).toEqual([root, worker]));
+    expect(snapshot).toHaveBeenCalledTimes(2);
   });
 
   it("loads the snapshot and inbox once the stream opens, for its repo only", async () => {

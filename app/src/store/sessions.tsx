@@ -164,18 +164,19 @@ export function SessionsProvider({ client, children }: { client: DaemonClient | 
   // (sessions.live drops a root whose process is gone): watch the listed roots'.
   const roots = Object.values(sessions).flatMap((list) => list.map((s) => s.id));
   const rootsAlive = useAppState((s) => roots.map((id) => `${id}:${s.alive[id] ?? "?"}`).join(","));
-  // Not while they wait on a busy lane (they would only be refused again), except on a reconnect: a new
-  // events connection only says a lane is free for reads it saw refused.
-  const connected = useRef({ connection, reload });
+  // Not while they wait on a busy lane: they would only be refused again (a new client loads anyway).
+  const loader = useRef(reload);
   useEffect(() => {
-    const anew = connection !== connected.current.connection || reload !== connected.current.reload;
-    connected.current = { connection, reload };
-    if (anew || !busy.current.holding) void reload();
+    const fresh = reload !== loader.current;
+    loader.current = reload;
+    if (fresh || !busy.current.holding) void reload();
   }, [reload, lastEventId, connection, stale, rootsAlive]);
-  // Lists the daemon answered busy load again when their lane frees, and not for another lane's.
+  // Lists the daemon answered busy load again when their lane frees, and not for another lane's; or
+  // when a new events connection opens, which only says a lane is free for reads it saw refused.
+  const opens = useAppState((s) => s.connectionOpens);
   useEffect(() => {
     if (busy.current.freed()) void reload();
-  }, [reload, readsFree]);
+  }, [reload, readsFree, opens]);
 
   // A closed agent leaves the snapshot but its running children stay: look up
   // its own parent so they hang under the session still. A lookup that fails

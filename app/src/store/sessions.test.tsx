@@ -2,7 +2,7 @@ import { inTestContext } from "../test/harness";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { DaemonClient } from "../api/client";
-import { BASE_URL, FakeDaemon, TOKEN, flush } from "../test/fakeDaemon";
+import { BASE_URL, FakeDaemon, TOKEN, flush, gatedConnect } from "../test/fakeDaemon";
 import { REPO } from "../test/fixtures";
 import { useSessions } from "./sessions";
 import { createAppStore } from "./store";
@@ -106,7 +106,7 @@ describe("SessionsProvider", () => {
     if (again) await waitFor(() => expect(feed.repos?.map((r) => r.repo_root)).toEqual([REPO]));
   });
 
-  it("while the lists wait on a busy lane, loads them again on a reconnect but not on an event", async () => {
+  it("while the lists wait on a busy lane, loads them again once a new events connection opens, not on an event or while it is down", async () => {
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }] });
     let asked = 0;
     const client = new DaemonClient({
@@ -117,7 +117,8 @@ describe("SessionsProvider", () => {
       },
     });
     const store = createAppStore();
-    const sync = startSync({ client: daemon.client(), store, connect: daemon.connect, backoff: () => 0 });
+    const gate = gatedConnect(daemon);
+    const sync = startSync({ client: daemon.client(), store, connect: gate.connect, backoff: () => 0 });
     onTestFinished(() => sync.stop());
     await sync.idle();
     let feed!: ReturnType<typeof useSessions>;
@@ -134,9 +135,15 @@ describe("SessionsProvider", () => {
       await sync.idle();
     });
     expect(asked).toBe(1);
+    await act(async () => {
+      gate.down();
+      await vi.waitFor(() => expect(store.getState().connection).toBe("connecting"));
+      await flush();
+    });
+    expect(asked).toBe(1);     // nothing to read for while the connection is down
     // A new events connection only says a lane is free for reads it saw refused: no word would come.
     await act(async () => {
-      daemon.sockets[0].hangUp();
+      gate.up();
       await flush();
       await sync.idle();
     });

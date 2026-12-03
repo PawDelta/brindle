@@ -6,7 +6,7 @@ import { ONBOARDED_KEY } from "../../api/providers";
 import { DaemonClient, DaemonError, type AnalysisDoc } from "../../api/client";
 import type { GoalDTO, MilestoneDTO, SessionDTO } from "../../api/schema";
 import { createAppStore } from "../../store/store";
-import { BASE_URL, FakeDaemon, TOKEN, flush } from "../../test/fakeDaemon";
+import { BASE_URL, FakeDaemon, TOKEN, flush, gatedConnect } from "../../test/fakeDaemon";
 import { REPO, root } from "../../test/fixtures";
 import { GoalPanel, goalPhase, useGoal } from "./GoalPanel";
 import { UNKNOWN, type Readiness } from "./review";
@@ -355,6 +355,51 @@ describe("GoalPanel", () => {
       await waitFor(() => expect(screen.getByText("1 of 2 milestones complete")).toBeTruthy());
       expect(goals).toBe(2);
     }
+  });
+
+  it("keeps the goal shown, with no read and no error, while the events connection is down after a busy answer, and reads it once a new one opens", async () => {
+    const daemon = new FakeDaemon({ goal: structuredClone(goal) });
+    let busy = false;
+    let goals = 0;
+    const client = new DaemonClient({
+      baseUrl: BASE_URL,
+      token: TOKEN,
+      fetch: (input, init) => {
+        if (new URL(String(input)).pathname === "/v1/goal") {
+          goals++;
+          if (busy) {
+            busy = false;
+            return Promise.resolve(new Response(JSON.stringify({ error: { code: "busy", message: "The daemon is busy reading", lane: "one" } }), { status: 503 }));
+          }
+        }
+        return daemon.fetch(input, init);
+      },
+    });
+    const store = createAppStore();
+    const gate = gatedConnect(daemon);
+    const sync = startSync({ client: daemon.client(), store, connect: gate.connect, backoff: () => 0 });
+    onTestFinished(() => sync.stop());
+    render(<GoalPanel client={client} repo={REPO} root={ROOT} store={store} />);
+    await waitFor(() => expect(screen.getByText("1 of 2 milestones complete")).toBeTruthy());
+
+    const finished = structuredClone(goal);
+    finished.milestones!.forEach((m) => (m.status = "passed"));
+    daemon.data.goal = finished;
+    busy = true;
+    daemon.publish("autopilot.progress", { repo_root: REPO, root_id: ROOT });     // read, and answered busy
+    await waitFor(() => expect(busy).toBe(false));
+    await flush();
+    const read = goals;
+    gate.down();
+    await vi.waitFor(() => expect(store.getState().connection).toBe("connecting"));
+    await flush();
+    expect(goals).toBe(read);     // no new connection yet to say the lane freed: nothing read
+    expect(screen.getByText("1 of 2 milestones complete")).toBeTruthy();
+    expect(screen.queryByText(/busy reading/)).toBeNull();
+
+    gate.up();     // the replacement opens: it would never say the lane freed for the refused read
+    await waitFor(() => expect(screen.getByText("2 of 2 milestones complete")).toBeTruthy());
+    expect(goals).toBe(read + 1);
   });
 
   it("discards an invalidated goal response and coalesces updates during its read", async () => {

@@ -3620,3 +3620,32 @@ export class FakeDaemon {
 export async function flush(rounds = 5): Promise<void> {
   for (let i = 0; i < rounds; i++) await new Promise((resolve) => setTimeout(resolve, 0));
 }
+
+/* An events connect for startSync whose connection can be held down: after down(), the open socket
+   drops and the next one never opens (the daemon unreachable, the stream left connecting) until up()
+   lets a socket through. */
+export function gatedConnect(daemon: FakeDaemon) {
+  let down = false;
+  let waiting: WebSocketLike | null = null;
+  return {
+    connect: (url: string): WebSocketLike => {
+      if (!down) return daemon.connect(url);
+      const socket: WebSocketLike = {
+        onopen: null, onmessage: null, onclose: null, onerror: null,
+        send() {},
+        close(code = 1006) { queueMicrotask(() => socket.onclose?.({ code })); },
+      };
+      waiting = socket;
+      return socket;
+    },
+    down() {
+      down = true;
+      daemon.sockets.at(-1)?.hangUp(1006);
+    },
+    up() {
+      down = false;
+      waiting?.close();
+      waiting = null;
+    },
+  };
+}
