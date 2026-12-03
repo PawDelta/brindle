@@ -1,0 +1,140 @@
+{
+  "ok": true,
+  "wsl": false,
+  "app_gui": "not driven",
+  "steps": [
+    {
+      "name": "a clean BRINDLE_HOME and a fresh git repo",
+      "ok": true,
+      "detail": "C:\\Users\\David\\AppData\\Local\\Temp\\brindle-mvp-xxs8rwz9\\repo, one commit f87ba2f; BRINDLE_HOME C:\\Users\\David\\AppData\\Local\\Temp\\brindle-mvp-xxs8rwz9\\home is new"
+    },
+    {
+      "name": "the daemon runs natively",
+      "ok": true,
+      "detail": "C:\\bw\\d8e8607b\\.venv\\Scripts\\brindle.exe daemon: pid 868, 127.0.0.1:63085, api 1.0"
+    },
+    {
+      "name": "a supervisor session starts",
+      "ok": true,
+      "detail": "session 092611f6, Claude Code session 1453d5ef-904e-4020-8ebc-bd29a0bd2504, psmux window %42800002"
+    },
+    {
+      "name": "the app's endpoints show the session and its live terminal",
+      "ok": true,
+      "detail": "GET /v1/sessions lists 092611f6 (processing); GET /v1/snapshot gives window %42800002; WS /v1/pty_view sent 4350 characters of the pane, among them: ▐▛███▛█   Claude Code v2.1.335 | ▝▜██████▀  Haiku 5.5 with low effort · Claude Ultra | ▝▝   ▝▝   ~\\AppData\\Local\\Temp\\brindle-mvp-xxs8rwz9\\repo | ▎ [✻] [✻] [✻] · Share Claude Code and earn $20 in usage credits · /passes | ❯ This is a tiny demo. Make exactly one assign call now, and do nothing else yourself: agent_profile | \"dev.claude-haiku\", weight \"light\", branch \"demo/add-line\", files [\"NOTES.m"
+    },
+    {
+      "name": "the supervisor assigns a Claude worker",
+      "ok": true,
+      "detail": "worker 7b064dd3 (dev.claude-haiku), branch demo/add-line from main"
+    },
+    {
+      "name": "the worker reports",
+      "ok": true,
+      "detail": "worker 7b064dd3 reported: Appended \"hello from native Windows\" to NOTES.md (after the existing \"# Notes\" heading, with a blank line between) and committed it on demo/add-line as 8e358c0. Finish line: `git grep -q native NOTES.md` matches the new line (confirmed by a content search; the command's exit status was not printed, "
+    },
+    {
+      "name": "brindle's reviewer approves the branch",
+      "ok": true,
+      "detail": "reviewer 331d964d (review.claude-sonnet.low) approved 8e358c0b1ddf: No findings. NOTES.md:3 is exactly \"hello from native Windows\", appended after a blank separator line, and no other file changed. The blank line is ordinary Markdown spacing. No tests are needed for a docs change.\n\nChecks: I ran `git diff main...HEAD` and `git grep -n native -- NOTES.md` (the finish"
+    },
+    {
+      "name": "brindle merges the branch",
+      "ok": true,
+      "detail": "brindle merged demo/add-line at 8e358c0b1ddf"
+    },
+    {
+      "name": "the merged commit is on the session branch",
+      "ok": true,
+      "detail": "8e358c0b1ddf is on main (fe2a799), NOTES.md has 'hello from native Windows'"
+    },
+    {
+      "name": "the session's terminal is still live after the merge",
+      "ok": true,
+      "detail": "GET /v1/sessions lists 092611f6 (idle); GET /v1/snapshot gives window %42800002; WS /v1/pty_view sent 7801 characters of the pane, among them: ❯ This is a tiny demo. Make exactly one assign call now, and do nothing else yourself: agent_profile | \"dev.claude-haiku\", weight \"light\", branch \"demo/add-line\", files [\"NOTES.md\"], task \"Append one line to NOTES.md | that says exactly: hello from native Windows. Commit it, then report.\", done_when \"git grep -q native NOTES.md | passes\". Don't edit any file, don't set a goal, and don't review or "
+    },
+    {
+      "name": "no WSL process was started",
+      "ok": true,
+      "detail": "Windows' process trace saw no wsl*, vmmem* or System32\\bash.exe start, and did see this run's psmux.exe (187), claude.exe (22), git.exe (487)"
+    }
+  ],
+  "versions": {
+    "windows": "Windows-11-10.0.26100-SP0",
+    "machine": "ARM64",
+    "python": "3.12.16 (win-amd64)",
+    "psmux": "psmux 3.4.0 (20aa1d7 2026-10-13)",
+    "claude": "2.1.335 (Claude Code)",
+    "git": "git version 2.56.1.windows.1",
+    "brindle": "0.6.10",
+    "brindle_commit": "3095e87583e645a4179fc88d9070116494127878"
+  },
+  "blockers_fixed": [
+    {
+      "where": "active_ping._Waiter",
+      "problem": "os.mkfifo: the delayed send's thread crashed",
+      "found": "run",
+      "test": "test_a_send_waits_without_fifos"
+    },
+    {
+      "where": "git.install_attribution_hook",
+      "problem": "forwarded a repo's hooks by symlink, which takes a privilege",
+      "found": "read",
+      "test": "test_repository_hooks_are_forwarded_without_symlinks"
+    },
+    {
+      "where": "disk.retain",
+      "problem": "os.getuid, os.fchmod, O_NOFOLLOW: no retention or log rotation",
+      "found": "read",
+      "test": "test_a_log_is_rotated_without_uids"
+    },
+    {
+      "where": "intent._slot",
+      "problem": "O_NOFOLLOW: no intent check",
+      "found": "read",
+      "test": "test_an_intent_is_kept_without_nofollow"
+    },
+    {
+      "where": "procs.cwds",
+      "problem": "os.getuid: raised AttributeError, now says it can't tell",
+      "found": "read",
+      "test": "test_processes_folders_are_unknown_not_none"
+    },
+    {
+      "where": "history.archive",
+      "problem": "os.fchmod: nothing could be archived",
+      "found": "read",
+      "test": "test_a_finished_workspace_is_archived_without_fchmod"
+    },
+    {
+      "where": "signin_pause._save",
+      "problem": "os.fchmod: a sign-in pause wasn't kept",
+      "found": "read",
+      "test": "test_a_signin_pause_is_kept_without_fchmod"
+    },
+    {
+      "where": "provider_homes._read",
+      "problem": "O_NOFOLLOW: the person's instructions weren't copied",
+      "found": "read",
+      "test": "test_the_persons_instructions_are_copied_without_nofollow"
+    },
+    {
+      "where": "provider_homes._no_links",
+      "problem": "a junction wasn't taken for a link",
+      "found": "read",
+      "test": "test_nothing_is_copied_through_a_junction"
+    },
+    {
+      "where": "agents._launch_deferred",
+      "problem": "kept the answered request's stopped deadline, so a session in a repo with no remote never launched (on any platform)",
+      "found": "run",
+      "test": "tests/test_load_speed_new_session.py::test_start_answers_once_the_session_row_exists_and_launches_behind_it"
+    },
+    {
+      "where": "quota._when",
+      "problem": "strftime's %-I, which Windows refuses: every assign failed once a limit's reset was known",
+      "found": "run",
+      "test": "test_a_limits_reset_time_is_told_without_glibcs_strftime"
+    }
+  ]
+}
