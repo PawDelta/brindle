@@ -50,6 +50,7 @@ from mvp_demo import Demo, Failed, redacted, writable  # noqa: E402 - beside thi
 WAIT_S = 60          # seconds a request may take (the app waits 60)
 JOB_S = 120          # seconds a 202's job gets to end
 WORKER_MINUTES = 15
+SETTLE_MINUTES = 5       # for an agent to finish a turn before an edit or a send
 LINE = "hello from the action sweep"
 TASK = (f"This is a tiny test. Make exactly one assign call now, and do nothing else yourself: "
         f"agent_profile \"dev.claude-haiku\", weight \"light\", branch \"sweep/add-line\", files [\"NOTES.md\"], "
@@ -293,6 +294,19 @@ class Sweep(Demo):
             self.phases.append({"name": name, "ok": False, "detail": f"{type(e).__name__}: {e}"[:600]})
             print(f"PHASE {name} stopped: {type(e).__name__}: {e}", flush=True)
 
+    def settled(self, agent_id: str, why: str) -> str:
+        """Wait (up to SETTLE_MINUTES) for ``agent_id`` to finish its turn, as the app's edit and send
+        buttons do: a busy agent refuses them with 409, and the route's own work never runs. Returns
+        what was seen, for the next call's note."""
+        def idle():
+            row = self.agent(agent_id)
+            return row if row and row["status"] in ("idle", "done", "failed") else None
+        try:
+            return f"after {agent_id} went {self.until(f'{agent_id} idle, {why}', SETTLE_MINUTES, idle)['status']}"
+        except Failed:
+            row = self.agent(agent_id)
+            return f"{agent_id} still {row['status'] if row else 'gone'} after {SETTLE_MINUTES} minutes"
+
     # Setting up
 
     def make_repo(self) -> str:
@@ -311,6 +325,9 @@ class Sweep(Demo):
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "notes and a guide")
         self.repo2.mkdir()
+        (self.base / "clones").mkdir()
+        # For POST /v1/keys/{name}/import: a name with no provider check, so nothing is sent anywhere.
+        self.env["AZURE_OPENAI_API_KEY"] = "sweep-not-a-key-from-the-environment"
         return f"{self.repo}; BRINDLE_HOME {self.home} is new"
 
     def start_daemon(self) -> str:
@@ -406,7 +423,7 @@ class Sweep(Demo):
         key = "/v1/keys/AZURE_OPENAI_API_KEY"
         self.hit("PUT", "/v1/keys/{name}", key, body={"value": "sweep-not-a-key"})
         self.hit("POST", "/v1/keys/{name}/test", f"{key}/test")
-        self.hit("POST", "/v1/keys/{name}/import", "/v1/keys/GEMINI_API_KEY/import")
+        self.hit("POST", "/v1/keys/{name}/import", f"{key}/import", note="the daemon environment's value")
         opened = self.hit("POST", "/v1/keys/{name}/set", f"{key}/set")
         if isinstance(opened, dict) and opened.get("terminal"):     # an action terminal: typed into over the API
             self.hit("POST", "/v1/terminals/{id}/input", f"/v1/terminals/{opened['terminal']}/input",
@@ -419,14 +436,15 @@ class Sweep(Demo):
                  body={"path": "C:\\sweep\\codex.exe"})
         self.hit("POST", "/v1/providers/{provider}/preflight", "/v1/providers/claude/preflight",
                  body={"repo": r, "profile": "dev.claude-haiku"})
-        self.hit("POST", "/v1/providers/{provider}/trust", "/v1/providers/claude/trust", body={"repo": r})
 
     def repos(self) -> None:
         self.hit("POST", "/v1/repos/open", body={"path": str(self.repo2), "init": True})
         self.hit("POST", "/v1/repos/git-identity", body={"repo": str(self.repo2), "name": "brindle sweep",
                                                          "email": "sweep@brindle.invalid"})
         (self.base / "clones").mkdir()
-        self.hit("POST", "/v1/repos/clone", body={"url": str(self.repo), "parent_dir": str(self.base / "clones")})
+        # A local path is refused (https, ssh or git@ only): a tiny public repo, no account and no cost.
+        self.hit("POST", "/v1/repos/clone", body={"url": "https://github.com/octocat/Hello-World.git",
+                                                  "parent_dir": str(self.base / "clones")})
         self.hit("GET", "/v1/repos")
 
     def knowledge(self) -> None:
@@ -500,7 +518,9 @@ class Sweep(Demo):
         root, s = self.root, f"/v1/sessions/{self.root}"
         self.hit("POST", "/v1/agents/{id}/peek", f"/v1/agents/{root}/peek", body={"lines": 20})
         self.hit("POST", "/v1/agents/{id}/message", f"/v1/agents/{root}/message", body={"text": "Reply with just OK."})
-        self.hit("POST", "/v1/agents/{id}/chat/send", f"/v1/agents/{root}/chat/send", body={"text": "Reply with just OK."})
+        # The message box (chat.SUPPORTED is off in the app for now) delivers only to an idle agent.
+        self.hit("POST", "/v1/agents/{id}/chat/send", f"/v1/agents/{root}/chat/send", body={"text": "Reply with just OK."},
+                 note=self.settled(root, "before chat/send"))
         held = self.hit("POST", "/v1/agents/{id}/chat/queue", f"/v1/agents/{root}/chat/queue", body={"text": "held"})
         mid = (held or {}).get("id") or (held or {}).get("message_id") or FAKE if isinstance(held, dict) else FAKE
         self.hit("DELETE", "/v1/agents/{id}/chat/queue/{message_id}", f"/v1/agents/{root}/chat/queue/{mid}")
@@ -508,17 +528,19 @@ class Sweep(Demo):
                         body={"text": "Reply with just OK."}, note="again, to send now")
         mid = (held or {}).get("id") or (held or {}).get("message_id") or FAKE if isinstance(held, dict) else FAKE
         self.hit("POST", "/v1/agents/{id}/chat/queue/{message_id}/send-now",
-                 f"/v1/agents/{root}/chat/queue/{mid}/send-now")
+                 f"/v1/agents/{root}/chat/queue/{mid}/send-now", note=self.settled(root, "before send-now"))
         self.hit("POST", "/v1/agents/{id}/attachments", f"/v1/agents/{root}/attachments",
                  body={"name": "sweep.txt", "data_base64": "aGVsbG8K"})
-        shown = self.hit("GET", "/v1/sessions/{root:path}/file", f"{s}/file", query={"path": "NOTES.md"})
-        self.hit("PUT", "/v1/sessions/{root:path}/file", f"{s}/file", body={"path": "SWEEP.md", "content": "a sweep\n"})
+        # The session review's editor refuses an edit while the supervisor is mid-turn.
+        self.hit("GET", "/v1/sessions/{root:path}/file", f"{s}/file", query={"path": "NOTES.md"})
+        self.hit("PUT", "/v1/sessions/{root:path}/file", f"{s}/file", body={"path": "SWEEP.md", "content": "a sweep\n"},
+                 note=self.settled(root, "before the session file edit"))
         made = self.hit("GET", "/v1/sessions/{root:path}/file", f"{s}/file", query={"path": "SWEEP.md"},
                         note="the file just written")
         base = (made or {}).get("blob") or (made or {}).get("base") or (made or {}).get("sha") if isinstance(made, dict) \
             else None
-        self.hit("DELETE", "/v1/sessions/{root:path}/file", f"{s}/file", body={"path": "SWEEP.md", "base": base or FAKE})
-        del shown
+        self.hit("DELETE", "/v1/sessions/{root:path}/file", f"{s}/file", body={"path": "SWEEP.md", "base": base or FAKE},
+                 note=self.settled(root, "before the session file delete"))
         self.hit("POST", "/v1/sessions/{root}/rename", f"{s}/rename", body={"name": "action sweep, renamed"})
         self.hit("POST", "/v1/goal", body={"root": root, "goal": "the sweep's goal", "summary": "sweep",
                                            "milestones": [{"title": "notes", "check": "git grep -q Notes -- NOTES.md"}]})
@@ -527,7 +549,8 @@ class Sweep(Demo):
         self.hit("POST", "/v1/goal/plan-offer", body={"root": root, "offer": FAKE, "accept": False})
         self.hit("POST", "/v1/coordinator/undo", body={"repo": str(self.repo), "event": FAKE})
         self.hit("POST", "/v1/sessions/{root}/provider-switch", f"{s}/provider-switch", body={"offer": FAKE, "accept": False})
-        self.hit("POST", "/v1/sessions/{root}/transfer", f"{s}/transfer", body={"target_path": str(self.repo2)})
+        self.hit("POST", "/v1/sessions/{root}/transfer", f"{s}/transfer", body={"target_path": str(self.repo2)},
+                 note="a real repo's session: refused at once (the scratch phase transfers a scratch one)")
         self.hit("POST", "/v1/sessions/{root}/pause", f"{s}/pause")
         self.hit("POST", "/v1/sessions/{root}/continue", f"{s}/continue")
         term = self.hit("POST", "/v1/terminals/shell", body={"cwd": str(self.repo)})
@@ -544,8 +567,12 @@ class Sweep(Demo):
         if isinstance(shown, dict):
             base = shown.get("blob") or shown.get("base") or shown.get("sha")
         text = shown.get("content", "# Notes\n") if isinstance(shown, dict) else "# Notes\n"
+        busy = [row["id"] for row in self.rows("SELECT id FROM agents WHERE workspace_id = ? AND dismissed_at IS NULL "
+                                                "AND status IN ('starting', 'processing', 'waiting')", self.worker_ws)]
+        seen = "; ".join(self.settled(a, "before the workspace file edit") for a in busy) or "no agent busy there"
         self.hit("PUT", "/v1/workspaces/{id:path}/file", f"{w}/file",
-                 body={"path": "NOTES.md", "content": str(text) + "edited in the review sheet\n", "base": base or FAKE})
+                 body={"path": "NOTES.md", "content": str(text) + "edited in the review sheet\n", "base": base or FAKE},
+                 note=seen)
         self.hit("POST", "/v1/workspaces/{id:path}/sync", f"{w}/sync")
         self.hit("POST", "/v1/agents/{id}/rewind", f"/v1/agents/{wid}/rewind", body={"to": 1}, job_s=240)
         review = self.hit("POST", "/v1/workspaces/{id:path}/review", f"{w}/review", body={"profile": "review.claude-sonnet.low"})
@@ -567,6 +594,37 @@ class Sweep(Demo):
         if isinstance(moved, dict) and moved.get("id") and moved["id"] != self.root:
             self.hit("POST", "/v1/sessions/{root}/close", f"/v1/sessions/{moved['id']}/close", note="the handed-over one")
 
+    def scratch_transfer(self) -> None:
+        """A scratch session (the CLI's, started outside any git repo: brindle.scratch.create, as
+        `brindle` does there) moved into a real repo with POST /sessions/{root}/transfer."""
+        loose = self.base / "loose"
+        loose.mkdir()
+        made = subprocess.run([sys.executable, "-c", "import sys; from brindle import scratch; from brindle.db import DB; "
+                               "print(scratch.create(DB(), sys.argv[1]).path)", str(loose)],
+                              env=self.env, cwd=self.base, capture_output=True, encoding="utf-8", errors="replace")
+        if made.returncode:
+            raise Failed(f"no scratch repo: {made.stderr.strip()[-600:]}")
+        path = Path(made.stdout.strip().splitlines()[-1])
+        (path / ".brindle").mkdir(exist_ok=True)
+        (path / ".brindle" / "config.json").write_text(json.dumps(
+            {"supervisor_profile": "dev.claude-haiku", "review": False, "fetch": False}) + "\n", encoding="utf-8")
+        for key, value in (("user.name", "brindle sweep"), ("user.email", "sweep@brindle.invalid")):
+            subprocess.run(["git", "-C", str(path), "config", key, value], check=True)
+        (path / "LOOSE.md").write_text("loose work\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(path), "add", "LOOSE.md"], check=True)
+        subprocess.run(["git", "-C", str(path), "commit", "-q", "-m", "loose work"], check=True)
+        got = self.hit("POST", "/v1/sessions", body={"repo": str(path), "prompt": "Reply with just OK, then stop.",
+                                                      "name": "scratch sweep", "provider": "claude", "watch": False},
+                       note="a scratch session")
+        if not isinstance(got, dict) or not got.get("id"):
+            raise Failed(f"no scratch session: {json.dumps(got)[:600]}")
+        root = got["id"]
+        self.until("scratch supervisor running", 4, lambda: (row := self.agent(root))["tmux_window"] and row)
+        self.hit("POST", "/v1/sessions/{root}/transfer", f"/v1/sessions/{root}/transfer",
+                 body={"target_path": str(self.repo), "branch": "sweep/from-scratch"}, job_s=JOB_S,
+                 note="the scratch session, into the sweep's repo")
+        self.hit("POST", "/v1/sessions/{root}/close", f"/v1/sessions/{root}/close", note="the scratch session")
+
     def unowned(self) -> None:
         """Routes about things this run has none of (a plan, a visual, a shared design, an inbox
         item ...), or that a cloud account backs: each answers its own refusal, which must not be a 5xx."""
@@ -583,12 +641,12 @@ class Sweep(Demo):
             ("PUT", "/v1/analysis-docs/destination", {"repo": r, "kind": "folder", "target": str(self.base / "out")}),
             ("DELETE", "/v1/analysis-docs/destination", {"repo": r}),
             ("GET", "/v1/analysis-docs/{id}", None), ("DELETE", "/v1/analysis-docs/{id}", {}),
-            ("POST", "/v1/analysis-docs/{id}/export", {"format": "md", "destination": "folder", "dir": str(self.base)}),
+            ("POST", "/v1/analysis-docs/{id}/export", {"format": "md", "destination": "download"}),
             ("PUT", "/v1/analysis-docs/{id}/folder", {"scope": "personal", "folder": f}),
-            ("POST", "/v1/analysis-docs/{id}/share", {"scope": "org"}), ("DELETE", "/v1/analysis-docs/{id}/share", {"scope": "org"}),
+            ("POST", "/v1/analysis-docs/{id}/share", {"scope": "user"}), ("DELETE", "/v1/analysis-docs/{id}/share", {"scope": "user"}),
             ("POST", "/v1/library/folders", {"scope": "personal", "name": "sweep"}),
             ("POST", "/v1/library/docs/bulk", {"action": "delete", "ids": [f], "repo": r}),
-            ("POST", "/v1/library/docs/export", {"ids": [f], "format": "md", "destination": "folder", "repo": r}),
+            ("POST", "/v1/library/docs/export", {"ids": [f], "format": "md", "destination": "download", "repo": r}),
             ("GET", "/v1/kept-visuals/{id}", None), ("GET", "/v1/kept-visuals/{id}/html", None),
             ("POST", "/v1/visuals/{id}/answer", {"rev": 1, "option": "a"}), ("POST", "/v1/visuals/{id}/dismiss", {"rev": 1}),
             ("POST", "/v1/visuals/{id}/keep", {}), ("DELETE", "/v1/visuals/{id}/keep", {}),
@@ -638,11 +696,25 @@ class Sweep(Demo):
         if gone == "still running":
             raise Failed(self.restart_note)
         self.daemon = None
+        # The second daemon gets a Claude config of its own (empty, so brindle's isolated home isn't in
+        # use and claude_global_config() follows CLAUDE_CONFIG_DIR): its trust write touches no file the
+        # VM's other runs share. The workers are all gone by now; none needs the real sign-in.
+        claude = self.base / "claude-config"
+        claude.mkdir()
+        (claude / ".claude.json").write_text("{}\n", encoding="utf-8")
+        self.env.update(CLAUDE_CONFIG_DIR=str(claude), BRINDLE_CLAUDE_CONFIG_HOME=str(self.base / "claude-home"))
         started = self.start_daemon()
         self.restart_note += f"; started again: {started}"
         self.hit("GET", "/v1/meta", note="after the restart")
         self.hit("GET", "/v1/sessions", query={"repo": str(self.repo)}, note="after the restart")
         self.hit("GET", "/v1/snapshot", query={"repo": str(self.repo)}, note="after the restart")
+        self.hit("POST", "/v1/providers/{provider}/trust", "/v1/providers/claude/trust", body={"repo": str(self.repo)},
+                 note="into this run's own Claude config")
+        lock = claude / ".claude.json.lock"
+        self.restart_note += (f"; the trust call left {lock.name} behind" if lock.exists()
+                              else f"; no {lock.name} left behind")
+        if lock.is_dir():
+            lock.rmdir()        # this run's own
 
     # The report
 
@@ -655,7 +727,14 @@ class Sweep(Demo):
             row = {"method": key[0], "route": key[1]}
             if calls:
                 row["calls"] = calls
-                row["outcome"] = "fail" if any(failed(c) for c in calls) else "ok"
+                if any(failed(c) for c in calls):
+                    row["outcome"] = "fail"
+                elif any(0 < c.get("status", 0) < 400 for c in calls):
+                    row["outcome"] = "ok"
+                else:       # every call refused: the handler's own work never ran, so it isn't exercised
+                    first = calls[0]
+                    row["outcome"] = "refused"
+                    row["why"] = f"not exercised: {first.get('status')} {first.get('code')}: {first.get('message') or ''}"[:300]
             elif key in SKIPPED:
                 row["outcome"], row["why"] = "skipped", SKIPPED[key]
             else:
@@ -687,6 +766,7 @@ def in_vm(commit: str, keep: bool) -> int:
             sweep.phase("the worker's workspace", sweep.workspace_actions)
         if sweep.root:
             sweep.phase("handover and close", sweep.handover_and_close)
+        sweep.phase("a scratch session moves into a real repo", sweep.scratch_transfer)
         sweep.phase("a practice run starts and ends", sweep.practice)
         sweep.phase("the daemon stops and starts again", sweep.restart)
     except Failed:
@@ -757,6 +837,7 @@ def main() -> int:
         sys.exit("commit these first: the VM gets HEAD, and the report names its commit\n" + dirty)
     commit = subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True, text=True,
                             check=True).stdout.strip()
+    REPORT.unlink(missing_ok=True)       # a run that sends no report leaves none behind
     remote = winvm_run.remote_dir(REPO)
     winvm_run.sync(REPO, remote)
     command = (f"cd {remote}; uv sync --quiet --python {winvm_run.PYTHON}; "
@@ -777,14 +858,20 @@ def main() -> int:
     for row in report["routes"]:
         row["app_calls"] = (row["method"], row["route"]) in said
     outcomes = [row["outcome"] for row in report["routes"]]
-    report["summary"] = {k: outcomes.count(k) for k in ("ok", "fail", "skipped", "not_called")}
+    report["summary"] = {k: outcomes.count(k) for k in ("ok", "refused", "fail", "skipped", "not_called")}
     report["summary"]["app_routes"] = sum(row["app_calls"] for row in report["routes"])
     report["summary"]["app_routes_not_called"] = [f"{r['method']} {r['route']}" for r in report["routes"]
                                                   if r["app_calls"] and r["outcome"] == "not_called"]
+    report["summary"]["app_routes_not_exercised"] = [f"{r['method']} {r['route']}" for r in report["routes"]
+                                                     if r["app_calls"] and r["outcome"] == "refused"]
     report["app_paths_matching_no_route"] = unmatched
     REPORT.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"{report['summary']}. Wrote {REPORT.relative_to(REPO)}")
-    return 0
+    stopped = [p["name"] for p in report["phases"] if not p["ok"]] + [s["name"] for s in report.get("setup", [])
+                                                                     if isinstance(s, dict) and not s.get("ok", True)]
+    if stopped:
+        print(f"phases or setup that stopped: {stopped}")
+    return 1 if stopped else 0
 
 
 if __name__ == "__main__":
