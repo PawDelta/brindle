@@ -204,6 +204,7 @@ needs-psmux tests/test_analysis_editing.py
 needs-psmux tests/test_attach.py
 needs-psmux tests/test_budgets.py
 needs-psmux tests/test_cascade.py
+needs-psmux tests/test_cleanup_leftovers.py
 needs-psmux tests/test_codex_notify.py
 needs-psmux tests/test_daemon_cull_sweep.py
 needs-psmux tests/test_efficiency_handoff.py
@@ -214,12 +215,14 @@ needs-psmux tests/test_efficiency_supervisor.py
 needs-psmux tests/test_identity_isolation.py
 needs-psmux tests/test_knowledge.py
 needs-psmux tests/test_learning_plugin.py
+needs-psmux tests/test_learning_signals.py
 needs-psmux tests/test_load_speed.py
 needs-psmux tests/test_model_access_errors.py
 needs-psmux tests/test_model_versions.py
 needs-psmux tests/test_permission_wakes_supervisor.py
 needs-psmux tests/test_pipeline_idempotent.py
 needs-psmux tests/test_plan_session_closed.py
+needs-psmux tests/test_plugins.py
 needs-psmux tests/test_pro_learning_surface.py
 needs-psmux tests/test_review_efficiency.py
 needs-autocrlf tests/test_rule_checks.py
