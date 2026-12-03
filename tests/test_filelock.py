@@ -24,6 +24,7 @@ def test_two_holders_contend(tmp_path):
         filelock.acquire(second, blocking=False)                    # held lets go with the file still open
 
 
+@pytest.mark.variant("a lock that arrives after the caller gave up is kept")
 def test_a_bounded_wait_that_gave_up_keeps_no_lock(tmp_path):
     path = tmp_path / "x.lock"
     with filelock.locked(path) as holder:

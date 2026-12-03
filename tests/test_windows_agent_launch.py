@@ -100,6 +100,7 @@ def test_powershell_that_only_looks_plain_is_not_read(command):
     assert powershell.read(command) is None
 
 
+@pytest.mark.variant("Git Bash's /c/Users spelling, in another case, is not seen as a home's .ssh")
 def test_git_bash_spellings_of_a_credential_are_denied(db, ws):
     set_local(ws.repo_root, "permission_policy", "on")
     permissions.apply_preset("autonomous")
