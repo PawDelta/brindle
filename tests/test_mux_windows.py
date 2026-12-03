@@ -154,6 +154,33 @@ def test_the_scrub_reads_the_environment_of_its_own_session(psmux):
 
 
 @workaround
+def test_a_session_not_made_yet_inherits_this_processs_environment(psmux, monkeypatch):
+    monkeypatch.setenv("ONLY_HERE", "1")
+    psmux.answers["show-environment"] = (1, "", "psmux: no server running on session 'x__brindle_new'")
+    assert tmux.inherited_env("brindle_new")["ONLY_HERE"] == "1"
+
+
+@workaround
+def test_no_one_sessions_process_stands_for_the_server(psmux):
+    """A caller of another session's pane would be taken for one outside every pane."""
+    psmux.answers["list-sessions"] = (0, "9852\n22512\n", "")
+    assert tmux.server_pid() is None
+
+
+@workaround
+def test_a_listing_says_nothing_of_activity(psmux):
+    """The window's creation time, read as its last output, makes a busy pane look quiet."""
+    assert tmux.list_panes().activity == {}
+
+
+@workaround
+def test_a_pane_started_for_no_agent_is_not_an_agents(psmux):
+    for pane, agent in zip(psmux.panes, ("-", "agent-1")):
+        pane["pane_start_command"] = f"C:\\py\\python.exe -I -m brindle.tmux {tmux.AGENT_TAG} {agent} 0123456789ab eA=="
+    assert [p.agent for p in tmux.agent_panes()] == ["agent-1"]
+
+
+@workaround
 def test_a_paste_finds_its_buffer(psmux):
     tmux.paste("%300001", "hello", submit=False)
     assert psmux.sent("paste-buffer")
@@ -393,13 +420,14 @@ def test_a_views_input_is_exact(psmux):
 
 @workaround
 def test_the_apps_view_is_a_control_client(psmux, monkeypatch):
-    """It sizes its own window and types into its own pane, over pipes."""
-    started = []
+    """It sizes its own window and types into its own pane, over pipes, and is
+    killed to close: it outlives its stdin."""
+    started, killed = [], []
 
     def start(argv, **kwargs):
         started.append(argv)
         return SimpleNamespace(pid=1, stdin=io.BytesIO(), stdout=io.BytesIO(), poll=lambda: None,
-                               wait=lambda *a, **k: 0, kill=lambda: None)
+                               wait=lambda *a, **k: 0, kill=lambda: killed.append(True))
 
     monkeypatch.setattr(spawn, "start", start)
     monkeypatch.setattr(pty_view, "pty", None)
@@ -409,6 +437,8 @@ def test_the_apps_view_is_a_control_client(psmux, monkeypatch):
     view.write(b"x\r")
     asked = view.proc.stdin.getvalue().decode() + "\n".join(" ".join(c) for c in psmux.calls)
     assert "@1:90x25" in asked and "-H 78 0d" in asked
+    view.close()
+    assert killed
 
 
 # ---- the rest of brindle ----

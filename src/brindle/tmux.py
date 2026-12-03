@@ -424,9 +424,9 @@ def inherited_env(session: str) -> dict[str, str]:
         try:
             proc = _tmux("show-environment", *scope, check=False)
         except TmuxError:
-            return dict(os.environ) if scope == ("-g",) else env
+            return dict(os.environ) if scope[0] == "-g" else env
         if proc.returncode != 0:
-            if scope == ("-g",):
+            if scope[0] == "-g":
                 # A new server will inherit the process that creates it.
                 return dict(os.environ)
             continue
@@ -1766,7 +1766,7 @@ def window_size_option(target: str, server: object = _THIS_SERVER) -> str | None
     inherits from the global options); None when it sets none. Raises
     TmuxError when tmux can't say. ``server`` as for capture."""
     value = _tmux("show-options", "-w", "-v", "-t", target, "window-size", server=server).stdout.strip()
-    return value if value != DIALECT.inherited_window_size else None
+    return None if value in ("", DIALECT.inherited_window_size) else value
 
 
 def unset_window_size(target: str, server: object = _THIS_SERVER) -> None:
@@ -1936,7 +1936,8 @@ class Psmux(Dialect):
     # ---- launch: what runs in a pane ----
 
     # What a pane's start command says it was opened for: the agent, then the launch (agent_panes).
-    START_COMMAND = rf'.*? -I -m brindle\.tmux {AGENT_TAG} "?([\w.-]+)"? "?([\w.-]+)'
+    # "-" is a pane of no agent's (pane_argv).
+    START_COMMAND = rf'.*? -I -m brindle\.tmux {AGENT_TAG} "?(?!-["\s])([\w.-]+)"? "?([\w.-]+)'
 
     def pane_argv(self, command: list[str], cwd: str, env: dict[str, str], unset: Iterable[str],
                   tag: tuple[str, str] | None, launch: str) -> list[str]:
