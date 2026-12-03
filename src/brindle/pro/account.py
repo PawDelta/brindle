@@ -14,8 +14,8 @@ from brindle.pro import auth, credentials, license, loopback, team_seat
 
 log = logging.getLogger(__name__)
 
-PRICING_URL = "https://pawdelta.com/brindle#pricing"
-ENTERPRISE_URL = "https://pawdelta.com/brindle/enterprise"
+PRICING_URL = "https://getbrindle.io/#pricing"
+ENTERPRISE_URL = "https://getbrindle.io/enterprise"
 
 # The paid features: (entitlement feature, cheapest plan with it, what it is, how to use it).
 FEATURES = (

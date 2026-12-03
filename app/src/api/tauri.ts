@@ -203,7 +203,7 @@ export const deepLinks: DeepLinkSource = {
 };
 
 /* What's new in brindle `version`: its release notes on the site. */
-export const releaseNotesUrl = (version: string) => `https://pawdelta.com/brindle/changelog/#${encodeURIComponent(version)}`;
+export const releaseNotesUrl = (version: string) => `https://getbrindle.io/changelog/#${encodeURIComponent(version)}`;
 
 /* How the shell's release-branch install goes (src-tauri/src/updates.rs
    ReleaseProgress): the build found, the bytes downloaded so far (of
