@@ -1,4 +1,4 @@
-/* The doc reader on the website (pawdelta.com/brindle/account/docs/{id}): the app's reader for a
+/* The doc reader on the website (getbrindle.io/account/docs/{id}): the app's reader for a
    shared design (SharedDesignReader.tsx), filling the window under the site's header (the owner's
    layout B), on the web client (webClient.ts). Export is the website's own download and sign-in
    exports, offered in the reader's toolbar. */

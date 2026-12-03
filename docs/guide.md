@@ -2,71 +2,71 @@
 
 Everything brindle can do, CLI and config included. New here? Start with the [README](../README.md).
 
-A supervisor for your coding agents that won't call work done until it's proven. See the [overview](https://pawdelta.com/brindle/docs/overview/) for product details.
+A supervisor for your coding agents that won't call work done until it's proven. See the [overview](https://getbrindle.io/docs/overview/) for product details.
 
 ## Install
 
-Moved to https://pawdelta.com/brindle/docs/overview/
+Moved to https://getbrindle.io/docs/overview/
 
 ## Quick start
 
-Moved to https://pawdelta.com/brindle/docs/overview/
+Moved to https://getbrindle.io/docs/overview/
 
 ## Recommended use
 
-Moved to https://pawdelta.com/brindle/docs/recommended-use/
+Moved to https://getbrindle.io/docs/recommended-use/
 
 ## Driving toward a verified goal
 
-Moved to https://pawdelta.com/brindle/docs/autopilot/
+Moved to https://getbrindle.io/docs/autopilot/
 
 ## Commands
 
-[Commands](https://pawdelta.com/brindle/docs/commands/)
+[Commands](https://getbrindle.io/docs/commands/)
 
 ## Connect GitHub
 
-Moved to https://pawdelta.com/brindle/docs/github/
+Moved to https://getbrindle.io/docs/github/
 
 ## Token usage and history
 
-Moved to https://pawdelta.com/brindle/docs/history/
+Moved to https://getbrindle.io/docs/history/
 
 ## Shared knowledge across sessions
 
-Moved to https://pawdelta.com/brindle/docs/shared-knowledge/
+Moved to https://getbrindle.io/docs/shared-knowledge/
 
 ## Provider quota
 
-Moved to https://pawdelta.com/brindle/docs/providers/
+Moved to https://getbrindle.io/docs/providers/
 
 ## Repo config: `.brindle/config.json`
 
-Moved to https://pawdelta.com/brindle/docs/config/
+Moved to https://getbrindle.io/docs/config/
 
 ## brindle Pro and Team
 
-Moved to https://pawdelta.com/brindle/docs/pro-team/
+Moved to https://getbrindle.io/docs/pro-team/
 
 ## Cleanup, merging and workspace config
 
-Moved to https://pawdelta.com/brindle/docs/autopilot/
+Moved to https://getbrindle.io/docs/autopilot/
 
 ## Agent profiles
 
-Moved to https://pawdelta.com/brindle/docs/profiles/
+Moved to https://getbrindle.io/docs/profiles/
 
 ## Open-weight models
 
-Moved to https://pawdelta.com/brindle/docs/providers/
+Moved to https://getbrindle.io/docs/providers/
 
 ## Google Antigravity
 
-Moved to https://pawdelta.com/brindle/docs/providers/
+Moved to https://getbrindle.io/docs/providers/
 
 ## How it works
 
-Moved to https://pawdelta.com/brindle/docs/overview/
+Moved to https://getbrindle.io/docs/overview/
 
 ## Development
 

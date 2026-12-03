@@ -112,7 +112,7 @@ pub fn require_build(engine: &Path) -> Result<String, String> {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Err(format!(
-                "this brindle app's engine is incomplete (no {}): download it again from pawdelta.com/brindle",
+                "this brindle app's engine is incomplete (no {}): download it again from https://getbrindle.io/",
                 file.display()
             ))
         }
@@ -121,7 +121,7 @@ pub fn require_build(engine: &Path) -> Result<String, String> {
     let build = text.trim();
     if build.is_empty() || build.len() > 64 || !build.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(format!(
-            "this brindle app's engine names no build ({} holds {build:?}): download it again from pawdelta.com/brindle",
+            "this brindle app's engine names no build ({} holds {build:?}): download it again from https://getbrindle.io/",
             file.display()
         ));
     }
@@ -130,7 +130,7 @@ pub fn require_build(engine: &Path) -> Result<String, String> {
 
 /// Why a release build that should carry an engine can't run.
 pub const MISSING_ENGINE: &str = "this brindle app is missing its engine (Contents/Resources/engine): \
-                                  download it again from pawdelta.com/brindle";
+                                  download it again from https://getbrindle.io/";
 
 /// Whether this build may start a brindle from PATH: only a dev build, or a
 /// platform whose bundle doesn't carry an engine yet.
