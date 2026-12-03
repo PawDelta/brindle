@@ -19,7 +19,7 @@ import pytest
 from brindle import company_login
 from brindle.native import cloud
 from brindle.native.client import Client, ClientError, Endpoint, ToolCall, ToolSpec
-from brindle.native.loop import NativeAgent
+from brindle.native.loop import LoopConfig, NativeAgent
 from brindle.native.permissions import Permissions
 from brindle.native.runner import endpoint_for
 from brindle.native.tools import Tool, Toolbox, ToolResult
@@ -121,10 +121,10 @@ def vertex_client(model: str, region: str = "global") -> Client:
     return Client(Endpoint("", model, api="vertex", region=region, project="my-proj", retries=0), auth=TOKEN)
 
 
-def lookup_agent(client: Client, seen: list[str]) -> NativeAgent:
-    """The real loop with one harmless tool, Lookup, that always answers 'a b'."""
+def lookup_agent(client: Client, seen: list[str], answer: str = "a b") -> NativeAgent:
+    """The real loop with one harmless tool, Lookup, that always answers ``answer``."""
     box = Toolbox().add(Tool("Lookup", "Look something up", {"type": "object", "properties": {
-        "q": {"type": ["string", "null"]}}}, lambda args: ToolResult("a b")))
+        "q": {"type": ["string", "null"]}}}, lambda args: ToolResult(answer)))
     return NativeAgent(client, box, Permissions("bypassPermissions", []), SYSTEM, on_text=seen.append)
 
 
@@ -196,17 +196,30 @@ def test_bedrock_sends_signed_reasoning_back_with_the_tool_result(opener):
         eventstream(
             frame("contentBlockDelta", {"contentBlockIndex": 0, "delta": {"text": "Found a b."}}),
             frame("messageStop", {"stopReason": "end_turn"})),
+        eventstream(
+            frame("contentBlockDelta", {"contentBlockIndex": 0, "delta": {"text": "Still."}}),
+            frame("messageStop", {"stopReason": "end_turn"})),
     ]
     seen: list[str] = []
-    assert lookup_agent(bedrock_client("us.anthropic.claude-y-v1:0"), seen).run("find it") == "Found a b."
+    agent = lookup_agent(bedrock_client("us.anthropic.claude-y-v1:0"), seen, answer="a b " * 200)
+    assert agent.run("find it") == "Found a b."
 
     messages = json.loads(opener.requests[1].data)["messages"]
     assert messages[1] == {"role": "assistant", "content": [
         {"reasoningContent": {"reasoningText": {"text": "Need the files.", "signature": "rsig=="}}},
         {"toolUse": {"toolUseId": "tu1", "name": "Lookup", "input": {"q": "x"}}}]}
     assert messages[2] == {"role": "user", "content": [
-        {"toolResult": {"toolUseId": "tu1", "content": [{"text": "a b"}]}}]}
+        {"toolResult": {"toolUseId": "tu1", "content": [{"text": "a b " * 200}]}}]}
     assert seen == ["Found a b."]
+
+    # The loop trims the old tool result: the signed turn is no longer
+    # replayable, so it goes back without its reasoning and signature.
+    agent.config = LoopConfig(context_tokens=150, keep_recent=2, old_result_chars=10)
+    assert agent.run("again") == "Still."
+    messages = json.loads(opener.requests[2].data)["messages"]
+    assert messages[1] == {"role": "assistant", "content": [
+        {"toolUse": {"toolUseId": "tu1", "name": "Lookup", "input": {"q": "x"}}}]}
+    assert messages[2]["content"][0]["toolResult"]["content"] == [{"text": "a b a b a \n[trimmed]"}]
 
 
 def test_bedrock_llama_takes_a_failed_tool_in_its_text(opener):
@@ -253,9 +266,11 @@ def test_vertex_gemini_sends_its_signed_parts_back_in_order_across_a_save(opener
     gemini = lambda parts, **extra: {"candidates": [{"content": {"role": "model", "parts": parts}, **extra}]}  # noqa: E731
     opener.replies = [
         sse([gemini([{"text": "Checking "}]),
-             gemini([{"text": "the tree.", "thoughtSignature": "sig-0"},
+             gemini([{"text": "the tree. "}]),
+             gemini([{"text": "Done.", "thoughtSignature": "sig-0"},
                      {"functionCall": {"name": "Lookup", "args": {"q": "x"}}, "thoughtSignature": "sig-1"},
-                     {"text": " And more."}], finishReason="STOP")
+                     {"text": " And more."}]),
+             gemini([{"text": "", "thoughtSignature": "sig-2"}], finishReason="STOP")
              | {"usageMetadata": {"promptTokenCount": 50, "candidatesTokenCount": 12,
                                   "cachedContentTokenCount": 20}, "modelVersion": "gemini-3-pro"}]),
         sse([gemini([{"text": "Two files."}], finishReason="STOP")]),
@@ -264,7 +279,7 @@ def test_vertex_gemini_sends_its_signed_parts_back_in_order_across_a_save(opener
     seen: list[str] = []
     agent = lookup_agent(vertex_client("gemini-3-pro"), seen)
     assert agent.run("list the files") == "Two files."
-    assert seen[:3] == ["Checking ", "the tree.", " And more."]
+    assert seen[:4] == ["Checking ", "the tree. ", "Done.", " And more."]
 
     req = opener.requests[0]
     assert req.full_url == ("https://aiplatform.googleapis.com/v1/projects/my-proj/locations/global/"
@@ -280,10 +295,14 @@ def test_vertex_gemini_sends_its_signed_parts_back_in_order_across_a_save(opener
     assert resumed.load(tmp_path / "conversation.json")
     assert resumed.run("and now?") == "Still two."
     contents = json.loads(opener.requests[2].data)["contents"]
+    # Signed parts stay their own parts, a signature-only empty one too;
+    # only plain unsigned text pieces join.
     assert contents[1] == {"role": "model", "parts": [
-        {"text": "Checking the tree.", "thoughtSignature": "sig-0"},
+        {"text": "Checking the tree. "},
+        {"text": "Done.", "thoughtSignature": "sig-0"},
         {"functionCall": {"name": "Lookup", "args": {"q": "x"}}, "thoughtSignature": "sig-1"},
-        {"text": " And more."}]}
+        {"text": " And more."},
+        {"text": "", "thoughtSignature": "sig-2"}]}
     assert contents[2] == {"role": "user", "parts": [
         {"functionResponse": {"name": "Lookup", "response": {"content": "a b"}}}]}
 
@@ -300,6 +319,30 @@ def test_vertex_partner_model_uses_the_openai_endpoint(opener):
     assert req.get_header("Authorization") == "Bearer ya29.test-token"
     assert json.loads(req.data)["model"] == "meta/llama-4-maverick-17b-128e-instruct-maas"
     assert reply.stop_reason == "tool_calls" and reply.tool_calls[0].arguments == {"command": "pwd"}
+
+
+RESPONSES_OK = {"status": "completed", "output": [
+    {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "ok"}]}]}
+CHAT_OK = {"choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}]}
+
+
+@pytest.mark.parametrize("model, region, path, body_model, answer", [
+    # OpenAI's GPT models answer only on OpenAI's Responses endpoint, by bare id...
+    ("gpt-6.1-sol", "global", "aiplatform.googleapis.com/v1/projects/my-proj/locations/global/"
+     "publishers/openai/v1/responses", "gpt-6.1-sol", RESPONSES_OK),
+    # ...named with their publisher too, here in the US multi-region.
+    ("openai/gpt-6.2-astra", "us", "aiplatform.us.rep.googleapis.com/v1/projects/my-proj/locations/us/"
+     "publishers/openai/v1/responses", "gpt-6.2-astra", RESPONSES_OK),
+    # OpenAI's open-weight models are served models: still Chat Completions.
+    ("openai/gpt-oss-120b-maas", "us-central1", "us-central1-aiplatform.googleapis.com/v1/projects/my-proj/"
+     "locations/us-central1/endpoints/openapi/chat/completions", "openai/gpt-oss-120b-maas", CHAT_OK),
+])
+def test_vertex_partner_models_go_to_their_publishers_api(opener, model, region, path, body_model, answer):
+    opener.replies = [as_json(answer)]
+    assert vertex_client(model, region).complete(SYSTEM, MESSAGES[:1], TOOLS).text == "ok"
+    req = opener.requests[0]
+    assert req.full_url == "https://" + path
+    assert json.loads(req.data)["model"] == body_model
 
 
 def test_vertex_muse_uses_metas_responses_endpoint(opener):

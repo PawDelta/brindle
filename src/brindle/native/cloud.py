@@ -80,13 +80,14 @@ METADATA_TIMEOUT = 3.0          # off Google Cloud nothing answers; don't hang t
 MAX_CREDENTIAL_BODY = 256 * 1024
 
 REGION_RE = re.compile(r"[a-z]{2}(-[a-z]+)+-\d{1,2}")
-VERTEX_REGION_RE = re.compile(r"global|[a-z]+(-[a-z]+)*\d{1,2}")
+VERTEX_REGION_RE = re.compile(r"global|us|eu|[a-z]+(-[a-z]+)*\d{1,2}")   # global, multi-region, region
 PROJECT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.:-]{0,62}")
 # brindle's own hook command (cloud_credential.hook_command), called in this process instead.
 BRINDLE_HOOK_RE = re.compile(r"\bcloud-credential\s+(aws|gcp)\s+--org\s+([A-Za-z0-9_-]{1,64})\s*$")
 
 # Where each credential may go: one pattern per service, matched against the whole host.
 VERTEX_HOST = re.compile(r"(?:[a-z0-9-]+-)?aiplatform\.googleapis\.com"
+                         r"|aiplatform\.(?:us|eu)\.rep\.googleapis\.com"           # multi-region
                          r"|[a-z0-9-]*aiplatform[a-z0-9-]*\.p\.googleapis\.com")   # Private Service Connect
 GOOGLE_STS_HOST = re.compile(r"sts\.googleapis\.com")
 GOOGLE_IAM_HOST = re.compile(r"iamcredentials\.googleapis\.com")
@@ -171,7 +172,9 @@ def endpoint_url(endpoint, stream: bool = False) -> str:
             raise _err(f"vertex needs a Google Cloud region (e.g. us-east5 or global), not {region!r}")
         if not PROJECT_RE.fullmatch(project):
             raise _err(f"vertex needs a Google Cloud project id, not {project!r}")
-        host = "aiplatform.googleapis.com" if region == "global" else f"{region}-aiplatform.googleapis.com"
+        host = ("aiplatform.googleapis.com" if region == "global"
+                else f"aiplatform.{region}.rep.googleapis.com" if region in ("us", "eu")
+                else f"{region}-aiplatform.googleapis.com")
         base = (endpoint.base_url or "").rstrip("/") or f"https://{host}"
         where = f"{base}/v1/projects/{project}/locations/{region}"
         wire = vertex_wire(endpoint.model)
@@ -191,36 +194,39 @@ def endpoint_url(endpoint, stream: bool = False) -> str:
 
 
 # Vertex partner models that answer only on their publisher's own Responses
-# endpoint (``publishers/<publisher>/v1/responses``), not Chat Completions.
-VERTEX_RESPONSES_PUBLISHERS = {"muse-": "meta"}
+# endpoint (``publishers/<publisher>/v1/responses``), not Chat Completions:
+# Meta's Muse models and OpenAI's GPT models (gpt-6..., by bare id or as
+# openai/gpt-...). OpenAI's open-weight gpt-oss models are served models on
+# the OpenAI-compatible endpoint (openai/gpt-oss-...-maas), so they don't match.
+VERTEX_RESPONSES_PUBLISHERS = (("meta", re.compile(r"muse-")), ("openai", re.compile(r"gpt-\d")))
+
+
+def _responses_publisher(model: str) -> str | None:
+    bare = (model or "").lower().split("/", 1)[-1]
+    return next((publisher for publisher, prefix in VERTEX_RESPONSES_PUBLISHERS if prefix.match(bare)), None)
 
 
 def vertex_wire(model: str) -> str:
     """Which Vertex API serves ``model``: 'anthropic' (Claude, rawPredict),
     'gemini' (generateContent), 'responses' (a publisher's Responses
-    endpoint: Meta's Muse models) or 'openai' (the OpenAI-compatible
-    endpoint, for other partner and open models named ``publisher/model``,
-    such as ``meta/llama-4-maverick-17b-128e-instruct-maas``)."""
+    endpoint: Meta's Muse and OpenAI's GPT models) or 'openai' (the
+    OpenAI-compatible endpoint, for other partner and open models named
+    ``publisher/model``, such as ``meta/llama-4-maverick-17b-128e-instruct-maas``)."""
     m = (model or "").lower()
-    bare = m.split("/", 1)[-1]
     if m.startswith(("claude", "anthropic/")):
         return "anthropic"
     if m.startswith(("gemini", "google/gemini")):
         return "gemini"
-    if any(bare.startswith(prefix) for prefix in VERTEX_RESPONSES_PUBLISHERS):
+    if _responses_publisher(m):
         return "responses"
     if "/" in m:
         return "openai"
-    raise _err(f"vertex can't tell which API serves {model!r}: name a claude-*, gemini-* or muse-* model, "
-               "or a publisher/model id (e.g. meta/llama-...) for Vertex's OpenAI-compatible endpoint")
+    raise _err(f"vertex can't tell which API serves {model!r}: name a claude-*, gemini-*, gpt-* or muse-* "
+               "model, or a publisher/model id (e.g. meta/llama-...) for Vertex's OpenAI-compatible endpoint")
 
 
 def vertex_publisher(model: str) -> str:
-    bare = model.lower().split("/", 1)[-1]
-    for prefix, publisher in VERTEX_RESPONSES_PUBLISHERS.items():
-        if bare.startswith(prefix):
-            return publisher
-    return model.split("/", 1)[0]
+    return _responses_publisher(model) or model.split("/", 1)[0]
 
 
 def vertex_model(model: str) -> str:
@@ -263,40 +269,57 @@ def converse_request(system: str | None, messages: list[dict], tools: list, max_
     """brindle's messages as a Converse body. Converse is the same for every
     Bedrock model family; only a failed tool's ``status`` is said in the text
     for models that don't take it. An assistant turn that kept its Converse
-    blocks (reasoning and its signature included) is sent back as it came."""
+    blocks (reasoning and its signature included) is sent back as it came,
+    but only while the conversation is the one the model saw (each turn is
+    sealed with its prefix, :func:`seal_converse`): AWS refuses signed
+    blocks once earlier messages changed. If any kept turn no longer
+    matches (history trimmed, folded or masked on save), the whole request
+    is a fresh conversation: every turn goes back as plain text and tool
+    calls, no old signature carried forward."""
     status = _takes_tool_status(model)
-    out: list[dict] = []
+    system_blocks = [{"text": system}] if system else None
 
-    def add(role: str, block: dict) -> None:
-        if out and out[-1]["role"] == role and role == "user":
-            out[-1]["content"].append(block)
-        else:
-            out.append({"role": role, "content": [block]})
+    def build(replay: bool) -> list[dict] | None:
+        out: list[dict] = []
 
-    for m in messages:
-        role = m["role"]
-        if role == "assistant":
-            raw = _raw(m, "converse")
-            if raw is not None:
-                out.append({"role": "assistant", "content": list(raw["content"])})
-                continue
-            blocks = [{"text": m["content"]}] if (m.get("content") or "").strip() else []
-            blocks += [{"toolUse": {"toolUseId": c.id, "name": c.name, "input": c.arguments}}
-                       for c in m.get("tool_calls") or []]
-            out.append({"role": "assistant", "content": blocks or [_converse_text("")]})
-        elif role == "tool":
-            text = str(m.get("content") or "")
-            if m.get("is_error") and not status:
-                text = "Error: " + text
-            result = {"toolUseId": m["tool_call_id"], "content": [_converse_text(text)]}
-            if m.get("is_error") and status:
-                result["status"] = "error"
-            add("user", {"toolResult": result})
-        else:
-            add("user", _converse_text(m["content"]))
+        def add(role: str, block: dict) -> None:
+            if out and out[-1]["role"] == role and role == "user":
+                out[-1]["content"].append(block)
+            else:
+                out.append({"role": role, "content": [block]})
+
+        for m in messages:
+            role = m["role"]
+            if role == "assistant":
+                raw = _raw(m, "converse") if replay else None
+                if raw is not None:
+                    turn = {"role": "assistant", "content": list(raw["content"])}
+                    if raw.get("digest") != converse_digest(system_blocks, [*out, turn]):
+                        return None
+                    out.append(turn)
+                    continue
+                blocks = [{"text": m["content"]}] if (m.get("content") or "").strip() else []
+                blocks += [{"toolUse": {"toolUseId": c.id, "name": c.name, "input": c.arguments}}
+                           for c in m.get("tool_calls") or []]
+                out.append({"role": "assistant", "content": blocks or [_converse_text("")]})
+            elif role == "tool":
+                text = str(m.get("content") or "")
+                if m.get("is_error") and not status:
+                    text = "Error: " + text
+                result = {"toolUseId": m["tool_call_id"], "content": [_converse_text(text)]}
+                if m.get("is_error") and status:
+                    result["status"] = "error"
+                add("user", {"toolResult": result})
+            else:
+                add("user", _converse_text(m["content"]))
+        return out
+
+    out = build(replay=True)
+    if out is None:
+        out = build(replay=False)
     body: dict = {"messages": out, "inferenceConfig": {"maxTokens": max_tokens}}
     if system:
-        body["system"] = [{"text": system}]
+        body["system"] = system_blocks
     if tools:
         body["toolConfig"] = {"tools": [
             {"toolSpec": {"name": t.name, "description": t.description or t.name,
@@ -330,6 +353,21 @@ def converse_to_anthropic(data: dict, model: str | None = None) -> dict:
             "usage": {"input_tokens": u.get("inputTokens") or 0,
                       "output_tokens": u.get("outputTokens") or 0,
                       "cache_read_input_tokens": u.get("cacheReadInputTokens") or 0}}
+
+
+def converse_digest(system_blocks, messages: list[dict]) -> str:
+    """A fingerprint of a Converse conversation up to and including a turn."""
+    data = json.dumps({"system": system_blocks, "messages": messages}, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(data.encode()).hexdigest()
+
+
+def seal_converse(reply, payload: dict) -> None:
+    """Mark ``reply``'s blocks with the conversation they answer (the
+    request ``payload`` sent), so they are replayed only after that same
+    prefix (see :func:`converse_request`)."""
+    if reply.raw is not None and reply.raw.get("wire") == "converse":
+        turn = {"role": "assistant", "content": list(reply.raw["content"])}
+        reply.raw["digest"] = converse_digest(payload.get("system"), [*payload["messages"], turn])
 
 
 def parse_converse(data: dict, model: str | None = None):
@@ -578,9 +616,12 @@ def parse_gemini(data: dict, model: str | None = None):
 
 
 def _merge_gemini(chunks: list[dict]) -> dict:
-    """Streamed generateContent chunks as the one reply they add up to. A
-    text piece joins the text part before it while that part has no
-    signature yet; a signature (even on an empty piece) closes the part."""
+    """Streamed generateContent chunks as the one reply they add up to.
+    Each part stays the part it came as (a signed one, even with empty text,
+    goes back exactly as sent), except that pieces of plain unsigned text
+    of the same kind (thought or not) join: Google allows merging those, and
+    never a signed part with any other."""
+    plain = {"text", "thought"}
     parts: list[dict] = []
     out: dict = {}
     finish = None
@@ -594,13 +635,9 @@ def _merge_gemini(chunks: list[dict]) -> dict:
             for part in (cand.get("content") or {}).get("parts") or []:
                 last = parts[-1] if parts else None
                 if (last is not None and "text" in part and "text" in last
-                        and set(part) <= {"text", "thought", "thoughtSignature"}
-                        and set(last) <= {"text", "thought", "thoughtSignature"}
-                        and not last.get("thoughtSignature")
+                        and set(part) <= plain and set(last) <= plain
                         and bool(last.get("thought")) == bool(part.get("thought"))):
                     last["text"] += part.get("text") or ""
-                    if part.get("thoughtSignature"):
-                        last["thoughtSignature"] = part["thoughtSignature"]
                 else:
                     parts.append(dict(part))
             finish = cand.get("finishReason") or finish

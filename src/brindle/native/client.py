@@ -291,7 +291,9 @@ class Client:
         model = self.endpoint.model
         if wire == "converse":
             def parse(data: dict) -> Reply:
-                return cloud.parse_converse(data, model)
+                reply = cloud.parse_converse(data, model)
+                cloud.seal_converse(reply, payload)   # signed blocks go back only after this same prefix
+                return reply
 
             def read(resp) -> dict:
                 return self._read_eventstream(resp, on_text)
