@@ -3,11 +3,14 @@ quick reads the app makes beside them, and no read waits for a slot past its
 request's deadline."""
 
 import functools
+import json
 import threading
+from types import SimpleNamespace
 
 import anyio
 import anyio.to_thread
 import pytest
+from starlette.responses import JSONResponse
 
 from brindle import spawn
 from brindle.daemon import routes_read
@@ -68,6 +71,11 @@ def test_the_open_session_is_read_while_renders_hold_every_lane_slot(held_render
     anyio.run(main)
 
 
+def _asked(name, repo=None):
+    """A request named ``name`` for ``repo``'s session list (its own repo by default)."""
+    return SimpleNamespace(name=name, url=SimpleNamespace(path="/v1/sessions", query=f"repo={repo or name}"))
+
+
 def test_a_freed_slot_goes_to_the_open_sessions_read_before_queued_session_lists():
     """A burst of windows asks for every repo's session list at once: the
     session on screen, asked for after them, takes the next slot that frees."""
@@ -75,7 +83,8 @@ def test_a_freed_slot_goes_to_the_open_sessions_read_before_queued_session_lists
     gates = {name: threading.Event() for name in ("list1", "list2", "list3", "list4", "view")}
     started, changed = [], threading.Condition()
 
-    def handler(name):
+    def handler(request):
+        name = request.name
         with changed:
             started.append(name)
             changed.notify_all()
@@ -89,9 +98,9 @@ def test_a_freed_slot_goes_to_the_open_sessions_read_before_queued_session_lists
         async with anyio.create_task_group() as tg:
             try:
                 for name in ("list1", "list2", "list3", "list4"):
-                    tg.start_soon(functools.partial(lane.run, handler, name, kind=lane.LIST))
+                    tg.start_soon(functools.partial(lane.run, handler, _asked(name), kind=lane.LIST))
                 await anyio.wait_all_tasks_blocked()
-                tg.start_soon(functools.partial(lane.run, handler, "view", kind=lane.ONE))
+                tg.start_soon(functools.partial(lane.run, handler, _asked("view"), kind=lane.ONE))
                 await anyio.wait_all_tasks_blocked()
                 gates["list1"].set()
                 await anyio.to_thread.run_sync(until_started, 4)
@@ -101,6 +110,48 @@ def test_a_freed_slot_goes_to_the_open_sessions_read_before_queued_session_lists
                     gate.set()
 
     anyio.run(main)
+
+
+def test_windows_waiting_for_the_same_session_list_share_one_read():
+    """Windows asking for the same repo's list while it waits share its read;
+    one asked after that read began reads again, so it sees newer rows."""
+    lane = routes_read.LocalReadLane(capacity=1)
+    gates = {name: threading.Event() for name in ("hold", "a1", "a2", "b1", "a3")}
+    started, answers, changed = [], {}, threading.Condition()
+
+    def handler(request):
+        with changed:
+            started.append(request.name)
+            changed.notify_all()
+        gates[request.name].wait()
+        return JSONResponse({"read": request.name})
+
+    def until_started(n):
+        with changed:
+            changed.wait_for(lambda: len(started) >= n)
+
+    async def ask(name, repo, kind):
+        response = await lane.run(handler, _asked(name, repo), kind=kind)
+        answers[name] = json.loads(response.body)["read"]
+
+    async def main():
+        async with anyio.create_task_group() as tg:
+            try:
+                tg.start_soon(ask, "hold", "-", lane.ONE)
+                await anyio.wait_all_tasks_blocked()
+                for name, repo in (("a1", "A"), ("a2", "A"), ("b1", "B")):
+                    tg.start_soon(ask, name, repo, lane.LIST)
+                await anyio.wait_all_tasks_blocked()
+                gates["hold"].set()
+                await anyio.to_thread.run_sync(until_started, 2)     # a1 is being read
+                tg.start_soon(ask, "a3", "A", lane.LIST)
+                await anyio.wait_all_tasks_blocked()
+            finally:
+                for gate in gates.values():
+                    gate.set()
+
+    anyio.run(main)
+    assert (started, answers["a2"], answers["a3"]) == (["hold", "a1", "b1", "a3"], "a1", "a3")
 
 
 def test_a_lane_read_past_its_deadline_is_answered_busy_at_once(held_renders):

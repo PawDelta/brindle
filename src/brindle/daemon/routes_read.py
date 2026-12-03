@@ -25,7 +25,7 @@ import anyio
 import anyio.lowlevel
 import anyio.to_thread
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from brindle import (
@@ -1696,7 +1696,14 @@ class LocalReadLane:
     QUICK_SLOTS`` slots, so the other reads always find one free instead of
     waiting behind a burst of renders. No read waits for a slot past its
     request's deadline, or once its client has gone: it is answered busy at
-    once instead."""
+    once instead.
+
+    A LIST asked for again while the same one (path and query) still waits
+    for a slot shares its answer: that read begins after both were asked,
+    so its rows are as new for each. Every app window asks for every repo's
+    list on each event, so a burst of windows reads each list once, not once
+    per window. A list already being read is never shared: one asked after
+    it began reads again."""
 
     QUICK_SLOTS = 2
     ONE, RENDER, LIST = range(3)
@@ -1707,10 +1714,25 @@ class LocalReadLane:
         # The slot taken is the bound: the thread itself needs no second
         # token, and must not take one of Starlette's.
         self.threads = anyio.CapacityLimiter(math.inf)
+        self._waiting_lists: dict[tuple[str, str], _SharedRead] = {}
 
     async def run(self, handler: Callable[[Request], JSONResponse], request: Request, *,
-                  kind: int) -> JSONResponse:
+                  kind: int) -> Response:
         dl = spawn.current()
+        key: tuple[str, str] = ("", "")
+        shared: _SharedRead | None = None
+        if kind == self.LIST:
+            key = (request.url.path, request.url.query)
+            joined = self._waiting_lists.get(key)
+            if joined is not None:
+                with anyio.move_on_after(math.inf if dl is None else max(0.0, dl.left())):
+                    await joined.done.wait()
+                if joined.response is not None:
+                    return joined.response.copy()
+                if not joined.done.is_set():
+                    return _busy()
+                return await self.run(handler, request, kind=kind)     # given up before it began
+            shared = self._waiting_lists[key] = _SharedRead()
         rendering = worker = False
         try:
             with anyio.move_on_after(math.inf if dl is None else max(0.0, dl.left())):
@@ -1719,15 +1741,44 @@ class LocalReadLane:
                     rendering = True
                 await self.workers.take(kind)
                 worker = True
+            if shared is not None and self._waiting_lists.get(key) is shared:
+                del self._waiting_lists[key]    # begun: a list asked from now on reads again
             if not worker or (dl is not None and dl.stopped):
-                err = ServiceError("busy", "The daemon is busy reading; try again", 503)
-                return JSONResponse(err.to_json(), status_code=err.http_status)
-            return await anyio.to_thread.run_sync(handler, request, limiter=self.threads)
+                return _busy()
+            response = await anyio.to_thread.run_sync(handler, request, limiter=self.threads)
+            if shared is not None:
+                shared.response = _Answer(response)
+            return response
         finally:
+            if shared is not None:
+                if self._waiting_lists.get(key) is shared:
+                    del self._waiting_lists[key]
+                shared.done.set()
             if worker:
                 self.workers.give()
             if rendering:
                 self.renders.release()
+
+
+def _busy() -> JSONResponse:
+    err = ServiceError("busy", "The daemon is busy reading; try again", 503)
+    return JSONResponse(err.to_json(), status_code=err.http_status)
+
+
+@dataclasses.dataclass
+class _Answer:
+    """A read's response, sent again to the reads that shared it."""
+    first: Response
+
+    def copy(self) -> Response:
+        return Response(self.first.body, status_code=self.first.status_code,
+                        headers=dict(self.first.headers))
+
+
+class _SharedRead:
+    def __init__(self) -> None:
+        self.done = anyio.Event()
+        self.response: _Answer | None = None
 
 
 class _Slots:
@@ -1772,10 +1823,10 @@ class _Slots:
 
 
 def _local_read(handler: Callable[[Request], JSONResponse], *,
-                kind: int = LocalReadLane.ONE) -> Callable[[Request], Awaitable[JSONResponse]]:
+                kind: int = LocalReadLane.ONE) -> Callable[[Request], Awaitable[Response]]:
     """A local read on the lane, of ``kind`` (LocalReadLane.ONE, RENDER or LIST)."""
     @wraps(handler)
-    async def endpoint(request: Request) -> JSONResponse:
+    async def endpoint(request: Request) -> Response:
         lane: LocalReadLane = request.app.state.local_read_lane
         return await lane.run(handler, request, kind=kind)
     return endpoint
