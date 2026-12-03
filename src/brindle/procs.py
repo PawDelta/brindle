@@ -569,10 +569,13 @@ def cwds(ignore: frozenset[str] | set[str] | list[str] = frozenset()) -> dict[in
     use must then assume it is: one process of this user it can't read
     (``Refused``; not one that exited during the scan, one running with
     another's ids, a known service manager or agent, nor one named in
-    ``ignore``: see ``_excused``) or an lsof that failed part way."""
-    if pidctl.WINDOWS:
-        raise OSError("Windows doesn't say which folder another process is in")
+    ``ignore``: see ``_excused``) or an lsof that failed part way. Windows:
+    read from each process's memory (``_windows_cwds``)."""
+    from brindle import wincwd
+
     ignore = frozenset(ignore)
+    if wincwd.API is not None:   # Windows
+        return _windows_cwds(wincwd.API, ignore)
     proc = PROC
     if (proc / "self" / "cwd").exists():
         out: dict[int, str] = {}
@@ -603,6 +606,38 @@ def cwds(ignore: frozenset[str] | set[str] | list[str] = frozenset()) -> dict[in
             out[listed[-1]] = line[1:]
     if os.getpid() not in out or set(listed) - set(out):   # this process has a folder too
         raise OSError(f"lsof left out a process's folder ({listing.stderr.strip() or 'no error'})")
+    return out
+
+
+def _windows_cwds(api, ignore: frozenset[str]) -> dict[int, str]:
+    """``cwds`` on Windows (``wincwd``): the folder of every process of this
+    user, read from its memory. A process another user's token runs (a
+    system service, say) is left out, as ``cwds`` leaves out another user's
+    elsewhere; one whose user Windows doesn't say counts as this user's.
+    One of them whose folder can't be read raises ``Refused``, unless
+    ``ignore`` names its image (``node.exe`` or ``node``); one that exited
+    meanwhile holds nothing."""
+    from brindle import wincwd
+
+    me = api.me()
+    out: dict[int, str] = {}
+    for pid, name, sid in api.processes():
+        if pid == 0 or (sid is not None and sid != me):
+            continue    # the idle process, or another user's
+        try:
+            out[pid] = api.folder(pid)
+        except wincwd.Gone:
+            continue
+        except OSError as e:
+            if wincwd.image_names(name) & ignore:
+                log.debug("brindle: %s (pid %s) has a folder that can't be read; live_check_ignore excuses it",
+                          name, pid)
+                continue
+            log.warning("brindle: the folder of process %s (pid %s) of this user can't be read, so it counts "
+                        "as in use: %s", name, pid, e)
+            raise Refused(pid, name) from e
+    if os.getpid() not in out:   # this process has a folder too: the list isn't all
+        raise OSError("the process list left out this process's folder")
     return out
 
 

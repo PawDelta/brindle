@@ -189,6 +189,8 @@ def regenerable(path: str | Path) -> list[Path]:
 
 
 def _inside(child: str, parent: str) -> bool:
+    if paths.windows():   # one folder, any case, a trailing backslash or not
+        child, parent = os.path.normcase(child).rstrip(os.sep), os.path.normcase(parent).rstrip(os.sep)
     return child == parent or child.startswith(parent + os.sep)
 
 
@@ -270,7 +272,8 @@ def live_in(db, path: str | Path, cwds: dict[int, str] | None | bool = False, ow
     what that removal ends), nor do those of them the app's terminal view
     shows (a ``tmux.VIEW_PREFIX`` session), unless someone is attached to
     the session it kills. ``why``: gets the ``procs.Refused`` process that made it
-    unknown, if that is why (see ``_cwds``)."""
+    unknown, if that is why (see ``_cwds``). On Windows, last, whether
+    anything holds the folder itself (``_held``)."""
     from brindle import tmux, workspaces
 
     real = os.path.realpath(path)
@@ -307,7 +310,28 @@ def live_in(db, path: str | Path, cwds: dict[int, str] | None | bool = False, ow
                     return True
     except tmux.TmuxTimeout:
         return True
-    return False
+    return _held(real, [c for pid, c in cwds.items() if pid in excused])
+
+
+def _held(real: str, excused_in: list[str]) -> bool:
+    """The last check on Windows (``wincwd.held``): whether something holds
+    the folder ``real`` itself, which the folder listing may have missed (a
+    process of another user, an open handle); unknown counts as held. Not
+    asked while a process the removal ends has that very folder as its
+    own: its hold would answer. Never asked elsewhere."""
+    from brindle import wincwd
+
+    api = wincwd.API   # set on Windows only
+    if api is None or any(_inside(c, real) and _inside(real, c) for c in excused_in):
+        return False
+    try:
+        held = api.held(real)
+    except OSError as e:
+        log.warning("brindle: can't tell whether something holds %s, so it is kept: %s", real, e)
+        return True
+    if held:
+        log.info("brindle: something holds %s open, so it is kept", real)
+    return held
 
 
 @dataclass

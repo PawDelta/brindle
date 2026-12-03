@@ -580,6 +580,126 @@ def test_scratch_prune_and_pool_sweep_keep_a_folder_a_process_is_in(db, repo, mo
     assert Path(path).is_dir()
 
 
+class _Windows:
+    """``wincwd.API`` faked: Windows as ``procs.cwds`` and ``disk.live_in``
+    see it. This process (in its folder, with the trailing separator Windows
+    keeps), a system service of another user it may not read, and this
+    user's processes in ``folders`` (pid -> folder, or the OSError reading
+    it raises). ``then``: listing number -> folders from that listing on.
+    ``held``: folders something holds open."""
+
+    ME = "S-1-5-21-1-2-3-1001"
+
+    def __init__(self):
+        self.folders: dict[int, str | OSError] = {}
+        self.then: dict[int, dict[int, str | OSError]] = {}
+        self.held: set[str] = set()
+        self.listings = 0
+        self.unlisted: OSError | None = None
+
+    def me(self) -> str:
+        return self.ME
+
+    def processes(self):
+        self.listings += 1
+        self.folders.update(self.then.get(self.listings, {}))
+        if self.unlisted is not None:
+            raise self.unlisted
+        return [(0, "System Idle Process", None), (4, "System", "S-1-5-18"), (os.getpid(), "python.exe", self.ME),
+                *((pid, "node.exe", self.ME) for pid in self.folders)]
+
+    def folder(self, pid: int) -> str:
+        if pid == os.getpid():
+            return os.getcwd() + os.sep
+        found = self.folders.get(pid, PermissionError(errno.EACCES, "Access is denied"))
+        if isinstance(found, OSError):
+            raise found
+        return found
+
+    def held_open(self, path: str) -> bool:
+        return os.path.realpath(path) in {os.path.realpath(p) for p in self.held}
+
+
+@pytest.fixture
+def as_windows(monkeypatch, real_process_scan):
+    """Windows as the process folders go (``wincwd.API`` set, which only
+    Windows sets), its process and file-system calls faked (``_Windows``)."""
+    from brindle import wincwd
+
+    fake = _Windows()
+    monkeypatch.setattr(wincwd, "API", types.SimpleNamespace(
+        me=fake.me, processes=fake.processes, folder=fake.folder, held=fake.held_open))
+    monkeypatch.setattr(procs, "table", lambda: {})
+    monkeypatch.setattr(tmux, "list_sessions", lambda: [])
+    return fake
+
+
+def test_on_windows_a_worktree_nothing_is_in_is_free_and_the_merged_sweep_removes_it(db, repo, as_windows):
+    """scripts/windows/suite-triage.json, worktree-always-in-use: Windows said
+    nothing about which folder a process is in, so every worktree was in use
+    and no sweep removed any. Read from the processes themselves, one that
+    nothing is in (another user's service unreadable, as always) is free."""
+    wt = _worktree(repo, "shipped", merge="merge", days_old=30)
+    history.record(db, str(repo), "merge", branch="shipped")   # a repo brindle knows
+    as_windows.folders[4242] = str(repo)      # a shell in the main checkout, not in the worktree
+
+    assert disk.live_in(db, wt) is False
+    assert [r["path"] for r in disk.sweep_merged(db)] == [str(wt)]
+    assert not wt.exists()
+
+
+@pytest.mark.parametrize("blocker", [
+    "agent",
+    "unreadable",
+    pytest.param("unlisted", marks=pytest.mark.variant(
+        "the process list itself failing must keep worktrees too, not read as nobody there")),
+])
+def test_on_windows_the_merged_sweep_keeps_a_worktree_with_a_live_agent_or_while_processes_cant_be_read(
+        db, repo, as_windows, monkeypatch, blocker):
+    """A live agent keeps its worktree while a free one beside it goes; a
+    process of this user whose folder can't be read keeps them all (it could
+    be in either), until it can be told."""
+    held, free = (_worktree(repo, b, merge="merge", days_old=30) for b in ("held", "free"))
+    history.record(db, str(repo), "merge", branch="free")   # a repo brindle knows
+    if blocker == "agent":
+        ws = workspaces.adopt_root(db, str(held))
+        db.add_agent(Agent("w1", ws.id, "developer", "claude", None, "assign", "processing", "%1", None, time.time()))
+        monkeypatch.setattr(agents, "is_alive", lambda a, *rest, **kw: True)
+    elif blocker == "unreadable":
+        as_windows.folders[4242] = PermissionError(errno.EACCES, "Access is denied")
+    else:
+        as_windows.unlisted = OSError("WTSEnumerateProcessesExW failed")
+
+    first = disk.sweep_merged(db)
+    if blocker != "agent":
+        assert first == [] and held.is_dir() and free.is_dir()
+        as_windows.folders.pop(4242, None)    # it exited: now it can be told
+        as_windows.unlisted = None
+        first = disk.sweep_merged(db)
+        assert sorted(r["path"] for r in first) == sorted([str(held), str(free)])
+    else:
+        assert [r["path"] for r in first] == [str(free)] and held.is_dir()
+
+
+def test_on_windows_the_pool_sweep_keeps_a_folder_a_process_entered_after_it_looked(db, repo, as_windows):
+    """The pool sweep plans from one look at the processes; one that moves
+    into an orphan folder before its turn comes keeps it (read afresh right
+    before it goes), while the other orphan goes."""
+    (repo / ".brindle").mkdir(exist_ok=True)
+    (repo / ".brindle" / "config.json").write_text(json.dumps({"setup": ["true"], "pool_size": 2}))
+    pool.fill(db, str(repo))
+    orphans = [Path(e.path) for e in db.pool_entries(str(repo), ready_only=False)]
+    assert len(orphans) == 2
+    for path in orphans:
+        db.delete_pool_entry(str(path))
+    entered = orphans[1]
+    as_windows.then[2] = {4242: str(entered / "src")}   # after the sweep's first look
+
+    pool.sweep(db, str(repo))
+
+    assert not orphans[0].exists() and entered.is_dir()
+
+
 @pytest.mark.parametrize("cleanup,child,onlooker", [
     pytest.param("retired", None, False, marks=pytest.mark.variant("Its own idle shell must not prevent cleanup")),
     pytest.param("retired", "vite", False, marks=pytest.mark.variant("Inherited worker identity must not excuse a dev server")),
