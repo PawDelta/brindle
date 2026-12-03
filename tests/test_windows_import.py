@@ -3,8 +3,9 @@
 Each module in NOT_CONVERTED still imports one of them at its top. Converting
 a module means taking it off the list; the list ends up empty, and nothing may
 be added to it. A listed module gets the real import, so one that isn't
-converted hides nothing about the modules that import it, and the test fails
-for a listed module that no longer needs to be there.
+converted hides nothing about the modules that import it. Modules converted
+in parallel stay listed until the last group merges; the Windows milestone's
+check requires the list to be empty.
 """
 
 import builtins
@@ -105,4 +106,5 @@ def test_every_module_imports_without_the_posix_modules(without_posix_modules):
         except Exception as e:  # noqa: BLE001 - every module's failure is listed, whatever it is
             failed[name] = f"{type(e).__name__}: {e}"
     assert not failed, "\n".join(f"{n}: {why}" for n, why in failed.items())
-    assert without_posix_modules == NOT_CONVERTED, "converted modules to take off NOT_CONVERTED"
+    stale = "converted: take them off NOT_CONVERTED when the last group merges"
+    assert without_posix_modules <= NOT_CONVERTED, stale
