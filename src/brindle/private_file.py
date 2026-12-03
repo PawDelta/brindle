@@ -10,6 +10,7 @@ moment: no one can open it in between.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import stat
 import tempfile
@@ -64,9 +65,10 @@ def make_dir(path: str | os.PathLike[str]) -> None:
 
 # -- Windows ---------------------------------------------------------------------------
 
-# Who may be in an ACL beside the user: both can read any file there whatever it says.
+# Who may be in an ACL, or own it, beside the user: both can read any file there whatever it
+# says. What an elevated process of an administrator's makes is owned by Administrators.
 _SYSTEM, _ADMINISTRATORS = "S-1-5-18", "S-1-5-32-544"
-_OWNER_RIGHTS = "S-1-3-4"     # the owner, who is checked to be the user: Python's mkdir(mode=0o700) names it
+_OWNER_RIGHTS = "S-1-3-4"     # the owner, who is checked to be one of those: Python's mkdir(mode=0o700) names it
 
 
 class Entry(NamedTuple):
@@ -86,27 +88,33 @@ def _strangers(acl: Acl) -> list[Entry]:
 
 
 def _read_acl(target: str | int) -> Acl:
-    """``target``'s ACL, once its owner is known to be this user."""
+    """``target``'s ACL, once its owner is known to be this user, Administrators or SYSTEM."""
     try:
         acl = _windows_acl(target)
     except NotPrivate:
         raise
     except Exception as e:  # noqa: BLE001 - whatever went wrong, who may read it is unknown: refuse
         raise NotPrivate(f"its access list can't be read ({type(e).__name__})") from None
-    if not acl.user or acl.owner != acl.user:
+    if not acl.user or acl.owner not in (acl.user, _SYSTEM, _ADMINISTRATORS):
         raise NotPrivate("it is not owned by the current user")
     return acl
 
 
 def check_dir(path: str | os.PathLike[str]) -> None:
-    """Windows: NotPrivate unless the folder ``path`` is this user's and nobody else is in
-    its ACL but SYSTEM and Administrators. One that only inherits its ACL (made by a brindle
-    that didn't set one) gets its own; access given to someone on the folder itself was
+    """Windows: NotPrivate unless the folder ``path`` is this user's (or Administrators' or
+    SYSTEM's) and nobody else is in its ACL but those two. One that only inherits its ACL
+    (made by a brindle that didn't set one) gets its own, and one of Administrators' becomes
+    the user's where the user may take it; access given to someone on the folder itself was
     someone's decision, so that is refused, never taken back."""
     path = os.fspath(path)
     if _is_link(os.lstat(path)):
         raise NotPrivate("it is a link")
     acl = _read_acl(path)
+    strangers = _strangers(acl)
+    if acl.owner == _ADMINISTRATORS and (not strangers or (not acl.protected and all(e.inherited for e in strangers))):
+        with contextlib.suppress(Exception):     # not the user's to take: the checks below still decide
+            _windows_protect(path, own=True)
+        acl = _read_acl(path)
     if not acl.protected and all(e.inherited for e in _strangers(acl)):
         try:
             _windows_protect(path)
@@ -120,8 +128,8 @@ def check_dir(path: str | os.PathLike[str]) -> None:
 
 
 def check_file(fd: int) -> None:
-    """Windows: NotPrivate unless the open file ``fd`` is this user's and nobody else is in
-    its ACL but SYSTEM and Administrators."""
+    """Windows: NotPrivate unless the open file ``fd`` is this user's (or Administrators' or
+    SYSTEM's) and nobody else is in its ACL but those two."""
     if _strangers(_read_acl(fd)):
         raise NotPrivate("other accounts have access to it")
 
@@ -133,7 +141,7 @@ def _is_link(st: os.stat_result) -> bool:
 
 _TOKEN_QUERY, _TOKEN_USER = 0x8, 1                # OpenProcessToken, GetTokenInformation
 _GENERIC_WRITE, _CREATE_NEW, _NORMAL = 0x40000000, 1, 0x80     # CreateFileW
-_READ_CONTROL, _WRITE_DAC, _SHARE_ALL, _OPEN_EXISTING = 0x20000, 0x40000, 0x7, 3
+_READ_CONTROL, _WRITE_DAC, _WRITE_OWNER, _SHARE_ALL, _OPEN_EXISTING = 0x20000, 0x40000, 0x80000, 0x7, 3
 _OPEN_ITSELF = 0x02000000 | 0x00200000            # BACKUP_SEMANTICS (a folder), OPEN_REPARSE_POINT (no link followed)
 _SDDL_REVISION = 1
 _FILE_OBJECT, _OWNER_INFO, _DACL_INFO, _PROTECTED_DACL = 1, 0x1, 0x4, 0x80000000     # Get/SetSecurityInfo
@@ -167,7 +175,8 @@ def _windows_libraries():
     advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
         wintypes.LPCWSTR, dword, pointer(void), void]
     advapi32.GetSecurityDescriptorDacl.argtypes = [void, pointer(wintypes.BOOL), pointer(void), pointer(wintypes.BOOL)]
-    advapi32.GetSecurityDescriptorControl.argtypes = [void, pointer(wintypes.WORD), pointer(dword)]
+    advapi32.GetSecurityDescriptorOwner.argtypes = [void, pointer(void), pointer(wintypes.BOOL)]
+    advapi32.GetSecurityDescriptorControl.argtypes =[void, pointer(wintypes.WORD), pointer(dword)]
     advapi32.GetAce.argtypes = [void, dword, pointer(void)]
     advapi32.GetSecurityInfo.argtypes = [handle, ctypes.c_int, dword, pointer(void), void, pointer(void), void,
                                          pointer(void)]
@@ -324,8 +333,9 @@ def _windows_acl(target: str | int) -> Acl:
         kernel32.LocalFree(descriptor)
 
 
-def _windows_protect(path: str) -> None:
-    """Give the folder ``path``, and what inherits from it, to this user alone."""
+def _windows_protect(path: str, *, own: bool = False) -> None:
+    """Give the folder ``path``, and what inherits from it, to this user alone; ``own``:
+    make the user the folder's owner too."""
     import ctypes
     from ctypes import wintypes
 
@@ -336,9 +346,14 @@ def _windows_protect(path: str) -> None:
         if not advapi32.GetSecurityDescriptorDacl(descriptor, ctypes.byref(present), ctypes.byref(dacl),
                                                   ctypes.byref(defaulted)) or not dacl:
             raise _error()
-        handle = _windows_open(kernel32, path, _READ_CONTROL | _WRITE_DAC)
+        owner, access, change = ctypes.c_void_p(), _READ_CONTROL | _WRITE_DAC, _DACL_INFO | _PROTECTED_DACL
+        if own:
+            if not advapi32.GetSecurityDescriptorOwner(descriptor, ctypes.byref(owner), ctypes.byref(defaulted)):
+                raise _error()
+            access, change = access | _WRITE_OWNER, change | _OWNER_INFO
+        handle = _windows_open(kernel32, path, access)
         try:
-            error = advapi32.SetSecurityInfo(handle, _FILE_OBJECT, _DACL_INFO | _PROTECTED_DACL, None, None, dacl, None)
+            error = advapi32.SetSecurityInfo(handle, _FILE_OBJECT, change, owner, None, dacl, None)
             if error:
                 raise ctypes.WinError(error)  # type: ignore[attr-defined]
         finally:

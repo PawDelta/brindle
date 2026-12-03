@@ -18,15 +18,17 @@ from brindle.service.errors import from_exception
 SECRET = "refresh-token-0123456789abcd"
 CREDS = {"refresh_token": SECRET}
 ME, EVERYONE = "S-1-5-21-1-2-3-1001", "S-1-1-0"
+SYSTEM, ADMINISTRATORS, ANOTHER_USER = "S-1-5-18", "S-1-5-32-544", "S-1-5-21-1-2-3-1002"
 ICACLS_LIMIT = 30.0
 
 
 class _FakeAcls:
     """The ACL of each file, as private_file's Windows calls would set and read it:
-    whether it is protected, and its entries (an SID, and whether it was inherited)."""
+    whether it is protected, and its entries (an SID, and whether it was inherited);
+    and its owner, where that isn't the user."""
 
     def __init__(self, monkeypatch):
-        self.acls = {}
+        self.acls, self.owners = {}, {}
         real_mkdir = os.mkdir
 
         def mkdir(path, mode=0o777, **kwargs):     # whatever mode was asked for
@@ -42,22 +44,28 @@ class _FakeAcls:
     def _key(self, target):
         return (os.fstat(target) if isinstance(target, int) else os.lstat(target)).st_ino
 
-    def protect(self, target):
+    def protect(self, target, *, own=False):
         self.acls[self._key(target)] = (True, [(ME, False)])
+        if own:
+            self.owners.pop(self._key(target), None)
 
     def create(self, path):
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
         os.fchmod(fd, 0o666)
-        self.protect(fd)
+        self.protect(fd, own=True)
         return fd
 
     def make_dir(self, path):
         os.mkdir(path)
-        self.protect(path)
+        self.protect(path, own=True)
 
     def read(self, target):
         protected, entries = self.acls[self._key(target)]
-        return private_file.Acl(ME, ME, protected, tuple(private_file.Entry(*entry) for entry in entries))
+        return private_file.Acl(self.owners.get(self._key(target), ME), ME, protected,
+                                tuple(private_file.Entry(*entry) for entry in entries))
+
+    def set_owner(self, path, sid):
+        self.owners[self._key(path)] = sid
 
     def inherited(self, path):
         path.mkdir(parents=True)
@@ -81,6 +89,9 @@ class _RealAcls:
         # An elevated process leaves what it makes to Administrators.
         self._icacls(path, "/setowner", os.environ["USERNAME"])
 
+    def set_owner(self, path, sid):
+        self._icacls(path, "/setowner", f"*{sid}")
+
     def grant_everyone(self, path):
         self._icacls(path, "/grant", f"*{EVERYONE}:R")
 
@@ -93,13 +104,32 @@ def acls(monkeypatch):
 def test_what_is_saved_is_loaded_where_modes_say_nothing(tmp_path, acls):
     new, existing = FileStore(tmp_path / "new" / "pro"), FileStore(tmp_path / "home" / "pro")
     acls.inherited(existing.dir)     # as a brindle that set no ACL left it, open to its parent's readers
-    for store in (new, existing):
+    elevated = FileStore(tmp_path / "elevated" / "pro")
+    acls.inherited(elevated.dir)     # the same, made by an elevated process
+    acls.set_owner(elevated.dir, ADMINISTRATORS)
+    for store in (new, existing, elevated):
         store.save(CREDS)
         assert store.load() == CREDS
         for target in (store.dir, store.path):
             acl = private_file._windows_acl(os.fspath(target))
             assert acl.owner == acl.user and acl.protected
             assert {entry.sid for entry in acl.entries} == {acl.user}
+
+
+@pytest.mark.parametrize("which", ["dir", "path"])
+def test_a_tight_store_may_be_owned_by_administrators_or_system_but_no_other_user(tmp_path, acls, which, monkeypatch):
+    def denied(*args, **kwargs):     # the user can't take it over
+        raise PermissionError(13, "Access is denied")
+
+    store = FileStore(tmp_path / "pro")
+    store.save(CREDS)
+    monkeypatch.setattr(private_file, "_windows_protect", denied)
+    for owner in (ADMINISTRATORS, SYSTEM):
+        acls.set_owner(getattr(store, which), owner)
+        assert store.load() == CREDS
+    acls.set_owner(getattr(store, which), ANOTHER_USER)
+    with pytest.raises(CredentialError):
+        store.load()
 
 
 @pytest.mark.parametrize("which", ["dir", "path"])
