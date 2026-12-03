@@ -87,6 +87,16 @@ BLOCKERS = [{"where": where, "problem": problem, "found": found, "test": test} f
     ("demo.discard", "read-only files, shell windows and psmux's spare server, which is in the folder, kept the practice "
      "repo from being removed", "run",
      "test_an_ended_practice_run_leaves_at_most_a_folder_psmux_is_in"),
+    ("providers.ClaudeCode.command", "a repo's rule packs made the system prompt 37,596 characters, past Windows' "
+     "32767-character command line: the pane's launcher couldn't start (WinError 206) and the session died", "run",
+     "test_a_session_with_a_long_system_prompt_fits_windows_command_line"),
+    ("agents.ended_at_launch", "a session whose CLI never started was paused 110 s later by the sweep, its pane "
+     "closed: the app said only that it ended", "run",
+     "tests/test_cull.py::test_a_session_whose_cli_ended_at_launch_is_failed_with_what_its_pane_said"),
+    ("providers._ClaudeLock", "os.open on a directory: no folder was ever trusted and Claude Code's lock was left "
+     "behind", "run", "tests/test_launch_health.py::test_a_folder_is_trusted_on_windows_where_no_directory_opens"),
+    ("config._replace_json", "os.replace onto config.json a reader had open: PUT /v1/app/theme failed (WinError 5)",
+     "run", "tests/test_config.py::test_a_setting_is_written_on_windows_while_a_reader_has_the_file_open"),
 )]
 
 # -- in the VM ------------------------------------------------------------------------------------
