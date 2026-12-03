@@ -1010,7 +1010,9 @@ def _active_ping_command(takes_screen: bool = False) -> None:
 _TAKES_SCREEN = frozenset({"start", "supervisor", "continue", "attach", "watch", "demo", "handover", "diff", "open"})
 # Commands that take it over only when asked to (`new --attach`): each
 # triggers the ping itself once its options are known.
-_TRIGGERS_ITSELF = frozenset({"new"})
+# `account` and `login` trigger it once they ran: a login first asks the account
+# whether its person saw the privacy notice elsewhere (_run_account).
+_TRIGGERS_ITSELF = frozenset({"new", "account", "login"})
 
 
 # Commands that tools run (hooks, status lines, the MCP server, the app's
@@ -2762,7 +2764,10 @@ def _run_account(args: list[str]) -> None:
         from brindle.config import RepoConfig
 
         cfg = RepoConfig()
-    raise typer.Exit(account_mod.run(cfg, repo_root, args, echo=typer.echo))
+    code = account_mod.run(cfg, repo_root, args, echo=typer.echo)
+    if _person_command("account"):
+        _active_ping_command()
+    raise typer.Exit(code)
 
 
 # -- brindle audit (brindle Enterprise: the local tamper-evident audit chain) ---------------------
