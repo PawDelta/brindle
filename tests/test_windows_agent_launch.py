@@ -12,8 +12,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import (agents, autopilot, check_scope, config, coverage_map, entry, git, permissions, pidctl, providers,
-                     providers_install, spawn, tmux, workspaces)
+from brindle import (active_ping, agents, autopilot, check_scope, config, coverage_map, disk, entry, git, intent,
+                     permissions, pidctl, providers, providers_install, spawn, tmux, workspaces)
 from brindle.config import set_local
 from brindle.db import Agent, Workspace
 from brindle.inbox import SOCKET_VAR
@@ -206,3 +206,57 @@ def test_an_agent_starts_and_ends_with_no_posix_shell(db, ws, monkeypatch):
     command = argv[argv.index("_run-agent") + 1:]
     assert pane_run.main(command[0], command[2:]) == 7
     assert orphans == [["_ended", "w1"]]
+
+
+@pytest.fixture
+def no_posix(monkeypatch):
+    """``os`` as it is on Windows, where these are missing."""
+    for name in ("getuid", "getgid", "mkfifo", "fchmod", "O_NOFOLLOW"):
+        monkeypatch.delattr(os, name, raising=False)
+    monkeypatch.setattr(pidctl, "WINDOWS", True)
+
+
+def test_a_send_waits_without_fifos(brindle_home, no_posix):
+    checks = iter([False, True])
+    active_ping._wait_for(lambda: next(checks), active_ping._now() + 0.05)
+    assert next(checks, None) is None     # it waited, then looked again
+
+
+def test_a_log_is_rotated_without_uids(brindle_home, no_posix, monkeypatch):
+    monkeypatch.setattr(disk, "retention", lambda: disk.Retention(log_mb=1))
+    home = config.brindle_home()
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "ollama.log").write_bytes(b"y\n" * disk.MB)
+    disk.retain()
+    assert (home / "ollama.log").stat().st_size == 0
+    assert (home / "ollama.log.1").read_bytes() == b"y\n" * disk.MB
+
+
+def test_an_intent_is_kept_without_nofollow(tmp_path, no_posix):
+    with intent._slot(tmp_path / "slot", block=True) as slot:
+        slot.write("1")
+    assert (tmp_path / "slot").read_text() == "1"
+
+
+def test_processes_folders_are_unknown_not_none(real_process_scan, no_posix):
+    assert disk._cwds() is None     # so nothing that may be in use is removed
+
+
+def test_repository_hooks_are_forwarded_without_symlinks(repo, tmp_path, monkeypatch):
+    def refused(*args, **kwargs):
+        raise OSError("A required privilege is not held by the client")
+
+    hooks = repo / ".git" / "hooks"
+    hooks.mkdir(exist_ok=True)
+    (hooks / "pre-commit").write_bytes(b"#!/bin/sh\necho pre-commit > hook-runs\n")
+    (hooks / "pre-commit").chmod(0o755)
+    monkeypatch.setattr(pidctl, "WINDOWS", True)
+    monkeypatch.setattr(type(hooks), "symlink_to", refused)
+
+    git.install_attribution_hook(repo)
+
+    message = tmp_path / "message"
+    message.write_text("A change\n\n🤖 Generated with Claude Code\n", encoding="utf-8")
+    git.run(["commit", "--allow-empty", "-F", str(message)], repo)
+    assert (repo / "hook-runs").read_text().strip() == "pre-commit"
+    assert git.out(["log", "-1", "--format=%B"], repo).strip() == "A change"

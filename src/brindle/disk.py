@@ -734,6 +734,12 @@ RECORDS = "archived records past retention"
 TRANSCRIPTS = "archived transcripts past retention"
 
 
+def _own_regular(st: os.stat_result) -> bool:
+    """A regular file of this user's with no other name. Windows has no uids:
+    brindle's home there is in the user's own profile."""
+    return stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and (not hasattr(os, "getuid") or st.st_uid == os.getuid())
+
+
 def _own_file(p: Path) -> os.stat_result | None:
     """``p``'s lstat when it is a regular file of this user's with no other
     name (not a symlink, nor a hard link to the database, say), else None."""
@@ -741,8 +747,7 @@ def _own_file(p: Path) -> os.stat_result | None:
         st = p.lstat()
     except OSError:
         return None
-    ok = stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_uid == os.getuid()
-    return st if ok else None
+    return st if _own_regular(st) else None
 
 
 def _backups() -> list[Path]:
@@ -860,7 +865,8 @@ def _replace(dest: Path, write, mode: int = 0o600) -> None:
     fd, tmp = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.")
     try:
         with os.fdopen(fd, "wb") as out:
-            os.fchmod(out.fileno(), mode)
+            if hasattr(os, "fchmod"):       # Windows: the folder's ACL decides
+                os.fchmod(out.fileno(), mode)
             write(out)
         os.replace(tmp, dest)
     except BaseException:
@@ -874,10 +880,13 @@ def rotate(log_file: Path) -> None:
     appending to it carries on in the same file. Only a regular file of
     brindle's own with no other name: a symlink or hard link (to the
     database, say) raises OSError and is left alone."""
-    fd = os.open(log_file, os.O_RDWR | os.O_NOFOLLOW)
+    if not hasattr(os, "O_NOFOLLOW") and not _own_file(log_file):
+        raise OSError(f"{log_file} isn't a log file of brindle's own")
+    # O_BINARY: the copy is byte for byte on Windows too.
+    fd = os.open(log_file, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != os.getuid():
+        if not _own_regular(st):
             raise OSError(f"{log_file} isn't a log file of brindle's own")
         with os.fdopen(os.dup(fd), "rb") as src:
             _replace(log_file.with_name(log_file.name + ".1"), lambda out: shutil.copyfileobj(src, out),

@@ -71,6 +71,7 @@ class Demo:
         self.server = f"mvp{os.getpid()}"
         self.env = {**{k: v for k, v in os.environ.items() if not k.startswith(("BRINDLE_", "TMUX", "PSMUX"))},
                     "BRINDLE_HOME": str(self.home), "BRINDLE_TMUX_SOCKET": self.server,
+                    "DO_NOT_TRACK": "1",        # a demo isn't someone using brindle
                     "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}"}
         self.daemon: subprocess.Popen | None = None
         self.info: dict = {}
@@ -299,7 +300,7 @@ class Demo:
             if len(exes) != 1:
                 raise Failed(f"the installer left {[exe.name for exe in exes]} in {folder}")
             script.write_text(f'@set "BRINDLE_HOME={self.home}"\n@set "BRINDLE_ENGINE=native"\n'
-                              f'@set "BRINDLE_TMUX_SOCKET={self.server}"\n@set "BRINDLE_BIN={self.bin / "brindle.exe"}"\n'
+                              f'@set "DO_NOT_TRACK=1"\n@set "BRINDLE_TMUX_SOCKET={self.server}"\n@set "BRINDLE_BIN={self.bin / "brindle.exe"}"\n'
                               f'@start "" "{exes[0]}"\n', encoding="utf-8")
             powershell(f"Register-ScheduledTask -TaskName '{task}' -Action (New-ScheduledTaskAction -Execute '{script}') "
                        "-Principal (New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive) | Out-Null; "
@@ -310,7 +311,7 @@ class Demo:
                     f"Get-NetTCPConnection -State Established -RemotePort {self.info['port']} -ErrorAction SilentlyContinue | "
                     "Where-Object { $_.OwningProcess -in $ids } | Select-Object -First 1 | ForEach-Object { "
                     "\"$((Get-Process -Id $_.OwningProcess).ProcessName) $($_.OwningProcess) from port $($_.LocalPort), "
-                    "app pid $($app[0].ProcessId) in desktop session $($app[0].SessionId)\" }")
+                    "app pid $($app[0].ProcessId) in desktop session $($app[0].SessionId)\" }; exit 0")      # no connection yet is no error
             seen = self.until("connection from the desktop app", 2, lambda: powershell(look))
             return f"{exes[0]} reached the daemon: {seen} to 127.0.0.1:{self.info['port']}"
         finally:

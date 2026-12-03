@@ -303,7 +303,7 @@ def _wait_for(ready, until: float) -> None:
     a check and the wait wakes the wait at once: it can't go unseen."""
     try:
         waiter: _Waiter | _Unwoken = _Waiter()
-    except OSError:     # no FIFO here: the wait still ends on time, unwoken
+    except (OSError, AttributeError):     # no FIFO here (Windows has no os.mkfifo): the wait still ends on time, unwoken
         waiter = _Unwoken()
     _waiting.waiter = waiter
     try:

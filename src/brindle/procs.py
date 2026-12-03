@@ -507,6 +507,8 @@ def cwds(ignore: frozenset[str] | set[str] | list[str] = frozenset()) -> dict[in
     (``Refused``; not one that exited during the scan, one running with
     another's ids, a known service manager or agent, nor one named in
     ``ignore``: see ``_excused``) or an lsof that failed part way."""
+    if pidctl.WINDOWS:
+        raise OSError("Windows doesn't say which folder another process is in")
     ignore = frozenset(ignore)
     proc = PROC
     if (proc / "self" / "cwd").exists():
