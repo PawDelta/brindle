@@ -324,7 +324,10 @@ def _agent_role(a: Agent, repo_root: str | None) -> str | None:
 def _agent_surface(a: Agent, repo_root: str | None) -> Literal["native", "terminal"]:
     if a.provider != "native":
         return "terminal"
-    enabled = config.user_settings().get("native_view")
+    try:
+        enabled = config.user_settings().get("native_view")
+    except (OSError, ValueError):
+        return "terminal"
     if enabled is not True and enabled != "on":
         return "terminal"
 
