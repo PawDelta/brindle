@@ -12,7 +12,8 @@ import { mono } from "../../components/ui";
 /* `code`, ![alt](src), [text](href), **strong**, *em* or _em_, in that order of precedence. */
 export const INLINE = /(`+)([\s\S]*?[^`])\1(?!`)|!\[([^\]]*)\]\(([^)\s]*)[^)]*\)|\[([^\]]+)\]\(([^)\s]*)[^)]*\)|\*\*([\s\S]+?)\*\*|__([\s\S]+?)__|\*([^*\s][^*]*?)\*|\b_([^_\s][^_]*?)_\b/g;
 
-export function inline(text: string, key = "i"): ReactNode[] {
+/* `codeClass`: how `code` looks, for a view with its own (the drawn session view's 13px code beside 15px prose). */
+export function inline(text: string, key = "i", codeClass = `${mono} rounded bg-surface-2 px-1`): ReactNode[] {
   const out: ReactNode[] = [];
   let last = 0;
   let n = 0;
@@ -21,7 +22,7 @@ export function inline(text: string, key = "i"): ReactNode[] {
     const k = `${key}.${n++}`;
     if (m[2] !== undefined) {
       out.push(
-        <code key={k} className={`${mono} rounded bg-surface-2 px-1`}>
+        <code key={k} className={codeClass}>
           {m[2]}
         </code>,
       );
@@ -34,13 +35,13 @@ export function inline(text: string, key = "i"): ReactNode[] {
     } else if (m[6] !== undefined) {
       out.push(
         <span key={k} className="underline decoration-line-strong" title={m[6]}>
-          {inline(m[5], k)}
+          {inline(m[5], k, codeClass)}
         </span>,
       );
     } else if (m[7] !== undefined || m[8] !== undefined) {
-      out.push(<strong key={k}>{inline(m[7] ?? m[8], k)}</strong>);
+      out.push(<strong key={k}>{inline(m[7] ?? m[8], k, codeClass)}</strong>);
     } else {
-      out.push(<em key={k}>{inline(m[9] ?? m[10], k)}</em>);
+      out.push(<em key={k}>{inline(m[9] ?? m[10], k, codeClass)}</em>);
     }
     last = m.index + m[0].length;
   }

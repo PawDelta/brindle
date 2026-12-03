@@ -306,11 +306,39 @@ export function FileTree<F extends { path: string }>({ files, renderFile, prefix
   ));
 }
 
-/* Pair adjacent removed/added runs so context stays aligned in split view. */
-function HunkLines({ file, hunk, split }: { file: FileDiff; hunk: Hunk; split: boolean }) {
+/* Pair adjacent removed/added runs so context stays aligned in split view.
+   Unified, `gutter` numbers each line from the hunk's header (removed lines by
+   the old file, the rest by the new), and tone "outcome" draws a change as a
+   result reads it (the drawn session view): removed lines on the fail tint and
+   the sign in its own column, rather than the review's sap. `font` sets the
+   text's face and size. */
+export function HunkLines({ file, hunk, split, gutter = false, tone = "review", font = mono }: {
+  file: FileDiff;
+  hunk: Hunk;
+  split: boolean;
+  gutter?: boolean;
+  tone?: "review" | "outcome";
+  font?: string;
+}) {
   const lines = file.lines.slice(hunk.start + 1, hunk.end);
   // w-max min-w-full: a line wider than the pane carries its colour to its end when scrolled across.
-  if (!split) return <pre className={`${mono} w-max min-w-full leading-5`}>{lines.map((line, i) => <div key={i} className={`px-s2 whitespace-pre ${lineClass(line)}`}>{line || " "}</div>)}</pre>;
+  if (!split && !gutter && tone === "review") return <pre className={`${font} w-max min-w-full leading-5`}>{lines.map((line, i) => <div key={i} className={`px-s2 whitespace-pre ${lineClass(line)}`}>{line || " "}</div>)}</pre>;
+  if (!split) {
+    let old = Number(hunk.header.match(/@@ -(\d+)/)?.[1] ?? 1);
+    let neu = hunk.newStart;
+    return <pre className={`${font} w-max min-w-full leading-5`}>{lines.map((line, i) => {
+      const sign = line[0] === "+" || line[0] === "-" ? line[0] : " ";
+      const n = sign === "-" ? old++ : sign === "+" ? neu++ : (old++, neu++);
+      const ground = tone === "review" ? lineClass(line) : sign === "+" ? "bg-pass-soft" : sign === "-" ? "bg-fail-soft" : "";
+      return <div key={i} className={`flex whitespace-pre ${ground} ${!gutter && tone === "outcome" ? "pl-3" : ""}`} data-line={sign === "+" ? "add" : sign === "-" ? "del" : "context"}>
+        {gutter && <span aria-hidden className="w-[42px] shrink-0 select-none pr-2 text-right text-ink-3">{n}</span>}
+        {tone === "review" ? <span className="px-s2">{line || " "}</span> : <>
+          <span aria-hidden className={`w-4 shrink-0 select-none ${sign === "+" ? "text-pass" : "text-fail"}`}>{sign === " " ? "" : sign}</span>
+          <span className="pr-3 text-ink">{line.slice(1) || " "}</span>
+        </>}
+      </div>;
+    })}</pre>;
+  }
   const rows: [string | null, string | null][] = [];
   let removed: string[] = [];
   let added: string[] = [];
