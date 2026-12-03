@@ -12,7 +12,6 @@ identity and otherwise one entry per provider.
 
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import json
 import math
@@ -28,7 +27,7 @@ from pathlib import Path
 from typing import BinaryIO
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from brindle import subscription_usage
+from brindle import filelock, subscription_usage
 from brindle.config import RepoConfig, brindle_home
 
 CLAUDE_FRESH_SECONDS = 15 * 60   # the status line only reports while a session runs
@@ -947,7 +946,7 @@ def _claim_usage_refresh(force: bool, key: str, *, stamp_name: str = CLAUDE_USAG
     try:
         stamp.parent.mkdir(parents=True, exist_ok=True)
         with open(stamp.with_name(stamp.name + ".lock"), "a") as lock:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            filelock.acquire(lock)
             try:
                 asked = stamp.stat().st_mtime
             except FileNotFoundError:

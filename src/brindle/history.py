@@ -24,7 +24,6 @@ the report, merge or check it describes.
 
 from __future__ import annotations
 
-import fcntl
 import gzip
 import io
 import json
@@ -36,6 +35,7 @@ from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 
+from brindle import filelock
 from brindle.config import brindle_home
 from brindle.db import DB, Agent, HistoryEntry, Workspace
 from brindle.redact import REDACTED, mask, mask_data
@@ -140,7 +140,7 @@ def archive_lock() -> Iterator[None]:
     rewritten, so neither loses the other's lines."""
     fd = os.open(_private_dir(archive_dir()) / ".lock", os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        filelock.acquire(fd)
         yield
     finally:
         os.close(fd)

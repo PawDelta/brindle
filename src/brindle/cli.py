@@ -2486,15 +2486,13 @@ def rules_reject(key: str = typer.Argument(..., help="The suggestion's key (or i
 @app.command("_learn-rules", hidden=True)
 def learn_rules_cmd(repo_root: str) -> None:
     """Group new review findings in the background (learned_rules.refresh_later)."""
-    import fcntl
-
-    from brindle import learned_rules
+    from brindle import filelock, learned_rules
     from brindle.config import brindle_home
 
     db = _helper_db()
     with open(brindle_home() / "learned-rules.lock", "w") as lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            filelock.acquire(lock, blocking=False)
         except OSError:
             return      # another refresh is at it; it picks this finding up too, or the next one does
         try:
