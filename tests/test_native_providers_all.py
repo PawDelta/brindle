@@ -68,6 +68,25 @@ def test_azure_reports_missing_resource(provider_table, monkeypatch):
         catalog.resolve("azure/gpt-4o")
 
 
+@pytest.mark.parametrize("cold_cache", [False, True], ids=["private-deployment", "cold-cache"])
+def test_explicit_azure_deployment_works_without_catalog_entry(tmp_path, monkeypatch, provider_table, cold_cache):
+    monkeypatch.setenv("TEAM_AZURE_KEY", "fixture-key")
+    provider_table("azure", "gpt-4o", ["AZURE_RESOURCE_NAME", "AZURE_API_KEY"], npm="@ai-sdk/azure")
+    if cold_cache:
+        monkeypatch.setattr(catalog, "_read_cache", lambda: None)
+        monkeypatch.setattr(catalog, "load", lambda: pytest.fail("explicit Azure profile fetched the catalog"))
+    agents = tmp_path / ".brindle" / "agents"
+    agents.mkdir(parents=True)
+    (agents / "azure-test.md").write_text(
+        "---\nprovider: native\nmodel: azure/team-gpt\napi: azure\napi_key_env: TEAM_AZURE_KEY\n"
+        "base_url: https://fixture-resource.openai.azure.com/openai/deployments/team-gpt?api-version=2024-06-01\n"
+        "---\nAzure worker\n")
+
+    endpoint = endpoint_for(load_profile("azure-test", str(tmp_path)))
+    assert urlsplit(endpoint.url()).path == "/openai/deployments/team-gpt/chat/completions"
+    assert Client(endpoint)._headers().get("api-key") == "fixture-key"
+
+
 @pytest.mark.parametrize("model,version,limit_field,cold_cache", [
     ("gpt-4o", "2024-06-01", "max_tokens", False),
     ("o3", "2025-04-01-preview", "max_completion_tokens", False),
