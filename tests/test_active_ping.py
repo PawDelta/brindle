@@ -433,7 +433,7 @@ def accounts(ping, monkeypatch, tmp_path, signing_key):
 
     kept = {}       # access token (the account) -> the policy version it keeps
     asked = []      # each call to the account's record
-    backend = SimpleNamespace(deployed=True)
+    backend = SimpleNamespace(deployed=True, policy=active_ping.POLICY_VERSION)   # the policy it publishes
 
     def request(method, url, form, headers):
         if not url.endswith("/me/privacy-notice"):
@@ -443,7 +443,7 @@ def accounts(ping, monkeypatch, tmp_path, signing_key):
             return 404, {"error": "not_found"}
         who = headers["Authorization"].removeprefix("Bearer ")
         if method == "PUT":
-            if form["policy_version"] != active_ping.POLICY_VERSION:
+            if form["policy_version"] != backend.policy:
                 return 409, {}
             kept[who] = form["policy_version"]
         return 200, {"policy_version": kept.get(who), "seen_at": None}
@@ -451,13 +451,26 @@ def accounts(ping, monkeypatch, tmp_path, signing_key):
     monkeypatch.setattr(auth, "UrllibTransport", lambda timeout=None: SimpleNamespace(request=request))
 
     def install(name, machine="one"):
+        # The sign-in is the OS user's, as the keychain keeps it: every home
+        # on a machine shares it, its refresh lock and its marker.
+        signin = tmp_path / "machines" / machine / ".brindle" / "pro"
         monkeypatch.setenv("BRINDLE_HOME", str(tmp_path / "installs" / name))
         monkeypatch.setattr(auth, "_user_home", lambda: tmp_path / "machines" / machine)
+        monkeypatch.setattr(credentials, "file_store_dir", lambda: signin)
+        monkeypatch.setattr(auth, "lock_path", lambda: signin / "refresh.lock")
+
+    def entitlement(who):
+        return pro_fixtures.sign(signing_key, pro_fixtures.claims(sub=who))
+
+    def seen_for(who):
+        """What this machine keeps as seen by ``who``'s account."""
+        return active_ping._account_seen(active_ping._account_id({"entitlement": entitlement(who),
+                                                                  "base_url": BASE}))
 
     def sign_in(who, login=True):
         credentials.default_store().save({"signin": who, "refresh_token": f"r-{who}", "access_token": who,
                                           "access_expires_at": time.time() + 3600, "base_url": BASE,
-                                          "entitlement": pro_fixtures.sign(signing_key, pro_fixtures.claims(sub=who))})
+                                          "entitlement": entitlement(who)})
         auth._note_signin()
         sync = getattr(active_ping, "sync_account", None)   # what `brindle account login` runs after it
         if login and sync is not None:
@@ -468,7 +481,7 @@ def accounts(ping, monkeypatch, tmp_path, signing_key):
         auth._note_signin()
 
     return SimpleNamespace(kept=kept, asked=asked, backend=backend, install=install, sign_in=sign_in,
-                           sign_out=sign_out)
+                           sign_out=sign_out, seen_for=seen_for)
 
 
 def test_once_per_person_seen_on_another_install_with_the_same_account_is_not_shown_here(ping, accounts):
@@ -541,6 +554,70 @@ def test_once_per_person_another_account_on_this_os_user_is_not_covered_by_the_f
     assert accounts.kept == {"ann": active_ping.POLICY_VERSION, "bob": active_ping.POLICY_VERSION}
 
 
+@pytest.mark.parametrize("switch_at", [
+    pytest.param(1, id="before-the-lookup", marks=pytest.mark.variant(
+        "another sign-in's answer, got with its token, was kept as the first account's")),
+    pytest.param(2, id="before-the-record", marks=pytest.mark.variant(
+        "the notice seen while one account was signed in was recorded with the next sign-in's token")),
+])
+def test_once_per_person_a_sign_in_changed_during_the_account_request_is_not_mixed_up(ping, monkeypatch,
+                                                                                     accounts, switch_at):
+    if switch_at == 1:
+        accounts.kept["bob"] = active_ping.POLICY_VERSION   # Bob saw it elsewhere: his answer isn't Ann's
+    accounts.install("laptop", machine="laptop")
+    accounts.sign_in("ann")
+    assert active_ping.NOTICE in ping.command().stderr     # to tell Ann's account, by the helper
+    real, calls = auth.authed, []
+
+    def another_signs_in_first(*args, **kwargs):
+        calls.append(args[2])
+        if len(calls) == switch_at:     # Bob signs in (another home) after the helper read Ann's sign-in
+            accounts.sign_in("bob", login=False)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(auth, "authed", another_signs_in_first)
+    ping.drain()
+    if switch_at == 1:
+        assert accounts.seen_for("ann") is None     # Bob's answer isn't kept as Ann's
+    else:
+        assert "bob" not in accounts.kept       # nothing told to Bob's account for Ann
+
+
+@pytest.mark.variant("a lookup stamped for the day kept a sign-in made since in another home from being asked")
+def test_once_per_person_a_sign_in_changed_in_another_home_is_asked_the_same_day(ping, accounts):
+    accounts.install("desktop", machine="desktop")
+    accounts.sign_in("bob")
+    assert active_ping.NOTICE in ping.command().stderr
+    ping.drain()
+    accounts.install("app", machine="laptop")
+    accounts.sign_in("ann")         # the app's engine asked Ann's account today
+    accounts.install("cli", machine="laptop")
+    accounts.sign_in("bob")         # the same day, a terminal signs Bob in instead
+    accounts.install("app", machine="laptop")
+    assert ping.app.get("/v1/active-ping").json()["notice_due"] is False
+    assert active_ping.NOTICE not in ping.command().stderr
+
+
+@pytest.mark.variant("a record the backend refused while its policy lagged the client's was never told again")
+def test_once_per_person_a_record_refused_for_an_older_backend_policy_is_told_once_it_catches_up(ping, accounts):
+    accounts.backend.policy = "2026-01-01"      # the client ships a policy the backend doesn't publish yet
+    accounts.install("laptop", machine="laptop")
+    accounts.sign_in("ann")
+    assert active_ping.NOTICE in ping.command().stderr
+    ping.drain()
+    assert accounts.kept == {}
+    tried = len(accounts.asked)
+    ping.command()
+    ping.drain()
+    assert len(accounts.asked) == tried         # once a day
+    accounts.backend.policy = active_ping.POLICY_VERSION
+    ping.clock.day += timedelta(days=1)
+    ping.command()
+    ping.drain()
+    assert accounts.kept == {"ann": active_ping.POLICY_VERSION}
+
+
+@pytest.mark.variant("a backend without the endpoint (404) made every command ask again, or lost the record")
 def test_once_per_person_an_account_endpoint_not_deployed_falls_back_to_the_machines_record(ping, accounts):
     accounts.backend.deployed = False
     accounts.install("app")
@@ -557,9 +634,11 @@ def test_once_per_person_an_account_endpoint_not_deployed_falls_back_to_the_mach
     accounts.sign_in("ann")
     assert active_ping.NOTICE not in ping.command().stderr
     accounts.install("app")
-    ping.command()
-    ping.drain()
-    assert len(accounts.asked) == tried + 1     # the second home's login only
+    for _ in range(2):
+        ping.command()
+        ping.drain()
+    # The second home's login, and this home once for that new sign-in.
+    assert len(accounts.asked) == tried + 2
     # Deployed later: the next day's helper tells the account what was seen here.
     accounts.backend.deployed = True
     ping.clock.day += timedelta(days=1)
@@ -605,6 +684,7 @@ def test_once_per_person_a_new_policy_version_is_shown_once_more(ping, monkeypat
     assert "the policy changed again" not in ping.command().stderr
 
 
+@pytest.mark.variant("a notice seen on another install counted as this EU install's consent to send")
 def test_once_per_person_an_eu_install_with_the_notice_seen_elsewhere_sends_nothing_until_opted_in(
         ping, request, monkeypatch, accounts):
     route = "/v1/active-ping"

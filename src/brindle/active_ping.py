@@ -1385,17 +1385,42 @@ def _current_account(state: dict) -> str | None:
     return current["account"] if mark is not None and current.get("signin") == mark else None
 
 
+class _AccountStore:
+    """``store`` as one account's requests may use it: a record read from it
+    (for the request's token, and for a refresh under the refresh lock) is
+    used only while it is still that account's (_account_id); another
+    sign-in's, stored meanwhile, fails the request closed (``record_changed``)
+    instead of sending for it. Saves go to ``store``: only a refresh of the
+    account's own record makes them."""
+
+    def __init__(self, store, account: str):
+        self._store, self._account = store, account
+
+    def load(self):
+        from brindle.pro import auth
+
+        record = self._store.load() or {}
+        if _account_id(record) != self._account:
+            raise auth.AuthError("the stored sign-in changed", code="record_changed")
+        return record
+
+    def save(self, record):
+        self._store.save(record)
+
+    def delete(self):
+        self._store.delete()
+
+
 def _account_notice(client, store, version: str | None = None) -> str | None:
     """The policy the account says its person saw (GET), or after recording
-    ``version`` there (PUT); None: none, or (a 409) another policy than the
-    backend's. A backend without the endpoint (404, 405) raises like any other
-    failure: the person's record here goes on counting alone."""
+    ``version`` there (PUT); None: none. Anything else raises: a PUT the
+    backend refuses (409: its policy isn't ``version`` yet) is told again
+    the next day, and a backend without the endpoint (404, 405) leaves the
+    person's record here counting alone."""
     from brindle.pro import auth
 
     form = None if version is None else auth.JSONBody({"policy_version": version})
     status, body = auth.authed(client, store, "GET" if version is None else "PUT", ACCOUNT_NOTICE_PATH, form)
-    if status == 409 and version is not None:
-        return None
     if status != 200 or not isinstance(body, dict):
         raise RuntimeError(f"HTTP {status}")
     return _policy(body.get("policy_version"))
@@ -1403,11 +1428,13 @@ def _account_notice(client, store, version: str | None = None) -> str | None:
 
 def _account_due(state: dict) -> bool:
     """Whether the account's record is to be asked (or told): once a day and
-    once more for a new policy, when a sign-in was ever made here, and again
-    once the notice is recorded with an account signed in."""
+    once more for a new policy or another sign-in (made by any brindle of
+    this OS user), when a sign-in was ever made here, and again once the
+    notice is recorded with an account signed in."""
     sync = state.get(ACCOUNT_SYNC)
     sync = sync if isinstance(sync, dict) else {}
-    if sync.get("day") == _today() and sync.get("policy") == POLICY_VERSION:
+    if (sync.get("day") == _today() and sync.get("policy") == POLICY_VERSION
+            and sync.get("signin") == _signin_mark()):
         return False    # asked today (a push that failed then waits for tomorrow)
     if isinstance(sync.get("push"), dict):
         return True
@@ -1453,17 +1480,28 @@ def sync_account(*, force: bool = False, client=None, store=None) -> None:
     if account is not None:
         try:
             client = client or auth.Client(creds.get("base_url"), auth.UrllibTransport(timeout=ACCOUNT_TIMEOUT))
-            said = _account_notice(client, store)
+            # Every request (and any refresh it needs) goes with this
+            # account's own token, or not at all: what it answers is that
+            # account's, whichever sign-in is stored by the time it does.
+            bound = _AccountStore(store, account)
+            said = _account_notice(client, bound)
             if said is not None:
                 _note_person_seen(said, account=account)
             if push is not None and (said or "") < POLICY_VERSION:
-                if _account_notice(client, store, POLICY_VERSION):
+                if _account_notice(client, bound, POLICY_VERSION) == POLICY_VERSION:
                     _note_person_seen(account=account)
-            push = None
-        except Exception:  # noqa: BLE001 - offline, no such endpoint yet, a bad answer: tomorrow
+                    push = None
+            else:
+                push = None
+        except Exception:  # noqa: BLE001 - offline, no such endpoint yet, a refusal: tomorrow
             pass
     try:
         with _locked(path, until=time.monotonic() + LOCK_WAIT):
+            # Another sign-in since the one read (another home's login,
+            # logout or org switch): nothing is kept for this one, and the
+            # next trigger asks for the new one.
+            if _signin_mark() != mark:
+                return
             state = config._read_json(path)
             now = state.get(ACCOUNT_SYNC) if isinstance(state.get(ACCOUNT_SYNC), dict) else {}
             # A notice recorded while the account was asked (_acknowledge) is
@@ -1471,7 +1509,7 @@ def sync_account(*, force: bool = False, client=None, store=None) -> None:
             if now != asked:
                 state[ACCOUNT_SYNC] = now
             else:
-                state[ACCOUNT_SYNC] = {"day": _today(), "policy": POLICY_VERSION,
+                state[ACCOUNT_SYNC] = {"day": _today(), "policy": POLICY_VERSION, "signin": mark,
                                        **({"push": push} if push is not None else {})}
             state[ACCOUNT_CURRENT] = {"signin": mark, "account": account}
             config._replace_json(path, state)
