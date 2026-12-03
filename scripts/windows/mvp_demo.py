@@ -1,6 +1,6 @@
 """Prove brindle end to end on native Windows, in the VM, and write what happened to mvp-demo.json.
 
-Usage (on the Mac): python3 scripts/windows/mvp_demo.py [--keep]
+Usage (on the Mac): python3 scripts/windows/mvp_demo.py [--keep] [--app <the Windows app's setup.exe>]
 
 Copies HEAD to the VM as scripts/winvm_run.py does (the same ssh config and folder),
 installs brindle there from that copy, and runs this file's other half in the VM:
@@ -8,7 +8,11 @@ a clean BRINDLE_HOME, a fresh git repo, a private psmux server, the daemon as th
 starts it, one supervisor chat started through the daemon's API, one worker on Haiku, its
 branch reviewed and merged by brindle's own pipeline, and the app's reads of it all. It
 uses the Claude Code sign-in the VM has, for a few short turns. --keep leaves the demo's
-folder in the VM.
+folder in the VM. --app also installs the desktop app there, opens it on the VM's desktop,
+looks for its connection to the daemon and uninstalls it.
+
+Claude Code's first-run notes must have been accepted on the VM by the person whose
+account it is: brindle refuses the session until then, and this script never accepts them.
 
 Every fact in the report is read from the run: the daemon's API, brindle's database, git
 and Windows' own record of the processes started. Exits 0 only when every step passed.
@@ -47,6 +51,14 @@ TASK = (f"This is a tiny demo. Make exactly one assign call now, and do nothing 
 
 class Failed(Exception):
     """A step that didn't pass, with why."""
+
+
+def powershell(command: str) -> str:
+    done = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
+                          stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace")
+    if done.returncode:
+        raise Failed(f"PowerShell: {done.stderr.strip()[:800]}")
+    return done.stdout.strip()
 
 
 class Demo:
@@ -274,6 +286,39 @@ class Demo:
             raise Failed(f"NOTES.md on {branch} has no such line: {notes!r}")
         return f"{self.merge_sha[:12]} is on {branch} ({self.git('rev-parse', '--short', branch)}), NOTES.md has {LINE!r}"
 
+    def app(self, installer: Path) -> str:
+        """The desktop app, installed, opened on the VM's signed-in desktop (a task of its own:
+        ssh has no desktop) and seen connected to this daemon's port. Taken away again after."""
+        folder = Path(os.environ["LOCALAPPDATA"]) / "brindle"
+        if folder.exists():
+            raise Failed(f"{folder} is already there: left as it is")
+        task, script = f"brindle-{self.server}", self.base / "app.cmd"
+        try:
+            subprocess.run([str(installer), "/S"], check=True)
+            exes = [exe for exe in folder.glob("*.exe") if "uninstall" not in exe.name.lower()]
+            if len(exes) != 1:
+                raise Failed(f"the installer left {[exe.name for exe in exes]} in {folder}")
+            script.write_text(f'@set "BRINDLE_HOME={self.home}"\n@set "BRINDLE_ENGINE=native"\n'
+                              f'@set "BRINDLE_TMUX_SOCKET={self.server}"\n@set "BRINDLE_BIN={self.bin / "brindle.exe"}"\n'
+                              f'@start "" "{exes[0]}"\n', encoding="utf-8")
+            powershell(f"Register-ScheduledTask -TaskName '{task}' -Action (New-ScheduledTaskAction -Execute '{script}') "
+                       "-Principal (New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive) | Out-Null; "
+                       f"Start-ScheduledTask -TaskName '{task}'")
+            look = (f"$all = Get-CimInstance Win32_Process; $app = @($all | Where-Object ExecutablePath -eq '{exes[0]}'); "
+                    "$ids = @($app.ProcessId); $more = $ids; while ($more) { $more = @(($all | Where-Object { "
+                    "$_.ParentProcessId -in $more -and $_.ProcessId -notin $ids }).ProcessId); $ids += $more }; "
+                    f"Get-NetTCPConnection -State Established -RemotePort {self.info['port']} -ErrorAction SilentlyContinue | "
+                    "Where-Object { $_.OwningProcess -in $ids } | Select-Object -First 1 | ForEach-Object { "
+                    "\"$((Get-Process -Id $_.OwningProcess).ProcessName) $($_.OwningProcess) from port $($_.LocalPort), "
+                    "app pid $($app[0].ProcessId) in desktop session $($app[0].SessionId)\" }")
+            seen = self.until("connection from the desktop app", 2, lambda: powershell(look))
+            return f"{exes[0]} reached the daemon: {seen} to 127.0.0.1:{self.info['port']}"
+        finally:
+            powershell(f"Unregister-ScheduledTask -TaskName '{task}' -Confirm:$false -ErrorAction SilentlyContinue; "
+                       f"Get-Process | Where-Object {{ $_.Path -like '{folder}\\*' }} | Stop-Process -Force; exit 0")
+            if (folder / "uninstall.exe").exists():
+                subprocess.run([str(folder / "uninstall.exe"), "/S"])
+
     # Cleaning up
 
     def stop(self) -> None:
@@ -353,13 +398,19 @@ def versions(commit: str) -> dict:
             "brindle": __version__, "brindle_commit": commit}
 
 
-def in_vm(commit: str, keep: bool) -> int:
+def in_vm(commit: str, keep: bool, installer: Path | None) -> int:
     demo = Demo(commit)
-    starts = None
+    starts, gui = None, "not driven"
     try:
         starts = Starts(demo.base / "starts.log")
         demo.step("a clean BRINDLE_HOME and a fresh git repo", demo.make_repo)
         demo.step("the daemon runs natively", demo.start_daemon)
+        if installer:
+            try:
+                gui = demo.app(installer)
+            except Exception as e:  # noqa: BLE001 - an extra: said in the report, and `ok` rests on the steps
+                gui = f"not driven: {type(e).__name__}: {e}"
+            print("app  " + gui, flush=True)
         demo.step("a supervisor session starts", demo.start_session)
         demo.step("the app's endpoints show the session and its live terminal", demo.visible)
         demo.step("the supervisor assigns a Claude worker", demo.assigned)
@@ -386,7 +437,7 @@ def in_vm(commit: str, keep: bool) -> int:
     print(MARK + json.dumps({
         "ok": all(s["ok"] for s in demo.steps) and len(demo.steps) == 11,
         "wsl": any(name.startswith(("wsl", "vmmem")) for name in started),
-        "app_gui": "not driven", "steps": demo.steps, "versions": versions(commit)}))
+        "app_gui": gui, "steps": demo.steps, "versions": versions(commit)}))
     return 0
 
 
@@ -394,7 +445,9 @@ def in_vm(commit: str, keep: bool) -> int:
 
 def main() -> int:
     if sys.argv[1:2] == ["--in-vm"]:
-        return in_vm(sys.argv[2], "--keep" in sys.argv)
+        return in_vm(sys.argv[2], "--keep" in sys.argv, Path("app-setup.exe").resolve() if "--app" in sys.argv else None)
+    flags = sys.argv[1:]
+    installer = flags.pop(flags.index("--app") + 1) if "--app" in flags else None
     sys.path.insert(0, str(REPO / "scripts"))
     import winvm_run
 
@@ -407,9 +460,12 @@ def main() -> int:
                             check=True).stdout.strip()
     remote = winvm_run.remote_dir(REPO)
     winvm_run.sync(REPO, remote)
+    if installer:
+        target = remote.replace("\\", "/") + "/app-setup.exe"
+        subprocess.run(["scp", "-F", winvm_run.CONFIG, "-q", installer, f"{winvm_run.HOST}:{target}"], check=True)
     command = (f"cd {remote}; uv sync --quiet --python {winvm_run.PYTHON}; "
                f"if ($LASTEXITCODE) {{ exit 1 }}; $env:PYTHONUTF8 = '1'; "
-               f".venv\\Scripts\\python.exe scripts\\windows\\mvp_demo.py --in-vm {commit} {' '.join(sys.argv[1:])}; "
+               f".venv\\Scripts\\python.exe scripts\\windows\\mvp_demo.py --in-vm {commit} {' '.join(flags)}; "
                "exit $LASTEXITCODE")
     report = None
     with subprocess.Popen(["ssh", "-F", winvm_run.CONFIG, winvm_run.HOST, command], stdout=subprocess.PIPE,
