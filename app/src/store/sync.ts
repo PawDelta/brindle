@@ -54,7 +54,7 @@ export function startSync({ client, store, repo, connect, backoff }: SyncOptions
       }
       store.dispatch({ type: "snapshot", workspaces, inbox, began, since });
     } catch (e) {
-      // Busy: the rows shown stay, with no error. The store stays stale, so the next event reads again.
+      // Busy: the rows shown stay, with no error. The daemon sends a resnapshot once its reads are free.
       if (isBusy(e)) return;
       store.dispatch({ type: "error", message: e instanceof Error ? e.message : String(e) });
     }

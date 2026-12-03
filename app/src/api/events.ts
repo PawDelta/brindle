@@ -18,7 +18,8 @@ export interface BusEvent {
   payload: Record<string, unknown>;
 }
 
-/* The daemon couldn't honour `since`: fetch the snapshot and inbox afresh. */
+/* Fetch the snapshot and inbox afresh: the daemon couldn't honour `since` ("events_lost"), or its
+   reads, busy earlier, are free again ("reads_free"). */
 export interface Resnapshot {
   type: "resnapshot";
   reason: string;

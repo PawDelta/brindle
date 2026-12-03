@@ -114,7 +114,7 @@ export function SessionsProvider({ client, children }: { client: DaemonClient | 
       return true;
     } catch (e) {
       if (seq !== latest.current) return false;
-      // Busy: the lists shown stay, with no error; the next event loads them again.
+      // Busy: the lists shown stay, with no error; the resnapshot the daemon sends once its reads are free loads them again.
       if (!isBusy(e)) setError(message(e));
       return false;
     }

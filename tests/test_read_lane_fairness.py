@@ -2,12 +2,14 @@
 quick reads the app makes beside them, and no read waits for a slot past its
 request's deadline."""
 
+import asyncio
 import functools
 import json
 import threading
 from types import SimpleNamespace
 
 import anyio
+import anyio.lowlevel
 import anyio.to_thread
 import pytest
 from starlette.responses import JSONResponse
@@ -161,29 +163,42 @@ def test_windows_waiting_for_the_same_session_list_share_one_read():
     assert (started, answers["a2"], answers["a3"]) == (["hold", "a1", "b1", "a3"], "a1", "a3")
 
 
-def test_a_queued_read_whose_deadline_passes_is_answered_busy_and_leaves_the_queue(held_renders):
+class _JumpClock(asyncio.SelectorEventLoop):
+    """An event loop whose clock the test can move forward at once."""
+    ahead = 0.0
+
+    def time(self):
+        return super().time() + self.ahead
+
+
+def test_a_queued_read_whose_deadline_passes_is_answered_busy_and_the_app_told_once_reads_free(held_renders):
     app, lane, release = held_renders
     held, late = [], []
 
-    async def due_soon(done):
-        with spawn.deadline(0.3):       # live when it joins the queue
+    async def due():
+        with spawn.deadline(30):
             await _get(app, "/v1/snapshot", late)
-        done.set()
 
     async def main():
-        done = anyio.Event()
+        loop = asyncio.get_running_loop()
         async with anyio.create_task_group() as tg:
             try:
                 for _ in range(lane.renders.total_tokens):
                     tg.start_soon(_get, app, "/v1/snapshot", held)
                 await anyio.wait_all_tasks_blocked()
-                tg.start_soon(due_soon, done)
-                await done.wait()       # not left waiting for a slot past its deadline
+                tg.start_soon(due)
+                await anyio.wait_all_tasks_blocked()
+                assert (late, lane.renders.statistics().tasks_waiting) == ([], 1)     # queued, live
+                loop.ahead += 60    # past its deadline
+                await anyio.lowlevel.checkpoint()   # the loop's next pass runs the timers now due
+                await anyio.wait_all_tasks_blocked()
                 assert (late, held, lane.renders.statistics().tasks_waiting) == ([503], [], 0)
+                assert lane.freed_since(0) is None      # the renders still hold the lane
             finally:
                 release.set()
+        assert (lane.freed_since(0), lane.freed_since(lane.turned_away)) == (lane.turned_away, None)
 
-    anyio.run(main)
+    anyio.run(main, backend_options={"loop_factory": _JumpClock})
 
 
 def test_a_queued_read_whose_client_goes_away_is_answered_at_once(held_renders):

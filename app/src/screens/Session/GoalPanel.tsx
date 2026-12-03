@@ -474,7 +474,7 @@ function createGoalRead(client: DaemonClient, repo: string, root: string, store:
       (goal) => { if (mine === generation && !dirty) publish({ goal, error: null }); },
       (error: unknown) => {
         if (mine !== generation || dirty) return;
-        // Busy: the goal shown stays, with no error; the next event that makes the store stale reads it again.
+        // Busy: the goal shown stays, with no error; the resnapshot the daemon sends once its reads are free reads it again.
         if (!isBusy(error)) publish({ ...state, error: message(error) });
       },
     ).finally(() => {

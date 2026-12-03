@@ -75,23 +75,20 @@ describe("startSync", () => {
     sync.stop();
   });
 
-  it("keeps the rows with no error while the daemon's reads are busy, and reads again on the next event", async () => {
-    const { daemon, client, store, sync, snapshots } = setup();
-    await flush();
-    await sync.idle();
-    const shown = store.getState().workspaces;
+  it("shows no error when its first read is answered busy, and reads once the daemon says its reads are free", async () => {
+    const daemon = new FakeDaemon({ workspaces: [root, worker], inbox: [question] });
+    const store = createAppStore();
+    const client = new DaemonClient({ baseUrl: BASE_URL, token: daemon.token, fetch: (input, init) => daemon.fetch(input, init) });
     vi.spyOn(client, "snapshot").mockRejectedValueOnce(new DaemonError("busy", "The daemon is busy reading", 503));
-    daemon.publish("agent.activity", { repo_root: REPO, agent_id: "w1", payload: {} });
+    const sync = startSync({ client, store, repo: REPO, connect: daemon.connect, backoff: () => 0 });
+    onTestFinished(() => sync.stop());
     await flush();
     await sync.idle();
-    expect(store.getState().error).toBeNull();
-    expect(store.getState().workspaces).toBe(shown);
-    const asked = snapshots();
-    daemon.publish("agent.activity", { repo_root: REPO, agent_id: "w1", payload: {} });
+    expect(store.getState()).toMatchObject({ error: null, workspaces: [] });
+    daemon.send({ type: "resnapshot", reason: "reads_free" });     // no activity: only the daemon's word
     await flush();
     await sync.idle();
-    expect(snapshots()).toBe(asked + 1);
-    expect(store.getState().stale).toBe(false);
+    expect(store.getState()).toMatchObject({ error: null, workspaces: [root, worker], inbox: [question] });
   });
 
   it("loads the snapshot and inbox once the stream opens, for its repo only", async () => {

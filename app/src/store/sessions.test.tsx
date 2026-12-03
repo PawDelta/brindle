@@ -13,7 +13,7 @@ afterEach(cleanup);
 const OTHER = "/home/me/other";
 
 describe("SessionsProvider", () => {
-  it("shows no error while the daemon's reads are busy, and loads the lists on the next event", async () => {
+  it("shows no error while the daemon's reads are busy, and loads the lists once it says they are free", async () => {
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }] });
     let busy = true;
     const client = new DaemonClient({
@@ -25,6 +25,9 @@ describe("SessionsProvider", () => {
       },
     });
     const store = createAppStore();
+    const sync = startSync({ client: daemon.client(), store, connect: daemon.connect });
+    onTestFinished(() => sync.stop());
+    await sync.idle();
     let feed!: ReturnType<typeof useSessions>;
     function Probe() {
       feed = useSessions();
@@ -35,11 +38,8 @@ describe("SessionsProvider", () => {
     });
     expect(feed.error).toBeNull();
     expect(feed.repos).toBeNull();
-    const sync = startSync({ client: daemon.client(), store, connect: daemon.connect });
-    onTestFinished(() => sync.stop());
     await act(async () => {
-      await sync.idle();
-      daemon.publish("agent.activity", { agent_id: "sup1", payload: {} });
+      daemon.send({ type: "resnapshot", reason: "reads_free" });     // no activity: only the daemon's word
       await sync.idle();
     });
     expect(feed.error).toBeNull();

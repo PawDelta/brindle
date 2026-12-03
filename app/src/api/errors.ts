@@ -6,7 +6,8 @@ import type { PreflightDTO, SessionConflict } from "./client";
 
 /* The daemon's reads were all taken for as long as this request could wait (a 503 "busy": its read
    lane, routes_read.LocalReadLane, or its heavy read lane). Nothing is wrong: the reader keeps what it
-   showed, says nothing, and reads again on the daemon's next event (a busy daemon is a working one). */
+   showed and says nothing. Once the lane has room again the events stream sends a resnapshot
+   ("reads_free"), and everything reads afresh. */
 export function isBusy(e: unknown): boolean {
   return e instanceof DaemonError && e.status === 503 && e.code === "busy";
 }

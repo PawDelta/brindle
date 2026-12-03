@@ -1717,6 +1717,24 @@ class LocalReadLane:
         # token, and must not take one of Starlette's.
         self.threads = anyio.CapacityLimiter(math.inf)
         self._waiting_lists: dict[tuple[str, str], _SharedRead] = {}
+        self.turned_away = 0        # reads answered busy so far
+
+    def _turn_away(self) -> JSONResponse:
+        self.turned_away += 1
+        return _busy()
+
+    def freed_since(self, seen: int) -> int | None:
+        """``turned_away`` when reads were answered busy since it was
+        ``seen`` and the lane has room again, for a render too, with no read
+        waiting: the time to tell the app to read again (the events feed sends
+        a resnapshot), so what it couldn't read comes back with no timer of
+        its own."""
+        if self.turned_away == seen:
+            return None
+        for stats in (self.workers.statistics(), self.renders.statistics()):
+            if stats.tasks_waiting or stats.borrowed_tokens >= stats.total_tokens:
+                return None
+        return self.turned_away
 
     async def run(self, handler: Callable[[Request], JSONResponse], request: Request, *,
                   kind: int) -> Response:
@@ -1730,7 +1748,7 @@ class LocalReadLane:
                 with _until_due(dl):
                     await joined.done.wait()
                 if not joined.done.is_set() or (dl is not None and dl.stopped):
-                    return _busy()
+                    return self._turn_away()
                 if joined.response is not None:
                     return joined.response.copy()
                 return await self.run(handler, request, kind=kind)     # given up before it began
@@ -1746,7 +1764,7 @@ class LocalReadLane:
             if shared is not None and self._waiting_lists.get(key) is shared:
                 del self._waiting_lists[key]    # begun: a list asked from now on reads again
             if not worker or (dl is not None and dl.stopped):
-                return _busy()
+                return self._turn_away()
             response = await anyio.to_thread.run_sync(handler, request, limiter=self.threads)
             if shared is not None:
                 shared.response = _Answer(response)
