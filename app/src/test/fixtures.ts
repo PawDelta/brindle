@@ -6,8 +6,17 @@ import type { InboxItemDTO, WorkspaceDTO } from "../api/schema";
 export const activePingStatus: ActivePingStatus = {
   notice_seen: false,
   enabled: true,
+  active_ping: true,
+  off_reason: null,
+  forget_pending: false,
+  consent_required: false,
+  consent: null,
+  forget_blocked: null,
+  usage_stats: true,
+  usage_stats_setting: null,
+  environment_opt_out: false,
   policy_url: "https://pawdelta.com/brindle/privacy/",
-  policy_version: "2026-11-28", // The engine's POLICY_VERSION.
+  policy_version: "2026-12-02", // The engine's POLICY_VERSION.
 };
 
 export const REPO = "/home/u/proj";

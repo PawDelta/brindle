@@ -9,6 +9,7 @@ export interface ApiSchema {
   AccountDTO: AccountDTO;
   AccountOrgDTO: AccountOrgDTO;
   ActionTerminalDTO: ActionTerminalDTO;
+  ActivePingStatusDTO: ActivePingStatusDTO;
   AgentDTO: AgentDTO;
   AllowAllGrantDTO: AllowAllGrantDTO;
   AllowAllPlanDTO: AllowAllPlanDTO;
@@ -163,6 +164,47 @@ export interface ActionTerminalDTO {
   started: boolean;
   target: string;
   terminal: string;
+}
+/**
+ * GET and POST /v1/active-ping: the privacy notice and the activity
+ * ping's and usage counts' state (brindle.active_ping.status).
+ * ``enabled`` and ``usage_stats`` are what is in effect; ``active_ping``
+ * and ``usage_stats_setting`` the person's own switches, and
+ * ``off_reason`` why the sends are off while their switch is on (one of
+ * brindle.active_ping.OFF_REASONS). ``forget_pending``: a request to
+ * forget an old id is still waiting to be sent; ``forget_blocked``, why
+ * it can't be sent from here (brindle.active_ping.FORGET_BLOCKS): "ci",
+ * "airgap", a repo whose air gap is unknown because it doesn't answer or
+ * its settings can't be read or parsed ("repo_unreadable"), settings that can't be read ("unreadable"),
+ * or the daemon's read of the login profile failed
+ * ("login_profile_unread") or is turned off ("login_profile_off"), so
+ * the person runs `brindle privacy forget` in a terminal; else None.
+ * ``notice_due``: the app
+ * shows the notice (unseen, and only the region's opt-in, if anything,
+ * holds the sends). ``consent_required``:
+ * this machine's region sends nothing without an explicit opt-in (then
+ * ``active_ping`` is on only once given); ``consent``: "granted" once the
+ * person turned it on (``consent_at``, the local day), else None.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ActivePingStatusDTO".
+ */
+export interface ActivePingStatusDTO {
+  active_ping: boolean;
+  consent?: string | null;
+  consent_at?: string | null;
+  consent_required?: boolean;
+  enabled: boolean;
+  environment_opt_out: boolean;
+  forget_blocked?: string | null;
+  forget_pending: boolean;
+  notice_due?: boolean;
+  notice_seen: boolean;
+  off_reason?: string | null;
+  policy_url: string;
+  policy_version: string;
+  usage_stats: boolean;
+  usage_stats_setting: boolean;
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema

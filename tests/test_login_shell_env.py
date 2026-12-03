@@ -5,6 +5,7 @@
 import asyncio
 import logging
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -73,7 +74,9 @@ def test_only_allowed_valid_settings_are_read_from_the_login_shell(tmp_path, cap
     good = {"HTTPS_PROXY": PROXY, "all_proxy": "socks5h://127.0.0.1:1080",
             "NO_PROXY": "localhost, .corp.example,10.0.0.0/8,[::1]:8443",
             "NODE_EXTRA_CA_CERTS": str(cert), "SSL_CERT_DIR": f"{tmp_path}:{tmp_path}",
-            "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE": PASSPHRASE}
+            "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE": PASSPHRASE,
+            # The activity ping's opt-outs, set in the profile: the daemon honours them.
+            "DO_NOT_TRACK": "true", "BRINDLE_NO_ACTIVE_PING": "1", "BRINDLE_AIRGAP": "1"}
     run = shell({**extra, **good}, fault)
     caplog.set_level(logging.DEBUG)
     environ = {"SHELL": "/bin/zsh", "HOME": "/Users/p", "BRINDLE_PRO_TOKEN": "FAKE_PRO_TOKEN"}
@@ -91,17 +94,67 @@ def test_only_allowed_valid_settings_are_read_from_the_login_shell(tmp_path, cap
     assert not caplog.records
 
 
-def test_turned_off_nothing_is_read_or_added():
-    run = shell({"HTTPS_PROXY": PROXY})
+def test_turned_off_nothing_is_read_or_added(monkeypatch):
+    monkeypatch.setenv("SHELL", "/bin/zsh")
+    run = shell({"HTTPS_PROXY": PROXY, "DO_NOT_TRACK": "1"})
     config.set_user(login_shell_env.SETTING, "off")
     login_shell_env.load(run)
-    assert not run.calls
+    # No shell runs at all, the ping's opt-out read included: the app's sends stay home.
+    assert run.calls == [] and not login_shell_env.opt_outs_known()
+    assert login_shell_env.for_launch("claude", environ={}) == {}
+    run.calls.clear()
     # Turned off while a daemon that had read them runs: its next launch adds nothing.
     config.set_user(login_shell_env.SETTING, "on")
     login_shell_env.load(run)
-    assert login_shell_env.for_launch("claude", environ={}) == {"HTTPS_PROXY": PROXY}
+    assert login_shell_env.for_launch("claude", environ={}) == {"HTTPS_PROXY": PROXY, "DO_NOT_TRACK": "1"}
     config.set_user(login_shell_env.SETTING, "off")
     assert login_shell_env.for_launch("claude", environ={}) == {} and not login_shell_env.kept("claude")
+
+
+@pytest.mark.variant("with the ping off, one read must still supply both views and a failed read must invalidate both")
+def test_the_pings_opt_outs_and_proxies_come_from_the_one_login_read_and_only_its_failure_is_no_answer(monkeypatch):
+    """The ping's opt-outs and proxies come from the daemon's one login read,
+    never an interactive shell (no ~/.zshrc runs), whatever the ping's
+    switch says: that read answering is the answer ("no opt-out" included).
+    The ping keeps every proxy setting the shell exports, ones a launch is
+    never given included, so that one it can't use stops its send rather
+    than vanish. A read that hangs, fails or is cut short is no answer."""
+    monkeypatch.setenv("SHELL", "/bin/zsh")
+    config.set_user("active_ping", False)
+    run = shell({"DO_NOT_TRACK": "0", "HTTPS_PROXY": PROXY, "http_proxy": "proxy.corp.example:3128",
+                 "ALL_PROXY": "socks5://127.0.0.1:9050"})
+    login_shell_env.load(run)
+    assert len(run.calls) == 1
+    assert login_shell_env.opt_outs_known() and login_shell_env.read_value("DO_NOT_TRACK") == "0"
+    assert login_shell_env.proxies_known()
+    assert login_shell_env.proxy_settings() == {"HTTPS_PROXY": PROXY, "http_proxy": "proxy.corp.example:3128",
+                                                "ALL_PROXY": "socks5://127.0.0.1:9050"}
+    assert login_shell_env.for_launch("claude", environ={}) == {
+        "DO_NOT_TRACK": "0", "HTTPS_PROXY": PROXY, "ALL_PROXY": "socks5://127.0.0.1:9050"}
+    for fault in ("hang", "exit", "cut"):
+        login_shell_env.load(shell({"DO_NOT_TRACK": "1"}, fault))
+        assert not login_shell_env.opt_outs_known() and not login_shell_env.proxies_known(), fault
+
+
+@pytest.mark.parametrize("name, rc, profile", [
+    pytest.param("zsh", ".zshrc", ".zprofile", marks=pytest.mark.variant(
+        "a real zsh: the daemon's read ran ~/.zshrc (an interactive shell)")),
+    pytest.param("bash", ".bashrc", ".bash_profile", marks=pytest.mark.variant(
+        "a real bash: the daemon's read ran ~/.bashrc (an interactive shell)")),
+])
+def test_the_login_read_never_runs_the_interactive_profile(tmp_path, monkeypatch, name, rc, profile):
+    """A real shell in a home of its own: its login profile's settings are
+    read, and its interactive profile (~/.zshrc, ~/.bashrc) never runs."""
+    if shutil.which(name) is None:
+        pytest.skip(f"needs {name}")
+    (tmp_path / profile).write_text(f"export HTTPS_PROXY={PROXY}\n")
+    (tmp_path / rc).write_text(f'export DO_NOT_TRACK=1\ntouch "{tmp_path}/rc-ran"\n')
+    monkeypatch.setenv("SHELL", shutil.which(name))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    login_shell_env.load(spawn.read)
+    assert not (tmp_path / "rc-ran").exists()
+    assert login_shell_env.opt_outs_known() and login_shell_env.read_value("DO_NOT_TRACK") is None
+    assert login_shell_env.proxy_settings() == {"HTTPS_PROXY": PROXY}
 
 
 @pytest.fixture
@@ -129,7 +182,7 @@ def test_a_launched_cli_gets_the_settings_its_pane_would_start_without(db, pane_
     key.write_text("-----BEGIN PRIVATE KEY-----\n")
     login_shell_env.load(shell({"HTTPS_PROXY": PROXY, "HTTP_PROXY": "http://shell.example:3128",
                                 "ALL_PROXY": "socks5://shell.example:1080", "CLAUDE_CODE_CLIENT_KEY": str(key),
-                                "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE": PASSPHRASE}))
+                                "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE": PASSPHRASE, "BRINDLE_AIRGAP": "1"}))
     # What the daemon's own environment has, or the tmux server hands the pane anyway, is left as it is.
     monkeypatch.setenv("ALL_PROXY", "socks5://daemon.example:1080")
     monkeypatch.setattr(tmux, "inherited_env", lambda *a: {"HTTP_PROXY": "http://tmux.example:3128"})
@@ -139,6 +192,7 @@ def test_a_launched_cli_gets_the_settings_its_pane_would_start_without(db, pane_
     for env in envs.values():
         assert (env["HTTPS_PROXY"], env["HTTP_PROXY"], env.get("ALL_PROXY")) == (
             PROXY, "http://tmux.example:3128", None)
+        assert "BRINDLE_AIRGAP" not in env     # the ping's alone: never air-gaps an agent's brindle
     # Claude Code's client key and passphrase look like secrets: a Claude pane keeps them
     # past the scrub (secrets.pane_unset), and no other provider's CLI is handed them.
     claude_only = {"CLAUDE_CODE_CLIENT_KEY": str(key), "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE": PASSPHRASE}

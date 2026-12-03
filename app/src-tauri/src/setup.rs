@@ -50,22 +50,53 @@ const CLAUDE_ENV_AUTH: [&str; 6] = [
 ];
 
 /// A tool brindle uses: the command, the variable that names another copy
-/// of it, and how to ask its version.
+/// of it, how to ask its version, and whether its error output may be read
+/// for it (`Probe::Stderr`): brindle's never is (see `Probe`).
 struct Spec {
     name: &'static str,
     required: bool,
     env: Option<&'static str>,
     version_args: &'static [&'static str],
+    probe: Probe,
+}
+
+/// How a probe treats the command's error output.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Probe {
+    /// Piped, and read when the command printed nothing else.
+    Stderr,
+    /// brindle: its error output goes nowhere and its activity ping is off.
+    /// A probe is no person reading the privacy notice brindle shows there
+    /// once, and must not send the ping in their name.
+    Brindle,
 }
 
 /// doctor.checks' tools, plus uv (which installs brindle) and brindle itself.
 const SPECS: [Spec; 6] = [
-    Spec { name: "uv", required: true, env: None, version_args: &["--version"] },
-    Spec { name: "tmux", required: true, env: None, version_args: &["-V"] },
-    Spec { name: "brindle", required: true, env: Some("BRINDLE_BIN"), version_args: &["--version"] },
-    Spec { name: "claude", required: true, env: Some("BRINDLE_CLAUDE_BIN"), version_args: &["--version"] },
-    Spec { name: "codex", required: false, env: Some("BRINDLE_CODEX_BIN"), version_args: &["--version"] },
-    Spec { name: "agy", required: false, env: Some("BRINDLE_AGY_BIN"), version_args: &["--version"] },
+    Spec { name: "uv", required: true, env: None, version_args: &["--version"], probe: Probe::Stderr },
+    Spec { name: "tmux", required: true, env: None, version_args: &["-V"], probe: Probe::Stderr },
+    Spec {
+        name: "brindle",
+        required: true,
+        env: Some("BRINDLE_BIN"),
+        version_args: &["--version"],
+        probe: Probe::Brindle,
+    },
+    Spec {
+        name: "claude",
+        required: true,
+        env: Some("BRINDLE_CLAUDE_BIN"),
+        version_args: &["--version"],
+        probe: Probe::Stderr,
+    },
+    Spec {
+        name: "codex",
+        required: false,
+        env: Some("BRINDLE_CODEX_BIN"),
+        version_args: &["--version"],
+        probe: Probe::Stderr,
+    },
+    Spec { name: "agy", required: false, env: Some("BRINDLE_AGY_BIN"), version_args: &["--version"], probe: Probe::Stderr },
 ];
 
 /// One tool as found here.
@@ -144,13 +175,13 @@ pub fn parse_auth_status(output: Option<&str>) -> SignIn {
 /// Where `detect` looks: the OS, the PATH commands are found on
 /// (`child_path`), copies an app ships off PATH (the ChatGPT app's Codex),
 /// the environment, and a way to run a command for what it printed (stdout,
-/// else stderr; None when it didn't run or timed out).
+/// else stderr as `Probe` allows; None when it didn't run or timed out).
 pub struct Machine<'a> {
     pub os: &'static str,
     pub path: &'a OsStr,
     pub bundled: &'a [(&'static str, PathBuf)],
     pub var: &'a dyn Fn(&str) -> Option<OsString>,
-    pub run: &'a dyn Fn(&Path, &[&str]) -> Option<String>,
+    pub run: &'a dyn Fn(&Path, &[&str], Probe) -> Option<String>,
 }
 
 /// What's here.
@@ -166,7 +197,7 @@ pub fn detect(here: &Machine) -> Detection {
             });
             let version = found
                 .as_deref()
-                .and_then(|bin| (here.run)(bin, spec.version_args))
+                .and_then(|bin| (here.run)(bin, spec.version_args, spec.probe))
                 .and_then(|out| version_line(&out));
             Tool { name: spec.name, required: spec.required, path: found, version }
         })
@@ -179,7 +210,7 @@ pub fn detect(here: &Machine) -> Detection {
             if CLAUDE_ENV_AUTH.iter().any(|k| (here.var)(k).is_some_and(|v| !v.is_empty())) {
                 SignIn::EnvironmentKey
             } else {
-                parse_auth_status((here.run)(bin, &["auth", "status"]).as_deref())
+                parse_auth_status((here.run)(bin, &["auth", "status"], Probe::Stderr).as_deref())
             }
         });
     Detection {
@@ -201,17 +232,21 @@ pub fn detect_script() -> String {
     let mut script = String::from(crate::wsl::PATH_SETUP);
     script += r#"t() { if command -v timeout >/dev/null 2>&1; then timeout 10 "$@"; else "$@"; fi; }
 tool() {
-  name=$1; shift
+  probe=$1; name=$2; shift 2
   p="$(command -v "$name" 2>/dev/null)" || p=
   v=
-  [ -n "$p" ] && v="$(t "$p" "$@" </dev/null 2>&1 | tail -n 1 | tr '\t' ' ')"
+  if [ -z "$p" ]; then :
+  elif [ "$probe" = brindle ]; then v="$(t env BRINDLE_PROBE=1 "$p" "$@" </dev/null 2>/dev/null | tail -n 1 | tr '\t' ' ')"
+  else v="$(t "$p" "$@" </dev/null 2>&1 | tail -n 1 | tr '\t' ' ')"
+  fi
   printf 'tool\t%s\t%s\t%s\n' "$name" "$p" "$v"
 }
 "#;
     for spec in &SPECS {
-        script += &format!("tool {} {}\n", spec.name, spec.version_args.join(" "));
+        let probe = if spec.probe == Probe::Brindle { "brindle" } else { "stderr" };
+        script += &format!("tool {probe} {} {}\n", spec.name, spec.version_args.join(" "));
     }
-    script += "tool brew --version\n";
+    script += "tool stderr brew --version\n";
     script += &format!(
         "for k in {}; do eval \"v=\\${{$k:-}}\"; [ -n \"$v\" ] && echo envauth; done\n",
         CLAUDE_ENV_AUTH.join(" ")
@@ -272,15 +307,14 @@ fn this_os() -> &'static str {
 }
 
 /// Run `bin args` with `path` for its PATH, for at most `timeout`.
-fn probe(bin: &Path, args: &[&str], path: &OsStr, timeout: Duration) -> Option<String> {
-    let mut child = Command::new(bin)
-        .args(args)
-        .env("PATH", path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .ok()?;
+fn probe(bin: &Path, args: &[&str], path: &OsStr, how: Probe, timeout: Duration) -> Option<String> {
+    let mut cmd = Command::new(bin);
+    cmd.args(args).env("PATH", path).stdin(Stdio::null()).stdout(Stdio::piped());
+    match how {
+        Probe::Stderr => cmd.stderr(Stdio::piped()),
+        Probe::Brindle => cmd.stderr(Stdio::null()).env("BRINDLE_PROBE", "1"),
+    };
+    let mut child = cmd.spawn().ok()?;
     let deadline = Instant::now() + timeout;
     while child.try_wait().ok()?.is_none() {
         if Instant::now() > deadline {
@@ -307,7 +341,7 @@ fn probe(bin: &Path, args: &[&str], path: &OsStr, timeout: Duration) -> Option<S
 /// a uv on `path`.
 fn uv_tool_bin(path: &OsStr) -> Option<PathBuf> {
     let uv = locate(OsStr::new("uv"), path)?;
-    let dir = PathBuf::from(probe(&uv, &["tool", "dir", "--bin"], path, PROBE_TIMEOUT)?.trim());
+    let dir = PathBuf::from(probe(&uv, &["tool", "dir", "--bin"], path, Probe::Stderr, PROBE_TIMEOUT)?.trim());
     dir.is_absolute().then_some(dir)
 }
 
@@ -368,7 +402,7 @@ case ":$PATH:" in
   *) PATH="$bin_dir:$PATH"; export PATH ;;
 esac
 
-step "brindle $(brindle --version 2>/dev/null | cut -d' ' -f2) is installed."
+step "brindle $(BRINDLE_PROBE=1 brindle --version 2>/dev/null | cut -d' ' -f2) is installed."
 "#;
 
 fn install_command(path: &OsStr) -> Command {
@@ -661,7 +695,7 @@ fn detect_here() -> Result<Detection, String> {
         path: &path,
         bundled: &[("codex", CODEX_BUNDLED.into()), ("agy", home_dir().join(".local/bin/agy"))],
         var: &|name| std::env::var_os(name),
-        run: &|bin, args| probe(bin, args, &path, PROBE_TIMEOUT),
+        run: &|bin, args, how| probe(bin, args, &path, how, PROBE_TIMEOUT),
     }))
 }
 
@@ -751,7 +785,7 @@ mod tests {
         let path = std::env::join_paths([dir.clone()]).unwrap();
         let versions: HashMap<&str, &str> =
             [("tmux", "tmux 3.5a\n"), ("claude", "2.1.0 (Claude Code)\n")].into();
-        let run = |bin: &Path, args: &[&str]| -> Option<String> {
+        let run = |bin: &Path, args: &[&str], _: Probe| -> Option<String> {
             let name = bin.file_name()?.to_str()?;
             if args == ["auth", "status"] {
                 return Some(r#"{"loggedIn": false, "authMethod": "none"}"#.into());
@@ -787,13 +821,15 @@ mod tests {
         ]
         .into();
         let probed = Mutex::new(Vec::new());
-        let run = |bin: &Path, args: &[&str]| -> Option<String> {
-            probed.lock().unwrap().push(format!("{} {}", bin.file_name()?.to_str()?, args.join(" ")));
+        let run = |bin: &Path, args: &[&str], how: Probe| -> Option<String> {
+            probed.lock().unwrap().push(format!("{} {} {how:?}", bin.file_name()?.to_str()?, args.join(" ")));
             None
         };
         let var = |k: &str| env.get(k).cloned();
         let d = detect(&Machine { os: "linux", path: &path, bundled: &[], var: &var, run: &run });
         assert_eq!(d.tools[2].path, Some(dir.join("my-brindle")));
+        // brindle, whatever it is called, is asked without its error output or activity ping.
+        assert!(probed.lock().unwrap().contains(&"my-brindle --version Brindle".to_string()));
         assert_eq!(d.tools[3].path, Some(dir.join("claude")));
         // No version printed: none shown.
         assert_eq!(d.tools[0].version, None);
@@ -964,6 +1000,8 @@ mod tests {
             ("tmux", "echo 'tmux 3.4'"),
             ("uv", "echo 'uv 0.9.1'"),
             ("claude", r#"[ "$1" = auth ] && echo '{"loggedIn": true}' || echo '2.1.0 (Claude Code)'"#),
+            // A first-run notice on stderr, after the version: never read, and the ping is off.
+            ("brindle", r#"echo "brindle ping=${BRINDLE_PROBE:-on}"; echo 'privacy notice' >&2"#),
         ] {
             let file = dir.join(name);
             std::fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
@@ -982,10 +1020,11 @@ mod tests {
         assert_eq!(d.os, "linux");
         assert_eq!(
             found(&d),
-            [("uv", true), ("tmux", true), ("brindle", false), ("claude", true), ("codex", false), ("agy", false)]
+            [("uv", true), ("tmux", true), ("brindle", true), ("claude", true), ("codex", false), ("agy", false)]
         );
         assert_eq!(d.tools[0].path, Some(dir.join("uv")));
         assert_eq!(d.tools[1].version.as_deref(), Some("tmux 3.4"));
+        assert_eq!(d.tools[2].version.as_deref(), Some("brindle ping=1"));
         assert_eq!(d.tools[3].version.as_deref(), Some("2.1.0 (Claude Code)"));
         assert_eq!(d.claude_signin, Some(SignIn::SignedIn));
         assert_eq!(d.homebrew, None);
@@ -1014,7 +1053,7 @@ mod tests {
         assert_eq!(std::env::split_paths(&full).last(), Some(tools.clone()));
         // Already there: not added twice.
         assert_eq!(with_uv_tool_bin(full.clone()).unwrap(), full);
-        let d = detect(&Machine { os: "mac", path: &full, bundled: &[], var: &|_| None, run: &|_, _| None });
+        let d = detect(&Machine { os: "mac", path: &full, bundled: &[], var: &|_| None, run: &|_, _, _| None });
         assert_eq!(d.tools[2].path, Some(tools.join("brindle")));
 
         // Without a uv there is nothing to ask.
