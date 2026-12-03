@@ -442,8 +442,7 @@ def _disk_cache_write(now: float, gen: int | None, *, token: str | None = None,
     temp file in the same directory. Dropped when the cache was invalidated
     since ``gen`` was read (before the credentials were): a logout or account
     switch meanwhile must not be undone by old credentials."""
-    import tempfile
-
+    from brindle import private_file
     from brindle.config import brindle_home
 
     try:
@@ -454,7 +453,7 @@ def _disk_cache_write(now: float, gen: int | None, *, token: str | None = None,
                 return   # invalidated while this process read the credentials
             body = {"until": now + DISK_CACHE_SECONDS}
             body.update({"error": error} if error is not None else {"token": token, "issuer": issuer})
-            fd, tmp = tempfile.mkstemp(dir=d, prefix=f".{DISK_CACHE_FILE}.", suffix=".tmp")
+            fd, tmp = private_file.create_temp(d, f".{DISK_CACHE_FILE}.")
             try:
                 with os.fdopen(fd, "w") as fh:
                     json.dump(body, fh)

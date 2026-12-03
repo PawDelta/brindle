@@ -58,7 +58,7 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
-from brindle import filelock, keystore, mac_keychain, spawn
+from brindle import filelock, keystore, mac_keychain, private_file, spawn
 
 SERVICE = "brindle-github"
 ITEM_ACCOUNT = "connection"
@@ -191,7 +191,7 @@ def _lock():
     folder = _dir()
     mask = os.umask(0o077)
     try:
-        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        private_file.make_dir(folder)
         fd = os.open(folder / LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
     finally:
         os.umask(mask)
@@ -275,7 +275,7 @@ def _staging(generation: str, wait: bool = True):
     it yields False when that connect is still at work, in any thread or process. Taken
     before the lock on what is committed, never the other way round."""
     folder = _dir()
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    private_file.make_dir(folder)
     fd = os.open(folder / f"{STAGING_PREFIX}{generation}", os.O_RDWR | os.O_CREAT, 0o600)
     try:
         try:

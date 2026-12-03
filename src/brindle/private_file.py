@@ -1,16 +1,27 @@
-"""Make a file only this user can read, on POSIX (mode 0600) and Windows (its ACL).
+"""Make files and folders only this user can read, on POSIX (modes 0600 and 0700) and
+Windows (their ACLs), and on Windows check that they still are.
 
-Windows has no file modes: ``chmod`` there only sets the read-only flag, and a
-new file takes its folder's ACL, whatever that allows. So the file is made with
-an ACL of its own that names this user alone and takes nothing from the folder.
-It is there from the file's first moment: no one can open it in between.
+Windows has no file modes: ``chmod`` there only sets the read-only flag, ``stat``
+reports 0o666 or 0o777 whoever may read, and a new file takes its folder's ACL,
+whatever that allows. So a file or folder is made with an ACL of its own that names
+this user alone and takes nothing from the folder above. It is there from the first
+moment: no one can open it in between.
 """
 
 from __future__ import annotations
 
 import os
+import stat
+import tempfile
+import uuid
+from pathlib import Path
+from typing import NamedTuple
 
 from brindle import pidctl
+
+
+class NotPrivate(Exception):
+    """Someone else may read it, or who may can't be told. Never holds contents."""
 
 
 def create(path: str | os.PathLike[str]) -> int:
@@ -24,11 +35,159 @@ def create(path: str | os.PathLike[str]) -> int:
     return fd
 
 
+def create_temp(folder: str | os.PathLike[str], prefix: str) -> tuple[int, str]:
+    """``tempfile.mkstemp`` in ``folder``, private to this user: a descriptor and its path."""
+    if not pidctl.WINDOWS:
+        return tempfile.mkstemp(dir=folder, prefix=prefix, suffix=".tmp")
+    path = os.path.join(folder, f"{prefix}{uuid.uuid4().hex}.tmp")
+    return _windows_create(path), path
+
+
+def make_dir(path: str | os.PathLike[str]) -> None:
+    """Make the folder ``path``, private to this user, and any missing above it. One that
+    is there already is left as it is: ``check_dir`` (Windows) or its mode (POSIX) tells
+    whether it is private."""
+    if pidctl.WINDOWS:
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        try:
+            _windows_make_dir(os.fspath(path))
+        except FileExistsError:
+            if not os.path.isdir(path):
+                raise
+        return
+    old = os.umask(0o077)
+    try:
+        Path(path).mkdir(mode=0o700, parents=True, exist_ok=True)
+    finally:
+        os.umask(old)
+
+
 # -- Windows ---------------------------------------------------------------------------
+
+# Who may be in an ACL beside the user: both can read any file there whatever it says.
+_SYSTEM, _ADMINISTRATORS = "S-1-5-18", "S-1-5-32-544"
+_OWNER_RIGHTS = "S-1-3-4"     # the owner, who is checked to be the user: Python's mkdir(mode=0o700) names it
+
+
+class Entry(NamedTuple):
+    sid: str             # who it allows something
+    inherited: bool      # from the folder above, not given to this one itself
+
+
+class Acl(NamedTuple):
+    owner: str
+    user: str                       # this process's user
+    protected: bool                 # nothing is inherited, now or later
+    entries: tuple[Entry, ...]      # those that allow something
+
+
+def _strangers(acl: Acl) -> list[Entry]:
+    return [e for e in acl.entries if e.sid not in (acl.user, _SYSTEM, _ADMINISTRATORS, _OWNER_RIGHTS)]
+
+
+def _read_acl(target: str | int) -> Acl:
+    """``target``'s ACL, once its owner is known to be this user."""
+    try:
+        acl = _windows_acl(target)
+    except NotPrivate:
+        raise
+    except Exception as e:  # noqa: BLE001 - whatever went wrong, who may read it is unknown: refuse
+        raise NotPrivate(f"its access list can't be read ({type(e).__name__})") from None
+    if not acl.user or acl.owner != acl.user:
+        raise NotPrivate("it is not owned by the current user")
+    return acl
+
+
+def check_dir(path: str | os.PathLike[str]) -> None:
+    """Windows: NotPrivate unless the folder ``path`` is this user's and nobody else is in
+    its ACL but SYSTEM and Administrators. One that only inherits its ACL (made by a brindle
+    that didn't set one) gets its own; access given to someone on the folder itself was
+    someone's decision, so that is refused, never taken back."""
+    path = os.fspath(path)
+    if _is_link(os.lstat(path)):
+        raise NotPrivate("it is a link")
+    acl = _read_acl(path)
+    if not acl.protected and all(e.inherited for e in _strangers(acl)):
+        try:
+            _windows_protect(path)
+        except Exception as e:  # noqa: BLE001 - left as wide as it was: refuse
+            raise NotPrivate(f"its access list can't be changed ({type(e).__name__})") from None
+        acl = _read_acl(path)
+        if not acl.protected:
+            raise NotPrivate("it still inherits access from the folder above")
+    if _strangers(acl):
+        raise NotPrivate("other accounts have access to it")
+
+
+def check_file(fd: int) -> None:
+    """Windows: NotPrivate unless the open file ``fd`` is this user's and nobody else is in
+    its ACL but SYSTEM and Administrators."""
+    if _strangers(_read_acl(fd)):
+        raise NotPrivate("other accounts have access to it")
+
+
+def _is_link(st: os.stat_result) -> bool:
+    """A symlink or a junction (which ``lstat`` calls a directory): its tag is a name surrogate."""
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_reparse_tag", 0) & 0x20000000)
+
 
 _TOKEN_QUERY, _TOKEN_USER = 0x8, 1                # OpenProcessToken, GetTokenInformation
 _GENERIC_WRITE, _CREATE_NEW, _NORMAL = 0x40000000, 1, 0x80     # CreateFileW
+_READ_CONTROL, _WRITE_DAC, _SHARE_ALL, _OPEN_EXISTING = 0x20000, 0x40000, 0x7, 3
+_OPEN_ITSELF = 0x02000000 | 0x00200000            # BACKUP_SEMANTICS (a folder), OPEN_REPARSE_POINT (no link followed)
 _SDDL_REVISION = 1
+_FILE_OBJECT, _OWNER_INFO, _DACL_INFO, _PROTECTED_DACL = 1, 0x1, 0x4, 0x80000000     # Get/SetSecurityInfo
+_DACL_PROTECTED = 0x1000                          # a descriptor's control bit
+_ALLOWED, _DENIED, _INHERITED = 0, 1, 0x10        # an entry's types and flag
+
+
+def _error() -> OSError:
+    import ctypes
+
+    return ctypes.WinError(ctypes.get_last_error())  # type: ignore[attr-defined]
+
+
+def _windows_libraries():
+    """kernel32 and advapi32, their calls used here declared."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)  # type: ignore[attr-defined]
+    pointer, void, dword, handle = ctypes.POINTER, ctypes.c_void_p, wintypes.DWORD, wintypes.HANDLE
+    kernel32.GetCurrentProcess.restype = handle
+    kernel32.CloseHandle.argtypes = [handle]
+    kernel32.LocalFree.argtypes = [void]
+    kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, dword, dword, void, dword, dword, handle]
+    kernel32.CreateFileW.restype = handle
+    kernel32.CreateDirectoryW.argtypes = [wintypes.LPCWSTR, void]
+    advapi32.OpenProcessToken.argtypes = [handle, dword, pointer(handle)]
+    advapi32.GetTokenInformation.argtypes = [handle, ctypes.c_int, void, dword, pointer(dword)]
+    advapi32.ConvertSidToStringSidW.argtypes = [void, pointer(wintypes.LPWSTR)]
+    advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+        wintypes.LPCWSTR, dword, pointer(void), void]
+    advapi32.GetSecurityDescriptorDacl.argtypes = [void, pointer(wintypes.BOOL), pointer(void), pointer(wintypes.BOOL)]
+    advapi32.GetSecurityDescriptorControl.argtypes = [void, pointer(wintypes.WORD), pointer(dword)]
+    advapi32.GetAce.argtypes = [void, dword, pointer(void)]
+    advapi32.GetSecurityInfo.argtypes = [handle, ctypes.c_int, dword, pointer(void), void, pointer(void), void,
+                                         pointer(void)]
+    advapi32.SetSecurityInfo.argtypes = [handle, ctypes.c_int, dword, void, void, void, void]
+    for returns_error in (advapi32.GetSecurityInfo, advapi32.SetSecurityInfo):
+        returns_error.restype = dword
+    return kernel32, advapi32
+
+
+def _windows_sid_text(kernel32, advapi32, sid) -> str:
+    import ctypes
+    from ctypes import wintypes
+
+    text = wintypes.LPWSTR()
+    if not advapi32.ConvertSidToStringSidW(sid, ctypes.byref(text)):
+        raise _error()
+    try:
+        return text.value or ""
+    finally:
+        kernel32.LocalFree(text)
 
 
 def _windows_user_sid(kernel32, advapi32) -> str:
@@ -38,61 +197,151 @@ def _windows_user_sid(kernel32, advapi32) -> str:
 
     token = wintypes.HANDLE()
     if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), _TOKEN_QUERY, ctypes.byref(token)):
-        raise ctypes.WinError(ctypes.get_last_error())  # type: ignore[attr-defined]
+        raise _error()
     try:
         size = wintypes.DWORD()
         advapi32.GetTokenInformation(token, _TOKEN_USER, None, 0, ctypes.byref(size))     # says how much it needs
         user = ctypes.create_string_buffer(size.value)
         if not advapi32.GetTokenInformation(token, _TOKEN_USER, user, size, ctypes.byref(size)):
-            raise ctypes.WinError(ctypes.get_last_error())  # type: ignore[attr-defined]
-        sid = ctypes.c_void_p.from_buffer(user)     # TOKEN_USER begins with the SID's address
-        text = wintypes.LPWSTR()
-        if not advapi32.ConvertSidToStringSidW(sid, ctypes.byref(text)):
-            raise ctypes.WinError(ctypes.get_last_error())  # type: ignore[attr-defined]
-        try:
-            return text.value or ""
-        finally:
-            kernel32.LocalFree(text)
+            raise _error()
+        # TOKEN_USER begins with the SID's address
+        return _windows_sid_text(kernel32, advapi32, ctypes.c_void_p.from_buffer(user))
     finally:
         kernel32.CloseHandle(token)
 
 
-def _windows_create(path: str) -> int:
+def _windows_descriptor(kernel32, advapi32, *, folder: bool):
+    """A security descriptor for this user alone; the caller frees it (LocalFree)."""
     import ctypes
-    import msvcrt
+
+    sid = _windows_user_sid(kernel32, advapi32)
+    # Owned by the user (an elevated process would leave it to Administrators);
+    # D:P, a protected list: nothing is inherited; full access (FA) for the user alone,
+    # passed on (OICI) to what is made in a folder.
+    sddl = f"O:{sid}D:P(A;{'OICI' if folder else ''};FA;;;{sid})"
+    descriptor = ctypes.c_void_p()
+    if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl, _SDDL_REVISION, ctypes.byref(descriptor), None):
+        raise _error()
+    return descriptor
+
+
+def _windows_attributes(descriptor):
+    """The SECURITY_ATTRIBUTES that make something with ``descriptor``."""
+    import ctypes
     from ctypes import wintypes
 
     class SecurityAttributes(ctypes.Structure):
         _fields_ = [("nLength", wintypes.DWORD), ("descriptor", ctypes.c_void_p), ("inherit", wintypes.BOOL)]
 
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
-    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)  # type: ignore[attr-defined]
-    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
-    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
-    kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
-                                     ctypes.POINTER(SecurityAttributes), wintypes.DWORD, wintypes.DWORD,
-                                     wintypes.HANDLE]
-    kernel32.CreateFileW.restype = wintypes.HANDLE
-    advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
-    advapi32.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
-                                             ctypes.POINTER(wintypes.DWORD)]
-    advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.LPWSTR)]
-    convert = advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW
-    convert.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p]
+    return SecurityAttributes(ctypes.sizeof(SecurityAttributes), descriptor, False)
 
-    sid = _windows_user_sid(kernel32, advapi32)
-    descriptor = ctypes.c_void_p()
-    # Owned by the user (an elevated process would leave it to Administrators);
-    # D:P, a protected list: nothing is inherited; full access (FA) for the user alone.
-    if not convert(f"O:{sid}D:P(A;;FA;;;{sid})", _SDDL_REVISION, ctypes.byref(descriptor), None):
-        raise ctypes.WinError(ctypes.get_last_error())  # type: ignore[attr-defined]
+
+def _windows_create(path: str) -> int:
+    import ctypes
+    import msvcrt
+
+    kernel32, advapi32 = _windows_libraries()
+    descriptor = _windows_descriptor(kernel32, advapi32, folder=False)
     try:
-        security = SecurityAttributes(ctypes.sizeof(SecurityAttributes), descriptor, False)
+        security = _windows_attributes(descriptor)
         # Shared with nobody while it is written. CREATE_NEW: an existing file would keep its own ACL.
         handle = kernel32.CreateFileW(path, _GENERIC_WRITE, 0, ctypes.byref(security), _CREATE_NEW, _NORMAL, None)
         if handle == ctypes.c_void_p(-1).value:     # INVALID_HANDLE_VALUE
-            raise ctypes.WinError(ctypes.get_last_error())  # type: ignore[attr-defined]
+            raise _error()
     finally:
         kernel32.LocalFree(descriptor)
     return msvcrt.open_osfhandle(handle, os.O_WRONLY)  # type: ignore[attr-defined]
+
+
+def _windows_make_dir(path: str) -> None:
+    import ctypes
+
+    kernel32, advapi32 = _windows_libraries()
+    descriptor = _windows_descriptor(kernel32, advapi32, folder=True)
+    try:
+        security = _windows_attributes(descriptor)
+        if not kernel32.CreateDirectoryW(path, ctypes.byref(security)):
+            raise _error()
+    finally:
+        kernel32.LocalFree(descriptor)
+
+
+def _windows_open(kernel32, path: str, access: int) -> int:
+    """A handle on ``path`` itself, for its ACL alone; the caller closes it."""
+    import ctypes
+
+    handle = kernel32.CreateFileW(path, access, _SHARE_ALL, None, _OPEN_EXISTING, _OPEN_ITSELF, None)
+    if handle == ctypes.c_void_p(-1).value:
+        raise _error()
+    return handle
+
+
+def _windows_acl(target: str | int) -> Acl:
+    """The ACL of a path, or of an open file's descriptor. An exception when any of it
+    can't be read; NotPrivate when it has none, or an entry whose meaning isn't known."""
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    kernel32, advapi32 = _windows_libraries()
+    if isinstance(target, int):
+        handle = msvcrt.get_osfhandle(target)  # type: ignore[attr-defined]
+    else:
+        handle = _windows_open(kernel32, target, _READ_CONTROL)
+    descriptor, owner, dacl = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+    try:
+        error = advapi32.GetSecurityInfo(handle, _FILE_OBJECT, _OWNER_INFO | _DACL_INFO, ctypes.byref(owner), None,
+                                         ctypes.byref(dacl), None, ctypes.byref(descriptor))
+        if error:
+            raise ctypes.WinError(error)  # type: ignore[attr-defined]
+    finally:
+        if not isinstance(target, int):
+            kernel32.CloseHandle(handle)
+    try:
+        if not dacl:
+            raise NotPrivate("it has no access list, so everyone has access to it")
+        control, revision = wintypes.WORD(), wintypes.DWORD()
+        if not advapi32.GetSecurityDescriptorControl(descriptor, ctypes.byref(control), ctypes.byref(revision)):
+            raise _error()
+        entries = []
+        # An ACL is: revision and padding (a byte each), its size, its count of entries (a word each).
+        for index in range(wintypes.WORD.from_address(dacl.value + 4).value):
+            ace = ctypes.c_void_p()
+            if not advapi32.GetAce(dacl, index, ctypes.byref(ace)):
+                raise _error()
+            # An entry is: type and flags (a byte each), its size (a word), what it allows (a dword), the SID.
+            kind, flags = ctypes.string_at(ace.value, 2)
+            if kind == _DENIED:
+                continue
+            if kind != _ALLOWED:
+                raise NotPrivate("its access list has an entry of an unknown kind")
+            sid = _windows_sid_text(kernel32, advapi32, ctypes.c_void_p(ace.value + 8))
+            entries.append(Entry(sid, bool(flags & _INHERITED)))
+        return Acl(_windows_sid_text(kernel32, advapi32, owner), _windows_user_sid(kernel32, advapi32),
+                   bool(control.value & _DACL_PROTECTED), tuple(entries))
+    finally:
+        kernel32.LocalFree(descriptor)
+
+
+def _windows_protect(path: str) -> None:
+    """Give the folder ``path``, and what inherits from it, to this user alone."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32, advapi32 = _windows_libraries()
+    descriptor = _windows_descriptor(kernel32, advapi32, folder=True)
+    try:
+        present, defaulted, dacl = wintypes.BOOL(), wintypes.BOOL(), ctypes.c_void_p()
+        if not advapi32.GetSecurityDescriptorDacl(descriptor, ctypes.byref(present), ctypes.byref(dacl),
+                                                  ctypes.byref(defaulted)) or not dacl:
+            raise _error()
+        handle = _windows_open(kernel32, path, _READ_CONTROL | _WRITE_DAC)
+        try:
+            error = advapi32.SetSecurityInfo(handle, _FILE_OBJECT, _DACL_INFO | _PROTECTED_DACL, None, None, dacl, None)
+            if error:
+                raise ctypes.WinError(error)  # type: ignore[attr-defined]
+        finally:
+            kernel32.CloseHandle(handle)
+    finally:
+        kernel32.LocalFree(descriptor)

@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 
+from brindle import private_file
 from brindle.pro import auth, license
 from brindle.pro._files import private_dir, read_private
 
@@ -36,7 +36,7 @@ def _policy(body: dict) -> dict:
 def save_cached(org: str, policy: dict) -> None:
     path = cache_path(org)
     data = json.dumps(_policy(policy)).encode()
-    fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    fd, temporary = private_file.create_temp(path.parent, f".{path.name}.")
     try:
         with os.fdopen(fd, "wb") as stream:
             stream.write(data)

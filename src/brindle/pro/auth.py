@@ -59,7 +59,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Protocol
 
-from brindle import airgap, filelock, keystore, library_timing, spawn
+from brindle import airgap, filelock, keystore, library_timing, private_file, spawn
 from brindle.pro import license, loopback
 
 log = logging.getLogger(__name__)
@@ -833,7 +833,7 @@ def refresh_lock(timeout: float = LOCK_TIMEOUT):
     path = lock_path()
     old = os.umask(0o077)
     try:
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        private_file.make_dir(path.parent)
         fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
     finally:
         os.umask(old)
