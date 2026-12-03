@@ -246,7 +246,7 @@ class Sweep(Demo):
             TextMessage
 
         since, began = self.size(), time.monotonic()
-        entry = {"method": "WS", "route": route, "path": target, "frames": 0}
+        entry = {"method": "WS", "route": route, "path": urllib.parse.unquote(target), "frames": 0}
         conn, ends = WSConnection(ConnectionType.CLIENT), time.monotonic() + seconds
         try:
             with socket.create_connection(("127.0.0.1", self.info["port"])) as sock:
