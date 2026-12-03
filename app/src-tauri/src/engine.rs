@@ -40,14 +40,21 @@ pub fn bundled_engine_at(exe: &Path) -> Result<Option<PathBuf>, String> {
     let engine = engine
         .canonicalize()
         .map_err(|e| format!("couldn't read this brindle app's engine ({}): {e}", engine.display()))?;
-    if !engine.join(LAUNCHER).is_file() {
-        return Err(format!(
-            "this brindle app's engine is incomplete (no {}): download it again from https://getbrindle.io/",
-            engine.join(LAUNCHER).display()
-        ));
+    // Its tmux too: the launcher keeps the caller's PATH after the engine's
+    // bin, so without it the daemon would quietly run another tmux.
+    for part in [LAUNCHER, TMUX] {
+        if !engine.join(part).is_file() {
+            return Err(format!(
+                "this brindle app's engine is incomplete (no {}): download it again from https://getbrindle.io/",
+                engine.join(part).display()
+            ));
+        }
     }
     Ok(Some(engine))
 }
+
+/// The engine's tmux, inside the engine.
+pub const TMUX: &str = "bin/tmux";
 
 /// The engine this app carries, or None (a dev build, a Linux build): only an
 /// app that carries none may fall back to a brindle or tmux on PATH. The first
@@ -445,6 +452,7 @@ mod tests {
         if with_engine {
             std::fs::create_dir_all(contents.join("Resources/engine/bin")).unwrap();
             std::fs::write(contents.join("Resources/engine/bin/brindle"), "#!/bin/sh\n").unwrap();
+            std::fs::write(contents.join("Resources/engine/bin/tmux"), "").unwrap();
         }
         contents.join("MacOS/brindle")
     }
@@ -459,14 +467,18 @@ mod tests {
         assert_eq!(bundled_engine_at(&fake_app(&bare, false)), Ok(None));
         // A dev build's executable, in target/debug, has none.
         assert_eq!(bundled_engine_at(&bare.join("target/debug/brindle-desktop")), Ok(None));
-        // An engine without its launcher is broken, not absent: no PATH brindle in its place.
-        std::fs::remove_file(engine.join(LAUNCHER)).unwrap();
-        assert!(bundled_engine_at(&exe).is_err());
-        // Its tmux likewise: PATH's only with no engine at all.
-        assert_eq!(crate::pty_view::tmux_of(None), Ok(PathBuf::from("tmux")));
-        assert!(crate::pty_view::tmux_of(Some(&engine)).is_err());
-        std::fs::write(engine.join("bin/tmux"), "").unwrap();
-        assert_eq!(crate::pty_view::tmux_of(Some(&engine)), Ok(engine.join("bin/tmux")));
+    }
+
+    #[test]
+    fn an_incomplete_engine_is_refused_before_quarantine_or_path_could_stand_in() {
+        // Without its launcher or its tmux an engine is broken, not absent: the
+        // daemon, the CLI link and a view all refuse it, and none runs PATH's.
+        for part in [LAUNCHER, TMUX] {
+            let root = scratch(&format!("incomplete-{}", part.replace('/', "-")));
+            let exe = fake_app(&root, true);
+            std::fs::remove_file(root.join("brindle.app/Contents/Resources/engine").join(part)).unwrap();
+            assert!(bundled_engine_at(&exe).is_err(), "{part}");
+        }
     }
 
     /// A download's mark on `path` itself, as Safari sets it (never executed here).
@@ -488,7 +500,6 @@ mod tests {
         let exe = fake_app(&root, true);
         let contents = root.join("brindle.app/Contents");
         let engine = contents.join("Resources/engine");
-        std::fs::write(engine.join("bin/tmux"), "").unwrap();
         std::fs::create_dir_all(engine.join("python/bin")).unwrap();
         std::fs::write(engine.join("python/bin/python3.13"), "").unwrap();
         std::os::unix::fs::symlink("python3.13", engine.join("python/bin/python3")).unwrap();
