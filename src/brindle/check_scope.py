@@ -62,7 +62,7 @@ from fnmatch import fnmatch
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
-from brindle import git, spawn
+from brindle import git, pidctl, spawn
 
 if TYPE_CHECKING:
     from brindle.db import DB, Workspace
@@ -389,19 +389,19 @@ def _compute_command(ws: Workspace, cmd: str, scope: CheckScope, diff: tuple[str
     try:
         tests = pytest_targets(ws, base, changed)
     except Unscoped as why:
-        return f"printf '%s\\n' {shlex.quote(FULL_NOTE.format(why=why))}; {cmd}"
+        return _printing(FULL_NOTE.format(why=why)) + cmd
     if not tests:   # nothing reaches the change: its namesake tests, else the full check, never a pass on nothing
         tests = capped_targets(ws, changed)
         if not tests:
             why = "no test reaches the changed files and none is named after them"
-            return f"printf '%s\\n' {shlex.quote(FULL_NOTE.format(why=why))}; {cmd}"
+            return _printing(FULL_NOTE.format(why=why)) + cmd
     if max_files > 0 and len(tests) > max_files:
         tests = capped_targets(ws, changed)
         if not tests:   # a cap that leaves no test to run falls back to the full check
             why = "the change reaches more tests than scoped_checks_max_files and none is its own or a namesake"
-            return f"printf '%s\\n' {shlex.quote(FULL_NOTE.format(why=why))}; {cmd}"
-        note = shlex.quote(CAP_NOTE.format(max=max_files, tests=" ".join(tests)))
-        return f"printf '%s\\n' {note}; {cmd} {_quoted(tests)}"
+            return _printing(FULL_NOTE.format(why=why)) + cmd
+        note = _printing(CAP_NOTE.format(max=max_files, tests=" ".join(tests)))
+        return f"{note}{cmd} {_quoted(tests)}"
     return f"{cmd} {_quoted(tests)}"   # pytest's exit 5 (no tests collected) fails the check
 
 
@@ -429,7 +429,7 @@ def _by_coverage(ws: Workspace, cmd: str, scope: CheckScope, changed: list[str],
             raise coverage_map.Stale("pytest's configuration changed since the coverage map was recorded")
         tests = coverage_map.targets(ws.path, data, since, hits)
     except coverage_map.Stale as why:
-        return f"printf '%s\\n' {shlex.quote(FULL_NOTE.format(why=why))}; {cmd}"
+        return _printing(FULL_NOTE.format(why=why)) + cmd
     nodes = {t for t in tests if "::" in t}
     tests = {t for t in tests if "::" not in t} | {f for f in since if is_test_file(f)}
     root = Path(ws.path)
@@ -443,7 +443,7 @@ def _by_coverage(ws: Workspace, cmd: str, scope: CheckScope, changed: list[str],
         try:
             imports = Imports(root)
         except Unscoped as why:
-            return f"printf '%s\\n' {shlex.quote(FULL_NOTE.format(why=why))}; {cmd}"
+            return _printing(FULL_NOTE.format(why=why)) + cmd
         for f in scripts:
             scripted |= script_tests(root, f, imports)
     namesakes = capped_targets(ws, changed)
@@ -504,10 +504,14 @@ def _by_coverage(ws: Workspace, cmd: str, scope: CheckScope, changed: list[str],
 
         tests = _most_specific(tests, first, ranked, max_tests, keep={t for t in own if is_test_file(t)},
                                size=size, split=split)
-        note = "printf '%s\\n' " + shlex.quote(COVERAGE_CAP_NOTE.format(n=total, max=max_tests)) + "; "
+        note = _printing(COVERAGE_CAP_NOTE.format(n=total, max=max_tests))
     run = f"{note}{_without_tests_root(cmd)} {_quoted(tests)}"
+    if not _filters(cmd):
+        return run
     # A marker or keyword filter may leave none of the selected tests (pytest's exit 5): nothing of it to run.
-    return f"{run} || [ $? -eq 5 ]" if _filters(cmd) else run
+    if pidctl.WINDOWS:
+        return f"{run} || (if errorlevel 6 (exit 1) else if errorlevel 5 (exit 0) else (exit 1))"
+    return f"{run} || [ $? -eq 5 ]"
 
 
 def _collected(ws: Workspace, cmd: str, file: str) -> list[str] | None:
@@ -603,7 +607,20 @@ def capped_targets(ws: Workspace, changed: list[str]) -> list[str]:
     return sorted(t for t in collectable(root, sorted(tests)) if (root / t).is_file())
 
 
+def _printing(note: str) -> str:
+    """The start of a check's command line that prints ``note`` first. On
+    Windows cmd.exe runs it: what that acts on is left out of the note."""
+    if pidctl.WINDOWS:
+        return "echo " + re.sub(r"""[&|<>^%!"\r\n]""", "_", note) + "& "
+    return f"printf '%s\\n' {shlex.quote(note)}; "
+
+
 def _quoted(files: list[str]) -> str:
+    if pidctl.WINDOWS:
+        # Inside cmd.exe's quotes only these still mean something (a file's name can't hold a
+        # quote, a test case's can): such a case's whole file runs instead.
+        files = list(dict.fromkeys(f.partition("::")[0] if re.search(r'[%"\r\n]', f) else f for f in files))
+        return " ".join(f'"{f}"' for f in files)
     return " ".join(shlex.quote(f) for f in files)
 
 

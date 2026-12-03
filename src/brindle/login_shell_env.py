@@ -67,6 +67,8 @@ import threading
 from typing import Callable, Mapping
 from urllib.parse import urlsplit
 
+from brindle import pidctl
+
 SETTING = "login_shell_env"
 LIMIT = 5.0             # seconds the login shell gets to print its environment
 MAX_VALUE = 4096        # bytes: longer than any proxy URL or path
@@ -193,6 +195,8 @@ def parse(output: bytes, accept: Callable[[str, str], bool] = valid) -> dict[str
 
 
 def _login_shell(environ: Mapping[str, str]) -> str | None:
+    if pidctl.WINDOWS:     # no login shell there, whatever Git Bash sets SHELL to
+        return None
     shell = environ.get("SHELL") or ""
     if not shell:
         try:
@@ -382,7 +386,7 @@ def asks_daemon() -> bool:
     """Whether the pane of a launch by this process should ask the daemon for
     the settings (``shim``): not in the daemon, whose own launch adds them,
     not when turned off, and not with no daemon's socket to ask at."""
-    if _reader or not enabled():
+    if _reader or pidctl.WINDOWS or not enabled():
         return False
     from brindle.daemon import lifecycle
 

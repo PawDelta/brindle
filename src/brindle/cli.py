@@ -3744,24 +3744,29 @@ def _native(agent_id: str, resume: Optional[str] = typer.Option(None, "--resume"
     raise typer.Exit(runner.run_native(DB(), agent_id, resume))
 
 
-@app.command("_ended", hidden=True)
-def ended_cmd(agent_id: str) -> None:
+def _outlive_terminal() -> None:
+    """Keep a helper alive when the terminal it was started from closes
+    (Windows has no SIGHUP: spawn.detach gives it a console of its own)."""
     import signal
 
+    if hasattr(signal, "SIGHUP"):
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
+
+
+@app.command("_ended", hidden=True)
+def ended_cmd(agent_id: str) -> None:
     from brindle import redact
 
     redact.guard_std()                  # its output is appended to hooks.log
     # Runs inside the window it's about to close; don't die with it.
-    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    _outlive_terminal()
     agents.ended(DB(), agent_id)
 
 
 @app.command("_quit", hidden=True)
 def quit_cmd(root_id: str) -> None:
-    import signal
-
     # Runs detached from the sidebar it's about to close; don't die with it.
-    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    _outlive_terminal()
     db = DB()
     root = db.get_agent(root_id)
     if root is not None and root.status not in ("paused", "done"):
@@ -3776,10 +3781,8 @@ def close_cmd(agent_id: str, delay: float = typer.Option(0.0)) -> None:
 
 @app.command("_finish-review", hidden=True)
 def finish_review_cmd(reviewer_id: str, workspace_id: str) -> None:
-    import signal
-
     # Started by the reviewer's submit_review, and must outlive its close.
-    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    _outlive_terminal()
     agents.finish_review(_helper_db(), reviewer_id, workspace_id)
 
 
@@ -3796,22 +3799,18 @@ def restart_supervisor_cmd(root_id: str, token: str,
                            transcript: Annotated[Optional[str], typer.Argument()] = None) -> None:
     """Carry out a supervisor's restart claim ``token``: a fresh session seeded
     from its goal state (detached by its Stop hook)."""
-    import signal
-
     from brindle import supervisor_state
 
-    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    _outlive_terminal()
     supervisor_state.restart(_helper_db(), root_id, token, Path(transcript) if transcript else None)
 
 
 @app.command("_start-when-room", hidden=True)
 def start_when_room_cmd(task_id: str) -> None:
     """Start a task queued for room on the machine once there is (detached)."""
-    import signal
-
     from brindle import tasks
 
-    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    _outlive_terminal()
     tasks.start_when_room(_helper_db(), task_id)
 
 

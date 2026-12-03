@@ -5,8 +5,18 @@ cli.hook without typer building every command first. Every rule source is
 still read on each call (agents.pre_tool_decision). So is ``_launch-env <agent>
 -- <command>``, the shim an agent's pane starts its command through
 (brindle.login_shell_env): it becomes the command, so it loads as little as
-it can first. Anything else is cli:app."""
+it can first. Anything else is cli:app.
+
+``_with-env [NAME=value ...] [--or-block] -- <brindle arguments>`` is a hook's
+or status line's command where no shell can be counted on (Windows:
+providers.ClaudeCode._hook): the settings a POSIX command line would put before the
+command, and with ``--or-block`` its ``|| exit 2``, so that whatever goes
+wrong here blocks the tool call the hook was to check."""
+import os
 import sys
+
+WITH_ENV, OR_BLOCK = "_with-env", "--or-block"
+HEX = "hex:"      # hex:NAME:<the value's bytes in hex>, for a line some shell reads
 
 
 def configure_stdio(platform: str = sys.platform, streams=(sys.stdout, sys.stderr)) -> None:
@@ -21,12 +31,40 @@ def configure_stdio(platform: str = sys.platform, streams=(sys.stdout, sys.stder
 
 
 def main() -> None:
+    if sys.argv[1:2] != [WITH_ENV]:
+        return run()
+    block = OR_BLOCK in sys.argv
+    try:
+        split = sys.argv.index("--")
+        for arg in sys.argv[2:split]:
+            if arg.startswith(HEX):
+                name, _, value = arg[len(HEX):].partition(":")
+                os.environ[name] = bytes.fromhex(value).decode()
+            elif arg != OR_BLOCK:
+                name, _, value = arg.partition("=")
+                os.environ[name] = value
+        sys.argv[1:split + 1] = []
+        run()
+    except BaseException as e:  # noqa: BLE001 - with --or-block nothing but success may let the call run
+        if not block or isinstance(e, SystemExit) and e.code in (0, None):
+            raise
+        if not isinstance(e, SystemExit):
+            print(f"brindle: the check failed ({type(e).__name__})", file=sys.stderr)
+        raise SystemExit(2) from None
+
+
+def run() -> None:
     configure_stdio()
     if len(sys.argv) > 4 and sys.argv[1] == "_launch-env" and sys.argv[3] == "--":
         from brindle import login_shell_env
 
         login_shell_env.start_pane(sys.argv[2], sys.argv[4:])   # becomes the command: never returns
         raise SystemExit(1)
+
+    if len(sys.argv) > 4 and sys.argv[1] == "_run-agent" and sys.argv[3] == "--":
+        from brindle import pane_run
+
+        raise SystemExit(pane_run.main(sys.argv[2], sys.argv[4:]))
 
     if len(sys.argv) == 5 and sys.argv[1:3] == ["_hook", "pre-tool"] and sys.argv[3] == "--agent":
         from brindle import agents, tmux
