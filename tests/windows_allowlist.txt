@@ -31,6 +31,7 @@ tests/test_live_docs.py
 tests/test_live_route.py
 tests/test_load_speed_doctor.py
 tests/test_load_speed_review.py
+tests/test_mcp_servers_kept.py
 tests/test_mcp_stdio_pipes.py
 tests/test_merge_lock.py
 tests/test_native_config.py
@@ -52,6 +53,7 @@ tests/test_plan_text_diff_speed.py
 tests/test_pool_cleanup_reservations.py
 tests/test_pro_learners.py
 tests/test_pro_transport_keepalive.py
+tests/test_providers.py
 tests/test_pytest_shard.py
 tests/test_queue_dead_sessions.py
 tests/test_restart_speed_regression.py

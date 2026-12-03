@@ -185,9 +185,9 @@ def test_concurrent_trusts_all_land(tmp_path, claude_config, monkeypatch):
             second_waiting.set()        # about to contend for the lock
         return real_lock(*a, **k)
 
-    def second_is_blocked():            # parked in the lock's flock, not yet in the critical section
+    def second_is_blocked():            # parked in the lock's flock (LockFileEx), not yet in the critical section
         frame = sys._current_frames().get(second.ident)
-        return frame is not None and frame.f_code is filelock.acquire.__code__
+        return frame is not None and frame.f_code in (filelock.acquire.__code__, filelock._windows_call.__code__)
 
     def replace(config, data, mode):
         name = threading.current_thread().name
@@ -216,6 +216,28 @@ def test_concurrent_trusts_all_land(tmp_path, claude_config, monkeypatch):
     assert contended == [True]          # the second writer really waited on the lock
     projects = json.loads((claude_config / ".claude.json").read_text())["projects"]
     assert all(projects[os.path.realpath(f)]["hasTrustDialogAccepted"] is True for f in folders)
+    assert sorted(p.name for p in claude_config.iterdir()) == [".claude.json"]
+
+
+def test_a_folder_is_trusted_on_windows_where_no_directory_opens(tmp_path, claude_config, monkeypatch):
+    """Windows refuses os.open on a directory: brindle's hold on Claude
+    Code's lock failed, so no folder was ever marked trusted (a session in a
+    freshly cloned repo sat on Claude Code's trust dialog) and the lock was
+    left behind for Claude Code's own writers to wait out."""
+    from brindle import pidctl
+
+    real_open = os.open
+
+    def windows_open(path, flags, *args, **kwargs):
+        if os.path.isdir(path):
+            raise PermissionError(13, "Permission denied", path)
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(pidctl, "WINDOWS", True)
+    monkeypatch.setattr(os, "open", windows_open)
+    assert trust_folder(str(tmp_path)) is True
+    projects = json.loads((claude_config / ".claude.json").read_text())["projects"]
+    assert projects[os.path.realpath(tmp_path)]["hasTrustDialogAccepted"] is True
     assert sorted(p.name for p in claude_config.iterdir()) == [".claude.json"]
 
 
