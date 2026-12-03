@@ -2,9 +2,13 @@
 and funnel steps."""
 
 from starlette.concurrency import run_in_threadpool
+from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
+
+from brindle.daemon import peer
+from brindle.daemon.auth import CALLER_UNCHECKED, TELEMETRY_CALLER_CHECK
 
 _UPDATE_KEYS = {"notice_seen", "enabled", "active_ping", "usage_stats", "policy_version"}
 
@@ -42,7 +46,7 @@ def _apply(data: dict) -> None:
     # An explicit turn-on (the Settings switch) clears a kept environment
     # opt-out, as `brindle privacy on` does; a variable still set where the
     # daemon reads it is seen, and kept, again.
-    # The caller was identified as a person already (update's _agent_refusal).
+    # A turn-on already passed the desktop executable and agent checks.
     active_ping.update(notice_seen=data.get("notice_seen") is True, enabled=enabled,
                        clear_environment_opt_out=enabled is True, usage_stats=data.get("usage_stats"),
                        caller_checked=True)
@@ -60,42 +64,46 @@ def _turns_on(data: dict) -> bool:
 
 
 async def _agent_refusal(request: Request, *, identified_only: bool = False) -> str | None:
-    """Why the caller may not record the notice or turn anything on: it is,
-    or runs under, a brindle agent, or no process at all can be found
-    behind the request. On the Unix socket the guard has identified it and
-    refused agents already (brindle.daemon.auth). Over TCP, where the token
-    is all an agent would need, the process at the far end of the
+    """Why the caller may not record the notice or turn anything on. The
+    desktop app uses this route, and the CLI changes the settings locally.
+    Turn-ons require the app executable and an agent check on both transports.
+    On the Unix socket the kernel names the caller. Over TCP the far end of the
     connection's own socket (peer.PEER_TCP, never the scope's "client",
     which a forwarding header can rewrite) is looked up and checked the
-    same way. A request with no process to check (no socket named, a
+    same way, including refusing an unreadable caller or a failed pane
+    snapshot. A turn-on with no process to check (no socket named, a
     platform that can't name a TCP peer, a lookup that finds nobody) is
     refused. Then, on either transport, a caller whose environment (or an
     ancestor's) shows a coding agent's marker (CLAUDECODE, CODEX_SANDBOX,
     ...: active_ping.agent_marker), or that runs under a coding agent's
     CLI, is refused too (peer.coding_agent_refusal). That walk is best
     effort: it refuses the agents it detects, and an agent that hides how
-    it was started can still get around it. ``identified_only``: a request
-    with no process to check goes through (a send or a funnel step, which
-    needs no person's say: only an agent's own call is refused)."""
-    from brindle.daemon import peer
-
-    unknown = None if identified_only else (
-        "no process could be found behind the request; run `brindle privacy on` "
-        "or `brindle usage-stats on` from your own terminal instead")
+    it was started can avoid detection. ``identified_only`` is for sends and
+    funnel steps. Those may proceed without a named caller or the app executable,
+    and the Unix socket guard already checks them for brindle agents."""
+    unknown = None if identified_only else "no process could be found behind the request"
     pid = request.scope.get(peer.PEER_PID)
-    if pid is None:
+    tcp = pid is None
+    if tcp:
         ends = request.scope.get(peer.PEER_TCP)
         if ends is None or not peer.names_tcp_peers():
             return unknown
         pid = await run_in_threadpool(peer.tcp_peer_pid, *ends)
         if pid is None:
             return unknown
-        if not identified_only:
-            # A turn-on from a peer found: the same best-effort check as a command's
-            # (an ancestry that can't be read refuses nothing it hasn't detected).
-            why = await run_in_threadpool(peer.turn_on_refusal, pid)
-            return None if why is None else _the_caller(why)
-        refused = await run_in_threadpool(peer.agent_caller, pid)
+    if not identified_only:
+        refused = await request.scope[TELEMETRY_CALLER_CHECK](pid)
+        if refused == CALLER_UNCHECKED:
+            raise HTTPException(503, "caller verification is temporarily unavailable")
+        if refused:
+            return refused
+        if not await run_in_threadpool(peer.desktop_app_caller, pid):
+            return "the request must come from the brindle desktop app"
+    elif tcp:
+        try:
+            refused = await run_in_threadpool(peer.agent_caller, pid)
+        except Exception:  # noqa: BLE001 - refuse an unchecked caller without exposing process data
+            raise HTTPException(503, "caller verification is temporarily unavailable") from None
         if refused:
             return refused
     why = await run_in_threadpool(peer.coding_agent_refusal, pid)
@@ -121,8 +129,16 @@ async def update(request: Request) -> JSONResponse:
     if _turns_on(data):
         refused = await _agent_refusal(request)
         if refused:
-            return JSONResponse({"error": f"refused: {refused}; only the person records the notice or turns "
-                                          "the activity ping or usage counts on"}, status_code=403)
+            if peer.PEER_TCP in request.scope and peer.PEER_PID not in request.scope:
+                from brindle.providers import is_wsl
+
+                if is_wsl():
+                    return JSONResponse({"error": {
+                        "code": "privacy_wsl_terminal_required",
+                        "message": "Turn this on with brindle privacy on in your WSL terminal",
+                    }}, status_code=403)
+            return JSONResponse({"error": f"Refused because {refused}. Turn it on in brindle's Settings "
+                                          "or run `brindle privacy on` in your own terminal."}, status_code=403)
     # The app sends the policy version it was built with (the notice it
     # shows), never one this daemon told it: the notice counts as seen only
     # for that policy; any other, or none, is refused (409) and nothing is

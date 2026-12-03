@@ -1620,8 +1620,8 @@ def privacy(action: Annotated[str, typer.Argument(metavar="[on|off|status|forget
 def _run_by_an_agent() -> str | None:
     """Why this command counts as an agent's, so it may turn nothing on, or
     None: a brindle agent's (BRINDLE_AGENT_ID), a coding agent's marker in
-    its environment (agent_marker), or the process that ran it checked as
-    the daemon checks a turn-on (_coding_agent_ancestor). A person's
+    its environment (agent_marker), or an agent detected in the ancestry
+    of the process that ran it (_coding_agent_ancestor). A person's
     TERM=dumb (Emacs's shell) or CODEX_HOME refuses nothing."""
     from brindle import active_ping
 
@@ -1635,10 +1635,9 @@ def _run_by_an_agent() -> str | None:
 
 def _coding_agent_ancestor() -> str | None:
     """Why the process that ran this command may not turn anything on
-    (peer.turn_on_refusal): a brindle agent's through its ancestry, whatever
-    its environment says, or a coding agent's. Best effort: it refuses the
-    agents it detects, and one that hides how it was started can still get
-    around it."""
+    (peer.turn_on_refusal): a brindle or coding agent detected through its
+    ancestry. The check is best effort. An agent that hides how it was
+    started can still get around it."""
     from brindle.daemon import peer
 
     return peer.turn_on_refusal(os.getppid())
