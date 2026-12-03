@@ -1695,7 +1695,8 @@ app.add_typer(daemon_app, name="daemon")
 @daemon_app.callback()
 def daemon_cmd(
     ctx: typer.Context,
-    unix: bool = typer.Option(True, "--socket/--no-socket", help="Listen on ~/.brindle/daemon.sock."),
+    unix: bool = typer.Option(True, "--socket/--no-socket", help="Listen on ~/.brindle/daemon.sock "
+                              "(on Windows, 127.0.0.1 alone instead)."),
     tcp: bool = typer.Option(False, "--tcp", help="Also listen on 127.0.0.1 (a random port, in daemon.json). "
                              "Telemetry turn-ons require a verified desktop app caller over TCP too."),
     idle_exit: bool = typer.Option(False, "--idle-exit", help="Exit after 10 minutes with no client while no agent runs."),

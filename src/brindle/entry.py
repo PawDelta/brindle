@@ -9,7 +9,19 @@ it can first. Anything else is cli:app."""
 import sys
 
 
+def configure_stdio(platform: str = sys.platform, streams=(sys.stdout, sys.stderr)) -> None:
+    """On Windows, Python writes text to a pipe or legacy console in the ANSI code
+    page (cp1252), so printing "✓" raises UnicodeEncodeError. Reconfigure stdout
+    and stderr to UTF-8, replacing what still cannot be encoded. POSIX is left as is."""
+    if platform != "win32":
+        return
+    for stream in streams:
+        if stream is not None:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+
+
 def main() -> None:
+    configure_stdio()
     if len(sys.argv) > 4 and sys.argv[1] == "_launch-env" and sys.argv[3] == "--":
         from brindle import login_shell_env
 

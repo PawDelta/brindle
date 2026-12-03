@@ -156,6 +156,27 @@ def _windows_kill(pid: int) -> None:
     _windows_probe(pid, end=True)
 
 
+def windows_began(pid: int) -> int:
+    """When the running process ``pid`` began, in Windows' own ticks: with the
+    pid, which process it is, as a pid comes round again. Windows only (POSIX
+    has ``procs.birth_of``); fails as ``probe`` does."""
+    import ctypes
+    from ctypes import wintypes
+
+    k = _kernel32()
+    handle = k.OpenProcess(_QUERY, False, pid)
+    if not handle:
+        raise _windows_error(pid)
+    try:
+        _windows_running(k, handle, pid)
+        times = [wintypes.FILETIME() for _ in range(4)]     # creation, exit, kernel, user
+        if not k.GetProcessTimes(handle, *map(ctypes.byref, times)):
+            raise _windows_error(pid)
+        return times[0].dwHighDateTime << 32 | times[0].dwLowDateTime
+    finally:
+        k.CloseHandle(handle)
+
+
 def _join_tree(tree: dict[int, int], parents: dict[int, int], born: Callable[[int], int | None]) -> list[int]:
     """Add to ``tree`` (pid: when it began) its descendants among ``parents``
     (pid: its parent's pid), and return those added, parents first. Windows
@@ -204,7 +225,7 @@ def _windows_parents(k) -> dict[int, int]:
 
 
 def _windows_kill_tree(pid: int) -> None:
-    """End ``pid`` and its descendants, parents first, looking again until
+    """End ``pid`` and its descendants, parents first, then look again until
     nothing new has joined (one may start a child as it is ended). Every
     handle stays open till the end, so no pid of the tree is anyone else's
     meanwhile. Like ``killpg``, it raises only when it ended nothing."""
@@ -226,7 +247,11 @@ def _windows_kill_tree(pid: int) -> None:
         began = born(pid)
         if began is None:
             raise _windows_error(pid)
-        tree, new = {pid: began}, [pid]
+        tree = {pid: began}
+        # The whole tree is read before any of it ends: a child that goes with its parent (a
+        # launcher's job object, as a venv's python.exe has) leaves the list, and what it
+        # started could no longer be found.
+        new = [pid, *_join_tree(tree, _windows_parents(k), born)]
         ended, refused = False, None
         while new:
             for p in new:

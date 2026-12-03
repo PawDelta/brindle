@@ -75,7 +75,8 @@ def usable(agent: Agent) -> bool:
     # Only a Claude Code session has an inbox. A socket recorded for any
     # other CLI is its launcher's (an older brindle recorded it), and a message
     # sent there would land in the supervisor's chat instead of the agent's pane.
-    return (agent.provider == "claude" and bool(agent.inbox_socket) and bool(agent.inbox_token)
+    # Windows' Python has no Unix sockets: the pane is used there.
+    return (hasattr(socket, "AF_UNIX") and agent.provider == "claude" and bool(agent.inbox_socket) and bool(agent.inbox_token)
             and os.path.exists(agent.inbox_socket))
 
 
