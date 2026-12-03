@@ -1924,11 +1924,14 @@ class Psmux(Dialect):
         - send-keys' ``-l`` is followed by ``--``: text starting with ``-`` is lost without;
         - ``default-size`` is kept as the session option ``@brindle_size``, which
           new-window's window is given while nobody is attached (``_sized``);
+        - kill-pane of a window's only pane is sent as kill-window (``_close_pane``);
         - list-panes -a answers as tmux does with no server: psmux prints nothing and
           exits 0, so list-sessions is asked, which says "no server running"."""
         name, *args = cmd
         if name in self.OFF or (name == "set-option" and self.STYLES.intersection(args)):
             return subprocess.CompletedProcess(cmd, 0, "", "")
+        if name == "kill-pane" and "-t" in args[:-1]:
+            return self._close_pane(base, args[args.index("-t") + 1], authorize)
         if name == "if-shell":
             args = [a if a.startswith("#{") else re.sub(r"(?<!\S)[%@]\d+(?!\S)", lambda m: self.native(m[0]), a)
                     for a in args]
@@ -1963,6 +1966,20 @@ class Psmux(Dialect):
     def _send(base: list[str], cmd: tuple[str, ...], input: str | None,
               authorize: Callable[[], None] | None) -> subprocess.CompletedProcess:
         return _start(base, cmd, input) if authorize is None else _start(base, cmd, input, authorize=authorize)
+
+    def _close_pane(self, base: list[str], target: str,
+                    authorize: Callable[[], None] | None) -> subprocess.CompletedProcess:
+        """psmux's kill-pane leaves a ``remain-on-exit`` pane that is alone in its
+        window behind, dead, and does nothing for it once dead; a pane that shares
+        its window goes either way. So a window's only pane is closed with
+        kill-window, as tmux closes the window with its last pane. The panes are
+        read right before, so a window with another pane in it is never killed."""
+        listing = self.send(base, ("list-panes", "-a", "-F", "#{pane_id}\t#{window_id}\t#{window_panes}"), None, None)
+        for line in listing.stdout.splitlines() if listing.returncode == 0 else []:
+            pane, window, count = line.split("\t")
+            if pane == target and count == "1":
+                return self._send(base, ("kill-window", "-t", self.native(window)), None, authorize)
+        return self._send(base, ("kill-pane", "-t", self.native(target)), None, authorize)
 
     @staticmethod
     def format_at(name: str, args: list[str]) -> int | None:
@@ -2095,9 +2112,9 @@ class Psmux(Dialect):
 
     def discard_gated_launch(self, pane: str, launch: str) -> bool:
         """``#{&&:..}`` around a nested ``#{!:..}`` is always 0: read the pane's start
-        command and session_attached, decide here, and kill-pane right after. kill-pane
-        keeps a ``remain-on-exit`` pane, dead, so that is turned off first; and it
-        answers before the pane is gone (about 0.2 s), so the pane is watched for."""
+        command and session_attached, decide here, and close the pane right after
+        (``_close_pane``). psmux answers before the pane is gone (about 0.2 s), so
+        the pane is watched for."""
         from threading import Event
 
         def ours() -> str | None:
@@ -2114,7 +2131,6 @@ class Psmux(Dialect):
             attached = ours()
             if attached != "0":
                 return attached is None
-            _tmux("set-option", "-p", "-t", pane, "remain-on-exit", "off")
             _tmux("kill-pane", "-t", pane)
             for _ in range(self.GONE_LOOKS):
                 if ours() is None:

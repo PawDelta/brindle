@@ -55,16 +55,20 @@ class FakePsmux:
         """The pane ``-t`` names, as psmux's own target or as the id brindle keeps;
         the newest session's without one."""
         target = args[args.index("-t") + 1] if "-t" in args else ""
-        if m := re.fullmatch(r"[%@](\d+)", target):
-            session, number = divmod(int(m[1]), tmux.Psmux.ID_SPAN)
-            session = f"${session}"
-        elif m := re.fullmatch(r"(\$\d+):\.?[%@](\d+)", target):
-            session, number = m[1], int(m[2])
+        if m := re.fullmatch(r"([%@])(\d+)", target):
+            session, number = divmod(int(m[2]), tmux.Psmux.ID_SPAN)
+            session, kind = f"${session}", m[1]
+        elif m := re.fullmatch(r"(\$\d+):\.?([%@])(\d+)", target):
+            session, kind, number = m[1], m[2], int(m[3])
         elif target:
             return next(p for p in self.panes if target.strip("=:") in (p["session_name"], p["session_id"]))
         else:
             return self.panes[-1]
-        return next(p for p in self.panes if (p["session_id"], p["pane_id"]) == (session, f"%{number}"))
+        key = "pane_id" if kind == "%" else "window_id"
+        return next(p for p in self.panes if (p["session_id"], p[key]) == (session, f"{kind}{number}"))
+
+    def window(self, pane):
+        return [p for p in self.panes if (p["session_id"], p["window_id"]) == (pane["session_id"], pane["window_id"])]
 
     @staticmethod
     def render(fmt, pane):
@@ -76,7 +80,8 @@ class FakePsmux:
         if command in self.answers:
             return CompletedProcess(args, *self.answers[command])
         if command == "list-panes" and "-a" in args:
-            out = "".join(self.render(args[args.index("-F") + 1], p) + "\n" for p in self.panes)
+            out = "".join(self.render(args[args.index("-F") + 1], {**p, "window_panes": str(len(self.window(p)))})
+                          + "\n" for p in self.panes)
         elif command in ("display-message", "list-panes"):
             out = self.render(next(a for a in args if "#{" in a), self.find(args)) + "\n"
         elif command == "new-window":
@@ -86,7 +91,14 @@ class FakePsmux:
         elif command == "capture-pane":
             out = self.find(args)["screen"]
         elif command == "kill-pane":
-            self.panes.remove(self.find(args))
+            pane = self.find(args)
+            if len(self.window(pane)) == 1:     # remain-on-exit, as every agent's: kept, dead
+                pane["pane_dead"] = "1"
+            else:
+                self.panes.remove(pane)
+        elif command == "kill-window":
+            for pane in self.window(self.find(args)):
+                self.panes.remove(pane)
         elif command == "set-option" and args[-2].startswith("@"):
             self.find(args)[args[-2]] = args[-1]
         elif command == "show-options":
@@ -184,7 +196,7 @@ def test_a_powershell_prompt_is_an_idle_session(psmux):
 
 @workaround
 @pytest.mark.parametrize("act, command", [
-    (lambda: tmux.kill_pane("%300001"), "kill-pane -t $3:.%1"),
+    (lambda: tmux.send_keys("%300001", "Enter"), "send-keys -t $3:.%1 Enter"),
     pytest.param(lambda: tmux.kill_window("@300001"), "kill-window -t $3:@1",
                  marks=pytest.mark.variant("a window's target has another form")),
     pytest.param(lambda: tmux._set_for_launch("%300001", "0123456789ab", "@k", "v"), "set-option -p -t $3:.%1 @k v",
@@ -193,6 +205,18 @@ def test_a_powershell_prompt_is_an_idle_session(psmux):
 def test_a_command_goes_to_the_session_its_target_is_in(psmux, act, command):
     act()
     assert command in " ".join(psmux.calls[-1])
+
+
+@workaround
+def test_a_closed_pane_is_gone(psmux):
+    """kill-pane keeps a window's only pane, dead. A pane beside another is closed alone."""
+    psmux.panes.append(psmux.pane("$3", "brindle_a", 2, window_id="@1"))
+    tmux.kill_pane("%300001")
+    assert [(p["session_id"], p["pane_id"]) for p in psmux.panes] == [("$4", "%1"), ("$3", "%2")]
+    tmux.kill_pane("%300002")       # now the only one in its window
+    assert [(p["session_id"], p["pane_id"]) for p in psmux.panes] == [("$4", "%1")]
+    assert psmux.sent("kill-pane") + psmux.sent("kill-window") == [
+        ("kill-pane", "-t", "$3:.%1"), ("kill-window", "-t", "$3:@1")]
 
 
 @workaround
