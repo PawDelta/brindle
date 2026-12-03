@@ -25,6 +25,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { BusEvent } from "../../api/events";
 import type { DaemonClient } from "../../api/client";
+import { BUSY_AGAIN_MS, isBusy } from "../../api/errors";
 import { openExternal, type OpenUrl } from "../../api/open";
 import { usePtyViews } from "../../api/ptyView";
 import type { GoalDTO, MilestoneDTO, WorkspaceDTO } from "../../api/schema";
@@ -459,6 +460,7 @@ function createGoalRead(client: DaemonClient, repo: string, root: string, store:
   let pending = false;
   let dirty = false;
   let stop: (() => void) | undefined;
+  let busyTimer: ReturnType<typeof setTimeout> | undefined;
   const publish = (next: GoalReadState) => {
     state = next;
     listeners.forEach((listener) => listener());
@@ -471,7 +473,12 @@ function createGoalRead(client: DaemonClient, repo: string, root: string, store:
     const mine = generation;
     void client.goal(repo, root).then(
       (goal) => { if (mine === generation && !dirty) publish({ goal, error: null }); },
-      (error: unknown) => { if (mine === generation && !dirty) publish({ ...state, error: message(error) }); },
+      (error: unknown) => {
+        if (mine !== generation || dirty) return;
+        // Busy: the goal shown stays, with no error, and is read again shortly.
+        if (isBusy(error)) busyTimer ??= setTimeout(() => { busyTimer = undefined; refresh(); }, BUSY_AGAIN_MS);
+        else publish({ ...state, error: message(error) });
+      },
     ).finally(() => {
       if (mine !== generation) return;
       pending = false;
@@ -506,6 +513,8 @@ function createGoalRead(client: DaemonClient, repo: string, root: string, store:
     return () => {
       unsubscribe();
       window.clearInterval(tick);
+      clearTimeout(busyTimer);
+      busyTimer = undefined;
     };
   };
   return {

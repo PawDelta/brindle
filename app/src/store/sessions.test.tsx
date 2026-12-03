@@ -1,7 +1,8 @@
 import { inTestContext } from "../test/harness";
 import { act, cleanup, render } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { DaemonClient } from "../api/client";
+import { BUSY_AGAIN_MS } from "../api/errors";
 import { BASE_URL, FakeDaemon, TOKEN } from "../test/fakeDaemon";
 import { REPO } from "../test/fixtures";
 import { useSessions } from "./sessions";
@@ -13,6 +14,35 @@ afterEach(cleanup);
 const OTHER = "/home/me/other";
 
 describe("SessionsProvider", () => {
+  it("shows no error while the daemon's reads are busy, and loads the lists once they are not", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }] });
+    let busy = true;
+    const client = new DaemonClient({
+      baseUrl: BASE_URL, token: TOKEN,
+      fetch: async (input, init) => {
+        if (!busy) return daemon.fetch(input, init);
+        busy = false;
+        return new Response(JSON.stringify({ error: { code: "busy", message: "The daemon is busy reading" } }), { status: 503 });
+      },
+    });
+    let feed!: ReturnType<typeof useSessions>;
+    function Probe() {
+      feed = useSessions();
+      return null;
+    }
+    await act(async () => {
+      render(inTestContext(<Probe />, { client, store: createAppStore() }, { sessions: true }));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(feed.error).toBeNull();
+    expect(feed.repos).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(BUSY_AGAIN_MS));
+    expect(feed.error).toBeNull();
+    expect(feed.repos?.map((r) => r.repo_root)).toEqual([REPO]);
+  });
+
   it("loads the sessions once at a time, however many events arrive while a load is out", async () => {
     const daemon = new FakeDaemon({
       repos: [{ repo_root: REPO, name: "proj" }, { repo_root: OTHER, name: "other" }],

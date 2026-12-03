@@ -9,6 +9,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { DaemonError, type DaemonClient, type Repo } from "../api/client";
+import { BUSY_AGAIN_MS, isBusy } from "../api/errors";
 import type { SessionDTO } from "../api/schema";
 import type { Route } from "../routes";
 import { unknownAncestors, type Hidden } from "../screens/Session/tree";
@@ -94,6 +95,10 @@ export function SessionsProvider({ client, children }: { client: DaemonClient | 
   // Closed roots → the newest load started before the engine said so: only a later load settles them.
   const closedAt = useRef(new Map<string, number>());
 
+  // A read the daemon answered busy: asked again after BUSY_AGAIN_MS (each bump reloads).
+  const busyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [busyAgain, setBusyAgain] = useState(0);
+
   const load = useCallback(async (): Promise<boolean> => {
     if (!client) return false;
     const seq = ++latest.current;
@@ -112,10 +117,23 @@ export function SessionsProvider({ client, children }: { client: DaemonClient | 
       }
       return true;
     } catch (e) {
-      if (seq === latest.current) setError(message(e));
+      if (seq !== latest.current) return false;
+      // Busy: the lists shown stay, with no error, and are read again shortly.
+      if (isBusy(e)) {
+        busyTimer.current ??= setTimeout(() => {
+          busyTimer.current = null;
+          setBusyAgain((n) => n + 1);
+        }, BUSY_AGAIN_MS);
+      } else {
+        setError(message(e));
+      }
       return false;
     }
   }, [client]);
+  useEffect(() => () => {
+    if (busyTimer.current) clearTimeout(busyTimer.current);
+    busyTimer.current = null;
+  }, []);
 
   const reload = useCallback((): Promise<boolean> => {
     if (loading.current) {
@@ -149,7 +167,7 @@ export function SessionsProvider({ client, children }: { client: DaemonClient | 
   const rootsAlive = useAppState((s) => roots.map((id) => `${id}:${s.alive[id] ?? "?"}`).join(","));
   useEffect(() => {
     void reload();
-  }, [reload, lastEventId, connection, stale, rootsAlive]);
+  }, [reload, lastEventId, connection, stale, rootsAlive, busyAgain]);
 
   // A closed agent leaves the snapshot but its running children stay: look up
   // its own parent so they hang under the session still. A lookup that fails
