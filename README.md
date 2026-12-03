@@ -193,8 +193,7 @@ age range, first-day flag, signed-in state and a flag for staff where applicable
 daily usage counts (`brindle usage-stats off`), and requests to forget old install IDs. In the EU, EEA
 and UK (or where brindle can't tell the region) nothing is sent until you turn it on in
 the app's Settings or with `brindle privacy on`, and usage counts need their own opt-in. The background
-service accepts turn-ons from the desktop app it was started with. If you started the service
-manually, use the CLI to turn reporting on. The CLI changes the settings locally and refuses
+service accepts turn-ons from the desktop app. The CLI changes the settings locally and refuses
 agents it can detect. The CLI checks PyPI for updates
 (`BRINDLE_NO_UPDATE_CHECK` turns that off) and the desktop app checks pawdelta.com for app
 updates (`"app_updates": false` turns that off); otherwise it talks only to what you set up: model

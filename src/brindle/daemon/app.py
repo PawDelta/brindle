@@ -177,11 +177,10 @@ class Deadlines:
                 await asyncio.gather(listener, return_exceptions=True)
 
 
-def build_app(token: str, port: int | None = None, poller=None, *, app_digest: str | None = None) -> ASGIApp:
+def build_app(token: str, port: int | None = None, poller=None) -> ASGIApp:
     """The daemon's ASGI app. ``port``: its TCP port, if it listens on one
     (pages served from there count as its own Origin). ``poller``: the Pro
-    status poller whose bar text and notices ``/v1/events`` relays.
-    ``app_digest`` is the desktop executable registered at daemon startup."""
+    status poller whose bar text and notices ``/v1/events`` relays."""
     app = Starlette(routes=ROUTES)
     app.state.poller = poller
     app.state.heavy_read_lane = routes_read.HeavyReadLane()
@@ -190,5 +189,4 @@ def build_app(token: str, port: int | None = None, poller=None, *, app_digest: s
     app.state.kept_folders = KeptFolders()
     app.state.org_members = OrgMembersCache()
     engine = Deadlines(app)
-    return Guard(library_timing.DaemonTiming(engine) if library_timing.enabled() else engine, token, port,
-                 app_digest=app_digest)
+    return Guard(library_timing.DaemonTiming(engine) if library_timing.enabled() else engine, token, port)

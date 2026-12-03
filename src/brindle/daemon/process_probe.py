@@ -192,18 +192,6 @@ def executable(pid: int) -> str | None:
         return None
 
 
-def executable_file(pid: int) -> Path | None:
-    """The executable file to read for a peer's identity check."""
-    if pid <= 0:
-        return None
-    if sys.platform.startswith("linux"):
-        # Open the kernel's reference to the live image, even after a rename.
-        return PROC / str(pid) / "exe"
-    if sys.platform == "darwin" and (path := executable(pid)):
-        return Path(path)
-    return None
-
-
 def name(pid: int) -> str | None:
     """The name of the file process ``pid`` runs (:func:`executable`'s
     base name), or for another user's process on Linux, whose file can't be

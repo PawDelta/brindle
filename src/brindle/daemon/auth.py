@@ -62,7 +62,6 @@ CALLER_CHECK_LIMIT = 20.0        # includes time queued behind other caller chec
 _CALLER_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="brindle-caller")
 CALLER_UNCHECKED = "the caller can't be checked"
 TELEMETRY_CALLER_CHECK = "brindle.telemetry_caller_check"
-TELEMETRY_APP_DIGEST = "brindle.telemetry_app_digest"
 
 
 def _hold_route(path: str) -> bool:
@@ -102,10 +101,9 @@ def _job_kill(scope: Scope) -> bool:
 class Guard:
     """ASGI middleware in front of every route."""
 
-    def __init__(self, app: ASGIApp, token: str, port: int | None = None, *, app_digest: str | None = None) -> None:
+    def __init__(self, app: ASGIApp, token: str, port: int | None = None) -> None:
         self.app = app
         self._token = token.encode()
-        self._telemetry_app_digest = app_digest
         self._origins = set(APP_ORIGINS)
         self._callers: dict[int, tuple[float, str | None]] = {}   # pid -> (when, agent_caller)
         self._caller_checks: dict[int, asyncio.Future[str | None]] = {}
@@ -150,7 +148,6 @@ class Guard:
         if scope["type"] == "http" and scope.get("method") == "POST" and scope["path"] == "/v1/active-ping":
             # This route checks turn-ons after reading the body. Any authenticated caller can opt out.
             scope[TELEMETRY_CALLER_CHECK] = self._agent_caller
-            scope[TELEMETRY_APP_DIGEST] = self._telemetry_app_digest
             refused = None
         else:
             refused = await self._agent_caller(scope[peer.PEER_PID]) if peer.PEER_PID in scope else None

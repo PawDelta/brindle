@@ -1,6 +1,5 @@
 import base64
 import fcntl
-import hashlib
 import json
 import os
 import re
@@ -160,15 +159,10 @@ def ping(tmp_path, monkeypatch):
     from brindle.daemon import process_probe
 
     executable = process_probe.executable
-    desktop = DESKTOP_APP if sys.platform == "darwin" else LINUX_DESKTOP_APP
-    monkeypatch.setattr(process_probe, "executable", lambda pid: desktop if pid == os.getpid() else executable(pid))
-    desktop_image = tmp_path / "desktop-image"
-    desktop_image.write_bytes(DESKTOP_BYTES)
-    executable_file = process_probe.executable_file
-    monkeypatch.setattr(process_probe, "executable_file", lambda pid: (
-        desktop_image if pid == os.getpid() else executable_file(pid)))
+    monkeypatch.setattr(process_probe, "executable", lambda pid: (
+        HOST_DESKTOP_APP if pid == os.getpid() else executable(pid)))
     monkeypatch.setattr(peer, "agent_caller", lambda pid: None)
-    app = TestClient(_identified(build_app("token", app_digest=DESKTOP_DIGEST)), headers={"Authorization": "Bearer token"})
+    app = TestClient(_identified(build_app("token")), headers={"Authorization": "Bearer token"})
 
     def command(*args):
         result = CliRunner().invoke(cli.app, args or ("--version",))
@@ -2369,9 +2363,7 @@ TERMINAL = "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal"
 CLAUDE_BUILD = "/Users/u/.local/share/claude/versions/2.1.334"
 DESKTOP_APP = "/Applications/brindle.app/Contents/MacOS/brindle-desktop"
 LINUX_DESKTOP_APP = "/usr/bin/brindle-desktop"
-APPIMAGE_DESKTOP_APP = "/tmp/.mount_brindlX/usr/bin/brindle-desktop"
-DESKTOP_BYTES = b"registered desktop executable"
-DESKTOP_DIGEST = hashlib.sha256(DESKTOP_BYTES).hexdigest()
+HOST_DESKTOP_APP = DESKTOP_APP if sys.platform == "darwin" else LINUX_DESKTOP_APP
 
 
 def _mine(exe, env=None, argv=None, linux=False):
@@ -2746,7 +2738,7 @@ def _daemon_on_tcp():
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
     sock.listen()   # connections made before the server is up wait in the backlog
-    server = lifecycle.make_server(build_app("token", app_digest=DESKTOP_DIGEST))
+    server = lifecycle.make_server(build_app("token"))
     thread = threading.Thread(target=asyncio.run, args=(server.serve(sockets=[sock]),), daemon=True)
     thread.start()
 
@@ -2808,18 +2800,14 @@ def test_daemon_telemetry_checks_for_coding_agent_markers_and_executables(ping, 
 
         monkeypatch.setattr(process_probe, "_read", read)
         build = "/Users/u/.local/share/claude/versions/2.1.334" if where == "stripped" else "/usr/bin/env"
-        desktop = DESKTOP_APP if sys.platform == "darwin" else LINUX_DESKTOP_APP
-        monkeypatch.setattr(process_probe, "executable", lambda pid: {4242: desktop}.get(pid, build))
-        executable_file = process_probe.executable_file
-        monkeypatch.setattr(process_probe, "executable_file", lambda pid: executable_file(
-            os.getpid() if pid == 4242 else pid))
+        monkeypatch.setattr(process_probe, "executable", lambda pid: {4242: HOST_DESKTOP_APP}.get(pid, build))
 
         async def as_4242(scope, receive, send):
             if scope["type"] in ("http", "websocket"):
                 scope[peer.PEER_PID] = 4242
             await inner(scope, receive, send)
 
-        inner = build_app("token", app_digest=DESKTOP_DIGEST)
+        inner = build_app("token")
         app = TestClient(as_4242, headers={"Authorization": "Bearer token"})
     assert app.post("/v1/active-ping/send").status_code == (403 if refused else 200)
     funnel = app.post("/v1/active-ping/funnel", json={"step": "opened"})
@@ -2867,7 +2855,7 @@ def test_tcp_telemetry_resolves_the_socket_peer(ping, monkeypatch, caller):
                  marks=pytest.mark.variant("the macOS desktop binary can grant consent over TCP")),
     pytest.param("linux", "unix", [_mine(LINUX_DESKTOP_APP, linux=True)], False, 200, id="linux-app-unix",
                  marks=pytest.mark.variant("the Linux desktop binary can turn telemetry on over the Unix socket")),
-    pytest.param("linux", "unix", [_mine(APPIMAGE_DESKTOP_APP, linux=True)], False, 200,
+    pytest.param("linux", "unix", [_mine("/tmp/.mount_brindlX/usr/bin/brindle-desktop", linux=True)], False, 200,
                  id="appimage", marks=pytest.mark.variant("the Linux AppImage runs from its mounted image")),
     pytest.param("darwin", "tcp", [_mine("/usr/bin/curl")], False, 403, id="detached-curl",
                  marks=pytest.mark.variant("a detached curl with no visible agent in its ancestry cannot grant consent")),
@@ -2887,24 +2875,8 @@ def test_tcp_telemetry_resolves_the_socket_peer(ping, monkeypatch, caller):
                  marks=pytest.mark.variant("a named TCP peer that can't be read must be refused")),
     pytest.param("darwin", "tcp", [_mine(DESKTOP_APP)], True, 503, id="pane-failure"),
 ])
-def test_daemon_telemetry_checks_the_named_peer(ping, monkeypatch, tmp_path, platform, transport, chain,
-                                               pane_failure, expected):
-    from brindle.daemon import process_probe
-
+def test_daemon_telemetry_checks_the_named_peer(ping, monkeypatch, platform, transport, chain, pane_failure, expected):
     pid = 7000
-    if chain[0] is not GONE:
-        exe = chain[0]["exe"]
-        image = tmp_path / exe.lstrip("/")
-        image.parent.mkdir(parents=True)
-        app_executables = {DESKTOP_APP, LINUX_DESKTOP_APP, APPIMAGE_DESKTOP_APP}
-        image.write_bytes(DESKTOP_BYTES if exe in app_executables else b"other executable")
-        chain = [{**chain[0], "exe": str(image)}, *chain[1:]]
-        if platform == "linux":
-            process_dir = tmp_path / "proc" / str(pid)
-            process_dir.mkdir(parents=True)
-            (process_dir / "exe").symlink_to(image)
-            monkeypatch.setattr(process_probe, "PROC", process_dir.parent)
-    monkeypatch.setattr(process_probe, "sys", SimpleNamespace(platform=platform))
     _fake_kernel(monkeypatch, chain, platform, pid=pid)
     monkeypatch.setattr(telemetry_region, "consent_required", lambda: True)
     monkeypatch.setattr(peer, "names_tcp_peers", lambda: True)
@@ -2916,7 +2888,7 @@ def test_daemon_telemetry_checks_the_named_peer(ping, monkeypatch, tmp_path, pla
 
         monkeypatch.setattr(peer, "_agent_panes", failed_snapshot)
 
-    inner = build_app("token", app_digest=DESKTOP_DIGEST)
+    inner = build_app("token")
 
     async def connected(scope, receive, send):
         if transport == "unix":
@@ -2939,34 +2911,6 @@ def test_daemon_telemetry_checks_the_named_peer(ping, monkeypatch, tmp_path, pla
     assert config.user_settings()["usage_stats"] is False
     assert app.post("/v1/active-ping", json={"active_ping": False}).status_code == 200
     assert config.user_settings()["active_ping"] is False
-
-
-@pytest.mark.parametrize("registered", [
-    pytest.param(True, id="different-binary", marks=pytest.mark.variant(
-        "a different executable at the expected macOS bundle layout cannot turn counts on")),
-    pytest.param(False, id="unregistered-daemon", marks=pytest.mark.variant(
-        "the real desktop binary cannot turn counts on against a daemon without a registration")),
-])
-def test_telemetry_requires_the_registered_desktop_binary(ping, monkeypatch, tmp_path, registered):
-    from brindle.daemon import process_probe
-
-    image = tmp_path / "brindle.app" / "Contents" / "MacOS" / "brindle-desktop"
-    image.parent.mkdir(parents=True)
-    image.write_bytes(b"different executable" if registered else DESKTOP_BYTES)
-    pid = 7000
-    _fake_kernel(monkeypatch, [_mine(str(image))], "darwin", pid=pid)
-    monkeypatch.setattr(process_probe, "sys", SimpleNamespace(platform="darwin"))
-    inner = build_app("token", app_digest=DESKTOP_DIGEST if registered else None)
-
-    async def connected(scope, receive, send):
-        scope[peer.PEER_PID] = pid
-        await inner(scope, receive, send)
-
-    app = TestClient(connected, headers={"Authorization": "Bearer token"})
-    before = config.user_settings()
-    assert app.post("/v1/active-ping", json={"active_ping": True}).status_code == 403
-    assert config.user_settings() == before
-    assert app.post("/v1/active-ping", json={"active_ping": False}).status_code == 200
 
 
 def test_wsl_forwarded_telemetry_turn_on_points_to_the_terminal(ping, monkeypatch):
