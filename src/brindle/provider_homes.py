@@ -262,13 +262,18 @@ def login_env(provider: str) -> dict[str, str]:
 # -- the copy --------------------------------------------------------------------
 
 
+_JUNCTION = 0xA0000003      # IO_REPARSE_TAG_MOUNT_POINT; os.path.isjunction needs Python 3.12
+
+
 def _no_links(base: Path, rel: str) -> bool:
-    """Whether ``base`` and every component of ``rel`` under it exist and none is a link."""
+    """Whether ``base`` and every component of ``rel`` under it exist and
+    none is a link (nor, on Windows, a junction)."""
     path = base
     for part in ("", *Path(rel).parts):
         path = path / part if part else path
         try:
-            if stat.S_ISLNK(os.lstat(path).st_mode):
+            st = os.lstat(path)
+            if stat.S_ISLNK(st.st_mode) or getattr(st, "st_reparse_tag", 0) == _JUNCTION:
                 return False
         except OSError:
             return False

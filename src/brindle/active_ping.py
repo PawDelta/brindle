@@ -229,9 +229,11 @@ class _Waiter:
     selector's (kqueue, epoll), which takes any descriptor, however high."""
 
     def __init__(self) -> None:
+        if not hasattr(os, "mkfifo"):
+            raise OSError("Windows has no FIFOs")
         folder = _waiters_dir()
         folder.mkdir(parents=True, exist_ok=True)
-        name = f"{os.getpid()}-{threading.get_ident()}-{secrets.token_hex(4)}"
+        name =f"{os.getpid()}-{threading.get_ident()}-{secrets.token_hex(4)}"
         hidden, self.path = folder / f".{name}", folder / name
         os.mkfifo(hidden, 0o600)
         opened: list[int] = []
@@ -303,7 +305,7 @@ def _wait_for(ready, until: float) -> None:
     a check and the wait wakes the wait at once: it can't go unseen."""
     try:
         waiter: _Waiter | _Unwoken = _Waiter()
-    except (OSError, AttributeError):     # no FIFO here (Windows has no os.mkfifo): the wait still ends on time, unwoken
+    except OSError:     # no FIFO here: the wait still ends on time, unwoken
         waiter = _Unwoken()
     _waiting.waiter = waiter
     try:

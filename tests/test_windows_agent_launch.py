@@ -255,6 +255,21 @@ def test_the_persons_instructions_are_copied_without_nofollow(tmp_path, no_posix
     assert (tmp_path / "ours" / "CLAUDE.md").read_bytes() == b"Be brief.\r\n"
 
 
+def test_nothing_is_copied_through_a_junction(tmp_path, monkeypatch):
+    agents_folder = tmp_path / "agents"
+    agents_folder.mkdir()
+    (agents_folder / "a.md").write_bytes(b"theirs")
+    real = os.lstat
+
+    def lstat(path, *args, **kwargs):      # as Windows shows a junction: a folder with this tag
+        st = real(path, *args, **kwargs)
+        return SimpleNamespace(st_mode=st.st_mode, st_reparse_tag=0xA0000003) if path == agents_folder else st
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    provider_homes._copy(tmp_path, tmp_path / "ours", "agents/a.md")
+    assert not (tmp_path / "ours").exists()
+
+
 def test_processes_folders_are_unknown_not_none(real_process_scan, no_posix):
     assert disk._cwds() is None     # so nothing that may be in use is removed
 

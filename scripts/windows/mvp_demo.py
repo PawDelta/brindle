@@ -15,13 +15,15 @@ Claude Code's first-run notes must have been accepted on the VM by the person wh
 account it is: brindle refuses the session until then, and this script never accepts them.
 
 Every fact in the report is read from the run: the daemon's API, brindle's database, git
-and Windows' own record of the processes started. Exits 0 only when every step passed.
+and Windows' own record of the processes started. The one exception is blockers_fixed, the
+list below of what was fixed in brindle for this. Exits 0 only when every step passed.
 """
 from __future__ import annotations      # the Mac's own python3 may be 3.9
 
 import json
 import os
 import platform
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -46,6 +48,30 @@ TASK = (f"This is a tiny demo. Make exactly one assign call now, and do nothing 
         f"done_when \"git grep -q native NOTES.md passes\". Don't edit any file, don't set a goal, "
         f"and don't review or merge: brindle reviews and merges the branch itself. Then stop.")
 
+# What Claude Code asks before a session: a screen with any of it isn't a working session's.
+FIRST_RUN = ("trust the files in this folder", "trust this folder", "Is this a project you created or one you trust",
+             "Choose the text style", "Select login method", "Security notes:", "Press Enter to continue")
+# Fixed in brindle for native Windows. Each test is in tests/test_windows_agent_launch.py and fails without its fix.
+# "run": a real run on the VM failed there. "read": found by reading the code the demo's path leads through.
+BLOCKERS = [{"where": where, "problem": problem, "found": found, "test": test} for where, problem, found, test in (
+    ("active_ping._Waiter", "os.mkfifo: the delayed send's thread crashed", "run", "test_a_send_waits_without_fifos"),
+    ("git.install_attribution_hook", "forwarded a repo's hooks by symlink, which takes a privilege", "read",
+     "test_repository_hooks_are_forwarded_without_symlinks"),
+    ("disk.retain", "os.getuid, os.fchmod, O_NOFOLLOW: no retention or log rotation", "read",
+     "test_a_log_is_rotated_without_uids"),
+    ("intent._slot", "O_NOFOLLOW: no intent check", "read", "test_an_intent_is_kept_without_nofollow"),
+    ("procs.cwds", "os.getuid: raised AttributeError, now says it can't tell", "read",
+     "test_processes_folders_are_unknown_not_none"),
+    ("history.archive", "os.fchmod: nothing could be archived", "read",
+     "test_a_finished_workspace_is_archived_without_fchmod"),
+    ("signin_pause._save", "os.fchmod: a sign-in pause wasn't kept", "read",
+     "test_a_signin_pause_is_kept_without_fchmod"),
+    ("provider_homes._read", "O_NOFOLLOW: the person's instructions weren't copied", "read",
+     "test_the_persons_instructions_are_copied_without_nofollow"),
+    ("provider_homes._no_links", "a junction wasn't taken for a link", "read",
+     "test_nothing_is_copied_through_a_junction"),
+)]
+
 # -- in the VM ------------------------------------------------------------------------------------
 
 
@@ -59,6 +85,22 @@ def powershell(command: str) -> str:
     if done.returncode:
         raise Failed(f"PowerShell: {done.stderr.strip()[:800]}")
     return done.stdout.strip()
+
+
+def plain(shown: bytes) -> str:
+    """A terminal's bytes without their escapes, a row to a line."""
+    text = re.sub(r"\x1b\[(\d+);1H", "\n", shown.decode("utf-8", "replace"))
+    return re.sub(r"\x1b(\[[0-9;?<>=]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|.)", "", text)
+
+
+def squeezed(text: str) -> str:
+    """Without white space: a screen wraps its text, and may move the cursor instead of writing a space."""
+    return "".join(text.split()).lower()
+
+
+def own(text: str) -> bool:
+    """Whether a screen shows this session's conversation: words only its task has."""
+    return any(squeezed(words) in squeezed(text) for words in ("This is a tiny demo", "demo/add-line", LINE))
 
 
 class Demo:
@@ -214,8 +256,8 @@ class Demo:
                 + " | ".join(line.strip() for line in text.splitlines() if line.strip())[:400])
 
     def view(self, server: str | None, window: str) -> str:
-        """What the app's terminal gets for ``window``, as text."""
-        import re
+        """What the app's terminal gets for ``window``, as text: the session's own conversation, not
+        just any screen of Claude Code's."""
         import socket
 
         from wsproto import ConnectionType, WSConnection
@@ -230,7 +272,7 @@ class Demo:
                 try:
                     data = sock.recv(65536)
                 except TimeoutError:
-                    if b"Claude" in shown:
+                    if own(plain(shown)):
                         break
                     continue
                 ws.receive_data(data or None)
@@ -248,10 +290,11 @@ class Demo:
                         raise Failed(f"/v1/pty_view closed ({event.code}) after {len(shown)} bytes")
                 if not data:
                     break
-        text = re.sub(r"\x1b\[(\d+);1H", "\n", shown.decode("utf-8", "replace"))
-        text = re.sub(r"\x1b(\[[0-9;?<>=]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|.)", "", text)
-        if "Claude" not in text:
-            raise Failed(f"the view gave no Claude Code screen: {text[-600:]!r}")
+        text = plain(shown)
+        if asks := [words for words in FIRST_RUN if squeezed(words) in squeezed(text)]:
+            raise Failed(f"the view shows a trust or first-run prompt ({asks}): {text[-600:]!r}")
+        if not own(text):
+            raise Failed(f"the view shows nothing of this session's own conversation: {text[-600:]!r}")
         return text
 
     def reported(self) -> str:
@@ -337,7 +380,11 @@ while ($true) {{
   $event = Wait-Event -SourceIdentifier started
   foreach ($one in @($event)) {{
     $new = $one.SourceEventArgs.NewEvent
-    [IO.File]::AppendAllText('{log}', "$($new.ProcessName)`t$($new.ProcessID)`t$($new.ParentProcessID)`n")
+    if ($new.ProcessName -match '^(wsl|vmmem|(bash|psmux|claude|git)\\.exe$)') {{
+      $path = ''
+      if ($new.ProcessName -eq 'bash.exe') {{ try {{ $path = (Get-Process -Id $new.ProcessID).Path }} catch {{ }} }}
+      [IO.File]::AppendAllText('{log}', "$($new.ProcessName)`t$path`n")
+    }}
     Remove-Event -EventIdentifier $one.EventIdentifier
   }}
 }}
@@ -345,7 +392,9 @@ while ($true) {{
 
 
 class Starts:
-    """Every process Windows started while this was open, by its own trace (needs an administrator)."""
+    """The wsl*, vmmem* and bash.exe processes Windows started while this was open, by its own
+    trace (needs an administrator), and psmux, claude and git, which show the trace was seeing
+    this run. Nothing else the machine starts is written down."""
 
     def __init__(self, log: Path) -> None:
         self.log = log
@@ -360,12 +409,18 @@ class Starts:
                 raise Failed("the process trace didn't start: " + self.proc.stderr.read().decode(errors="replace")[:800])
             tick.wait(0.2)
 
-    def names(self) -> dict[str, int]:
-        counts: dict[str, int] = {}
-        for line in self.log.read_text(encoding="utf-8").splitlines()[1:]:
-            name = line.split("\t")[0].lower()
-            counts[name] = counts.get(name, 0) + 1
-        return counts
+    def seen(self) -> list[tuple[str, str]]:
+        """Each one's name and, for a bash.exe still there to ask, its path."""
+        lines = self.log.read_text(encoding="utf-8").splitlines()[1:]
+        return [(name.lower(), path) for name, _, path in (line.partition("\t") for line in lines)]
+
+    def wsl(self) -> list[str]:
+        """Those that are WSL's. System32's bash.exe is its launcher, Git's is not: where Windows
+        has the launcher, a bash.exe that was gone before it could be asked counts as it."""
+        launcher = Path(os.environ["SystemRoot"]) / "System32" / "bash.exe"
+        return [f"{name} {path}".strip() for name, path in self.seen()
+                if name.startswith(("wsl", "vmmem"))
+                or name == "bash.exe" and launcher.exists() and (not path or Path(path) == launcher)]
 
     def close(self) -> None:
         self.proc.kill()
@@ -373,16 +428,14 @@ class Starts:
 
 
 def no_wsl(starts: Starts) -> str:
-    names = starts.names()
-    unseen = [name for name in ("psmux.exe", "claude.exe", "git.exe") if name not in names]
-    if unseen:
+    names = [name for name, _ in starts.seen()]
+    ours = {name: names.count(name) for name in ("psmux.exe", "claude.exe", "git.exe")}
+    if unseen := [name for name, n in ours.items() if not n]:
         raise Failed(f"the trace missed processes this run started ({', '.join(unseen)}), so it proves nothing")
-    used = {name: n for name, n in names.items() if name.startswith(("wsl", "vmmem", "bash.exe"))}
-    wsl = {name: n for name, n in used.items() if not name.startswith("bash")}
-    if wsl:
+    if wsl := starts.wsl():
         raise Failed(f"WSL processes were started: {wsl}")
-    return (f"Windows' process trace saw {sum(names.values())} processes start, none of them wsl*.exe or vmmem "
-            f"(psmux.exe {names['psmux.exe']}, claude.exe {names['claude.exe']}, git.exe {names['git.exe']})")
+    return (f"Windows' process trace saw no wsl*, vmmem* or System32\\bash.exe start, and did see this run's "
+            + ", ".join(f"{name} ({n})" for name, n in ours.items()))
 
 
 def versions(commit: str) -> dict:
@@ -436,7 +489,7 @@ def in_vm(commit: str, keep: bool, installer: Path | None) -> int:
         for log in sorted(demo.home.glob("*.log")):
             print(f"--- {log.name}\n" + "\n".join(log.read_text(encoding="utf-8", errors="replace").splitlines()[-40:]))
     finally:
-        started = starts.names() if starts else {}
+        wsl = bool(starts.wsl()) if starts else None        # None: nothing was watching
         demo.stop()
         if starts:
             starts.close()
@@ -446,8 +499,7 @@ def in_vm(commit: str, keep: bool, installer: Path | None) -> int:
             shutil.rmtree(demo.base, onexc=writable)
     print(MARK + json.dumps({
         "ok": all(s["ok"] for s in demo.steps) and len(demo.steps) == 11,
-        "wsl": any(name.startswith(("wsl", "vmmem")) for name in started),
-        "app_gui": gui, "steps": demo.steps, "versions": versions(commit)}))
+        "wsl": wsl, "app_gui": gui, "steps": demo.steps, "versions": versions(commit), "blockers_fixed": BLOCKERS}))
     return 0
 
 

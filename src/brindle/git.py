@@ -1006,7 +1006,8 @@ def install_attribution_hook(path: str | Path) -> None:
         if not current_dir.is_absolute():
             current_dir = Path(path) / current_dir
         existing_filter = current_dir / "commit-msg"
-        if existing_filter.exists() and "brindle attribution filter" in existing_filter.read_text():
+        if existing_filter.exists() and "brindle attribution filter" in existing_filter.read_text(
+                encoding="utf-8", errors="replace"):
             return
     if current_hooks.returncode == 0:
         original_path = Path(current_hooks.stdout.strip()) / "commit-msg"
