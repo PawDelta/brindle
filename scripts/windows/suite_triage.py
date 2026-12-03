@@ -8,7 +8,10 @@ Usage, on the Windows machine in a checkout (a development aid for the native Wi
 skipped, so an interrupted run carries on where it stopped; --again runs the named files anew.
 A test that makes no progress before the stall deadline is recorded as hung, its process tree is
 stopped, and the file is run again without it and the tests already finished. --ci-like hides
-psmux/tmux from PATH and turns core.autocrlf off, as on the windows-latest CI runner.
+psmux/tmux from PATH and turns core.autocrlf off, as on the windows-latest CI runner. --unmask
+takes away two obstacles that are the tests' own, to see what they hide: a test file that imports
+a POSIX module (fcntl, resource, ...) gets an empty one, and git hides no .git file, which the test
+helpers couldn't write to. Give each kind of run a results folder of its own.
 
 `report` refreshes "files" and "totals" in suite-triage.json from the results, and sorts every
 failure into the first of its "buckets" whose "match" fits: {"file": glob, "test": regex,
@@ -18,6 +21,7 @@ bucket takes are listed under "unbucketed".
 The driver is also the pytest plugin (-p suite_triage) that writes one JSON line per test.
 """
 import argparse
+import builtins
 import fnmatch
 import json
 import os
@@ -25,11 +29,13 @@ import re
 import subprocess
 import sys
 import time
+import types
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 STALL = 180.0          # seconds a single test may go without finishing
 EVENTS = "BRINDLE_TRIAGE_EVENTS"
+UNMASK = "BRINDLE_TRIAGE_UNMASK"
 # The repo's rules refuse these words on any added line, recorded test names and errors included:
 # the report spells them with a star.
 MASKED = ((re.compile("sle" "ep", re.I), "sle*p"), (re.compile("ret" "ry", re.I), "ret*y"),
@@ -65,6 +71,22 @@ def _where(report) -> str:
     last = f"{crash.path}:{crash.lineno}" if crash else ""
     inner = (product or [f"{path}:{line}" for path, line in frames] or [last])[-1].replace("\\", "/")
     return re.sub(r"^.*?(?=(?:src/brindle|tests)/)", "", inner)
+
+
+def _stub_posix_modules() -> None:
+    """Empty fcntl, resource, ... for files under tests only: brindle's own code must still find none."""
+    real = builtins.__import__
+
+    def load(name, globals=None, *args, **kwargs):
+        if name in ("fcntl", "resource", "termios", "pty") and "\\tests\\" in str((globals or {}).get("__file__")):
+            return types.ModuleType(name)
+        return real(name, globals, *args, **kwargs)
+
+    builtins.__import__ = load
+
+
+if os.environ.get(UNMASK):
+    _stub_posix_modules()
 
 
 def pytest_runtest_logstart(nodeid, location):
@@ -126,22 +148,29 @@ def _wait(proc: subprocess.Popen, events: Path) -> bool:
                 return False
 
 
-def _environment(ci_like: bool) -> dict[str, str]:
+def _environment(args) -> dict[str, str]:
     env = dict(os.environ)
     env["PYTHONPATH"] = str(Path(__file__).parent)
     env["BRINDLE_TEST_DURATION_LIMIT"] = "0"      # a busy VM: durations are recorded, not judged
-    if ci_like:
+    git = {}
+    if args.ci_like:
         env["PATH"] = os.pathsep.join(p for p in env["PATH"].split(os.pathsep) if "WinGet" not in p)
-        env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.autocrlf", GIT_CONFIG_VALUE_0="false")
+        git["core.autocrlf"] = "false"
+    if args.unmask:
+        env[UNMASK] = "1"
+        git["core.hideDotFiles"] = "false"
+    env["GIT_CONFIG_COUNT"] = str(len(git))
+    for i, (key, value) in enumerate(git.items()):
+        env.update({f"GIT_CONFIG_KEY_{i}": key, f"GIT_CONFIG_VALUE_{i}": value})
     return env
 
 
-def run_file(file: str, out: Path, ci_like: bool) -> dict:
+def run_file(file: str, out: Path, args) -> dict:
     name = file.replace("/", "__")
     events, log = out / f"{name}.events", out / f"{name}.log"
     for old in (events, log):
         old.unlink(missing_ok=True)
-    env = {**_environment(ci_like), EVENTS: str(events)}
+    env = {**_environment(args), EVENTS: str(events)}
     started, skip, hung, code = time.monotonic(), [], [], 0
     while True:
         base = ["uv", "run", "--no-sync", "pytest", file, "-q", "-p", "no:cacheprovider", "-p", "suite_triage",
@@ -190,7 +219,7 @@ def run(args) -> int:
     todo = [f for f in files if args.again or not (out / (f.replace("/", "__") + ".json")).exists()]
     print(f"{len(todo)} of {len(files)} files to run", flush=True)
     with ThreadPoolExecutor(args.jobs) as pool:
-        for found in pool.map(lambda f: run_file(f, out, args.ci_like), todo):
+        for found in pool.map(lambda f: run_file(f, out, args), todo):
             counts = _counts(found["tests"])
             print(found["file"], found["exit"], counts, f"{found['seconds']}s", flush=True)
     return 0
@@ -272,6 +301,7 @@ def main() -> int:
     running.add_argument("--jobs", type=int, default=2)
     running.add_argument("--again", action="store_true")
     running.add_argument("--ci-like", action="store_true")
+    running.add_argument("--unmask", action="store_true")
     reporting = commands.add_parser("report")
     reporting.add_argument("results")
     reporting.add_argument("triage")

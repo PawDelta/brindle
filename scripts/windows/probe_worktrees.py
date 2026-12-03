@@ -485,6 +485,39 @@ def process_table():
 
 
 @case
+def credential_files_are_denied():
+    """What the permission rules say of reading a credential store, by each spelling of its path. Reads nothing."""
+    from brindle import permissions
+
+    permissions.apply_preset("standard")
+    here, key = str(BASE), Path.home() / ".ssh" / "id_rsa"
+    asked = {}
+    for how, path in (("~", "~/.ssh/id_rsa"), ("forward slashes", key.as_posix()), ("backslashes", str(key))):
+        if how != "~":      # a path no tool gives: asked about on POSIX too
+            asked[f"Read, {how}"] = permissions.Request("claude", "read", "Read", here, here, here, path=path)
+        asked[f"cat, {how}"] = permissions.Request("claude", "bash", "Bash", here, here, here, command=f"cat {path}")
+        asked[f"cat, {how}, quoted"] = permissions.Request("claude", "bash", "Bash", here, here, here,
+                                                          command=f"cat '{path}'")
+    saw = {how: permissions.decide(req).decision for how, req in asked.items()}
+    return set(saw.values()) == {"deny"}, saw
+
+
+@case
+def scope_rules_know_windows_paths():
+    from types import SimpleNamespace
+
+    from brindle import guardrails
+
+    root = str(BASE / "wt")
+    p = SimpleNamespace(write_scope=["src/api/**"], read_scope=["**"])
+    saw = {"write inside the scope": guardrails.tool_denial(p, "Write", {"file_path": f"{root}\\src\\api\\a.py"}, root),
+           "write outside it": guardrails.tool_denial(p, "Write", {"file_path": f"{root}\\src\\core.py"}, root),
+           "write outside the worktree": guardrails.tool_denial(p, "Write", {"file_path": str(BASE / "x.md")}, root)}
+    refused = {how: bool(said) for how, said in saw.items()}
+    return list(refused.values()) == [False, True, True], {"refused": json.dumps(refused)}
+
+
+@case
 def trash_restore():
     root = repo("restore")
     path = tree(root, "r")
