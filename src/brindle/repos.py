@@ -26,7 +26,7 @@ FEATURE = "multi_repo"
 PRO_MESSAGE = (
     "Working across multiple repositories is a restricted feature of brindle Pro. "
     "The free tier is limited to a single repository per session. "
-    "To upgrade, run `brindle account upgrade` or visit https://pawdelta.com/brindle."
+    "To upgrade, run `brindle account upgrade` or visit https://getbrindle.io."
 )
 
 

@@ -4,7 +4,7 @@ brindle 0.0.1 is copse, renamed. Same tool, new name: **Brindle by PawDelta**. T
 - **Install `brindle`**: `uv tool install brindle` (or `pipx install brindle`). The command is `brindle`.
 - **Move your settings**: brindle doesn't read anything copse saved. Move `~/.copse` to `~/.brindle` and each repo's `.copse/` to `.brindle/`. Until you do, saved permission rules, policy and config there don't apply. `brindle doctor` lists every leftover it finds, including old `copse` entries in `.agents/hooks.json` and `mcp_config.json` to remove.
 - **Paid plans**: sign in again with `brindle account login`. Hosted learning starts fresh.
-- **Docs** are at [pawdelta.com/brindle](https://pawdelta.com/brindle/); old `/copse` links redirect.
+- **Docs** are at [getbrindle.io](https://getbrindle.io/); old `/copse` links redirect.
 
 ## New
 - **Learning picks models.** brindle no longer forces a Codex, local or second-model choice on its own. Each routing tier lists a baseline profile first and the candidates hosted learning may pick instead; set `reviewer` or `review_profile` (for example `reviewer-codex`) when you want a second model's review.
@@ -15,7 +15,7 @@ brindle 0.0.1 is copse, renamed. Same tool, new name: **Brindle by PawDelta**. T
 - **brindle CI** (Team): issues into verified pull requests on your own CI with your own model keys. Moving to a hosted control plane; back in a later release.
 - **`brindle sidebar`** brings a session's sidebar into the tmux session you're in, or restarts it (`Ctrl-b S` does the same). The sidebar follows you between brindle windows, including on tmux 3.7.
 - **`brindle permissions check`** shows the effective permission rules per provider without changing anything, and profiles can add their own `permission_denies`. brindle trusts its Codex permission hook itself the first time a Codex worker needs it.
-- **A new look.** The dashboard's pine is now a brindle paw, and brindle's tmux theme and colours match pawdelta.com/brindle.
+- **A new look.** The dashboard's pine is now a brindle paw, and brindle's tmux theme and colours match getbrindle.io.
 
 ## Fixes
 - **Check runs queue** instead of piling up: at most `check_concurrency` (default 2) run at once across branches, and a late check summary is never dropped.
@@ -31,4 +31,4 @@ brindle is free to use and source-available under the **Brindle License 1.0** fr
 
 ---
 
-Docs and install: [pawdelta.com/brindle](https://pawdelta.com/brindle/) · Release notes: [pawdelta.com/brindle/changelog](https://pawdelta.com/brindle/changelog)
+Docs and install: [getbrindle.io](https://getbrindle.io/) · Release notes: [getbrindle.io/changelog](https://getbrindle.io/changelog)

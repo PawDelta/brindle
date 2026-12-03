@@ -34,10 +34,10 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://pawdelta.com/brindle/"
-Documentation = "https://pawdelta.com/brindle/docs/recommended-use"
-Changelog = "https://pawdelta.com/brindle/changelog"
-Support = "https://pawdelta.com/brindle/docs/faq"
+Homepage = "https://getbrindle.io/"
+Documentation = "https://getbrindle.io/docs/recommended-use"
+Changelog = "https://getbrindle.io/changelog"
+Support = "https://getbrindle.io/docs/faq"
 
 [project.scripts]
 brindle = "brindle.entry:main"

@@ -7,4 +7,4 @@ brindle 0.14.6 lets you run two brindle sessions in the same repo at once.
 - Without a terminal to ask in (scripts, `--no-attach`), brindle still pauses the running session and starts fresh, as before.
 
 ## Upgrading
-`uv tool upgrade brindle-agents`, or `curl -fsSL pawdelta.com/brindle/install | sh`.
+`uv tool upgrade brindle-agents`, or `curl -fsSL https://getbrindle.io/install | sh`.

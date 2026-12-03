@@ -10,4 +10,4 @@ brindle 0.14.5 fixes a supervisor that could stop hearing from brindle, a crash 
 - **A worker stuck on a prompt** is reported more accurately: auto mode still asks about some actions on purpose, such as entering another worktree. Workers are also told not to create or enter other worktrees.
 
 ## Upgrading
-`uv tool upgrade brindle-agents`, or `curl -fsSL pawdelta.com/brindle/install | sh`. A running session keeps the old behaviour until you restart it.
+`uv tool upgrade brindle-agents`, or `curl -fsSL https://getbrindle.io/install | sh`. A running session keeps the old behaviour until you restart it.

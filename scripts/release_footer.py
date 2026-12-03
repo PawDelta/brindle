@@ -12,17 +12,18 @@ from __future__ import annotations
 
 import json
 import subprocess
+import re
 import sys
 from pathlib import Path
 
 REPO = "pawdelta/brindle"
-SITE = "https://pawdelta.com/brindle/"
-FOOTER = f"Docs and install: [pawdelta.com/brindle]({SITE}) · Release notes: [pawdelta.com/brindle/changelog]({SITE}changelog)"
+SITE = "https://getbrindle.io/"
+FOOTER = f"Docs and install: [getbrindle.io]({SITE}) · Release notes: [getbrindle.io/changelog]({SITE}changelog)"
 
 
 def with_footer(body: str) -> str:
     """``body`` ending with FOOTER, unless it already links the site."""
-    if "pawdelta.com/brindle" in body:
+    if re.search(r"getbrindle\.io|pawdelta\.com/brindle", body):
         return body
     return body.rstrip() + "\n\n---\n\n" + FOOTER + "\n"
 
