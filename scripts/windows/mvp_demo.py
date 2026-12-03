@@ -28,6 +28,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import threading
 import time
@@ -447,8 +448,8 @@ def versions(commit: str) -> dict:
     from brindle import __version__
 
     return {"windows": platform.platform(), "machine": os.environ.get("PROCESSOR_ARCHITEW6432") or platform.machine(),
-            "python": f"{platform.python_version()} ({platform.machine()})", "psmux": say("psmux", "-V"),
-            "claude": say("claude", "--version"), "git": say("git", "--version"),
+            "python": f"{platform.python_version()} ({sysconfig.get_platform()})",      # its own build, not the machine's
+            "psmux": say("psmux", "-V"), "claude": say("claude", "--version"), "git": say("git", "--version"),
             "brindle": __version__, "brindle_commit": commit}
 
 
