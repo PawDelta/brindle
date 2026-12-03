@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAppStore } from "../../store/store";
 import { DaemonClient } from "../../api/client";
 import { type PtyStatus, type PtyViewHandlers, type PtyViews, type PtyViewTarget } from "../../api/ptyView";
-import type { GoalDTO, InboxItemDTO, SessionDTO } from "../../api/schema";
+import type { AgentDTO, GoalDTO, InboxItemDTO, SessionDTO } from "../../api/schema";
 import type { SheetRef } from "../../routes";
 import { BASE_URL, PANE_DEAD_LINE, TOKEN, flush, FakeDaemon, type DaemonData, type Pane } from "../../test/fakeDaemon";
 import { REPO, permission, permissionInTerminal, root, windowOf, windowed, worker } from "../../test/fixtures";
@@ -28,7 +28,7 @@ describe("sessionWork", () => {
     if (place === "worker count") expect(liveWorkers([past, dismissed, child], {})).toBe(1);
   });
 
-  const agent = (id: string, parent_id: string | null = null) => ({ id, profile: "claude", provider: "claude", status: "processing", mode: "worker", parent_id, subagents: [] });
+  const agent = (id: string, parent_id: string | null = null): AgentDTO => ({ id, profile: "claude", provider: "claude", surface: "terminal", status: "processing", mode: "worker", parent_id, subagents: [] });
   const ws = (id: string, ...agents: ReturnType<typeof agent>[]) => ({ id, name: id, branch: id, path: `/r/${id}`, agents });
 
   it("finds a session's agents and workspaces with its root out of the snapshot, across left-out ancestors, each workspace once", () => {

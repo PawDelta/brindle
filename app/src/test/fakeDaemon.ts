@@ -3392,7 +3392,7 @@ export class FakeDaemon {
     }
     const closing = all.filter((a) => members.has(a.id));
     // A paused session's root is in no snapshot: its record is closed all the same.
-    const root = session && !closing.some((a) => a.id === id) && !d.closed.some((a) => a.id === id) ? [{ id, profile: session.profile, status: session.status, mode: session.mode } as AgentDTO] : [];
+    const root = session && !closing.some((a) => a.id === id) && !d.closed.some((a) => a.id === id) ? [{ id, profile: session.profile, status: session.status, mode: session.mode, surface: "terminal" } as AgentDTO] : [];
     const stopped = closing.filter((a) => this.alive(a.id)).map((a) => a.id);
     d.closed = [...d.closed, ...root, ...closing];
     d.workspaces = d.workspaces.map((w) => ({ ...w, agents: w.agents?.filter((a) => !members.has(a.id)) }));
@@ -3470,7 +3470,7 @@ export class FakeDaemon {
       // (view.agent_entry); without one, the one event is "idle", once the chat is up (as a fresh
       // engine was seen to do for #216: workspace.created at the project's open, then only that).
       const status = prompt ? "processing" : "idle";
-      const agent: AgentDTO = { id: session.id, profile: "supervisor", provider: chosen.provider, status, mode: "interactive", subagents: [] };
+      const agent: AgentDTO = { id: session.id, profile: "supervisor", provider: chosen.provider, surface: "terminal", status, mode: "interactive", subagents: [] };
       const place = (a: AgentDTO) => {
         d.workspaces = d.workspaces.map((ws) =>
           ws.id === workspace ? { ...ws, agents: [...(ws.agents ?? []).filter((x) => x.id !== a.id), a] } : ws,
@@ -3541,7 +3541,7 @@ export class FakeDaemon {
       const name = body.to.replace(/\/+$/, "").split("/").at(-1)!;
       const workspace = `${repo?.name ?? old.workspace_id}/${body.to.replace(/\//g, "-")}`;
       const session: SessionDTO = { id: `new${this.nextSession++}`, workspace_id: workspace, profile: "supervisor", status: "processing", mode: "interactive", created_at: Date.now() / 1000, status_since: null, goal: null };
-      const agent: AgentDTO = { id: session.id, profile: "supervisor", provider: "claude", status: "processing", mode: "supervisor", subagents: [] };
+      const agent: AgentDTO = { id: session.id, profile: "supervisor", provider: "claude", surface: "terminal", status: "processing", mode: "supervisor", subagents: [] };
       if (!d.workspaces.some((w) => w.id === workspace)) {
         d.workspaces = [...d.workspaces, { id: workspace, name, branch: body.to, base_branch: null, path: `${repo?.repo_root ?? ""}/.brindle/worktrees/${body.to}`, ahead: 0, behind: 0, dirty: 0, agents: [], review: null, review_state: null, autopilot: false, asking: null }];
       }
@@ -3635,7 +3635,7 @@ export class FakeDaemon {
         });
       // A paused root may have left the snapshot entirely; continuing brings it back.
       if (!rootAgent) {
-        const agent: AgentDTO = { id, profile: session.profile, provider: "claude", status: "idle", mode: session.mode, subagents: [], window: `brindle-${id}:${id}`, tmux_server: "brindle" };
+        const agent: AgentDTO = { id, profile: session.profile, provider: "claude", surface: "terminal", status: "idle", mode: session.mode, subagents: [], window: `brindle-${id}:${id}`, tmux_server: "brindle" };
         d.workspaces = d.workspaces.map((ws) => (ws.id === session.workspace_id ? { ...ws, agents: [...(ws.agents ?? []), agent] } : ws));
       }
       const next = this.setStatus(id, "idle");
