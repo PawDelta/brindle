@@ -462,6 +462,7 @@ def test_the_first_run_check_looks_for_psmux(psmux, monkeypatch):
     assert doctor.preflight("native") == []
 
 
+@pytest.mark.variant("the override binary is what runs, not the name on PATH")
 def test_the_first_run_check_takes_the_binary_brindle_runs(psmux, monkeypatch, tmp_path):
     exe = tmp_path / "elsewhere" / "psmux.exe"
     exe.parent.mkdir()
