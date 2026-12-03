@@ -198,7 +198,7 @@ describe("app-release publish gate", () => {
     expect(pathOf("0.2.0-rc.1")).toBe("true rc/0.2.0-rc.1");
     // A release candidate's manifest stays in its own directory, and its publish stops before latest.json.
     expect(text).toContain('[ "$RC" != true ] || manifest="$dir/$VERSION/latest.json"');
-    const publish = text.slice(text.indexOf("- name: Publish to pawdelta.com/brindle/downloads/desktop/"));
+    const publish = text.slice(text.indexOf("- name: Publish to getbrindle.io/downloads/desktop/"));
     expect(publish.indexOf('if [ "$RC" = true ]; then')).toBeLessThan(publish.indexOf('"$dest/latest.json"'));
     // The rc channel's feed: written once, inside the release candidate's branch, before it stops.
     const rcBranch = publish.slice(publish.indexOf('if [ "$RC" = true ]; then'), publish.indexOf("exit 0"));

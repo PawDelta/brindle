@@ -1,6 +1,6 @@
 # Roll the desktop app's stable feed back to an already-published release,
 # without a rebuild: the stable latest.json
-# (pawdelta.com/brindle/downloads/desktop/latest.json) is rewritten to name
+# (getbrindle.io/downloads/desktop/latest.json) is rewritten to name
 # that release's own updater bundles and signatures, as app-release.yml
 # published them under <version>/, marked "rollback": true with the notes
 # "Rolled back to <version>". Installed apps newer than it then offer it
@@ -44,7 +44,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  SITE_DOWNLOADS: https://pawdelta.com/brindle/downloads/desktop
+  SITE_DOWNLOADS: https://getbrindle.io/downloads/desktop
   S3_PREFIX: brindle/downloads/desktop
   # The AWS CLI's own attempts (sts, s3 cp), with backoff, for the publish
   # step. Nothing else is repeated in place: every step only reads or
@@ -172,7 +172,7 @@ jobs:
             echo "AWS_DEFAULT_REGION=$REGION"
           } >> "$GITHUB_ENV"
 
-      - name: Publish latest.json to pawdelta.com/brindle/downloads/desktop/
+      - name: Publish latest.json to getbrindle.io/downloads/desktop/
         env:
           VERSION: ${{ inputs.version }}
           DIR: ${{ steps.fetch.outputs.dir }}

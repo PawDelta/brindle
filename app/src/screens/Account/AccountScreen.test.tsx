@@ -212,7 +212,7 @@ describe("account screen", () => {
     expect(plan.textContent).toContain("sam@example.com");
     expect(daemon.requests.filter((r) => r.path === "/account").at(-1)?.query).toEqual({ repo: REPO });
     fireEvent.click(within(plan).getByTestId("manage-billing"));
-    expect(openUrl).toHaveBeenLastCalledWith("https://pawdelta.com/brindle/account");
+    expect(openUrl).toHaveBeenLastCalledWith("https://getbrindle.io/account");
     // The entitlement as the engine holds it: org and role, status and seats, renewal, hosted learning on with the learner's note.
     const entitlement = screen.getByTestId("entitlement");
     expect(entitlement.textContent).toContain("org_sam (owner)");

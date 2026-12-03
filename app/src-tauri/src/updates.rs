@@ -1,6 +1,6 @@
 //! App updates: the Tauri updater plugin against the static manifest the
 //! release workflow publishes (`latest.json` under
-//! pawdelta.com/brindle/downloads/desktop/), each bundle checked against the
+//! getbrindle.io/downloads/desktop/), each bundle checked against the
 //! minisign public key built into the app. A release-candidate build reads
 //! the rc channel's `rc/latest.json` there instead (`endpoint`), and never by
 //! itself: only brindle staff update it, with Settings' Update
@@ -1313,8 +1313,8 @@ mod tests {
 
     #[test]
     fn a_release_candidate_reads_the_rc_feed_and_a_release_the_stable_one() {
-        let stable = "https://pawdelta.com/brindle/downloads/desktop/latest.json";
-        let rc = "https://pawdelta.com/brindle/downloads/desktop/rc/latest.json";
+        let stable = "https://getbrindle.io/downloads/desktop/latest.json";
+        let rc = "https://getbrindle.io/downloads/desktop/rc/latest.json";
         for (version, feed) in [
             ("0.1.0", stable),
             ("1.2.3", stable),
@@ -1371,7 +1371,7 @@ mod tests {
         let conf: Value =
             serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json");
         let stable = conf.pointer("/plugins/updater/endpoints/0").and_then(Value::as_str);
-        assert_eq!(stable, Some("https://pawdelta.com/brindle/downloads/desktop/latest.json"));
+        assert_eq!(stable, Some("https://getbrindle.io/downloads/desktop/latest.json"));
     }
 
     /// A minisign signature naming the key `pubkey` (as tauri.conf.json holds
