@@ -31,6 +31,17 @@ def feature(db, repo, tmp_path, tmp_path_factory):
                            lambda: (workspaces.create(db, str(repo), "feature").workspace,))[0]
 
 
+@pytest.mark.parametrize("answer", ["C:/Users/me/proj", pytest.param("c:\\Users\\me\\proj", marks=pytest.mark.variant(
+    "the drive letter's case, which is folded apart from the slashes"))])
+def test_current_finds_a_workspace_stored_in_windows_spelling(db, monkeypatch, answer):
+    """On Windows git answers C:/... while the row was stored as C:\\...: one folder."""
+    stored = "C:\\Users\\me\\proj"
+    db.add_workspace(Workspace("proj/root", stored, "root", "main", "main", None, stored, None, "b_proj", 1.0))
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(git, "out", lambda args, cwd=None, **kw: answer)
+    assert workspaces.current(db, "anywhere").id == "proj/root"
+
+
 def test_failed_setup_keeps_workspace(db, repo):
     write_config(repo, setup=["echo before", "false", "echo never"])
     created = workspaces.create(db, str(repo), "broken")

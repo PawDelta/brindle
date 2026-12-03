@@ -31,7 +31,7 @@ from typing import Callable
 # be running from the very worktree ``remove`` deletes (a reviewer's `uv run`
 # in it), and a module first imported after that can't be found, which left
 # the row behind.
-from brindle import build_caches, disk, git, history, rewind, services, spawn, tmux
+from brindle import build_caches, disk, git, history, paths, rewind, services, spawn, tmux
 from brindle.config import (
     PORT_BLOCK_SIZE,
     PORT_RANGE_START,
@@ -718,7 +718,7 @@ def adopt_root(db: DB, repo_path: str) -> Workspace:
     repo_root = git.main_repo_root(repo_path)
     cfg = load_repo_config(repo_root)
     branch = git.current_branch(top) or "HEAD"
-    is_main = top == repo_root
+    is_main = paths.same(top, repo_root)
     name = ROOT_NAME if is_main else _unique_name(db, repo_root, branch)
     base = git.get_base(repo_root, branch) if branch != "HEAD" else None
     if base is None and not is_main:

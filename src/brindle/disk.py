@@ -51,7 +51,7 @@ import time
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
-from brindle import config, git
+from brindle import config, git, paths
 
 log = logging.getLogger(__name__)
 
@@ -373,6 +373,11 @@ def _owned(repo_root: str, path: str) -> bool:
     return any(_inside(real, os.path.realpath(r)) for r in roots)
 
 
+def _real_key(path: str) -> str:
+    """What two spellings of one worktree share once links are resolved."""
+    return paths.key(os.path.realpath(path))
+
+
 def trees(db, repo_root: str, now: float | None = None, *, sizes: bool = True,
           only: str | None = None) -> list[Tree]:
     """``repo_root``'s linked worktrees on a branch (not the pool's), classified;
@@ -382,7 +387,7 @@ def trees(db, repo_root: str, now: float | None = None, *, sizes: bool = True,
     default = git.default_branch(repo_root)
     rows: dict[str, list] = {}
     for ws in db.find_workspaces(repo_root):
-        rows.setdefault(os.path.realpath(ws.path), []).append(ws)
+        rows.setdefault(_real_key(ws.path), []).append(ws)
     out = []
     cwds: list[str] | None | bool = False   # taken once, at the first worktree that needs it
     known: dict[str, frozenset[str]] = {}   # per base: its ancestor branches, one git call each
@@ -390,10 +395,10 @@ def trees(db, repo_root: str, now: float | None = None, *, sizes: bool = True,
         path, ref = wt.get("worktree", ""), wt.get("branch", "")
         if not path or not ref.startswith("refs/heads/") or not os.path.isdir(path):
             continue
-        if only is not None and os.path.realpath(path) != os.path.realpath(only):
+        if only is not None and _real_key(path) != _real_key(only):
             continue
         branch = ref.removeprefix("refs/heads/")
-        here = rows.get(os.path.realpath(path), [])
+        here = rows.get(_real_key(path), [])
         base = next((w.base_branch for w in here if w.base_branch), None) or default
         if branch.startswith(POOL_PREFIX) or branch in (base, default):
             continue
