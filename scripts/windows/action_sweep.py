@@ -325,7 +325,6 @@ class Sweep(Demo):
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "notes and a guide")
         self.repo2.mkdir()
-        (self.base / "clones").mkdir()
         # For POST /v1/keys/{name}/import: a name with no provider check, so nothing is sent anywhere.
         self.env["AZURE_OPENAI_API_KEY"] = "sweep-not-a-key-from-the-environment"
         return f"{self.repo}; BRINDLE_HOME {self.home} is new"
