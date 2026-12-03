@@ -1,0 +1,152 @@
+"""The daemon where it has no Unix socket (native Windows): loopback TCP and the token.
+
+These run on any platform: the sockets, the server, the guard and the clients
+are the real ones, told that this platform has TCP alone (peer.TCP_ONLY).
+"""
+
+import asyncio
+import json
+import os
+import stat
+import threading
+from http.client import HTTPConnection
+
+import pytest
+
+from brindle import pidctl, tmux
+from brindle.daemon import holds, lifecycle, peer
+from brindle.daemon.app import build_app
+from brindle.daemon.auth import new_token
+from brindle.db import Agent, Workspace
+
+TOKEN = new_token()
+
+
+@pytest.fixture
+def port(monkeypatch):
+    """The port of a daemon that serves on TCP alone, started as `brindle daemon` starts it."""
+    monkeypatch.setattr(peer, "TCP_ONLY", True)
+    monkeypatch.setattr(lifecycle, "_is_daemon", lambda pid: True)
+    monkeypatch.setattr(tmux, "list_panes", lambda *a, **k: {})
+    with monkeypatch.context() as m:
+        m.setattr(lifecycle, "_is_daemon", lambda pid: False)     # none runs yet
+        socks, info = lifecycle.prepare(TOKEN)
+    assert info["socket"] is None and socks[0].getsockname() == ("127.0.0.1", info["port"])
+    socks[0].listen()       # connections made before the server is up wait in the backlog
+    server = lifecycle.make_server(build_app(TOKEN, port=info["port"]))
+    thread = threading.Thread(target=asyncio.run, args=(server.serve(sockets=socks),))
+    thread.start()
+    try:
+        yield info["port"]
+    finally:
+        server.should_exit = True
+        thread.join(10)
+        lifecycle.cleanup(info)
+
+
+def _ask(port: int, method: str, path: str, headers: dict[str, str]) -> int:
+    conn = HTTPConnection("127.0.0.1", port, timeout=holds.CALL_SECONDS)
+    try:
+        conn.request(method, path, "{}" if method == "POST" else None, headers)
+        return conn.getresponse().status
+    finally:
+        conn.close()
+
+
+def _bearer(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_tcp_serves_nothing_without_the_whole_token_and_no_route_that_needs_a_pid(port, db, capfd):
+    db.add_workspace(Workspace("w", "/r", "feat", "worktree", "feat", "main", "/r", None, "brindle-x", 0))
+    db.add_agent(Agent("sup", "w", "supervisor", "claude", None, "interactive", "idle", "", None, 0))
+    db.add_agent(Agent("a", "w", "developer", "claude", "sup", "assign", "idle", "", None, 0))
+    # A route of the person's, and one that takes no token on the Unix socket (a hook's).
+    for method, path in (("GET", "/v1/meta"), ("POST", "/v1/holds/app")):
+        refused = [{}, _bearer("wrong"), _bearer(TOKEN[:-1]), _bearer("")]
+        assert [_ask(port, method, path, headers) for headers in refused] == [401] * 4, path
+        assert _ask(port, method, path, _bearer(TOKEN)) == 200, path
+    assert _ask(port, "POST", "/v1/holds/app", {**_bearer(TOKEN), "Origin": "https://example.com"}) == 403
+    # The token says which user calls, never which agent: what must know the agent refuses.
+    conn = holds.daemon_connection(holds.CALL_SECONDS)
+    hold = {"agent_id": "a", "request_id": "r", "digest": "d", "nonce": "n", "hold_until": 1}
+    for path, body in (("/v1/holds", hold), ("/v1/holds/r/supervise", {"agent_id": "a", "answer": "allow"}),
+                       ("/v1/launch-env", {"agent_id": "a"}), ("/v1/jobs/j/kill", {}),
+                       ("/v1/jobs/reserve", {"owner_agent_id": "a", "argv": ["true"], "request_key": "k"})):
+        conn.request("POST", path, json.dumps(body), {"Content-Type": "application/json"})
+        answer = conn.getresponse()
+        answer.read()
+        assert answer.status == 403, path
+    conn.close()
+    printed = capfd.readouterr()
+    assert TOKEN not in printed.out + printed.err
+
+
+def test_clients_use_tcp_there_and_the_unix_socket_elsewhere(port, monkeypatch):
+    assert holds.post("/v1/holds/app", {}, holds.CALL_SECONDS) == (200, {"connected": False})
+    # A daemon that died left daemon.json: its port may be anyone's, so nothing is sent there.
+    with monkeypatch.context() as m:
+        m.setattr(lifecycle, "_is_daemon", lambda pid: False)
+        assert holds.post("/v1/holds/app", {}, holds.CALL_SECONDS) is None
+    monkeypatch.setattr(peer, "TCP_ONLY", False)
+    conn = holds.daemon_connection(holds.CALL_SECONDS)
+    assert isinstance(conn, holds._UnixConnection) and conn._path == str(lifecycle.socket_path())
+
+
+def test_the_token_never_goes_into_a_file_someone_else_could_open(brindle_home, monkeypatch):
+    # Left by a dead process that had this pid, open to all, and opened by someone.
+    brindle_home.mkdir(parents=True, exist_ok=True)
+    left = lifecycle.info_path().with_name(f".daemon.json.{os.getpid()}")
+    left.write_text("")
+    left.chmod(0o644)
+    monkeypatch.setattr(peer, "TCP_ONLY", True)
+    with left.open() as reader:
+        old = os.umask(0)
+        try:
+            socks, info = lifecycle.prepare(TOKEN)
+        finally:
+            os.umask(old)
+        socks[0].close()
+        assert reader.read() == ""
+    assert stat.S_IMODE(lifecycle.info_path().stat().st_mode) == 0o600
+    assert lifecycle.read_info()["token"] == TOKEN
+    lifecycle.cleanup(info)
+
+
+class _Kernel32:
+    """One running Windows process, whose handle is its pid: when it began, and what was ended."""
+
+    def __init__(self, began):
+        self.began, self.ended = began, []
+
+    def OpenProcess(self, access, inherit, pid):
+        return pid
+
+    def GetExitCodeProcess(self, pid, code):
+        code._obj.value = 1 if pid in self.ended else 259      # 259: it runs
+        return 1
+
+    def GetProcessTimes(self, pid, created, *rest):
+        created._obj.dwHighDateTime, created._obj.dwLowDateTime = divmod(self.began, 2 ** 32)
+        return 1
+
+    def TerminateProcess(self, pid, code):
+        self.ended.append(pid)
+        return 1
+
+    def CloseHandle(self, handle):
+        return 1
+
+
+def test_stop_on_windows_ends_the_daemon_and_no_process_that_got_its_pid(brindle_home, monkeypatch):
+    began, pid = 134_000_000_000_000_000, 4242
+    brindle_home.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(pidctl, "WINDOWS", True)
+    for now, ended in ((began + 1, []), (began, [pid])):
+        kernel = _Kernel32(now)
+        monkeypatch.setattr(pidctl, "_kernel32", lambda kernel=kernel: kernel)
+        lifecycle.info_path().write_text(json.dumps({"pid": pid, "began": began, "port": 1, "token": TOKEN}))
+        assert (lifecycle.running() is not None) == bool(ended)
+        lifecycle.stop()
+        assert kernel.ended == ended
+        assert lifecycle.read_info() is None      # its file goes either way
