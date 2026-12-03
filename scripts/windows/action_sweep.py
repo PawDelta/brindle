@@ -605,9 +605,12 @@ class Sweep(Demo):
             raise Failed(f"no scratch repo: {made.stderr.strip()[-600:]}")
         path = Path(made.stdout.strip().splitlines()[-1])
         (path / ".brindle").mkdir(exist_ok=True)
-        # The sweep repo's own config, byte for byte: brindle commits it on the scratch branch, and
-        # an identical file there replays onto the target without a conflict.
+        # The sweep repo's config, kept out of the scratch work: transfer commits whatever is loose
+        # (git add -A), and the same file then replays onto the target as an empty commit, which
+        # scratch.transfer reports as a conflict (see the triage). Ignored here, it is never committed.
         shutil.copyfile(self.repo / ".brindle" / "config.json", path / ".brindle" / "config.json")
+        with open(path / ".git" / "info" / "exclude", "a", encoding="utf-8") as exclude:
+            exclude.write("/.brindle/config.json\n")
         for key, value in (("user.name", "brindle sweep"), ("user.email", "sweep@brindle.invalid")):
             subprocess.run(["git", "-C", str(path), "config", key, value], check=True)
         (path / "LOOSE.md").write_text("loose work\n", encoding="utf-8")
@@ -783,7 +786,23 @@ def in_vm(commit: str, keep: bool) -> int:
         if keep:
             print(f"kept {sweep.base}")
         else:
-            shutil.rmtree(sweep.base, onexc=writable)
+            # The agents' processes let go of the database a moment after their panes close.
+            sweep.daemon = None
+
+            def quiet(remove, path, error):     # writable's second try, without its note: tried again
+                try:
+                    os.chmod(path, 0o700)
+                    remove(path)
+                except OSError:
+                    pass
+
+            def gone():
+                shutil.rmtree(sweep.base, onexc=quiet)
+                return not sweep.base.exists()
+            try:
+                sweep.until("the run's files to be free", 1, gone)
+            except (Failed, OSError):
+                shutil.rmtree(sweep.base, onexc=writable)       # says what is left
     print(MARK + json.dumps(redacted({
         "commit": commit, "setup": sweep.steps, "phases": sweep.phases, "restart": sweep.restart_note,
         "routes": sweep.routes(), "daemon_log_tracebacks": everything, "daemon_log_tail": tail})))
