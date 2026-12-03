@@ -492,8 +492,8 @@ def workspace_file(db: DB, request: Request) -> Any:
     rel = request.query_params.get("path")
     if not rel:
         raise ServiceError("invalid", "path is required", 400)
-    name, dir_fd, _, data, _ = read_edit_target(ws, rel)
-    os.close(dir_fd)
+    name, folder, _, data, _ = read_edit_target(ws, rel)
+    folder.close()
     return {"path": name, "content": data.decode(), "base": git.hash_blob(ws.path, data, name)}
 
 
@@ -540,8 +540,8 @@ def session_file(db: DB, request: Request) -> Any:
     rel = request.query_params.get("path")
     if not rel:
         raise ServiceError("invalid", "path is required", 400)
-    name, dir_fd, _, data, _ = read_edit_target(ws, rel)
-    os.close(dir_fd)
+    name, folder, _, data, _ = read_edit_target(ws, rel)
+    folder.close()
     return {"path": name, "content": data.decode(), "base": git.hash_blob(ws.path, data, name)}
 
 

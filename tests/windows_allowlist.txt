@@ -188,6 +188,7 @@ tests/test_watch_costs.py
 tests/test_web_chat.py
 tests/test_web_diff.py
 tests/test_windows_agent_launch.py
+tests/test_windows_file_routes.py
 tests/test_windows_import.py
 tests/test_work_item_links.py
 tests/test_worker_prompt_inbox.py
