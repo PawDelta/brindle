@@ -249,7 +249,8 @@ def _native(repo_root: str | None, profile=None) -> list[Item]:
     for p in [profile] if profile is not None else list_profiles(repo_root):
         if p.provider != "native":
             continue
-        if not p.base_url or not p.model:
+        cloud = (p.api or "").lower() in ("bedrock", "vertex")   # the host comes from the region
+        if not (p.base_url or cloud) or not p.model:
             out[p.name] = Item("setup", f"native.{p.name}", "native", f"Finish profile {p.name}",
                                f"profile {p.name!r} uses the native provider but gives no "
                                f"{'base_url' if not p.base_url else 'model'}")

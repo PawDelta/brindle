@@ -25,7 +25,7 @@ from pathlib import Path
 from brindle import agents, codemap, git, workspaces
 from brindle.config import brindle_home
 from brindle.db import DB, Workspace
-from brindle.native.client import Client, ClientError, Endpoint, LocalMemoryError
+from brindle.native.client import APIS, CLOUD_APIS, Client, ClientError, Endpoint, LocalMemoryError
 from brindle.native.loop import LoopConfig, NativeAgent
 from brindle.native.lsp import LSP
 from brindle.native.permissions import Permissions
@@ -54,6 +54,9 @@ REMINDERS = {
 
 def endpoint_for(profile: Profile) -> Endpoint:
     """The profile's endpoint. Raises ValueError when it has none."""
+    api = (profile.api or "openai").lower()
+    if api in CLOUD_APIS:
+        return _cloud_endpoint(profile, api)
     if not profile.base_url:
         raise ValueError(f"profile {profile.name!r} uses the native provider but gives no base_url")
     if not profile.model:
@@ -61,13 +64,34 @@ def endpoint_for(profile: Profile) -> Endpoint:
     problem = subscription_token_problem(profile)
     if problem:
         raise ValueError(problem)
-    api = (profile.api or "openai").lower()
-    if api not in ("openai", "anthropic"):
-        raise ValueError(f"profile {profile.name!r}: api must be openai or anthropic, not {api!r}")
+    if api not in APIS:
+        raise ValueError(f"profile {profile.name!r}: api must be one of {', '.join(APIS)}, not {api!r}")
     key = os.environ.get(profile.api_key_env) if profile.api_key_env else None
     if profile.api_key_env and not key:
         raise ValueError(f"profile {profile.name!r} needs the {profile.api_key_env} environment variable")
     return Endpoint(profile.base_url, profile.model, api=api, api_key=key)
+
+
+def _cloud_endpoint(profile: Profile, api: str) -> Endpoint:
+    """A bedrock or vertex profile's endpoint: the cloud's own host, from the
+    region (and project); the machine's cloud sign-in, never an api key. A
+    region or project the profile leaves out comes from the environment
+    ``brindle login`` set up (AWS_REGION, CLOUD_ML_REGION, ANTHROPIC_VERTEX_PROJECT_ID)."""
+    from brindle.native import cloud
+
+    if not profile.model:
+        raise ValueError(f"profile {profile.name!r} uses the native provider but gives no model")
+    if profile.api_key_env:
+        raise ValueError(f"profile {profile.name!r}: api {api} signs in with the machine's "
+                         f"{'AWS' if api == 'bedrock' else 'Google'} credentials; remove api_key_env")
+    endpoint = Endpoint(profile.base_url or "", profile.model, api=api,
+                        region=profile.region or cloud.default_region(api),
+                        project=(profile.project or cloud.default_project()) if api == "vertex" else None)
+    try:
+        endpoint.url()
+    except ClientError as e:
+        raise ValueError(f"profile {profile.name!r}: {e}") from None
+    return endpoint
 
 
 def probe(endpoint: Endpoint, timeout: float = 3.0) -> tuple[bool, str]:
@@ -80,6 +104,9 @@ def probe(endpoint: Endpoint, timeout: float = 3.0) -> tuple[bool, str]:
     import urllib.error
     import urllib.request
 
+    if endpoint.api in CLOUD_APIS:
+        # Listing needs a signed call to another API; the first request will say.
+        return True, f"{endpoint.api} route for {endpoint.model} (not probed)"
     base = endpoint.base_url.rstrip("/")
     url = base + ("/models" if base.endswith("/v1") else "/v1/models")
     headers = {"Accept": "application/json"}
