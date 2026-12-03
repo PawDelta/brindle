@@ -937,7 +937,7 @@ def test_a_new_worker_waits_for_room_visibly_and_starts_when_load_falls(db, repo
         monkeypatch.setattr(gates, "SLOT_POLL", 0)
         ok, _ = gates.run_checked(db, wws, "touch ran.txt", {}, 60, cancel=cancel, full=True)
         assert ok and seen and not any(seen) and ran.exists()
-        assert wrapped == ["touch ran.txt"]
+        assert wrapped == [["/bin/sh", "-c", "touch ran.txt"]]
         db.set_status(worker.id, "idle")                # reported, but its check run is still going
         with gates.marker("checks-running", wws.id):
             assert tasks.load_counts(db) == (0, 1)

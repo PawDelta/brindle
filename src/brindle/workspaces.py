@@ -274,7 +274,7 @@ def run_commands(commands: list[str], cwd: str, env: dict[str, str]) -> SetupRes
     full_env = {**os.environ, **env}
     for cmd in commands:
         log.append(f"$ {cmd}")
-        proc = spawn.action(["/bin/sh", "-c", cmd], cwd=cwd, env=full_env)
+        proc = spawn.action(spawn.shell_line(cmd), cwd=cwd, env=full_env)
         if proc.stdout:
             log.append(proc.stdout.rstrip())
         if proc.stderr:

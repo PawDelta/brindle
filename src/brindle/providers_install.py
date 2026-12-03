@@ -112,7 +112,7 @@ def probe_version(path: str) -> str | None:
             m = re.search(r"\d+\.\d+\.\d+[\w.+-]*", out.stdout + out.stderr)
             _VERSIONS[key] = m.group(0) if m else None
         except (OSError, subprocess.TimeoutExpired):
-            _VERSIONS[key] = None
+            return None     # not kept: a machine too busy to answer may answer next time
     return _VERSIONS[key]
 
 

@@ -254,6 +254,8 @@ _UNSEEN = frozenset((
     "new-webserviceproxy save-module save-script save-help install-module install-script install-package").split())
 # Windows' own programs that share a POSIX reader's name and write files or print their contents.
 _OTHERWISE = frozenset({"sort", "find", "expand"})
+# Aliases of Invoke-WebRequest in Windows PowerShell 5.1: only with .exe are they the programs.
+_ALIASED_AWAY = frozenset({"curl", "wget"})
 # Cmdlets whose output is text, or objects nothing after them opens as a file.
 _TEXT = frozenset({"cat", "grep", "echo"})
 # What may follow a pipe: these never open what they are given.
@@ -355,6 +357,8 @@ def _program(words: list[list[str]], *, moved: bool) -> tuple[str, str]:
     if any(len(parts) != 1 for parts in words):
         raise _Unread("a comma, which PowerShell splits the argument at")
     name, args = words[0][0].replace("\\", "/"), [parts[0] for parts in words[1:]]
+    if name.lower() in _ALIASED_AWAY:
+        raise _Unread(f"{name} is Invoke-WebRequest in Windows PowerShell: write {name}.exe")
     name = re.sub(r"\.(?:exe|com|cmd|bat)$", "", name, flags=re.I)
     base = name.rsplit("/", 1)[-1].lower()
     if base in _RUNS_CODE or base in _OTHERWISE or base in _UNSEEN:

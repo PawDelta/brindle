@@ -151,7 +151,7 @@ def _checks_and_setup_run_at_normal_priority(monkeypatch, tmp_path):
     monkeypatch.setattr(subprocess, "Popen", lambda argv, **kw: started.append(argv) or real(argv, **kw))
     assert autopilot.run_check("true", str(tmp_path), {}, 30)[0]
     assert workspaces.run_commands(["true"], str(tmp_path), {}).ok
-    assert started == ["true", ["/bin/sh", "-c", "true"]]
+    assert started == [["/bin/sh", "-c", "true"]] * 2
 
 
 def _with_no_room_only_waiting_work_waits_and_a_request_read_starts_at_once(overloaded, repo):

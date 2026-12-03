@@ -285,6 +285,10 @@ def _codex_denied_reads() -> list[str]:
             os.path.join(codex_home(), "auth.json")]
 
 
+class ClaudeTooOld(RuntimeError):
+    """On native Windows this Claude Code would run without brindle's hooks."""
+
+
 class CodexSandboxRefused(RuntimeError):
     """The permission policy is on, but Codex would ignore brindle's sandbox
     profile: ``problem``, a clause saying why, and ``fix``, what would change that."""
@@ -1889,10 +1893,27 @@ class ClaudeCode(Provider):
             return str(max(300000, int(timeout))) if timeout.isdecimal() else "300000"
         return timeout
 
+    @staticmethod
+    def _require_exec_hooks() -> None:
+        """Refuse, on native Windows, a Claude Code that ignores a hook's
+        ``args`` (see _hook), and one whose version can't be read."""
+        from brindle import providers_install
+
+        exe = claude_binary()
+        version = providers_install.probe_version(which_cli(exe) or exe)
+        found = re.match(r"(\d+)\.(\d+)\.(\d+)", version or "")
+        if found and tuple(map(int, found.groups())) >= (2, 1, 139):
+            return
+        what = f"is version {version}" if version else "didn't say its version"
+        raise ClaudeTooOld(f"Claude Code (`{exe}`) {what}. brindle needs 2.1.139 or newer on Windows: an older "
+                           "one runs none of brindle's hooks. Update it (`claude update`), then start again.")
+
     def command(self, ctx: LaunchContext) -> list[str]:
         from brindle import config as user_config
         from brindle import wake
 
+        if pidctl.WINDOWS:
+            self._require_exec_hooks()
         waiter = wake.applies(self.name, ctx.mode, bool(ctx.profile.headless))
         start_mode = ctx.profile.permission_mode or user_config.claude_permission_mode()
         settings = {
