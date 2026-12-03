@@ -119,10 +119,19 @@ static NEXT_VIEW: AtomicU32 = AtomicU32::new(1);
 /// An engine still under quarantine is an error (`engine::bundled_engine`),
 /// never PATH's tmux in its place.
 pub fn tmux_binary() -> Result<PathBuf, String> {
-    Ok(crate::engine::bundled_engine()?
-        .map(|engine| engine.join("bin/tmux"))
-        .filter(|tmux| tmux.exists())
-        .unwrap_or_else(|| PathBuf::from("tmux")))
+    tmux_of(crate::engine::bundled_engine()?.as_deref())
+}
+
+/// `engine`'s tmux; PATH's only when there's no engine at all. An engine
+/// without its tmux is broken, not a reason to run another one.
+pub(crate) fn tmux_of(engine: Option<&Path>) -> Result<PathBuf, String> {
+    let Some(engine) = engine else { return Ok(PathBuf::from("tmux")) };
+    let tmux = engine.join("bin/tmux");
+    match std::fs::metadata(&tmux) {
+        Ok(meta) if meta.is_file() => Ok(tmux),
+        Ok(_) => Err(format!("this brindle app's tmux ({}) isn't a file: download it again from https://getbrindle.io/", tmux.display())),
+        Err(e) => Err(format!("couldn't find this brindle app's tmux ({}): {e}. Download it again from https://getbrindle.io/", tmux.display())),
+    }
 }
 
 /// A tmux command. `-u`: UTF-8 whatever the locale, and the app has none

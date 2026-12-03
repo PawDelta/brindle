@@ -26,11 +26,27 @@ const ENGINE_IN_BUNDLE: &str = "../Resources/engine";
 /// The launcher, inside the engine.
 const LAUNCHER: &str = "bin/brindle";
 
-/// The engine of the app whose executable is `exe`, when it carries one.
-pub fn bundled_engine_at(exe: &Path) -> Option<PathBuf> {
-    let engine = exe.parent()?.join(ENGINE_IN_BUNDLE);
-    let engine = engine.canonicalize().ok()?;
-    engine.join(LAUNCHER).is_file().then_some(engine)
+/// The engine of the app whose executable is `exe`: None only when nothing is
+/// where an engine goes (a dev build, a Linux build). One there that can't be
+/// read or has no launcher is an error, never taken for no engine.
+pub fn bundled_engine_at(exe: &Path) -> Result<Option<PathBuf>, String> {
+    let Some(dir) = exe.parent() else { return Ok(None) };
+    let engine = dir.join(ENGINE_IN_BUNDLE);
+    match std::fs::symlink_metadata(&engine) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("couldn't read this brindle app's engine ({}): {e}", engine.display())),
+        Ok(_) => {}
+    }
+    let engine = engine
+        .canonicalize()
+        .map_err(|e| format!("couldn't read this brindle app's engine ({}): {e}", engine.display()))?;
+    if !engine.join(LAUNCHER).is_file() {
+        return Err(format!(
+            "this brindle app's engine is incomplete (no {}): download it again from https://getbrindle.io/",
+            engine.join(LAUNCHER).display()
+        ));
+    }
+    Ok(Some(engine))
 }
 
 /// The engine this app carries, or None (a dev build, a Linux build): only an
@@ -38,8 +54,10 @@ pub fn bundled_engine_at(exe: &Path) -> Option<PathBuf> {
 /// time it is found it is released from quarantine (`released`), and an engine
 /// that couldn't be is an error: nothing may run it.
 pub fn bundled_engine() -> Result<Option<PathBuf>, String> {
-    let Some(exe) = std::env::current_exe().ok().and_then(|exe| exe.canonicalize().ok()) else { return Ok(None) };
-    let Some(engine) = bundled_engine_at(&exe) else { return Ok(None) };
+    let exe = std::env::current_exe()
+        .and_then(|exe| exe.canonicalize())
+        .map_err(|e| format!("couldn't find this brindle app's own executable: {e}"))?;
+    let Some(engine) = bundled_engine_at(&exe)? else { return Ok(None) };
     // Contents/MacOS/<exe>: bundled_engine_at found the engine from there.
     let contents = exe.parent().and_then(Path::parent).ok_or("this brindle app has no Contents folder")?;
     released(contents, &engine)?;
@@ -160,18 +178,14 @@ fn inside(contents: &Path, rel: &str) -> Result<Option<PathBuf>, String> {
 
 /// The engine's executables, the files macOS judges when they're exec'd:
 /// what's in the engine's `bin` and `python/bin` and the helper's
-/// `Contents/MacOS`.
+/// `Contents/MacOS`, in the app's `contents`. Each of those directories must
+/// really be in the app (`inside`): one a symlink leads elsewhere is refused.
 #[cfg(target_os = "macos")]
-fn executables(engine: &Path, helper_app: Option<&Path>) -> Result<Vec<PathBuf>, String> {
-    let dirs = [engine.join("bin"), engine.join("python/bin")]
-        .into_iter()
-        .chain(helper_app.map(|app| app.join("Contents/MacOS")));
+fn executables(contents: &Path) -> Result<Vec<PathBuf>, String> {
     let mut found = Vec::new();
-    for dir in dirs {
-        let entries = match std::fs::read_dir(&dir) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            entries => entries.map_err(|e| io_err(&dir, e))?,
-        };
+    for rel in ["Resources/engine/bin", "Resources/engine/python/bin", "Library/LoginItems/brindle.app/Contents/MacOS"] {
+        let Some(dir) = inside(contents, rel)? else { continue };
+        let entries = std::fs::read_dir(&dir).map_err(|e| io_err(&dir, e))?;
         for entry in entries {
             found.push(entry.map_err(|e| io_err(&dir, e))?.path());
         }
@@ -182,8 +196,9 @@ fn executables(engine: &Path, helper_app: Option<&Path>) -> Result<Vec<PathBuf>,
 /// Take the quarantine mark off the engine (`Resources/engine` in the app's
 /// `contents`, a canonical path) and the engine's helper app
 /// (`Library/LoginItems/brindle.app`), and off nothing else: the app's own
-/// executable and the bundle keep theirs, and an engine or helper that leads
-/// outside the app through a symlink is refused, untouched. Every executable
+/// executable and the bundle keep theirs, and an engine, helper or directory
+/// of executables that leads outside the app through a symlink is refused,
+/// untouched (the walk below them never follows one). Every executable
 /// is checked on its own: with none marked there's nothing to do, so a later
 /// start costs a lookup per executable. Otherwise everything is cleared, the
 /// executables last: one that couldn't be cleared leaves them marked, so the
@@ -193,7 +208,7 @@ pub fn clear_quarantine(contents: &Path) -> Result<bool, String> {
     {
         let engine = inside(contents, "Resources/engine")?.ok_or("this brindle app has no engine")?;
         let helper_app = inside(contents, "Library/LoginItems/brindle.app")?;
-        let executables = executables(&engine, helper_app.as_deref())?;
+        let executables = executables(contents)?;
         let mut marked = false;
         for exe in &executables {
             marked |= quarantined(exe).map_err(|e| io_err(exe, e))?;
@@ -439,11 +454,19 @@ mod tests {
         let root = scratch("find");
         let exe = fake_app(&root, true);
         let engine = root.join("brindle.app/Contents/Resources/engine");
-        assert_eq!(bundled_engine_at(&exe), Some(engine));
+        assert_eq!(bundled_engine_at(&exe), Ok(Some(engine.clone())));
         let bare = scratch("find-bare");
-        assert_eq!(bundled_engine_at(&fake_app(&bare, false)), None);
+        assert_eq!(bundled_engine_at(&fake_app(&bare, false)), Ok(None));
         // A dev build's executable, in target/debug, has none.
-        assert_eq!(bundled_engine_at(&bare.join("target/debug/brindle-desktop")), None);
+        assert_eq!(bundled_engine_at(&bare.join("target/debug/brindle-desktop")), Ok(None));
+        // An engine without its launcher is broken, not absent: no PATH brindle in its place.
+        std::fs::remove_file(engine.join(LAUNCHER)).unwrap();
+        assert!(bundled_engine_at(&exe).is_err());
+        // Its tmux likewise: PATH's only with no engine at all.
+        assert_eq!(crate::pty_view::tmux_of(None), Ok(PathBuf::from("tmux")));
+        assert!(crate::pty_view::tmux_of(Some(&engine)).is_err());
+        std::fs::write(engine.join("bin/tmux"), "").unwrap();
+        assert_eq!(crate::pty_view::tmux_of(Some(&engine)), Ok(engine.join("bin/tmux")));
     }
 
     /// A download's mark on `path` itself, as Safari sets it (never executed here).
@@ -502,17 +525,21 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn an_engine_leading_outside_the_app_keeps_its_quarantine_and_is_refused() {
-        let root = scratch("quarantine-outside");
-        let contents = root.join("brindle.app/Contents");
-        std::fs::create_dir_all(contents.join("Resources")).unwrap();
-        let elsewhere = root.join("elsewhere");
-        std::fs::create_dir_all(elsewhere.join("bin")).unwrap();
-        std::fs::write(elsewhere.join("bin/brindle"), "").unwrap();
-        mark_downloaded(&elsewhere.join("bin/brindle"));
-        std::os::unix::fs::symlink(&elsewhere, contents.join("Resources/engine")).unwrap();
+        // The engine itself a link out, or a directory of executables below a real engine.
+        for (case, link) in [("root", "Resources/engine"), ("below", "Resources/engine/bin")] {
+            let root = scratch(&format!("quarantine-outside-{case}"));
+            let contents = root.join("brindle.app/Contents");
+            std::fs::create_dir_all(contents.join(link).parent().unwrap()).unwrap();
+            let elsewhere = root.join("elsewhere");
+            std::fs::create_dir_all(elsewhere.join("bin")).unwrap();
+            std::fs::write(elsewhere.join("bin/brindle"), "").unwrap();
+            mark_downloaded(&elsewhere.join("bin/brindle"));
+            let target = if case == "root" { elsewhere.clone() } else { elsewhere.join("bin") };
+            std::os::unix::fs::symlink(&target, contents.join(link)).unwrap();
 
-        assert!(clear_quarantine(&contents).is_err());
-        assert!(quarantined(&elsewhere.join("bin/brindle")).unwrap());
+            assert!(clear_quarantine(&contents).is_err(), "{case}");
+            assert!(quarantined(&elsewhere.join("bin/brindle")).unwrap(), "{case}");
+        }
     }
 
     #[test]
