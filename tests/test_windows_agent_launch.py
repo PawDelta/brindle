@@ -10,7 +10,7 @@ import time
 
 import pytest
 
-from brindle import agents, entry, git, permissions, pidctl, providers, spawn, tmux
+from brindle import agents, config, entry, git, permissions, pidctl, providers, spawn, tmux
 from brindle.config import set_local
 from brindle.db import Agent, Workspace
 from brindle.inbox import SOCKET_VAR
@@ -22,6 +22,7 @@ from brindle.providers import ClaudeCode, LaunchContext
 def ws(db, tmp_path, monkeypatch):
     """A workspace by its row only, and an agent in it."""
     monkeypatch.setattr(pidctl, "WINDOWS", True)
+    monkeypatch.setattr(config, "_memory_gb", lambda: 8.0)     # each platform asks its own system
     monkeypatch.setattr(providers, "_in_worktree", lambda path: False)     # this Python, not an installed brindle
     db.add_workspace(Workspace("w-1", str(tmp_path), "main", "main", "main", None, str(tmp_path),
                                None, "brindle-x", time.time()))
