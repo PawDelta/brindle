@@ -139,7 +139,7 @@
       "name": "kill-pane / kill-window / kill-session remove their target", "group": "kill", "ok": false,
       "resolution": "workaround",
       "call_sites": ["tmux.kill_window", "tmux.kill_pane", "tmux.close", "daemon/terminal.py"],
-      "how": "A bare @N is refused, or means the newest session's. kill-window -t $3:@2 and kill-pane -t $3:.%4 (Psmux.native) removed exactly their target with another session present. kill-pane ends the launcher and its child."
+      "how": "A bare @N is refused, or means the newest session's. kill-window -t $3:@2 and kill-pane -t $3:.%4 (Psmux.native) removed exactly their target with another session present. kill-pane ends the launcher and its child. It leaves a remain-on-exit pane that is alone in its window behind, dead, and a second kill-pane does nothing; a pane that shares its window goes, live or dead. Psmux._close_pane reads list-panes -a right before and sends kill-window for a window's only pane."
     },
     {
       "name": "chained kill-pane ; kill-window ; kill-session", "group": "kill", "ok": false,
