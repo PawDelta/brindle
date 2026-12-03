@@ -200,10 +200,20 @@ none. **They have not been run on Windows.**
   running sessions aren't paused for the next daemon. The restart itself worked.
   A graceful path (a shutdown request over the API, or a named event) would be
   its own task: `src/brindle/daemon/lifecycle.py`, `src/brindle/pidctl.py`.
-* **A KB library delete without an account answers 502.**
-  `DELETE /v1/kb/sources/{id}/library` answers 502 `upstream` ("the stored
-  sign-in does not match the backend in use"). It should probably be 401
-  `signed_out`, like the other cloud routes. Not Windows-specific.
+* **A KB library delete without an account answers 502** (one of the recorded
+  failures; not Windows-specific).
+  * **Observed:** `DELETE /v1/kb/sources/{id}/library` answers 502 `upstream`
+    with "the stored sign-in does not match the backend in use".
+  * **Cause:** `pro.analysis_imports._snapshot` raises `AccountChanged` when
+    `_pin_identity` finds no stored sign-in at all, the same error as for a
+    sign-in to another backend. `routes_actions.unlibrary_kb_source` then maps
+    every `RuntimeError` to 502 `upstream`.
+  * **Fix:** with no sign-in record, raise a signed-out error in `_snapshot`,
+    and answer it as 401 `signed_out` in `unlibrary_kb_source`, as the other
+    cloud routes do.
+  * **Task:** `src/brindle/pro/analysis_imports.py` (`_snapshot`) and
+    `src/brindle/daemon/routes_actions.py` (`unlibrary_kb_source`), plus a test
+    calling the route with no sign-in.
 
 ## Not bugs (by design)
 

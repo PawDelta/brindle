@@ -605,8 +605,9 @@ class Sweep(Demo):
             raise Failed(f"no scratch repo: {made.stderr.strip()[-600:]}")
         path = Path(made.stdout.strip().splitlines()[-1])
         (path / ".brindle").mkdir(exist_ok=True)
-        (path / ".brindle" / "config.json").write_text(json.dumps(
-            {"supervisor_profile": "dev.claude-haiku", "review": False, "fetch": False}) + "\n", encoding="utf-8")
+        # The sweep repo's own config, byte for byte: brindle commits it on the scratch branch, and
+        # an identical file there replays onto the target without a conflict.
+        shutil.copyfile(self.repo / ".brindle" / "config.json", path / ".brindle" / "config.json")
         for key, value in (("user.name", "brindle sweep"), ("user.email", "sweep@brindle.invalid")):
             subprocess.run(["git", "-C", str(path), "config", key, value], check=True)
         (path / "LOOSE.md").write_text("loose work\n", encoding="utf-8")
@@ -774,6 +775,11 @@ def in_vm(commit: str, keep: bool) -> int:
         tail = "\n".join(sweep.logged(0).splitlines()[-30:])
         everything = frames(sweep.logged(0))
         sweep.stop()
+        if sweep.daemon is not None:        # stopped, but Windows keeps its database open until it has gone
+            try:
+                sweep.daemon.wait(WAIT_S)
+            except subprocess.TimeoutExpired:
+                print(f"the daemon (pid {sweep.daemon.pid}) is still exiting; its files may be left", flush=True)
         if keep:
             print(f"kept {sweep.base}")
         else:
