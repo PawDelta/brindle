@@ -90,20 +90,16 @@ def acls(monkeypatch):
     return _RealAcls() if sys.platform == "win32" else _FakeAcls(monkeypatch)
 
 
-@pytest.mark.parametrize("existing", [
-    False,
-    pytest.param(True, marks=pytest.mark.variant("a folder brindle made earlier inherited its parent's readers")),
-])
-def test_what_is_saved_is_loaded_where_modes_say_nothing(tmp_path, acls, existing):
-    store = FileStore(tmp_path / "home" / "pro")
-    if existing:
-        acls.inherited(store.dir)
-    store.save(CREDS)
-    assert store.load() == CREDS
-    for target in (store.dir, store.path):
-        acl = private_file._windows_acl(os.fspath(target))
-        assert acl.owner == acl.user and acl.protected
-        assert {entry.sid for entry in acl.entries} == {acl.user}
+def test_what_is_saved_is_loaded_where_modes_say_nothing(tmp_path, acls):
+    new, existing = FileStore(tmp_path / "new" / "pro"), FileStore(tmp_path / "home" / "pro")
+    acls.inherited(existing.dir)     # as a brindle that set no ACL left it, open to its parent's readers
+    for store in (new, existing):
+        store.save(CREDS)
+        assert store.load() == CREDS
+        for target in (store.dir, store.path):
+            acl = private_file._windows_acl(os.fspath(target))
+            assert acl.owner == acl.user and acl.protected
+            assert {entry.sid for entry in acl.entries} == {acl.user}
 
 
 @pytest.mark.parametrize("which", ["dir", "path"])
