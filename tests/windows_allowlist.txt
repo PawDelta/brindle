@@ -25,6 +25,7 @@ tests/test_duration_guard.py
 tests/test_entitlement_providers.py
 tests/test_filelock.py
 tests/test_find_redundant_tests.py
+tests/test_keystore_windows.py
 tests/test_library_folders.py
 tests/test_live_docs.py
 tests/test_live_route.py

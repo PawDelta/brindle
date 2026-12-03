@@ -33,6 +33,7 @@ import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from brindle import private_file
 from brindle.pro import license
 from brindle.pro._files import private_dir, read_private, write_private
 
@@ -160,15 +161,11 @@ def cache_dir(org_id: str) -> Path:
     if not ORG_RE.match(org_id):
         raise LibraryUnavailable("invalid org id")
     d = private_dir() / f"profiles-{org_id}"
-    old = os.umask(0o077)
-    try:
-        d.mkdir(mode=0o700, exist_ok=True)
-    finally:
-        os.umask(old)
+    private_file.make_dir(d)
     st = os.lstat(d)
     if not stat.S_ISDIR(st.st_mode):
         raise CredentialError(f"{d} is not a directory")
-    FileStore._check(st, "org library directory", 0o700)
+    FileStore._check(st, "org library directory", 0o700, d)
     return d
 
 

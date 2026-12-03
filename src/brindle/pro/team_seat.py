@@ -26,13 +26,12 @@ import contextlib
 import json
 import logging
 import os
-import tempfile
 import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from brindle import filelock
+from brindle import filelock, pidctl, private_file
 from brindle.pro import auth, license
 from brindle.pro._files import private_dir, read_private
 
@@ -80,10 +79,11 @@ def _read(path: Path) -> dict:
 
 def _write(path: Path, data: dict) -> None:
     """Replace ``path`` atomically: a temp file of its own in the same directory."""
-    fd, tmp = tempfile.mkstemp(prefix=f".{FILE}.", suffix=".tmp", dir=path.parent)
+    fd, tmp = private_file.create_temp(path.parent, f".{FILE}.")
     try:
         with os.fdopen(fd, "w") as fh:
-            os.fchmod(fh.fileno(), 0o600)
+            if not pidctl.WINDOWS:     # its ACL is what keeps it private there
+                os.fchmod(fh.fileno(), 0o600)
             json.dump(data, fh, sort_keys=True)
             fh.flush()
             os.fsync(fh.fileno())
