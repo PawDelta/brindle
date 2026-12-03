@@ -26,7 +26,7 @@ function minisignSig(key: { keyId: Buffer; privateKey: KeyObject }, bytes: Buffe
   return b64(`untrusted comment: signature from tauri secret key\n${line}\ntrusted comment: ${trusted}\n${b64(global)}\n`);
 }
 
-const SITE = "https://pawdelta.com/brindle/downloads/desktop";
+const SITE = "https://getbrindle.io/downloads/desktop";
 
 /* Release `version` as published: both updater bundles and their .sig, signed by `signer`. */
 function published(version: string, signer: ReturnType<typeof minisignKey>, tamper = false): string {

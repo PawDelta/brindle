@@ -30,7 +30,7 @@ from brindle import airgap, config, telemetry_region
 # The telemetry contract (pawdelta-web docs/telemetry.md) sets this, the
 # server's and the app's together; a change shows the notice again.
 POLICY_VERSION = "2026-12-02"
-POLICY_URL = "https://pawdelta.com/brindle/privacy/"
+POLICY_URL = "https://getbrindle.io/privacy/"
 NOTICE = f"brindle's privacy policy has changed: {POLICY_URL}"
 # The notice where the region requires an opt-in (telemetry_region): nothing
 # is sent until the person turns it on.

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install brindle: curl -fsSL pawdelta.com/brindle/install | sh
+# Install brindle: curl -fsSL https://getbrindle.io/install | sh
 #
 # Installs uv (if missing) and tmux (with Homebrew on macOS; prints the
 # command elsewhere), then brindle itself with `uv tool install`, then runs

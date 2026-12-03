@@ -7,17 +7,17 @@
    named only, never explained: the engine says whether it is on
    (account.learning) and what the learner kept as a note. */
 
-/* The site's pages (web/lib/routes.ts: base path /brindle; the account dashboard at /account). */
-export const PRICING_URL = "https://pawdelta.com/brindle/pricing/";
-export const ACCOUNT_URL = "https://pawdelta.com/brindle/account";
-export const ENTERPRISE_URL = "https://pawdelta.com/brindle/enterprise/";
+/* Public site pages and the hosted account dashboard. */
+export const PRICING_URL = "https://getbrindle.io/pricing/";
+export const ACCOUNT_URL = "https://getbrindle.io/account";
+export const ENTERPRISE_URL = "https://getbrindle.io/enterprise/";
 
 export type Plan = "free" | "pro" | "team" | "enterprise";
 export const PLANS: Plan[] = ["free", "pro", "team", "enterprise"];
 
 /* The site's docs (web/app/docs, guides, enterprise; getting started), where a plan's feature is explained. */
-export const DOCS_URL = "https://pawdelta.com/brindle/docs/";
-export const GETTING_STARTED_URL = "https://pawdelta.com/brindle/getting-started/";
+export const DOCS_URL = "https://getbrindle.io/docs/";
+export const GETTING_STARTED_URL = "https://getbrindle.io/getting-started/";
 
 /* Where a paying customer uses a feature: a screen of the app, the Spend
    card on the Account screen, or a page of the site (docs, the account
