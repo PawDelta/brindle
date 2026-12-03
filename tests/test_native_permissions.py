@@ -304,7 +304,9 @@ def test_an_ack_keeps_the_grant_only_with_the_receipt_its_answer_came_with(nativ
     assert _hold_route(f"{holds.PREFIX}/r1/ack", {"nonce": nonce}) == (200, {"kept": False})   # before any wait
     assert asks.allowed("/repo", "dev") == []
     assert holder.wait(1) == (True, "allow_pattern")
-    assert _hold_route(f"{holds.PREFIX}/r1/ack", {"nonce": nonce, "receipt": "reçu"}) == (200, {"kept": False})
+    for bad in ({"nonce": nonce, "receipt": "reçu"}, {"nonce": nonce, "receipt": "\ud800"},
+                {"nonce": "\ud800", "receipt": "\ud800"}):    # any text a caller sends: refused, never a 500
+        assert _hold_route(f"{holds.PREFIX}/r1/ack", bad) == (200, {"kept": False})
     with pytest.raises(OSError):        # the same wait asked again, its reply lost: the first one still counts
         _hold_route(f"{holds.PREFIX}/r1/wait", {"nonce": nonce, "seconds": 1}, lose_reply=True)
     assert [holder.ack(), holder.ack()] == [True, False]

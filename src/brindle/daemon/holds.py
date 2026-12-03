@@ -61,8 +61,18 @@ OUTCOMES_KEPT = 1024     # how many ended holds' outcomes are remembered
 CALL_SECONDS = 5.0       # longest a hook's register, end or a supervisor's answer waits on the daemon
 
 
+def _bytes(text: str) -> bytes:
+    """Any str a caller can send (JSON decodes lone surrogates too) as bytes."""
+    return text.encode("utf-8", "surrogatepass")
+
+
 def _hash(nonce: str) -> str:
-    return hashlib.sha256(nonce.encode()).hexdigest()
+    return hashlib.sha256(_bytes(nonce)).hexdigest()
+
+
+def _same(a: str, b: str) -> bool:
+    """A constant-time comparison of caller-sent text that never raises."""
+    return hmac.compare_digest(_bytes(a), _bytes(b))
 
 
 @dataclass
@@ -204,7 +214,7 @@ class Holds:
             self._purge()
             hold = self._holds.get(request_id)
             if (hold is None or hold.agent_id != agent_id or hold.answer is not None
-                    or not hmac.compare_digest(hold.digest.encode(), digest.encode())):
+                    or not _same(hold.digest, digest)):
                 return False
             hold.answer = answer
             return True
@@ -264,7 +274,7 @@ class Holds:
             self._purge()
             hold = self._holds.get(request_id)
             if (hold is None or hold.agent_id != agent_id or hold.answer is not None
-                    or not hmac.compare_digest(hold.digest.encode(), digest.encode())):
+                    or not _same(hold.digest, digest)):
                 return False
             hold.answer, hold.released, hold.on_consume = answer, True, on_consume
             return True
@@ -322,7 +332,7 @@ class Holds:
             hold = self._holds.get(request_id)
             if (hold is None or not hmac.compare_digest(hold.nonce_hash, _hash(nonce)) or not hold.released
                     or hold.on_consume is None or hold.receipt is None
-                    or not hmac.compare_digest(hold.receipt.encode(), receipt.encode())):  # bytes: any text
+                    or not _same(hold.receipt, receipt)):
                 return False
             self._leave(request_id, "consumed")
         try:
