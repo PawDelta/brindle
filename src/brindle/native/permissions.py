@@ -33,9 +33,13 @@ class Permissions:
     def __init__(self, mode: str | None, allowed: list[str] | None):
         self.mode = _canonical(mode)
         self.rules: list[tuple[str, str | None]] = []
-        for raw in allowed or []:
+        self.add(allowed or [])
+
+    def add(self, allowed: list[str]) -> None:
+        """More allowed_tools entries (a pattern the person allowed since)."""
+        for raw in allowed:
             m = _RULE.match(raw.strip())
-            if m:
+            if m and (m.group(1), m.group(2)) not in self.rules:
                 self.rules.append((m.group(1), m.group(2)))
 
     def decide(self, tool: str, args: dict) -> str:

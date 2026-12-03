@@ -635,6 +635,82 @@ def inbox_action(db: DB, params: dict, body: Body) -> Any:
 # -- agents ----------------------------------------------------------------------
 
 
+def answer_native_permission(db: DB, params: dict, body: Body) -> Any:
+    """``POST /agents/{id}/permission {request, answer, pattern?}``: the
+    person's answer to native agent ``id``'s ``permission_request`` event
+    (brindle.native.asks): allow_once, allow_pattern (``pattern``, an
+    allowed_tools entry covering the call; the exact call when left out, kept
+    for the agent's profile in this repo) or deny. Handed to the loop through
+    the daemon's hold only. The first answer wins: one to a request already
+    answered, or no longer held, is ignored (``ignored``), and changes nothing."""
+    from brindle import identity_lock
+    from brindle.daemon.holds import HOLDS
+    from brindle.native import asks
+
+    a = _agent(db, params["id"])
+    identity_lock.ensure(a)
+    request_id = _get(body, "request", required=True)
+    answer = _get(body, "answer", required=True)
+    if answer not in asks.ANSWERS:
+        raise ServiceError("invalid", f"answer must be one of {', '.join(asks.ANSWERS)}")
+    if a.provider != "native":
+        raise ServiceError("conflict", f"{a.id} isn't a native agent: answer it in the Inbox", 409)
+    hold = HOLDS.held(a.id, request_id)
+    if hold is None or hold.answer is not None:
+        outcome = "answered" if hold is not None else HOLDS.outcome(request_id)
+        if outcome is None:
+            raise ServiceError("not_found", f"{a.id} has no permission request {request_id}", 404)
+        return {"ignored": True, "request": request_id, "outcome": outcome}
+    if any(row["tool_use_id"] == request_id for row in db.permission_requests_of(a.id)):
+        # The Inbox card's own hold (the fallback): answered there, by its digest.
+        raise ServiceError("conflict", f"{a.id}'s request {request_id} is in the Inbox: answer it there", 409)
+    rule = None
+    if answer == "allow_pattern":
+        rule = _native_rule(db, a, request_id, _get(body, "pattern"))
+    if not HOLDS.claim(a.id, request_id, hold.digest, answer):
+        return {"ignored": True, "request": request_id, "outcome": "answered"}
+    try:
+        if rule is not None:
+            ws = _workspace(db, a.workspace_id)
+            asks.add_allowed(ws.repo_root, a.profile, rule)     # before the loop reads it again
+    except BaseException:
+        HOLDS.unclaim(a.id, request_id)
+        raise
+    if not HOLDS.release(a.id, request_id):
+        raise ServiceError("conflict", f"{a.id}'s request {request_id} went to the Inbox before the answer "
+                                       "reached it: answer it there", 409)
+    bus.publish_agent(db, "permission.answered", a.id, request_id=request_id, choice=answer, via="app")
+    return {"request": request_id, "answer": answer, "rule": rule, "delivered": True}
+
+
+def _native_rule(db: DB, a: Agent, request_id: str, pattern: str | None) -> str:
+    """The allowed_tools entry allow_pattern keeps: ``pattern`` (the exact
+    call when None), which must name the request's tool and cover the call."""
+    from brindle.daemon.routes_read import native_events_path
+    from brindle.native import asks
+    from brindle.native import events as native_events
+    from brindle.native.permissions import Permissions
+
+    path = native_events_path(db, a.id)
+    request = None
+    if path:
+        follower = native_events.Follower(path, 0)
+        while page := follower.events(native_events.PAGE):
+            request = next((e for e in reversed(page) if e.get("type") == "permission_request"
+                            and e.get("id") == request_id), request)
+    if request is None:
+        raise ServiceError("conflict", f"{a.id}'s request {request_id} isn't in its events", 409)
+    tool, args = str(request.get("tool") or ""), request.get("arguments")
+    args = args if isinstance(args, dict) else {}
+    rule = " ".join((pattern or asks.default_rule(tool, args)).split())
+    rules = Permissions("default", [rule]).rules
+    if len(rules) != 1 or rules[0][0] != tool:
+        raise ServiceError("invalid", f"pattern must be an allowed_tools entry for {tool}, such as {tool}(...)")
+    if not Permissions("default", [rule])._allowed_by_rule(tool, args):
+        raise ServiceError("invalid", f"{rule} doesn't cover the request it answers")
+    return rule
+
+
 def message_agent(db: DB, params: dict, body: Body) -> Any:
     return {"status": svc.send(db, _agent(db, params["id"]).id, _get(body, "text", required=True))}
 
@@ -3819,6 +3895,7 @@ ROUTES = [
     _post("/inbox/read", inbox_read),
     _post("/inbox/{id}/{action}", inbox_action),
     _post("/agents/{id}/message", message_agent),
+    _post("/agents/{id}/permission", answer_native_permission),
     _post("/agents/{id}/chat/send", chat_send),
     _post("/agents/{id}/chat/queue", chat_enqueue),
     Route("/v1/agents/{id}/chat/queue/{message_id}", _endpoint(chat_remove), methods=["DELETE"]),
