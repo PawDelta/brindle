@@ -2,9 +2,11 @@
 quick reads the app makes beside them, and no read waits for a slot past its
 request's deadline."""
 
+import functools
 import threading
 
 import anyio
+import anyio.to_thread
 import pytest
 
 from brindle import spawn
@@ -62,6 +64,41 @@ def test_the_open_session_is_read_while_renders_hold_every_lane_slot(held_render
                 assert (viewed, renders) == ([404], [])     # answered while every render is still held
             finally:
                 release.set()
+
+    anyio.run(main)
+
+
+def test_a_freed_slot_goes_to_the_open_sessions_read_before_queued_session_lists():
+    """A burst of windows asks for every repo's session list at once: the
+    session on screen, asked for after them, takes the next slot that frees."""
+    lane = routes_read.LocalReadLane(capacity=3)
+    gates = {name: threading.Event() for name in ("list1", "list2", "list3", "list4", "view")}
+    started, changed = [], threading.Condition()
+
+    def handler(name):
+        with changed:
+            started.append(name)
+            changed.notify_all()
+        gates[name].wait()
+
+    def until_started(n):
+        with changed:
+            changed.wait_for(lambda: len(started) >= n)
+
+    async def main():
+        async with anyio.create_task_group() as tg:
+            try:
+                for name in ("list1", "list2", "list3", "list4"):
+                    tg.start_soon(functools.partial(lane.run, handler, name, kind=lane.LIST))
+                await anyio.wait_all_tasks_blocked()
+                tg.start_soon(functools.partial(lane.run, handler, "view", kind=lane.ONE))
+                await anyio.wait_all_tasks_blocked()
+                gates["list1"].set()
+                await anyio.to_thread.run_sync(until_started, 4)
+                assert started[3] == "view"
+            finally:
+                for gate in gates.values():
+                    gate.set()
 
     anyio.run(main)
 

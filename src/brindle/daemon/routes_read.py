@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import contextvars
 import dataclasses
+import heapq
+import itertools
 import json
 import logging
 import math
@@ -20,6 +22,7 @@ from functools import lru_cache, wraps
 from typing import Any
 
 import anyio
+import anyio.lowlevel
 import anyio.to_thread
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -1682,58 +1685,108 @@ class LocalReadLane:
     Reads that wait on the network stay on Starlette's own pool, so a slow
     server never holds these up.
 
-    Whole renders (the snapshot and the inbox that shares its rendering:
-    every session of every repo, seconds each on a busy machine) may hold at
-    most ``capacity - QUICK_SLOTS`` slots, so the quick reads (the session on
-    screen, the session lists, a goal or an agent) always find
-    one free instead of waiting behind a burst of renders. No read waits for
-    a slot past its request's deadline, or once its client has gone: it is
-    answered busy at once instead."""
+    A slot that comes free goes to the waiting read of the highest kind: a
+    ONE (one row the person is looking at: the session on screen, a goal, an
+    agent, the repo list), then a RENDER, then a LIST (the session list of
+    each repo, which the app asks for all at once, a few dozen in a burst of
+    windows); in arrival order within a kind. So the session on screen waits
+    for one read to finish, never for a queue of others. Whole renders (the
+    snapshot and the inbox that shares its rendering: every session of every
+    repo, seconds each on a busy machine) may hold at most ``capacity -
+    QUICK_SLOTS`` slots, so the other reads always find one free instead of
+    waiting behind a burst of renders. No read waits for a slot past its
+    request's deadline, or once its client has gone: it is answered busy at
+    once instead."""
 
     QUICK_SLOTS = 2
+    ONE, RENDER, LIST = range(3)
 
     def __init__(self, capacity: int = READERS):     # one read-only connection per slot (DB.reader)
-        self.workers = anyio.CapacityLimiter(capacity)
+        self.workers = _Slots(capacity)
         self.renders = anyio.CapacityLimiter(max(1, capacity - self.QUICK_SLOTS))
         # The slot taken is the bound: the thread itself needs no second
         # token, and must not take one of Starlette's.
         self.threads = anyio.CapacityLimiter(math.inf)
 
     async def run(self, handler: Callable[[Request], JSONResponse], request: Request, *,
-                  render: bool) -> JSONResponse:
+                  kind: int) -> JSONResponse:
         dl = spawn.current()
-        held: list[anyio.CapacityLimiter] = []
+        rendering = worker = False
         try:
             with anyio.move_on_after(math.inf if dl is None else max(0.0, dl.left())):
-                for limiter in (self.renders, self.workers) if render else (self.workers,):
-                    await limiter.acquire()
-                    held.append(limiter)
-            if self.workers not in held or (dl is not None and dl.stopped):
+                if kind == self.RENDER:
+                    await self.renders.acquire()
+                    rendering = True
+                await self.workers.take(kind)
+                worker = True
+            if not worker or (dl is not None and dl.stopped):
                 err = ServiceError("busy", "The daemon is busy reading; try again", 503)
                 return JSONResponse(err.to_json(), status_code=err.http_status)
             return await anyio.to_thread.run_sync(handler, request, limiter=self.threads)
         finally:
-            for limiter in reversed(held):
-                limiter.release()
+            if worker:
+                self.workers.give()
+            if rendering:
+                self.renders.release()
+
+
+class _Slots:
+    """``total_tokens`` slots, given to waiters lowest ``rank`` first, then in
+    arrival order. Used from the event loop only (no lock)."""
+
+    def __init__(self, total: int) -> None:
+        self.total_tokens = total
+        self.borrowed_tokens = 0
+        self._waiting: list[list] = []      # heap of [rank, seq, event, granted]
+        self._seq = itertools.count()
+
+    def statistics(self) -> anyio.CapacityLimiterStatistics:
+        """As an anyio.CapacityLimiter's (borrowers not tracked)."""
+        return anyio.CapacityLimiterStatistics(self.borrowed_tokens, self.total_tokens, (),
+                                               sum(1 for w in self._waiting if w[2] is not None))
+
+    async def take(self, rank: int) -> None:
+        if self.borrowed_tokens < self.total_tokens and not self.statistics().tasks_waiting:
+            await anyio.lowlevel.checkpoint_if_cancelled()
+            self.borrowed_tokens += 1
+            return
+        entry = [rank, next(self._seq), anyio.Event(), False]
+        heapq.heappush(self._waiting, entry)
+        try:
+            await entry[2].wait()
+        except BaseException:
+            if entry[3]:
+                self.give()         # handed the slot as it was cancelled: pass it on
+            else:
+                entry[2] = None     # skipped when its turn comes
+            raise
+
+    def give(self) -> None:
+        while self._waiting:
+            entry = heapq.heappop(self._waiting)
+            if entry[2] is not None:
+                entry[3] = True
+                entry[2].set()      # the slot passes to it as it is
+                return
+        self.borrowed_tokens -= 1
 
 
 def _local_read(handler: Callable[[Request], JSONResponse], *,
-                render: bool = False) -> Callable[[Request], Awaitable[JSONResponse]]:
-    """A local read on the lane. ``render``: a whole render (the snapshot),
-    which never takes the quick reads' slots."""
+                kind: int = LocalReadLane.ONE) -> Callable[[Request], Awaitable[JSONResponse]]:
+    """A local read on the lane, of ``kind`` (LocalReadLane.ONE, RENDER or LIST)."""
     @wraps(handler)
     async def endpoint(request: Request) -> JSONResponse:
         lane: LocalReadLane = request.app.state.local_read_lane
-        return await lane.run(handler, request, render=render)
+        return await lane.run(handler, request, kind=kind)
     return endpoint
 
 
 ROUTES = [
     Route("/v1/repos", _local_read(repos)),
-    Route("/v1/sessions", _local_read(list_sessions)),
-    Route("/v1/snapshot", _local_read(snapshot, render=True)),
+    Route("/v1/sessions", _local_read(list_sessions, kind=LocalReadLane.LIST)),
+    Route("/v1/snapshot", _local_read(snapshot, kind=LocalReadLane.RENDER)),
     Route("/v1/goal", _local_read(goal)),
-    Route("/v1/inbox", _local_read(inbox_, render=True)),    # shares the snapshot's rendering
+    Route("/v1/inbox", _local_read(inbox_, kind=LocalReadLane.RENDER)),    # shares the snapshot's rendering
     Route("/v1/agents/{id}", _local_read(agent)),
     Route("/v1/agents/{id}/transcript", agent_transcript),
     Route("/v1/workspaces/{id:path}/diff", diff),
