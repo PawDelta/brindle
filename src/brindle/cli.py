@@ -2958,7 +2958,7 @@ def watch(
         # Quit on purpose (a crash raises instead): keep it gone, so switching
         # windows doesn't bring it back. `brindle continue` starts a fresh one.
         # One that didn't start (its root's sidebar already runs) wasn't quit.
-        agents.dismiss_sidebar(DB(), os.environ.get("TMUX_PANE"))
+        agents.dismiss_sidebar(DB(), tmux.DIALECT.own_pane())
 
 
 @app.command("web")

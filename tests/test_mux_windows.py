@@ -50,7 +50,8 @@ NOT_IMPLEMENTED = {
 }
 
 # How a test on the list may fail: its stub, what it asserts, or the view's refusal on Windows.
-UNWRITTEN = (NotImplementedError, AssertionError, pty_view.ViewError)
+# StopIteration is the fake finding no pane for a listed id Psmux.send doesn't pack yet.
+UNWRITTEN = (NotImplementedError, AssertionError, StopIteration, pty_view.ViewError)
 
 
 def workaround(test):

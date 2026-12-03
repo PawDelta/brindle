@@ -909,7 +909,7 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
           logo: sidebar_logo.Braid | None = None) -> str | None:
     install = upgrade.InstallWatch()
     # The session this sidebar belongs to: quitting the sidebar quits it.
-    own_root = agents.sidebar_root(os.environ.get("TMUX_PANE")) if sidebar else None
+    own_root = agents.sidebar_root(tmux.DIALECT.own_pane()) if sidebar else None
     curses.curs_set(0)
     styles = _styles(logo.bg if logo is not None else None)
     stdscr.timeout(int(REFRESH_SECONDS * 1000))
@@ -936,10 +936,10 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
     scoped_at = 0.0
     seen_version, refreshed_at, quiet, last_clock = None, 0.0, False, ""
     last_frame: tuple | None = None  # what is on screen; None forces a repaint
-    if poller is not None and os.environ.get("TMUX_PANE"):
+    if poller is not None and (own_pane := tmux.DIALECT.own_pane()):
         from brindle.pro import status as org_status
 
-        bar = org_status.Bar(tmux.pane_session(os.environ["TMUX_PANE"]))
+        bar = org_status.Bar(tmux.pane_session(own_pane))
     while True:
       # One pass: a failure in it is logged and the next pass carries on. Only
       # a deliberate quit (or the pane closing) ends the sidebar.
@@ -979,7 +979,7 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
                 and not (quiet and homed_look == look.taken)):
             homed_at, homed_look = time.time(), look.taken
             try:
-                agents.sidebar_come_home(db, own_root, os.environ.get("TMUX_PANE"))
+                agents.sidebar_come_home(db, own_root, tmux.DIALECT.own_pane())
             except Exception:  # noqa: BLE001 - never let a move take the sidebar down
                 pass
         # A terminal newly showing this pane (a session switch, a new session's
@@ -1124,8 +1124,8 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
                 agents.quit_later(own_root)
                 return
         elif action == "hide":
-            if sidebar and os.environ.get("TMUX_PANE"):
-                tmux.toggle_sidebar(os.environ["TMUX_PANE"])
+            if sidebar and (own_pane := tmux.DIALECT.own_pane()):
+                tmux.toggle_sidebar(own_pane)
         elif action == "attach" and selected is not None:
             _attach(lines[selected].agent, lines[selected].workspace, db)
             stdscr.clear()
@@ -1224,7 +1224,7 @@ def run(repo_root: str | None, sidebar: bool = False) -> bool:
     it didn't start, so it wasn't quit either."""
     if curses is None:
         raise SystemExit("The live dashboard is not supported on Windows yet; `brindle watch --once` prints it once.")
-    pane = os.environ.get("TMUX_PANE")
+    pane = tmux.DIALECT.own_pane()
     own_root = None
     if sidebar:
         # The root the launcher started this pane for; a pane started before

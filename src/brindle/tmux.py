@@ -1984,12 +1984,39 @@ class Psmux(Dialect):
 
     # ---- reading: screens, activity, servers ----
 
+    SGR = re.compile(r"\x1b\[[0-9;:]*m")
+    WRAPS = re.compile(r"[\w\-.~:/?#\[\]@!$&'()*+,;=%]")     # a character of a word or URL
+
     def join(self, text: str, width: int) -> str:
         """capture-pane -J joins nothing: glue a row to the next when its visible
         text (no SGR codes) fills ``width`` and both sides of the break are
         characters of a word or URL. Never a full-width rule. A row that ends in
         a space at the edge stays split."""
-        raise NotImplementedError
+        from unicodedata import combining, east_asian_width
+
+        def rule(seen: str) -> bool:
+            return len(seen) > 1 and len(set(seen)) == 1 and not seen[0].isalnum()
+
+        def wraps(above: str, below: str) -> bool:
+            if not above or not below or rule(above) or rule(below):
+                return False
+            columns = sum(0 if combining(c) else 2 if east_asian_width(c) in "WF" else 1 for c in above)
+            # a wide character that didn't fit leaves the last column empty
+            full = columns >= width - (east_asian_width(below[0]) in "WF")
+            return full and bool(self.WRAPS.match(above[-1]) and self.WRAPS.match(below[0]))
+
+        rows: list[str] = []
+        above = ""
+        for row in text.split("\n"):
+            seen = self.SGR.sub("", row)
+            if rows and wraps(above, seen):
+                rows[-1] += row
+            else:
+                rows.append(row)
+            above = seen
+        return "\n".join(rows)
+
+    SEEN = "@brindle_seen"      # ``<hash of the screen and cursor>:<when it was first seen>``
 
     def activity(self, target: str, server: object) -> float | None:
         """When ``target`` last changed. ``#{window_activity}`` stays at the
@@ -1997,33 +2024,101 @@ class Psmux(Dialect):
         the screen and cursor is kept with its time in the pane option
         ``@brindle_seen``; a new hash, or a first look, is activity now. None when
         the pane can't be read. About 50 ms a pane."""
-        raise NotImplementedError
+        from hashlib import sha256
+
+        screen = _tmux("capture-pane", "-p", "-e", "-t", target, check=False, server=server)
+        state = _tmux("display-message", "-p", "-t", target, f"#{{cursor_x}},#{{cursor_y}}\t#{{{self.SEEN}}}",
+                      check=False, server=server)
+        if screen.returncode != 0 or state.returncode != 0:
+            return None
+        cursor, _, kept = state.stdout.rstrip("\n").partition("\t")
+        seen = sha256(f"{cursor}\n{screen.stdout}".encode(errors="replace")).hexdigest()[:16]
+        before, _, since = kept.partition(":")
+        if before == seen:
+            try:
+                return float(since)
+            except ValueError:
+                pass
+        now = time.time()
+        _tmux("set-option", "-p", "-t", target, self.SEEN, f"{seen}:{now}", check=False, server=server)
+        return now
 
     def settle_activity(self, sessions: Iterable[SessionInfo]) -> None:
         """session_infos decides what may be stopped, so each live pane's activity is
         replaced by ``activity`` (now when that is None), and the session's by its
         clients' latest (list-clients; session_activity doesn't move either)."""
-        raise NotImplementedError
+        for session in sessions:
+            for pane in session.panes:
+                if not pane.dead:
+                    changed = self.activity(pane.id, _THIS_SERVER)
+                    pane.activity = time.time() if changed is None else changed
+            typed = client_activity(session.name)
+            if typed is not None:
+                session.activity = typed
 
     def own_pane(self) -> str | None:
         """TMUX_PANE is psmux's own ``%1``, the same in every session: packed with the
         id of the session PSMUX_SESSION names."""
-        raise NotImplementedError
+        number, name = os.environ.get("TMUX_PANE"), os.environ.get("PSMUX_SESSION")
+        if not number or not name:
+            return None
+        proc = _tmux("display-message", "-p", "-t", f"={name}:", "#{session_id}", check=False)
+        session = proc.stdout.strip()
+        if proc.returncode != 0 or not session.startswith("$"):
+            return None
+        return self.packed(session, number)
+
+    def server_files(self) -> list[tuple[str, str, Path]]:
+        """``(-L name, session, path)`` of every ``<name>__<session>.<kind>`` in ~/.psmux."""
+        found = []
+        for path in (Path.home() / ".psmux").iterdir():
+            name, split, session = path.stem.partition("__")
+            if name and split:
+                found.append((name, session, path))
+        return found
 
     def servers(self) -> set[str]:
         """The ``-L`` names with a file ``<name>__<session>.port`` in ~/.psmux: there
         are no sockets. Sessions called ``__warm__`` are psmux's own spares."""
-        raise NotImplementedError
+        return {name for name, session, path in self.server_files()
+                if path.suffix == ".port" and session != "__warm__"}
 
     def abandoned(self, name: str) -> bool:
         """Whether no process listed in ``name``'s ``.pid`` files (``pid:start time``)
         runs. A file that can't be read is no proof."""
-        raise NotImplementedError
+        from brindle import pidctl
+
+        try:
+            files = [path for server, _, path in self.server_files() if server == name and path.suffix == ".pid"]
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+        for path in files:
+            try:
+                pid = int(path.read_text().partition(":")[0])
+                if pid <= 0 or pidctl.exists(pid):
+                    return False
+            except FileNotFoundError:
+                continue        # its session ended just now
+            except (OSError, ValueError, OverflowError):
+                return False
+        return True
 
     def forget_server(self, name: str) -> None:
         """Delete an abandoned ``name``'s files. Never the default server's, which
         have no ``<name>__`` before the session, nor a running one's."""
-        raise NotImplementedError
+        if not name or name == DEFAULT_SOCKET or not self.abandoned(name):
+            return
+        try:
+            files = [path for server, _, path in self.server_files() if server == name]
+        except OSError:
+            return
+        for path in files:
+            try:
+                path.unlink()
+            except OSError:
+                pass
 
     # ---- views: a person's terminal, and the app's ----
 
