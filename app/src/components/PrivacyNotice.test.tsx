@@ -93,8 +93,12 @@ it("sends again after recording a displayed notice, once, and hides it on dismis
   expect(screen.queryByRole("status")).toBeNull();
 });
 
-it("hides the notice once the daemon marks the policy seen", async () => {
-  const { client } = daemon(true);
+it.each([
+  { optIn: false },
+  // Seen on another install of this person (a CLI, another machine): the opt-in banner isn't shown again either.
+  { optIn: true },
+])("hides the notice once the daemon marks the policy seen (opt-in: $optIn)", async ({ optIn }) => {
+  const { client } = daemon(true, optIn ? { enabled: false, active_ping: false, consent_required: true, consent: null } : {});
   await act(async () => { render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />); });
 
   expect(screen.queryByRole("status")).toBeNull();
@@ -108,7 +112,7 @@ it("shows nothing and records nothing while the ping is off", async () => {
   expect([recorded, noticeSeenAtSend]).toEqual([[], []]);
 });
 
-it("requires explicit consent on a fresh regional install before recording and sending", async () => {
+it("records the notice seen on a fresh regional install but requires explicit consent before sending", async () => {
   const { client, status, recorded, noticeSeenAtSend } = daemon(false, {
     enabled: false, active_ping: false, consent_required: true, consent: null, usage_stats: false,
   });
@@ -116,7 +120,7 @@ it("requires explicit consent on a fresh regional install before recording and s
   const turnOn = await screen.findByRole("button", { name: "Turn on" });
   await advanceFrames();
   expect(status.consent).toBeNull();
-  expect([recorded, noticeSeenAtSend]).toEqual([[], []]);
+  expect([recorded, noticeSeenAtSend]).toEqual([[privacyPolicy.version], []]);
 
   await act(async () => { fireEvent.click(turnOn); });
   expect(status.consent).toBe("granted");
@@ -149,6 +153,22 @@ it.each([
   expect(status.notice_seen).toBe(false);
   expect(status.consent).toBeNull();
   expect(noticeSeenAtSend).toEqual([]);
+});
+
+it.each([
+  { code: "privacy_wsl_terminal_required", again: false },
+  { code: "privacy_app_unverified", again: true },
+])("after $code refuses the record, the next launch shows it again: $again", async ({ code, again }) => {
+  const { client } = daemon(false, {}, { code, message: "refused" });
+  const first = render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />);
+  await screen.findByRole("status");
+  await advanceFrames();
+  await screen.findByRole("alert");
+  first.unmount();
+
+  render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />);
+  await act(async () => {});
+  expect(screen.queryByRole("status") !== null).toBe(again);
 });
 
 it("remembers a declined opt_in across launches until the daemon policy changes", async () => {

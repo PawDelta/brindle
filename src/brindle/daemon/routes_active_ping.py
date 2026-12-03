@@ -55,6 +55,8 @@ def _apply(data: dict) -> None:
         # A step that waited for the notice (the app's first open) goes a
         # random while from now (its own), never right beside it.
         active_ping.schedule_funnel()
+        # The signed-in account keeps it: the person's other machines don't show it again.
+        active_ping._detach(active_ping.sync_account)
 
 
 async def _agent_refusal(request: Request, *, identified_only: bool = False) -> str | None:

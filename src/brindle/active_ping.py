@@ -1249,15 +1249,168 @@ def notice_text(state: dict | None = None) -> str:
 
 
 def _notice_current(state: dict) -> bool:
-    """Whether the person saw the notice for this policy that tells what goes
-    now. The opt-in notice says nothing is sent: it covers a machine whose
-    region requires the opt-in, never one a later process reads as outside
-    it (another zone or locale), which shows the default notice before its
-    first send. An opt-in given covers both. Seen before the opt-in notice
-    existed (no NOTICE_KIND): the default."""
-    if state.get("notice_seen") != POLICY_VERSION:
+    """Whether the person saw the notice for this policy: on this install
+    (``state``), or anywhere else (_person_seen: another brindle home of this
+    OS user, the app's engine or a WSL shell, or another machine signed in
+    to the same account). Shown once per person and policy version: which
+    notice it was (the opt-in one or the default, NOTICE_KIND) and a region
+    read differently since don't show it again. Seeing it is never consent
+    (consented): where the region requires an opt-in, this install sends
+    nothing until it is given here."""
+    if state.get("notice_seen") == POLICY_VERSION:
+        return True
+    person = _person_seen()
+    return person is not None and person >= POLICY_VERSION
+
+
+# The person's own record of the policy whose notice they saw, apart from any
+# one install: ~/.brindle/privacy-notice.json of the OS account (from the
+# password database, as auth's refresh lock: not $HOME or $BRINDLE_HOME), so
+# the app's engine, a CLI with a brindle home of its own and a WSL shell of
+# this OS user share it. {"policy_version": "<YYYY-MM-DD>"}, only ever raised.
+# Signed in, the account keeps it too (sync_account): another machine pulls it.
+PERSON_NOTICE = "privacy-notice.json"
+_POLICY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _person_path() -> Path:
+    from brindle.pro import auth
+
+    return auth._user_home() / ".brindle" / PERSON_NOTICE
+
+
+def _policy(value: object) -> str | None:
+    return value if isinstance(value, str) and _POLICY_RE.fullmatch(value) else None
+
+
+def _person_seen() -> str | None:
+    """The latest policy whose notice this person saw, anywhere; None: none known."""
+    try:
+        return _policy(config._read_json(_person_path()).get("policy_version"))
+    except Exception:  # noqa: BLE001 - unreadable: not known, the notice shows here
+        return None
+
+
+def _note_person_seen(version: str | None = None) -> None:
+    """Keep ``version`` (the current policy's: None) as seen by this person,
+    unless a later one is kept already. Read and replaced under a lock of its
+    own beside it, so two brindles writing at once never lower it. Best effort."""
+    version = version or POLICY_VERSION
+    path = _person_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path.with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            kept = _person_seen()
+            if kept is None or kept < version:
+                config._replace_json(path, {"policy_version": version})
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
+def _share_local_seen(state: dict) -> None:
+    """An install that recorded the current notice before the person's record
+    existed (or whose write of it failed) gives it to the person's record."""
+    if state.get("notice_seen") == POLICY_VERSION and (_person_seen() or "") < POLICY_VERSION:
+        _note_person_seen()
+
+
+# The account's record of the notice seen (pawdelta-web: GET/PUT
+# /me/privacy-notice, any plan): {"policy_version": ... | null}. Holds nothing
+# else (no install id, region or consent): it only keeps the notice from
+# showing again on another machine signed in to the same account.
+ACCOUNT_NOTICE_PATH = "/me/privacy-notice"
+ACCOUNT_TIMEOUT = 3.0
+# active-ping.json: {"day": the local day the account was last asked, "push":
+# the notice was recorded here since} (sync_account).
+ACCOUNT_SYNC = "account_notice"
+
+
+class _NotSignedIn(Exception):
+    pass
+
+
+def _account_notice(version: str | None = None, client=None, store=None) -> str | None:
+    """The policy the account says its person saw (GET), or after recording
+    ``version`` there (PUT); None: none. ``client``, ``store``: a sign-in's
+    own (the login that just made it), else the stored one's. Raises
+    _NotSignedIn without a stored sign-in, and any other error when the
+    request fails."""
+    from brindle.pro import auth, credentials
+
+    store = store or credentials.default_store()
+    creds = store.load() or {}
+    if not creds.get("refresh_token"):
+        raise _NotSignedIn
+    client = client or auth.Client(creds.get("base_url"), auth.UrllibTransport(timeout=ACCOUNT_TIMEOUT))
+    form = None if version is None else auth.JSONBody({"policy_version": version})
+    status, body = auth.authed(client, store, "GET" if version is None else "PUT", ACCOUNT_NOTICE_PATH, form)
+    if status == 409 and version is not None:
+        return None     # the backend's policy is another: nothing recorded
+    if status != 200 or not isinstance(body, dict):
+        raise RuntimeError(f"HTTP {status}")
+    return _policy(body.get("policy_version"))
+
+
+def _account_due(state: dict) -> bool:
+    """Whether the account's record is to be asked (or told) today: once a day
+    when a sign-in was ever made here, and again once the notice is recorded."""
+    sync = state.get(ACCOUNT_SYNC)
+    sync = sync if isinstance(sync, dict) else {}
+    if sync.get("day") == _today():
         return False
-    return state.get(NOTICE_KIND) != OPT_IN or _granted(state) or consent_required()
+    if sync.get("push") is True:
+        return True
+    from brindle.pro import auth
+
+    try:
+        return auth.signin_marker().exists()
+    except Exception:  # noqa: BLE001 - no sign-in to ask
+        return False
+
+
+def sync_account(*, force: bool = False, client=None, store=None) -> None:
+    """Share the notice seen with the signed-in account: what the account says
+    was seen (on another machine) goes into the person's record here, and
+    what this person saw here goes to the account. ``force``: whatever was
+    done today (a sign-in just made). Never in air-gap mode, CI, or where the
+    notice would not be shown (_switched_on: an opt-out). Never raises; a
+    failure is tried again the next day (a notice recorded meanwhile, at once)."""
+    path = _state_path()
+    try:
+        state = config._read_json(path)
+        if not force and not _account_due(state):
+            return
+        if airgap.enabled() or in_ci() or not _switched_on(app=True):
+            return
+    except Exception:  # noqa: BLE001 - unreadable: the next trigger asks again
+        return
+    asked = state.get(ACCOUNT_SYNC) if isinstance(state.get(ACCOUNT_SYNC), dict) else {}
+    try:
+        account = _account_notice(client=client, store=store)
+        if account is not None:
+            _note_person_seen(account)
+        mine = _person_seen()
+        if mine is not None and mine >= POLICY_VERSION and (account or "") < POLICY_VERSION:
+            _account_notice(POLICY_VERSION, client=client, store=store)
+    except _NotSignedIn:
+        pass
+    except Exception:  # noqa: BLE001 - offline, a bad answer: asked again tomorrow
+        pass
+    try:
+        with _locked(path, until=time.monotonic() + LOCK_WAIT):
+            state = config._read_json(path)
+            now = state.get(ACCOUNT_SYNC) if isinstance(state.get(ACCOUNT_SYNC), dict) else {}
+            # A notice recorded while the account was asked (_acknowledge) is
+            # left due, so the account is told it at once.
+            if now == asked or now.get("push") is not True:
+                state[ACCOUNT_SYNC] = {"day": _today(), "push": False}
+                config._replace_json(path, state)
+    except Exception:  # noqa: BLE001 - not kept: the next trigger asks again
+        pass
 
 
 def consent_required() -> bool:
@@ -1813,6 +1966,7 @@ def cli_trigger(show_notice, launch) -> None:
             return
         path = _state_path()
         state = config._read_json(path)
+        _share_local_seen(state)
         today = _today()
         forget = _forget_due(state, today) or _queued_forget()
         # Nothing to show or send (most commands, and every one in a region
@@ -1820,11 +1974,11 @@ def cli_trigger(show_notice, launch) -> None:
         # committed one included, which runs git.
         if (_notice_current(state)
                 and (not consented(state) or (not _due(state, today) and not usage_events.due(state)))
-                and not forget):
+                and not forget and not _account_due(state)):
             return
         # The notice is shown where the opt-in is still to give too: seeing
         # it says what would be sent, and gives no consent.
-        send = _switched_on()
+        send = switched = _switched_on()
         if send and not _notice_current(state):
             with _locked(path):
                 state = config._read_json(path)
@@ -1836,8 +1990,9 @@ def cli_trigger(show_notice, launch) -> None:
                     _wake_waiting_sends()
         send = send and consented(state) and (_due(state, today) or usage_events.due(state))
         # The staff answer is learned by the helper (send_pending), never
-        # here: a slow keychain holds up no command.
-        if send or forget:
+        # here: a slow keychain holds up no command. So is the account's
+        # record of the notice (sync_account): no network on a command's way.
+        if send or forget or (switched and _account_due(state)):
             with _reserved_pending() as owned:
                 # None: a helper an earlier command started still owns the
                 # pending send (it reads everything afresh when it sends).
@@ -1860,8 +2015,11 @@ def app_trigger(version: str | None = None) -> None:
     try:
         note_environment_opt_out()
         state = config._read_json(_state_path())
+        _share_local_seen(state)
         if _may_send(True) and (_due(state, _today(), "app") or usage_events.due(state)):
             learn_staff()
+        if _account_due(state):
+            _detach(sync_account)   # its network off the request's way
     except Exception:  # noqa: BLE001 - the send checks everything again itself
         pass
     send_in_background(app=True, version=version)
@@ -2667,6 +2825,9 @@ def _acknowledge(state: dict) -> None:
     state["notice_seen"] = POLICY_VERSION
     state[NOTICE_KIND] = _notice_kind(state)
     state[NOTICE_AT] = now
+    # Seen by the person: no other install of theirs shows it again (_notice_current).
+    _note_person_seen()
+    state[ACCOUNT_SYNC] = {"push": True}
     state[NOT_BEFORE] = {surface: max(now + _delay(surface == "app"), _not_before(state, surface == "app") or 0.0)
                          for surface in ("app", "cli")}
     unsent = _unsent_steps(state)
@@ -3064,10 +3225,12 @@ def send_pending(owned: int | None = None) -> None:
     if owned is None:
         with _reserved_pending() as reserved:
             if reserved is not None:    # else another helper owns it
+                sync_account()
                 learn_staff()
                 send_later()
         return
     try:
+        sync_account()
         learn_staff()
         send_later()
     finally:

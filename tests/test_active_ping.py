@@ -140,7 +140,8 @@ def ping(tmp_path, monkeypatch):
         jobs.append(lambda: active_ping.send_if_due(**kwargs))
 
     def helper(owned):      # as the command's helper (send_pending): learn the staff answer, then send
-        jobs.append(lambda: (active_ping.learn_staff(), active_ping.send_if_due()))
+        sync = getattr(active_ping, "sync_account", lambda: None)   # and share the notice seen with the account
+        jobs.append(lambda: (sync(), active_ping.learn_staff(), active_ping.send_if_due()))
 
     # Each check reads the repos afresh (a test changes a config between two
     # steps), and none is left from another test.
@@ -269,13 +270,13 @@ def test_new_policy_notice_holds_sends(ping, monkeypatch):
     route = "/v1/active-ping"
     shown = seen()
     assert ping.app.post(route, json=shown).json()["notice_seen"] is True
-    monkeypatch.setattr(active_ping, "POLICY_VERSION", "2026-12-01")
+    monkeypatch.setattr(active_ping, "POLICY_VERSION", "2027-01-15")
     assert ping.app.get(route).json()["notice_seen"] is False
     # The app still showing the old notice can't record the new one as seen.
     for stale in (shown, {"notice_seen": True}):
         refused = ping.app.post(route, json=stale)
         assert refused.status_code == 409
-        assert refused.json()["policy_version"] == "2026-12-01"
+        assert refused.json()["policy_version"] == "2027-01-15"
     assert ping.app.get(route).json()["notice_seen"] is False
     ping.app.post(route + "/send")
     ping.drain()
@@ -417,22 +418,122 @@ def test_after_privacy_on_a_consent_region_shows_the_notice_of_what_is_sent(ping
     assert len(_bodies(ping)) == 1
 
 
-@pytest.mark.variant("a later process outside the opt-in region must require a fresh notice before sending")
-def test_the_opt_in_notice_seen_is_no_notice_where_a_later_process_reads_no_opt_in(ping, request, monkeypatch):
-    """Second reviewer (C), p2_eu.py: the opt-in notice ("nothing is sent")
-    was recorded as the notice seen; a later process that read the region as
-    outside the opt-in (a TZ of its own) then sent without telling of it."""
+@pytest.fixture
+def accounts(ping, monkeypatch, tmp_path):
+    """Installs of one person, and a backend keeping each account's notice
+    record (GET/PUT /me/privacy-notice). ``install(name, machine)``: brindle
+    with its own home ``name`` on ``machine`` (its OS user's home: shared by
+    every install on it). ``sign_in(who)``: as a login stores it, the login's
+    own sync of the notice included."""
+    from brindle.pro import credentials
+
+    kept = {}       # access token (the account) -> the policy version it keeps
+
+    def request(method, url, form, headers):
+        if not url.endswith("/me/privacy-notice"):
+            return 404, {}
+        who = headers["Authorization"].removeprefix("Bearer ")
+        if method == "PUT":
+            if form["policy_version"] != active_ping.POLICY_VERSION:
+                return 409, {}
+            kept[who] = form["policy_version"]
+        return 200, {"policy_version": kept.get(who), "seen_at": None}
+
+    monkeypatch.setattr(auth, "UrllibTransport", lambda timeout=None: SimpleNamespace(request=request))
+
+    def install(name, machine="one"):
+        monkeypatch.setenv("BRINDLE_HOME", str(tmp_path / "installs" / name))
+        monkeypatch.setattr(auth, "_user_home", lambda: tmp_path / "machines" / machine)
+
+    def sign_in(who):
+        credentials.default_store().save({"signin": who, "refresh_token": f"r-{who}", "access_token": who,
+                                          "access_expires_at": time.time() + 3600, "base_url": BASE})
+        auth._note_signin()
+        sync = getattr(active_ping, "sync_account", None)   # what `brindle account login` runs after it
+        if sync is not None:
+            sync(force=True)
+
+    return SimpleNamespace(kept=kept, install=install, sign_in=sign_in)
+
+
+def test_once_per_person_seen_on_another_install_with_the_same_account_is_not_shown_here(ping, accounts):
+    accounts.install("laptop", machine="laptop")
+    accounts.sign_in("ann")
+    assert active_ping.NOTICE in ping.command().stderr
+    ping.drain()        # the command's helper tells the account
+
+    accounts.install("desktop", machine="desktop")
+    accounts.sign_in("ann")
+    assert active_ping.NOTICE not in ping.command().stderr
+    assert ping.app.get("/v1/active-ping").json()["notice_due"] is False
+    ping.drain()
+    assert len(_bodies(ping)) == 2
+    # Another person's account on a third machine was told nothing: shown there.
+    accounts.install("work", machine="work")
+    accounts.sign_in("bob")
+    assert active_ping.NOTICE in ping.command().stderr
+
+
+@pytest.mark.parametrize("cli", [
+    pytest.param("other_home", marks=pytest.mark.variant(
+        "a CLI with its own BRINDLE_HOME beside the app's engine showed the notice again")),
+    pytest.param("other_region", marks=pytest.mark.variant(
+        "a CLI reading another region than the app's daemon (a TZ of its own) showed it again")),
+])
+def test_once_per_person_app_then_cli_on_one_machine_shows_it_once(ping, request, monkeypatch, accounts, cli):
+    route = "/v1/active-ping"
+    accounts.install("app")
+    _region(request, monkeypatch, "Europe/Berlin", ["de_DE.UTF-8"])
+    assert ping.app.get(route).json()["notice_due"] is True
+    assert ping.app.post(route, json=seen()).json()["notice_seen"] is True
+    if cli == "other_home":
+        accounts.install("cli")
+    else:
+        _region(request, monkeypatch, "America/New_York", ["en_US.UTF-8"])
+    result = ping.command()
+    assert active_ping.NOTICE not in result.stderr and active_ping.NOTICE_OPT_IN not in result.stderr
+    ping.drain()
+    # Outside the opt-in region, sending after the notice seen by the app is fine.
+    assert len(_bodies(ping)) == (1 if cli == "other_region" else 0)
+
+
+@pytest.mark.variant("the person's record kept the old policy's version, so a new policy's notice never showed "
+                     "again on the person's other installs, or showed on every one of them")
+def test_once_per_person_a_new_policy_version_is_shown_once_more(ping, monkeypatch, accounts):
+    accounts.install("first")
+    assert active_ping.NOTICE in ping.command().stderr
+    accounts.install("second")
+    assert active_ping.NOTICE not in ping.command().stderr
+    monkeypatch.setattr(active_ping, "POLICY_VERSION", "2027-01-15")
+    monkeypatch.setattr(active_ping, "NOTICE", "the policy changed again")
+    assert "the policy changed again" in ping.command().stderr
+    accounts.install("first")
+    assert "the policy changed again" not in ping.command().stderr
+
+
+def test_once_per_person_an_eu_install_with_the_notice_seen_elsewhere_sends_nothing_until_opted_in(
+        ping, request, monkeypatch, accounts):
     route = "/v1/active-ping"
     _region(request, monkeypatch, "Europe/Berlin", ["de_DE.UTF-8"])
-    ping.command()
-    assert _state()[active_ping.NOTICE_KIND] == active_ping.OPT_IN
-    _region(request, monkeypatch, "America/New_York", ["en_US.UTF-8"])
-    assert ping.app.get(route).json()["notice_due"] is True
+    accounts.install("laptop", machine="laptop")
+    accounts.sign_in("ann")
+    assert ping.app.post(route, json=seen()).json()["notice_seen"] is True
+    ping.drain()        # the app's engine tells the account
+
+    accounts.install("desktop", machine="desktop")
+    accounts.sign_in("ann")
+    result = ping.command()
+    assert active_ping.NOTICE_OPT_IN not in result.stderr
+    status = ping.app.get(route).json()
+    assert (status["notice_seen"], status["notice_due"], status["consent"]) == (True, False, None)
     ping.app.post(route + "/send", json={"surface": "app", "version": "0.7.0"})
-    ping.drain()
-    assert ping.requests == []
+    ping.clock.day += timedelta(days=1)
     ping.command()
-    assert _state()[active_ping.NOTICE_KIND] == "default"
+    ping.drain()
+    assert ping.requests == [] and "install" not in _state()
+
+    ping.command("privacy", "on")
+    ping.command()
     ping.drain()
     assert len(_bodies(ping)) == 1
 

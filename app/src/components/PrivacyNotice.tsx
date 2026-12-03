@@ -7,6 +7,9 @@ import { button, quiet } from "./ui";
 const NOTICE_EXPOSURE_MS = 3000;
 const OVERLAYS = '[role="dialog"], [role="alertdialog"], dialog[open], [role="menu"], [role="listbox"], [popover], [data-popover]';
 const DECLINED_POLICY = "brindle.privacy.declinedPolicy";
+/* The policy whose notice this app showed when its engine (in WSL) couldn't
+   take the record from it: not shown again here; the WSL terminal records it. */
+const SHOWN_POLICY = "brindle.privacy.shownPolicy";
 
 type NoticeError = { policyVersion: string } & (
   { kind: "wsl" | "turn-on" } | { kind: "app"; message: string }
@@ -49,9 +52,12 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
     setSaving(false);
     setError(null);
     const showStatus = (status: ActivePingStatus) => {
-      const show = needsCountConsent(status)
-        ? localStorage.getItem(DECLINED_POLICY) !== status.policy_version
-        : !status.notice_seen && status.enabled;
+      // Once per person and policy: seen on any install of theirs (the engine
+      // says), whichever notice it was, isn't shown again.
+      const show = !status.notice_seen && localStorage.getItem(SHOWN_POLICY) !== status.policy_version
+        && (needsCountConsent(status)
+          ? localStorage.getItem(DECLINED_POLICY) !== status.policy_version
+          : status.enabled);
       setNotice(show ? { client, status } : null);
     };
     const unsubscribe = subscribeToActivePingSettings(client, (status) => {
@@ -65,7 +71,7 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
   }, [client]);
 
   useLayoutEffect(() => {
-    if (!notice || optIn || covered || notice.client !== client || displayed.current === notice) return;
+    if (!notice || covered || notice.client !== client || displayed.current === notice) return;
     let frame: number | undefined;
     let visibleSince: number | undefined;
     const isVisible = () => document.visibilityState === "visible" && document.hasFocus();
@@ -92,11 +98,12 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
       }
       displayed.current = notice;
       const current = generation.current;
-      void recordActivePingNotice(client, privacyPolicy.version).catch((cause: unknown) => {
-        if (generation.current === current) {
-          const refusal = noticeRefusal(cause, notice.status.policy_version);
-          if (refusal) setError(refusal);
-        }
+      // Seen, also where the count waits for an opt-in: no other install of
+      // this person shows it again. That is no consent: nothing is sent then.
+      void recordActivePingNotice(client, privacyPolicy.version, !optIn).catch((cause: unknown) => {
+        const refusal = noticeRefusal(cause, notice.status.policy_version);
+        if (refusal?.kind === "wsl") localStorage.setItem(SHOWN_POLICY, notice.status.policy_version);
+        if (generation.current === current && refusal) setError(refusal);
       });
     };
     const onWindowChange = () => {
