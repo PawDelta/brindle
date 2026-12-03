@@ -119,10 +119,13 @@ def test_the_event_stream_pages_a_backlog_then_follows_live_appends_and_streamed
 def test_streamed_deltas_are_masked_even_when_a_secret_is_split_across_them(tmp_path):
     path = tmp_path / "n1.jsonl"
     seen: list[str] = []
-    # Split inside a token, before a label's separator, and inside a key block's BEGIN line.
+    # Split inside a token, before and after the separator of labels longer
+    # than redact's own look-back, and inside a key block's BEGIN line.
     body = "MIIEow" + "IBAAKCAQEA" * 3
-    chunks = ["Here is the key ", SECRET[:9], SECRET[9:] + " and API_KEY ", "= Zq8Wx7Vu6Ts5Rq4Po3 ",
-              "then -----BEGIN RSA ", f"PRIVATE KEY-----\n{body}\n-----END RSA PRIVATE KEY-----\n", "ok\n"]
+    key, password = "API_KEY_" + "x" * 1100, "PASSWORD_" + "y" * 1100
+    chunks = ["Here is the key ", SECRET[:9], SECRET[9:] + f" and {key} ", "= Zq8Wx7Vu6Ts5Rq4Po3 ",
+              f"{password}: ", "Yt5Rd4Es3Wq2Az1Sx then -----BEGIN RSA ",
+              f"PRIVATE KEY-----\n{body}\n-----END RSA PRIVATE KEY-----\n", "ok\n"]
     client = _Scripted([Reply("".join(chunks), [], "stop")], chunks, seen)
     client.seen_path = events.deltas_path(path)
     a = NativeAgent(client, Toolbox(), Permissions("acceptEdits", []), "sys", transcript=path,
@@ -130,7 +133,8 @@ def test_streamed_deltas_are_masked_even_when_a_secret_is_split_across_them(tmp_
     a.run("go")
 
     [sidecar] = seen
-    assert not any(s in sidecar for s in (SECRET[:9], SECRET[9:], "Zq8Wx7Vu6Ts5Rq4Po3", body))
+    assert not any(s in sidecar for s in (SECRET[:9], SECRET[9:], "Zq8Wx7Vu6Ts5Rq4Po3", "Yt5Rd4Es3Wq2Az1Sx", body))
     streamed = "".join(json.loads(line)["text"] for line in sidecar.splitlines())
-    assert streamed == "Here is the key [redacted] and API_KEY = [redacted] then [redacted]\nok\n"
+    assert streamed == (f"Here is the key [redacted] and {key} = [redacted] {password}: [redacted] "
+                        "then [redacted]\nok\n")
     assert not events.deltas_path(path).exists()     # emptied once the reply landed

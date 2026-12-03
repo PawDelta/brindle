@@ -189,30 +189,71 @@ class DeltaBuffer:
             raise
 
 
-_LABEL_SEP = r"[\"']?\s*[:=]\s*[\"']?"
-if not redact._LABEL_PREFIX.endswith(_LABEL_SEP):   # pragma: no cover - keeps the two in step
-    raise ImportError("brindle.redact's label prefix changed: update brindle.native.events")
-# What may still become a label, header or key block once more text comes:
-# a secret-style name or "Authorization" with only whitespace (or a quote)
-# after it, its separator still to come; a BEGIN line of a key block still
-# to be completed. ``redact._safe_cut`` holds them only once the separator
-# (or the whole header) is there, which a whitespace cut can split before.
-_OPEN_NAME = re.compile(rf"(?i)(?:{redact._LABEL_PREFIX.removesuffix(_LABEL_SEP)}|\b(?:proxy-)?authorization)"
-                        r"[\"']?\s*\Z")
-_OPEN_PEM = re.compile(r"-----BEGIN(?:\s+[A-Z]+)*\s*\Z")
+_NAME_HEAD, _NAME_TAIL = r"\b[\w.-]*(?:", r")[\w.-]*[\"']?\s*[:=]\s*[\"']?"
+if not (redact._LABEL_PREFIX.startswith(_NAME_HEAD) and redact._LABEL_PREFIX.endswith(_NAME_TAIL)):
+    raise ImportError("brindle.redact's label prefix changed: update brindle.native.events")  # pragma: no cover
+# A secret-style name (redact's label names) or an Authorization header's.
+_SECRET_NAME = re.compile("(?i)" + redact._LABEL_PREFIX.removeprefix(_NAME_HEAD).removesuffix(_NAME_TAIL)
+                          + "|authorization")
+_SCHEMES = ("bearer", "basic", "token", "digest")
+_REST_OF_PEM = re.compile(r"(?:\s+[A-Z]+)*\s*")
+
+
+def _is_name_char(c: str) -> bool:
+    return c.isalnum() or c in "_.-"
+
+
+def _open_label(text: str) -> int:
+    """Where a label whose value is still to come begins at the end of
+    ``text``, or -1: a secret-style name, then (all optional, in order) a
+    quote, whitespace, a ``:`` or ``=``, whitespace, an Authorization scheme
+    and a quote, and nothing but whitespace after. Read back from the end, so
+    a name of any length is found (the pending text is bounded by HOLD_MAX)."""
+    def back(i: int) -> int:        # past whitespace before i
+        while i and text[i - 1].isspace():
+            i -= 1
+        return i
+
+    def quote(i: int) -> int:       # past one quote before i
+        return i - 1 if i and text[i - 1] in "\"'" else i
+
+    def name_at(i: int) -> int:     # the start of the name ending at i, or -1
+        start = i
+        while start and _is_name_char(text[start - 1]):
+            start -= 1
+        return start if start < i and _SECRET_NAME.search(text, start, i) else -1
+
+    i = quote(back(len(text)))
+    found = name_at(back(i))        # the separator is still to come
+    end = back(i)
+    word = end
+    while word and text[word - 1].isalpha():
+        word -= 1
+    if text[word:end].lower() in _SCHEMES:   # "Authorization: Bearer ", its credential to come
+        end = back(word)
+    if end and text[end - 1] in ":=":
+        at = name_at(quote(back(end - 1)))
+        if at >= 0:
+            found = at if found < 0 else min(found, at)
+    return found
+
+
+def _open_key_header(text: str) -> int:
+    """Where an unfinished BEGIN line of a key block ends ``text``, or -1."""
+    at = text.rfind("-----BEGIN")
+    return at if at >= 0 and _REST_OF_PEM.fullmatch(text, at + len("-----BEGIN")) else -1
 
 
 def _safe_cut(text: str, cut: int) -> int:
     """``redact._safe_cut``, also held before the tail of ``text`` when it may
-    begin a label or key block whose rest is still to come (:data:`_OPEN_NAME`,
-    :data:`_OPEN_PEM`), or an environment secret with whitespace in it (cut
-    at whitespace, those could be split; ``_safe_cut`` covers the multiline
-    ones)."""
-    window = max(0, len(text.rstrip()) - 1024)
-    for pattern in (_OPEN_NAME, _OPEN_PEM):
-        m = pattern.search(text, window)
-        if m:
-            cut = min(cut, m.start())
+    begin a label or key block whose rest is still to come (:func:`_open_label`,
+    :func:`_open_key_header`: cut at whitespace, these could be split before
+    redact recognizes them, and its own check looks back only so far), or an
+    environment secret with whitespace in it (``_safe_cut`` covers the
+    multiline ones)."""
+    for at in (_open_label(text), _open_key_header(text)):
+        if at >= 0:
+            cut = min(cut, at)
     cut = redact._safe_cut(text, cut)
     for value in redact.env_values():
         if _SPACE.search(value):
