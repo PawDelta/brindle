@@ -6,7 +6,7 @@ from urllib.parse import urlencode
 
 from starlette.requests import Request
 
-from brindle import codex_hook, provider_homes, providers, quota, spawn
+from brindle import codex_hook, provider_homes, providers, providers_install, quota, spawn
 from brindle.daemon import routes_read
 from brindle.profiles import Profile
 
@@ -124,6 +124,8 @@ def test_served_claude_usage_follows_subscription_switch_and_back(tmp_path, monk
     config = tmp_path / ".claude.json"
     monkeypatch.setattr(providers, "claude_global_config", lambda: str(config))
     monkeypatch.setattr(providers, "claude_binary", lambda: "claude")
+    # On Windows the launch command asks the CLI its version first; the tests' claude is a stub.
+    monkeypatch.setattr(providers_install, "probe_version", lambda path: "2.1.139")
     monkeypatch.setattr(provider_homes, "launch_env", lambda provider: {"CLAUDE_CONFIG_DIR": str(tmp_path)})
     monkeypatch.setattr(providers, "_own_status_line", lambda project: None)
     monkeypatch.setattr(quota, "_key_billed", lambda provider: False)
