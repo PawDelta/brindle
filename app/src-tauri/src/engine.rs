@@ -33,9 +33,123 @@ pub fn bundled_engine_at(exe: &Path) -> Option<PathBuf> {
     engine.join(LAUNCHER).is_file().then_some(engine)
 }
 
-/// The engine this app carries, or None (a dev build, a Linux build).
+/// The engine this app carries, or None (a dev build, a Linux build). The
+/// first time it is found, it is released from quarantine (`released`).
 pub fn bundled_engine() -> Option<PathBuf> {
-    bundled_engine_at(&std::env::current_exe().ok()?.canonicalize().ok()?)
+    let engine = bundled_engine_at(&std::env::current_exe().ok()?.canonicalize().ok()?)?;
+    let _ = released(&engine);
+    Some(engine)
+}
+
+/// Whether this app's own `engine` is fit to run, as far as quarantine goes:
+/// cleared once per run of the app (`clear_quarantine`), before anything
+/// executes it. Only ever this app's own engine: `bundled_engine` finds it
+/// from the app's executable, and nothing else calls this.
+///
+/// A download (Safari, a browser) marks every file of brindle.app with
+/// `com.apple.quarantine`. macOS checks the app itself at its first launch,
+/// and the person approved it, or this code wouldn't be running. But the
+/// engine's own executables (bin/tmux, python3) are started by path, not by
+/// LaunchServices, and macOS judges each quarantined one again when it is
+/// exec'd: it killed tmux ("Gatekeeper rejection") and offered to move the
+/// whole app to the Trash. An app update carries no quarantine, so only a
+/// fresh download hit this. With the mark cleared, the engine runs as part of
+/// the app the person already approved.
+pub fn released(engine: &Path) -> Result<(), String> {
+    static RELEASED: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+    RELEASED
+        .get_or_init(|| {
+            clear_quarantine(engine).map(drop).map_err(|why| {
+                if runs_from_temporary_place(engine) {
+                    "macOS runs this downloaded brindle from a temporary copy, where it can't open its engine: \
+                     move brindle to Applications and open it from there"
+                        .to_string()
+                } else {
+                    format!(
+                        "macOS still marks brindle's engine as downloaded, and brindle couldn't clear that ({why}): \
+                         move brindle to Applications again and open it from there"
+                    )
+                }
+            })
+        })
+        .clone()
+}
+
+/// The extended attribute macOS marks a download's files with.
+#[cfg(target_os = "macos")]
+const QUARANTINE: &std::ffi::CStr = c"com.apple.quarantine";
+
+#[cfg(target_os = "macos")]
+fn c_path(path: &Path) -> io::Result<std::ffi::CString> {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
+}
+
+/// Whether `path` itself (not a symlink's target) is quarantined.
+#[cfg(target_os = "macos")]
+fn quarantined(path: &Path) -> bool {
+    let Ok(path) = c_path(path) else { return false };
+    // SAFETY: both strings are NUL-terminated; a null buffer of size 0 asks only for the value's size.
+    unsafe { libc::getxattr(path.as_ptr(), QUARANTINE.as_ptr(), std::ptr::null_mut(), 0, 0, libc::XATTR_NOFOLLOW) >= 0 }
+}
+
+/// Take the quarantine mark off `path` itself; none there is fine.
+#[cfg(target_os = "macos")]
+fn unquarantine(path: &Path) -> io::Result<()> {
+    let c = c_path(path)?;
+    // SAFETY: both strings are NUL-terminated.
+    if unsafe { libc::removexattr(c.as_ptr(), QUARANTINE.as_ptr(), libc::XATTR_NOFOLLOW) } == 0 {
+        return Ok(());
+    }
+    match io::Error::last_os_error() {
+        e if e.raw_os_error() == Some(libc::ENOATTR) => Ok(()),
+        e => Err(e),
+    }
+}
+
+/// `unquarantine` `path` and everything under it but `last`, never through a symlink.
+#[cfg(target_os = "macos")]
+fn unquarantine_tree(path: &Path, last: &Path) -> Result<(), String> {
+    let err = |what: &Path, e: io::Error| format!("{}: {e}", what.display());
+    if path == last {
+        return Ok(());
+    }
+    unquarantine(path).map_err(|e| err(path, e))?;
+    let meta = std::fs::symlink_metadata(path).map_err(|e| err(path, e))?;
+    if meta.is_dir() {
+        for entry in std::fs::read_dir(path).map_err(|e| err(path, e))? {
+            unquarantine_tree(&entry.map_err(|e| err(path, e))?.path(), last)?;
+        }
+    }
+    Ok(())
+}
+
+/// Take the quarantine mark off `engine` (an app's `Contents/Resources/engine`)
+/// and the app's engine helper (`Contents/Library/LoginItems/brindle.app`),
+/// and off nothing else: the app's own executable and the bundle keep theirs.
+/// The launcher is done last, as the sign it all was: an engine whose launcher
+/// carries no mark is left as it is, so every later start costs one lookup.
+/// Whether anything was cleared, or the first file that couldn't be (the
+/// launcher then keeps its mark, so the next start tries again).
+pub fn clear_quarantine(engine: &Path) -> Result<bool, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let launcher = engine.join(LAUNCHER);
+        if !quarantined(&launcher) {
+            return Ok(false);
+        }
+        let helper_app = engine.parent().and_then(Path::parent).map(|contents| contents.join("Library/LoginItems/brindle.app"));
+        for tree in std::iter::once(engine.to_path_buf()).chain(helper_app.filter(|app| app.exists())) {
+            unquarantine_tree(&tree, &launcher)?;
+        }
+        unquarantine(&launcher).map_err(|e| format!("{}: {e}", launcher.display()))?;
+        Ok(true)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = engine;
+        Ok(false)
+    }
 }
 
 /// The prefix of the command line of a brindle the launcher of `engine` runs:
@@ -266,6 +380,57 @@ mod tests {
         assert_eq!(bundled_engine_at(&fake_app(&bare, false)), None);
         // A dev build's executable, in target/debug, has none.
         assert_eq!(bundled_engine_at(&bare.join("target/debug/brindle-desktop")), None);
+    }
+
+    /// A download's mark on `path` itself, as Safari sets it (never executed here).
+    #[cfg(target_os = "macos")]
+    fn mark_downloaded(path: &Path) {
+        let value = b"0083;00000000;Safari;";
+        let c = c_path(path).unwrap();
+        // SAFETY: NUL-terminated strings and a buffer of the length given.
+        let set = unsafe {
+            libc::setxattr(c.as_ptr(), QUARANTINE.as_ptr(), value.as_ptr().cast(), value.len(), 0, libc::XATTR_NOFOLLOW)
+        };
+        assert_eq!(set, 0, "{}: {}", path.display(), io::Error::last_os_error());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_downloaded_engine_and_its_helper_are_released_from_quarantine_and_nothing_else() {
+        let root = scratch("quarantine");
+        let exe = fake_app(&root, true);
+        let contents = root.join("brindle.app/Contents");
+        let engine = contents.join("Resources/engine");
+        std::fs::write(engine.join("bin/tmux"), "").unwrap();
+        std::fs::create_dir_all(engine.join("python/bin")).unwrap();
+        std::fs::write(engine.join("python/bin/python3.13"), "").unwrap();
+        std::os::unix::fs::symlink("python3.13", engine.join("python/bin/python3")).unwrap();
+        let helper = contents.join("Library/LoginItems/brindle.app/Contents/MacOS/brindle");
+        std::fs::create_dir_all(helper.parent().unwrap()).unwrap();
+        std::fs::write(&helper, "").unwrap();
+        let inside = [
+            engine.clone(),
+            engine.join("bin/brindle"),
+            engine.join("bin/tmux"),
+            engine.join("python/bin/python3.13"),
+            engine.join("python/bin/python3"),
+            helper.clone(),
+        ];
+        for path in inside.iter().chain([&exe, &root.join("brindle.app")]) {
+            mark_downloaded(path);
+        }
+
+        assert_eq!(clear_quarantine(&engine), Ok(true));
+        for path in &inside {
+            assert!(!quarantined(path), "{} kept its quarantine", path.display());
+        }
+        // The app's own executable and bundle are left as macOS marked them.
+        assert!(quarantined(&exe));
+        assert!(quarantined(&root.join("brindle.app")));
+        // Done once: the next start finds the launcher clear and walks nothing.
+        mark_downloaded(&engine.join("bin/tmux"));
+        assert_eq!(clear_quarantine(&engine), Ok(false));
+        assert!(quarantined(&engine.join("bin/tmux")));
     }
 
     #[test]
