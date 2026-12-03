@@ -307,7 +307,7 @@ export function FileTree<F extends { path: string }>({ files, renderFile, prefix
 }
 
 /* Pair adjacent removed/added runs so context stays aligned in split view. */
-function HunkLines({ file, hunk, split }: { file: FileDiff; hunk: Hunk; split: boolean }) {
+export function HunkLines({ file, hunk, split }: { file: FileDiff; hunk: Hunk; split: boolean }) {
   const lines = file.lines.slice(hunk.start + 1, hunk.end);
   // w-max min-w-full: a line wider than the pane carries its colour to its end when scrolled across.
   if (!split) return <pre className={`${mono} w-max min-w-full leading-5`}>{lines.map((line, i) => <div key={i} className={`px-s2 whitespace-pre ${lineClass(line)}`}>{line || " "}</div>)}</pre>;
