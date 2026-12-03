@@ -12,8 +12,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import (active_ping, agents, autopilot, check_scope, config, coverage_map, disk, entry, git, intent,
-                     permissions, pidctl, providers, providers_install, spawn, tmux, workspaces)
+from brindle import (active_ping, agents, autopilot, check_scope, config, coverage_map, disk, entry, git, history,
+                     intent, permissions, pidctl, provider_homes, providers, providers_install, signin_pause, spawn,
+                     tmux, workspaces)
 from brindle.config import set_local
 from brindle.db import Agent, Workspace
 from brindle.inbox import SOCKET_VAR
@@ -236,6 +237,21 @@ def test_an_intent_is_kept_without_nofollow(tmp_path, no_posix):
     with intent._slot(tmp_path / "slot", block=True) as slot:
         slot.write("1")
     assert (tmp_path / "slot").read_text() == "1"
+
+
+def test_a_finished_workspace_is_archived_without_fchmod(db, ws, no_posix):
+    assert history.archive(db, ws, db.list_agents(ws.id), "workspace removed")     # else it could never be removed
+
+
+def test_a_signin_pause_is_kept_without_fchmod(brindle_home, no_posix):
+    signin_pause._save({"unowned": ["w1"]})
+    assert json.loads(signin_pause._path().read_text()) == {"unowned": ["w1"]}
+
+
+def test_the_persons_instructions_are_copied_without_nofollow(tmp_path, no_posix):
+    (tmp_path / "CLAUDE.md").write_bytes(b"Be brief.\r\n")
+    provider_homes._copy(tmp_path, tmp_path / "ours", "CLAUDE.md")
+    assert (tmp_path / "ours" / "CLAUDE.md").read_bytes() == b"Be brief.\r\n"
 
 
 def test_processes_folders_are_unknown_not_none(real_process_scan, no_posix):

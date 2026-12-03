@@ -280,7 +280,8 @@ def _read(base: Path, rel: str) -> bytes | None:
     if not _no_links(base, rel):
         return None
     try:
-        fd = os.open(base / rel, os.O_RDONLY | os.O_NOFOLLOW)
+        # Windows has no O_NOFOLLOW: _no_links alone decides there. O_BINARY: copied byte for byte.
+        fd = os.open(base / rel, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
     except OSError:
         return None
     try:
