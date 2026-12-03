@@ -258,21 +258,22 @@ describe("GoalPanel", () => {
     await waitFor(() => expect(screen.getByText("Ship the Goal screen")).toBeTruthy());
   });
 
-  it("keeps the goal shown with no error while the daemon's reads are busy, and reads it again once they are free", async () => {
+  it("keeps the goal shown with no error while the daemon's reads are busy, and reads it again once its lane is free, renders still full", async () => {
     const daemon = new FakeDaemon({ goal: structuredClone(goal) });
     let busy = false;
     let syncBusy = false;
     const syncClient = daemon.client();
     const snapshot = syncClient.snapshot.bind(syncClient);
-    vi.spyOn(syncClient, "snapshot").mockImplementation((...args) =>
-      syncBusy ? Promise.reject(new DaemonError("busy", "The daemon is busy reading", 503)) : snapshot(...args));
+    const snapshots = vi.spyOn(syncClient, "snapshot").mockImplementation((...args) => syncBusy
+      ? Promise.reject(Object.assign(new DaemonError("busy", "The daemon is busy reading", 503), { lane: "render" }))
+      : snapshot(...args));
     const client = new DaemonClient({
       baseUrl: BASE_URL,
       token: TOKEN,
       fetch: (input, init) => {
         if (busy && new URL(String(input)).pathname === "/v1/goal") {
           busy = false;
-          return Promise.resolve(new Response(JSON.stringify({ error: { code: "busy", message: "The daemon is busy reading" } }), { status: 503 }));
+          return Promise.resolve(new Response(JSON.stringify({ error: { code: "busy", message: "The daemon is busy reading", lane: "one" } }), { status: 503 }));
         }
         return daemon.fetch(input, init);
       },
@@ -294,10 +295,13 @@ describe("GoalPanel", () => {
     expect(screen.getByText("1 of 2 milestones complete")).toBeTruthy();
     expect(screen.queryByText(/busy reading/)).toBeNull();
 
-    syncBusy = false;
-    daemon.send({ type: "resnapshot", reason: "reads_free" });     // no activity, no git change: only the daemon's word
+    const rendered = snapshots.mock.calls.length;
+    daemon.send({ type: "resnapshot", reason: "reads_free", lanes: ["one"] });     // no activity, no git change: only the daemon's word
     await waitFor(() => expect(screen.getByText("2 of 2 milestones complete")).toBeTruthy());
     expect(screen.queryByText(/busy reading/)).toBeNull();
+    await flush();
+    await sync.idle();
+    expect(snapshots.mock.calls.length).toBe(rendered);     // the renders, still full, aren't asked again
   });
 
   it("discards an invalidated goal response and coalesces updates during its read", async () => {

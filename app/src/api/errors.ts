@@ -6,10 +6,16 @@ import type { PreflightDTO, SessionConflict } from "./client";
 
 /* The daemon's reads were all taken for as long as this request could wait (a 503 "busy": its read
    lane, routes_read.LocalReadLane, or its heavy read lane). Nothing is wrong: the reader keeps what it
-   showed and says nothing. Once the lane has room again the events stream sends a resnapshot
-   ("reads_free"), and everything reads afresh. */
+   showed and says nothing, and reads again once the events stream says its lane has room
+   (a "reads_free" resnapshot naming it: store.ts, BusyReads). */
 export function isBusy(e: unknown): boolean {
   return e instanceof DaemonError && e.status === 503 && e.code === "busy";
+}
+
+/* The lane (kind of read: "one", "render", "list") a busy answer waits on; "" when it names none
+   (any lane freeing will do); null when `e` isn't busy. */
+export function busyLane(e: unknown): string | null {
+  return isBusy(e) ? ((e as DaemonError).lane ?? "") : null;
 }
 
 export class DaemonError extends Error {
@@ -27,6 +33,8 @@ export class DaemonError extends Error {
   readonly reasons?: string[];
   /* Set on a 409 "preflight" of POST /demo: the practice repo kept for that launch. */
   repo?: string;
+  /* Set on a 503 "busy" from the read lane: the kind of read it waits to free (busyLane). */
+  lane?: string;
 
   constructor(code: string, message: string, status: number, conflict?: SessionConflict, preflight?: PreflightDTO, reasons?: string[]) {
     super(message);

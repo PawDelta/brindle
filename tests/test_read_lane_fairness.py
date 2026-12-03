@@ -273,7 +273,7 @@ def test_the_events_feed_says_reads_are_free_once_a_turned_away_kind_has_room_wh
         async def send(message):
             if message["type"] == "websocket.send":
                 sent.append(json.loads(message["text"]))
-                if sent[-1] == {"type": "resnapshot", "reason": "reads_free"}:
+                if sent[-1].get("reason") == "reads_free":
                     told.set()
 
         await daemon.app(scope, receive, send)
@@ -297,13 +297,15 @@ def test_the_events_feed_says_reads_are_free_once_a_turned_away_kind_has_room_wh
                 assert lane.workers.statistics().tasks_waiting == 1     # every slot is held
                 answered[0].stop()
                 await anyio.wait_all_tasks_blocked()
-                assert answered[1].status_code == 503
+                assert (answered[1].status_code, json.loads(answered[1].body)["error"]["lane"]) == (503, "one")
                 seen = len(ticks)
                 await anyio.to_thread.run_sync(ticked, seen + 1)
                 assert not told.is_set()        # no room for it yet
                 gates["view"].set()             # a slot frees; every render still holds its own
                 await anyio.to_thread.run_sync(ticked, len(ticks) + 2)
                 assert told.is_set()
+                assert [m for m in sent if m.get("reason") == "reads_free"] == [
+                    {"type": "resnapshot", "reason": "reads_free", "lanes": ["one"]}]   # once, and not the renders'
                 assert lane.renders.statistics().borrowed_tokens == lane.renders.total_tokens
             finally:
                 for gate in gates.values():

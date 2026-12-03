@@ -1727,7 +1727,7 @@ class LocalReadLane:
 
     def _turn_away(self, kind: int) -> JSONResponse:
         self._turned[kind] += 1
-        return _busy()
+        return _busy(LANES[kind])
 
     def turned_away(self) -> tuple[int, ...]:
         """How many reads of each kind were answered busy: a mark for ``freed_since``."""
@@ -1818,8 +1818,13 @@ def _until_due(dl: spawn.Deadline | None) -> Iterator[None]:
             forget()
 
 
-def _busy() -> JSONResponse:
-    err = ServiceError("busy", "The daemon is busy reading; try again", 503)
+# The kinds of read by name, as a busy answer and the events feed's reads_free name them.
+LANES = ("one", "render", "list")
+
+
+def _busy(lane: str) -> JSONResponse:
+    """Busy, naming the ``lane`` (a kind of read) whose freeing the app waits for."""
+    err = ServiceError("busy", "The daemon is busy reading; try again", 503, lane=lane)
     return JSONResponse(err.to_json(), status_code=err.http_status)
 
 

@@ -1,7 +1,7 @@
 import { inTestContext } from "../test/harness";
 import { act, cleanup, render } from "@testing-library/react";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { DaemonClient, DaemonError } from "../api/client";
+import { afterEach, describe, expect, it, onTestFinished } from "vitest";
+import { DaemonClient } from "../api/client";
 import { BASE_URL, FakeDaemon, TOKEN } from "../test/fakeDaemon";
 import { REPO } from "../test/fixtures";
 import { useSessions } from "./sessions";
@@ -13,26 +13,22 @@ afterEach(cleanup);
 const OTHER = "/home/me/other";
 
 describe("SessionsProvider", () => {
-  it("shows no error while the daemon's reads are busy, and loads the lists once it says they are free", async () => {
+  it("shows no error while the daemon's reads are busy, and loads the lists once their lane is free, not another's", async () => {
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }] });
     let busy = true;
+    let asked = 0;
     const client = new DaemonClient({
       baseUrl: BASE_URL, token: TOKEN,
       fetch: async (input, init) => {
+        asked++;
         if (!busy) return daemon.fetch(input, init);
         busy = false;
-        return new Response(JSON.stringify({ error: { code: "busy", message: "The daemon is busy reading" } }), { status: 503 });
+        return new Response(JSON.stringify({ error: { code: "busy", message: "The daemon is busy reading", lane: "list" } }), { status: 503 });
       },
     });
     const store = createAppStore();
-    // The snapshot's renders stay busy throughout, so the store stays stale: the lists still read again
-    // once the daemon says reads are free (here, for the lists' kind).
-    const syncClient = daemon.client();
-    vi.spyOn(syncClient, "snapshot").mockRejectedValue(new DaemonError("busy", "The daemon is busy reading", 503));
-    const sync = startSync({ client: syncClient, store, connect: daemon.connect });
+    const sync = startSync({ client: daemon.client(), store, connect: daemon.connect });
     onTestFinished(() => sync.stop());
-    await sync.idle();
-    daemon.send({ type: "resnapshot", reason: "events_lost" });
     await sync.idle();
     let feed!: ReturnType<typeof useSessions>;
     function Probe() {
@@ -44,9 +40,14 @@ describe("SessionsProvider", () => {
     });
     expect(feed.error).toBeNull();
     expect(feed.repos).toBeNull();
-    expect(store.getState().stale).toBe(true);
+    const before = asked;
     await act(async () => {
-      daemon.send({ type: "resnapshot", reason: "reads_free" });     // no activity: only the daemon's word
+      daemon.send({ type: "resnapshot", reason: "reads_free", lanes: ["one", "render"] });     // not the lists'
+      await sync.idle();
+    });
+    expect(asked).toBe(before);
+    await act(async () => {
+      daemon.send({ type: "resnapshot", reason: "reads_free", lanes: ["list"] });     // no activity: only the daemon's word
       await sync.idle();
     });
     expect(feed.error).toBeNull();

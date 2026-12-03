@@ -10,6 +10,7 @@ import type { InboxItemDTO, WorkspaceDTO } from "../api/schema";
 import type { AccountInfo } from "../api/client";
 import type { AppUpdateStatus } from "../api/tauri";
 import type { BusEvent, OrgNotice, StreamMessage, StreamState } from "../api/events";
+import { busyLane } from "../api/errors";
 import { isPastWorker } from "./overview";
 
 export const RECENT_EVENTS = 50;
@@ -20,9 +21,10 @@ export interface AppState {
   connectionGeneration: number;
   /* The connection that last reported an unreplayable gap. */
   eventLossGeneration: number | null;
-  /* Counts the daemon's "reads_free" resnapshots: a read answered busy reads again on each, even
-     when the store is already stale. */
-  readsFree: number;
+  /* Per read lane ("one", "render", "list"), how many times the daemon has said it is free again
+     (its "reads_free" resnapshots): a read it answered busy reads again when its lane's count moves
+     (BusyReads). */
+  readsFree: Record<string, number>;
   /* Invalidates pending reads that could restore a closed or rewound agent. */
   lifecycleVersion: number;
   /* Shared identity and the ticket of the newest account read applied. */
@@ -89,7 +91,7 @@ export const initialState: AppState = {
   connection: "idle",
   connectionGeneration: 0,
   eventLossGeneration: null,
-  readsFree: 0,
+  readsFree: {},
   lifecycleVersion: 0,
   account: null,
   accountBegan: 0,
@@ -251,8 +253,9 @@ function applyMessage(state: AppState, m: StreamMessage): AppState {
       );
     }
     case "resnapshot":
-      return { ...state, stale: true, eventLossGeneration: m.reason === "events_lost" ? state.connectionGeneration : state.eventLossGeneration,
-        readsFree: state.readsFree + (m.reason === "reads_free" ? 1 : 0) };
+      // Reads free: only the reads busy in those lanes read again (BusyReads), not the whole store.
+      if (m.reason === "reads_free") return { ...state, readsFree: freedLanes(state.readsFree, m.lanes ?? []) };
+      return { ...state, stale: true, eventLossGeneration: m.reason === "events_lost" ? state.connectionGeneration : state.eventLossGeneration };
     case "liveness": {
       const liveness = state.liveness + 1;
       const said = Object.fromEntries(Object.keys(m.agents).map((id) => [id, liveness]));
@@ -369,3 +372,57 @@ export function createStore<S, A>(reducer: (state: S, action: A) => S, initial: 
 export type AppStore = Store<AppState, Action>;
 
 export const createAppStore = (initial: AppState = initialState): AppStore => createStore(reduce, initial);
+
+function freedLanes(free: Record<string, number>, lanes: string[]): Record<string, number> {
+  const next = { ...free };
+  for (const lane of lanes) next[lane] = (next[lane] ?? 0) + 1;
+  return next;
+}
+
+const freedCount = (free: Record<string, number>, lane: string) =>
+  lane ? (free[lane] ?? 0) : Object.values(free).reduce((a, b) => a + b, 0);
+
+/* The reads of one reader (the sync, the session lists, a goal) that the daemon answered busy: each
+   waits for its lane to free (`readsFree`), so the reader reads again then, and not on news that
+   another lane freed. A busy answer naming no lane waits for any. */
+export class BusyReads {
+  private waiting = new Map<string, number>();
+
+  constructor(private readonly free: () => Record<string, number>) {}
+
+  /* Where the lanes stood as a read began: a lane that frees after that (even before its busy answer
+     is handled, the events stream being a separate connection) counts as freed for it. */
+  mark(): Record<string, number> {
+    return this.free();
+  }
+
+  /* True when `e` is a busy answer to a read begun at `at` (mark()), now waited on. */
+  hold(e: unknown, at: Record<string, number>): boolean {
+    const lane = busyLane(e);
+    if (lane === null) return false;
+    const count = freedCount(at, lane);
+    this.waiting.set(lane, Math.min(count, this.waiting.get(lane) ?? count));
+    return true;
+  }
+
+  get holding(): boolean {
+    return this.waiting.size > 0;
+  }
+
+  /* True once a lane a held read waits on has freed: read again (a read still busy holds anew). */
+  freed(): boolean {
+    const now = this.free();
+    for (const [lane, at] of this.waiting) {
+      if (freedCount(now, lane) !== at) {
+        this.waiting.clear();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /* The reads came through. */
+  clear(): void {
+    this.waiting.clear();
+  }
+}

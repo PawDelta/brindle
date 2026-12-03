@@ -25,13 +25,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { BusEvent } from "../../api/events";
 import type { DaemonClient } from "../../api/client";
-import { isBusy } from "../../api/errors";
 import { openExternal, type OpenUrl } from "../../api/open";
 import { usePtyViews } from "../../api/ptyView";
 import type { GoalDTO, MilestoneDTO, WorkspaceDTO } from "../../api/schema";
 import { alert, button, card, mainTone, mono, pill, quiet } from "../../components/ui";
 import { rootOf } from "../../store/overview";
-import type { AppStore } from "../../store/store";
+import { BusyReads, type AppStore } from "../../store/store";
 import { isGoalActivity, usePrReadiness, type Readiness } from "./review";
 
 const GOAL_JOBS = new Set(["goal.check", "session.pr"]);
@@ -459,6 +458,7 @@ function createGoalRead(client: DaemonClient, repo: string, root: string, store:
   let generation = 0;
   let pending = false;
   let dirty = false;
+  const busy = new BusyReads(() => store.getState().readsFree);
   let stop: (() => void) | undefined;
   const publish = (next: GoalReadState) => {
     state = next;
@@ -470,12 +470,17 @@ function createGoalRead(client: DaemonClient, repo: string, root: string, store:
     pending = true;
     dirty = false;
     const mine = generation;
+    const lanes = busy.mark();
     void client.goal(repo, root).then(
-      (goal) => { if (mine === generation && !dirty) publish({ goal, error: null }); },
+      (goal) => {
+        if (mine !== generation || dirty) return;
+        busy.clear();
+        publish({ goal, error: null });
+      },
       (error: unknown) => {
         if (mine !== generation || dirty) return;
-        // Busy: the goal shown stays, with no error; the resnapshot the daemon sends once its reads are free reads it again.
-        if (!isBusy(error)) publish({ ...state, error: message(error) });
+        // Busy: the goal shown stays, with no error; it reads again once the lane that refused it frees.
+        if (!busy.hold(error, lanes)) publish({ ...state, error: message(error) });
       },
     ).finally(() => {
       if (mine !== generation) return;
@@ -487,7 +492,6 @@ function createGoalRead(client: DaemonClient, repo: string, root: string, store:
     refresh();
     let seen = store.getState().lastEventId;
     let stale = store.getState().stale;
-    let readsFree = store.getState().readsFree;
     let workspaces = store.getState().workspaces;
     let gitMark = sessionGitMark(workspaces, root);
     const unsubscribe = store.subscribe(() => {
@@ -500,8 +504,7 @@ function createGoalRead(client: DaemonClient, repo: string, root: string, store:
       }
       again ||= s.stale && !stale;
       stale = s.stale;
-      again ||= s.readsFree !== readsFree;     // reads busy earlier are free: even when already stale
-      readsFree = s.readsFree;
+      again ||= busy.freed();     // its lane, busy before, is free: even when the store is already stale
       if (s.workspaces !== workspaces) {
         workspaces = s.workspaces;
         const mark = sessionGitMark(workspaces, root);

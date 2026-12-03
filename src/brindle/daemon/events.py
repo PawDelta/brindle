@@ -375,7 +375,8 @@ async def events(ws: WebSocket) -> None:
         if db is not None:
             db.conn.close()
 
-    # The app's reads answered busy are read again once the lane frees up.
+    # The app's reads answered busy are read again once their lane frees up.
+    from brindle.daemon.routes_read import LANES
     lane = getattr(ws.app.state, "local_read_lane", None)
     seen = lane.turned_away() if lane is not None else ()
     try:
@@ -389,8 +390,9 @@ async def events(ws: WebSocket) -> None:
                 await ws.send_json(message)
             freed = lane.freed_since(seen) if lane is not None else None
             if freed is not None:
+                lanes = [name for name, now, was in zip(LANES, freed, seen) if now != was]
                 seen = freed
-                await ws.send_json({"type": "resnapshot", "reason": "reads_free"})
+                await ws.send_json({"type": "resnapshot", "reason": "reads_free", "lanes": lanes})
             await asyncio.wait({disconnected}, timeout=TAIL_SECONDS)
     except (WebSocketDisconnect, RuntimeError):
         pass

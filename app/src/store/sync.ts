@@ -4,9 +4,8 @@
    once it ends. */
 
 import type { DaemonClient } from "../api/client";
-import { isBusy } from "../api/errors";
 import { EventStream, type EventStreamOptions } from "../api/events";
-import { snapshotTicket, type AppStore } from "./store";
+import { BusyReads, snapshotTicket, type AppStore } from "./store";
 
 export interface SyncOptions {
   client: DaemonClient;
@@ -28,12 +27,14 @@ export interface Sync {
 export function startSync({ client, store, repo, connect, backoff }: SyncOptions): Sync {
   let running: Promise<void> | null = null;
   let again = false;
+  const busy = new BusyReads(() => store.getState().readsFree);
 
   const fetchOnce = async () => {
     // `since`: what the bus had said when these reads began (a visual settled after it stays out).
     const { lifecycleVersion: version, snapshotVersion: applied, lastEventId: since } = store.getState();
     const acknowledged = client.inboxGeneration;
     const began = snapshotTicket();
+    const lanes = busy.mark();
     try {
       const [workspaces, inbox] = await Promise.all([client.snapshot(repo), client.inbox(repo)]);
       // Only action completions invalidate reads: ordinary queued refreshes
@@ -52,10 +53,12 @@ export function startSync({ client, store, repo, connect, backoff }: SyncOptions
         again = true;
         return;
       }
+      busy.clear();
       store.dispatch({ type: "snapshot", workspaces, inbox, began, since });
     } catch (e) {
-      // Busy: the rows shown stay, with no error. The daemon sends a resnapshot once its reads are free.
-      if (isBusy(e)) return;
+      // Busy: the rows shown stay, with no error, and the store stays stale: read again once the
+      // daemon says the lane that refused them is free.
+      if (busy.hold(e, lanes)) return;
       store.dispatch({ type: "error", message: e instanceof Error ? e.message : String(e) });
     }
   };
@@ -87,7 +90,8 @@ export function startSync({ client, store, repo, connect, backoff }: SyncOptions
     },
     onMessage(message) {
       store.dispatch({ type: "stream", message });
-      if (store.getState().stale) void refresh();
+      // While a read waits on a busy lane, asking again before it frees would only be refused again.
+      if (busy.holding ? busy.freed() : store.getState().stale) void refresh();
     },
   });
   stream.start();

@@ -75,17 +75,22 @@ describe("startSync", () => {
     sync.stop();
   });
 
-  it("shows no error when its first read is answered busy, and reads once the daemon says its reads are free", async () => {
+  it("shows no error when its first read is answered busy, and reads again once its lane is free, not another's", async () => {
     const daemon = new FakeDaemon({ workspaces: [root, worker], inbox: [question] });
     const store = createAppStore();
     const client = new DaemonClient({ baseUrl: BASE_URL, token: daemon.token, fetch: (input, init) => daemon.fetch(input, init) });
-    vi.spyOn(client, "snapshot").mockRejectedValueOnce(new DaemonError("busy", "The daemon is busy reading", 503));
+    const busy = Object.assign(new DaemonError("busy", "The daemon is busy reading", 503), { lane: "render" });
+    const snapshot = vi.spyOn(client, "snapshot").mockRejectedValueOnce(busy);
     const sync = startSync({ client, store, repo: REPO, connect: daemon.connect, backoff: () => 0 });
     onTestFinished(() => sync.stop());
     await flush();
     await sync.idle();
     expect(store.getState()).toMatchObject({ error: null, workspaces: [] });
-    daemon.send({ type: "resnapshot", reason: "reads_free" });     // no activity: only the daemon's word
+    daemon.send({ type: "resnapshot", reason: "reads_free", lanes: ["one", "list"] });     // renders still full
+    await flush();
+    await sync.idle();
+    expect(snapshot).toHaveBeenCalledTimes(1);
+    daemon.send({ type: "resnapshot", reason: "reads_free", lanes: ["render"] });     // no activity: only the daemon's word
     await flush();
     await sync.idle();
     expect(store.getState()).toMatchObject({ error: null, workspaces: [root, worker], inbox: [question] });
