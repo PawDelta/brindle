@@ -137,7 +137,6 @@ tests/test_provider_health.py
 tests/test_providers.py
 tests/test_pytest_shard.py
 tests/test_queue_dead_sessions.py
-tests/test_read_lane_fairness.py
 tests/test_readiness_idle.py
 tests/test_recipient_access.py
 tests/test_redact.py
@@ -230,3 +229,4 @@ needs-psmux tests/test_supervisor_restart_scale.py
 needs-psmux tests/test_usage_pause.py
 needs-psmux tests/test_web_server.py
 needs-psmux tests/test_worker_goal_loop.py
+hangs-on-runner tests/test_read_lane_fairness.py

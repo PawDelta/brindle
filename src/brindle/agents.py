@@ -3286,7 +3286,13 @@ def ended_at_launch(db: DB, agent: Agent) -> bool:
 def _never_started(db: DB, agent: Agent) -> bool:
     """Whether ``agent``'s CLI never came up on its last launch: a launch is
     recorded (LAUNCHED_MARK), and no CLI start (CLI_STARTED_MARK) since. A
-    launch not recorded is unknown: False."""
+    launch not recorded is unknown: False. So is any CLI but Claude Code:
+    only its start hook runs in the CLI's own process, and another's start is
+    recorded by whoever launched it, some time after it came up, so a chat
+    closed before then would read as never started."""
+    if agent.provider != "claude":
+        return False
+
     def at(mark: str) -> float | None:
         try:
             return float(db.mark(agent.id, mark) or "")
