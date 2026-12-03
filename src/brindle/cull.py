@@ -173,6 +173,9 @@ def sweep(db: DB, now: float | None = None) -> list[str]:
         if (a.mode == "interactive" and a.parent_id is None and a.status not in ("paused", "done")
                 and a.dismissed_at is None and agents.runs_process(a) and here(a) and not alive(a)
                 and now - max(a.created_at, a.status_since or 0) > LAUNCH_GRACE):
+            if agents.ended_at_launch(db, a):     # its pane kept: what it left says why
+                done.append(f"marked session {a.id} failed: its CLI ended before it started")
+                continue
             paused = agents.pause(db, a.id, stop_procs=False, stop_local_models=False)
             done.append(f"paused session {a.id} ({len(paused)} agent(s)): its chat is gone")
 

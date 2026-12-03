@@ -239,6 +239,44 @@ def test_idle_unreported_worker_noticed_without_goal(db, ws, tmp_path, monkeypat
     assert counts() == expected
 
 
+@pytest.mark.parametrize("its_cli, seen_by", [
+    ("never started", "the sweep"),
+    pytest.param("never started", "its pane's _ended", marks=pytest.mark.variant(
+        "a CLI that exits by itself before it started is seen by _ended, not the sweep")),
+    pytest.param("started, then ended", "the sweep", marks=pytest.mark.variant(
+        "a chat whose CLI had started is paused as before, its start seen after its launch")),
+])
+def test_a_session_whose_cli_ended_at_launch_is_failed_with_what_its_pane_said(db, ws, monkeypatch, its_cli, seen_by):
+    """A session on Windows whose launcher couldn't start (WinError 206) never
+    ran its CLI, so nothing paused it; the sweep did, 110 s later, closing its
+    pane: the app said only "Claude Code ended…" and had nothing to show. It
+    is failed with the pane's last words instead, and its pane is kept, also
+    when the CLI itself exits as it starts (a bad argument)."""
+    add(db, ws, "abc12345", mode="interactive", status="processing", profile="supervisor", tmux_window="%1")
+    launched = time.time() - 7000
+    db.set_mark("abc12345", agents.LAUNCHED_MARK, f"{launched:.3f}")
+    if its_cli == "started, then ended":
+        db.set_mark("abc12345", agents.CLI_STARTED_MARK, f"{launched + 5:.3f}")
+    panes = tmux.PaneSnapshot(tmux.current_server())
+    panes.update({"%1": False})     # dead, kept by remain-on-exit
+    killed = []
+    monkeypatch.setattr(tmux, "list_panes", lambda *a, **k: panes)
+    monkeypatch.setattr(tmux, "kill_window", killed.append)
+    monkeypatch.setattr(tmux, "kill_session", lambda *a, **k: None)
+    monkeypatch.setattr(tmux, "capture", lambda *a, **k: (
+        "brindle: couldn't start C:\\brindle\\python.exe: [WinError 206] The filename or extension is too long\n"))
+    if seen_by == "the sweep":
+        cull.sweep(db)
+    else:
+        agents.ended(db, "abc12345")
+    a = db.get_agent("abc12345")
+    if its_cli == "never started":
+        assert (a.status, killed) == ("failed", [])
+        assert a.failed_why.startswith("launch: brindle: couldn't start") and "WinError 206" in a.failed_why
+    else:
+        assert a.status == "paused" and killed == ["%1"]
+
+
 def _live_panes():
     panes = tmux.PaneSnapshot(tmux.current_server())
     panes.update({"@998": True, "@999": True})

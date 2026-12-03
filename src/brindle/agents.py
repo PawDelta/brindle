@@ -1138,6 +1138,8 @@ def _open_window(db: DB, agent: Agent, ws: Workspace, name: str, argv: list[str]
     already read them; left out, they're read here (fail closed)."""
     from brindle import inbox, pane_run, pidctl
 
+    if agent.mode == "interactive" and agent.parent_id is None:
+        db.set_mark(agent.id, LAUNCHED_MARK, f"{time.time():.3f}")     # its start is to be seen after this
     if pidctl.WINDOWS:     # neither /bin/sh nor env is there
         argv = pane_run.argv(agent.id if agent.mode == "interactive" else None, argv)
     else:
@@ -3240,9 +3242,34 @@ def ended(db: DB, agent_id: str) -> None:
             break
         time.sleep(0.1)
         agent = db.get_agent(agent_id)
-    if agent is None or agent.status in ("paused", "done"):
+    if agent is None or agent.status in ("paused", "done") or ended_at_launch(db, agent):
         return
     pause(db, agent_id)
+
+
+def ended_at_launch(db: DB, agent: Agent) -> bool:
+    """A session's chat whose CLI never came up on its last launch (LAUNCHED_MARK
+    with no CLI_STARTED_MARK since) is failed, with ``failed_why`` "launch:
+    <the last thing its pane said>", and not paused: a pause closes the pane,
+    and the session view could then say neither why nor show what it left.
+    Returns whether it was marked so; False for a chat that had started, one
+    whose launch isn't recorded (unknown: paused as before), or a row someone
+    else changed first."""
+    def at(mark: str) -> float | None:
+        try:
+            return float(db.mark(agent.id, mark) or "")
+        except ValueError:
+            return None
+
+    if agent.mode != "interactive" or agent.parent_id is not None or agent.status in ("paused", "done", "failed"):
+        return False
+    launched, started = at(LAUNCHED_MARK), at(CLI_STARTED_MARK)
+    if launched is None or (started is not None and started >= launched):
+        return False
+    from brindle import launch_health
+
+    why = launch_health.last_error(agent) or "its CLI ended as it started"
+    return db.claim_exited(agent.id, agent.status, "launch: " + why) is not None
 
 
 def attach_target(db: DB, ws: Workspace) -> str | None:
@@ -7172,6 +7199,7 @@ ABSORBED_MARK = "absorbed-prompts"   # {"path": transcript, "offset": bytes of i
 # When a session's chat CLI last came up (its start hook ran), epoch seconds: a new
 # session's "ready detail" line (service.sessions.note_ready) reads it from another process.
 CLI_STARTED_MARK = "cli-started-at"
+LAUNCHED_MARK = "launched-at"       # when a session's chat was last launched (_open_window)
 _ABSORBED_READ_MAX = 32 << 20        # more unread transcript than this at once is skipped, not read
 
 

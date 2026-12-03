@@ -1603,6 +1603,17 @@ def _update_config(config: str, change, *, create: bool = False, mode: int | Non
             _as_read.reset(token)
 
 
+def _system_prompt_file(agent_id: str, text: str) -> str:
+    """A private file (0600, brindle_home()/system-prompts) holding ``text``,
+    the system prompt Claude Code reads at the start of ``agent_id``'s launch:
+    one per agent, written again at each of its launches."""
+    folder = brindle_home() / "system-prompts"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = str(folder / f"{agent_id}.md")
+    _replace_text(path, text, 0o600)
+    return path
+
+
 def _replace_json(config: str, data: dict, mode: int) -> None:
     """Write ``data`` as ``config`` atomically with ``mode``, through a temp
     file beside it that never has a wider mode and is always removed."""
@@ -2083,8 +2094,12 @@ class ClaudeCode(Provider):
         # test_add_dir_is_never_the_last_flag.
         for directory in p.add_dirs or []:
             argv += ["--add-dir", directory]
-        argv += ["--append-system-prompt",
-                 "\n\n".join(filter(None, [ctx.profile.prompt, DELIVERY_NOTE]))]
+        system = "\n\n".join(filter(None, [ctx.profile.prompt, DELIVERY_NOTE]))
+        # Windows starts no program whose command line passes 32767 characters, and a
+        # repo's rule packs alone can make the prompt longer than that: the pane's
+        # launcher then couldn't start, and the session sat dead until a sweep paused it.
+        argv += (["--append-system-prompt-file", _system_prompt_file(ctx.agent_id, system)] if pidctl.WINDOWS
+                 else ["--append-system-prompt", system])
         from brindle import company_login
 
         model = ctx.resolved_model
