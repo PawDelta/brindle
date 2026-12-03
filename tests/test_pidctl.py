@@ -1,29 +1,42 @@
 import os
-import select
 import signal
 import subprocess
+import sys
+import threading
 
 import pytest
 
 from brindle import pidctl, spawn
 
+# The child says it started, then holds the leader's stdin and stdout until it ends.
+_CHILD = "import os, sys; os.write(1, b'started'); sys.stdin.buffer.read()"
+_LEADER = f"import subprocess, sys; subprocess.Popen([sys.executable, '-c', {_CHILD!r}]).wait()"
+
 
 def test_ending_a_tree_ends_the_leader_and_its_child():
-    # The child reads the leader's stdin and holds its stdout open until it ends.
-    leader = spawn.start(["sh", "-c", "exec 3<&0; cat <&3 & echo started; wait"],
+    leader = spawn.start([sys.executable, "-c", _LEADER],
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)
+    rest: list[bytes] = []
+    # Ends when the leader and the child have both closed stdout (select can't wait on a pipe on Windows).
+    reader = threading.Thread(target=lambda: rest.append(leader.stdout.read()), daemon=True)
     try:
-        assert leader.stdout.readline() == b"started\n"
+        assert leader.stdout.read(7) == b"started"
         assert pidctl.exists(leader.pid)
         pidctl.terminate_tree(leader.pid)
-        assert leader.wait(30) == -signal.SIGTERM
-        assert not pidctl.exists(leader.pid)     # reaped: nothing has the pid
+        code = leader.wait(30)
+        # Windows has no signals: an ended process just reports the code it was ended with.
+        assert code == (1 if pidctl.WINDOWS else -signal.SIGTERM)
+        assert not pidctl.exists(leader.pid)     # reaped (on Windows: exited, though its Popen holds it)
         assert pidctl.exists(os.getpid())
-        assert select.select([leader.stdout], [], [], 10)[0], "the child outlived its leader"
-        assert leader.stdout.read() == b""
+        reader.start()
+        reader.join(10)
+        assert not reader.is_alive(), "the child outlived its leader"
+        assert rest == [b""]
     finally:
         leader.kill()
         leader.stdin.close()     # ends a child that is left
+        if reader.is_alive():
+            reader.join(10)
         leader.stdout.close()
 
 
