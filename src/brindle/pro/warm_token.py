@@ -281,8 +281,10 @@ class WarmToken:
             self._clear()
 
     def _read_marker(self) -> str:
+        # The marker with the fallback generation a change that couldn't
+        # replace it leaves (auth.signin_generation).
         try:
-            return self._marker.read_text()
+            return auth.signin_generation(self._marker)
         except OSError:
             return ""
 

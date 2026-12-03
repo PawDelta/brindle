@@ -814,6 +814,9 @@ fn version_of(bin: &Path, path: &OsStr) -> Option<String> {
     let out = Command::new(bin)
         .arg("--version")
         .env("PATH", path)
+        // A probe: no privacy notice used up and no ping sent. An opt-out in the
+        // environment it inherits (DO_NOT_TRACK and the like) is still kept.
+        .env("BRINDLE_PROBE", "1")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()

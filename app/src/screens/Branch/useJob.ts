@@ -4,6 +4,7 @@
 
 import { useContext, useEffect, useRef, useState } from "react";
 import type { Job } from "../../api/client";
+import type { AppStore } from "../../store/store";
 import { StoreContext } from "../../store/useStore";
 
 export interface JobState {
@@ -20,6 +21,20 @@ export interface JobState {
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
+// The daemon can finish a login after the screen that started it closes.
+function followCompletion(store: AppStore, { job, onCompleted }: Job, after: number) {
+  if (!onCompleted) return;
+  const check = () => {
+    const end = store.getState().recent.find((event) => event.id > after && event.payload.job === job
+      && (event.kind === "job.done" || event.kind === "job.failed"));
+    if (!end) return;
+    unsubscribe();
+    if (end.kind === "job.done") onCompleted();
+  };
+  const unsubscribe = store.subscribe(check);
+  check();
+}
+
 export function useJob() {
   const store = useContext(StoreContext);
   if (!store) throw new Error("useJob needs a <StoreContext.Provider>");
@@ -30,11 +45,13 @@ export function useJob() {
 
   const start = async (label: string, run: () => Promise<Job>, done?: (result: unknown) => void) => {
     // Taken before the request: a quick job can end before its 202 arrives.
-    seen.current = store.getState().lastEventId;
+    const after = store.getState().lastEventId;
+    seen.current = after;
     onDone.current = done;
     setJob({ label, status: "starting", progress: [] });
     try {
       const started = await run();
+      followCompletion(store, started, after);
       setJob({ label, status: "running", id: started.job, progress: [] });
     } catch (e) {
       setJob({ label, status: "failed", progress: [], error: message(e), code: (e as { code?: string }).code });

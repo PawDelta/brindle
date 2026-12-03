@@ -1,53 +1,187 @@
-import { useEffect, useRef, useState } from "react";
-import { recordActivePingNotice } from "../api/activePing";
-import type { DaemonClient } from "../api/client";
-import { quiet } from "./ui";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { needsCountConsent, recordActivePingNotice, saveActivePingSettings, subscribeToActivePingSettings, type ActivePingStatus } from "../api/activePing";
+import { DaemonError, type DaemonClient } from "../api/client";
+import { privacyPolicy } from "../content/privacyPolicy";
+import { button, quiet } from "./ui";
 
-export function PrivacyNotice({ client, onOpenPolicy }: { client: DaemonClient; onOpenPolicy: () => void }) {
-  const [notice, setNotice] = useState<{ client: DaemonClient } | null>(null);
+const NOTICE_EXPOSURE_MS = 3000;
+const OVERLAYS = '[role="dialog"], [role="alertdialog"], dialog[open], [role="menu"], [role="listbox"], [popover], [data-popover]';
+const DECLINED_POLICY = "brindle.privacy.declinedPolicy";
+
+type NoticeError = { policyVersion: string } & (
+  { kind: "wsl" | "turn-on" } | { kind: "app"; message: string }
+);
+
+function noticeRefusal(cause: unknown, policyVersion: string): NoticeError | null {
+  if (!(cause instanceof DaemonError)) return null;
+  if (cause.code === "privacy_wsl_terminal_required") return { policyVersion, kind: "wsl" };
+  if (cause.code === "privacy_app_unverified") return { policyVersion, kind: "app", message: cause.message };
+  return null;
+}
+
+function isCovered(banner: HTMLElement): boolean {
+  return Array.from(document.querySelectorAll(OVERLAYS)).some((dialog) => {
+    if (dialog.closest('[hidden], [aria-hidden="true"]')) return false;
+    const { display, visibility } = getComputedStyle(dialog);
+    if (display === "none" || visibility === "hidden") return false;
+    if (dialog.getAttribute("aria-modal") === "true" || (dialog.localName === "dialog" && dialog.matches(":modal"))) return true;
+    const bounds = banner.getBoundingClientRect();
+    const overlay = dialog.getBoundingClientRect();
+    return overlay.top < bounds.bottom && overlay.bottom > bounds.top
+      && overlay.left < bounds.right && overlay.right > bounds.left;
+  });
+}
+
+/* Measure exposure in the foreground, with the banner clear of overlays. */
+export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { client: DaemonClient; onOpenPolicy: () => void; covered?: boolean }) {
+  const [notice, setNotice] = useState<{ client: DaemonClient; status: ActivePingStatus } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<NoticeError | null>(null);
+  const generation = useRef(0);
   const displayed = useRef<typeof notice>(null);
+  const banner = useRef<HTMLDivElement>(null);
+  const optIn = notice !== null && needsCountConsent(notice.status);
 
   useEffect(() => {
-    let live = true;
+    const current = ++generation.current;
+    let settingsChanged = false;
     setNotice(null);
+    setSaving(false);
+    setError(null);
+    const showStatus = (status: ActivePingStatus) => {
+      const show = needsCountConsent(status)
+        ? localStorage.getItem(DECLINED_POLICY) !== status.policy_version
+        : !status.notice_seen && status.enabled;
+      setNotice(show ? { client, status } : null);
+    };
+    const unsubscribe = subscribeToActivePingSettings(client, (status) => {
+      settingsChanged = true;
+      showStatus(status);
+    });
     void client.activePing().read().then((status) => {
-      if (live) setNotice(status.notice_seen ? null : { client });
+      if (generation.current === current && !settingsChanged) showStatus(status);
     }, () => undefined);
-    return () => { live = false; };
+    return () => { ++generation.current; unsubscribe(); };
   }, [client]);
 
-  useEffect(() => {
-    if (!notice || notice.client !== client || displayed.current === notice) return;
-    displayed.current = notice;
-    void recordActivePingNotice(client).catch(() => undefined);
-  }, [client, notice]);
+  useLayoutEffect(() => {
+    if (!notice || optIn || covered || notice.client !== client || displayed.current === notice) return;
+    let frame: number | undefined;
+    let visibleSince: number | undefined;
+    const isVisible = () => document.visibilityState === "visible" && document.hasFocus();
+    const reset = () => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      frame = undefined;
+      visibleSince = undefined;
+    };
+    const measure = (now: number) => {
+      frame = undefined;
+      if (!isVisible()) {
+        reset();
+        return;
+      }
+      if (!banner.current || isCovered(banner.current)) {
+        visibleSince = undefined;
+        frame = requestAnimationFrame(measure);
+        return;
+      }
+      visibleSince ??= now;
+      if (now - visibleSince < NOTICE_EXPOSURE_MS) {
+        frame = requestAnimationFrame(measure);
+        return;
+      }
+      displayed.current = notice;
+      const current = generation.current;
+      void recordActivePingNotice(client, privacyPolicy.version).catch((cause: unknown) => {
+        if (generation.current === current) {
+          const refusal = noticeRefusal(cause, notice.status.policy_version);
+          if (refusal) setError(refusal);
+        }
+      });
+    };
+    const onWindowChange = () => {
+      reset();
+      if (isVisible() && displayed.current !== notice) frame = requestAnimationFrame(measure);
+    };
+    window.addEventListener("focus", onWindowChange);
+    window.addEventListener("blur", onWindowChange);
+    document.addEventListener("visibilitychange", onWindowChange);
+    onWindowChange();
+    return () => {
+      reset();
+      window.removeEventListener("focus", onWindowChange);
+      window.removeEventListener("blur", onWindowChange);
+      document.removeEventListener("visibilitychange", onWindowChange);
+    };
+  }, [client, notice, optIn, covered]);
 
   if (!notice || notice.client !== client) return null;
+  const policyVersion = notice.status.policy_version;
+  const currentError = error?.policyVersion === policyVersion ? error : null;
   const dismiss = () => setNotice(null);
+  const decline = () => {
+    localStorage.setItem(DECLINED_POLICY, notice.status.policy_version);
+    dismiss();
+  };
+  const turnOn = async () => {
+    const current = generation.current;
+    setSaving(true);
+    setError(null);
+    try {
+      const status = await saveActivePingSettings(client, { enabled: true });
+      if (generation.current !== current) return;
+      if (needsCountConsent(status)) {
+        setError({ policyVersion, kind: "turn-on" });
+      }
+    } catch (cause) {
+      if (generation.current === current) {
+        setError(noticeRefusal(cause, policyVersion) ?? { policyVersion, kind: "turn-on" });
+      }
+    } finally {
+      if (generation.current === current) setSaving(false);
+    }
+  };
   return (
-    <p className="flex shrink-0 items-center justify-between gap-s2 border-b border-line px-s3 py-s1 text-xs text-ink-2" role="status">
-      <span>
-        We've updated our{" "}
+    <div ref={banner} className="flex shrink-0 flex-wrap items-center justify-between gap-s2 border-b border-line px-s3 py-s1 text-xs text-ink-2" role="status">
+      <span className="min-w-56 flex-1">
+        {optIn
+          ? "The active-install count, first-use steps and usage counts are off. If you turn on the active-install count, the app and CLI can each send a random install ID once a day with the source, version, OS family, install age, signed-in state and days since the install’s previous count (0 to 31 UTC days). The app can also send first-use steps."
+          : "The app and CLI can each send a random install ID once a day with the source, version, OS family, install age, signed-in state and days since the install’s previous count (0 to 31 UTC days). The app can also send first-use steps and, where enabled, daily usage counts."}
+        {" See our "}
         <a
           href="#privacy-policy"
           className="text-pass underline underline-offset-2"
           onClick={(event) => {
             event.preventDefault();
-            dismiss();
+            if (!optIn) dismiss();
             onOpenPolicy();
           }}
         >
           privacy policy
-        </a>. By continuing to use brindle, you agree to the updated policy.
+        </a>. {currentError?.kind === "wsl" ? (
+          <span role="alert">Run <code>brindle privacy on</code> in your WSL terminal {optIn
+            ? "to turn on the active-install count."
+            : "to manage the active-install count. The notice is shown in your WSL terminal."}</span>
+        ) : currentError?.kind === "app" ? (
+          <span role="alert">{currentError.message}</span>
+        ) : optIn ? "Usage counts have a separate switch in Settings › Privacy." : "Manage sharing in Settings › Privacy."}
       </span>
-      <button
-        type="button"
-        aria-label="Dismiss"
-        className={`${quiet} inline-flex size-6 shrink-0 items-center justify-center p-0`}
-        onClick={dismiss}
-      >
-        ×
-      </button>
-    </p>
+      {optIn ? (
+        <div className="flex items-center gap-s1">
+          {currentError?.kind === "turn-on" && <span role="alert">Couldn’t turn on the active-install count.</span>}
+          <button type="button" className={button} disabled={saving} onClick={() => void turnOn()}>Turn on</button>
+          <button type="button" className={quiet} disabled={saving} onClick={decline}>No thanks</button>
+        </div>
+      ) : (
+        <button
+          type="button"
+          aria-label="Dismiss"
+          className={`${quiet} inline-flex size-6 shrink-0 items-center justify-center p-0`}
+          onClick={dismiss}
+        >
+          ×
+        </button>
+      )}
+    </div>
   );
 }

@@ -186,7 +186,17 @@ already pay for, and the core workflow is free. The app needs a free brindle acc
 details; the CLI needs none.
 
 **Where does my code go?** Nowhere new. Agents run locally through your own CLIs, and brindle
-keeps its state in `~/.brindle`. brindle sends no telemetry. The CLI checks PyPI for updates
+keeps its state in `~/.brindle`. The [privacy policy](https://pawdelta.com/brindle/privacy/) describes
+what brindle sends and what you can control with `brindle privacy`, including up to one active-install
+ping per day from each of the app and CLI (random install ID, app or CLI, version, OS family, install
+age range, first-day flag, signed-in state and a flag for staff where applicable), app first-use steps,
+daily usage counts (`brindle usage-stats off`), and requests to forget old install IDs. In the EU, EEA
+and UK (or where brindle can't tell the region) nothing is sent until you turn it on with
+`brindle privacy on` or in the macOS or Linux app's Settings. Usage counts need their own opt-in.
+On the Windows preview, read the notice and turn counts on in your WSL terminal with
+`brindle privacy on` for the active-install count and `brindle usage-stats on` for usage counts.
+The background service accepts turn-ons from the desktop app. The CLI changes the settings locally and refuses
+agents it can detect. The CLI checks PyPI for updates
 (`BRINDLE_NO_UPDATE_CHECK` turns that off) and the desktop app checks pawdelta.com for app
 updates (`"app_updates": false` turns that off); otherwise it talks only to what you set up: model
 endpoints you configure, CI hosts, and your brindle account, which the app requires and the CLI only uses if you sign in.

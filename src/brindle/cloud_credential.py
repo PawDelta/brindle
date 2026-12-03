@@ -472,7 +472,12 @@ def _mint(client, store, org_id: str, cloud: str) -> str:
     err = auth._error(status, body)
     if status == 401 and err.revoked:
         note_reauth(org_id)
-        auth.logout(client, store)  # revoke the family first, or it lingers in the Devices list
+        try:
+            auth.logout(client, store)  # revoke the family first, or it lingers in the Devices list
+        except auth.AuthError as e:
+            # A logout that couldn't mark the sign-in changed leaves it as it
+            # was; the person still has to log in again.
+            log.debug("couldn't sign out after a revoked credential request: %s", e.code)
         raise CredentialError(LOGIN_LINE)
     raise CredentialError(f"brindle Pro refused the credential request ({err.code})")
 

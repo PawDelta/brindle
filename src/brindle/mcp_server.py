@@ -365,13 +365,17 @@ def propose_plan(markdown: str, decisions: list[PlanDecision] | None = None,
     from brindle.service.errors import ServiceError
 
     db = DB()
-    caller, _ = _caller(db)
+    caller, ws = _caller(db)
     dump = lambda items: [i.model_dump() if isinstance(i, BaseModel) else i for i in items or []]  # noqa: E731
     try:
         p = plans.propose(db, caller, markdown, dump(decisions), dump(split), title, plan_id, ask,
                           sections=dump(sections) if sections is not None else None, base=base)
     except ServiceError as e:
         raise ToolError(e.message) from e
+    if plan_id is None:
+        from brindle import usage_events
+
+        usage_events.count("plan_proposed", ws.repo_root)
     if "draft_write" in p:
         w = p["draft_write"]
         left = f" Not applied (a draft holds only text): {', '.join(w['not_applied'])}." if w["not_applied"] else ""
@@ -2342,6 +2346,9 @@ async def check_milestone(milestone: int | None = None) -> str:
         root_id, ws = found
         if not db.milestones(root_id):
             return "no milestones yet: record the goal with set_goal first"
+        from brindle import usage_events
+
+        usage_events.count("milestone_checked", ws.repo_root)
         return autopilot.check_in_background(db, root_id, ws, milestone)
 
     return await asyncio.to_thread(run)

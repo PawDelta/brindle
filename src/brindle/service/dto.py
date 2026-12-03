@@ -1440,3 +1440,40 @@ class AllowAllPlanDTO(_DTO):
     excepted: int | None = None
     added: int | None = None
     locked: list[AskResultDTO] = []
+
+
+class ActivePingStatusDTO(_DTO):
+    """GET and POST /v1/active-ping: the privacy notice and the activity
+    ping's and usage counts' state (brindle.active_ping.status).
+    ``enabled`` and ``usage_stats`` are what is in effect; ``active_ping``
+    and ``usage_stats_setting`` the person's own switches, and
+    ``off_reason`` why the sends are off while their switch is on (one of
+    brindle.active_ping.OFF_REASONS). ``forget_pending``: a request to
+    forget an old id is still waiting to be sent; ``forget_blocked``, why
+    it can't be sent from here (brindle.active_ping.FORGET_BLOCKS): "ci",
+    "airgap", a repo whose air gap is unknown because it doesn't answer or
+    its settings can't be read or parsed ("repo_unreadable"), settings that can't be read ("unreadable"),
+    or the daemon's read of the login profile failed
+    ("login_profile_unread") or is turned off ("login_profile_off"), so
+    the person runs `brindle privacy forget` in a terminal; else None.
+    ``notice_due``: the app
+    shows the notice (unseen, and only the region's opt-in, if anything,
+    holds the sends). ``consent_required``:
+    this machine's region sends nothing without an explicit opt-in (then
+    ``active_ping`` is on only once given); ``consent``: "granted" once the
+    person turned it on (``consent_at``, the local day), else None."""
+    notice_seen: bool
+    enabled: bool
+    active_ping: bool
+    off_reason: str | None = None
+    notice_due: bool = False
+    consent_required: bool = False
+    consent: str | None = None
+    consent_at: str | None = None
+    environment_opt_out: bool
+    usage_stats: bool
+    usage_stats_setting: bool
+    forget_pending: bool
+    forget_blocked: str | None = None
+    policy_url: str
+    policy_version: str

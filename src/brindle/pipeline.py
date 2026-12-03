@@ -2194,6 +2194,10 @@ def merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool = False,
         with base_lock(ws.repo_root, ws.base_branch):
             drift = tasks.merge_hunk_warning(db, ws)
             text = _merge(db, caller, ws, squash, conflicts_out, waiting_on_checks, early)
+    if text.startswith("Merged"):
+        from brindle import usage_events
+
+        usage_events.count("branch_merged", ws.repo_root)
     if drift and text.startswith("Merged"):
         text += f" Warning: {drift}."
     return text

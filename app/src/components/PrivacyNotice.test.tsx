@@ -1,44 +1,94 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, expect, it } from "vitest";
-import type { ActivePingStatus } from "../api/activePing";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { StrictMode } from "react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { version } from "../../package.json";
+import { sendActivePingOnOpen, sendActivePingWhenReady, type ActivePingStatus } from "../api/activePing";
 import { DaemonClient } from "../api/client";
+import { privacyPolicy } from "../content/privacyPolicy";
 import { Privacy } from "../screens/Settings/Privacy";
+import { PrivacyPolicy } from "../screens/Settings/PrivacyPolicy";
+import { FakeDaemon } from "../test/fakeDaemon";
 import { activePingStatus } from "../test/fixtures";
 import { PrivacyNotice } from "./PrivacyNotice";
+import { Sheet } from "./Sheet";
 
-afterEach(cleanup);
+beforeEach(() => {
+  localStorage.clear();
+  vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+});
 
-function daemon(noticeSeen: boolean) {
-  const status: ActivePingStatus = { ...activePingStatus, notice_seen: noticeSeen };
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+async function advanceFrames(ms = 3100) {
+  await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+}
+
+/* A daemon as routes_active_ping serves it: notice_seen is recorded only for
+   its current policy_version (else 409), and an environment opt-out it keeps
+   holds the ping off whatever the switch asks. */
+function daemon(noticeSeen: boolean, more: Partial<ActivePingStatus> = {}, refusal?: { code: string; message: string }) {
+  const status: ActivePingStatus = { ...activePingStatus, notice_seen: noticeSeen, ...more };
+  const noticeSeenAtSend: boolean[] = [];
+  const recorded: string[] = [];
   let displayedOnRecord = false;
   const client = new DaemonClient({
     baseUrl: "http://daemon.test",
     token: "test",
     fetch: async (input, init) => {
       const { pathname } = new URL(String(input));
-      if (pathname === "/v1/active-ping/send" && init?.method === "POST") return new Response(null, { status: 204 });
+      if (pathname === "/v1/active-ping/send" && init?.method === "POST") {
+        const body = JSON.parse(String(init.body));
+        if (body.surface !== "app" || body.version !== version) return new Response(null, { status: 400 });
+        noticeSeenAtSend.push(status.notice_seen);
+        return new Response(null, { status: 204 });
+      }
       if (pathname !== "/v1/active-ping") return new Response(null, { status: 404 });
       if (init?.method === "POST") {
         const update = JSON.parse(String(init.body));
+        if (refusal && (update.notice_seen === true || update.enabled === true)) {
+          return Response.json({ error: refusal }, { status: 403 });
+        }
         if (update.notice_seen === true) {
+          if (update.policy_version !== status.policy_version) {
+            return Response.json({ ...status, error: "The privacy policy changed" }, { status: 409 });
+          }
+          recorded.push(update.policy_version);
           displayedOnRecord = screen.queryByRole("status") !== null;
           status.notice_seen = true;
         }
-        if (typeof update.enabled === "boolean") status.enabled = update.enabled;
+        if (typeof update.enabled === "boolean") {
+          status.active_ping = update.enabled;
+          status.enabled = update.enabled && !status.off_reason;
+          if (status.consent_required) status.consent = update.enabled ? "granted" : null;
+        }
       }
       return Response.json(status);
     },
   });
-  return { client, status, displayedOnRecord: () => displayedOnRecord };
+  return { client, status, noticeSeenAtSend, recorded, displayedOnRecord: () => displayedOnRecord };
 }
 
-it("records an unseen notice after display and hides it on dismissal", async () => {
-  const { client, status, displayedOnRecord } = daemon(false);
-  render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />);
+it("sends again after recording a displayed notice, once, and hides it on dismissal", async () => {
+  const { client, status, noticeSeenAtSend, displayedOnRecord } = daemon(false);
+  await Promise.all([sendActivePingOnOpen(client), sendActivePingOnOpen(client)]);
+  expect(noticeSeenAtSend).toEqual([false]);
+
+  // Strict Mode replays the notice's effects, as the app's development build does.
+  render(<StrictMode><PrivacyNotice client={client} onOpenPolicy={() => {}} /></StrictMode>);
 
   const dismiss = await screen.findByRole("button", { name: "Dismiss" });
+  await advanceFrames();
   await waitFor(() => expect(status.notice_seen).toBe(true));
+  await waitFor(() => expect(noticeSeenAtSend).toEqual([false, true]));
   expect(displayedOnRecord()).toBe(true);
+  // Settled: the account answering later reuses the launch's send, and nothing sends a third time.
+  await act(async () => { await sendActivePingWhenReady(client); });
+  expect(noticeSeenAtSend).toEqual([false, true]);
   fireEvent.click(dismiss);
   expect(screen.queryByRole("status")).toBeNull();
 });
@@ -50,13 +100,203 @@ it("hides the notice once the daemon marks the policy seen", async () => {
   expect(screen.queryByRole("status")).toBeNull();
 });
 
-it("turning off the Settings switch disables the ping in the daemon", async () => {
-  const { client, status } = daemon(true);
-  render(<Privacy client={client} />);
+it("shows nothing and records nothing while the ping is off", async () => {
+  const { client, recorded, noticeSeenAtSend } = daemon(false, { enabled: false });
+  await act(async () => { render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />); });
 
-  const toggle = await screen.findByRole("switch", { checked: true });
+  expect(screen.queryByRole("status")).toBeNull();
+  expect([recorded, noticeSeenAtSend]).toEqual([[], []]);
+});
+
+it("requires explicit consent on a fresh regional install before recording and sending", async () => {
+  const { client, status, recorded, noticeSeenAtSend } = daemon(false, {
+    enabled: false, active_ping: false, consent_required: true, consent: null, usage_stats: false,
+  });
+  render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />);
+  const turnOn = await screen.findByRole("button", { name: "Turn on" });
+  await advanceFrames();
+  expect(status.consent).toBeNull();
+  expect([recorded, noticeSeenAtSend]).toEqual([[], []]);
+
+  await act(async () => { fireEvent.click(turnOn); });
+  expect(status.consent).toBe("granted");
+  await advanceFrames();
+  expect(noticeSeenAtSend).toEqual([true]);
+});
+
+it.each([
+  { optIn: false, code: "privacy_wsl_terminal_required", message: "Run brindle privacy on in your WSL terminal" },
+  { optIn: true, code: "privacy_wsl_terminal_required", message: "Run brindle privacy on in your WSL terminal" },
+  { optIn: false, code: "privacy_app_unverified", message: "Restart brindle and try again." },
+  { optIn: true, code: "privacy_app_unverified", message: "Restart brindle and try again." },
+])("shows $code instructions when the daemon refuses the banner action (opt-in: $optIn)", async ({ optIn, code, message }) => {
+  const daemonMessage = code === "privacy_wsl_terminal_required"
+    ? "Turn this on with brindle privacy on in your WSL terminal"
+    : message;
+  const { client, status, noticeSeenAtSend } = daemon(false, {
+    enabled: !optIn, active_ping: !optIn, consent_required: optIn, consent: null,
+  }, { code, message: daemonMessage });
+  render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />);
+  const banner = await screen.findByRole("status");
+  if (optIn) {
+    await act(async () => { fireEvent.click(within(banner).getByRole("button", { name: "Turn on" })); });
+  } else {
+    await advanceFrames();
+  }
+
+  const instruction = within(banner).getByRole("alert");
+  expect(instruction.textContent).toContain(message);
+  expect(status.notice_seen).toBe(false);
+  expect(status.consent).toBeNull();
+  expect(noticeSeenAtSend).toEqual([]);
+});
+
+it("remembers a declined opt_in across launches until the daemon policy changes", async () => {
+  const status = { ...activePingStatus, enabled: false, consent_required: true, consent: null };
+  const fake = new FakeDaemon({ activePing: status });
+  const notice = () => <PrivacyNotice client={fake.client()} onOpenPolicy={() => {}} />;
+  const first = render(notice());
+  fireEvent.click(await screen.findByRole("button", { name: "No thanks" }));
+  first.unmount();
+
+  const second = render(notice());
+  await act(async () => {});
+  expect(screen.queryByRole("status")).toBeNull();
+  expect(status.consent).toBeNull();
+  second.unmount();
+
+  status.policy_version = "2027-01-15";
+  render(notice());
+  expect(await screen.findByRole("button", { name: "Turn on" })).toBeTruthy();
+});
+
+it("records the notice and sends only once nothing covers it", async () => {
+  const { client, recorded, noticeSeenAtSend } = daemon(false);
+  const view = render(<PrivacyNotice client={client} covered onOpenPolicy={() => {}} />);
+  await screen.findByRole("status");
+  // The first-run walkthrough lies over it: not seen yet.
+  await advanceFrames();
+  expect([recorded, noticeSeenAtSend]).toEqual([[], []]);
+
+  view.rerender(<PrivacyNotice client={client} covered={false} onOpenPolicy={() => {}} />);
+  await advanceFrames();
+  await waitFor(() => expect(noticeSeenAtSend).toEqual([true]));
+  expect(recorded).toEqual([activePingStatus.policy_version]);
+});
+
+it.each(["sheet", "menu", "popover"])("restarts notice exposure after an open %s closes", async (overlay) => {
+  const { client, recorded } = daemon(false);
+  const bounds = new DOMRect(0, 0, 100, 100);
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(bounds);
+  const layout = (open: boolean) => <>
+    <PrivacyNotice client={client} onOpenPolicy={() => {}} />
+    {open && (overlay === "sheet"
+      ? <Sheet fixed label="Details" title="Details" onClose={() => {}}>Details</Sheet>
+      : <div role={overlay === "menu" ? "menu" : undefined} data-popover={overlay === "popover" ? "" : undefined}>Details</div>)}
+  </>;
+  const view = render(layout(false));
+  await screen.findByRole("status");
+  await advanceFrames(2000);
+
+  view.rerender(layout(true));
+  await advanceFrames();
+  expect(recorded).toEqual([]);
+
+  view.rerender(layout(false));
+  await advanceFrames(2000);
+  expect(recorded).toEqual([]);
+  await advanceFrames();
+  expect(recorded).toEqual([activePingStatus.policy_version]);
+});
+
+it("does not acknowledge a daemon policy newer than the one bundled in the app", async () => {
+  const { client, status, recorded, noticeSeenAtSend } = daemon(false);
+  const view = render(<PrivacyNotice client={client} covered onOpenPolicy={() => {}} />);
+  await screen.findByRole("status");
+  status.policy_version = "2027-01-15";       // the engine was upgraded while the notice was read
+
+  view.rerender(<PrivacyNotice client={client} covered={false} onOpenPolicy={() => {}} />);
+  await advanceFrames();
+  expect(status.notice_seen).toBe(false);
+  expect([recorded, noticeSeenAtSend]).toEqual([[], []]);
+  expect(screen.getByRole("status")).toBeTruthy();
+});
+
+it("requires a continuous exposure while the app window is visible and focused", async () => {
+  const { client, status } = daemon(false);
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+  render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />);
+  await screen.findByRole("status");
+  await advanceFrames();
+  expect(status.notice_seen).toBe(false);
+
+  visibility.mockReturnValue("visible");
+  fireEvent(document, new Event("visibilitychange"));
+  await advanceFrames(2000);
+  expect(status.notice_seen).toBe(false);
+
+  vi.mocked(document.hasFocus).mockReturnValue(false);
+  fireEvent.blur(window);
+  await advanceFrames();
+  expect(status.notice_seen).toBe(false);
+
+  vi.mocked(document.hasFocus).mockReturnValue(true);
+  fireEvent.focus(window);
+  await advanceFrames(2000);
+  expect(status.notice_seen).toBe(false);
+  await advanceFrames();
+  expect(status.notice_seen).toBe(true);
+});
+
+it.each([
+  ["Active-install count", false],
+  ["Share usage counts", true],
+] as const)("turning off %s stops usage reporting outside opt-in regions", async (name, countStillEnabled) => {
+  const status = { ...activePingStatus, notice_seen: true };
+  const fake = new FakeDaemon({ activePing: status });
+  render(<Privacy client={fake.client()} />);
+
+  fireEvent.click(await screen.findByRole("switch", { name, checked: true }));
+  await screen.findByRole("switch", { name, checked: false });
+  expect(status.enabled).toBe(countStillEnabled);
+  expect(status.usage_stats).toBe(false);
+});
+
+it.each(["environment_opt_out", "repo_airgap"])("turns the count off while %s blocks sending", async (offReason) => {
+  const { client, status } = daemon(true, { enabled: false, off_reason: offReason, forget_pending: true });
+  render(<Privacy client={client} />);
+  const toggle = await screen.findByRole("switch", { name: "Active-install count", checked: true });
+  expect(document.querySelector(`[data-state="${offReason}"]`)).toBeTruthy();
+  expect(document.querySelector('[data-state="forget-pending"]')).toBeTruthy();
   fireEvent.click(toggle);
 
-  await screen.findByRole("switch", { checked: false });
-  expect(status.enabled).toBe(false);
+  await screen.findByRole("switch", { name: "Active-install count", checked: false });
+  expect(status.active_ping).toBe(false);
+});
+
+it("shows the disclosures for the new policy alongside its notice", async () => {
+  const { client, recorded } = daemon(false);
+  render(<><PrivacyNotice client={client} onOpenPolicy={() => {}} /><PrivacyPolicy initiallyOpen /></>);
+  await screen.findByRole("status");
+  await advanceFrames();
+  await waitFor(() => expect(recorded).toEqual([privacyPolicy.version]));
+
+  const facts = {
+    "Active-install count": [/once a day per install/, /mac, linux, windows or other/, /major\.minor\.patch/, /first-use steps once each/, /deletes unsent steps/, /marked as staff/, /12 months/, /separate id/, /legitimate interest/, /DO_NOT_TRACK=1/, /worktrees/],
+    "Install records": [/pseudonymous/, /keyed hash/, /ISO week/, /random token \(rev\)/, /two separate days/, /25 months/, /35 days/, /42 to 43 days/, /reapply_forgets\.py/, /individual contributions cannot be removed/],
+    "Usage counts": [/on by default after the notice/, /brindle usage-stats on/, /sessions started, workers started, reviews run, branches merged, plans proposed and milestone checks run/, /two days of use/, /deduplication marker/, /12 days/, /deletes the local counts/, /150,000 sketch writes/, /40,000 updates a day to the daily totals for rolling 7- and 30-day counts/, /Sec-Fetch-Site/, /<5/, /fewest nonzero contributors/, /numerator or denominator/],
+    "Server logs": [/IP address, path and status for 90 days/, /omit the query string and user agent/, /mask share-link tokens/, /first-use step, usage and forget/, /legitimate interest/, /duplicate forwarding headers/, /us-east-1/, /controlled the address/, /only counts/, /own networks/, /AWS WAF/, /up to three hours/],
+  };
+  for (const [heading, expected] of Object.entries(facts)) {
+    const section = screen.getByText(heading, { selector: "summary" });
+    const text = section.closest("details")?.textContent;
+    for (const fact of expected) expect(text, heading).toMatch(fact);
+  }
+  const activeInstall = screen.getByText("Active-install count", { selector: "summary" }).closest("details")!;
+  expect(activeInstall.textContent).toContain(
+    "The background service accepts requests to record the notice, turn on the active-install count or usage counts, or record consent only from the brindle desktop app. It refuses those requests when it detects a coding agent.",
+  );
+  expect(activeInstall.textContent).toMatch(/Windows preview.*notice.*WSL terminal/);
+  const changes = screen.getByText("Changes to this page", { selector: "summary" }).closest("details")!;
+  expect(within(changes).getByText(/What changed on December 2, 2026.*after a random delay/)).toBeTruthy();
 });
