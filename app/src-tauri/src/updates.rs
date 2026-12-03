@@ -41,7 +41,8 @@
 use std::cmp::Ordering;
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use semver::Version;
@@ -105,39 +106,124 @@ pub enum EngineSays {
 /// either, and one such repo mustn't hold back everyone's updates. A daemon
 /// not answering `GET /v1/meta`, or omitting its boolean air-gap verdict,
 /// is no answer at all (`engine_allows`).
-pub fn engine_says(get: impl Fn(&str) -> Result<(u16, String), String>) -> EngineSays {
-    let json = |path: &str| match get(path) {
-        Ok((200, body)) => serde_json::from_str::<Value>(&body).ok(),
+pub fn engine_says(get: impl Fn(&str) -> Result<(u16, String), String> + Send + Sync + 'static) -> EngineSays {
+    engine_says_until(get, Arc::default())
+}
+
+/// How many repo configs `engine_says` asks at once: well under the daemon
+/// client's shared connections (`MAX_CONNECTIONS` in daemon.rs), so the
+/// app's own requests never queue behind a look.
+const CONFIG_WORKERS: usize = 4;
+
+/// Sets its flag when dropped: a look given up stops `engine_says_until`.
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, AtomicOrdering::Relaxed);
+    }
+}
+
+/// A look's question to the engine (`engine_allows`' `ask`): `engine_says`
+/// off the async runtime. Past the limit `engine_allows` drops it, and with
+/// it `_given_up`: the engine is asked no further config.
+fn engine_ask(
+    get: impl Fn(&str) -> Result<(u16, String), String> + Send + Sync + 'static,
+) -> impl Future<Output = EngineSays> {
+    let stop = Arc::new(AtomicBool::new(false));
+    async move {
+        let _given_up = StopOnDrop(stop.clone());
+        tauri::async_runtime::spawn_blocking(move || engine_says_until(get, stop))
+            .await
+            .unwrap_or(EngineSays::NoAnswer)
+    }
+}
+
+/// A daemon answer's JSON, when it answered 200 with some.
+fn json_of(answer: Result<(u16, String), String>) -> Option<Value> {
+    match answer {
+        Ok((200, body)) => serde_json::from_str(&body).ok(),
         _ => None,
-    };
-    if json("/v1/meta").is_none() {
+    }
+}
+
+/// `engine_says`, given up once `stop` is set (the look's limit passed).
+/// The repos' configs are asked `CONFIG_WORKERS` at a time, on threads of
+/// their own (one after another, a busy daemon with many repos outran
+/// `ENGINE_LIMIT`), and read as they come: the first explicit air-gap is Off
+/// at once, without waiting on the rest. Once Off is said or `stop` is set,
+/// no further config is asked. Not every repo asked (stopped, or no thread to
+/// ask on) is no answer: a config never loaded can't have armed the daemon.
+fn engine_says_until(
+    get: impl Fn(&str) -> Result<(u16, String), String> + Send + Sync + 'static,
+    stop: Arc<AtomicBool>,
+) -> EngineSays {
+    let get = Arc::new(get);
+    if json_of(get("/v1/meta")).is_none() {
         return EngineSays::NoAnswer;
     }
-    let repos = json("/v1/repos").and_then(|v| v.as_array().cloned()).unwrap_or_else(|| {
+    let repos = json_of(get("/v1/repos")).and_then(|v| v.as_array().cloned()).unwrap_or_else(|| {
         eprintln!("brindle: update check: couldn't list the repos to read their air-gap setting");
         vec![]
     });
-    for repo in &repos {
-        let Some(root) = repo.get("repo_root").and_then(Value::as_str) else {
-            eprintln!("brindle: update check: a repo without a root: {repo}");
-            continue;
+    let roots: Vec<String> = repos
+        .iter()
+        .filter_map(|repo| {
+            let root = repo.get("repo_root").and_then(Value::as_str);
+            if root.is_none() {
+                eprintln!("brindle: update check: a repo without a root: {repo}");
+            }
+            root.map(str::to_string)
+        })
+        .collect();
+    let total = roots.len();
+    let queue = Arc::new(Mutex::new(roots));
+    let (said, heard) = std::sync::mpsc::channel();
+    for _ in 0..CONFIG_WORKERS.min(total) {
+        let (get, queue, stop, said) = (get.clone(), queue.clone(), stop.clone(), said.clone());
+        let ask = move || loop {
+            if stop.load(AtomicOrdering::Relaxed) {
+                return;
+            }
+            let Some(root) = queue.lock().ok().and_then(|mut queue| queue.pop()) else {
+                return;
+            };
+            let config = json_of(get(&format!("/v1/config?repo={}", query_value(&root))));
+            if said.send((root, config.and_then(|c| c.pointer("/repo/airgap").cloned()))).is_err() {
+                return;
+            }
         };
-        let config = json(&format!("/v1/config?repo={}", query_value(root)));
-        match config.and_then(|c| c.pointer("/repo/airgap").cloned()) {
-            Some(Value::Bool(true)) => return EngineSays::Off,
+        if let Err(e) = std::thread::Builder::new().name("update-airgap".into()).spawn(ask) {
+            eprintln!("brindle: update check: couldn't start a thread to read the repos' configs: {e}");
+        }
+    }
+    drop(said);
+    let mut asked = 0;
+    for (root, airgap) in heard {
+        asked += 1;
+        match airgap {
+            Some(Value::Bool(true)) => {
+                stop.store(true, AtomicOrdering::Relaxed);
+                return EngineSays::Off;
+            }
             Some(Value::Bool(false)) => {}
             _ => eprintln!("brindle: update check: couldn't read {root}'s config; passed over"),
         }
     }
-    match json("/v1/meta").and_then(|meta| meta.get("airgap").and_then(Value::as_bool)) {
+    if asked < total {
+        return EngineSays::NoAnswer;
+    }
+    match json_of(get("/v1/meta")).and_then(|meta| meta.get("airgap").and_then(Value::as_bool)) {
         Some(true) => EngineSays::Off,
         Some(false) => EngineSays::On,
         None => EngineSays::NoAnswer,
     }
 }
 
-/// How long a look gives the daemon to answer (`engine_allows`).
-const ENGINE_LIMIT: Duration = Duration::from_secs(3);
+/// How long a look gives the daemon to answer (`engine_allows`). Generous:
+/// the look runs in the background and nothing waits on it, while a busy
+/// machine's daemon answering a config per repo can take seconds.
+const ENGINE_LIMIT: Duration = Duration::from_secs(30);
 
 /// Why a look skipped the feed: the daemon didn't answer in time.
 const NO_ENGINE: &str = "the brindle engine didn't answer, so whether updates are on isn't known";
@@ -535,11 +621,7 @@ async fn may_check<R: Runtime>(app: &AppHandle<R>, brindle_home: &Path) -> Resul
         return Err(UPDATES_OFF.into());
     }
     let engine = app.state::<Engine>().inner().clone();
-    let ask = async move {
-        tauri::async_runtime::spawn_blocking(move || engine_says(|p| engine.get(p)))
-            .await
-            .unwrap_or(EngineSays::NoAnswer)
-    };
+    let ask = engine_ask(move |p| engine.get(p));
     let denied = app.state::<Seen>().state().record.engine_off;
     let (verdict, off) = engine_allows(ask, ENGINE_LIMIT).await;
     if let Some(off) = off.filter(|off| *off != denied) {
@@ -1039,15 +1121,20 @@ pub fn app_restart<R: Runtime>(app: AppHandle<R>) {
 /// (`engine_says_staff`). An air-gapped machine asks no backend. Fails
 /// closed, with the reason.
 pub fn staff_gate(
-    get: impl Fn(&str) -> Result<(u16, String), String>,
+    get: impl Fn(&str) -> Result<(u16, String), String> + Send + Sync + 'static,
     config: Option<&str>,
     airgap_env: Option<&str>,
     pubkey: bool,
 ) -> Result<(), String> {
-    if !pubkey || !allowed(config, airgap_env) || engine_says(&get) != EngineSays::On {
+    if !pubkey || !allowed(config, airgap_env) {
         return Err(UPDATES_OFF.into());
     }
-    if !engine_says_staff(&get) {
+    let get = Arc::new(get);
+    let asked = get.clone();
+    if engine_says(move |p| asked(p)) != EngineSays::On {
+        return Err(UPDATES_OFF.into());
+    }
+    if !engine_says_staff(|p| get(p)) {
         return Err("only brindle staff can update this build from here".into());
     }
     Ok(())
@@ -1061,7 +1148,7 @@ async fn staff_gate_now<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     let airgap = std::env::var(AIRGAP_ENV).ok();
     let pubkey = has_pubkey(app);
     tauri::async_runtime::spawn_blocking(move || {
-        staff_gate(|p| engine.get(p), config.as_deref(), airgap.as_deref(), pubkey)
+        staff_gate(move |p| engine.get(p), config.as_deref(), airgap.as_deref(), pubkey)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1442,26 +1529,26 @@ mod tests {
         repos: &'static str,
         configs: Vec<(&'static str, u16, &'static str)>,
         env_airgap: bool,
-        armed: RefCell<bool>,
-        asked: RefCell<Vec<String>>,
+        armed: Mutex<bool>,
+        asked: Mutex<Vec<String>>,
         /// `GET /v1/debug?fresh=1`'s answer: whether the backend calls the
         /// account staff now. Plain `/v1/debug` answers the daemon's cache,
         /// which still says staff.
-        debug: RefCell<(u16, &'static str)>,
+        debug: Mutex<(u16, &'static str)>,
     }
 
     impl FakeEngine {
         fn get(&self, path: &str) -> Result<(u16, String), String> {
-            self.asked.borrow_mut().push(path.to_string());
+            self.asked.lock().unwrap().push(path.to_string());
             if path == "/v1/debug" {
                 return Ok((200, STAFF.to_string()));
             }
             if path == "/v1/debug?fresh=1" {
-                let (status, body) = *self.debug.borrow();
+                let (status, body) = *self.debug.lock().unwrap();
                 return Ok((status, body.to_string()));
             }
             if path == "/v1/meta" {
-                let on = self.env_airgap || *self.armed.borrow();
+                let on = self.env_airgap || *self.armed.lock().unwrap();
                 return Ok((200, format!(r#"{{"api_version": "1.0", "airgap": {on}}}"#)));
             }
             if path == "/v1/repos" {
@@ -1470,7 +1557,7 @@ mod tests {
             for (repo, status, body) in &self.configs {
                 if path == format!("/v1/config?repo={repo}") {
                     if body.contains(r#""airgap": true"#) {
-                        *self.armed.borrow_mut() = true;
+                        *self.armed.lock().unwrap() = true;
                     }
                     return Ok((*status, body.to_string()));
                 }
@@ -1484,10 +1571,16 @@ mod tests {
             repos,
             configs,
             env_airgap: false,
-            armed: RefCell::new(false),
-            asked: RefCell::new(vec![]),
-            debug: RefCell::new((200, STAFF)),
+            armed: Mutex::new(false),
+            asked: Mutex::new(vec![]),
+            debug: Mutex::new((200, STAFF)),
         }
+    }
+
+    /// The fake's `get`, owned, as `engine_says` takes it.
+    fn ask(fake: &Arc<FakeEngine>) -> impl Fn(&str) -> Result<(u16, String), String> + Send + Sync + 'static {
+        let fake = fake.clone();
+        move |p| fake.get(p)
     }
 
     const STAFF: &str = r#"{"staff": true, "enabled": false}"#;
@@ -1497,13 +1590,224 @@ mod tests {
     #[test]
     fn a_cold_daemon_with_an_air_gapped_repo_allows_no_check() {
         let repos = r#"[{"repo_root": "/w/open"}, {"repo_root": "/w/closed off"}]"#;
-        let fake = engine(repos, vec![("/w/open", 200, OFF), ("/w/closed%20off", 200, ON)]);
-        assert_eq!(engine_says(|p| fake.get(p)), EngineSays::Off);
-        assert!(fake.asked.borrow().contains(&"/v1/config?repo=/w/closed%20off".to_string()));
+        let fake = Arc::new(engine(repos, vec![("/w/open", 200, OFF), ("/w/closed%20off", 200, ON)]));
+        assert_eq!(engine_says(ask(&fake)), EngineSays::Off);
+        assert!(fake.asked.lock().unwrap().contains(&"/v1/config?repo=/w/closed%20off".to_string()));
         // Nor does staff's install from Settings: the backend is never asked who the account is.
-        let fresh = engine(repos, vec![("/w/open", 200, OFF), ("/w/closed%20off", 200, ON)]);
-        assert!(staff_gate(|p| fresh.get(p), Some("{}"), None, true).is_err());
-        assert!(!fresh.asked.borrow().iter().any(|p| p.starts_with("/v1/debug")));
+        let fresh = Arc::new(engine(repos, vec![("/w/open", 200, OFF), ("/w/closed%20off", 200, ON)]));
+        assert!(staff_gate(ask(&fresh), Some("{}"), None, true).is_err());
+        assert!(!fresh.asked.lock().unwrap().iter().any(|p| p.starts_with("/v1/debug")));
+    }
+
+    /// A busy daemon on a fake clock: every answer costs it `cost`. A call
+    /// starts when the last answer given before it ended, so calls made one
+    /// after another add up, while repo configs asked at once overlap: they
+    /// come in waves of `CONFIG_WORKERS`, each config waiting for its wave to
+    /// be asked in full (on the real clock only as a guard, so a caller asking
+    /// one by one still finishes). It counts the most configs asked at once.
+    struct BusyEngine {
+        repos: usize,
+        cost: Duration,
+        clock: Mutex<BusyClock>,
+        wave_asked: std::sync::Condvar,
+    }
+
+    #[derive(Default)]
+    struct BusyClock {
+        now: Duration,
+        asked: usize,
+        open: usize,
+        most_open: usize,
+    }
+
+    impl BusyEngine {
+        fn get(&self, path: &str) -> Result<(u16, String), String> {
+            let mut clock = self.clock.lock().unwrap();
+            let start = clock.now;
+            if path.starts_with("/v1/config?") {
+                clock.asked += 1;
+                clock.open += 1;
+                clock.most_open = clock.most_open.max(clock.open);
+                self.wave_asked.notify_all();
+                let wave = clock.asked.div_ceil(CONFIG_WORKERS) * CONFIG_WORKERS;
+                let wave = wave.min(self.repos);
+                let guard = Duration::from_secs(1);
+                clock = self.wave_asked.wait_timeout_while(clock, guard, |c| c.asked < wave).unwrap().0;
+                clock.open -= 1;
+            }
+            clock.now = clock.now.max(start + self.cost);
+            let body = match path {
+                "/v1/meta" => r#"{"airgap": false}"#.to_string(),
+                "/v1/repos" => serde_json::to_string(
+                    &(0..self.repos).map(|i| serde_json::json!({"repo_root": format!("/w/r{i}")})).collect::<Vec<_>>(),
+                )
+                .unwrap(),
+                _ => OFF.to_string(),
+            };
+            Ok((200, body))
+        }
+    }
+
+    #[test]
+    fn a_busy_daemon_with_many_repos_still_answers_within_the_engine_limit() {
+        // 16 repos at 2 s an answer: 38 s asked one by one, 14 s with the configs asked
+        // four at a time, never more at once, so the app's own requests find connections.
+        let fake = Arc::new(BusyEngine {
+            repos: 16,
+            cost: Duration::from_secs(2),
+            clock: Default::default(),
+            wave_asked: Default::default(),
+        });
+        let said = engine_says({
+            let fake = fake.clone();
+            move |p| fake.get(p)
+        });
+        let (took, most_open) = {
+            let clock = fake.clock.lock().unwrap();
+            (clock.now, clock.most_open)
+        };
+        assert!(most_open <= CONFIG_WORKERS, "{most_open} configs asked at once");
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let (verdict, off) = runtime.block_on(async {
+            tokio::time::pause();
+            let ask = async move {
+                let _ = tokio::time::timeout(took, std::future::pending::<()>()).await;
+                said
+            };
+            engine_allows(ask, ENGINE_LIMIT).await
+        });
+        assert_eq!(said, EngineSays::On);
+        assert_eq!((verdict, off), (Ok(()), Some(false)), "the engine took {took:?}");
+    }
+
+    /// Repo config probes the test holds open: how many were asked, whether
+    /// they may answer, how many answered, and whether the engine's `get`
+    /// was let go (every thread asking through it done). Waits are on the
+    /// real clock only as a guard: a broken caller fails rather than hangs.
+    #[derive(Default)]
+    struct Probes {
+        state: Mutex<ProbeState>,
+        changed: std::sync::Condvar,
+    }
+
+    #[derive(Default)]
+    struct ProbeState {
+        entered: usize,
+        released: bool,
+        answered: usize,
+        let_go: bool,
+    }
+
+    impl Probes {
+        /// The state, even after a failed probe panicked elsewhere (it never
+        /// panics holding the lock, but cleanup mustn't panic on one that did).
+        fn lock(&self) -> std::sync::MutexGuard<'_, ProbeState> {
+            self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        }
+
+        fn update(&self, change: impl FnOnce(&mut ProbeState)) {
+            change(&mut self.lock());
+            self.changed.notify_all();
+        }
+
+        /// The state once `ready`; the guard running out first fails the test
+        /// (on a probe's thread too: the engine then has no answer), the lock
+        /// let go before it does.
+        fn wait_for(&self, ready: impl Fn(&ProbeState) -> bool) -> std::sync::MutexGuard<'_, ProbeState> {
+            let guard = Duration::from_secs(10);
+            let (state, _) = self
+                .changed
+                .wait_timeout_while(self.lock(), guard, |s| !ready(s))
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !ready(&state) {
+                drop(state);
+                panic!("the probes never got there");
+            }
+            state
+        }
+
+        /// A probe held until released.
+        fn held(&self) {
+            self.update(|s| s.entered += 1);
+            drop(self.wait_for(|s| s.released));
+            self.update(|s| s.answered += 1);
+        }
+    }
+
+    /// Marks the probes' `get` let go when it is dropped.
+    struct LetGo(Arc<Probes>);
+
+    impl Drop for LetGo {
+        fn drop(&mut self) {
+            self.0.update(|s| s.let_go = true);
+        }
+    }
+
+    #[test]
+    fn an_air_gapped_repo_is_off_at_once_while_another_repo_hangs() {
+        // The air-gapped repo answers only once the other repo's config is being
+        // asked, and that one hangs until released: Off, without waiting on it.
+        let probes = Arc::new(Probes::default());
+        let repos = r#"[{"repo_root": "/w/hung"}, {"repo_root": "/w/closed"}]"#;
+        let fake = Arc::new(engine(repos, vec![("/w/closed", 200, ON)]));
+        let get = {
+            let (get, probes) = (ask(&fake), probes.clone());
+            move |p: &str| {
+                if p == "/v1/config?repo=/w/hung" {
+                    probes.held();
+                    return Ok((200, OFF.to_string()));
+                }
+                if p == "/v1/config?repo=/w/closed" {
+                    drop(probes.wait_for(|s| s.entered == 1));
+                }
+                get(p)
+            }
+        };
+        assert_eq!(engine_says(get), EngineSays::Off);
+        let answered = probes.lock().answered;
+        assert_eq!(answered, 0, "Off waited on the hung repo's config");
+        probes.update(|s| s.released = true);
+    }
+
+    #[test]
+    fn a_look_given_up_asks_no_further_repo_config() {
+        // Six repos, every config held: four asked at once, two queued. The gate's
+        // limit passes with them in flight, and once they answer, the queued two
+        // are never asked.
+        let probes = Arc::new(Probes::default());
+        let repos = r#"[{"repo_root": "/w/0"}, {"repo_root": "/w/1"}, {"repo_root": "/w/2"},
+            {"repo_root": "/w/3"}, {"repo_root": "/w/4"}, {"repo_root": "/w/5"}]"#;
+        let fake = Arc::new(engine(repos, vec![]));
+        let get = {
+            let (get, probes, let_go) = (ask(&fake), probes.clone(), LetGo(probes.clone()));
+            move |p: &str| {
+                let _ = &let_go;
+                if p.starts_with("/v1/config?") {
+                    probes.held();
+                    return Ok((200, OFF.to_string()));
+                }
+                get(p)
+            }
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let (verdict, off) = runtime.block_on(async {
+            tokio::time::pause();
+            let mut gate = std::pin::pin!(engine_allows(engine_ask(get), ENGINE_LIMIT));
+            std::future::poll_fn(|cx| {
+                assert!(gate.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+            drop(probes.wait_for(|s| s.entered == CONFIG_WORKERS));
+            gate.await
+        });
+        assert_eq!((verdict, off), (Err(NO_ENGINE.to_string()), None));
+        probes.update(|s| s.released = true);
+        let after = {
+            let state = probes.wait_for(|s| s.let_go);
+            (state.entered, state.answered)
+        };
+        assert_eq!(after, (CONFIG_WORKERS, CONFIG_WORKERS));
     }
 
     #[test]
@@ -1517,12 +1821,12 @@ mod tests {
             (r#"{"error": "agent_caller"}"#, vec![], false, EngineSays::On),
             (r#"[{"name": "x"}]"#, vec![], false, EngineSays::On),
         ] {
-            let fake = FakeEngine { env_airgap, ..engine(repos, configs.clone()) };
-            assert_eq!(engine_says(|p| fake.get(p)), said, "{repos} {configs:?} {env_airgap}");
+            let fake = Arc::new(FakeEngine { env_airgap, ..engine(repos, configs.clone()) });
+            assert_eq!(engine_says(ask(&fake)), said, "{repos} {configs:?} {env_airgap}");
         }
-        let fake = engine("[]", vec![]);
-        assert_eq!(engine_says(|p| {
-            if p == "/v1/meta" { Ok((200, "{}".into())) } else { fake.get(p) }
+        let get = ask(&Arc::new(engine("[]", vec![])));
+        assert_eq!(engine_says(move |p| {
+            if p == "/v1/meta" { Ok((200, "{}".into())) } else { get(p) }
         }), EngineSays::NoAnswer);
     }
 
@@ -1651,7 +1955,7 @@ mod tests {
     fn only_staff_with_updates_on_install_a_release_build_gated_again_before_installing() {
         type Meanwhile = fn(&FakeEngine, &RefCell<&'static str>);
         let nothing: Meanwhile = |_, _| {};
-        let revoke: Meanwhile = |fake, _| *fake.debug.borrow_mut() = (200, r#"{"staff": false}"#);
+        let revoke: Meanwhile = |fake, _| *fake.debug.lock().unwrap() = (200, r#"{"staff": false}"#);
         let air_gap: Meanwhile = |_, config| *config.borrow_mut() = r#"{"airgap": true}"#;
         let all: &[&str] = &["check", "download", "install"];
         // The last column: how often the backend was asked whether the account is staff.
@@ -1673,7 +1977,7 @@ mod tests {
             ((200, STAFF), "{}", false, THIS, nothing, Ok(None), &["check"], 1),
             ((200, STAFF), "{}", false, "0.2.0", nothing, Err(()), &["check"], 1),
         ] {
-            let fake = FakeEngine { env_airgap, debug: RefCell::new(debug), ..engine("[]", vec![]) };
+            let fake = Arc::new(FakeEngine { env_airgap, debug: Mutex::new(debug), ..engine("[]", vec![]) });
             let config = RefCell::new(config);
             let mut feed = FakeFeed {
                 version: Some(names),
@@ -1684,7 +1988,7 @@ mod tests {
                 rollback: false,
             };
             // The gate as the command builds it, on this fake machine.
-            let gate = || std::future::ready(staff_gate(|p| fake.get(p), Some(*config.borrow()), None, true));
+            let gate = || std::future::ready(staff_gate(ask(&fake), Some(*config.borrow()), None, true));
             let current = Version::parse(THIS).expect("version");
             let mut seen = vec![];
             let got = tauri::async_runtime::block_on(install_release_build(
@@ -1697,7 +2001,7 @@ mod tests {
             let what = format!("{debug:?} {config:?} {env_airgap} {names}");
             assert_eq!(got.map_err(|_| ()), installed.map(|v| v.map(str::to_string)), "{what}");
             assert_eq!(feed.calls, calls, "{what}");
-            let asked = fake.asked.borrow().iter().filter(|p| p.starts_with("/v1/debug")).count();
+            let asked = fake.asked.lock().unwrap().iter().filter(|p| p.starts_with("/v1/debug")).count();
             assert_eq!(asked, staff_asks, "{what}");
             if feed.calls == all {
                 assert_eq!(
@@ -1715,8 +2019,8 @@ mod tests {
 
     #[test]
     fn no_install_starts_while_one_downloads_or_awaits_the_restart() {
-        let fake = engine("[]", vec![]);
-        let gate = || std::future::ready(staff_gate(|p| fake.get(p), Some("{}"), None, true));
+        let fake = Arc::new(engine("[]", vec![]));
+        let gate = || std::future::ready(staff_gate(ask(&fake), Some("{}"), None, true));
         let current = Version::parse(THIS).expect("version");
         let installs = Installs::default();
         let paused = Cell::new(true);
