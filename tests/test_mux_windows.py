@@ -134,6 +134,7 @@ def psmux(monkeypatch, brindle_home):
     monkeypatch.setattr(tmux, "_start", fake.start)
     monkeypatch.setenv("BRINDLE_TMUX_BIN", sys.executable)      # something _tmux finds installed
     monkeypatch.setattr(tmux, "_PANE_CACHES", {})
+    monkeypatch.setenv("PSMUX_DATA_DIR", str(brindle_home / "psmux"))   # a view writes there: not the person's
     return fake
 
 
