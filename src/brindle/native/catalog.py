@@ -42,6 +42,7 @@ DEFAULT_BASE_URLS = {
     "mistral": "https://api.mistral.ai/v1",
     "openai": "https://api.openai.com/v1",
     "openrouter": "https://openrouter.ai/api/v1",
+    "salad-cloud": "https://ai.salad.cloud/v1",
     "togetherai": "https://api.together.ai/v1",
     "venice": "https://api.venice.ai/api/v1",
     "vercel": "https://ai-gateway.vercel.sh/v1",
@@ -173,20 +174,26 @@ def _provider_url(provider_id: str, provider: dict) -> str | None:
     return provider.get("api") or DEFAULT_BASE_URLS.get(provider_id)
 
 
+def is_azure_url(spec: str, base_url: str) -> bool:
+    """Recognize a Models.dev Azure route even without a cached provider table."""
+    if spec.partition("/")[0] not in AZURE_ENV:
+        return False
+    try:
+        url = urllib.parse.urlsplit(base_url)
+        return url.scheme == "https" and (url.hostname or "").endswith(
+            (".openai.azure.com", ".cognitiveservices.azure.com"))
+    except ValueError:
+        return False
+
+
 def is_own_url(spec: str, base_url: str, catalog: dict) -> bool:
     """Whether the URL belongs to the provider named by ``spec``."""
+    if is_azure_url(spec, base_url):
+        return True
     provider_id = spec.partition("/")[0]
     provider = catalog.get(provider_id)
     if not isinstance(provider, dict):
         return False
-    if provider_id in AZURE_ENV:
-        try:
-            url = urllib.parse.urlsplit(base_url)
-            if url.scheme == "https" and (url.hostname or "").endswith(
-                    (".openai.azure.com", ".cognitiveservices.azure.com")):
-                return True
-        except ValueError:
-            return False
     own = _provider_url(provider_id, provider)
     return isinstance(own, str) and _norm_url(own) == _norm_url(base_url)
 

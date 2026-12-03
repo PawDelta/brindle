@@ -612,8 +612,11 @@ class Client:
             else:
                 out.append({"role": role, "content": m["content"]})
         model = self.endpoint.azure_deployment() if self.endpoint.api == "azure" else self.endpoint.model
+        limit_field = "max_tokens"
+        if self.endpoint.api == "azure" and re.match(r"(?:o[0-9]|gpt-[56])(?:[.-]|$)", self.endpoint.model):
+            limit_field = "max_completion_tokens"
         payload: dict = {"model": model, "messages": out,
-                         "max_tokens": self.endpoint.max_tokens, "stream": False}
+                         limit_field: self.endpoint.max_tokens, "stream": False}
         if tools:
             payload["tools"] = [{"type": "function", "function": {
                 "name": t.name, "description": t.description, "parameters": t.parameters,

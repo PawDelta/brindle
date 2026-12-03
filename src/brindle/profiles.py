@@ -858,7 +858,8 @@ def _with_catalog_model(profile: Profile) -> Profile:
     Fields the profile sets itself win. A profile with a ``base_url`` is only
     resolved when that is the catalog provider's own API URL; otherwise the
     slash is part of the model id (OpenRouter's ``deepseek/deepseek-chat``) and
-    the profile is left as written. It never waits on a cold-cache fetch."""
+    the profile is left as written. A recognized Azure URL can resolve on a
+    cold cache because its hostname identifies the endpoint."""
     if profile.provider != "native" or "/" not in (profile.model or ""):
         return profile
     if (profile.api or "").lower() in ("bedrock", "vertex"):
@@ -867,14 +868,16 @@ def _with_catalog_model(profile: Profile) -> Profile:
 
     catalog.refresh_async()      # background, for a stale cache only
     table = None
+    azure_url = False
     if profile.base_url:
+        azure_url = catalog.is_azure_url(profile.model, profile.base_url)
         table = catalog._read_cache()
-        if table is None or not catalog.is_own_url(profile.model, profile.base_url, table):
+        if not azure_url and (table is None or not catalog.is_own_url(profile.model, profile.base_url, table)):
             return profile
     try:
         found = catalog.resolve(profile.model, table, base_url=profile.base_url)
     except catalog.CatalogError as e:
-        if profile.base_url:
+        if profile.base_url and not azure_url:
             return profile
         raise ProfileError(f"profile {profile.name!r}: {e}") from e
     resolved = replace(

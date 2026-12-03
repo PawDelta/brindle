@@ -39,12 +39,16 @@ def provider_table(monkeypatch):
     ("deepinfra", "https://api.deepinfra.com/v1/openai", "DEEPINFRA_API_KEY"),
     ("cohere", "https://api.cohere.ai/compatibility/v1", "COHERE_API_KEY"),
     ("openrouter", "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY"),
+    ("salad-cloud", "https://ai.salad.cloud/v1", "SALAD_CLOUD_API_KEY"),
     ("venice", "https://api.venice.ai/api/v1", "VENICE_API_KEY"),
     ("vercel", "https://ai-gateway.vercel.sh/v1", "AI_GATEWAY_API_KEY"),
 ])
 def test_resolves_provider_without_a_catalog_url(provider_table, provider, base_url, key_env):
-    provider_table(provider, "example", [key_env], npm=f"@ai-sdk/{provider}")
-    resolved = catalog.resolve(f"{provider}/example")
+    model, npm = "example", f"@ai-sdk/{provider}"
+    if provider == "salad-cloud":
+        model, npm = "qwen3.6-35b-a3b", "@saladtechnologies-oss/ai-sdk-provider"
+    provider_table(provider, model, [key_env], npm=npm)
+    resolved = catalog.resolve(f"{provider}/{model}")
     assert (resolved.base_url, resolved.api, resolved.api_key_env) == (base_url, "openai", key_env)
 
 
@@ -64,25 +68,33 @@ def test_azure_reports_missing_resource(provider_table, monkeypatch):
         catalog.resolve("azure/gpt-4o")
 
 
-def test_azure_deployment_request(tmp_path, monkeypatch, provider_table):
+@pytest.mark.parametrize("model,version,limit_field,cold_cache", [
+    ("gpt-4o", "2024-06-01", "max_tokens", False),
+    ("o3", "2025-04-01-preview", "max_completion_tokens", False),
+    ("o3", "2025-04-01-preview", "max_completion_tokens", True),
+])
+def test_azure_deployment_request(tmp_path, monkeypatch, provider_table, model, version, limit_field, cold_cache):
     monkeypatch.setenv("AZURE_RESOURCE_NAME", "fixture-resource")
     monkeypatch.setenv("AZURE_API_KEY", "fixture-key")
-    provider_table("azure", "gpt-4o", ["AZURE_RESOURCE_NAME", "AZURE_API_KEY"], npm="@ai-sdk/azure")
+    table = provider_table("azure", model, ["AZURE_RESOURCE_NAME", "AZURE_API_KEY"], npm="@ai-sdk/azure")
     agents = tmp_path / ".brindle" / "agents"
     agents.mkdir(parents=True)
     profile_file = agents / "azure-test.md"
-    profile_file.write_text("---\nprovider: native\nmodel: azure/gpt-4o\n---\nAzure worker\n")
+    profile_file.write_text(f"---\nprovider: native\nmodel: azure/{model}\n---\nAzure worker\n")
     profile = load_profile("azure-test", str(tmp_path))
     assert (profile.base_url, profile.api, profile.api_key_env) == (
         "https://fixture-resource.openai.azure.com", "azure", "AZURE_API_KEY")
     default_url = urlsplit(endpoint_for(profile).url())
-    assert default_url.path == "/openai/deployments/gpt-4o/chat/completions"
+    assert default_url.path == f"/openai/deployments/{model}/chat/completions"
     assert parse_qs(default_url.query).get("api-version")
 
     profile_file.write_text(
-        "---\nprovider: native\nmodel: azure/gpt-4o\n"
-        "base_url: https://another-resource.openai.azure.com/openai/deployments/team-gpt?api-version=2024-06-01\n"
+        f"---\nprovider: native\nmodel: azure/{model}\n"
+        f"base_url: https://another-resource.openai.azure.com/openai/deployments/team-gpt?api-version={version}\n"
         "---\nAzure worker\n")
+    if cold_cache:
+        monkeypatch.setattr(catalog, "_read_cache", lambda: None)
+        monkeypatch.setattr(catalog, "load", lambda: table)
     endpoint = endpoint_for(load_profile("azure-test", str(tmp_path)))
     requests = []
 
@@ -102,11 +114,13 @@ def test_azure_deployment_request(tmp_path, monkeypatch, provider_table):
     url = urlsplit(request.full_url)
     assert url.netloc == "another-resource.openai.azure.com"
     assert url.path == "/openai/deployments/team-gpt/chat/completions"
-    assert parse_qs(url.query) == {"api-version": ["2024-06-01"]}
+    assert parse_qs(url.query) == {"api-version": [version]}
     assert request.get_header("Api-key") == "fixture-key"
     assert request.get_header("Authorization") is None
     payload = json.loads(request.data)
     assert payload["model"] == "team-gpt"
+    assert {"max_tokens", "max_completion_tokens"}.intersection(payload) == {limit_field}
+    assert payload[limit_field] == endpoint.max_tokens
     assert payload["tools"][0]["function"]["name"] == "lookup"
     assert [(c.name, c.arguments) for c in reply.tool_calls] == [("lookup", {"city": "Paris"})]
 
