@@ -204,7 +204,7 @@ class Holds:
             self._purge()
             hold = self._holds.get(request_id)
             if (hold is None or hold.agent_id != agent_id or hold.answer is not None
-                    or not hmac.compare_digest(hold.digest, digest)):
+                    or not hmac.compare_digest(hold.digest.encode(), digest.encode())):
                 return False
             hold.answer = answer
             return True
@@ -264,7 +264,7 @@ class Holds:
             self._purge()
             hold = self._holds.get(request_id)
             if (hold is None or hold.agent_id != agent_id or hold.answer is not None
-                    or not hmac.compare_digest(hold.digest, digest)):
+                    or not hmac.compare_digest(hold.digest.encode(), digest.encode())):
                 return False
             hold.answer, hold.released, hold.on_consume = answer, True, on_consume
             return True
@@ -322,7 +322,7 @@ class Holds:
             hold = self._holds.get(request_id)
             if (hold is None or not hmac.compare_digest(hold.nonce_hash, _hash(nonce)) or not hold.released
                     or hold.on_consume is None or hold.receipt is None
-                    or not hmac.compare_digest(hold.receipt, receipt)):
+                    or not hmac.compare_digest(hold.receipt.encode(), receipt.encode())):  # bytes: any text
                 return False
             self._leave(request_id, "consumed")
         try:
