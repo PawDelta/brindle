@@ -77,7 +77,6 @@ it("shows the WSL terminal instruction for turn-ons and still saves opt-outs", a
     ...activePingStatus, enabled: true, active_ping: true, usage_stats: true, usage_stats_setting: true,
   };
   const fake = new FakeDaemon({ activePing: status });
-  const message = "Turn this on with brindle privacy on in your WSL terminal";
   const client = new DaemonClient({
     baseUrl: fake.client().baseUrl,
     token: fake.token,
@@ -85,6 +84,8 @@ it("shows the WSL terminal instruction for turn-ons and still saves opt-outs", a
       if (init?.method === "POST" && new URL(String(input)).pathname === "/v1/active-ping") {
         const update = JSON.parse(String(init.body));
         if (update.enabled === true || update.usage_stats === true) {
+          const command = update.usage_stats ? "brindle usage-stats on" : "brindle privacy on";
+          const message = `Turn this on with ${command} in your WSL terminal`;
           return Response.json({ error: { code: "privacy_wsl_terminal_required", message } }, { status: 403 });
         }
       }
@@ -92,12 +93,15 @@ it("shows the WSL terminal instruction for turn-ons and still saves opt-outs", a
     },
   });
   render(<Privacy client={client} />);
-  for (const name of ["Share usage counts", "Active-install count"]) {
+  for (const [name, command] of [
+    ["Share usage counts", "brindle usage-stats on"],
+    ["Active-install count", "brindle privacy on"],
+  ]) {
     fireEvent.click(await screen.findByRole("switch", { name, checked: true }));
     const off = await screen.findByRole("switch", { name, checked: false });
     expect(screen.queryByRole("alert")).toBeNull();
     fireEvent.click(off);
-    expect((await screen.findByRole("alert")).textContent).toBe(message);
+    expect((await screen.findByRole("alert")).textContent).toContain(`${command} in your WSL terminal`);
     screen.getByRole("switch", { name, checked: false });
   }
   expect(status.usage_stats_setting).toBe(false);

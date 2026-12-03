@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { needsCountConsent, recordActivePingNotice, saveActivePingSettings, subscribeToActivePingSettings, type ActivePingStatus } from "../api/activePing";
-import type { DaemonClient } from "../api/client";
+import { DaemonError, type DaemonClient } from "../api/client";
 import { privacyPolicy } from "../content/privacyPolicy";
 import { button, quiet } from "./ui";
 
@@ -25,7 +25,7 @@ function isCovered(banner: HTMLElement): boolean {
 export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { client: DaemonClient; onOpenPolicy: () => void; covered?: boolean }) {
   const [notice, setNotice] = useState<{ client: DaemonClient; status: ActivePingStatus } | null>(null);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<{ policyVersion: string; kind: "wsl" | "turn-on" } | null>(null);
   const generation = useRef(0);
   const displayed = useRef<typeof notice>(null);
   const banner = useRef<HTMLDivElement>(null);
@@ -36,7 +36,7 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
     let settingsChanged = false;
     setNotice(null);
     setSaving(false);
-    setError(false);
+    setError(null);
     const showStatus = (status: ActivePingStatus) => {
       const show = needsCountConsent(status)
         ? localStorage.getItem(DECLINED_POLICY) !== status.policy_version
@@ -80,7 +80,13 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
         return;
       }
       displayed.current = notice;
-      void recordActivePingNotice(client, privacyPolicy.version).catch(() => undefined);
+      const current = generation.current;
+      void recordActivePingNotice(client, privacyPolicy.version).catch((cause: unknown) => {
+        if (generation.current === current && cause instanceof DaemonError
+            && cause.code === "privacy_wsl_terminal_required") {
+          setError({ policyVersion: notice.status.policy_version, kind: "wsl" });
+        }
+      });
     };
     const onWindowChange = () => {
       reset();
@@ -99,6 +105,8 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
   }, [client, notice, optIn, covered]);
 
   if (!notice || notice.client !== client) return null;
+  const policyVersion = notice.status.policy_version;
+  const errorKind = error?.policyVersion === policyVersion ? error.kind : null;
   const dismiss = () => setNotice(null);
   const decline = () => {
     localStorage.setItem(DECLINED_POLICY, notice.status.policy_version);
@@ -107,15 +115,18 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
   const turnOn = async () => {
     const current = generation.current;
     setSaving(true);
-    setError(false);
+    setError(null);
     try {
       const status = await saveActivePingSettings(client, { enabled: true });
       if (generation.current !== current) return;
       if (needsCountConsent(status)) {
-        setError(true);
+        setError({ policyVersion, kind: "turn-on" });
       }
-    } catch {
-      if (generation.current === current) setError(true);
+    } catch (cause) {
+      if (generation.current === current) {
+        const kind = cause instanceof DaemonError && cause.code === "privacy_wsl_terminal_required" ? "wsl" : "turn-on";
+        setError({ policyVersion, kind });
+      }
     } finally {
       if (generation.current === current) setSaving(false);
     }
@@ -137,11 +148,15 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
           }}
         >
           privacy policy
-        </a>. {optIn ? "Usage counts have a separate switch in Settings › Privacy." : "Manage sharing in Settings › Privacy."}
+        </a>. {errorKind === "wsl" ? (
+          <span role="alert">Run <code>brindle privacy on</code> in your WSL terminal {optIn
+            ? "to turn on the active-install count."
+            : "to manage the active-install count. The notice is shown in your WSL terminal."}</span>
+        ) : optIn ? "Usage counts have a separate switch in Settings › Privacy." : "Manage sharing in Settings › Privacy."}
       </span>
       {optIn ? (
         <div className="flex items-center gap-s1">
-          {error && <span role="alert">Couldn’t turn on the active-install count.</span>}
+          {errorKind === "turn-on" && <span role="alert">Couldn’t turn on the active-install count.</span>}
           <button type="button" className={button} disabled={saving} onClick={() => void turnOn()}>Turn on</button>
           <button type="button" className={quiet} disabled={saving} onClick={decline}>No thanks</button>
         </div>

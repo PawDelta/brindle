@@ -39,7 +39,8 @@ NOTICE = ("brindle sends a random install ID up to once a day from the app and o
 # The notice where the region requires an opt-in (telemetry_region): nothing
 # is sent until the person turns it on.
 NOTICE_OPT_IN = ("brindle's install count is off: in your region it is sent only if you turn it on with "
-                 "brindle privacy on (or in the app's Settings). It would send a random install ID up to "
+                 "brindle privacy on (or in Settings on macOS and Linux). On the Windows preview, read this "
+                 "notice and turn counts on in your WSL terminal. This would send a random install ID up to "
                  "once a day from the app and once from the CLI, with version, OS family, install age, "
                  "signed-in state, days since the install's previous count (0 to 31 UTC days) and a staff "
                  "flag for PawDelta staff, plus the app's first-use steps and "
