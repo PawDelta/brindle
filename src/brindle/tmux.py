@@ -1861,8 +1861,8 @@ class Psmux(Dialect):
     ``#{pid}`` are per session too; only ``list-sessions``, ``list-panes -a``,
     ``list-windows -a`` and ``list-clients`` cover the whole ``-L`` name.
 
-    Methods that raise NotImplementedError, and ``send`` (a STUB), are the work
-    left: tests/test_mux_windows.py has a test for each."""
+    Methods that raise NotImplementedError are the work left:
+    tests/test_mux_windows.py has a test for each."""
 
     binary = "psmux"
     sidebar = False
@@ -1899,36 +1899,123 @@ class Psmux(Dialect):
 
     def send(self, base: list[str], cmd: tuple[str, ...], input: str | None,
              authorize: Callable[[], None] | None) -> subprocess.CompletedProcess:
-        """STUB: one command, in psmux's terms. Until it translates, only a server
-        with one session is safe to use. It has to:
+        """One command, in psmux's terms:
 
-        - leave out what is off (``sidebar``: set-hook, bind-key, unbind-key,
-          source-file, window and pane border styles), answering 0 with no output;
-        - put ``native`` in for the value of ``-t``/``-s``, and for every id in
+        - what is off (``sidebar``) isn't sent, and answers 0 with no output: OFF, and
+          the window and pane border STYLES;
+        - ``native`` is put in for the value of ``-t``/``-s``, and for every id in
           if-shell's command string;
-        - ask for ``#{session_id}#{pane_id}`` / ``#{session_id}#{window_id}`` where a
-          format says ``#{pane_id}`` / ``#{window_id}``, and turn ``$3%1`` in the
-          output into ``packed`` ids (a field that is a person's text must not change);
-        - ask for ``#{@brindle_exit}`` (pane_main sets it) for ``#{pane_dead_status}``
-          and nothing for ``#{pane_dead_signal}``: psmux says 0 for both, always;
-        - add ``--`` after send-keys' ``-l``: text starting with ``-`` is lost without;
-        - keep ``default-size`` as the session option ``@brindle_size``. new-window
-          prints ``#{@brindle_size}`` and ``#{session_attached}`` with the id; with
-          nobody attached, resize-window -x -y, then set-option -w -u window-size;
-        - answer list-panes -a as tmux does with no server: psmux prints nothing and
-          exits 0, so ask list-sessions, which says "no server running"."""
+        - a format's ``#{pane_id}`` and ``#{window_id}`` fields come back as ``packed``
+          ids (``ask``);
+        - send-keys' ``-l`` is followed by ``--``: text starting with ``-`` is lost without;
+        - ``default-size`` is kept as the session option ``@brindle_size``, which
+          new-window's window is given while nobody is attached (``_sized``);
+        - list-panes -a answers as tmux does with no server: psmux prints nothing and
+          exits 0, so list-sessions is asked, which says "no server running"."""
+        name, *args = cmd
+        if name in self.OFF or (name == "set-option" and self.STYLES.intersection(args)):
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        if name == "if-shell":
+            args = [a if a.startswith("#{") else re.sub(r"(?<!\S)[%@]\d+(?!\S)", lambda m: self.native(m[0]), a)
+                    for a in args]
+        for flag in ("-t", "-s"):
+            if flag in args[:-1]:
+                at = args.index(flag) + 1
+                args[at] = self.native(args[at])
+        if name == "send-keys" and "-l" in args[:-1] and args[args.index("-l") + 1] != "--":
+            args.insert(args.index("-l") + 1, "--")
+        if name == "set-option" and "default-size" in args[:-1]:
+            args[args.index("default-size")] = "@brindle_size"
+        fmt = self.format_at(name, args)
+        if fmt is None:
+            return self._send(base, (name, *args), input, authorize)
+        if name == "new-window":
+            return self._sized(base, (name, *args), fmt + 1, input, authorize)
+        proc = self.ask(base, (name, *args), fmt + 1, input, authorize)
+        if name == "list-panes" and "-a" in args and proc.returncode == 0 and not proc.stdout:
+            sessions = self._send(base, ("list-sessions",), None, None)
+            # Sessions without a pane between them is no answer either: every session has one.
+            return subprocess.CompletedProcess(proc.args, sessions.returncode or 1, "",
+                                               sessions.stderr or "psmux listed no panes")
+        return proc
+
+    # Not sent: the sidebar's hooks and key tables, and the styles psmux would put on
+    # every window of a session.
+    OFF = frozenset({"set-hook", "bind-key", "unbind-key", "source-file"})
+    STYLES = frozenset({"window-style", "window-active-style", "pane-border-style", "pane-active-border-style",
+                        "pane-border-lines"})
+
+    @staticmethod
+    def _send(base: list[str], cmd: tuple[str, ...], input: str | None,
+              authorize: Callable[[], None] | None) -> subprocess.CompletedProcess:
         return _start(base, cmd, input) if authorize is None else _start(base, cmd, input, authorize=authorize)
+
+    @staticmethod
+    def format_at(name: str, args: list[str]) -> int | None:
+        """Where in ``args`` the format is that the command prints, or None."""
+        if name == "display-message" and "-p" in args:
+            return len(args) - 1
+        if (name.startswith("list-") or "-P" in args) and "-F" in args[:-1]:
+            return args.index("-F") + 1
+        return None
+
+    def ask(self, base: list[str], cmd: tuple[str, ...], at: int, input: str | None,
+            authorize: Callable[[], None] | None) -> subprocess.CompletedProcess:
+        """``cmd``, whose argument ``at`` is a format of tab-separated fields. An id
+        field is asked for with its session's (``$3%1``) and packed in the output by
+        its place, so a person's text is never read as an id. The launcher's
+        ``@brindle_exit`` (pane_main) stands for ``#{pane_dead_status}`` and nothing
+        for ``#{pane_dead_signal}``: psmux says 0 for both, always."""
+        fields = cmd[at].split("\t")
+        ids = [i for i, f in enumerate(fields) if f in ("#{pane_id}", "#{window_id}")]
+        fmt = "\t".join("#{session_id}" + f if i in ids else f for i, f in enumerate(fields))
+        fmt = fmt.replace("#{pane_dead_status}", "#{@brindle_exit}").replace("#{pane_dead_signal}", "")
+        proc = self._send(base, (*cmd[:at], fmt, *cmd[at + 1:]), input, authorize)
+        if not ids or proc.returncode != 0:
+            return proc
+        lines = []
+        for line in proc.stdout.split("\n"):
+            values = line.split("\t", len(fields) - 1)
+            for i in ids:
+                if i < len(values) and (m := re.fullmatch(r"(\$\d+)([%@]\d+)", values[i])):
+                    values[i] = self.packed(m[1], m[2])
+            lines.append("\t".join(values))
+        return subprocess.CompletedProcess(proc.args, 0, "\n".join(lines), proc.stderr)
+
+    def _sized(self, base: list[str], cmd: tuple[str, ...], at: int, input: str | None,
+               authorize: Callable[[], None] | None) -> subprocess.CompletedProcess:
+        """new-window, then the size its session keeps for new windows (psmux ignores
+        default-size) unless somebody is attached. Unsetting window-size after it
+        keeps the size, and lets a client that attaches resize the window. Best
+        effort: the window is open, and its caller must learn its id."""
+        extra = "\t#{window_id}\t#{@brindle_size}\t#{session_attached}"
+        proc = self.ask(base, (*cmd[:at], cmd[at] + extra, *cmd[at + 1:]), at, input, authorize)
+        if proc.returncode != 0:
+            return proc
+        out, window, size, attached = proc.stdout.rstrip("\n").rsplit("\t", 3)
+        if attached == "0" and (m := re.fullmatch(r"(\d+)x(\d+)", size)):
+            target = self.native(window)
+            try:
+                self._send(base, ("resize-window", "-t", target, "-x", m[1], "-y", m[2]), None, None)
+                self._send(base, ("set-option", "-w", "-u", "-t", target, "window-size"), None, None)
+            except (OSError, TmuxError):
+                log.warning("Could not size window %s", window)
+        return subprocess.CompletedProcess(proc.args, 0, out + "\n", proc.stderr)
 
     def native(self, target: str) -> str:
         """``%300002`` as ``$3:.%2`` and ``@300004`` as ``$3:@4`` (the forms that reach
         a window that isn't the active one); any other target as it is."""
-        raise NotImplementedError
+        m = re.fullmatch(r"([%@])(\d+)", target)
+        if not m:
+            return target
+        session, number = divmod(int(m[2]), self.ID_SPAN)
+        return f"${session}:{'.' if m[1] == '%' else ''}{m[1]}{number}"
 
     def packed(self, session: str, number: str) -> str:
         """``$3`` and ``%2`` as ``%300002``: one id, still ``%`` and digits, as
         brindle stores and matches them. Session numbers are never used twice
         (``~/.psmux/next_session_id``), so neither are these."""
-        raise NotImplementedError
+        return f"{number[0]}{int(session[1:]) * self.ID_SPAN + int(number[1:])}"
 
     def buffer_target(self, pane: str) -> list[str]:
         return ["-t", pane]     # the buffer must be in the pane's own session
