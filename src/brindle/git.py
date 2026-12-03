@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from brindle import filelock, pidctl, spawn
+from brindle import paths as _paths
 from brindle.paths import native as _native
 
 TIMEOUT = 120
@@ -1136,16 +1137,18 @@ def _remove_in_place(root: str | Path, path: str | Path, force: bool) -> None:
 
     if trash._windows():
         if not force:
-            registered = next((w for w in list_worktrees(root) if Path(w["worktree"]).resolve()
-                               == Path(path).resolve()), None)
-            if registered and "locked" in registered:
+            registered = next((w for w in list_worktrees(root) if _paths.same(w["worktree"], path)), None)
+            if registered is None:     # git worktree remove: "not a working tree"
+                raise GitError(f"worktree kept: git doesn't know it as a worktree: {path}")
+            if "locked" in registered:
                 raise GitError(f"worktree kept: it is locked: {path}")
             if dirty_files(path):
                 raise GitError(f"worktree kept: it has changes or untracked files: {path}")
         try:
             trash.delete_whole(path)
         except OSError as e:
-            raise GitError(f"worktree kept: {e}") from e
+            kept = "worktree kept" if os.path.lexists(path) else "worktree removal stopped part way"
+            raise GitError(f"{kept}: {e}") from e
         run(["worktree", "prune"], root, check=False)
         return
     if force:

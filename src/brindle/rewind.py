@@ -427,13 +427,14 @@ def rewind(db: DB, agent_id: str, to: int, *, profile: str | None = None,
     try:
         restore(ws, snapshots[to])
     except git.GitError as e:
-        # Windows: a process (an editor, a server it left running, a scanner)
-        # holds one of its files open, so git can't replace it. The worker
-        # stays recorded, not rewound, so the same rewind can run again.
+        # On Windows a process (an editor, a server it left running, a scanner)
+        # can hold one of its files open, so git can't replace it. The worker is
+        # kept as a paused one, not rewound, so the same rewind can run again.
+        db.set_status(agent.id, "paused")
         raise RewindError(
-            f"{agent_id} was stopped, but its worktree {ws.path} couldn't be rewound to turn {to}: a file "
-            f"in it may be open in another process. Its files may be part way between the two turns. Close "
-            f"what holds it, then rewind again. git said: {e}") from e
+            f"{agent_id} was stopped (it is paused now), but its worktree {ws.path} couldn't be rewound to "
+            f"turn {to}: {e}. Where git couldn't replace a file, a process may hold it open and the files "
+            f"may be part way between the two turns: close what holds it, then rewind again.") from e
     db.set_status(agent.id, "rewound")
     db.update_agent(agent.id, dismissed_at=time.time())
     mode = "assign" if agent.mode in ("handoff", "handoff_detached") else agent.mode

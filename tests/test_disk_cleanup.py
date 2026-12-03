@@ -123,6 +123,51 @@ def test_a_worktree_with_read_only_files_goes_to_the_trash_and_back_on_windows(d
     assert not trash.entries() and not list(trash.directory().glob("*/tree"))
 
 
+def test_an_unforced_removal_on_windows_keeps_a_folder_git_does_not_know(repo, monkeypatch):
+    """The trash on another volume, unforced: a folder that is no worktree of git's
+    (it lost its .git) is kept, as git worktree remove refuses it, never deleted."""
+    from brindle import trash
+
+    folder = repo / ".brindle" / "worktrees" / "stray"
+    folder.mkdir(parents=True)
+    (folder / "work.txt").write_text("not committed anywhere")
+    with open(repo / ".git" / "info" / "exclude", "a") as exclude:
+        exclude.write("/.brindle/\n")      # ignored, as brindle's worktrees folder is: the checkout reads clean
+    _as_on_windows(monkeypatch)
+
+    def on_another_volume(*a, **k):
+        raise trash.TrashUnavailable("trash is on another volume")
+
+    monkeypatch.setattr(trash, "put", on_another_volume)
+    with pytest.raises(git.GitError):
+        git.remove_worktree(repo, folder)
+    assert (folder / "work.txt").read_text() == "not committed anywhere"
+
+
+def test_a_pinned_checks_checkout_held_open_on_windows_is_kept_whole_and_the_check_stands(db, repo, monkeypatch):
+    """scripts/windows/suite-triage.json, rewind-and-pinned-checks-with-a-file-open: a
+    process the check started still holds a file of the temporary checkout. Its
+    removal raised out of the with block (failing a check that ran) and left the
+    folder half deleted."""
+    import shutil
+
+    from brindle.config import RepoConfig
+
+    ws = workspaces.create(db, str(repo), "pinned").workspace
+    sha = git.out(["rev-parse", "HEAD"], ws.path)
+    git.run(["commit", "--allow-empty", "-m", "later"], ws.path)
+    with monkeypatch.context() as windows:
+        _as_on_windows(windows)
+        with workspaces.checkout_for_check(ws, sha, RepoConfig()) as pinned:
+            checkout = Path(pinned.path)
+            before = sorted(p.name for p in checkout.iterdir())
+            _as_on_windows(windows, held=checkout / ".git")
+        assert sorted(p.name for p in checkout.iterdir()) == before
+        assert any(Path(w["worktree"]).resolve() == checkout.resolve() for w in git.list_worktrees(repo))
+    shutil.rmtree(checkout.parent)
+    git.run(["worktree", "prune"], repo)
+
+
 @pytest.mark.parametrize("volume", ["same", "other"])
 def test_a_worktree_held_open_on_windows_is_kept_whole_with_its_row(db, repo, monkeypatch, volume):
     """A process holding a file of the worktree open: Windows refuses to move

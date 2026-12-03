@@ -58,7 +58,7 @@ def _windows() -> bool:
 def _in_use(path: Path, e: OSError) -> TrashInUse:
     return TrashInUse(e.errno, f"{path} is in use: a process has it, or a file in it, open (an editor, a "
                       f"shell whose location is in it, a server it left running), so it is kept whole. "
-                      f"Close that, then remove it again (a later sweep tries again too). "
+                      f"Close that, then remove it again. "
                       f"Windows said: {e.strerror}", str(path))
 
 

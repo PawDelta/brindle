@@ -363,6 +363,17 @@ def test_branch_exists_is_cached(tmp_path, monkeypatch):
     assert len(listings) == 2
 
 
+def test_git_output_keeps_its_carriage_returns_on_windows(tmp_path, monkeypatch):
+    """scripts/windows/suite-triage.json, git-text-input: in text mode the CRs
+    of what git prints were dropped (a diff of CRLF content came out wrong),
+    and each line given on its stdin was written ending CRLF."""
+    sh("git init -q -b main", tmp_path)
+    stored = spawn.action(["git", "hash-object", "-w", "--stdin", "--no-filters"], cwd=tmp_path,
+                          input=b"one\r\ntwo\r\n", text=False)
+    monkeypatch.setattr(git, "pidctl", SimpleNamespace(WINDOWS=True))
+    assert git.run(["cat-file", "-p", stored.stdout.decode().strip()], tmp_path).stdout == "one\r\ntwo\r\n"
+
+
 def test_missing_developer_tools_is_explained_before_git_runs(tmp_path, monkeypatch):
     from typer.testing import CliRunner
 
