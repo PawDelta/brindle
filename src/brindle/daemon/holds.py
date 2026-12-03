@@ -91,6 +91,8 @@ class Hold:
     # Whether an answer may keep a grant for what is asked (``deliver``'s on_consume): False
     # where a grant couldn't take effect (a native call the shared permission policy asks about).
     keepable: bool = True
+    # The receipt given out with the released answer (``receipt``), which ``ack`` needs.
+    receipt_hash: str | None = None
 
     def supervised(self, now: float) -> bool:
         return self.supervise_until is not None and now < self.supervise_until
@@ -290,17 +292,35 @@ class Holds:
             self._leave(request_id, "consumed")
             return True, hold.answer
 
-    def ack(self, request_id: str, nonce: str) -> bool:
-        """The holder of ``nonce`` got its released answer: the hold is
-        consumed, and what the answer keeps (``deliver``'s ``on_consume``)
-        is kept now. False when nothing was kept: not its hold, no answer
-        taken yet, or the hold ended, expired or was dropped first (which
-        discards it), or keeping it failed."""
+    def receipt(self, request_id: str, nonce: str) -> str | None:
+        """For the answer ``take`` just gave the holder of ``nonce``, when it
+        keeps something: a fresh receipt, sent with that answer (the wait
+        route) and needed to ``ack`` it, replacing any one given before. None
+        when there is nothing to acknowledge."""
         with self._changed:
             self._purge()
             hold = self._holds.get(request_id)
             if (hold is None or not hmac.compare_digest(hold.nonce_hash, _hash(nonce)) or not hold.released
                     or hold.on_consume is None):
+                return None
+            token = secrets.token_urlsafe(32)
+            hold.receipt_hash = _hash(token)
+            return token
+
+    def ack(self, request_id: str, nonce: str, receipt: str) -> bool:
+        """The holder of ``nonce`` got its released answer, as the
+        ``receipt`` that came with it shows: the hold is consumed, and what
+        the answer keeps (``deliver``'s ``on_consume``) is kept now. False
+        when nothing was kept: not its hold, no receipt given out for it (an
+        ack before the answer reached the holder) or another one, or the hold
+        ended, expired or was dropped first (which discards it), or keeping
+        it failed."""
+        with self._changed:
+            self._purge()
+            hold = self._holds.get(request_id)
+            if (hold is None or not hmac.compare_digest(hold.nonce_hash, _hash(nonce)) or not hold.released
+                    or hold.on_consume is None or hold.receipt_hash is None
+                    or not hmac.compare_digest(hold.receipt_hash, _hash(receipt))):
                 return False
             self._leave(request_id, "consumed")
         try:
@@ -390,7 +410,11 @@ async def wait(request: Request) -> JSONResponse:
         HOLDS.end(request.path_params["id"], nonce)
         return JSONResponse({"held": False, "answer": None})
     held, answer = await HOLDS.wait(request.path_params["id"], nonce, seconds)
-    return JSONResponse({"held": held, "answer": answer})
+    reply: dict = {"held": held, "answer": answer}
+    receipt = HOLDS.receipt(request.path_params["id"], nonce) if answer is not None else None
+    if receipt is not None:
+        reply["receipt"] = receipt  # only this reply carries it: an ack without it keeps nothing
+    return JSONResponse(reply)
 
 
 async def end(request: Request) -> JSONResponse:
@@ -399,9 +423,10 @@ async def end(request: Request) -> JSONResponse:
 
 
 async def ack(request: Request) -> JSONResponse:
-    """The holder got the answer ``wait`` gave it: what it keeps is kept (Holds.ack)."""
-    request_id, nonce = request.path_params["id"], _str(await _body(request), "nonce") or ""
-    return JSONResponse({"kept": await asyncio.to_thread(HOLDS.ack, request_id, nonce)})
+    """The holder got the answer ``wait`` gave it, with its receipt: what it keeps is kept (Holds.ack)."""
+    body = await _body(request)
+    request_id, nonce, receipt = request.path_params["id"], _str(body, "nonce") or "", _str(body, "receipt") or ""
+    return JSONResponse({"kept": await asyncio.to_thread(HOLDS.ack, request_id, nonce, receipt)})
 
 
 async def supervise(request: Request) -> JSONResponse:
@@ -509,6 +534,7 @@ class Holder:
     def __init__(self, agent_id: str, request_id: str, digest: str) -> None:
         self.agent_id, self.request_id, self.digest = agent_id, request_id, digest
         self.nonce = secrets.token_urlsafe(32)
+        self.receipt: str | None = None   # given with an answer that keeps something (Holds.receipt)
 
     def register(self, hold_until: float, supervise_until: float | None = None, join_key: str | None = None, *,
                  keepable: bool = True) -> bool:
@@ -534,12 +560,17 @@ class Holder:
                    timeout=seconds + 10)
         if got is None:
             return False, None
-        answer = got.get("answer")
+        answer, receipt = got.get("answer"), got.get("receipt")
+        if isinstance(receipt, str):
+            self.receipt = receipt
         return bool(got.get("held")), answer if isinstance(answer, str) else None
 
     def ack(self) -> bool:
-        """Say the answer ``wait`` gave arrived: whether what it keeps was kept."""
-        got = call(f"{PREFIX}/{self.request_id}/ack", {"nonce": self.nonce}, CALL_SECONDS)
+        """Say the answer ``wait`` gave arrived, with the receipt that came
+        with it: whether what it keeps was kept."""
+        if self.receipt is None:
+            return False
+        got = call(f"{PREFIX}/{self.request_id}/ack", {"nonce": self.nonce, "receipt": self.receipt}, CALL_SECONDS)
         return bool(got and got.get("kept"))
 
     def end(self) -> None:

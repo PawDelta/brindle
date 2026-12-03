@@ -13,14 +13,16 @@ import pytest
 from starlette.routing import Router
 from starlette.testclient import TestClient
 
-from brindle.daemon import holds
+from brindle.daemon import holds, peer
 from brindle.daemon.app import build_app
 from brindle.db import Agent, Workspace
-from brindle.native import asks
+from brindle.native import asks, permissions
 from brindle.native.client import Reply, ToolCall
 from brindle.native.loop import NativeAgent
 from brindle.native.permissions import Permissions
 from brindle.native.tools import Tool, Toolbox, ToolResult
+from brindle.permissions import Rule
+from workspace_template import copy_workspace, workspace_template  # noqa: F401 (a fixture)
 
 TOKEN = "t" * 43
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
@@ -50,10 +52,13 @@ class _InProcessHold:
         if self.on_wait is not None:
             on_wait, self.on_wait = self.on_wait, None
             on_wait(self.request_id)
-        return holds.HOLDS.take(self.request_id, self.nonce)
+        held, answer = holds.HOLDS.take(self.request_id, self.nonce)
+        if answer is not None:
+            self.receipt = holds.HOLDS.receipt(self.request_id, self.nonce)
+        return held, answer
 
     def ack(self):
-        return holds.HOLDS.ack(self.request_id, self.nonce)
+        return holds.HOLDS.ack(self.request_id, self.nonce, self.receipt or "")
 
     def end(self):
         holds.HOLDS.end(self.request_id, self.nonce)
@@ -69,15 +74,15 @@ def native(db, tmp_path, monkeypatch):
     return transcript
 
 
-def _loop(transcript, commands, ran, app, ask, policy=None, allowed=()):
+def _loop(transcript, commands, ran, app, ask):
     """``commands``: Bash commands, or (tool, arguments) for a Write."""
     bash = Tool("Bash", "run", {}, lambda args: ran.append(args["command"]) or ToolResult("ok"))
     write = Tool("Write", "write", {}, lambda args: ran.append(args["path"]) or ToolResult("ok"))
     calls = [Reply("", [ToolCall(f"t{i}", *(c if isinstance(c, tuple) else ("Bash", {"command": c})))],
                    "tool_calls") for i, c in enumerate(commands)]
     return NativeAgent(_Scripted([*calls, Reply("done", [], "stop")]), Toolbox().add(bash, write),
-                       Permissions("default", list(allowed)), "sys", transcript=transcript, ask=ask, app=app,
-                       policy=policy, allowed=lambda: asks.allowed("/repo", "dev"))
+                       Permissions("default", []), "sys", transcript=transcript, ask=ask, app=app,
+                       allowed=lambda: asks.allowed("/repo", "dev"))
 
 
 def _requests(transcript):
@@ -248,45 +253,101 @@ def test_allowing_with_no_pattern_keeps_exactly_the_call(native, call, other):
     assert (kept.decide(*call), kept.decide(*other)) == ("allow", "ask")
 
 
-def test_an_answer_lost_on_the_wait_reply_keeps_no_grant(native):
+def _hold_route(path, body, lose_reply=False):
+    """One request to the daemon's hook-facing hold routes as the runner's
+    Holder sends it (over the socket, from a process of agent n1): (status,
+    reply). ``lose_reply``: the reply never reaches the runner."""
+    sent = []
+
+    async def receive():
+        return {"type": "http.request", "body": json.dumps(body).encode(), "more_body": False}
+
+    async def send(message):
+        if lose_reply:
+            raise OSError("the runner went away")
+        sent.append(message)
+
+    scope = {"type": "http", "method": "POST", "path": path, "headers": [], "query_string": b"", "root_path": "",
+             peer.PEER_PID: 1}
+    asyncio.run(Router(routes=holds.ROUTES)(scope, receive, send))
+    status = next(m["status"] for m in sent if m["type"] == "http.response.start")
+    return status, json.loads(b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body"))
+
+
+def _answered_hold(request_id="r1"):
+    """A hold of n1's ``make deploy``, answered allow_pattern in the app: its nonce."""
     nonce = secrets.token_urlsafe(16)
-    assert holds.HOLDS.register("n1", "r1", asks.digest("Bash", {"command": "make deploy"}), nonce, time.time() + 60)
+    assert holds.HOLDS.register("n1", request_id, asks.digest("Bash", {"command": "make deploy"}), nonce,
+                                time.time() + 60)
     with TestClient(build_app(TOKEN)) as client:
         assert client.post("/v1/agents/n1/permission", headers=AUTH,
-                           json={"request": "r1", "answer": "allow_pattern"}).status_code == 200
+                           json={"request": request_id, "answer": "allow_pattern"}).status_code == 200
+    return nonce
 
-    async def wait_with_the_reply_lost():
-        body = json.dumps({"nonce": nonce, "seconds": 1}).encode()
 
-        async def receive():
-            return {"type": "http.request", "body": body, "more_body": False}
-
-        async def send(message):
-            raise OSError("the runner went away")
-
-        await Router(routes=holds.ROUTES)({"type": "http", "method": "POST", "path": f"{holds.PREFIX}/r1/wait",
-                                           "headers": [], "query_string": b"", "root_path": ""}, receive, send)
-
+def test_an_answer_lost_on_the_wait_reply_keeps_no_grant(native):
+    nonce = _answered_hold()
     with pytest.raises(OSError):
-        asyncio.run(wait_with_the_reply_lost())
+        _hold_route(f"{holds.PREFIX}/r1/wait", {"nonce": nonce, "seconds": 1}, lose_reply=True)
     holds.HOLDS.end("r1", nonce)     # the runner never got it: it stops holding, for the Inbox card
     assert asks.allowed("/repo", "dev") == []
 
 
-def test_a_call_the_shared_policy_asks_about_keeps_no_pattern(native):
-    asks.add_allowed("/repo", "dev", "Bash(make:*)")         # kept for the profile earlier
-    verdicts = {"make deploy": "ask", "make clean": "deny"}  # the shared policy's, which stand
+def test_an_ack_keeps_the_grant_only_with_the_receipt_its_answer_came_with(native):
+    nonce = _answered_hold()
+    ack = f"{holds.PREFIX}/r1/ack"
+    assert _hold_route(ack, {"nonce": nonce}) == (200, {"kept": False})       # before any wait gave the answer
+    assert asks.allowed("/repo", "dev") == []
+    status, got = _hold_route(f"{holds.PREFIX}/r1/wait", {"nonce": nonce, "seconds": 1})
+    assert (status, got["answer"]) == (200, "allow_pattern")
+    kept = [_hold_route(ack, {"nonce": nonce, "receipt": got["receipt"]})[1]["kept"] for _ in range(2)]
+    assert kept == [True, False]
+    assert asks.allowed("/repo", "dev") == [permissions.exact_grant(asks.digest("Bash", {"command": "make deploy"}))]
+
+
+def test_a_call_the_shared_policy_asks_about_keeps_no_pattern(db, workspace_template, tmp_path, monkeypatch):
+    """Through the runner's own policy resolver and its app registration, to the daemon's hold routes."""
+    from brindle import permissions as policy
+    from brindle.config import set_local
+    from brindle.daemon import events
+    from brindle.native import runner
+
+    monkeypatch.setattr("brindle.permissions.PRESET_RULES", ())
+    monkeypatch.setattr(holds, "HOLDS", holds.Holds())
+    monkeypatch.setattr(events, "connected", 1)                       # the app is open
+    monkeypatch.setattr(peer, "caller_agents", lambda pid: ["n1"])    # the runner is n1's
+    ws = copy_workspace(workspace_template, db, tmp_path)
+    db.add_agent(Agent("n1", ws.id, "developer", "native", None, "handoff", "idle", "", None, 1.0))
+    transcript = tmp_path / "native" / "n1.jsonl"
+    db.update_agent("n1", transcript_path=str(transcript))
+    set_local(ws.repo_root, "permission_policy", "on")
+    with policy.editing() as store:
+        store.rules = [Rule("bash", "make deploy", "exact", "ask", repo_root=ws.repo_root),
+                       Rule("bash", "make clean", "exact", "deny", repo_root=ws.repo_root)]
+    asks.add_allowed(ws.repo_root, "developer", "Bash(make:*)")      # kept for the profile earlier
     ran = []
     with TestClient(build_app(TOKEN)) as client:
         on_wait, statuses = _answering(client, {"answer": "allow_pattern", "pattern": "Bash(make deploy)"},
                                        then="allow_once")
+        waited = set()
 
-        def app(request_id, tool, args, keepable=True):
-            return asks.open_request(_InProcessHold("n1", request_id, asks.digest(tool, args), on_wait, keepable), 60)
+        def socket_call(path, body, timeout):
+            if path.endswith("/wait") and path not in waited:
+                waited.add(path)
+                on_wait(path.split("/")[-2])          # the person answers while the runner waits
+            status, reply = _hold_route(path, body)
+            return reply if status == 200 else None
 
-        _loop(native, ["make deploy", "make clean"], ran, app, lambda tool, args: False,
-              policy=lambda tool, args: verdicts.get(args["command"]), allowed=asks.allowed("/repo", "dev")).run("go")
-    assert statuses == [409]
+        monkeypatch.setattr(holds, "call", socket_call)
+        bash = Tool("Bash", "run", {}, lambda args: ran.append(args["command"]) or ToolResult("ok"))
+        calls = [Reply("", [ToolCall(f"t{i}", "Bash", {"command": c})], "tool_calls")
+                 for i, c in enumerate(["make deploy", "make clean"])]
+        NativeAgent(_Scripted([*calls, Reply("done", [], "stop")]), Toolbox().add(bash),
+                    Permissions("default", asks.allowed(ws.repo_root, "developer")), "sys", transcript=transcript,
+                    ask=lambda tool, args: False,
+                    policy=lambda tool, args: runner.permission_decision(db, "n1", ws, tool, args),
+                    app=lambda rid, tool, args, keepable: runner.ask_app(db, "n1", ws, rid, tool, args, keepable),
+                    allowed=lambda: asks.allowed(ws.repo_root, "developer")).run("go")
+    assert statuses == [409]            # the hold the runner registered can't keep a pattern
     assert ran == ["make deploy"]       # allowed once; the policy's deny wins over the kept pattern
-    assert asks.allowed("/repo", "dev") == ["Bash(make:*)"]
-    assert [r["keepable"] for r in _requests(native)] == [False]
+    assert asks.allowed(ws.repo_root, "developer") == ["Bash(make:*)"]
