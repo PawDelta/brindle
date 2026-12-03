@@ -1655,10 +1655,11 @@ def _decision_line(d: dict) -> str:
 
 @mcp.tool()
 def record_decision(topic: str, decision: str, rationale: str, paths: list[str] | None = None,
-                    supersedes: str | None = None) -> str:
+                    supersedes: str | None = None, repo: str | None = None) -> str:
     """Record a durable decision about this system (a fact such as "config
     secrets live in the OS keychain", not a working rule) for every session
-    in this repo. paths: the globs it covers (default: the whole repo).
+    in the selected repo. repo: an attached repo alias or path (default: the
+    caller's repo). paths: the globs it covers (default: the whole repo).
     Refused when an accepted decision on the same topic covers overlapping
     paths, unless supersedes names that decision's id. Workers whose files it
     covers get it in their brief; sessions running such work are told."""
@@ -1667,9 +1668,13 @@ def record_decision(topic: str, decision: str, rationale: str, paths: list[str] 
     root_id = _root_id(db, caller)
     # Workers read decisions, never write them; a worker whose parent is gone
     # is still a worker.
-    if caller is None or caller.parent_id or caller.id != root_id:
+    if caller is None or caller.parent_id or caller.id != root_id or caller.mode != "interactive":
         return "Not recorded: only a session's supervisor can record decisions."
-    key = knowledge.repo_key(here.repo_root)
+    try:
+        target = _target(db, caller, here, repo)
+    except repos.RepoError as e:
+        return str(e)
+    key = knowledge.repo_key(target.repo_root)
     try:
         made, existing = knowledge.record_decision(db, key, topic, decision, rationale, paths,
                                                    supersedes=supersedes, session=root_id)
@@ -1678,7 +1683,7 @@ def record_decision(topic: str, decision: str, rationale: str, paths: list[str] 
     if made is None:
         return ("Not recorded: an accepted decision on this topic already covers these paths:\n"
                 f"{_decision_line(existing)}\nPass supersedes={existing['id'][:8]} to replace it.")
-    told = knowledge.notify_decision(db, here.repo_root, made, root_id)
+    told = knowledge.notify_decision(db, target.repo_root, made, root_id)
     text = f"Recorded decision {made['id'][:8]}."
     if made["supersedes"]:
         text += f" It supersedes {made['supersedes'][:8]}."
@@ -1688,13 +1693,18 @@ def record_decision(topic: str, decision: str, rationale: str, paths: list[str] 
 
 
 @mcp.tool()
-def decisions(paths: list[str] | None = None, query: str | None = None) -> str:
-    """The accepted decisions for this repo. paths (globs ok): only those
+def decisions(paths: list[str] | None = None, query: str | None = None, repo: str | None = None) -> str:
+    """The accepted decisions for the selected repo. repo: an attached repo
+    alias or path (default: the caller's repo). paths (globs ok): only those
     covering matching files; query: only those whose topic, text or rationale
     contain that text."""
     db = DB()
-    _caller_agent, here = _caller(db)
-    found = knowledge.decisions(db, knowledge.repo_key(here.repo_root), paths, query)
+    caller, here = _caller(db)
+    try:
+        target = _target(db, caller, here, repo)
+    except repos.RepoError as e:
+        return str(e)
+    found = knowledge.decisions(db, knowledge.repo_key(target.repo_root), paths, query)
     return "\n".join(_decision_line(d) for d in found) or "No decisions match."
 
 
