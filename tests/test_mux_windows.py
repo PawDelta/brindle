@@ -97,7 +97,10 @@ class FakePsmux:
             else:
                 self.panes.remove(pane)
         elif command == "kill-window":
-            for pane in self.window(self.find(args)):
+            target = self.find(args)
+            if ":.%" in args[args.index("-t") + 1]:     # a pane's target means the session's active window
+                target = next(p for p in self.panes if p["session_id"] == target["session_id"])
+            for pane in self.window(target):
                 self.panes.remove(pane)
         elif command == "set-option" and args[-2].startswith("@"):
             self.find(args)[args[-2]] = args[-1]
@@ -216,6 +219,14 @@ def test_a_closed_pane_is_gone(psmux):
     assert [(p["session_id"], p["pane_id"]) for p in psmux.panes] == [("$4", "%1")]
     assert psmux.sent("kill-pane") + psmux.sent("kill-window") == [
         ("kill-pane", "-t", "$3:.%1"), ("kill-window", "-t", "$3:@1")]
+
+
+@workaround
+def test_a_panes_window_is_closed_not_the_sessions_active_one(psmux):
+    psmux.panes.append(psmux.pane("$3", "brindle_a", 2, window_id="@2"))
+    tmux.kill_window("%300002")
+    tmux.kill_window("%300002")     # gone: nothing else closes for it
+    assert [(p["session_id"], p["pane_id"]) for p in psmux.panes] == [("$3", "%1"), ("$4", "%1")]
 
 
 @workaround

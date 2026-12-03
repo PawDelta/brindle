@@ -202,7 +202,8 @@ def sweep(db: DB, now: float | None = None) -> list[str]:
         # from its row and the panes as they are after that scan, just before
         # the signal: one resumed (or otherwise moved on) meanwhile is spared,
         # and nothing is scanned between that judgement and the signal.
-        found = procs.agent_pids(list(planned), procs=procs.table())
+        table = procs.table()
+        found = procs.agent_pids(list(planned), procs=table)
         now_panes = tmux.list_panes()
         now_owners = agents.pane_owners(db, now_panes)
         found = {aid: pids for aid, pids in found.items()
@@ -210,7 +211,7 @@ def sweep(db: DB, now: float | None = None) -> list[str]:
                  and leftover(a, lambda a: (agents.is_alive(a, now_panes)
                                             and agents.owns_pane(db, a, now_owners)),
                               lambda a: agents.same_server(a, now_panes))}
-        stopped = procs.terminate({p for pids in found.values() for p in pids}) if found else 0
+        stopped = procs.end({p for pids in found.values() for p in pids}, table) if found else 0
         if stopped:
             done.append(f"stopped {stopped} leftover process(es) of {len(found)} agent(s)")
     # What closed panes left with launchd as its parent, its CLI gone (procs.hand_off):
@@ -1684,7 +1685,7 @@ def orphan_sessions(db: DB) -> list[str]:
         if not abandoned and not tmux.session_idle(name):
             continue
         if abandoned:
-            procs.terminate(procs.descendants([pid for pid, _ in folders]))
+            procs.stop_panes([pid for pid, _ in folders])
         tmux.kill_session(name)
         done.append(f"killed tmux session {name} "
                     f"({'its worktree is gone' if abandoned else 'no running agent'})")

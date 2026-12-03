@@ -1925,6 +1925,8 @@ class Psmux(Dialect):
         - ``default-size`` is kept as the session option ``@brindle_size``, which
           new-window's window is given while nobody is attached (``_sized``);
         - kill-pane of a window's only pane is sent as kill-window (``_close_pane``);
+        - kill-window of a pane's window is sent the window's id, and isn't sent for a pane
+          that has gone: given a pane, psmux kills the session's active window instead;
         - list-panes -a answers as tmux does with no server: psmux prints nothing and
           exits 0, so list-sessions is asked, which says "no server running"."""
         name, *args = cmd
@@ -1932,6 +1934,12 @@ class Psmux(Dialect):
             return subprocess.CompletedProcess(cmd, 0, "", "")
         if name == "kill-pane" and "-t" in args[:-1]:
             return self._close_pane(base, args[args.index("-t") + 1], authorize)
+        if name == "kill-window" and "-t" in args[:-1] and args[args.index("-t") + 1].startswith("%"):
+            at = args.index("-t") + 1
+            window, _ = self._window_of(base, args[at])
+            if window is None:
+                return subprocess.CompletedProcess(cmd, 1, "", f"can't find pane: {args[at]}")
+            args[at] = window
         if name == "if-shell":
             args = [a if a.startswith("#{") else re.sub(r"(?<!\S)[%@]\d+(?!\S)", lambda m: self.native(m[0]), a)
                     for a in args]
@@ -1974,12 +1982,20 @@ class Psmux(Dialect):
         its window goes either way. So a window's only pane is closed with
         kill-window, as tmux closes the window with its last pane. The panes are
         read right before, so a window with another pane in it is never killed."""
+        window, count = self._window_of(base, target)
+        if window is not None and count == "1":
+            return self._send(base, ("kill-window", "-t", self.native(window)), None, authorize)
+        return self._send(base, ("kill-pane", "-t", self.native(target)), None, authorize)
+
+    def _window_of(self, base: list[str], target: str) -> tuple[str | None, str]:
+        """The id of the window pane ``target`` is in now (None: no such pane is
+        listed), and how many panes it has."""
         listing = self.send(base, ("list-panes", "-a", "-F", "#{pane_id}\t#{window_id}\t#{window_panes}"), None, None)
         for line in listing.stdout.splitlines() if listing.returncode == 0 else []:
             pane, window, count = line.split("\t")
-            if pane == target and count == "1":
-                return self._send(base, ("kill-window", "-t", self.native(window)), None, authorize)
-        return self._send(base, ("kill-pane", "-t", self.native(target)), None, authorize)
+            if pane == target:
+                return window, count
+        return None, ""
 
     @staticmethod
     def format_at(name: str, args: list[str]) -> int | None:

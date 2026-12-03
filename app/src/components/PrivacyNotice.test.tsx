@@ -93,8 +93,12 @@ it("sends again after recording a displayed notice, once, and hides it on dismis
   expect(screen.queryByRole("status")).toBeNull();
 });
 
-it("hides the notice once the daemon marks the policy seen", async () => {
-  const { client } = daemon(true);
+it.each([
+  { optIn: false },
+  // Seen on another install of this person (a CLI, another machine): the opt-in banner isn't shown again either.
+  { optIn: true },
+])("hides the notice once the daemon marks the policy seen (opt-in: $optIn)", async ({ optIn }) => {
+  const { client } = daemon(true, optIn ? { enabled: false, active_ping: false, consent_required: true, consent: null } : {});
   await act(async () => { render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />); });
 
   expect(screen.queryByRole("status")).toBeNull();
@@ -108,7 +112,7 @@ it("shows nothing and records nothing while the ping is off", async () => {
   expect([recorded, noticeSeenAtSend]).toEqual([[], []]);
 });
 
-it("requires explicit consent on a fresh regional install before recording and sending", async () => {
+it("records the notice seen on a fresh regional install but requires explicit consent before sending", async () => {
   const { client, status, recorded, noticeSeenAtSend } = daemon(false, {
     enabled: false, active_ping: false, consent_required: true, consent: null, usage_stats: false,
   });
@@ -116,7 +120,7 @@ it("requires explicit consent on a fresh regional install before recording and s
   const turnOn = await screen.findByRole("button", { name: "Turn on" });
   await advanceFrames();
   expect(status.consent).toBeNull();
-  expect([recorded, noticeSeenAtSend]).toEqual([[], []]);
+  expect([recorded, noticeSeenAtSend]).toEqual([[privacyPolicy.version], []]);
 
   await act(async () => { fireEvent.click(turnOn); });
   expect(status.consent).toBe("granted");
@@ -149,6 +153,31 @@ it.each([
   expect(status.notice_seen).toBe(false);
   expect(status.consent).toBeNull();
   expect(noticeSeenAtSend).toEqual([]);
+});
+
+it.each([
+  { optIn: false },
+  { optIn: true },
+])("shows no banner where the engine has the WSL terminal show the notice (opt-in: $optIn)", async ({ optIn }) => {
+  const { client, recorded, noticeSeenAtSend } = daemon(false, {
+    notice_in_terminal: true, enabled: !optIn, active_ping: !optIn, consent_required: optIn, consent: null,
+  });
+  render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />);
+  await act(async () => {});
+  await advanceFrames();
+  expect(screen.queryByRole("status")).toBeNull();
+  expect([recorded, noticeSeenAtSend]).toEqual([[], []]);
+});
+
+it("holds the notice while the sign-in keeps changing, and shows it once the app comes forward settled", async () => {
+  const { client, status } = daemon(false, { notice_held: true });
+  render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />);
+  await act(async () => {});
+  expect(screen.queryByRole("status")).toBeNull();
+  // The sign-in settled on an account that never saw it.
+  status.notice_held = false;
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  expect(await screen.findByRole("status")).toBeTruthy();
 });
 
 it("remembers a declined opt_in across launches until the daemon policy changes", async () => {

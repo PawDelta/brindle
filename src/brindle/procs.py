@@ -20,12 +20,20 @@ processes are found from what brindle sets explicitly:
 
 plus everything those started. Claude Code's daemon itself, this process and
 its ancestors are never included.
+
+Windows shows no environment, and a parent's pid there may be another process's
+by now. So a parent counts only when it began first (windows_table), an agent's
+pane is the launcher there that names the agent and this brindle home
+(_launcher_of), never a pid psmux gives, and a process is ended only as the one
+the list showed: its pid and when it began (end, pidctl.windows_end).
 """
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
+import ntpath
 import os
 import re
 import shutil
@@ -119,6 +127,8 @@ def table() -> dict[int, Proc]:
 
 @sweep_timing.timed("process_table")
 def _read_table() -> dict[int, Proc]:
+    if pidctl.WINDOWS:
+        return windows_table()
     out: dict[int, Proc] = {}
     proc = PROC
     if (proc / "self" / "stat").exists():
@@ -144,29 +154,76 @@ def _read_table() -> dict[int, Proc]:
     return out
 
 
+class Unlisted(spawn.Busy):
+    """Windows' process list can't be read, so which processes are whose is
+    unknown: nothing was stopped, and asking again is safe."""
+
+
 _WINDOWS_LIST = ("$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; "
-                 "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,CommandLine "
+                 "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,CommandLine,"
+                 "@{n='Began';e={if ($_.CreationDate) {$_.CreationDate.ToFileTimeUtc()}}} "
                  "| ConvertTo-Json -Compress")
 
 
 def windows_table() -> dict[int, Proc]:
-    """Every Windows process with its parent and command line, for reading
-    only (``brindle doctor``): no environment can be read, and a parent's pid
-    is never updated, so a tree walked from it isn't safe to stop (:func:`table`
-    is what stopping uses, and doesn't list Windows). Raises OSError or
-    ValueError when the list can't be read, never returning a partial one."""
-    done = spawn.read(["powershell", "-NoProfile", "-NonInteractive", "-Command", _WINDOWS_LIST],
-                      timeout=PS_LIMIT)
-    if done.returncode:
-        raise OSError(f"Get-CimInstance failed ({done.stderr.strip()[:200] or done.returncode})")
+    """Every Windows process with its parent, its command line (no environment
+    can be read) and its birth (microseconds, all the precision the list has).
+    A parent's pid is never updated, and may be a newer process's by now: a
+    parent that has gone, or that isn't known to have begun first, is given as
+    0, which nothing has, so a walk down the tree never enters another's.
+    Raises Unlisted when the list can't be read, never returning a partial one."""
+    try:
+        done = spawn.read(["powershell", "-NoProfile", "-NonInteractive", "-Command", _WINDOWS_LIST],
+                          timeout=PS_LIMIT)
+        if done.returncode:
+            raise OSError(f"Get-CimInstance failed ({done.stderr.strip()[:200] or done.returncode})")
+        rows = {row["ProcessId"]: row for row in json.loads(done.stdout) if row["ProcessId"]}
+        if not (rows.get(os.getpid()) or {}).get("CommandLine"):
+            raise OSError("it is incomplete: this process isn't in it")
+    except (OSError, ValueError, TypeError, KeyError, spawn.Busy, subprocess.SubprocessError) as e:
+        raise Unlisted(f"Windows' process list can't be read, so nothing was stopped: {e}") from e
     out = {}
-    for row in json.loads(done.stdout):
+    for pid, row in rows.items():
         cmd = (row["CommandLine"] or "").replace('\\"', '"')     # Windows' quoting inside an argument
-        out[row["ProcessId"]] = Proc(row["ProcessId"], row["ParentProcessId"], cmd, cmd)
-    own = out.get(os.getpid())
-    if own is None or not own.cmd:
-        raise OSError("the process list is incomplete: this process isn't in it")
+        began, parent = row.get("Began"), rows.get(row["ParentProcessId"], {}).get("Began")
+        real = began is not None and parent is not None and parent <= began
+        out[pid] = Proc(pid, row["ParentProcessId"] if real else 0, cmd, cmd, _windows_birth(began))
     return out
+
+
+def _windows_birth(began: int | None) -> str | None:
+    """``began`` (Windows' ticks of 100 ns) as a Proc's birth."""
+    return None if began is None else str(began // 10)
+
+
+_LAUNCHER = re.compile(r'-I -m brindle\.tmux @brindle_agent "?([\w.-]+)"? "?[\w.-]+"? "?([\w=-]+)"?\s*$')
+
+
+def _launcher_of(p: Proc) -> str | None:
+    """The agent (``-``: none) whose pane on psmux ``p`` is the first process
+    of, None when it isn't one this brindle home started (Psmux.pane_argv: the
+    launch file it names is in the home)."""
+    from brindle.config import brindle_home
+
+    m = _LAUNCHER.search(command_line(p))
+    try:
+        spec = base64.urlsafe_b64decode(m[2]).decode() if m else ""
+    except ValueError:
+        return None
+    home = os.path.dirname(os.path.dirname(spec))
+    mine = os.path.normcase(os.path.abspath(brindle_home()))
+    return m[1] if m and home and os.path.normcase(home) == mine else None
+
+
+_PSMUX = frozenset({"psmux.exe", "pmux.exe", "tmux.exe"})
+
+
+def _is_psmux(p: Proc) -> bool:
+    """A psmux process. A server's panes are never those of the agent that
+    started it, as a tmux server's aren't (it leaves the one that started it)."""
+    m = re.match(r'\s*(?:"([^"]+)"|(\S+))', command_line(p))
+    name = ntpath.basename(m[1] or m[2]).lower() if m else ""
+    return name in _PSMUX or f"{name}.exe" in _PSMUX
 
 
 def _ancestors(procs: dict[int, Proc]) -> set[int]:
@@ -179,6 +236,8 @@ def _ancestors(procs: dict[int, Proc]) -> set[int]:
 
 
 def _is_daemon(p: Proc) -> bool:
+    if pidctl.WINDOWS and _is_psmux(p):
+        return True
     return bool(re.search(r"\bclaude daemon\b|\bdaemon run\b", command_line(p)))
 
 
@@ -227,7 +286,8 @@ def is_spare(p: Proc) -> bool:
 
 
 def is_daemon(p: Proc) -> bool:
-    """Claude Code's daemon: what it hosts isn't the agent's that started it."""
+    """Claude Code's daemon (on Windows psmux too): what it hosts isn't the
+    agent's that started it."""
     return _is_daemon(p)
 
 
@@ -273,7 +333,10 @@ def agent_pids(agent_ids: set[str] | list[str], pane_pids: dict[str, list[int]] 
     out: dict[str, set[int]] = {}
     for aid in set(agent_ids):
         roots = set()
-        roots.update((pane_pids or {}).get(aid, []))
+        if pidctl.WINDOWS:      # psmux may give the pid of a pane's process that has ended
+            roots.update(p.pid for p in procs.values() if _launcher_of(p) == aid)
+        else:
+            roots.update((pane_pids or {}).get(aid, []))
         for p in procs.values():
             if _names_agent(p, aid) and _home_matches(p, from_config=True):
                 roots.add(p.pid)
@@ -567,7 +630,13 @@ def terminate(pids: set[int] | list[int], grace: float = 3.0, owned: dict[int, s
     birth names, read for that pid alone just before its own signal is sent
     (birth_of), so a pid that came round again meanwhile (another's process,
     perhaps after an earlier signal of this batch ended the one it was) is
-    spared."""
+    spared. On Windows ``owned`` is needed (see end), and nothing is
+    asked: what is still ``owned`` ends at once."""
+    if pidctl.WINDOWS:
+        if owned is None:
+            raise ValueError("a Windows process is ended by its pid and birth")
+        return pidctl.windows_end({pid: int(owned[pid]) for pid in pids if owned.get(pid)})
+
     def still(pid: int) -> bool:
         return owned is None or birth_of(pid) == owned.get(pid)
 
@@ -594,9 +663,37 @@ def terminate(pids: set[int] | list[int], grace: float = 3.0, owned: dict[int, s
 
 def stop(agent_ids: set[str] | list[str], pane_pids: dict[str, list[int]] | None = None,
          grace: float = 3.0) -> int:
-    """Stop every process belonging to these agents. Returns how many."""
+    """Stop every process belonging to these agents. Returns how many. On
+    Windows, Unlisted when it can't be told which those are."""
+    if pidctl.WINDOWS:
+        listed = table()
+        found = agent_pids(agent_ids, pane_pids, listed)
+        return end({p for pids in found.values() for p in pids}, listed)
     found = agent_pids(agent_ids, pane_pids)
     return terminate({p for pids in found.values() for p in pids}, grace)
+
+
+def end(pids: set[int], listed: dict[int, Proc]) -> int:
+    """End ``pids``, chosen from ``listed`` (a :func:`table`). On Windows only
+    those that are still the processes listed, with what they have started
+    since; one without a birth is left running."""
+    if not pidctl.WINDOWS:
+        return terminate(pids)
+    owned = {pid: int(birth) for pid in pids if (birth := listed[pid].birth)}
+    return pidctl.windows_end(owned, listed, _PSMUX)
+
+
+def stop_panes(pane_pids: list[int]) -> int:
+    """End the programs of panes nobody owns any more, and all they started.
+    On Windows a pane's pid counts only while it is a launcher of this home."""
+    if not pidctl.WINDOWS:
+        return terminate(descendants(pane_pids))
+    listed = table()
+    return end(_tree(_launchers(pane_pids, listed), listed), listed)
+
+
+def _launchers(pids: list[int], procs: dict[int, Proc]) -> list[int]:
+    return [pid for pid in pids if pid in procs and _launcher_of(procs[pid])]
 
 
 # -- panes closed with their processes left for later --------------------------------
@@ -622,6 +719,11 @@ def _handed_path() -> Path:
 def birth_of(pid: int) -> str | None:
     """The birth of the process ``pid`` is now (as lineage gives it), read
     for it alone; None when no process has that pid."""
+    if pidctl.WINDOWS:
+        try:
+            return _windows_birth(pidctl.windows_began(pid))
+        except OSError:
+            return None
     if (PROC / "self" / "stat").exists():
         try:
             boot = (PROC / "sys" / "kernel" / "random" / "boot_id").read_text().strip()
@@ -646,7 +748,9 @@ def lineage() -> dict[int, Proc]:
     own. Linux: the start time in clock ticks since boot, with the boot's id,
     from one read of its stat (its command line is kept only if a second read
     finds the same birth); macOS: one ``ps`` listing, its start time to the
-    second, a wall-clock date."""
+    second, a wall-clock date. Windows: its one list (windows_table)."""
+    if pidctl.WINDOWS:
+        return windows_table()
     out: dict[int, Proc] = {}
     if (PROC / "self" / "stat").exists():
         try:
@@ -721,6 +825,8 @@ def hand_off(roots: list[int], now: float | None = None) -> int:
         return 0
     seen = lineage()     # parent and birth from the same read: the tree is the noted processes'
     now = time.time() if now is None else now
+    if pidctl.WINDOWS:
+        roots = _launchers(roots, seen)
     found = {pid: [seen[pid].birth, now] for pid in _tree(roots, seen) if seen[pid].birth}
 
     def add(records: dict) -> None:
@@ -755,7 +861,7 @@ def handed_orphans(now: float | None = None) -> dict[int, str]:
             while pid in records and pid not in seen:
                 seen.add(pid)
                 pid = current[pid].ppid
-            return pid == 1
+            return pid == (0 if pidctl.WINDOWS else 1)     # 0: its parent has gone (windows_table)
 
         out = {pid: current[pid].birth for pid in _tree([pid for pid in records if orphaned(pid)], current)
                if current[pid].birth}

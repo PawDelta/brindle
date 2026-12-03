@@ -30,7 +30,7 @@ the engine's update) and Account (the brindle Pro plan, sign-in through the
 system browser, spend). Light and dark follow the system, or the switch at
 the sidebar's foot.
 
-Needs Node 20.19+ (22 in CI). Rust and the Tauri toolchain are needed only for
+Needs Node 20.19+ (26 in CI). Rust and the Tauri toolchain are needed only for
 `npm run tauri dev` / `tauri build`.
 
 ```sh

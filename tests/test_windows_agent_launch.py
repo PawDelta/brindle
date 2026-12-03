@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import (active_ping, agents, autopilot, check_scope, checkpoint, config, coverage_map, disk, entry, git,
+from brindle import (active_ping, agents, autopilot, check_scope, checkpoint, config, coverage_map, demo, disk, entry, git,
                      history, intent, permissions, pidctl, provider_health, provider_homes, providers,
                      providers_install, quota, signin_pause, spawn, tmux, workspaces)
 from brindle.config import set_local
@@ -311,3 +311,31 @@ def test_repository_hooks_are_forwarded_without_symlinks(repo, tmp_path, monkeyp
     git.run(["commit", "--allow-empty", "-F", str(message)], repo)
     assert (repo / "hook-runs").read_text().strip() == "pre-commit"
     assert git.out(["log", "-1", "--format=%B"], repo).strip() == "A change"
+
+
+def test_an_ended_practice_run_leaves_at_most_a_folder_psmux_is_in(db, brindle_home, monkeypatch):
+    monkeypatch.setattr(pidctl, "WINDOWS", True)
+    root = brindle_home / "demo" / "textkit-1"
+    (root / ".git").mkdir(parents=True)
+    git_object = root / ".git" / "object"
+    git_object.write_text("as git leaves its objects")
+    git_object.chmod(0o444)
+    db.add_workspace(Workspace("w-1", str(root), "main", "root", "main", None, str(root), None, "brindle_demo", 1.0))
+    holding, in_use = ["brindle_demo"], True
+    monkeypatch.setattr(tmux, "kill_session", lambda name: name in holding and holding.remove(name))
+
+    def rmtree(path):       # as Windows refuses, on any platform
+        assert not holding and os.access(git_object, os.W_OK)
+        if not in_use:
+            git_object.unlink()
+            git_object.parent.rmdir()
+        raise PermissionError(13, "in use by another process", str(path))      # psmux's spare server's folder
+
+    monkeypatch.setattr(demo.shutil, "rmtree", rmtree)
+    with pytest.raises(agents.AgentError):      # files left: not ended, and it can be asked again
+        demo.end(db)
+    assert db.get_workspace("w-1")
+    in_use = False
+    assert demo.end(db) == [root]
+    assert not any(root.iterdir()) and db.get_workspace("w-1") is None
+    assert demo.end(db) == [] and not root.exists()
