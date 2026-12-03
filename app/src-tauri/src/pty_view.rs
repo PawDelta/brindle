@@ -745,7 +745,7 @@ fn write_keys(keys: mpsc::Receiver<Vec<u8>>, writer: impl Write, on_lost: impl F
     }
 }
 
-/// On Windows a view is the engine's, in WSL, over its daemon's WebSocket.
+/// On Windows a view is the engine's, over its daemon's WebSocket.
 #[cfg(windows)]
 pub use crate::pty_bridge::{PtyView, WindowTaker};
 
@@ -1174,7 +1174,7 @@ fn status_here(_app: &tauri::AppHandle) -> PtyStatus {
     status(&tmux_binary())
 }
 
-/// On Windows: whether the engine in WSL serves views (`pty_bridge`).
+/// On Windows: whether the engine serves views (`pty_bridge`).
 #[cfg(windows)]
 fn status_here(app: &tauri::AppHandle) -> PtyStatus {
     use tauri::Manager;
@@ -1219,7 +1219,7 @@ fn open_view(
     Ok(view)
 }
 
-/// On Windows: the engine's view, through its daemon in WSL (`pty_bridge`).
+/// On Windows: the engine's view, through its daemon (`pty_bridge`).
 #[cfg(windows)]
 fn open_view(
     app: &tauri::AppHandle,
@@ -1351,12 +1351,16 @@ pub enum ClipboardAttachment {
 }
 
 /// Leave all file access and credential checks to the engine. Only translate
-/// the OS namespace here, using the same WSL target as the daemon connection.
+/// the OS namespace here, using the same WSL target as the daemon connection
+/// (a native engine's paths are the app's own).
 #[tauri::command]
 pub async fn pty_view_attachment_path(path: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
         #[cfg(windows)]
-        { crate::wsl::attachment_path(&path) }
+        match crate::native_engine::mode() {
+            crate::native_engine::Mode::Native => Ok(path),
+            crate::native_engine::Mode::Wsl => crate::wsl::attachment_path(&path),
+        }
         #[cfg(not(windows))]
         { Ok(path) }
     }).await.map_err(|e| e.to_string())?

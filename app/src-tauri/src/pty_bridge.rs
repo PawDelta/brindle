@@ -1,8 +1,8 @@
 //! The pty view on Windows (app/docs/terminal-architecture.md, step 4). The
-//! agents' tmux lives inside WSL, where the shell can't open a pty, so the
-//! engine's daemon there runs the view's tmux client (`pty_view` in the
-//! engine) and the app relays it over the daemon's WebSocket
-//! `/v1/pty_view`, on the port and token daemon.json names (`wsl`, `daemon`).
+//! agents' panes are in tmux inside WSL, where the shell can't open a pty, or
+//! in psmux, so the engine's daemon runs the view's client (`pty_view` in the
+//! engine) and the app relays it over the daemon's WebSocket `/v1/pty_view`,
+//! on the port and token daemon.json names (`native_engine`, `wsl`, `daemon`).
 //! The webview sees the same `PtyViewEvent`s as on macOS and Linux, so
 //! api/ptyView.ts's `tauriPtyView` is the same on every OS.
 //!
@@ -27,6 +27,7 @@ use tungstenite::protocol::Role;
 use tungstenite::{Message, WebSocket};
 
 use crate::daemon::{base64, DaemonInfo};
+use crate::native_engine::Mode;
 use crate::pty_view::{Crop, PtyStatus, PtyViewEvent};
 
 /// The daemon's route for a view.
@@ -37,9 +38,17 @@ pub const ENGINE_TOO_OLD: &str = "Sessions can't be shown in the app with the br
      upgrade it there (uv tool upgrade brindle, then brindle daemon stop; the app starts the new one) \
      and check again.";
 
+/// The same of a native engine.
+pub const NATIVE_TOO_OLD: &str = "Sessions can't be shown in the app with the brindle installed here: \
+     upgrade it (uv tool upgrade brindle, then brindle daemon stop; the app starts the new one) and check again.";
+
 /// Whether the webview can show panes, from the engine's `GET /v1/meta`
-/// (status and body, or why it couldn't be asked).
-pub fn status_of(meta: Result<(u16, String), String>) -> PtyStatus {
+/// (status and body, or why it couldn't be asked), run where `mode` says.
+pub fn status_of(meta: Result<(u16, String), String>, mode: Mode) -> PtyStatus {
+    let (mux, old) = match mode {
+        Mode::Native => ("the engine's psmux", NATIVE_TOO_OLD),
+        Mode::Wsl => ("the engine's, in WSL", ENGINE_TOO_OLD),
+    };
     let body = match meta {
         Ok((200, body)) => body,
         Ok((status, body)) => {
@@ -49,9 +58,9 @@ pub fn status_of(meta: Result<(u16, String), String>) -> PtyStatus {
     };
     let serves = serde_json::from_str::<serde_json::Value>(&body).is_ok_and(|meta| meta["pty_view"] == true);
     if serves {
-        PtyStatus::Ready { tmux: "the engine's, in WSL".into() }
+        PtyStatus::Ready { tmux: mux.into() }
     } else {
-        PtyStatus::Unusable { message: ENGINE_TOO_OLD.into() }
+        PtyStatus::Unusable { message: old.into() }
     }
 }
 
@@ -329,12 +338,13 @@ mod run {
     use super::*;
     use crate::daemon::Engine;
 
-    /// Whether the engine in WSL serves views (found, or started, first).
+    /// Whether the engine serves views (found, or started, first).
     pub fn status(engine: &Engine) -> PtyStatus {
-        status_of(engine.get("/v1/meta"))
+        let meta = engine.get("/v1/meta");
+        status_of(meta, crate::native_engine::mode())
     }
 
-    /// A view through the engine's daemon in WSL.
+    /// A view through the engine's daemon.
     pub fn open(
         engine: &Engine,
         server: Option<&str>,
@@ -359,16 +369,16 @@ mod tests {
 
     #[test]
     fn the_engine_serves_views_when_its_meta_says_so() {
-        let ready = status_of(Ok((200, r#"{"engine_version": "0.6.0", "pty_view": true}"#.into())));
+        let ready = status_of(Ok((200, r#"{"engine_version": "0.6.0", "pty_view": true}"#.into())), Mode::Wsl);
         assert!(matches!(ready, PtyStatus::Ready { .. }), "{ready:?}");
         assert_eq!(
-            status_of(Ok((200, r#"{"engine_version": "0.5.0"}"#.into()))),
+            status_of(Ok((200, r#"{"engine_version": "0.5.0"}"#.into())), Mode::Wsl),
             PtyStatus::Unusable { message: ENGINE_TOO_OLD.into() }
         );
-        let refused = status_of(Ok((500, "{}".into())));
+        let refused = status_of(Ok((500, "{}".into())), Mode::Wsl);
         assert!(matches!(&refused, PtyStatus::Unusable { message } if message.contains("500")), "{refused:?}");
         assert_eq!(
-            status_of(Err("the brindle daemon is unreachable".into())),
+            status_of(Err("the brindle daemon is unreachable".into()), Mode::Wsl),
             PtyStatus::Unusable { message: "the brindle daemon is unreachable".into() }
         );
     }

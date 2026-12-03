@@ -1,4 +1,4 @@
-import { realpathSync } from "node:fs";
+import { realpathSync, writeSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 // ESM resolve hook for Node 20.6+ (see preload.cjs): refuse Playwright by name or resolved path.
@@ -22,6 +22,8 @@ export async function resolve(specifier, context, nextResolve) {
 }
 
 function block() {
-  console.error("browsers are disabled for this worker; use vitest (jsdom) instead of Playwright");
+  // Straight to the descriptor: hooks run on a thread of their own, whose console is relayed by the
+  // main thread, and Node 24 exits before relaying it.
+  writeSync(2, "browsers are disabled for this worker; use vitest (jsdom) instead of Playwright\n");
   process.exit(1);
 }

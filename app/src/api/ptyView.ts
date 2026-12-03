@@ -6,7 +6,7 @@
    resize, and its bytes, exit and error back, then close). On macOS and
    Linux it is the shell's pty view (src-tauri/src/pty_view.rs,
    tauriPtyView); on Windows the same tauriPtyView, the shell relaying the
-   engine's view in WSL over its daemon's WebSocket
+   engine's view (native or in WSL) over its daemon's WebSocket
    (src-tauri/src/pty_bridge.rs); the measuring rig and the e2e tests reach
    the same Rust over a local WebSocket (wsPtyView,
    src-tauri/examples/pty_ws.rs). Bytes are bytes both ways:
@@ -68,7 +68,7 @@ export type PtyViewOpener = (at: PtyViewTarget, size: { cols: number; rows: numb
 
 /* pty_view_status: whether panes can show through the pty view. "unusable":
    it can't work here (tmux older than 3.2, or none; on Windows, an engine
-   in WSL too old to serve views), in words to show. */
+   too old to serve views), in words to show. */
 export type PtyStatus = { kind: "pending" } | { kind: "ready"; tmux: string } | { kind: "unusable"; message: string };
 
 /* How the app shows panes: the pty view's status, the seam, and where what
