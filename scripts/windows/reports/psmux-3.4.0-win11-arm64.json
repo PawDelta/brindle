@@ -1,0 +1,507 @@
+{
+  "tmux": "psmux",
+  "version": "tmux 3.4.0\npsmux 3.4.0 (20aa1d7 2026-10-13)",
+  "platform": "Windows-11-10.0.26100-SP0",
+  "start_dir_mode": "flag",
+  "passed": 39,
+  "failed": 32,
+  "cases": [
+    {
+      "name": "commands return with piped stdout/stderr (as brindle captures them)",
+      "group": "create",
+      "ok": true,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-5f90c909 list-sessions -F #{session_name}",
+      "output": ""
+    },
+    {
+      "name": "new-session -d -s -n -c -x -y -e (default shell in the first window)",
+      "group": "create",
+      "ok": true,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-39f076b5 capture-pane -p -J -t %2 -S -200",
+      "output": "exit 0\nPID=6500 PPID=1356\nCWD=tmux-conformance-4m2hc2pv\nCONF_A=one two\nCONF_B=x=y"
+    },
+    {
+      "name": "has-session -t =name matches exactly",
+      "group": "create",
+      "ok": true,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-0bf341c4 has-session -t =brindle_missing",
+      "output": "exit 1"
+    },
+    {
+      "name": "-c <start-directory> itself: new-session, new-window, split-window, respawn-pane (any --start-dir-mode)",
+      "group": "start-dir",
+      "ok": true,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-3dfa4e17 capture-pane -p -J -t %1 -S -200",
+      "output": "exit 0\nPID=6748 PPID=9660\nCWD=conform three start"
+    },
+    {
+      "name": "send-keys right after new-session -d are not lost",
+      "group": "input",
+      "ok": true,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-41c4c33f capture-pane -p -J -t %1 -S -200",
+      "output": "exit 0\nearly keys\nGOT=[early keys]"
+    },
+    {
+      "name": "set-environment / show-environment -t and -g",
+      "group": "environment",
+      "ok": true,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-25a6efa0 capture-pane -p -J -t %5 -S -200",
+      "output": "exit 0\nPID=5884 PPID=3244\nCWD=tmux-conformance-4m2hc2pv\nCONF_GLOBAL=g\nBRINDLE_HOME=C:\\Users\\David\\AppData\\Local\\Temp\\tmux-conformance-4m2hc2pv"
+    },
+    {
+      "name": "chained show-environment -g ; -t prints both, in order",
+      "group": "environment",
+      "ok": true,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-919e2a45 show-environment -g ; show-environment -t =s452be5",
+      "output": "exit 0\nALLUSERSPROFILE=C:\\ProgramData\nAPPDATA=C:\\Users\\David\\AppData\\Roaming\nC28FC6F98A2C44ABBBD89D6A3037D0D9_POSIX_FD_STATE=AAAAAAICAjY=\nCOMMONPROGRAMFILES=C:\\Program Files\\Common Files\nCOMMONPROGRAMFILES(ARM)=C:\\Program Files (Arm)\\Common Files\nCOMMONPROGRAMFILES(X86)=C:\\Program Files (x86)\\Common Files\nCOMMONPROGRAMW6432=C:\\Program Files\\Common Files\nCOMPUTERNAME=WIN-5N2029J3QUL\nCOMSPEC=C:\\WINDOWS\\system32\\cmd.exe\nCONF_ORDER=global\nDRIVERDATA=C:\\Windows\\System32\\Drivers\\DriverData\nHOME=C:\\Users\\David\nHOMEDRIVE=C:\nHOMEPATH=\\Users\\David\nLOCALAPPDATA=C:\\Users\\David\\AppData\\Local\nLOGNAME=david\nNUMBER_OF_PROCESSORS=4\nONEDRIVE=C:\\Users\\David\\OneDrive\nOS=Windows_NT\nPATH=C:\\Users\\David\\AppData\\Roaming\\uv\\python\\cpython-3.12-windows-aarch64-none\\Scripts;C:\\Users\\David\\AppData\\Roaming\\uv\\python\\cpython-3.12-windows-aarch64-none;C:\\WINDOWS\\system32;C:\\WINDOWS;C:\\WINDOWS\\System32\\Wbem;C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\;C:\\WINDOWS\\System32\\OpenSSH\\;C:\\Program Files\\Git\\cmd;C:\\Program Files\\GitHub CLI\\;C:\\Users\\David\\AppData\\Local\\Microsoft\\WindowsApps;C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links;;C:\\Users\\David\\.local\\bin\nPATHEXT=.COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC;.CPL\nPROCESSOR_ARCHITECTURE=ARM64\nPROCESSOR_IDENTIFIER=ARMv8 (64-bit) Family 8 Model 0 Revision   0, QEMU\nPROCESSOR_LEVEL=0\nPROCESSOR_REVISION=0000\nPROGRAMDATA=C:\\ProgramData\nPROGRAMFILES=C:\\Program Files\nPROGRAMFILES(ARM)=C:\\Program Files (Arm)\nPROGRAMFILES(X86)=C:\\Program Files (x86)\nPROGRAMW6432=C:\\Program Files\nPROMPT=david@WIN-5N2029J3QUL $P$G\nPSMODULEPATH=C:\\Users\\David\\Documents\\WindowsPowerShell\\Modules;C:\\Program Files\\WindowsPowerShell\\Modules;C:\\WINDOWS\\system32\\WindowsPowerShell\\v1.0\\Modules\nPSMUX_TARGET_SESSION=conform-919e2a45__s452be5\nPUBLIC=C:\\Users\\Public\nSHELL=c:\\windows\\system32\\windowspowershell\\v1.0\\powershell.exe\nSSH_CLIENT=192.168.64.1 55228 22\nSSH_CONNECTION=192.168.64.1 55228 192.168.64.2 22\nSYSTEMDRIVE=C:\nSYSTEMROOT=C:\\WINDOWS\nTEMP=C:\\Users\\David\\AppData\\Local\\Temp\nTMP=C:\\Users\\David\\AppData\\Local\\Temp\nUSER=david\nUSERDOMAIN=WORKGROUP\nUSERNAME=david\nUSERPROFILE=C:\\Users\\David\nUV=C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\uv.exe\nUV_RUN_RECURSION_DEPTH=1\nWINDIR=C:\\WINDOWS\nCONF_ORDER=session\n-DISPLAY\n-KRB5CCNAME\n-SSH_AGENT_PID\n-SSH_ASKPASS\n-SSH_AUTH_SOCK\nSSH_CONNECTION=192.168.64.1 55228 192.168.64.2 22\n-WINDOWID\n-XAUTHORITY"
+    },
+    {
+      "name": "chain ';' runs each command and stops at the first failure",
+      "group": "chain",
+      "ok": false,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-50d37b8f display-message -p -t %4 #{window_width}x#{window_height}",
+      "output": "default-size of a new window: got '120x40', wanted '101x31'\nexit 0\n120x40"
+    },
+    {
+      "name": "chain: an argument ending in ';' escaped as '\\;' stays literal",
+      "group": "chain",
+      "ok": false,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-fbfeb7eb show-options -g -q -v @conf_semi",
+      "output": "the escaped argument: got 'value\\\\;', wanted 'value;'\nexit 0\nvalue\\;"
+    },
+    {
+      "name": "new-window -d -P -F: cwd, name, focus unchanged, TMUX_PANE",
+      "group": "create",
+      "ok": true,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-5cd22d75 list-windows -t =se1d191 -F #{window_name}",
+      "output": "exit 0\nshell\nagent"
+    },
+    {
+      "name": "new-window passes argv verbatim (no shell)",
+      "group": "create",
+      "ok": false,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-aa324a6d capture-pane -p -J -t %3 -S -200",
+      "output": "waited 15s for 'ARG8=[' in pane %3\nexit 0\nARG0=[a b]\nARG1=[say hi]\nARG2=[C:\\Users\\David]\nARG3=[%PATH%]"
+    },
+    {
+      "name": "new-window accepts a command of 8000 bytes",
+      "group": "create",
+      "ok": true,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-4085517e capture-pane -p -J -t %3 -S -200",
+      "output": "exit 0\nLONG-OK\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\npppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\nppppppppppppppp"
+    },
+    {
+      "name": "a pane tags itself: set-option -p -t $TMUX_PANE",
+      "group": "option",
+      "ok": true,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-3ac1474a show-options -p -q -t %3 -v @brindle_agent",
+      "output": "exit 0\nagent-7"
+    },
+    {
+      "name": "set-option -p / show-options -p -q -v @brindle_* pane options",
+      "group": "option",
+      "ok": true,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-1516cacf show-options -p -q -t %999999 -v @brindle_agent",
+      "output": "exit 1\npsmux: can't find pane: %999999"
+    },
+    {
+      "name": "list-panes -a -F: ids, liveness, tags, activity, tab-separated",
+      "group": "format",
+      "ok": false,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-9686e369 list-panes -a -F \"#{window_id}\t#{pane_id}\t#{pane_dead}\t#{pane_dead_status}\t#{pane_dead_signal}\t#{@brindle_agent}\t#{@brindle_sidebar}\t#{window_activity}\"",
+      "output": "a live pane's dead fields: got ['0', '0', '0'], wanted ['0', '', '']\nexit 0\n@1\t%1\t0\t0\t0\t\troot-1\t1796272057\n@2\t%3\t0\t0\t0\ta-1\t\t1796272057"
+    },
+    {
+      "name": "list-panes: pane_pid, current path/command, start command, session fields",
+      "group": "format",
+      "ok": true,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-4c77f75f list-panes -s -t =brindle_info -F \"#{pane_pid}\t#{pane_current_path}\"",
+      "output": "exit 0\n11112\tC:\\Users\\David\\AppData\\Local\\Temp\\tmux-conformance-4m2hc2pv\n4236\tC:\\Users\\David\\AppData\\Local\\Temp\\tmux-conformance-4m2hc2pv"
+    },
+    {
+      "name": "pane_start_command keeps the agent tag and launch id (agent_panes, if-shell -F #{m:})",
+      "group": "format",
+      "ok": true,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-dc5c0128 list-panes -a -F #{pane_id}",
+      "output": "exit 0\n%1"
+    },
+    {
+      "name": "format conditionals: #{?} #{||} #{&&} #{!} #{==}",
+      "group": "format",
+      "ok": false,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-a6c09666 display-message -p -t %1 #{&&:#{@brindle},#{!:#{@brindle_sidebar}}}",
+      "output": "#{&&:..,#{!:..}} for a chat pane: got '0', wanted '1'\nexit 0\n0"
+    },
+    {
+      "name": "display-message -p: ids, sizes, dead, zoom, session, pid, version, status",
+      "group": "format",
+      "ok": true,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-0f967364 display-message -p -t %999999 #{pane_dead}",
+      "output": "exit 1\npsmux: can't find pane: %999999"
+    },
+    {
+      "name": "display -p (alias) with client formats and pane_bg / window-style",
+      "group": "format",
+      "ok": false,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-8196899c display -p -t %1 [#{client_termfeatures}]",
+      "output": "client_termfeatures, no client: got '[256,RGB,hyperlinks,title]', wanted '[]'\nexit 0\n[256,RGB,hyperlinks,title]"
+    },
+    {
+      "name": "-u keeps non-ASCII text",
+      "group": "format",
+      "ok": true,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-0b6e4a9b display-message -p -t %3 #{window_name}",
+      "output": "exit 0\ncaf\u00e9-\u2713"
+    },
+    {
+      "name": "list-windows / list-sessions formats",
+      "group": "format",
+      "ok": true,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-84db38d7 list-sessions -F #{pid}",
+      "output": "exit 0\n4756"
+    },
+    {
+      "name": "list-clients with no client prints nothing",
+      "group": "client",
+      "ok": true,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-6d21d63a list-clients -t %1 -F #{client_name}",
+      "output": "exit 0"
+    },
+    {
+      "name": "split-window -d -h -b -l 30 -e: left sidebar, focus kept",
+      "group": "layout",
+      "ok": false,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-11b9215b display-message -p -t %2 \"#{pane_left} #{pane_width} #{pane_top}\"",
+      "output": "left, width, top: got '90 30 0', wanted '0 30 0'\nexit 0\n90 30 0"
+    },
+    {
+      "name": "split-window -v -l 12: bottom sidebar",
+      "group": "layout",
+      "ok": true,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-5c6bc5fc display-message -p -t %3 \"#{pane_bottom} #{window_height}\"",
+      "output": "exit 0\n39 40"
+    },
+    {
+      "name": "join-pane -d -h -b -l 30 -s -t moves the pane and closes its window",
+      "group": "layout",
+      "ok": true,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-21861cc8 list-panes -t %3 -F #{pane_id}",
+      "output": "exit 0\n%5\n%3\n%1"
+    },
+    {
+      "name": "move-pane -d -s -t",
+      "group": "layout",
+      "ok": true,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-a6f9b719 display-message -p -t %3 #{window_id}",
+      "output": "exit 0\n@2"
+    },
+    {
+      "name": "break-pane -d -s",
+      "group": "layout",
+      "ok": true,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-cefca0e2 list-windows -t =s39f6e7 -F #{window_id}",
+      "output": "exit 0\n@1\n@2"
+    },
+    {
+      "name": "swap-pane -d -s -t",
+      "group": "layout",
+      "ok": true,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-b711f0a3 display-message -p -t %3 #{window_id}",
+      "output": "exit 0\n@1"
+    },
+    {
+      "name": "link-window shows one window in a second session; kill-session keeps it",
+      "group": "layout",
+      "ok": false,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-61c57a53 link-window -s @2 -t =brindle-view-1-1:",
+      "output": "exit 1: psmux: can't find window: @2\nexit 1\npsmux: can't find window: @2"
+    },
+    {
+      "name": "respawn-pane -k -c -e -- replaces the program",
+      "group": "create",
+      "ok": true,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-3048baba capture-pane -p -J -t %1 -S -200",
+      "output": "exit 0\nPID=10800 PPID=3364\nCWD=tmux-conformance-4m2hc2pv\nCONF_RESPAWN=r1"
+    },
+    {
+      "name": "respawn-pane revives a dead pane (no -k)",
+      "group": "create",
+      "ok": true,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-cd8bab3d display-message -p -t %2 #{pane_dead}",
+      "output": "exit 0\n0"
+    },
+    {
+      "name": "remain-on-exit on: dead pane kept with its exit status and output",
+      "group": "exit-code",
+      "ok": false,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-a558d488 display-message -p -t %3 #{pane_dead_status}",
+      "output": "pane_dead_status: got '0', wanted '3'\nexit 0\n0"
+    },
+    {
+      "name": "pane_dead_signal names a killed program's signal",
+      "group": "exit-code",
+      "ok": true,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-6ea56eba display-message -p -t %3 #{pane_dead_signal}",
+      "output": "exit 0\n0"
+    },
+    {
+      "name": "remain-on-exit failed: closes on exit 0, keeps a failure",
+      "group": "exit-code",
+      "ok": true,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-02654630 display-message -p -t %7 #{pane_dead}",
+      "output": "exit 0\n1"
+    },
+    {
+      "name": "kill-pane / kill-window / kill-session remove their target",
+      "group": "kill",
+      "ok": false,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-ecd02ba2 kill-window -t @2",
+      "output": "exit 1: ERROR: can't find window: @2\nexit 1\nERROR: can't find window: @2"
+    },
+    {
+      "name": "chained kill-pane ; kill-window ; kill-session",
+      "group": "kill",
+      "ok": false,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-3859b05d kill-pane -t %3 ; kill-window -t %5 ; kill-session -t =s293d6d",
+      "output": "exit 1: psmux: can't find session: s293d6d\nexit 1\npsmux: can't find session: s293d6d"
+    },
+    {
+      "name": "kill-server ends it; then no server answers as brindle expects",
+      "group": "kill",
+      "ok": false,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-30a99a33 list-panes -a -F #{pane_id}",
+      "output": "waited 15s for a nonzero exit saying 'no server running' (or 'error connecting to ...')\nexit 0"
+    },
+    {
+      "name": "resize-pane -x / -y and -Z zoom toggle",
+      "group": "layout",
+      "ok": false,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-e8d530fb display-message -p -t %3 #{pane_width}",
+      "output": "-x: got '30', wanted '25'\nexit 0\n30"
+    },
+    {
+      "name": "select-pane / select-window, including <window>.+ and :.+",
+      "group": "layout",
+      "ok": true,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-9c1a3957 display-message -p -t @1 #{pane_id}",
+      "output": "exit 0\n%3"
+    },
+    {
+      "name": "session options: the theme apply_theme sets",
+      "group": "option",
+      "ok": true,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-a583e620 display-message -p -t =s2c003c: #{status}",
+      "output": "exit 0\noff"
+    },
+    {
+      "name": "set-option -w window options and window-style, per window",
+      "group": "option",
+      "ok": false,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-bec41577 show-options -w -v -t @1 pane-border-style",
+      "output": "pane-border-style: got '', wanted 'fg=#1e3529'\nexit 0"
+    },
+    {
+      "name": "window-size: set, show-options -w -v, set-option -w -u",
+      "group": "option",
+      "ok": false,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-899a21d2 show-options -w -v -t %1 window-size",
+      "output": "unset prints nothing: got 'latest', wanted ''\nexit 0\nlatest"
+    },
+    {
+      "name": "set-option -s focus-events / show-options -gs",
+      "group": "option",
+      "ok": true,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-aa259a89 show-options -gs focus-events",
+      "output": "exit 0\nfocus-events on"
+    },
+    {
+      "name": "exit codes: bad targets, unknown option, unknown command",
+      "group": "exit-code",
+      "ok": false,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-699a191a has-session -t =conform-none",
+      "output": "has-session failed without saying why on stderr\nexit 1"
+    },
+    {
+      "name": "a chain stops at a rejected set-option (batch fallback)",
+      "group": "exit-code",
+      "ok": false,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-b815dfd8 set-option -g @conf_before 1 ; set-option -g conform-no-such-option 1 ; set-option -g @conf_after 1",
+      "output": "exited 0, but brindle relies on a nonzero exit here\nexit 0"
+    },
+    {
+      "name": "run-shell -b runs a command, ## stays literal, formats expand",
+      "group": "hook",
+      "ok": true,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-a665cfef show-options -g -q -v @conf_run",
+      "output": "exit 0\n%1-#"
+    },
+    {
+      "name": "hook session-window-changed fires (set-hook -t session)",
+      "group": "hook",
+      "ok": false,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-984a93f4 show-options -g -q -v @conf_swc",
+      "output": "waited 15s for session-window-changed\nexit 0"
+    },
+    {
+      "name": "hook window-resized pins the sidebar; set-hook -u removes it",
+      "group": "hook",
+      "ok": false,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-b1a18aee display-message -p -t %3 #{pane_width}",
+      "output": "waited 15s for window-resized to resize the sidebar to 36\nexit 0\n45"
+    },
+    {
+      "name": "hook window-layout-changed with if-shell -F pins the sidebar",
+      "group": "hook",
+      "ok": false,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-6b1e13ab display-message -p -t %3 #{pane_width}",
+      "output": "waited 15s for window-layout-changed to resize the sidebar to 36\nexit 0\n60"
+    },
+    {
+      "name": "pane-died hook (set-hook -p): gets #{pane_dead_status} and respawns the pane",
+      "group": "hook",
+      "ok": false,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-3c7e9aae show-options -g -q -v @conf_died",
+      "output": "waited 15s for pane-died to report the exit status 7\nexit 0\n0"
+    },
+    {
+      "name": "command strings quoted as shlex.quote does; ## in if-shell's command",
+      "group": "hook",
+      "ok": false,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-08515e5b show-options -g -q -v @conf_quote",
+      "output": "waited 15s for the quoted hook command to arrive intact\nexit 0"
+    },
+    {
+      "name": "wait-for: -S before the wait is remembered",
+      "group": "wait",
+      "ok": true,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-eb340a19 wait-for conform-early",
+      "output": "exit 0"
+    },
+    {
+      "name": "wait-for holds a pane back until -S (gated launch)",
+      "group": "wait",
+      "ok": false,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-06e5919d capture-pane -p -J -t %2 -S -200",
+      "output": "wait-for returned without a signal\nexit 0\nGATE-CLOSED\nGATE-OPEN 0"
+    },
+    {
+      "name": "if-shell runs a shell command and picks a branch",
+      "group": "hook",
+      "ok": true,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-8a1805e8 show-options -g -q -v @conf_if",
+      "output": "exit 0\nno"
+    },
+    {
+      "name": "capture-pane -p with -J joins wrapped lines, without it one per row",
+      "group": "capture",
+      "ok": false,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-0b05ad94 capture-pane -p -J -t %3 -S -200",
+      "output": "-J: got 'WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW', wanted 'WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWEND'\nexit 0\nWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW\nWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWEND"
+    },
+    {
+      "name": "capture-pane -e includes colour escapes",
+      "group": "capture",
+      "ok": true,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-bcc4a93a capture-pane -p -J -t %3 -S -40",
+      "output": "exit 0\nREDTEXT plain"
+    },
+    {
+      "name": "capture-pane -S -N reaches into scrollback",
+      "group": "capture",
+      "ok": true,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-1663332f capture-pane -p -t %3 -S -5",
+      "output": "exit 0\nline-076\nline-077\nline-078\nline-079\nline-080\nline-081\nline-082\nline-083\nline-084\nline-085\nline-086\nline-087\nline-088\nline-089\nline-090\nline-091\nline-092\nline-093\nline-094\nline-095\nline-096\nline-097\nline-098\nline-099"
+    },
+    {
+      "name": "send-keys -l types literally, with and without --",
+      "group": "input",
+      "ok": true,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-536b87f2 capture-pane -p -J -t %3 -S -200",
+      "output": "exit 0\nREADY\n45 6e 74 65 72 20 43 2d 63 20 c3 a9 3b 20 23 7b 78 7d 20 2d 6e 20 24 48 4f 4d 45"
+    },
+    {
+      "name": "send-keys key names: Enter Escape Up Down C-c C-l",
+      "group": "input",
+      "ok": true,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-03ab6b71 capture-pane -p -J -t %3 -S -200",
+      "output": "exit 0\nREADY\n0d 03 0c 1b 5b 41 1b 5b 42 1b"
+    },
+    {
+      "name": "paste: load-buffer -, send-keys -l lead, paste-buffer -p -d, Enter",
+      "group": "paste",
+      "ok": true,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-a8756cb8 paste-buffer -b brindle-conf -t %3",
+      "output": "exit 1\npsmux: no buffer brindle-conf"
+    },
+    {
+      "name": "paste-buffer -p without bracketed-paste mode sends the text alone",
+      "group": "paste",
+      "ok": true,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-d098586b capture-pane -p -J -t %3 -S -200",
+      "output": "exit 0\nREADY\n70 6c 61 69 6e 20 74 65 78 74"
+    },
+    {
+      "name": "load-buffer from a file; a large buffer from stdin; delete-buffer",
+      "group": "paste",
+      "ok": false,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-ab501b4d show-buffer -b brindle-file",
+      "output": "exited 0, but brindle relies on a nonzero exit here\nexit 0"
+    },
+    {
+      "name": "copy-mode and send-keys -X: select a line, copy, cancel",
+      "group": "paste",
+      "ok": true,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-e1c504a8 display-message -p -t %3 #{pane_in_mode}",
+      "output": "exit 0\n0"
+    },
+    {
+      "name": "bind-key: brindle's copy-mode, root mouse and prefix S bindings",
+      "group": "config",
+      "ok": false,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-71e0af55 list-keys -T copy-mode",
+      "output": "MouseDragEnd1Pane isn't bound in table copy-mode\nexit 0\nbind-key -T copy-mode C-c if-shell -F #{&&:#{@brindle},#{!:#{@brindle_sidebar}}} 'send-keys -X cancel ; send-keys C-c' 'send-keys -X cancel'\nbind-key -T copy-mode C-b send-keys -X cursor-left\nbind-key -T copy-mode C-d send-keys -X halfpage-down\nbind-key -T copy-mode C-e send-keys -X end-of-line\nbind-key -T copy-mode C-f send-keys -X cursor-right\nbind-key -T copy-mode C-u send-keys -X halfpage-up\nbind-key -T copy-mode C-v send-keys -X page-down\nbind-key -T copy-mode Enter send-keys -X copy-pipe-and-cancel\nbind-key -T copy-mode Escape send-keys -X cancel\nbind-key -T copy-mode Space send-keys -X begin-selection\nbind-key -T copy-mode $ send-keys -X end-of-line\nbind-key -T copy-mode % send-keys -X next-matching-bracket\nbind-key -T copy-mode , send-keys -X jump-reverse\nbind-key -T copy-mode / send-keys -X search-forward\nbind-key -T copy-mode 0 send-keys -X start-of-line\nbind-key -T copy-mode ; send-keys -X jump-again\nbind-key -T copy-mode ? send-keys -X search-backward\nbind-key -T copy-mode A send-keys -X append-selection-and-cancel\nbind-key -T copy-mode B send-keys -X previous-space\nbind-key -T copy-mode D send-keys -X copy-pipe-end-of-line-and-cancel\nbind-key -T copy-mode E send-keys -X next-space-end\nbind-key -T copy-mode F send-keys -X jump-backward\nbind-key -T copy-mode H send-keys -X top-line\nbind-key -T copy-mode L send-keys -X bottom-line\nbind-key -T copy-mode M send-keys -X middle-line\nbind-key -T copy-mode N send-keys -X search-reverse\nbind-key -T copy-mode P send-keys -X toggle-position\nbind-key -T copy-mode T send-keys -X jump-to-backward\nbind-key -T copy-mode V send-keys -X select-line\nbind-key -T copy-mode W send-keys -X next-space\nbind-key -T copy-mode X send-keys -X set-mark\nbind-key -T copy-mode ] send-keys -X cancel\nbind-key -T copy-mode ^ send-keys -X back-to-indentation\nbind-key -T copy-mode b send-keys -X previous-word\nbind-key -T copy-mode e send-keys -X next-word-end\nbind-key -T copy-mode f send-keys -X jump-forward\nbind-key -T copy-mode h send-keys -X cursor-left\nbind-key -T copy-mode j send-keys -X cursor-down\nbind-key -T copy-mode k send-keys -X cursor-up\nbind-key -T copy-mode l send-keys -X cursor-right\nbind-key -T copy-mode n send-keys -X search-again\nbind-key -T copy-mode o send-keys -X other-end\nbind-key -T copy-mode q send-keys -X cancel\nbind-key -T copy-mode r send-keys -X refresh-from-pane\nbind-key -T copy-mode t send-keys -X jump-to-forward\nbind-key -T copy-mode v send-keys -X begin-selection\nbind-key -T copy-mode w send-keys -X next-word\nbind-key -T copy-mode y send-keys -X copy-selection-and-cancel\nbind-key -T copy-mode z send-keys -X scroll-middle\nbind-key -T copy-mode { send-keys -X previous-paragraph\nbind-key -T copy-mode } send-keys -X next-paragraph\nbind-key -T copy-mode Home send-keys -X start-of-line\nbind-key -T copy-mode End send-keys -X end-of-line\nbind-key -T copy-mode NPage send-keys -X page-down\nbind-key -T copy-mode PPage send-keys -X page-up\nbind-key -T copy-mode Up send-keys -X cursor-up\nbind-key -T copy-mode Down send-keys -X cursor-down\nbind-key -T copy-mode Left send-keys -X cursor-left\nbind-key -T copy-mode Right send-keys -X cursor-right\nbind-key -T copy-mode C-Space send-keys -X begin-selection\nbind-key -T copy-mode C-a send-keys -X start-of-line\nbind-key -T copy-mode C-g send-keys -X cancel\nbind-key -T copy-mode C-n send-keys -X cursor-down\nbind-key -T copy-mode C-p send-keys -X cursor-up\nbind-key -T copy-mode C-r send-keys -X search-backward\nbind-key -T copy-mode C-s send-keys -X search-forward\nbind-key -T copy-mode M-< send-keys -X history-top\nbind-key -T copy-mode M-> send-keys -X history-bottom\nbind-key -T copy-mode M-b send-keys -X previous-word\nbind-key -T copy-mode M-f send-keys -X next-word\nbind-key -T copy-mode M-v send-keys -X page-up\nbind-key -T copy-mode M-w send-keys -X copy-pipe-and-cancel\nbind-key -T copy-mode M-x send-keys -X jump-to-mark\nbind-key -T copy-mode C-Up send-keys -X scroll-up\nbind-key -T copy-mode C-Down send-keys -X scroll-down"
+    },
+    {
+      "name": "source-file - (stdin): the app view's key table, in one command list",
+      "group": "config",
+      "ok": false,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-22f57c66 list-keys -T brindle-view",
+      "output": "MouseDown1Pane isn't bound in table brindle-view\nexit 0"
+    },
+    {
+      "name": "source-file <path>; a bad line makes it exit nonzero",
+      "group": "config",
+      "ok": false,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-2d999296 source-file \"C:\\Users\\David\\AppData\\Local\\Temp\\tmux-conformance-4m2hc2pv\\conform file.conf\"",
+      "output": "exited 0, but brindle relies on a nonzero exit here\nexit 0"
+    },
+    {
+      "name": "attach-session -T: list-clients formats and session_attached",
+      "group": "client",
+      "ok": false,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-15f9396f capture-pane -p -J -t =outer: -S -200",
+      "output": "waited 15s for a client to attach; the client said: psmux: unknown command: RGB,256,mouse,title,bpaste,focus,sync,usstyle,strikethrough,overline,cstyle,\nclipboard,hyperlinks\nRun 'psmux --help' for usage information.\npsmux: unknown command: RGB,256,mouse,title,bpaste,focus,sync,usstyle,strikethrough,overline,cstyle,\nclipboard,hyperlinks\nCLIENT-EXIT 1\nexit 0\npsmux: unknown command: RGB,256,mouse,title,bpaste,focus,sync,usstyle,strikethrough,overline,cstyle,\nclipboard,hyperlinks\nRun 'psmux --help' for usage information.\npsmux: unknown command: RGB,256,mouse,title,bpaste,focus,sync,usstyle,strikethrough,overline,cstyle,\nclipboard,hyperlinks\nCLIENT-EXIT 1"
+    },
+    {
+      "name": "a bound key fires for a client: prefix S, guarded by if-shell -F @brindle",
+      "group": "client",
+      "ok": false,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-a8029ec7 capture-pane -p -J -t =outer: -S -200",
+      "output": "waited 15s for a client to attach; the client said: psmux: unknown command: RGB,256,mouse,title,bpaste,focus,sync,usstyle,strikethrough,overline,cstyle,\nclipboard,hyperlinks\nRun 'psmux --help' for usage information.\npsmux: unknown command: RGB,256,mouse,title,bpaste,focus,sync,usstyle,strikethrough,overline,cstyle,\nclipboard,hyperlinks\nCLIENT-EXIT 1\nexit 0\npsmux: unknown command: RGB,256,mouse,title,bpaste,focus,sync,usstyle,strikethrough,overline,cstyle,\nclipboard,hyperlinks\nRun 'psmux --help' for usage information.\npsmux: unknown command: RGB,256,mouse,title,bpaste,focus,sync,usstyle,strikethrough,overline,cstyle,\nclipboard,hyperlinks\nCLIENT-EXIT 1"
+    },
+    {
+      "name": "switch-client -c / -E and the client-session-changed hook",
+      "group": "client",
+      "ok": false,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-faf9144e capture-pane -p -J -t =outer: -S -200",
+      "output": "waited 15s for a client to attach; the client said: psmux: unknown command: RGB,256,mouse,title,bpaste,focus,sync,usstyle,strikethrough,overline,cstyle,\nclipboard,hyperlinks\nRun 'psmux --help' for usage information.\npsmux: unknown command: RGB,256,mouse,title,bpaste,focus,sync,usstyle,strikethrough,overline,cstyle,\nclipboard,hyperlinks\nCLIENT-EXIT 1\nexit 0\npsmux: unknown command: RGB,256,mouse,title,bpaste,focus,sync,usstyle,strikethrough,overline,cstyle,\nclipboard,hyperlinks\nRun 'psmux --help' for usage information.\npsmux: unknown command: RGB,256,mouse,title,bpaste,focus,sync,usstyle,strikethrough,overline,cstyle,\nclipboard,hyperlinks\nCLIENT-EXIT 1"
+    },
+    {
+      "name": "attach-session ; set-option destroy-unattached: gone with its client",
+      "group": "client",
+      "ok": false,
+      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE -u -L conform-6c5576ef capture-pane -p -J -t =outer: -S -200",
+      "output": "waited 15s for a client to attach; the client said: psmux: unknown command: RGB,256,mouse,title,bpaste,focus,sync,usstyle,strikethrough,overline,cstyle,\nclipboard,hyperlinks\nRun 'psmux --help' for usage information.\npsmux: unknown command: RGB,256,mouse,title,bpaste,focus,sync,usstyle,strikethrough,overline,cstyle,\nclipboard,hyperlinks\nCLIENT-EXIT 1\nexit 0\npsmux: unknown command: RGB,256,mouse,title,bpaste,focus,sync,usstyle,strikethrough,overline,cstyle,\nclipboard,hyperlinks\nRun 'psmux --help' for usage information.\npsmux: unknown command: RGB,256,mouse,title,bpaste,focus,sync,usstyle,strikethrough,overline,cstyle,\nclipboard,hyperlinks\nCLIENT-EXIT 1"
+    }
+  ]
+}
