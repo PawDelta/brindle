@@ -40,9 +40,9 @@ def test_daily_check(brindle_home, monkeypatch, cached, age, reply, local, disab
 
     monkeypatch.setattr(updates, "urlopen", fetch)
     if reply == "locked":
-        def locked(*args):
+        def locked(*args, **kwargs):
             raise BlockingIOError("another session is checking")
-        monkeypatch.setattr(updates.fcntl, "flock", locked)
+        monkeypatch.setattr(updates.filelock, "acquire", locked)
     assert updates.newer_version() == expected
     assert updates.newer_version() == expected
     assert bool(updates.notice()) == bool(expected)

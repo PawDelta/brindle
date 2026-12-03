@@ -6774,12 +6774,12 @@ def load_store() -> Store:
 def editing() -> Iterator[Store]:
     """Load, let the caller change, and write back the user's store, under a
     lock so concurrent hooks don't lose each other's writes."""
-    import fcntl
+    from brindle import filelock
 
     path = store_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path.with_suffix(".lock"), "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        filelock.acquire(lock)
         store = load_store()
         yield store
         _write_store(path, store)
