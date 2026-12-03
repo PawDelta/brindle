@@ -72,7 +72,10 @@ it("can persist an old engine opt-out when sending is paused without a reason", 
   await waitFor(() => expect(preference).toBe(false));
 });
 
-it("shows the WSL terminal instruction for turn-ons and still saves opt-outs", async () => {
+it.each(["privacy_wsl_terminal_required", "privacy_app_unverified"])("shows %s instructions for turn-ons and still saves opt-outs", async (code) => {
+  const instruction = (command: string) => code === "privacy_wsl_terminal_required"
+    ? `Turn this on with ${command} in your WSL terminal`
+    : "Restart brindle and try again.";
   const status = {
     ...activePingStatus, enabled: true, active_ping: true, usage_stats: true, usage_stats_setting: true,
   };
@@ -85,8 +88,7 @@ it("shows the WSL terminal instruction for turn-ons and still saves opt-outs", a
         const update = JSON.parse(String(init.body));
         if (update.enabled === true || update.usage_stats === true) {
           const command = update.usage_stats ? "brindle usage-stats on" : "brindle privacy on";
-          const message = `Turn this on with ${command} in your WSL terminal`;
-          return Response.json({ error: { code: "privacy_wsl_terminal_required", message } }, { status: 403 });
+          return Response.json({ error: { code, message: instruction(command) } }, { status: 403 });
         }
       }
       return fake.fetch(input, init);
@@ -101,7 +103,7 @@ it("shows the WSL terminal instruction for turn-ons and still saves opt-outs", a
     const off = await screen.findByRole("switch", { name, checked: false });
     expect(screen.queryByRole("alert")).toBeNull();
     fireEvent.click(off);
-    expect((await screen.findByRole("alert")).textContent).toContain(`${command} in your WSL terminal`);
+    expect((await screen.findByRole("alert")).textContent).toBe(instruction(command));
     screen.getByRole("switch", { name, checked: false });
   }
   expect(status.usage_stats_setting).toBe(false);

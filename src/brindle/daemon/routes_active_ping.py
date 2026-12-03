@@ -11,6 +11,7 @@ from brindle.daemon import peer
 from brindle.daemon.auth import CALLER_UNCHECKED, TELEMETRY_CALLER_CHECK
 
 _UPDATE_KEYS = {"notice_seen", "enabled", "active_ping", "usage_stats", "policy_version"}
+_APP_UNVERIFIED = "privacy_app_unverified"
 
 
 async def _body(request: Request) -> object:
@@ -74,7 +75,7 @@ async def _agent_refusal(request: Request, *, identified_only: bool = False) -> 
     it was started can avoid detection. ``identified_only`` is for sends and
     funnel steps. Those may proceed without a named caller or the app executable,
     and the Unix socket guard already checks them for brindle agents."""
-    unknown = None if identified_only else "no process could be found behind the request"
+    unknown = None if identified_only else _APP_UNVERIFIED
     pid = request.scope.get(peer.PEER_PID)
     tcp = pid is None
     if tcp:
@@ -91,7 +92,7 @@ async def _agent_refusal(request: Request, *, identified_only: bool = False) -> 
         if refused:
             return refused
         if not await run_in_threadpool(peer.desktop_app_caller, pid):
-            return "the request must come from the brindle desktop app"
+            return _APP_UNVERIFIED
     elif tcp:
         try:
             refused = await run_in_threadpool(peer.agent_caller, pid)
@@ -135,6 +136,12 @@ async def update(request: Request) -> JSONResponse:
                         "code": "privacy_wsl_terminal_required",
                         "message": f"Turn this on with {' and '.join(commands)} in your WSL terminal",
                     }}, status_code=403)
+            if refused in (_APP_UNVERIFIED, peer.CALLER_UNREAD):
+                return JSONResponse({"error": {
+                    "code": _APP_UNVERIFIED,
+                    "message": "brindle couldn't confirm this request came from the brindle app. Restart brindle, "
+                               "or run brindle privacy on (or brindle usage-stats on) in your terminal.",
+                }}, status_code=403)
             terminal_commands = " and ".join(f"`{command}`" for command in commands)
             return JSONResponse({"error": f"Refused because {refused}. Turn it on in brindle's Settings "
                                           f"or run {terminal_commands} in your own terminal."}, status_code=403)
