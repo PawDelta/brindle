@@ -44,28 +44,56 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
 
   useEffect(() => {
     const current = ++generation.current;
-    let settingsChanged = false;
+    let settingsChanges = 0;
+    let reads = 0;
+    let held = false;
     setNotice(null);
     setSaving(false);
     setError(null);
     const showStatus = (status: ActivePingStatus) => {
-      const show = needsCountConsent(status)
-        ? localStorage.getItem(DECLINED_POLICY) !== status.policy_version
-        : !status.notice_seen && status.enabled;
+      held = status.notice_held === true;
+      // Once per person and policy: seen on any install of theirs (the engine
+      // says), whichever notice it was, isn't shown again. An engine that
+      // can't take the record from the app (in WSL) has the WSL terminal show
+      // it instead: shown there once, not here as well. A notice held while
+      // the sign-in kept changing waits for a status that knows its account's.
+      const show = !status.notice_seen && !status.notice_in_terminal && !status.notice_held
+        && (needsCountConsent(status)
+          ? localStorage.getItem(DECLINED_POLICY) !== status.policy_version
+          : status.enabled);
       setNotice(show ? { client, status } : null);
     };
     const unsubscribe = subscribeToActivePingSettings(client, (status) => {
-      settingsChanged = true;
+      settingsChanges += 1;
       showStatus(status);
     });
-    void client.activePing().read().then((status) => {
-      if (generation.current === current && !settingsChanged) showStatus(status);
-    }, () => undefined);
-    return () => { ++generation.current; unsubscribe(); };
+    /* Only the latest read counts, and none that a settings save overtook. */
+    const read = () => {
+      const mine = ++reads;
+      const changes = settingsChanges;
+      void client.activePing().read().then((status) => {
+        if (generation.current === current && mine === reads && changes === settingsChanges) showStatus(status);
+      }, () => undefined);
+    };
+    /* A held notice is asked about again each time the app comes forward:
+       by then the sign-in has usually settled, and the engine knows whether
+       the account signed in now saw it. */
+    const onForeground = () => {
+      if (held && document.visibilityState === "visible") read();
+    };
+    read();
+    window.addEventListener("focus", onForeground);
+    document.addEventListener("visibilitychange", onForeground);
+    return () => {
+      ++generation.current;
+      unsubscribe();
+      window.removeEventListener("focus", onForeground);
+      document.removeEventListener("visibilitychange", onForeground);
+    };
   }, [client]);
 
   useLayoutEffect(() => {
-    if (!notice || optIn || covered || notice.client !== client || displayed.current === notice) return;
+    if (!notice || covered || notice.client !== client || displayed.current === notice) return;
     let frame: number | undefined;
     let visibleSince: number | undefined;
     const isVisible = () => document.visibilityState === "visible" && document.hasFocus();
@@ -92,11 +120,11 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
       }
       displayed.current = notice;
       const current = generation.current;
-      void recordActivePingNotice(client, privacyPolicy.version).catch((cause: unknown) => {
-        if (generation.current === current) {
-          const refusal = noticeRefusal(cause, notice.status.policy_version);
-          if (refusal) setError(refusal);
-        }
+      // Seen, also where the count waits for an opt-in: no other install of
+      // this person shows it again. That is no consent: nothing is sent then.
+      void recordActivePingNotice(client, privacyPolicy.version, !optIn).catch((cause: unknown) => {
+        const refusal = noticeRefusal(cause, notice.status.policy_version);
+        if (generation.current === current && refusal) setError(refusal);
       });
     };
     const onWindowChange = () => {
@@ -144,10 +172,7 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
   return (
     <div ref={banner} className="flex shrink-0 flex-wrap items-center justify-between gap-s2 border-b border-line px-s3 py-s1 text-xs text-ink-2" role="status">
       <span className="min-w-56 flex-1">
-        {optIn
-          ? "The active-install count, first-use steps and usage counts are off. If you turn on the active-install count, the app and CLI can each send a random install ID once a day with the source, version, OS family, install age, signed-in state and days since the install’s previous count (0 to 31 UTC days). The app can also send first-use steps."
-          : "The app and CLI can each send a random install ID once a day with the source, version, OS family, install age, signed-in state and days since the install’s previous count (0 to 31 UTC days). The app can also send first-use steps and, where enabled, daily usage counts."}
-        {" See our "}
+        {"brindle’s "}
         <a
           href="#privacy-policy"
           className="text-pass underline underline-offset-2"
@@ -158,13 +183,13 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
           }}
         >
           privacy policy
-        </a>. {currentError?.kind === "wsl" ? (
+        </a>{" has changed."} {currentError?.kind === "wsl" ? (
           <span role="alert">Run <code>brindle privacy on</code> in your WSL terminal {optIn
             ? "to turn on the active-install count."
             : "to manage the active-install count. The notice is shown in your WSL terminal."}</span>
         ) : currentError?.kind === "app" ? (
           <span role="alert">{currentError.message}</span>
-        ) : optIn ? "Usage counts have a separate switch in Settings › Privacy." : "Manage sharing in Settings › Privacy."}
+        ) : optIn ? "Anonymous counts are off unless you turn them on." : null}
       </span>
       {optIn ? (
         <div className="flex items-center gap-s1">

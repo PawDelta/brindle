@@ -854,6 +854,10 @@ class ProAccount(_OrgCommands):
         self._say("See what your plan includes: `brindle account`"
                   + ("" if ent.features else "; get brindle Pro: `brindle account upgrade`"))
         self._company_login(client)
+        # The privacy notice this person saw on another machine isn't shown here again (and back).
+        from brindle import active_ping
+
+        active_ping.sync_account(force=True, client=client, store=self.store)
         return 0
 
     def _company_login(self, client) -> None:
