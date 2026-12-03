@@ -2052,22 +2052,65 @@ class Psmux(Dialect):
         env, unset, gate, the mux command. ``-I``: the pane may start in a
         worktree, whose files must not be imported. An interpreter path psmux
         would change (``$``, ``&``, a backtick) is a TmuxError."""
-        raise NotImplementedError
+        import base64
+        import json
+        import tempfile
+
+        if set("$&`").intersection(sys.executable):
+            raise TmuxError(f"psmux can't start {sys.executable}: its path has a $, & or backtick in it")
+        gate = None
+        if command[:1] == [self.GATE]:
+            gate, command = command[1], command[2:]
+        spec = {"argv": command, "cwd": cwd, "env": env, "unset": sorted(unset), "gate": gate,
+                "bin": shutil.which(_bin()) or _bin(), "server": current_server()}
+        fd, path = tempfile.mkstemp(prefix="launch-", suffix=".json", dir=self.launch_dir())
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(spec, f)
+        agent = tag[1] if tag and tag[0] == AGENT_TAG else "-"
+        return [sys.executable, "-I", "-m", "brindle.tmux", AGENT_TAG, agent, launch,
+                base64.urlsafe_b64encode(os.path.abspath(path).encode()).decode()]
+
+    GATE = "brindle-gate"       # in front of a held command: this, then the gate's path (gated)
+    GATE_POLL = 0.05            # how often pane_main looks for the gate's file
+
+    @staticmethod
+    def launch_dir() -> Path:
+        from brindle.config import brindle_home
+
+        d = brindle_home().absolute() / "launch"
+        d.mkdir(mode=0o700, parents=True, exist_ok=True)
+        return d
 
     def gated(self, command: list[str]) -> tuple[list[str], str]:
         """wait-for returns at once without a signal. The channel is a path in
         brindle_home()/launch; ``command`` comes back with it in front, marked so
         that pane_argv can move it into the launch file."""
-        raise NotImplementedError
+        channel = str(self.launch_dir() / f"gate-{uuid.uuid4().hex}")
+        return [self.GATE, channel, *command], channel
 
     def open_gate(self, channel: str) -> None:
         """Create the gate's file. pane_main waits for it and deletes it."""
-        raise NotImplementedError
+        Path(channel).touch()
 
     def discard_gated_launch(self, pane: str, launch: str) -> bool:
         """``#{&&:..}`` around a nested ``#{!:..}`` is always 0: read the pane's start
         command and session_attached, decide here, and kill-pane right after."""
-        raise NotImplementedError
+        def ours() -> str | None:
+            """session_attached of ``pane``, or None when it isn't this launch's."""
+            listing = _tmux("list-panes", "-a", "-F", "#{pane_id}\t#{session_attached}\t#{pane_start_command}")
+            for line in listing.stdout.splitlines():
+                target, attached, command = line.split("\t", 2)
+                named = re.match(self.START_COMMAND, command)
+                if target == pane and named and named[2] == launch:
+                    return attached
+            return None
+
+        try:
+            if ours() == "0":
+                _tmux("kill-pane", "-t", pane)
+            return ours() is None
+        except (OSError, TmuxError):
+            return False
 
     def pane_main(self, argv: list[str]) -> int:
         """The pane's first process (``python -I -m brindle.tmux ...``): read and
@@ -2076,12 +2119,79 @@ class Psmux(Dialect):
         gate's file, then run the program as its child (run_child) and set
         ``@brindle_exit`` to its status before exiting with it. A pane respawned
         starts with ``@brindle_exit`` unset."""
-        raise NotImplementedError
+        import base64
+        import json
+        from threading import Event
+
+        tag, agent, _launch, encoded = argv
+        try:
+            path = Path(base64.urlsafe_b64decode(encoded).decode())
+            spec = json.loads(path.read_text(encoding="utf-8"))
+            path.unlink()
+        except (OSError, ValueError) as e:
+            print(f"brindle: nothing was started, the launch file couldn't be read: {e}", file=sys.stderr)
+            return 1
+        # The program's environment: this pane's, without ``unset``, then the launch's
+        # own. Windows names are one whatever their case.
+        drop = {name.upper() for name in (*spec["unset"], *spec["env"])}
+        env = {**{k: v for k, v in os.environ.items() if k.upper() not in drop}, **spec["env"]}
+        # What this process asks is the multiplexer that opened it, whatever its pane inherited.
+        os.environ["BRINDLE_TMUX_BIN"] = spec["bin"]
+        if spec["server"]:
+            os.environ["BRINDLE_TMUX_SOCKET"] = spec["server"]
+        else:
+            os.environ.pop("BRINDLE_TMUX_SOCKET", None)
+        # run_child looks a bare name up on PATH, never in the worktree it starts in.
+        os.environ["NoDefaultCurrentDirectoryInExePath"] = "1"
+
+        def option(*args: str) -> bool:
+            try:
+                return pane is not None and _tmux("set-option", "-p", *args, check=False).returncode == 0
+            except (OSError, TmuxError):
+                return False
+
+        try:
+            pane = self.own_pane()
+        except (OSError, TmuxError):
+            pane = None
+        target = ("-t", pane or "")
+        option(*target, "remain-on-exit", "on")
+        option("-u", *target, "@brindle_exit")
+        if agent != "-" and not option(*target, tag, agent):
+            print("brindle: this pane could not say whose it is, so nothing was started", file=sys.stderr)
+            status = 1
+        else:
+            if spec["gate"]:
+                gate = Path(spec["gate"])
+                while not gate.exists():
+                    Event().wait(self.GATE_POLL)
+                gate.unlink(missing_ok=True)
+            status = self.run_child(spec["argv"], spec["cwd"], env)
+        option(*target, "@brindle_exit", str(status))
+        return status
 
     def run_child(self, argv: list[str], cwd: str, env: dict[str, str]) -> int:
-        """Run ``argv`` in this console to its end. Ctrl-C reaches the child by
-        itself; this process takes SIGINT with a handler that does nothing."""
-        raise NotImplementedError
+        """Run ``argv`` in this console to its end. psmux starts its server with
+        CREATE_NEW_PROCESS_GROUP, so every pane process starts out ignoring Ctrl-C
+        and a child would inherit that: on Windows it is turned back on first.
+        Ctrl-C then reaches the child by itself; this process takes SIGINT with a
+        handler that does nothing. 127 when the program can't be started."""
+        previous = signal.signal(signal.SIGINT, lambda *_: None)
+        try:
+            if sys.platform == "win32":
+                import ctypes
+
+                ctypes.windll.kernel32.SetConsoleCtrlHandler(None, False)
+            program = argv[0]
+            if not os.path.dirname(program):    # CreateProcess finds no .cmd, and not on ``env``'s PATH
+                search = next((v for k, v in env.items() if k.upper() == "PATH"), None)
+                program = shutil.which(program, path=search) or program
+            return subprocess.Popen([program, *argv[1:]], cwd=cwd, env=env).wait()
+        except OSError as e:
+            print(f"brindle: couldn't start {argv[0]}: {e}", file=sys.stderr)
+            return 127
+        finally:
+            signal.signal(signal.SIGINT, previous)
 
     # ---- reading: screens, activity, servers ----
 
