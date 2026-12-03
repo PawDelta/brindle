@@ -16584,6 +16584,10 @@
     },
     {
       "method": "POST",
+      "path": "/v1/agents/{id}/permission"
+    },
+    {
+      "method": "POST",
       "path": "/v1/agents/{id}/rewind"
     },
     {
