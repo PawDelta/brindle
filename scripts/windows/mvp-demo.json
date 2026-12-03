@@ -1,62 +1,62 @@
 {
   "ok": true,
   "wsl": false,
-  "app_gui": "not driven",
+  "app_gui": "C:\\Users\\David\\AppData\\Local\\brindle\\brindle-desktop.exe reached the daemon: brindle-desktop 2236 from port 50622, app pid 2236 in desktop session 1 to 127.0.0.1:63454",
   "steps": [
     {
       "name": "a clean BRINDLE_HOME and a fresh git repo",
       "ok": true,
-      "detail": "C:\\Users\\David\\AppData\\Local\\Temp\\brindle-mvp-xxs8rwz9\\repo, one commit f87ba2f; BRINDLE_HOME C:\\Users\\David\\AppData\\Local\\Temp\\brindle-mvp-xxs8rwz9\\home is new"
+      "detail": "C:\\Users\\David\\AppData\\Local\\Temp\\brindle-mvp-dvr6hm72\\repo, one commit aa291cf; BRINDLE_HOME C:\\Users\\David\\AppData\\Local\\Temp\\brindle-mvp-dvr6hm72\\home is new"
     },
     {
       "name": "the daemon runs natively",
       "ok": true,
-      "detail": "C:\\bw\\d8e8607b\\.venv\\Scripts\\brindle.exe daemon: pid 868, 127.0.0.1:63085, api 1.0"
+      "detail": "C:\\bw\\d8e8607b\\.venv\\Scripts\\brindle.exe daemon: pid 4728, 127.0.0.1:63454, api 1.0"
     },
     {
       "name": "a supervisor session starts",
       "ok": true,
-      "detail": "session 092611f6, Claude Code session 1453d5ef-904e-4020-8ebc-bd29a0bd2504, psmux window %42800002"
+      "detail": "session 2f65903a, Claude Code session 3c926dc3-31e4-48f6-8246-69df1dc9d4ee, psmux window %43100002"
     },
     {
       "name": "the app's endpoints show the session and its live terminal",
       "ok": true,
-      "detail": "GET /v1/sessions lists 092611f6 (processing); GET /v1/snapshot gives window %42800002; WS /v1/pty_view sent 4350 characters of the pane, among them: ▐▛███▛█   Claude Code v2.1.335 | ▝▜██████▀  Haiku 5.5 with low effort · Claude Ultra | ▝▝   ▝▝   ~\\AppData\\Local\\Temp\\brindle-mvp-xxs8rwz9\\repo | ▎ [✻] [✻] [✻] · Share Claude Code and earn $20 in usage credits · /passes | ❯ This is a tiny demo. Make exactly one assign call now, and do nothing else yourself: agent_profile | \"dev.claude-haiku\", weight \"light\", branch \"demo/add-line\", files [\"NOTES.m"
+      "detail": "GET /v1/sessions lists 2f65903a (processing); GET /v1/snapshot gives window %43100002; WS /v1/pty_view sent 7836 characters of the pane, among them: ▐▛███▛█   Claude Code v2.1.335 | ▝▜██████▀  Haiku 5.5 with low effort · Claude Ultra | ▝▝   ▝▝   ~\\AppData\\Local\\Temp\\brindle-mvp-dvr6hm72\\repo | ❯ This is a tiny demo. Make exactly one assign call now, and do nothing else yourself: agent_profile | \"dev.claude-haiku\", weight \"light\", branch \"demo/add-line\", files [\"NOTES.md\"], task \"Append one line to NOTES.md | that says exactly: hello from nativ"
     },
     {
       "name": "the supervisor assigns a Claude worker",
       "ok": true,
-      "detail": "worker 7b064dd3 (dev.claude-haiku), branch demo/add-line from main"
+      "detail": "worker ce51086d (dev.claude-haiku), branch demo/add-line from main"
     },
     {
       "name": "the worker reports",
       "ok": true,
-      "detail": "worker 7b064dd3 reported: Appended \"hello from native Windows\" to NOTES.md (after the existing \"# Notes\" heading, with a blank line between) and committed it on demo/add-line as 8e358c0. Finish line: `git grep -q native NOTES.md` matches the new line (confirmed by a content search; the command's exit status was not printed, "
+      "detail": "worker ce51086d reported: Appended \"hello from native Windows\" to NOTES.md (after the existing \"# Notes\" heading) and committed it on demo/add-line as fe0c8a1. `git grep native NOTES.md` finds the line. I did not run the `-q` form's exit code separately; the non-quiet grep matches, so the finish line holds. Nothing left undo"
     },
     {
       "name": "brindle's reviewer approves the branch",
       "ok": true,
-      "detail": "reviewer 331d964d (review.claude-sonnet.low) approved 8e358c0b1ddf: No findings. NOTES.md:3 is exactly \"hello from native Windows\", appended after a blank separator line, and no other file changed. The blank line is ordinary Markdown spacing. No tests are needed for a docs change.\n\nChecks: I ran `git diff main...HEAD` and `git grep -n native -- NOTES.md` (the finish"
+      "detail": "reviewer b09e14e1 (review.claude-sonnet.low) approved fe0c8a1b5ac6: No blockers. NOTES.md gains the exact line \"hello from native Windows\", and no other files change. No tests are needed for a docs-only change.\n\nMinor: NOTES.md:2 also gains a blank separator line, so two lines were added where the task said one. This is normal Markdown spacing and doesn't need a cha"
     },
     {
       "name": "brindle merges the branch",
       "ok": true,
-      "detail": "brindle merged demo/add-line at 8e358c0b1ddf"
+      "detail": "brindle merged demo/add-line at fe0c8a1b5ac6"
     },
     {
       "name": "the merged commit is on the session branch",
       "ok": true,
-      "detail": "8e358c0b1ddf is on main (fe2a799), NOTES.md has 'hello from native Windows'"
+      "detail": "fe0c8a1b5ac6 is on main (b967722), NOTES.md has 'hello from native Windows'"
     },
     {
       "name": "the session's terminal is still live after the merge",
       "ok": true,
-      "detail": "GET /v1/sessions lists 092611f6 (idle); GET /v1/snapshot gives window %42800002; WS /v1/pty_view sent 7801 characters of the pane, among them: ❯ This is a tiny demo. Make exactly one assign call now, and do nothing else yourself: agent_profile | \"dev.claude-haiku\", weight \"light\", branch \"demo/add-line\", files [\"NOTES.md\"], task \"Append one line to NOTES.md | that says exactly: hello from native Windows. Commit it, then report.\", done_when \"git grep -q native NOTES.md | passes\". Don't edit any file, don't set a goal, and don't review or "
+      "detail": "GET /v1/sessions lists 2f65903a (idle); GET /v1/snapshot gives window %43100002; WS /v1/pty_view sent 6202 characters of the pane, among them: ▝▝   ▝▝   ~\\AppData\\Local\\Temp\\brindle-mvp-dvr6hm72\\repo | ❯ This is a tiny demo. Make exactly one assign call now, and do nothing else yourself: agent_profile | \"dev.claude-haiku\", weight \"light\", branch \"demo/add-line\", files [\"NOTES.md\"], task \"Append one line to NOTES.md | that says exactly: hello from native Windows. Commit it, then report.\", done_when \"git grep -q native NOTES.md | passes\". "
     },
     {
       "name": "no WSL process was started",
       "ok": true,
-      "detail": "Windows' process trace saw no wsl*, vmmem* or System32\\bash.exe start, and did see this run's psmux.exe (187), claude.exe (22), git.exe (487)"
+      "detail": "Windows' process trace saw no wsl*, vmmem* or System32\\bash.exe start, and did see this run's psmux.exe (194), claude.exe (21), git.exe (485)"
     }
   ],
   "versions": {
@@ -67,7 +67,7 @@
     "claude": "2.1.335 (Claude Code)",
     "git": "git version 2.56.1.windows.1",
     "brindle": "0.6.10",
-    "brindle_commit": "3095e87583e645a4179fc88d9070116494127878"
+    "brindle_commit": "b678f0d89d99bfdb783fdfd6fcfe5462bcc8ba48"
   },
   "blockers_fixed": [
     {
