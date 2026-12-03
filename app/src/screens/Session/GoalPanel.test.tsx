@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "../../App";
 import { ONBOARDED_KEY } from "../../api/providers";
-import { DaemonClient, type AnalysisDoc } from "../../api/client";
+import { DaemonClient, DaemonError, type AnalysisDoc } from "../../api/client";
 import type { GoalDTO, MilestoneDTO, SessionDTO } from "../../api/schema";
 import { createAppStore } from "../../store/store";
 import { BASE_URL, FakeDaemon, TOKEN, flush } from "../../test/fakeDaemon";
@@ -258,9 +258,14 @@ describe("GoalPanel", () => {
     await waitFor(() => expect(screen.getByText("Ship the Goal screen")).toBeTruthy());
   });
 
-  it("keeps the goal shown with no error while the daemon's reads are busy, and reads it again on the next event", async () => {
+  it("keeps the goal shown with no error while the daemon's reads are busy, and reads it again once they are free", async () => {
     const daemon = new FakeDaemon({ goal: structuredClone(goal) });
     let busy = false;
+    let syncBusy = false;
+    const syncClient = daemon.client();
+    const snapshot = syncClient.snapshot.bind(syncClient);
+    vi.spyOn(syncClient, "snapshot").mockImplementation((...args) =>
+      syncBusy ? Promise.reject(new DaemonError("busy", "The daemon is busy reading", 503)) : snapshot(...args));
     const client = new DaemonClient({
       baseUrl: BASE_URL,
       token: TOKEN,
@@ -273,21 +278,24 @@ describe("GoalPanel", () => {
       },
     });
     const store = createAppStore();
-    startSync({ client: daemon.client(), store, connect: daemon.connect });
+    const sync = startSync({ client: syncClient, store, connect: daemon.connect });
     render(<GoalPanel client={client} repo={REPO} root={ROOT} store={store} />);
     await waitFor(() => expect(screen.getByText("1 of 2 milestones complete")).toBeTruthy());
 
     const finished = structuredClone(goal);
     finished.milestones!.forEach((m) => (m.status = "passed"));
     daemon.data.goal = finished;
-    busy = true;
-    daemon.publish("autopilot.progress", { repo_root: REPO, root_id: ROOT });
+    busy = syncBusy = true;
+    daemon.send({ type: "resnapshot", reason: "events_lost" });     // the goal and the snapshot both answered busy
     await waitFor(() => expect(busy).toBe(false));
     await flush();
+    await sync.idle();
+    expect(store.getState().stale).toBe(true);
     expect(screen.getByText("1 of 2 milestones complete")).toBeTruthy();
     expect(screen.queryByText(/busy reading/)).toBeNull();
 
-    daemon.publish("agent.activity", { repo_root: REPO, agent_id: "w1", payload: {} });     // not about the goal
+    syncBusy = false;
+    daemon.send({ type: "resnapshot", reason: "reads_free" });     // no activity, no git change: only the daemon's word
     await waitFor(() => expect(screen.getByText("2 of 2 milestones complete")).toBeTruthy());
     expect(screen.queryByText(/busy reading/)).toBeNull();
   });

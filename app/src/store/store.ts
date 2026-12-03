@@ -20,6 +20,9 @@ export interface AppState {
   connectionGeneration: number;
   /* The connection that last reported an unreplayable gap. */
   eventLossGeneration: number | null;
+  /* Counts the daemon's "reads_free" resnapshots: a read answered busy reads again on each, even
+     when the store is already stale. */
+  readsFree: number;
   /* Invalidates pending reads that could restore a closed or rewound agent. */
   lifecycleVersion: number;
   /* Shared identity and the ticket of the newest account read applied. */
@@ -86,6 +89,7 @@ export const initialState: AppState = {
   connection: "idle",
   connectionGeneration: 0,
   eventLossGeneration: null,
+  readsFree: 0,
   lifecycleVersion: 0,
   account: null,
   accountBegan: 0,
@@ -247,7 +251,8 @@ function applyMessage(state: AppState, m: StreamMessage): AppState {
       );
     }
     case "resnapshot":
-      return { ...state, stale: true, eventLossGeneration: m.reason === "events_lost" ? state.connectionGeneration : state.eventLossGeneration };
+      return { ...state, stale: true, eventLossGeneration: m.reason === "events_lost" ? state.connectionGeneration : state.eventLossGeneration,
+        readsFree: state.readsFree + (m.reason === "reads_free" ? 1 : 0) };
     case "liveness": {
       const liveness = state.liveness + 1;
       const said = Object.fromEntries(Object.keys(m.agents).map((id) => [id, liveness]));

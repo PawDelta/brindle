@@ -377,7 +377,7 @@ async def events(ws: WebSocket) -> None:
 
     # The app's reads answered busy are read again once the lane frees up.
     lane = getattr(ws.app.state, "local_read_lane", None)
-    seen = lane.turned_away if lane is not None else 0
+    seen = lane.turned_away() if lane is not None else ()
     try:
         feed = await loop.run_in_executor(pool, open_feed)
         disconnected = asyncio.ensure_future(_wait_for_disconnect(ws))

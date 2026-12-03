@@ -487,6 +487,7 @@ function createGoalRead(client: DaemonClient, repo: string, root: string, store:
     refresh();
     let seen = store.getState().lastEventId;
     let stale = store.getState().stale;
+    let readsFree = store.getState().readsFree;
     let workspaces = store.getState().workspaces;
     let gitMark = sessionGitMark(workspaces, root);
     const unsubscribe = store.subscribe(() => {
@@ -499,6 +500,8 @@ function createGoalRead(client: DaemonClient, repo: string, root: string, store:
       }
       again ||= s.stale && !stale;
       stale = s.stale;
+      again ||= s.readsFree !== readsFree;     // reads busy earlier are free: even when already stale
+      readsFree = s.readsFree;
       if (s.workspaces !== workspaces) {
         workspaces = s.workspaces;
         const mark = sessionGitMark(workspaces, root);

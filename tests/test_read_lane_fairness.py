@@ -197,10 +197,11 @@ def test_a_queued_read_whose_deadline_passes_is_answered_busy_and_the_app_told_o
                 await anyio.lowlevel.checkpoint()   # the loop's next pass runs the timers now due
                 await anyio.wait_all_tasks_blocked()
                 assert (late, held, lane.renders.statistics().tasks_waiting) == ([503], [], 0)
-                assert lane.freed_since(0) is None      # the renders still hold the lane
+                assert lane.freed_since((0, 0, 0)) is None      # the renders still hold the lane
             finally:
                 release.set()
-        assert (lane.freed_since(0), lane.freed_since(lane.turned_away)) == (lane.turned_away, None)
+        mark = lane.turned_away()
+        assert (lane.freed_since((0, 0, 0)), lane.freed_since(mark)) == (mark, None)
 
     anyio.run(main, backend_options={"loop_factory": _JumpClock})
 
@@ -224,5 +225,89 @@ def test_a_queued_read_whose_client_goes_away_is_answered_at_once(held_renders):
                 assert (left, held, lane.renders.statistics().tasks_waiting) == ([503], [], 0)
             finally:
                 release.set()
+
+    anyio.run(main)
+
+
+def test_the_events_feed_says_reads_are_free_once_a_turned_away_kind_has_room_while_renders_stay_full(db, monkeypatch):
+    """A one-row read answered busy is read again as soon as a slot frees for
+    it, not once every render ends: the events feed sends ``reads_free``."""
+    daemon = build_app("x" * 43)
+    lane = daemon.state.local_read_lane
+    gates = {name: threading.Event() for name in ("render", "list", "view")}
+    ticks, sent = [], []
+    tick = threading.Condition()
+    told = anyio.Event()
+
+    def handler(request):
+        gates[request.name].wait()
+
+    checked = lane.freed_since
+
+    def freed_since(seen):
+        freed = checked(seen)
+        with tick:
+            ticks.append(freed)
+            tick.notify_all()
+        return freed
+
+    monkeypatch.setattr(lane, "freed_since", freed_since)
+
+    def ticked(n):
+        with tick:
+            tick.wait_for(lambda: len(ticks) >= n)
+
+    async def feed(closed):
+        scope = {"type": "websocket", "path": "/v1/events", "query_string": b"", "headers": [],
+                 "scheme": "ws", "server": ("t", 80), "root_path": "", "subprotocols": []}
+        connected = False
+
+        async def receive():
+            nonlocal connected
+            if not connected:
+                connected = True
+                return {"type": "websocket.connect"}
+            await closed.wait()
+            return {"type": "websocket.disconnect", "code": 1000}
+
+        async def send(message):
+            if message["type"] == "websocket.send":
+                sent.append(json.loads(message["text"]))
+                if sent[-1] == {"type": "resnapshot", "reason": "reads_free"}:
+                    told.set()
+
+        await daemon.app(scope, receive, send)
+
+    async def late(answered):
+        with spawn.deadline(30):
+            answered.append(spawn.current())
+            answered.append(await lane.run(handler, _asked("late"), kind=lane.ONE))
+
+    async def main():
+        closed = anyio.Event()
+        answered = []
+        async with anyio.create_task_group() as tg:
+            try:
+                for name, kind in (("render", "RENDER"),) * lane.renders.total_tokens + (("list", "LIST"), ("view", "ONE")):
+                    tg.start_soon(functools.partial(lane.run, handler, _asked(name), kind=getattr(lane, kind)))
+                await anyio.wait_all_tasks_blocked()
+                tg.start_soon(feed, closed)
+                tg.start_soon(late, answered)
+                await anyio.wait_all_tasks_blocked()
+                assert lane.workers.statistics().tasks_waiting == 1     # every slot is held
+                answered[0].stop()
+                await anyio.wait_all_tasks_blocked()
+                assert answered[1].status_code == 503
+                seen = len(ticks)
+                await anyio.to_thread.run_sync(ticked, seen + 1)
+                assert not told.is_set()        # no room for it yet
+                gates["view"].set()             # a slot frees; every render still holds its own
+                await anyio.to_thread.run_sync(ticked, len(ticks) + 2)
+                assert told.is_set()
+                assert lane.renders.statistics().borrowed_tokens == lane.renders.total_tokens
+            finally:
+                for gate in gates.values():
+                    gate.set()
+                closed.set()
 
     anyio.run(main)

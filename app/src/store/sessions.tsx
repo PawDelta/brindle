@@ -146,13 +146,14 @@ export function SessionsProvider({ client, children }: { client: DaemonClient | 
   const lastEventId = useAppState((s) => s.lastEventId);
   const connection = useAppState((s) => s.connection);
   const stale = useAppState((s) => s.stale);
+  const readsFree = useAppState((s) => s.readsFree);     // also when already stale
   // A session's chat can also exit with no bus event, only a liveness change
   // (sessions.live drops a root whose process is gone): watch the listed roots'.
   const roots = Object.values(sessions).flatMap((list) => list.map((s) => s.id));
   const rootsAlive = useAppState((s) => roots.map((id) => `${id}:${s.alive[id] ?? "?"}`).join(","));
   useEffect(() => {
     void reload();
-  }, [reload, lastEventId, connection, stale, rootsAlive]);
+  }, [reload, lastEventId, connection, stale, readsFree, rootsAlive]);
 
   // A closed agent leaves the snapshot but its running children stay: look up
   // its own parent so they hang under the session still. A lookup that fails

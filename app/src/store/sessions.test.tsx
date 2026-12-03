@@ -1,7 +1,7 @@
 import { inTestContext } from "../test/harness";
 import { act, cleanup, render } from "@testing-library/react";
-import { afterEach, describe, expect, it, onTestFinished } from "vitest";
-import { DaemonClient } from "../api/client";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { DaemonClient, DaemonError } from "../api/client";
 import { BASE_URL, FakeDaemon, TOKEN } from "../test/fakeDaemon";
 import { REPO } from "../test/fixtures";
 import { useSessions } from "./sessions";
@@ -25,8 +25,14 @@ describe("SessionsProvider", () => {
       },
     });
     const store = createAppStore();
-    const sync = startSync({ client: daemon.client(), store, connect: daemon.connect });
+    // The snapshot's renders stay busy throughout, so the store stays stale: the lists still read again
+    // once the daemon says reads are free (here, for the lists' kind).
+    const syncClient = daemon.client();
+    vi.spyOn(syncClient, "snapshot").mockRejectedValue(new DaemonError("busy", "The daemon is busy reading", 503));
+    const sync = startSync({ client: syncClient, store, connect: daemon.connect });
     onTestFinished(() => sync.stop());
+    await sync.idle();
+    daemon.send({ type: "resnapshot", reason: "events_lost" });
     await sync.idle();
     let feed!: ReturnType<typeof useSessions>;
     function Probe() {
@@ -38,6 +44,7 @@ describe("SessionsProvider", () => {
     });
     expect(feed.error).toBeNull();
     expect(feed.repos).toBeNull();
+    expect(store.getState().stale).toBe(true);
     await act(async () => {
       daemon.send({ type: "resnapshot", reason: "reads_free" });     // no activity: only the daemon's word
       await sync.idle();
