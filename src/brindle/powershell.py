@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 
 GUIDANCE = ("brindle can't check this PowerShell. Use plain commands with literal arguments: no variables, $(...), "
             "{ } blocks or wildcards over folders, and nothing that runs text as code. Name the files, give each "
-            "step its own call, or use the file tools; then try again.")
+            "step its own call, use the file tools, or curl.exe for the web; then try again.")
 
 
 @dataclass
@@ -49,8 +49,8 @@ class _Quoted(str):
     """An argument written in quotes: never a parameter, whatever it starts with."""
 
 
-_SPACE = " \t\r"
-_ENDS = _SPACE + "\n;|&><"
+_SPACE = " \t"
+_ENDS = _SPACE + "\r\n;|&><"     # a carriage return alone ends a command too
 # Characters PowerShell also reads as quotes, dashes and spaces.
 _LOOKALIKES = re.compile(r"[‘-‟–-―\x00\x0b\x0c\x85\xa0 -     　]")
 _KEYWORDS = frozenset("begin break catch class configuration continue data define do dynamicparam else elseif end "
@@ -80,7 +80,7 @@ def _stages(text: str) -> list[_Stage]:
         c = text[i]
         if c in _SPACE:
             i += 1
-        elif c in "\n;":
+        elif c in "\r\n;":
             end(";")
             i += 1
         elif c in "|&":
@@ -103,7 +103,8 @@ def _stages(text: str) -> list[_Stage]:
                 stage.redirects.append((f"{'2' if stream == '*' else stream}>&1", ""))
                 continue
             target = ("" if stream in ("", "*", "1") else stream) + ">" + append
-            if null := re.compile(r"\s*\$null(?![\w:.\[])", re.I).match(text, i):
+            # Only as the whole word: $null\x and $null-x name files.
+            if null := re.compile(r"[ \t]*\$null(?=[ \t\r\n;|&]|\Z)", re.I).match(text, i):
                 stage.redirects.append((target + "/dev/null", ""))
                 target, i = None, null.end()
         else:
@@ -244,6 +245,13 @@ _RUNS_CODE = frozenset((
     "register-objectevent register-engineevent invoke-wmimethod iwmi invoke-cimmethod icim rename-item rni ren "
     "where-object where ? tee-object tee push-location pushd pop-location popd invoke-command cmd powershell "
     "powershell_ise pwsh wsl wscript cscript mshta forfiles schtasks rundll32 regsvr32 conhost").split())
+# Writers and fetchers no rule about a file or a web address would see under these names.
+_UNSEEN = frozenset((
+    "invoke-webrequest iwr invoke-restmethod irm start-bitstransfer clear-content clc clear-item cli "
+    "set-itemproperty sp clear-itemproperty clp remove-itemproperty rp move-itemproperty mp rename-itemproperty rnp "
+    "new-itemproperty export-csv epcsv export-clixml export-alias epal export-modulemember export-pssession epsn "
+    "expand-archive compress-archive start-transcript set-acl set-authenticodesignature send-mailmessage "
+    "new-webserviceproxy save-module save-script save-help install-module install-script install-package").split())
 # Windows' own programs that share a POSIX reader's name and write files or print their contents.
 _OTHERWISE = frozenset({"sort", "find", "expand"})
 # Cmdlets whose output is text, or objects nothing after them opens as a file.
@@ -349,8 +357,8 @@ def _program(words: list[list[str]], *, moved: bool) -> tuple[str, str]:
     name, args = words[0][0].replace("\\", "/"), [parts[0] for parts in words[1:]]
     name = re.sub(r"\.(?:exe|com|cmd|bat)$", "", name, flags=re.I)
     base = name.rsplit("/", 1)[-1].lower()
-    if base in _RUNS_CODE or base in _OTHERWISE:
-        raise _Unread(f"{base} runs code, or isn't the program of that name elsewhere")
+    if base in _RUNS_CODE or base in _OTHERWISE or base in _UNSEEN:
+        raise _Unread(f"{base} runs code, writes or fetches unseen, or isn't the program of that name elsewhere")
     if "/" in name and re.fullmatch(r"[a-z]+-[a-z]+", base):     # Microsoft.PowerShell.Management\Get-Content
         raise _Unread("a command named by its module")
     if any(re.match(r"-[A-Za-z][^.:]*[.:]", a) and not isinstance(a, _Quoted) for a in args):

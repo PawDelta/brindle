@@ -3109,7 +3109,8 @@ def _slashed(path: str) -> str:
     path = re.sub(r"::\$\w+", "", re.sub(r"[\\/]+", "/", path).lower())
     path = re.sub(r"(?<=[^./ ])[. ]+(?=/|$)", "", re.sub(r"^/[?.]/", "", path))
     path = re.sub(r"\$(\{?)home\b", r"$\1HOME", path)     # a variable the checks look for
-    return re.sub(r"(?<![a-z0-9])(?:[a-z]:|/[a-z])/users/", "/Users/", path)
+    # Both at once when Python put its own drive before Git Bash's; neither for the current drive.
+    return re.sub(r"(?<![a-z0-9])(?:[a-z]:)?(?:/[a-z])?/users/", "/Users/", path)
 
 
 def _credential_store(rel: str) -> bool:

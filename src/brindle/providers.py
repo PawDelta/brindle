@@ -1851,6 +1851,8 @@ class ClaudeCode(Provider):
             if pidctl.WINDOWS:
                 # With ``args`` Claude Code starts the program itself: there the
                 # shell may be Git Bash or PowerShell, and neither reads the other.
+                # Native Windows needs Claude Code 2.1.139 for this: an older one
+                # ignores ``args`` and would run none of brindle's hooks.
                 exe, *args = brindle_invocation()
                 return {"command": exe, "args": [*args, entry.WITH_ENV, *(f"{k}={v}" for k, v in sorted(env.items())),
                                                  *([entry.OR_BLOCK] if block else []), "--", *hook]}

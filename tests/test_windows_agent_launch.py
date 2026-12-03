@@ -10,7 +10,7 @@ import time
 
 import pytest
 
-from brindle import agents, config, entry, git, permissions, pidctl, providers, spawn, tmux
+from brindle import agents, check_scope, config, coverage_map, entry, git, permissions, pidctl, providers, spawn, tmux
 from brindle.config import set_local
 from brindle.db import Agent, Workspace
 from brindle.inbox import SOCKET_VAR
@@ -86,12 +86,41 @@ def test_powershell_commands_are_decided(db, ws, command, expected):
     "Get-ChildItem | Remove-Item", "Get-Content a; iex b", "& 'cmd' /c del x", "git log > $env:X", "'ls'",
     "Select-String -- -Encoding secret", "sort.exe a /o b", "git status &", "Get-Content \u2018a\u2019",
     "python -c 'print(\"x\")'", r"Microsoft.PowerShell.Utility\Invoke-Expression x",
+    "Write-Output a\rInvoke-Expression b", r"Write-Output x > $null\..\victim.txt", "clc README.md",
 ])
 @pytest.mark.variant("each is a separate way PowerShell runs something other than what it looks like")
 def test_powershell_that_only_looks_plain_is_not_read(command):
     from brindle import powershell
 
     assert powershell.read(command) is None
+
+
+def test_git_bash_spellings_of_a_credential_are_denied(db, ws):
+    set_local(ws.repo_root, "permission_policy", "on")
+    permissions.apply_preset("autonomous")
+    out = agents.pre_tool_decision(db, db.get_agent("w1"), {
+        "tool_name": "Bash", "permission_mode": "default", "cwd": ws.path,
+        "tool_input": {"command": "cat /c/Users/someone/.SSH/id_rsa"}})
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_a_scoped_check_is_a_line_for_cmd(ws, monkeypatch):
+    monkeypatch.setattr(coverage_map, "changed_since", lambda path, data: ["tests/test_a b.py"])
+    monkeypatch.setattr(coverage_map, "targets", lambda *a: {"tests/test_a b.py"})
+    monkeypatch.setattr(check_scope, "collectable", lambda root, files: files)
+    monkeypatch.setattr(check_scope, "_collected", lambda *a: None)
+    test = os.path.join(ws.path, "tests", "test_a b.py")
+    os.makedirs(os.path.dirname(test))
+    with open(test, "w", encoding="utf-8") as f:
+        f.write("def test_a():\n    pass\n")
+    lines = []
+    for data in (None, {"files": {}, "tests": [], "cases": []}):     # no coverage map: in full, saying why
+        monkeypatch.setattr(coverage_map, "load", lambda *a: data)
+        lines.append(check_scope.command(ws, "pytest -m fast", check_scope.CheckScope(coverage=True),
+                                         ("base", ["tests/test_a b.py"])))
+    assert lines[0].startswith("echo ") and lines[0].endswith("& pytest -m fast")
+    assert '"tests/test_a b.py"' in lines[1] and "errorlevel" in lines[1]
+    assert not any(posix in line for line in lines for posix in ("printf", "$?"))
 
 
 def test_an_agent_starts_and_ends_with_no_posix_shell(db, ws, monkeypatch):
