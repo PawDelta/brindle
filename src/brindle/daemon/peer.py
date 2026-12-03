@@ -184,6 +184,9 @@ def _launched_by(p: procs.Proc) -> str | None:
     return None
 
 
+CALLER_UNREAD = "the caller can't be checked (it exited, or isn't this user's process)"
+
+
 def agent_caller(pid: int) -> str | None:
     """Why process ``pid`` is refused: it belongs to a brindle agent (it or an
     ancestor has BRINDLE_AGENT_ID in its environment, is an agent's CLI or
@@ -208,8 +211,8 @@ def agent_caller(pid: int) -> str | None:
             return f"the caller runs under brindle agent {aid}"
     if not chain:
         # Gone already (a request sent before exiting) or not this user's:
-        # unchecked is refused, or an agent could fire and exit.
-        return "the caller can't be checked (it exited, or isn't this user's process)"
+        # the daemon's guard refuses it unchecked, or an agent could fire and exit.
+        return CALLER_UNREAD
     owners = _pane_owners(chain, parents=parents)
     return next((f"the caller runs under brindle agent {aid}" for aid in sorted(owners)), None)
 
@@ -259,20 +262,6 @@ _INTERPRETER = re.compile(r"(node|nodejs|bun|deno|python[0-9.]*|pypy[0-9.]*)", r
 AGENT_PACKAGES = ("@anthropic-ai/claude-code", "@google/gemini-cli", "@openai/codex", "opencode-ai",
                   "@qwen-code/", "@sourcegraph/amp", "aider-chat", "/aider/", "@github/copilot",
                   "@charmland/crush", "@augmentcode/auggie", "@continuedev/cli", "/openhands/")
-# What a person's session starts from, by the file it runs: a terminal
-# multiplexer's server (it detaches to launchd or init), and on Linux the
-# terminal emulators, IDEs and brindle's own app a desktop starts (below the
-# user's service manager or the desktop's shell). On macOS a terminal, an
-# IDE or brindle's app is an app bundle launchd started.
-MULTIPLEXERS = frozenset({"tmux", "screen"})
-LINUX_TERMINALS = frozenset({
-    "gnome-terminal-server", "kgx", "ptyxis", "ptyxis-agent", "konsole", "xfce4-terminal", "mate-terminal",
-    "lxterminal", "qterminal", "tilix", "terminator", "terminology", "xterm", "uxterm", "urxvt", "rxvt",
-    "kitty", "alacritty", "wezterm-gui", "foot", "st", "ghostty", "code", "code-oss", "codium", "cursor",
-    "zed", "zed-editor", "brindle-desktop"})
-# Root daemons that start a job of this user's for whoever scheduled it
-# (an agent can write a crontab): never where a person's session starts.
-SCHEDULERS = frozenset({"cron", "crond", "atd", "atrun", "anacron", "fcron"})
 
 
 def _base(exe: str) -> str:
@@ -437,62 +426,36 @@ def _agent_file(arg: str) -> str | None:
     return next((package.strip("/@") for package in AGENT_PACKAGES if package in arg), None)
 
 
-def _session_origin(top: int, chain: list[int]) -> bool:
-    """Whether the walk up from a caller to launchd or init (``chain``, the
-    caller first, ``top`` the last, launchd's or init's own child) shows a
-    person's session: it starts from a system daemon (``top`` none of whose
-    credentials is this user's: sshd, a console's login; not a scheduler),
-    a terminal multiplexer's server, or on macOS an app (a terminal, an
-    IDE); on Linux a terminal emulator or an IDE is in it. A shell or a
-    script launchd or init took over when its parent exited (detached:
-    ``(brindle privacy on &)``) is none of these."""
-    found = process_probe.identity(top)
-    if found is None:
-        return False
-    exe = process_probe.executable(top) or ""
-    name = _base(process_probe.name(top) or "")
-    if os.getuid() not in found[1]:
-        return bool(name) and name not in SCHEDULERS
-    # iTerm2's session server (iTermServer-<version>, in its Application
-    # Support folder) holds its shells under launchd, apart from the app.
-    if name in MULTIPLEXERS or name.startswith("iTermServer"):
-        return True
-    if sys.platform == "darwin":
-        return ".app/Contents/MacOS/" in exe
-    return any(_base(process_probe.name(pid) or "") in LINUX_TERMINALS for pid in chain)
+def coding_agent_refusal(pid: int) -> str | None:
+    """Why process ``pid`` counts as a coding agent's, or None: a marker
+    (CLAUDECODE, CODEX_SANDBOX, ...) in its environment or an ancestor's,
+    or a coding agent's CLI among them (AGENT_EXECUTABLES, or an
+    interpreter running one's script or named after one), as far up as
+    the walk reaches. An ancestor whose environment can't be read
+    (``login``, which runs as root for this user; Linux's nondumpable
+    ``sshd-session: user@pts/0``; another user's process) is climbed past
+    by its parent, which the kernel gives for any process, its CLI still
+    checked; one whose environment reads as empty (macOS hides a system
+    binary's) shows no marker. The walk ends at launchd or init, or at a
+    process gone or whose parent can't be told.
 
-
-def coding_agent_refusal(pid: int, *, fail_closed: bool) -> str | None:
-    """Why process ``pid`` counts as a coding agent's: a marker (CLAUDECODE,
-    CODEX_SANDBOX, ...) in its environment or an ancestor's, or a coding
-    agent's CLI among them (AGENT_EXECUTABLES, or an interpreter running
-    one's script), all the way up to launchd or init. An ancestor whose
-    environment can't be read (``login``, which runs as root for this user;
-    Linux's nondumpable ``sshd-session: user@pts/0``; another user's
-    process) is climbed past by its parent, which the kernel gives for any
-    process, its CLI still checked; one whose environment reads as empty
-    (macOS hides a system binary's) shows no marker. ``fail_closed`` (a
-    turn-on: the ping, usage counts, the notice): a caller detached from
-    whoever started it (``pid`` 1, launchd or init), gone, or whose
-    ancestry can't be read is refused, saying why, and so is one whose
-    ancestry doesn't start from a person's session (_session_origin: a
-    shell launchd or init took over is none); else (a send) only a caller
-    shown to be an agent's is. A caller that is this process is read from
-    its environment."""
+    Best effort: only an agent it detects is refused. Whatever the walk
+    ends on (a caller detached to launchd or init, an unrecognised or
+    unreadable top: systemd --user, docker exec, a replaced tmux binary)
+    goes through, so an agent that hides how it was started (stripped
+    markers, a parent that exited) can still get around it. A caller that
+    is this process is read from its environment."""
     from brindle import active_ping
 
-    unknown = "who ran it can't be checked (it exited, was detached from its terminal, or isn't this user's)"
     if pid == os.getpid():
         marker = active_ping.agent_marker(os.environ)
         return None if marker is None else f"it runs under a coding agent ({marker} is set)"
-    if pid <= 1:
-        return unknown if fail_closed else None
-    chain: list[int] = []
+    seen: set[int] = set()
     try:
-        while pid > 1 and pid not in chain:
+        while pid > 1 and pid not in seen:
             if pid == os.getpid():
                 return None     # started by this process (the daemon), which checked its own caller
-            chain.append(pid)
+            seen.add(pid)
             if (name := _agent_executable(pid)) is not None:
                 return f"it runs under a coding agent ({name})"
             try:
@@ -501,19 +464,17 @@ def coding_agent_refusal(pid: int, *, fail_closed: bool) -> str | None:
                 found = None
             if found is None:
                 parent = process_probe.identity(pid)
-                if parent is None:      # gone: the walk can't be finished
-                    return unknown if fail_closed else None
+                if parent is None:      # gone: no agent found above it
+                    return None
                 pid = parent[0]
                 continue
             ppid, environ = found
             if (marker := active_ping.agent_marker(environ)) is not None:
                 return f"it runs under a coding agent ({marker} is set)"
             pid = ppid
-        if not fail_closed or (pid <= 1 and _session_origin(chain[-1], chain)):
-            return None
-    except Exception:  # noqa: BLE001 - can't be read
-        pass
-    return unknown if fail_closed else None
+    except Exception:  # noqa: BLE001 - what can't be read shows no agent
+        return None
+    return None
 
 
 def turn_on_refusal(pid: int) -> str | None:
@@ -521,15 +482,17 @@ def turn_on_refusal(pid: int) -> str | None:
     activity ping or usage counts on: it belongs to a brindle agent, found
     through its whole ancestry (agent_caller, which an agent can't strip
     as it can its own environment's markers), or to a coding agent
-    (coding_agent_refusal), or it can't be checked (fails closed). An
-    opt-out never asks."""
-    if pid <= 1:
-        return coding_agent_refusal(pid, fail_closed=True)
-    try:
-        refused = agent_caller(pid)
-    except Exception:  # noqa: BLE001 - the pane check couldn't be taken
-        return "who ran it can't be checked (brindle's agent panes couldn't be read)"
-    return refused or coding_agent_refusal(pid, fail_closed=True)
+    (coding_agent_refusal). Best effort: a caller whose ancestry can't be
+    read, or whose agent panes can't be, refuses nothing it hasn't
+    detected. An opt-out never asks."""
+    if pid > 1:
+        try:
+            refused = agent_caller(pid)
+        except Exception:  # noqa: BLE001 - the caller or the panes can't be read: no brindle agent found
+            refused = None
+        if refused and refused != CALLER_UNREAD:
+            return refused
+    return coding_agent_refusal(pid)
 
 
 def _pane_owners(chain: set[int], *, fresh_only: bool = False,
