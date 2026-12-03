@@ -1390,20 +1390,16 @@ def _config_lock(name: str = "claude-trust.lock"):
     by ``name``, another CLI's), so two brindle processes can't drop each
     other's change."""
     import contextlib
-    import fcntl
 
+    from brindle import filelock
     from brindle.config import brindle_home
 
     @contextlib.contextmanager
     def held():
         lock_dir = brindle_home() / "locks"
         lock_dir.mkdir(parents=True, exist_ok=True)
-        with open(lock_dir / name, "a+") as lock:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+        with open(lock_dir / name, "a+") as lock, filelock.held(lock):
+            yield
 
     return held()
 

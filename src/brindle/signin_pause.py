@@ -43,12 +43,7 @@ import time
 import uuid
 from dataclasses import dataclass
 
-try:
-    import fcntl
-except ImportError:
-    fcntl = None
-
-from brindle import agents, company_identity, company_login, config
+from brindle import agents, company_identity, company_login, config, filelock
 
 log = logging.getLogger(__name__)
 
@@ -100,18 +95,17 @@ def _locked():
     with _state_lock:
         fd = None
         try:
-            if fcntl is not None:
-                path = _path()
-                path.parent.mkdir(parents=True, exist_ok=True)
-                fd = os.open(path.with_name(f"{path.name}.lock"), os.O_RDWR | os.O_CREAT, 0o600)
-                fcntl.flock(fd, fcntl.LOCK_EX)
+            path = _path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(path.with_name(f"{path.name}.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+            filelock.acquire(fd)
         except OSError:
             log.debug("sign-in pause: couldn't lock the state file", exc_info=True)  # nor write it, then
         try:
             yield
         finally:
             if fd is not None:
-                os.close(fd)     # closing drops the flock
+                os.close(fd)     # closing drops the lock
 
 
 def _load() -> dict:
