@@ -144,7 +144,11 @@ describe("startSync", () => {
     expect(store.getState().error).toBeNull();
   });
 
-  it("a busy answer that arrives while the events connection is down reads nothing until a new one opens, then reads", async () => {
+  it.each([
+    ["it drops"],
+    // A replacement opens and drops before the busy answer comes: still no connection to read for.
+    ["it drops, a replacement opens and drops too"],
+  ])("a busy answer that arrives while the events connection is down (%s) reads nothing until a new one opens, then reads", async (outage) => {
     const daemon = new FakeDaemon({ workspaces: [root, worker], inbox: [question] });
     const store = createAppStore();
     const client = new DaemonClient({ baseUrl: BASE_URL, token: daemon.token, fetch: (input, init) => daemon.fetch(input, init) });
@@ -156,6 +160,10 @@ describe("startSync", () => {
     onTestFinished(() => sync.stop());
     await flush();
     expect(snapshot).toHaveBeenCalledTimes(1);
+    if (outage !== "it drops") {
+      daemon.sockets[0].hangUp(1006);
+      await vi.waitFor(() => expect([store.getState().connectionOpens, store.getState().connection]).toEqual([2, "open"]));
+    }
     gate.down();
     await vi.waitFor(() => expect(store.getState().connection).toBe("connecting"));
     refuse();

@@ -402,6 +402,40 @@ describe("GoalPanel", () => {
     expect(goals).toBe(read + 1);
   });
 
+  it("a goal read refused on one events connection, answered after a replacement opened and dropped, waits for the next to open, then reads", async () => {
+    const daemon = new FakeDaemon({ goal: structuredClone(goal) });
+    let answer!: (r: Response) => void;
+    let goals = 0;
+    const client = new DaemonClient({
+      baseUrl: BASE_URL,
+      token: TOKEN,
+      fetch: (input, init) => {
+        if (new URL(String(input)).pathname !== "/v1/goal") return daemon.fetch(input, init);
+        if (++goals > 1) return daemon.fetch(input, init);
+        return new Promise((resolve) => { answer = resolve; });
+      },
+    });
+    const store = createAppStore();
+    const gate = gatedConnect(daemon);
+    const sync = startSync({ client: daemon.client(), store, connect: gate.connect, backoff: () => 0 });
+    onTestFinished(() => sync.stop());
+    await sync.idle();
+    render(<GoalPanel client={client} repo={REPO} root={ROOT} store={store} />);
+    await waitFor(() => expect(goals).toBe(1));     // out on the first connection
+    daemon.sockets[0].hangUp(1006);
+    await vi.waitFor(() => expect([store.getState().connectionOpens, store.getState().connection]).toEqual([2, "open"]));
+    gate.down();     // the replacement drops too; the next stays connecting
+    await vi.waitFor(() => expect(store.getState().connection).toBe("connecting"));
+    answer(new Response(JSON.stringify({ error: { code: "busy", message: "The daemon is busy reading", lane: "one" } }), { status: 503 }));
+    await flush();
+    expect(goals).toBe(1);     // no connection to read for
+    expect(screen.queryByText(/busy reading/)).toBeNull();
+
+    gate.up();
+    await waitFor(() => expect(screen.getByText("1 of 2 milestones complete")).toBeTruthy());
+    expect(goals).toBe(2);
+  });
+
   it("discards an invalidated goal response and coalesces updates during its read", async () => {
     const daemon = new FakeDaemon({ goal: structuredClone(goal) });
     const { client, state, held } = holdingClient(daemon, "/v1/goal");

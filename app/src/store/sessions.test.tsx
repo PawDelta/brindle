@@ -141,6 +141,15 @@ describe("SessionsProvider", () => {
       await flush();
     });
     expect(asked).toBe(1);     // nothing to read for while the connection is down
+    act(() => {
+      // A replacement opens and drops before the lists' effect runs: still nothing to read for.
+      store.dispatch({ type: "connection", state: "open" });
+      store.dispatch({ type: "connection", state: "connecting" });
+    });
+    await act(async () => {
+      await flush();
+    });
+    expect(asked).toBe(1);
     // A new events connection only says a lane is free for reads it saw refused: no word would come.
     await act(async () => {
       gate.up();

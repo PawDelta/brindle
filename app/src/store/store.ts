@@ -393,12 +393,13 @@ const freedCount = (free: Record<string, number>, lane: string) =>
    only to the events connection that was open when the read was refused, so a read refused on an
    earlier connection than the current one never hears it: it reads again instead of waiting. */
 type Lanes = Pick<AppState, "readsFree" | "connectionOpens">;
+type Now = Lanes & Pick<AppState, "connection">;
 
 export class BusyReads {
   private waiting = new Map<string, number>();
   private connection = 0;     // the events connection (connectionOpens) the waits were held on
 
-  constructor(private readonly now: () => Lanes) {}
+  constructor(private readonly now: () => Now) {}
 
   /* Where the lanes and the events connection stood as a read began: a lane that frees after that
      (even before its busy answer is handled, the events stream being a separate connection) counts
@@ -411,14 +412,15 @@ export class BusyReads {
   /* What a read begun at `at` (mark()) that failed with `e` does: "error", not busy; "wait", busy, now
      waited on, with no reading again until its lane frees (freed()); "again", busy but its lane has
      freed since the read began, or another events connection has opened since (no later message
-     would say so): read once more now. While the connection is down it waits: the one that opens
-     next reads it again. */
+     would say so): read once more now. While no connection is open (one may have opened and dropped
+     since) it waits: the one that opens next reads it again. */
   hold(e: unknown, at: Lanes): "error" | "wait" | "again" {
     const lane = busyLane(e);
     if (lane === null) return "error";
     const now = this.now();
     const count = freedCount(at.readsFree, lane);
-    if (now.connectionOpens !== at.connectionOpens || freedCount(now.readsFree, lane) !== count) return "again";
+    const moved = now.connectionOpens !== at.connectionOpens || freedCount(now.readsFree, lane) !== count;
+    if (moved && now.connection === "open") return "again";
     this.connection = now.connectionOpens;
     this.waiting.set(lane, Math.min(count, this.waiting.get(lane) ?? count));
     return "wait";
@@ -429,10 +431,11 @@ export class BusyReads {
   }
 
   /* True once a lane a held read waits on has freed, or another events connection has opened since
-     it was held: read again (a read still busy holds anew). */
+     it was held and is open now: read again (a read still busy holds anew). */
   freed(): boolean {
     if (!this.waiting.size) return false;
     const now = this.now();
+    if (now.connection !== "open") return false;
     const lanes = [...this.waiting].some(([lane, at]) => freedCount(now.readsFree, lane) !== at);
     if (!lanes && now.connectionOpens === this.connection) return false;
     this.waiting.clear();
