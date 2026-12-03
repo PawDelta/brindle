@@ -8,6 +8,7 @@ taking its name off. The list ends up empty, and nothing may be added to it.
 
 import io
 import os
+import queue
 import re
 import sys
 import threading
@@ -19,6 +20,8 @@ import pytest
 
 from brindle import agents, doctor, spawn, tmux
 from brindle.daemon import pty_view
+
+PANE_INPUT = tmux.pane_input    # before conftest's nobody_typing
 
 NOT_IMPLEMENTED = {
     # commands (Psmux.send, native, packed)
@@ -446,6 +449,48 @@ def test_the_apps_view_is_a_control_client(psmux, monkeypatch):
     assert "@1:90x25" in asked and "-H 78 0d" in asked
     view.close()
     assert killed
+
+
+def test_a_view_starts_from_the_screen_not_from_what_psmux_kept(psmux, monkeypatch, brindle_home):
+    """psmux sends a pane's old output with its next, and logs what a view types."""
+    lines, posted = queue.Queue(), queue.Queue()
+    log = brindle_home / "psmux" / "cc_debug.log"
+    log.parent.mkdir(parents=True)
+    log.write_text("send-keys -H 70 77")
+    replies = {"display-message": "%1 90 3 0 0 0 0 0 0\n", "capture-pane": "now\n"}
+
+    class Stdin(io.BytesIO):
+        sent = 0
+
+        def write(self, data):
+            for command in data.decode().splitlines():
+                self.sent += 1
+                reply = f"%begin 5 {self.sent} 1\n{replies.get(command.split()[0], '')}%end 5 {self.sent} 1\n"
+                for line in reply.encode().splitlines(True):
+                    lines.put(line)
+
+    monkeypatch.setattr(spawn, "start", lambda argv, **kwargs: SimpleNamespace(
+        pid=1, stdin=Stdin(), stdout=iter(lines.get, None), wait=lambda: 0, kill=lambda: lines.put(None)))
+    monkeypatch.setattr(pty_view, "own_servers", lambda: {tmux.current_server()})
+    view = pty_view.PtyView.open(tmux.current_server(), "%300001", 90, 25)
+    assert log.is_dir()
+    view.start_reading(posted.put)
+    assert b"now" in posted.get(True, 5)
+    lines.put(b"%output %1 old\\015\\012\n")
+    again = posted.get(True, 5)
+    assert b"now" in again and b"old" not in again
+    lines.put(b"%output %2 another pane's\n")
+    lines.put(b"%output %1 new\\033[c\n")       # a question psmux has answered: xterm.js mustn't
+    assert posted.get(True, 5) == b"new"
+    view.close()
+    assert posted.get(True, 5) == 0
+
+
+def test_what_is_typed_in_a_view_is_the_panes_last_input(psmux):
+    """A control client's client_activity stands still; another process asks (pane_input)."""
+    psmux.answers["list-clients"] = (0, "", "")
+    psmux.panes[0][tmux.Psmux.TYPED] = "1500"
+    assert (PANE_INPUT("%300001"), PANE_INPUT("%400001")) == (1500, None)
 
 
 # ---- the rest of brindle ----
