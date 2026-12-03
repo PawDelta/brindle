@@ -251,30 +251,37 @@ def test_a_session_whose_cli_ended_at_launch_is_failed_with_what_its_pane_said(d
     ran its CLI, so nothing paused it; the sweep did, 110 s later, closing its
     pane: the app said only "Claude Code ended…" and had nothing to show. It
     is failed with the pane's last words instead, and its pane is kept, also
-    when the CLI itself exits as it starts (a bad argument)."""
+    when the CLI itself exits as it starts (a bad argument), and by every
+    later sweep or _ended. A resumed session's worker doesn't run on: it is
+    paused, its own window closed."""
     add(db, ws, "abc12345", mode="interactive", status="processing", profile="supervisor", tmux_window="%1")
+    add(db, ws, "w1", parent_id="abc12345", status="processing", tmux_window="%2", status_since=time.time())
     launched = time.time() - 7000
     db.set_mark("abc12345", agents.LAUNCHED_MARK, f"{launched:.3f}")
     if its_cli == "started, then ended":
         db.set_mark("abc12345", agents.CLI_STARTED_MARK, f"{launched + 5:.3f}")
     panes = tmux.PaneSnapshot(tmux.current_server())
-    panes.update({"%1": False})     # dead, kept by remain-on-exit
+    panes.update({"%1": False, "%2": True})     # the chat's pane dead, kept by remain-on-exit
     killed = []
     monkeypatch.setattr(tmux, "list_panes", lambda *a, **k: panes)
     monkeypatch.setattr(tmux, "kill_window", killed.append)
     monkeypatch.setattr(tmux, "kill_session", lambda *a, **k: None)
+    monkeypatch.setattr(tmux, "window_pids", lambda *a, **k: [])
     monkeypatch.setattr(tmux, "capture", lambda *a, **k: (
         "brindle: couldn't start C:\\brindle\\python.exe: [WinError 206] The filename or extension is too long\n"))
     if seen_by == "the sweep":
         cull.sweep(db)
     else:
         agents.ended(db, "abc12345")
+    if its_cli == "started, then ended":
+        assert db.get_agent("abc12345").status == "paused" and sorted(killed) == ["%1", "%2"]
+        return
+    # Later, well past LAUNCH_GRACE since it was marked: a sweep, and another _ended.
+    cull.sweep(db, now=time.time() + 600)
+    agents.ended(db, "abc12345")
     a = db.get_agent("abc12345")
-    if its_cli == "never started":
-        assert (a.status, killed) == ("failed", [])
-        assert a.failed_why.startswith("launch: brindle: couldn't start") and "WinError 206" in a.failed_why
-    else:
-        assert a.status == "paused" and killed == ["%1"]
+    assert (a.status, killed, db.get_agent("w1").status) == ("failed", ["%2"], "paused")
+    assert a.failed_why.startswith("launch: brindle: couldn't start") and "WinError 206" in a.failed_why
 
 
 def _live_panes():

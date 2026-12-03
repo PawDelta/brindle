@@ -22,7 +22,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -3252,24 +3252,37 @@ def ended_at_launch(db: DB, agent: Agent) -> bool:
     with no CLI_STARTED_MARK since) is failed, with ``failed_why`` "launch:
     <the last thing its pane said>", and not paused: a pause closes the pane,
     and the session view could then say neither why nor show what it left.
-    Returns whether it was marked so; False for a chat that had started, one
-    whose launch isn't recorded (unknown: paused as before), or a row someone
-    else changed first."""
+    Whatever it started (a resumed session's workers) is paused, each on its
+    own (pause_worker), so nothing runs on with no chat.
+
+    Returns True while the chat stays so (marked now, or by an earlier call:
+    the sweep and _ended then leave it, and its pane, alone); False for a
+    chat that had started, one whose launch isn't recorded (unknown: paused
+    as before), or a row that has moved on. The person's own pause or close
+    doesn't come here."""
     def at(mark: str) -> float | None:
         try:
             return float(db.mark(agent.id, mark) or "")
         except ValueError:
             return None
 
-    if agent.mode != "interactive" or agent.parent_id is not None or agent.status in ("paused", "done", "failed"):
+    if agent.mode != "interactive" or agent.parent_id is not None or agent.status in ("paused", "done"):
         return False
     launched, started = at(LAUNCHED_MARK), at(CLI_STARTED_MARK)
     if launched is None or (started is not None and started >= launched):
         return False
-    from brindle import launch_health
+    if agent.status != "failed":
+        from brindle import launch_health
 
-    why = launch_health.last_error(agent) or "its CLI ended as it started"
-    return db.claim_exited(agent.id, agent.status, "launch: " + why) is not None
+        why = launch_health.last_error(agent) or "its CLI ended as it started"
+        db.claim_exited(agent.id, agent.status, "launch: " + why)
+    now = db.get_agent(agent.id)      # as it is now: this call's claim, an earlier one, or neither
+    if now is None or now.status != "failed" or not (now.failed_why or "").startswith("launch: "):
+        return False
+    for worker in tree(db, agent.id)[1:]:
+        if worker.status not in ("paused", "done") and worker.dismissed_at is None:
+            pause_worker(db, worker)
+    return True
 
 
 def attach_target(db: DB, ws: Workspace) -> str | None:
@@ -4881,6 +4894,10 @@ def kill(db: DB, agent_id: str) -> None:
 
 def forget_files(agent: Agent) -> None:
     """Files brindle keeps outside the DB for a removed agent."""
+    from brindle.config import brindle_home
+
+    with suppress(OSError):      # Claude Code's system prompt on Windows (providers._system_prompt_file)
+        (brindle_home() / "system-prompts" / f"{agent.id}.md").unlink()
     if agent.provider == "opencode":
         from brindle import opencode
 
