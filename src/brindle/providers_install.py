@@ -24,7 +24,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from brindle import filelock, provider_homes, spawn
+from brindle import filelock, pidctl, provider_homes, spawn
 
 PROVIDERS = ("claude", "codex", "opencode", "antigravity")
 NAMES = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "antigravity": "Antigravity"}
@@ -112,6 +112,8 @@ def probe_version(path: str) -> str | None:
             m = re.search(r"\d+\.\d+\.\d+[\w.+-]*", out.stdout + out.stderr)
             _VERSIONS[key] = m.group(0) if m else None
         except (OSError, subprocess.TimeoutExpired):
+            if pidctl.WINDOWS:     # not kept: a launch there needs the answer, which may come next time
+                return None
             _VERSIONS[key] = None
     return _VERSIONS[key]
 

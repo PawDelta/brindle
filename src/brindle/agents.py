@@ -2109,7 +2109,7 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
                                                   mode=agent.mode, plan_first=bool(agent.plan_first),
                                                   mcp_recovery=mcp_recovery, chrome_chosen=chrome_chosen,
                                                   resolved_model=model))
-    except providers.CodexSandboxRefused as e:
+    except (providers.ClaudeTooOld, providers.CodexSandboxRefused) as e:
         raise AgentError(str(e)) from e
     from brindle import wake
 
@@ -2307,7 +2307,7 @@ def run_headless(db: DB, agent_id: str, resume: str | None = None, *,
             from brindle import launch_health
             launch_health.delivered(db, agent, launch_health.before_delivery(db, agent))
             code = subprocess.call(provider.command(ctx), cwd=ws.path, stdin=subprocess.DEVNULL)
-        except (OSError, providers.CodexSandboxRefused) as e:
+        except (OSError, providers.ClaudeTooOld, providers.CodexSandboxRefused) as e:
             print(f"brindle: couldn't start {provider.name}: {e}", flush=True)
             code = 127
         session = session or new_session

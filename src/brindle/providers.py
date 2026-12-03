@@ -285,6 +285,10 @@ def _codex_denied_reads() -> list[str]:
             os.path.join(codex_home(), "auth.json")]
 
 
+class ClaudeTooOld(RuntimeError):
+    """On native Windows this Claude Code would run without brindle's hooks."""
+
+
 class CodexSandboxRefused(RuntimeError):
     """The permission policy is on, but Codex would ignore brindle's sandbox
     profile: ``problem``, a clause saying why, and ``fix``, what would change that."""
@@ -1889,10 +1893,35 @@ class ClaudeCode(Provider):
             return str(max(300000, int(timeout))) if timeout.isdecimal() else "300000"
         return timeout
 
+    @staticmethod
+    def _require_exec_hooks() -> None:
+        """Refuse, on native Windows, a Claude Code that ignores a hook's
+        ``args`` (see _hook), and one whose version can't be read."""
+        from brindle import providers_install, spawn
+
+        exe = claude_binary()
+        path = which_cli(exe) or exe
+        try:
+            version = providers_install.probe_version(path)
+        except spawn.Busy:
+            version = None
+        found = re.match(r"(\d+)\.(\d+)\.(\d+)", version or "")
+        if found and tuple(map(int, found.groups())) >= (2, 1, 139):
+            return
+        needs = "brindle needs Claude Code 2.1.139 or newer on Windows: an older one runs none of brindle's hooks."
+        if version:
+            raise ClaudeTooOld(f"`{exe}` is version {version}. {needs} Update it (`claude update`), then start again.")
+        if not os.path.isfile(path):
+            raise ClaudeTooOld(f"Claude Code (`{exe}`) isn't installed, or isn't on PATH. {needs}")
+        raise ClaudeTooOld(f"brindle couldn't read the version of `{exe}`: `--version` failed or didn't answer in "
+                           f"time. {needs} Start again; if it keeps happening, run `claude --version` to see why.")
+
     def command(self, ctx: LaunchContext) -> list[str]:
         from brindle import config as user_config
         from brindle import wake
 
+        if pidctl.WINDOWS:
+            self._require_exec_hooks()
         waiter = wake.applies(self.name, ctx.mode, bool(ctx.profile.headless))
         start_mode = ctx.profile.permission_mode or user_config.claude_permission_mode()
         settings = {

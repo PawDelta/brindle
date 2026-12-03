@@ -598,6 +598,26 @@ def left(seconds: float) -> float:
     return seconds if dl is None else max(0.0, min(seconds, dl.left()))
 
 
+def shell_line(command: str) -> list[str] | str:
+    """What to start to run ``command``, a repo's own command line (a check,
+    setup, teardown), in the platform's shell: /bin/sh, or cmd.exe on native
+    Windows. There it is one string: cmd reads the line itself, taking off the
+    outer quotes (/s) and leaving the rest as written, where a list would have
+    the command's own quotes escaped in a way cmd doesn't read.
+
+    cmd stops at a line break and exits as the first line did, so a command of
+    several lines would pass with the rest never run: what is started for one
+    says so and fails."""
+    if pidctl.WINDOWS:
+        cmd = os.environ.get("COMSPEC") or r"C:\Windows\System32\cmd.exe"     # never a bare name: see CreateProcess
+        command = command.strip("\r\n")
+        if "\n" in command or "\r" in command:
+            command = ("echo brindle: cmd.exe runs only the first line of a command, so one of several lines is not "
+                       "run on Windows. Put it on one line, or call a script. 1>&2 & exit /b 1")
+        return f'{subprocess.list2cmdline([cmd])} /d /s /c "{command}"'
+    return ["/bin/sh", "-c", command]
+
+
 def start(argv: list[str] | str, *, write: bool = True, until: float | None = None,
           **popen: Any) -> subprocess.Popen:
     """Start a process the caller looks after itself (a helper that outlives
@@ -859,7 +879,7 @@ def stop(p: subprocess.Popen, grace: float | None = None) -> tuple[Any, Any]:
     return out, err
 
 
-def action(argv: list[str], *, cwd: Any = None, env: dict[str, str] | None = None,
+def action(argv: list[str] | str, *, cwd: Any = None, env: dict[str, str] | None = None,
            input: str | bytes | None = None, text: bool = True, timeout: float | None = None,
            wait: float | None = None, no_terminal: bool = False) -> subprocess.CompletedProcess:
     """Run a command that changes something, like

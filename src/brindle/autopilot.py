@@ -1771,7 +1771,9 @@ def run_check(cmd: str, cwd: str, env: dict[str, str], timeout: int,
     output). ``cancel``, if given, is polled while the command runs; when it
     turns true the command is killed and ``CheckCancelled`` is raised."""
     proc = spawn.start(
-        cmd, shell=True, cwd=cwd, env={**os.environ, **env}, stdout=subprocess.PIPE,
+        # shell=True is /bin/sh -c; on Windows it would be cmd without /d /s.
+        spawn.shell_line(cmd) if pidctl.WINDOWS else cmd, shell=not pidctl.WINDOWS,
+        cwd=cwd, env={**os.environ, **env}, stdout=subprocess.PIPE,
         stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL, start_new_session=True,
     )
     if cancel is None:
