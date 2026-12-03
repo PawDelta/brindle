@@ -15,10 +15,10 @@
 </p>
 
 <p align="center">
-  <a href="https://pawdelta.com/brindle/">Website</a> ·
-  <a href="https://pawdelta.com/brindle/docs/">Docs</a> ·
-  <a href="https://pawdelta.com/brindle/downloads/">Download the app</a> ·
-  <a href="https://pawdelta.com/brindle/changelog/">Changelog</a>
+  <a href="https://getbrindle.io/">Website</a> ·
+  <a href="https://getbrindle.io/docs/">Docs</a> ·
+  <a href="https://getbrindle.io/downloads/">Download the app</a> ·
+  <a href="https://getbrindle.io/changelog/">Changelog</a>
 </p>
 
 brindle runs Claude Code, Codex, Google Antigravity, OpenCode and open-weight models side by
@@ -52,8 +52,8 @@ For a one-line fix, plain `claude` is quicker, and the supervisor will do small 
 rather than start workers. brindle pays off when work splits into parallel pieces, or runs
 long enough that you'd rather not babysit it.
 
-Compared with: [Claude Squad](https://pawdelta.com/brindle/compare/claude-squad/) · [Conductor](https://pawdelta.com/brindle/compare/conductor/) ·
-[Superset](https://pawdelta.com/brindle/compare/superset/) · [Claude Code subagents](https://pawdelta.com/brindle/compare/claude-code-subagents/)
+Compared with: [Claude Squad](https://getbrindle.io/compare/claude-squad/) · [Conductor](https://getbrindle.io/compare/conductor/) ·
+[Superset](https://getbrindle.io/compare/superset/) · [Claude Code subagents](https://getbrindle.io/compare/claude-code-subagents/)
 
 ## How a goal gets done
 
@@ -119,7 +119,7 @@ supervisor, workers and reviewer (`npm install -g @anthropic-ai/claude-code`, th
 details; the CLI needs no account.
 
 **The app** (macOS and Linux). Download it from
-[pawdelta.com/brindle/downloads](https://pawdelta.com/brindle/downloads/), open
+[getbrindle.io/downloads](https://getbrindle.io/downloads/), open
 it, and under **New session** choose **Watch the practice run** to see a full
 run before pointing it at your own code.
 
@@ -129,7 +129,7 @@ script installs it with Homebrew; on Linux and WSL2 it prints the command to run
 tmux first (`sudo apt install tmux` on Debian and Ubuntu):
 
 ```sh
-curl -fsSL pawdelta.com/brindle/install | sh
+curl -fsSL https://getbrindle.io/install | sh
 brindle demo              # the same practice run, in tmux
 cd ~/code/myapp
 brindle init              # once per repo: detects setup and test commands
@@ -207,7 +207,7 @@ already pay for, and the core workflow is free. The app needs a free brindle acc
 details; the CLI needs none.
 
 **Where does my code go?** Nowhere new. Agents run locally through your own CLIs, and brindle
-keeps its state in `~/.brindle`. The [privacy policy](https://pawdelta.com/brindle/privacy/) describes
+keeps its state in `~/.brindle`. The [privacy policy](https://getbrindle.io/privacy/) describes
 what brindle sends and what you can control with `brindle privacy`, including up to one active-install
 ping per day from each of the app and CLI (random install ID, app or CLI, version, OS family, install
 age range, first-day flag, signed-in state and a flag for staff where applicable), app first-use steps,
@@ -236,7 +236,7 @@ rewind it to a good turn instead of starting over.
 
 - [The full guide](https://github.com/PawDelta/brindle/blob/main/docs/guide.md): every
   command, config option, provider, permission policy and paid feature.
-- [Website and docs](https://pawdelta.com/brindle/)
+- [Website and docs](https://getbrindle.io/)
 
 ## Contributing
 

@@ -9,7 +9,7 @@
 # Notarized Developer ID. Once both have passed, `macos-publish` writes one
 # latest.json naming each architecture's own updater bundle and signature, and
 # publishes both DMGs, both updater bundles and latest.json to the site's
-# public downloads (served as pawdelta.com/brindle/downloads/desktop/).
+# public downloads (served as getbrindle.io/downloads/desktop/).
 # Without the Apple secrets the builds are unsigned and only kept as workflow
 # artifacts: nothing unsigned is published. app/README.md lists the secrets
 # and variables.
@@ -131,7 +131,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  SITE_DOWNLOADS: https://pawdelta.com/brindle/downloads/desktop
+  SITE_DOWNLOADS: https://getbrindle.io/downloads/desktop
   S3_PREFIX: brindle/downloads/desktop
   # The AWS CLI's own retries (sts, s3 cp), with backoff, for the publish steps.
   AWS_RETRY_MODE: adaptive
@@ -807,7 +807,7 @@ jobs:
             echo "AWS_DEFAULT_REGION=$REGION"
           } >> "$GITHUB_ENV"
 
-      - name: Publish to pawdelta.com/brindle/downloads/desktop/
+      - name: Publish to getbrindle.io/downloads/desktop/
         if: github.event_name == 'push' && steps.publish.outputs.go == 'true'
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -944,7 +944,7 @@ jobs:
             echo "AWS_DEFAULT_REGION=$REGION"
           } >> "$GITHUB_ENV"
 
-      - name: Publish release build to pawdelta.com/brindle/downloads/desktop/
+      - name: Publish release build to getbrindle.io/downloads/desktop/
         if: github.event_name == 'push' && steps.publish.outputs.go == 'true'
         env:
           DIR: ${{ steps.collect.outputs.dir }}
@@ -1117,7 +1117,7 @@ jobs:
             echo "AWS_DEFAULT_REGION=$REGION"
           } >> "$GITHUB_ENV"
 
-      - name: Publish Linux bundles to pawdelta.com/brindle/downloads/desktop/
+      - name: Publish Linux bundles to getbrindle.io/downloads/desktop/
         if: github.event_name == 'push' && steps.publish.outputs.go == 'true'
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -1369,7 +1369,7 @@ jobs:
             echo "AWS_DEFAULT_REGION=$REGION"
           } >> "$GITHUB_ENV"
 
-      - name: Publish Windows installer to pawdelta.com/brindle/downloads/desktop/
+      - name: Publish Windows installer to getbrindle.io/downloads/desktop/
         if: github.event_name == 'push' && steps.publish.outputs.go == 'true'
         env:
           VERSION: ${{ steps.version.outputs.version }}

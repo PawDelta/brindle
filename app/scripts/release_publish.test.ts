@@ -198,7 +198,7 @@ describe("a release-branch build's version, files and latest.json", () => {
     expect(id).toEqual({ version: `${pkg}+release.42.${short(sha)}`, name: `${pkg}-release.42.${short(sha)}`, path: `release/42.2-${short(sha)}` });
 
     const dir = builds(id, over);
-    const site = "https://pawdelta.com/brindle/downloads/desktop";
+    const site = "https://getbrindle.io/downloads/desktop";
     const dest = "path" in over ? id.path.replace(".2-", ".1-") : id.path;
     const env = { ...github, VERSION: id.version, NAME: id.name, DEST_PATH: dest, SITE_DOWNLOADS: site };
     const { status, out } = await run(["verify", dir], env);

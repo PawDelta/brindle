@@ -14,8 +14,9 @@ from brindle.pro import auth, credentials, license, loopback, team_seat
 
 log = logging.getLogger(__name__)
 
-PRICING_URL = "https://pawdelta.com/brindle#pricing"
-ENTERPRISE_URL = "https://pawdelta.com/brindle/enterprise"
+ACCOUNT_URL = "https://getbrindle.io/account"
+PRICING_URL = "https://getbrindle.io/#pricing"
+ENTERPRISE_URL = "https://getbrindle.io/enterprise"
 
 # The paid features: (entitlement feature, cheapest plan with it, what it is, how to use it).
 FEATURES = (
@@ -801,8 +802,7 @@ class ProAccount(_OrgCommands):
             self._say("brindle account savings: run it inside a repo.")
             return 1
         self._say(savings.describe(savings.report(DB(), self.repo_root), self.repo_root))
-        self._say("Org admins can see org-wide totals on the brindle account page "
-                  "(pawdelta.com/brindle/account).")
+        self._say(f"Org admins can see org-wide totals on the brindle account page ({ACCOUNT_URL}).")
         return 0
 
     def _learning_share_line(self, base: str | None, org_id: str) -> None:
