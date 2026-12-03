@@ -34,10 +34,12 @@ import hashlib
 import hmac
 import http.client
 import json
+import logging
 import secrets
 import socket
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from starlette.requests import Request
@@ -46,6 +48,7 @@ from starlette.routing import Route
 
 from brindle import sweep_timing
 
+log = logging.getLogger(__name__)
 PREFIX = "/v1/holds"
 WAIT_SECONDS = 20.0      # longest one wait call lasts before the hook asks again
 WAIT_STEP = 0.1          # seconds between a wait's looks at its hold (no thread is held meanwhile)
@@ -83,6 +86,8 @@ class Hold:
     # Registered while the same request of the agent's waited on its supervisor,
     # unanswered: the supervisor's answer to that one settles this one too (``settle``).
     joined: bool = False
+    # What the person's answer keeps once the hook took it (``deliver``): never before.
+    on_consume: Callable[[], None] | None = None
 
     def supervised(self, now: float) -> bool:
         return self.supervise_until is not None and now < self.supervise_until
@@ -237,6 +242,24 @@ class Holds:
             hold.released = True
             return True
 
+    def deliver(self, agent_id: str, request_id: str, digest: str, answer: str,
+                on_consume: Callable[[], None] | None = None) -> bool:
+        """``claim`` and ``release`` in one step: the person's ``answer``
+        handed to the hook at once. False, with nothing changed, when it
+        isn't held (or no longer live), is another agent's, answers a request
+        that differs from the one held, or another answer won.
+        ``on_consume`` (keeping what the answer allows from now on) runs
+        only once the hook has taken the answer (``take``), before it is
+        given it: a hold that expires, ends or is dropped first runs it never."""
+        with self._changed:
+            self._purge()
+            hold = self._holds.get(request_id)
+            if (hold is None or hold.agent_id != agent_id or hold.answer is not None
+                    or not hmac.compare_digest(hold.digest, digest)):
+                return False
+            hold.answer, hold.released, hold.on_consume = answer, True, on_consume
+            return True
+
     def unclaim(self, agent_id: str, request_id: str) -> None:
         with self._changed:
             hold = self._holds.get(request_id)
@@ -252,11 +275,16 @@ class Holds:
             hold = self._holds.get(request_id)
             if hold is None or not hmac.compare_digest(hold.nonce_hash, _hash(nonce)):
                 return False, None
-            if hold.released:
-                self._leave(request_id, "consumed")
-                return True, hold.answer
-            hold.lease_until = self.clock() + LEASE_SECONDS
-            return True, None
+            if not hold.released:
+                hold.lease_until = self.clock() + LEASE_SECONDS
+                return True, None
+            self._leave(request_id, "consumed")
+        if hold.on_consume is not None:
+            try:
+                hold.on_consume()   # outside the lock: the answer is the hook's whatever it does
+            except Exception:
+                log.warning("permission hold %s: keeping its answer failed", request_id, exc_info=True)
+        return True, hold.answer
 
     async def wait(self, request_id: str, nonce: str, seconds: float) -> tuple[bool, str | None]:
         """``take``, looking again every WAIT_STEP for up to ``seconds``: on

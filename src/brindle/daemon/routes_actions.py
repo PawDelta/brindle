@@ -664,51 +664,56 @@ def answer_native_permission(db: DB, params: dict, body: Body) -> Any:
     if any(row["tool_use_id"] == request_id for row in db.permission_requests_of(a.id)):
         # The Inbox card's own hold (the fallback): answered there, by its digest.
         raise ServiceError("conflict", f"{a.id}'s request {request_id} is in the Inbox: answer it there", 409)
-    rule = None
+    rule, keep = None, None
     if answer == "allow_pattern":
-        rule = _native_rule(db, a, request_id, _get(body, "pattern"))
-    if not HOLDS.claim(a.id, request_id, hold.digest, answer):
-        return {"ignored": True, "request": request_id, "outcome": "answered"}
-    try:
-        if rule is not None:
-            ws = _workspace(db, a.workspace_id)
-            asks.add_allowed(ws.repo_root, a.profile, rule)     # before the loop reads it again
-    except BaseException:
-        HOLDS.unclaim(a.id, request_id)
-        raise
-    if not HOLDS.release(a.id, request_id):
-        raise ServiceError("conflict", f"{a.id}'s request {request_id} went to the Inbox before the answer "
-                                       "reached it: answer it there", 409)
+        rule = _native_rule(db, a, request_id, hold.digest, _get(body, "pattern"))
+        keep = functools.partial(asks.add_allowed, _workspace(db, a.workspace_id).repo_root, a.profile, rule)
+    # Claimed and settled in one step, and the grant kept only once the loop has
+    # taken this answer (before it reads the grants again): a stale, expired or
+    # already-answered hold, or one that ends before the loop takes it, keeps nothing.
+    if not HOLDS.deliver(a.id, request_id, hold.digest, answer, on_consume=keep):
+        return {"ignored": True, "request": request_id, "outcome": HOLDS.outcome(request_id) or "answered"}
     bus.publish_agent(db, "permission.answered", a.id, request_id=request_id, choice=answer, via="app")
     return {"request": request_id, "answer": answer, "rule": rule, "delivered": True}
 
 
-def _native_rule(db: DB, a: Agent, request_id: str, pattern: str | None) -> str:
-    """The allowed_tools entry allow_pattern keeps: ``pattern`` (the exact
-    call when None), which must name the request's tool and cover the call."""
-    from brindle.daemon.routes_read import native_events_path
-    from brindle.native import asks
-    from brindle.native import events as native_events
-    from brindle.native.permissions import Permissions
+def _native_rule(db: DB, a: Agent, request_id: str, digest: str, pattern: str | None) -> str:
+    """What allow_pattern keeps for the call held under ``digest``: with no
+    ``pattern``, an exact grant of that call (permissions.exact_grant), which
+    nothing reads wider (a compound command, a path with glob characters);
+    else ``pattern``, an allowed_tools entry for the call's tool that covers
+    it. The call it is checked against is the one held: the request's event
+    counts only where its tool and arguments are what the hold's digest
+    names, and an id that any other event reuses is refused."""
+    import hmac
 
+    from brindle.daemon.routes_read import native_events_path
+    from brindle.native import events as native_events
+    from brindle.native.permissions import Permissions, call_digest, exact_grant
+
+    pattern = " ".join((pattern or "").split())
+    if not pattern:
+        return exact_grant(digest)
     path = native_events_path(db, a.id)
-    request = None
+    found: list[dict] = []
     if path:
         follower = native_events.Follower(path, 0)
         while page := follower.events(native_events.PAGE):
-            request = next((e for e in reversed(page) if e.get("type") == "permission_request"
-                            and e.get("id") == request_id), request)
-    if request is None:
+            found += [e for e in page if e.get("type") == "permission_request" and e.get("id") == request_id]
+    if not found:
         raise ServiceError("conflict", f"{a.id}'s request {request_id} isn't in its events", 409)
-    tool, args = str(request.get("tool") or ""), request.get("arguments")
-    args = args if isinstance(args, dict) else {}
-    rule = " ".join((pattern or asks.default_rule(tool, args)).split())
-    rules = Permissions("default", [rule]).rules
+    calls = [(e.get("tool"), e.get("arguments")) for e in found]
+    if any(not isinstance(tool, str) or not isinstance(args, dict)
+           or not hmac.compare_digest(call_digest(tool, args), digest) for tool, args in calls):
+        raise ServiceError("conflict", f"{a.id}'s request {request_id} isn't the call it holds, as its events "
+                                       "show it: allow it once, or allow exactly this call", 409)
+    tool, args = calls[0]
+    rules = Permissions("default", [pattern]).rules
     if len(rules) != 1 or rules[0][0] != tool:
         raise ServiceError("invalid", f"pattern must be an allowed_tools entry for {tool}, such as {tool}(...)")
-    if not Permissions("default", [rule])._allowed_by_rule(tool, args):
-        raise ServiceError("invalid", f"{rule} doesn't cover the request it answers")
-    return rule
+    if not Permissions("default", [pattern])._allowed_by_rule(tool, args):
+        raise ServiceError("invalid", f"{pattern} doesn't cover the request it answers")
+    return pattern
 
 
 def message_agent(db: DB, params: dict, body: Body) -> Any:

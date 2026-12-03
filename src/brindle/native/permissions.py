@@ -3,7 +3,10 @@
 The shapes are Claude Code's, so a profile reads the same whichever provider
 runs it: ``Bash(git add:*)`` allows commands starting with ``git add``,
 ``Bash(pytest)`` exactly ``pytest``, ``Edit`` every edit, ``Read(src/*)``
-reads matching a glob. Brindle's own tools are always allowed.
+reads matching a glob. Brindle's own tools are always allowed. An
+``exact:<digest>`` entry (:func:`exact_grant`, what the app keeps when the
+person allows a call with no pattern) allows exactly that one call, tool and
+arguments, and nothing else: no prefix, glob or compound command reading.
 
 Modes: ``bypassPermissions`` allows everything; ``acceptEdits`` and ``auto``
 allow file changes (there's no classifier here, so ``auto`` is
@@ -16,6 +19,8 @@ person's answer comes back as ``ask``; the loop decides what to do with that
 from __future__ import annotations
 
 import fnmatch
+import hashlib
+import json
 import re
 
 READ_ONLY = {"Read", "Glob", "Grep", "Diagnostics", "Definition", "References"}
@@ -27,18 +32,38 @@ _RULE = re.compile(r"^(\w+)(?:\((.*)\))?$")
 _SEPARATORS = {"&&", "||", ";", ";;", "|", "|&", "&", "\n"}
 _OPERATOR_CHARS = set(";&|<>()")
 _TO_DEV_NULL = {">", ">>", ">|", "&>", "&>>"}
+EXACT = "exact:"
+_DIGEST = re.compile(r"^[0-9a-f]{64}$")
+
+
+def call_digest(tool: str, args: dict) -> str:
+    """One call, tool and arguments, as a digest: what a permission hold is
+    bound to (brindle.native.asks) and an exact grant names."""
+    return hashlib.sha256(json.dumps({"tool": tool, "arguments": args}, sort_keys=True,
+                                     default=str).encode()).hexdigest()
+
+
+def exact_grant(digest: str) -> str:
+    """The entry allowing exactly the call with ``digest`` (call_digest)."""
+    return EXACT + digest
 
 
 class Permissions:
     def __init__(self, mode: str | None, allowed: list[str] | None):
         self.mode = _canonical(mode)
         self.rules: list[tuple[str, str | None]] = []
+        self.exact: set[str] = set()     # digests of single calls allowed exactly (exact_grant)
         self.add(allowed or [])
 
     def add(self, allowed: list[str]) -> None:
         """More allowed_tools entries (a pattern the person allowed since)."""
         for raw in allowed:
-            m = _RULE.match(raw.strip())
+            raw = raw.strip()
+            if raw.startswith(EXACT):
+                if _DIGEST.match(raw[len(EXACT):]):
+                    self.exact.add(raw[len(EXACT):])
+                continue
+            m = _RULE.match(raw)
             if m and (m.group(1), m.group(2)) not in self.rules:
                 self.rules.append((m.group(1), m.group(2)))
 
@@ -47,6 +72,8 @@ class Permissions:
         if tool.startswith("mcp__brindle") or tool in BRINDLE_TOOLS or tool in READ_ONLY:
             return "allow"  # a Read(...) rule narrows nothing: reads are always fine
         if self.mode == "bypassPermissions" or self._allowed_by_rule(tool, args):
+            return "allow"
+        if self.exact and call_digest(tool, args) in self.exact:
             return "allow"
         if tool in EDITS and self.mode in ("acceptEdits", "auto"):
             return "allow"

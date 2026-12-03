@@ -41,7 +41,8 @@ class _InProcessHold:
         self.nonce, self.on_wait = secrets.token_urlsafe(16), on_wait
 
     def register(self, seconds):
-        return holds.HOLDS.register(self.agent_id, self.request_id, self.digest, self.nonce, time.time() + seconds)
+        return holds.HOLDS.register(self.agent_id, self.request_id, self.digest, self.nonce,
+                                    holds.HOLDS.clock() + seconds)
 
     def wait(self, seconds):
         if self.on_wait is not None:
@@ -64,9 +65,12 @@ def native(db, tmp_path, monkeypatch):
 
 
 def _loop(transcript, commands, ran, app, ask):
+    """``commands``: Bash commands, or (tool, arguments) for a Write."""
     bash = Tool("Bash", "run", {}, lambda args: ran.append(args["command"]) or ToolResult("ok"))
-    calls = [Reply("", [ToolCall(f"t{i}", "Bash", {"command": c})], "tool_calls") for i, c in enumerate(commands)]
-    return NativeAgent(_Scripted([*calls, Reply("done", [], "stop")]), Toolbox().add(bash),
+    write = Tool("Write", "write", {}, lambda args: ran.append(args["path"]) or ToolResult("ok"))
+    calls = [Reply("", [ToolCall(f"t{i}", *(c if isinstance(c, tuple) else ("Bash", {"command": c})))],
+                   "tool_calls") for i, c in enumerate(commands)]
+    return NativeAgent(_Scripted([*calls, Reply("done", [], "stop")]), Toolbox().add(bash, write),
                        Permissions("default", []), "sys", transcript=transcript, ask=ask, app=app,
                        allowed=lambda: asks.allowed("/repo", "dev"))
 
@@ -143,3 +147,97 @@ def test_a_second_answer_is_ignored(native):
     assert replies[0]["delivered"]
     assert [r.get("ignored") for r in replies[1:]] == [True, True]
     assert asks.allowed("/repo", "dev") == []
+
+
+def _answering(client, first, then="deny"):
+    """The person's answers at the loop's first wait: ``first`` (a body), and
+    ``then`` when the route refused it, so the loop isn't left waiting."""
+    statuses = []
+
+    def on_wait(request_id):
+        r = client.post("/v1/agents/n1/permission", headers=AUTH, json={"request": request_id, **first})
+        statuses.append(r.status_code)
+        if r.status_code != 200:
+            client.post("/v1/agents/n1/permission", headers=AUTH, json={"request": request_id, "answer": then})
+
+    return on_wait, statuses
+
+
+@pytest.mark.parametrize("expires, reached", [
+    ("while the grant is written", True),
+    # Settled, then gone before the loop took the answer: nothing may be kept for it.
+    pytest.param("before the loop takes it", False,
+                 marks=pytest.mark.variant("an answer that never reached the loop keeps no grant")),
+])
+def test_a_grant_is_kept_only_with_an_answer_the_loop_took(native, monkeypatch, expires, reached):
+    now = [1000.0]
+    monkeypatch.setattr(holds, "HOLDS", holds.Holds(clock=lambda: now[0]))
+    keep = asks.add_allowed
+
+    def expire():
+        now[0] += 45         # past the hold's hold_until (30s), within its lease
+
+    def slow_keep(*args):
+        if expires == "while the grant is written":
+            expire()
+        keep(*args)
+
+    monkeypatch.setattr(asks, "add_allowed", slow_keep)
+    ran, fallback = [], []
+    with TestClient(build_app(TOKEN)) as client:
+        answer, statuses = _answering(client, {"answer": "allow_pattern", "pattern": "Bash(make:*)"})
+
+        def on_wait(request_id):
+            answer(request_id)
+            if expires == "before the loop takes it":
+                expire()
+
+        def app(request_id, tool, args):
+            return asks.open_request(_InProcessHold("n1", request_id, asks.digest(tool, args), on_wait), 30)
+
+        _loop(native, ["make deploy"], ran, app, lambda tool, args: fallback.append(tool) or False).run("go")
+    assert statuses == [200]
+    assert (ran, fallback) == ((["make deploy"], []) if reached else ([], ["Bash"]))
+    assert asks.allowed("/repo", "dev") == (["Bash(make:*)"] if reached else [])
+
+
+def test_a_pattern_for_another_event_reusing_the_id_is_refused(native):
+    ran = []
+    with TestClient(build_app(TOKEN)) as client:
+        on_wait, statuses = _answering(client, {"answer": "allow_pattern", "pattern": "Bash(git status:*)"})
+
+        def forged_then_answer(request_id):
+            seq = json.loads(native.read_text().splitlines()[-1])["seq"]
+            with native.open("a") as f:     # the same id, another call
+                f.write(json.dumps({"v": 1, "type": "permission_request", "seq": seq + 1, "id": request_id,
+                                    "tool": "Bash", "command": "git status",
+                                    "arguments": {"command": "git status"}}) + "\n")
+            on_wait(request_id)
+
+        def app(request_id, tool, args):
+            return asks.open_request(_InProcessHold("n1", request_id, asks.digest(tool, args),
+                                                    forged_then_answer), 60)
+
+        _loop(native, ["make deploy"], ran, app, lambda tool, args: False).run("go")
+    assert statuses == [409]
+    assert ran == []
+    assert asks.allowed("/repo", "dev") == []
+
+
+@pytest.mark.parametrize("call, other", [
+    (("Bash", {"command": "git status && make deploy"}), ("Bash", {"command": "make deploy"})),
+    pytest.param(("Write", {"path": "src/*.py"}), ("Write", {"path": "src/a.py"}),
+                 marks=pytest.mark.variant("a literal glob in a path must not be kept as a glob rule")),
+])
+def test_allowing_with_no_pattern_keeps_exactly_the_call(native, call, other):
+    ran = []
+    with TestClient(build_app(TOKEN)) as client:
+        on_wait, statuses = _answering(client, {"answer": "allow_pattern"})
+
+        def app(request_id, tool, args):
+            return asks.open_request(_InProcessHold("n1", request_id, asks.digest(tool, args), on_wait), 60)
+
+        _loop(native, [call], ran, app, lambda tool, args: False).run("go")
+    assert statuses == [200] and len(ran) == 1
+    kept = Permissions("default", asks.allowed("/repo", "dev"))
+    assert (kept.decide(*call), kept.decide(*other)) == ("allow", "ask")

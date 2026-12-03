@@ -10,9 +10,11 @@ routes_actions.answer_native_permission) with one of :data:`ANSWERS`:
 
 - ``allow_once``: this call runs;
 - ``allow_pattern``: this call runs, and the pattern (an ``allowed_tools``
-  entry, ``Bash(git add:*)``) is kept for the agent's profile in this repo
-  (:func:`add_allowed`), read with the profile's own allowed_tools from then
-  on (:func:`allowed`);
+  entry, ``Bash(git add:*)``, that covers the call held) is kept for the
+  agent's profile in this repo (:func:`add_allowed`), read with the
+  profile's own allowed_tools from then on (:func:`allowed`). With no
+  pattern, an exact grant of the call held (permissions.exact_grant, by its
+  digest) is kept: that call alone, nothing it might read as wider;
 - ``deny``: it doesn't.
 
 The first answer wins: a second one to the same request is ignored. If none
@@ -24,13 +26,14 @@ The wait is bounded by the loop's own clock, so the worker never hangs on it.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Protocol
+
+from brindle.native.permissions import call_digest
 
 ANSWERS = ("allow_once", "allow_pattern", "deny")
 WAIT_STEP = 20.0      # longest one wait on the channel lasts (the daemon's own cap: holds.WAIT_SECONDS)
@@ -46,16 +49,18 @@ def fields(tool: str, args: dict) -> dict:
 
 
 def default_rule(tool: str, args: dict) -> str:
-    """The narrowest allowed_tools entry that covers this call: exactly it."""
+    """The call as a person reads it (``Bash(git status)``), for a note. Not
+    a grant: a compound command or a path with glob characters reads wider
+    than the call (allow_pattern with no pattern keeps exact_grant instead)."""
     shown = fields(tool, args)
     spec = shown.get("command", shown.get("pattern", ""))
     return f"{tool}({' '.join(spec.split())})" if spec else tool
 
 
 def digest(tool: str, args: dict) -> str:
-    """The request as held: an answer is bound to it (holds.Holds.claim)."""
-    return hashlib.sha256(json.dumps({"tool": tool, "arguments": args}, sort_keys=True,
-                                     default=str).encode()).hexdigest()
+    """The request as held: an answer is bound to it (holds.Holds.deliver),
+    and an exact grant names it (permissions.exact_grant)."""
+    return call_digest(tool, args)
 
 
 class Channel(Protocol):
