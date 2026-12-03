@@ -6,52 +6,52 @@
     {
       "name": "a clean BRINDLE_HOME and a fresh git repo",
       "ok": true,
-      "detail": "<user>\\AppData\\Local\\Temp\\brindle-mvp-_sh7zel0\\repo, one commit 1c94f40; BRINDLE_HOME <user>\\AppData\\Local\\Temp\\brindle-mvp-_sh7zel0\\home is new"
+      "detail": "<user>\\AppData\\Local\\Temp\\brindle-mvp-6kck2h7i\\repo, one commit f90a5f4; BRINDLE_HOME <user>\\AppData\\Local\\Temp\\brindle-mvp-6kck2h7i\\home is new"
     },
     {
       "name": "the daemon runs natively",
       "ok": true,
-      "detail": "C:\\bw\\1ea4356b\\.venv\\Scripts\\brindle.exe daemon: pid 24248, 127.0.0.1:58686, api 1.0"
+      "detail": "C:\\bw\\1ea4356b\\.venv\\Scripts\\brindle.exe daemon: pid 4196, 127.0.0.1:57492, api 1.0"
     },
     {
       "name": "a supervisor session starts",
       "ok": true,
-      "detail": "session 34ef6acf, Claude Code session ce666378-a526-42cc-88f4-3e059cffabf5, psmux window %85400002"
+      "detail": "session 1c91cbcf, Claude Code session 79e6888c-3ce5-40f9-bd04-f75a9e6756ed, psmux window %86400002"
     },
     {
       "name": "the app's endpoints show the session and its live terminal",
       "ok": true,
-      "detail": "GET /v1/sessions lists 34ef6acf (processing); GET /v1/snapshot gives window %85400002; WS /v1/pty_view sent 4172 characters of the pane, among them the task's rows: ❯ This is a tiny demo. Make exactly one assign call now, and do nothing else yourself: agent_profile | \"dev.claude-haiku\", weight \"light\", branch \"demo/add-line\", files [\"NOTES.md\"], task \"Append one line to NOTES.md | that says exactly: hello from native Windows. Commit it, then report.\", done_when \"git grep -q native NOTES.md | ●The one assign call is in. It's queued as task 54217898 with a Clau"
+      "detail": "GET /v1/sessions lists 1c91cbcf (processing); GET /v1/snapshot gives window %86400002; WS /v1/pty_view sent 3865 characters of the pane, among them the task's rows: ❯ This is a tiny demo. Make exactly one assign call now, and do nothing else yourself: agent_profile | \"dev.claude-haiku\", weight \"light\", branch \"demo/add-line\", files [\"NOTES.md\"], task \"Append one line to NOTES.md | that says exactly: hello from native Windows. Commit it, then report.\", done_when \"git grep -q native NOTES.md | ●The worker is queued, not running yet. Task 0c519613 will startonbr"
     },
     {
       "name": "the supervisor assigns a Claude worker",
       "ok": true,
-      "detail": "worker 6d78bd71 (dev.claude-haiku), branch demo/add-line from main"
+      "detail": "worker f868c3e9 (dev.claude-haiku), branch demo/add-line from main"
     },
     {
       "name": "the worker reports",
       "ok": true,
-      "detail": "worker 6d78bd71 reported: Appended \"hello from native Windows\" to NOTES.md (line 2, after the existing \"# Notes\" heading) and committed it on demo/add-line as c499c3f. The content check shows \"native\" matching on line 2 of NOTES.md. I did not capture the exit code of `git grep -q native NOTES.md` directly, but the match is c"
+      "detail": "worker f868c3e9 reported: Appended the line \"hello from native Windows\" to NOTES.md and committed it on demo/add-line (d08a142). `git grep -q native NOTES.md` passes. Nothing left undone. Not pushed or merged, per the brief."
     },
     {
       "name": "brindle's reviewer approves the branch",
       "ok": true,
-      "detail": "reviewer 8c07e18a (review.claude-sonnet.low) approved c499c3f24273: No blockers, supervisor-action items or minor findings. `git diff main...HEAD` (run by me) shows only NOTES.md changed, gaining the one requested line, `hello from native Windows`. The finish line (`git grep -q native NOTES.md`) is met based on the diff; I didn't run it. The supplied repo check pass"
+      "detail": "reviewer 47e859d1 (review.claude-sonnet.low) approved d08a14274bf1: No blockers or minor findings. NOTES.md gains the line \"hello from native Windows\" with exactly that text, preceded by a blank separator line. No other files change, and a docs change needs no tests.\n\nI ran `git diff main...HEAD`. The finish line (`git grep -q native NOTES.md`) is met based on that "
     },
     {
       "name": "brindle merges the branch",
       "ok": true,
-      "detail": "brindle merged demo/add-line at c499c3f24273"
+      "detail": "brindle merged demo/add-line at d08a14274bf1"
     },
     {
       "name": "the merged commit is on the session branch",
       "ok": true,
-      "detail": "c499c3f24273 is on main (df0cb3d), NOTES.md has 'hello from native Windows'"
+      "detail": "d08a14274bf1 is on main (a1762b2), NOTES.md has 'hello from native Windows'"
     },
     {
       "name": "the session's terminal is still live after the merge",
       "ok": true,
-      "detail": "GET /v1/sessions lists 34ef6acf (processing); GET /v1/snapshot gives window %85400002; WS /v1/pty_view sent 4622 characters of the pane, among them the task's rows: that says exactly: hello from native Windows. Commit it, then report.\", done_when \"git grep -q native NOTES.md | branch demo/add-line. It will start once the machine has room. The worker's branch will be reviewed and merged by | ● The queued task has started. Worker 6d78bd71 (dev.claude-haiku) is now running on branch demo/add-line in workspace | ●The worker's branch was reviewed, approved,and mer"
+      "detail": "GET /v1/sessions lists 1c91cbcf (processing); GET /v1/snapshot gives window %86400002; WS /v1/pty_view sent 4326 characters of the pane, among them the task's rows: ❯ This is a tiny demo. Make exactly one assign call now, and do nothing else yourself: agent_profile | \"dev.claude-haiku\", weight \"light\", branch \"demo/add-line\", files [\"NOTES.md\"], task \"Append one line to NOTES.md | that says exactly: hello from native Windows. Commit it, then report.\", done_when \"git grep -q native NOTES.md | ● The worker is queued, not running yet. Task 0c519613 will start on"
     },
     {
       "name": "the session closes",
@@ -61,12 +61,12 @@
     {
       "name": "a practice run starts and ends",
       "ok": true,
-      "detail": "all 19 processes of its panes are gone: bash.exe (2), claude.exe (1), conhost.exe (4), python.exe (12). Another psmux server, started beside it, still runs: conhost.exe (8), powershell.exe (6), psmux.exe (2). Its practice repo is removed"
+      "detail": "all 14 processes of its panes are gone: claude.exe (1), conhost.exe (3), python.exe (10). Another psmux server, started beside it, still runs: conhost.exe (8), powershell.exe (6), psmux.exe (2). Its practice repo is removed"
     },
     {
       "name": "no WSL process was started",
       "ok": true,
-      "detail": "Windows' process trace saw no wsl*, vmmem* or System32\\bash.exe start, and did see this run's psmux.exe (1247), claude.exe (36), git.exe (19057)"
+      "detail": "Windows' process trace saw no wsl*, vmmem* or System32\\bash.exe start, and did see, machine-wide with this run's among them, psmux.exe (471), claude.exe (24), git.exe (570)"
     }
   ],
   "versions": {
@@ -77,7 +77,7 @@
     "claude": "2.1.335 (Claude Code)",
     "git": "git version 2.56.1.windows.1",
     "brindle": "0.6.11",
-    "brindle_commit": "23ae04942b823549f99d38212e386118ea703343"
+    "brindle_commit": "f5fe964ac210833d53253ebaea85878173ebb625"
   },
   "blockers_fixed": [
     {
