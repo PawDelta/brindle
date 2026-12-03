@@ -1,0 +1,140 @@
+{
+  "ok": true,
+  "wsl": false,
+  "app_gui": "C:\\Users\\David\\AppData\\Local\\brindle\\brindle-desktop.exe reached the daemon: brindle-desktop 2236 from port 50622, app pid 2236 in desktop session 1 to 127.0.0.1:63454",
+  "steps": [
+    {
+      "name": "a clean BRINDLE_HOME and a fresh git repo",
+      "ok": true,
+      "detail": "C:\\Users\\David\\AppData\\Local\\Temp\\brindle-mvp-dvr6hm72\\repo, one commit aa291cf; BRINDLE_HOME C:\\Users\\David\\AppData\\Local\\Temp\\brindle-mvp-dvr6hm72\\home is new"
+    },
+    {
+      "name": "the daemon runs natively",
+      "ok": true,
+      "detail": "C:\\bw\\d8e8607b\\.venv\\Scripts\\brindle.exe daemon: pid 4728, 127.0.0.1:63454, api 1.0"
+    },
+    {
+      "name": "a supervisor session starts",
+      "ok": true,
+      "detail": "session 2f65903a, Claude Code session 3c926dc3-31e4-48f6-8246-69df1dc9d4ee, psmux window %43100002"
+    },
+    {
+      "name": "the app's endpoints show the session and its live terminal",
+      "ok": true,
+      "detail": "GET /v1/sessions lists 2f65903a (processing); GET /v1/snapshot gives window %43100002; WS /v1/pty_view sent 7836 characters of the pane, among them: ▐▛███▛█   Claude Code v2.1.335 | ▝▜██████▀  Haiku 5.5 with low effort · Claude Ultra | ▝▝   ▝▝   ~\\AppData\\Local\\Temp\\brindle-mvp-dvr6hm72\\repo | ❯ This is a tiny demo. Make exactly one assign call now, and do nothing else yourself: agent_profile | \"dev.claude-haiku\", weight \"light\", branch \"demo/add-line\", files [\"NOTES.md\"], task \"Append one line to NOTES.md | that says exactly: hello from nativ"
+    },
+    {
+      "name": "the supervisor assigns a Claude worker",
+      "ok": true,
+      "detail": "worker ce51086d (dev.claude-haiku), branch demo/add-line from main"
+    },
+    {
+      "name": "the worker reports",
+      "ok": true,
+      "detail": "worker ce51086d reported: Appended \"hello from native Windows\" to NOTES.md (after the existing \"# Notes\" heading) and committed it on demo/add-line as fe0c8a1. `git grep native NOTES.md` finds the line. I did not run the `-q` form's exit code separately; the non-quiet grep matches, so the finish line holds. Nothing left undo"
+    },
+    {
+      "name": "brindle's reviewer approves the branch",
+      "ok": true,
+      "detail": "reviewer b09e14e1 (review.claude-sonnet.low) approved fe0c8a1b5ac6: No blockers. NOTES.md gains the exact line \"hello from native Windows\", and no other files change. No tests are needed for a docs-only change.\n\nMinor: NOTES.md:2 also gains a blank separator line, so two lines were added where the task said one. This is normal Markdown spacing and doesn't need a cha"
+    },
+    {
+      "name": "brindle merges the branch",
+      "ok": true,
+      "detail": "brindle merged demo/add-line at fe0c8a1b5ac6"
+    },
+    {
+      "name": "the merged commit is on the session branch",
+      "ok": true,
+      "detail": "fe0c8a1b5ac6 is on main (b967722), NOTES.md has 'hello from native Windows'"
+    },
+    {
+      "name": "the session's terminal is still live after the merge",
+      "ok": true,
+      "detail": "GET /v1/sessions lists 2f65903a (idle); GET /v1/snapshot gives window %43100002; WS /v1/pty_view sent 6202 characters of the pane, among them: ▝▝   ▝▝   ~\\AppData\\Local\\Temp\\brindle-mvp-dvr6hm72\\repo | ❯ This is a tiny demo. Make exactly one assign call now, and do nothing else yourself: agent_profile | \"dev.claude-haiku\", weight \"light\", branch \"demo/add-line\", files [\"NOTES.md\"], task \"Append one line to NOTES.md | that says exactly: hello from native Windows. Commit it, then report.\", done_when \"git grep -q native NOTES.md | passes\". "
+    },
+    {
+      "name": "no WSL process was started",
+      "ok": true,
+      "detail": "Windows' process trace saw no wsl*, vmmem* or System32\\bash.exe start, and did see this run's psmux.exe (194), claude.exe (21), git.exe (485)"
+    }
+  ],
+  "versions": {
+    "windows": "Windows-11-10.0.26100-SP0",
+    "machine": "ARM64",
+    "python": "3.12.16 (win-amd64)",
+    "psmux": "psmux 3.4.0 (20aa1d7 2026-10-13)",
+    "claude": "2.1.335 (Claude Code)",
+    "git": "git version 2.56.1.windows.1",
+    "brindle": "0.6.10",
+    "brindle_commit": "b678f0d89d99bfdb783fdfd6fcfe5462bcc8ba48"
+  },
+  "blockers_fixed": [
+    {
+      "where": "active_ping._Waiter",
+      "problem": "os.mkfifo: the delayed send's thread crashed",
+      "found": "run",
+      "test": "test_a_send_waits_without_fifos"
+    },
+    {
+      "where": "git.install_attribution_hook",
+      "problem": "forwarded a repo's hooks by symlink, which takes a privilege",
+      "found": "read",
+      "test": "test_repository_hooks_are_forwarded_without_symlinks"
+    },
+    {
+      "where": "disk.retain",
+      "problem": "os.getuid, os.fchmod, O_NOFOLLOW: no retention or log rotation",
+      "found": "read",
+      "test": "test_a_log_is_rotated_without_uids"
+    },
+    {
+      "where": "intent._slot",
+      "problem": "O_NOFOLLOW: no intent check",
+      "found": "read",
+      "test": "test_an_intent_is_kept_without_nofollow"
+    },
+    {
+      "where": "procs.cwds",
+      "problem": "os.getuid: raised AttributeError, now says it can't tell",
+      "found": "read",
+      "test": "test_processes_folders_are_unknown_not_none"
+    },
+    {
+      "where": "history.archive",
+      "problem": "os.fchmod: nothing could be archived",
+      "found": "read",
+      "test": "test_a_finished_workspace_is_archived_without_fchmod"
+    },
+    {
+      "where": "signin_pause._save",
+      "problem": "os.fchmod: a sign-in pause wasn't kept",
+      "found": "read",
+      "test": "test_a_signin_pause_is_kept_without_fchmod"
+    },
+    {
+      "where": "provider_homes._read",
+      "problem": "O_NOFOLLOW: the person's instructions weren't copied",
+      "found": "read",
+      "test": "test_the_persons_instructions_are_copied_without_nofollow"
+    },
+    {
+      "where": "provider_homes._no_links",
+      "problem": "a junction wasn't taken for a link",
+      "found": "read",
+      "test": "test_nothing_is_copied_through_a_junction"
+    },
+    {
+      "where": "agents._launch_deferred",
+      "problem": "kept the answered request's stopped deadline, so a session in a repo with no remote never launched (on any platform)",
+      "found": "run",
+      "test": "tests/test_load_speed_new_session.py::test_start_answers_once_the_session_row_exists_and_launches_behind_it"
+    },
+    {
+      "where": "quota._when",
+      "problem": "strftime's %-I, which Windows refuses: every assign failed once a limit's reset was known",
+      "found": "run",
+      "test": "test_a_limits_reset_time_is_told_without_glibcs_strftime"
+    }
+  ]
+}

@@ -1,0 +1,557 @@
+"""Prove brindle end to end on native Windows, in the VM, and write what happened to mvp-demo.json.
+
+Usage (on the Mac): python3 scripts/windows/mvp_demo.py [--keep] [--app <the Windows app's setup.exe>]
+
+Copies HEAD to the VM as scripts/winvm_run.py does (the same ssh config and folder),
+installs brindle there from that copy, and runs this file's other half in the VM:
+a clean BRINDLE_HOME, a fresh git repo, a private psmux server, the daemon as the app
+starts it, one supervisor chat started through the daemon's API, one worker on Haiku, its
+branch reviewed and merged by brindle's own pipeline, and the app's reads of it all. It
+uses the Claude Code sign-in the VM has, for a few short turns. --keep leaves the demo's
+folder in the VM. --app also installs the desktop app there, opens it on the VM's desktop,
+looks for its connection to the daemon and uninstalls it.
+
+Claude Code's first-run notes must have been accepted on the VM by the person whose
+account it is: brindle refuses the session until then, and this script never accepts them.
+
+Every fact in the report is read from the run: the daemon's API, brindle's database, git
+and Windows' own record of the processes started. The one exception is blockers_fixed, the
+list below of what was fixed in brindle for this. Exits 0 only when every step passed.
+"""
+from __future__ import annotations      # the Mac's own python3 may be 3.9
+
+import json
+import os
+import platform
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import sysconfig
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from contextlib import closing
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+REPORT = Path(__file__).resolve().with_name("mvp-demo.json")
+MARK = "MVP-DEMO-REPORT "
+LINE = "hello from native Windows"
+MINUTES = 25        # for the worker's task, its review and its merge together
+TASK = (f"This is a tiny demo. Make exactly one assign call now, and do nothing else yourself: "
+        f"agent_profile \"dev.claude-haiku\", weight \"light\", branch \"demo/add-line\", files [\"NOTES.md\"], "
+        f"task \"Append one line to NOTES.md that says exactly: {LINE}. Commit it, then report.\", "
+        f"done_when \"git grep -q native NOTES.md passes\". Don't edit any file, don't set a goal, "
+        f"and don't review or merge: brindle reviews and merges the branch itself. Then stop.")
+
+# What Claude Code asks before a session: a screen with any of it isn't a working session's.
+FIRST_RUN = ("trust the files in this folder", "trust this folder", "Is this a project you created or one you trust",
+             "Choose the text style", "Select login method", "Security notes:", "Press Enter to continue")
+# Fixed in brindle for native Windows. Each test fails without its fix, and is in tests/test_windows_agent_launch.py
+# unless it names another file.
+# "run": a real run on the VM failed there. "read": found by reading the code the demo's path leads through.
+BLOCKERS = [{"where": where, "problem": problem, "found": found, "test": test} for where, problem, found, test in (
+    ("active_ping._Waiter", "os.mkfifo: the delayed send's thread crashed", "run", "test_a_send_waits_without_fifos"),
+    ("git.install_attribution_hook", "forwarded a repo's hooks by symlink, which takes a privilege", "read",
+     "test_repository_hooks_are_forwarded_without_symlinks"),
+    ("disk.retain", "os.getuid, os.fchmod, O_NOFOLLOW: no retention or log rotation", "read",
+     "test_a_log_is_rotated_without_uids"),
+    ("intent._slot", "O_NOFOLLOW: no intent check", "read", "test_an_intent_is_kept_without_nofollow"),
+    ("procs.cwds", "os.getuid: raised AttributeError, now says it can't tell", "read",
+     "test_processes_folders_are_unknown_not_none"),
+    ("history.archive", "os.fchmod: nothing could be archived", "read",
+     "test_a_finished_workspace_is_archived_without_fchmod"),
+    ("signin_pause._save", "os.fchmod: a sign-in pause wasn't kept", "read",
+     "test_a_signin_pause_is_kept_without_fchmod"),
+    ("provider_homes._read", "O_NOFOLLOW: the person's instructions weren't copied", "read",
+     "test_the_persons_instructions_are_copied_without_nofollow"),
+    ("provider_homes._no_links", "a junction wasn't taken for a link", "read",
+     "test_nothing_is_copied_through_a_junction"),
+    ("agents._launch_deferred", "kept the answered request's stopped deadline, so a session in a repo with no remote "
+     "never launched (on any platform)", "run", "tests/test_load_speed_new_session.py::"
+     "test_start_answers_once_the_session_row_exists_and_launches_behind_it"),
+    ("quota._when", "strftime's %-I, which Windows refuses: every assign failed once a limit's reset was known",
+     "run", "test_a_limits_reset_time_is_told_without_glibcs_strftime"),
+)]
+
+# -- in the VM ------------------------------------------------------------------------------------
+
+
+class Failed(Exception):
+    """A step that didn't pass, with why."""
+
+
+def powershell(command: str) -> str:
+    done = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
+                          stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace")
+    if done.returncode:
+        raise Failed(f"PowerShell: {done.stderr.strip()[:800]}")
+    return done.stdout.strip()
+
+
+def plain(shown: bytes) -> str:
+    """A terminal's bytes without their escapes, a row to a line."""
+    text = re.sub(r"\x1b\[(\d+);1H", "\n", shown.decode("utf-8", "replace"))
+    return re.sub(r"\x1b(\[[0-9;?<>=]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|.)", "", text)
+
+
+def squeezed(text: str) -> str:
+    """Without white space: a screen wraps its text, and may move the cursor instead of writing a space."""
+    return "".join(text.split()).lower()
+
+
+def own(text: str) -> bool:
+    """Whether a screen shows this session's conversation: words only its task has."""
+    return any(squeezed(words) in squeezed(text) for words in ("This is a tiny demo", "demo/add-line", LINE))
+
+
+class Demo:
+    def __init__(self, commit: str) -> None:
+        self.commit = commit
+        self.steps: list[dict] = []
+        self.base = Path(tempfile.mkdtemp(prefix="brindle-mvp-")).resolve()
+        self.home, self.repo = self.base / "home", self.base / "repo"
+        self.bin = Path(sys.executable).parent
+        self.server = f"mvp{os.getpid()}"
+        self.env = {**{k: v for k, v in os.environ.items() if not k.startswith(("BRINDLE_", "TMUX", "PSMUX"))},
+                    "BRINDLE_HOME": str(self.home), "BRINDLE_TMUX_SOCKET": self.server,
+                    "DO_NOT_TRACK": "1",        # a demo isn't someone using brindle
+                    "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}"}
+        self.daemon: subprocess.Popen | None = None
+        self.info: dict = {}
+        self.root = ""
+
+    def step(self, name: str, run) -> None:
+        try:
+            ok, detail = True, run()
+        except Exception as e:  # noqa: BLE001 - a failed step is reported, whatever it was
+            ok, detail = False, f"{type(e).__name__}: {e}"
+        self.steps.append({"name": name, "ok": ok, "detail": detail})
+        print(("ok   " if ok else "FAIL ") + name + ": " + str(detail), flush=True)
+        if not ok:
+            raise Failed(name)
+
+    # What brindle says
+
+    def call(self, path: str, body: dict | None = None):
+        ask = urllib.request.Request(f"http://127.0.0.1:{self.info['port']}{path}",
+                                     data=None if body is None else json.dumps(body).encode(),
+                                     headers={"Authorization": f"Bearer {self.info['token']}",
+                                              "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(ask) as answer:
+                return json.load(answer)
+        except urllib.error.HTTPError as e:
+            raise Failed(f"{path} answered {e.code}: {e.read().decode(errors='replace')[:1500]}") from None
+
+    def rows(self, sql: str, *args) -> list[sqlite3.Row]:
+        with closing(sqlite3.connect(f"{(self.home / 'brindle.db').as_uri()}?mode=ro", uri=True)) as db:
+            db.row_factory = sqlite3.Row
+            return db.execute(sql, args).fetchall()
+
+    def until(self, what: str, minutes: float, look):
+        """``look``'s first true answer, or Failed when ``minutes`` have gone."""
+        ends, tick = time.monotonic() + minutes * 60, threading.Event()
+        while True:
+            if found := look():
+                return found
+            if self.daemon is not None and self.daemon.poll() is not None:
+                raise Failed(f"the daemon exited ({self.daemon.returncode}) while waiting for {what}")
+            if time.monotonic() > ends:
+                raise Failed(f"no {what} within {minutes} minutes. {self.state()}")
+            tick.wait(1)
+
+    def state(self) -> str:
+        agents = [dict(row) for row in self.rows("SELECT id, profile, mode, status, pipeline, merge_failed, failed_why, "
+                                                 "hooks_off FROM agents")]
+        return "agents: " + json.dumps(agents)
+
+    def git(self, *args: str) -> str:
+        done = subprocess.run(["git", "-C", str(self.repo), *args], capture_output=True, encoding="utf-8",
+                              errors="replace")
+        if done.returncode:
+            raise Failed(f"git {' '.join(args)}: {done.stderr.strip()}")
+        return done.stdout.strip()
+
+    # The steps
+
+    def make_repo(self) -> str:
+        (self.repo / ".brindle").mkdir(parents=True)
+        (self.repo / "NOTES.md").write_text("# Notes\n", encoding="utf-8")
+        (self.repo / ".brindle" / "config.json").write_text(json.dumps({
+            "checks": ["git grep -q Notes -- NOTES.md"], "review": True, "review_profile": "review.claude-sonnet.low",
+            "supervisor_profile": "dev.claude-haiku", "routing": {"light": ["dev.claude-haiku"]},
+            "local_models": False, "fetch": False, "max_agents": 1,
+            # The session is on main, as a repo's first is, where the pipeline merges only when told to (as brindle.demo does).
+            "auto_merge_default_branch": True,
+        }, indent=2) + "\n", encoding="utf-8")
+        subprocess.run(["git", "init", "-q", "-b", "main", str(self.repo)], check=True)
+        self.git("config", "user.name", "brindle demo")
+        self.git("config", "user.email", "demo@brindle.invalid")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "a file of notes")
+        return f"{self.repo}, one commit {self.git('rev-parse', '--short', 'HEAD')}; BRINDLE_HOME {self.home} is new"
+
+    def start_daemon(self) -> str:
+        self.home.mkdir()
+        exe = self.bin / "brindle.exe"
+        with open(self.home / "app-daemon.log", "wb") as log:
+            # As the desktop app starts it (app/src-tauri/src/native_engine.rs).
+            self.daemon = subprocess.Popen([str(exe), "daemon", "--idle-exit"], env=self.env, cwd=self.base,
+                                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log,
+                                           creationflags=subprocess.CREATE_NO_WINDOW)
+
+        def answers():
+            try:
+                self.info = json.loads((self.home / "daemon.json").read_text(encoding="utf-8"))
+                return self.call("/v1/meta")
+            except (OSError, ValueError, KeyError):
+                return None
+
+        meta = self.until("answer from the daemon", 2, answers)
+        if self.info.get("socket"):
+            raise Failed(f"the daemon named a Unix socket: {self.info['socket']}")
+        return f"{exe} daemon: pid {self.info['pid']}, 127.0.0.1:{self.info['port']}, api {meta.get('api_version')}"
+
+    def start_session(self) -> str:
+        # What the app posts.
+        got = self.call("/v1/sessions", {"repo": str(self.repo), "prompt": TASK, "name": "mvp demo",
+                                         "provider": "claude", "watch": False})
+        if not got.get("id"):
+            raise Failed(f"no session started: {json.dumps(got)[:1500]}")
+        self.root = got["id"]
+
+        def up():
+            row = self.agent(self.root)
+            if row["status"] == "failed":
+                raise Failed(f"the supervisor failed: {row['failed_why']}")
+            return row if row["tmux_window"] and row["session_ref"] else None
+
+        row = self.until("supervisor running Claude Code", 4, up)
+        return f"session {self.root}, Claude Code session {row['session_ref']}, psmux window {row['tmux_window']}"
+
+    def agent(self, agent_id: str) -> sqlite3.Row:
+        return self.rows("SELECT * FROM agents WHERE id = ?", agent_id)[0]
+
+    def worker(self) -> sqlite3.Row | None:
+        found = self.rows("SELECT a.*, w.branch, w.base_branch FROM agents a JOIN workspaces w ON w.id = a.workspace_id "
+                          "WHERE a.parent_id = ? AND a.mode != 'review' ORDER BY a.created_at", self.root)
+        return found[0] if found else None
+
+    def assigned(self) -> str:
+        row = self.until("worker", 8, self.worker)
+        if row["profile"] != "dev.claude-haiku" or row["provider"] != "claude":
+            raise Failed(f"the worker runs on {row['profile']} ({row['provider']})")
+        return f"worker {row['id']} ({row['profile']}), branch {row['branch']} from {row['base_branch']}"
+
+    def visible(self) -> str:
+        """The app's own reads: the session list, the snapshot and the terminal's view."""
+        ask = urllib.parse.urlencode({"repo": str(self.repo)})
+        listed = [s for s in self.call(f"/v1/sessions?{ask}") if s["id"] == self.root]
+        if not listed:
+            raise Failed("GET /v1/sessions doesn't list the session")
+        shown = [a for ws in self.call(f"/v1/snapshot?{ask}") for a in ws.get("agents", []) if a["id"] == self.root]
+        if not shown or not shown[0].get("window"):
+            raise Failed(f"GET /v1/snapshot shows no window for the session: {shown}")
+        agent = shown[0]
+        text = self.view(agent.get("tmux_server"), agent["window"])
+        return (f"GET /v1/sessions lists {self.root} ({listed[0]['status']}); GET /v1/snapshot gives window "
+                f"{agent['window']}; WS /v1/pty_view sent {len(text)} characters of the pane, among them: "
+                + " | ".join(line.strip() for line in text.splitlines() if line.strip())[:400])
+
+    def view(self, server: str | None, window: str) -> str:
+        """What the app's terminal gets for ``window``, as text: the session's own conversation, not
+        just any screen of Claude Code's."""
+        import socket
+
+        from wsproto import ConnectionType, WSConnection
+        from wsproto.events import BytesMessage, CloseConnection, Request, TextMessage
+
+        ws, shown, ends = WSConnection(ConnectionType.CLIENT), b"", time.monotonic() + 40
+        with socket.create_connection(("127.0.0.1", self.info["port"])) as sock:
+            sock.settimeout(1)
+            sock.sendall(ws.send(Request(host=f"127.0.0.1:{self.info['port']}", target="/v1/pty_view")))
+            asked = False
+            while time.monotonic() < ends:
+                try:
+                    data = sock.recv(65536)
+                except TimeoutError:
+                    if own(plain(shown)):
+                        break
+                    continue
+                ws.receive_data(data or None)
+                for event in ws.events():
+                    if not asked:       # the handshake's answer
+                        asked = True
+                        sock.sendall(ws.send(TextMessage(self.info["token"])))
+                        sock.sendall(ws.send(TextMessage(json.dumps({"server": server, "target": window,
+                                                                     "cols": 120, "rows": 36}))))
+                    elif isinstance(event, BytesMessage):
+                        shown += bytes(event.data)
+                    elif isinstance(event, TextMessage) and "error" in event.data:
+                        raise Failed(f"/v1/pty_view: {event.data}")
+                    elif isinstance(event, CloseConnection):
+                        raise Failed(f"/v1/pty_view closed ({event.code}) after {len(shown)} bytes")
+                if not data:
+                    break
+        text = plain(shown)
+        if asks := [words for words in FIRST_RUN if squeezed(words) in squeezed(text)]:
+            raise Failed(f"the view shows a trust or first-run prompt ({asks}): {text[-600:]!r}")
+        if not own(text):
+            raise Failed(f"the view shows nothing of this session's own conversation: {text[-600:]!r}")
+        return text
+
+    def reported(self) -> str:
+        def look():
+            row = self.worker()
+            if row["status"] == "failed" or row["failed_why"]:
+                raise Failed(f"the worker failed: {self.state()}")
+            return row if row["result"] else None
+
+        row = self.until("report from the worker", MINUTES, look)
+        return f"worker {row['id']} reported: {row['result'][:300]}"
+
+    def reviewed(self) -> str:
+        worker = self.worker()
+        row = self.until("approval", MINUTES, lambda: next(iter(self.rows(
+            "SELECT r.*, a.profile FROM reviews r LEFT JOIN agents a ON a.id = r.reviewer_id "
+            "WHERE r.workspace_id = ? AND r.approved = 1 ORDER BY r.id DESC", worker["workspace_id"])), None))
+        return f"reviewer {row['reviewer_id']} ({row['profile']}) approved {row['sha'][:12]}: {(row['summary'] or '')[:300]}"
+
+    def merged(self) -> str:
+        worker = self.worker()
+        row = self.until("merge", MINUTES, lambda: next(iter(self.rows(
+            "SELECT * FROM merges WHERE workspace_id = ?", worker["workspace_id"])), None))
+        self.merge_sha = row["sha"]
+        return f"brindle merged {worker['branch']} at {row['sha'][:12]}"
+
+    def on_branch(self) -> str:
+        branch = self.rows("SELECT w.branch FROM workspaces w JOIN agents a ON a.workspace_id = w.id WHERE a.id = ?",
+                           self.root)[0]["branch"]
+        self.git("merge-base", "--is-ancestor", self.merge_sha, branch)
+        notes = self.git("show", f"{branch}:NOTES.md")
+        if LINE not in notes.splitlines():
+            raise Failed(f"NOTES.md on {branch} has no such line: {notes!r}")
+        return f"{self.merge_sha[:12]} is on {branch} ({self.git('rev-parse', '--short', branch)}), NOTES.md has {LINE!r}"
+
+    def app(self, installer: Path) -> str:
+        """The desktop app, installed, opened on the VM's signed-in desktop (a task of its own:
+        ssh has no desktop) and seen connected to this daemon's port. Taken away again after."""
+        folder = Path(os.environ["LOCALAPPDATA"]) / "brindle"
+        if folder.exists():
+            raise Failed(f"{folder} is already there: left as it is")
+        task, script = f"brindle-{self.server}", self.base / "app.cmd"
+        try:
+            subprocess.run([str(installer), "/S"], check=True)
+            exes = [exe for exe in folder.glob("*.exe") if "uninstall" not in exe.name.lower()]
+            if len(exes) != 1:
+                raise Failed(f"the installer left {[exe.name for exe in exes]} in {folder}")
+            script.write_text(f'@set "BRINDLE_HOME={self.home}"\n@set "BRINDLE_ENGINE=native"\n'
+                              f'@set "DO_NOT_TRACK=1"\n@set "BRINDLE_TMUX_SOCKET={self.server}"\n@set "BRINDLE_BIN={self.bin / "brindle.exe"}"\n'
+                              f'@start "" "{exes[0]}"\n', encoding="utf-8")
+            powershell(f"Register-ScheduledTask -TaskName '{task}' -Action (New-ScheduledTaskAction -Execute '{script}') "
+                       "-Principal (New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive) | Out-Null; "
+                       f"Start-ScheduledTask -TaskName '{task}'")
+            look = (f"$all = Get-CimInstance Win32_Process; $app = @($all | Where-Object ExecutablePath -eq '{exes[0]}'); "
+                    "$ids = @($app.ProcessId); $more = $ids; while ($more) { $more = @(($all | Where-Object { "
+                    "$_.ParentProcessId -in $more -and $_.ProcessId -notin $ids }).ProcessId); $ids += $more }; "
+                    f"Get-NetTCPConnection -State Established -RemotePort {self.info['port']} -ErrorAction SilentlyContinue | "
+                    "Where-Object { $_.OwningProcess -in $ids } | Select-Object -First 1 | ForEach-Object { "
+                    "\"$((Get-Process -Id $_.OwningProcess).ProcessName) $($_.OwningProcess) from port $($_.LocalPort), "
+                    "app pid $($app[0].ProcessId) in desktop session $($app[0].SessionId)\" }; exit 0")      # no connection yet is no error
+            seen = self.until("connection from the desktop app", 2, lambda: powershell(look))
+            return f"{exes[0]} reached the daemon: {seen} to 127.0.0.1:{self.info['port']}"
+        finally:
+            powershell(f"Unregister-ScheduledTask -TaskName '{task}' -Confirm:$false -ErrorAction SilentlyContinue; "
+                       f"Get-Process | Where-Object {{ $_.Path -like '{folder}\\*' }} | Stop-Process -Force; exit 0")
+            if (folder / "uninstall.exe").exists():
+                subprocess.run([str(folder / "uninstall.exe"), "/S"])
+
+    # Cleaning up
+
+    def stop(self) -> None:
+        if self.daemon is not None and self.daemon.poll() is None:
+            subprocess.run([str(self.bin / "brindle.exe"), "daemon", "stop"], env=self.env, cwd=self.base)
+        # Only this run's own psmux server, by its own name.
+        subprocess.run(["psmux", "-L", self.server, "kill-server"], env=self.env, capture_output=True)
+
+
+TRACE = """
+$ErrorActionPreference = 'Stop'
+Register-CimIndicationEvent -ClassName Win32_ProcessStartTrace -SourceIdentifier started
+[IO.File]::AppendAllText('{log}', "ready`n")
+while ($true) {{
+  $event = Wait-Event -SourceIdentifier started
+  foreach ($one in @($event)) {{
+    $new = $one.SourceEventArgs.NewEvent
+    if ($new.ProcessName -match '^(wsl|vmmem|(bash|psmux|claude|git)\\.exe$)') {{
+      $path = ''
+      if ($new.ProcessName -eq 'bash.exe') {{ try {{ $path = (Get-Process -Id $new.ProcessID).Path }} catch {{ }} }}
+      [IO.File]::AppendAllText('{log}', "$($new.ProcessName)`t$path`n")
+    }}
+    Remove-Event -EventIdentifier $one.EventIdentifier
+  }}
+}}
+"""
+
+
+class Starts:
+    """The wsl*, vmmem* and bash.exe processes Windows started while this was open, by its own
+    trace (needs an administrator), and psmux, claude and git, which show the trace was seeing
+    this run. Nothing else the machine starts is written down."""
+
+    def __init__(self, log: Path) -> None:
+        self.log = log
+        log.touch()
+        self.proc = subprocess.Popen(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                                      TRACE.format(log=log)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.PIPE)
+        ends, tick = time.monotonic() + 60, threading.Event()
+        while "ready" not in log.read_text(encoding="utf-8"):
+            if self.proc.poll() is not None or time.monotonic() > ends:
+                self.proc.kill()
+                raise Failed("the process trace didn't start: " + self.proc.stderr.read().decode(errors="replace")[:800])
+            tick.wait(0.2)
+
+    def seen(self) -> list[tuple[str, str]]:
+        """Each one's name and, for a bash.exe still there to ask, its path."""
+        lines = self.log.read_text(encoding="utf-8").splitlines()[1:]
+        return [(name.lower(), path) for name, _, path in (line.partition("\t") for line in lines)]
+
+    def wsl(self) -> list[str]:
+        """Those that are WSL's. System32's bash.exe is its launcher, Git's is not: where Windows
+        has the launcher, a bash.exe that was gone before it could be asked counts as it."""
+        launcher = Path(os.environ["SystemRoot"]) / "System32" / "bash.exe"
+        return [f"{name} {path}".strip() for name, path in self.seen()
+                if name.startswith(("wsl", "vmmem"))
+                or name == "bash.exe" and launcher.exists() and (not path or Path(path) == launcher)]
+
+    def close(self) -> None:
+        self.proc.kill()
+        self.proc.wait()
+
+
+def no_wsl(starts: Starts) -> str:
+    names = [name for name, _ in starts.seen()]
+    ours = {name: names.count(name) for name in ("psmux.exe", "claude.exe", "git.exe")}
+    if unseen := [name for name, n in ours.items() if not n]:
+        raise Failed(f"the trace missed processes this run started ({', '.join(unseen)}), so it proves nothing")
+    if wsl := starts.wsl():
+        raise Failed(f"WSL processes were started: {wsl}")
+    return (f"Windows' process trace saw no wsl*, vmmem* or System32\\bash.exe start, and did see this run's "
+            + ", ".join(f"{name} ({n})" for name, n in ours.items()))
+
+
+def versions(commit: str) -> dict:
+    def say(*command: str) -> str:
+        done = subprocess.run([shutil.which(command[0]) or command[0], *command[1:]], capture_output=True,
+                              encoding="utf-8", errors="replace")
+        return done.stdout.strip().splitlines()[-1]
+
+    from brindle import __version__
+
+    return {"windows": platform.platform(), "machine": os.environ.get("PROCESSOR_ARCHITEW6432") or platform.machine(),
+            "python": f"{platform.python_version()} ({sysconfig.get_platform()})",      # its own build, not the machine's
+            "psmux": say("psmux", "-V"), "claude": say("claude", "--version"), "git": say("git", "--version"),
+            "brindle": __version__, "brindle_commit": commit}
+
+
+def writable(remove, path: str, error: Exception) -> None:
+    """rmtree's second try: git's object files are read-only, which Windows doesn't delete."""
+    try:
+        os.chmod(path, 0o700)
+        remove(path)
+    except OSError:
+        print(f"left {path}: {error}")
+
+
+def in_vm(commit: str, keep: bool, installer: Path | None) -> int:
+    demo = Demo(commit)
+    starts, gui = None, "not driven"
+    try:
+        starts = Starts(demo.base / "starts.log")
+        demo.step("a clean BRINDLE_HOME and a fresh git repo", demo.make_repo)
+        demo.step("the daemon runs natively", demo.start_daemon)
+        if installer:
+            try:
+                gui = demo.app(installer)
+            except Exception as e:  # noqa: BLE001 - an extra: said in the report, and `ok` rests on the steps
+                gui = f"not driven: {type(e).__name__}: {e}"
+            print("app  " + gui, flush=True)
+        demo.step("a supervisor session starts", demo.start_session)
+        demo.step("the app's endpoints show the session and its live terminal", demo.visible)
+        demo.step("the supervisor assigns a Claude worker", demo.assigned)
+        demo.step("the worker reports", demo.reported)
+        demo.step("brindle's reviewer approves the branch", demo.reviewed)
+        demo.step("brindle merges the branch", demo.merged)
+        demo.step("the merged commit is on the session branch", demo.on_branch)
+        demo.step("the session's terminal is still live after the merge", demo.visible)
+        demo.step("no WSL process was started", lambda: no_wsl(starts))
+    except Failed as e:
+        if not demo.steps or demo.steps[-1]["ok"]:
+            demo.steps.append({"name": "setup", "ok": False, "detail": str(e)})
+        for log in sorted(demo.home.glob("*.log")):
+            print(f"--- {log.name}\n" + "\n".join(log.read_text(encoding="utf-8", errors="replace").splitlines()[-40:]))
+    finally:
+        wsl = bool(starts.wsl()) if starts else None        # None: nothing was watching
+        demo.stop()
+        if starts:
+            starts.close()
+        if keep:
+            print(f"kept {demo.base}")
+        else:
+            shutil.rmtree(demo.base, onexc=writable)
+    print(MARK + json.dumps({
+        "ok": all(s["ok"] for s in demo.steps) and len(demo.steps) == 11,
+        "wsl": wsl, "app_gui": gui, "steps": demo.steps, "versions": versions(commit), "blockers_fixed": BLOCKERS}))
+    return 0
+
+
+# -- on the Mac -----------------------------------------------------------------------------------
+
+def main() -> int:
+    if sys.argv[1:2] == ["--in-vm"]:
+        return in_vm(sys.argv[2], "--keep" in sys.argv, Path("app-setup.exe").resolve() if "--app" in sys.argv else None)
+    flags = sys.argv[1:]
+    installer = flags.pop(flags.index("--app") + 1) if "--app" in flags else None
+    sys.path.insert(0, str(REPO / "scripts"))
+    import winvm_run
+
+    REPORT.unlink(missing_ok=True)      # whatever happens, no earlier run's report is left as this one's
+    dirty = subprocess.run(["git", "-C", str(REPO), "status", "--porcelain", "--", "src", "scripts", "pyproject.toml",
+                            f":!{REPORT.relative_to(REPO)}"], capture_output=True, text=True, check=True).stdout
+    if dirty:
+        sys.exit("commit these first: the VM gets HEAD, and the report names its commit\n" + dirty)
+    commit = subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True, text=True,
+                            check=True).stdout.strip()
+    remote = winvm_run.remote_dir(REPO)
+    winvm_run.sync(REPO, remote)
+    if installer:
+        target = remote.replace("\\", "/") + "/app-setup.exe"
+        subprocess.run(["scp", "-F", winvm_run.CONFIG, "-q", installer, f"{winvm_run.HOST}:{target}"], check=True)
+    command = (f"cd {remote}; uv sync --quiet --python {winvm_run.PYTHON}; "
+               f"if ($LASTEXITCODE) {{ exit 1 }}; $env:PYTHONUTF8 = '1'; "
+               f".venv\\Scripts\\python.exe scripts\\windows\\mvp_demo.py --in-vm {commit} {' '.join(flags)}; "
+               "exit $LASTEXITCODE")
+    report = None
+    with subprocess.Popen(["ssh", "-F", winvm_run.CONFIG, winvm_run.HOST, command], stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, encoding="utf-8", errors="replace") as run:
+        for line in run.stdout:
+            if line.startswith(MARK):
+                report = json.loads(line[len(MARK):])
+            elif not any(noise in line for noise in winvm_run.NOISE):
+                print(line.rstrip(), flush=True)
+    if report is None:
+        sys.exit(f"the VM sent no report (ssh exited {run.returncode})")
+    REPORT.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"ok: {report['ok']}. Wrote {REPORT.relative_to(REPO)}")
+    return 0 if report["ok"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

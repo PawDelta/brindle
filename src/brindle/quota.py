@@ -602,10 +602,14 @@ def fullest(q: Quota, *, now: float | None = None) -> Window | None:
     return max(serving, key=lambda w: w.used, default=None)
 
 
+def clock(ts: float) -> str:
+    """The local time of day, such as "9:05am" (Windows' strftime has no ``%-I``)."""
+    return time.strftime("%I:%M%p", time.localtime(ts)).lstrip("0").lower()
+
+
 def _when(ts: float) -> str:
     t = time.localtime(ts)
-    clock = time.strftime("%-I:%M%p", t).lower()
-    return clock if time.strftime("%F", t) == time.strftime("%F") else f"{time.strftime('%a', t)} {clock}"
+    return clock(ts) if time.strftime("%F", t) == time.strftime("%F") else f"{time.strftime('%a', t)} {clock(ts)}"
 
 
 def note(provider: str, repo_root: str | None = None) -> str | None:

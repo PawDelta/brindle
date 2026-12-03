@@ -12,8 +12,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import (agents, autopilot, check_scope, config, coverage_map, entry, git, permissions, pidctl, providers,
-                     providers_install, spawn, tmux, workspaces)
+from brindle import (active_ping, agents, autopilot, check_scope, checkpoint, config, coverage_map, disk, entry, git,
+                     history, intent, permissions, pidctl, provider_health, provider_homes, providers,
+                     providers_install, quota, signin_pause, spawn, tmux, workspaces)
 from brindle.config import set_local
 from brindle.db import Agent, Workspace
 from brindle.inbox import SOCKET_VAR
@@ -207,3 +208,106 @@ def test_an_agent_starts_and_ends_with_no_posix_shell(db, ws, monkeypatch):
     command = argv[argv.index("_run-agent") + 1:]
     assert pane_run.main(command[0], command[2:]) == 7
     assert orphans == [["_ended", "w1"]]
+
+
+@pytest.fixture
+def no_posix(monkeypatch):
+    """``os`` as it is on Windows, where these are missing."""
+    for name in ("getuid", "getgid", "mkfifo", "fchmod", "O_NOFOLLOW"):
+        monkeypatch.delattr(os, name, raising=False)
+    monkeypatch.setattr(pidctl, "WINDOWS", True)
+
+
+def test_a_send_waits_without_fifos(brindle_home, no_posix):
+    checks = iter([False, True])
+    active_ping._wait_for(lambda: next(checks), active_ping._now() + 0.05)
+    assert next(checks, None) is None     # it waited, then looked again
+
+
+def test_a_log_is_rotated_without_uids(brindle_home, no_posix, monkeypatch):
+    monkeypatch.setattr(disk, "retention", lambda: disk.Retention(log_mb=1))
+    home = config.brindle_home()
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "ollama.log").write_bytes(b"y\n" * disk.MB)
+    disk.retain()
+    assert (home / "ollama.log").stat().st_size == 0
+    assert (home / "ollama.log.1").read_bytes() == b"y\n" * disk.MB
+
+
+def test_an_intent_is_kept_without_nofollow(tmp_path, no_posix):
+    with intent._slot(tmp_path / "slot", block=True) as slot:
+        slot.write("1")
+    assert (tmp_path / "slot").read_text() == "1"
+
+
+def test_a_finished_workspace_is_archived_without_fchmod(db, ws, no_posix):
+    assert history.archive(db, ws, db.list_agents(ws.id), "workspace removed")     # else it could never be removed
+
+
+def test_a_signin_pause_is_kept_without_fchmod(brindle_home, no_posix):
+    signin_pause._save({"unowned": ["w1"]})
+    assert json.loads(signin_pause._path().read_text()) == {"unowned": ["w1"]}
+
+
+def test_the_persons_instructions_are_copied_without_nofollow(tmp_path, no_posix):
+    (tmp_path / "CLAUDE.md").write_bytes(b"Be brief.\r\n")
+    provider_homes._copy(tmp_path, tmp_path / "ours", "CLAUDE.md")
+    assert (tmp_path / "ours" / "CLAUDE.md").read_bytes() == b"Be brief.\r\n"
+
+
+def test_nothing_is_copied_through_a_junction(tmp_path, monkeypatch):
+    agents_folder = tmp_path / "agents"
+    agents_folder.mkdir()
+    (agents_folder / "a.md").write_bytes(b"theirs")
+    real = os.lstat
+
+    def lstat(path, *args, **kwargs):      # as Windows shows a junction: a folder with this tag
+        st = real(path, *args, **kwargs)
+        return SimpleNamespace(st_mode=st.st_mode, st_reparse_tag=0xA0000003) if path == agents_folder else st
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    provider_homes._copy(tmp_path, tmp_path / "ours", "agents/a.md")
+    assert not (tmp_path / "ours").exists()
+
+
+def test_a_limits_reset_time_is_told_without_glibcs_strftime(monkeypatch):
+    real = time.strftime
+
+    def strftime(form, *args):
+        if "%-" in form:
+            raise ValueError("Invalid format string")       # as Windows' does
+        return real(form, *args)
+
+    nine = time.mktime((2030, 1, 2, 9, 5, 0, 0, 0, -1))
+    monkeypatch.setattr(time, "strftime", strftime)
+    monkeypatch.setattr(quota, "_key_billed", lambda provider: False)
+    monkeypatch.setattr(quota, "_non_subscription_route", lambda provider, repo_root=None: False)
+    monkeypatch.setattr(quota, "get", lambda provider, **kw: quota.Quota(provider, [quota.Window(95.0, nine, 300)]))
+    # Every assign ends with these notes.
+    assert "9:05am" in quota.note("claude")
+    assert "9:05am" in autopilot.usage_note({"window": "five_hour", "used": 95.0, "resets_at": nine})
+    assert " 9:05am" in checkpoint.instruction(provider_health.Health("low", nine))
+
+
+def test_processes_folders_are_unknown_not_none(real_process_scan, no_posix):
+    assert disk._cwds() is None     # so nothing that may be in use is removed
+
+
+def test_repository_hooks_are_forwarded_without_symlinks(repo, tmp_path, monkeypatch):
+    def refused(*args, **kwargs):
+        raise OSError("A required privilege is not held by the client")
+
+    hooks = repo / ".git" / "hooks"
+    hooks.mkdir(exist_ok=True)
+    (hooks / "pre-commit").write_bytes(b"#!/bin/sh\necho pre-commit > hook-runs\n")
+    (hooks / "pre-commit").chmod(0o755)
+    monkeypatch.setattr(pidctl, "WINDOWS", True)
+    monkeypatch.setattr(type(hooks), "symlink_to", refused)
+
+    git.install_attribution_hook(repo)
+
+    message = tmp_path / "message"
+    message.write_text("A change\n\n🤖 Generated with Claude Code\n", encoding="utf-8")
+    git.run(["commit", "--allow-empty", "-F", str(message)], repo)
+    assert (repo / "hook-runs").read_text().strip() == "pre-commit"
+    assert git.out(["log", "-1", "--format=%B"], repo).strip() == "A change"

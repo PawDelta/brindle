@@ -18,7 +18,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from brindle import filelock, spawn
+from brindle import filelock, pidctl, spawn
 
 TIMEOUT = 120
 BASE_CONFIG_KEY = "brindle-base"
@@ -1006,7 +1006,8 @@ def install_attribution_hook(path: str | Path) -> None:
         if not current_dir.is_absolute():
             current_dir = Path(path) / current_dir
         existing_filter = current_dir / "commit-msg"
-        if existing_filter.exists() and "brindle attribution filter" in existing_filter.read_text():
+        if existing_filter.exists() and "brindle attribution filter" in existing_filter.read_text(
+                encoding="utf-8", errors="replace"):
             return
     if current_hooks.returncode == 0:
         original_path = Path(current_hooks.stdout.strip()) / "commit-msg"
@@ -1018,7 +1019,7 @@ def install_attribution_hook(path: str | Path) -> None:
         if not original_path.is_absolute():
             original_path = path / original_path
     if original_path.exists():
-        chained = str(original_path.resolve())
+        chained = original_path.resolve().as_posix()
     else:
         chained = ""
     git_dir = Path(out(["rev-parse", "--git-dir"], path))
@@ -1032,19 +1033,27 @@ def install_attribution_hook(path: str | Path) -> None:
             if existing_hook.name == "commit-msg":
                 continue
             forwarded = hook_dir / existing_hook.name
-            if not os.path.lexists(forwarded):
+            if os.path.lexists(forwarded):
+                continue
+            if pidctl.WINDOWS:      # a symlink there takes a privilege most people don't have
+                target = shlex.quote(existing_hook.resolve().as_posix())
+                forwarded.write_text(f'#!/bin/sh\nexec {target} "$@"\n', encoding="utf-8", newline="\n")
+                forwarded.chmod(0o755)
+            else:
                 forwarded.symlink_to(existing_hook.resolve())
+    # Windows' Python reads a file in the ANSI code page unless told otherwise.
+    python = f'"{sys.executable}"' + (" -X utf8" if pidctl.WINDOWS else "")
     hook = hook_dir / "commit-msg"
     hook.write_text(
         "#!/bin/sh\n# brindle attribution filter\n"
         + (f'"{chained}" "$1" || exit $?\n' if chained else "")
-        + f'''"{sys.executable}" -c 'import pathlib,re,sys
+        + f'''{python} -c 'import pathlib,re,sys
 p=pathlib.Path(sys.argv[1]); lines=p.read_text().splitlines()
 bad=re.compile(r"(?i)^Co-Authored-By:.*(?:noreply@anthropic\\.com|noreply@openai\\.com|(?:\\d+\\+)?[^ <>]*noreply@google\\.com|google.*noreply)")
 lines=[x for x in lines if not bad.match(x) and not re.match(r"(?i)^\\s*(?:Generated with \\[Claude Code\\]|Generated with Claude Code|🤖 Generated with)",x)]
 p.write_text("\\n".join(lines)+"\\n")' "$1"
 ''',
-        encoding="utf-8",
+        encoding="utf-8", newline="\n",     # sh takes a CR for part of the last word
     )
     hook.chmod(0o755)
     # Git stores this in the per-worktree config, leaving sibling worktrees alone.

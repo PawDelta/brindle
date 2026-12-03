@@ -262,13 +262,18 @@ def login_env(provider: str) -> dict[str, str]:
 # -- the copy --------------------------------------------------------------------
 
 
+_JUNCTION = 0xA0000003      # IO_REPARSE_TAG_MOUNT_POINT; os.path.isjunction needs Python 3.12
+
+
 def _no_links(base: Path, rel: str) -> bool:
-    """Whether ``base`` and every component of ``rel`` under it exist and none is a link."""
+    """Whether ``base`` and every component of ``rel`` under it exist and
+    none is a link (nor, on Windows, a junction)."""
     path = base
     for part in ("", *Path(rel).parts):
         path = path / part if part else path
         try:
-            if stat.S_ISLNK(os.lstat(path).st_mode):
+            st = os.lstat(path)
+            if stat.S_ISLNK(st.st_mode) or getattr(st, "st_reparse_tag", 0) == _JUNCTION:
                 return False
         except OSError:
             return False
@@ -280,7 +285,8 @@ def _read(base: Path, rel: str) -> bytes | None:
     if not _no_links(base, rel):
         return None
     try:
-        fd = os.open(base / rel, os.O_RDONLY | os.O_NOFOLLOW)
+        # Windows has no O_NOFOLLOW: _no_links alone decides there. O_BINARY: copied byte for byte.
+        fd = os.open(base / rel, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
     except OSError:
         return None
     try:

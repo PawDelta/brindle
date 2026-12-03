@@ -164,7 +164,7 @@ def _cache_dir(db_path: str) -> Path:
 
 @contextmanager
 def _slot(path: Path, *, block: bool, create: bool = True) -> Iterator[TextIO | None]:
-    flags = os.O_RDWR | os.O_NOFOLLOW | (os.O_CREAT if create else 0)
+    flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | (os.O_CREAT if create else 0)
     while True:
         try:
             fd = os.open(path, flags, 0o600)

@@ -129,7 +129,8 @@ def _save(state: dict) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
-            os.fchmod(f.fileno(), 0o600)
+            if hasattr(os, "fchmod"):       # Windows: the folder's ACL decides
+                os.fchmod(f.fileno(), 0o600)
             f.write(json.dumps(state))
         os.replace(tmp, path)
     except OSError:

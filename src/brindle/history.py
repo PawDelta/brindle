@@ -228,7 +228,8 @@ def archive(db: DB, ws: Workspace | None, members: list[Agent], reason: str) -> 
         with archive_lock():   # retention may be rewriting this file (disk.retain)
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
             with os.fdopen(fd, "a") as f:
-                os.fchmod(f.fileno(), 0o600)
+                if hasattr(os, "fchmod"):       # Windows: the folder's ACL decides
+                    os.fchmod(f.fileno(), 0o600)
                 f.write(json.dumps(mask_data(entry)) + "\n")
     except Exception:
         log.exception("brindle: couldn't archive %s", ws.id if ws else members[0].id)
