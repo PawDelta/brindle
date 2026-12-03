@@ -13,6 +13,7 @@ from brindle import procs
 
 def test_concurrent_process_tables_share_reads(monkeypatch):
     monkeypatch.setattr(procs, "PROC", procs.PROC / "absent")     # the `ps` listing, as on macOS
+    monkeypatch.setattr(procs.pidctl, "WINDOWS", False)           # on Windows too: the sharing is the same there
     reads = []              # the n-th read's number, as its listing says
     first_out, release = threading.Event(), threading.Event()
 

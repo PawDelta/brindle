@@ -95,7 +95,7 @@ jobs:
           path: dist/
       - uses: pypa/gh-action-pypi-publish@release/v1
 
-  # Tell pawdelta.com/brindle about the release: PawDelta/pawdelta-web's "Sync
+  # Tell getbrindle.io about the release: PawDelta/pawdelta-web's "Sync
   # brindle release" workflow (repository_dispatch brindle-release) rebuilds
   # the changelog and opens its PR. Needs the repository secret
   # SITE_DISPATCH_TOKEN (a token with Contents: write on pawdelta-web); without
