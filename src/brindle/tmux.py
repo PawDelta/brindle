@@ -2195,7 +2195,8 @@ class Psmux(Dialect):
         named = {k.upper(): v for k, v in env.items()}
         endings = [""]
         if sys.platform == "win32":     # an npm folder has ``claude``, a shell script, beside ``claude.cmd``
-            pathext = (named.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD").split(";")
+            # an empty entry (a trailing ";") would stand for a name that has no ending
+            pathext = [e for e in (named.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD").split(";") if e]
             if os.path.splitext(name)[1].upper() not in [e.upper() for e in pathext]:
                 endings = pathext
         for folder in named.get("PATH", "").split(os.pathsep):

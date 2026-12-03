@@ -378,7 +378,7 @@ def test_a_program_is_the_one_on_path_and_gets_its_arguments_whole(psmux, monkey
     monkeypatch.setattr(tmux, "sys", SimpleNamespace(platform="win32", stderr=sys.stderr))
     monkeypatch.setattr(tmux, "subprocess", SimpleNamespace(
         Popen=lambda argv, **k: started.append(argv) or SimpleNamespace(wait=lambda: 0)))
-    env = {"Path": os.pathsep.join([".", str(tmp_path / "bin")]), "PATHEXT": ".CMD"}
+    env = {"Path": os.pathsep.join([".", str(tmp_path / "bin")]), "PATHEXT": ".CMD;"}
     tmux.DIALECT.run_child(["claude", argument], str(tmp_path / "worktree"), env)
     assert started == ([[str(tmp_path / "bin" / "claude.CMD"), argument]] if starts else [])
 
