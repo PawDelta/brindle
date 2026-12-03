@@ -140,7 +140,7 @@ def test_a_repo_command_runs_in_cmd(ws, monkeypatch):
     def start(argv, **kw):
         started.append(argv)
         assert not kw.get("shell")     # shell=True would run cmd without /d, so with its AutoRun
-        return SimpleNamespace(communicate=lambda timeout: ("", ""), returncode=0)
+        return SimpleNamespace(communicate=lambda **kw: ("", ""), returncode=0)
 
     monkeypatch.setattr(spawn, "action", action)
     monkeypatch.setattr(spawn, "start", start)
