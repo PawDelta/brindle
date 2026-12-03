@@ -48,6 +48,8 @@ def test_corrupt_trash_does_not_block_retention(brindle_home, monkeypatch, metad
     assert (trash.directory() / "broken" / "tree").is_dir()
 
 
+@pytest.mark.variant("Windows: ctypes.CDLL(None) raises TypeError, so _move must not load libc there "
+                     "and removal must reach the in-place fallback other tests already cover")
 def test_a_worktree_is_removed_where_the_trash_has_no_exclusive_rename(db, repo, monkeypatch):
     """Windows, where ctypes.CDLL(None) raises TypeError: removal falls back to deleting in place
     (scripts/windows/action-sweep.json: POST /v1/workspaces/{id}/remove answered 500)."""
