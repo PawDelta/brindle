@@ -98,13 +98,14 @@ async function sendActivePingAfterConsent(client: DaemonClient): Promise<void> {
   await client.activePing().send();
 }
 
-/* Record the notice for `policyVersion`, the policy it showed, then send.
+/* Record the notice for `policyVersion`, the policy it showed, then send
+   (`send` false: where the count waits for an opt-in, seeing it is no consent).
    Rejects with the daemon's 409 when that is no longer the current policy. */
-export async function recordActivePingNotice(client: DaemonClient, policyVersion: string): Promise<void> {
+export async function recordActivePingNotice(client: DaemonClient, policyVersion: string, send = true): Promise<void> {
   await reports.get(client)?.get("opened");
   // Let the daemon check the prior notice state for this launch's send.
   await launches.get(client);
   const ping = client.activePing();
   await ping.update({ notice_seen: true, policy_version: policyVersion });
-  await ping.send();
+  if (send) await ping.send();
 }
