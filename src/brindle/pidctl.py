@@ -105,32 +105,27 @@ def _windows_error(pid: int) -> OSError:
     return OSError(errno.EIO, f"process {pid}: Windows error {code}")
 
 
-def _windows_probe(pid: int) -> None:
+def _windows_probe(pid: int, end: bool = False) -> None:
+    """Raise unless ``pid`` runs; with ``end``, end it. One handle does both,
+    so the process ended is the one found running, whoever gets the pid next."""
     import ctypes
     from ctypes import wintypes
 
     k = _kernel32()
-    handle = k.OpenProcess(_QUERY, False, pid)
+    handle = k.OpenProcess(_QUERY | (_TERMINATE if end else 0), False, pid)
     if not handle:
         raise _windows_error(pid)
     try:
         code = wintypes.DWORD()
         if not k.GetExitCodeProcess(handle, ctypes.byref(code)):
             raise _windows_error(pid)
-    finally:
-        k.CloseHandle(handle)
-    if code.value != _STILL_ACTIVE:    # exited, its record kept by someone's open handle
-        raise ProcessLookupError(errno.ESRCH, f"process {pid} has exited")
-
-
-def _windows_kill(pid: int) -> None:
-    _windows_probe(pid)     # TerminateProcess says "access denied" of one that has exited
-    k = _kernel32()
-    handle = k.OpenProcess(_TERMINATE, False, pid)
-    if not handle:
-        raise _windows_error(pid)
-    try:
-        if not k.TerminateProcess(handle, 1):
+        if code.value != _STILL_ACTIVE:    # exited, its record kept by someone's open handle
+            raise ProcessLookupError(errno.ESRCH, f"process {pid} has exited")
+        if end and not k.TerminateProcess(handle, 1):
             raise _windows_error(pid)
     finally:
         k.CloseHandle(handle)
+
+
+def _windows_kill(pid: int) -> None:
+    _windows_probe(pid, end=True)
