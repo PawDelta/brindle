@@ -880,10 +880,34 @@ def _replace_json(path: Path, data: dict) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(json.dumps(data, indent=2) + "\n")
-        os.replace(tmp, path)
+        _replace_file(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
+
+
+# Windows: seconds a replace waits for readers to close the file it replaces.
+REPLACE_WAIT = 2.0
+_REPLACE_POLL = 0.02
+
+
+def _replace_file(tmp: str, path: Path) -> None:
+    """``os.replace``. On Windows a file another process or thread has open
+    (a reader of the settings, for the moment it takes) can't be replaced:
+    the replace is asked again until REPLACE_WAIT has gone by the clock, then
+    the refusal is raised, and ``path`` is as it was."""
+    if not pidctl.WINDOWS:
+        os.replace(tmp, path)
+        return
+    ends, pause = time.monotonic() + REPLACE_WAIT, threading.Event()
+    while True:
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if time.monotonic() >= ends:
+                raise
+            pause.wait(_REPLACE_POLL)
 
 
 def forget_user(key: str, *, matches=None) -> bool:
