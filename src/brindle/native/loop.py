@@ -314,10 +314,10 @@ def _from_json(m: dict) -> dict:
     from brindle.native import cloud
 
     out = dict(m)
+    if "tool_calls" in out:   # a malformed entry raises here, and load refuses the save
+        out["tool_calls"] = [ToolCall(c["id"], c["name"], c.get("arguments") or {}) for c in out["tool_calls"]]
     if legacy := cloud.legacy_gemini_raw(m):   # a save from before Reply.raw: its signed calls as Gemini parts
         out["raw"] = legacy
-    if "tool_calls" in out:
-        out["tool_calls"] = [ToolCall(c["id"], c["name"], c.get("arguments") or {}) for c in out["tool_calls"]]
     return out
 
 

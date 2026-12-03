@@ -333,6 +333,14 @@ def test_vertex_gemini_resumes_a_save_from_before_raw_parts(opener, tmp_path):
     assert json.loads(opener.requests[0].data)["contents"][1] == {"role": "model", "parts": [
         {"text": "Checking."}, {"functionCall": {"name": "Lookup", "args": {"q": "x"}}, "thoughtSignature": "sig-1"}]}
 
+    # A damaged old save (a null call beside a signed one) is refused, the conversation kept.
+    broken = tmp_path / "broken.json"
+    broken.write_text(json.dumps({"messages": [{"role": "assistant", "content": "", "tool_calls": [
+        {"id": "c1", "name": "Lookup", "arguments": {}, "signature": "sig-1"}, None]}]}))
+    before = list(agent.messages)
+    assert agent.load(broken) is False
+    assert agent.messages == before
+
 
 def test_vertex_partner_model_uses_the_openai_endpoint(opener):
     opener.replies = [as_json({"model": "meta/llama-4-maverick-17b-128e-instruct-maas", "choices": [{
