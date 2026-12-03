@@ -2438,6 +2438,7 @@ class _Readers:
         self.pid = os.getpid()
         self.idle: dict[str, list[_Held]] = {}
         self.lent = 0
+        self.waiting = 0    # takers waiting for a reader to come back
 
     def take(self, p: str) -> _Held | None:
         """Lend one more, waiting while ``READERS`` are lent: a kept
@@ -2446,7 +2447,11 @@ class _Readers:
         if self.pid != os.getpid():     # a fork child's inherited ones aren't its own
             self.__init__()
         with self.changed:
-            self.changed.wait_for(lambda: self.lent < READERS)
+            if self.lent >= READERS:
+                self.waiting += 1
+                self.changed.notify_all()   # whoever watches the queue (a test) sees this one wait
+                self.changed.wait_for(lambda: self.lent < READERS)
+                self.waiting -= 1
             self.lent += 1
             kept = self.idle.get(p)
             if kept:
@@ -2472,7 +2477,7 @@ class _Readers:
                     for _, conn in each:
                         conn.close()
                 self.idle = {}
-            self.changed.notify()
+            self.changed.notify_all()   # notify() could wake a watcher instead of a taker
 
 
 _readers = _Readers()

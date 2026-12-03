@@ -34,20 +34,24 @@ def test_readers_stay_within_the_read_lane_whatever_threads_read(db, monkeypatch
 
     bound = LocalReadLane().workers.total_tokens
     opened, live, open_reader = [], [], DB._open_reader.__func__
+    pool = db_module._readers
+    # Wakes on a taker starting to wait for a slot, and on every open.
+    progress = getattr(pool, "changed", None) or threading.Condition()
 
     def tracked(cls, p):
         held = open_reader(cls, p)
         opened.append(weakref.ref(held[1]))
         live.append(_open(opened))      # how many are open the moment this one is
+        with progress:
+            progress.notify_all()
         return held
 
     monkeypatch.setattr(DB, "_open_reader", classmethod(tracked))
     threads, errors = 3 * bound, []
-    asking, all_back, release = threading.Barrier(threads + 1), threading.Barrier(threads + 1), threading.Event()
+    all_back, release = threading.Barrier(threads + 1), threading.Event()
 
     def read():
         try:
-            asking.wait(30)
             reader = DB.reader()    # every slot is lent: waits for one to come back
             try:
                 _cached(reader, "t.jsonl")
@@ -55,7 +59,10 @@ def test_readers_stay_within_the_read_lane_whatever_threads_read(db, monkeypatch
                 reader.done()
         except BaseException as e:  # noqa: BLE001 - reported below
             errors.append(e)
-        all_back.wait(30)
+        try:
+            all_back.wait(30)
+        except threading.BrokenBarrierError:    # the test already failed
+            return
         release.wait()      # the thread lives on, idle, as a pool's worker thread does
 
     lent = [DB.reader() for _ in range(bound)]  # every slot the lane has
@@ -63,15 +70,20 @@ def test_readers_stay_within_the_read_lane_whatever_threads_read(db, monkeypatch
     for t in workers:
         t.start()
     try:
-        asking.wait(30)
-        for reader in lent:     # come back one at a time while the threads ask
+        with progress:      # every thread has asked: each is waiting, or one opened past the slots
+            assert progress.wait_for(lambda: getattr(pool, "waiting", 0) == threads or len(opened) > bound, 30)
+        assert len(opened) <= bound     # all asked while every slot was lent, and none opened another
+        for reader in lent:
             reader.done()
-        all_back.wait(30)
+        all_back.wait(30)       # every waiting thread got a reader in turn
         assert not errors, errors
         assert max(live) <= bound
         assert _open(opened) == 0       # no read in flight: none held open, though every thread lives on
     finally:
+        all_back.abort()        # no-op once passed; frees the threads if an assertion failed first
         release.set()
+        for reader in lent:
+            reader.done()       # a second done() does nothing
         for t in workers:
             t.join()
 
