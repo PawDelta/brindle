@@ -576,6 +576,8 @@ def cwds(ignore: frozenset[str] | set[str] | list[str] = frozenset()) -> dict[in
     ignore = frozenset(ignore)
     if wincwd.API is not None:   # Windows
         return _windows_cwds(wincwd.API, ignore)
+    if pidctl.WINDOWS:           # Windows without a way to read them: unknown, never "nobody"
+        raise OSError("can't read which folder each process is in here")
     proc = PROC
     if (proc / "self" / "cwd").exists():
         out: dict[int, str] = {}
