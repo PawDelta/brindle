@@ -119,8 +119,8 @@ def cwd_gone(server: str | None) -> bool:
 
 
 def _bin() -> str:
-    """BRINDLE_TMUX_BIN, else ``tmux`` on PATH."""
-    return os.environ.get("BRINDLE_TMUX_BIN") or "tmux"
+    """BRINDLE_TMUX_BIN, else ``tmux`` (``psmux`` on Windows) on PATH."""
+    return os.environ.get("BRINDLE_TMUX_BIN") or DIALECT.binary
 
 
 def _argv(server: str | None) -> list[str]:
@@ -205,8 +205,7 @@ def _tmux(*args: str, input: str | None = None, check: bool = True,
 
         raise TmuxError(f"tmux is not installed. Install: {tmux_install()}")
     base = _base() if server is _THIS_SERVER else _argv(server)  # type: ignore[arg-type]
-    proc = (_start(base, args, input) if authorize is None
-            else _start(base, args, input, authorize=authorize))
+    proc = DIALECT.run(base, args, input, authorize)
     if check and proc.returncode != 0:
         raise TmuxError(f"tmux {' '.join(args)}: {proc.stderr.strip()}")
     return proc
@@ -389,8 +388,10 @@ def _inherited_names(session: str) -> set[str]:
 
 
 def _env_scopes(session: str) -> tuple[tuple[str, ...], ...]:
-    """The tmux server's global environment, then ``session``'s."""
-    return ("-g",), ("-t", f"={session}")
+    """The tmux server's global environment, then ``session``'s. On psmux each
+    session has a global one, and a bare -g is the newest session's: a secret
+    this session's panes inherit would be missed by the scrub."""
+    return ("-g", *(["-t", f"={session}"] if isinstance(DIALECT, Psmux) else [])), ("-t", f"={session}")
 
 
 def _show_environments(session: str) -> subprocess.CompletedProcess:
@@ -503,10 +504,9 @@ def new_window(session: str, name: str, cwd: str, command: list[str], env: dict[
         unset = secrets.pane_unset([n for n in names if secrets.is_job_secret(n)], keep=(*keep, *env),
                                    allow=allow, deny=deny)
     launch = uuid.uuid4().hex[:12]
-    proc = _tmux(
-        "new-window", "-d", "-P", "-F", "#{pane_id}", "-t", f"={session}:",
-        "-n", name, "-c", cwd, "--", *_tags_itself(_short(scrubbed(in_dir(cwd, command), unset), env), tag, launch),
-    )
+    argv = (DIALECT.pane_argv(command, cwd, env, unset, tag, launch) if isinstance(DIALECT, Psmux)
+            else _tags_itself(_short(scrubbed(in_dir(cwd, command), unset), env), tag, launch))
+    proc = _tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", f"={session}:", "-n", name, "-c", cwd, "--", *argv)
     target = NewPane(proc.stdout.strip())
     target.launch = launch
     if tag and tag[0] != AGENT_TAG:
@@ -572,9 +572,11 @@ def agent_panes() -> list[AgentPane]:
     if proc.returncode != 0:
         return []
     panes = []
+    names = (Psmux.START_COMMAND if isinstance(DIALECT, Psmux)
+             else rf'/bin/sh -c .*? {AGENT_TAG} "?([\w.-]+)"? "?([\w.-]+)')
     for line in proc.stdout.splitlines():
         pane, dead, tag, finished, command = line.split("\t", 4)
-        named = re.match(rf'/bin/sh -c .*? {AGENT_TAG} "?([\w.-]+)"? "?([\w.-]+)', command)
+        named = re.match(names, command)
         if agent := named.group(1) if named else tag:   # what a pane was started as can't be written over
             panes.append(AgentPane(pane, agent, dead.strip() == "0", bool(named and finished == named.group(2))))
     return panes
@@ -585,12 +587,16 @@ def gated(command: list[str]) -> tuple[list[str], str]:
     returned alongside it: a window's layout (the sidebar split beside it)
     is settled first, so the program draws once, at the size it stays.
     tmux remembers a signal sent before the wait, so the order never hangs."""
+    if isinstance(DIALECT, Psmux):
+        return DIALECT.gated(command)
     channel = f"brindle-layout-{uuid.uuid4().hex}"
     wait = shlex.join([shutil.which(_bin()) or _bin(), *_base()[1:], "wait-for"])
     return ["/bin/sh", "-c", f'{wait} "$0" 2>/dev/null && exec "$@"', channel, *command], channel
 
 
 def open_gate(channel: str) -> None:
+    if isinstance(DIALECT, Psmux):
+        return DIALECT.open_gate(channel)
     _tmux("wait-for", "-S", channel)
 
 
@@ -599,6 +605,8 @@ def discard_gated_launch(pane: str) -> bool:
     launch = getattr(pane, "launch", "")
     if not re.fullmatch(r"[0-9a-f]{12}", launch) or not re.fullmatch(r"%\d+", pane):
         return False
+    if isinstance(DIALECT, Psmux):
+        return DIALECT.discard_gated_launch(pane, launch)
     owned = f"#{{m:*{AGENT_TAG} * {launch} *,#{{pane_start_command}}}}"
     unattended = f"#{{&&:{owned},#{{==:#{{session_attached}},0}}}}"
     try:
@@ -982,7 +990,8 @@ def list_panes(server: object = _THIS_SERVER) -> PaneSnapshot:
         tags = {k: v for k, v in zip(PANE_TAGS, values) if v}
         if tags:
             result.tags[pane_id] = tags
-        if len(values) > len(PANE_TAGS) and values[len(PANE_TAGS)].strip().isdigit():
+        if (len(values) > len(PANE_TAGS) and values[len(PANE_TAGS)].strip().isdigit()
+                and not isinstance(DIALECT, Psmux)):    # its window_activity never moves: unknown here (window_activity)
             result.activity[pane_id] = float(values[len(PANE_TAGS)])
     return result
 
@@ -1022,6 +1031,8 @@ def pane_pids() -> dict[str, int]:
 def window_activity(target: str, server: object = _THIS_SERVER) -> float | None:
     """When ``target``'s window last printed anything (epoch seconds), or
     None if tmux can't say."""
+    if isinstance(DIALECT, Psmux):
+        return DIALECT.activity(target, server)
     proc = _tmux("display-message", "-p", "-t", target, "#{window_activity}", check=False,
                  server=server)
     try:
@@ -1118,7 +1129,7 @@ def pane_input(pane: str, server: object = _THIS_SERVER) -> float | None:
 
 def current_session() -> str | None:
     """The tmux session this process runs in (from its pane), or None."""
-    pane = os.environ.get("TMUX_PANE")
+    pane = DIALECT.own_pane()
     if not pane:
         return None
     return pane_session(pane)
@@ -1386,6 +1397,8 @@ def abandoned(name: str) -> bool:
     import socket
     import stat
 
+    if isinstance(DIALECT, Psmux):
+        return DIALECT.abandoned(name)
     path = socket_dir() / name
     try:
         if not stat.S_ISSOCK(os.stat(path).st_mode):
@@ -1406,6 +1419,8 @@ def remove_socket(name: str) -> None:
     """Remove a private server's socket file (never the default server's)."""
     if not name or name == DEFAULT_SOCKET:
         return
+    if isinstance(DIALECT, Psmux):
+        return DIALECT.forget_server(name)
     try:
         (socket_dir() / name).unlink()
     except OSError:
@@ -1416,14 +1431,15 @@ def other_servers(prefix: str = "brindle-") -> list[str]:
     """Names of the named tmux servers (sockets) starting with ``prefix``,
     other than the one brindle is using, live or not."""
     try:
-        names = [p.name for p in socket_dir().iterdir() if p.name.startswith(prefix)]
+        found = DIALECT.servers() if isinstance(DIALECT, Psmux) else (p.name for p in socket_dir().iterdir())
+        names = [n for n in found if n.startswith(prefix)]
     except OSError:
         return []
     return sorted(n for n in names if n != os.environ.get("BRINDLE_TMUX_SOCKET"))
 
 
 def _on(server: str, *args: str) -> subprocess.CompletedProcess:
-    return _start(_argv(server), args)
+    return DIALECT.run(_argv(server), args)
 
 
 def server_homes(server: str) -> list[str | None] | None:
@@ -1532,7 +1548,7 @@ class PaneInfo:
     def idle(self) -> bool:
         """Dead, a bare shell, or a brindle sidebar (see session_idle)."""
         return (self.dead or "watch --sidebar" in self.start
-                or self.command.lstrip("-") in SHELLS)
+                or self.command.lstrip("-") in SHELLS | DIALECT.shells)
 
 
 @dataclass
@@ -1585,6 +1601,8 @@ def session_infos(prefix: str = "brindle_", fresh: bool = False) -> list[Session
         if pid.isdigit():
             s.panes.append(PaneInfo(pane, int(pid), path.strip(), cmd.strip(), dead == "1",
                                     start, num(wact)))
+    if isinstance(DIALECT, Psmux):
+        DIALECT.settle_activity(found.values())
     server = current_server()
     for s in found.values():
         key = (server, s.name, s.created)
@@ -1619,7 +1637,7 @@ def session_idle(session: str) -> bool:
         current, _, start = rest.partition("\t")
         if dead == "1" or "watch --sidebar" in start:
             continue
-        if current.lstrip("-") not in SHELLS:
+        if current.lstrip("-") not in SHELLS | DIALECT.shells:
             return False
     return True
 
@@ -1637,8 +1655,12 @@ def capture(target: str, lines: int = 200, escapes: bool = False,
     ``server``: the tmux server ``target`` is on, when it isn't the one
     brindle is using (an agent's own; see agents.server_of)."""
     flags = (["-J"] if join else []) + (["-e"] if escapes else [])
-    return _tmux("capture-pane", "-p", *flags, "-t", target, "-S", f"-{lines}",
+    text = _tmux("capture-pane", "-p", *flags, "-t", target, "-S", f"-{lines}",
                  server=server).stdout
+    if join and isinstance(DIALECT, Psmux):
+        width = _tmux("display-message", "-p", "-t", target, "#{pane_width}", server=server).stdout.strip()
+        return DIALECT.join(text, int(width))
+    return text
 
 
 def paste(target: str, text: str, submit: bool = True, lead: str | None = None,
@@ -1657,7 +1679,7 @@ def paste(target: str, text: str, submit: bool = True, lead: str | None = None,
     buf = f"brindle-{uuid.uuid4().hex[:8]}"
     try:
         if resume != "body":
-            _tmux("load-buffer", "-b", buf, "-", input=text, server=server, **options)
+            _tmux("load-buffer", *DIALECT.buffer_target(target), "-b", buf, "-", input=text, server=server, **options)
             if lead and resume != "lead":
                 _tmux("send-keys", "-t", target, "-l", lead.replace("\n", " ") + " ", server=server, **options)
                 if progress is not None:
@@ -1669,7 +1691,7 @@ def paste(target: str, text: str, submit: bool = True, lead: str | None = None,
         # Discard a prepared buffer even when authorization was revoked. This
         # is cleanup only: it must never type into the now-locked pane.
         try:
-            _tmux("delete-buffer", "-b", buf, server=server, check=False)
+            _tmux("delete-buffer", *DIALECT.buffer_target(target), "-b", buf, server=server, check=False)
         except (TmuxError, OSError):
             pass  # retain the original failure, so the caller releases its claim
         raise
@@ -1715,7 +1737,9 @@ def tagged_pane_ids(keys: Iterable[str], server: object = _THIS_SERVER) -> list[
 
 def server_pid(server: object = _THIS_SERVER) -> int | None:
     """The pid of the tmux server itself (every pane's first process is its
-    child), or None when it can't say."""
+    child), or None when it can't say (psmux has one per session)."""
+    if isinstance(DIALECT, Psmux):
+        return None
     try:
         out = _tmux("list-sessions", "-F", "#{pid}", check=False, server=server).stdout.split()
     except TmuxError:
@@ -1741,7 +1765,8 @@ def window_size_option(target: str, server: object = _THIS_SERVER) -> str | None
     """The ``window-size`` set on ``target``'s window itself (not one it
     inherits from the global options); None when it sets none. Raises
     TmuxError when tmux can't say. ``server`` as for capture."""
-    return _tmux("show-options", "-w", "-v", "-t", target, "window-size", server=server).stdout.strip() or None
+    value = _tmux("show-options", "-w", "-v", "-t", target, "window-size", server=server).stdout.strip()
+    return value if value != DIALECT.inherited_window_size else None
 
 
 def unset_window_size(target: str, server: object = _THIS_SERVER) -> None:
@@ -1751,6 +1776,8 @@ def unset_window_size(target: str, server: object = _THIS_SERVER) -> None:
 
 
 def attach_command(session: str, window: str | None = None) -> list[str]:
+    if isinstance(DIALECT, Psmux):
+        return DIALECT.attach_command(session, window)
     target = f"={session}" if window is None else window
     return [*_base(), "attach-session", "-t", target]
 
@@ -1766,14 +1793,14 @@ def inside_this_server() -> bool:
     every other tmux command on it hung."""
     if os.environ.get("TMUX"):
         return True
-    pane = os.environ.get("TMUX_PANE")
+    pane = DIALECT.own_pane()
     return bool(pane) and pane_session(pane) is not None
 
 
 def own_client() -> str | None:
     """The client attached to the session this process's pane is in, or None
     (no TMUX_PANE, or nobody is attached to that session)."""
-    pane = os.environ.get("TMUX_PANE")
+    pane = DIALECT.own_pane()
     if not pane:
         return None
     proc = _tmux("list-clients", "-t", pane, "-F", "#{client_name}", check=False)
@@ -1798,3 +1825,235 @@ def select_window(target: str) -> None:
     _tmux("select-window", "-t", target, check=False)
     if target.startswith("%"):
         _tmux("select-pane", "-t", target, check=False)
+
+
+class Dialect:
+    """What differs between multiplexers that speak tmux's command line; this one
+    is tmux itself, and changes nothing. DIALECT is chosen once, by platform.
+    Every command goes through ``run``; a function above whose tmux way can't
+    work on psmux asks ``isinstance(DIALECT, Psmux)`` and uses its method."""
+
+    binary = "tmux"
+    sidebar = True                              # the in-terminal sidebar, its key tables, hooks and theme work
+    shells: frozenset[str] = frozenset()        # more names a bare shell goes by (SHELLS)
+    inherited_window_size = ""                  # what show-options -w prints for a window that sets no window-size
+
+    def run(self, base: list[str], args: tuple[str, ...], input: str | None = None,
+            authorize: Callable[[], None] | None = None) -> subprocess.CompletedProcess:
+        return _start(base, args, input) if authorize is None else _start(base, args, input, authorize=authorize)
+
+    def buffer_target(self, pane: str) -> list[str]:
+        """What a paste buffer command needs besides ``-b`` for ``pane`` to see the buffer."""
+        return []
+
+    def own_pane(self) -> str | None:
+        """The pane this process runs in, or None."""
+        return os.environ.get("TMUX_PANE") or None
+
+
+class Psmux(Dialect):
+    """psmux 3.4.0 (native Windows). Every claim here was tried on Windows 11;
+    scripts/windows/conformance.json has each divergence and its call sites.
+
+    psmux runs one server PROCESS PER SESSION under a ``-L`` name. So ``%1`` and
+    ``@1`` exist once in each session, and a bare one means the newest session:
+    keys sent to ``-t %1`` can reach another agent. Buffers, global options and
+    ``#{pid}`` are per session too; only ``list-sessions``, ``list-panes -a``,
+    ``list-windows -a`` and ``list-clients`` cover the whole ``-L`` name.
+
+    Methods that raise NotImplementedError, and ``send`` (a STUB), are the work
+    left: tests/test_mux_windows.py has a test for each."""
+
+    binary = "psmux"
+    sidebar = False
+    shells = frozenset({"powershell", "pwsh", "cmd"})
+    inherited_window_size = "latest"
+
+    # ---- commands: ids, formats, results ----
+
+    ID_SPAN = 100_000       # an id brindle sees is session number * ID_SPAN + psmux's own number
+
+    def run(self, base: list[str], args: tuple[str, ...], input: str | None = None,
+            authorize: Callable[[], None] | None = None) -> subprocess.CompletedProcess:
+        """A chain is sent one command at a time, stopping at the first failure:
+        psmux hands a whole chain to one session's process, goes on past a
+        rejected command, and keeps the ``\\;`` that stands for a literal ``;``."""
+        out = ""
+        for cmd in self.split(args):
+            proc = self.send(base, cmd, input, authorize)
+            out += proc.stdout or ""
+            if proc.returncode != 0:
+                break
+        return subprocess.CompletedProcess(proc.args, proc.returncode, out, proc.stderr)
+
+    def split(self, args: tuple[str, ...]) -> list[tuple[str, ...]]:
+        """The commands of a chain, with the ``;`` ending an argument that ``_chain``
+        escaped put back (tmux reads a last ``\\;`` as ``;`` in a lone command too)."""
+        cmds: list[list[str]] = [[]]
+        for a in args:
+            if a == ";":
+                cmds.append([])
+            else:
+                cmds[-1].append(a[:-2] + ";" if a.endswith("\\;") else a)
+        return [tuple(c) for c in cmds]
+
+    def send(self, base: list[str], cmd: tuple[str, ...], input: str | None,
+             authorize: Callable[[], None] | None) -> subprocess.CompletedProcess:
+        """STUB: one command, in psmux's terms. Until it translates, only a server
+        with one session is safe to use. It has to:
+
+        - leave out what is off (``sidebar``: set-hook, bind-key, unbind-key,
+          source-file, window and pane border styles), answering 0 with no output;
+        - put ``native`` in for the value of ``-t``/``-s``, and for every id in
+          if-shell's command string;
+        - ask for ``#{session_id}#{pane_id}`` / ``#{session_id}#{window_id}`` where a
+          format says ``#{pane_id}`` / ``#{window_id}``, and turn ``$3%1`` in the
+          output into ``packed`` ids (a field that is a person's text must not change);
+        - ask for ``#{@brindle_exit}`` (pane_main sets it) for ``#{pane_dead_status}``
+          and nothing for ``#{pane_dead_signal}``: psmux says 0 for both, always;
+        - add ``--`` after send-keys' ``-l``: text starting with ``-`` is lost without;
+        - keep ``default-size`` as the session option ``@brindle_size``. new-window
+          prints ``#{@brindle_size}`` and ``#{session_attached}`` with the id; with
+          nobody attached, resize-window -x -y, then set-option -w -u window-size;
+        - answer list-panes -a as tmux does with no server: psmux prints nothing and
+          exits 0, so ask list-sessions, which says "no server running"."""
+        return _start(base, cmd, input) if authorize is None else _start(base, cmd, input, authorize=authorize)
+
+    def native(self, target: str) -> str:
+        """``%300002`` as ``$3:.%2`` and ``@300004`` as ``$3:@4`` (the forms that reach
+        a window that isn't the active one); any other target as it is."""
+        raise NotImplementedError
+
+    def packed(self, session: str, number: str) -> str:
+        """``$3`` and ``%2`` as ``%300002``: one id, still ``%`` and digits, as
+        brindle stores and matches them. Session numbers are never used twice
+        (``~/.psmux/next_session_id``), so neither are these."""
+        raise NotImplementedError
+
+    def buffer_target(self, pane: str) -> list[str]:
+        return ["-t", pane]     # the buffer must be in the pane's own session
+
+    # ---- launch: what runs in a pane ----
+
+    # What a pane's start command says it was opened for: the agent, then the launch (agent_panes).
+    START_COMMAND = rf'.*? -I -m brindle\.tmux {AGENT_TAG} "?([\w.-]+)"? "?([\w.-]+)'
+
+    def pane_argv(self, command: list[str], cwd: str, env: dict[str, str], unset: Iterable[str],
+                  tag: tuple[str, str] | None, launch: str) -> list[str]:
+        """The argv new-window is given instead of ``command``: psmux passes a
+        pane's argv through a shell-like pass that drops empty arguments, expands
+        ``$x`` and breaks on ``;``, ``&``, ``(x)`` and newlines, and /bin/sh and
+        /usr/bin/env aren't there. Always
+        ``[sys.executable, "-I", "-m", "brindle.tmux", AGENT_TAG, agent, launch, <base64url path>]``
+        (``-`` for the agent of an untagged pane), the path naming a private JSON
+        file in brindle_home()/launch that pane_main reads and deletes: argv, cwd,
+        env, unset, gate, the mux command. ``-I``: the pane may start in a
+        worktree, whose files must not be imported. An interpreter path psmux
+        would change (``$``, ``&``, a backtick) is a TmuxError."""
+        raise NotImplementedError
+
+    def gated(self, command: list[str]) -> tuple[list[str], str]:
+        """wait-for returns at once without a signal. The channel is a path in
+        brindle_home()/launch; ``command`` comes back with it in front, marked so
+        that pane_argv can move it into the launch file."""
+        raise NotImplementedError
+
+    def open_gate(self, channel: str) -> None:
+        """Create the gate's file. pane_main waits for it and deletes it."""
+        raise NotImplementedError
+
+    def discard_gated_launch(self, pane: str, launch: str) -> bool:
+        """``#{&&:..}`` around a nested ``#{!:..}`` is always 0: read the pane's start
+        command and session_attached, decide here, and kill-pane right after."""
+        raise NotImplementedError
+
+    def pane_main(self, argv: list[str]) -> int:
+        """The pane's first process (``python -I -m brindle.tmux ...``): read and
+        delete the launch file, set remain-on-exit and the agent's tag on its own
+        pane (own_pane; nothing starts if the tag can't be set), wait for the
+        gate's file, then run the program as its child (run_child) and set
+        ``@brindle_exit`` to its status before exiting with it. A pane respawned
+        starts with ``@brindle_exit`` unset."""
+        raise NotImplementedError
+
+    def run_child(self, argv: list[str], cwd: str, env: dict[str, str]) -> int:
+        """Run ``argv`` in this console to its end. Ctrl-C reaches the child by
+        itself; this process takes SIGINT with a handler that does nothing."""
+        raise NotImplementedError
+
+    # ---- reading: screens, activity, servers ----
+
+    def join(self, text: str, width: int) -> str:
+        """capture-pane -J joins nothing: glue a row to the next when its visible
+        text (no SGR codes) fills ``width`` and both sides of the break are
+        characters of a word or URL. Never a full-width rule. A row that ends in
+        a space at the edge stays split."""
+        raise NotImplementedError
+
+    def activity(self, target: str, server: object) -> float | None:
+        """When ``target`` last changed. ``#{window_activity}`` stays at the
+        window's creation, so it is no evidence that a pane is quiet. A hash of
+        the screen and cursor is kept with its time in the pane option
+        ``@brindle_seen``; a new hash, or a first look, is activity now. None when
+        the pane can't be read. About 50 ms a pane."""
+        raise NotImplementedError
+
+    def settle_activity(self, sessions: Iterable[SessionInfo]) -> None:
+        """session_infos decides what may be stopped, so each live pane's activity is
+        replaced by ``activity`` (now when that is None), and the session's by its
+        clients' latest (list-clients; session_activity doesn't move either)."""
+        raise NotImplementedError
+
+    def own_pane(self) -> str | None:
+        """TMUX_PANE is psmux's own ``%1``, the same in every session: packed with the
+        id of the session PSMUX_SESSION names."""
+        raise NotImplementedError
+
+    def servers(self) -> set[str]:
+        """The ``-L`` names with a file ``<name>__<session>.port`` in ~/.psmux: there
+        are no sockets. Sessions called ``__warm__`` are psmux's own spares."""
+        raise NotImplementedError
+
+    def abandoned(self, name: str) -> bool:
+        """Whether no process listed in ``name``'s ``.pid`` files (``pid:start time``)
+        runs. A file that can't be read is no proof."""
+        raise NotImplementedError
+
+    def forget_server(self, name: str) -> None:
+        """Delete an abandoned ``name``'s files. Never the default server's, which
+        have no ``<name>__`` before the session, nor a running one's."""
+        raise NotImplementedError
+
+    # ---- views: a person's terminal, and the app's ----
+
+    def attach_command(self, session: str, window: str | None) -> list[str]:
+        """attach-session has no ``-T``, takes ``=name`` and not ``$3``, and ignores a
+        window in the target: select-window first, then attach to the session."""
+        raise NotImplementedError
+
+    def view_command(self, session: str) -> list[str]:
+        """The app's view of a session, over plain pipes (no ConPTY): control mode,
+        ``psmux -u -L <server> -C attach-session -t =<session>``. link-window and
+        grouped sessions don't work, and a terminal client shares its active window
+        with the others; a control client gets every window's output and sizes one
+        window alone (``refresh-client -C @4:90x25``). The first screen comes from
+        capture-pane -e. Closing its stdin doesn't end it: kill it. ``%window-close``
+        can name a window that is still there: ask list-windows."""
+        raise NotImplementedError
+
+    def view_output(self, line: bytes) -> tuple[str, bytes] | None:
+        """``%output %2 a\\033[0m`` as psmux's pane id and the bytes (octal escapes
+        undone); None for any other line."""
+        raise NotImplementedError
+
+    def view_input(self, pane: str, data: bytes) -> list[tuple[str, ...]]:
+        """The send-keys commands that type ``data`` exactly: ``-H`` and hex, in
+        commands short enough to send. ``-l`` turns a CR into the text ``\\r``."""
+        raise NotImplementedError
+
+
+DIALECT: Dialect = Psmux() if sys.platform == "win32" else Dialect()
+
+
+if __name__ == "__main__":      # what a pane on psmux runs (Psmux.pane_argv)
+    sys.exit(Psmux().pane_main(sys.argv[1:]))

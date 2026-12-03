@@ -1562,6 +1562,8 @@ def _ensure_sidebar(db: DB, root_id: str, ws: Workspace, target_pane: str) -> No
     start a second one -- that would double the dashboard's 2s polling), or
     create it fresh if it's dead, stale (see _valid_sidebar), was dismissed
     (a launch or relaunch brings it back) or has never run."""
+    if not tmux.DIALECT.sidebar:
+        return
     with _sidebar_lock(root_id, timeout=SIDEBAR_LOCK_TIMEOUT):
         existing = db.get_sidebar_pane(root_id)
         if _valid_sidebar(existing, root_id) and not _drop_dead_sidebar(existing):

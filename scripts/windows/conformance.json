@@ -1,0 +1,290 @@
+{
+  "backend": "psmux",
+  "backend_version": "psmux 3.4.0 (20aa1d7 2026-10-13)",
+  "platform": "Windows-11-10.0.26100-SP0 (arm64)",
+  "report": "scripts/windows/reports/psmux-3.4.0-win11-arm64.json",
+  "about": "The report's 71 cases (each one's command and output are in the report). Every failing case has a resolution: workaround (the dialect, tmux.Psmux, does it another way) or off-on-windows (a feature isn't there). failed counts the failing cases with no resolution. A workaround here is one whose commands were tried on Windows 11 with psmux 3.4.0; tests/test_mux_windows.py says which are written.",
+  "passed": 39,
+  "failed_in_report": 32,
+  "failed": 0,
+  "beyond_the_report": [
+    {
+      "difference": "One server process per session: %N and @N restart in each session, and a bare -t %1 means the newest session's, so keys or a kill can reach another agent.",
+      "call_sites": ["every tmux.py function taking a pane or window id", "agents.py (tmux_window in the database)"],
+      "how": "Psmux.native / packed / send: brindle sees one id made of the session number and psmux's number (%300002); commands get $3:.%2 or $3:@4. Both forms reached windows that weren't active, for send-keys, set-option -p, capture-pane, kill-pane, kill-window, respawn-pane, resize-window, select-window, rename-window and if-shell."
+    },
+    {
+      "difference": "Paste buffers are per session: load-buffer without -t fills the newest session's, and paste-buffer then says 'no buffer'.",
+      "call_sites": ["tmux.paste"],
+      "how": "Psmux.buffer_target (written): load-buffer and delete-buffer get -t <pane>."
+    },
+    {
+      "difference": "Global options and the global environment are per session. show-environment -g without -t left out a variable that the asked session's panes do inherit, so the secret scrub missed it.",
+      "call_sites": ["tmux._env_scopes (inherited_names, inherited_env)", "tmux.apply_theme"],
+      "how": "tmux._env_scopes (written): show-environment -g -t =session."
+    },
+    {
+      "difference": "window_activity and session_activity stay at the creation time. client_activity moves when a person types in a terminal client, not for a control client.",
+      "call_sites": ["tmux.window_activity", "tmux.list_panes (activity)", "tmux.session_infos", "reap.py", "cull.py", "open_items.py", "login_pause.py", "tmux.pane_input / last_input / client_activity"],
+      "how": "Psmux.activity and settle_activity: a hash of the screen and cursor kept with its time in the pane option @brindle_seen (about 50 ms a pane). list_panes gives no activity, so its readers ask window_activity. The app's view records its own last input."
+    },
+    {
+      "difference": "#{pid} is the session's own process.",
+      "call_sites": ["tmux.server_pid (daemon/peer.py)"],
+      "how": "tmux.server_pid (written): None, so peer.py asks for the panes' windows each time."
+    },
+    {
+      "difference": "No Unix sockets: a server is ~/.psmux/<name>__<session>.{key,pid,port,sid}.",
+      "call_sites": ["tmux.socket_dir", "tmux.abandoned", "tmux.remove_socket", "tmux.other_servers", "daemon/pty_view.py (_socket, client_for)"],
+      "how": "Psmux.servers, abandoned, forget_server."
+    },
+    {
+      "difference": "send-keys -l drops text starting with '-', unless -- comes first. Through the command line, a CR in -l text arrives as the two characters \\r.",
+      "call_sites": ["tmux.paste (lead)", "tmux.send_keys"],
+      "how": "Psmux.send adds --. A view sends bytes with send-keys -H."
+    },
+    {
+      "difference": "A newline in an option's or an environment variable's value is kept as the two characters \\n.",
+      "call_sites": ["tmux.ensure_session"],
+      "how": "The launch file carries an agent's environment, so only a session variable with a newline in it is affected; brindle sets none."
+    },
+    {
+      "difference": "list-panes -a and list-sessions ask every session: about 50 ms for each (1.2 s for 25). A new session takes about 0.9 s.",
+      "call_sites": ["tmux.list_panes", "tmux.agent_panes", "tmux.session_infos"],
+      "how": "shared_panes already keeps a listing for a second."
+    }
+  ],
+  "cases": [
+    {"name": "commands return with piped stdout/stderr (as brindle captures them)", "group": "create", "ok": true},
+    {"name": "new-session -d -s -n -c -x -y -e (default shell in the first window)", "group": "create", "ok": true},
+    {"name": "has-session -t =name matches exactly", "group": "create", "ok": true},
+    {"name": "-c <start-directory> itself: new-session, new-window, split-window, respawn-pane (any --start-dir-mode)", "group": "start-dir", "ok": true},
+    {"name": "send-keys right after new-session -d are not lost", "group": "input", "ok": true},
+    {"name": "set-environment / show-environment -t and -g", "group": "environment", "ok": true},
+    {"name": "chained show-environment -g ; -t prints both, in order", "group": "environment", "ok": true},
+    {
+      "name": "chain ';' runs each command and stops at the first failure", "group": "chain", "ok": false,
+      "resolution": "workaround",
+      "call_sites": ["tmux._chain", "tmux._tmux_batch", "tmux.ensure_session", "tmux._default_size", "tmux.agent_window_size"],
+      "how": "Psmux.run (written) sends a chain one command at a time and stops at the first failure. The case failed on default-size, which psmux ignores: Psmux.send keeps it as the session option @brindle_size, and after new-window with nobody attached runs resize-window -x -y, then set-option -w -u window-size (the size stays, and an attaching client still resizes the window)."
+    },
+    {
+      "name": "chain: an argument ending in ';' escaped as '\\;' stays literal", "group": "chain", "ok": false,
+      "resolution": "workaround",
+      "call_sites": ["tmux._chain", "tmux._tmux_batch"],
+      "how": "Psmux.split (written) puts the ';' back and sends the argument as it is: psmux keeps 'value;' and 'a;b' in separate commands."
+    },
+    {"name": "new-window -d -P -F: cwd, name, focus unchanged, TMUX_PANE", "group": "create", "ok": true},
+    {
+      "name": "new-window passes argv verbatim (no shell)", "group": "create", "ok": false,
+      "resolution": "workaround",
+      "call_sites": ["tmux.new_window", "tmux._short", "tmux.in_dir", "tmux.scrubbed", "tmux._tags_itself", "tmux.agent_panes"],
+      "how": "Psmux.pane_argv: the argv is always 'python -I -m brindle.tmux @brindle_agent <agent> <launch> <base64url path>', which psmux passes unchanged; the program's argv, cwd and environment are in a private launch file that Psmux.pane_main reads and deletes. Empty, ';', '$', '&', newline and quoted arguments all reached the program intact."
+    },
+    {"name": "new-window accepts a command of 8000 bytes", "group": "create", "ok": true},
+    {"name": "a pane tags itself: set-option -p -t $TMUX_PANE", "group": "option", "ok": true},
+    {"name": "set-option -p / show-options -p -q -v @brindle_* pane options", "group": "option", "ok": true},
+    {
+      "name": "list-panes -a -F: ids, liveness, tags, activity, tab-separated", "group": "format", "ok": false,
+      "resolution": "workaround",
+      "call_sites": ["tmux.list_panes", "tmux.shared_panes", "agents.py (exit status and signal of a dead pane)"],
+      "how": "psmux says 0 for pane_dead_status and pane_dead_signal, live or dead. Psmux.send asks for #{@brindle_exit} (set by the launcher) and for nothing instead, so a live pane has no status. A signal is never reported: Windows has none."
+    },
+    {"name": "list-panes: pane_pid, current path/command, start command, session fields", "group": "format", "ok": true},
+    {"name": "pane_start_command keeps the agent tag and launch id (agent_panes, if-shell -F #{m:})", "group": "format", "ok": true},
+    {
+      "name": "format conditionals: #{?} #{||} #{&&} #{!} #{==}", "group": "format", "ok": false,
+      "resolution": "workaround",
+      "call_sites": ["tmux.discard_gated_launch", "tmux key bindings (bind-key, off)"],
+      "how": "#{!:x} prints nothing, so #{&&:..,#{!:..}} is always 0. Psmux.discard_gated_launch reads the start command and session_attached and decides in Python. #{m:}, #{==:} and #{?} work. The bindings that use #{!:} are off with the key tables."
+    },
+    {"name": "display-message -p: ids, sizes, dead, zoom, session, pid, version, status", "group": "format", "ok": true},
+    {
+      "name": "display -p (alias) with client formats and pane_bg / window-style", "group": "format", "ok": false,
+      "resolution": "off-on-windows",
+      "call_sites": ["sidebar_logo.py"],
+      "how": "client_termfeatures is a fixed list even with no client. Only the sidebar's logo reads it, and the sidebar is off. Lost: the logo image in the in-terminal sidebar."
+    },
+    {"name": "-u keeps non-ASCII text", "group": "format", "ok": true},
+    {"name": "list-windows / list-sessions formats", "group": "format", "ok": true},
+    {"name": "list-clients with no client prints nothing", "group": "client", "ok": true},
+    {
+      "name": "split-window -d -h -b -l 30 -e: left sidebar, focus kept", "group": "layout", "ok": false,
+      "resolution": "off-on-windows",
+      "call_sites": ["tmux.split_left", "tmux.start_sidebar", "agents._ensure_sidebar", "sidebar_follow.py"],
+      "how": "-b puts the new pane on the right. Dialect.sidebar is False and agents._ensure_sidebar returns at once (written). Lost: the sidebar beside a chat in a terminal; the app shows the same sessions."
+    },
+    {"name": "split-window -v -l 12: bottom sidebar", "group": "layout", "ok": true},
+    {"name": "join-pane -d -h -b -l 30 -s -t moves the pane and closes its window", "group": "layout", "ok": true},
+    {"name": "move-pane -d -s -t", "group": "layout", "ok": true},
+    {"name": "break-pane -d -s", "group": "layout", "ok": true},
+    {"name": "swap-pane -d -s -t", "group": "layout", "ok": true},
+    {
+      "name": "link-window shows one window in a second session; kill-session keeps it", "group": "layout", "ok": false,
+      "resolution": "workaround",
+      "call_sites": ["daemon/pty_view.py (prepare_args, _clear_stale, crop_now)"],
+      "how": "A window can't be in two sessions (each is its own process). The app's view is a control client instead (psmux -C attach-session over plain pipes): it gets every pane's output as %output lines, types exact bytes with send-keys -H, and sizes its own window with refresh-client -C @N:WxH. Two such clients held 90x25 and 60x15 on two windows of one session. No view session is made, so there is none to clear."
+    },
+    {"name": "respawn-pane -k -c -e -- replaces the program", "group": "create", "ok": true},
+    {"name": "respawn-pane revives a dead pane (no -k)", "group": "create", "ok": true},
+    {
+      "name": "remain-on-exit on: dead pane kept with its exit status and output", "group": "exit-code", "ok": false,
+      "resolution": "workaround",
+      "call_sites": ["tmux.new_window", "tmux.list_panes (exits)"],
+      "how": "The pane and its output are kept; its status is always 0. Psmux.pane_main stays as the program's parent and sets @brindle_exit before it exits (exit 7 read back as 7). It also sets remain-on-exit itself, so a program that exits at once is kept."
+    },
+    {"name": "pane_dead_signal names a killed program's signal", "group": "exit-code", "ok": true},
+    {"name": "remain-on-exit failed: closes on exit 0, keeps a failure", "group": "exit-code", "ok": true},
+    {
+      "name": "kill-pane / kill-window / kill-session remove their target", "group": "kill", "ok": false,
+      "resolution": "workaround",
+      "call_sites": ["tmux.kill_window", "tmux.kill_pane", "tmux.close", "daemon/terminal.py"],
+      "how": "A bare @N is refused, or means the newest session's. kill-window -t $3:@2 and kill-pane -t $3:.%4 (Psmux.native) removed exactly their target with another session present. kill-pane ends the launcher and its child."
+    },
+    {
+      "name": "chained kill-pane ; kill-window ; kill-session", "group": "kill", "ok": false,
+      "resolution": "workaround",
+      "call_sites": ["tmux.close"],
+      "how": "Psmux.run (written) sends each kill on its own, with Psmux.native's targets."
+    },
+    {
+      "name": "kill-server ends it; then no server answers as brindle expects", "group": "kill", "ok": false,
+      "resolution": "workaround",
+      "call_sites": ["tmux.launch_pane_gone", "tmux.tagged_pane_ids", "tmux.pane_windows", "tmux.list_panes"],
+      "how": "Only list-panes -a answers 0 and nothing with no server. Psmux.send then asks list-sessions, which exits 1 with 'no server running on ...' (_NO_SERVER matches it), and gives that answer."
+    },
+    {
+      "name": "resize-pane -x / -y and -Z zoom toggle", "group": "layout", "ok": false,
+      "resolution": "off-on-windows",
+      "call_sites": ["tmux._pin_sidebar", "tmux.move_pane", "tmux.toggle_sidebar"],
+      "how": "resize-pane -x has no effect; -Z works. Only the sidebar's width is set this way. Lost: a sidebar that keeps its width (there is no sidebar)."
+    },
+    {"name": "select-pane / select-window, including <window>.+ and :.+", "group": "layout", "ok": true},
+    {"name": "session options: the theme apply_theme sets", "group": "option", "ok": true},
+    {
+      "name": "set-option -w window options and window-style, per window", "group": "option", "ok": false,
+      "resolution": "off-on-windows",
+      "call_sites": ["tmux.apply_theme", "tmux.start_sidebar"],
+      "how": "A window option set on one window shows on all of the session's. Psmux.send leaves the window and border styles out. Lost: brindle's colours on pane borders in a terminal."
+    },
+    {
+      "name": "window-size: set, show-options -w -v, set-option -w -u", "group": "option", "ok": false,
+      "resolution": "workaround",
+      "call_sites": ["tmux.window_size_option", "tmux.unset_window_size", "daemon/terminal.py (reset_window_sizes)"],
+      "how": "manual can be set, read back per window and unset; a window that sets none prints 'latest'. tmux.window_size_option (written) reads that as None through Dialect.inherited_window_size."
+    },
+    {"name": "set-option -s focus-events / show-options -gs", "group": "option", "ok": true},
+    {
+      "name": "exit codes: bad targets, unknown option, unknown command", "group": "exit-code", "ok": false,
+      "resolution": "workaround",
+      "call_sites": ["tmux.has_session", "tmux._tmux (check=True messages)", "tmux._tmux_batch"],
+      "how": "has-session exits 1 without a message, and brindle reads only its status. Every other bad target, buffer, session and command tried exits 1 and says why. An unknown option or hook exits 0: those are only set by the theme and the sidebar, best effort."
+    },
+    {
+      "name": "a chain stops at a rejected set-option (batch fallback)", "group": "exit-code", "ok": false,
+      "resolution": "workaround",
+      "call_sites": ["tmux._tmux_batch"],
+      "how": "psmux accepts any option name, so nothing is rejected and no fallback is needed. Psmux.run (written) sends every command of the batch on its own either way."
+    },
+    {"name": "run-shell -b runs a command, ## stays literal, formats expand", "group": "hook", "ok": true},
+    {
+      "name": "hook session-window-changed fires (set-hook -t session)", "group": "hook", "ok": false,
+      "resolution": "off-on-windows",
+      "call_sites": ["tmux follow hooks", "sidebar_follow.py"],
+      "how": "Psmux.send leaves set-hook out. Lost: the sidebar following the active window."
+    },
+    {
+      "name": "hook window-resized pins the sidebar; set-hook -u removes it", "group": "hook", "ok": false,
+      "resolution": "off-on-windows",
+      "call_sites": ["tmux._pin_sidebar", "tmux._unpin_sidebar"],
+      "how": "Psmux.send leaves set-hook out. Lost: the sidebar's pinned width."
+    },
+    {
+      "name": "hook window-layout-changed with if-shell -F pins the sidebar", "group": "hook", "ok": false,
+      "resolution": "off-on-windows",
+      "call_sites": ["tmux._pin_sidebar", "tmux._unpin_sidebar"],
+      "how": "Psmux.send leaves set-hook out. Lost: the sidebar's pinned width."
+    },
+    {
+      "name": "pane-died hook (set-hook -p): gets #{pane_dead_status} and respawns the pane", "group": "hook", "ok": false,
+      "resolution": "off-on-windows",
+      "call_sites": ["tmux.start_sidebar", "tmux.sidebar_respawn_script"],
+      "how": "The hook runs, but its exit status is always 0. Only the sidebar uses it. Lost: a sidebar that restarts itself after a crash."
+    },
+    {
+      "name": "command strings quoted as shlex.quote does; ## in if-shell's command", "group": "hook", "ok": false,
+      "resolution": "off-on-windows",
+      "call_sites": ["tmux follow hooks", "tmux.start_sidebar"],
+      "how": "Only hook commands are quoted that way, and hooks are off. The if-shell -F command brindle still sends (_set_for_launch) has no quotes, and set its option on the right pane."
+    },
+    {"name": "wait-for: -S before the wait is remembered", "group": "wait", "ok": true},
+    {
+      "name": "wait-for holds a pane back until -S (gated launch)", "group": "wait", "ok": false,
+      "resolution": "workaround",
+      "call_sites": ["tmux.gated", "tmux.open_gate", "agents._open_window"],
+      "how": "wait-for returns at once. Psmux.gated names a file in brindle's launch folder, open_gate creates it, and pane_main waits for it. The program started only after the file was there."
+    },
+    {"name": "if-shell runs a shell command and picks a branch", "group": "hook", "ok": true},
+    {
+      "name": "capture-pane -p with -J joins wrapped lines, without it one per row", "group": "capture", "ok": false,
+      "resolution": "workaround",
+      "call_sites": ["tmux.capture (join=True)"],
+      "how": "-J joins nothing. Psmux.join glues a row that fills the pane's width to the next when both sides of the break are characters of a word or URL: a 172-character URL came back whole and a full-width rule stayed apart. Text that wraps at a space stays on two lines, and a row that ends exactly at the edge is glued to a next line starting with a word character."
+    },
+    {"name": "capture-pane -e includes colour escapes", "group": "capture", "ok": true},
+    {"name": "capture-pane -S -N reaches into scrollback", "group": "capture", "ok": true},
+    {"name": "send-keys -l types literally, with and without --", "group": "input", "ok": true},
+    {"name": "send-keys key names: Enter Escape Up Down C-c C-l", "group": "input", "ok": true},
+    {"name": "paste: load-buffer -, send-keys -l lead, paste-buffer -p -d, Enter", "group": "paste", "ok": true},
+    {"name": "paste-buffer -p without bracketed-paste mode sends the text alone", "group": "paste", "ok": true},
+    {
+      "name": "load-buffer from a file; a large buffer from stdin; delete-buffer", "group": "paste", "ok": false,
+      "resolution": "workaround",
+      "call_sites": ["tmux.paste"],
+      "how": "Loading works: 400,000 bytes from stdin and a file with a space in its path came back whole. show-buffer of a deleted buffer exits 0 with nothing, which brindle never asks; paste-buffer of one exits 1, which tmux.paste relies on. Only the target is needed (Psmux.buffer_target, written)."
+    },
+    {"name": "copy-mode and send-keys -X: select a line, copy, cancel", "group": "paste", "ok": true},
+    {
+      "name": "bind-key: brindle's copy-mode, root mouse and prefix S bindings", "group": "config", "ok": false,
+      "resolution": "off-on-windows",
+      "call_sites": ["tmux clipboard, mouse and key bindings"],
+      "how": "Psmux.send leaves bind-key and unbind-key out. Lost in a terminal: brindle's copy-mode keys, its mouse bindings and prefix S; psmux's own bindings stay."
+    },
+    {
+      "name": "source-file - (stdin): the app view's key table, in one command list", "group": "config", "ok": false,
+      "resolution": "off-on-windows",
+      "call_sites": ["daemon/pty_view.py (view_bindings, _attach)"],
+      "how": "source-file - exits 0 and does nothing. A control client has no key table: what is typed in the app goes to the pane byte for byte. Lost: the app view's mouse bindings for tmux's copy mode; scrolling back in the app has only what it captured or received."
+    },
+    {
+      "name": "source-file <path>; a bad line makes it exit nonzero", "group": "config", "ok": false,
+      "resolution": "off-on-windows",
+      "call_sites": ["doctor.py and tmux key bindings"],
+      "how": "A bad line exits 0. Psmux.send leaves source-file out, with the bindings it loads. Lost: the warning about a config line the multiplexer rejects."
+    },
+    {
+      "name": "attach-session -T: list-clients formats and session_attached", "group": "client", "ok": false,
+      "resolution": "workaround",
+      "call_sites": ["tmux.attach_command", "tmux.session_attached", "tmux.client_activity", "tmux.pane_input", "daemon/pty_view.py (attach_args)"],
+      "how": "There is no -T. attach-session -t =name without it works in a terminal, after a select-window, as the window in its target is ignored (Psmux.attach_command). list-clients gives name, pid, pane and activity. session_attached was 1 with two clients: brindle only asks whether it is 0. The app's view is the control client above."
+    },
+    {
+      "name": "a bound key fires for a client: prefix S, guarded by if-shell -F @brindle", "group": "client", "ok": false,
+      "resolution": "off-on-windows",
+      "call_sites": ["tmux key bindings", "tmux.toggle_sidebar"],
+      "how": "prefix S shows or hides the sidebar, which is off. Lost: that key."
+    },
+    {
+      "name": "switch-client -c / -E and the client-session-changed hook", "group": "client", "ok": false,
+      "resolution": "off-on-windows",
+      "call_sites": ["tmux.switch_client (cli.py, watch.py)", "daemon/pty_view.py (PtyView.take)", "sidebar_follow.py"],
+      "how": "The case stopped at its attach -T. switch-client -E -c exits 0, but moving a terminal between sessions and the hook weren't checked, so they are off. Lost: 'brindle attach' from inside a pane moving that terminal (attach from a terminal outside instead). PtyView.take is refresh-client -C in the control client."
+    },
+    {
+      "name": "attach-session ; set-option destroy-unattached: gone with its client", "group": "client", "ok": false,
+      "resolution": "workaround",
+      "call_sites": ["daemon/pty_view.py (attach_args, PtyView.close)"],
+      "how": "The app's view makes no session of its own, so none has to go with its client. The view kills its control client to close: session_attached went to 0 (closing its stdin alone doesn't end it)."
+    }
+  ]
+}

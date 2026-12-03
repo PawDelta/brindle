@@ -1,0 +1,415 @@
+"""brindle on psmux (native Windows), against a psmux that is only its answers.
+
+Each test is one way psmux 3.4.0 differs from tmux that brindle has to work
+around (tmux.Psmux; scripts/windows/conformance.json). NOT_IMPLEMENTED names the
+tests whose workaround isn't written: they must fail, so writing one means
+taking its name off. The list ends up empty, and nothing may be added to it.
+"""
+
+import io
+import os
+import re
+import sys
+import threading
+from pathlib import Path
+from subprocess import CompletedProcess
+from types import SimpleNamespace
+
+import pytest
+
+from brindle import agents, doctor, spawn, tmux
+from brindle.daemon import pty_view
+
+NOT_IMPLEMENTED = {
+    # commands (Psmux.send, native, packed)
+    "test_a_command_goes_to_the_session_its_target_is_in",
+    "test_panes_of_two_sessions_stay_apart",
+    "test_an_exit_status_is_the_one_the_launcher_kept",
+    "test_a_server_that_is_gone_is_not_one_without_panes",
+    "test_typed_text_may_start_with_a_dash",
+    "test_a_new_window_starts_at_the_sessions_size",
+    "test_what_is_off_is_not_sent",
+    # launch (Psmux.pane_argv, gated, open_gate, discard_gated_launch, pane_main, run_child)
+    "test_a_launch_survives_psmux_quoting",
+    "test_a_gated_launch_waits_for_its_gate",
+    "test_only_an_unattended_launch_of_ours_is_discarded",
+    "test_a_panes_program_runs_to_its_exit_status",
+    # reading (Psmux.join, activity, settle_activity, own_pane, servers, abandoned, forget_server)
+    "test_wrapped_rows_are_joined",
+    "test_activity_is_when_the_screen_last_changed",
+    "test_a_session_whose_clock_stands_still_is_not_quiet",
+    "test_a_process_knows_which_sessions_pane_it_is_in",
+    "test_servers_are_found_by_their_files",
+    # views (Psmux.attach_command, view_command, view_output, view_input; daemon/pty_view.py)
+    "test_attaching_selects_the_window_first",
+    "test_a_views_output_is_decoded",
+    "test_a_views_input_is_exact",
+    "test_the_apps_view_is_a_control_client",
+    # finding psmux (doctor.py, preflight.py, providers_install.py, daemon/app.py)
+    "test_the_first_run_check_looks_for_psmux",
+}
+
+# How a test on the list may fail: its stub, what it asserts, or the view's refusal on Windows.
+UNWRITTEN = (NotImplementedError, AssertionError, pty_view.ViewError)
+
+
+def workaround(test):
+    if test.__name__ not in NOT_IMPLEMENTED:
+        return test
+    return pytest.mark.xfail(raises=UNWRITTEN, strict=True, reason="not written yet")(test)
+
+
+class FakePsmux:
+    """psmux as brindle's runner (tmux._start) sees it: a server process for each
+    session, so ``%1`` is in both, and so are buffers kept."""
+
+    def __init__(self):
+        self.calls, self.buffers, self.answers = [], {}, {}
+        self.panes = [self.pane("$3", "brindle_a"), self.pane("$4", "brindle_b")]
+
+    @staticmethod
+    def pane(session, name, number=1, **more):
+        return {"session_id": session, "session_name": name, "pane_id": f"%{number}", "window_id": f"@{number}",
+                "pane_dead": "0", "pane_dead_status": "0", "pane_dead_signal": "0", "pane_pid": "1",
+                "session_attached": "0", "session_created": "10", "session_activity": "10",
+                "window_activity": "10", "pane_width": "10", "screen": "", **more}
+
+    def find(self, args):
+        """The pane ``-t`` names, as psmux's own target or as the id brindle keeps;
+        the newest session's without one."""
+        target = args[args.index("-t") + 1] if "-t" in args else ""
+        if m := re.fullmatch(r"[%@](\d+)", target):
+            session, number = divmod(int(m[1]), tmux.Psmux.ID_SPAN)
+            session = f"${session}"
+        elif m := re.fullmatch(r"(\$\d+):\.?[%@](\d+)", target):
+            session, number = m[1], int(m[2])
+        elif target:
+            return next(p for p in self.panes if target.strip("=:") in (p["session_name"], p["session_id"]))
+        else:
+            return self.panes[-1]
+        return next(p for p in self.panes if (p["session_id"], p["pane_id"]) == (session, f"%{number}"))
+
+    @staticmethod
+    def render(fmt, pane):
+        return re.sub(r"#\{([@\w]+)\}", lambda m: pane.get(m[1], ""), fmt)
+
+    def start(self, base, args, input=None, **kwargs):
+        self.calls.append(args)
+        out, command = "", args[0]
+        if command in self.answers:
+            return CompletedProcess(args, *self.answers[command])
+        if command == "list-panes" and "-a" in args:
+            out = "".join(self.render(args[args.index("-F") + 1], p) + "\n" for p in self.panes)
+        elif command in ("display-message", "list-panes"):
+            out = self.render(next(a for a in args if "#{" in a), self.find(args)) + "\n"
+        elif command == "new-window":
+            self.panes.append(new := {**self.find(args), "pane_id": "%9", "window_id": "@9",
+                                      "pane_start_command": " ".join(args[args.index("--") + 1:])})
+            out = self.render(args[args.index("-F") + 1], new) + "\n"
+        elif command == "capture-pane":
+            out = self.find(args)["screen"]
+        elif command == "kill-pane":
+            self.panes.remove(self.find(args))
+        elif command == "set-option" and args[-2].startswith("@"):
+            self.find(args)[args[-2]] = args[-1]
+        elif command == "show-options":
+            out = self.find(args).get(args[-1], "") + "\n"
+        elif command == "load-buffer":
+            self.buffers[self.find(args)["session_id"], args[args.index("-b") + 1]] = input
+        elif command == "paste-buffer":
+            if (self.find(args)["session_id"], args[args.index("-b") + 1]) not in self.buffers:
+                return CompletedProcess(args, 1, "", "psmux: no buffer")
+        return CompletedProcess(args, 0, out, "")
+
+    def sent(self, command):
+        return [c for c in self.calls if c[0] == command]
+
+
+@pytest.fixture
+def psmux(monkeypatch, brindle_home):
+    fake = FakePsmux()
+    monkeypatch.setattr(tmux, "DIALECT", tmux.Psmux())
+    monkeypatch.setattr(tmux, "_start", fake.start)
+    monkeypatch.setenv("BRINDLE_TMUX_BIN", sys.executable)      # something _tmux finds installed
+    monkeypatch.setattr(tmux, "_PANE_CACHES", {})
+    return fake
+
+
+# ---- commands ----
+
+@workaround
+def test_a_chain_is_sent_one_command_at_a_time(psmux):
+    psmux.answers["rename-window"] = (1, "", "no")
+    chain = tmux._chain([["set-option", "-g", "@a", "x;"], ["rename-window", "y"], ["kill-server"]])
+    assert tmux._tmux(*chain, check=False).returncode == 1
+    assert psmux.calls == [("set-option", "-g", "@a", "x;"), ("rename-window", "y")]
+
+
+@workaround
+def test_the_scrub_reads_the_environment_of_its_own_session(psmux):
+    """-g alone is the newest session's, so a secret the pane inherits stayed."""
+    tmux.inherited_names("brindle_a")
+    assert all(psmux.find(call)["session_name"] == "brindle_a" for call in psmux.sent("show-environment"))
+
+
+@workaround
+def test_a_paste_finds_its_buffer(psmux):
+    tmux.paste("%300001", "hello", submit=False)
+    assert psmux.sent("paste-buffer")
+
+
+@workaround
+def test_a_window_that_sets_no_size_says_so(psmux):
+    psmux.answers["show-options"] = (0, "latest\n", "")
+    assert tmux.window_size_option("%300001") is None
+
+
+@workaround
+def test_a_powershell_prompt_is_an_idle_session(psmux):
+    psmux.panes[0]["pane_current_command"] = "powershell"
+    assert tmux.session_idle("brindle_a")
+
+
+@workaround
+@pytest.mark.parametrize("act, command", [
+    (lambda: tmux.kill_pane("%300001"), "kill-pane -t $3:.%1"),
+    (lambda: tmux.kill_window("@300001"), "kill-window -t $3:@1"),
+    (lambda: tmux._set_for_launch("%300001", "0123456789ab", "@k", "v"), "set-option -p -t $3:.%1 @k v"),
+])
+def test_a_command_goes_to_the_session_its_target_is_in(psmux, act, command):
+    act()
+    assert command in " ".join(psmux.calls[-1])
+
+
+@workaround
+def test_panes_of_two_sessions_stay_apart(psmux):
+    psmux.panes[1].update({"pane_dead": "1", tmux.AGENT_TAG: "b"})
+    panes = tmux.list_panes()
+    assert panes == {"%300001": True, "@300001": True, "%400001": False, "@400001": False}
+    assert panes.tags == {"%400001": {tmux.AGENT_TAG: "b"}}
+
+
+@workaround
+def test_an_exit_status_is_the_one_the_launcher_kept(psmux):
+    psmux.panes[1].update({"pane_dead": "1", "@brindle_exit": "3"})
+    assert list(tmux.list_panes().exits.values()) == [(3, None)]
+
+
+@workaround
+def test_a_server_that_is_gone_is_not_one_without_panes(psmux):
+    """A launch is confirmed gone only by a server that answered."""
+    psmux.answers.update({"list-panes": (0, "", ""), "list-sessions": (1, "", "psmux: no server running on x")})
+    assert tmux.launch_pane_gone("%300001", "", None) is False
+
+
+@workaround
+def test_typed_text_may_start_with_a_dash(psmux):
+    tmux.send_keys("%300001", "-l", "-n x")
+    assert psmux.calls[-1][-3:] == ("-l", "--", "-n x")
+
+
+@workaround
+def test_a_new_window_starts_at_the_sessions_size(psmux):
+    """Unless somebody is attached: then the window is that terminal's size."""
+    tmux._default_size("brindle_a", (101, 31))
+    psmux.panes[0]["@brindle_size"] = "101x31"
+    open_window = ("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "=brindle_a:", "--", "x")
+    assert tmux._tmux(*open_window).stdout == "%300009\n"
+    assert [c[-4:] for c in psmux.sent("resize-window")] == [("-x", "101", "-y", "31")]
+    psmux.panes.pop()
+    psmux.panes[0]["session_attached"] = "1"
+    tmux._tmux(*open_window)
+    assert len(psmux.sent("resize-window")) == 1
+
+
+@workaround
+def test_what_is_off_is_not_sent(psmux):
+    assert tmux._tmux("set-hook", "-g", "window-resized", "resize-pane -x 30").returncode == 0
+    assert psmux.calls == []
+
+
+# ---- launch ----
+
+ODD = ["prog", "", "x;y", "$HOME", "(p) & `t`", "two\nlines", 'q"q', "end\\"]
+
+
+@workaround
+def test_a_launch_survives_psmux_quoting(psmux, brindle_home, monkeypatch, tmp_path):
+    """Nothing psmux would change (or anyone can read) is in the argv; the pane
+    says whose it is; and its program gets everything as given."""
+    pane = tmux.new_window("brindle_a", "w", str(tmp_path), ODD, {"NOTE": "s;$x"}, tag=(tmux.AGENT_TAG, "agent-1"))
+    call, = psmux.sent("new-window")
+    argv = call[call.index("--") + 1:]
+    assert all(re.fullmatch(r"[\w.:/\\=@-]+", a) for a in argv)
+    tmux.mark_launched(pane)
+    psmux.panes[-1][tmux.LAUNCHED_TAG] = pane.launch
+    assert [(p.agent, p.launched) for p in tmux.agent_panes() if p.agent] == [("agent-1", True)]
+
+    ran = []
+    monkeypatch.setattr(tmux.Psmux, "run_child", lambda self, *a: ran.append(a) or 7)
+    monkeypatch.setattr(tmux.Psmux, "own_pane", lambda self: "%300009")
+    assert tmux.DIALECT.pane_main(list(argv[4:])) == 7
+    (command, cwd, env), = ran
+    assert (command, cwd, env["NOTE"]) == (ODD, str(tmp_path), "s;$x")
+    assert psmux.panes[-1]["@brindle_exit"] == "7"
+    assert list((brindle_home / "launch").iterdir()) == []
+
+
+@workaround
+def test_a_gated_launch_waits_for_its_gate(psmux, monkeypatch, tmp_path):
+    command, gate = tmux.gated(["prog"])
+    argv = tmux.DIALECT.pane_argv(command, str(tmp_path), {}, [], (tmux.AGENT_TAG, "agent-1"), "0123456789ab")
+    tagged, ran, commands = threading.Event(), threading.Event(), []
+
+    def start(base, args, input=None, **kwargs):
+        if tmux.AGENT_TAG in args:
+            tagged.set()
+        return CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(tmux, "_start", start)
+    monkeypatch.setattr(tmux.Psmux, "own_pane", lambda self: "%300001")
+    monkeypatch.setattr(tmux.Psmux, "run_child", lambda self, argv, cwd, env: commands.append(argv) or ran.set() or 0)
+    pane = threading.Thread(target=tmux.DIALECT.pane_main, args=(list(argv[4:]),), daemon=True)
+    pane.start()
+    assert tagged.wait(5)
+    assert not ran.wait(0.2)
+    tmux.open_gate(gate)
+    assert ran.wait(5)
+    pane.join(5)
+    assert commands == [["prog"]] and not Path(gate).exists()
+
+
+@workaround
+@pytest.mark.parametrize("attached, launch, removed", [
+    ("0", "0123456789ab", True),
+    pytest.param("1", "0123456789ab", False, marks=pytest.mark.variant("a person is looking at it")),
+    pytest.param("0", "ba9876543210", False, marks=pytest.mark.variant("the id is another launch's pane now")),
+])
+def test_only_an_unattended_launch_of_ours_is_discarded(psmux, attached, launch, removed):
+    psmux.panes[0].update({"session_attached": attached, "pane_start_command":
+                           f"C:\\py\\python.exe -I -m brindle.tmux {tmux.AGENT_TAG} agent-1 {launch} eA=="})
+    pane = tmux.NewPane("%300001")
+    pane.launch = "0123456789ab"
+    tmux.discard_gated_launch(pane)
+    assert len(psmux.panes) == (1 if removed else 2)
+
+
+@workaround
+def test_a_panes_program_runs_to_its_exit_status(psmux, tmp_path):
+    code = "import os, sys; sys.exit(5 if os.environ.get('K') == 'v' and os.path.exists('here') else 1)"
+    (tmp_path / "here").touch()
+    assert tmux.DIALECT.run_child([sys.executable, "-c", code], str(tmp_path), {**os.environ, "K": "v"}) == 5
+
+
+# ---- reading ----
+
+@workaround
+def test_wrapped_rows_are_joined(psmux):
+    psmux.panes[0]["screen"] = "\n".join(["https://ab", "cd?x=1", "─" * 10, "> prompt", "\x1b[31mabcdefghij\x1b[0m", "kl", ""])
+    assert tmux.capture("%300001", escapes=True).splitlines() == [
+        "https://abcd?x=1", "─" * 10, "> prompt", "\x1b[31mabcdefghij\x1b[0mkl"]
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    now = SimpleNamespace(time=1000.0)
+    monkeypatch.setattr(tmux, "time", SimpleNamespace(time=lambda: now.time, monotonic=lambda: now.time))
+    return now
+
+
+@workaround
+def test_activity_is_when_the_screen_last_changed(psmux, clock):
+    psmux.panes[0]["screen"] = "one"
+    assert tmux.window_activity("%300001") == 1000
+    clock.time = 2000.0
+    assert tmux.window_activity("%300001") == 1000
+    psmux.panes[0]["screen"] = "two"
+    assert tmux.window_activity("%300001") == 2000
+
+
+@workaround
+def test_a_session_whose_clock_stands_still_is_not_quiet(psmux, clock):
+    """Cleanup stops sessions by these times, and psmux's are their creation's."""
+    psmux.answers["list-clients"] = (0, "900\n", "")
+    session = next(s for s in tmux.session_infos() if s.name == "brindle_a")
+    assert (session.activity, session.panes[0].activity) == (900, 1000)
+
+
+@workaround
+def test_a_process_knows_which_sessions_pane_it_is_in(psmux, monkeypatch):
+    monkeypatch.setenv("TMUX_PANE", "%1")
+    monkeypatch.setenv("PSMUX_SESSION", "brindle_a")
+    assert tmux.DIALECT.own_pane() == "%300001"
+
+
+@workaround
+def test_servers_are_found_by_their_files(psmux, monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    files = tmp_path / ".psmux"
+    files.mkdir()
+    for name, pid in (("brindle-x__s", 2 ** 31 - 2), ("brindle-y__s", os.getpid()), ("brindle-z____warm__", 1)):
+        (files / f"{name}.port").write_text("1")
+        (files / f"{name}.pid").write_text(f"{pid}:1")
+    assert tmux.other_servers() == ["brindle-x", "brindle-y"]
+    assert tmux.abandoned("brindle-x")
+    tmux.remove_socket("brindle-x")
+    assert tmux.other_servers() == ["brindle-y"]
+
+
+# ---- views ----
+
+@workaround
+def test_attaching_selects_the_window_first(psmux):
+    command = tmux.attach_command("brindle_a", "%300001")
+    assert command[-1] == "=brindle_a" and psmux.sent("select-window")
+
+
+@workaround
+def test_a_views_output_is_decoded(psmux):
+    output = tmux.DIALECT.view_output
+    assert output(b"%output %2 a\\033[0m\\\\\\015\\012\xc3\xa9\n") == ("%2", b"a\x1b[0m\\\r\n\xc3\xa9")
+    assert output(b"%window-close @1\n") is None
+
+
+@workaround
+def test_a_views_input_is_exact(psmux):
+    data = b"\x1b[200~" + "é;\r\n".encode() * 2000 + b"\x1b[201~"
+    commands = tmux.DIALECT.view_input("%300001", data)
+    assert b"".join(bytes.fromhex("".join(c[c.index("-H") + 1:])) for c in commands) == data
+    assert all(len(" ".join(c)) <= tmux.MAX_COMMAND for c in commands)
+
+
+@workaround
+def test_the_apps_view_is_a_control_client(psmux, monkeypatch):
+    """It sizes its own window and types into its own pane, over pipes."""
+    started = []
+
+    def start(argv, **kwargs):
+        started.append(argv)
+        return SimpleNamespace(pid=1, stdin=io.BytesIO(), stdout=io.BytesIO(), poll=lambda: None,
+                               wait=lambda *a, **k: 0, kill=lambda: None)
+
+    monkeypatch.setattr(spawn, "start", start)
+    monkeypatch.setattr(pty_view, "pty", None)
+    monkeypatch.setattr(pty_view, "own_servers", lambda: {None, tmux.current_server()})
+    view = pty_view.PtyView.open(tmux.current_server(), "%300001", 90, 25)
+    assert "-C" in started[0]
+    view.write(b"x\r")
+    asked = view.proc.stdin.getvalue().decode() + "\n".join(" ".join(c) for c in psmux.calls)
+    assert "@1:90x25" in asked and "-H 78 0d" in asked
+
+
+# ---- the rest of brindle ----
+
+@workaround
+def test_a_chat_opens_without_the_sidebar(psmux):
+    agents._ensure_sidebar(None, "root", None, "%300001")
+    assert psmux.calls == []
+
+
+@workaround
+def test_the_first_run_check_looks_for_psmux(psmux, monkeypatch):
+    monkeypatch.delenv("BRINDLE_TMUX_BIN")
+    monkeypatch.setattr(doctor.shutil, "which", lambda name, *a, **k: name if name == "psmux" else None)
+    assert doctor.preflight("native") == []
