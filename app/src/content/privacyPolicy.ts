@@ -45,7 +45,7 @@ export const privacyPolicy: {
         { paragraph: [
           "The desktop app signs in with a free account. When signed in with a free account (in the desktop app or the command line), brindle refreshes the signed license about every ten minutes while it runs, naming the agent CLIs this machine is signed in to (see ",
           { text: "Signing in", href: "#signing-in" },
-          "). If app update checks are enabled, the app fetches its update feed (latest.json) each time it starts and when you ask from Settings. It fetches the feed from pawdelta.com, which redirects to our downloads bucket. The request carries no account or install identifier; we count it as one download-feed hit per day, like any other download. Set \"app_updates\": false (or air-gap mode) in ~/.brindle/config.json to stop the check; BRINDLE_NO_UPDATE_CHECK does not stop it. Updates are verified against a signing key built into the app before they install. The CLI never upgrades itself unless you set \"auto_update\": true.",
+          "). If app update checks are enabled, the app fetches its update feed (latest.json) each time it starts and when you ask from Settings. It fetches the feed from getbrindle.io. The request carries no account or install identifier; we count it as one download-feed hit per day, like any other download. Set \"app_updates\": false (or air-gap mode) in ~/.brindle/config.json to stop the check; BRINDLE_NO_UPDATE_CHECK does not stop it. Updates are verified against a signing key built into the app before they install. The CLI never upgrades itself unless you set \"auto_update\": true.",
         ] },
       ],
     },

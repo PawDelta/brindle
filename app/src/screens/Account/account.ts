@@ -9,7 +9,7 @@
 
 /* Public site pages and the hosted account dashboard. */
 export const PRICING_URL = "https://getbrindle.io/pricing/";
-export const ACCOUNT_URL = "https://pawdelta.com/brindle/account";
+export const ACCOUNT_URL = "https://getbrindle.io/account";
 export const ENTERPRISE_URL = "https://getbrindle.io/enterprise/";
 
 export type Plan = "free" | "pro" | "team" | "enterprise";
