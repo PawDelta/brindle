@@ -189,10 +189,30 @@ class DeltaBuffer:
             raise
 
 
+_LABEL_SEP = r"[\"']?\s*[:=]\s*[\"']?"
+if not redact._LABEL_PREFIX.endswith(_LABEL_SEP):   # pragma: no cover - keeps the two in step
+    raise ImportError("brindle.redact's label prefix changed: update brindle.native.events")
+# What may still become a label, header or key block once more text comes:
+# a secret-style name or "Authorization" with only whitespace (or a quote)
+# after it, its separator still to come; a BEGIN line of a key block still
+# to be completed. ``redact._safe_cut`` holds them only once the separator
+# (or the whole header) is there, which a whitespace cut can split before.
+_OPEN_NAME = re.compile(rf"(?i)(?:{redact._LABEL_PREFIX.removesuffix(_LABEL_SEP)}|\b(?:proxy-)?authorization)"
+                        r"[\"']?\s*\Z")
+_OPEN_PEM = re.compile(r"-----BEGIN(?:\s+[A-Z]+)*\s*\Z")
+
+
 def _safe_cut(text: str, cut: int) -> int:
     """``redact._safe_cut``, also held before the tail of ``text`` when it may
-    begin an environment secret with whitespace in it (cut at whitespace,
-    those could be split; ``_safe_cut`` covers the multiline ones)."""
+    begin a label or key block whose rest is still to come (:data:`_OPEN_NAME`,
+    :data:`_OPEN_PEM`), or an environment secret with whitespace in it (cut
+    at whitespace, those could be split; ``_safe_cut`` covers the multiline
+    ones)."""
+    window = max(0, len(text.rstrip()) - 1024)
+    for pattern in (_OPEN_NAME, _OPEN_PEM):
+        m = pattern.search(text, window)
+        if m:
+            cut = min(cut, m.start())
     cut = redact._safe_cut(text, cut)
     for value in redact.env_values():
         if _SPACE.search(value):
@@ -215,11 +235,13 @@ class Follower:
         self._pos = 0
         self._ident: tuple | None = None
         self._delta = (self.seq, 0)
+        self.behind = False     # the last read stopped at its limit with more of the file to read
 
     def events(self, limit: int | None = PAGE) -> list[dict]:
         """Events with a seq above the last one returned, oldest first: at
         most ``limit``. Only whole lines are read; a line being written is
         read next time."""
+        self.behind = False
         try:
             st = self.path.stat()
         except OSError:
@@ -246,6 +268,8 @@ class Follower:
                 out.append(entry)
                 self.seq = seq
                 if limit is not None and len(out) >= limit:
+                    # Only a full page counts: a line still being written is no reason to read again at once.
+                    self.behind = self._pos < st.st_size
                     break
         return out
 

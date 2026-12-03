@@ -204,16 +204,20 @@ class Feed:
             return []
         if self._follower is None or str(self._follower.path) != path:
             self._follower = native_events.Follower(path, since)
-        events: list[dict] = []
-        while page := self._follower.events():
-            events += page
-            if len(page) < native_events.PAGE:
-                break
+        # One page per message: a long backlog goes out over several, the
+        # next asked for at once (agent_behind), and the reply being
+        # streamed only once the client has every event before it.
+        events = self._follower.events(native_events.PAGE)
         self._follow = (agent_id, self._follower.seq)
-        deltas = self._follower.deltas()
+        deltas = [] if self._follower.behind else self._follower.deltas()
         if not events and not deltas:
             return []
         return [{"type": "agent_events", "agent_id": agent_id, "events": events, "deltas": deltas}]
+
+    @property
+    def agent_behind(self) -> bool:
+        """The followed agent's events aren't all sent yet: tick again now."""
+        return self._follower is not None and self._follower.behind
 
     def events(self) -> list[dict]:
         out: list[dict] = []
@@ -438,6 +442,8 @@ async def events(ws: WebSocket) -> None:
                 lanes = [name for name, now, was in zip(LANES, freed, seen) if now != was]
                 seen = freed
                 await ws.send_json({"type": "resnapshot", "reason": "reads_free", "lanes": lanes})
+            if feed.agent_behind:
+                continue        # the next page of a followed agent's backlog, now
             await asyncio.wait({disconnected}, timeout=TAIL_SECONDS)
     except (WebSocketDisconnect, RuntimeError):
         pass

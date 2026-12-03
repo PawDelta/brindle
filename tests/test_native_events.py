@@ -8,7 +8,6 @@ from starlette.testclient import TestClient
 
 from brindle import usage
 from brindle.daemon.app import build_app
-from brindle.daemon.events import Feed
 from brindle.db import Agent, Workspace
 from brindle.native import events
 from brindle.native.client import Reply, ToolCall, Usage
@@ -77,35 +76,53 @@ def test_replay_from_an_offset_through_the_daemon_route(db, tmp_path):
     assert (got.input_tokens, got.output_tokens, got.cache_read_tokens) == (30, 5, 1)
 
 
-def test_the_event_stream_follows_live_appends_and_streamed_text(db, tmp_path):
-    path = _run_turn(tmp_path)
+def _agent_frames(ws, until):
+    """``agent_events`` messages received until ``until(frames)`` holds."""
+    frames = []
+    while not until(frames):
+        message = ws.receive_json()
+        if message["type"] == "agent_events":
+            frames.append(message)
+    return frames
+
+
+def _text(frames):
+    return "".join(d["text"] for f in frames for d in f["deltas"])
+
+
+def test_the_event_stream_pages_a_backlog_then_follows_live_appends_and_streamed_text(db, tmp_path, monkeypatch):
+    monkeypatch.setattr(events, "PAGE", 3)
+    path = _run_turn(tmp_path)                  # events 1-8
     _agent(db, path)
-    feed = Feed(db, panes=lambda: [], follow=("n1", 6))
-    [first] = [m for m in feed.start() if m["type"] == "agent_events"]
-    assert [e["seq"] for e in first["events"]] == [7, 8]
-    assert feed.agent_events() == []
-
     log = events.EventLog(path)
-    log.record("turn_start", content="more")
+    log.record("turn_start", content="more")    # 9
     log.deltas.write("Working on ")
-    log.deltas.write("it now")      # "now" waits for what follows it
-    [live] = feed.agent_events()
-    assert [e["type"] for e in live["events"]] == ["turn_start"]
-    assert "".join(d["text"] for d in live["deltas"]) == "Working on it "
-    log.deltas.write(", nearly\n")
-    [more] = feed.agent_events()
-    assert more["events"] == [] and "".join(d["text"] for d in more["deltas"]) == "now, nearly\n"
+    log.deltas.write("it now")                  # "now" waits for what follows it
+    with TestClient(build_app(TOKEN)) as client, \
+            client.websocket_connect("/v1/events?agent=n1&agent_since=0") as ws:
+        ws.send_text(TOKEN)
+        backlog = _agent_frames(ws, lambda fs: fs and fs[-1]["events"] and fs[-1]["events"][-1]["seq"] == 9)
+        assert [[e["seq"] for e in f["events"]] for f in backlog] == [[1, 2, 3], [4, 5, 6], [7, 8, 9]]
+        # Streamed text only once caught up: it follows event 9.
+        assert [f["deltas"] for f in backlog[:-1]] == [[], []] and _text(backlog[-1:]) == "Working on it "
 
-    log.record("assistant", content="Working on it now, nearly")
-    [done] = feed.agent_events()
-    assert [e["type"] for e in done["events"]] == ["assistant"] and done["deltas"] == []
+        log.deltas.write(", nearly\n")
+        more = _agent_frames(ws, lambda fs: _text(fs).endswith("\n"))
+        assert _text(more) == "now, nearly\n" and all(f["events"] == [] for f in more)
+
+        log.record("assistant", content="Working on it now, nearly")
+        [done] = _agent_frames(ws, lambda fs: fs)
+        assert [e["seq"] for e in done["events"]] == [10] and done["deltas"] == []
     assert not events.deltas_path(path).exists()
 
 
 def test_streamed_deltas_are_masked_even_when_a_secret_is_split_across_them(tmp_path):
     path = tmp_path / "n1.jsonl"
     seen: list[str] = []
-    chunks = ["Here is the key ", SECRET[:9], SECRET[9:] + " and API_KEY=", "Zq8Wx7Vu6Ts5Rq4Po3 ", "ok\n"]
+    # Split inside a token, before a label's separator, and inside a key block's BEGIN line.
+    body = "MIIEow" + "IBAAKCAQEA" * 3
+    chunks = ["Here is the key ", SECRET[:9], SECRET[9:] + " and API_KEY ", "= Zq8Wx7Vu6Ts5Rq4Po3 ",
+              "then -----BEGIN RSA ", f"PRIVATE KEY-----\n{body}\n-----END RSA PRIVATE KEY-----\n", "ok\n"]
     client = _Scripted([Reply("".join(chunks), [], "stop")], chunks, seen)
     client.seen_path = events.deltas_path(path)
     a = NativeAgent(client, Toolbox(), Permissions("acceptEdits", []), "sys", transcript=path,
@@ -113,7 +130,7 @@ def test_streamed_deltas_are_masked_even_when_a_secret_is_split_across_them(tmp_
     a.run("go")
 
     [sidecar] = seen
-    assert SECRET[:9] not in sidecar and SECRET[9:] not in sidecar and "Zq8Wx7Vu6Ts5Rq4Po3" not in sidecar
+    assert not any(s in sidecar for s in (SECRET[:9], SECRET[9:], "Zq8Wx7Vu6Ts5Rq4Po3", body))
     streamed = "".join(json.loads(line)["text"] for line in sidecar.splitlines())
-    assert streamed == "Here is the key [redacted] and API_KEY=[redacted] ok\n"
+    assert streamed == "Here is the key [redacted] and API_KEY = [redacted] then [redacted]\nok\n"
     assert not events.deltas_path(path).exists()     # emptied once the reply landed
