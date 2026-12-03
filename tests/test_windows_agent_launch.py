@@ -70,6 +70,8 @@ def test_hooks_run_brindle_itself_with_no_shell(db, ws, monkeypatch, capsys):
     assert run("{}") == (2, "")
 
 
+@pytest.mark.variant("the only check that a launch fits Windows' 32767-character command line; the hooks test "
+                     "builds the same argv without measuring it")
 def test_a_session_with_a_long_system_prompt_fits_windows_command_line(ws):
     """A clone of a repo with long rule packs gave the supervisor a 37,596-character
     system prompt: Windows starts no command line over 32767 characters, so the
