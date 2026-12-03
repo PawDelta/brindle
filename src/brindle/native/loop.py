@@ -303,14 +303,17 @@ class NativeAgent:
 def _to_json(m: dict) -> dict:
     out = dict(m)
     if "tool_calls" in out:
-        out["tool_calls"] = [{"id": c.id, "name": c.name, "arguments": c.arguments} for c in out["tool_calls"]]
+        out["tool_calls"] = [{"id": c.id, "name": c.name, "arguments": c.arguments,
+                              **({"signature": c.signature} if c.signature else {})}
+                             for c in out["tool_calls"]]
     return out
 
 
 def _from_json(m: dict) -> dict:
     out = dict(m)
     if "tool_calls" in out:
-        out["tool_calls"] = [ToolCall(c["id"], c["name"], c.get("arguments") or {}) for c in out["tool_calls"]]
+        out["tool_calls"] = [ToolCall(c["id"], c["name"], c.get("arguments") or {}, signature=c.get("signature"))
+                             for c in out["tool_calls"]]
     return out
 
 

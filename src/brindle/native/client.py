@@ -44,6 +44,9 @@ class ToolCall:
     # Set when the model's arguments weren't a JSON object: the loop hands
     # this back as the tool's error so the model can try again.
     parse_error: str | None = None
+    # Gemini's thoughtSignature on the call: sent back with it in later
+    # requests, which Gemini 3 requires.
+    signature: str | None = None
 
 
 @dataclass
@@ -250,18 +253,23 @@ class Client:
                   on_text: Callable[[str], None] | None = None) -> Reply:
         on_text = on_text or self.on_text
         api = self.endpoint.api
-        bedrock = api == "bedrock"
-        anthropic = api in ("anthropic", "vertex")
-        if bedrock or api == "vertex":
+        wire = self._wire()
+        anthropic = wire == "anthropic"
+        if api in CLOUD_APIS:
             from brindle.native import cloud
-        if bedrock:
-            payload = cloud.converse_request(self._anthropic_request(system, messages, tools))
+        if wire == "converse":
+            payload = cloud.converse_request(self._anthropic_request(system, messages, tools),
+                                             self.endpoint.model)
+        elif wire == "gemini":
+            payload = cloud.gemini_request(system, messages, tools, self.endpoint.max_tokens)
         elif anthropic:
             payload = self._anthropic_request(system, messages, tools)
             if api == "vertex":
                 payload = cloud.vertex_request(payload)
         else:
             payload = self._openai_request(system, messages, tools)
+            if api == "vertex":   # Vertex's OpenAI-compatible endpoint wants the publisher/model id
+                payload["model"] = cloud.vertex_model(self.endpoint.model)
         kind = self._ollama_kind()
         if kind is None:   # not known to be Ollama or not: no memory check, so no load
             raise ClientError(f"couldn't reach {self.endpoint.base_url} to tell whether it is "
@@ -275,14 +283,19 @@ class Client:
                                                   ollama=kind):
                 raise LocalMemoryError(f"{problem}; not loading it. Requeue this task on a cloud profile")
             payload["keep_alive"] = "0"
-        if bedrock:
-            model = self.endpoint.model
-
+        model = self.endpoint.model
+        if wire == "converse":
             def parse(data: dict) -> Reply:
                 return self._parse_anthropic(cloud.converse_to_anthropic(data, model))
 
             def read(resp) -> dict:
                 return self._read_eventstream(resp, on_text)
+        elif wire == "gemini":
+            def parse(data: dict) -> Reply:
+                return cloud.parse_gemini(data, model)
+
+            def read(resp) -> dict:
+                return cloud.read_gemini_stream(resp, on_text)
         else:
             parse = self._parse_anthropic if anthropic else self._parse_openai
 
@@ -291,7 +304,7 @@ class Client:
         if on_text is None:
             return parse(self._post(payload))
         payload["stream"] = True
-        if not (anthropic or bedrock):
+        if wire == "openai":
             payload["stream_options"] = {"include_usage": True}
         try:
             return parse(self._post(payload, read))
@@ -301,6 +314,19 @@ class Client:
         payload["stream"] = False
         payload.pop("stream_options", None)
         return parse(self._post(payload))
+
+    def _wire(self) -> str:
+        """The body format: 'openai', 'anthropic', 'converse' (Bedrock, any
+        model family) or 'gemini' (Vertex's generateContent). Vertex serves
+        Claude, Gemini and partner models each on its own API."""
+        api = self.endpoint.api
+        if api == "bedrock":
+            return "converse"
+        if api == "vertex":
+            from brindle.native import cloud
+
+            return cloud.vertex_wire(self.endpoint.model)
+        return "anthropic" if api == "anthropic" else "openai"
 
     # -- transport ------------------------------------------------------------
 
@@ -460,7 +486,8 @@ class Client:
         """POST ``payload``; ``read`` (given the open response) turns it into
         the result, by default the JSON body. Only a streamed request has a ``read``."""
         stream = read is not None
-        if self.endpoint.api == "bedrock":   # the URL says whether to stream, not the body
+        if self.endpoint.api in CLOUD_APIS and self._wire() in ("converse", "gemini"):
+            # The URL says whether to stream, not the body.
             payload = {k: v for k, v in payload.items() if k != "stream"}
         data = json.dumps(payload).encode("utf-8")
         last: ClientError | None = None

@@ -88,11 +88,12 @@ MESSAGES = [
      "tool_calls": [ToolCall("tu0", "Bash", {"command": "ls"})]},
     {"role": "tool", "tool_call_id": "tu0", "name": "Bash", "content": "no such dir", "is_error": True},
 ]
-TOOLS = [ToolSpec("Bash", "Run a command", {"type": "object", "properties": {"command": {"type": "string"}}})]
+TOOLS = [ToolSpec("Bash", "Run a command", {"type": "object", "additionalProperties": False,
+                                             "properties": {"command": {"type": "string"}}})]
 
 
-def bedrock_client(**kw) -> Client:
-    ep = Endpoint(kw.pop("base_url", ""), "anthropic.claude-x-v1:0", api="bedrock", region="us-west-2", retries=0)
+def bedrock_client(model: str = "anthropic.claude-x-v1:0") -> Client:
+    ep = Endpoint("", model, api="bedrock", region="us-west-2", retries=0)
     auth = cloud.BedrockAuth("us-west-2", credentials=lambda: cloud.AwsCredentials("AKIDTEST", "secret", "sess"),
                              clock=lambda: NOW)
     return Client(ep, auth=auth)
@@ -150,18 +151,89 @@ def test_bedrock_streams_a_signed_converse_request(opener):
     assert (reply.usage.input_tokens, reply.usage.output_tokens, reply.usage.cache_read_tokens) == (40, 9, 30)
 
 
-def test_bedrock_parses_a_recorded_converse_reply(opener):
+@pytest.mark.parametrize("model, result", [
+    ("anthropic.claude-x-v1:0", {"content": [{"text": "no such dir"}], "status": "error"}),
+    # Llama doesn't take Converse's tool status: the failure is said in the text.
+    ("us.meta.llama3-3-70b-instruct-v1:0", {"content": [{"text": "Error: no such dir"}]}),
+])
+def test_bedrock_parses_a_recorded_converse_reply(opener, model, result):
     recorded = {"output": {"message": {"role": "assistant", "content": [
         {"text": "Done."}, {"toolUse": {"toolUseId": "tooluse_x", "name": "Bash", "input": {"command": "pwd"}}}]}},
         "stopReason": "tool_use", "usage": {"inputTokens": 120, "outputTokens": 33, "totalTokens": 153},
         "metrics": {"latencyMs": 812}}
     opener.replies = [(json.dumps(recorded).encode(), "application/json")]
-    reply = bedrock_client().complete(SYSTEM, MESSAGES, TOOLS)
-    assert opener.requests[0].full_url.endswith("/converse")
+    reply = bedrock_client(model).complete(SYSTEM, MESSAGES, TOOLS)
+    req = opener.requests[0]
+    assert req.full_url.endswith(f"/model/{urllib.parse.quote(model, safe='')}/converse")
+    assert json.loads(req.data)["messages"][2]["content"] == [{"toolResult": {"toolUseId": "tu0", **result}}]
     assert reply.text == "Done." and reply.stop_reason == "tool_calls"
     assert reply.tool_calls[0].arguments == {"command": "pwd"}
     assert (reply.usage.input_tokens, reply.usage.output_tokens) == (120, 33)
-    assert reply.model == "anthropic.claude-x-v1:0"
+    assert reply.model == model
+
+
+def sse(chunks: list[dict]) -> bytes:
+    return "".join(f"data: {json.dumps(c)}\n\n" for c in chunks).encode()
+
+
+def test_vertex_gemini_calls_a_function_and_sends_its_signature_back(opener):
+    opener.replies = [
+        (sse([{"candidates": [{"content": {"role": "model", "parts": [{"text": "Checking "}]}}]},
+              {"candidates": [{"content": {"role": "model", "parts": [
+                  {"text": "the tree."},
+                  {"functionCall": {"name": "Bash", "args": {"command": "ls"}}, "thoughtSignature": "sig-1"}]},
+                  "finishReason": "STOP"}],
+               "usageMetadata": {"promptTokenCount": 50, "candidatesTokenCount": 12, "cachedContentTokenCount": 20},
+               "modelVersion": "gemini-3-pro"}]), "text/event-stream"),
+        (json.dumps({"candidates": [{"content": {"role": "model", "parts": [{"text": "Two files."}]},
+                                     "finishReason": "STOP"}]}).encode(), "application/json"),
+    ]
+    ep = Endpoint("", "gemini-3-pro", api="vertex", region="global", project="my-proj", retries=0)
+    client = Client(ep, auth=cloud.VertexAuth(token=lambda: ("ya29.test-token", None)))
+    seen: list[str] = []
+    reply = client.complete(SYSTEM, MESSAGES[:1], TOOLS, on_text=seen.append)
+
+    req = opener.requests[0]
+    assert req.full_url == ("https://aiplatform.googleapis.com/v1/projects/my-proj/locations/global/"
+                            "publishers/google/models/gemini-3-pro:streamGenerateContent?alt=sse")
+    assert req.get_header("Authorization") == "Bearer ya29.test-token"
+    body = json.loads(req.data)
+    assert "stream" not in body and body["systemInstruction"] == {"parts": [{"text": SYSTEM}]}
+    assert body["tools"][0]["functionDeclarations"][0]["parameters"] == {
+        "type": "object", "properties": {"command": {"type": "string"}}}
+    assert seen == ["Checking ", "the tree."] and reply.text == "Checking the tree."
+    assert reply.stop_reason == "tool_calls" and reply.model == "gemini-3-pro"
+    [call] = reply.tool_calls
+    assert (call.name, call.arguments, call.signature) == ("Bash", {"command": "ls"}, "sig-1")
+    assert (reply.usage.input_tokens, reply.usage.output_tokens, reply.usage.cache_read_tokens) == (50, 12, 20)
+
+    history = MESSAGES[:1] + [{"role": "assistant", "content": reply.text, "tool_calls": reply.tool_calls},
+                              {"role": "tool", "tool_call_id": call.id, "name": "Bash", "content": "a b"}]
+    assert client.complete(SYSTEM, history, TOOLS).text == "Two files."
+    contents = json.loads(opener.requests[1].data)["contents"]
+    assert opener.requests[1].full_url.endswith("/gemini-3-pro:generateContent")
+    assert contents[1] == {"role": "model", "parts": [
+        {"text": "Checking the tree."},
+        {"functionCall": {"name": "Bash", "args": {"command": "ls"}}, "thoughtSignature": "sig-1"}]}
+    assert contents[2] == {"role": "user", "parts": [
+        {"functionResponse": {"name": "Bash", "response": {"content": "a b"}}}]}
+
+
+def test_vertex_partner_model_uses_the_openai_endpoint(opener):
+    recorded = {"model": "meta/llama-4-maverick-17b-128e-instruct-maas", "choices": [{"index": 0, "message": {
+        "role": "assistant", "content": None, "tool_calls": [{"id": "call_1", "type": "function", "function": {
+            "name": "Bash", "arguments": "{\"command\": \"pwd\"}"}}]}, "finish_reason": "tool_calls"}],
+        "usage": {"prompt_tokens": 80, "completion_tokens": 14}}
+    opener.replies = [(json.dumps(recorded).encode(), "application/json")]
+    ep = Endpoint("", "meta/llama-4-maverick-17b-128e-instruct-maas", api="vertex", region="us-east5",
+                  project="my-proj", retries=0)
+    reply = Client(ep, auth=cloud.VertexAuth(token=lambda: ("ya29.test-token", None))).complete(SYSTEM, MESSAGES, TOOLS)
+    req = opener.requests[0]
+    assert req.full_url == ("https://us-east5-aiplatform.googleapis.com/v1/projects/my-proj/locations/us-east5/"
+                            "endpoints/openapi/chat/completions")
+    assert req.get_header("Authorization") == "Bearer ya29.test-token"
+    assert json.loads(req.data)["model"] == "meta/llama-4-maverick-17b-128e-instruct-maas"
+    assert reply.stop_reason == "tool_calls" and reply.tool_calls[0].arguments == {"command": "pwd"}
 
 
 def vertex_sse() -> bytes:
@@ -202,7 +274,7 @@ def test_credentials_never_go_to_another_host(opener, api):
     def leaked():
         raise AssertionError("credential fetched for a foreign host")
 
-    ep = Endpoint("https://bedrock-runtime.evil.example.com", "m", api=api,
+    ep = Endpoint("https://bedrock-runtime.evil.example.com", "claude-x", api=api,
                   region="us-east-1" if api == "bedrock" else "us-east5", project="p", retries=0)
     auth = cloud.BedrockAuth("us-east-1", credentials=leaked) if api == "bedrock" else cloud.VertexAuth(token=leaked)
     with pytest.raises(ClientError, match="refusing to send"):
