@@ -90,11 +90,21 @@ async def _agent_refusal(request: Request, *, identified_only: bool = False) -> 
         pid = await run_in_threadpool(peer.tcp_peer_pid, *ends)
         if pid is None:
             return unknown
+        if not identified_only:
+            # A turn-on from a peer found: the same best-effort check as a command's
+            # (an ancestry that can't be read refuses nothing it hasn't detected).
+            why = await run_in_threadpool(peer.turn_on_refusal, pid)
+            return None if why is None else _the_caller(why)
         refused = await run_in_threadpool(peer.agent_caller, pid)
         if refused:
             return refused
     why = await run_in_threadpool(peer.coding_agent_refusal, pid)
-    return None if why is None else f"the caller {why.removeprefix('it ')}"
+    return None if why is None else _the_caller(why)
+
+
+def _the_caller(why: str) -> str:
+    """A refusal said of the caller: peer's "it runs under ..." as "the caller runs under ..."."""
+    return f"the caller {why.removeprefix('it ')}" if why.startswith("it ") else why
 
 
 async def update(request: Request) -> JSONResponse:

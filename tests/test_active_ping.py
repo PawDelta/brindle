@@ -2805,23 +2805,27 @@ def test_a_caller_under_a_coding_agent_never_records_the_notice(ping, monkeypatc
 
 
 @pytest.mark.parametrize("caller", [
-    "agent",
+    pytest.param("agent", marks=pytest.mark.variant("a brindle agent's process at the far end of a TCP connection")),
     pytest.param("person", marks=pytest.mark.variant("the person's own process, found the same way, goes through")),
     pytest.param("unidentified", marks=pytest.mark.variant("a TCP caller the lookup can't find is refused")),
     pytest.param("in_process", marks=pytest.mark.variant("a request on no socket at all is refused")),
+    pytest.param("unreadable", marks=pytest.mark.variant(
+        "a TCP peer found whose ancestry can't be read was refused, though no agent was detected")),
 ])
 def test_only_a_person_on_tcp_records_the_notice_or_turns_anything_on(ping, monkeypatch, caller):
     """The app talks to the daemon over TCP, where the token is all an agent
     would need: the process at the far end of the connection's own socket is
-    looked up (for real here) and checked as the Unix socket's guard checks
-    its caller. One that is an agent's, or that can't be identified at all,
+    looked up (for real here) and checked as a command's turn-on is (best
+    effort: a peer found whose ancestry can't be read goes through). One
+    that is an agent's, or a request with no process found behind it,
     can't record the notice or turn anything on; its opt-outs still go."""
     asked = []
+    unread = "the caller can't be checked (it exited, or isn't this user's process)"   # agent_caller's unread caller
     monkeypatch.setattr(peer, "agent_caller", lambda pid: asked.append(pid) or (
-        "an agent's process" if caller == "agent" else None))
+        "an agent's process" if caller == "agent" else unread if caller == "unreadable" else None))
     if caller == "unidentified":
         monkeypatch.setattr(peer, "tcp_peer_pid", lambda client, server: None)
-    refused = caller != "person"
+    refused = caller not in ("person", "unreadable")
     if caller == "in_process":
         direct = TestClient(build_app("token"), headers={"Authorization": "Bearer token"})
         codes = [direct.post("/v1/active-ping", json=body).status_code
@@ -2833,7 +2837,7 @@ def test_only_a_person_on_tcp_records_the_notice_or_turns_anything_on(ping, monk
     assert codes[:3] == ([403] * 3 if refused else [200] * 3)
     assert codes[3] == 200
     assert active_ping.status()["notice_seen"] is not refused
-    assert set(asked) == ({os.getpid()} if caller in ("agent", "person") else set())
+    assert set(asked) == ({os.getpid()} if caller in ("agent", "person", "unreadable") else set())
 
 
 def test_a_name_lookup_that_never_answers_gives_up_by_the_deadline(monkeypatch):
