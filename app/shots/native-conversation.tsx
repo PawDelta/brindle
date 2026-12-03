@@ -36,8 +36,8 @@ function Frame() {
           where="ledger · fix/rollup-rounding"
           now={last + 12}
           permission={{ always: "git push origin *", answer: async () => ({}) }}
-          retry={scene === "error" ? { route: "Vertex europe-west4", status: 429, attempt: 3, of: 5, inSeconds: 12 } : null}
-          onRetryNow={() => {}}
+          resending={scene === "error" ? { route: "Vertex europe-west4", status: 429, attempt: 3, of: 5, inSeconds: 12 } : null}
+          onResendNow={() => {}}
           onTryAgain={() => {}}
         />
       </div>

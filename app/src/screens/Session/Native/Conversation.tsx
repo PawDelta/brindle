@@ -5,8 +5,8 @@
    colour only on outcomes. A finished turn's work folds to one line when the
    next turn starts; turns before the context was last summarised fold into
    one chip at the top, with a rule where it happened. The permission and a
-   stopped endpoint are cards in the flow (sap and fail tints); a retry is one
-   quiet line. Copy names the agent, never a vendor's product.
+   stopped endpoint are cards in the flow (sap and fail tints); a request brindle
+   is sending again is one quiet line. Copy names the agent, never a vendor's product.
 
    Scale: radius 4 (inline code, keys) / 6 (controls, wells: rounded-ctl) / 10
    (cards: rounded-card); type 15/24, 13/20, 12.5/20 mono, 12/19; spacing
@@ -26,8 +26,8 @@ import { foldOf, isOpen, layout, pendingPermission, stopped, type Conversation a
 const soft = "bg-[color-mix(in_srgb,var(--surface-2)_55%,transparent)]";
 const hair = "border-[color-mix(in_srgb,var(--line)_70%,transparent)]";
 
-/* The endpoint answered with an error and brindle is retrying it. */
-export interface Retry {
+/* The endpoint answered with an error and brindle is sending the request again. */
+export interface Resending {
   /* Where the requests go: the route ("Vertex europe-west4"), as the header names it. */
   route: string;
   status?: number | string | null;
@@ -47,12 +47,12 @@ export interface ConversationProps {
   now?: number | null;
   /* How the permission card answers; null while it isn't known (the card's buttons wait). */
   permission?: PermissionPort | null;
-  retry?: Retry | null;
-  onRetryNow?: () => void;
+  resending?: Resending | null;
+  onResendNow?: () => void;
   onTryAgain?: () => void;
 }
 
-export function Conversation({ conversation, agent, where, now = null, permission = null, retry = null, onRetryNow, onTryAgain }: ConversationProps) {
+export function Conversation({ conversation, agent, where, now = null, permission = null, resending = null, onResendNow, onTryAgain }: ConversationProps) {
   const scroller = useRef<HTMLDivElement>(null);
   const [atFoot, setAtFoot] = useState(true);
   const { folded, summary, shown } = useMemo(() => layout(conversation), [conversation]);
@@ -83,7 +83,7 @@ export function Conversation({ conversation, agent, where, now = null, permissio
         <div className="mx-auto flex w-full max-w-[736px] flex-col gap-8 px-6 pb-6 pt-8">
           {(folded.length > 0 || summary) && <History turns={folded} summary={summary} agent={agent} ctx={ctx} />}
           {shown.map((turn) => (
-            <TurnView key={turn.seq} turn={turn} latest={turn === last} live={turn === last ? conversation.live : ""} retry={turn === last && isOpen(turn) ? retry : null} onRetryNow={onRetryNow} ctx={ctx} />
+            <TurnView key={turn.seq} turn={turn} latest={turn === last} live={turn === last ? conversation.live : ""} resending={turn === last && isOpen(turn) ? resending : null} onResendNow={onResendNow} ctx={ctx} />
           ))}
         </div>
       </div>
@@ -131,7 +131,7 @@ function History({ turns, summary, agent, ctx }: { turns: Turn[]; summary: { at:
       )}
       {open && (
         <div className="flex flex-col gap-8 pb-3">
-          {turns.map((t) => <TurnView key={t.seq} turn={t} latest={false} live="" retry={null} ctx={ctx} />)}
+          {turns.map((t) => <TurnView key={t.seq} turn={t} latest={false} live="" resending={null} ctx={ctx} />)}
         </div>
       )}
       {summary && (
@@ -147,7 +147,7 @@ function History({ turns, summary, agent, ctx }: { turns: Turn[]; summary: { at:
 
 /* ---------- one turn ---------- */
 
-function TurnView({ turn, latest, live, retry, onRetryNow, ctx }: { turn: Turn; latest: boolean; live: string; retry: Retry | null; onRetryNow?: () => void; ctx: Ctx }) {
+function TurnView({ turn, latest, live, resending, onResendNow, ctx }: { turn: Turn; latest: boolean; live: string; resending: Resending | null; onResendNow?: () => void; ctx: Ctx }) {
   const [unfolded, setUnfolded] = useState(false);
   // A finished turn's work folds when the next turn starts; the latest stays open.
   const fold = !latest && !isOpen(turn);
@@ -159,7 +159,7 @@ function TurnView({ turn, latest, live, retry, onRetryNow, ctx }: { turn: Turn; 
       {fold && (work.length > 0 || unfolded) && <Folded turn={turn} steps={steps} work={work} open={unfolded} onToggle={() => setUnfolded(!unfolded)} />}
       {items ? items.map((item, i) => <ItemView key={i} item={item} ctx={ctx} />) : answer && <Prose text={answer.text} />}
       {live && <Prose text={live} tail={<Caret />} />}
-      {retry && <Retrying retry={retry} onRetryNow={onRetryNow} />}
+      {resending && <Retrying resending={resending} onResendNow={onResendNow} />}
     </section>
   );
 }
@@ -493,21 +493,21 @@ function Key({ children }: { children: ReactNode }) {
 
 /* ---------- the endpoint ---------- */
 
-/* brindle is retrying: nothing for the person to do yet, so no tint, one line, and the way to hurry it. */
-function Retrying({ retry, onRetryNow }: { retry: Retry; onRetryNow?: () => void }) {
-  const limited = String(retry.status ?? "") === "429";
+/* brindle is sending it again: nothing for the person to do yet, so no tint, one line, and the way to hurry it. */
+function Retrying({ resending, onResendNow }: { resending: Resending; onResendNow?: () => void }) {
+  const limited = String(resending.status ?? "") === "429";
   return (
-    <div className={`flex items-center gap-2.5 rounded-card ${soft} py-1.5 pl-3.5 pr-1.5 text-[13px]`} data-testid="retrying" data-state="retrying">
+    <div className={`flex items-center gap-2.5 rounded-card ${soft} py-1.5 pl-3.5 pr-1.5 text-[13px]`} data-testid="resending" data-state="resending">
       <span className="size-1.5 shrink-0 rounded-full bg-sap" />
       <span className="min-w-0 flex-1 truncate">
-        <span className="text-ink">{retry.route} {limited ? "is rate limiting requests" : "answered with an error"}</span>
-        {retry.status != null && <span className="ml-2 font-mono text-[12px] text-ink-3">{retry.status}</span>}
+        <span className="text-ink">{resending.route} {limited ? "is rate limiting requests" : "answered with an error"}</span>
+        {resending.status != null && <span className="ml-2 font-mono text-[12px] text-ink-3">{resending.status}</span>}
         <span className="ml-2 text-ink-2">
-          {retry.inSeconds != null ? `Retrying in ${Math.ceil(retry.inSeconds)}s, attempt ${retry.attempt} of ${retry.of}.` : `Retrying, attempt ${retry.attempt} of ${retry.of}.`}
+          {resending.inSeconds != null ? `Retrying in ${Math.ceil(resending.inSeconds)}s, attempt ${resending.attempt} of ${resending.of}.` : `Retrying, attempt ${resending.attempt} of ${resending.of}.`}
         </span>
       </span>
-      {onRetryNow && (
-        <button type="button" className={button} onClick={onRetryNow}>
+      {onResendNow && (
+        <button type="button" className={button} onClick={onResendNow}>
           Retry now
         </button>
       )}
