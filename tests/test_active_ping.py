@@ -993,6 +993,7 @@ def test_a_kept_staff_answer_counts_only_for_its_own_sign_in(ping, account, chan
     assert _sent(ping) == [{"staff": True} if change == "token refreshed" else {}]
 
 
+@pytest.mark.variant("an ordinary account read must discard a staff answer whose subject differs from the stored entitlement")
 def test_account_reads_keep_the_staff_answer_only_for_the_stored_sign_in(ping, account):
     """/me read for `brindle account` or the app's account panel keeps its
     answer, unless the stored sign-in changed to another person meanwhile."""

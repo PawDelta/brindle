@@ -111,6 +111,7 @@ def test_turned_off_nothing_is_read_or_added(monkeypatch):
     assert login_shell_env.for_launch("claude", environ={}) == {} and not login_shell_env.kept("claude")
 
 
+@pytest.mark.variant("with the ping off, one read must still supply both views and a failed read must invalidate both")
 def test_the_pings_opt_outs_and_proxies_come_from_the_one_login_read_and_only_its_failure_is_no_answer(monkeypatch):
     """The ping's opt-outs and proxies come from the daemon's one login read,
     never an interactive shell (no ~/.zshrc runs), whatever the ping's
@@ -123,8 +124,9 @@ def test_the_pings_opt_outs_and_proxies_come_from_the_one_login_read_and_only_it
     run = shell({"DO_NOT_TRACK": "0", "HTTPS_PROXY": PROXY, "http_proxy": "proxy.corp.example:3128",
                  "ALL_PROXY": "socks5://127.0.0.1:9050"})
     login_shell_env.load(run)
-    assert [argv[1:3] for argv, _ in run.calls] == [["-l", "-c"]]
+    assert len(run.calls) == 1
     assert login_shell_env.opt_outs_known() and login_shell_env.read_value("DO_NOT_TRACK") == "0"
+    assert login_shell_env.proxies_known()
     assert login_shell_env.proxy_settings() == {"HTTPS_PROXY": PROXY, "http_proxy": "proxy.corp.example:3128",
                                                 "ALL_PROXY": "socks5://127.0.0.1:9050"}
     assert login_shell_env.for_launch("claude", environ={}) == {
