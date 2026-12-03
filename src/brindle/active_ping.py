@@ -1446,30 +1446,49 @@ def _account_due(state: dict) -> bool:
         return False
 
 
-def sync_account(*, force: bool = False, client=None, store=None) -> None:
+# How many sign-ins one sync_account asks in turn when the sign-in keeps
+# changing while it asks (another home's login, logout or org switch).
+ACCOUNT_SIGNINS = 2
+
+
+def sync_account(*, force: bool = False, client=None, store=None) -> bool:
     """Share the notice seen with the signed-in account: what the account says
     its person saw (on another machine) is kept for that account here, and the
     notice recorded here while it was signed in is told to it. ``force``:
     whatever was done today (a sign-in just made, with its ``client`` and
     ``store``). Never in air-gap mode, CI, or where the notice would not be
     shown (_switched_on: an opt-out). Never raises; a failure (a backend
-    without the endpoint included) is tried again the next day."""
+    without the endpoint included) is tried again the next day. A sign-in
+    replaced while its account was asked has the one stored now asked in
+    turn. False: it kept changing (ACCOUNT_SIGNINS times), so what the
+    account signed in now saw isn't known: the notice waits (unsettled)."""
+    for turn in range(ACCOUNT_SIGNINS):
+        first = turn == 0
+        if _sync_signin(force=force or not first, client=client if first else None,
+                        store=store if first else None):
+            return True
+    return False
+
+
+def _sync_signin(*, force: bool, client, store) -> bool:
+    """sync_account for the sign-in stored now; False: another one was stored
+    before its answer was kept."""
     from brindle.pro import auth, credentials
 
     path = _state_path()
     try:
         state = config._read_json(path)
         if not force and not _account_due(state):
-            return
+            return True
         if airgap.enabled() or in_ci() or not _switched_on(app=True):
-            return
+            return True
         store = store or credentials.default_store()
         # The marker and the credentials read together, under the lock every
         # sign-in change holds: one sign-in's (as learn_staff reads them).
         with auth.refresh_lock(LEARN_WAIT):
             mark, creds = _signin_mark(), store.load() or {}
     except Exception:  # noqa: BLE001 - unreadable: the next trigger asks again
-        return
+        return True
     asked = state.get(ACCOUNT_SYNC) if isinstance(state.get(ACCOUNT_SYNC), dict) else {}
     account = _account_id(creds) if creds.get("refresh_token") else None
     push = asked.get("push")
@@ -1499,9 +1518,9 @@ def sync_account(*, force: bool = False, client=None, store=None) -> None:
         with _locked(path, until=time.monotonic() + LOCK_WAIT):
             # Another sign-in since the one read (another home's login,
             # logout or org switch): nothing is kept for this one, and the
-            # next trigger asks for the new one.
+            # new one is asked in turn (sync_account).
             if _signin_mark() != mark:
-                return
+                return False
             state = config._read_json(path)
             now = state.get(ACCOUNT_SYNC) if isinstance(state.get(ACCOUNT_SYNC), dict) else {}
             # A notice recorded while the account was asked (_acknowledge) is
@@ -1515,6 +1534,7 @@ def sync_account(*, force: bool = False, client=None, store=None) -> None:
             config._replace_json(path, state)
     except Exception:  # noqa: BLE001 - not kept: the next trigger asks again
         pass
+    return True
 
 
 def consent_required() -> bool:
@@ -1578,12 +1598,14 @@ def status(*, app: bool = False) -> dict:
     from brindle import usage_events
 
     note_environment_opt_out()
+    held = False
     try:
         state = config._read_json(_state_path())
         if not _notice_current(state) and _account_due(state):
             # As a command does before it shows the notice (cli_trigger): the
-            # app is told it's due only once the signed-in account was asked.
-            sync_account()
+            # app is told it's due only once the signed-in account was asked,
+            # and holds it while the sign-in kept changing as it was.
+            held = not sync_account()
             state = config._read_json(_state_path())
         seen = _notice_current(state)
         # A request to forget an old id still waiting to go (failed, held by
@@ -1605,7 +1627,9 @@ def status(*, app: bool = False) -> dict:
     return {"notice_seen": seen, "enabled": on,
             # The notice is to show: unseen, and nothing but the region's
             # opt-in (if anything) holds the sends. Seeing it is no consent.
-            "notice_due": not seen and (on or (required and not granted and _may_send(app, consent=False))),
+            "notice_due": not seen and not held and (on or (required and not granted
+                                                            and _may_send(app, consent=False))),
+            "notice_held": held and not seen,
             # The person's own switch (Settings › Privacy, `brindle privacy
             # on|off`), apart from what holds the sends off elsewhere: the
             # reason, when the switch is on and the sends are off anyway.
@@ -2091,10 +2115,13 @@ def cli_trigger(show_notice, launch) -> None:
         if send and not _notice_current(state) and _account_due(state):
             # Signed in, the notice may have been seen on another machine
             # already: the account is asked before it is shown (once a day
-            # and once per policy, ACCOUNT_TIMEOUT at most).
-            sync_account()
+            # and once per policy, ACCOUNT_TIMEOUT at most). While the sign-in
+            # kept changing as it was asked, the notice waits for a later one.
+            held = not sync_account()
             state = config._read_json(path)
-        if send and not _notice_current(state):
+        else:
+            held = False
+        if send and not held and not _notice_current(state):
             with _locked(path):
                 state = config._read_json(path)
                 if not _notice_current(state) and show_notice(notice_text(state)):

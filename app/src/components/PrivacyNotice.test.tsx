@@ -156,11 +156,12 @@ it.each([
 });
 
 it.each([
-  { optIn: false },
-  { optIn: true },
-])("shows no banner where the engine has the WSL terminal show the notice (opt-in: $optIn)", async ({ optIn }) => {
+  { held: "notice_in_terminal", optIn: false },
+  { held: "notice_in_terminal", optIn: true },
+  { held: "notice_held", optIn: false },
+])("shows no banner where the engine says $held (opt-in: $optIn)", async ({ held, optIn }) => {
   const { client, recorded, noticeSeenAtSend } = daemon(false, {
-    notice_in_terminal: true, enabled: !optIn, active_ping: !optIn, consent_required: optIn, consent: null,
+    [held]: true, enabled: !optIn, active_ping: !optIn, consent_required: optIn, consent: null,
   });
   render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />);
   await act(async () => {});

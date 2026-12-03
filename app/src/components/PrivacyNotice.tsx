@@ -52,8 +52,9 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
       // Once per person and policy: seen on any install of theirs (the engine
       // says), whichever notice it was, isn't shown again. An engine that
       // can't take the record from the app (in WSL) has the WSL terminal show
-      // it instead: shown there once, not here as well.
-      const show = !status.notice_seen && !status.notice_in_terminal
+      // it instead: shown there once, not here as well. A notice held while
+      // the sign-in kept changing waits for a status that knows its account's.
+      const show = !status.notice_seen && !status.notice_in_terminal && !status.notice_held
         && (needsCountConsent(status)
           ? localStorage.getItem(DECLINED_POLICY) !== status.policy_version
           : status.enabled);

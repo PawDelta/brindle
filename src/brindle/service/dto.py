@@ -1464,13 +1464,16 @@ class ActivePingStatusDTO(_DTO):
     person turned it on (``consent_at``, the local day), else None.
     ``notice_in_terminal``: this daemon can't take the notice's record from
     the caller (the Windows app, over TCP into WSL), so the notice is shown
-    in the WSL terminal only, and the app shows none."""
+    in the WSL terminal only, and the app shows none. ``notice_held``: the
+    sign-in kept changing while its account was asked whether its person saw
+    the notice elsewhere: the app shows none until a later status says."""
     notice_seen: bool
     enabled: bool
     active_ping: bool
     off_reason: str | None = None
     notice_due: bool = False
     notice_in_terminal: bool = False
+    notice_held: bool = False
     consent_required: bool = False
     consent: str | None = None
     consent_at: str | None = None

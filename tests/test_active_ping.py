@@ -503,7 +503,8 @@ def test_once_per_person_seen_on_another_install_with_the_same_account_is_not_sh
 
 
 @pytest.mark.parametrize("surface", [
-    "command",
+    pytest.param("command", marks=pytest.mark.variant(
+        "a command showed the notice before the account signed in already was asked")),
     pytest.param("app", marks=pytest.mark.variant("the app's status said the notice was due before the account was asked")),
     pytest.param("login", marks=pytest.mark.variant("a login's own command showed the notice before it signed in")),
 ])
@@ -581,6 +582,37 @@ def test_once_per_person_a_sign_in_changed_during_the_account_request_is_not_mix
         assert accounts.seen_for("ann") is None     # Bob's answer isn't kept as Ann's
     else:
         assert "bob" not in accounts.kept       # nothing told to Bob's account for Ann
+
+
+@pytest.mark.parametrize("surface, switches", [
+    pytest.param("command", "once", id="command", marks=pytest.mark.variant(
+        "a command showed the notice to an account signed in while the previous one was asked")),
+    pytest.param("app", "once", id="app", marks=pytest.mark.variant(
+        "the app's status showed the notice to an account signed in while the previous one was asked")),
+    pytest.param("command", "always", id="keeps-changing", marks=pytest.mark.variant(
+        "a sign-in that kept changing while asked had the notice shown to an account never asked")),
+])
+def test_once_per_person_a_sign_in_changed_before_startup_lookup_asks_the_new_account(ping, monkeypatch,
+                                                                                    accounts, surface, switches):
+    accounts.kept["bob"] = active_ping.POLICY_VERSION       # Bob saw it on another machine
+    accounts.install("laptop", machine="laptop")
+    accounts.sign_in("ann", login=False)                    # signed in before: nothing asked yet
+    real, people = auth.authed, iter(["bob", "carol", "dan", "erin"])
+    started = []
+
+    def another_signs_in_first(*args, **kwargs):
+        if switches == "always" or not started:
+            started.append(True)
+            accounts.sign_in(next(people), login=False)     # another home's login, before the answer
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(auth, "authed", another_signs_in_first)
+    if surface == "app":
+        assert ping.app.get("/v1/active-ping").json()["notice_seen"] is True
+    else:
+        assert active_ping.NOTICE not in ping.command().stderr
+    if switches == "once":      # Bob's own account was asked in turn
+        assert accounts.seen_for("bob") == active_ping.POLICY_VERSION
 
 
 @pytest.mark.variant("a lookup stamped for the day kept a sign-in made since in another home from being asked")
