@@ -16,4 +16,4 @@ brindle 0.16.0 checks a finished goal against what you asked for, and can answer
 
 ---
 
-Docs and install: [getbrindle.io](https://getbrindle.io/) · Release notes: [getbrindle.io/changelog](https://getbrindle.io/changelog)
+Docs and install: [pawdelta.com/brindle](https://pawdelta.com/brindle/) · Release notes: [pawdelta.com/brindle/changelog](https://pawdelta.com/brindle/changelog)

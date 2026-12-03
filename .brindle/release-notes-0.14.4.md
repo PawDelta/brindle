@@ -1,7 +1,7 @@
 brindle 0.14.4 makes brindle quicker to install and to try for the first time.
 
 ## New
-- **One-line install.** `curl -fsSL https://getbrindle.io/install | sh` installs uv and tmux if they're missing, then brindle, then runs `brindle doctor`. Run it again to upgrade.
+- **One-line install.** `curl -fsSL pawdelta.com/brindle/install | sh` installs uv and tmux if they're missing, then brindle, then runs `brindle doctor`. Run it again to upgrade.
 - **`brindle init` detects your stack.** It reads your lockfiles and manifests (uv, Poetry, npm/pnpm/yarn/bun, Cargo, Go, Bundler, Make) and writes `.brindle/config.json` with the setup a new worktree needs, the checks that must pass before a branch merges, and the git-ignored env files to copy into each worktree. It never overwrites an existing config.
 - **`brindle demo`.** Watch brindle finish a tiny practice repo in a few minutes: two workers in parallel, a review of each branch, gated merges, and milestones that turn green only once their tests pass. `brindle demo --local` runs it on Ollama.
 - **`brindle history --share`.** Sums up a session in a few lines to paste into Slack or a post: goal, milestones verified, workers, merges, reviews, parallel speedup and tokens.

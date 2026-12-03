@@ -1,4 +1,4 @@
-brindle 0.13.0 adds plugin extension points and the client for brindle Pro and brindle Team, the optional paid plans (https://getbrindle.io/#pricing). Everything brindle does on your machine stays free and open source.
+brindle 0.13.0 adds plugin extension points and the client for brindle Pro and brindle Team, the optional paid plans (https://pawdelta.com/brindle#pricing). Everything brindle does on your machine stays free and open source.
 
 ## New
 - **`brindle account`**: `login` (device sign-in, approved in your browser), `status`, `upgrade`, `portal`, `org list|use|policy`, `logout`. Credentials are kept in your OS keychain, or in a 0600 file when there's no keychain.

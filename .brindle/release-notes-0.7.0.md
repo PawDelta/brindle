@@ -20,4 +20,4 @@ brindle 0.7.0 is about making brindle pleasant to live in: launches that don't h
 - Everything fits a 30-column pane; long branch names are shortened in the middle.
 
 ## Docs
-- README and https://getbrindle.io/ now include a "Recommended use" guide, every command, every agent (MCP) tool, and the sidebar keys. A test keeps them in sync with the code.
+- README and https://pawdelta.com/brindle/ now include a "Recommended use" guide, every command, every agent (MCP) tool, and the sidebar keys. A test keeps them in sync with the code.
