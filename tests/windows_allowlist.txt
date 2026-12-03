@@ -48,6 +48,7 @@ tests/test_doctor.py
 tests/test_doctor_context.py
 tests/test_duplicate_supervisors.py
 tests/test_duration_guard.py
+tests/test_efficiency_fast_path.py
 tests/test_entitlement_providers.py
 tests/test_entry.py
 tests/test_filelock.py
@@ -76,6 +77,7 @@ tests/test_login_pause.py
 tests/test_mcp_server.py
 tests/test_mcp_stdio_pipes.py
 tests/test_merge_lock.py
+tests/test_merge_order.py
 tests/test_merge_sync.py
 tests/test_message_pull.py
 tests/test_milestone_profiles.py
@@ -202,16 +204,19 @@ needs-psmux tests/test_budgets.py
 needs-psmux tests/test_cascade.py
 needs-psmux tests/test_codex_notify.py
 needs-psmux tests/test_daemon_cull_sweep.py
+needs-psmux tests/test_efficiency_handoff.py
 needs-psmux tests/test_efficiency_review.py
 needs-psmux tests/test_efficiency_routing.py
 needs-psmux tests/test_efficiency_split.py
 needs-psmux tests/test_efficiency_supervisor.py
 needs-psmux tests/test_identity_isolation.py
 needs-psmux tests/test_knowledge.py
+needs-psmux tests/test_learning_plugin.py
 needs-psmux tests/test_load_speed.py
 needs-psmux tests/test_model_access_errors.py
 needs-psmux tests/test_model_versions.py
 needs-psmux tests/test_permission_wakes_supervisor.py
+needs-psmux tests/test_pipeline_idempotent.py
 needs-psmux tests/test_plan_session_closed.py
 needs-psmux tests/test_pro_learning_surface.py
 needs-psmux tests/test_review_efficiency.py
