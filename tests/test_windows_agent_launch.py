@@ -88,6 +88,48 @@ def test_a_session_with_a_long_system_prompt_fits_windows_command_line(db, ws):
     assert not os.path.exists(kept)
 
 
+@pytest.fixture
+def private_files(monkeypatch):
+    """private_file's Windows calls as plain files, on any platform."""
+    from brindle import private_file
+
+    monkeypatch.setattr(private_file, "_windows_create",
+                        lambda path: os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    monkeypatch.setattr(private_file, "_windows_make_dir", lambda path: os.mkdir(path, 0o700))
+
+
+LONG_TASK = "".join(f'line {i}: "quoted" %PATH% ^caret^ & | < > naïve 日本語 ☃\n' for i in range(1800))[:100_000]
+
+
+@pytest.mark.parametrize("task, inline", [
+    pytest.param(LONG_TASK, False, id="long"),
+    pytest.param("the task", True, id="short"),
+])
+def test_a_task_of_any_length_reaches_claude_code_on_windows(db, ws, private_files, monkeypatch, task, inline):
+    """Windows starts no command line over 32767 characters, and the task was the
+    last argument of Claude Code's: a long one failed to launch (WinError 206). It
+    goes to Claude Code through a private file instead, byte for byte, removed once
+    the CLI exits; a short one stays on the command line."""
+    profile = load_profile("developer")
+    argv = ClaudeCode().command(LaunchContext("w1", profile, task, mode="assign", cwd=ws.path))
+    from brindle import pane_run
+
+    assert len(spawn.command_line(pane_run.argv("w1", argv))) < 32767
+    files = providers.task_files(argv)
+    assert (argv[-1] == task) is inline and bool(files) is not inline
+    if inline:
+        return
+    [path] = files
+    with open(path, encoding="utf-8", newline="") as f:
+        assert f.read() == task
+    # Read without a permission prompt nobody would answer.
+    assert f"Read({providers._rule_path(path)})" in argv[argv.index("--allowedTools") + 1].split(",")
+    # The session ends: its pane's launcher removes the file once the CLI exits.
+    monkeypatch.setattr(spawn.signal, "signal", lambda *a: None)
+    assert pane_run.main("-", [sys.executable, "-c", "", *argv[1:]]) == 0
+    assert not os.path.exists(path)
+
+
 @pytest.mark.parametrize("command, expected", [
     pytest.param("Get-Content README.md | Select-Object -First 5", "allow", id="plain read"),
     pytest.param("Get-Content (Join-Path $HOME x)", "deny", id="unreadable",

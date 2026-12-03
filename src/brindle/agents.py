@@ -2134,7 +2134,9 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
     if prompt or db.pending_count(agent.id):
         with _launch_step("launch_health_s"):
             _prepare_launch_health(db, agent, ws, profile, m, argv_task=bool(prompt and provider.name != "shell"),
-                                   submitted_prompt=argv[-1] if prompt and provider.name == "codex" else (prompt or ""))
+                                   submitted_prompt=argv[-1] if prompt and (provider.name == "codex"
+                                                                            or providers.task_files(argv))
+                                   else (prompt or ""))
     else:
         # Resuming a conversation without delivering a new task must not
         # classify the previous turn's error as a current launch failure.
@@ -2313,6 +2315,7 @@ def run_headless(db: DB, agent_id: str, resume: str | None = None, *,
         except (OSError, providers.ClaudeTooOld, providers.CodexSandboxRefused) as e:
             print(f"brindle: couldn't start {provider.name}: {e}", flush=True)
             code = 127
+        providers.forget_tasks(agent_id)   # this turn's task, if too long for Windows' command line
         session = session or new_session
         agent = db.get_agent(agent_id)
         if agent is None:
@@ -4926,6 +4929,7 @@ def forget_files(agent: Agent) -> None:
 
     with suppress(OSError):      # Claude Code's system prompt on Windows (providers._system_prompt_file)
         (brindle_home() / "system-prompts" / f"{agent.id}.md").unlink()
+    providers.forget_tasks(agent.id)     # a task file whose CLI never exited
     if agent.provider == "opencode":
         from brindle import opencode
 
