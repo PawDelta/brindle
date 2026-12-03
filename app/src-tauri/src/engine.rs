@@ -33,9 +33,187 @@ pub fn bundled_engine_at(exe: &Path) -> Option<PathBuf> {
     engine.join(LAUNCHER).is_file().then_some(engine)
 }
 
-/// The engine this app carries, or None (a dev build, a Linux build).
-pub fn bundled_engine() -> Option<PathBuf> {
-    bundled_engine_at(&std::env::current_exe().ok()?.canonicalize().ok()?)
+/// The engine this app carries, or None (a dev build, a Linux build): only an
+/// app that carries none may fall back to a brindle or tmux on PATH. The first
+/// time it is found it is released from quarantine (`released`), and an engine
+/// that couldn't be is an error: nothing may run it.
+pub fn bundled_engine() -> Result<Option<PathBuf>, String> {
+    let Some(exe) = std::env::current_exe().ok().and_then(|exe| exe.canonicalize().ok()) else { return Ok(None) };
+    let Some(engine) = bundled_engine_at(&exe) else { return Ok(None) };
+    // Contents/MacOS/<exe>: bundled_engine_at found the engine from there.
+    let contents = exe.parent().and_then(Path::parent).ok_or("this brindle app has no Contents folder")?;
+    released(contents, &engine)?;
+    Ok(Some(engine))
+}
+
+/// Whether this app's own engine (`engine`, in the app's `contents`) is fit to
+/// run, as far as quarantine goes: cleared once per run of the app
+/// (`clear_quarantine`), before anything executes it. Only ever this app's
+/// own: `bundled_engine` finds `contents` from the app's executable, and
+/// nothing else calls this.
+///
+/// A download (Safari, a browser) marks every file of brindle.app with
+/// `com.apple.quarantine`. macOS checks the app itself at its first launch,
+/// and the person approved it, or this code wouldn't be running. But the
+/// engine's own executables (bin/tmux, python3) are started by path, not by
+/// LaunchServices, and macOS judges each quarantined one again when it is
+/// exec'd: it killed tmux ("Gatekeeper rejection") and offered to move the
+/// whole app to the Trash. An app update carries no quarantine, so only a
+/// fresh download hit this. With the mark cleared, the engine runs as part of
+/// the app the person already approved.
+pub fn released(contents: &Path, engine: &Path) -> Result<(), String> {
+    static RELEASED: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+    RELEASED
+        .get_or_init(|| {
+            clear_quarantine(contents).map(drop).map_err(|why| {
+                if runs_from_temporary_place(engine) {
+                    "macOS runs this downloaded brindle from a temporary copy, where it can't open its engine: \
+                     move brindle to Applications and open it from there"
+                        .to_string()
+                } else {
+                    format!(
+                        "macOS still marks brindle's engine as downloaded, and brindle couldn't clear that ({why}): \
+                         move brindle to Applications again and open it from there"
+                    )
+                }
+            })
+        })
+        .clone()
+}
+
+/// The extended attribute macOS marks a download's files with.
+#[cfg(target_os = "macos")]
+const QUARANTINE: &std::ffi::CStr = c"com.apple.quarantine";
+
+#[cfg(target_os = "macos")]
+fn c_path(path: &Path) -> io::Result<std::ffi::CString> {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
+}
+
+/// Whether `path` itself (not a symlink's target) is quarantined.
+#[cfg(target_os = "macos")]
+fn quarantined(path: &Path) -> io::Result<bool> {
+    let c = c_path(path)?;
+    // SAFETY: both strings are NUL-terminated; a null buffer of size 0 asks only for the value's size.
+    if unsafe { libc::getxattr(c.as_ptr(), QUARANTINE.as_ptr(), std::ptr::null_mut(), 0, 0, libc::XATTR_NOFOLLOW) } >= 0 {
+        return Ok(true);
+    }
+    match io::Error::last_os_error() {
+        e if e.raw_os_error() == Some(libc::ENOATTR) => Ok(false),
+        e => Err(e),
+    }
+}
+
+/// Take the quarantine mark off `path` itself; none there is fine.
+#[cfg(target_os = "macos")]
+fn unquarantine(path: &Path) -> io::Result<()> {
+    let c = c_path(path)?;
+    // SAFETY: both strings are NUL-terminated.
+    if unsafe { libc::removexattr(c.as_ptr(), QUARANTINE.as_ptr(), libc::XATTR_NOFOLLOW) } == 0 {
+        return Ok(());
+    }
+    match io::Error::last_os_error() {
+        e if e.raw_os_error() == Some(libc::ENOATTR) => Ok(()),
+        e => Err(e),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn io_err(what: &Path, e: io::Error) -> String {
+    format!("{}: {e}", what.display())
+}
+
+/// `unquarantine` `path` and everything under it but the paths in `last`,
+/// never through a symlink.
+#[cfg(target_os = "macos")]
+fn unquarantine_tree(path: &Path, last: &[PathBuf]) -> Result<(), String> {
+    if last.iter().any(|l| l == path) {
+        return Ok(());
+    }
+    unquarantine(path).map_err(|e| io_err(path, e))?;
+    let meta = std::fs::symlink_metadata(path).map_err(|e| io_err(path, e))?;
+    if meta.is_dir() {
+        for entry in std::fs::read_dir(path).map_err(|e| io_err(path, e))? {
+            unquarantine_tree(&entry.map_err(|e| io_err(path, e))?.path(), last)?;
+        }
+    }
+    Ok(())
+}
+
+/// `rel` in the app's `contents` (canonical) when it is really there: no
+/// symlink on the way leads it elsewhere. None when there's nothing there.
+#[cfg(target_os = "macos")]
+fn inside(contents: &Path, rel: &str) -> Result<Option<PathBuf>, String> {
+    let path = contents.join(rel);
+    match std::fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(io_err(&path, e)),
+        Ok(_) => {}
+    }
+    match path.canonicalize() {
+        Ok(real) if real == path => Ok(Some(path)),
+        Ok(real) => Err(format!("{} leads outside the app, to {}", path.display(), real.display())),
+        Err(e) => Err(io_err(&path, e)),
+    }
+}
+
+/// The engine's executables, the files macOS judges when they're exec'd:
+/// what's in the engine's `bin` and `python/bin` and the helper's
+/// `Contents/MacOS`.
+#[cfg(target_os = "macos")]
+fn executables(engine: &Path, helper_app: Option<&Path>) -> Result<Vec<PathBuf>, String> {
+    let dirs = [engine.join("bin"), engine.join("python/bin")]
+        .into_iter()
+        .chain(helper_app.map(|app| app.join("Contents/MacOS")));
+    let mut found = Vec::new();
+    for dir in dirs {
+        let entries = match std::fs::read_dir(&dir) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            entries => entries.map_err(|e| io_err(&dir, e))?,
+        };
+        for entry in entries {
+            found.push(entry.map_err(|e| io_err(&dir, e))?.path());
+        }
+    }
+    Ok(found)
+}
+
+/// Take the quarantine mark off the engine (`Resources/engine` in the app's
+/// `contents`, a canonical path) and the engine's helper app
+/// (`Library/LoginItems/brindle.app`), and off nothing else: the app's own
+/// executable and the bundle keep theirs, and an engine or helper that leads
+/// outside the app through a symlink is refused, untouched. Every executable
+/// is checked on its own: with none marked there's nothing to do, so a later
+/// start costs a lookup per executable. Otherwise everything is cleared, the
+/// executables last: one that couldn't be cleared leaves them marked, so the
+/// next start tries again. Whether anything was cleared.
+pub fn clear_quarantine(contents: &Path) -> Result<bool, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let engine = inside(contents, "Resources/engine")?.ok_or("this brindle app has no engine")?;
+        let helper_app = inside(contents, "Library/LoginItems/brindle.app")?;
+        let executables = executables(&engine, helper_app.as_deref())?;
+        let mut marked = false;
+        for exe in &executables {
+            marked |= quarantined(exe).map_err(|e| io_err(exe, e))?;
+        }
+        if !marked {
+            return Ok(false);
+        }
+        for tree in std::iter::once(&engine).chain(helper_app.as_ref()) {
+            unquarantine_tree(tree, &executables)?;
+        }
+        for exe in &executables {
+            unquarantine(exe).map_err(|e| io_err(exe, e))?;
+        }
+        Ok(true)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = contents;
+        Ok(false)
+    }
 }
 
 /// The prefix of the command line of a brindle the launcher of `engine` runs:
@@ -211,7 +389,7 @@ pub fn link_cli(target: &Path, dir: &Path, replace: bool) -> Result<CliLink, Str
 /// `brindle` already there only when `replace`.
 #[tauri::command]
 pub fn install_cli(dir: Option<String>, replace: Option<bool>) -> Result<CliLink, String> {
-    let engine = bundled_engine().ok_or(
+    let engine = bundled_engine()?.ok_or(
         "this build of the app carries no engine to link (a dev build, or not macOS)",
     )?;
     if runs_from_temporary_place(&engine) {
@@ -266,6 +444,75 @@ mod tests {
         assert_eq!(bundled_engine_at(&fake_app(&bare, false)), None);
         // A dev build's executable, in target/debug, has none.
         assert_eq!(bundled_engine_at(&bare.join("target/debug/brindle-desktop")), None);
+    }
+
+    /// A download's mark on `path` itself, as Safari sets it (never executed here).
+    #[cfg(target_os = "macos")]
+    fn mark_downloaded(path: &Path) {
+        let value = b"0083;00000000;Safari;";
+        let c = c_path(path).unwrap();
+        // SAFETY: NUL-terminated strings and a buffer of the length given.
+        let set = unsafe {
+            libc::setxattr(c.as_ptr(), QUARANTINE.as_ptr(), value.as_ptr().cast(), value.len(), 0, libc::XATTR_NOFOLLOW)
+        };
+        assert_eq!(set, 0, "{}: {}", path.display(), io::Error::last_os_error());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_downloaded_engine_and_its_helper_are_released_from_quarantine_and_nothing_else() {
+        let root = scratch("quarantine");
+        let exe = fake_app(&root, true);
+        let contents = root.join("brindle.app/Contents");
+        let engine = contents.join("Resources/engine");
+        std::fs::write(engine.join("bin/tmux"), "").unwrap();
+        std::fs::create_dir_all(engine.join("python/bin")).unwrap();
+        std::fs::write(engine.join("python/bin/python3.13"), "").unwrap();
+        std::os::unix::fs::symlink("python3.13", engine.join("python/bin/python3")).unwrap();
+        let helper = contents.join("Library/LoginItems/brindle.app/Contents/MacOS/brindle");
+        std::fs::create_dir_all(helper.parent().unwrap()).unwrap();
+        std::fs::write(&helper, "").unwrap();
+        let inside = [
+            engine.clone(),
+            engine.join("bin/brindle"),
+            engine.join("bin/tmux"),
+            engine.join("python/bin/python3.13"),
+            engine.join("python/bin/python3"),
+            helper.clone(),
+        ];
+        for path in inside.iter().chain([&exe, &root.join("brindle.app")]) {
+            mark_downloaded(path);
+        }
+        let marked = |path: &Path| quarantined(path).unwrap();
+
+        assert_eq!(clear_quarantine(&contents), Ok(true));
+        for path in &inside {
+            assert!(!marked(path), "{} kept its quarantine", path.display());
+        }
+        // The app's own executable and bundle are left as macOS marked them.
+        assert!(marked(&exe));
+        assert!(marked(&root.join("brindle.app")));
+        assert_eq!(clear_quarantine(&contents), Ok(false));
+        // A marked tmux beside a clear launcher is still found and cleared.
+        mark_downloaded(&engine.join("bin/tmux"));
+        assert_eq!(clear_quarantine(&contents), Ok(true));
+        assert!(!marked(&engine.join("bin/tmux")));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_engine_leading_outside_the_app_keeps_its_quarantine_and_is_refused() {
+        let root = scratch("quarantine-outside");
+        let contents = root.join("brindle.app/Contents");
+        std::fs::create_dir_all(contents.join("Resources")).unwrap();
+        let elsewhere = root.join("elsewhere");
+        std::fs::create_dir_all(elsewhere.join("bin")).unwrap();
+        std::fs::write(elsewhere.join("bin/brindle"), "").unwrap();
+        mark_downloaded(&elsewhere.join("bin/brindle"));
+        std::os::unix::fs::symlink(&elsewhere, contents.join("Resources/engine")).unwrap();
+
+        assert!(clear_quarantine(&contents).is_err());
+        assert!(quarantined(&elsewhere.join("bin/brindle")).unwrap());
     }
 
     #[test]
