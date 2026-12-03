@@ -6,7 +6,13 @@ connecting process (LOCAL_PEERPID on macOS, SO_PEERCRED on Linux), so the
 guard refuses a caller that is, or descends from, a live brindle agent's
 process (its tmux pane, its CLI, its MCP server: see :mod:`brindle.procs`),
 or one whose environment carries BRINDLE_AGENT_ID. Telemetry settings check
-turn-ons on both transports. See :mod:`brindle.daemon.routes_active_ping`."""
+turn-ons on both transports. See :mod:`brindle.daemon.routes_active_ping`.
+
+Windows (TCP_ONLY) has only loopback TCP, where nothing names the peer. The
+token, in a file only this user can read, shows the caller is the same user,
+and nothing more: no request there has a PEER_PID, so whatever asks which
+agent a caller is gets no answer and refuses, and the guard can't tell an
+agent's request from the person's."""
 
 from __future__ import annotations
 
@@ -23,9 +29,10 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import PurePath
 from threading import Lock
 
-from brindle import procs
+from brindle import pidctl, procs
 from brindle.daemon import process_probe
 
+TCP_ONLY = pidctl.WINDOWS       # the daemon has no Unix socket here: its clients and hooks use TCP, with the token
 PEER_PID = "brindle.peer_pid"   # scope key: the pid of a Unix-socket caller
 PEER_TCP = "brindle.peer_tcp"   # scope key: a TCP connection's (far end, this end), from its socket
 SOL_LOCAL = 0                    # macOS <sys/un.h>
@@ -78,7 +85,7 @@ def with_peer(base: type[asyncio.Protocol]) -> type[asyncio.Protocol]:
             if sock is None:
                 return
             key, value = PEER_TCP, tcp_ends(sock)
-            if sock.family == socket.AF_UNIX:
+            if sock.family == getattr(socket, "AF_UNIX", None):     # Windows' Python has none
                 key, value = PEER_PID, peer_pid(sock)
             if value is None:
                 return

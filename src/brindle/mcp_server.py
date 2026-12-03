@@ -2481,12 +2481,12 @@ def _daemon_job_call(
     body: dict[str, Any] | None = None,
     query: str = "",
 ) -> tuple[int, dict[str, Any]] | None:
-    """Invoke a daemon job route over the Unix socket; None when the daemon cannot be reached."""
+    """Invoke a daemon job route; None when the daemon cannot be reached."""
     import http.client
 
-    from brindle.daemon import holds, lifecycle
+    from brindle.daemon import holds
 
-    conn = holds._UnixConnection(str(lifecycle.socket_path()), holds.CALL_SECONDS)
+    conn = holds.daemon_connection(holds.CALL_SECONDS)
     try:
         target = f"{path}?{query}" if query else path
         payload = json.dumps(body) if body is not None else None

@@ -156,6 +156,27 @@ def _windows_kill(pid: int) -> None:
     _windows_probe(pid, end=True)
 
 
+def windows_began(pid: int) -> int:
+    """When the running process ``pid`` began, in Windows' own ticks: with the
+    pid, which process it is, as a pid comes round again. Windows only (POSIX
+    has ``procs.birth_of``); fails as ``probe`` does."""
+    import ctypes
+    from ctypes import wintypes
+
+    k = _kernel32()
+    handle = k.OpenProcess(_QUERY, False, pid)
+    if not handle:
+        raise _windows_error(pid)
+    try:
+        _windows_running(k, handle, pid)
+        times = [wintypes.FILETIME() for _ in range(4)]     # creation, exit, kernel, user
+        if not k.GetProcessTimes(handle, *map(ctypes.byref, times)):
+            raise _windows_error(pid)
+        return times[0].dwHighDateTime << 32 | times[0].dwLowDateTime
+    finally:
+        k.CloseHandle(handle)
+
+
 def _join_tree(tree: dict[int, int], parents: dict[int, int], born: Callable[[int], int | None]) -> list[int]:
     """Add to ``tree`` (pid: when it began) its descendants among ``parents``
     (pid: its parent's pid), and return those added, parents first. Windows
