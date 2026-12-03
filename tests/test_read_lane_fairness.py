@@ -88,10 +88,13 @@ def _asked(name, repo=None):
 @pytest.mark.parametrize("asked, freed, then", [
     # A burst of windows asks for every repo's session list at once: they never take the last slot,
     # so the session on screen, asked for after them, is read at once.
-    ([("list1", "LIST"), ("list2", "LIST"), ("list3", "LIST"), ("view", "ONE")], None, "view"),
+    pytest.param([("list1", "LIST"), ("list2", "LIST"), ("list3", "LIST"), ("view", "ONE")], None, "view",
+                 marks=pytest.mark.variant("session lists taking the last slot would queue the open session")),
     # With one-row reads in the other slots, a freed slot goes to the session on screen, not to the
     # list that waited longer.
-    ([("view1", "ONE"), ("goal", "ONE"), ("list1", "LIST"), ("list2", "LIST"), ("view2", "ONE")], "view1", "view2"),
+    pytest.param([("view1", "ONE"), ("goal", "ONE"), ("list1", "LIST"), ("list2", "LIST"), ("view2", "ONE")],
+                 "view1", "view2",
+                 marks=pytest.mark.variant("a freed slot going to the oldest list instead of the open session")),
 ])
 def test_the_open_sessions_read_never_waits_behind_session_lists(asked, freed, then):
     lane = routes_read.LocalReadLane(capacity=3)
@@ -206,6 +209,7 @@ def test_a_queued_read_whose_deadline_passes_is_answered_busy_and_the_app_told_o
     anyio.run(main, backend_options={"loop_factory": _JumpClock})
 
 
+@pytest.mark.variant("a queued read whose client left would hold its place until the renders free")
 def test_a_queued_read_whose_client_goes_away_is_answered_at_once(held_renders):
     app, lane, release = held_renders
     held, left = [], []
