@@ -11,6 +11,9 @@ version, and the app's copy keys) in place of the server's root table and,
 once its client is attached, ``destroy-unattached``. Nothing global on the
 server changes. The view session goes when the socket closes or drops.
 
+On native Windows (psmux) there is no pty and no view session: a view is a
+control-mode client over pipes (:class:`ControlView`).
+
 Only brindle's own tmux servers are served (:func:`admit`): the one the
 daemon uses (its action terminals') and those its agents' windows are on.
 
@@ -33,12 +36,15 @@ import itertools
 import json
 import logging
 import os
+import queue
+import re
 import signal
 import socket
 import struct
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 from starlette.websockets import WebSocket, WebSocketDisconnect
@@ -50,7 +56,7 @@ try:
     import fcntl
     import pty
     import termios
-except ImportError:     # Windows: PtyView.open refuses
+except ImportError:     # Windows: PtyView.open opens a ControlView, on psmux
     fcntl = pty = termios = None  # type: ignore[assignment]
 
 log = logging.getLogger(__name__)
@@ -84,6 +90,7 @@ COPY_OR_INTERRUPT_BINDING = (r'C-M-S-F11 if-shell -F "#{selection_present}" '
 # tmux would swallow the whole bracketed paste (pty_view.rs's LEAVE_COPY_MODE_BINDING).
 LEAVE_COPY_MODE_BINDING = r'C-M-S-F10 if-shell -F "#{pane_in_mode}" "send-keys -X cancel"'
 LEAVE_COPY_MODE_KEY = b"\x1b[21;8~"
+COPY_KEY, COPY_OR_INTERRUPT_KEY = b"\x1b[24;8~", b"\x1b[23;8~"
 PASTE_START = b"\x1b[200~"
 MAX_SIZE = 1000                 # the largest pty a view asks for
 
@@ -236,13 +243,15 @@ def admit(server: str | None) -> list[str]:
     servers (by its socket, however it is named), else ViewError: no other
     of this user's tmux servers is shown, the default one included."""
     args = server_args(server)
+    # psmux has no sockets: its servers are told apart by name (-L), and -S isn't served.
+    which = tuple if isinstance(tmux.DIALECT, tmux.Psmux) else _socket
     sockets = set()
     for own in own_servers():
         try:
-            sockets.add(_socket(server_args(own)))
+            sockets.add(which(server_args(own)))
         except ViewError:
             continue
-    if _socket(args) not in sockets:
+    if which(args) not in sockets:
         raise ViewError(f"only brindle's own tmux servers are shown, not {server or 'the default one'}")
     return args
 
@@ -511,9 +520,12 @@ class PtyView:
         self.last_input = 0.0
 
     @classmethod
-    def open(cls, server: str | None, target: str, cols: int, rows: int) -> PtyView:
+    def open(cls, server: str | None, target: str, cols: int, rows: int) -> PtyView | ControlView:
         """Make the view session for ``target`` on ``server`` (one of brindle's
-        own) and attach a client to it, ``cols`` x ``rows`` and the crop's columns."""
+        own) and attach a client to it, ``cols`` x ``rows`` and the crop's columns.
+        On psmux, a ControlView instead."""
+        if isinstance(tmux.DIALECT, tmux.Psmux):
+            return ControlView.open(tmux.DIALECT, server, target, cols, rows)
         if pty is None:
             raise ViewError("Terminal views are not supported on Windows yet.")
         args = admit(server)
@@ -663,12 +675,263 @@ class PtyView:
                 os.close(self._master)
 
 
+# The private modes a view puts back with a screen it asked for (cursor keys, the cursor
+# shown, mouse reports, focus, bracketed paste), and how they are set.
+MODES = frozenset({b"1", b"25", b"1000", b"1002", b"1003", b"1004", b"1006", b"2004"})
+MODE_SET = re.compile(rb"\x1b\[\?([\d;]+)([hl])")
+# What a program asks its terminal. psmux has answered it, so xterm.js mustn't: its
+# answer would be typed into the pane. DA, DSR, DECRQM, XTVERSION and the colours.
+QUERY = re.compile(rb"\x1b\[(?:[>=]?[\d;]*c|\??[\d;]*n|\??[\d;]*\$p|>[\d;]*q)"
+                   rb"|\x1b\](?:4;\d+|1[0-2]);\?(?:\x07|\x1b\\)")
+# A sequence that may yet be one: cut off at the end of an output line.
+CUT_OFF = re.compile(rb"\x1b(?:\[[0-?]*\$?|\][\d;?]{0,9}\x1b?)?\Z")
+STATE_FORMAT = ("#{pane_id} #{pane_width} #{cursor_x} #{cursor_y} #{alternate_on} #{mouse_standard_flag} "
+                "#{mouse_button_flag} #{mouse_all_flag} #{mouse_sgr_flag}")
+STATE_MODES = (b"1049", b"1000", b"1002", b"1003", b"1006")     # what its last five fields say
+STILL = 0.03                    # a screen asked for is the pane's when nothing came of it this long around it,
+STILL_MAX = 1.0                 # which is waited for this long: a pane that never stops is shown as it was
+
+
+class ControlView:
+    """One open view on psmux: a control-mode client (``psmux -C``) over pipes, with
+    PtyView's methods. It has no session, prefix, key table or crop of its own:
+    the pane's output comes as the program wrote it, what is typed goes to the pane
+    byte for byte, and the client sizes the pane's window alone. While it is open the
+    window is no larger than it (psmux takes the smallest of its control clients').
+
+    A view starts from the screen as capture-pane gives it. psmux sends a first
+    control client what it kept of the pane's output before (up to 64 KB), only once
+    the pane prints again, and its replies and output come on two threads: so what
+    comes before the first screen, or first of all after it, isn't shown, and the
+    screen is asked for until the pane is STILL around the answer."""
+
+    def __init__(self, dialect: tmux.Psmux, proc: subprocess.Popen, window: str, pane: str,
+                 size: tuple[int, int], width: int) -> None:
+        self.dialect, self.proc, self.window, self.pane, self.size = dialect, proc, window, pane, size
+        self.view = f"control-{proc.pid}"
+        self.last_input = 0.0
+        self._width = width                         # the pane's columns now
+        self.crop = self._crop()
+        self._lock = threading.Lock()               # the client's stdin, and what was asked on it
+        self._sent = 0                              # commands sent: psmux numbers its replies by them
+        self._asked: dict[int, str] = {}            # those whose reply is read: "state" or "screen"
+        self._typed = 0                             # the second last recorded as Psmux.TYPED
+        self._reader: threading.Thread | None = None
+        number = re.search(r"\d+", pane)
+        self._own = f"%{int(number[0]) % dialect.ID_SPAN}"      # psmux's number for the pane, as %output names it
+
+    @classmethod
+    def open(cls, dialect: tmux.Psmux, server: str | None, target: str, cols: int, rows: int) -> ControlView:
+        """A control client on the session ``target`` is in, its window ``cols`` x ``rows``."""
+        args = admit(server)
+        if not valid_target(target):
+            raise ViewError(f"not a tmux target: {target}")
+        name = args[1] if args else None
+        proc = None
+        try:
+            found = tmux._tmux("display-message", "-p", "-t", target,
+                               "#{window_id}\t#{pane_id}\t#{pane_width}\t#{session_name}", server=name).stdout
+            window, pane, width, session = found.rstrip("\n").split("\t")
+            # psmux answers for the active pane when the target is gone.
+            if target[0] in "%@" and target not in (window, pane):
+                raise ViewError(f"the pane isn't there: {target}")
+            dialect.keep_no_view_log()
+            env = {k: v for k, v in os.environ.items() if k not in ("TMUX", "PSMUX_SESSION")}
+            proc = spawn.start(dialect.view_command(session, name), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, env=env,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            view = cls(dialect, proc, window, pane, (_clamp(cols), _clamp(rows)), int(width))
+            view.fit()
+            return view
+        except (tmux.TmuxError, spawn.Busy, OSError, ValueError) as e:
+            if proc is not None:
+                proc.kill()
+                proc.wait()
+            raise ViewError(f"couldn't attach: {e}") from None
+
+    def _send(self, *commands: tuple[str, ...], reply: str | None = None) -> None:
+        """Commands to the client, a line each (the lock is held). ``reply``: what the last one's is for."""
+        assert self.proc.stdin is not None
+        self._sent += len(commands)
+        if reply is not None:
+            self._asked[self._sent] = reply
+        self.proc.stdin.write("".join(" ".join(c) + "\n" for c in commands).encode())
+        self.proc.stdin.flush()
+
+    def _ask(self, *replies: str) -> None:
+        """Ask for the pane's ``state`` or ``screen``: the reader reads the replies."""
+        target = self.dialect.native(self.pane)
+        commands = {"state": ("display-message", "-p", "-t", target, f"'{STATE_FORMAT}'"),
+                    "screen": ("capture-pane", "-e", "-p", "-t", target)}
+        try:
+            with self._lock:
+                for reply in replies:
+                    self._send(commands[reply], reply=reply)
+        except (OSError, ValueError):       # the client has gone: its output ends too
+            log.debug("brindle: %s didn't take a question", self.view, exc_info=True)
+
+    def start_reading(self, post) -> None:
+        """The pane's screen, then its output, to ``post``; then an exit code, when
+        the client has ended or the pane has gone."""
+        lines: queue.Queue[bytes | None] = queue.Queue()
+
+        def pump() -> None:
+            for line in self.proc.stdout:
+                lines.put(line)
+            lines.put(None)
+
+        threading.Thread(target=pump, name=f"{self.view}-lines", daemon=True).start()
+        self._reader = threading.Thread(target=self._read, args=(lines, post), name=f"{self.view}-reader", daemon=True)
+        self._reader.start()
+
+    def _read(self, lines: queue.Queue, post) -> None:
+        now = time.monotonic
+        # The screen wanted: since when, the last output, the asking under way, and the answer.
+        wanted: float | None = now()
+        last_output, asking, screen = now(), False, None
+        stale = False                   # output came since it was asked for
+        any_output = False              # psmux has sent what it kept
+        modes: dict[bytes, bytes] = {}  # set by output that wasn't shown
+        state: list[bytes] = []
+        block: tuple[bytes, str | None, list[bytes]] | None = None  # a reply's end line, what it's for, its lines
+        held = b""
+        while True:
+            if wanted is not None and not asking:
+                hurry = now() - wanted > STILL_MAX
+                if screen is not None and (hurry or now() - last_output >= STILL):
+                    post(self._drawn(screen, state, modes))
+                    modes, held, screen, wanted = {}, b"", None, None
+                elif screen is None and (hurry or now() - last_output >= STILL):
+                    asking, stale = True, False
+                    self._ask("state", "screen")
+            try:
+                left = None if wanted is None or asking else max(0.0, last_output + STILL - now())
+                line = lines.get(timeout=left)
+            except queue.Empty:
+                continue
+            if line is None:
+                post(self.proc.wait())
+                return
+            if block is not None:
+                end, reply, body = block
+                if line.rstrip() not in (end, end.replace(b"%end", b"%error", 1)):
+                    body.append(line.rstrip(b"\r\n"))
+                    continue
+                block = None
+                if reply == "state":
+                    state = body[0].split() if body else []
+                    # psmux answers for the active pane once this one has gone.
+                    if len(state) != 9 or state[0].decode() != self._own:
+                        post(0)
+                        return
+                    self._width = int(state[1])
+                elif reply == "screen":
+                    asking = False
+                    hurry = wanted is not None and now() - wanted > STILL_MAX
+                    screen = None if stale and not hurry else body
+                    last_output = now()     # still for STILL after the answer too
+                continue
+            if line.startswith(b"%begin "):
+                number = line.split()[2]
+                with self._lock:
+                    reply = self._asked.pop(int(number), None)
+                block = (line.rstrip().replace(b"%begin", b"%end", 1), reply, [])
+                continue
+            if line.startswith((b"%layout-change ", b"%window-close ")):
+                self._ask("state")
+                continue
+            output = self.dialect.view_output(line)
+            if output is None or output[0] != self._own:
+                continue
+            data, last_output = output[1], now()
+            if wanted is None and (not any_output or b"\x1b[?1049l" in data):
+                # What psmux kept comes with the first output; what a full-screen program leaves was never sent.
+                wanted = now()
+            any_output = True
+            if wanted is not None:
+                screen, stale = None, True
+                for m in MODE_SET.finditer(data):
+                    modes |= {mode: m[2] for mode in m[1].split(b";") if mode in MODES}
+                continue
+            data = QUERY.sub(b"", held + data)
+            cut = CUT_OFF.search(data)
+            held = data[cut.start():] if cut else b""
+            if data := data[:len(data) - len(held)]:
+                post(data)
+
+    def _drawn(self, screen: list[bytes], state: list[bytes], modes: dict[bytes, bytes]) -> bytes:
+        """The pane's screen, cursor and modes, as one update for xterm.js."""
+        modes = modes | {m: b"h" if on == b"1" else b"l" for m, on in zip(STATE_MODES, state[4:])}
+        # The alternate screen first: turning it on or off moves the cursor and clears.
+        out = [SYNC_START, b"\x1b[?1049" + modes.pop(b"1049"), b"\x1b[m\x1b[2J"]
+        out += [b"\x1b[%d;1H%s\x1b[m" % (row, text) for row, text in enumerate(screen[:self.size[1]], 1)]
+        out += [b"\x1b[?%s%s" % mode for mode in modes.items()]
+        out += [b"\x1b[%d;%dH" % (int(state[3]) + 1, int(state[2]) + 1), SYNC_END]
+        return b"".join(out)
+
+    def write(self, data: bytes) -> None:
+        """What the person typed, to the pane, all of it; else InputLost. The app's keys
+        for tmux's copy mode aren't the pane's: the one that copies or interrupts interrupts."""
+        data = (data.replace(LEAVE_COPY_MODE_KEY + PASTE_START, PASTE_START).replace(COPY_KEY, b"")
+                .replace(COPY_OR_INTERRUPT_KEY, b"\x03"))
+        with self._lock:
+            left = len(data)
+            try:
+                # Recorded before the keys are in the pane, for whoever is about to type there (tmux.pane_input).
+                if data and (second := int(time.time())) != self._typed:
+                    self._send(("set-option", "-p", "-t", self.dialect.native(self.pane), self.dialect.TYPED, str(second)))
+                    self._typed = second
+                for command in self.dialect.view_input(self.pane, data):
+                    self._send(command)
+                    left -= len(command) - command.index("-H") - 1
+            except (OSError, ValueError) as e:      # ValueError: the pipe is closed
+                raise InputLost(left, str(e)) from e
+
+    def resize(self, cols: int, rows: int) -> None:
+        """The view, and the pane's window, is ``cols`` x ``rows``."""
+        self.size = (_clamp(cols), _clamp(rows))
+        self.fit()
+
+    def fit(self) -> None:
+        """The pane's window sized to the view. A default-size change (no window named)
+        would size every window of the session."""
+        window = self.dialect.native(self.window).partition(":")[2]
+        with self._lock:
+            self._send(("refresh-client", "-C", f"{window}:{self.size[0]}x{self.size[1]}"))
+
+    take = fit      # the person is at the view
+
+    def _crop(self) -> Crop:
+        """No columns hidden: there is no sidebar. The pane's, when fewer than the view's."""
+        return Crop(width=self._width if self._width < self.size[0] else None)
+
+    def look(self) -> Crop | None:
+        """The crop, when it has changed: psmux says when the window's layout does."""
+        crop = self._crop()
+        if crop == self.crop:
+            return None
+        self.crop = crop
+        return crop
+
+    def close(self) -> None:
+        """The client is killed: it outlives its stdin. The window then is sized by whoever is left."""
+        self.proc.kill()
+        self.proc.wait()
+        if self._reader is not None:
+            self._reader.join()
+        with self._lock:
+            try:
+                self.proc.stdin.close()
+            except OSError:     # what it hadn't taken
+                pass
+
+
 def _set_size(fd: int, size: tuple[int, int], crop: Crop) -> None:
     cols, rows = size
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", _clamp(rows), _clamp(cols + crop.cols), 0, 0))
 
 
-async def _type(view: PtyView, data: bytes) -> None:
+async def _type(view: PtyView | ControlView, data: bytes) -> None:
     """What the person typed, to the client: as it comes, but each mouse
     release RELEASE_GAP after the write before it, so tmux reads it apart
     from a drag's last motion (whose copy it would otherwise lose), and a
@@ -693,7 +956,7 @@ async def _type(view: PtyView, data: bytes) -> None:
         await write(data[start:])
 
 
-async def _up(ws: WebSocket, view: PtyView, redrawn: asyncio.Event) -> None:
+async def _up(ws: WebSocket, view: PtyView | ControlView, redrawn: asyncio.Event) -> None:
     """The app's frames, until it closes."""
     while True:
         message = await ws.receive()
@@ -717,7 +980,7 @@ async def _up(ws: WebSocket, view: PtyView, redrawn: asyncio.Event) -> None:
             log.info("brindle: pty view %s: %s", view.view, e)
 
 
-async def _crops(ws: WebSocket, view: PtyView, redrawn: asyncio.Event) -> None:
+async def _crops(ws: WebSocket, view: PtyView | ControlView, redrawn: asyncio.Event) -> None:
     """The crop looked at again after each redraw (a layout change, the
     window panned, is redrawn) and each CROP_SECONDS besides (a sidebar
     marked after it was drawn redraws nothing); told before the bytes drawn
@@ -737,7 +1000,7 @@ async def _crops(ws: WebSocket, view: PtyView, redrawn: asyncio.Event) -> None:
         await _pause(LOOK_GAP)
 
 
-async def _down(ws: WebSocket, view: PtyView, redrawn: asyncio.Event) -> None:
+async def _down(ws: WebSocket, view: PtyView | ControlView, redrawn: asyncio.Event) -> None:
     """The client's bytes, the crop's changes, then its exit code."""
     loop = asyncio.get_running_loop()
     reads: asyncio.Queue = asyncio.Queue()

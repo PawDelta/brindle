@@ -1098,6 +1098,8 @@ def client_activity(session: str) -> float | None:
     if proc.returncode != 0:
         return None
     times = [float(t) for t in proc.stdout.split() if t.isdigit()]
+    if times and isinstance(DIALECT, Psmux):
+        times += DIALECT.view_typed("-s", "-t", f"={session}")
     return max(times) if times else None
 
 
@@ -1108,6 +1110,8 @@ def last_input() -> float | None:
     if proc.returncode != 0:
         return None
     times = [float(t) for t in proc.stdout.split() if t.isdigit()]
+    if times and isinstance(DIALECT, Psmux):
+        times += DIALECT.view_typed("-a")
     return max(times) if times else None
 
 
@@ -1124,6 +1128,12 @@ def pane_input(pane: str, server: object = _THIS_SERVER) -> float | None:
         raise TmuxError(f"tmux list-clients: {proc.stderr.strip()}")
     rows = (line.split("\t") for line in proc.stdout.splitlines())
     times = [float(row[1]) for row in rows if len(row) == 2 and row[0] == pane and row[1].isdigit()]
+    if isinstance(DIALECT, Psmux):
+        # A view isn't among these clients: it can show a window that isn't its session's active one.
+        typed = _tmux("display-message", "-p", "-t", pane, f"#{{pane_id}}\t#{{{DIALECT.TYPED}}}", server=server)
+        at, _, when = typed.stdout.strip().partition("\t")
+        if at == pane and when.isdigit():      # a pane that is gone answers as the active one
+            times.append(float(when))
     return max(times) if times else None
 
 
@@ -1812,7 +1822,11 @@ def switch_client(target: str) -> bool:
     """Point the client attached to this process's own session at ``target``
     (a session, ``=name``, or a window or pane id). Returns False, switching
     nothing, when that session has no client: a bare ``switch-client`` would
-    pick the most recently active client, i.e. someone else's terminal."""
+    pick the most recently active client, i.e. someone else's terminal.
+    Off on psmux (TmuxError): moving a terminal between sessions is untried there."""
+    if isinstance(DIALECT, Psmux):
+        raise TmuxError("brindle can't move this terminal to another session on Windows: "
+                        "attach from a terminal outside brindle's panes")
     client = own_client()
     if client is None:
         return False
@@ -2212,27 +2226,59 @@ class Psmux(Dialect):
     def attach_command(self, session: str, window: str | None) -> list[str]:
         """attach-session has no ``-T``, takes ``=name`` and not ``$3``, and ignores a
         window in the target: select-window first, then attach to the session."""
-        raise NotImplementedError
+        if window is not None:
+            select_window(window)
+        return [*_base(), "attach-session", "-t", f"={session}"]
 
-    def view_command(self, session: str) -> list[str]:
+    def view_command(self, session: str, server: object = _THIS_SERVER) -> list[str]:
         """The app's view of a session, over plain pipes (no ConPTY): control mode,
         ``psmux -u -L <server> -C attach-session -t =<session>``. link-window and
         grouped sessions don't work, and a terminal client shares its active window
         with the others; a control client gets every window's output and sizes one
         window alone (``refresh-client -C @4:90x25``). The first screen comes from
         capture-pane -e. Closing its stdin doesn't end it: kill it. ``%window-close``
-        can name a window that is still there: ask list-windows."""
-        raise NotImplementedError
+        can name a window that is still there: ask for the pane."""
+        base = _base() if server is _THIS_SERVER else _argv(server)  # type: ignore[arg-type]
+        return [*base, "-C", "attach-session", "-t", f"={session}"]
+
+    def keep_no_view_log(self) -> None:
+        """psmux's control client writes every command it is sent to
+        ~/.psmux/cc_debug.log, so each key typed in a view, passwords included, and
+        nothing turns that off. It goes on without the log when it can't open the
+        file: a folder of that name is in its place. OSError when it can't be put there."""
+        log_path = Path(os.environ.get("PSMUX_DATA_DIR") or Path.home() / ".psmux") / "cc_debug.log"
+        if not log_path.is_dir():
+            log_path.unlink(missing_ok=True)
+            log_path.mkdir(parents=True, exist_ok=True)
+
+    OUTPUT = re.compile(rb"%output (%\d+) (.*)", re.DOTALL)
+    ESCAPED = re.compile(rb"\\(\\|[0-3][0-7]{2})")
 
     def view_output(self, line: bytes) -> tuple[str, bytes] | None:
         """``%output %2 a\\033[0m`` as psmux's pane id and the bytes (octal escapes
         undone); None for any other line."""
-        raise NotImplementedError
+        m = self.OUTPUT.fullmatch(line.rstrip(b"\r\n"))
+        if not m:
+            return None
+        return m[1].decode(), self.ESCAPED.sub(
+            lambda e: b"\\" if e[1] == b"\\" else bytes([int(e[1], 8)]), m[2])
+
+    VIEW_BYTES = 2000       # typed by one send-keys -H, three characters each: well within MAX_COMMAND
 
     def view_input(self, pane: str, data: bytes) -> list[tuple[str, ...]]:
         """The send-keys commands that type ``data`` exactly: ``-H`` and hex, in
         commands short enough to send. ``-l`` turns a CR into the text ``\\r``."""
-        raise NotImplementedError
+        return [("send-keys", "-t", self.native(pane), "-H", *data[at:at + self.VIEW_BYTES].hex(" ").split())
+                for at in range(0, len(data), self.VIEW_BYTES)]
+
+    # When a person last typed in the app's view of a pane (epoch seconds): a pane option
+    # the view sets, as a control client's client_activity stays at its start.
+    TYPED = "@brindle_typed"
+
+    def view_typed(self, *where: str, server: object = _THIS_SERVER) -> list[float]:
+        """The TYPED times of the panes list-panes lists for ``where``."""
+        out = _tmux("list-panes", *where, "-F", f"#{{{self.TYPED}}}", check=False, server=server).stdout
+        return [float(t) for t in out.split() if t.isdigit()]
 
 
 DIALECT: Dialect = Psmux() if sys.platform == "win32" else Dialect()

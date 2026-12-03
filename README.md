@@ -140,6 +140,23 @@ brindle                   # a supervisor chat here, with the live sidebar
 
 *The same demo from `brindle demo`, in tmux.*
 
+### Windows (native, preview)
+
+The CLI can also be installed without WSL, from PowerShell, with no admin rights. This is a
+preview: brindle 0.6.10 on PyPI does not start on native Windows, so until a release with
+Windows support, install from a checkout (below).
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/PawDelta/brindle/main/scripts/install.ps1 | iex"
+```
+
+[`scripts/install.ps1`](https://github.com/PawDelta/brindle/blob/main/scripts/install.ps1)
+installs uv if it's missing, [psmux](https://github.com/psmux/psmux) with winget if `psmux`
+isn't on PATH, and brindle with `uv tool install` on an x64 CPython 3.12 (on ARM64 Windows
+too). It adds uv's tool folder to your PATH if needed, tells you how to install git or Claude
+Code if they're missing, and ends with `brindle doctor`. To install from a checkout instead
+of PyPI: `powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -Source .`
+
 The app and the CLI run on the same engine, so you can use both on the same sessions.
 
 ## Commands
@@ -201,7 +218,8 @@ agents it can detect. The CLI checks PyPI for updates
 updates (`"app_updates": false` turns that off); otherwise it talks only to what you set up: model
 endpoints you configure, CI hosts, and your brindle account, which the app requires and the CLI only uses if you sign in.
 
-**Windows?** The CLI runs in WSL2. The app is macOS and Linux for now.
+**Windows?** The CLI runs in WSL2, and [natively as a preview](#windows-native-preview). The app
+is macOS and Linux for now.
 
 **Can I use it on an existing repo?** Yes. Open the folder in the app, or run `brindle init`
 in it once.
