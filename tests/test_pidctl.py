@@ -161,6 +161,7 @@ def machine(db, monkeypatch):
     return _Machine(db, monkeypatch)
 
 
+@pytest.mark.variant("the one close that must reach all of the tree: the others each miss a part of it")
 def test_closing_an_agent_on_windows_ends_its_panes_tree_and_nothing_else(db, machine):
     agents.close(db, "a1")
     assert sorted(machine.kernel.ended) == [30, 31, 32, 39]
