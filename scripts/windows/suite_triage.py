@@ -12,7 +12,7 @@ psmux/tmux from PATH and turns core.autocrlf off, as on the windows-latest CI ru
 
 `report` refreshes "files" and "totals" in suite-triage.json from the results, and sorts every
 failure into the first of its "buckets" whose "match" fits: {"file": glob, "test": regex,
-"error": regex}, each optional. The buckets themselves are written by hand and kept. Failures no
+"error": regex, "where": regex}, each optional. The buckets themselves are written by hand and kept. Failures no
 bucket takes are listed under "unbucketed".
 
 The driver is also the pytest plugin (-p suite_triage) that writes one JSON line per test.
@@ -57,13 +57,14 @@ def _first_error(report) -> str:
 
 
 def _where(report) -> str:
-    """The innermost frames inside src/brindle, else the crash site."""
+    """The innermost frame inside src/brindle, else inside tests, else the crash site."""
     frames = re.findall(r"^(\S*?(?:src|tests)[\\/]\S+?\.py):(\d+):", str(report.longrepr or ""), re.M)
     product = [f"{path}:{line}" for path, line in frames if "brindle" in re.split(r"[\\/]", path)[-3:]
                or re.search(r"src[\\/]brindle", path)]
     crash = getattr(getattr(report, "longrepr", None), "reprcrash", None)
     last = f"{crash.path}:{crash.lineno}" if crash else ""
-    return (product[-1] if product else last).replace("\\", "/")
+    inner = (product or [f"{path}:{line}" for path, line in frames] or [last])[-1].replace("\\", "/")
+    return re.sub(r"^.*?(?=(?:src/brindle|tests)/)", "", inner)
 
 
 def pytest_runtest_logstart(nodeid, location):
@@ -206,7 +207,7 @@ def _counts(tests: dict[str, dict]) -> dict[str, int]:
 
 def _clean(text: str) -> str:
     """Without the VM's user name or the words the repo's rules refuse."""
-    text = re.sub(r"(?i)([\\/]+users[\\/]+)[^\\/\s'\"]+", r"\g<1><user>", text)
+    text = re.sub(r"(?i)([\\/]+users[\\/]+|pytest-of-)[^\\/\s'\"]+", r"\g<1><user>", text)
     for pattern, word in MASKED:
         text = pattern.sub(word, text)
     return "".join(c if c.isprintable() else "?" for c in text)
@@ -214,7 +215,8 @@ def _clean(text: str) -> str:
 
 def _fits(match: dict, file: str, test: str, failure: dict) -> bool:
     return (fnmatch.fnmatch(file, match.get("file", "*")) and bool(re.search(match.get("test", ""), test))
-            and bool(re.search(match.get("error", ""), failure["error"])))
+            and bool(re.search(match.get("error", ""), failure["error"]))
+            and bool(re.search(match.get("where", ""), failure["where"])))
 
 
 def report(args) -> int:
