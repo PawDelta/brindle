@@ -19,7 +19,6 @@ answers and in-flight checks for the same messages and artifact kind.
 """
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import json
 import logging
@@ -35,6 +34,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterator, TextIO, TypeVar
 
+from brindle import filelock
 from brindle.db import DB
 from brindle.service.errors import ServiceError
 
@@ -175,7 +175,7 @@ def _slot(path: Path, *, block: bool, create: bool = True) -> Iterator[TextIO | 
             return
         with os.fdopen(fd, "r+", encoding="utf-8") as slot:
             try:
-                fcntl.flock(slot, fcntl.LOCK_EX | (0 if block else fcntl.LOCK_NB))
+                filelock.acquire(slot, blocking=block)
             except BlockingIOError:
                 yield None
                 return
