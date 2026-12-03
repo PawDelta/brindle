@@ -561,12 +561,8 @@ def test_daemon_operations_close_sqlite_connections(brindle_home, monkeypatch, k
             assert _get("/v1/repos", AUTH) == (200, [])
             assert _get("/v1/agents/missing", AUTH)[0] == 404
     elif kind == "idle":
-        assert lifecycle._agents_running() is False
-        first = len(opened)
         for _ in range(4):
-            assert lifecycle._agents_running() is False
-        assert len(opened) == first     # the thread's read-only connection, kept for its next check: never one per check
-        return
+            assert lifecycle._agents_running() is False     # its reader given back, so none is left open at rest
     elif kind == "peer":
         assert peer._agent_panes() == {}
     elif kind == "terminal":

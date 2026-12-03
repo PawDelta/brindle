@@ -3442,7 +3442,7 @@ export class DaemonClient {
     const body: unknown = await response.json().catch(() => undefined);
     if (label) libraryTiming(label, started, fetched - started, performance.now() - fetched, response.status);
     if (!response.ok) {
-      const got = body as { error?: { code?: string; message?: string; refused_changes?: DaemonError["refusedChanges"];
+      const got = body as { error?: { code?: string; message?: string; lane?: string; refused_changes?: DaemonError["refusedChanges"];
         unconfirmed_changes?: DaemonError["unconfirmedChanges"] }; conflict?: SessionConflict; preflight?: PreflightDTO | PreflightItemDTO[]; reasons?: string[]; repo?: string } | undefined;
       if (got?.conflict) throw new DaemonError("conflict", got.conflict.message, response.status, got.conflict);
       const err = got?.error;
@@ -3455,6 +3455,7 @@ export class DaemonClient {
       const failure = new DaemonError(err?.code ?? "http", err?.message ?? response.statusText, response.status, undefined, undefined, Array.isArray(got?.reasons) ? got.reasons : undefined);
       if (Array.isArray(err?.refused_changes)) failure.refusedChanges = err.refused_changes;
       if (Array.isArray(err?.unconfirmed_changes)) failure.unconfirmedChanges = err.unconfirmed_changes;
+      if (typeof err?.lane === "string") failure.lane = err.lane;
       throw failure;
     }
     const route = new URL(url).pathname;
