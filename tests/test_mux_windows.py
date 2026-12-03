@@ -146,6 +146,7 @@ def test_a_chain_is_sent_one_command_at_a_time(psmux):
 
 
 @workaround
+@pytest.mark.variant("a secret another session's server doesn't have")
 def test_the_scrub_reads_the_environment_of_its_own_session(psmux):
     """-g alone is the newest session's, so a secret the pane inherits stayed."""
     tmux.inherited_names("brindle_a")
@@ -159,6 +160,7 @@ def test_a_paste_finds_its_buffer(psmux):
 
 
 @workaround
+@pytest.mark.variant("psmux prints the inherited value where tmux prints nothing")
 def test_a_window_that_sets_no_size_says_so(psmux):
     psmux.answers["show-options"] = (0, "latest\n", "")
     assert tmux.window_size_option("%300001") is None
@@ -173,8 +175,10 @@ def test_a_powershell_prompt_is_an_idle_session(psmux):
 @workaround
 @pytest.mark.parametrize("act, command", [
     (lambda: tmux.kill_pane("%300001"), "kill-pane -t $3:.%1"),
-    (lambda: tmux.kill_window("@300001"), "kill-window -t $3:@1"),
-    (lambda: tmux._set_for_launch("%300001", "0123456789ab", "@k", "v"), "set-option -p -t $3:.%1 @k v"),
+    pytest.param(lambda: tmux.kill_window("@300001"), "kill-window -t $3:@1",
+                 marks=pytest.mark.variant("a window's target has another form")),
+    pytest.param(lambda: tmux._set_for_launch("%300001", "0123456789ab", "@k", "v"), "set-option -p -t $3:.%1 @k v",
+                 marks=pytest.mark.variant("a target inside if-shell's command string")),
 ])
 def test_a_command_goes_to_the_session_its_target_is_in(psmux, act, command):
     act()
@@ -182,6 +186,7 @@ def test_a_command_goes_to_the_session_its_target_is_in(psmux, act, command):
 
 
 @workaround
+@pytest.mark.variant("ids in a listing's output, not in a target")
 def test_panes_of_two_sessions_stay_apart(psmux):
     psmux.panes[1].update({"pane_dead": "1", tmux.AGENT_TAG: "b"})
     panes = tmux.list_panes()
@@ -190,12 +195,14 @@ def test_panes_of_two_sessions_stay_apart(psmux):
 
 
 @workaround
+@pytest.mark.variant("psmux says 0 for every status and signal")
 def test_an_exit_status_is_the_one_the_launcher_kept(psmux):
     psmux.panes[1].update({"pane_dead": "1", "@brindle_exit": "3"})
     assert list(tmux.list_panes().exits.values()) == [(3, None)]
 
 
 @workaround
+@pytest.mark.variant("list-panes -a exits 0 with no server")
 def test_a_server_that_is_gone_is_not_one_without_panes(psmux):
     """A launch is confirmed gone only by a server that answered."""
     psmux.answers.update({"list-panes": (0, "", ""), "list-sessions": (1, "", "psmux: no server running on x")})
@@ -203,12 +210,14 @@ def test_a_server_that_is_gone_is_not_one_without_panes(psmux):
 
 
 @workaround
+@pytest.mark.variant("text psmux would drop as an option")
 def test_typed_text_may_start_with_a_dash(psmux):
     tmux.send_keys("%300001", "-l", "-n x")
     assert psmux.calls[-1][-3:] == ("-l", "--", "-n x")
 
 
 @workaround
+@pytest.mark.variant("psmux ignores default-size")
 def test_a_new_window_starts_at_the_sessions_size(psmux):
     """Unless somebody is attached: then the window is that terminal's size."""
     tmux._default_size("brindle_a", (101, 31))
@@ -223,6 +232,7 @@ def test_a_new_window_starts_at_the_sessions_size(psmux):
 
 
 @workaround
+@pytest.mark.variant("a feature that is off on Windows")
 def test_what_is_off_is_not_sent(psmux):
     assert tmux._tmux("set-hook", "-g", "window-resized", "resize-pane -x 30").returncode == 0
     assert psmux.calls == []
@@ -281,7 +291,7 @@ def test_a_gated_launch_waits_for_its_gate(psmux, monkeypatch, tmp_path):
 
 @workaround
 @pytest.mark.parametrize("attached, launch, removed", [
-    ("0", "0123456789ab", True),
+    pytest.param("0", "0123456789ab", True, marks=pytest.mark.variant("the launch to remove")),
     pytest.param("1", "0123456789ab", False, marks=pytest.mark.variant("a person is looking at it")),
     pytest.param("0", "ba9876543210", False, marks=pytest.mark.variant("the id is another launch's pane now")),
 ])

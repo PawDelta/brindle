@@ -259,8 +259,8 @@
     {
       "name": "source-file <path>; a bad line makes it exit nonzero", "group": "config", "ok": false,
       "resolution": "off-on-windows",
-      "call_sites": ["doctor.py and tmux key bindings"],
-      "how": "A bad line exits 0. Psmux.send leaves source-file out, with the bindings it loads. Lost: the warning about a config line the multiplexer rejects."
+      "call_sites": ["none by path: daemon/pty_view.py only uses source-file -"],
+      "how": "A bad line exits 0. Psmux.send leaves source-file out, with the view bindings it loads. Lost: nothing more than the case above."
     },
     {
       "name": "attach-session -T: list-clients formats and session_attached", "group": "client", "ok": false,
