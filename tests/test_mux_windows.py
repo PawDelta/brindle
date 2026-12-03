@@ -24,34 +24,7 @@ from brindle.daemon import pty_view
 
 PANE_INPUT = tmux.pane_input    # before conftest's nobody_typing
 
-NOT_IMPLEMENTED = {
-    # commands (Psmux.send, native, packed)
-    "test_a_command_goes_to_the_session_its_target_is_in",
-    "test_panes_of_two_sessions_stay_apart",
-    "test_an_exit_status_is_the_one_the_launcher_kept",
-    "test_a_server_that_is_gone_is_not_one_without_panes",
-    "test_typed_text_may_start_with_a_dash",
-    "test_a_new_window_starts_at_the_sessions_size",
-    "test_what_is_off_is_not_sent",
-    # launch (Psmux.pane_argv, gated, open_gate, discard_gated_launch, pane_main, run_child)
-    "test_a_launch_survives_psmux_quoting",
-    "test_a_gated_launch_waits_for_its_gate",
-    "test_only_an_unattended_launch_of_ours_is_discarded",
-    "test_a_panes_program_runs_to_its_exit_status",
-    # reading (Psmux.join, activity, settle_activity, own_pane, servers, abandoned, forget_server)
-    "test_wrapped_rows_are_joined",
-    "test_activity_is_when_the_screen_last_changed",
-    "test_a_session_whose_clock_stands_still_is_not_quiet",
-    "test_a_process_knows_which_sessions_pane_it_is_in",
-    "test_servers_are_found_by_their_files",
-    # views (Psmux.attach_command, view_command, view_output, view_input; daemon/pty_view.py)
-    "test_attaching_selects_the_window_first",
-    "test_a_views_output_is_decoded",
-    "test_a_views_input_is_exact",
-    "test_the_apps_view_is_a_control_client",
-    # finding psmux (doctor.py, preflight.py, providers_install.py, daemon/app.py)
-    "test_the_first_run_check_looks_for_psmux",
-}
+NOT_IMPLEMENTED: set[str] = set()
 
 # How a test on the list may fail: its stub, what it asserts, or the view's refusal on Windows.
 UNWRITTEN = (NotImplementedError, AssertionError, pty_view.ViewError)
@@ -60,9 +33,7 @@ UNWRITTEN = (NotImplementedError, AssertionError, pty_view.ViewError)
 def workaround(test):
     if test.__name__ not in NOT_IMPLEMENTED:
         return test
-    # Not strict while the five groups are written in parallel: a finished test shows as
-    # XPASS and stays listed until its group merges; the milestone check wants the list empty.
-    return pytest.mark.xfail(raises=UNWRITTEN, strict=False, reason="not written yet")(test)
+    return pytest.mark.xfail(raises=UNWRITTEN, strict=True, reason="not written yet")(test)
 
 
 class FakePsmux:
