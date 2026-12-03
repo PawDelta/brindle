@@ -9,8 +9,8 @@ from types import SimpleNamespace
 import pytest
 from conftest import run_scenario
 
-from brindle import agents, cull, procs, status_cache, tmux, view, workspaces
-from brindle.db import Agent, Workspace
+from brindle import agents, cull, procs, status_cache, tasks, tmux, view, workspaces
+from brindle.db import Agent, Task, Workspace
 
 SLEEPER = "import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); time.sleep(60)"
 
@@ -237,6 +237,64 @@ def test_idle_unreported_worker_noticed_without_goal(db, ws, tmp_path, monkeypat
     cull.note_unreported_commits(db, now, panes)
     expected["received"] = 2  # each undelivered receipt has its own notice
     assert counts() == expected
+
+
+@pytest.mark.parametrize("its_cli, seen_by", [
+    ("never started", "the sweep"),
+    pytest.param("never started", "its pane's _ended", marks=pytest.mark.variant(
+        "a CLI that exits by itself before it started is seen by _ended, not the sweep")),
+    pytest.param("started, then ended", "the sweep", marks=pytest.mark.variant(
+        "a chat whose CLI had started is paused as before, its start seen after its launch")),
+])
+def test_a_session_whose_cli_ended_at_launch_is_failed_with_what_its_pane_said(db, ws, monkeypatch, its_cli, seen_by):
+    """A session on Windows whose launcher couldn't start (WinError 206) never
+    ran its CLI, so nothing paused it; the sweep did, 110 s later, closing its
+    pane: the app said only "Claude Code ended…" and had nothing to show. It
+    is failed with the pane's last words instead, and its pane is kept, also
+    when the CLI itself exits as it starts (a bad argument), and by every
+    later sweep or _ended. A resumed session's worker doesn't run on: it is
+    paused, its own window closed; and the task it queued waits for its
+    relaunch, as a paused session's does."""
+    add(db, ws, "abc12345", mode="interactive", status="processing", profile="supervisor", tmux_window="%1")
+    add(db, ws, "w1", parent_id="abc12345", status="processing", tmux_window="%2", status_since=time.time())
+    db.add_task(Task("t1", ws.repo_root, None, "abc12345", ws.id, "developer", "do", "assign", 1, None, None,
+                     None, None, "pending", time.time()))
+    db.update_task("t1", waiting="no room", waiting_since=time.time())
+    started = []
+
+    def start_queued(db, t):
+        started.append(t.id)
+        raise agents.AgentError("a worker would start under a chat that never came up")
+
+    monkeypatch.setattr(tasks, "task_wait", lambda *a, **k: None)          # room on the machine
+    monkeypatch.setattr(tasks, "start_queued", start_queued)
+    launched = time.time() - 7000
+    db.set_mark("abc12345", agents.LAUNCHED_MARK, f"{launched:.3f}")
+    if its_cli == "started, then ended":
+        db.set_mark("abc12345", agents.CLI_STARTED_MARK, f"{launched + 5:.3f}")
+    panes = tmux.PaneSnapshot(tmux.current_server())
+    panes.update({"%1": False, "%2": True})     # the chat's pane dead, kept by remain-on-exit
+    killed = []
+    monkeypatch.setattr(tmux, "list_panes", lambda *a, **k: panes)
+    monkeypatch.setattr(tmux, "kill_window", killed.append)
+    monkeypatch.setattr(tmux, "kill_session", lambda *a, **k: None)
+    monkeypatch.setattr(tmux, "window_pids", lambda *a, **k: [])
+    monkeypatch.setattr(tmux, "capture", lambda *a, **k: (
+        "brindle: couldn't start C:\\brindle\\python.exe: [WinError 206] The filename or extension is too long\n"))
+    if seen_by == "the sweep":
+        cull.sweep(db)
+    else:
+        agents.ended(db, "abc12345")
+    if its_cli == "started, then ended":
+        assert db.get_agent("abc12345").status == "paused" and sorted(killed) == ["%1", "%2"]
+        return
+    # Later, well past LAUNCH_GRACE since it was marked: a sweep, and another _ended.
+    cull.sweep(db, now=time.time() + 600)
+    agents.ended(db, "abc12345")
+    a = db.get_agent("abc12345")
+    assert (a.status, killed, db.get_agent("w1").status) == ("failed", ["%2"], "paused")
+    assert (started, db.get_task("t1").state) == ([], "pending")
+    assert a.failed_why.startswith("launch: brindle: couldn't start") and "WinError 206" in a.failed_why
 
 
 def _live_panes():

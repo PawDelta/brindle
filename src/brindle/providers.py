@@ -1443,19 +1443,33 @@ class _ClaudeLock:
     (removes it and makes its own). brindle keeps the directory it made open,
     so it always knows its own: a directory made in its place is another one
     (an open directory's inode is never given to a new one), and brindle
-    neither touches nor removes that."""
+    neither touches nor removes that.
+
+    Windows opens no directory with ``os.open``: there the directory is known
+    by its file id, read as it is made (NTFS's id carries a sequence number,
+    so a directory made in its place has another), and touched by its path
+    once it is seen to be still brindle's."""
 
     def __init__(self, path: str) -> None:
         self.path = path
-        self.fd = os.open(path, os.O_RDONLY)
+        self.fd: int | None = None
+        if pidctl.WINDOWS:
+            self.made = self._id(os.stat(path))
+        else:
+            self.fd = os.open(path, os.O_RDONLY)
 
     def held(self) -> bool:
         """Whether the lock at ``path`` is still the directory brindle made."""
         try:
-            mine, there = os.fstat(self.fd), os.stat(self.path)
+            there = os.stat(self.path)
+            mine = self.made if self.fd is None else self._id(os.fstat(self.fd))
         except OSError:
             return False
-        return (mine.st_dev, mine.st_ino) == (there.st_dev, there.st_ino)
+        return mine == self._id(there)
+
+    @staticmethod
+    def _id(found: os.stat_result) -> tuple[int, int]:
+        return found.st_dev, found.st_ino
 
     def renew(self) -> None:
         """Touch brindle's own directory, as a holder does, for a fresh
@@ -1463,7 +1477,10 @@ class _ClaudeLock:
         stopped for longer than the lease and Claude Code took it over,
         before or during this call): the caller writes nothing."""
         with contextlib.suppress(OSError):
-            os.utime(self.fd)
+            if self.fd is not None:
+                os.utime(self.fd)
+            elif self.held():
+                os.utime(self.path)
         if not self.held():
             raise OSError(f"{self.path} was taken over while brindle held it; the file is left as it is")
 
@@ -1473,7 +1490,8 @@ class _ClaudeLock:
                 with contextlib.suppress(OSError):
                     os.rmdir(self.path)
         finally:
-            os.close(self.fd)
+            if self.fd is not None:
+                os.close(self.fd)
 
 
 @contextlib.contextmanager
@@ -1498,7 +1516,12 @@ def _claude_lock(named: str):
             if wait is None:
                 raise OSError(f"Claude Code is writing {named}; brindle left it as it is")
             _lock_wait(wait)
-    held = _ClaudeLock(lock)
+    try:
+        held = _ClaudeLock(lock)
+    except OSError:     # never left behind for Claude Code's writers to wait out
+        with contextlib.suppress(OSError):
+            os.rmdir(lock)
+        raise
     try:
         yield held
     finally:
@@ -1578,6 +1601,17 @@ def _update_config(config: str, change, *, create: bool = False, mode: int | Non
             _replace_json(config, data, wanted)
         finally:
             _as_read.reset(token)
+
+
+def _system_prompt_file(agent_id: str, text: str) -> str:
+    """A private file (0600, brindle_home()/system-prompts) holding ``text``,
+    the system prompt Claude Code reads at the start of ``agent_id``'s launch:
+    one per agent, written again at each of its launches."""
+    folder = brindle_home() / "system-prompts"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = str(folder / f"{agent_id}.md")
+    _replace_text(path, text, 0o600)
+    return path
 
 
 def _replace_json(config: str, data: dict, mode: int) -> None:
@@ -2060,8 +2094,12 @@ class ClaudeCode(Provider):
         # test_add_dir_is_never_the_last_flag.
         for directory in p.add_dirs or []:
             argv += ["--add-dir", directory]
-        argv += ["--append-system-prompt",
-                 "\n\n".join(filter(None, [ctx.profile.prompt, DELIVERY_NOTE]))]
+        system = "\n\n".join(filter(None, [ctx.profile.prompt, DELIVERY_NOTE]))
+        # Windows starts no program whose command line passes 32767 characters, and a
+        # repo's rule packs alone can make the prompt longer than that: the pane's
+        # launcher then couldn't start, and the session sat dead until a sweep paused it.
+        argv += (["--append-system-prompt-file", _system_prompt_file(ctx.agent_id, system)] if pidctl.WINDOWS
+                 else ["--append-system-prompt", system])
         from brindle import company_login
 
         model = ctx.resolved_model

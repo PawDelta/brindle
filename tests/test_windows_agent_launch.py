@@ -70,6 +70,24 @@ def test_hooks_run_brindle_itself_with_no_shell(db, ws, monkeypatch, capsys):
     assert run("{}") == (2, "")
 
 
+@pytest.mark.variant("the only check that a launch fits Windows' 32767-character command line; the hooks test "
+                     "builds the same argv without measuring it")
+def test_a_session_with_a_long_system_prompt_fits_windows_command_line(db, ws):
+    """A clone of a repo with long rule packs gave the supervisor a 37,596-character
+    system prompt: Windows starts no command line over 32767 characters, so the
+    pane's launcher couldn't start (WinError 206) and the session sat dead until
+    a sweep paused it. The prompt goes in a file Claude Code reads."""
+    profile = load_profile("supervisor")
+    profile.prompt = "Follow the repo's rules. " * 1600
+    argv = ClaudeCode().command(LaunchContext("w1", profile, "the task", mode="interactive", cwd=ws.path))
+    assert len(subprocess.list2cmdline([sys.executable, "-P", "-m", "brindle", "_run-agent", "w1", "--", *argv])) < 32767
+    kept = argv[argv.index("--append-system-prompt-file") + 1]
+    with open(kept, encoding="utf-8") as f:
+        assert f.read().startswith(profile.prompt)
+    agents.forget_files(db.get_agent("w1"))     # the agent removed: its prompt goes with it
+    assert not os.path.exists(kept)
+
+
 @pytest.mark.parametrize("command, expected", [
     pytest.param("Get-Content README.md | Select-Object -First 5", "allow", id="plain read"),
     pytest.param("Get-Content (Join-Path $HOME x)", "deny", id="unreadable",

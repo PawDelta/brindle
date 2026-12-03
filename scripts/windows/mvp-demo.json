@@ -1,62 +1,72 @@
 {
   "ok": true,
   "wsl": false,
-  "app_gui": "<user>\\AppData\\Local\\brindle\\brindle-desktop.exe reached the daemon: brindle-desktop 8040 from port 53698, app pid 8040 in desktop session 1 to 127.0.0.1:50996",
+  "app_gui": "not driven",
   "steps": [
     {
       "name": "a clean BRINDLE_HOME and a fresh git repo",
       "ok": true,
-      "detail": "<user>\\AppData\\Local\\Temp\\brindle-mvp-98z0n75l\\repo, one commit bbef2dd; BRINDLE_HOME <user>\\AppData\\Local\\Temp\\brindle-mvp-98z0n75l\\home is new"
+      "detail": "<user>\\AppData\\Local\\Temp\\brindle-mvp-6kck2h7i\\repo, one commit f90a5f4; BRINDLE_HOME <user>\\AppData\\Local\\Temp\\brindle-mvp-6kck2h7i\\home is new"
     },
     {
       "name": "the daemon runs natively",
       "ok": true,
-      "detail": "C:\\bw\\6972cd9c\\.venv\\Scripts\\brindle.exe daemon: pid 7872, 127.0.0.1:50996, api 1.0"
+      "detail": "C:\\bw\\1ea4356b\\.venv\\Scripts\\brindle.exe daemon: pid 4196, 127.0.0.1:57492, api 1.0"
     },
     {
       "name": "a supervisor session starts",
       "ok": true,
-      "detail": "session 43719acf, Claude Code session ba2cef88-3cc3-4ac6-be3d-fef82d075b20, psmux window %43400002"
+      "detail": "session 1c91cbcf, Claude Code session 79e6888c-3ce5-40f9-bd04-f75a9e6756ed, psmux window %86400002"
     },
     {
       "name": "the app's endpoints show the session and its live terminal",
       "ok": true,
-      "detail": "GET /v1/sessions lists 43719acf (processing); GET /v1/snapshot gives window %43400002; WS /v1/pty_view sent 5094 characters of the pane, among them the task's rows: ❯ This is a tiny demo. Make exactly one assign call now, and do nothing else yourself: agent_profile | \"dev.claude-haiku\", weight \"light\", branch \"demo/add-line\", files [\"NOTES.md\"], task \"Append one line to NOTES.md | that says exactly: hello from native Windows. Commit it, then report.\", done_when \"git grep -q native NOTES.md | ●Queued the task as you asked: one assign call, nothing else.Taskb4e"
+      "detail": "GET /v1/sessions lists 1c91cbcf (processing); GET /v1/snapshot gives window %86400002; WS /v1/pty_view sent 3865 characters of the pane, among them the task's rows: ❯ This is a tiny demo. Make exactly one assign call now, and do nothing else yourself: agent_profile | \"dev.claude-haiku\", weight \"light\", branch \"demo/add-line\", files [\"NOTES.md\"], task \"Append one line to NOTES.md | that says exactly: hello from native Windows. Commit it, then report.\", done_when \"git grep -q native NOTES.md | ●The worker is queued, not running yet. Task 0c519613 will startonbr"
     },
     {
       "name": "the supervisor assigns a Claude worker",
       "ok": true,
-      "detail": "worker 1d7904e7 (dev.claude-haiku), branch demo/add-line from main"
+      "detail": "worker f868c3e9 (dev.claude-haiku), branch demo/add-line from main"
     },
     {
       "name": "the worker reports",
       "ok": true,
-      "detail": "worker 1d7904e7 reported: Appended a line reading \"hello from native Windows\" to NOTES.md (after the existing \"# Notes\" heading, with a blank line between) and committed it on demo/add-line as 344202e. `git grep -q native NOTES.md` returned no error output, so the finish line should pass. The commit message has no Co-Authore"
+      "detail": "worker f868c3e9 reported: Appended the line \"hello from native Windows\" to NOTES.md and committed it on demo/add-line (d08a142). `git grep -q native NOTES.md` passes. Nothing left undone. Not pushed or merged, per the brief."
     },
     {
       "name": "brindle's reviewer approves the branch",
       "ok": true,
-      "detail": "reviewer 2d55e809 (review.claude-sonnet.low) approved 344202eeefd2: No blockers. NOTES.md now contains the exact line \"hello from native Windows\". No tests are needed for a docs change.\n\nMinor:\n- NOTES.md:2: a blank separator line was added along with the requested line, so the diff adds two lines rather than one. This is normal Markdown spacing after a heading and "
+      "detail": "reviewer 47e859d1 (review.claude-sonnet.low) approved d08a14274bf1: No blockers or minor findings. NOTES.md gains the line \"hello from native Windows\" with exactly that text, preceded by a blank separator line. No other files change, and a docs change needs no tests.\n\nI ran `git diff main...HEAD`. The finish line (`git grep -q native NOTES.md`) is met based on that "
     },
     {
       "name": "brindle merges the branch",
       "ok": true,
-      "detail": "brindle merged demo/add-line at 344202eeefd2"
+      "detail": "brindle merged demo/add-line at d08a14274bf1"
     },
     {
       "name": "the merged commit is on the session branch",
       "ok": true,
-      "detail": "344202eeefd2 is on main (5451be3), NOTES.md has 'hello from native Windows'"
+      "detail": "d08a14274bf1 is on main (a1762b2), NOTES.md has 'hello from native Windows'"
     },
     {
       "name": "the session's terminal is still live after the merge",
       "ok": true,
-      "detail": "GET /v1/sessions lists 43719acf (idle); GET /v1/snapshot gives window %43400002; WS /v1/pty_view sent 5971 characters of the pane, among them the task's rows: ❯ This is a tiny demo. Make exactly one assign call now, and do nothing else yourself: agent_profile | \"dev.claude-haiku\", weight \"light\", branch \"demo/add-line\", files [\"NOTES.md\"], task \"Append one line to NOTES.md | that says exactly: hello from native Windows. Commit it, then report.\", done_when \"git grep -q native NOTES.md | ● Queued the task as you asked: one assign call, nothing else. Task "
+      "detail": "GET /v1/sessions lists 1c91cbcf (processing); GET /v1/snapshot gives window %86400002; WS /v1/pty_view sent 4326 characters of the pane, among them the task's rows: ❯ This is a tiny demo. Make exactly one assign call now, and do nothing else yourself: agent_profile | \"dev.claude-haiku\", weight \"light\", branch \"demo/add-line\", files [\"NOTES.md\"], task \"Append one line to NOTES.md | that says exactly: hello from native Windows. Commit it, then report.\", done_when \"git grep -q native NOTES.md | ● The worker is queued, not running yet. Task 0c519613 will start on"
+    },
+    {
+      "name": "the session closes",
+      "ok": true,
+      "detail": "all 30 processes of its panes are gone: claude.exe (3), conhost.exe (5), python.exe (22). Another psmux server, started beside it, still runs: conhost.exe (8), powershell.exe (6), psmux.exe (2)"
+    },
+    {
+      "name": "a practice run starts and ends",
+      "ok": true,
+      "detail": "all 14 processes of its panes are gone: claude.exe (1), conhost.exe (3), python.exe (10). Another psmux server, started beside it, still runs: conhost.exe (8), powershell.exe (6), psmux.exe (2). Its practice repo is removed"
     },
     {
       "name": "no WSL process was started",
       "ok": true,
-      "detail": "Windows' process trace saw no wsl*, vmmem* or System32\\bash.exe start, and did see this run's psmux.exe (199), claude.exe (21), git.exe (473)"
+      "detail": "Windows' process trace saw no wsl*, vmmem* or System32\\bash.exe start, and did see, machine-wide with this run's among them, psmux.exe (471), claude.exe (24), git.exe (570)"
     }
   ],
   "versions": {
@@ -66,8 +76,8 @@
     "psmux": "psmux 3.4.0 (20aa1d7 2026-10-13)",
     "claude": "2.1.335 (Claude Code)",
     "git": "git version 2.56.1.windows.1",
-    "brindle": "0.6.10",
-    "brindle_commit": "58fc97c0b8490073c4433b63cd737434869e937f"
+    "brindle": "0.6.11",
+    "brindle_commit": "f5fe964ac210833d53253ebaea85878173ebb625"
   },
   "blockers_fixed": [
     {
@@ -135,6 +145,48 @@
       "problem": "strftime's %-I, which Windows refuses: every assign failed once a limit's reset was known",
       "found": "run",
       "test": "test_a_limits_reset_time_is_told_without_glibcs_strftime"
+    },
+    {
+      "where": "procs.table",
+      "problem": "ran ps: no agent could be stopped, no session closed and no practice run ended",
+      "found": "run",
+      "test": "tests/test_pidctl.py::test_closing_an_agent_on_windows_ends_its_panes_tree_and_nothing_else"
+    },
+    {
+      "where": "tmux.kill_window",
+      "problem": "psmux closed the session's active window, not the stopped agent's",
+      "found": "run",
+      "test": "tests/test_mux_windows.py::test_a_panes_window_is_closed_not_the_sessions_active_one"
+    },
+    {
+      "where": "demo.discard",
+      "problem": "read-only files, shell windows and psmux's spare server, which is in the folder, kept the practice repo from being removed",
+      "found": "run",
+      "test": "test_an_ended_practice_run_leaves_at_most_a_folder_psmux_is_in"
+    },
+    {
+      "where": "providers.ClaudeCode.command",
+      "problem": "a repo's rule packs made the system prompt 37,596 characters, past Windows' 32767-character command line: the pane's launcher couldn't start (WinError 206) and the session died",
+      "found": "run",
+      "test": "test_a_session_with_a_long_system_prompt_fits_windows_command_line"
+    },
+    {
+      "where": "agents.ended_at_launch",
+      "problem": "a session whose CLI never started was paused 110 s later by the sweep, its pane closed: the app said only that it ended",
+      "found": "run",
+      "test": "tests/test_cull.py::test_a_session_whose_cli_ended_at_launch_is_failed_with_what_its_pane_said"
+    },
+    {
+      "where": "providers._ClaudeLock",
+      "problem": "os.open on a directory: no folder was ever trusted and Claude Code's lock was left behind",
+      "found": "run",
+      "test": "tests/test_launch_health.py::test_a_folder_is_trusted_on_windows_where_no_directory_opens"
+    },
+    {
+      "where": "config._replace_json",
+      "problem": "os.replace onto config.json a reader had open: PUT /v1/app/theme failed (WinError 5)",
+      "found": "run",
+      "test": "tests/test_config.py::test_a_setting_is_written_on_windows_while_a_reader_has_the_file_open"
     }
   ]
 }

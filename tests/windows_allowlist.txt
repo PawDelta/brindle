@@ -75,6 +75,7 @@ tests/test_load_speed_pages.py
 tests/test_load_speed_review.py
 tests/test_login_pause.py
 tests/test_mcp_server.py
+tests/test_mcp_servers_kept.py
 tests/test_mcp_stdio_pipes.py
 tests/test_merge_lock.py
 tests/test_merge_order.py
@@ -133,6 +134,7 @@ tests/test_pro_settings_sync.py
 tests/test_pro_transport_keepalive.py
 tests/test_provider_closing.py
 tests/test_provider_health.py
+tests/test_providers.py
 tests/test_pytest_shard.py
 tests/test_queue_dead_sessions.py
 tests/test_read_lane_fairness.py

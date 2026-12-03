@@ -87,6 +87,49 @@ def test_an_opt_out_survives_another_process_saving_a_stale_copy(brindle_home, m
     assert json.loads(path.read_text()) == {"active_ping": False, "visuals": "on"}
 
 
+@pytest.mark.parametrize("reader", [
+    "closes the file a moment later",
+    pytest.param("keeps it open", marks=pytest.mark.variant(
+        "a reader that never lets go must not hold the write up for good, nor cost the file")),
+])
+def test_a_setting_is_written_on_windows_while_a_reader_has_the_file_open(brindle_home, monkeypatch, reader):
+    """PUT /v1/app/theme failed with WinError 5: Windows refuses to replace
+    a file someone has open, and readers of config.json open it all the time.
+    The replace waits for the reader by the clock, and when it gives up the
+    file is as it was, with no temp file left."""
+    import json
+    import os
+    from pathlib import Path
+
+    path = config.user_config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"theme": "light"}))
+    monkeypatch.setattr(config.pidctl, "WINDOWS", True)
+    if reader == "keeps it open":
+        monkeypatch.setattr(config, "REPLACE_WAIT", 0.0)
+    opened, real_replace = [open(path, encoding="utf-8")], os.replace
+
+    def replace(src, dst):      # as Windows does it
+        if Path(dst) == path and opened:
+            if reader == "closes the file a moment later":
+                opened.pop().close()
+            raise PermissionError(13, "Access is denied", str(dst))
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(config.os, "replace", replace)
+    try:
+        if reader == "keeps it open":
+            with pytest.raises(PermissionError):
+                config.set_user("theme", "dark")
+        else:
+            config.set_user("theme", "dark")
+    finally:
+        for f in opened:
+            f.close()
+    assert json.loads(path.read_text())["theme"] == ("dark" if reader == "closes the file a moment later" else "light")
+    assert [p.name for p in path.parent.iterdir() if p.name.endswith(".tmp")] == []
+
+
 @pytest.mark.parametrize("stopped", [
     "between its read and its write",
     # Re-review 2, blocker 1: the opt-out must not depend on either lock.
