@@ -20,14 +20,14 @@ export const privacyPolicy: {
   title: "Privacy policy",
   lastUpdated: "December 2, 2026",
   version: "2026-12-02", // Shared telemetry release version from the engine and site contract.
-  webUrl: "https://pawdelta.com/brindle/privacy/",
+  webUrl: "https://getbrindle.io/privacy/",
   introduction: [
     "What brindle sends to PawDelta, what we keep, and how it's protected. With or without an account, brindle can send an active-install count and, from the desktop app, first-use steps. In the EU/EEA and the UK, you opt in to those first (see ",
     { text: "Active-install count", href: "#active-install" },
     "). Usage counts are on by default outside the EU/EEA and the UK, where you opt in to them separately. When signed in, brindle refreshes the signed license about every ten minutes, naming the agent CLIs you are signed in to. On your machine, the paid plans send counts, keyed hashes, profile and model names, allowlisted synced settings, Enterprise repo owner/name for cost centers, and any org profiles or rule packs an admin publishes. Local sessions do not upload repositories, diffs or commits, but code can reach us in task text, analysis documents, or admin-published profiles and rule packs. Task text and file paths are sent only for the analysis-doc features, whose client switches start off unless you or team/org policy enable them (see ",
     { text: "What the paid plans send", href: "#paid-plans" },
     "). The short version is at the top of ",
-    { text: "Security", href: "https://pawdelta.com/brindle/security/#sends" },
+    { text: "Security", href: "https://getbrindle.io/security/#sends" },
     ".",
   ],
   sections: [
@@ -45,7 +45,7 @@ export const privacyPolicy: {
         { paragraph: [
           "The desktop app signs in with a free account. When signed in with a free account (in the desktop app or the command line), brindle refreshes the signed license about every ten minutes while it runs, naming the agent CLIs this machine is signed in to (see ",
           { text: "Signing in", href: "#signing-in" },
-          "). If app update checks are enabled, the app fetches its update feed (latest.json) each time it starts and when you ask from Settings. It fetches the feed from pawdelta.com, which redirects to our downloads bucket. The request carries no account or install identifier; we count it as one download-feed hit per day, like any other download. Set \"app_updates\": false (or air-gap mode) in ~/.brindle/config.json to stop the check; BRINDLE_NO_UPDATE_CHECK does not stop it. Updates are verified against a signing key built into the app before they install. The CLI never upgrades itself unless you set \"auto_update\": true.",
+          "). If app update checks are enabled, the app fetches its update feed (latest.json) each time it starts and when you ask from Settings. It fetches the feed from getbrindle.io. The request carries no account or install identifier; we count it as one download-feed hit per day, like any other download. Set \"app_updates\": false (or air-gap mode) in ~/.brindle/config.json to stop the check; BRINDLE_NO_UPDATE_CHECK does not stop it. Updates are verified against a signing key built into the app before they install. The CLI never upgrades itself unless you set \"auto_update\": true.",
         ] },
       ],
     },
@@ -236,7 +236,7 @@ export const privacyPolicy: {
           "You can delete your account yourself: on your account page choose Delete account and type your email to confirm. That cancels your subscription immediately (not at the end of the billing period), removes you from your organizations, ends every sign-in, and deletes your account, your sign-in with Amazon Cognito, your settings, invites, debug logs and company learning pool. Some records outlive the account: the audit feed keeps its entries until they expire (up to a year) and shows you as \"deleted-user\" with a random-looking id; revoked sign-ins expire within about 90 days; a team org you belonged to keeps your spend totals in its history for up to 24 months; your analysis documents stay in the library until you delete them with brindle docs (do that first); and if you signed in through an identity provider, the link between that identity and your old account stays until we remove it. If you're the only owner of an organization, first make someone else an owner or delete the organization; its owners can delete an organization from its Settings, which cancels its subscription immediately and deletes its records. Stripe keeps its own billing records. For a copy of your data, email ",
           { text: "support@pawdelta.com", href: "mailto:support@pawdelta.com?subject=brindle%20privacy" },
           ". For agents that should never reach us at all, see ",
-          { text: "air-gap mode in brindle Enterprise", href: "https://pawdelta.com/brindle/enterprise/" },
+          { text: "air-gap mode in brindle Enterprise", href: "https://getbrindle.io/enterprise/" },
           ".",
         ] },
       ],
@@ -289,7 +289,7 @@ export const privacyPolicy: {
       blocks: [
         { paragraph: [
           "If we learn that personal data we hold has been exposed, we will tell the affected account owners and organization owners by email and say what happened and what we are doing about it. To report a vulnerability, see ",
-          { text: "Security", href: "https://pawdelta.com/brindle/security/#report" },
+          { text: "Security", href: "https://getbrindle.io/security/#report" },
           ".",
         ] },
       ],

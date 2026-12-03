@@ -48,7 +48,7 @@ PERSONAL_PLANS = ("free", "pro", "max")
 MAX_AWS_PROFILES = 5
 DEFAULT_GCP_REGION = "us-east5"
 NUDGE = ("Setting this up for your team? Your admin can do it once for everyone with "
-         "brindle Team: pawdelta.com/brindle#pricing")
+         "brindle Team: https://getbrindle.io/#pricing")
 # The Claude Code switch that says a signed-in cloud is meant for Claude.
 CLOUD_SWITCH = {"bedrock": "CLAUDE_CODE_USE_BEDROCK", "vertex": "CLAUDE_CODE_USE_VERTEX"}
 ROUTE_LABELS = {"bedrock": "Amazon Bedrock", "vertex": "Vertex AI", "foundry": "Azure AI Foundry",

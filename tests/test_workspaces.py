@@ -320,14 +320,14 @@ def test_session_pr_body_omits_squashed_work_and_merges(repo, session_workspace,
 
 @pytest.mark.parametrize("body", [
     pytest.param("Fixes a bug.", marks=pytest.mark.variant("the plain body gets the footer appended")),
-    pytest.param("Fixes a bug.\n\nBuilt with [brindle](https://pawdelta.com/brindle)",
+    pytest.param("Fixes a bug.\n\nBuilt with [brindle](https://getbrindle.io/)",
                  marks=pytest.mark.variant("an old-style footer already in the body")),
     pytest.param("Fixes a bug.\n\n" + workspaces.PR_LOGO + " " + workspaces.PR_FOOTER + " · 1 worker",
                  marks=pytest.mark.variant("a new-style footer with counts already in the body")),
     pytest.param("Fixes a bug.\n\n" + workspaces.PR_LOGO.replace('width="18" height="13"', 'height="20"')
                  + " " + workspaces.PR_FOOTER + " · 1 worker",
                  marks=pytest.mark.variant("the earlier 20px-high logo is resized, not doubled")),
-    pytest.param("Built with [brindle](https://pawdelta.com/brindle)\n\nTesting: ran it.",
+    pytest.param("Built with [brindle](https://getbrindle.io/)\n\nTesting: ran it.",
                  marks=pytest.mark.variant("a non-final bare mention still gets the full footer")),
     pytest.param("", marks=pytest.mark.variant("an empty body becomes just the footer")),
 ])
