@@ -439,12 +439,12 @@ def coding_agent_refusal(pid: int) -> str | None:
     binary's) shows no marker. The walk ends at launchd or init, or at a
     process gone or whose parent can't be told.
 
-    Best effort: only an agent it detects is refused. Whatever the walk
-    ends on (a caller detached to launchd or init, an unrecognised or
-    unreadable top: systemd --user, docker exec, a replaced tmux binary)
-    goes through, so an agent that hides how it was started (stripped
-    markers, a parent that exited) can still get around it. A caller that
-    is this process is read from its environment."""
+    Best effort: if the walk detects no agent, it accepts callers such as
+    cron and launchd jobs, callers detached to launchd or init, and callers
+    under an unrecognised or unreadable top (systemd --user, docker exec,
+    a replaced tmux binary). An agent that hides how it was started
+    (stripped markers, a parent that exited) can still get around it. A
+    caller that is this process is read from its environment."""
     from brindle import active_ping
 
     if pid == os.getpid():

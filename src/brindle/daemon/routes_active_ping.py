@@ -2,6 +2,7 @@
 and funnel steps."""
 
 from starlette.concurrency import run_in_threadpool
+from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
@@ -67,7 +68,8 @@ async def _agent_refusal(request: Request, *, identified_only: bool = False) -> 
     is all an agent would need, the process at the far end of the
     connection's own socket (peer.PEER_TCP, never the scope's "client",
     which a forwarding header can rewrite) is looked up and checked the
-    same way. A request with no process to check (no socket named, a
+    same way, including refusing an unreadable caller or a failed pane
+    snapshot. A request with no process to check (no socket named, a
     platform that can't name a TCP peer, a lookup that finds nobody) is
     refused. Then, on either transport, a caller whose environment (or an
     ancestor's) shows a coding agent's marker (CLAUDECODE, CODEX_SANDBOX,
@@ -90,12 +92,10 @@ async def _agent_refusal(request: Request, *, identified_only: bool = False) -> 
         pid = await run_in_threadpool(peer.tcp_peer_pid, *ends)
         if pid is None:
             return unknown
-        if not identified_only:
-            # A turn-on from a peer found: the same best-effort check as a command's
-            # (an ancestry that can't be read refuses nothing it hasn't detected).
-            why = await run_in_threadpool(peer.turn_on_refusal, pid)
-            return None if why is None else _the_caller(why)
-        refused = await run_in_threadpool(peer.agent_caller, pid)
+        try:
+            refused = await run_in_threadpool(peer.agent_caller, pid)
+        except Exception:  # noqa: BLE001 - refuse an unchecked caller without exposing process data
+            raise HTTPException(503, "caller verification is temporarily unavailable") from None
         if refused:
             return refused
     why = await run_in_threadpool(peer.coding_agent_refusal, pid)

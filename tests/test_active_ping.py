@@ -2383,14 +2383,13 @@ GONE = None     # an ancestor that exited while the walk read the one below it
 LOGIN = _roots("/usr/bin/login", real=ME)     # how Terminal.app and iTerm2 start a shell
 
 
-def _fake_kernel(monkeypatch, chain, platform):
-    """The process table the real walk (peer.turn_on_refusal) reads through
-    process_probe's own probes: ``chain`` is the shell that runs the
-    command (this process's parent), then each ancestor in turn; the last
-    one's parent is launchd or init. Every other probe is the real one."""
+def _fake_kernel(monkeypatch, chain, platform, *, pid=None):
+    """The process table the real caller walk reads through process_probe.
+    ``chain`` starts at ``pid`` (the command's parent by default), followed
+    by each ancestor in turn. The last one's parent is launchd or init."""
     from brindle.daemon import process_probe
 
-    pids = [os.getppid()] + list(range(7001, 7000 + len(chain)))
+    pids = [os.getppid() if pid is None else pid] + list(range(7001, 7000 + len(chain)))
     table = {pid: {**p, "ppid": pids[i + 1] if i + 1 < len(pids) else 1}
              for i, (pid, p) in enumerate(zip(pids, chain)) if p is not GONE}
 
@@ -2809,23 +2808,19 @@ def test_a_caller_under_a_coding_agent_never_records_the_notice(ping, monkeypatc
     pytest.param("person", marks=pytest.mark.variant("the person's own process, found the same way, goes through")),
     pytest.param("unidentified", marks=pytest.mark.variant("a TCP caller the lookup can't find is refused")),
     pytest.param("in_process", marks=pytest.mark.variant("a request on no socket at all is refused")),
-    pytest.param("unreadable", marks=pytest.mark.variant(
-        "a TCP peer found whose ancestry can't be read was refused, though no agent was detected")),
 ])
 def test_only_a_person_on_tcp_records_the_notice_or_turns_anything_on(ping, monkeypatch, caller):
     """The app talks to the daemon over TCP, where the token is all an agent
     would need: the process at the far end of the connection's own socket is
-    looked up (for real here) and checked as a command's turn-on is (best
-    effort: a peer found whose ancestry can't be read goes through). One
-    that is an agent's, or a request with no process found behind it,
-    can't record the notice or turn anything on; its opt-outs still go."""
+    looked up (for real here). A process that is an agent's, or a request
+    with no process found behind it, can't record the notice or turn
+    anything on. Its opt-outs still go."""
     asked = []
-    unread = "the caller can't be checked (it exited, or isn't this user's process)"   # agent_caller's unread caller
     monkeypatch.setattr(peer, "agent_caller", lambda pid: asked.append(pid) or (
-        "an agent's process" if caller == "agent" else unread if caller == "unreadable" else None))
+        "an agent's process" if caller == "agent" else None))
     if caller == "unidentified":
         monkeypatch.setattr(peer, "tcp_peer_pid", lambda client, server: None)
-    refused = caller not in ("person", "unreadable")
+    refused = caller != "person"
     if caller == "in_process":
         direct = TestClient(build_app("token"), headers={"Authorization": "Bearer token"})
         codes = [direct.post("/v1/active-ping", json=body).status_code
@@ -2837,7 +2832,43 @@ def test_only_a_person_on_tcp_records_the_notice_or_turns_anything_on(ping, monk
     assert codes[:3] == ([403] * 3 if refused else [200] * 3)
     assert codes[3] == 200
     assert active_ping.status()["notice_seen"] is not refused
-    assert set(asked) == ({os.getpid()} if caller in ("agent", "person", "unreadable") else set())
+    assert set(asked) == ({os.getpid()} if caller in ("agent", "person") else set())
+
+
+@pytest.mark.parametrize("chain, pane_failure, expected", [
+    pytest.param([_mine("/bin/zsh")], False, 200, id="person",
+                 marks=pytest.mark.variant("a readable TCP caller with no agent in its ancestry can turn counts on")),
+    pytest.param([_mine("/bin/zsh"), _mine("/opt/bin/codex")], False, 403, id="coding-agent",
+                 marks=pytest.mark.variant("TCP must check an ancestor's coding-agent CLI with no marker")),
+    pytest.param([_mine("/bin/zsh"), _mine("/bin/zsh", {"BRINDLE_AGENT_ID": "a-1"})], False, 403,
+                 id="brindle-agent", marks=pytest.mark.variant("TCP must recognize a brindle agent's ancestor")),
+    pytest.param([GONE], False, 403, id="unreadable",
+                 marks=pytest.mark.variant("a named TCP peer that can't be read must be refused")),
+    pytest.param([_mine("/bin/zsh")], True, 503, id="pane-failure"),
+])
+def test_tcp_telemetry_checks_the_named_peers_ancestry(ping, monkeypatch, chain, pane_failure, expected):
+    pid = 7000
+    _fake_kernel(monkeypatch, chain, "darwin", pid=pid)
+    monkeypatch.setattr(peer, "names_tcp_peers", lambda: True)
+    monkeypatch.setattr(peer, "tcp_peer_pid", lambda client, server: pid)
+
+    if pane_failure:
+        def failed_snapshot():
+            raise OSError("pane snapshot unavailable")
+
+        monkeypatch.setattr(peer, "_agent_panes", failed_snapshot)
+
+    inner = build_app("token")
+
+    async def tcp(scope, receive, send):
+        scope[peer.PEER_TCP] = (("127.0.0.1", 40000), ("127.0.0.1", 40001))
+        await inner(scope, receive, send)
+
+    app = TestClient(tcp, headers={"Authorization": "Bearer token"})
+    for body in (seen(), {"active_ping": True}, {"usage_stats": True}):
+        assert app.post("/v1/active-ping", json=body).status_code == expected
+    assert active_ping.status()["notice_seen"] is (expected == 200)
+    assert app.post("/v1/active-ping", json={"active_ping": False}).status_code == 200
 
 
 def test_a_name_lookup_that_never_answers_gives_up_by_the_deadline(monkeypatch):
