@@ -5,7 +5,7 @@
 
 import type { DaemonClient } from "../api/client";
 import { EventStream, type EventStreamOptions } from "../api/events";
-import { snapshotTicket, type AppStore } from "./store";
+import { BusyReads, snapshotTicket, type AppStore } from "./store";
 
 export interface SyncOptions {
   client: DaemonClient;
@@ -27,33 +27,43 @@ export interface Sync {
 export function startSync({ client, store, repo, connect, backoff }: SyncOptions): Sync {
   let running: Promise<void> | null = null;
   let again = false;
+  const busy = new BusyReads(() => store.getState());
 
-  const fetchOnce = async () => {
+  /* True when the reads were answered busy and now wait for their lane to free. */
+  const fetchOnce = async (): Promise<boolean> => {
     // `since`: what the bus had said when these reads began (a visual settled after it stays out).
     const { lifecycleVersion: version, snapshotVersion: applied, lastEventId: since } = store.getState();
     const acknowledged = client.inboxGeneration;
     const began = snapshotTicket();
+    const lanes = busy.mark();
     try {
       const [workspaces, inbox] = await Promise.all([client.snapshot(repo), client.inbox(repo)]);
       // Only action completions invalidate reads: ordinary queued refreshes
       // must still apply, even when stream traffic never becomes quiet.
       if (acknowledged !== client.inboxGeneration) {
         again = true;
-        return;
+        return false;
       }
       // A close/rewind applied while these reads were pending is newer than
       // their rows. The queued fetch may resume an agent; this one cannot.
-      if (version !== store.getState().lifecycleVersion) return;
+      if (version !== store.getState().lifecycleVersion) return false;
       // Likewise a snapshot someone else applied meanwhile (the panes gate's, read after
       // recovery): this read began before it and could put older windows back.
       // Its inbox is dropped with it, so read again rather than leave the inbox unsynced.
       if (applied !== store.getState().snapshotVersion) {
         again = true;
-        return;
+        return false;
       }
+      busy.clear();
       store.dispatch({ type: "snapshot", workspaces, inbox, began, since });
+      return false;
     } catch (e) {
-      store.dispatch({ type: "error", message: e instanceof Error ? e.message : String(e) });
+      // Busy: the rows shown stay, with no error, and the store stays stale: read again once the
+      // daemon says the lane that refused them is free (at once if it already has).
+      const held = busy.hold(e, lanes);
+      if (held === "again") again = true;
+      else if (held === "error") store.dispatch({ type: "error", message: e instanceof Error ? e.message : String(e) });
+      return held === "wait";
     }
   };
 
@@ -65,7 +75,8 @@ export function startSync({ client, store, repo, connect, backoff }: SyncOptions
     running = (async () => {
       do {
         again = false;
-        await fetchOnce();
+        // Held on a busy lane: what came in meanwhile is read once the lane frees, not refused again now.
+        if (await fetchOnce()) break;
       } while (again);
       running = null;
     })();
@@ -84,7 +95,11 @@ export function startSync({ client, store, repo, connect, backoff }: SyncOptions
     },
     onMessage(message) {
       store.dispatch({ type: "stream", message });
-      if (store.getState().stale) void refresh();
+      // A lane freeing reads again only what it refused. And while a read waits on a busy lane, asking
+      // again before it frees would only be refused again.
+      if (message.type === "resnapshot" && message.reason === "reads_free") {
+        if (busy.freed()) void refresh();
+      } else if (!busy.holding && store.getState().stale) void refresh();
     },
   });
   stream.start();

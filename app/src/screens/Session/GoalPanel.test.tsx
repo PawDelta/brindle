@@ -1,12 +1,12 @@
 import { connectDaemon, renderApp, trackedSync as startSync } from "../../test/harness";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import App from "../../App";
 import { ONBOARDED_KEY } from "../../api/providers";
-import { DaemonClient, type AnalysisDoc } from "../../api/client";
+import { DaemonClient, DaemonError, type AnalysisDoc } from "../../api/client";
 import type { GoalDTO, MilestoneDTO, SessionDTO } from "../../api/schema";
 import { createAppStore } from "../../store/store";
-import { BASE_URL, FakeDaemon, TOKEN, flush } from "../../test/fakeDaemon";
+import { BASE_URL, FakeDaemon, TOKEN, flush, gatedConnect } from "../../test/fakeDaemon";
 import { REPO, root } from "../../test/fixtures";
 import { GoalPanel, goalPhase, useGoal } from "./GoalPanel";
 import { UNKNOWN, type Readiness } from "./review";
@@ -256,6 +256,184 @@ describe("GoalPanel", () => {
     await waitFor(() => expect(screen.getByText(/daemon unreachable/)).toBeTruthy());
     fireEvent.click(screen.getByText("Retry"));
     await waitFor(() => expect(screen.getByText("Ship the Goal screen")).toBeTruthy());
+  });
+
+  it("keeps the goal shown with no error while the daemon's reads are busy, and reads it again once its lane is free, renders still full", async () => {
+    const daemon = new FakeDaemon({ goal: structuredClone(goal) });
+    let busy = false;
+    let syncBusy = false;
+    const syncClient = daemon.client();
+    const snapshot = syncClient.snapshot.bind(syncClient);
+    const snapshots = vi.spyOn(syncClient, "snapshot").mockImplementation((...args) => syncBusy
+      ? Promise.reject(Object.assign(new DaemonError("busy", "The daemon is busy reading", 503), { lane: "render" }))
+      : snapshot(...args));
+    const client = new DaemonClient({
+      baseUrl: BASE_URL,
+      token: TOKEN,
+      fetch: (input, init) => {
+        if (busy && new URL(String(input)).pathname === "/v1/goal") {
+          busy = false;
+          return Promise.resolve(new Response(JSON.stringify({ error: { code: "busy", message: "The daemon is busy reading", lane: "one" } }), { status: 503 }));
+        }
+        return daemon.fetch(input, init);
+      },
+    });
+    const store = createAppStore();
+    const sync = startSync({ client: syncClient, store, connect: daemon.connect });
+    render(<GoalPanel client={client} repo={REPO} root={ROOT} store={store} />);
+    await waitFor(() => expect(screen.getByText("1 of 2 milestones complete")).toBeTruthy());
+
+    const finished = structuredClone(goal);
+    finished.milestones!.forEach((m) => (m.status = "passed"));
+    daemon.data.goal = finished;
+    busy = syncBusy = true;
+    daemon.send({ type: "resnapshot", reason: "events_lost" });     // the goal and the snapshot both answered busy
+    await waitFor(() => expect(busy).toBe(false));
+    await flush();
+    await sync.idle();
+    expect(store.getState().stale).toBe(true);
+    expect(screen.getByText("1 of 2 milestones complete")).toBeTruthy();
+    expect(screen.queryByText(/busy reading/)).toBeNull();
+
+    const rendered = snapshots.mock.calls.length;
+    daemon.send({ type: "resnapshot", reason: "reads_free", lanes: ["one"] });     // no activity, no git change: only the daemon's word
+    await waitFor(() => expect(screen.getByText("2 of 2 milestones complete")).toBeTruthy());
+    expect(screen.queryByText(/busy reading/)).toBeNull();
+    await flush();
+    await sync.idle();
+    expect(snapshots.mock.calls.length).toBe(rendered);     // the renders, still full, aren't asked again
+  });
+
+  it.each([
+    // Its lane frees before its busy answer is handled, and nothing more is said: it reads once more.
+    ["its lane freeing", true],
+    // A goal event while the read is out: the busy answer is not followed by another read, refused again.
+    ["a goal event", false],
+    // The events connection drops and comes back while the read is out: the new one never says the
+    // lane freed for a read refused before it opened, so it reads once more.
+    ["a reconnect", true],
+  ])("after %s while a goal read is out that comes back busy, reads it again at once: %s", async (meanwhile, again) => {
+    const daemon = new FakeDaemon({ goal: structuredClone(goal) });
+    let answer!: (r: Response) => void;
+    let goals = 0;
+    const client = new DaemonClient({
+      baseUrl: BASE_URL,
+      token: TOKEN,
+      fetch: (input, init) => {
+        if (new URL(String(input)).pathname !== "/v1/goal") return daemon.fetch(input, init);
+        if (++goals > 1) return daemon.fetch(input, init);
+        return new Promise((resolve) => { answer = resolve; });
+      },
+    });
+    const store = createAppStore();
+    const sync = startSync({ client: daemon.client(), store, connect: daemon.connect, backoff: () => 0 });
+    onTestFinished(() => sync.stop());
+    await sync.idle();
+    render(<GoalPanel client={client} repo={REPO} root={ROOT} store={store} />);
+    await waitFor(() => expect(goals).toBe(1));
+    if (meanwhile === "its lane freeing") daemon.send({ type: "resnapshot", reason: "reads_free", lanes: ["one"] });
+    else if (meanwhile === "a goal event") daemon.publish("autopilot.progress", { repo_root: REPO, root_id: ROOT });
+    else {
+      daemon.sockets[0].hangUp();
+      await vi.waitFor(() => expect([daemon.sockets.length, store.getState().connection]).toEqual([2, "open"]));     // open again before the busy answer
+    }
+    await flush();
+    await sync.idle();
+    answer(new Response(JSON.stringify({ error: { code: "busy", message: "The daemon is busy reading", lane: "one" } }), { status: 503 }));
+    await flush();
+    await flush();
+    expect(screen.queryByText(/busy reading/)).toBeNull();
+    expect(goals).toBe(again ? 2 : 1);
+    if (again) await waitFor(() => expect(screen.getByText("1 of 2 milestones complete")).toBeTruthy());
+    else {
+      daemon.publish("autopilot.progress", { repo_root: REPO, root_id: ROOT });     // still waiting on its lane
+      await flush();
+      await sync.idle();
+      expect(goals).toBe(1);
+      // A new events connection would never say its lane freed: the reconnect reads it.
+      daemon.sockets[0].hangUp();
+      await waitFor(() => expect(screen.getByText("1 of 2 milestones complete")).toBeTruthy());
+      expect(goals).toBe(2);
+    }
+  });
+
+  it("keeps the goal shown, with no read and no error, while the events connection is down after a busy answer, and reads it once a new one opens", async () => {
+    const daemon = new FakeDaemon({ goal: structuredClone(goal) });
+    let busy = false;
+    let goals = 0;
+    const client = new DaemonClient({
+      baseUrl: BASE_URL,
+      token: TOKEN,
+      fetch: (input, init) => {
+        if (new URL(String(input)).pathname === "/v1/goal") {
+          goals++;
+          if (busy) {
+            busy = false;
+            return Promise.resolve(new Response(JSON.stringify({ error: { code: "busy", message: "The daemon is busy reading", lane: "one" } }), { status: 503 }));
+          }
+        }
+        return daemon.fetch(input, init);
+      },
+    });
+    const store = createAppStore();
+    const gate = gatedConnect(daemon);
+    const sync = startSync({ client: daemon.client(), store, connect: gate.connect, backoff: () => 0 });
+    onTestFinished(() => sync.stop());
+    render(<GoalPanel client={client} repo={REPO} root={ROOT} store={store} />);
+    await waitFor(() => expect(screen.getByText("1 of 2 milestones complete")).toBeTruthy());
+
+    const finished = structuredClone(goal);
+    finished.milestones!.forEach((m) => (m.status = "passed"));
+    daemon.data.goal = finished;
+    busy = true;
+    daemon.publish("autopilot.progress", { repo_root: REPO, root_id: ROOT });     // read, and answered busy
+    await waitFor(() => expect(busy).toBe(false));
+    await flush();
+    const read = goals;
+    gate.down();
+    await vi.waitFor(() => expect(store.getState().connection).toBe("connecting"));
+    await flush();
+    expect(goals).toBe(read);     // no new connection yet to say the lane freed: nothing read
+    expect(screen.getByText("1 of 2 milestones complete")).toBeTruthy();
+    expect(screen.queryByText(/busy reading/)).toBeNull();
+
+    gate.up();     // the replacement opens: it would never say the lane freed for the refused read
+    await waitFor(() => expect(screen.getByText("2 of 2 milestones complete")).toBeTruthy());
+    expect(goals).toBe(read + 1);
+  });
+
+  it("a goal read refused on one events connection, answered after a replacement opened and dropped, waits for the next to open, then reads", async () => {
+    const daemon = new FakeDaemon({ goal: structuredClone(goal) });
+    let answer!: (r: Response) => void;
+    let goals = 0;
+    const client = new DaemonClient({
+      baseUrl: BASE_URL,
+      token: TOKEN,
+      fetch: (input, init) => {
+        if (new URL(String(input)).pathname !== "/v1/goal") return daemon.fetch(input, init);
+        if (++goals > 1) return daemon.fetch(input, init);
+        return new Promise((resolve) => { answer = resolve; });
+      },
+    });
+    const store = createAppStore();
+    const gate = gatedConnect(daemon);
+    const sync = startSync({ client: daemon.client(), store, connect: gate.connect, backoff: () => 0 });
+    onTestFinished(() => sync.stop());
+    await sync.idle();
+    render(<GoalPanel client={client} repo={REPO} root={ROOT} store={store} />);
+    await waitFor(() => expect(goals).toBe(1));     // out on the first connection
+    daemon.sockets[0].hangUp(1006);
+    await vi.waitFor(() => expect([store.getState().connectionOpens, store.getState().connection]).toEqual([2, "open"]));
+    gate.down();     // the replacement drops too; the next stays connecting
+    await vi.waitFor(() => expect(store.getState().connection).toBe("connecting"));
+    answer(new Response(JSON.stringify({ error: { code: "busy", message: "The daemon is busy reading", lane: "one" } }), { status: 503 }));
+    await flush();
+    expect(goals).toBe(1);     // no connection to read for
+    expect(screen.queryByText(/busy reading/)).toBeNull();
+
+    gate.up();
+    await waitFor(() => expect(screen.getByText("1 of 2 milestones complete")).toBeTruthy());
+    expect(goals).toBe(2);
   });
 
   it("discards an invalidated goal response and coalesces updates during its read", async () => {

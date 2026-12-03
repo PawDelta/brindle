@@ -17,6 +17,7 @@ import sqlite3
 import threading
 import time
 import uuid
+import weakref
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, fields
 from typing import Callable, Iterator
@@ -2412,9 +2413,74 @@ def adopt_visual_grants(c: sqlite3.Connection, root: str | None = None) -> None:
         c.execute("UPDATE visual_person_words SET source=? WHERE root_id=? AND source='grant'", (source, row["root_id"]))
 
 
-# Each thread's read-only connections (DB.reader), by file: {path: ((device, inode), connection)}.
-# A thread's own, so two threads never share one; they close when their thread ends.
-_readers = threading.local()
+# How many read-only connections (DB.reader) the process may have open at once,
+# lent and kept together. The local read lane (routes_read.LocalReadLane) has as
+# many slots, so its reads never wait here; the few readers outside it (the
+# usable-CLI refresh, the idle-exit check) wait for one to come back.
+READERS = 6
+
+_Held = tuple[tuple[int, int] | None, sqlite3.Connection]
+
+
+class _Readers:
+    """The read-only connections DB.reader lends, by file: each to one request
+    at a time (whatever thread serves it), back at ``done()``. At most
+    ``READERS`` are open at once; a reader asked for while that many are lent
+    waits for one to come back. They live only while reads are in flight: when
+    the last one comes back, every kept connection is closed. One left open at
+    rest would hold its SQLite lock on the file, and while any connection of
+    this process holds one, SQLite parks the fd of every other connection that
+    closes (it can't close it without dropping that lock) instead of closing
+    it, so the daemon's open files would sit at its busiest moment for good."""
+
+    def __init__(self) -> None:
+        self.changed = threading.Condition()
+        self.pid = os.getpid()
+        self.idle: dict[str, list[_Held]] = {}
+        self.lent = 0
+        self.waiting = 0    # takers waiting for a reader to come back
+
+    def take(self, p: str) -> _Held | None:
+        """Lend one more, waiting while ``READERS`` are lent: a kept
+        connection to ``p``, or None for the caller to open one (a kept one to
+        another file is closed if that one would be past the limit)."""
+        if self.pid != os.getpid():     # a fork child's inherited ones aren't its own
+            self.__init__()
+        with self.changed:
+            if self.lent >= READERS:
+                self.waiting += 1
+                self.changed.notify_all()   # whoever watches the queue (a test) sees this one wait
+                self.changed.wait_for(lambda: self.lent < READERS)
+                self.waiting -= 1
+            self.lent += 1
+            kept = self.idle.get(p)
+            if kept:
+                return kept.pop()
+            # Closed before the lock is let go, so no other open overlaps them.
+            excess = self.lent + sum(len(each) for each in self.idle.values()) - READERS
+            for each in self.idle.values():
+                while each and excess > 0:
+                    each.pop()[1].close()
+                    excess -= 1
+        return None
+
+    def give_back(self, p: str, held: _Held | None) -> None:
+        """``held`` (None: the lend failed before a connection) has come back."""
+        if self.pid != os.getpid():
+            return      # the parent's: not ours to keep or close
+        with self.changed:
+            self.lent -= 1
+            if held is not None:
+                self.idle.setdefault(p, []).append(held)
+            if self.lent == 0:      # closed before the lock is let go, so no new open overlaps them
+                for each in self.idle.values():
+                    for _, conn in each:
+                        conn.close()
+                self.idle = {}
+            self.changed.notify_all()   # notify() could wake a watcher instead of a taker
+
+
+_readers = _Readers()
 
 
 def _file_id(path: str) -> tuple[int, int] | None:
@@ -2428,28 +2494,39 @@ def _file_id(path: str) -> tuple[int, int] | None:
 class DB:
     _reads_only = False         # a DB.reader(): its connection refuses writes
     _writer: "DB | None" = None   # the plain DB a reader's writes went to, until done()
+    _lease: "weakref.finalize | None" = None   # gives a reader's connection back, once
 
     @classmethod
     def reader(cls, path: str | None = None) -> "DB":
-        """This thread's read-only connection to the database at ``path``,
-        as a DB: opened (and set up, as any DB() is) the first time the
-        thread asks, then the same connection every time after, so SQLite
-        parses the schema once per thread instead of once per request.
-        ``PRAGMA query_only`` makes SQLite refuse any write on it: what a
-        read path writes goes through ``writer``. Each statement commits on
-        its own (no transaction is left open between calls), so every read
-        sees what was committed before it. Never close its connection: call
-        ``done()`` when the request ends, which closes only the writer."""
+        """A read-only connection to the database at ``path``, as a DB, lent
+        until ``done()``: one another read gave back while reads were in
+        flight, else a new one (set up, as any DB() is). Overlapping reads,
+        the app's bursts, so share a few connections instead of each opening
+        one and SQLite parsing the schema again. While ``READERS`` are lent it
+        waits for one to come back, so never ask for a second one before
+        ``done()`` on the first. ``PRAGMA query_only`` makes SQLite refuse any
+        write on it: what a read path writes goes through ``writer``. Each
+        statement commits on its own (no transaction is left open between
+        calls), so every read sees what was committed before it. Never close
+        its connection: call ``done()`` when the request ends (one dropped
+        without it is given back when it is collected)."""
         p = str(path) if path is not None else str(db_path())
         if p in (":memory:", ""):      # "" is a temporary database: no file, so no identity to check
             raise ValueError("a reader needs a database file")
-        if getattr(_readers, "pid", None) != os.getpid():
-            _readers.pid, _readers.conns = os.getpid(), {}  # a fork child's inherited ones aren't its own
-        held = _readers.conns.get(p)
-        if held is None or held[0] != _file_id(p):  # first use, or the file there was replaced
-            held = _readers.conns[p] = cls._open_reader(p)
+        held = _readers.take(p)
+        try:
+            if held is not None and held[0] != _file_id(p):  # the file there was replaced
+                held[1].close()
+                held = None
+            if held is None:
+                held = cls._open_reader(p)
+        except BaseException:
+            _readers.give_back(p, None)
+            raise
         db = object.__new__(cls)
         db.path, db.conn, db._reads_only = p, held[1], True
+        db._lease = weakref.finalize(db, _readers.give_back, p, held)
+        db._lease.atexit = False
         return db
 
     @classmethod
@@ -2478,11 +2555,16 @@ class DB:
         return self._writer
 
     def done(self) -> None:
-        """A reader's request has ended: close the DB its writes opened. Its
-        own connection stays open for the thread's next reader()."""
+        """A reader's request has ended: close the DB its writes opened and
+        give its connection back, for a read still in flight to reuse (closed
+        once none is). Calling it again does nothing."""
         writer, self._writer = self._writer, None
-        if writer is not None:
-            writer.conn.close()
+        try:
+            if writer is not None:
+                writer.conn.close()
+        finally:
+            if self._lease is not None:
+                self._lease()       # a finalize runs once: a second done() does nothing
 
     def __init__(self, path: str | None = None) -> None:
         p = str(path) if path is not None else str(db_path())

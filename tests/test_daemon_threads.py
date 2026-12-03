@@ -55,7 +55,7 @@ def test_local_reads_past_the_lane_queue_and_leave_other_reads_alone(db, monkeyp
     monkeypatch.setattr(routes_read.config, "visuals_setting", setting)
     daemon = build_app("x" * 43)
     app, lane = daemon.app, daemon.state.local_read_lane      # past the token guard
-    renders = lane.workers.total_tokens + 2
+    renders = lane.renders.total_tokens + 2
 
     async def get(path):
         scope = {"type": "http", "method": "GET", "path": path, "query_string": b"", "headers": [],
@@ -76,10 +76,10 @@ def test_local_reads_past_the_lane_queue_and_leave_other_reads_alone(db, monkeyp
                 tg.start_soon(get, "/v1/snapshot")
             tg.start_soon(get, "/v1/user-settings")
             await anyio.wait_all_tasks_blocked()
-            seen = (lane.workers.borrowed_tokens, lane.workers.statistics().tasks_waiting,
+            seen = (lane.renders.borrowed_tokens, lane.renders.statistics().tasks_waiting,
                     default.borrowed_tokens)
             release.set()
-        assert seen == (lane.workers.total_tokens, 2, 1)
+        assert seen == (lane.renders.total_tokens, 2, 1)
 
     anyio.run(main)
 

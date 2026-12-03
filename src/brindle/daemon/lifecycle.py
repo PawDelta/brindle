@@ -289,9 +289,12 @@ def _agents_running() -> bool:
     try:
         panes = tmux.list_panes()
         db = DB.reader()
-        return (any(job.source == "owned" for job in db.list_active_jobs())
-                or any(agents.is_alive(a, panes) for a in db.list_agents()
-                       if a.status not in ("done", "paused")))
+        try:
+            return (any(job.source == "owned" for job in db.list_active_jobs())
+                    or any(agents.is_alive(a, panes) for a in db.list_agents()
+                           if a.status not in ("done", "paused")))
+        finally:
+            db.done()
     except Exception:
         return True     # can't tell: stay up rather than strand an app
 
