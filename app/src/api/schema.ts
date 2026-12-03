@@ -239,6 +239,7 @@ export interface AgentDTO {
   status: string;
   status_since?: number | null;
   subagents?: NativeSubagentDTO[];
+  surface: "native" | "terminal";
   tmux_server?: string | null;
   tokens?: string | null;
   unread?: number | null;
