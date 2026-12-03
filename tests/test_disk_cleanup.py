@@ -582,9 +582,11 @@ def test_scratch_prune_and_pool_sweep_keep_a_folder_a_process_is_in(db, repo, mo
 
 class _Windows:
     """``wincwd.API`` faked: Windows as ``procs.cwds`` and ``disk.live_in``
-    see it, with what a real one lists that can't be read (a Windows 11 VM
-    showed them): the kernel's System process (no user), a system service,
-    and Defender's protected helper running as this user. Then this process
+    see it, with what a real one lists that can't be read (a Windows 11 VM,
+    not as an administrator, showed them): the kernel's protected System
+    process and a csrss.exe this user may not open, both with no user named,
+    a system service, and Defender's protected helper running as this user.
+    Then this process
     (in its folder, with the trailing separator Windows keeps) and this
     user's processes in ``folders`` (pid -> folder, or the OSError reading
     it raises). ``then``: listing number -> folders from that listing on.
@@ -593,8 +595,8 @@ class _Windows:
     ME = "S-1-5-21-1-2-3-1001"
 
     def __init__(self):
-        self.folders: dict[int, str | OSError] = {}
-        self.then: dict[int, dict[int, str | OSError]] = {}
+        self.folders: dict[int, str | Exception] = {}
+        self.then: dict[int, dict[int, str | Exception]] = {}
         self.held: set[str] = set()
         self.listings = 0
         self.unlisted: OSError | None = None
@@ -607,7 +609,7 @@ class _Windows:
         self.folders.update(self.then.get(self.listings, {}))
         if self.unlisted is not None:
             raise self.unlisted
-        return [(0, "?", None), (4, "System", None), (812, "svchost.exe", "S-1-5-18"),
+        return [(4, "System", None), (616, "csrss.exe", None), (812, "svchost.exe", "S-1-5-18"),
                 (5640, "DefenderSessionHelper.exe", self.ME), (os.getpid(), "python.exe", self.ME),
                 *((pid, "node.exe", self.ME) for pid in self.folders)]
 
@@ -616,10 +618,9 @@ class _Windows:
 
         if pid == os.getpid():
             return os.getcwd() + os.sep
-        if pid == 5640:
-            raise wincwd.Protected(pid)
-        found = self.folders.get(pid, PermissionError(errno.EACCES, "Access is denied"))
-        if isinstance(found, OSError):
+        unreadable = {4: wincwd.Protected(4), 616: wincwd.Closed(616), 5640: wincwd.Protected(5640)}
+        found = self.folders.get(pid, unreadable.get(pid, PermissionError(errno.EACCES, "Access is denied")))
+        if isinstance(found, Exception):
             raise found
         return found
 
@@ -658,6 +659,8 @@ def test_on_windows_a_worktree_nothing_is_in_is_free_and_the_merged_sweep_remove
 @pytest.mark.parametrize("blocker", [
     "agent",
     "unreadable",
+    pytest.param("closed", marks=pytest.mark.variant(
+        "a process Windows names as this user's that won't even open must not be taken for another user's")),
     pytest.param("unlisted", marks=pytest.mark.variant(
         "the process list itself failing must keep worktrees too, not read as nobody there")),
 ])
@@ -674,6 +677,10 @@ def test_on_windows_the_merged_sweep_keeps_a_worktree_with_a_live_agent_or_while
         monkeypatch.setattr(agents, "is_alive", lambda a, *rest, **kw: True)
     elif blocker == "unreadable":
         as_windows.folders[4242] = PermissionError(errno.EACCES, "Access is denied")
+    elif blocker == "closed":
+        from brindle import wincwd
+
+        as_windows.folders[4242] = wincwd.Closed(4242)
     else:
         as_windows.unlisted = OSError("WTSEnumerateProcessesExW failed")
 

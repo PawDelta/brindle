@@ -613,20 +613,19 @@ def _windows_cwds(api, ignore: frozenset[str]) -> dict[int, str]:
     """``cwds`` on Windows (``wincwd``): the folder of every process of this
     user, read from its memory. A process another user's token runs (a
     system service, say) is left out, as ``cwds`` leaves out another user's
-    elsewhere, and so are the kernel's own two (pid 0, idle, and 4, System,
-    on every Windows: no user and no folder) and a protected process
-    (``wincwd.Protected``: Windows' or an antivirus's own signed helper).
-    Any other, one whose user Windows doesn't say included, is this user's:
-    if its folder can't be read it raises ``Refused``, unless ``ignore``
-    names its image (``node.exe`` or ``node``). One that exited meanwhile
-    holds nothing."""
+    elsewhere, and so is a protected process (``wincwd.Protected``:
+    Windows' or an antivirus's own signed helper, System included) and one
+    Windows names no user for that this user may not open at all
+    (``wincwd.Closed``). Any other is this user's: if its folder can't be
+    read it raises ``Refused``, unless ``ignore`` names its image
+    (``node.exe`` or ``node``). One that exited meanwhile holds nothing."""
     from brindle import wincwd
 
     me = api.me()
     out: dict[int, str] = {}
     for pid, name, sid in api.processes():
-        if pid in (0, 4) or (sid is not None and sid != me):
-            continue    # the kernel's, or another user's
+        if sid is not None and sid != me:
+            continue    # another user's
         try:
             out[pid] = api.folder(pid)
         except wincwd.Gone:
@@ -635,7 +634,9 @@ def _windows_cwds(api, ignore: frozenset[str]) -> dict[int, str]:
             log.debug("brindle: %s (pid %s) is a protected process: its folder can't be read, and it never "
                       "runs in a project", name, pid)
             continue
-        except OSError as e:
+        except (wincwd.Closed, OSError) as e:
+            if isinstance(e, wincwd.Closed) and sid is None:
+                continue    # whose Windows won't say, and not this user's: it could open its own
             if wincwd.image_names(name) & ignore:
                 log.debug("brindle: %s (pid %s) has a folder that can't be read; live_check_ignore excuses it",
                           name, pid)

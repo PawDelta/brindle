@@ -11,8 +11,10 @@ may read the memory of can be read: one of this user's own at the same or a
 lower integrity level.
 
 Whose a process is comes from ``WTSEnumerateProcessesExW``, which lists every
-process with the user of its token without opening it: a system service is
-told apart from this user's processes even when it can't be opened.
+process with the user of its token, but names no user for one the caller
+can't open (csrss.exe to anyone but an administrator). Such a process is not
+this user's (``Closed``); nor is a protected one (``Protected``), whatever
+user it runs as.
 
 ``held`` is the last check before a removal: a folder that is some process's
 current folder (or that anything has open without letting it be deleted) can't
@@ -38,6 +40,15 @@ class Protected(Exception):
     vendor signed runs as one, and no one may read its memory. Windows'
     own helpers (DefenderSessionHelper.exe runs as each signed-in user),
     never anyone's work in a project folder."""
+
+
+class Closed(Exception):
+    """A process this user may not even open to ask about it
+    (``PROCESS_QUERY_LIMITED_INFORMATION`` refused). A process gets its
+    access list from its user's token, which lets that user open it, and
+    Windows grants that right across integrity levels: so this is not a
+    process of this user's (csrss.exe, dwm.exe, a service's WmiPrvSE.exe,
+    all of whose users Windows won't name to someone who can't open them)."""
 
 
 class Win32:
@@ -99,7 +110,8 @@ class Win32:
     def folder(self, pid: int) -> str:
         """The current folder of process ``pid``. Raises Gone when it has
         exited, Protected when it is a protected process whose memory is
-        closed to everyone, OSError when its folder can't be read."""
+        closed to everyone, Closed when this user may not open it at all,
+        OSError when its folder can't be read."""
         import ctypes
 
         if ctypes.sizeof(ctypes.c_void_p) != 8:
@@ -111,11 +123,17 @@ class Win32:
             if err == 87:   # ERROR_INVALID_PARAMETER: no such process (any more)
                 raise Gone(pid)
             limited = k32.OpenProcess(0x1000, False, pid)
-            if limited:
-                try:
-                    _unless_protected(limited, pid, ctypes.WinError(err))  # type: ignore[attr-defined]
-                finally:
-                    k32.CloseHandle(limited)
+            if not limited:
+                again = ctypes.get_last_error()  # type: ignore[attr-defined]
+                if again == 87:
+                    raise Gone(pid)
+                if again == 5:     # ERROR_ACCESS_DENIED, even to a query-limited open
+                    raise Closed(pid) from ctypes.WinError(err)  # type: ignore[attr-defined]
+                raise ctypes.WinError(err)  # type: ignore[attr-defined]
+            try:
+                _unless_protected(limited, pid, ctypes.WinError(err))  # type: ignore[attr-defined]
+            finally:
+                k32.CloseHandle(limited)
             raise ctypes.WinError(err)  # type: ignore[attr-defined]
         try:
             return _read_folder(k32, handle, pid)
