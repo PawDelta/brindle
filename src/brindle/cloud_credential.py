@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import base64
 import contextlib
-import fcntl
 import hashlib
 import io
 import json
@@ -38,7 +37,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, TextIO
 
-from brindle import airgap, config
+from brindle import airgap, config, filelock
 
 log = logging.getLogger(__name__)
 
@@ -394,7 +393,7 @@ def mint_lock(d: Path, timeout: float = LOCK_TIMEOUT):
         deadline = time.monotonic() + timeout
         while True:
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                filelock.acquire(fd, blocking=False)
                 break
             except BlockingIOError:
                 if time.monotonic() > deadline:
@@ -403,7 +402,7 @@ def mint_lock(d: Path, timeout: float = LOCK_TIMEOUT):
         try:
             yield
         finally:
-            fcntl.flock(fd, fcntl.LOCK_UN)
+            filelock.release(fd)
     finally:
         os.close(fd)
 

@@ -19,7 +19,6 @@ prompt, so every task routed to that model fails the same way. This module
 from __future__ import annotations
 
 import json
-import fcntl
 import os
 import re
 import subprocess
@@ -28,7 +27,7 @@ from dataclasses import dataclass
 from contextlib import contextmanager
 from typing import Callable, Iterable, Mapping
 
-from brindle import spawn
+from brindle import filelock, spawn
 from brindle.config import brindle_home
 
 REFUSAL_TTL = 3600.0       # seconds a refused profile stays out of routing
@@ -188,12 +187,8 @@ def _refusal_lock():
     # Detached launch observers and routing run in different processes.
     # Serialize the entire read/update/replace, including first_time's writes.
     os.makedirs(os.path.dirname(_path()), exist_ok=True)
-    with open(_path() + ".lock", "a") as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+    with open(_path() + ".lock", "a") as lock, filelock.held(lock):
+        yield
 
 
 # Names and non-secret IDs that say which cloud account a profile calls; never keys.
