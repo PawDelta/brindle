@@ -6,52 +6,52 @@
     {
       "name": "a clean BRINDLE_HOME and a fresh git repo",
       "ok": true,
-      "detail": "<user>\\AppData\\Local\\Temp\\brindle-mvp-naoo6k4u\\repo, one commit 24b1aa5; BRINDLE_HOME <user>\\AppData\\Local\\Temp\\brindle-mvp-naoo6k4u\\home is new"
+      "detail": "<user>\\AppData\\Local\\Temp\\brindle-mvp-_sh7zel0\\repo, one commit 1c94f40; BRINDLE_HOME <user>\\AppData\\Local\\Temp\\brindle-mvp-_sh7zel0\\home is new"
     },
     {
       "name": "the daemon runs natively",
       "ok": true,
-      "detail": "C:\\bw\\1ea4356b\\.venv\\Scripts\\brindle.exe daemon: pid 20176, 127.0.0.1:56239, api 1.0"
+      "detail": "C:\\bw\\1ea4356b\\.venv\\Scripts\\brindle.exe daemon: pid 24248, 127.0.0.1:58686, api 1.0"
     },
     {
       "name": "a supervisor session starts",
       "ok": true,
-      "detail": "session 43c8a7f5, Claude Code session a72c3294-0504-4267-95fd-0d705b5a3d1f, psmux window %84800002"
+      "detail": "session 34ef6acf, Claude Code session ce666378-a526-42cc-88f4-3e059cffabf5, psmux window %85400002"
     },
     {
       "name": "the app's endpoints show the session and its live terminal",
       "ok": true,
-      "detail": "GET /v1/sessions lists 43c8a7f5 (processing); GET /v1/snapshot gives window %84800002; WS /v1/pty_view sent 3007 characters of the pane, among them the task's rows: ❯ This is a tiny demo. Make exactly one assign call now, and do nothing else yourself: agent_profile | \"dev.claude-haiku\", weight \"light\", branch \"demo/add-line\", files [\"NOTES.md\"], task \"Append one line to NOTES.md | that says exactly: hello from native Windows. Commit it, then report.\", done_when \"git grep -q native NOTES.md"
+      "detail": "GET /v1/sessions lists 34ef6acf (processing); GET /v1/snapshot gives window %85400002; WS /v1/pty_view sent 4172 characters of the pane, among them the task's rows: ❯ This is a tiny demo. Make exactly one assign call now, and do nothing else yourself: agent_profile | \"dev.claude-haiku\", weight \"light\", branch \"demo/add-line\", files [\"NOTES.md\"], task \"Append one line to NOTES.md | that says exactly: hello from native Windows. Commit it, then report.\", done_when \"git grep -q native NOTES.md | ●The one assign call is in. It's queued as task 54217898 with a Clau"
     },
     {
       "name": "the supervisor assigns a Claude worker",
       "ok": true,
-      "detail": "worker be9d6a57 (dev.claude-haiku), branch demo/add-line from main"
+      "detail": "worker 6d78bd71 (dev.claude-haiku), branch demo/add-line from main"
     },
     {
       "name": "the worker reports",
       "ok": true,
-      "detail": "worker be9d6a57 reported: Appended \"hello from native Windows\" to NOTES.md (after the existing \"# Notes\" heading, with a blank line before it) and committed on demo/add-line as bffd3bd. Finish line `git grep -q native NOTES.md` exits 0. Note for the supervisor: at the start I read NOTES.md from the main checkout path (<user>"
+      "detail": "worker 6d78bd71 reported: Appended \"hello from native Windows\" to NOTES.md (line 2, after the existing \"# Notes\" heading) and committed it on demo/add-line as c499c3f. The content check shows \"native\" matching on line 2 of NOTES.md. I did not capture the exit code of `git grep -q native NOTES.md` directly, but the match is c"
     },
     {
       "name": "brindle's reviewer approves the branch",
       "ok": true,
-      "detail": "reviewer 7ab69501 (review.claude-sonnet.low) approved bffd3bd41946: No blockers. NOTES.md gains the exact text \"hello from native Windows\", committed; only the declared file changed. No tests are needed for a docs change.\n\nMinor: NOTES.md:2 also adds a blank separator line, so two lines were added where the task said one. This is normal Markdown spacing.\n\nChecks: I "
+      "detail": "reviewer 8c07e18a (review.claude-sonnet.low) approved c499c3f24273: No blockers, supervisor-action items or minor findings. `git diff main...HEAD` (run by me) shows only NOTES.md changed, gaining the one requested line, `hello from native Windows`. The finish line (`git grep -q native NOTES.md`) is met based on the diff; I didn't run it. The supplied repo check pass"
     },
     {
       "name": "brindle merges the branch",
       "ok": true,
-      "detail": "brindle merged demo/add-line at bffd3bd41946"
+      "detail": "brindle merged demo/add-line at c499c3f24273"
     },
     {
       "name": "the merged commit is on the session branch",
       "ok": true,
-      "detail": "bffd3bd41946 is on main (41a2032), NOTES.md has 'hello from native Windows'"
+      "detail": "c499c3f24273 is on main (df0cb3d), NOTES.md has 'hello from native Windows'"
     },
     {
       "name": "the session's terminal is still live after the merge",
       "ok": true,
-      "detail": "GET /v1/sessions lists 43c8a7f5 (idle); GET /v1/snapshot gives window %84800002; WS /v1/pty_view sent 4402 characters of the pane, among them the task's rows: ❯ This is a tiny demo. Make exactly one assign call now, and do nothing else yourself: agent_profile | \"dev.claude-haiku\", weight \"light\", branch \"demo/add-line\", files [\"NOTES.md\"], task \"Append one line to NOTES.md | that says exactly: hello from native Windows. Commit it, then report.\", done_when \"git grep -q native NOTES.md | ● The worker started. brindle reports worker be9d6a57 (dev.claude-ha"
+      "detail": "GET /v1/sessions lists 34ef6acf (processing); GET /v1/snapshot gives window %85400002; WS /v1/pty_view sent 4622 characters of the pane, among them the task's rows: that says exactly: hello from native Windows. Commit it, then report.\", done_when \"git grep -q native NOTES.md | branch demo/add-line. It will start once the machine has room. The worker's branch will be reviewed and merged by | ● The queued task has started. Worker 6d78bd71 (dev.claude-haiku) is now running on branch demo/add-line in workspace | ●The worker's branch was reviewed, approved,and mer"
     },
     {
       "name": "the session closes",
@@ -66,7 +66,7 @@
     {
       "name": "no WSL process was started",
       "ok": true,
-      "detail": "Windows' process trace saw no wsl*, vmmem* or System32\\bash.exe start, and did see this run's psmux.exe (483), claude.exe (24), git.exe (581)"
+      "detail": "Windows' process trace saw no wsl*, vmmem* or System32\\bash.exe start, and did see this run's psmux.exe (1247), claude.exe (36), git.exe (19057)"
     }
   ],
   "versions": {
@@ -77,7 +77,7 @@
     "claude": "2.1.335 (Claude Code)",
     "git": "git version 2.56.1.windows.1",
     "brindle": "0.6.11",
-    "brindle_commit": "a916ecc6a77793b7e2a0349caea2ee719de8554b"
+    "brindle_commit": "23ae04942b823549f99d38212e386118ea703343"
   },
   "blockers_fixed": [
     {
