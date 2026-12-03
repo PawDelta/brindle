@@ -32,6 +32,9 @@ caller itself:
   for a hold), and only with that agent's own allowlisted settings. Nothing
   else is readable through it, and it changes nothing.
 
+The telemetry settings route checks its own turn-ons so an authenticated
+caller can always turn counts off.
+
 The job kill route accepts only a verified Unix-socket agent. The job claim
 transaction checks that this agent owns or supervises the job."""
 
@@ -52,12 +55,13 @@ from brindle.daemon import peer
 APP_ORIGINS = ("tauri://localhost", "http://tauri.localhost")
 FIRST_FRAME_TIMEOUT = 10.0      # seconds a WebSocket has to send its token
 WS_UNAUTHORIZED = 4401          # close code for a WebSocket whose first frame isn't the token
-CALLER_TTL = 5.0                # seconds a Unix-socket caller's agent check is reused
+CALLER_TTL = 5.0                # seconds a caller's agent check is reused
 CALLER_CHECK_LIMIT = 20.0        # includes time queued behind other caller checks
 # Process-wide, so guards cannot grow a separate pool for every connection.
 # A stuck process probe must not occupy the daemon's default executor.
 _CALLER_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="brindle-caller")
-_CALLER_UNCHECKED = "the caller can't be checked"
+CALLER_UNCHECKED = "the caller can't be checked"
+TELEMETRY_CALLER_CHECK = "brindle.telemetry_caller_check"
 
 
 def _hold_route(path: str) -> bool:
@@ -141,10 +145,14 @@ class Guard:
             scope[JOB_KILL_CALLER] = next(iter(callers))
             await self.app(scope, receive, send)
             return
-        # Only the Unix socket names its caller: over TCP the token is all that keeps agents out.
-        refused = await self._agent_caller(scope[peer.PEER_PID]) if peer.PEER_PID in scope else None
+        if scope["type"] == "http" and scope.get("method") == "POST" and scope["path"] == "/v1/active-ping":
+            # This route checks turn-ons after reading the body. Any authenticated caller can opt out.
+            scope[TELEMETRY_CALLER_CHECK] = self._agent_caller
+            refused = None
+        else:
+            refused = await self._agent_caller(scope[peer.PEER_PID]) if peer.PEER_PID in scope else None
         if scope["type"] == "websocket":
-            if origin_ok and refused == _CALLER_UNCHECKED:
+            if origin_ok and refused == CALLER_UNCHECKED:
                 if (await receive())["type"] == "websocket.connect":
                     await send({"type": "websocket.accept"})
                     await send({"type": "websocket.close", "code": 1013})
@@ -157,7 +165,7 @@ class Guard:
         if not origin_ok:
             await _reject(send, 403, "forbidden", "requests from another origin are refused")
             return
-        if refused == _CALLER_UNCHECKED:
+        if refused == CALLER_UNCHECKED:
             await _reject(send, 503, "caller_unavailable", "caller verification is temporarily unavailable")
             return
         if refused:
@@ -187,7 +195,7 @@ class Guard:
             try:
                 check = asyncio.get_running_loop().run_in_executor(_CALLER_EXECUTOR, peer.agent_caller, pid)
             except Exception:
-                return _CALLER_UNCHECKED
+                return CALLER_UNCHECKED
             self._caller_checks[pid] = check
             self._caller_deadlines[pid] = now + CALLER_CHECK_LIMIT
             check.add_done_callback(partial(self._caller_checked, pid))
@@ -204,7 +212,7 @@ class Guard:
             return refused
         except Exception:
             # Never expose process data from an exception to the requester.
-            return _CALLER_UNCHECKED
+            return CALLER_UNCHECKED
 
     def _caller_checked(self, pid: int, check: asyncio.Future[str | None]) -> None:
         """Publish the result before removing the in-flight entry.
@@ -214,7 +222,7 @@ class Guard:
         failures are never cached: the next request starts a new check once
         the previous worker has finished.
         """
-        refused = _CALLER_UNCHECKED
+        refused = CALLER_UNCHECKED
         if not check.cancelled():
             try:
                 result = check.result()
@@ -222,7 +230,7 @@ class Guard:
                     refused = result
             except Exception:
                 pass
-        if refused != _CALLER_UNCHECKED:
+        if refused != CALLER_UNCHECKED:
             self._callers[pid] = (time.monotonic(), refused)
         self._caller_checks.pop(pid, None)
         self._caller_deadlines.pop(pid, None)

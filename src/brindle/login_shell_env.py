@@ -16,9 +16,11 @@ kept: never ``PATH``, ``NODE_OPTIONS``, ``DYLD_*``, ``LD_*`` or a
 
 What was read stays in this process's memory, and leaves it only for the
 environment of a provider CLI: one the daemon launches, or one whose pane
-asks for its own (below). It is never logged, stored, put in a message or
-shown: this module has no logger, and nothing it raises or returns outside
-``for_launch`` and ``fetch`` carries a value.
+asks for its own (below). The daemon's own activity-ping requests go through
+the proxy it names too (``proxy_settings``). It is never logged, stored, put
+in a message or shown: this module has no logger, and nothing it raises or
+returns outside ``for_launch``, ``fetch`` and ``proxy_settings`` carries a
+value.
 
 A launch by the daemon (agents._window_environment: a session's own CLI, and
 every agent of a session it brings back) adds those settings to the provider
@@ -41,6 +43,19 @@ a refusal, or no answer within FETCH_SECONDS, the command starts as it did
 before: without them.
 
 ``login_shell_env: "off"`` in ~/.brindle/config.json turns all of it off.
+
+The activity ping (brindle.active_ping) takes its opt-outs and proxy
+settings from that same one read. brindle never runs an interactive shell,
+but a login shell runs the person's login profile and anything it sources
+(~/.zprofile and ~/.zlogin, plus ~/.zshenv, for zsh; ~/.bash_profile, which
+often sources ~/.bashrc, for bash; fish reads config.fish), so what those
+set counts as theirs. Of the read's output the ping keeps,
+apart from what a launch is given, the opt-outs and every proxy setting
+whatever its value (_ping_setting): a proxy it can't use must stop its
+send, never be dropped so that the send goes direct. Only a read that
+failed (or reads turned off, so none ran) leaves the daemon not knowing
+them (opt_outs_known): the app's sends then stay home. What the ping
+reads here is never added to a launch.
 """
 
 from __future__ import annotations
@@ -64,10 +79,15 @@ HOST_LISTS = ("NO_PROXY", "no_proxy")
 PATHS = ("NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
          "CLAUDE_CODE_CLIENT_CERT", "CLAUDE_CODE_CLIENT_KEY")
 PASSPHRASE = "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE"
+# The activity ping's opt-outs (brindle.active_ping), set in a shell profile:
+# the desktop app's daemon honours them too, and so do the CLIs it launches,
+# all but the air gap, which only the ping reads from here (PING_ONLY).
+OPT_OUTS = ("BRINDLE_NO_ACTIVE_PING", "DO_NOT_TRACK", "BRINDLE_AIRGAP")
+PING_ONLY = frozenset({"BRINDLE_AIRGAP"})
 # Claude Code's client certificate: no other provider's CLI is handed it.
 CLAUDE_ONLY = frozenset({"CLAUDE_CODE_CLIENT_CERT", "CLAUDE_CODE_CLIENT_KEY", PASSPHRASE})
 # Every name that is ever read. Nothing is added by config, a profile or the shell.
-ALLOWED = frozenset({*PROXIES, *HOST_LISTS, *PATHS, PASSPHRASE})
+ALLOWED = frozenset({*PROXIES, *HOST_LISTS, *PATHS, PASSPHRASE, *OPT_OUTS})
 
 _PROXY_SCHEMES = frozenset({"http", "https", "socks", "socks4", "socks4a", "socks5", "socks5h"})
 # One NO_PROXY entry: a host, a domain (".corp.example", "*.corp.example"), an
@@ -84,10 +104,17 @@ _SHELL_ENV = ("HOME", "USER", "LOGNAME", "SHELL", "PATH", "TMPDIR", "LANG")
 # them and never read. No single quote in it: it is handed to the shell
 # inside one, which zsh, bash and fish read alike.
 MARK = "brindle-login-shell-env"
-_PRINT = (f'printf "\\0%s\\0" {MARK}; '
-          "for n in " + " ".join(sorted(ALLOWED)) + '; do eval "v=\\${$n-}"; '
-          'if [ -n "$v" ]; then printf "%s=%s\\0" "$n" "$v"; fi; done; '
-          f'printf "%s\\0" {MARK}')
+
+
+def _printer(names) -> str:
+    return (f'printf "\\0%s\\0" {MARK}; '
+            "for n in " + " ".join(sorted(names)) + '; do eval "v=\\${$n-}"; '
+            'if [ -n "$v" ]; then printf "%s=%s\\0" "$n" "$v"; fi; done; '
+            f'printf "%s\\0" {MARK}')
+
+
+_PRINT = _printer(ALLOWED)
+PING_OPT_OUTS = OPT_OUTS
 
 
 def enabled() -> bool:
@@ -126,21 +153,32 @@ def _path(name: str, value: str) -> bool:
 def valid(name: str, value: str) -> bool:
     """Whether ``value`` is what ``name`` is for: a proxy an http(s) or socks
     URL, NO_PROXY a list of hosts, a certificate, key or bundle a file or
-    directory that exists. The passphrase is only checked for being text."""
+    directory that exists. The passphrase and the opt-outs are only checked
+    for being text."""
     if name not in ALLOWED or not _plain(value):
         return False
     if name in PROXIES:
         return _proxy(value)
     if name in HOST_LISTS:
         return _host_list(value)
-    return name == PASSPHRASE or _path(name, value)
+    return name == PASSPHRASE or name in OPT_OUTS or _path(name, value)
 
 
-def parse(output: bytes) -> dict[str, str]:
-    """The allowed, valid settings among the NUL-terminated NAME=value records
-    between the shell's two MARK records. What the person's profile printed
-    before the first or after the last is not looked at; output without both
-    (a shell cut short) gives nothing."""
+def _ping_setting(name: str, value: str) -> bool:
+    """What the ping keeps of the login read: its opt-outs (text), and every
+    proxy setting whatever it holds, so that one it can't use (a scheme it
+    doesn't speak, a URL that is none) stops its send (active_ping._proxy_for)
+    rather than being dropped, which would send it direct."""
+    if name in PROXIES or name in HOST_LISTS:
+        return bool(value)
+    return name in OPT_OUTS and _plain(value)
+
+
+def parse(output: bytes, accept: Callable[[str, str], bool] = valid) -> dict[str, str]:
+    """The settings ``accept`` takes (allowed, valid ones) among the
+    NUL-terminated NAME=value records between the shell's two MARK records.
+    What the person's profile printed before the first or after the last is
+    not looked at; output without both (a shell cut short) gives nothing."""
     mark = MARK.encode()
     _, began, rest = output.partition(b"\0" + mark + b"\0")
     records = rest.split(b"\0")
@@ -149,7 +187,7 @@ def parse(output: bytes) -> dict[str, str]:
     found: dict[str, str] = {}
     for record in records[:records.index(mark)]:
         name, eq, value = record.decode("utf-8", "replace").partition("=")
-        if eq and valid(name, value):
+        if eq and accept(name, value):
             found[name] = value
     return found
 
@@ -179,33 +217,71 @@ def read(run: Callable | None = None, environ: Mapping[str, str] | None = None) 
     allowed, valid settings it exports. {} when it can't be run, runs past
     LIMIT, or exits non-zero; what went wrong is deliberately not reported,
     since a failed run's output and error carry the shell's environment."""
+    output = _read_output(run, environ)
+    return {} if output is None else parse(output)
+
+
+def _read_output(run: Callable | None = None, environ: Mapping[str, str] | None = None) -> bytes | None:
+    """The login shell's output (``$SHELL -l -c``, never ``-i``: it runs the
+    person's login profile and anything that sources, such as ~/.bashrc from
+    ~/.bash_profile, or fish's config.fish), or None when it can't be run,
+    runs past LIMIT, exits non-zero or is cut short before its closing mark."""
     environ = os.environ if environ is None else environ
     shell = _login_shell(environ)
     if shell is None:
-        return {}
+        return None
     try:
         proc = (run or _run)([shell, "-l", "-c", f"/bin/sh -c '{_PRINT}'"], text=False, timeout=LIMIT,
                              env={k: environ[k] for k in _SHELL_ENV if k in environ})
     except Exception:  # noqa: BLE001 - a hang, a missing shell, no room: nothing is read
-        return {}
+        return None
     if proc.returncode != 0 or not isinstance(proc.stdout, bytes):
-        return {}
-    return parse(proc.stdout)
+        return None
+    if proc.stdout.count(MARK.encode() + b"\0") < 2:     # cut short before its closing mark
+        return None
+    return proc.stdout
+
+
+def _yes(value: str, name: str) -> bool:
+    # As the ping reads a value (active_ping.says_off).
+    from brindle import active_ping
+
+    return active_ping.says_off(value, name)
 
 
 # What the daemon's one read found: in memory only, for this process's launches.
 _values: dict[str, str] = {}
+# What the ping keeps of that same read (_ping_setting): opt-outs and proxies.
+_opt_outs: dict[str, str] = {}
+# Whether that read answered (opt-outs or none): until it has, the ping
+# can't tell "no opt-out" from "couldn't look" (opt_outs_known).
+_opt_outs_read: bool = False
 _loading: threading.Thread | None = None
+_load_lock = threading.Lock()
 # Whether this process is the one that reads (the daemon): its own launches add
 # the settings, so their panes have nothing to ask for (asks_daemon).
 _reader = False
 
 
 def load(run: Callable | None = None) -> None:
-    """The daemon's start: read the login shell's settings once, unless turned off."""
-    global _values, _reader
+    """Read the login shell once at daemon start, if login-shell reads are
+    enabled: what a launch adds, and what the ping keeps (its opt-outs and
+    proxies). An opt-out found is kept for good at once, so a command's
+    send honours it too."""
+    global _values, _opt_outs, _opt_outs_read, _reader
     _reader = True
-    _values = read(run) if enabled() else {}
+    if not enabled():
+        _values, _opt_outs, _opt_outs_read = {}, {}, False
+        return
+    output = _read_output(run)
+    if output is None:
+        _values, _opt_outs, _opt_outs_read = {}, {}, False
+        return
+    _values, _opt_outs, _opt_outs_read = parse(output), parse(output, _ping_setting), True
+    if any(_yes(_opt_outs.get(name, ""), name) for name in PING_OPT_OUTS):
+        from brindle import active_ping
+
+        active_ping.note_environment_opt_out()
 
 
 def load_in_background() -> None:
@@ -213,8 +289,65 @@ def load_in_background() -> None:
     start. A launch waits for it (for_launch), at most the shell's limit."""
     global _loading, _reader
     _reader = True
-    _loading = threading.Thread(target=load, name="brindle-login-shell-env", daemon=True)
-    _loading.start()
+    with _load_lock:
+        _loading = threading.Thread(target=load, name="brindle-login-shell-env", daemon=True)
+        _loading.start()
+
+
+def wait_loaded() -> None:
+    """Wait for the daemon's bounded shell read (at most LIMIT)."""
+    with _load_lock:
+        loader = _loading
+    if loader is not None and loader is not threading.current_thread():
+        loader.join()
+
+
+def read_value(name: str, *, wait: bool = True) -> str | None:
+    """What the daemon's read of the login shell found for ``name`` (waiting
+    for it, at most the shell's limit, unless ``wait`` is False: then what
+    it found so far). None in any other process."""
+    if wait:
+        wait_loaded()
+    return _opt_outs.get(name, _values.get(name))
+
+
+def opt_outs_known(*, wait: bool = True) -> bool:
+    """Whether this process (the daemon) read the ping's opt-outs from the
+    login shell, waiting for that read (unless ``wait`` is False: then
+    whether it has answered yet), with reading the login shell turned on:
+    False when the read failed, ran over, never ran or hasn't answered, or
+    the person turned the reads off (then none runs), so the app's send
+    stays home. The read takes the ping's state lock when it finds an
+    opt-out (load), so a caller holding that lock never waits for it
+    (active_ping._locked waits before taking the lock instead)."""
+    if wait:
+        wait_loaded()
+    return _opt_outs_read is True and enabled()
+
+
+def proxies_known(*, wait: bool = True) -> bool:
+    """Whether the proxies the daemon's own requests go by are known: in any
+    process but the daemon (which reads no shell), or once the daemon's read
+    answered. A read that failed, hasn't answered or is turned off
+    (``login_shell_env: off``: the profile may still name a proxy) leaves
+    them unknown: the ping, its forget included, then sends nothing rather
+    than go direct past a proxy the shell may name."""
+    if wait:
+        wait_loaded()
+    return not _reader or (enabled() and _opt_outs_read is True)
+
+
+def proxy_settings(*, wait: bool = True) -> dict[str, str]:
+    """The proxy settings (PROXIES, HOST_LISTS) the daemon's read of the
+    login shell found, for the daemon's own requests (the activity ping's,
+    brindle.active_ping), waiting for that read unless ``wait`` is False:
+    every one it exports, the ones a launch isn't given (_ping_setting)
+    included. Nothing when turned off, and nothing in any other process."""
+    if not enabled():
+        return {}
+    if wait:
+        wait_loaded()
+    return {n: v for n, v in {**_values, **_opt_outs}.items() if n in PROXIES or n in HOST_LISTS}
 
 
 def for_launch(provider: str, present: Mapping[str, str] | frozenset[str] = frozenset(),
@@ -226,11 +359,11 @@ def for_launch(provider: str, present: Mapping[str, str] | frozenset[str] = froz
     only. Nothing in a process that read nothing (any but the daemon)."""
     if not enabled():
         return {}
-    if _loading is not None:
-        _loading.join()
+    wait_loaded()
     environ = os.environ if environ is None else environ
     return {n: v for n, v in _values.items()
-            if n not in present and not environ.get(n) and (provider == "claude" or n not in CLAUDE_ONLY)}
+            if n not in present and n not in PING_ONLY and not environ.get(n)
+            and (provider == "claude" or n not in CLAUDE_ONLY)}
 
 
 def kept(provider: str) -> frozenset[str]:

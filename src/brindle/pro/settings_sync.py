@@ -128,20 +128,24 @@ def _sync(client=None, store=None) -> Result:
         _save_state(ua, local)
         return Result("unchanged")
     # The server's copy is newer: adopt it, dropping only keys we had synced before.
-    merged = config._read_json(config.user_config_path())
     previous = set(_subset(state["settings"])) if state else set()
-    changes = {}
-    for k in previous - set(server):
-        if k in merged:
-            changes[k] = (merged.pop(k), None)
-    for k, v in server.items():
-        changes[k] = (merged.get(k), v)
-        merged[k] = v
-    changes = {k: c for k, c in changes.items() if c[0] != c[1]}
-    if changes:
-        path = config.user_config_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")
+    found = {}
+
+    def adopt(merged):
+        # Under the writer locks (every process's): a change another made
+        # since is kept, not overwritten with a copy read before it.
+        changes = {}
+        for k in previous - set(server):
+            if k in merged:
+                changes[k] = (merged.pop(k), None)
+        for k, v in server.items():
+            changes[k] = (merged.get(k), v)
+            merged[k] = v
+        found.update({k: c for k, c in changes.items() if c[0] != c[1]})
+        return None if found else config.KEEP_SETTING
+
+    config._change_json(config.user_config_path(), adopt, lock=config._USER_WRITE)
+    changes = found
     _save_state(ua, server)
     return Result("pulled" if changes else "unchanged", changes)
 
@@ -176,10 +180,8 @@ def push(client=None, store=None) -> Result:
         _, stamp = _call(client, store, "PUT", auth.JSONBody({"settings": body}))
         extra = {k: v for k, v in body.items() if k not in local}
         if extra:
-            path = config.user_config_path()
-            merged = {**config._read_json(path), **extra}
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")
+            config._change_json(config.user_config_path(), lambda merged: merged.update(extra),
+                                lock=config._USER_WRITE)
         _save_state(stamp, body)
         return Result("pushed", {k: (None, v) for k, v in extra.items()})
     except Exception as e:  # noqa: BLE001

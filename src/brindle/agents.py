@@ -630,6 +630,19 @@ class ReviewLaunch:
     config_home: str | None
 
 
+def _count_usage(agent: Agent, mode: str, repo_root: str) -> None:
+    """The opt-in usage counts (brindle.usage_events): a session started (a
+    supervisor of its own), a worker (handoff or assign), a reviewer."""
+    from brindle import usage_events
+
+    if mode == "interactive" and agent.parent_id is None and agent.profile == SUPERVISOR:
+        usage_events.count("session_started", repo_root)
+    elif mode in ("handoff", "assign"):
+        usage_events.count("worker_started", repo_root)
+    elif mode == "review":
+        usage_events.count("review_run", repo_root)
+
+
 def spawn(
     db: DB,
     ws: Workspace,
@@ -757,6 +770,7 @@ def spawn(
     if why:
         raise AgentError(why)
     db.add_agent(agent)
+    _count_usage(agent, mode, ws.repo_root)
     if agent.parent_id is None and agent.profile == SUPERVISOR:
         from brindle.pro import doc_questions
 
