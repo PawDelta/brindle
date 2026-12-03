@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,8 +29,29 @@ URL = "https://models.dev/api.json"
 TTL = 24 * 3600
 COLD_TIMEOUT = 5.0      # seconds to wait for the first fetch, when there is no cache
 CACHE_NAME = "models-catalog.json"
-# Providers the catalog lists without an ``api`` URL: their own SDK knows it.
-DEFAULT_BASE_URLS = {"anthropic": "https://api.anthropic.com", "openai": "https://api.openai.com/v1"}
+# Compatible endpoints for catalog entries that rely on their SDK for the URL.
+DEFAULT_BASE_URLS = {
+    "anthropic": "https://api.anthropic.com",
+    "cerebras": "https://api.cerebras.ai/v1",
+    "cohere": "https://api.cohere.ai/compatibility/v1",
+    "deepinfra": "https://api.deepinfra.com/v1/openai",
+    "deepseek": "https://api.deepseek.com",
+    "fireworks-ai": "https://api.fireworks.ai/inference/v1",
+    "google": "https://generativelanguage.googleapis.com/v1beta/openai",
+    "groq": "https://api.groq.com/openai/v1",
+    "mistral": "https://api.mistral.ai/v1",
+    "openai": "https://api.openai.com/v1",
+    "openrouter": "https://openrouter.ai/api/v1",
+    "togetherai": "https://api.together.ai/v1",
+    "venice": "https://api.venice.ai/api/v1",
+    "vercel": "https://ai-gateway.vercel.sh/v1",
+    "xai": "https://api.x.ai/v1",
+}
+GOOGLE_KEY_ENVS = ("GOOGLE_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY", "GEMINI_API_KEY")
+AZURE_ENV = {
+    "azure": ("AZURE_RESOURCE_NAME", "AZURE_API_KEY"),
+    "azure-cognitive-services": ("AZURE_COGNITIVE_SERVICES_RESOURCE_NAME", "AZURE_COGNITIVE_SERVICES_API_KEY"),
+}
 
 
 class CatalogError(Exception):
@@ -39,7 +62,7 @@ class CatalogError(Exception):
 class Resolved:
     model: str                      # the provider's own id for it
     base_url: str
-    api: str                        # openai | anthropic
+    api: str                        # openai | anthropic | azure
     api_key_env: str | None
     context_tokens: int | None
 
@@ -143,14 +166,28 @@ def _norm_url(url: str) -> str:
     return url.strip().rstrip("/").lower()
 
 
+def _provider_url(provider_id: str, provider: dict) -> str | None:
+    if provider_id == "google":
+        # Google's SDK speaks generateContent; the native loop uses Chat Completions.
+        return DEFAULT_BASE_URLS[provider_id]
+    return provider.get("api") or DEFAULT_BASE_URLS.get(provider_id)
+
+
 def is_own_url(spec: str, base_url: str, catalog: dict) -> bool:
-    """Whether ``base_url`` is the API URL the catalog gives the provider that
-    ``spec`` (``<provider>/<model>``) names, ignoring case and a trailing slash."""
+    """Whether the URL belongs to the provider named by ``spec``."""
     provider_id = spec.partition("/")[0]
     provider = catalog.get(provider_id)
     if not isinstance(provider, dict):
         return False
-    own = provider.get("api") or DEFAULT_BASE_URLS.get(provider_id)
+    if provider_id in AZURE_ENV:
+        try:
+            url = urllib.parse.urlsplit(base_url)
+            if url.scheme == "https" and (url.hostname or "").endswith(
+                    (".openai.azure.com", ".cognitiveservices.azure.com")):
+                return True
+        except ValueError:
+            return False
+    own = _provider_url(provider_id, provider)
     return isinstance(own, str) and _norm_url(own) == _norm_url(base_url)
 
 
@@ -176,17 +213,35 @@ def _resolve(spec: str, provider_id: str, model_id: str, catalog: dict, own_url:
     entry = models.get(model_id)
     if not isinstance(entry, dict):
         raise CatalogError(f"Models.dev lists no model {model_id!r} for provider {provider_id!r}")
-    base_url = own_url or provider.get("api") or DEFAULT_BASE_URLS.get(provider_id)
-    if not base_url:
-        raise CatalogError(f"Models.dev gives no API URL for provider {provider_id!r}; set base_url")
-    api = "anthropic" if "anthropic" in str(provider.get("npm") or "") else "openai"
+    base_url = own_url or _provider_url(provider_id, provider)
     env = provider.get("env") or []
     if not isinstance(env, list):
         raise TypeError("env is not a list")
+    if provider_id in AZURE_ENV:
+        resource_env, key_env = AZURE_ENV[provider_id]
+        if not base_url:
+            resource = os.environ.get(resource_env, "")
+            if not re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?", resource):
+                raise CatalogError(f"Azure provider {provider_id!r} needs a resource name in {resource_env}; "
+                                   "set it or set base_url to your Azure OpenAI endpoint")
+            domain = "openai.azure.com" if provider_id == "azure" else "cognitiveservices.azure.com"
+            base_url = f"https://{resource}.{domain}"
+        if provider_id == "azure" and not os.environ.get(key_env) and os.environ.get("AZURE_OPENAI_API_KEY"):
+            key_env = "AZURE_OPENAI_API_KEY"
+        api = "azure"
+    else:
+        if not isinstance(base_url, str) or not base_url.strip():
+            raise CatalogError(f"Models.dev gives no API URL for provider {provider_id!r}; "
+                               "set base_url to a compatible endpoint")
+        api = "anthropic" if "anthropic" in str(provider.get("npm") or "") else "openai"
+        key_env = env[0] if env else None
+        if provider_id == "google":
+            key_env = next((name for name in (*env, *GOOGLE_KEY_ENVS) if os.environ.get(name)),
+                           key_env or GOOGLE_KEY_ENVS[0])
     limit = entry.get("limit") or {}
     context = limit.get("context")
     tokens = None
     if isinstance(context, int) and context > 0:
         output = limit.get("output") if isinstance(limit.get("output"), int) else 0
         tokens = max(context - output, context // 2)      # leave room for the reply
-    return Resolved(model_id, base_url, api, env[0] if env else None, tokens)
+    return Resolved(model_id, base_url, api, key_env, tokens)

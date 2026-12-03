@@ -24,9 +24,15 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 ANTHROPIC_VERSION = "2023-06-01"
+AZURE_API_VERSION = "2024-10-21"
 RETRY_STATUSES = {408, 409, 425, 429, 500, 502, 503, 504}
 CLOUD_APIS = ("bedrock", "vertex")
-APIS = ("openai", "anthropic", *CLOUD_APIS)
+APIS = ("openai", "anthropic", "azure", *CLOUD_APIS)
+# These hosts require provider metadata from previous assistant turns.
+OPENAI_HISTORY_FIELDS = {
+    "generativelanguage.googleapis.com": "extra_content",
+    "api.deepseek.com": "reasoning_content",
+}
 
 
 @dataclass
@@ -113,7 +119,7 @@ class Endpoint:
 
     base_url: str
     model: str
-    # 'openai' (chat completions) | 'anthropic' (messages) | 'bedrock' (Converse,
+    # 'openai' or 'azure' (chat completions) | 'anthropic' (messages) | 'bedrock' (Converse,
     # SigV4) | 'vertex' (Anthropic on Vertex AI); the last two: see brindle.native.cloud.
     api: str = "openai"
     api_key: str | None = None
@@ -133,7 +139,26 @@ class Endpoint:
         base = self.base_url.rstrip("/")
         if self.api == "anthropic":
             return base + ("/messages" if base.endswith("/v1") else "/v1/messages")
+        if self.api == "azure":
+            return self._azure_url()
         return base + "/chat/completions"
+
+    def azure_deployment(self) -> str:
+        path = urllib.parse.urlsplit(self.base_url).path
+        deployment = path.partition("/openai/deployments/")[2].partition("/")[0]
+        return urllib.parse.unquote(deployment) if deployment else self.model
+
+    def _azure_url(self) -> str:
+        url = urllib.parse.urlsplit(self.base_url)
+        path = url.path.rstrip("/")
+        query = urllib.parse.parse_qsl(url.query, keep_blank_values=True)
+        if not path.endswith("/openai/v1"):
+            deployment = urllib.parse.quote(self.azure_deployment(), safe="")
+            prefix = path.partition("/openai/deployments/")[0].removesuffix("/openai")
+            path = f"{prefix}/openai/deployments/{deployment}"
+            if not any(name == "api-version" for name, _ in query):
+                query.append(("api-version", AZURE_API_VERSION))
+        return url._replace(path=path + "/chat/completions", query=urllib.parse.urlencode(query), fragment="").geturl()
 
 
 class _SameOriginRedirects(urllib.request.HTTPRedirectHandler):
@@ -368,7 +393,10 @@ class Client:
                 h["x-api-key"] = key
                 h["Authorization"] = f"Bearer {key}"  # gateways that want it this way
         elif key:
-            h["Authorization"] = f"Bearer {key}"
+            if self.endpoint.api == "azure":
+                h["api-key"] = key
+            else:
+                h["Authorization"] = f"Bearer {key}"
         h.update(self.endpoint.headers)
         return h
 
@@ -394,6 +422,8 @@ class Client:
         model = None
         usage: dict = {}
         oa_calls: dict[int, dict] = {}      # openai: tool calls by index
+        oa_extra_content = None
+        oa_reasoning: list[str] = []
         blocks: dict[int, dict] = {}        # anthropic: content blocks by index
         stop_reason = None
 
@@ -448,6 +478,10 @@ class Client:
                         content = delta.get("content")
                         if isinstance(content, str):
                             emit(content)
+                        if delta.get("extra_content"):
+                            oa_extra_content = delta["extra_content"]
+                        if isinstance(delta.get("reasoning_content"), str):
+                            oa_reasoning.append(delta["reasoning_content"])
                         for c in delta.get("tool_calls") or []:
                             slot = oa_calls.setdefault(c.get("index", len(oa_calls)),
                                                        {"id": None, "name": "", "arguments": ""})
@@ -455,6 +489,8 @@ class Client:
                             fn = c.get("function") or {}
                             slot["name"] += fn.get("name") or ""
                             slot["arguments"] += fn.get("arguments") or ""
+                            if c.get("extra_content"):
+                                slot["extra_content"] = c["extra_content"]
                         finish = choice.get("finish_reason") or finish
         except (OSError, TimeoutError) as e:
             raise ClientError(f"the stream from {self.endpoint.url()} broke off: {e}") from None
@@ -469,9 +505,14 @@ class Client:
             return {"type": "message", "model": model, "content": content,
                     "stop_reason": stop_reason, "usage": usage}
         message: dict = {"role": "assistant", "content": joined or None}
+        if oa_extra_content:
+            message["extra_content"] = oa_extra_content
+        if oa_reasoning:
+            message["reasoning_content"] = "".join(oa_reasoning)
         if oa_calls:
             message["tool_calls"] = [
-                {"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["arguments"]}}
+                {"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["arguments"]},
+                 **({"extra_content": c["extra_content"]} if "extra_content" in c else {})}
                 for _, c in sorted(oa_calls.items())]
         return {"model": model, "choices": [{"message": message, "finish_reason": finish}], "usage": usage}
 
@@ -545,24 +586,33 @@ class Client:
 
     def _openai_request(self, system: str | None, messages: list[dict], tools: list[ToolSpec]) -> dict:
         out: list[dict] = []
+        host = urllib.parse.urlsplit(self.endpoint.base_url).hostname
         if system:
             out.append({"role": "system", "content": system})
         for m in messages:
             role = m["role"]
             if role == "assistant":
                 entry: dict = {"role": "assistant", "content": m.get("content") or None}
+                raw = m.get("raw") or {}
+                fields = raw.get("fields", {}) if raw.get("wire") == "openai" and raw.get("host") == host else {}
+                field = OPENAI_HISTORY_FIELDS.get(host)
+                if field in fields:
+                    entry[field] = fields[field]
                 calls = m.get("tool_calls") or []
                 if calls:
+                    call_extra = fields.get("tool_extra_content", {})
                     entry["tool_calls"] = [{
                         "id": c.id, "type": "function",
                         "function": {"name": c.name, "arguments": json.dumps(c.arguments)},
+                        **({"extra_content": call_extra[c.id]} if c.id in call_extra else {}),
                     } for c in calls]
                 out.append(entry)
             elif role == "tool":
                 out.append({"role": "tool", "tool_call_id": m["tool_call_id"], "content": m["content"]})
             else:
                 out.append({"role": role, "content": m["content"]})
-        payload: dict = {"model": self.endpoint.model, "messages": out,
+        model = self.endpoint.azure_deployment() if self.endpoint.api == "azure" else self.endpoint.model
+        payload: dict = {"model": model, "messages": out,
                          "max_tokens": self.endpoint.max_tokens, "stream": False}
         if tools:
             payload["tools"] = [{"type": "function", "function": {
@@ -570,8 +620,7 @@ class Client:
             }} for t in tools]
         return payload
 
-    @staticmethod
-    def _parse_openai(data: dict) -> Reply:
+    def _parse_openai(self, data: dict) -> Reply:
         choices = data.get("choices") or []
         if not choices:
             raise ClientError(f"no choices in reply: {_error_text(json.dumps(data))}")
@@ -580,10 +629,19 @@ class Client:
         text = message.get("content") or ""
         if isinstance(text, list):  # some gateways return content parts
             text = "".join(p.get("text", "") for p in text if isinstance(p, dict))
+        host = urllib.parse.urlsplit(self.endpoint.base_url).hostname
+        field = OPENAI_HISTORY_FIELDS.get(host)
+        fields = {field: message[field]} if field in message else {}
+        call_extra = {}
         calls = []
         for i, c in enumerate(message.get("tool_calls") or []):
             fn = c.get("function") or {}
-            calls.append(_tool_call(c.get("id") or f"call_{i}", fn.get("name") or "", fn.get("arguments")))
+            call_id = c.get("id") or f"call_{i}"
+            calls.append(_tool_call(call_id, fn.get("name") or "", fn.get("arguments")))
+            if field == "extra_content" and c.get("extra_content"):
+                call_extra[call_id] = c["extra_content"]
+        if call_extra:
+            fields["tool_extra_content"] = call_extra
         text, calls, truncated = recover_text_tool_calls(text, calls)
         finish = choice.get("finish_reason") or ("tool_calls" if calls else "stop")
         stop = {"stop": "stop", "tool_calls": "tool_calls", "length": "length"}.get(finish, finish)
@@ -593,7 +651,8 @@ class Client:
         details = u.get("prompt_tokens_details") or {}
         usage = Usage(int(u.get("prompt_tokens") or 0), int(u.get("completion_tokens") or 0),
                       int(details.get("cached_tokens") or 0))
-        return Reply(text, calls, stop, usage, data.get("model"), truncated_call=truncated)
+        raw = {"wire": "openai", "host": host, "fields": fields} if fields else None
+        return Reply(text, calls, stop, usage, data.get("model"), truncated_call=truncated, raw=raw)
 
     # -- Anthropic messages ---------------------------------------------------
 
