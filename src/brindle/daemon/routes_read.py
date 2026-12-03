@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import contextvars
 import dataclasses
 import heapq
@@ -16,7 +18,7 @@ import posixpath
 import queue
 import threading
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache, wraps
 from typing import Any
@@ -1725,17 +1727,17 @@ class LocalReadLane:
             key = (request.url.path, request.url.query)
             joined = self._waiting_lists.get(key)
             if joined is not None:
-                with anyio.move_on_after(math.inf if dl is None else max(0.0, dl.left())):
+                with _until_due(dl):
                     await joined.done.wait()
+                if not joined.done.is_set() or (dl is not None and dl.stopped):
+                    return _busy()
                 if joined.response is not None:
                     return joined.response.copy()
-                if not joined.done.is_set():
-                    return _busy()
                 return await self.run(handler, request, kind=kind)     # given up before it began
             shared = self._waiting_lists[key] = _SharedRead()
         rendering = worker = False
         try:
-            with anyio.move_on_after(math.inf if dl is None else max(0.0, dl.left())):
+            with _until_due(dl):
                 if kind == self.RENDER:
                     await self.renders.acquire()
                     rendering = True
@@ -1758,6 +1760,30 @@ class LocalReadLane:
                 self.workers.give()
             if rendering:
                 self.renders.release()
+
+
+@contextlib.contextmanager
+def _until_due(dl: spawn.Deadline | None) -> Iterator[None]:
+    """Stop waiting inside once the request's deadline passes or it is
+    stopped (its client went away): the stop comes from another task or
+    thread, so it cancels the wait rather than leaving it to be noticed."""
+    with anyio.move_on_after(math.inf if dl is None else max(0.0, dl.left())) as scope:
+        if dl is None:
+            yield
+            return
+        loop, here = asyncio.get_running_loop(), threading.get_ident()
+
+        def wake() -> None:
+            if threading.get_ident() == here:
+                scope.cancel()      # stopped from this loop (the client went away)
+            else:
+                loop.call_soon_threadsafe(scope.cancel)
+
+        forget = dl.on_stop(wake)
+        try:
+            yield
+        finally:
+            forget()
 
 
 def _busy() -> JSONResponse:

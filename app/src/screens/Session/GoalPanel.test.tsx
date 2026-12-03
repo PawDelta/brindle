@@ -258,6 +258,40 @@ describe("GoalPanel", () => {
     await waitFor(() => expect(screen.getByText("Ship the Goal screen")).toBeTruthy());
   });
 
+  it("keeps the goal shown with no error while the daemon's reads are busy, and reads it again on the next event", async () => {
+    const daemon = new FakeDaemon({ goal: structuredClone(goal) });
+    let busy = false;
+    const client = new DaemonClient({
+      baseUrl: BASE_URL,
+      token: TOKEN,
+      fetch: (input, init) => {
+        if (busy && new URL(String(input)).pathname === "/v1/goal") {
+          busy = false;
+          return Promise.resolve(new Response(JSON.stringify({ error: { code: "busy", message: "The daemon is busy reading" } }), { status: 503 }));
+        }
+        return daemon.fetch(input, init);
+      },
+    });
+    const store = createAppStore();
+    startSync({ client: daemon.client(), store, connect: daemon.connect });
+    render(<GoalPanel client={client} repo={REPO} root={ROOT} store={store} />);
+    await waitFor(() => expect(screen.getByText("1 of 2 milestones complete")).toBeTruthy());
+
+    const finished = structuredClone(goal);
+    finished.milestones!.forEach((m) => (m.status = "passed"));
+    daemon.data.goal = finished;
+    busy = true;
+    daemon.publish("autopilot.progress", { repo_root: REPO, root_id: ROOT });
+    await waitFor(() => expect(busy).toBe(false));
+    await flush();
+    expect(screen.getByText("1 of 2 milestones complete")).toBeTruthy();
+    expect(screen.queryByText(/busy reading/)).toBeNull();
+
+    daemon.publish("agent.activity", { repo_root: REPO, agent_id: "w1", payload: {} });     // not about the goal
+    await waitFor(() => expect(screen.getByText("2 of 2 milestones complete")).toBeTruthy());
+    expect(screen.queryByText(/busy reading/)).toBeNull();
+  });
+
   it("discards an invalidated goal response and coalesces updates during its read", async () => {
     const daemon = new FakeDaemon({ goal: structuredClone(goal) });
     const { client, state, held } = holdingClient(daemon, "/v1/goal");

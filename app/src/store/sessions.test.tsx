@@ -1,8 +1,7 @@
 import { inTestContext } from "../test/harness";
 import { act, cleanup, render } from "@testing-library/react";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 import { DaemonClient } from "../api/client";
-import { BUSY_AGAIN_MS } from "../api/errors";
 import { BASE_URL, FakeDaemon, TOKEN } from "../test/fakeDaemon";
 import { REPO } from "../test/fixtures";
 import { useSessions } from "./sessions";
@@ -14,9 +13,7 @@ afterEach(cleanup);
 const OTHER = "/home/me/other";
 
 describe("SessionsProvider", () => {
-  it("shows no error while the daemon's reads are busy, and loads the lists once they are not", async () => {
-    vi.useFakeTimers();
-    onTestFinished(() => { vi.useRealTimers(); });
+  it("shows no error while the daemon's reads are busy, and loads the lists on the next event", async () => {
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }] });
     let busy = true;
     const client = new DaemonClient({
@@ -27,18 +24,24 @@ describe("SessionsProvider", () => {
         return new Response(JSON.stringify({ error: { code: "busy", message: "The daemon is busy reading" } }), { status: 503 });
       },
     });
+    const store = createAppStore();
     let feed!: ReturnType<typeof useSessions>;
     function Probe() {
       feed = useSessions();
       return null;
     }
     await act(async () => {
-      render(inTestContext(<Probe />, { client, store: createAppStore() }, { sessions: true }));
-      await vi.advanceTimersByTimeAsync(0);
+      render(inTestContext(<Probe />, { client, store }, { sessions: true }));
     });
     expect(feed.error).toBeNull();
     expect(feed.repos).toBeNull();
-    await act(() => vi.advanceTimersByTimeAsync(BUSY_AGAIN_MS));
+    const sync = startSync({ client: daemon.client(), store, connect: daemon.connect });
+    onTestFinished(() => sync.stop());
+    await act(async () => {
+      await sync.idle();
+      daemon.publish("agent.activity", { agent_id: "sup1", payload: {} });
+      await sync.idle();
+    });
     expect(feed.error).toBeNull();
     expect(feed.repos?.map((r) => r.repo_root)).toEqual([REPO]);
   });

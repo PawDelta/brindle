@@ -4,7 +4,7 @@
    once it ends. */
 
 import type { DaemonClient } from "../api/client";
-import { BUSY_AGAIN_MS, isBusy } from "../api/errors";
+import { isBusy } from "../api/errors";
 import { EventStream, type EventStreamOptions } from "../api/events";
 import { snapshotTicket, type AppStore } from "./store";
 
@@ -28,7 +28,6 @@ export interface Sync {
 export function startSync({ client, store, repo, connect, backoff }: SyncOptions): Sync {
   let running: Promise<void> | null = null;
   let again = false;
-  let busyTimer: ReturnType<typeof setTimeout> | null = null;
 
   const fetchOnce = async () => {
     // `since`: what the bus had said when these reads began (a visual settled after it stays out).
@@ -55,14 +54,8 @@ export function startSync({ client, store, repo, connect, backoff }: SyncOptions
       }
       store.dispatch({ type: "snapshot", workspaces, inbox, began, since });
     } catch (e) {
-      // Busy: the rows shown stay, with no error, and are read again shortly.
-      if (isBusy(e)) {
-        busyTimer ??= setTimeout(() => {
-          busyTimer = null;
-          void refresh();
-        }, BUSY_AGAIN_MS);
-        return;
-      }
+      // Busy: the rows shown stay, with no error. The store stays stale, so the next event reads again.
+      if (isBusy(e)) return;
       store.dispatch({ type: "error", message: e instanceof Error ? e.message : String(e) });
     }
   };
@@ -100,11 +93,7 @@ export function startSync({ client, store, repo, connect, backoff }: SyncOptions
   stream.start();
 
   return {
-    stop: () => {
-      if (busyTimer) clearTimeout(busyTimer);
-      busyTimer = null;
-      stream.stop();
-    },
+    stop: () => stream.stop(),
     refresh,
     idle: async () => {
       while (running) await running;

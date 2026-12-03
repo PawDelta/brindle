@@ -4,7 +4,6 @@ import { startSync } from "./sync";
 import { BASE_URL, FakeDaemon, flush } from "../test/fakeDaemon";
 import { question, waiting, REPO, root, worker } from "../test/fixtures";
 import { DaemonClient, DaemonError } from "../api/client";
-import { BUSY_AGAIN_MS } from "../api/errors";
 
 function setup() {
   const daemon = new FakeDaemon({ workspaces: [root, worker], inbox: [question] });
@@ -76,21 +75,23 @@ describe("startSync", () => {
     sync.stop();
   });
 
-  it("keeps the rows with no error while the daemon's reads are busy, and reads again shortly", async () => {
-    const { client, store, sync, snapshots } = setup();
+  it("keeps the rows with no error while the daemon's reads are busy, and reads again on the next event", async () => {
+    const { daemon, client, store, sync, snapshots } = setup();
     await flush();
     await sync.idle();
     const shown = store.getState().workspaces;
-    vi.useFakeTimers();
-    onTestFinished(() => { vi.useRealTimers(); });
     vi.spyOn(client, "snapshot").mockRejectedValueOnce(new DaemonError("busy", "The daemon is busy reading", 503));
-    await sync.refresh();
+    daemon.publish("agent.activity", { repo_root: REPO, agent_id: "w1", payload: {} });
+    await flush();
+    await sync.idle();
     expect(store.getState().error).toBeNull();
     expect(store.getState().workspaces).toBe(shown);
     const asked = snapshots();
-    await vi.advanceTimersByTimeAsync(BUSY_AGAIN_MS);
+    daemon.publish("agent.activity", { repo_root: REPO, agent_id: "w1", payload: {} });
+    await flush();
     await sync.idle();
     expect(snapshots()).toBe(asked + 1);
+    expect(store.getState().stale).toBe(false);
   });
 
   it("loads the snapshot and inbox once the stream opens, for its repo only", async () => {

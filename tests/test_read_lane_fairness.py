@@ -32,11 +32,18 @@ def held_renders(db, monkeypatch):
     release.set()
 
 
-async def _get(app, path, statuses):
+async def _get(app, path, statuses, gone=None):
+    """GET ``path``; with ``gone``, the client disconnects once it is set."""
     scope = {"type": "http", "method": "GET", "path": path, "query_string": b"", "headers": [],
              "http_version": "1.1", "scheme": "http", "server": ("t", 80), "root_path": ""}
+    asked = False
 
     async def receive():
+        nonlocal asked
+        if asked and gone is not None:
+            await gone.wait()
+            return {"type": "http.disconnect"}
+        asked = True
         return {"type": "http.request", "body": b"", "more_body": False}
 
     async def send(message):
@@ -154,23 +161,48 @@ def test_windows_waiting_for_the_same_session_list_share_one_read():
     assert (started, answers["a2"], answers["a3"]) == (["hold", "a1", "b1", "a3"], "a1", "a3")
 
 
-def test_a_lane_read_past_its_deadline_is_answered_busy_at_once(held_renders):
+def test_a_queued_read_whose_deadline_passes_is_answered_busy_and_leaves_the_queue(held_renders):
     app, lane, release = held_renders
     held, late = [], []
 
-    async def past_deadline():
-        with spawn.deadline(0):
+    async def due_soon(done):
+        with spawn.deadline(0.3):       # live when it joins the queue
             await _get(app, "/v1/snapshot", late)
+        done.set()
 
     async def main():
+        done = anyio.Event()
         async with anyio.create_task_group() as tg:
             try:
-                for _ in range(lane.workers.total_tokens):
+                for _ in range(lane.renders.total_tokens):
                     tg.start_soon(_get, app, "/v1/snapshot", held)
                 await anyio.wait_all_tasks_blocked()
-                tg.start_soon(past_deadline)
+                tg.start_soon(due_soon, done)
+                await done.wait()       # not left waiting for a slot past its deadline
+                assert (late, held, lane.renders.statistics().tasks_waiting) == ([503], [], 0)
+            finally:
+                release.set()
+
+    anyio.run(main)
+
+
+def test_a_queued_read_whose_client_goes_away_is_answered_at_once(held_renders):
+    app, lane, release = held_renders
+    held, left = [], []
+
+    async def main():
+        gone = anyio.Event()
+        async with anyio.create_task_group() as tg:
+            try:
+                for _ in range(lane.renders.total_tokens):
+                    tg.start_soon(_get, app, "/v1/snapshot", held)
                 await anyio.wait_all_tasks_blocked()
-                assert (late, held) == ([503], [])  # not left waiting for a slot
+                tg.start_soon(_get, app, "/v1/snapshot", left, gone)
+                await anyio.wait_all_tasks_blocked()
+                assert lane.renders.statistics().tasks_waiting == 1
+                gone.set()
+                await anyio.wait_all_tasks_blocked()
+                assert (left, held, lane.renders.statistics().tasks_waiting) == ([503], [], 0)
             finally:
                 release.set()
 
