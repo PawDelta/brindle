@@ -6,8 +6,10 @@ tests whose workaround isn't written: they must fail, so writing one means
 taking its name off. The list ends up empty, and nothing may be added to it.
 """
 
+import ctypes
 import io
 import os
+import queue
 import re
 import sys
 import threading
@@ -20,34 +22,9 @@ import pytest
 from brindle import agents, doctor, spawn, tmux
 from brindle.daemon import pty_view
 
-NOT_IMPLEMENTED = {
-    # commands (Psmux.send, native, packed)
-    "test_a_command_goes_to_the_session_its_target_is_in",
-    "test_panes_of_two_sessions_stay_apart",
-    "test_an_exit_status_is_the_one_the_launcher_kept",
-    "test_a_server_that_is_gone_is_not_one_without_panes",
-    "test_typed_text_may_start_with_a_dash",
-    "test_a_new_window_starts_at_the_sessions_size",
-    "test_what_is_off_is_not_sent",
-    # launch (Psmux.pane_argv, gated, open_gate, discard_gated_launch, pane_main, run_child)
-    "test_a_launch_survives_psmux_quoting",
-    "test_a_gated_launch_waits_for_its_gate",
-    "test_only_an_unattended_launch_of_ours_is_discarded",
-    "test_a_panes_program_runs_to_its_exit_status",
-    # reading (Psmux.join, activity, settle_activity, own_pane, servers, abandoned, forget_server)
-    "test_wrapped_rows_are_joined",
-    "test_activity_is_when_the_screen_last_changed",
-    "test_a_session_whose_clock_stands_still_is_not_quiet",
-    "test_a_process_knows_which_sessions_pane_it_is_in",
-    "test_servers_are_found_by_their_files",
-    # views (Psmux.attach_command, view_command, view_output, view_input; daemon/pty_view.py)
-    "test_attaching_selects_the_window_first",
-    "test_a_views_output_is_decoded",
-    "test_a_views_input_is_exact",
-    "test_the_apps_view_is_a_control_client",
-    # finding psmux (doctor.py, preflight.py, providers_install.py, daemon/app.py)
-    "test_the_first_run_check_looks_for_psmux",
-}
+PANE_INPUT = tmux.pane_input    # before conftest's nobody_typing
+
+NOT_IMPLEMENTED: set[str] = set()
 
 # How a test on the list may fail: its stub, what it asserts, or the view's refusal on Windows.
 UNWRITTEN = (NotImplementedError, AssertionError, pty_view.ViewError)
@@ -56,9 +33,7 @@ UNWRITTEN = (NotImplementedError, AssertionError, pty_view.ViewError)
 def workaround(test):
     if test.__name__ not in NOT_IMPLEMENTED:
         return test
-    # Not strict while the five groups are written in parallel: a finished test shows as
-    # XPASS and stays listed until its group merges; the milestone check wants the list empty.
-    return pytest.mark.xfail(raises=UNWRITTEN, strict=False, reason="not written yet")(test)
+    return pytest.mark.xfail(raises=UNWRITTEN, strict=True, reason="not written yet")(test)
 
 
 class FakePsmux:
@@ -134,6 +109,7 @@ def psmux(monkeypatch, brindle_home):
     monkeypatch.setattr(tmux, "_start", fake.start)
     monkeypatch.setenv("BRINDLE_TMUX_BIN", sys.executable)      # something _tmux finds installed
     monkeypatch.setattr(tmux, "_PANE_CACHES", {})
+    monkeypatch.setenv("PSMUX_DATA_DIR", str(brindle_home / "psmux"))   # a view writes there: not the person's
     return fake
 
 
@@ -345,6 +321,39 @@ def test_a_panes_program_runs_to_its_exit_status(psmux, tmp_path):
     assert tmux.DIALECT.run_child([sys.executable, "-c", code], str(tmp_path), {**os.environ, "K": "v"}) == 5
 
 
+@pytest.mark.variant("psmux's panes start out ignoring Ctrl-C")
+def test_ctrl_c_is_on_only_while_the_program_runs(psmux, monkeypatch, tmp_path):
+    done = []
+    kernel32 = SimpleNamespace(SetConsoleCtrlHandler=lambda handler, ignore: done.append((handler, ignore)))
+    monkeypatch.setattr(ctypes, "windll", SimpleNamespace(kernel32=kernel32), raising=False)
+    monkeypatch.setattr(tmux, "sys", SimpleNamespace(platform="win32", stderr=sys.stderr))
+    monkeypatch.setattr(tmux, "subprocess", SimpleNamespace(
+        Popen=lambda *a, **k: done.append("started") or SimpleNamespace(wait=lambda: 0)))
+    tmux.DIALECT.run_child([sys.executable], str(tmp_path), {})
+    assert done == [(None, False), "started", (None, True)]
+
+
+@pytest.mark.parametrize("argument, starts", [
+    pytest.param("plain words", True, marks=pytest.mark.variant("a program of the same name in the worktree")),
+    pytest.param("two\nlines", False, marks=pytest.mark.variant("cmd.exe would cut or run a batch file's argument")),
+])
+def test_a_program_is_the_one_on_path_and_gets_its_arguments_whole(psmux, monkeypatch, tmp_path, argument, starts):
+    for folder in ("worktree", "bin"):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "claude.CMD").write_text("")
+        (tmp_path / folder / "claude.CMD").chmod(0o755)
+    started = []
+    monkeypatch.chdir(tmp_path / "worktree")
+    monkeypatch.setattr(ctypes, "windll", SimpleNamespace(
+        kernel32=SimpleNamespace(SetConsoleCtrlHandler=lambda *a: None)), raising=False)
+    monkeypatch.setattr(tmux, "sys", SimpleNamespace(platform="win32", stderr=sys.stderr))
+    monkeypatch.setattr(tmux, "subprocess", SimpleNamespace(
+        Popen=lambda argv, **k: started.append(argv) or SimpleNamespace(wait=lambda: 0)))
+    env = {"Path": os.pathsep.join([".", str(tmp_path / "bin")]), "PATHEXT": ".CMD;"}
+    tmux.DIALECT.run_child(["claude", argument], str(tmp_path / "worktree"), env)
+    assert started == ([[str(tmp_path / "bin" / "claude.CMD"), argument]] if starts else [])
+
+
 # ---- reading ----
 
 @workaround
@@ -445,6 +454,48 @@ def test_the_apps_view_is_a_control_client(psmux, monkeypatch):
     assert "@1:90x25" in asked and "-H 78 0d" in asked
     view.close()
     assert killed
+
+
+def test_a_view_starts_from_the_screen_not_from_what_psmux_kept(psmux, monkeypatch, brindle_home):
+    """psmux sends a pane's old output with its next, and logs what a view types."""
+    lines, posted = queue.Queue(), queue.Queue()
+    log = brindle_home / "psmux" / "cc_debug.log"
+    log.parent.mkdir(parents=True)
+    log.write_text("send-keys -H 70 77")
+    replies = {"display-message": "%1 90 3 0 0 0 0 0 0\n", "capture-pane": "now\n"}
+
+    class Stdin(io.BytesIO):
+        sent = 0
+
+        def write(self, data):
+            for command in data.decode().splitlines():
+                self.sent += 1
+                reply = f"%begin 5 {self.sent} 1\n{replies.get(command.split()[0], '')}%end 5 {self.sent} 1\n"
+                for line in reply.encode().splitlines(True):
+                    lines.put(line)
+
+    monkeypatch.setattr(spawn, "start", lambda argv, **kwargs: SimpleNamespace(
+        pid=1, stdin=Stdin(), stdout=iter(lines.get, None), wait=lambda: 0, kill=lambda: lines.put(None)))
+    monkeypatch.setattr(pty_view, "own_servers", lambda: {tmux.current_server()})
+    view = pty_view.PtyView.open(tmux.current_server(), "%300001", 90, 25)
+    assert log.is_dir()
+    view.start_reading(posted.put)
+    assert b"now" in posted.get(True, 5)
+    lines.put(b"%output %1 old\\015\\012\n")
+    again = posted.get(True, 5)
+    assert b"now" in again and b"old" not in again
+    lines.put(b"%output %2 another pane's\n")
+    lines.put(b"%output %1 new\\033[c\n")       # a question psmux has answered: xterm.js mustn't
+    assert posted.get(True, 5) == b"new"
+    view.close()
+    assert posted.get(True, 5) == 0
+
+
+def test_what_is_typed_in_a_view_is_the_panes_last_input(psmux):
+    """A control client's client_activity stands still; another process asks (pane_input)."""
+    psmux.answers["list-clients"] = (0, "", "")
+    psmux.panes[0][tmux.Psmux.TYPED] = "1500"
+    assert (PANE_INPUT("%300001"), PANE_INPUT("%400001")) == (1500, None)
 
 
 # ---- the rest of brindle ----

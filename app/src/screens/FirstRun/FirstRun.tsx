@@ -37,7 +37,9 @@ const big = `inline-flex items-center gap-1 rounded-md border px-s2 py-s1 ${main
 /* What the install will add, from what the shell found. */
 export function installSteps(d: Detection | null): string {
   const has = (name: string) => !!d?.tools.find((t) => t.name === name)?.path;
-  const parts = [has("uv") ? null : "uv", "brindle", d && !has("tmux") && d.homebrew ? "tmux (with Homebrew)" : null].filter(Boolean);
+  /* What runs the agents' panes: the tool `tmux`, which is psmux on native Windows. */
+  const panes = !d || has("tmux") ? null : d.os === "windows" ? "psmux (with winget)" : d.homebrew ? "tmux (with Homebrew)" : null;
+  const parts = [has("uv") ? null : "uv", "brindle", panes].filter(Boolean);
   return parts.join(", ");
 }
 

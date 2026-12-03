@@ -1098,6 +1098,8 @@ def client_activity(session: str) -> float | None:
     if proc.returncode != 0:
         return None
     times = [float(t) for t in proc.stdout.split() if t.isdigit()]
+    if times and isinstance(DIALECT, Psmux):
+        times += DIALECT.view_typed("-s", "-t", f"={session}")
     return max(times) if times else None
 
 
@@ -1108,6 +1110,8 @@ def last_input() -> float | None:
     if proc.returncode != 0:
         return None
     times = [float(t) for t in proc.stdout.split() if t.isdigit()]
+    if times and isinstance(DIALECT, Psmux):
+        times += DIALECT.view_typed("-a")
     return max(times) if times else None
 
 
@@ -1124,6 +1128,12 @@ def pane_input(pane: str, server: object = _THIS_SERVER) -> float | None:
         raise TmuxError(f"tmux list-clients: {proc.stderr.strip()}")
     rows = (line.split("\t") for line in proc.stdout.splitlines())
     times = [float(row[1]) for row in rows if len(row) == 2 and row[0] == pane and row[1].isdigit()]
+    if isinstance(DIALECT, Psmux):
+        # A view isn't among these clients: it can show a window that isn't its session's active one.
+        typed = _tmux("display-message", "-p", "-t", pane, f"#{{pane_id}}\t#{{{DIALECT.TYPED}}}", server=server)
+        at, _, when = typed.stdout.strip().partition("\t")
+        if at == pane and when.isdigit():      # a pane that is gone answers as the active one
+            times.append(float(when))
     return max(times) if times else None
 
 
@@ -1812,7 +1822,11 @@ def switch_client(target: str) -> bool:
     """Point the client attached to this process's own session at ``target``
     (a session, ``=name``, or a window or pane id). Returns False, switching
     nothing, when that session has no client: a bare ``switch-client`` would
-    pick the most recently active client, i.e. someone else's terminal."""
+    pick the most recently active client, i.e. someone else's terminal.
+    Off on psmux (TmuxError): moving a terminal between sessions is untried there."""
+    if isinstance(DIALECT, Psmux):
+        raise TmuxError("brindle can't move this terminal to another session on Windows: "
+                        "attach from a terminal outside brindle's panes")
     client = own_client()
     if client is None:
         return False
@@ -2038,22 +2052,77 @@ class Psmux(Dialect):
         env, unset, gate, the mux command. ``-I``: the pane may start in a
         worktree, whose files must not be imported. An interpreter path psmux
         would change (``$``, ``&``, a backtick) is a TmuxError."""
-        raise NotImplementedError
+        import base64
+        import json
+        import tempfile
+
+        if set("$&`").intersection(sys.executable):
+            raise TmuxError(f"psmux can't start {sys.executable}: its path has a $, & or backtick in it")
+        gate = None
+        if command[:1] == [self.GATE]:
+            gate, command = command[1], command[2:]
+        spec = {"argv": command, "cwd": cwd, "env": env, "unset": sorted(unset), "gate": gate,
+                "bin": shutil.which(_bin()) or _bin(), "server": current_server()}
+        fd, path = tempfile.mkstemp(prefix="launch-", suffix=".json", dir=self.launch_dir())
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(spec, f)
+        agent = tag[1] if tag and tag[0] == AGENT_TAG else "-"
+        return [sys.executable, "-I", "-m", "brindle.tmux", AGENT_TAG, agent, launch,
+                base64.urlsafe_b64encode(os.path.abspath(path).encode()).decode()]
+
+    GATE = "brindle-gate"       # in front of a held command: this, then the gate's path (gated)
+    GATE_POLL = 0.05            # between looks for a gate's file (pane_main), or a killed pane
+    GONE_LOOKS = 40             # looks for a killed pane before it counts as still there
+
+    @staticmethod
+    def launch_dir() -> Path:
+        from brindle.config import brindle_home
+
+        d = brindle_home().absolute() / "launch"
+        d.mkdir(mode=0o700, parents=True, exist_ok=True)
+        return d
 
     def gated(self, command: list[str]) -> tuple[list[str], str]:
         """wait-for returns at once without a signal. The channel is a path in
         brindle_home()/launch; ``command`` comes back with it in front, marked so
         that pane_argv can move it into the launch file."""
-        raise NotImplementedError
+        channel = str(self.launch_dir() / f"gate-{uuid.uuid4().hex}")
+        return [self.GATE, channel, *command], channel
 
     def open_gate(self, channel: str) -> None:
         """Create the gate's file. pane_main waits for it and deletes it."""
-        raise NotImplementedError
+        Path(channel).touch()
 
     def discard_gated_launch(self, pane: str, launch: str) -> bool:
         """``#{&&:..}`` around a nested ``#{!:..}`` is always 0: read the pane's start
-        command and session_attached, decide here, and kill-pane right after."""
-        raise NotImplementedError
+        command and session_attached, decide here, and kill-pane right after. kill-pane
+        keeps a ``remain-on-exit`` pane, dead, so that is turned off first; and it
+        answers before the pane is gone (about 0.2 s), so the pane is watched for."""
+        from threading import Event
+
+        def ours() -> str | None:
+            """session_attached of ``pane``, or None when it isn't this launch's."""
+            listing = _tmux("list-panes", "-a", "-F", "#{pane_id}\t#{session_attached}\t#{pane_start_command}")
+            for line in listing.stdout.splitlines():
+                target, attached, command = line.split("\t", 2)
+                named = re.match(self.START_COMMAND, command)
+                if target == pane and named and named[2] == launch:
+                    return attached
+            return None
+
+        try:
+            attached = ours()
+            if attached != "0":
+                return attached is None
+            _tmux("set-option", "-p", "-t", pane, "remain-on-exit", "off")
+            _tmux("kill-pane", "-t", pane)
+            for _ in range(self.GONE_LOOKS):
+                if ours() is None:
+                    return True
+                Event().wait(self.GATE_POLL)
+            return False
+        except (OSError, TmuxError):
+            return False
 
     def pane_main(self, argv: list[str]) -> int:
         """The pane's first process (``python -I -m brindle.tmux ...``): read and
@@ -2062,12 +2131,113 @@ class Psmux(Dialect):
         gate's file, then run the program as its child (run_child) and set
         ``@brindle_exit`` to its status before exiting with it. A pane respawned
         starts with ``@brindle_exit`` unset."""
-        raise NotImplementedError
+        import base64
+        import json
+        from contextlib import suppress
+        from threading import Event
+
+        tag, agent, _launch, encoded = argv
+        try:
+            path = Path(base64.urlsafe_b64decode(encoded).decode())
+            spec = json.loads(path.read_text(encoding="utf-8"))
+            path.unlink()
+        except (OSError, ValueError) as e:
+            print(f"brindle: nothing was started, the launch file couldn't be read: {e}", file=sys.stderr)
+            return 1
+        # The program's environment: this pane's, without ``unset``, then the launch's
+        # own. Windows names are one whatever their case.
+        drop = {name.upper() for name in (*spec["unset"], *spec["env"])}
+        env = {**{k: v for k, v in os.environ.items() if k.upper() not in drop}, **spec["env"]}
+        # What this process asks is the multiplexer that opened it, whatever its pane inherited.
+        os.environ["BRINDLE_TMUX_BIN"] = spec["bin"]
+        if spec["server"]:
+            os.environ["BRINDLE_TMUX_SOCKET"] = spec["server"]
+        else:
+            os.environ.pop("BRINDLE_TMUX_SOCKET", None)
+
+        def option(*args: str) -> bool:
+            try:
+                return pane is not None and _tmux("set-option", "-p", *args, check=False).returncode == 0
+            except (OSError, TmuxError):
+                return False
+
+        try:
+            pane = self.own_pane()
+        except (OSError, TmuxError):
+            pane = None
+        target = ("-t", pane or "")
+        option(*target, "remain-on-exit", "on")
+        option("-u", *target, "@brindle_exit")
+        if agent != "-" and not option(*target, tag, agent):
+            print("brindle: this pane could not say whose it is, so nothing was started", file=sys.stderr)
+            status = 1
+        else:
+            if spec["gate"]:
+                gate = Path(spec["gate"])
+                while not gate.exists():
+                    Event().wait(self.GATE_POLL)
+                with suppress(OSError):     # a scanner may hold a new file: leaving it harms nothing
+                    gate.unlink()
+            status = self.run_child(spec["argv"], spec["cwd"], env)
+        option(*target, "@brindle_exit", str(status))
+        return status
+
+    # What cmd.exe, which runs a .cmd or .bat, reads in an argument whatever Popen's quoting.
+    CMD_READS = frozenset('\r\n"%&|<>^')
+
+    @staticmethod
+    def find_program(name: str, env: dict[str, str]) -> str:
+        """``name`` as given when it has a folder, else the file it names in ``env``'s
+        PATH. Only absolute folders are looked in, never the worktree the pane is
+        in: CreateProcess and 3.11's shutil.which both try that one first."""
+        if os.path.dirname(name):
+            return name
+        named = {k.upper(): v for k, v in env.items()}
+        endings = [""]
+        if sys.platform == "win32":     # an npm folder has ``claude``, a shell script, beside ``claude.cmd``
+            # an empty entry (a trailing ";") would stand for a name that has no ending
+            pathext = [e for e in (named.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD").split(";") if e]
+            if os.path.splitext(name)[1].upper() not in [e.upper() for e in pathext]:
+                endings = pathext
+        for folder in named.get("PATH", "").split(os.pathsep):
+            if os.path.isabs(folder):
+                for ending in endings:
+                    path = os.path.join(folder, name + ending)
+                    if os.path.isfile(path) and os.access(path, os.X_OK):
+                        return path
+        raise FileNotFoundError(f"{name} is not on PATH")
 
     def run_child(self, argv: list[str], cwd: str, env: dict[str, str]) -> int:
-        """Run ``argv`` in this console to its end. Ctrl-C reaches the child by
-        itself; this process takes SIGINT with a handler that does nothing."""
-        raise NotImplementedError
+        """Run ``argv`` in this console to its end. psmux starts its server with
+        CREATE_NEW_PROCESS_GROUP, so every pane process starts out ignoring Ctrl-C
+        and a child would inherit that: on Windows it is turned back on first.
+        Ctrl-C then reaches the child by itself; this process takes SIGINT with a
+        handler that does nothing. Once the child ends Ctrl-C is turned off again:
+        one that comes late must stop neither this process nor the psmux command
+        that keeps the exit status. 127 when the program can't be started, which
+        includes a batch file given an argument cmd.exe would change (CMD_READS)."""
+        kernel32 = None
+        if sys.platform == "win32":
+            import ctypes
+
+            kernel32 = ctypes.windll.kernel32
+        previous = signal.signal(signal.SIGINT, lambda *_: None)
+        try:
+            if kernel32:
+                kernel32.SetConsoleCtrlHandler(None, False)
+            program = self.find_program(argv[0], env)
+            if program.lower().endswith((".cmd", ".bat")) and any(self.CMD_READS.intersection(a) for a in argv[1:]):
+                print(f"brindle: not starting {program}: cmd.exe runs it and would change its arguments, or run "
+                      "part of them. Install the program's own .exe instead.", file=sys.stderr)
+                return 127
+            return subprocess.Popen([program, *argv[1:]], cwd=cwd, env=env).wait()
+        except OSError as e:
+            print(f"brindle: couldn't start {argv[0]}: {e}", file=sys.stderr)
+            return 127
+        finally:
+            if kernel32:
+                kernel32.SetConsoleCtrlHandler(None, True)
+            signal.signal(signal.SIGINT, previous)
 
     # ---- reading: screens, activity, servers ----
 
@@ -2212,27 +2382,59 @@ class Psmux(Dialect):
     def attach_command(self, session: str, window: str | None) -> list[str]:
         """attach-session has no ``-T``, takes ``=name`` and not ``$3``, and ignores a
         window in the target: select-window first, then attach to the session."""
-        raise NotImplementedError
+        if window is not None:
+            select_window(window)
+        return [*_base(), "attach-session", "-t", f"={session}"]
 
-    def view_command(self, session: str) -> list[str]:
+    def view_command(self, session: str, server: object = _THIS_SERVER) -> list[str]:
         """The app's view of a session, over plain pipes (no ConPTY): control mode,
         ``psmux -u -L <server> -C attach-session -t =<session>``. link-window and
         grouped sessions don't work, and a terminal client shares its active window
         with the others; a control client gets every window's output and sizes one
         window alone (``refresh-client -C @4:90x25``). The first screen comes from
         capture-pane -e. Closing its stdin doesn't end it: kill it. ``%window-close``
-        can name a window that is still there: ask list-windows."""
-        raise NotImplementedError
+        can name a window that is still there: ask for the pane."""
+        base = _base() if server is _THIS_SERVER else _argv(server)  # type: ignore[arg-type]
+        return [*base, "-C", "attach-session", "-t", f"={session}"]
+
+    def keep_no_view_log(self) -> None:
+        """psmux's control client writes every command it is sent to
+        ~/.psmux/cc_debug.log, so each key typed in a view, passwords included, and
+        nothing turns that off. It goes on without the log when it can't open the
+        file: a folder of that name is in its place. OSError when it can't be put there."""
+        log_path = Path(os.environ.get("PSMUX_DATA_DIR") or Path.home() / ".psmux") / "cc_debug.log"
+        if not log_path.is_dir():
+            log_path.unlink(missing_ok=True)
+            log_path.mkdir(parents=True, exist_ok=True)
+
+    OUTPUT = re.compile(rb"%output (%\d+) (.*)", re.DOTALL)
+    ESCAPED = re.compile(rb"\\(\\|[0-3][0-7]{2})")
 
     def view_output(self, line: bytes) -> tuple[str, bytes] | None:
         """``%output %2 a\\033[0m`` as psmux's pane id and the bytes (octal escapes
         undone); None for any other line."""
-        raise NotImplementedError
+        m = self.OUTPUT.fullmatch(line.rstrip(b"\r\n"))
+        if not m:
+            return None
+        return m[1].decode(), self.ESCAPED.sub(
+            lambda e: b"\\" if e[1] == b"\\" else bytes([int(e[1], 8)]), m[2])
+
+    VIEW_BYTES = 2000       # typed by one send-keys -H, three characters each: well within MAX_COMMAND
 
     def view_input(self, pane: str, data: bytes) -> list[tuple[str, ...]]:
         """The send-keys commands that type ``data`` exactly: ``-H`` and hex, in
         commands short enough to send. ``-l`` turns a CR into the text ``\\r``."""
-        raise NotImplementedError
+        return [("send-keys", "-t", self.native(pane), "-H", *data[at:at + self.VIEW_BYTES].hex(" ").split())
+                for at in range(0, len(data), self.VIEW_BYTES)]
+
+    # When a person last typed in the app's view of a pane (epoch seconds): a pane option
+    # the view sets, as a control client's client_activity stays at its start.
+    TYPED = "@brindle_typed"
+
+    def view_typed(self, *where: str, server: object = _THIS_SERVER) -> list[float]:
+        """The TYPED times of the panes list-panes lists for ``where``."""
+        out = _tmux("list-panes", *where, "-F", f"#{{{self.TYPED}}}", check=False, server=server).stdout
+        return [float(t) for t in out.split() if t.isdigit()]
 
 
 DIALECT: Dialect = Psmux() if sys.platform == "win32" else Dialect()
