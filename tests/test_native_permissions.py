@@ -274,9 +274,9 @@ def _hold_route(path, body, lose_reply=False):
     return status, json.loads(b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body"))
 
 
-def _answered_hold(request_id="r1"):
+def _answered_hold(request_id="r1", nonce=None):
     """A hold of n1's ``make deploy``, answered allow_pattern in the app: its nonce."""
-    nonce = secrets.token_urlsafe(16)
+    nonce = nonce or secrets.token_urlsafe(16)
     assert holds.HOLDS.register("n1", request_id, asks.digest("Bash", {"command": "make deploy"}), nonce,
                                 time.time() + 60)
     with TestClient(build_app(TOKEN)) as client:
@@ -293,15 +293,20 @@ def test_an_answer_lost_on_the_wait_reply_keeps_no_grant(native):
     assert asks.allowed("/repo", "dev") == []
 
 
-def test_an_ack_keeps_the_grant_only_with_the_receipt_its_answer_came_with(native):
-    nonce = _answered_hold()
-    ack = f"{holds.PREFIX}/r1/ack"
-    assert _hold_route(ack, {"nonce": nonce}) == (200, {"kept": False})       # before any wait gave the answer
+def test_an_ack_keeps_the_grant_only_with_the_receipt_its_answer_came_with(native, monkeypatch):
+    def socket_call(path, body, timeout):
+        status, reply = _hold_route(path, body)
+        return reply if status == 200 else None
+
+    monkeypatch.setattr(holds, "call", socket_call)
+    holder = holds.Holder("n1", "r1", asks.digest("Bash", {"command": "make deploy"}))
+    nonce = _answered_hold(nonce=holder.nonce)
+    assert _hold_route(f"{holds.PREFIX}/r1/ack", {"nonce": nonce}) == (200, {"kept": False})   # before any wait
     assert asks.allowed("/repo", "dev") == []
-    status, got = _hold_route(f"{holds.PREFIX}/r1/wait", {"nonce": nonce, "seconds": 1})
-    assert (status, got["answer"]) == (200, "allow_pattern")
-    kept = [_hold_route(ack, {"nonce": nonce, "receipt": got["receipt"]})[1]["kept"] for _ in range(2)]
-    assert kept == [True, False]
+    assert holder.wait(1) == (True, "allow_pattern")
+    with pytest.raises(OSError):        # the same wait asked again, its reply lost: the first one still counts
+        _hold_route(f"{holds.PREFIX}/r1/wait", {"nonce": nonce, "seconds": 1}, lose_reply=True)
+    assert [holder.ack(), holder.ack()] == [True, False]
     assert asks.allowed("/repo", "dev") == [permissions.exact_grant(asks.digest("Bash", {"command": "make deploy"}))]
 
 

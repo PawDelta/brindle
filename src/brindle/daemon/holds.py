@@ -91,8 +91,9 @@ class Hold:
     # Whether an answer may keep a grant for what is asked (``deliver``'s on_consume): False
     # where a grant couldn't take effect (a native call the shared permission policy asks about).
     keepable: bool = True
-    # The receipt given out with the released answer (``receipt``), which ``ack`` needs.
-    receipt_hash: str | None = None
+    # The receipt given out with the released answer (``receipt``), which ``ack`` needs:
+    # one per answer, in memory only, given only to its nonce's holder.
+    receipt: str | None = None
 
     def supervised(self, now: float) -> bool:
         return self.supervise_until is not None and now < self.supervise_until
@@ -294,18 +295,19 @@ class Holds:
 
     def receipt(self, request_id: str, nonce: str) -> str | None:
         """For the answer ``take`` just gave the holder of ``nonce``, when it
-        keeps something: a fresh receipt, sent with that answer (the wait
-        route) and needed to ``ack`` it, replacing any one given before. None
-        when there is nothing to acknowledge."""
+        keeps something: its receipt, sent with that answer (the wait route)
+        and needed to ``ack`` it. One per answer: a wait asked again gets the
+        same one, so whichever reply reaches the holder, its ack counts.
+        None when there is nothing to acknowledge."""
         with self._changed:
             self._purge()
             hold = self._holds.get(request_id)
             if (hold is None or not hmac.compare_digest(hold.nonce_hash, _hash(nonce)) or not hold.released
                     or hold.on_consume is None):
                 return None
-            token = secrets.token_urlsafe(32)
-            hold.receipt_hash = _hash(token)
-            return token
+            if hold.receipt is None:
+                hold.receipt = secrets.token_urlsafe(32)
+            return hold.receipt
 
     def ack(self, request_id: str, nonce: str, receipt: str) -> bool:
         """The holder of ``nonce`` got its released answer, as the
@@ -319,8 +321,8 @@ class Holds:
             self._purge()
             hold = self._holds.get(request_id)
             if (hold is None or not hmac.compare_digest(hold.nonce_hash, _hash(nonce)) or not hold.released
-                    or hold.on_consume is None or hold.receipt_hash is None
-                    or not hmac.compare_digest(hold.receipt_hash, _hash(receipt))):
+                    or hold.on_consume is None or hold.receipt is None
+                    or not hmac.compare_digest(hold.receipt, receipt)):
                 return False
             self._leave(request_id, "consumed")
         try:
@@ -413,7 +415,7 @@ async def wait(request: Request) -> JSONResponse:
     reply: dict = {"held": held, "answer": answer}
     receipt = HOLDS.receipt(request.path_params["id"], nonce) if answer is not None else None
     if receipt is not None:
-        reply["receipt"] = receipt  # only this reply carries it: an ack without it keeps nothing
+        reply["receipt"] = receipt  # only a reply with the answer carries it: an ack without it keeps nothing
     return JSONResponse(reply)
 
 
