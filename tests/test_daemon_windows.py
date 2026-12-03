@@ -93,6 +93,7 @@ def test_clients_use_tcp_there_and_the_unix_socket_elsewhere(port, monkeypatch):
     assert isinstance(conn, holds._UnixConnection) and conn._path == str(lifecycle.socket_path())
 
 
+@pytest.mark.variant("a leftover file open to others is replaced, never written into: its reader would get the token")
 def test_the_token_never_goes_into_a_file_someone_else_could_open(brindle_home, monkeypatch):
     # Left by a dead process that had this pid, open to all, and opened by someone.
     brindle_home.mkdir(parents=True, exist_ok=True)
