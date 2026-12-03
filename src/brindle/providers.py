@@ -23,7 +23,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from brindle import codemap, tmux
+from brindle import codemap, entry, pidctl, tmux
 from brindle.config import brindle_home, linked_main, worktree_root, worktrees_dir
 from brindle.profiles import Profile
 
@@ -1624,6 +1624,41 @@ def _policy_on(cwd: str | None) -> bool:
 CLAUDE_UNASKED_MODES = ("auto", "bypassPermissions")
 
 
+def _rule_path(path: str) -> str:
+    """An absolute path as a Claude Code file rule names it: ``//`` first, and
+    ``//c/Users/x`` for ``C:\\Users\\x``."""
+    if pidctl.WINDOWS:
+        path = re.sub(r"^([A-Za-z]):", lambda m: "/" + m[1].lower(), path.replace("\\", "/"))
+    return "/" + path
+
+
+def _short_path(path: str) -> str:
+    """Windows' 8.3 name for ``path``, which has no spaces; ``path`` itself
+    when the drive keeps none."""
+    import ctypes
+
+    windll = getattr(ctypes, "windll", None)
+    buffer = ctypes.create_unicode_buffer(32768)
+    return buffer.value if windll and windll.kernel32.GetShortPathNameW(path, buffer, len(buffer)) else path
+
+
+def _status_command() -> str | None:
+    """Claude Code's status line command (providers.status_line). Unlike a hook
+    it is always a line for a shell. On Windows that is Git Bash or PowerShell,
+    so it is only words both read alike: None when Python's path can't be one."""
+    from brindle import subscription_usage
+
+    name, identity = subscription_usage.STATUS_IDENTITY, subscription_usage.identity() or ""
+    if not pidctl.WINDOWS:
+        return f"{name}={shlex.quote(identity)} " + " ".join(
+            shlex.quote(a) for a in [*brindle_invocation(), "_statusline"])
+    exe, *args = brindle_invocation()
+    exe = (exe if " " not in exe else _short_path(exe)).replace("\\", "/")
+    if not re.fullmatch(r"[\w:./~+-]+", exe):
+        return None
+    return " ".join([exe, *args, entry.WITH_ENV, f"{entry.HEX}{name}:{identity.encode().hex()}", "--", "_statusline"])
+
+
 def _credential_file_denies() -> list[str]:
     """Claude Code permission rules denying its file tools the credential
     stores brindle's hook denies shell commands (permissions.credential_paths):
@@ -1632,7 +1667,7 @@ def _credential_file_denies() -> list[str]:
 
     rules = []
     for path in permissions.credential_paths():
-        spelled = path if path.startswith("~") else "/" + path
+        spelled = path if path.startswith("~") else _rule_path(path)
         rules += [f"{tool}({spelled}{suffix})" for tool in ("Read", "Edit") for suffix in ("", "/**")]
     return rules
 
@@ -1646,7 +1681,7 @@ def _pre_tool_matcher(ctx: "LaunchContext") -> str:
     already cleared without the Pro feature, see agents._profile_for)."""
     from brindle import guardrails, permissions
 
-    tools = ["Bash"]
+    tools = ["Bash", "PowerShell"] if pidctl.WINDOWS else ["Bash"]
     if ctx.plan_first:
         tools += ["Edit", "Write", "NotebookEdit"]
     if _policy_on(ctx.cwd):
@@ -1810,20 +1845,28 @@ class ClaudeCode(Provider):
         # name a different agent (see mcp_server_spec for the MCP side).
         env = {k: os.environ[k] for k in ("BRINDLE_HOME", "BRINDLE_TMUX_SOCKET") if k in os.environ}
         assigns = "".join(f"{k}={shlex.quote(v)} " for k, v in sorted(env.items()))
-        def command(name: str) -> str:
-            return assigns + " ".join(shlex.quote(a) for a in
-                                      [*brindle_invocation(), "_hook", name, "--agent", agent_id])
+
+        def command(name: str, block: bool = False) -> dict:
+            hook = ["_hook", name, "--agent", agent_id]
+            if pidctl.WINDOWS:
+                # With ``args`` Claude Code starts the program itself: there the
+                # shell may be Git Bash or PowerShell, and neither reads the other.
+                exe, *args = brindle_invocation()
+                return {"command": exe, "args": [*args, entry.WITH_ENV, *(f"{k}={v}" for k, v in sorted(env.items())),
+                                                 *([entry.OR_BLOCK] if block else []), "--", *hook]}
+            text = assigns + " ".join(shlex.quote(a) for a in [*brindle_invocation(), *hook])
+            return {"command": f"{text} || exit 2" if block else text}
 
         if waiter_only:
             from brindle import wake
 
             return [{"hooks": [wake.hook_entry(command(wake.EVENT))]}]
-        hooks = [{"type": "command", "command": command(event), **({"timeout": timeout} if timeout else {})}]
+        hooks = [{"type": "command", **command(event, fail_closed), **({"timeout": timeout} if timeout else {})}]
         if fail_closed:
             # A hook that can't start, crashes or times out blocks the call
             # (CLAUDE_UNASKED_MODES). onFailure needs Claude Code 2.1.295; before
             # that it's ignored, and exit 2 still covers all but a timeout.
-            hooks[0].update(command=f"{hooks[0]['command']} || exit 2", onFailure="block")
+            hooks[0]["onFailure"] = "block"
         if waiter:
             # A chat in a tmux window (a supervisor's or a worker's) also
             # gets brindle's mail through a background waiter that wakes the
@@ -1846,7 +1889,7 @@ class ClaudeCode(Provider):
 
     def command(self, ctx: LaunchContext) -> list[str]:
         from brindle import config as user_config
-        from brindle import subscription_usage, wake
+        from brindle import wake
 
         waiter = wake.applies(self.name, ctx.mode, bool(ctx.profile.headless))
         start_mode = ctx.profile.permission_mode or user_config.claude_permission_mode()
@@ -1895,9 +1938,7 @@ class ClaudeCode(Provider):
             # Claude Code only tells status lines how much of the plan's usage
             # is spent. brindle's records that, then runs the person's own
             # status line, so what they see doesn't change.
-            "statusLine": {"type": "command", "command":
-                f"{subscription_usage.STATUS_IDENTITY}={shlex.quote(subscription_usage.identity() or '')} "
-                + " ".join(shlex.quote(a) for a in [*brindle_invocation(), "_statusline"])},
+            **({"statusLine": {"type": "command", "command": status}} if (status := _status_command()) else {}),
             # brindle's panes are one agent, one conversation. The agent view
             # (background sessions, "← for agents") lets a pane's foreground
             # session change, or show a task-launcher that looks like an
@@ -1958,7 +1999,7 @@ class ClaudeCode(Provider):
             "--allowedTools", ",".join(["mcp__brindle", *codemap.ALLOWED_TOOLS,
                                         *(ctx.profile.allowed_tools or []),
                                         # `//` makes the path absolute; reads only.
-                                        *(f"Read(/{d.rstrip('/')}/**)" for d in p.read_dirs or [])]),
+                                        *(f"Read({_rule_path(d).rstrip('/')}/**)" for d in p.read_dirs or [])]),
         ]
         if p.hidden_brindle_tools:
             # The brindle tools a short-lived agent's role doesn't use

@@ -1,0 +1,121 @@
+"""Claude Code as a brindle agent on native Windows: from the launch command to
+the hooks calling back, with no POSIX shell anywhere. Windows is forced, so
+these run on every platform."""
+
+import io
+import json
+import os
+import sys
+import time
+
+import pytest
+
+from brindle import agents, entry, git, permissions, pidctl, providers, spawn, tmux
+from brindle.config import set_local
+from brindle.db import Agent, Workspace
+from brindle.inbox import SOCKET_VAR
+from brindle.profiles import load_profile
+from brindle.providers import ClaudeCode, LaunchContext
+
+
+@pytest.fixture
+def ws(db, tmp_path, monkeypatch):
+    """A workspace by its row only, and an agent in it."""
+    monkeypatch.setattr(pidctl, "WINDOWS", True)
+    monkeypatch.setattr(providers, "_in_worktree", lambda path: False)     # this Python, not an installed brindle
+    db.add_workspace(Workspace("w-1", str(tmp_path), "main", "main", "main", None, str(tmp_path),
+                               None, "brindle-x", time.time()))
+    db.add_agent(Agent("w1", "w-1", "developer", "claude", None, "interactive", "processing", "%1", None, time.time()))
+    return db.get_workspace("w-1")
+
+
+def test_hooks_run_brindle_itself_with_no_shell(db, ws, monkeypatch, capsys):
+    home = os.environ["BRINDLE_HOME"]
+    set_local(ws.repo_root, "permission_policy", "on")
+    permissions.apply_preset("standard")
+    profile = load_profile("developer")
+    profile.permission_mode = "bypassPermissions"
+    argv = ClaudeCode().command(LaunchContext("w1", profile, "the task", mode="assign", cwd=ws.path))
+    hooks = json.loads(argv[argv.index("--settings") + 1])["hooks"]
+
+    for hook in [h for groups in hooks.values() for g in groups for h in g["hooks"]]:
+        # With args, Claude Code starts the program itself: both are words, never shell text.
+        assert hook["command"] == sys.executable
+        assert hook["args"][:3] == ["-P", "-m", "brindle"]
+
+    # The PreToolUse hook as Claude Code starts it: it finds brindle's state and answers.
+    [group] = hooks["PreToolUse"]
+    args = group["hooks"][0]["args"][3:]
+    monkeypatch.setenv("BRINDLE_HOME", os.path.join(ws.path, "another launch's"))
+
+    def run(payload):
+        monkeypatch.setattr(sys, "argv", ["brindle", *args])
+        monkeypatch.setattr(sys, "stdin", io.StringIO(payload))
+        with pytest.raises(SystemExit) as done:
+            entry.main()
+        return done.value.code, capsys.readouterr().out
+
+    code, out = run(json.dumps({"tool_name": "PowerShell", "permission_mode": "bypassPermissions",
+                                "tool_input": {"command": "iex $x"}, "cwd": ws.path}))
+    assert code == 0 and json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert os.environ["BRINDLE_HOME"] == home
+    # A check that breaks blocks the call (exit 2): nobody is asked in this mode.
+    monkeypatch.setattr(agents, "hook_main", lambda *a: 1 / 0)
+    assert run("{}") == (2, "")
+
+
+@pytest.mark.parametrize("command, expected", [
+    pytest.param("Get-Content README.md | Select-Object -First 5", "allow", id="plain read"),
+    pytest.param("Get-Content (Join-Path $HOME x)", "deny", id="unreadable",
+                 marks=pytest.mark.variant("PowerShell that can't be parsed is denied, never left to the preset")),
+    pytest.param(r"Get-Content ~\.ssh\id_rsa", "deny", id="credential",
+                 marks=pytest.mark.variant("a cmdlet with a backslash path reaches the credential check")),
+    pytest.param(r"Select-String '-Encoding' C:\Users\x\.ssh\id_rsa", "deny", id="quoted parameter",
+                 marks=pytest.mark.variant("a quoted '-Encoding' is the pattern, so the file after it is read")),
+])
+def test_powershell_commands_are_decided(db, ws, command, expected):
+    set_local(ws.repo_root, "permission_policy", "on")
+    permissions.apply_preset("autonomous")     # allows what no rule speaks of
+    out = agents.pre_tool_decision(db, db.get_agent("w1"), {
+        "tool_name": "PowerShell", "permission_mode": "default", "cwd": ws.path, "tool_input": {"command": command}})
+    assert out["hookSpecificOutput"]["permissionDecision"] == expected
+
+
+@pytest.mark.parametrize("command", [
+    "Get-ChildItem | Remove-Item", "Get-Content a; iex b", "& 'cmd' /c del x", "git log > $env:X", "'ls'",
+    "Select-String -- -Encoding secret", "sort.exe a /o b", "git status &", "Get-Content \u2018a\u2019",
+    "python -c 'print(\"x\")'", r"Microsoft.PowerShell.Utility\Invoke-Expression x",
+])
+@pytest.mark.variant("each is a separate way PowerShell runs something other than what it looks like")
+def test_powershell_that_only_looks_plain_is_not_read(command):
+    from brindle import powershell
+
+    assert powershell.read(command) is None
+
+
+def test_an_agent_starts_and_ends_with_no_posix_shell(db, ws, monkeypatch):
+    opened, orphans = {}, []
+    monkeypatch.setattr(git, "identity_env", lambda path, env=None: {})
+    monkeypatch.setattr(git, "pane_git_config", lambda gh=True: None)
+    monkeypatch.setattr(tmux, "new_window", lambda s, n, cwd, command, env, **kw: opened.update(argv=command) or "%7")
+    for fn in ("ensure_session", "apply_theme"):
+        monkeypatch.setattr(tmux, fn, lambda *a, **k: None)
+    monkeypatch.setattr(tmux, "inherited_names", lambda session: set())
+    monkeypatch.setattr(tmux, "inherited_env", lambda session: {})
+    cli = [sys.executable, "-c", f"import os, sys; sys.exit(3 if {SOCKET_VAR!r} in os.environ else 7)"]
+
+    agents._open_window(db, db.get_agent("w1"), ws, "w1", cli, watch_pane=False)
+
+    argv = opened["argv"]
+    assert argv[0] == sys.executable and argv[-len(cli):] == cli
+    assert not {"/bin/sh", "env", "-u"} & set(argv)
+
+    # What the pane then runs: the CLI without the launcher's inbox, then the pause.
+    from brindle import pane_run
+
+    monkeypatch.setenv(SOCKET_VAR, "the launcher's")
+    monkeypatch.setattr(spawn, "orphan", lambda args, output=None: orphans.append(args[-2:]))
+    monkeypatch.setattr(spawn.signal, "signal", lambda *a: None)
+    command = argv[argv.index("_run-agent") + 1:]
+    assert pane_run.main(command[0], command[2:]) == 7
+    assert orphans == [["_ended", "w1"]]

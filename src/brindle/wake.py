@@ -78,9 +78,9 @@ def applies_poke(provider: str, mode: str | None, headless: bool = False) -> boo
     return applies(provider, mode, headless) and mode == "interactive"
 
 
-def hook_entry(command: str) -> dict:
-    """The hook settings Claude Code runs the waiter with."""
-    return {"type": "command", "command": command, "asyncRewake": True, "timeout": TIMEOUT}
+def hook_entry(command: dict) -> dict:
+    """The hook settings Claude Code runs the waiter with (``command``: what it runs)."""
+    return {"type": "command", **command, "asyncRewake": True, "timeout": TIMEOUT}
 
 
 def _path(agent_id: str) -> Path:

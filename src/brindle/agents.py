@@ -1135,11 +1135,14 @@ def _open_window(db: DB, agent: Agent, ws: Workspace, name: str, argv: list[str]
     """Run ``argv`` for ``agent`` in a new window of ``ws``'s tmux session.
     ``m`` is the launch's managed-models settings (``managed``) when it has
     already read them; left out, they're read here (fail closed)."""
-    if agent.mode == "interactive":
-        argv = _pause_when_done(agent.id, argv)
-    from brindle import inbox
+    from brindle import inbox, pane_run, pidctl
 
-    argv = inbox.without_launcher_inbox(argv)
+    if pidctl.WINDOWS:     # neither /bin/sh nor env is there
+        argv = pane_run.argv(agent.id if agent.mode == "interactive" else None, argv)
+    else:
+        if agent.mode == "interactive":
+            argv = _pause_when_done(agent.id, argv)
+        argv = inbox.without_launcher_inbox(argv)
     # A launch that isn't the daemon's (a worker, started by its supervisor's
     # helper) can't add the login shell's proxy and certificate settings: the
     # pane asks the daemon for them itself, through a shim, before the CLI starts.
@@ -4560,17 +4563,12 @@ def _detach(args: list[str]) -> None:
     processes.detach(args)
 
 
-# A shell that starts the command after it in the background and exits, so the
-# command is nobody's child (see _detach_orphan).
-ORPHANED = ["/bin/sh", "-c", '"$@" </dev/null >/dev/null 2>&1 &', "sh"]
-
-
 def _detach_orphan(args: list[str]) -> None:
     """Start a brindle helper that outlives this process and its agent: a
-    shell starts it in the background and exits, so it is nobody's child.
+    process starts it in the background and exits, so it is nobody's child.
     Stopping an agent stops every process descended from its MCP server
     (brindle.procs), a helper ``_detach`` started there included."""
-    processes.detach([*ORPHANED, *args]).wait()
+    processes.orphan(args)
 
 
 def wait_for_result(db: DB, agent_id: str, timeout: float, poll: float = 2.0) -> str:
@@ -5603,7 +5601,7 @@ def start_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | Non
         pending = claim.with_suffix("." + request_id)
         pending.write_text(f"{request_id}\n{sha}\n{time.time()}\n{'' if report is None else repr(report)}")
         pending.replace(claim)
-        _detach([*ORPHANED, *argv, "--request-id", request_id])
+        _detach(processes.orphaned([*argv, "--request-id", request_id]))
     return None
 
 
@@ -6245,19 +6243,31 @@ def pre_tool_decision(db: DB, agent: Agent, payload: dict) -> dict | None:
     a one-time ``additionalContext`` nudge toward the code map on a broad search.
     The nudge never changes or delays the decision."""
     out = _pre_tool_decision(db, agent, payload)
-    if payload.get("tool_name") != "Bash" or (out or {}).get("hookSpecificOutput", {}).get(
-            "permissionDecision") == "deny":
+    command = _shell_command(payload)
+    if command is None or (out or {}).get("hookSpecificOutput", {}).get("permissionDecision") == "deny":
         return out
     from brindle import codemap
 
-    note = codemap.search_nudge(db, agent, db.get_workspace(agent.workspace_id),
-                                str((payload.get("tool_input") or {}).get("command", "")),
+    note = codemap.search_nudge(db, agent, db.get_workspace(agent.workspace_id), command,
                                 payload.get("cwd") or None)
     if note is None:
         return out
     out = out or {"hookSpecificOutput": {"hookEventName": "PreToolUse"}}
     out["hookSpecificOutput"]["additionalContext"] = note
     return out
+
+
+def _shell_command(payload: dict) -> str | None:
+    """The shell text a Claude Code call runs: a Bash call's own, or what does
+    the same as a PowerShell call's (brindle.powershell). None for any other
+    tool, and for PowerShell brindle can't read: no allow rule covers that."""
+    tool, command = payload.get("tool_name"), str((payload.get("tool_input") or {}).get("command", ""))
+    if tool != "PowerShell":
+        return command if tool == "Bash" else None
+    from brindle import powershell
+
+    reading = powershell.read(command)
+    return reading.mapped if reading else None
 
 
 def _pre_tool_decision(db: DB, agent: Agent, payload: dict) -> dict | None:
@@ -6306,9 +6316,9 @@ def _pre_tool_decision(db: DB, agent: Agent, payload: dict) -> dict | None:
     allowed = ruled is not None and ruled["hookSpecificOutput"]["permissionDecision"] == "allow"
     if ruled is not None and not allowed:
         return ruled
-    if tool != "Bash":
+    command = _shell_command(payload)
+    if command is None:
         return ruled
-    command = str((payload.get("tool_input") or {}).get("command", ""))
     from brindle import codemap
 
     codemap.record_query(db, agent, ws, command)
@@ -6321,7 +6331,7 @@ def _pre_tool_decision(db: DB, agent: Agent, payload: dict) -> dict | None:
     from brindle.native.permissions import Permissions, uncovered_part
 
     specs = [spec for name, spec in Permissions(profile.permission_mode, profile.allowed_tools).rules
-             if name == "Bash"]
+             if name in ("Bash", tool)]
     if not specs:
         return None
     if not any(spec in (None, "", "*") for spec in specs):

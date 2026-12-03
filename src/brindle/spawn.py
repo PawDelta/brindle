@@ -642,13 +642,55 @@ def detach(argv: list[str], **popen: Any) -> subprocess.Popen:
     terminal (stdin and output to /dev/null unless given)."""
     for name in ("stdin", "stdout", "stderr"):
         popen.setdefault(name, subprocess.DEVNULL)
+    if pidctl.WINDOWS:     # no sessions there: a console of its own (no window), so closing this one leaves it
+        popen.setdefault("creationflags", _OWN_CONSOLE)
     return start(argv, start_new_session=True, **popen)
+
+
+_OWN_CONSOLE = 0x08000200     # Windows: CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+# Starts the command after it in the background and exits, so the command is nobody's child.
+_ORPHANING = ["/bin/sh", "-c", '"$@" </dev/null >/dev/null 2>&1 &', "sh"]
+_ORPHANING_WINDOWS = ["-I", "-c", "import subprocess, sys; subprocess.Popen(sys.argv[1:], "
+                      f"stdin=subprocess.DEVNULL, stdout=sys.stdout, stderr=sys.stderr, creationflags={_OWN_CONSOLE})"]
+
+
+def orphaned(argv: list[str]) -> list[str]:
+    """The command that starts ``argv`` as nobody's child and exits."""
+    return [*([sys.executable, *_ORPHANING_WINDOWS] if pidctl.WINDOWS else _ORPHANING), *argv]
+
+
+def orphan(argv: list[str], output: Any = subprocess.DEVNULL) -> None:
+    """:func:`detach` a helper that outlives this process and whatever stops
+    its descendants. ``output``: a file for what it prints (Windows only)."""
+    detach(orphaned(argv), stdout=output, stderr=output).wait()
+
+
+def in_console(argv: list[str]) -> int:
+    """Run ``argv`` in this terminal to its end, for a process that has nothing
+    else to do, and return its exit status (127: it didn't start). Ctrl-C
+    reaches it by itself, and leaves this process waiting."""
+    signal.signal(signal.SIGINT, lambda *_: None)
+    program = shutil.which(argv[0]) or argv[0]
+    if program.lower().endswith((".cmd", ".bat")):
+        # cmd.exe would run it, and act on characters in a prompt or settings (&, |, %).
+        print(f"brindle: {program} is a batch file, which can't be handed a prompt safely: install the "
+              "program's own .exe", file=sys.stderr)
+        return 127
+    try:
+        return start([program, *argv[1:]]).wait()
+    except OSError as e:
+        print(f"brindle: could not start {argv[0]}: {e.strerror}", file=sys.stderr)
+        return 127
 
 
 def become(argv: list[str]) -> None:
     """Replace this process with ``argv`` (found on PATH), in this process's
     environment: the last step of a pane's shim (brindle.login_shell_env).
-    No process is started, so there is nothing to gate or to look after."""
+    No process is started, so there is nothing to gate or to look after.
+    Except on Windows, where an exec ends this process, and the pane with it,
+    while the program goes on: there this process waits for it."""
+    if pidctl.WINDOWS:
+        raise SystemExit(in_console(argv))
     try:
         os.execvp(argv[0], argv)
     except OSError as e:

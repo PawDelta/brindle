@@ -103,7 +103,7 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Iterator
 
-from brindle import spawn
+from brindle import pidctl, spawn
 from brindle.config import CONFIG_DIR, config_root, brindle_home
 
 KINDS = ("read", "write", "edit", "bash", "fetch", "mcp", "other")
@@ -525,7 +525,7 @@ CLAUDE_KINDS = {
     "Read": "read", "Glob": "read", "Grep": "read", "LS": "read", "NotebookRead": "read",
     "Write": "write",
     "Edit": "edit", "MultiEdit": "edit", "NotebookEdit": "edit",
-    "Bash": "bash",
+    "Bash": "bash", "PowerShell": "bash",
     "WebFetch": "fetch", "WebSearch": "fetch",
 }
 # An MCP tool's name (mcp__<server>__<tool>), as a Claude Code hook matcher regex.
@@ -1362,7 +1362,7 @@ def is_tracked(path: str | None, roots: list[str]) -> bool:
                 timeout=TRACKED_GIT_SECONDS)
         except (OSError, subprocess.SubprocessError):
             continue
-        if res.returncode == 0 and rel in res.stdout.split("\0"):
+        if res.returncode == 0 and rel.replace(os.sep, "/") in res.stdout.split("\0"):     # git's own spelling
             return True
     return False
 
@@ -2594,8 +2594,9 @@ def destructive_rm(command: str) -> bool:
             return True
         recursive = any(f.startswith("--r") and "--recursive".startswith(f)
                         or not f.startswith("--") and any(c in f for c in "rR") for f in flags)
-        home = os.path.expanduser("~")
-        if recursive and any(DESTRUCTIVE_TARGETS.fullmatch(t) or t.rstrip("/") == home for t in targets):
+        home = _slashed(os.path.expanduser("~"))
+        if recursive and any(DESTRUCTIVE_TARGETS.fullmatch(t) or _slashed(t).rstrip("/") == home
+                             or pidctl.WINDOWS and _DRIVE_ROOT.fullmatch(t) for t in targets):
             return True
     return False
 
@@ -3095,6 +3096,22 @@ def job_read_deny_paths(
     return tuple(seen), None
 
 
+_DRIVE_ROOT = re.compile(r"(?:[A-Za-z]:|/[A-Za-z])[\\/]*\*?")     # C:\ as Windows or Git Bash names it
+
+
+def _slashed(path: str) -> str:
+    """``path`` (or text that holds paths) as the credential checks compare
+    it: as it is, except on Windows, where case, the kind of slash, a dot at a
+    name's end and a file's default stream change nothing, and Git Bash writes
+    C:\\Users as /c/Users. There, every drive's Users folder is /Users."""
+    if not pidctl.WINDOWS:
+        return path
+    path = re.sub(r"::\$\w+", "", re.sub(r"[\\/]+", "/", path).lower())
+    path = re.sub(r"(?<=[^./ ])[. ]+(?=/|$)", "", re.sub(r"^/[?.]/", "", path))
+    path = re.sub(r"\$(\{?)home\b", r"$\1HOME", path)     # a variable the checks look for
+    return re.sub(r"(?<![a-z0-9])(?:[a-z]:|/[a-z])/users/", "/Users/", path)
+
+
 def _credential_store(rel: str) -> bool:
     """Whether ``rel``, a path relative to a home, is a credential store, is
     under one, or holds one (~/.docker); a pattern (.s*h, .aws/cred*) counts
@@ -3127,11 +3144,11 @@ def _credential_file(req: Request, part: ShellPart, name: str) -> bool:
     quoted_tilde = written.startswith("~") and written != name
     name = written if quoted_tilde and not _TILDE_PATH.fullmatch(written) else os.path.expanduser(written)
     if name.startswith("~"):    # ~user, for a user this host doesn't know: still a home
-        return _credential_store(name.partition("/")[2])
-    path = os.path.normpath(os.path.join(part.cwd or "", name))
+        return _credential_store(_slashed(name).partition("/")[2])
+    path, home = _slashed(os.path.normpath(os.path.join(part.cwd or "", name))), _slashed(home)
     if fnmatch.fnmatch(path, "/proc/*/environ") or part.cwd is None and name == "environ":
         return True
-    if any(path == p or path.startswith(p + "/") for p in _brindle_secret_paths()):
+    if any(path == p or path.startswith(p + "/") for p in map(_slashed, _brindle_secret_paths())):
         return True
     if path.startswith(home + "/") and _credential_store(path[len(home) + 1:]):
         return True
@@ -3213,10 +3230,10 @@ def _names_store_in_text(command: str) -> bool:
     """Whether unresolvable text names a store: a home store in any spelling,
     or one of brindle's own by its path or, under the home, by ``~/``, ``$HOME/``
     or ``${HOME}/`` (as an interpreter's expanduser would read it)."""
-    home = os.path.expanduser("~")
+    home, command = _slashed(os.path.expanduser("~")), _slashed(command)
     if _credential_path_text(home).search(command):
         return True
-    for path in _brindle_secret_paths():
+    for path in map(_slashed, _brindle_secret_paths()):
         spellings = [re.escape(path)]
         if path.startswith(home + "/"):
             spellings.append(r"(?:~|\$HOME|\$\{HOME\})/" + re.escape(path[len(home) + 1:]))
@@ -3268,7 +3285,7 @@ def _home_relative(text: str, cwd: str | None) -> str | None:
     if text.startswith(_UNKNOWN + "/"):
         # $d/.a$x may be a home's; $TMPDIR/$f names nothing more than any $f does.
         return None if text[2:].startswith(_UNKNOWN) else text[2:]
-    path = os.path.normpath(os.path.join(cwd, text)) if cwd else text
+    path, home = _slashed(os.path.normpath(os.path.join(cwd, text)) if cwd else text), _slashed(home)
     if path.startswith(home + "/"):
         return path[len(home) + 1:]
     if other := _OTHER_HOME.match(path):
@@ -3340,8 +3357,8 @@ def _dotglob_after(part: ShellPart, dotglob: bool) -> bool:
 
 def _text_reaches_store(text: str) -> bool:
     """Whether inline code names a home path that may be a store."""
-    pattern = re.compile(_HOME_PATH_TEXT % re.escape(os.path.expanduser("~")))
-    for found in pattern.finditer(text):
+    pattern = re.compile(_HOME_PATH_TEXT % re.escape(_slashed(os.path.expanduser("~"))))
+    for found in pattern.finditer(_slashed(text)):
         rel = re.sub(r"[\"'\\]", "", _EXPANSION.sub(_UNKNOWN, found.group(1)))
         if _reaches_store(rel):
             return True
@@ -3661,6 +3678,9 @@ def decide(req: Request | None, *, checks: list[str] | None = None,
     settled only by a saved approval within the org's limits."""
     if req is None or req.kind not in KINDS:
         return Decision("ask", "brindle couldn't read the request")
+    if req.tool == "PowerShell":
+        return _decide_powershell(req, checks=checks, rules=rules, unmatched=unmatched, session=session, saved=saved,
+                                  spend=spend, groups=groups)
     if prints_credentials(req):
         if not prints_credentials(req, plain=True):
             return Decision("deny", "can't tell which file this reads, and it could be a credential store; "
@@ -3684,6 +3704,33 @@ def decide(req: Request | None, *, checks: list[str] | None = None,
     settled = permission_grants.settle(req, org.rule, load_store().saved if saved is None else saved,
                                        session=session, asks=asks, spend=spend)
     return settled or replace(org, reason=org.reason + "; asking the user", asks=asks)
+
+
+def _decide_powershell(req: Request, *, spend: bool, **context) -> Decision:
+    """decide for a command of Claude Code's PowerShell tool (Windows), as
+    brindle.powershell reads it: the answer for the shell command that does the
+    same, unless a rule about the cmdlet itself is stricter, or allows what the
+    other leaves to the fallback. What can't be read is denied, whatever the
+    preset, for the agent to write another way: no other check follows that
+    knows PowerShell and brindle's rules."""
+    from brindle import powershell
+
+    reading = powershell.read(req.command)
+    if reading is None:
+        return Decision("deny", powershell.GUIDANCE)
+    same = replace(req, tool="Bash", command=reading.mapped)
+    if reading.verbatim == reading.mapped:
+        return decide(same, spend=spend, **context)
+    named = decide(replace(same, command=reading.verbatim), **context)
+    if named.decision != "allow" and named.rule is not None and named.rule.id != SHELL_SYNTAX_RULE:
+        if named.decision == "ask":     # the other form's deny is still final
+            other = decide(same, **context)
+            return other if other.decision == "deny" else named
+        return named
+    found = decide(same, spend=spend, **context)
+    if found.decision == "ask" and found.rule is None and named.decision == "allow" and named.rule is not None:
+        return named
+    return found
 
 
 def _decide(req: Request, *, checks: list[str] | None, rules: list[Rule], unmatched: str | None,
