@@ -584,43 +584,41 @@ def _keeps_held_and_status_read_creates_nothing(db, brindle_home):
 
 
 def _race_waiter_relocks_the_new_file(brindle_home, monkeypatch):
-    import fcntl
     from brindle import gates
 
     path = brindle_home / "locks" / "review-run-x.lock"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("")
-    real = fcntl.flock
+    real = gates.filelock.acquire
     calls = []
 
-    def flock(fd, op):
+    def acquire(file, **kwargs):
         if not calls:   # cleanup unlinks the file the waiter just opened
             calls.append(1)
             path.unlink()
             path.write_text("")
             path.unlink()
-        return real(fd, op)
+        return real(file, **kwargs)
 
-    monkeypatch.setattr(gates.fcntl, "flock", flock)
-    with gates._open_locked(path, fcntl.LOCK_SH) as f:
+    monkeypatch.setattr(gates.filelock, "acquire", acquire)
+    with gates._open_locked(path, shared=True) as f:
         assert os.path.samestat(os.stat(path), os.fstat(f.fileno()))
 
 
 def _race_check_lock_waiter_relocks(brindle_home, monkeypatch):
-    import fcntl
     from brindle import gates
 
-    real = fcntl.flock
+    real = gates.filelock.acquire
     calls = []
 
-    def flock(fd, op):
+    def acquire(file, **kwargs):
         if not calls:   # cleanup unlinks the check lock the waiter just opened
             calls.append(1)
             for p in (brindle_home / "locks").glob("check-*.lock"):
                 p.unlink()
-        return real(fd, op)
+        return real(file, **kwargs)
 
-    monkeypatch.setattr(gates.fcntl, "flock", flock)
+    monkeypatch.setattr(gates.filelock, "acquire", acquire)
     with gates._check_lock("/r", "t", "cmd") as result:
         (lock,) = (brindle_home / "locks").glob("check-*.lock")
         assert result.name == lock.name.replace(".lock", ".result")
