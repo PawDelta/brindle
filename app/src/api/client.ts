@@ -1648,6 +1648,24 @@ export interface MessageResult {
   status: string;
 }
 
+/* POST /agents/{id}/permission: allow_pattern keeps `pattern` (an allowed_tools
+   entry covering the call; the exact call when left out) for the agent's profile. */
+export interface NativePermissionAnswer {
+  request: string;
+  answer: "allow_once" | "allow_pattern" | "deny";
+  pattern?: string;
+}
+
+/* `delivered`: the loop has it; `ignored`: the request was answered already or no longer held. */
+export interface NativePermissionResult {
+  request: string;
+  answer?: string;
+  rule?: string | null;
+  delivered?: boolean;
+  ignored?: boolean;
+  outcome?: string | null;
+}
+
 /* `stopped`: the agent was still running and had to be stopped first. */
 export interface CloseResult {
   closed: string;
@@ -2111,6 +2129,13 @@ export class DaemonClient {
   /* The person's message, queued until the agent is idle. */
   message(id: string, text: string) {
     return this.post<MessageResult>(`/agents/${encodeURIComponent(id)}/message`, { text });
+  }
+
+  /* POST /agents/{id}/permission (routes_actions.answer_native_permission): the
+     person's answer to native agent `id`'s permission_request `request`, held
+     for the app. The first answer wins; a later one comes back `ignored`. */
+  answerNativePermission(id: string, body: NativePermissionAnswer) {
+    return this.post<NativePermissionResult>(`/agents/${encodeURIComponent(id)}/permission`, body);
   }
 
   /* Chat stubs (501 until implemented). The queue is AgentDTO.chat_queue in

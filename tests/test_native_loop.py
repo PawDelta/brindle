@@ -251,6 +251,7 @@ def test_write_creates_parents_and_edit_replaces_exactly_once(box, tmp_path):
     assert r.is_error and "Closest line: 'b = 2'" in r.content
     r = box.call("Edit", {"path": "pkg/mod.py", "old_string": "b = 2", "new_string": "b = 3"})
     assert not r.is_error and "b = 3" in (tmp_path / "pkg/mod.py").read_text()
+    assert "line 2" in r.content    # where it applied: the app numbers the diff from it
     assert box.call("Edit", {"path": "pkg/mod.py", "old_string": "", "new_string": "x"}).is_error
 
 
