@@ -18,10 +18,12 @@ summary built by brindle stands in.
 from __future__ import annotations
 
 import json
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+from brindle.native import asks
 from brindle.native.client import Client, ClientError, Reply, ToolCall, Usage
 from brindle.native.events import EventLog
 from brindle.native.permissions import Permissions
@@ -59,7 +61,9 @@ class NativeAgent:
                  ask: Callable[[str, dict], bool] | None = None,
                  policy: Callable[[str, dict], str | None] | None = None,
                  log: Callable[[str], None] | None = None,
-                 on_text: Callable[[str], None] | None = None):
+                 on_text: Callable[[str], None] | None = None,
+                 app: Callable[[str, str, dict], asks.Pending | None] | None = None,
+                 allowed: Callable[[], list[str]] | None = None):
         self.client = client
         self.toolbox = toolbox
         self.permissions = permissions
@@ -71,6 +75,10 @@ class NativeAgent:
         self._on_status = on_status or (lambda s: None)
         self._inbox = inbox or (lambda: [])
         self._ask = ask  # None: nobody to ask, so 'ask' means refuse
+        # Opens a request in the app first (asks.open_request): its id, the tool and arguments.
+        # None, or None from it: no app to ask, straight to ``ask``.
+        self._app = app
+        self._allowed = allowed  # the patterns kept by allow_pattern (asks.allowed), read again after one
         self._policy = policy  # The runner owns identity and shared policy; CLI helpers do not.
         self._log = log or (lambda s: None)
         self._on_text = on_text  # streamed text deltas of the model's replies
@@ -146,7 +154,8 @@ class NativeAgent:
         if verdict is None:
             verdict = self.permissions.decide(call.name, call.arguments)
         if verdict == "ask":
-            self._record("permission_request", tool_call_id=call.id, name=call.name, arguments=call.arguments)
+            verdict = self._ask_app(call)
+        if verdict == "ask":
             if self._ask is not None:
                 self._on_status("waiting")
                 try:
@@ -164,6 +173,30 @@ class NativeAgent:
                               "that the task needs it.", True)
         self._log(f"{call.name} {_brief(call.arguments)}")
         return self.toolbox.call(call.name, call.arguments)
+
+    def _ask_app(self, call: ToolCall) -> str:
+        """Record the request (``permission_request``) and, while the app can
+        answer it (brindle.native.asks), wait for that answer: 'allow',
+        'deny', or 'ask' when none came, for the old way (``ask``). The hold
+        is opened before the event is written, so an answer sent as soon as
+        the app shows it has somewhere to go."""
+        request_id = uuid.uuid4().hex[:16]
+        pending = self._app(request_id, call.name, call.arguments) if self._app is not None else None
+        self._record("permission_request", id=request_id, tool=call.name, **asks.fields(call.name, call.arguments),
+                     tool_call_id=call.id, name=call.name, arguments=call.arguments, via="app" if pending else "inbox")
+        if pending is None:
+            return "ask"
+        self._on_status("waiting")
+        try:
+            answer = pending.wait()
+        finally:
+            self._on_status("processing")
+        if answer == "allow_pattern" and self._allowed is not None:
+            self.permissions.add(self._allowed())    # the pattern the route kept, for the calls after this one
+        self._record("note", kind="permission_answer", text=f"{request_id}: {answer or 'no answer in the app'}")
+        if answer in ("allow_once", "allow_pattern"):
+            return "allow"
+        return "deny" if answer == "deny" else "ask"
 
     # -- messages ------------------------------------------------------------
 
