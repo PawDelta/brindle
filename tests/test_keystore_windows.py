@@ -122,6 +122,7 @@ def test_what_is_saved_is_loaded_where_modes_say_nothing(tmp_path, acls):
             assert {entry.sid for entry in acl.entries} == {acl.user}
 
 
+@pytest.mark.variant("which owners are accepted, of a folder that can't be taken over and of a file, is one condition's input")
 @pytest.mark.parametrize("which", ["dir", "path"])
 def test_a_tight_store_may_be_owned_by_administrators_or_system_but_no_other_user(tmp_path, acls, which, monkeypatch):
     def denied(*args, **kwargs):     # the user can't take it over
