@@ -642,36 +642,28 @@ def as_windows(monkeypatch, real_process_scan):
     return fake
 
 
-def test_on_windows_a_worktree_nothing_is_in_is_free_and_the_merged_sweep_removes_it(db, repo, as_windows):
-    """scripts/windows/suite-triage.json, worktree-always-in-use: Windows said
-    nothing about which folder a process is in, so every worktree was in use
-    and no sweep removed any. Read from the processes themselves, one that
-    nothing is in (another user's service unreadable, as always) is free."""
-    wt = _worktree(repo, "shipped", merge="merge", days_old=30)
-    history.record(db, str(repo), "merge", branch="shipped")   # a repo brindle knows
-    as_windows.folders[4242] = str(repo)      # a shell in the main checkout, not in the worktree
-
-    assert disk.live_in(db, wt) is False
-    assert [r["path"] for r in disk.sweep_merged(db)] == [str(wt)]
-    assert not wt.exists()
-
-
 @pytest.mark.parametrize("blocker", [
     "agent",
-    "unreadable",
+    pytest.param("unreadable", marks=pytest.mark.variant(
+        "a plain unreadable folder must keep worktrees: excusing every unreadable process passes the closed row")),
     pytest.param("closed", marks=pytest.mark.variant(
         "a process Windows names as this user's that won't even open must not be taken for another user's")),
     pytest.param("unlisted", marks=pytest.mark.variant(
         "the process list itself failing must keep worktrees too, not read as nobody there")),
 ])
-def test_on_windows_the_merged_sweep_keeps_a_worktree_with_a_live_agent_or_while_processes_cant_be_read(
+def test_on_windows_the_merged_sweep_removes_a_free_worktree_and_keeps_one_in_use_or_while_processes_cant_be_read(
         db, repo, as_windows, monkeypatch, blocker):
-    """A live agent keeps its worktree while a free one beside it goes; a
-    process of this user whose folder can't be read keeps them all (it could
-    be in either), until it can be told."""
+    """scripts/windows/suite-triage.json, worktree-always-in-use: Windows said
+    nothing about which folder a process is in, so every worktree was in use
+    and no sweep removed any. Read from the processes themselves, one nothing
+    is in (a shell in the main checkout, the system's own processes
+    unreadable as always) is free and goes while a live agent keeps its own;
+    a process of this user whose folder can't be read keeps them all (it
+    could be in either), until it can be told."""
     held, free = (_worktree(repo, b, merge="merge", days_old=30) for b in ("held", "free"))
     history.record(db, str(repo), "merge", branch="free")   # a repo brindle knows
     if blocker == "agent":
+        as_windows.folders[4243] = str(repo)      # a shell in the main checkout, in neither worktree
         ws = workspaces.adopt_root(db, str(held))
         db.add_agent(Agent("w1", ws.id, "developer", "claude", None, "assign", "processing", "%1", None, time.time()))
         monkeypatch.setattr(agents, "is_alive", lambda a, *rest, **kw: True)
@@ -692,7 +684,7 @@ def test_on_windows_the_merged_sweep_keeps_a_worktree_with_a_live_agent_or_while
         first = disk.sweep_merged(db)
         assert sorted(r["path"] for r in first) == sorted([str(held), str(free)])
     else:
-        assert [r["path"] for r in first] == [str(free)] and held.is_dir()
+        assert [r["path"] for r in first] == [str(free)] and held.is_dir() and not free.exists()
 
 
 def test_on_windows_the_pool_sweep_keeps_a_folder_a_process_entered_after_it_looked(db, repo, as_windows):
