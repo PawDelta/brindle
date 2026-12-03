@@ -5,7 +5,6 @@ from __future__ import annotations
 import base64
 import datetime as _dt
 import errno
-import fcntl
 import http.client
 import json
 import os
@@ -24,7 +23,7 @@ from contextlib import ExitStack, contextmanager
 from datetime import date
 from pathlib import Path
 
-from brindle import airgap, config, telemetry_region
+from brindle import airgap, config, filelock, telemetry_region
 
 # The telemetry contract (pawdelta-web docs/telemetry.md) sets this, the
 # server's and the app's together; a change shows the notice again.
@@ -357,7 +356,7 @@ def _locked(path: Path, *, blocking: bool = False, until: float | None = None, s
             # monotonic), which a disable or a slow repo read holding it can't push back.
             _flock_until(fd, until)
         else:
-            fcntl.flock(fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+            filelock.acquire(fd, blocking=blocking)
         guards = int(path in (_state_path(), _dispatch_path(), _forget_dispatch_path()))
         _held.depth = getattr(_held, "depth", 0) + 1
         _held.guards = getattr(_held, "guards", 0) + guards
@@ -379,33 +378,8 @@ def _flock_until(fd: int, until: float) -> None:
     The wait is a thread's of its own, on a descriptor of its own that
     shares ``fd``'s open file (so the lock it takes is ``fd``'s); a lock it
     gets after the caller gave up is let go at once."""
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return
-    except BlockingIOError:
-        pass
-    mine = os.dup(fd)
-    got, guard, late = threading.Event(), threading.Lock(), []
-
-    def take() -> None:
-        try:
-            fcntl.flock(mine, fcntl.LOCK_EX)
-            with guard:
-                if late:
-                    fcntl.flock(mine, fcntl.LOCK_UN)
-                else:
-                    got.set()
-        finally:
-            os.close(mine)
-
-    threading.Thread(target=take, daemon=True, name="brindle-lock-wait").start()
-    if got.wait(max(0.0, until - time.monotonic())):
-        return
-    with guard:
-        if got.is_set():
-            return
-        late.append(True)
-    raise TimeoutError("past the request's deadline, waiting for a lock")
+    if not filelock.acquire_within(fd, max(0.0, until - time.monotonic())):
+        raise TimeoutError("past the request's deadline, waiting for a lock")
 
 
 def _dispatch_path() -> Path:
@@ -942,7 +916,7 @@ def _kept_airgaps():
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path.with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        filelock.acquire(fd)
         kept = config._read_json(path)
         before = dict(kept)
         yield kept
@@ -2463,7 +2437,7 @@ def _dispatching():
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_SH)
+        filelock.acquire(fd, shared=True)
         yield
     finally:
         os.close(fd)
@@ -2477,11 +2451,11 @@ def _forget_in_flight() -> bool:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        filelock.acquire(fd, blocking=False)
     except OSError:
         return True
     else:
-        fcntl.flock(fd, fcntl.LOCK_UN)
+        filelock.release(fd)
         return False
     finally:
         os.close(fd)
@@ -2500,7 +2474,7 @@ def _wait_for_forget_dispatch() -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        filelock.acquire(fd)
     finally:
         os.close(fd)
 
@@ -3055,7 +3029,7 @@ def _reserved_pending():
     fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
     try:
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            filelock.acquire(fd, blocking=False)
         except OSError:
             fd_owned = None
         else:

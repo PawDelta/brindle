@@ -52,7 +52,6 @@ result directly, as before.
 
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import logging
 import os
@@ -63,8 +62,8 @@ from contextlib import contextmanager
 from pathlib import PurePosixPath
 
 from brindle import (
-    agents, autopilot, bus, codemap, codemap_docs, conflicts, events, gates, git, history, learning,
-    milestone_gate, policy, savings, session_sync, tasks, workspaces,
+    agents, autopilot, bus, codemap, codemap_docs, conflicts, events, filelock, gates, git, history,
+    learning, milestone_gate, policy, savings, session_sync, tasks, workspaces,
 )
 from brindle.config import RepoConfig, load_repo_config
 from brindle.model_names import canonical
@@ -106,13 +105,13 @@ def _file_lock(name: str, wait: bool = True, *, timeout: float | None = None):
     lock_dir.mkdir(parents=True, exist_ok=True)
     with open(lock_dir / f"{name}.lock", "w") as f:
         if timeout is None or not wait:
-            fcntl.flock(f.fileno(), fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+            filelock.acquire(f, blocking=wait)
         else:
             deadline = time.monotonic() + timeout
             pause = threading.Event()
             while True:
                 try:
-                    fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    filelock.acquire(f, blocking=False)
                     break
                 except BlockingIOError:
                     remaining = deadline - time.monotonic()
@@ -122,7 +121,7 @@ def _file_lock(name: str, wait: bool = True, *, timeout: float | None = None):
         try:
             yield
         finally:
-            fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+            filelock.release(f)
 
 
 def fix_round_hold():

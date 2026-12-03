@@ -23,7 +23,6 @@ leaves the person on the org they are on.
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import json
 import logging
 import os
@@ -33,6 +32,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
+from brindle import filelock
 from brindle.pro import auth, license
 from brindle.pro._files import private_dir, read_private
 
@@ -62,7 +62,7 @@ def _locked() -> Iterator[Path]:
         assert d is not None
         fd = os.open(d / f"{FILE}.lock", os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            filelock.acquire(fd)
             yield d / FILE
         finally:
             os.close(fd)
