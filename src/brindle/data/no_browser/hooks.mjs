@@ -22,8 +22,12 @@ export async function resolve(specifier, context, nextResolve) {
 }
 
 function block() {
-  // Straight to the descriptor: hooks run on a thread of their own, whose console is relayed by the
-  // main thread, and Node 24 exits before relaying it.
-  writeSync(2, "browsers are disabled for this worker; use vitest (jsdom) instead of Playwright\n");
+  // Written straight to the descriptor: these hooks run off the main thread, where console.error
+  // is passed to the main thread and is lost when the process exits here (seen on Node 26).
+  try {
+    writeSync(2, "browsers are disabled for this worker; use vitest (jsdom) instead of Playwright\n");
+  } catch {
+    // stderr closed: the exit below is what matters
+  }
   process.exit(1);
 }
