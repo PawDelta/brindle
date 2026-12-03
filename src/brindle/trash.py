@@ -347,7 +347,7 @@ def put(root: str | Path, path: str | Path, *, force: bool = False) -> None:
 
 
 def _check_restored_registration(admin: Path, dest: Path, entry: dict, registered: list[dict]) -> None:
-    if (admin / "gitdir").read_text().strip() != str(dest / ".git") or not any(
+    if (admin / "gitdir").read_text().strip() != (dest / ".git").as_posix() or not any(
         Path(w["worktree"]).resolve() == dest.resolve() and w.get("HEAD") == entry["sha"]
         and w.get("branch") == entry["branch"] and "locked" in w for w in registered
     ):
@@ -399,7 +399,9 @@ def restore(ident: str) -> str:
                         temporary_lock = not (prepared / "locked").exists()
                         if temporary_lock:
                             _replace(prepared / "locked", lambda out: out.write(b"brindle restore in progress\n"))
-                        _replace(prepared / "gitdir", lambda out: out.write((str(dest / ".git") + "\n").encode()))
+                        # In git's own spelling: on Windows git takes a gitdir written with
+                        # backslashes for a worktree named ...\.git.
+                        _replace(prepared / "gitdir", lambda out: out.write(((dest / ".git").as_posix() + "\n").encode()))
                         _move(prepared, admin)
                         admin_created = True
                     _replace(tree / ".git", lambda out: out.write(f"gitdir: {admin}\n".encode()))
