@@ -89,6 +89,7 @@ def test_a_windows_tree_is_its_descendants_and_no_process_of_a_reused_pid(monkey
         pidctl.kill_tree(10)
 
 
+@pytest.mark.variant("a child gone from the process list with its parent must not hide its own children")
 def test_a_windows_tree_outlives_no_one_whose_parent_went_with_the_leader(monkeypatch):
     kernel = _Kernel32(p10=(1, 50), p11=(10, 60), p12=(11, 70))
     terminate = kernel.TerminateProcess

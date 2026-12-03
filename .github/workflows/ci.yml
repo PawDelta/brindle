@@ -107,9 +107,6 @@ jobs:
     runs-on: windows-latest
     env:
       CODE: ${{ needs.changes.outputs.code }}
-    defaults:
-      run:
-        shell: bash
     steps:
       - name: Docs-only change
         if: env.CODE != 'true'
@@ -127,7 +124,9 @@ jobs:
           python-version: "3.12"
       - run: uv sync
         if: env.CODE == 'true'
-      - run: uv run pytest $(grep '^tests/' tests/windows_allowlist.txt) -q -p no:cacheprovider
+      # PowerShell, not bash: Git's sh and Unix tools stay off PATH, as for a Windows user.
+      - run: uv run pytest (Get-Content tests/windows_allowlist.txt | Where-Object { $_ -like "tests/*" }) -q -p no:cacheprovider
+        shell: pwsh
         if: env.CODE == 'true'
 
   test:
