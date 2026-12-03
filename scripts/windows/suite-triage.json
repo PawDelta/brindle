@@ -216,10 +216,6 @@
      "test": "test_a_second_reviewer"
     },
     {
-     "file": "tests/test_cli.py",
-     "where": "test_cli\\.py:127"
-    },
-    {
      "file": "tests/test_load_speed_new_session.py"
     },
     {
@@ -580,6 +576,10 @@
     {
      "file": "tests/test_workspaces.py",
      "where": "test_workspaces\\.py:113"
+    },
+    {
+     "file": "tests/test_cli.py",
+     "test": "test_pr_runs_the_checks_before_pushing"
     }
    ],
    "failures": 27,
