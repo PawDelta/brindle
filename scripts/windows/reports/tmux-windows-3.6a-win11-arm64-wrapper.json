@@ -1,5 +1,5 @@
 {
-  "tmux": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe",
+  "tmux": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe",
   "version": "tmux 3.6a-win32",
   "platform": "Windows-11-10.0.26100-SP0",
   "start_dir_mode": "wrapper",
@@ -10,498 +10,498 @@
       "name": "commands return with piped stdout/stderr (as brindle captures them)",
       "group": "create",
       "ok": true,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-677dbcff list-sessions -F #{session_name}",
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-677dbcff list-sessions -F #{session_name}",
       "output": ""
     },
     {
       "name": "new-session -d -s -n -c -x -y -e (default shell in the first window)",
       "group": "create",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-fa3e50f5 display-message -p -t =brindle_a: #{pane_current_path}",
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-fa3e50f5 display-message -p -t =brindle_a: #{pane_current_path}",
       "output": "waited 15s for -c's directory\nexit 0"
     },
     {
       "name": "has-session -t =name matches exactly",
       "group": "create",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-59a3c2cb display-message -p -t =brindle_exact: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-59a3c2cb\nexit 1\nno server running on tmux-David-conform-59a3c2cb"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-59a3c2cb display-message -p -t =brindle_exact: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-59a3c2cb\nexit 1\nno server running on tmux-<user>-conform-59a3c2cb"
     },
     {
       "name": "-c <start-directory> itself: new-session, new-window, split-window, respawn-pane (any --start-dir-mode)",
       "group": "start-dir",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-77a80ab7 new-session -d -s brindle_c -c \"C:\\Users\\David\\AppData\\Local\\Temp\\tmux-conformance-pg4nzrtk\\conform one start\" -- C:\\Users\\David\\AppData\\Roaming\\uv\\python\\cpython-3.12-windows-aarch64-none\\python.exe -u -X utf8 C:\\Users\\David\\AppData\\Local\\Temp\\tmux-conformance-pg4nzrtk\\pane_helper.py info",
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-77a80ab7 new-session -d -s brindle_c -c \"<user>\\AppData\\Local\\Temp\\tmux-conformance-pg4nzrtk\\conform one start\" -- <user>\\AppData\\Roaming\\uv\\python\\cpython-3.12-windows-aarch64-none\\python.exe -u -X utf8 <user>\\AppData\\Local\\Temp\\tmux-conformance-pg4nzrtk\\pane_helper.py info",
       "output": "exit 1: create window failed: spawn failed\nexit 1\ncreate window failed: spawn failed"
     },
     {
       "name": "send-keys right after new-session -d are not lost",
       "group": "input",
       "ok": true,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-67b1183f capture-pane -p -J -t %0 -S -200",
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-67b1183f capture-pane -p -J -t %0 -S -200",
       "output": "exit 0\nearly keys\nGOT=[early keys]"
     },
     {
       "name": "set-environment / show-environment -t and -g",
       "group": "environment",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-9c08e386 display-message -p -t =s494164: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-9c08e386\nexit 1\nno server running on tmux-David-conform-9c08e386"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-9c08e386 display-message -p -t =s494164: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-9c08e386\nexit 1\nno server running on tmux-<user>-conform-9c08e386"
     },
     {
       "name": "chained show-environment -g ; -t prints both, in order",
       "group": "environment",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-153c9241 display-message -p -t =s0f248b: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-153c9241\nexit 1\nno server running on tmux-David-conform-153c9241"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-153c9241 display-message -p -t =s0f248b: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-153c9241\nexit 1\nno server running on tmux-<user>-conform-153c9241"
     },
     {
       "name": "chain ';' runs each command and stops at the first failure",
       "group": "chain",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-cfe50604 display-message -p -t =s82c4ac: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-cfe50604\nexit 1\nno server running on tmux-David-conform-cfe50604"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-cfe50604 display-message -p -t =s82c4ac: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-cfe50604\nexit 1\nno server running on tmux-<user>-conform-cfe50604"
     },
     {
       "name": "chain: an argument ending in ';' escaped as '\\;' stays literal",
       "group": "chain",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-dd007e02 display-message -p -t =s6cf62b: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-dd007e02\nexit 1\nno server running on tmux-David-conform-dd007e02"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-dd007e02 display-message -p -t =s6cf62b: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-dd007e02\nexit 1\nno server running on tmux-<user>-conform-dd007e02"
     },
     {
       "name": "new-window -d -P -F: cwd, name, focus unchanged, TMUX_PANE",
       "group": "create",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-97e768e9 display-message -p -t =s7db568: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-97e768e9\nexit 1\nno server running on tmux-David-conform-97e768e9"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-97e768e9 display-message -p -t =s7db568: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-97e768e9\nexit 1\nno server running on tmux-<user>-conform-97e768e9"
     },
     {
       "name": "new-window passes argv verbatim (no shell)",
       "group": "create",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-84dce231 display-message -p -t =s225f68: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-84dce231\nexit 1\nno server running on tmux-David-conform-84dce231"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-84dce231 display-message -p -t =s225f68: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-84dce231\nexit 1\nno server running on tmux-<user>-conform-84dce231"
     },
     {
       "name": "new-window accepts a command of 8000 bytes",
       "group": "create",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-487fd0b3 display-message -p -t =s02afeb: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-487fd0b3\nexit 1\nno server running on tmux-David-conform-487fd0b3"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-487fd0b3 display-message -p -t =s02afeb: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-487fd0b3\nexit 1\nno server running on tmux-<user>-conform-487fd0b3"
     },
     {
       "name": "a pane tags itself: set-option -p -t $TMUX_PANE",
       "group": "option",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-660ce805 display-message -p -t =sfe4c08: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-660ce805\nexit 1\nno server running on tmux-David-conform-660ce805"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-660ce805 display-message -p -t =sfe4c08: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-660ce805\nexit 1\nno server running on tmux-<user>-conform-660ce805"
     },
     {
       "name": "set-option -p / show-options -p -q -v @brindle_* pane options",
       "group": "option",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-6396c9ef display-message -p -t =s9e886f: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-6396c9ef\nexit 1\nno server running on tmux-David-conform-6396c9ef"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-6396c9ef display-message -p -t =s9e886f: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-6396c9ef\nexit 1\nno server running on tmux-<user>-conform-6396c9ef"
     },
     {
       "name": "list-panes -a -F: ids, liveness, tags, activity, tab-separated",
       "group": "format",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-cb5acae7 display-message -p -t =sca863c: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-cb5acae7\nexit 1\nno server running on tmux-David-conform-cb5acae7"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-cb5acae7 display-message -p -t =sca863c: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-cb5acae7\nexit 1\nno server running on tmux-<user>-conform-cb5acae7"
     },
     {
       "name": "list-panes: pane_pid, current path/command, start command, session fields",
       "group": "format",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-331ba1e7 display-message -p -t =brindle_info: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-331ba1e7\nexit 1\nno server running on tmux-David-conform-331ba1e7"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-331ba1e7 display-message -p -t =brindle_info: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-331ba1e7\nexit 1\nno server running on tmux-<user>-conform-331ba1e7"
     },
     {
       "name": "pane_start_command keeps the agent tag and launch id (agent_panes, if-shell -F #{m:})",
       "group": "format",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-fdf63ff6 display-message -p -t =s0d978c: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-fdf63ff6\nexit 1\nno server running on tmux-David-conform-fdf63ff6"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-fdf63ff6 display-message -p -t =s0d978c: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-fdf63ff6\nexit 1\nno server running on tmux-<user>-conform-fdf63ff6"
     },
     {
       "name": "format conditionals: #{?} #{||} #{&&} #{!} #{==}",
       "group": "format",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-0286742a display-message -p -t =s623e68: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-0286742a\nexit 1\nno server running on tmux-David-conform-0286742a"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-0286742a display-message -p -t =s623e68: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-0286742a\nexit 1\nno server running on tmux-<user>-conform-0286742a"
     },
     {
       "name": "display-message -p: ids, sizes, dead, zoom, session, pid, version, status",
       "group": "format",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-b66013e2 display-message -p -t =sba7056: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-b66013e2\nexit 1\nno server running on tmux-David-conform-b66013e2"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-b66013e2 display-message -p -t =sba7056: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-b66013e2\nexit 1\nno server running on tmux-<user>-conform-b66013e2"
     },
     {
       "name": "display -p (alias) with client formats and pane_bg / window-style",
       "group": "format",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-c9a2182a display-message -p -t =s524bc8: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-c9a2182a\nexit 1\nno server running on tmux-David-conform-c9a2182a"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-c9a2182a display-message -p -t =s524bc8: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-c9a2182a\nexit 1\nno server running on tmux-<user>-conform-c9a2182a"
     },
     {
       "name": "-u keeps non-ASCII text",
       "group": "format",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-91d22b67 display-message -p -t =s42025d: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-91d22b67\nexit 1\nno server running on tmux-David-conform-91d22b67"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-91d22b67 display-message -p -t =s42025d: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-91d22b67\nexit 1\nno server running on tmux-<user>-conform-91d22b67"
     },
     {
       "name": "list-windows / list-sessions formats",
       "group": "format",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-6a695d0a display-message -p -t =brindle_list: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-6a695d0a\nexit 1\nno server running on tmux-David-conform-6a695d0a"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-6a695d0a display-message -p -t =brindle_list: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-6a695d0a\nexit 1\nno server running on tmux-<user>-conform-6a695d0a"
     },
     {
       "name": "list-clients with no client prints nothing",
       "group": "client",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-4ba31807 display-message -p -t =s0e97a2: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-4ba31807\nexit 1\nno server running on tmux-David-conform-4ba31807"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-4ba31807 display-message -p -t =s0e97a2: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-4ba31807\nexit 1\nno server running on tmux-<user>-conform-4ba31807"
     },
     {
       "name": "split-window -d -h -b -l 30 -e: left sidebar, focus kept",
       "group": "layout",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-691ab84f split-window -d -h -b -l 30 -P -F #{pane_id} -t %0 -e CONF_SPLIT=yes -- C:\\Users\\David\\AppData\\Roaming\\uv\\python\\cpython-3.12-windows-aarch64-none\\python.exe -I -c \"import os,subprocess,sys;a=sys.argv[2:];os.chdir(os.environ.pop('CONF_START_DIR',sys.argv[1]));sys.exit(subprocess.call(a)) if os.name=='nt' else os.execvp(a[0],a)\" C:\\Users\\David\\AppData\\Local\\Temp\\tmux-conformance-pg4nzrtk C:\\Users\\David\\AppData\\Roaming\\uv\\python\\cpython-3.12-windows-aarch64-none\\python.exe -u -X utf8 C:\\Users\\David\\AppData\\Local\\Temp\\tmux-conformance-pg4nzrtk\\pane_helper.py info CONF_SPLIT",
-      "output": "exit 1: no server running on tmux-David-conform-691ab84f\nexit 1\nno server running on tmux-David-conform-691ab84f"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-691ab84f split-window -d -h -b -l 30 -P -F #{pane_id} -t %0 -e CONF_SPLIT=yes -- <user>\\AppData\\Roaming\\uv\\python\\cpython-3.12-windows-aarch64-none\\python.exe -I -c \"import os,subprocess,sys;a=sys.argv[2:];os.chdir(os.environ.pop('CONF_START_DIR',sys.argv[1]));sys.exit(subprocess.call(a)) if os.name=='nt' else os.execvp(a[0],a)\" <user>\\AppData\\Local\\Temp\\tmux-conformance-pg4nzrtk <user>\\AppData\\Roaming\\uv\\python\\cpython-3.12-windows-aarch64-none\\python.exe -u -X utf8 <user>\\AppData\\Local\\Temp\\tmux-conformance-pg4nzrtk\\pane_helper.py info CONF_SPLIT",
+      "output": "exit 1: no server running on tmux-<user>-conform-691ab84f\nexit 1\nno server running on tmux-<user>-conform-691ab84f"
     },
     {
       "name": "split-window -v -l 12: bottom sidebar",
       "group": "layout",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-ed569cec display-message -p -t =sd06c93: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-ed569cec\nexit 1\nno server running on tmux-David-conform-ed569cec"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-ed569cec display-message -p -t =sd06c93: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-ed569cec\nexit 1\nno server running on tmux-<user>-conform-ed569cec"
     },
     {
       "name": "join-pane -d -h -b -l 30 -s -t moves the pane and closes its window",
       "group": "layout",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-4d8f09a9 display-message -p -t =s2254ff: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-4d8f09a9\nexit 1\nno server running on tmux-David-conform-4d8f09a9"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-4d8f09a9 display-message -p -t =s2254ff: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-4d8f09a9\nexit 1\nno server running on tmux-<user>-conform-4d8f09a9"
     },
     {
       "name": "move-pane -d -s -t",
       "group": "layout",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-6b06e8ce display-message -p -t =sbe9783: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-6b06e8ce\nexit 1\nno server running on tmux-David-conform-6b06e8ce"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-6b06e8ce display-message -p -t =sbe9783: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-6b06e8ce\nexit 1\nno server running on tmux-<user>-conform-6b06e8ce"
     },
     {
       "name": "break-pane -d -s",
       "group": "layout",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-fb6742bb display-message -p -t =scddb13: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-fb6742bb\nexit 1\nno server running on tmux-David-conform-fb6742bb"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-fb6742bb display-message -p -t =scddb13: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-fb6742bb\nexit 1\nno server running on tmux-<user>-conform-fb6742bb"
     },
     {
       "name": "swap-pane -d -s -t",
       "group": "layout",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-a1e4f6e7 display-message -p -t =sb8cb15: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-a1e4f6e7\nexit 1\nno server running on tmux-David-conform-a1e4f6e7"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-a1e4f6e7 display-message -p -t =sb8cb15: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-a1e4f6e7\nexit 1\nno server running on tmux-<user>-conform-a1e4f6e7"
     },
     {
       "name": "link-window shows one window in a second session; kill-session keeps it",
       "group": "layout",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-d07e16fa display-message -p -t =s9455eb: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-d07e16fa\nexit 1\nno server running on tmux-David-conform-d07e16fa"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-d07e16fa display-message -p -t =s9455eb: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-d07e16fa\nexit 1\nno server running on tmux-<user>-conform-d07e16fa"
     },
     {
       "name": "respawn-pane -k -c -e -- replaces the program",
       "group": "create",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-30b550d6 display-message -p -t =sb80f09: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-30b550d6\nexit 1\nno server running on tmux-David-conform-30b550d6"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-30b550d6 display-message -p -t =sb80f09: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-30b550d6\nexit 1\nno server running on tmux-<user>-conform-30b550d6"
     },
     {
       "name": "respawn-pane revives a dead pane (no -k)",
       "group": "create",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-d1fbf378 display-message -p -t =s153409: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-d1fbf378\nexit 1\nno server running on tmux-David-conform-d1fbf378"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-d1fbf378 display-message -p -t =s153409: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-d1fbf378\nexit 1\nno server running on tmux-<user>-conform-d1fbf378"
     },
     {
       "name": "remain-on-exit on: dead pane kept with its exit status and output",
       "group": "exit-code",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-b5a8d6ca display-message -p -t =s6f07c5: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-b5a8d6ca\nexit 1\nno server running on tmux-David-conform-b5a8d6ca"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-b5a8d6ca display-message -p -t =s6f07c5: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-b5a8d6ca\nexit 1\nno server running on tmux-<user>-conform-b5a8d6ca"
     },
     {
       "name": "pane_dead_signal names a killed program's signal",
       "group": "exit-code",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-2c669bf8 display-message -p -t =s79d2e4: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-2c669bf8\nexit 1\nno server running on tmux-David-conform-2c669bf8"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-2c669bf8 display-message -p -t =s79d2e4: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-2c669bf8\nexit 1\nno server running on tmux-<user>-conform-2c669bf8"
     },
     {
       "name": "remain-on-exit failed: closes on exit 0, keeps a failure",
       "group": "exit-code",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-39f8034e display-message -p -t =sa9cba0: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-39f8034e\nexit 1\nno server running on tmux-David-conform-39f8034e"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-39f8034e display-message -p -t =sa9cba0: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-39f8034e\nexit 1\nno server running on tmux-<user>-conform-39f8034e"
     },
     {
       "name": "kill-pane / kill-window / kill-session remove their target",
       "group": "kill",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-a13bf57f display-message -p -t =s778520: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-a13bf57f\nexit 1\nno server running on tmux-David-conform-a13bf57f"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-a13bf57f display-message -p -t =s778520: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-a13bf57f\nexit 1\nno server running on tmux-<user>-conform-a13bf57f"
     },
     {
       "name": "chained kill-pane ; kill-window ; kill-session",
       "group": "kill",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-35673821 display-message -p -t =s186447: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-35673821\nexit 1\nno server running on tmux-David-conform-35673821"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-35673821 display-message -p -t =s186447: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-35673821\nexit 1\nno server running on tmux-<user>-conform-35673821"
     },
     {
       "name": "kill-server ends it; then no server answers as brindle expects",
       "group": "kill",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-f280291b display-message -p -t =sfdb306: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-f280291b\nexit 1\nno server running on tmux-David-conform-f280291b"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-f280291b display-message -p -t =sfdb306: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-f280291b\nexit 1\nno server running on tmux-<user>-conform-f280291b"
     },
     {
       "name": "resize-pane -x / -y and -Z zoom toggle",
       "group": "layout",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-ebc0640d display-message -p -t =s6657b2: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-ebc0640d\nexit 1\nno server running on tmux-David-conform-ebc0640d"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-ebc0640d display-message -p -t =s6657b2: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-ebc0640d\nexit 1\nno server running on tmux-<user>-conform-ebc0640d"
     },
     {
       "name": "select-pane / select-window, including <window>.+ and :.+",
       "group": "layout",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-8182d7ec display-message -p -t =s4892ed: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-8182d7ec\nexit 1\nno server running on tmux-David-conform-8182d7ec"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-8182d7ec display-message -p -t =s4892ed: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-8182d7ec\nexit 1\nno server running on tmux-<user>-conform-8182d7ec"
     },
     {
       "name": "session options: the theme apply_theme sets",
       "group": "option",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-a477568b display-message -p -t =s1d15f2: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-a477568b\nexit 1\nno server running on tmux-David-conform-a477568b"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-a477568b display-message -p -t =s1d15f2: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-a477568b\nexit 1\nno server running on tmux-<user>-conform-a477568b"
     },
     {
       "name": "set-option -w window options and window-style, per window",
       "group": "option",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-c94d16c4 display-message -p -t =s1d3b53: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-c94d16c4\nexit 1\nno server running on tmux-David-conform-c94d16c4"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-c94d16c4 display-message -p -t =s1d3b53: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-c94d16c4\nexit 1\nno server running on tmux-<user>-conform-c94d16c4"
     },
     {
       "name": "window-size: set, show-options -w -v, set-option -w -u",
       "group": "option",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-e8606189 display-message -p -t =seeff3c: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-e8606189\nexit 1\nno server running on tmux-David-conform-e8606189"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-e8606189 display-message -p -t =seeff3c: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-e8606189\nexit 1\nno server running on tmux-<user>-conform-e8606189"
     },
     {
       "name": "set-option -s focus-events / show-options -gs",
       "group": "option",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-e4ba83c1 display-message -p -t =s99f303: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-e4ba83c1\nexit 1\nno server running on tmux-David-conform-e4ba83c1"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-e4ba83c1 display-message -p -t =s99f303: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-e4ba83c1\nexit 1\nno server running on tmux-<user>-conform-e4ba83c1"
     },
     {
       "name": "exit codes: bad targets, unknown option, unknown command",
       "group": "exit-code",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-1d3362bc display-message -p -t =s86b700: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-1d3362bc\nexit 1\nno server running on tmux-David-conform-1d3362bc"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-1d3362bc display-message -p -t =s86b700: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-1d3362bc\nexit 1\nno server running on tmux-<user>-conform-1d3362bc"
     },
     {
       "name": "a chain stops at a rejected set-option (batch fallback)",
       "group": "exit-code",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-b6466779 display-message -p -t =s312230: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-b6466779\nexit 1\nno server running on tmux-David-conform-b6466779"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-b6466779 display-message -p -t =s312230: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-b6466779\nexit 1\nno server running on tmux-<user>-conform-b6466779"
     },
     {
       "name": "run-shell -b runs a command, ## stays literal, formats expand",
       "group": "hook",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-23ff424e display-message -p -t =s91bb21: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-23ff424e\nexit 1\nno server running on tmux-David-conform-23ff424e"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-23ff424e display-message -p -t =s91bb21: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-23ff424e\nexit 1\nno server running on tmux-<user>-conform-23ff424e"
     },
     {
       "name": "hook session-window-changed fires (set-hook -t session)",
       "group": "hook",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-4617f79a display-message -p -t =s0ede20: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-4617f79a\nexit 1\nno server running on tmux-David-conform-4617f79a"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-4617f79a display-message -p -t =s0ede20: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-4617f79a\nexit 1\nno server running on tmux-<user>-conform-4617f79a"
     },
     {
       "name": "hook window-resized pins the sidebar; set-hook -u removes it",
       "group": "hook",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-b049aed2 split-window -d -h -b -l 30 -P -F #{pane_id} -t %0 -- C:\\Users\\David\\AppData\\Roaming\\uv\\python\\cpython-3.12-windows-aarch64-none\\python.exe -I -c \"import os,subprocess,sys;a=sys.argv[2:];os.chdir(os.environ.pop('CONF_START_DIR',sys.argv[1]));sys.exit(subprocess.call(a)) if os.name=='nt' else os.execvp(a[0],a)\" C:\\Users\\David\\AppData\\Local\\Temp\\tmux-conformance-pg4nzrtk C:\\Users\\David\\AppData\\Roaming\\uv\\python\\cpython-3.12-windows-aarch64-none\\python.exe -u -X utf8 C:\\Users\\David\\AppData\\Local\\Temp\\tmux-conformance-pg4nzrtk\\pane_helper.py say split",
-      "output": "exit 1: no server running on tmux-David-conform-b049aed2\nexit 1\nno server running on tmux-David-conform-b049aed2"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-b049aed2 split-window -d -h -b -l 30 -P -F #{pane_id} -t %0 -- <user>\\AppData\\Roaming\\uv\\python\\cpython-3.12-windows-aarch64-none\\python.exe -I -c \"import os,subprocess,sys;a=sys.argv[2:];os.chdir(os.environ.pop('CONF_START_DIR',sys.argv[1]));sys.exit(subprocess.call(a)) if os.name=='nt' else os.execvp(a[0],a)\" <user>\\AppData\\Local\\Temp\\tmux-conformance-pg4nzrtk <user>\\AppData\\Roaming\\uv\\python\\cpython-3.12-windows-aarch64-none\\python.exe -u -X utf8 <user>\\AppData\\Local\\Temp\\tmux-conformance-pg4nzrtk\\pane_helper.py say split",
+      "output": "exit 1: no server running on tmux-<user>-conform-b049aed2\nexit 1\nno server running on tmux-<user>-conform-b049aed2"
     },
     {
       "name": "hook window-layout-changed with if-shell -F pins the sidebar",
       "group": "hook",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-3d78df0b split-window -d -h -b -l 30 -P -F #{pane_id} -t %0 -- C:\\Users\\David\\AppData\\Roaming\\uv\\python\\cpython-3.12-windows-aarch64-none\\python.exe -I -c \"import os,subprocess,sys;a=sys.argv[2:];os.chdir(os.environ.pop('CONF_START_DIR',sys.argv[1]));sys.exit(subprocess.call(a)) if os.name=='nt' else os.execvp(a[0],a)\" C:\\Users\\David\\AppData\\Local\\Temp\\tmux-conformance-pg4nzrtk C:\\Users\\David\\AppData\\Roaming\\uv\\python\\cpython-3.12-windows-aarch64-none\\python.exe -u -X utf8 C:\\Users\\David\\AppData\\Local\\Temp\\tmux-conformance-pg4nzrtk\\pane_helper.py say split",
-      "output": "exit 1: no server running on tmux-David-conform-3d78df0b\nexit 1\nno server running on tmux-David-conform-3d78df0b"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-3d78df0b split-window -d -h -b -l 30 -P -F #{pane_id} -t %0 -- <user>\\AppData\\Roaming\\uv\\python\\cpython-3.12-windows-aarch64-none\\python.exe -I -c \"import os,subprocess,sys;a=sys.argv[2:];os.chdir(os.environ.pop('CONF_START_DIR',sys.argv[1]));sys.exit(subprocess.call(a)) if os.name=='nt' else os.execvp(a[0],a)\" <user>\\AppData\\Local\\Temp\\tmux-conformance-pg4nzrtk <user>\\AppData\\Roaming\\uv\\python\\cpython-3.12-windows-aarch64-none\\python.exe -u -X utf8 <user>\\AppData\\Local\\Temp\\tmux-conformance-pg4nzrtk\\pane_helper.py say split",
+      "output": "exit 1: no server running on tmux-<user>-conform-3d78df0b\nexit 1\nno server running on tmux-<user>-conform-3d78df0b"
     },
     {
       "name": "pane-died hook (set-hook -p): gets #{pane_dead_status} and respawns the pane",
       "group": "hook",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-0536c602 display-message -p -t =s95040f: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-0536c602\nexit 1\nno server running on tmux-David-conform-0536c602"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-0536c602 display-message -p -t =s95040f: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-0536c602\nexit 1\nno server running on tmux-<user>-conform-0536c602"
     },
     {
       "name": "command strings quoted as shlex.quote does; ## in if-shell's command",
       "group": "hook",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-3c636ca4 display-message -p -t =s3d5c08: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-3c636ca4\nexit 1\nno server running on tmux-David-conform-3c636ca4"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-3c636ca4 display-message -p -t =s3d5c08: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-3c636ca4\nexit 1\nno server running on tmux-<user>-conform-3c636ca4"
     },
     {
       "name": "wait-for: -S before the wait is remembered",
       "group": "wait",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-a2ee74e6 display-message -p -t =scb123b: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-a2ee74e6\nexit 1\nno server running on tmux-David-conform-a2ee74e6"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-a2ee74e6 display-message -p -t =scb123b: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-a2ee74e6\nexit 1\nno server running on tmux-<user>-conform-a2ee74e6"
     },
     {
       "name": "wait-for holds a pane back until -S (gated launch)",
       "group": "wait",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-66fbd717 new-window -d -P -F #{pane_id} -t =sdd308a: -n gated -- C:\\Users\\David\\AppData\\Roaming\\uv\\python\\cpython-3.12-windows-aarch64-none\\python.exe -I -c \"import os,subprocess,sys;a=sys.argv[2:];os.chdir(os.environ.pop('CONF_START_DIR',sys.argv[1]));sys.exit(subprocess.call(a)) if os.name=='nt' else os.execvp(a[0],a)\" C:\\Users\\David\\AppData\\Local\\Temp\\tmux-conformance-pg4nzrtk C:\\Users\\David\\AppData\\Roaming\\uv\\python\\cpython-3.12-windows-aarch64-none\\python.exe -u -X utf8 C:\\Users\\David\\AppData\\Local\\Temp\\tmux-conformance-pg4nzrtk\\pane_helper.py gate conform-gate C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-66fbd717",
-      "output": "exit 1: no server running on tmux-David-conform-66fbd717\nexit 1\nno server running on tmux-David-conform-66fbd717"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-66fbd717 new-window -d -P -F #{pane_id} -t =sdd308a: -n gated -- <user>\\AppData\\Roaming\\uv\\python\\cpython-3.12-windows-aarch64-none\\python.exe -I -c \"import os,subprocess,sys;a=sys.argv[2:];os.chdir(os.environ.pop('CONF_START_DIR',sys.argv[1]));sys.exit(subprocess.call(a)) if os.name=='nt' else os.execvp(a[0],a)\" <user>\\AppData\\Local\\Temp\\tmux-conformance-pg4nzrtk <user>\\AppData\\Roaming\\uv\\python\\cpython-3.12-windows-aarch64-none\\python.exe -u -X utf8 <user>\\AppData\\Local\\Temp\\tmux-conformance-pg4nzrtk\\pane_helper.py gate conform-gate <user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-66fbd717",
+      "output": "exit 1: no server running on tmux-<user>-conform-66fbd717\nexit 1\nno server running on tmux-<user>-conform-66fbd717"
     },
     {
       "name": "if-shell runs a shell command and picks a branch",
       "group": "hook",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-535c6afe display-message -p -t =s4bd32b: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-535c6afe\nexit 1\nno server running on tmux-David-conform-535c6afe"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-535c6afe display-message -p -t =s4bd32b: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-535c6afe\nexit 1\nno server running on tmux-<user>-conform-535c6afe"
     },
     {
       "name": "capture-pane -p with -J joins wrapped lines, without it one per row",
       "group": "capture",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-daa8ee24 display-message -p -t =s3d7932: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-daa8ee24\nexit 1\nno server running on tmux-David-conform-daa8ee24"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-daa8ee24 display-message -p -t =s3d7932: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-daa8ee24\nexit 1\nno server running on tmux-<user>-conform-daa8ee24"
     },
     {
       "name": "capture-pane -e includes colour escapes",
       "group": "capture",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-bae41a5c display-message -p -t =s9a94ed: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-bae41a5c\nexit 1\nno server running on tmux-David-conform-bae41a5c"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-bae41a5c display-message -p -t =s9a94ed: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-bae41a5c\nexit 1\nno server running on tmux-<user>-conform-bae41a5c"
     },
     {
       "name": "capture-pane -S -N reaches into scrollback",
       "group": "capture",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-3f12ec8a display-message -p -t =sdde015: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-3f12ec8a\nexit 1\nno server running on tmux-David-conform-3f12ec8a"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-3f12ec8a display-message -p -t =sdde015: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-3f12ec8a\nexit 1\nno server running on tmux-<user>-conform-3f12ec8a"
     },
     {
       "name": "send-keys -l types literally, with and without --",
       "group": "input",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-c7a28c70 display-message -p -t =sc5d154: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-c7a28c70\nexit 1\nno server running on tmux-David-conform-c7a28c70"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-c7a28c70 display-message -p -t =sc5d154: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-c7a28c70\nexit 1\nno server running on tmux-<user>-conform-c7a28c70"
     },
     {
       "name": "send-keys key names: Enter Escape Up Down C-c C-l",
       "group": "input",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-3b3c50ac display-message -p -t =s4f6d23: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-3b3c50ac\nexit 1\nno server running on tmux-David-conform-3b3c50ac"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-3b3c50ac display-message -p -t =s4f6d23: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-3b3c50ac\nexit 1\nno server running on tmux-<user>-conform-3b3c50ac"
     },
     {
       "name": "paste: load-buffer -, send-keys -l lead, paste-buffer -p -d, Enter",
       "group": "paste",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-07cd90fa display-message -p -t =s8c28ec: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-07cd90fa\nexit 1\nno server running on tmux-David-conform-07cd90fa"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-07cd90fa display-message -p -t =s8c28ec: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-07cd90fa\nexit 1\nno server running on tmux-<user>-conform-07cd90fa"
     },
     {
       "name": "paste-buffer -p without bracketed-paste mode sends the text alone",
       "group": "paste",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-b20d3ab8 display-message -p -t =sd418f8: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-b20d3ab8\nexit 1\nno server running on tmux-David-conform-b20d3ab8"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-b20d3ab8 display-message -p -t =sd418f8: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-b20d3ab8\nexit 1\nno server running on tmux-<user>-conform-b20d3ab8"
     },
     {
       "name": "load-buffer from a file; a large buffer from stdin; delete-buffer",
       "group": "paste",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-cbd2cae1 display-message -p -t =s7dad48: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-cbd2cae1\nexit 1\nno server running on tmux-David-conform-cbd2cae1"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-cbd2cae1 display-message -p -t =s7dad48: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-cbd2cae1\nexit 1\nno server running on tmux-<user>-conform-cbd2cae1"
     },
     {
       "name": "copy-mode and send-keys -X: select a line, copy, cancel",
       "group": "paste",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-5ecea431 display-message -p -t =s27e211: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-5ecea431\nexit 1\nno server running on tmux-David-conform-5ecea431"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-5ecea431 display-message -p -t =s27e211: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-5ecea431\nexit 1\nno server running on tmux-<user>-conform-5ecea431"
     },
     {
       "name": "bind-key: brindle's copy-mode, root mouse and prefix S bindings",
       "group": "config",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-d3e7b349 display-message -p -t =s579564: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-d3e7b349\nexit 1\nno server running on tmux-David-conform-d3e7b349"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-d3e7b349 display-message -p -t =s579564: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-d3e7b349\nexit 1\nno server running on tmux-<user>-conform-d3e7b349"
     },
     {
       "name": "source-file - (stdin): the app view's key table, in one command list",
       "group": "config",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-16ef0762 display-message -p -t =s98e3da: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-16ef0762\nexit 1\nno server running on tmux-David-conform-16ef0762"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-16ef0762 display-message -p -t =s98e3da: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-16ef0762\nexit 1\nno server running on tmux-<user>-conform-16ef0762"
     },
     {
       "name": "source-file <path>; a bad line makes it exit nonzero",
       "group": "config",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-62133741 display-message -p -t =s92e791: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-62133741\nexit 1\nno server running on tmux-David-conform-62133741"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-62133741 display-message -p -t =s92e791: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-62133741\nexit 1\nno server running on tmux-<user>-conform-62133741"
     },
     {
       "name": "attach-session -T: list-clients formats and session_attached",
       "group": "client",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-881d7bf9 display-message -p -t =s74fd10: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-881d7bf9\nexit 1\nno server running on tmux-David-conform-881d7bf9"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-881d7bf9 display-message -p -t =s74fd10: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-881d7bf9\nexit 1\nno server running on tmux-<user>-conform-881d7bf9"
     },
     {
       "name": "a bound key fires for a client: prefix S, guarded by if-shell -F @brindle",
       "group": "client",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-b36c32e1 display-message -p -t =sb7614a: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-b36c32e1\nexit 1\nno server running on tmux-David-conform-b36c32e1"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-b36c32e1 display-message -p -t =sb7614a: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-b36c32e1\nexit 1\nno server running on tmux-<user>-conform-b36c32e1"
     },
     {
       "name": "switch-client -c / -E and the client-session-changed hook",
       "group": "client",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-7b4b6164 display-message -p -t =s4a3a17: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-7b4b6164\nexit 1\nno server running on tmux-David-conform-7b4b6164"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-7b4b6164 display-message -p -t =s4a3a17: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-7b4b6164\nexit 1\nno server running on tmux-<user>-conform-7b4b6164"
     },
     {
       "name": "attach-session ; set-option destroy-unattached: gone with its client",
       "group": "client",
       "ok": false,
-      "command": "C:\\Users\\David\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-8a828e57 display-message -p -t =sa1f803: #{pane_id}",
-      "output": "exit 1: no server running on tmux-David-conform-8a828e57\nexit 1\nno server running on tmux-David-conform-8a828e57"
+      "command": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Packages\\arndawg.tmux-windows_Microsoft.Winget.Source_8wekyb3d8bbwe\\tmux.exe -u -L conform-8a828e57 display-message -p -t =sa1f803: #{pane_id}",
+      "output": "exit 1: no server running on tmux-<user>-conform-8a828e57\nexit 1\nno server running on tmux-<user>-conform-8a828e57"
     }
   ]
 }

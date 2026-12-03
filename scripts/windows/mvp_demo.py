@@ -16,7 +16,8 @@ account it is: brindle refuses the session until then, and this script never acc
 
 Every fact in the report is read from the run: the daemon's API, brindle's database, git
 and Windows' own record of the processes started. The one exception is blockers_fixed, the
-list below of what was fixed in brindle for this. Exits 0 only when every step passed.
+list below of what was fixed in brindle for this. The report holds no account name, plan or
+email: see redacted() and excerpt(). Exits 0 only when every step passed.
 """
 from __future__ import annotations      # the Mac's own python3 may be 3.9
 
@@ -36,7 +37,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from contextlib import closing
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 REPO = Path(__file__).resolve().parents[2]
 REPORT = Path(__file__).resolve().with_name("mvp-demo.json")
@@ -52,6 +53,7 @@ TASK = (f"This is a tiny demo. Make exactly one assign call now, and do nothing 
 # What Claude Code asks before a session: a screen with any of it isn't a working session's.
 FIRST_RUN = ("trust the files in this folder", "trust this folder", "Is this a project you created or one you trust",
              "Choose the text style", "Select login method", "Security notes:", "Press Enter to continue")
+BANNER = re.compile(r"[▀-▟]|Claude Code v")     # a row of Claude Code's banner: its logo or version
 # Fixed in brindle for native Windows. Each test fails without its fix, and is in tests/test_windows_agent_launch.py
 # unless it names another file.
 # "run": a real run on the VM failed there. "read": found by reading the code the demo's path leads through.
@@ -108,6 +110,30 @@ def squeezed(text: str) -> str:
 def own(text: str) -> bool:
     """Whether a screen shows this session's conversation: words only its task has."""
     return any(squeezed(words) in squeezed(text) for words in ("This is a tiny demo", "demo/add-line", LINE))
+
+
+def redacted(value):
+    """``value`` as it may be written down: in every string, the account's profile folder and
+    name as <user>, and any email address as <email>."""
+    if isinstance(value, dict):
+        return {key: redacted(one) for key, one in value.items()}
+    if isinstance(value, list):
+        return [redacted(one) for one in value]
+    if not isinstance(value, str):
+        return value
+    profile = os.environ.get("USERPROFILE", "")
+    if profile:
+        value = re.sub(re.escape(profile), "<user>", value, flags=re.I)
+    for name in {PureWindowsPath(profile).name, os.environ.get("USERNAME", "")} - {""}:
+        value = re.sub(rf"(?<![A-Za-z0-9]){re.escape(name)}(?![A-Za-z0-9])", "<user>", value, flags=re.I)
+    return re.sub(r"[\w.+-]+@[\w-]+(\.[\w-]+)+", "<email>", value)
+
+
+def excerpt(screen: str) -> str:
+    """The rows of a screen with words of this session's task, each once. Nothing else of it is
+    written down: Claude Code's banner names the model and the account's plan."""
+    rows = (line.strip() for line in screen.splitlines())
+    return " | ".join(dict.fromkeys(row for row in rows if own(row) and not BANNER.search(row)))
 
 
 class Demo:
@@ -261,8 +287,8 @@ class Demo:
         agent = shown[0]
         text = self.view(agent.get("tmux_server"), agent["window"])
         return (f"GET /v1/sessions lists {self.root} ({listed[0]['status']}); GET /v1/snapshot gives window "
-                f"{agent['window']}; WS /v1/pty_view sent {len(text)} characters of the pane, among them: "
-                + " | ".join(line.strip() for line in text.splitlines() if line.strip())[:400])
+                f"{agent['window']}; WS /v1/pty_view sent {len(text)} characters of the pane, among them the task's rows: "
+                + redacted(excerpt(text))[:400])      # redacted before it is cut, so no name is left half
 
     def view(self, server: str | None, window: str) -> str:
         """What the app's terminal gets for ``window``, as text: the session's own conversation, not
@@ -300,10 +326,11 @@ class Demo:
                 if not data:
                     break
         text = plain(shown)
-        if asks := [words for words in FIRST_RUN if squeezed(words) in squeezed(text)]:
-            raise Failed(f"the view shows a trust or first-run prompt ({asks}): {text[-600:]!r}")
-        if not own(text):
-            raise Failed(f"the view shows nothing of this session's own conversation: {text[-600:]!r}")
+        asks = [words for words in FIRST_RUN if squeezed(words) in squeezed(text)]
+        if asks or not own(text):
+            print(f"the view's last screen: {text[-600:]!r}")      # for whoever runs this: never the report's
+            raise Failed(f"the view shows a trust or first-run prompt ({asks})" if asks else
+                         "the view shows nothing of this session's own conversation")
         return text
 
     def reported(self) -> str:
@@ -314,14 +341,15 @@ class Demo:
             return row if row["result"] else None
 
         row = self.until("report from the worker", MINUTES, look)
-        return f"worker {row['id']} reported: {row['result'][:300]}"
+        return f"worker {row['id']} reported: {redacted(row['result'])[:300]}"
 
     def reviewed(self) -> str:
         worker = self.worker()
         row = self.until("approval", MINUTES, lambda: next(iter(self.rows(
             "SELECT r.*, a.profile FROM reviews r LEFT JOIN agents a ON a.id = r.reviewer_id "
             "WHERE r.workspace_id = ? AND r.approved = 1 ORDER BY r.id DESC", worker["workspace_id"])), None))
-        return f"reviewer {row['reviewer_id']} ({row['profile']}) approved {row['sha'][:12]}: {(row['summary'] or '')[:300]}"
+        return (f"reviewer {row['reviewer_id']} ({row['profile']}) approved {row['sha'][:12]}: "
+                f"{redacted(row['summary'] or '')[:300]}")
 
     def merged(self) -> str:
         worker = self.worker()
@@ -506,9 +534,9 @@ def in_vm(commit: str, keep: bool, installer: Path | None) -> int:
             print(f"kept {demo.base}")
         else:
             shutil.rmtree(demo.base, onexc=writable)
-    print(MARK + json.dumps({
+    print(MARK + json.dumps(redacted({
         "ok": all(s["ok"] for s in demo.steps) and len(demo.steps) == 11,
-        "wsl": wsl, "app_gui": gui, "steps": demo.steps, "versions": versions(commit), "blockers_fixed": BLOCKERS}))
+        "wsl": wsl, "app_gui": gui, "steps": demo.steps, "versions": versions(commit), "blockers_fixed": BLOCKERS})))
     return 0
 
 

@@ -233,7 +233,7 @@ class _Waiter:
             raise OSError("Windows has no FIFOs")
         folder = _waiters_dir()
         folder.mkdir(parents=True, exist_ok=True)
-        name =f"{os.getpid()}-{threading.get_ident()}-{secrets.token_hex(4)}"
+        name = f"{os.getpid()}-{threading.get_ident()}-{secrets.token_hex(4)}"
         hidden, self.path = folder / f".{name}", folder / name
         os.mkfifo(hidden, 0o600)
         opened: list[int] = []
