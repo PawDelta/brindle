@@ -68,7 +68,9 @@ def test_a_file_in_the_worktree_is_read_written_and_attached(windows, ws, repo, 
     assert [open(r["paths"][0], "rb").read() for r in (pasted, dropped)] == [b"png\n", b"picture\n"]
 
 
-@pytest.mark.parametrize("case", ["link", "alias", "swap", "attachments"])
+@pytest.mark.parametrize("case", [
+    pytest.param("link", marks=pytest.mark.variant("a junction on the file routes' read, not the attachment write")),
+    "alias", "swap", "attachments"])
 def test_a_path_out_of_the_worktree_is_refused(windows, ws, repo, tmp_path, monkeypatch, case):
     outside = tmp_path / "outside"
     with pytest.raises(ServiceError) as refused:
@@ -95,6 +97,7 @@ def test_a_path_out_of_the_worktree_is_refused(windows, ws, repo, tmp_path, monk
     assert sorted(p.name for p in outside.iterdir()) == ["m.py"] and (outside / "m.py").read_bytes() == b"outside\n"
 
 
+@pytest.mark.variant("`..` given to the helper itself: the walk must never step up out of the root")
 def test_a_name_that_leaves_the_root_is_never_opened(windows, repo):
     from brindle import safe_dir
 
