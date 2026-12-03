@@ -2942,8 +2942,10 @@ def test_daemon_telemetry_checks_the_named_peer(ping, monkeypatch, tmp_path, pla
 
 
 @pytest.mark.parametrize("registered", [
-    pytest.param(True, id="different-binary"),
-    pytest.param(False, id="unregistered-daemon"),
+    pytest.param(True, id="different-binary", marks=pytest.mark.variant(
+        "a different executable at the expected macOS bundle layout cannot turn counts on")),
+    pytest.param(False, id="unregistered-daemon", marks=pytest.mark.variant(
+        "the real desktop binary cannot turn counts on against a daemon without a registration")),
 ])
 def test_telemetry_requires_the_registered_desktop_binary(ping, monkeypatch, tmp_path, registered):
     from brindle.daemon import process_probe
