@@ -272,14 +272,18 @@ def converse_request(system: str | None, messages: list[dict], tools: list, max_
     blocks (reasoning and its signature included) is sent back as it came,
     but only while the conversation is the one the model saw (each turn is
     sealed with its prefix, :func:`seal_converse`): AWS refuses signed
-    blocks once earlier messages changed. If any kept turn no longer
-    matches (history trimmed, folded or masked on save), the whole request
-    is a fresh conversation: every turn goes back as plain text and tool
-    calls, no old signature carried forward."""
+    blocks once earlier messages changed. If a kept turn no longer matches
+    (history trimmed, folded or masked on save), the conversation restarts
+    there: that turn and every turn before it go back as plain text and
+    tool calls, no old signature carried forward. Turns after it were
+    sealed against that same rebuilt prefix (the request that restarted is
+    what the model saw), so their own signed blocks still go back."""
     status = _takes_tool_status(model)
     system_blocks = [{"text": system}] if system else None
 
-    def build(replay: bool) -> list[dict] | None:
+    def build(plain_through: int) -> tuple[list[dict], int | None]:
+        """The messages, turns up to index ``plain_through`` plain; and the
+        index of the first later kept turn whose seal doesn't match."""
         out: list[dict] = []
 
         def add(role: str, block: dict) -> None:
@@ -288,14 +292,14 @@ def converse_request(system: str | None, messages: list[dict], tools: list, max_
             else:
                 out.append({"role": role, "content": [block]})
 
-        for m in messages:
+        for i, m in enumerate(messages):
             role = m["role"]
             if role == "assistant":
-                raw = _raw(m, "converse") if replay else None
+                raw = _raw(m, "converse") if i > plain_through else None
                 if raw is not None:
                     turn = {"role": "assistant", "content": list(raw["content"])}
                     if raw.get("digest") != converse_digest(system_blocks, [*out, turn]):
-                        return None
+                        return out, i
                     out.append(turn)
                     continue
                 blocks = [{"text": m["content"]}] if (m.get("content") or "").strip() else []
@@ -312,11 +316,11 @@ def converse_request(system: str | None, messages: list[dict], tools: list, max_
                 add("user", {"toolResult": result})
             else:
                 add("user", _converse_text(m["content"]))
-        return out
+        return out, None
 
-    out = build(replay=True)
-    if out is None:
-        out = build(replay=False)
+    out, stale = build(-1)
+    while stale is not None:   # each pass moves the restart later: at most one per turn
+        out, stale = build(stale)
     body: dict = {"messages": out, "inferenceConfig": {"maxTokens": max_tokens}}
     if system:
         body["system"] = system_blocks
@@ -579,6 +583,25 @@ def gemini_request(system: str | None, messages: list[dict], tools: list, max_to
             {"name": t.name, "description": t.description, "parameters": gemini_schema(t.parameters)}
             for t in tools]}]
     return body
+
+
+def legacy_gemini_raw(message: dict) -> dict | None:
+    """The Gemini parts of a saved assistant message from before Reply.raw,
+    when it kept thoughtSignatures on its tool calls (``"signature"`` in
+    each saved call): the parts that format sent, signatures in place."""
+    calls = message.get("tool_calls") or []
+    if message.get("raw") is not None or not any(isinstance(c, dict) and c.get("signature") for c in calls):
+        return None
+    parts: list[dict] = [{"text": message["content"]}] if message.get("content") else []
+    for c in calls:
+        call = {"name": c.get("name") or "", "args": c.get("arguments") or {}}
+        if not str(c.get("id") or "").startswith(GENERATED_CALL_ID):
+            call["id"] = c.get("id")
+        part: dict = {"functionCall": call}
+        if c.get("signature"):
+            part["thoughtSignature"] = c["signature"]
+        parts.append(part)
+    return {"wire": "gemini", "parts": parts}
 
 
 def parse_gemini(data: dict, model: str | None = None):

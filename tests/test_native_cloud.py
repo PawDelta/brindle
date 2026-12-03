@@ -180,46 +180,56 @@ def test_bedrock_streams_a_signed_converse_request(opener):
     assert (reply.usage.input_tokens, reply.usage.output_tokens, reply.usage.cache_read_tokens) == (40, 9, 30)
 
 
+def signed_call(reasoning: str, signature: str, tool_id: str) -> tuple[bytes, str]:
+    """A converse-stream reply: signed reasoning (in two pieces), then a Lookup call."""
+    half = len(reasoning) // 2
+    return eventstream(
+        frame("contentBlockDelta", {"contentBlockIndex": 0, "delta": {"reasoningContent": {"text": reasoning[:half]}}}),
+        frame("contentBlockDelta", {"contentBlockIndex": 0, "delta": {"reasoningContent": {"text": reasoning[half:]}}}),
+        frame("contentBlockDelta", {"contentBlockIndex": 0, "delta": {"reasoningContent": {"signature": signature}}}),
+        frame("contentBlockStart", {"contentBlockIndex": 1, "start": {"toolUse": {"toolUseId": tool_id, "name": "Lookup"}}}),
+        frame("contentBlockDelta", {"contentBlockIndex": 1, "delta": {"toolUse": {"input": '{"q": "x"}'}}}),
+        frame("messageStop", {"stopReason": "tool_use"}))
+
+
+def said(text: str) -> tuple[bytes, str]:
+    return eventstream(frame("contentBlockDelta", {"contentBlockIndex": 0, "delta": {"text": text}}),
+                       frame("messageStop", {"stopReason": "end_turn"}))
+
+
+def signed_turn(reasoning: str, signature: str, tool_id: str) -> dict:
+    return {"role": "assistant", "content": [
+        {"reasoningContent": {"reasoningText": {"text": reasoning, "signature": signature}}},
+        {"toolUse": {"toolUseId": tool_id, "name": "Lookup", "input": {"q": "x"}}}]}
+
+
 def test_bedrock_sends_signed_reasoning_back_with_the_tool_result(opener):
-    opener.replies = [
-        eventstream(
-            frame("contentBlockDelta", {"contentBlockIndex": 0,
-                                        "delta": {"reasoningContent": {"text": "Need the "}}}),
-            frame("contentBlockDelta", {"contentBlockIndex": 0,
-                                        "delta": {"reasoningContent": {"text": "files."}}}),
-            frame("contentBlockDelta", {"contentBlockIndex": 0,
-                                        "delta": {"reasoningContent": {"signature": "rsig=="}}}),
-            frame("contentBlockStart", {"contentBlockIndex": 1,
-                                        "start": {"toolUse": {"toolUseId": "tu1", "name": "Lookup"}}}),
-            frame("contentBlockDelta", {"contentBlockIndex": 1, "delta": {"toolUse": {"input": '{"q": "x"}'}}}),
-            frame("messageStop", {"stopReason": "tool_use"})),
-        eventstream(
-            frame("contentBlockDelta", {"contentBlockIndex": 0, "delta": {"text": "Found a b."}}),
-            frame("messageStop", {"stopReason": "end_turn"})),
-        eventstream(
-            frame("contentBlockDelta", {"contentBlockIndex": 0, "delta": {"text": "Still."}}),
-            frame("messageStop", {"stopReason": "end_turn"})),
-    ]
+    opener.replies = [signed_call("Need the files.", "rsig==", "tu1"), said("Found a b."),
+                      signed_call("Look again.", "rsig2==", "tu2"), said("Still.")]
     seen: list[str] = []
     agent = lookup_agent(bedrock_client("us.anthropic.claude-y-v1:0"), seen, answer="a b " * 200)
     assert agent.run("find it") == "Found a b."
 
     messages = json.loads(opener.requests[1].data)["messages"]
-    assert messages[1] == {"role": "assistant", "content": [
-        {"reasoningContent": {"reasoningText": {"text": "Need the files.", "signature": "rsig=="}}},
-        {"toolUse": {"toolUseId": "tu1", "name": "Lookup", "input": {"q": "x"}}}]}
+    assert messages[1] == signed_turn("Need the files.", "rsig==", "tu1")
     assert messages[2] == {"role": "user", "content": [
         {"toolResult": {"toolUseId": "tu1", "content": [{"text": "a b " * 200}]}}]}
     assert seen == ["Found a b."]
 
-    # The loop trims the old tool result: the signed turn is no longer
-    # replayable, so it goes back without its reasoning and signature.
+    # The loop trims the old tool result: the conversation restarts there, so
+    # the old signed turn goes back without its reasoning and signature...
     agent.config = LoopConfig(context_tokens=150, keep_recent=2, old_result_chars=10)
+    agent.toolbox.add(Tool("Lookup", "Look something up", {"type": "object"}, lambda args: ToolResult("c")))
     assert agent.run("again") == "Still."
     messages = json.loads(opener.requests[2].data)["messages"]
     assert messages[1] == {"role": "assistant", "content": [
         {"toolUse": {"toolUseId": "tu1", "name": "Lookup", "input": {"q": "x"}}}]}
     assert messages[2]["content"][0]["toolResult"]["content"] == [{"text": "a b a b a \n[trimmed]"}]
+    # ...while the turn signed after the restart goes back with its signature.
+    messages = json.loads(opener.requests[3].data)["messages"]
+    assert messages[1] == {"role": "assistant", "content": [
+        {"toolUse": {"toolUseId": "tu1", "name": "Lookup", "input": {"q": "x"}}}]}
+    assert messages[5] == signed_turn("Look again.", "rsig2==", "tu2")
 
 
 def test_bedrock_llama_takes_a_failed_tool_in_its_text(opener):
@@ -305,6 +315,23 @@ def test_vertex_gemini_sends_its_signed_parts_back_in_order_across_a_save(opener
         {"text": "", "thoughtSignature": "sig-2"}]}
     assert contents[2] == {"role": "user", "parts": [
         {"functionResponse": {"name": "Lookup", "response": {"content": "a b"}}}]}
+
+
+def test_vertex_gemini_resumes_a_save_from_before_raw_parts(opener, tmp_path):
+    # The earlier save format kept a Gemini call's thoughtSignature on the call itself.
+    saved = tmp_path / "conversation.json"
+    saved.write_text(json.dumps({"messages": [
+        {"role": "user", "content": "list the files"},
+        {"role": "assistant", "content": "Checking.", "tool_calls": [
+            {"id": "gemini_call_1", "name": "Lookup", "arguments": {"q": "x"}, "signature": "sig-1"}]},
+        {"role": "tool", "tool_call_id": "gemini_call_1", "name": "Lookup", "content": "a b"}]}))
+    opener.replies = [sse([{"candidates": [{"content": {"role": "model", "parts": [{"text": "Two."}]},
+                                            "finishReason": "STOP"}]}])]
+    agent = lookup_agent(vertex_client("gemini-3-pro"), [])
+    assert agent.load(saved)
+    assert agent.run("and now?") == "Two."
+    assert json.loads(opener.requests[0].data)["contents"][1] == {"role": "model", "parts": [
+        {"text": "Checking."}, {"functionCall": {"name": "Lookup", "args": {"q": "x"}}, "thoughtSignature": "sig-1"}]}
 
 
 def test_vertex_partner_model_uses_the_openai_endpoint(opener):

@@ -311,7 +311,11 @@ def _to_json(m: dict) -> dict:
 
 
 def _from_json(m: dict) -> dict:
+    from brindle.native import cloud
+
     out = dict(m)
+    if legacy := cloud.legacy_gemini_raw(m):   # a save from before Reply.raw: its signed calls as Gemini parts
+        out["raw"] = legacy
     if "tool_calls" in out:
         out["tool_calls"] = [ToolCall(c["id"], c["name"], c.get("arguments") or {}) for c in out["tool_calls"]]
     return out
