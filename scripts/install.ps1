@@ -137,7 +137,7 @@ function Install-Brindle([string]$Source) {
     $env:BRINDLE_PROBE = "1"
     try {
         $version = ("$(Invoke-Native { & $brindle --version })" -split ' ')[1]
-        if ($LASTEXITCODE -ne 0) { throw "``brindle --version`` failed (exit $LASTEXITCODE)" }
+        if ($LASTEXITCODE -ne 0) { throw "brindle was installed but doesn't start (exit $LASTEXITCODE); see the error above" }
         Say ""
         Step "brindle $version is installed. Next:"
         Say "    cd your\repo"

@@ -142,7 +142,9 @@ brindle                   # a supervisor chat here, with the live sidebar
 
 ### Windows (native, preview)
 
-The CLI also installs without WSL, from PowerShell, with no admin rights:
+The CLI can also be installed without WSL, from PowerShell, with no admin rights. This is a
+preview: brindle 0.6.10 on PyPI does not start on native Windows, so until a release with
+Windows support, install from a checkout (below).
 
 ```powershell
 powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/PawDelta/brindle/main/scripts/install.ps1 | iex"
