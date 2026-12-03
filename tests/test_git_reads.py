@@ -403,3 +403,11 @@ def test_missing_developer_tools_is_explained_before_git_runs(tmp_path, monkeypa
     (fake / "xcode-select").write_text("#!/bin/sh\necho /Library/Developer\n")
     spawn.ensure_git()
     assert spawn._tools_checked
+
+
+@pytest.mark.variant("the tests' own git must find its helpers and repo templates: one started through a "
+                     "symlink looks in Xcode.app, which a machine with only the Command Line Tools lacks")
+def test_the_tests_git_finds_its_helpers_and_templates(tmp_path):
+    git.run(["init", "-q", str(tmp_path / "repo")], tmp_path)
+    assert (tmp_path / "repo" / ".git" / "info" / "exclude").is_file()
+    assert git.run(["submodule", "status"], tmp_path / "repo").returncode == 0
