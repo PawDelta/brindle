@@ -96,6 +96,47 @@ describe("startSync", () => {
     expect(store.getState()).toMatchObject({ error: null, workspaces: [root, worker], inbox: [question] });
   });
 
+  it.each([
+    // The render lane frees before the first read's busy answer is handled, and nothing more is said:
+    // it reads once more.
+    ["first read", ["render"], "busy", 2],
+    // An event while a stale refresh's render is out, which comes back busy: not asked again until the
+    // render lane frees, as it would only be refused again.
+    ["stale refresh", "event", "busy", 1],
+    // Another lane frees while a stale refresh's render is out: that says nothing new about the rows,
+    // so its answer is not followed by a second render.
+    ["stale refresh", ["one"], "answered", 1],
+  ] as const)("a %s with %j meanwhile, %s, reads the snapshot %i times", async (began, meanwhile, reply, reads) => {
+    const daemon = new FakeDaemon({ workspaces: [root, worker], inbox: [question] });
+    const store = createAppStore();
+    const client = new DaemonClient({ baseUrl: BASE_URL, token: daemon.token, fetch: (input, init) => daemon.fetch(input, init) });
+    let finish!: () => void;
+    const busy = Object.assign(new DaemonError("busy", "The daemon is busy reading", 503), { lane: "render" });
+    const deferred = () => new Promise<typeof daemon.data.workspaces>((resolve, reject) => {
+      finish = () => (reply === "busy" ? reject(busy) : resolve([root, worker]));
+    });
+    const snapshot = vi.spyOn(client, "snapshot");
+    if (began === "first read") snapshot.mockImplementationOnce(deferred);
+    const sync = startSync({ client, store, repo: REPO, connect: daemon.connect, backoff: () => 0 });
+    onTestFinished(() => sync.stop());
+    await flush();
+    if (began === "stale refresh") {
+      await sync.idle();
+      snapshot.mockClear().mockImplementationOnce(deferred);
+      daemon.publish("agent.reported", { repo_root: REPO, agent_id: "w1" });     // the store goes stale and reads
+      await flush();
+    }
+    expect(snapshot).toHaveBeenCalledTimes(1);
+    if (meanwhile === "event") daemon.publish("agent.status", { repo_root: REPO, agent_id: "w1", payload: { status: "processing" } });
+    else daemon.send({ type: "resnapshot", reason: "reads_free", lanes: [...meanwhile] });
+    await flush();
+    finish();
+    await flush();
+    await sync.idle();
+    expect(snapshot).toHaveBeenCalledTimes(reads);
+    expect(store.getState().error).toBeNull();
+  });
+
   it("loads the snapshot and inbox once the stream opens, for its repo only", async () => {
     const { daemon, store, sync } = setup();
     await flush();

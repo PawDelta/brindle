@@ -478,9 +478,13 @@ function createGoalRead(client: DaemonClient, repo: string, root: string, store:
         publish({ goal, error: null });
       },
       (error: unknown) => {
-        if (mine !== generation || dirty) return;
-        // Busy: the goal shown stays, with no error; it reads again once the lane that refused it frees.
-        if (!busy.hold(error, lanes)) publish({ ...state, error: message(error) });
+        if (mine !== generation) return;
+        // Busy: the goal shown stays, with no error; it reads again once the lane that refused it frees
+        // (at once if it already has), and not before, even if something asked for it meanwhile.
+        const held = busy.hold(error, lanes);
+        if (held === "wait") dirty = false;
+        else if (held === "again") dirty = true;
+        else if (!dirty) publish({ ...state, error: message(error) });
       },
     ).finally(() => {
       if (mine !== generation) return;
@@ -504,14 +508,15 @@ function createGoalRead(client: DaemonClient, repo: string, root: string, store:
       }
       again ||= s.stale && !stale;
       stale = s.stale;
-      again ||= busy.freed();     // its lane, busy before, is free: even when the store is already stale
       if (s.workspaces !== workspaces) {
         workspaces = s.workspaces;
         const mark = sessionGitMark(workspaces, root);
         again ||= mark !== gitMark;
         gitMark = mark;
       }
-      if (again) refresh();
+      // While it waits on a busy lane, only that lane freeing reads it again (even when the store is
+      // already stale): anything sooner would be refused again.
+      if (busy.holding ? busy.freed() : again) refresh();
     });
     const tick = window.setInterval(refresh, ACTIVITY_REFRESH_MS);
     return () => {

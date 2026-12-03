@@ -1,8 +1,8 @@
 import { inTestContext } from "../test/harness";
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 import { DaemonClient } from "../api/client";
-import { BASE_URL, FakeDaemon, TOKEN } from "../test/fakeDaemon";
+import { BASE_URL, FakeDaemon, TOKEN, flush } from "../test/fakeDaemon";
 import { REPO } from "../test/fixtures";
 import { useSessions } from "./sessions";
 import { createAppStore } from "./store";
@@ -52,6 +52,88 @@ describe("SessionsProvider", () => {
     });
     expect(feed.error).toBeNull();
     expect(feed.repos?.map((r) => r.repo_root)).toEqual([REPO]);
+  });
+
+  it.each([
+    // Their lane frees before the busy answer is handled, and nothing more is said: they load once more.
+    ["their lane freeing", true],
+    // An event while the load is out: the busy answer is not followed by another load, refused again.
+    ["an event", false],
+  ])("after %s while a load is out that comes back busy, loads the lists again at once: %s", async (meanwhile, again) => {
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }] });
+    let refuse!: () => void;
+    let asked = 0;
+    const client = new DaemonClient({
+      baseUrl: BASE_URL, token: TOKEN,
+      fetch: async (input, init) => {
+        if (++asked > 1) return daemon.fetch(input, init);
+        await new Promise<void>((resolve) => { refuse = resolve; });
+        return new Response(JSON.stringify({ error: { code: "busy", message: "The daemon is busy reading", lane: "list" } }), { status: 503 });
+      },
+    });
+    const store = createAppStore();
+    const sync = startSync({ client: daemon.client(), store, connect: daemon.connect });
+    onTestFinished(() => sync.stop());
+    await sync.idle();
+    let feed!: ReturnType<typeof useSessions>;
+    function Probe() {
+      feed = useSessions();
+      return null;
+    }
+    await act(async () => {
+      render(inTestContext(<Probe />, { client, store }, { sessions: true }));
+    });
+    expect(asked).toBe(1);
+    await act(async () => {
+      if (again) daemon.send({ type: "resnapshot", reason: "reads_free", lanes: ["list"] });
+      else daemon.publish("agent.reported", { repo_root: REPO, agent_id: "w1" });
+      await sync.idle();
+    });
+    await act(async () => {
+      refuse();
+      await flush();
+    });
+    expect(feed.error).toBeNull();
+    expect(asked > 1).toBe(again);
+    if (again) await waitFor(() => expect(feed.repos?.map((r) => r.repo_root)).toEqual([REPO]));
+  });
+
+  it("while the lists wait on a busy lane, loads them again on a reconnect but not on an event", async () => {
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }] });
+    let asked = 0;
+    const client = new DaemonClient({
+      baseUrl: BASE_URL, token: TOKEN,
+      fetch: async (input, init) => {
+        if (++asked > 1) return daemon.fetch(input, init);
+        return new Response(JSON.stringify({ error: { code: "busy", message: "The daemon is busy reading", lane: "list" } }), { status: 503 });
+      },
+    });
+    const store = createAppStore();
+    const sync = startSync({ client: daemon.client(), store, connect: daemon.connect, backoff: () => 0 });
+    onTestFinished(() => sync.stop());
+    await sync.idle();
+    let feed!: ReturnType<typeof useSessions>;
+    function Probe() {
+      feed = useSessions();
+      return null;
+    }
+    await act(async () => {
+      render(inTestContext(<Probe />, { client, store }, { sessions: true }));
+    });
+    expect(asked).toBe(1);
+    await act(async () => {
+      daemon.publish("agent.reported", { repo_root: REPO, agent_id: "w1" });     // would only be refused again
+      await sync.idle();
+    });
+    expect(asked).toBe(1);
+    // A new events connection only says a lane is free for reads it saw refused: no word would come.
+    await act(async () => {
+      daemon.sockets[0].hangUp();
+      await flush();
+      await sync.idle();
+    });
+    await waitFor(() => expect(feed.repos?.map((r) => r.repo_root)).toEqual([REPO]));
+    expect(feed.error).toBeNull();
   });
 
   it("loads the sessions once at a time, however many events arrive while a load is out", async () => {

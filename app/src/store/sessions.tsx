@@ -99,7 +99,8 @@ export function SessionsProvider({ client, children }: { client: DaemonClient | 
   // Closed roots → the newest load started before the engine said so: only a later load settles them.
   const closedAt = useRef(new Map<string, number>());
 
-  const load = useCallback(async (): Promise<boolean> => {
+  /* "waiting": answered busy, and loads again once the lane that refused it frees. */
+  const load = useCallback(async (): Promise<boolean | "waiting"> => {
     if (!client) return false;
     const seq = ++latest.current;
     const lanes = busy.current.mark();
@@ -120,9 +121,12 @@ export function SessionsProvider({ client, children }: { client: DaemonClient | 
       return true;
     } catch (e) {
       if (seq !== latest.current) return false;
-      // Busy: the lists shown stay, with no error; they load again once the lane that refused them frees.
-      if (!busy.current.hold(e, lanes)) setError(message(e));
-      return false;
+      // Busy: the lists shown stay, with no error; they load again once the lane that refused them
+      // frees (at once if it already has).
+      const held = busy.current.hold(e, lanes);
+      if (held === "error") setError(message(e));
+      else if (held === "again") again.current = true;
+      return held === "wait" ? "waiting" : false;
     }
   }, [client]);
 
@@ -136,7 +140,10 @@ export function SessionsProvider({ client, children }: { client: DaemonClient | 
       try {
         do {
           again.current = false;
-          ok = await load();
+          const loaded = await load();
+          ok = loaded === true;
+          // Held on a busy lane: what came in meanwhile loads once the lane frees, not refused again now.
+          if (loaded === "waiting") break;
         } while (again.current);
         return ok;
       } finally {
@@ -157,8 +164,13 @@ export function SessionsProvider({ client, children }: { client: DaemonClient | 
   // (sessions.live drops a root whose process is gone): watch the listed roots'.
   const roots = Object.values(sessions).flatMap((list) => list.map((s) => s.id));
   const rootsAlive = useAppState((s) => roots.map((id) => `${id}:${s.alive[id] ?? "?"}`).join(","));
+  // Not while they wait on a busy lane (they would only be refused again), except on a reconnect: a new
+  // events connection only says a lane is free for reads it saw refused.
+  const connected = useRef({ connection, reload });
   useEffect(() => {
-    void reload();
+    const anew = connection !== connected.current.connection || reload !== connected.current.reload;
+    connected.current = { connection, reload };
+    if (anew || !busy.current.holding) void reload();
   }, [reload, lastEventId, connection, stale, rootsAlive]);
   // Lists the daemon answered busy load again when their lane frees, and not for another lane's.
   useEffect(() => {

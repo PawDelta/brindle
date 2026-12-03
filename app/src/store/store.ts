@@ -396,13 +396,17 @@ export class BusyReads {
     return this.free();
   }
 
-  /* True when `e` is a busy answer to a read begun at `at` (mark()), now waited on. */
-  hold(e: unknown, at: Record<string, number>): boolean {
+  /* What a read begun at `at` (mark()) that failed with `e` does: "error", not busy; "wait", busy, now
+     waited on, with no reading again until its lane frees (freed()); "again", busy but its lane has
+     freed since the read began (the events stream can say so before this answer is handled): read
+     once more now, since no later message will say it. */
+  hold(e: unknown, at: Record<string, number>): "error" | "wait" | "again" {
     const lane = busyLane(e);
-    if (lane === null) return false;
+    if (lane === null) return "error";
     const count = freedCount(at, lane);
+    if (freedCount(this.free(), lane) !== count) return "again";
     this.waiting.set(lane, Math.min(count, this.waiting.get(lane) ?? count));
-    return true;
+    return "wait";
   }
 
   get holding(): boolean {

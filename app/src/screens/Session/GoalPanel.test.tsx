@@ -1,6 +1,6 @@
 import { connectDaemon, renderApp, trackedSync as startSync } from "../../test/harness";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import App from "../../App";
 import { ONBOARDED_KEY } from "../../api/providers";
 import { DaemonClient, DaemonError, type AnalysisDoc } from "../../api/client";
@@ -302,6 +302,48 @@ describe("GoalPanel", () => {
     await flush();
     await sync.idle();
     expect(snapshots.mock.calls.length).toBe(rendered);     // the renders, still full, aren't asked again
+  });
+
+  it.each([
+    // Its lane frees before its busy answer is handled, and nothing more is said: it reads once more.
+    ["its lane freeing", true],
+    // A goal event while the read is out: the busy answer is not followed by another read, refused again.
+    ["a goal event", false],
+  ])("after %s while a goal read is out that comes back busy, reads it again at once: %s", async (meanwhile, again) => {
+    const daemon = new FakeDaemon({ goal: structuredClone(goal) });
+    let answer!: (r: Response) => void;
+    let goals = 0;
+    const client = new DaemonClient({
+      baseUrl: BASE_URL,
+      token: TOKEN,
+      fetch: (input, init) => {
+        if (new URL(String(input)).pathname !== "/v1/goal") return daemon.fetch(input, init);
+        if (++goals > 1) return daemon.fetch(input, init);
+        return new Promise((resolve) => { answer = resolve; });
+      },
+    });
+    const store = createAppStore();
+    const sync = startSync({ client: daemon.client(), store, connect: daemon.connect });
+    onTestFinished(() => sync.stop());
+    await sync.idle();
+    render(<GoalPanel client={client} repo={REPO} root={ROOT} store={store} />);
+    await waitFor(() => expect(goals).toBe(1));
+    if (again) daemon.send({ type: "resnapshot", reason: "reads_free", lanes: ["one"] });
+    else daemon.publish("autopilot.progress", { repo_root: REPO, root_id: ROOT });
+    await flush();
+    await sync.idle();
+    answer(new Response(JSON.stringify({ error: { code: "busy", message: "The daemon is busy reading", lane: "one" } }), { status: 503 }));
+    await flush();
+    await flush();
+    expect(screen.queryByText(/busy reading/)).toBeNull();
+    expect(goals).toBe(again ? 2 : 1);
+    if (again) await waitFor(() => expect(screen.getByText("1 of 2 milestones complete")).toBeTruthy());
+    else {
+      daemon.publish("autopilot.progress", { repo_root: REPO, root_id: ROOT });     // still waiting on its lane
+      await flush();
+      await sync.idle();
+      expect(goals).toBe(1);
+    }
   });
 
   it("discards an invalidated goal response and coalesces updates during its read", async () => {
