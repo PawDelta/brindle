@@ -9,9 +9,9 @@ import os
 import threading
 import time
 from collections.abc import Callable
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
-from brindle import agents, bus, git, identity_lock, model_names, pipeline, providers, status_cache, tmux
+from brindle import agents, bus, config, git, identity_lock, model_names, pipeline, providers, status_cache, tmux
 from brindle import usage as usage_mod
 from brindle.db import DB, NATIVE_SUBAGENT_STALE, Agent, NativeSubagent, Workspace
 from brindle.view_reads import ViewReads
@@ -310,18 +310,34 @@ def _visible_native_subagents(subs: list[NativeSubagent], now: float) -> list[di
     return out
 
 
-def _agent_role(db: DB, a: Agent, repo_root: str | None) -> str | None:
+def _agent_role(a: Agent, repo_root: str | None) -> str | None:
     """The role of ``a``'s profile (profiles.base_role); None when it can't be read."""
     from brindle import profiles
 
-    if repo_root is None:
-        ws = db.get_workspace(a.workspace_id)
-        repo_root = ws.repo_root if ws else None
     try:
         return profiles.base_role(a.profile, repo_root)
     except Exception:  # noqa: BLE001 - a display extra: a bad profile file never breaks the sidebar
         log.exception("brindle: couldn't read the role of %s", a.profile)
         return None
+
+
+def _agent_surface(a: Agent, repo_root: str | None) -> Literal["native", "terminal"]:
+    if a.provider != "native":
+        return "terminal"
+    enabled = config.user_settings().get("native_view")
+    if enabled is not True and enabled != "on":
+        return "terminal"
+
+    from brindle import profiles
+
+    try:
+        profile = profiles.load_profile(a.profile, repo_root)
+    except (KeyError, profiles.ProfileError, OSError, UnicodeError):
+        return "terminal"
+    if (profile.provider == "native" and profile.auth != "subscription"
+            and not profiles.subscription_token_problem(profile)):
+        return "native"
+    return "terminal"
 
 
 def agent_entry(db: DB, a: Agent, *, detail: bool = False,
@@ -333,13 +349,17 @@ def agent_entry(db: DB, a: Agent, *, detail: bool = False,
     """``read_screen``: correct a running agent's status from its screen
     (agents.reconcile, a tmux capture); False takes the status as recorded.
     ``repo_root``: where its profile is looked up (default: its workspace's repo)."""
-    role = _agent_role(db, a, repo_root)
+    if repo_root is None:
+        ws = db.get_workspace(a.workspace_id)
+        repo_root = ws.repo_root if ws else None
+    role = _agent_role(a, repo_root)
+    surface = _agent_surface(a, repo_root)
     who = identity_lock.locked_by(a.id)
     if who:
         # Another identity's session: structure only, nothing read from its
         # conversation (usage, last activity, unread messages, subagents).
         entry = {"id": a.id, "profile": a.profile, "provider": a.provider,
-                 "status": f"locked: {who}", "mode": a.mode, "locked": who, "role": role}
+                 "status": f"locked: {who}", "mode": a.mode, "locked": who, "role": role, "surface": surface}
         if detail:
             entry.update(parent_id=a.parent_id, dismissed_at=a.dismissed_at, status_since=a.status_since, pending=0,
                          reported=a.result is not None, window=None, tmux_server=None,
@@ -362,7 +382,7 @@ def agent_entry(db: DB, a: Agent, *, detail: bool = False,
     else:
         status = "exited"
     entry = {"id": a.id, "profile": a.profile, "provider": a.provider,
-             "status": status, "mode": a.mode, "role": role,
+             "status": status, "mode": a.mode, "role": role, "surface": surface,
              "accepts_files": providers.PROVIDERS.get(a.provider, providers.Provider()).accepts_files}
     if agents.agent_state(db, a) == "waiting":
         wait = db.get_agent_wait(a.id)

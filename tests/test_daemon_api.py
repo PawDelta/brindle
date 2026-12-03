@@ -21,7 +21,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 from wsproto import ConnectionType, WSConnection
 from wsproto.events import AcceptConnection, CloseConnection, Request, TextMessage
 
-from brindle import cost, doctor, git, identity_lock, keystore, knowledge, procs, tmux, workspaces
+from brindle import config, cost, doctor, git, identity_lock, keystore, knowledge, procs, tmux, workspaces
 from brindle import kb as kb_mod
 from brindle.daemon import events, lifecycle, peer, session_review, terminal
 from brindle.daemon.app import build_app
@@ -421,6 +421,40 @@ def test_read_routes_answer_from_the_db(seeded, path, check):
     code, body = _get(path.format(ws=seeded["ws"]), AUTH, f"repo={seeded['repo']}")
     assert code in (200, 404)
     assert check(body, seeded)
+
+
+@pytest.mark.parametrize("provider,route,enabled,expected", [
+    pytest.param("native", "api: openai\nbase_url: https://api.openai.com/v1\napi_key_env: OPENAI_API_KEY",
+                 True, "native", id="surface-api-key",
+                 marks=pytest.mark.variant("an API key from a non-Anthropic vendor qualifies")),
+    pytest.param("native", "api: bedrock\nregion: us-east-1\nauth: cloud", True, "native", id="surface-cloud",
+                 marks=pytest.mark.variant("cloud auth needs no API key or base URL")),
+    pytest.param("native", "base_url: http://localhost:11434/v1\nlocal: true", True, "native", id="surface-local",
+                 marks=pytest.mark.variant("a local endpoint needs no authentication")),
+    pytest.param("codex", "auth: api_key", True, "terminal", id="surface-vendor-cli",
+                 marks=pytest.mark.variant("an API key does not qualify a vendor CLI when the flag is on")),
+    pytest.param("native", "api: anthropic\nbase_url: https://api.anthropic.com\napi_key_env: CLAUDE_CODE_OAUTH_TOKEN",
+                 True, "terminal", id="surface-subscription-token"),
+    pytest.param("native", "base_url: https://api.openai.com/v1\nauth: subscription", True, "terminal",
+                 id="surface-subscription-login"),
+    pytest.param("native", "base_url: http://localhost:11434/v1\nlocal: true", False, "terminal",
+                 id="surface-flag-off", marks=pytest.mark.variant("the staff flag defaults off for an eligible profile")),
+])
+def test_agent_surface(db, tmp_path, monkeypatch, provider, route, enabled, expected):
+    profiles = tmp_path / "repo" / ".brindle" / "agents"
+    profiles.mkdir(parents=True)
+    (profiles / "surface-test.md").write_text(f"---\nprovider: {provider}\nmodel: test-model\n{route}\n---\n")
+    if enabled:
+        config.user_config_path().write_text('{"native_view": "on"}')
+    repo_root = str(tmp_path / "repo")
+    db.add_workspace(Workspace("ws", repo_root, "test", "main", "main", None, repo_root, None, "", 1.0))
+    db.add_agent(Agent("a1", "ws", "surface-test", provider, None, "interactive", "paused", "", None, 1.0))
+    monkeypatch.setattr(tmux, "shared_panes", lambda: tmux.PaneSnapshot(tmux.current_server()))
+
+    code, body = _get("/v1/agents/a1", AUTH)
+
+    assert code == 200
+    assert body["surface"] == expected
 
 
 @pytest.mark.variant("a budget, not a branch: the slow goal read the owner reported re-ran git log on every read")
