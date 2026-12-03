@@ -18,7 +18,7 @@ import traceback
 from dataclasses import dataclass, field
 
 import brindle
-from brindle import (agents, airgap, check_scope, pricing, redact, sidebar_follow, sidebar_logo, tmux, upgrade,
+from brindle import (agents, airgap, check_scope, pricing, quota, redact, sidebar_follow, sidebar_logo, tmux, upgrade,
                      view, watch_costs)
 from brindle.db import DB
 from brindle.service.inbox import awaiting_review, needs_you, summary  # noqa: F401 - moved; callers keep using watch.*
@@ -248,8 +248,7 @@ def render_autopilot(pilot: dict, width: int) -> list[Line]:
              "auditing": ("final audit running", "dim")}.get(pilot["state"])
     if pilot["state"] == "usage_paused":
         until = pilot.get("usage_resets_at")
-        when = (f" until {time.strftime('%-I:%M%p', time.localtime(until)).lower()}"
-                if isinstance(until, (int, float)) else "")
+        when = f" until {quota.clock(until)}" if isinstance(until, (int, float)) else ""
         state = (f"paused for usage{when}", "alert")
     parts = [f"{done} of {total} verified"]
     if state:

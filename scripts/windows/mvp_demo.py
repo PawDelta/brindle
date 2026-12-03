@@ -75,6 +75,8 @@ BLOCKERS = [{"where": where, "problem": problem, "found": found, "test": test} f
     ("agents._launch_deferred", "kept the answered request's stopped deadline, so a session in a repo with no remote "
      "never launched (on any platform)", "run", "tests/test_load_speed_new_session.py::"
      "test_start_answers_once_the_session_row_exists_and_launches_behind_it"),
+    ("quota._when", "strftime's %-I, which Windows refuses: every assign failed once a limit's reset was known",
+     "run", "test_a_limits_reset_time_is_told_without_glibcs_strftime"),
 )]
 
 # -- in the VM ------------------------------------------------------------------------------------

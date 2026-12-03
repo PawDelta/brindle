@@ -12,9 +12,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import (active_ping, agents, autopilot, check_scope, config, coverage_map, disk, entry, git, history,
-                     intent, permissions, pidctl, provider_homes, providers, providers_install, signin_pause, spawn,
-                     tmux, workspaces)
+from brindle import (active_ping, agents, autopilot, check_scope, checkpoint, config, coverage_map, disk, entry, git,
+                     history, intent, permissions, pidctl, provider_health, provider_homes, providers,
+                     providers_install, quota, signin_pause, spawn, tmux, workspaces)
 from brindle.config import set_local
 from brindle.db import Agent, Workspace
 from brindle.inbox import SOCKET_VAR
@@ -268,6 +268,25 @@ def test_nothing_is_copied_through_a_junction(tmp_path, monkeypatch):
     monkeypatch.setattr(os, "lstat", lstat)
     provider_homes._copy(tmp_path, tmp_path / "ours", "agents/a.md")
     assert not (tmp_path / "ours").exists()
+
+
+def test_a_limits_reset_time_is_told_without_glibcs_strftime(monkeypatch):
+    real = time.strftime
+
+    def strftime(form, *args):
+        if "%-" in form:
+            raise ValueError("Invalid format string")       # as Windows' does
+        return real(form, *args)
+
+    nine = time.mktime((2030, 1, 2, 9, 5, 0, 0, 0, -1))
+    monkeypatch.setattr(time, "strftime", strftime)
+    monkeypatch.setattr(quota, "_key_billed", lambda provider: False)
+    monkeypatch.setattr(quota, "_non_subscription_route", lambda provider, repo_root=None: False)
+    monkeypatch.setattr(quota, "get", lambda provider, **kw: quota.Quota(provider, [quota.Window(95.0, nine, 300)]))
+    # Every assign ends with these notes.
+    assert "9:05am" in quota.note("claude")
+    assert "9:05am" in autopilot.usage_note({"window": "five_hour", "used": 95.0, "resets_at": nine})
+    assert " 9:05am" in checkpoint.instruction(provider_health.Health("low", nine))
 
 
 def test_processes_folders_are_unknown_not_none(real_process_scan, no_posix):

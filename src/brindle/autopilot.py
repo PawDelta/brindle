@@ -3134,7 +3134,9 @@ def usage_note(u: dict) -> str:
         u["window"], u["window"])
     resets = ""
     if isinstance(u.get("resets_at"), (int, float)):
-        resets = f", resets {time.strftime('%-I:%M%p', time.localtime(u['resets_at'])).lower()}"
+        from brindle import quota
+
+        resets = f", resets {quota.clock(u['resets_at'])}"
     return f"Claude usage at {u['used']:.0f}% of the {window} limit{resets}"
 
 
