@@ -25,6 +25,8 @@ from typing import Callable
 
 ANTHROPIC_VERSION = "2023-06-01"
 RETRY_STATUSES = {408, 409, 425, 429, 500, 502, 503, 504}
+CLOUD_APIS = ("bedrock", "vertex")
+APIS = ("openai", "anthropic", *CLOUD_APIS)
 
 
 @dataclass
@@ -106,14 +108,23 @@ class Endpoint:
 
     base_url: str
     model: str
-    api: str = "openai"          # 'openai' (chat completions) | 'anthropic' (messages)
+    # 'openai' (chat completions) | 'anthropic' (messages) | 'bedrock' (Converse,
+    # SigV4) | 'vertex' (Anthropic on Vertex AI); the last two: see brindle.native.cloud.
+    api: str = "openai"
     api_key: str | None = None
     max_tokens: int = 8192
     timeout: float = 600.0       # a slow local model can take minutes per reply
     retries: int = 3
     headers: dict[str, str] = field(default_factory=dict)
+    region: str | None = None    # bedrock and vertex
+    project: str | None = None   # vertex
 
-    def url(self) -> str:
+    def url(self, stream: bool = False) -> str:
+        """Where requests go. Only the cloud routes have a separate streaming URL."""
+        if self.api in CLOUD_APIS:
+            from brindle.native import cloud
+
+            return cloud.endpoint_url(self, stream)
         base = self.base_url.rstrip("/")
         if self.api == "anthropic":
             return base + ("/messages" if base.endswith("/v1") else "/v1/messages")
@@ -162,12 +173,14 @@ REFUSALS = ("refusal", "content_filter")
 class Client:
     def __init__(self, endpoint: Endpoint, sleep=time.sleep,
                  on_text: Callable[[str], None] | None = None,
-                 fallback: Callable[[], Endpoint | None] | None = None):
+                 fallback: Callable[[], Endpoint | None] | None = None, auth=None):
         self.endpoint = endpoint
         self._sleep = sleep
         self.on_text = on_text
         self.fallback = fallback  # finds a local model to ask when the endpoint's model refuses
         self._ollama_hosts: dict[str, bool] = {}   # only what discovery confirmed
+        # A cloud route's signer (cloud.BedrockAuth / VertexAuth), for ``endpoint`` only.
+        self._auth, self._auth_endpoint = auth, endpoint
 
     # -- the one public call ------------------------------------------------
 
@@ -202,6 +215,8 @@ class Client:
         from brindle.local_setup import TAGS_TIMEOUT
         from brindle.native import runner, serve
 
+        if self.endpoint.api in CLOUD_APIS:
+            return False
         base = self.endpoint.base_url
         if base not in self._ollama_hosts:
             kind = serve.is_local(base) and runner.ollama_kind(self.endpoint, TAGS_TIMEOUT)
@@ -234,8 +249,19 @@ class Client:
     def _complete(self, system: str | None, messages: list[dict], tools: list[ToolSpec],
                   on_text: Callable[[str], None] | None = None) -> Reply:
         on_text = on_text or self.on_text
-        anthropic = self.endpoint.api == "anthropic"
-        payload = (self._anthropic_request if anthropic else self._openai_request)(system, messages, tools)
+        api = self.endpoint.api
+        bedrock = api == "bedrock"
+        anthropic = api in ("anthropic", "vertex")
+        if bedrock or api == "vertex":
+            from brindle.native import cloud
+        if bedrock:
+            payload = cloud.converse_request(self._anthropic_request(system, messages, tools))
+        elif anthropic:
+            payload = self._anthropic_request(system, messages, tools)
+            if api == "vertex":
+                payload = cloud.vertex_request(payload)
+        else:
+            payload = self._openai_request(system, messages, tools)
         kind = self._ollama_kind()
         if kind is None:   # not known to be Ollama or not: no memory check, so no load
             raise ClientError(f"couldn't reach {self.endpoint.base_url} to tell whether it is "
@@ -249,14 +275,26 @@ class Client:
                                                   ollama=kind):
                 raise LocalMemoryError(f"{problem}; not loading it. Requeue this task on a cloud profile")
             payload["keep_alive"] = "0"
-        parse = self._parse_anthropic if anthropic else self._parse_openai
+        if bedrock:
+            model = self.endpoint.model
+
+            def parse(data: dict) -> Reply:
+                return self._parse_anthropic(cloud.converse_to_anthropic(data, model))
+
+            def read(resp) -> dict:
+                return self._read_eventstream(resp, on_text)
+        else:
+            parse = self._parse_anthropic if anthropic else self._parse_openai
+
+            def read(resp) -> dict:
+                return self._read_stream(resp, anthropic, on_text)
         if on_text is None:
             return parse(self._post(payload))
         payload["stream"] = True
-        if not anthropic:
+        if not (anthropic or bedrock):
             payload["stream_options"] = {"include_usage": True}
         try:
-            return parse(self._post(payload, lambda resp: self._read_stream(resp, anthropic, on_text)))
+            return parse(self._post(payload, read))
         except ClientError as e:
             if e.status is None:
                 raise
@@ -266,10 +304,24 @@ class Client:
 
     # -- transport ------------------------------------------------------------
 
-    def _headers(self) -> dict[str, str]:
+    def _cloud_auth(self):
+        if self._auth is None or self._auth_endpoint is not self.endpoint:
+            from brindle.native import cloud
+
+            self._auth, self._auth_endpoint = cloud.auth_for(self.endpoint), self.endpoint
+        return self._auth
+
+    def _headers(self, url: str | None = None, body: bytes = b"", stream: bool = False) -> dict[str, str]:
         h = {"Content-Type": "application/json", "Accept": "application/json",
              "User-Agent": "brindle-native"}
         key = self.endpoint.api_key
+        if self.endpoint.api in CLOUD_APIS:
+            # The cloud's own credential, never the endpoint's api_key; signed for
+            # this URL alone (the signer refuses any host that isn't the cloud's).
+            if stream and self.endpoint.api == "bedrock":
+                h["Accept"] = "application/vnd.amazon.eventstream"
+            h.update(self.endpoint.headers)
+            return self._cloud_auth().headers("POST", url or self.endpoint.url(stream), h, body)
         if self.endpoint.api == "anthropic":
             h["anthropic-version"] = ANTHROPIC_VERSION
             if key:
@@ -383,22 +435,48 @@ class Client:
                 for _, c in sorted(oa_calls.items())]
         return {"model": model, "choices": [{"message": message, "finish_reason": finish}], "usage": usage}
 
+    def _read_eventstream(self, resp, on_text: Callable[[str], None]) -> dict:
+        """Bedrock's converse-stream: the Converse reply it adds up to. A plain
+        JSON body (the stream request answered without streaming) is shown in
+        one piece."""
+        from brindle.native import cloud
+
+        if "eventstream" in (resp.headers.get("Content-Type") or ""):
+            return cloud.read_eventstream(resp, on_text)
+        body = resp.read().decode("utf-8", "replace")
+        try:
+            data = json.loads(body)
+        except ValueError as e:
+            raise ClientError(f"the endpoint's reply wasn't JSON: {e}", body=body[:2000]) from None
+        try:
+            shown = self._parse_anthropic(cloud.converse_to_anthropic(data)).text
+        except ClientError:
+            shown = ""
+        if shown:
+            on_text(shown)
+        return data
+
     def _post(self, payload: dict, read: Callable | None = None) -> dict:
         """POST ``payload``; ``read`` (given the open response) turns it into
-        the result, by default the JSON body."""
+        the result, by default the JSON body. Only a streamed request has a ``read``."""
+        stream = read is not None
+        if self.endpoint.api == "bedrock":   # the URL says whether to stream, not the body
+            payload = {k: v for k, v in payload.items() if k != "stream"}
         data = json.dumps(payload).encode("utf-8")
         last: ClientError | None = None
+        url = self.endpoint.url(stream)
         # Defence in depth for air-gap mode: the profile gate at launch is the
         # first line, this refuses an endpoint that still isn't local (a
         # base_url overridden after the gate, or a profile wrongly marked local).
         from brindle import airgap
 
         try:
-            airgap.guard(self.endpoint.url(), "model request")
+            airgap.guard(url, "model request")
         except airgap.AirGapError as e:
             raise ClientError(str(e)) from None
         for attempt in range(self.endpoint.retries + 1):
-            req = urllib.request.Request(self.endpoint.url(), data=data, headers=self._headers(),
+            # Built per attempt: a cloud signature carries the time it was made.
+            req = urllib.request.Request(url, data=data, headers=self._headers(url, data, stream),
                                          method="POST")
             try:
                 with _opener().open(req, timeout=self.endpoint.timeout) as resp:
@@ -411,12 +489,12 @@ class Client:
                     raise ClientError(f"the endpoint's reply wasn't JSON: {e}", body=body[:2000]) from None
             except urllib.error.HTTPError as e:
                 body = e.read().decode("utf-8", "replace") if e.fp else ""
-                last = ClientError(f"HTTP {e.code} from {self.endpoint.url()}: {_error_text(body)}",
+                last = ClientError(f"HTTP {e.code} from {url}: {_error_text(body)}",
                                    status=e.code, body=body[:2000])
                 if e.code not in RETRY_STATUSES:
                     raise last from None
             except (urllib.error.URLError, TimeoutError, OSError) as e:
-                last = ClientError(f"couldn't reach {self.endpoint.url()}: {e}")
+                last = ClientError(f"couldn't reach {url}: {e}")
             if attempt < self.endpoint.retries:
                 self._sleep(min(2 ** attempt, 20))
         assert last is not None
@@ -567,4 +645,6 @@ def _error_text(body: str) -> str:
         return str(err["message"])[:300]
     if isinstance(err, str):
         return err[:300]
+    if isinstance(data, dict) and isinstance(data.get("message"), str):   # AWS's shape
+        return data["message"][:300]
     return body[:300].strip() or "(empty body)"

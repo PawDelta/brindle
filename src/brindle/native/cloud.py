@@ -1,0 +1,649 @@
+"""The cloud routes of brindle's own loop: Bedrock and Anthropic on Vertex AI.
+
+``Endpoint.api`` ``"bedrock"`` talks to the Bedrock Converse API
+(``/model/{id}/converse`` and ``/converse-stream``), signed with AWS
+Signature Version 4. ``"vertex"`` talks to Anthropic models on Vertex AI
+(``:rawPredict`` and ``:streamRawPredict``) with a Google access token.
+
+Both build their request from the client's Anthropic messages and hand the
+reply to the client's Anthropic parser, so the loop sees no difference.
+
+Credentials are the ones the machine already has, found the way the cloud's
+own tools find them, without starting a process or importing an SDK:
+
+- AWS: ``AWS_ACCESS_KEY_ID``/``AWS_SECRET_ACCESS_KEY``, else the profile in
+  ``AWS_PROFILE`` (or the one ``brindle login`` stored, or ``default``): an
+  SSO profile (the ``brindle-<org>`` profile ``company_login`` writes) through
+  the SSO token cache and the portal, brindle's own federated
+  ``credential_process`` called in this process (``cloud_credential``), or
+  static keys from the shared credentials file.
+- Google: Application Default Credentials: ``GOOGLE_APPLICATION_CREDENTIALS``
+  (or the one ``brindle login`` stored), else gcloud's
+  ``application_default_credentials.json``; an ``authorized_user`` file, or
+  an ``external_account`` file whose subject token is brindle's own federated
+  hook or a file.
+
+A credential goes only to the cloud it belongs to: a request URL (or a
+token URL in a credentials file) whose host isn't the cloud's own is refused
+before anything is sent, and redirects never leave the host (see
+``client._SameOriginRedirects``).
+"""
+
+from __future__ import annotations
+
+import configparser
+import hashlib
+import hmac
+import json
+import os
+import re
+import struct
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import zlib
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable
+
+from brindle.native import client as _client
+
+CLOUD_APIS = ("bedrock", "vertex")
+VERTEX_ANTHROPIC_VERSION = "vertex-2023-10-16"
+GOOGLE_SCOPE = "https://www.googleapis.com/auth/cloud-platform"
+GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
+TOKEN_EXCHANGE = "urn:ietf:params:oauth:grant-type:token-exchange"
+ACCESS_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:access_token"
+REFRESH_MARGIN = 300.0          # get a new credential this long before the old one expires
+CREDENTIAL_TIMEOUT = 30.0
+MAX_CREDENTIAL_BODY = 256 * 1024
+
+REGION_RE = re.compile(r"[a-z]{2}(-[a-z]+)+-\d{1,2}")
+VERTEX_REGION_RE = re.compile(r"global|[a-z]+(-[a-z]+)*\d{1,2}")
+PROJECT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.:-]{0,62}")
+# brindle's own hook command (cloud_credential.hook_command), called in this process instead.
+BRINDLE_HOOK_RE = re.compile(r"\bcloud-credential\s+(aws|gcp)\s+--org\s+([A-Za-z0-9_-]{1,64})\s*$")
+
+# The hosts each cloud's credential may go to.
+CLOUD_HOST_SUFFIX = {"bedrock": ".amazonaws.com", "vertex": ".googleapis.com"}
+
+
+def _err(message: str) -> _client.ClientError:
+    return _client.ClientError(message)
+
+
+def _setting(name: str) -> str | None:
+    """``name`` from the environment, else from the company environment
+    ``brindle login`` stored for Claude panes (AWS_PROFILE, AWS_REGION,
+    ANTHROPIC_VERTEX_PROJECT_ID, CLOUD_ML_REGION, GOOGLE_APPLICATION_CREDENTIALS)."""
+    got = os.environ.get(name)
+    if got:
+        return got
+    try:
+        from brindle import company_login
+
+        return company_login.stored_env().get(name) or None
+    except Exception:  # noqa: BLE001 - no stored setup is the same as none
+        return None
+
+
+def default_region(api: str) -> str | None:
+    if api == "bedrock":
+        return _setting("AWS_REGION") or _setting("AWS_DEFAULT_REGION")
+    return _setting("CLOUD_ML_REGION")
+
+
+def default_project() -> str | None:
+    return _setting("ANTHROPIC_VERTEX_PROJECT_ID") or _setting("GOOGLE_CLOUD_PROJECT")
+
+
+# -- URLs -----------------------------------------------------------------------------------------
+
+def endpoint_url(endpoint, stream: bool = False) -> str:
+    """The request URL for a bedrock or vertex ``endpoint``. A ``base_url``
+    replaces the cloud's default host (a VPC or private endpoint); it must
+    still be the cloud's own host."""
+    model = urllib.parse.quote(endpoint.model or "", safe="")
+    if not model:
+        raise _err("no model given")
+    region = endpoint.region or ""
+    if endpoint.api == "bedrock":
+        if not REGION_RE.fullmatch(region):
+            raise _err(f"bedrock needs an AWS region (e.g. us-east-1), not {region!r}")
+        base = (endpoint.base_url or "").rstrip("/") or f"https://bedrock-runtime.{region}.amazonaws.com"
+        url = f"{base}/model/{model}/converse" + ("-stream" if stream else "")
+    else:
+        project = endpoint.project or ""
+        if not VERTEX_REGION_RE.fullmatch(region):
+            raise _err(f"vertex needs a Google Cloud region (e.g. us-east5 or global), not {region!r}")
+        if not PROJECT_RE.fullmatch(project):
+            raise _err(f"vertex needs a Google Cloud project id, not {project!r}")
+        host = "aiplatform.googleapis.com" if region == "global" else f"{region}-aiplatform.googleapis.com"
+        base = (endpoint.base_url or "").rstrip("/") or f"https://{host}"
+        url = (f"{base}/v1/projects/{project}/locations/{region}/publishers/anthropic/models/{model}"
+               + (":streamRawPredict" if stream else ":rawPredict"))
+    check_host(endpoint.api, url)
+    return url
+
+
+def check_host(api: str, url: str) -> None:
+    """Refuse to send ``api``'s credential to ``url`` unless it is https on
+    the cloud's own domain."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        parts, host = None, ""
+    suffix = CLOUD_HOST_SUFFIX[api]
+    if parts is None or parts.scheme != "https" or not host.endswith(suffix):
+        raise _err(f"refusing to send {'AWS' if api == 'bedrock' else 'Google'} credentials to "
+                   f"{host or url!r}: a {api} endpoint must be https on *{suffix}")
+
+
+# -- request and reply shapes ---------------------------------------------------------------------
+
+def vertex_request(anthropic_payload: dict) -> dict:
+    """The Anthropic messages body as Vertex wants it: the model is in the
+    URL and the version in the body."""
+    body = {k: v for k, v in anthropic_payload.items() if k != "model"}
+    body["anthropic_version"] = VERTEX_ANTHROPIC_VERSION
+    return body
+
+
+def _converse_text(text: str) -> dict:
+    # Converse refuses blank text blocks.
+    return {"text": text if text.strip() else "(empty)"}
+
+
+def converse_request(anthropic_payload: dict) -> dict:
+    """An Anthropic messages body (``Client._anthropic_request``) as a
+    Converse body."""
+    messages = []
+    for m in anthropic_payload.get("messages") or []:
+        content = m.get("content")
+        blocks: list[dict] = []
+        for b in ([{"type": "text", "text": content}] if isinstance(content, str) else content or []):
+            kind = b.get("type")
+            if kind == "text":
+                if (b.get("text") or "").strip():
+                    blocks.append({"text": b["text"]})
+            elif kind == "tool_use":
+                blocks.append({"toolUse": {"toolUseId": b.get("id"), "name": b.get("name"),
+                                           "input": b.get("input") or {}}})
+            elif kind == "tool_result":
+                result = {"toolUseId": b.get("tool_use_id"),
+                          "content": [_converse_text(str(b.get("content") or ""))]}
+                if b.get("is_error"):
+                    result["status"] = "error"
+                blocks.append({"toolResult": result})
+        messages.append({"role": m["role"], "content": blocks or [_converse_text("")]})
+    body: dict = {"messages": messages,
+                  "inferenceConfig": {"maxTokens": anthropic_payload.get("max_tokens")}}
+    if anthropic_payload.get("system"):
+        body["system"] = [{"text": anthropic_payload["system"]}]
+    if anthropic_payload.get("tools"):
+        body["toolConfig"] = {"tools": [
+            {"toolSpec": {"name": t["name"], "description": t.get("description") or t["name"],
+                          "inputSchema": {"json": t.get("input_schema") or {"type": "object"}}}}
+            for t in anthropic_payload["tools"]]}
+    if anthropic_payload.get("stream"):
+        body["stream"] = True   # not sent: the client picks /converse-stream from it
+    return body
+
+
+CONVERSE_STOPS = {"guardrail_intervened": "refusal", "content_filtered": "refusal"}
+
+
+def converse_to_anthropic(data: dict, model: str | None = None) -> dict:
+    """A Converse reply (or the one ``read_eventstream`` assembles) as an
+    Anthropic messages reply, for ``Client._parse_anthropic``."""
+    if not isinstance(data, dict) or "output" not in data:
+        message = data.get("message") or data.get("Message") if isinstance(data, dict) else None
+        raise _err(f"error from bedrock: {message or _client._error_text(json.dumps(data))}")
+    msg = (data.get("output") or {}).get("message") or {}
+    content = []
+    for b in msg.get("content") or []:
+        if "text" in b:
+            content.append({"type": "text", "text": b.get("text") or ""})
+        elif "toolUse" in b:
+            use = b["toolUse"] or {}
+            content.append({"type": "tool_use", "id": use.get("toolUseId"), "name": use.get("name"),
+                            "input": use.get("input")})
+    reason = data.get("stopReason")
+    u = data.get("usage") or {}
+    return {"type": "message", "model": model, "content": content,
+            "stop_reason": CONVERSE_STOPS.get(reason, reason),
+            "usage": {"input_tokens": u.get("inputTokens") or 0,
+                      "output_tokens": u.get("outputTokens") or 0,
+                      "cache_read_input_tokens": u.get("cacheReadInputTokens") or 0}}
+
+
+# -- the AWS event stream (converse-stream) -------------------------------------------------------
+
+def _read_exact(resp, n: int) -> bytes:
+    out = b""
+    while len(out) < n:
+        chunk = resp.read(n - len(out))
+        if not chunk:
+            break
+        out += chunk
+    return out
+
+
+_HEADER_FIXED = {0: 0, 1: 0, 2: 1, 3: 2, 4: 4, 5: 8, 8: 8, 9: 16}
+
+
+def _headers_of(raw: bytes) -> dict[str, object]:
+    out: dict[str, object] = {}
+    i = 0
+    while i < len(raw):
+        n = raw[i]
+        name = raw[i + 1:i + 1 + n].decode("utf-8", "replace")
+        i += 1 + n
+        kind = raw[i]
+        i += 1
+        if kind in (6, 7):     # bytes, string: a 2-byte length
+            (size,) = struct.unpack(">H", raw[i:i + 2])
+            value = raw[i + 2:i + 2 + size]
+            out[name] = value.decode("utf-8", "replace") if kind == 7 else value
+            i += 2 + size
+        elif kind in _HEADER_FIXED:
+            out[name] = {0: True, 1: False}.get(kind, raw[i:i + _HEADER_FIXED[kind]])
+            i += _HEADER_FIXED[kind]
+        else:
+            raise _err(f"bedrock sent an event-stream header of unknown type {kind}")
+    return out
+
+
+def eventstream_messages(resp):
+    """Each (headers, payload) of an ``application/vnd.amazon.eventstream``
+    body, checksums checked."""
+    while True:
+        prelude = _read_exact(resp, 12)
+        if not prelude:
+            return
+        if len(prelude) < 12:
+            raise _err("the bedrock stream broke off mid-message")
+        total, header_len, prelude_crc = struct.unpack(">III", prelude)
+        if zlib.crc32(prelude[:8]) != prelude_crc or total < 16 + header_len:
+            raise _err("the bedrock stream sent a damaged message")
+        rest = _read_exact(resp, total - 12)
+        if len(rest) < total - 12:
+            raise _err("the bedrock stream broke off mid-message")
+        (message_crc,) = struct.unpack(">I", rest[-4:])
+        if zlib.crc32(prelude + rest[:-4]) != message_crc:
+            raise _err("the bedrock stream sent a damaged message")
+        yield _headers_of(rest[:header_len]), rest[header_len:-4]
+
+
+def read_eventstream(resp, on_text: Callable[[str], None]) -> dict:
+    """Read a converse-stream response to its end, handing each text delta
+    to ``on_text``, and return the reply ``/converse`` would have sent."""
+    blocks: dict[int, dict] = {}
+    stop = None
+    usage: dict = {}
+    try:
+        for headers, payload in eventstream_messages(resp):
+            try:
+                ev = json.loads(payload or b"{}")
+            except ValueError:
+                ev = {}
+            if headers.get(":message-type") in ("exception", "error"):
+                kind = headers.get(":exception-type") or headers.get(":error-code") or "error"
+                raise _err(f"error from bedrock ({kind}): {ev.get('message') or ev.get('Message') or payload[:300]!r}")
+            event = headers.get(":event-type")
+            index = ev.get("contentBlockIndex", 0)
+            if event == "contentBlockStart":
+                use = (ev.get("start") or {}).get("toolUse")
+                if use:
+                    blocks[index] = {"toolUse": {"toolUseId": use.get("toolUseId"), "name": use.get("name")},
+                                     "_json": []}
+            elif event == "contentBlockDelta":
+                delta = ev.get("delta") or {}
+                if "text" in delta:
+                    block = blocks.setdefault(index, {"text": ""})
+                    block["text"] = block.get("text", "") + (delta["text"] or "")
+                    if delta["text"]:
+                        on_text(delta["text"])
+                elif "toolUse" in delta:
+                    block = blocks.setdefault(index, {"toolUse": {}, "_json": []})
+                    block.setdefault("_json", []).append((delta["toolUse"] or {}).get("input") or "")
+            elif event == "messageStop":
+                stop = ev.get("stopReason") or stop
+            elif event == "metadata":
+                usage = ev.get("usage") or usage
+    except (OSError, TimeoutError) as e:
+        raise _err(f"the bedrock stream broke off: {e}") from None
+    content = []
+    for _, b in sorted(blocks.items()):
+        if "toolUse" in b:
+            b["toolUse"]["input"] = "".join(b.pop("_json", [])) or {}
+        content.append(b)
+    return {"output": {"message": {"role": "assistant", "content": content}},
+            "stopReason": stop, "usage": usage}
+
+
+# -- AWS Signature Version 4 ----------------------------------------------------------------------
+
+@dataclass
+class AwsCredentials:
+    access_key: str
+    secret_key: str
+    session_token: str | None = None
+    expires: float | None = None      # epoch seconds; None: doesn't expire
+
+    def __repr__(self) -> str:        # never print a secret
+        return f"AwsCredentials(access_key={self.access_key[:4]}..., expires={self.expires})"
+
+
+def canonical_uri(path: str) -> str:
+    """SigV4's canonical URI: every service but S3 encodes the (already
+    encoded) path once more, so a model id's ``%3A`` signs as ``%253A``."""
+    return urllib.parse.quote(path or "/", safe="/-_.~")
+
+
+def sigv4_headers(method: str, url: str, headers: dict[str, str], body: bytes, region: str,
+                  service: str, creds: AwsCredentials, now: float) -> dict[str, str]:
+    """``headers`` plus ``x-amz-date`` (and the session token) and the
+    ``Authorization`` that signs every one of them and ``body``."""
+    parts = urllib.parse.urlsplit(url)
+    stamp = datetime.fromtimestamp(now, timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    out = dict(headers)
+    out["Host"] = parts.netloc
+    out["X-Amz-Date"] = stamp
+    if creds.session_token:
+        out["X-Amz-Security-Token"] = creds.session_token
+    signed = {k.lower(): " ".join(str(v).split()) for k, v in out.items()}
+    names = sorted(signed)
+    query = "&".join(sorted(
+        f"{urllib.parse.quote(k, safe='-_.~')}={urllib.parse.quote(v, safe='-_.~')}"
+        for k, v in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)))
+    request = "\n".join([method, canonical_uri(parts.path), query,
+                         "".join(f"{n}:{signed[n]}\n" for n in names), ";".join(names),
+                         hashlib.sha256(body).hexdigest()])
+    scope = f"{stamp[:8]}/{region}/{service}/aws4_request"
+    to_sign = "\n".join(["AWS4-HMAC-SHA256", stamp, scope, hashlib.sha256(request.encode()).hexdigest()])
+    key = ("AWS4" + creds.secret_key).encode()
+    for part in (stamp[:8], region, service, "aws4_request"):
+        key = hmac.new(key, part.encode(), hashlib.sha256).digest()
+    signature = hmac.new(key, to_sign.encode(), hashlib.sha256).hexdigest()
+    out["Authorization"] = (f"AWS4-HMAC-SHA256 Credential={creds.access_key}/{scope}, "
+                            f"SignedHeaders={';'.join(names)}, Signature={signature}")
+    return out
+
+
+# -- credential lookups ---------------------------------------------------------------------------
+
+def _fetch(url: str, *, data: bytes | None = None, headers: dict[str, str] | None = None,
+           what: str) -> dict:
+    """One credential request; the answer's JSON. Errors never carry the body
+    (it may hold a token)."""
+    from brindle import airgap
+
+    try:
+        airgap.guard(url, what)
+    except airgap.AirGapError as e:
+        raise _err(str(e)) from None
+    req = urllib.request.Request(url, data=data, headers={"Accept": "application/json", **(headers or {})},
+                                 method="POST" if data is not None else "GET")
+    try:
+        with _client._opener().open(req, timeout=CREDENTIAL_TIMEOUT) as resp:
+            raw = resp.read(MAX_CREDENTIAL_BODY + 1)
+    except urllib.error.HTTPError as e:
+        raise _err(f"{what} failed: HTTP {e.code} from {urllib.parse.urlsplit(url).hostname}") from None
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        raise _err(f"{what} failed: couldn't reach {urllib.parse.urlsplit(url).hostname}: "
+                   f"{getattr(e, 'reason', e)}") from None
+    try:
+        got = json.loads(raw[:MAX_CREDENTIAL_BODY])
+    except ValueError:
+        got = None
+    if not isinstance(got, dict):
+        raise _err(f"{what} failed: the answer wasn't JSON")
+    return got
+
+
+def _epoch(value) -> float | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, (int, float)):
+        return float(value) / (1000 if value > 1e11 else 1)
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def _aws_config(path: Path) -> configparser.RawConfigParser:
+    cp = configparser.RawConfigParser()
+    try:
+        cp.read(path, encoding="utf-8")
+    except (configparser.Error, OSError, UnicodeDecodeError) as e:
+        raise _err(f"couldn't read {path}: {e}") from None
+    return cp
+
+
+def _aws_paths() -> tuple[Path, Path]:
+    home = Path.home() / ".aws"
+    return (Path(os.environ.get("AWS_CONFIG_FILE") or home / "config"),
+            Path(os.environ.get("AWS_SHARED_CREDENTIALS_FILE") or home / "credentials"))
+
+
+def aws_credentials(profile: str | None = None, now: float | None = None) -> AwsCredentials:
+    """The machine's AWS credentials for ``profile`` (default: AWS_PROFILE,
+    the profile ``brindle login`` stored, else ``default``)."""
+    now = time.time() if now is None else now
+    if profile is None and os.environ.get("AWS_ACCESS_KEY_ID") and os.environ.get("AWS_SECRET_ACCESS_KEY"):
+        return AwsCredentials(os.environ["AWS_ACCESS_KEY_ID"], os.environ["AWS_SECRET_ACCESS_KEY"],
+                              os.environ.get("AWS_SESSION_TOKEN") or None)
+    name = profile or _setting("AWS_PROFILE") or _setting("AWS_DEFAULT_PROFILE") or "default"
+    config_path, creds_path = _aws_paths()
+    cp = _aws_config(config_path)
+    section = "default" if name == "default" else f"profile {name}"
+    conf = dict(cp.items(section)) if cp.has_section(section) else {}
+    if conf.get("credential_process"):
+        m = BRINDLE_HOOK_RE.search(conf["credential_process"])
+        if not m or m.group(1) != "aws":
+            raise _err(f"AWS profile {name!r} gets its credentials from a credential_process, which "
+                       "brindle's native loop doesn't run; use an SSO profile or keys")
+        return _brindle_aws(m.group(2))
+    if conf.get("sso_start_url") or conf.get("sso_session"):
+        return _sso_credentials(name, conf, cp, now)
+    keys = _aws_config(creds_path)
+    if keys.has_section(name) and keys.has_option(name, "aws_access_key_id"):
+        return AwsCredentials(keys.get(name, "aws_access_key_id"), keys.get(name, "aws_secret_access_key"),
+                              keys.get(name, "aws_session_token", fallback=None) or None)
+    raise _err(f"no AWS credentials for profile {name!r}: run `brindle login` or `aws sso login --profile {name}`")
+
+
+def _brindle_aws(org_id: str) -> AwsCredentials:
+    """brindle's own federated credential_process, called in this process."""
+    from brindle import cloud_credential
+
+    try:
+        doc = json.loads(cloud_credential.credential("aws", org_id))
+    except cloud_credential.CredentialError as e:
+        raise _err(str(e)) from None
+    return AwsCredentials(doc["AccessKeyId"], doc["SecretAccessKey"], doc.get("SessionToken"),
+                          _epoch(doc.get("Expiration")))
+
+
+def _sso_credentials(name: str, conf: dict, cp: configparser.RawConfigParser, now: float) -> AwsCredentials:
+    session = conf.get("sso_session")
+    if session:
+        sect = f"sso-session {session}"
+        sconf = dict(cp.items(sect)) if cp.has_section(sect) else {}
+        start_url, sso_region, cache_key = sconf.get("sso_start_url"), sconf.get("sso_region"), session
+    else:
+        start_url, sso_region, cache_key = conf.get("sso_start_url"), conf.get("sso_region"), conf.get("sso_start_url")
+    account, role = conf.get("sso_account_id"), conf.get("sso_role_name")
+    if not (start_url and sso_region and account and role and REGION_RE.fullmatch(sso_region)):
+        raise _err(f"AWS profile {name!r} has an incomplete SSO setup; run `brindle login`")
+    cache = Path.home() / ".aws" / "sso" / "cache" / (hashlib.sha1(cache_key.encode()).hexdigest() + ".json")
+    try:
+        token = json.loads(cache.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        token = {}
+    expires = _epoch(token.get("expiresAt"))
+    if not token.get("accessToken") or (expires is not None and expires <= now):
+        raise _err(f"the AWS SSO sign-in for profile {name!r} has expired; run `aws sso login --profile {name}`")
+    query = urllib.parse.urlencode({"account_id": account, "role_name": role})
+    got = _fetch(f"https://portal.sso.{sso_region}.amazonaws.com/federation/credentials?{query}",
+                 headers={"x-amz-sso_bearer_token": token["accessToken"]}, what="the AWS SSO credential request")
+    rc = got.get("roleCredentials") or {}
+    if not (rc.get("accessKeyId") and rc.get("secretAccessKey")):
+        raise _err("AWS SSO sent no role credentials")
+    return AwsCredentials(rc["accessKeyId"], rc["secretAccessKey"], rc.get("sessionToken"),
+                          _epoch(rc.get("expiration")))
+
+
+def _adc_path() -> Path:
+    named = _setting("GOOGLE_APPLICATION_CREDENTIALS")
+    if named:
+        return Path(named)
+    if os.name == "nt" and os.environ.get("APPDATA"):
+        return Path(os.environ["APPDATA"]) / "gcloud" / "application_default_credentials.json"
+    return Path(os.environ.get("CLOUDSDK_CONFIG") or Path.home() / ".config" / "gcloud") \
+        / "application_default_credentials.json"
+
+
+def _google_url(url: str | None, what: str) -> str:
+    if not url:
+        raise _err(f"the Google credentials file gives no {what}")
+    check_host("vertex", url)
+    return url
+
+
+def google_access_token(now: float | None = None) -> tuple[str, float | None]:
+    """A Google access token from Application Default Credentials, and when
+    it expires."""
+    now = time.time() if now is None else now
+    path = _adc_path()
+    try:
+        info = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise _err(f"no Google credentials at {path}: run `gcloud auth application-default login` "
+                   "or `brindle login`") from None
+    kind = info.get("type")
+    if kind == "authorized_user":
+        got = _fetch(GOOGLE_TOKEN_URL, what="the Google token refresh", data=urllib.parse.urlencode({
+            "grant_type": "refresh_token", "client_id": info.get("client_id", ""),
+            "client_secret": info.get("client_secret", ""),
+            "refresh_token": info.get("refresh_token", "")}).encode(),
+            headers={"Content-Type": "application/x-www-form-urlencoded"})
+        return _token_of(got, "access_token", now)
+    if kind == "external_account":
+        return _external_account(info, now)
+    raise _err(f"Google credentials of type {kind!r} aren't supported by brindle's native loop; "
+               "use `gcloud auth application-default login` or `brindle login`")
+
+
+def _token_of(got: dict, field: str, now: float) -> tuple[str, float | None]:
+    token = got.get(field)
+    if not token:
+        raise _err("Google sent no access token")
+    expires = _epoch(got.get("expireTime")) if "expireTime" in got else \
+        (now + float(got["expires_in"]) if got.get("expires_in") else None)
+    return str(token), expires
+
+
+def _external_account(info: dict, now: float) -> tuple[str, float | None]:
+    source = info.get("credential_source") or {}
+    command = (source.get("executable") or {}).get("command") or ""
+    if command:
+        m = BRINDLE_HOOK_RE.search(command)
+        if not m or m.group(1) != "gcp":
+            raise _err("the Google credentials file runs a command, which brindle's native loop doesn't run")
+        from brindle import cloud_credential
+
+        try:
+            subject = json.loads(cloud_credential.credential("gcp", m.group(2))).get("id_token")
+        except cloud_credential.CredentialError as e:
+            raise _err(str(e)) from None
+    elif source.get("file"):
+        try:
+            text = Path(source["file"]).read_text(encoding="utf-8")
+        except OSError as e:
+            raise _err(f"couldn't read the Google subject token: {e}") from None
+        fmt = source.get("format") or {}
+        subject = json.loads(text).get(fmt.get("subject_token_field_name")) if fmt.get("type") == "json" \
+            else text.strip()
+    else:
+        raise _err("the Google credentials file has no credential source brindle's native loop can use")
+    if not subject:
+        raise _err("no Google subject token")
+    sts = _fetch(_google_url(info.get("token_url"), "token_url"), what="the Google token exchange",
+                 data=urllib.parse.urlencode({
+                     "grant_type": TOKEN_EXCHANGE, "audience": info.get("audience", ""),
+                     "scope": GOOGLE_SCOPE, "requested_token_type": ACCESS_TOKEN_TYPE,
+                     "subject_token": subject,
+                     "subject_token_type": info.get("subject_token_type", "")}).encode(),
+                 headers={"Content-Type": "application/x-www-form-urlencoded"})
+    token, expires = _token_of(sts, "access_token", now)
+    impersonate = info.get("service_account_impersonation_url")
+    if not impersonate:
+        return token, expires
+    lifetime = (info.get("service_account_impersonation") or {}).get("token_lifetime_seconds") or 3600
+    got = _fetch(_google_url(impersonate, "impersonation URL"), what="the Google impersonation request",
+                 data=json.dumps({"scope": [GOOGLE_SCOPE], "lifetime": f"{int(lifetime)}s"}).encode(),
+                 headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
+    return _token_of(got, "accessToken", now)
+
+
+# -- per-endpoint auth ----------------------------------------------------------------------------
+
+class _Cached:
+    """Holds a credential until shortly before it expires."""
+
+    def __init__(self, fetch: Callable[[], tuple[object, float | None]], clock: Callable[[], float]):
+        self._fetch = fetch
+        self.clock = clock
+        self._value = None
+        self._expires: float | None = None
+        self._lock = threading.Lock()
+
+    def get(self):
+        with self._lock:
+            if self._value is None or (self._expires is not None
+                                       and self._expires - REFRESH_MARGIN <= self.clock()):
+                self._value, self._expires = self._fetch()
+            return self._value
+
+
+class BedrockAuth:
+    """Signs each bedrock request with the machine's AWS credentials."""
+
+    def __init__(self, region: str, credentials: Callable[[], AwsCredentials] | None = None,
+                 clock: Callable[[], float] = time.time):
+        self.region = region
+        self.clock = clock
+
+        def fetch():
+            creds = (credentials or (lambda: aws_credentials(now=clock())))()
+            return creds, creds.expires
+        self._creds = _Cached(fetch, clock)
+
+    def headers(self, method: str, url: str, base: dict[str, str], body: bytes) -> dict[str, str]:
+        check_host("bedrock", url)
+        return sigv4_headers(method, url, base, body, self.region, "bedrock", self._creds.get(), self.clock())
+
+
+class VertexAuth:
+    """Puts a Google access token on each vertex request."""
+
+    def __init__(self, token: Callable[[], tuple[str, float | None]] | None = None,
+                 clock: Callable[[], float] = time.time):
+        self._token = _Cached(token or (lambda: google_access_token(clock())), clock)
+
+    def headers(self, method: str, url: str, base: dict[str, str], body: bytes) -> dict[str, str]:
+        check_host("vertex", url)
+        return {**base, "Authorization": f"Bearer {self._token.get()}"}
+
+
+def auth_for(endpoint) -> BedrockAuth | VertexAuth:
+    if endpoint.api == "bedrock":
+        return BedrockAuth(endpoint.region or "")
+    return VertexAuth()
