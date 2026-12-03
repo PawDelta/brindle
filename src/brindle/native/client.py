@@ -44,9 +44,6 @@ class ToolCall:
     # Set when the model's arguments weren't a JSON object: the loop hands
     # this back as the tool's error so the model can try again.
     parse_error: str | None = None
-    # Gemini's thoughtSignature on the call: sent back with it in later
-    # requests, which Gemini 3 requires.
-    signature: str | None = None
 
 
 @dataclass
@@ -71,6 +68,11 @@ class Reply:
     # The text ended in an unfinished tool call the backend didn't parse
     # (e.g. a bare "<tool_call>" from Qwen): the loop asks for it again.
     truncated_call: bool = False
+    # The reply's own blocks, in order, for wires whose model wants them back
+    # as they came (signed reasoning, Gemini's signed parts, Responses items):
+    # {"wire": ..., ...}. The loop keeps it on the assistant message; see
+    # brindle.native.cloud. JSON-shaped, so a saved conversation keeps it too.
+    raw: dict | None = None
 
 
 TOOL_CALL_BLOCK = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.S)
@@ -258,10 +260,13 @@ class Client:
         if api in CLOUD_APIS:
             from brindle.native import cloud
         if wire == "converse":
-            payload = cloud.converse_request(self._anthropic_request(system, messages, tools),
+            payload = cloud.converse_request(system, messages, tools, self.endpoint.max_tokens,
                                              self.endpoint.model)
         elif wire == "gemini":
             payload = cloud.gemini_request(system, messages, tools, self.endpoint.max_tokens)
+        elif wire == "responses":
+            payload = cloud.responses_request(system, messages, tools, self.endpoint.max_tokens,
+                                              self.endpoint.model)
         elif anthropic:
             payload = self._anthropic_request(system, messages, tools)
             if api == "vertex":
@@ -286,7 +291,7 @@ class Client:
         model = self.endpoint.model
         if wire == "converse":
             def parse(data: dict) -> Reply:
-                return self._parse_anthropic(cloud.converse_to_anthropic(data, model))
+                return cloud.parse_converse(data, model)
 
             def read(resp) -> dict:
                 return self._read_eventstream(resp, on_text)
@@ -296,6 +301,12 @@ class Client:
 
             def read(resp) -> dict:
                 return cloud.read_gemini_stream(resp, on_text)
+        elif wire == "responses":
+            def parse(data: dict) -> Reply:
+                return cloud.parse_responses(data, model)
+
+            def read(resp) -> dict:
+                return cloud.read_responses_stream(resp, on_text)
         else:
             parse = self._parse_anthropic if anthropic else self._parse_openai
 
@@ -317,8 +328,9 @@ class Client:
 
     def _wire(self) -> str:
         """The body format: 'openai', 'anthropic', 'converse' (Bedrock, any
-        model family) or 'gemini' (Vertex's generateContent). Vertex serves
-        Claude, Gemini and partner models each on its own API."""
+        model family), 'gemini' (Vertex's generateContent) or 'responses'
+        (a Vertex publisher's Responses endpoint). Vertex serves Claude,
+        Gemini and partner models each on its own API."""
         api = self.endpoint.api
         if api == "bedrock":
             return "converse"

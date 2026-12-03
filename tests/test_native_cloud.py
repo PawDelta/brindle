@@ -1,8 +1,10 @@
 """The cloud routes of the native client: Bedrock (Converse, SigV4) and
-Anthropic on Vertex AI. Requests go to a fake opener, never the network."""
+Vertex AI (Claude, Gemini, Muse, partner models). Requests go to a fake
+opener, never the network."""
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import io
 import json
@@ -17,7 +19,10 @@ import pytest
 from brindle import company_login
 from brindle.native import cloud
 from brindle.native.client import Client, ClientError, Endpoint, ToolCall, ToolSpec
+from brindle.native.loop import NativeAgent
+from brindle.native.permissions import Permissions
 from brindle.native.runner import endpoint_for
+from brindle.native.tools import Tool, Toolbox, ToolResult
 from brindle.profiles import load_profile
 
 NOW = datetime(2026, 12, 3, 10, 0, tzinfo=timezone.utc).timestamp()
@@ -80,6 +85,18 @@ def frame(event: str, payload: dict, message_type: str = "event") -> bytes:
     return message + struct.pack(">I", zlib.crc32(message))
 
 
+def eventstream(*frames: bytes) -> tuple[bytes, str]:
+    return b"".join(frames), "application/vnd.amazon.eventstream"
+
+
+def sse(chunks: list[dict]) -> tuple[bytes, str]:
+    return "".join(f"data: {json.dumps(c)}\n\n" for c in chunks).encode(), "text/event-stream"
+
+
+def as_json(data: dict) -> tuple[bytes, str]:
+    return json.dumps(data).encode(), "application/json"
+
+
 # A conversation with a tool round trip, the tool having failed.
 SYSTEM = "You are a test worker."
 MESSAGES = [
@@ -90,6 +107,7 @@ MESSAGES = [
 ]
 TOOLS = [ToolSpec("Bash", "Run a command", {"type": "object", "additionalProperties": False,
                                              "properties": {"command": {"type": "string"}}})]
+TOKEN = cloud.VertexAuth(token=lambda: ("ya29.test-token", None))
 
 
 def bedrock_client(model: str = "anthropic.claude-x-v1:0") -> Client:
@@ -97,6 +115,17 @@ def bedrock_client(model: str = "anthropic.claude-x-v1:0") -> Client:
     auth = cloud.BedrockAuth("us-west-2", credentials=lambda: cloud.AwsCredentials("AKIDTEST", "secret", "sess"),
                              clock=lambda: NOW)
     return Client(ep, auth=auth)
+
+
+def vertex_client(model: str, region: str = "global") -> Client:
+    return Client(Endpoint("", model, api="vertex", region=region, project="my-proj", retries=0), auth=TOKEN)
+
+
+def lookup_agent(client: Client, seen: list[str]) -> NativeAgent:
+    """The real loop with one harmless tool, Lookup, that always answers 'a b'."""
+    box = Toolbox().add(Tool("Lookup", "Look something up", {"type": "object", "properties": {
+        "q": {"type": ["string", "null"]}}}, lambda args: ToolResult("a b")))
+    return NativeAgent(client, box, Permissions("bypassPermissions", []), SYSTEM, on_text=seen.append)
 
 
 def test_sigv4_matches_the_aws_test_suite():
@@ -114,7 +143,7 @@ def test_sigv4_matches_the_aws_test_suite():
 
 
 def test_bedrock_streams_a_signed_converse_request(opener):
-    opener.replies = [(b"".join([
+    opener.replies = [eventstream(
         frame("messageStart", {"role": "assistant"}),
         frame("contentBlockDelta", {"contentBlockIndex": 0, "delta": {"text": "Try "}}),
         frame("contentBlockDelta", {"contentBlockIndex": 0, "delta": {"text": "again."}}),
@@ -126,7 +155,7 @@ def test_bedrock_streams_a_signed_converse_request(opener):
         frame("contentBlockStop", {"contentBlockIndex": 1}),
         frame("messageStop", {"stopReason": "tool_use"}),
         frame("metadata", {"usage": {"inputTokens": 40, "outputTokens": 9, "cacheReadInputTokens": 30}}),
-    ]), "application/vnd.amazon.eventstream")]
+    )]
     seen: list[str] = []
     reply = bedrock_client().complete(SYSTEM, MESSAGES, TOOLS, on_text=seen.append)
 
@@ -151,116 +180,67 @@ def test_bedrock_streams_a_signed_converse_request(opener):
     assert (reply.usage.input_tokens, reply.usage.output_tokens, reply.usage.cache_read_tokens) == (40, 9, 30)
 
 
-@pytest.mark.parametrize("model, result", [
-    ("anthropic.claude-x-v1:0", {"content": [{"text": "no such dir"}], "status": "error"}),
-    # Llama doesn't take Converse's tool status: the failure is said in the text.
-    ("us.meta.llama3-3-70b-instruct-v1:0", {"content": [{"text": "Error: no such dir"}]}),
-])
-def test_bedrock_parses_a_recorded_converse_reply(opener, model, result):
-    recorded = {"output": {"message": {"role": "assistant", "content": [
+def test_bedrock_sends_signed_reasoning_back_with_the_tool_result(opener):
+    opener.replies = [
+        eventstream(
+            frame("contentBlockDelta", {"contentBlockIndex": 0,
+                                        "delta": {"reasoningContent": {"text": "Need the "}}}),
+            frame("contentBlockDelta", {"contentBlockIndex": 0,
+                                        "delta": {"reasoningContent": {"text": "files."}}}),
+            frame("contentBlockDelta", {"contentBlockIndex": 0,
+                                        "delta": {"reasoningContent": {"signature": "rsig=="}}}),
+            frame("contentBlockStart", {"contentBlockIndex": 1,
+                                        "start": {"toolUse": {"toolUseId": "tu1", "name": "Lookup"}}}),
+            frame("contentBlockDelta", {"contentBlockIndex": 1, "delta": {"toolUse": {"input": '{"q": "x"}'}}}),
+            frame("messageStop", {"stopReason": "tool_use"})),
+        eventstream(
+            frame("contentBlockDelta", {"contentBlockIndex": 0, "delta": {"text": "Found a b."}}),
+            frame("messageStop", {"stopReason": "end_turn"})),
+    ]
+    seen: list[str] = []
+    assert lookup_agent(bedrock_client("us.anthropic.claude-y-v1:0"), seen).run("find it") == "Found a b."
+
+    messages = json.loads(opener.requests[1].data)["messages"]
+    assert messages[1] == {"role": "assistant", "content": [
+        {"reasoningContent": {"reasoningText": {"text": "Need the files.", "signature": "rsig=="}}},
+        {"toolUse": {"toolUseId": "tu1", "name": "Lookup", "input": {"q": "x"}}}]}
+    assert messages[2] == {"role": "user", "content": [
+        {"toolResult": {"toolUseId": "tu1", "content": [{"text": "a b"}]}}]}
+    assert seen == ["Found a b."]
+
+
+def test_bedrock_llama_takes_a_failed_tool_in_its_text(opener):
+    model = "us.meta.llama3-3-70b-instruct-v1:0"
+    opener.replies = [as_json({"output": {"message": {"role": "assistant", "content": [
         {"text": "Done."}, {"toolUse": {"toolUseId": "tooluse_x", "name": "Bash", "input": {"command": "pwd"}}}]}},
         "stopReason": "tool_use", "usage": {"inputTokens": 120, "outputTokens": 33, "totalTokens": 153},
-        "metrics": {"latencyMs": 812}}
-    opener.replies = [(json.dumps(recorded).encode(), "application/json")]
+        "metrics": {"latencyMs": 812}})]
     reply = bedrock_client(model).complete(SYSTEM, MESSAGES, TOOLS)
     req = opener.requests[0]
     assert req.full_url.endswith(f"/model/{urllib.parse.quote(model, safe='')}/converse")
-    assert json.loads(req.data)["messages"][2]["content"] == [{"toolResult": {"toolUseId": "tu0", **result}}]
+    # Llama doesn't take Converse's tool status: the failure is said in the text.
+    assert json.loads(req.data)["messages"][2]["content"] == [
+        {"toolResult": {"toolUseId": "tu0", "content": [{"text": "Error: no such dir"}]}}]
     assert reply.text == "Done." and reply.stop_reason == "tool_calls"
     assert reply.tool_calls[0].arguments == {"command": "pwd"}
     assert (reply.usage.input_tokens, reply.usage.output_tokens) == (120, 33)
-    assert reply.model == model
 
 
-def sse(chunks: list[dict]) -> bytes:
-    return "".join(f"data: {json.dumps(c)}\n\n" for c in chunks).encode()
-
-
-def test_vertex_gemini_calls_a_function_and_sends_its_signature_back(opener):
-    opener.replies = [
-        (sse([{"candidates": [{"content": {"role": "model", "parts": [{"text": "Checking "}]}}]},
-              {"candidates": [{"content": {"role": "model", "parts": [
-                  {"text": "the tree."},
-                  {"functionCall": {"name": "Bash", "args": {"command": "ls"}}, "thoughtSignature": "sig-1"}]},
-                  "finishReason": "STOP"}],
-               "usageMetadata": {"promptTokenCount": 50, "candidatesTokenCount": 12, "cachedContentTokenCount": 20},
-               "modelVersion": "gemini-3-pro"}]), "text/event-stream"),
-        (json.dumps({"candidates": [{"content": {"role": "model", "parts": [{"text": "Two files."}]},
-                                     "finishReason": "STOP"}]}).encode(), "application/json"),
-    ]
-    ep = Endpoint("", "gemini-3-pro", api="vertex", region="global", project="my-proj", retries=0)
-    client = Client(ep, auth=cloud.VertexAuth(token=lambda: ("ya29.test-token", None)))
-    seen: list[str] = []
-    reply = client.complete(SYSTEM, MESSAGES[:1], TOOLS, on_text=seen.append)
-
-    req = opener.requests[0]
-    assert req.full_url == ("https://aiplatform.googleapis.com/v1/projects/my-proj/locations/global/"
-                            "publishers/google/models/gemini-3-pro:streamGenerateContent?alt=sse")
-    assert req.get_header("Authorization") == "Bearer ya29.test-token"
-    body = json.loads(req.data)
-    assert "stream" not in body and body["systemInstruction"] == {"parts": [{"text": SYSTEM}]}
-    assert body["tools"][0]["functionDeclarations"][0]["parameters"] == {
-        "type": "object", "properties": {"command": {"type": "string"}}}
-    assert seen == ["Checking ", "the tree."] and reply.text == "Checking the tree."
-    assert reply.stop_reason == "tool_calls" and reply.model == "gemini-3-pro"
-    [call] = reply.tool_calls
-    assert (call.name, call.arguments, call.signature) == ("Bash", {"command": "ls"}, "sig-1")
-    assert (reply.usage.input_tokens, reply.usage.output_tokens, reply.usage.cache_read_tokens) == (50, 12, 20)
-
-    history = MESSAGES[:1] + [{"role": "assistant", "content": reply.text, "tool_calls": reply.tool_calls},
-                              {"role": "tool", "tool_call_id": call.id, "name": "Bash", "content": "a b"}]
-    assert client.complete(SYSTEM, history, TOOLS).text == "Two files."
-    contents = json.loads(opener.requests[1].data)["contents"]
-    assert opener.requests[1].full_url.endswith("/gemini-3-pro:generateContent")
-    assert contents[1] == {"role": "model", "parts": [
-        {"text": "Checking the tree."},
-        {"functionCall": {"name": "Bash", "args": {"command": "ls"}}, "thoughtSignature": "sig-1"}]}
-    assert contents[2] == {"role": "user", "parts": [
-        {"functionResponse": {"name": "Bash", "response": {"content": "a b"}}}]}
-
-
-def test_vertex_partner_model_uses_the_openai_endpoint(opener):
-    recorded = {"model": "meta/llama-4-maverick-17b-128e-instruct-maas", "choices": [{"index": 0, "message": {
-        "role": "assistant", "content": None, "tool_calls": [{"id": "call_1", "type": "function", "function": {
-            "name": "Bash", "arguments": "{\"command\": \"pwd\"}"}}]}, "finish_reason": "tool_calls"}],
-        "usage": {"prompt_tokens": 80, "completion_tokens": 14}}
-    opener.replies = [(json.dumps(recorded).encode(), "application/json")]
-    ep = Endpoint("", "meta/llama-4-maverick-17b-128e-instruct-maas", api="vertex", region="us-east5",
-                  project="my-proj", retries=0)
-    reply = Client(ep, auth=cloud.VertexAuth(token=lambda: ("ya29.test-token", None))).complete(SYSTEM, MESSAGES, TOOLS)
-    req = opener.requests[0]
-    assert req.full_url == ("https://us-east5-aiplatform.googleapis.com/v1/projects/my-proj/locations/us-east5/"
-                            "endpoints/openapi/chat/completions")
-    assert req.get_header("Authorization") == "Bearer ya29.test-token"
-    assert json.loads(req.data)["model"] == "meta/llama-4-maverick-17b-128e-instruct-maas"
-    assert reply.stop_reason == "tool_calls" and reply.tool_calls[0].arguments == {"command": "pwd"}
-
-
-def vertex_sse() -> bytes:
+def test_vertex_claude_streams_with_a_google_token(opener):
     events = [
         {"type": "message_start", "message": {"model": "claude-x", "usage": {"input_tokens": 12, "output_tokens": 1}}},
         {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
         {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "All "}},
         {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "done."}},
-        {"type": "content_block_stop", "index": 0},
         {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 5}},
-        {"type": "message_stop"},
     ]
-    return "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode()
-
-
-@pytest.mark.parametrize("region, host", [("us-east5", "us-east5-aiplatform.googleapis.com"),
-                                          ("global", "aiplatform.googleapis.com")])
-def test_vertex_streams_with_a_google_token(opener, region, host):
-    opener.replies = [(vertex_sse(), "text/event-stream")]
-    ep = Endpoint("", "claude-x@20260101", api="vertex", region=region, project="my-proj", retries=0)
-    client = Client(ep, auth=cloud.VertexAuth(token=lambda: ("ya29.test-token", None)))
+    opener.replies = [sse(events)]
     seen: list[str] = []
-    reply = client.complete(SYSTEM, MESSAGES, TOOLS, on_text=seen.append)
+    reply = vertex_client("claude-x@20260101", "us-east5").complete(SYSTEM, MESSAGES, TOOLS, on_text=seen.append)
 
     req = opener.requests[0]
-    assert req.full_url == (f"https://{host}/v1/projects/my-proj/locations/{region}/publishers/anthropic/"
-                            "models/claude-x%4020260101:streamRawPredict")
+    assert req.full_url == ("https://us-east5-aiplatform.googleapis.com/v1/projects/my-proj/locations/us-east5/"
+                            "publishers/anthropic/models/claude-x%4020260101:streamRawPredict")
     assert req.get_header("Authorization") == "Bearer ya29.test-token"
     body = json.loads(req.data)
     assert body["anthropic_version"] == cloud.VERTEX_ANTHROPIC_VERSION and "model" not in body
@@ -269,14 +249,110 @@ def test_vertex_streams_with_a_google_token(opener, region, host):
     assert seen == ["All ", "done."] and reply.text == "All done." and reply.stop_reason == "stop"
 
 
-@pytest.mark.parametrize("api", ["bedrock", "vertex"])
-def test_credentials_never_go_to_another_host(opener, api):
+def test_vertex_gemini_sends_its_signed_parts_back_in_order_across_a_save(opener, tmp_path):
+    gemini = lambda parts, **extra: {"candidates": [{"content": {"role": "model", "parts": parts}, **extra}]}  # noqa: E731
+    opener.replies = [
+        sse([gemini([{"text": "Checking "}]),
+             gemini([{"text": "the tree.", "thoughtSignature": "sig-0"},
+                     {"functionCall": {"name": "Lookup", "args": {"q": "x"}}, "thoughtSignature": "sig-1"},
+                     {"text": " And more."}], finishReason="STOP")
+             | {"usageMetadata": {"promptTokenCount": 50, "candidatesTokenCount": 12,
+                                  "cachedContentTokenCount": 20}, "modelVersion": "gemini-3-pro"}]),
+        sse([gemini([{"text": "Two files."}], finishReason="STOP")]),
+        sse([gemini([{"text": "Still two."}], finishReason="STOP")]),
+    ]
+    seen: list[str] = []
+    agent = lookup_agent(vertex_client("gemini-3-pro"), seen)
+    assert agent.run("list the files") == "Two files."
+    assert seen[:3] == ["Checking ", "the tree.", " And more."]
+
+    req = opener.requests[0]
+    assert req.full_url == ("https://aiplatform.googleapis.com/v1/projects/my-proj/locations/global/"
+                            "publishers/google/models/gemini-3-pro:streamGenerateContent?alt=sse")
+    assert req.get_header("Authorization") == "Bearer ya29.test-token"
+    body = json.loads(req.data)
+    assert "stream" not in body and body["systemInstruction"] == {"parts": [{"text": SYSTEM}]}
+    assert body["tools"][0]["functionDeclarations"][0]["parameters"] == {
+        "type": "object", "properties": {"q": {"nullable": True, "type": "string"}}}
+
+    agent.save(tmp_path / "conversation.json")
+    resumed = lookup_agent(vertex_client("gemini-3-pro"), [])
+    assert resumed.load(tmp_path / "conversation.json")
+    assert resumed.run("and now?") == "Still two."
+    contents = json.loads(opener.requests[2].data)["contents"]
+    assert contents[1] == {"role": "model", "parts": [
+        {"text": "Checking the tree.", "thoughtSignature": "sig-0"},
+        {"functionCall": {"name": "Lookup", "args": {"q": "x"}}, "thoughtSignature": "sig-1"},
+        {"text": " And more."}]}
+    assert contents[2] == {"role": "user", "parts": [
+        {"functionResponse": {"name": "Lookup", "response": {"content": "a b"}}}]}
+
+
+def test_vertex_partner_model_uses_the_openai_endpoint(opener):
+    opener.replies = [as_json({"model": "meta/llama-4-maverick-17b-128e-instruct-maas", "choices": [{
+        "index": 0, "message": {"role": "assistant", "content": None, "tool_calls": [{
+            "id": "call_1", "type": "function", "function": {"name": "Bash", "arguments": "{\"command\": \"pwd\"}"}}]},
+        "finish_reason": "tool_calls"}], "usage": {"prompt_tokens": 80, "completion_tokens": 14}})]
+    reply = vertex_client("meta/llama-4-maverick-17b-128e-instruct-maas", "us-east5").complete(SYSTEM, MESSAGES, TOOLS)
+    req = opener.requests[0]
+    assert req.full_url == ("https://us-east5-aiplatform.googleapis.com/v1/projects/my-proj/locations/us-east5/"
+                            "endpoints/openapi/chat/completions")
+    assert req.get_header("Authorization") == "Bearer ya29.test-token"
+    assert json.loads(req.data)["model"] == "meta/llama-4-maverick-17b-128e-instruct-maas"
+    assert reply.stop_reason == "tool_calls" and reply.tool_calls[0].arguments == {"command": "pwd"}
+
+
+def test_vertex_muse_uses_metas_responses_endpoint(opener):
+    output = [{"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "enc=="},
+              {"type": "reasoning", "id": "rs_2", "summary": []},
+              {"type": "message", "id": "msg_1", "role": "assistant",
+               "content": [{"type": "output_text", "text": "Looking."}]},
+              {"type": "function_call", "id": "fc_1", "call_id": "call_9", "name": "Bash",
+               "arguments": "{\"command\": \"ls\"}", "status": "completed"}]
+    opener.replies = [
+        sse([{"type": "response.output_text.delta", "delta": "Looking."},
+             {"type": "response.completed", "response": {
+                 "model": "muse-spark-1.3", "status": "completed", "output": output,
+                 "usage": {"input_tokens": 30, "output_tokens": 8, "input_tokens_details": {"cached_tokens": 4}}}}]),
+        as_json({"status": "completed", "output": [
+            {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Two files."}]}]}),
+    ]
+    client = vertex_client("muse-spark-1.3")
+    seen: list[str] = []
+    reply = client.complete(SYSTEM, MESSAGES[:1], TOOLS, on_text=seen.append)
+
+    req = opener.requests[0]
+    assert req.full_url == ("https://aiplatform.googleapis.com/v1/projects/my-proj/locations/global/"
+                            "publishers/meta/v1/responses")
+    body = json.loads(req.data)
+    assert (body["model"], body["store"], body["stream"], body["instructions"]) == ("muse-spark-1.3", False, True, SYSTEM)
+    assert body["tools"] == [{"type": "function", "name": "Bash", "description": "Run a command",
+                              "parameters": TOOLS[0].parameters}]
+    assert seen == ["Looking."] and reply.text == "Looking." and reply.stop_reason == "tool_calls"
+    assert [(c.id, c.arguments) for c in reply.tool_calls] == [("call_9", {"command": "ls"})]
+    assert (reply.usage.input_tokens, reply.usage.cache_read_tokens) == (30, 4)
+
+    history = MESSAGES[:1] + [
+        {"role": "assistant", "content": reply.text, "tool_calls": reply.tool_calls, "raw": reply.raw},
+        {"role": "tool", "tool_call_id": "call_9", "name": "Bash", "content": "a b"}]
+    assert client.complete(SYSTEM, history, TOOLS).text == "Two files."
+    # Reasoning goes back only where it can (encrypted); the rest exactly as it came.
+    assert json.loads(opener.requests[1].data)["input"] == [
+        {"role": "user", "content": "list the files"}, output[0], output[2], output[3],
+        {"type": "function_call_output", "call_id": "call_9", "output": "a b"}]
+
+
+@pytest.mark.parametrize("api, base_url", [
+    ("bedrock", "https://sts.us-west-2.amazonaws.com"),       # AWS, but not Bedrock
+    ("vertex", "https://storage.googleapis.com"),             # Google, but not Vertex AI
+])
+def test_credentials_never_go_to_another_service(opener, api, base_url):
     def leaked():
         raise AssertionError("credential fetched for a foreign host")
 
-    ep = Endpoint("https://bedrock-runtime.evil.example.com", "claude-x", api=api,
-                  region="us-east-1" if api == "bedrock" else "us-east5", project="p", retries=0)
-    auth = cloud.BedrockAuth("us-east-1", credentials=leaked) if api == "bedrock" else cloud.VertexAuth(token=leaked)
+    ep = Endpoint(base_url, "claude-x", api=api, region="us-west-2" if api == "bedrock" else "us-east5",
+                  project="p", retries=0)
+    auth = cloud.BedrockAuth("us-west-2", credentials=leaked) if api == "bedrock" else cloud.VertexAuth(token=leaked)
     with pytest.raises(ClientError, match="refusing to send"):
         Client(ep, auth=auth).complete(SYSTEM, MESSAGES, TOOLS)
     assert opener.requests == []
@@ -293,6 +369,73 @@ def home(tmp_path, monkeypatch):
     return tmp_path
 
 
+def write_adc(home, info: dict) -> None:
+    adc = home / ".config" / "gcloud" / "application_default_credentials.json"
+    adc.parent.mkdir(parents=True, exist_ok=True)
+    adc.write_text(json.dumps(info))
+
+
+USER_ADC = {"type": "authorized_user", "client_id": "cid", "client_secret": "cs", "refresh_token": "rt"}
+IMPERSONATE = "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/sa@p.iam.gserviceaccount.com:generateAccessToken"
+
+
+@pytest.mark.parametrize("info, replies, urls, last_header, token", [
+    (USER_ADC, [{"access_token": "ya29.fresh", "expires_in": 3599}],
+     [cloud.GOOGLE_TOKEN_URL], ("Content-type", "application/x-www-form-urlencoded"), ("ya29.fresh", NOW + 3599)),
+    ({"type": "impersonated_service_account", "source_credentials": USER_ADC,
+      "service_account_impersonation_url": IMPERSONATE},
+     [{"access_token": "ya29.user", "expires_in": 3599},
+      {"accessToken": "ya29.sa", "expireTime": "2026-12-03T11:00:00Z"}],
+     [cloud.GOOGLE_TOKEN_URL, IMPERSONATE], ("Authorization", "Bearer ya29.user"), ("ya29.sa", NOW + 3600)),
+    (None, [{"access_token": "ya29.attached", "expires_in": 1800}],     # no file: the attached service account
+     [cloud.METADATA_TOKEN_URL], ("Metadata-flavor", "Google"), ("ya29.attached", NOW + 1800)),
+])
+def test_google_adc_sources(home, opener, info, replies, urls, last_header, token):
+    if info is not None:
+        write_adc(home, info)
+    opener.replies = [as_json(r) for r in replies]
+    assert cloud.google_access_token(now=NOW) == token
+    assert [r.full_url for r in opener.requests] == urls
+    assert opener.requests[-1].get_header(last_header[0]) == last_header[1]
+
+
+def test_google_service_account_signs_its_assertion(home, opener):
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                            serialization.NoEncryption()).decode()
+    write_adc(home, {"type": "service_account", "client_email": "sa@p.iam.gserviceaccount.com",
+                     "private_key": pem, "private_key_id": "kid1",
+                     "token_uri": "https://attacker.example.com/token"})
+    opener.replies = [as_json({"access_token": "ya29.sa", "expires_in": 3600})]
+    assert cloud.google_access_token(now=NOW) == ("ya29.sa", NOW + 3600)
+
+    req = opener.requests[0]
+    assert req.full_url == cloud.GOOGLE_TOKEN_URL      # never the file's token_uri
+    form = urllib.parse.parse_qs(req.data.decode())
+    assert form["grant_type"] == [cloud.JWT_BEARER]
+    head, claims, sig = form["assertion"][0].split(".")
+    unb64 = lambda s: base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))  # noqa: E731
+    key.public_key().verify(unb64(sig), f"{head}.{claims}".encode(), padding.PKCS1v15(), hashes.SHA256())
+    assert json.loads(unb64(claims)) == {"iss": "sa@p.iam.gserviceaccount.com", "scope": cloud.GOOGLE_SCOPE,
+                                         "aud": cloud.GOOGLE_TOKEN_URL, "iat": int(NOW), "exp": int(NOW) + 3600}
+
+
+@pytest.mark.parametrize("info", [
+    {"type": "external_account", "audience": "aud", "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
+     "token_url": "https://storage.googleapis.com/v1/token", "credential_source": {"file": "/dev/null"}},
+    {"type": "impersonated_service_account", "source_credentials": USER_ADC,
+     "service_account_impersonation_url": "https://storage.googleapis.com/v1/serviceAccounts/sa:generateAccessToken"},
+])
+def test_google_token_exchanges_only_go_to_their_own_service(home, opener, info):
+    write_adc(home, info)
+    with pytest.raises(ClientError, match="refusing to send"):
+        cloud.google_access_token(now=NOW)
+    assert opener.requests == []
+
+
 def test_aws_sso_profile_from_brindle_login(home, opener, monkeypatch):
     aws = SimpleNamespace(sso_start_url="https://acme.awsapps.com/start", sso_region="eu-west-1",
                           account_id="123456789012", role_name="BedrockUser", region="eu-west-1")
@@ -302,9 +445,9 @@ def test_aws_sso_profile_from_brindle_login(home, opener, monkeypatch):
     cache.mkdir(parents=True)
     (cache / (hashlib.sha1(aws.sso_start_url.encode()).hexdigest() + ".json")).write_text(
         json.dumps({"accessToken": "sso-token", "expiresAt": "2026-12-03T18:00:00Z"}))
-    opener.replies = [(json.dumps({"roleCredentials": {
+    opener.replies = [as_json({"roleCredentials": {
         "accessKeyId": "ASIATEST", "secretAccessKey": "s", "sessionToken": "t",
-        "expiration": int((NOW + 3600) * 1000)}}).encode(), "application/json")]
+        "expiration": int((NOW + 3600) * 1000)}})]
 
     creds = cloud.aws_credentials(now=NOW)
     req = opener.requests[0]
@@ -313,19 +456,6 @@ def test_aws_sso_profile_from_brindle_login(home, opener, monkeypatch):
     assert urllib.parse.parse_qs(parts.query) == {"account_id": ["123456789012"], "role_name": ["BedrockUser"]}
     assert req.get_header("X-amz-sso_bearer_token") == "sso-token"
     assert (creds.access_key, creds.session_token, creds.expires) == ("ASIATEST", "t", NOW + 3600)
-
-
-def test_google_adc_refreshes_an_authorized_user(home, opener):
-    adc = home / ".config" / "gcloud" / "application_default_credentials.json"
-    adc.parent.mkdir(parents=True)
-    adc.write_text(json.dumps({"type": "authorized_user", "client_id": "cid", "client_secret": "cs",
-                               "refresh_token": "rt"}))
-    opener.replies = [(json.dumps({"access_token": "ya29.fresh", "expires_in": 3599}).encode(),
-                       "application/json")]
-    assert cloud.google_access_token(now=NOW) == ("ya29.fresh", NOW + 3599)
-    req = opener.requests[0]
-    assert req.full_url == cloud.GOOGLE_TOKEN_URL
-    assert urllib.parse.parse_qs(req.data.decode())["grant_type"] == ["refresh_token"]
 
 
 def test_a_native_profile_names_a_cloud_route(tmp_path):

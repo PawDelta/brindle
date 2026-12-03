@@ -1,20 +1,26 @@
-"""The cloud routes of brindle's own loop: Bedrock and Anthropic on Vertex AI.
+"""The cloud routes of brindle's own loop: Bedrock and Vertex AI, any model family.
 
 ``Endpoint.api`` ``"bedrock"`` talks to the Bedrock Converse API
 (``/model/{id}/converse`` and ``/converse-stream``), signed with AWS
 Signature Version 4. Converse has one shape for every model family (Claude,
-Llama, Mistral, Nova, DeepSeek, ...), tool use included; it is built from
-the client's Anthropic messages and read back through its Anthropic parser.
+Llama, Mistral, Nova, DeepSeek, ...), tool use and reasoning included.
 
-``"vertex"`` uses a Google access token and the API that serves the model:
-Claude through ``:rawPredict`` / ``:streamRawPredict`` (Anthropic bodies),
-Gemini through ``:generateContent`` / ``:streamGenerateContent`` (function
-calling), and partner or open models named ``publisher/model`` (Llama,
-Mistral, DeepSeek, ...) through Vertex's OpenAI-compatible
-``endpoints/openapi/chat/completions``.
+``"vertex"`` uses a Google access token and the API that serves the model
+(see :func:`vertex_wire`): Claude through ``:rawPredict`` /
+``:streamRawPredict`` (Anthropic bodies), Gemini through
+``:generateContent`` / ``:streamGenerateContent`` (function calling), Meta's
+Muse models through Meta's Responses endpoint, and other partner or open
+models named ``publisher/model`` (Llama, Mistral, DeepSeek, Grok, ...)
+through Vertex's OpenAI-compatible ``endpoints/openapi/chat/completions``.
+
+Replies that carry state the model wants back (Converse reasoning blocks
+and their signatures, Gemini's signed parts, Responses output items) keep
+their blocks, in order, as ``Reply.raw``. The loop stores that on the
+assistant message (and in a saved conversation), and the request builders
+here send it back as it came.
 
 Credentials are the ones the machine already has, found the way the cloud's
-own tools find them, without starting a process or importing an SDK:
+own tools find them, without starting a process:
 
 - AWS: ``AWS_ACCESS_KEY_ID``/``AWS_SECRET_ACCESS_KEY``, else the profile in
   ``AWS_PROFILE`` (or the one ``brindle login`` stored, or ``default``): an
@@ -24,18 +30,21 @@ own tools find them, without starting a process or importing an SDK:
   static keys from the shared credentials file.
 - Google: Application Default Credentials: ``GOOGLE_APPLICATION_CREDENTIALS``
   (or the one ``brindle login`` stored), else gcloud's
-  ``application_default_credentials.json``; an ``authorized_user`` file, or
-  an ``external_account`` file whose subject token is brindle's own federated
-  hook or a file.
+  ``application_default_credentials.json``, else the metadata server of the
+  machine's attached service account. Files may be ``authorized_user``,
+  ``service_account`` (a signed JWT), ``impersonated_service_account`` or
+  ``external_account`` (brindle's own federated hook or a file source).
 
-A credential goes only to the cloud it belongs to: a request URL (or a
-token URL in a credentials file) whose host isn't the cloud's own is refused
-before anything is sent, and redirects never leave the host (see
-``client._SameOriginRedirects``).
+Each credential goes only to the service it is for: a model request only to
+the Bedrock runtime of its region or to Vertex AI, a token exchange only to
+Google's STS, IAM credentials or OAuth hosts. Anything else is refused
+before a credential is looked up or sent, and redirects never leave the
+host (see ``client._SameOriginRedirects``).
 """
 
 from __future__ import annotations
 
+import base64
 import configparser
 import hashlib
 import hmac
@@ -60,10 +69,14 @@ CLOUD_APIS = ("bedrock", "vertex")
 VERTEX_ANTHROPIC_VERSION = "vertex-2023-10-16"
 GOOGLE_SCOPE = "https://www.googleapis.com/auth/cloud-platform"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
+METADATA_TOKEN_URL = ("http://metadata.google.internal/computeMetadata/v1/instance/"
+                      "service-accounts/default/token")
 TOKEN_EXCHANGE = "urn:ietf:params:oauth:grant-type:token-exchange"
+JWT_BEARER = "urn:ietf:params:oauth:grant-type:jwt-bearer"
 ACCESS_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:access_token"
 REFRESH_MARGIN = 300.0          # get a new credential this long before the old one expires
 CREDENTIAL_TIMEOUT = 30.0
+METADATA_TIMEOUT = 3.0          # off Google Cloud nothing answers; don't hang the turn on it
 MAX_CREDENTIAL_BODY = 256 * 1024
 
 REGION_RE = re.compile(r"[a-z]{2}(-[a-z]+)+-\d{1,2}")
@@ -72,8 +85,19 @@ PROJECT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.:-]{0,62}")
 # brindle's own hook command (cloud_credential.hook_command), called in this process instead.
 BRINDLE_HOOK_RE = re.compile(r"\bcloud-credential\s+(aws|gcp)\s+--org\s+([A-Za-z0-9_-]{1,64})\s*$")
 
-# The hosts each cloud's credential may go to.
-CLOUD_HOST_SUFFIX = {"bedrock": ".amazonaws.com", "vertex": ".googleapis.com"}
+# Where each credential may go: one pattern per service, matched against the whole host.
+VERTEX_HOST = re.compile(r"(?:[a-z0-9-]+-)?aiplatform\.googleapis\.com"
+                         r"|[a-z0-9-]*aiplatform[a-z0-9-]*\.p\.googleapis\.com")   # Private Service Connect
+GOOGLE_STS_HOST = re.compile(r"sts\.googleapis\.com")
+GOOGLE_IAM_HOST = re.compile(r"iamcredentials\.googleapis\.com")
+GOOGLE_OAUTH_HOST = re.compile(r"oauth2\.googleapis\.com")
+
+
+def bedrock_host(region: str) -> re.Pattern:
+    """The Bedrock runtime of ``region``: public, FIPS, or a VPC interface endpoint."""
+    r = re.escape(region)
+    return re.compile(rf"bedrock-runtime(?:-fips)?\.{r}\.amazonaws\.com"
+                      rf"|vpce-[a-z0-9-]+\.bedrock-runtime\.{r}\.vpce\.amazonaws\.com")
 
 
 def _err(message: str) -> _client.ClientError:
@@ -105,12 +129,33 @@ def default_project() -> str | None:
     return _setting("ANTHROPIC_VERTEX_PROJECT_ID") or _setting("GOOGLE_CLOUD_PROJECT")
 
 
-# -- URLs -----------------------------------------------------------------------------------------
+def check_origin(url: str, host: re.Pattern, what: str, scheme: str = "https") -> None:
+    """Refuse ``url`` unless it is ``scheme`` on a host ``host`` matches whole."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        name = (parts.hostname or "").lower()
+        ok = parts.scheme == scheme and parts.port in (None, 443 if scheme == "https" else 80) \
+            and host.fullmatch(name) is not None
+    except ValueError:
+        name, ok = "", False
+    if not ok:
+        raise _err(f"refusing to send {what} to {name or url!r}: not the service it is for")
+
+
+def check_host(endpoint, url: str) -> None:
+    """A model request's URL must be the endpoint's own service."""
+    if endpoint.api == "bedrock":
+        check_origin(url, bedrock_host(endpoint.region or ""), "AWS credentials")
+    else:
+        check_origin(url, VERTEX_HOST, "Google credentials")
+
+
+# -- URLs and wire formats ------------------------------------------------------------------------
 
 def endpoint_url(endpoint, stream: bool = False) -> str:
     """The request URL for a bedrock or vertex ``endpoint``. A ``base_url``
     replaces the cloud's default host (a VPC or private endpoint); it must
-    still be the cloud's own host."""
+    still be the same service (see :func:`check_host`)."""
     model = urllib.parse.quote(endpoint.model or "", safe="")
     if not model:
         raise _err("no model given")
@@ -130,59 +175,67 @@ def endpoint_url(endpoint, stream: bool = False) -> str:
         base = (endpoint.base_url or "").rstrip("/") or f"https://{host}"
         where = f"{base}/v1/projects/{project}/locations/{region}"
         wire = vertex_wire(endpoint.model)
-        name = urllib.parse.quote(vertex_model(endpoint.model).split("/", 1)[-1], safe="")
+        name = urllib.parse.quote(vertex_model(endpoint.model), safe="")
         if wire == "openai":
             url = f"{where}/endpoints/openapi/chat/completions"
+        elif wire == "responses":
+            url = f"{where}/publishers/{vertex_publisher(endpoint.model)}/v1/responses"
         elif wire == "gemini":
             url = (f"{where}/publishers/google/models/{name}"
                    + (":streamGenerateContent?alt=sse" if stream else ":generateContent"))
         else:
             url = (f"{where}/publishers/anthropic/models/{name}"
                    + (":streamRawPredict" if stream else ":rawPredict"))
-    check_host(endpoint.api, url)
+    check_host(endpoint, url)
     return url
+
+
+# Vertex partner models that answer only on their publisher's own Responses
+# endpoint (``publishers/<publisher>/v1/responses``), not Chat Completions.
+VERTEX_RESPONSES_PUBLISHERS = {"muse-": "meta"}
 
 
 def vertex_wire(model: str) -> str:
     """Which Vertex API serves ``model``: 'anthropic' (Claude, rawPredict),
-    'gemini' (generateContent) or 'openai' (the OpenAI-compatible endpoint,
-    for partner and open models named ``publisher/model``, such as
-    ``meta/llama-4-maverick-17b-128e-instruct-maas``)."""
+    'gemini' (generateContent), 'responses' (a publisher's Responses
+    endpoint: Meta's Muse models) or 'openai' (the OpenAI-compatible
+    endpoint, for other partner and open models named ``publisher/model``,
+    such as ``meta/llama-4-maverick-17b-128e-instruct-maas``)."""
     m = (model or "").lower()
+    bare = m.split("/", 1)[-1]
     if m.startswith(("claude", "anthropic/")):
         return "anthropic"
     if m.startswith(("gemini", "google/gemini")):
         return "gemini"
+    if any(bare.startswith(prefix) for prefix in VERTEX_RESPONSES_PUBLISHERS):
+        return "responses"
     if "/" in m:
         return "openai"
-    raise _err(f"vertex can't tell which API serves {model!r}: name a claude-* or gemini-* model, "
+    raise _err(f"vertex can't tell which API serves {model!r}: name a claude-*, gemini-* or muse-* model, "
                "or a publisher/model id (e.g. meta/llama-...) for Vertex's OpenAI-compatible endpoint")
+
+
+def vertex_publisher(model: str) -> str:
+    bare = model.lower().split("/", 1)[-1]
+    for prefix, publisher in VERTEX_RESPONSES_PUBLISHERS.items():
+        if bare.startswith(prefix):
+            return publisher
+    return model.split("/", 1)[0]
 
 
 def vertex_model(model: str) -> str:
     """``model`` as its Vertex API names it: the publisher/model id on the
     OpenAI-compatible endpoint, the bare id otherwise."""
-    wire = vertex_wire(model)
-    if wire == "openai":
+    if vertex_wire(model) == "openai":
         return model
     return model.split("/", 1)[1] if "/" in model else model
 
 
-def check_host(api: str, url: str) -> None:
-    """Refuse to send ``api``'s credential to ``url`` unless it is https on
-    the cloud's own domain."""
-    try:
-        parts = urllib.parse.urlsplit(url)
-        host = (parts.hostname or "").lower()
-    except ValueError:
-        parts, host = None, ""
-    suffix = CLOUD_HOST_SUFFIX[api]
-    if parts is None or parts.scheme != "https" or not host.endswith(suffix):
-        raise _err(f"refusing to send {'AWS' if api == 'bedrock' else 'Google'} credentials to "
-                   f"{host or url!r}: a {api} endpoint must be https on *{suffix}")
+def _raw(message: dict, wire: str):
+    """The provider blocks an assistant message kept from ``wire``, if any."""
+    raw = message.get("raw")
+    return raw if isinstance(raw, dict) and raw.get("wire") == wire else None
 
-
-# -- request and reply shapes ---------------------------------------------------------------------
 
 def vertex_request(anthropic_payload: dict) -> dict:
     """The Anthropic messages body as Vertex wants it: the model is in the
@@ -191,6 +244,8 @@ def vertex_request(anthropic_payload: dict) -> dict:
     body["anthropic_version"] = VERTEX_ANTHROPIC_VERSION
     return body
 
+
+# -- Bedrock Converse -----------------------------------------------------------------------------
 
 def _converse_text(text: str) -> dict:
     # Converse refuses blank text blocks.
@@ -203,44 +258,50 @@ def _takes_tool_status(model: str) -> bool:
     return "anthropic" in m or "claude" in m or "nova" in m
 
 
-def converse_request(anthropic_payload: dict, model: str = "") -> dict:
-    """An Anthropic messages body (``Client._anthropic_request``) as a
-    Converse body. Converse is the same for every Bedrock model family
-    (Claude, Llama, Mistral, Nova, DeepSeek, ...); only a failed tool's
-    ``status`` is said in the text for models that don't take it."""
+def converse_request(system: str | None, messages: list[dict], tools: list, max_tokens: int,
+                     model: str = "") -> dict:
+    """brindle's messages as a Converse body. Converse is the same for every
+    Bedrock model family; only a failed tool's ``status`` is said in the text
+    for models that don't take it. An assistant turn that kept its Converse
+    blocks (reasoning and its signature included) is sent back as it came."""
     status = _takes_tool_status(model)
-    messages = []
-    for m in anthropic_payload.get("messages") or []:
-        content = m.get("content")
-        blocks: list[dict] = []
-        for b in ([{"type": "text", "text": content}] if isinstance(content, str) else content or []):
-            kind = b.get("type")
-            if kind == "text":
-                if (b.get("text") or "").strip():
-                    blocks.append({"text": b["text"]})
-            elif kind == "tool_use":
-                blocks.append({"toolUse": {"toolUseId": b.get("id"), "name": b.get("name"),
-                                           "input": b.get("input") or {}}})
-            elif kind == "tool_result":
-                text = str(b.get("content") or "")
-                if b.get("is_error") and not status:
-                    text = "Error: " + text
-                result = {"toolUseId": b.get("tool_use_id"), "content": [_converse_text(text)]}
-                if b.get("is_error") and status:
-                    result["status"] = "error"
-                blocks.append({"toolResult": result})
-        messages.append({"role": m["role"], "content": blocks or [_converse_text("")]})
-    body: dict = {"messages": messages,
-                  "inferenceConfig": {"maxTokens": anthropic_payload.get("max_tokens")}}
-    if anthropic_payload.get("system"):
-        body["system"] = [{"text": anthropic_payload["system"]}]
-    if anthropic_payload.get("tools"):
+    out: list[dict] = []
+
+    def add(role: str, block: dict) -> None:
+        if out and out[-1]["role"] == role and role == "user":
+            out[-1]["content"].append(block)
+        else:
+            out.append({"role": role, "content": [block]})
+
+    for m in messages:
+        role = m["role"]
+        if role == "assistant":
+            raw = _raw(m, "converse")
+            if raw is not None:
+                out.append({"role": "assistant", "content": list(raw["content"])})
+                continue
+            blocks = [{"text": m["content"]}] if (m.get("content") or "").strip() else []
+            blocks += [{"toolUse": {"toolUseId": c.id, "name": c.name, "input": c.arguments}}
+                       for c in m.get("tool_calls") or []]
+            out.append({"role": "assistant", "content": blocks or [_converse_text("")]})
+        elif role == "tool":
+            text = str(m.get("content") or "")
+            if m.get("is_error") and not status:
+                text = "Error: " + text
+            result = {"toolUseId": m["tool_call_id"], "content": [_converse_text(text)]}
+            if m.get("is_error") and status:
+                result["status"] = "error"
+            add("user", {"toolResult": result})
+        else:
+            add("user", _converse_text(m["content"]))
+    body: dict = {"messages": out, "inferenceConfig": {"maxTokens": max_tokens}}
+    if system:
+        body["system"] = [{"text": system}]
+    if tools:
         body["toolConfig"] = {"tools": [
-            {"toolSpec": {"name": t["name"], "description": t.get("description") or t["name"],
-                          "inputSchema": {"json": t.get("input_schema") or {"type": "object"}}}}
-            for t in anthropic_payload["tools"]]}
-    if anthropic_payload.get("stream"):
-        body["stream"] = True   # not sent: the client picks /converse-stream from it
+            {"toolSpec": {"name": t.name, "description": t.description or t.name,
+                          "inputSchema": {"json": t.parameters or {"type": "object"}}}}
+            for t in tools]}
     return body
 
 
@@ -251,7 +312,7 @@ def converse_to_anthropic(data: dict, model: str | None = None) -> dict:
     """A Converse reply (or the one ``read_eventstream`` assembles) as an
     Anthropic messages reply, for ``Client._parse_anthropic``."""
     if not isinstance(data, dict) or "output" not in data:
-        message = data.get("message") or data.get("Message") if isinstance(data, dict) else None
+        message = (data.get("message") or data.get("Message")) if isinstance(data, dict) else None
         raise _err(f"error from bedrock: {message or _client._error_text(json.dumps(data))}")
     msg = (data.get("output") or {}).get("message") or {}
     content = []
@@ -271,174 +332,13 @@ def converse_to_anthropic(data: dict, model: str | None = None) -> dict:
                       "cache_read_input_tokens": u.get("cacheReadInputTokens") or 0}}
 
 
-# -- Gemini on Vertex (generateContent) -----------------------------------------------------------
-
-# The JSON-schema keywords Vertex's function declarations take (an OpenAPI subset).
-GEMINI_SCHEMA_KEYS = {"type", "format", "title", "description", "nullable", "enum", "items", "properties",
-                      "required", "minItems", "maxItems", "minimum", "maximum", "minLength", "maxLength",
-                      "pattern", "anyOf", "propertyOrdering", "minProperties", "maxProperties"}
-GENERATED_CALL_ID = "gemini_call_"     # an id brindle made up: Gemini sent none, so none goes back
-GEMINI_STOPS = {"STOP": "stop", "MAX_TOKENS": "length", "SAFETY": "content_filter",
-                "RECITATION": "content_filter", "BLOCKLIST": "content_filter",
-                "PROHIBITED_CONTENT": "content_filter", "SPII": "content_filter"}
-
-
-def gemini_schema(schema):
-    """``schema`` cut down to what Vertex's Schema accepts."""
-    if isinstance(schema, list):
-        return [gemini_schema(s) for s in schema]
-    if not isinstance(schema, dict):
-        return schema
-    out = {}
-    for key, value in schema.items():
-        if key not in GEMINI_SCHEMA_KEYS:
-            continue
-        if key == "type" and isinstance(value, list):     # ["string", "null"]
-            kinds = [v for v in value if v != "null"]
-            value = kinds[0] if kinds else "string"
-            if "null" in schema["type"]:
-                out["nullable"] = True
-        elif key == "properties" and isinstance(value, dict):
-            value = {k: gemini_schema(v) for k, v in value.items()}
-        elif key in ("items", "anyOf"):
-            value = gemini_schema(value)
-        out[key] = value
-    return out
-
-
-def gemini_request(system: str | None, messages: list[dict], tools: list, max_tokens: int) -> dict:
-    """brindle's messages as a generateContent body. Tool results carry the
-    tool's name, which Gemini matches calls by; a call's thoughtSignature goes
-    back with it."""
-    contents: list[dict] = []
-
-    def add(role: str, part: dict) -> None:
-        if contents and contents[-1]["role"] == role:
-            contents[-1]["parts"].append(part)
-        else:
-            contents.append({"role": role, "parts": [part]})
-
-    for m in messages:
-        role = m["role"]
-        if role == "assistant":
-            if m.get("content"):
-                add("model", {"text": m["content"]})
-            for c in m.get("tool_calls") or []:
-                call = {"name": c.name, "args": c.arguments}
-                if not c.id.startswith(GENERATED_CALL_ID):
-                    call["id"] = c.id
-                part = {"functionCall": call}
-                if c.signature:
-                    part["thoughtSignature"] = c.signature
-                add("model", part)
-        elif role == "tool":
-            response = {"name": m.get("name") or "",
-                        "response": {"error" if m.get("is_error") else "content": m["content"]}}
-            if not str(m["tool_call_id"]).startswith(GENERATED_CALL_ID):
-                response["id"] = m["tool_call_id"]
-            add("user", {"functionResponse": response})
-        else:
-            add("user", {"text": m["content"]})
-    body: dict = {"contents": contents, "generationConfig": {"maxOutputTokens": max_tokens}}
-    if system:
-        body["systemInstruction"] = {"parts": [{"text": system}]}
-    if tools:
-        body["tools"] = [{"functionDeclarations": [
-            {"name": t.name, "description": t.description, "parameters": gemini_schema(t.parameters)}
-            for t in tools]}]
-    return body
-
-
-def parse_gemini(data: dict, model: str | None = None):
-    """A generateContent reply as a Reply."""
-    if not isinstance(data, dict) or data.get("error"):
-        raise _err(f"error from vertex: {_client._error_text(json.dumps(data))}")
-    meta = data.get("usageMetadata") or {}
-    usage = _client.Usage(int(meta.get("promptTokenCount") or 0), int(meta.get("candidatesTokenCount") or 0),
-                          int(meta.get("cachedContentTokenCount") or 0))
-    model = data.get("modelVersion") or model
-    candidates = data.get("candidates") or []
-    if not candidates:
-        if (data.get("promptFeedback") or {}).get("blockReason"):
-            return _client.Reply("", [], "content_filter", usage, model)
-        raise _err(f"no candidates in the vertex reply: {_client._error_text(json.dumps(data))}")
-    first = candidates[0]
-    text: list[str] = []
-    calls = []
-    for i, part in enumerate((first.get("content") or {}).get("parts") or []):
-        if part.get("thought"):
-            continue
-        if "text" in part:
-            text.append(part.get("text") or "")
-        elif "functionCall" in part:
-            fc = part["functionCall"] or {}
-            call = _client._tool_call(fc.get("id") or f"{GENERATED_CALL_ID}{i}", fc.get("name") or "",
-                                      fc.get("args") or {})
-            call.signature = part.get("thoughtSignature")
-            calls.append(call)
-    reason = first.get("finishReason") or "STOP"
-    stop = GEMINI_STOPS.get(reason, reason.lower())
-    if calls and stop == "stop":
-        stop = "tool_calls"
-    return _client.Reply("".join(text), calls, stop, usage, model)
-
-
-def _merge_gemini(chunks: list[dict]) -> dict:
-    """Streamed generateContent chunks as the one reply they add up to."""
-    parts: list[dict] = []
-    out: dict = {}
-    finish = None
-    for chunk in chunks:
-        if chunk.get("error"):
-            raise _err(f"error from vertex: {_client._error_text(json.dumps(chunk))}")
-        for key in ("usageMetadata", "modelVersion", "promptFeedback"):
-            if chunk.get(key):
-                out[key] = chunk[key]
-        for cand in chunk.get("candidates") or []:
-            parts += (cand.get("content") or {}).get("parts") or []
-            finish = cand.get("finishReason") or finish
-    if parts or finish:
-        out["candidates"] = [{"content": {"role": "model", "parts": parts}, "finishReason": finish}]
-    return out
-
-
-def read_gemini_stream(resp, on_text: Callable[[str], None]) -> dict:
-    """Read a streamGenerateContent (``alt=sse``) response to its end, handing
-    each text delta to ``on_text``; the reply generateContent would have sent."""
-    def shown(chunk: dict) -> None:
-        for cand in chunk.get("candidates") or []:
-            for part in (cand.get("content") or {}).get("parts") or []:
-                if part.get("text") and not part.get("thought"):
-                    on_text(part["text"])
-
-    if "event-stream" not in (resp.headers.get("Content-Type") or ""):
-        try:
-            data = json.loads(resp.read().decode("utf-8", "replace"))
-        except ValueError as e:
-            raise _err(f"the endpoint's reply wasn't JSON: {e}") from None
-        chunks = data if isinstance(data, list) else [data]
-        chunks = [c for c in chunks if isinstance(c, dict)]
-        for c in chunks:
-            shown(c)
-        return _merge_gemini(chunks)
-    chunks = []
-    try:
-        for raw in resp:
-            line = raw.decode("utf-8", "replace").strip()
-            if not line.startswith("data:"):
-                continue
-            try:
-                chunk = json.loads(line[5:].strip())
-            except ValueError:
-                continue
-            if isinstance(chunk, dict):
-                if chunk.get("error"):
-                    raise _err(f"error from vertex: {_client._error_text(json.dumps(chunk))}")
-                shown(chunk)
-                chunks.append(chunk)
-    except (OSError, TimeoutError) as e:
-        raise _err(f"the vertex stream broke off: {e}") from None
-    return _merge_gemini(chunks)
+def parse_converse(data: dict, model: str | None = None):
+    """A Converse reply as a Reply that keeps its blocks for the next request."""
+    reply = _client.Client._parse_anthropic(converse_to_anthropic(data, model))
+    content = ((data.get("output") or {}).get("message") or {}).get("content") or []
+    if all(isinstance((b.get("toolUse") or {}).get("input", {}), dict) for b in content):
+        reply.raw = {"wire": "converse", "content": content}
+    return reply
 
 
 # -- the AWS event stream (converse-stream) -------------------------------------------------------
@@ -501,7 +401,8 @@ def eventstream_messages(resp):
 
 def read_eventstream(resp, on_text: Callable[[str], None]) -> dict:
     """Read a converse-stream response to its end, handing each text delta
-    to ``on_text``, and return the reply ``/converse`` would have sent."""
+    to ``on_text``, and return the reply ``/converse`` would have sent: its
+    blocks in order, reasoning (with its signature) included."""
     blocks: dict[int, dict] = {}
     stop = None
     usage: dict = {}
@@ -531,6 +432,17 @@ def read_eventstream(resp, on_text: Callable[[str], None]) -> dict:
                 elif "toolUse" in delta:
                     block = blocks.setdefault(index, {"toolUse": {}, "_json": []})
                     block.setdefault("_json", []).append((delta["toolUse"] or {}).get("input") or "")
+                elif "reasoningContent" in delta:
+                    part = delta["reasoningContent"] or {}
+                    block = blocks.setdefault(index, {"reasoningContent": {}})
+                    rc = block.setdefault("reasoningContent", {})
+                    if "redactedContent" in part:
+                        rc["redactedContent"] = part["redactedContent"]
+                    else:
+                        rt = rc.setdefault("reasoningText", {"text": ""})
+                        rt["text"] += part.get("text") or ""
+                        if part.get("signature"):
+                            rt["signature"] = part["signature"]
             elif event == "messageStop":
                 stop = ev.get("stopReason") or stop
             elif event == "metadata":
@@ -540,10 +452,298 @@ def read_eventstream(resp, on_text: Callable[[str], None]) -> dict:
     content = []
     for _, b in sorted(blocks.items()):
         if "toolUse" in b:
-            b["toolUse"]["input"] = "".join(b.pop("_json", [])) or {}
+            raw_json = "".join(b.pop("_json", []))
+            try:
+                b["toolUse"]["input"] = json.loads(raw_json) if raw_json.strip() else {}
+            except ValueError:
+                b["toolUse"]["input"] = raw_json   # the loop hands the model the parse error
         content.append(b)
     return {"output": {"message": {"role": "assistant", "content": content}},
             "stopReason": stop, "usage": usage}
+
+
+# -- Gemini on Vertex (generateContent) -----------------------------------------------------------
+
+# The JSON-schema keywords Vertex's function declarations take (an OpenAPI subset).
+GEMINI_SCHEMA_KEYS = {"type", "format", "title", "description", "nullable", "enum", "items", "properties",
+                      "required", "minItems", "maxItems", "minimum", "maximum", "minLength", "maxLength",
+                      "pattern", "anyOf", "propertyOrdering", "minProperties", "maxProperties"}
+GENERATED_CALL_ID = "gemini_call_"     # an id brindle made up: Gemini sent none, so none goes back
+GEMINI_STOPS = {"STOP": "stop", "MAX_TOKENS": "length", "SAFETY": "content_filter",
+                "RECITATION": "content_filter", "BLOCKLIST": "content_filter",
+                "PROHIBITED_CONTENT": "content_filter", "SPII": "content_filter"}
+
+
+def gemini_schema(schema):
+    """``schema`` cut down to what Vertex's Schema accepts."""
+    if isinstance(schema, list):
+        return [gemini_schema(s) for s in schema]
+    if not isinstance(schema, dict):
+        return schema
+    out = {}
+    for key, value in schema.items():
+        if key not in GEMINI_SCHEMA_KEYS:
+            continue
+        if key == "type" and isinstance(value, list):     # ["string", "null"]
+            kinds = [v for v in value if v != "null"]
+            if "null" in value:
+                out["nullable"] = True
+            value = kinds[0] if kinds else "string"
+        elif key == "properties" and isinstance(value, dict):
+            value = {k: gemini_schema(v) for k, v in value.items()}
+        elif key in ("items", "anyOf"):
+            value = gemini_schema(value)
+        out[key] = value
+    return out
+
+
+def gemini_request(system: str | None, messages: list[dict], tools: list, max_tokens: int) -> dict:
+    """brindle's messages as a generateContent body. A model turn that kept
+    its parts goes back exactly as it came: order, thoughts and every
+    thoughtSignature (Gemini 3 refuses a turn whose signatures are missing).
+    Tool results carry the tool's name, which Gemini matches calls by."""
+    contents: list[dict] = []
+
+    def add(role: str, part: dict) -> None:
+        if contents and contents[-1]["role"] == role:
+            contents[-1]["parts"].append(part)
+        else:
+            contents.append({"role": role, "parts": [part]})
+
+    for m in messages:
+        role = m["role"]
+        if role == "assistant":
+            raw = _raw(m, "gemini")
+            if raw is not None:
+                for part in raw["parts"]:
+                    add("model", dict(part))
+                continue
+            if m.get("content"):
+                add("model", {"text": m["content"]})
+            for c in m.get("tool_calls") or []:
+                call = {"name": c.name, "args": c.arguments}
+                if not c.id.startswith(GENERATED_CALL_ID):
+                    call["id"] = c.id
+                add("model", {"functionCall": call})
+        elif role == "tool":
+            response = {"name": m.get("name") or "",
+                        "response": {"error" if m.get("is_error") else "content": m["content"]}}
+            if not str(m["tool_call_id"]).startswith(GENERATED_CALL_ID):
+                response["id"] = m["tool_call_id"]
+            add("user", {"functionResponse": response})
+        else:
+            add("user", {"text": m["content"]})
+    body: dict = {"contents": contents, "generationConfig": {"maxOutputTokens": max_tokens}}
+    if system:
+        body["systemInstruction"] = {"parts": [{"text": system}]}
+    if tools:
+        body["tools"] = [{"functionDeclarations": [
+            {"name": t.name, "description": t.description, "parameters": gemini_schema(t.parameters)}
+            for t in tools]}]
+    return body
+
+
+def parse_gemini(data: dict, model: str | None = None):
+    """A generateContent reply as a Reply that keeps its parts."""
+    if not isinstance(data, dict) or data.get("error"):
+        raise _err(f"error from vertex: {_client._error_text(json.dumps(data))}")
+    meta = data.get("usageMetadata") or {}
+    usage = _client.Usage(int(meta.get("promptTokenCount") or 0), int(meta.get("candidatesTokenCount") or 0),
+                          int(meta.get("cachedContentTokenCount") or 0))
+    model = data.get("modelVersion") or model
+    candidates = data.get("candidates") or []
+    if not candidates:
+        if (data.get("promptFeedback") or {}).get("blockReason"):
+            return _client.Reply("", [], "content_filter", usage, model)
+        raise _err(f"no candidates in the vertex reply: {_client._error_text(json.dumps(data))}")
+    first = candidates[0]
+    parts = (first.get("content") or {}).get("parts") or []
+    text: list[str] = []
+    calls = []
+    for i, part in enumerate(parts):
+        if part.get("thought"):
+            continue
+        if "text" in part:
+            text.append(part.get("text") or "")
+        elif "functionCall" in part:
+            fc = part["functionCall"] or {}
+            calls.append(_client._tool_call(fc.get("id") or f"{GENERATED_CALL_ID}{i}", fc.get("name") or "",
+                                            fc.get("args") or {}))
+    reason = first.get("finishReason") or "STOP"
+    stop = GEMINI_STOPS.get(reason, reason.lower())
+    if calls and stop == "stop":
+        stop = "tool_calls"
+    return _client.Reply("".join(text), calls, stop, usage, model,
+                         raw={"wire": "gemini", "parts": parts} if parts else None)
+
+
+def _merge_gemini(chunks: list[dict]) -> dict:
+    """Streamed generateContent chunks as the one reply they add up to. A
+    text piece joins the text part before it while that part has no
+    signature yet; a signature (even on an empty piece) closes the part."""
+    parts: list[dict] = []
+    out: dict = {}
+    finish = None
+    for chunk in chunks:
+        if chunk.get("error"):
+            raise _err(f"error from vertex: {_client._error_text(json.dumps(chunk))}")
+        for key in ("usageMetadata", "modelVersion", "promptFeedback"):
+            if chunk.get(key):
+                out[key] = chunk[key]
+        for cand in chunk.get("candidates") or []:
+            for part in (cand.get("content") or {}).get("parts") or []:
+                last = parts[-1] if parts else None
+                if (last is not None and "text" in part and "text" in last
+                        and set(part) <= {"text", "thought", "thoughtSignature"}
+                        and set(last) <= {"text", "thought", "thoughtSignature"}
+                        and not last.get("thoughtSignature")
+                        and bool(last.get("thought")) == bool(part.get("thought"))):
+                    last["text"] += part.get("text") or ""
+                    if part.get("thoughtSignature"):
+                        last["thoughtSignature"] = part["thoughtSignature"]
+                else:
+                    parts.append(dict(part))
+            finish = cand.get("finishReason") or finish
+    if parts or finish:
+        out["candidates"] = [{"content": {"role": "model", "parts": parts}, "finishReason": finish}]
+    return out
+
+
+def read_gemini_stream(resp, on_text: Callable[[str], None]) -> dict:
+    """Read a streamGenerateContent (``alt=sse``) response to its end, handing
+    each text delta to ``on_text``; the reply generateContent would have sent."""
+    def shown(chunk: dict) -> None:
+        for cand in chunk.get("candidates") or []:
+            for part in (cand.get("content") or {}).get("parts") or []:
+                if part.get("text") and not part.get("thought"):
+                    on_text(part["text"])
+
+    if "event-stream" not in (resp.headers.get("Content-Type") or ""):
+        try:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+        except ValueError as e:
+            raise _err(f"the endpoint's reply wasn't JSON: {e}") from None
+        chunks = [c for c in (data if isinstance(data, list) else [data]) if isinstance(c, dict)]
+        for c in chunks:
+            shown(c)
+        return _merge_gemini(chunks)
+    chunks = []
+    try:
+        for raw in resp:
+            line = raw.decode("utf-8", "replace").strip()
+            if not line.startswith("data:"):
+                continue
+            try:
+                chunk = json.loads(line[5:].strip())
+            except ValueError:
+                continue
+            if isinstance(chunk, dict):
+                if chunk.get("error"):
+                    raise _err(f"error from vertex: {_client._error_text(json.dumps(chunk))}")
+                shown(chunk)
+                chunks.append(chunk)
+    except (OSError, TimeoutError) as e:
+        raise _err(f"the vertex stream broke off: {e}") from None
+    return _merge_gemini(chunks)
+
+
+# -- Responses API (Meta's Muse models on Vertex) -------------------------------------------------
+
+def responses_request(system: str | None, messages: list[dict], tools: list, max_tokens: int,
+                      model: str) -> dict:
+    """brindle's messages as a Responses body, kept stateless (``store``
+    off): an assistant turn that kept its output items (encrypted reasoning
+    included) sends them back as they came."""
+    items: list[dict] = []
+    for m in messages:
+        role = m["role"]
+        if role == "assistant":
+            raw = _raw(m, "responses")
+            if raw is not None:
+                items += [dict(i) for i in raw["output"]
+                          if i.get("type") != "reasoning" or i.get("encrypted_content")]
+                continue
+            if m.get("content"):
+                items.append({"role": "assistant", "content": m["content"]})
+            items += [{"type": "function_call", "call_id": c.id, "name": c.name,
+                       "arguments": json.dumps(c.arguments)} for c in m.get("tool_calls") or []]
+        elif role == "tool":
+            output = m["content"] if not m.get("is_error") else "Error: " + m["content"]
+            items.append({"type": "function_call_output", "call_id": m["tool_call_id"], "output": output})
+        else:
+            items.append({"role": "user", "content": m["content"]})
+    body: dict = {"model": vertex_model(model), "input": items, "max_output_tokens": max_tokens,
+                  "store": False}
+    if system:
+        body["instructions"] = system
+    if tools:
+        body["tools"] = [{"type": "function", "name": t.name, "description": t.description,
+                          "parameters": t.parameters} for t in tools]
+    return body
+
+
+def parse_responses(data: dict, model: str | None = None):
+    """A Responses reply as a Reply that keeps its output items."""
+    if not isinstance(data, dict) or data.get("error") or data.get("status") == "failed":
+        raise _err(f"error from vertex: {_client._error_text(json.dumps(data))}")
+    output = data.get("output") or []
+    text: list[str] = []
+    calls = []
+    for item in output:
+        if item.get("type") == "message":
+            text += [c.get("text") or "" for c in item.get("content") or []
+                     if c.get("type") in ("output_text", "text")]
+        elif item.get("type") == "function_call":
+            calls.append(_client._tool_call(item.get("call_id") or item.get("id") or f"call_{len(calls)}",
+                                            item.get("name") or "", item.get("arguments")))
+    if data.get("status") == "incomplete":
+        reason = (data.get("incomplete_details") or {}).get("reason") or "incomplete"
+        stop = "length" if reason == "max_output_tokens" else reason
+    else:
+        stop = "tool_calls" if calls else "stop"
+    u = data.get("usage") or {}
+    usage = _client.Usage(int(u.get("input_tokens") or 0), int(u.get("output_tokens") or 0),
+                          int((u.get("input_tokens_details") or {}).get("cached_tokens") or 0))
+    return _client.Reply("".join(text), calls, stop, usage, data.get("model") or model,
+                         raw={"wire": "responses", "output": output} if output else None)
+
+
+def read_responses_stream(resp, on_text: Callable[[str], None]) -> dict:
+    """Read a streamed Responses reply: text deltas go to ``on_text``, and
+    the final response event carries the whole reply."""
+    if "event-stream" not in (resp.headers.get("Content-Type") or ""):
+        try:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+        except ValueError as e:
+            raise _err(f"the endpoint's reply wasn't JSON: {e}") from None
+        shown = parse_responses(data).text if isinstance(data, dict) and not data.get("error") else ""
+        if shown:
+            on_text(shown)
+        return data
+    final = None
+    try:
+        for raw in resp:
+            line = raw.decode("utf-8", "replace").strip()
+            if not line.startswith("data:"):
+                continue
+            try:
+                ev = json.loads(line[5:].strip())
+            except ValueError:
+                continue
+            if not isinstance(ev, dict):
+                continue
+            kind = ev.get("type")
+            if kind == "response.output_text.delta" and ev.get("delta"):
+                on_text(ev["delta"])
+            elif kind in ("response.completed", "response.incomplete", "response.failed"):
+                final = ev.get("response")
+            elif kind == "error" or ev.get("error"):
+                raise _err(f"error from vertex: {_client._error_text(json.dumps(ev))}")
+    except (OSError, TimeoutError) as e:
+        raise _err(f"the vertex stream broke off: {e}") from None
+    if not isinstance(final, dict):
+        raise _err("the vertex stream ended without its final response")
+    return final
 
 
 # -- AWS Signature Version 4 ----------------------------------------------------------------------
@@ -597,12 +797,15 @@ def sigv4_headers(method: str, url: str, headers: dict[str, str], body: bytes, r
 
 # -- credential lookups ---------------------------------------------------------------------------
 
-def _fetch(url: str, *, data: bytes | None = None, headers: dict[str, str] | None = None,
-           what: str) -> dict:
-    """One credential request; the answer's JSON. Errors never carry the body
-    (it may hold a token)."""
+def _fetch(url: str, host: re.Pattern | None, *, data: bytes | None = None,
+           headers: dict[str, str] | None = None, what: str, scheme: str = "https",
+           wait: float = CREDENTIAL_TIMEOUT) -> dict:
+    """One credential request to ``url``, which must be on ``host``; the
+    answer's JSON. Errors never carry the body (it may hold a token)."""
     from brindle import airgap
 
+    if host is not None:
+        check_origin(url, host, what, scheme)
     try:
         airgap.guard(url, what)
     except airgap.AirGapError as e:
@@ -610,7 +813,7 @@ def _fetch(url: str, *, data: bytes | None = None, headers: dict[str, str] | Non
     req = urllib.request.Request(url, data=data, headers={"Accept": "application/json", **(headers or {})},
                                  method="POST" if data is not None else "GET")
     try:
-        with _client._opener().open(req, timeout=CREDENTIAL_TIMEOUT) as resp:
+        with _client._opener().open(req, timeout=wait) as resp:
             raw = resp.read(MAX_CREDENTIAL_BODY + 1)
     except urllib.error.HTTPError as e:
         raise _err(f"{what} failed: HTTP {e.code} from {urllib.parse.urlsplit(url).hostname}") from None
@@ -712,6 +915,7 @@ def _sso_credentials(name: str, conf: dict, cp: configparser.RawConfigParser, no
         raise _err(f"the AWS SSO sign-in for profile {name!r} has expired; run `aws sso login --profile {name}`")
     query = urllib.parse.urlencode({"account_id": account, "role_name": role})
     got = _fetch(f"https://portal.sso.{sso_region}.amazonaws.com/federation/credentials?{query}",
+                 re.compile(rf"portal\.sso\.{re.escape(sso_region)}\.amazonaws\.com"),
                  headers={"x-amz-sso_bearer_token": token["accessToken"]}, what="the AWS SSO credential request")
     rc = got.get("roleCredentials") or {}
     if not (rc.get("accessKeyId") and rc.get("secretAccessKey")):
@@ -730,31 +934,56 @@ def _adc_path() -> Path:
         / "application_default_credentials.json"
 
 
-def _google_url(url: str | None, what: str) -> str:
-    if not url:
-        raise _err(f"the Google credentials file gives no {what}")
-    check_host("vertex", url)
-    return url
-
-
 def google_access_token(now: float | None = None) -> tuple[str, float | None]:
     """A Google access token from Application Default Credentials, and when
-    it expires."""
+    it expires: the credentials file if there is one, else the metadata
+    server of the machine's attached service account."""
     now = time.time() if now is None else now
     path = _adc_path()
+    named = bool(_setting("GOOGLE_APPLICATION_CREDENTIALS"))
     try:
         info = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        raise _err(f"no Google credentials at {path}: run `gcloud auth application-default login` "
-                   "or `brindle login`") from None
+    except FileNotFoundError:
+        if named:
+            raise _err(f"GOOGLE_APPLICATION_CREDENTIALS names {path}, which doesn't exist") from None
+        return _metadata_token(now)
+    except (OSError, ValueError) as e:
+        raise _err(f"couldn't read the Google credentials at {path}: {e}") from None
+    if not isinstance(info, dict):
+        raise _err(f"the Google credentials at {path} aren't a JSON object")
+    _check_google_urls(info)
+    return _token_for(info, now)
+
+
+def _check_google_urls(info: dict) -> None:
+    """Every URL a credentials file names must be the service it is for,
+    checked before any credential is fetched or sent."""
+    if info.get("token_url"):
+        check_origin(info["token_url"], GOOGLE_STS_HOST, "a Google subject token")
+    if info.get("service_account_impersonation_url"):
+        check_origin(info["service_account_impersonation_url"], GOOGLE_IAM_HOST, "a Google access token")
+    if isinstance(info.get("source_credentials"), dict):
+        _check_google_urls(info["source_credentials"])
+
+
+def _token_for(info: dict, now: float) -> tuple[str, float | None]:
     kind = info.get("type")
     if kind == "authorized_user":
-        got = _fetch(GOOGLE_TOKEN_URL, what="the Google token refresh", data=urllib.parse.urlencode({
-            "grant_type": "refresh_token", "client_id": info.get("client_id", ""),
-            "client_secret": info.get("client_secret", ""),
-            "refresh_token": info.get("refresh_token", "")}).encode(),
-            headers={"Content-Type": "application/x-www-form-urlencoded"})
+        got = _fetch(GOOGLE_TOKEN_URL, GOOGLE_OAUTH_HOST, what="the Google token refresh",
+                     data=urllib.parse.urlencode({
+                         "grant_type": "refresh_token", "client_id": info.get("client_id", ""),
+                         "client_secret": info.get("client_secret", ""),
+                         "refresh_token": info.get("refresh_token", "")}).encode(),
+                     headers={"Content-Type": "application/x-www-form-urlencoded"})
         return _token_of(got, "access_token", now)
+    if kind == "service_account":
+        return _service_account_token(info, now)
+    if kind == "impersonated_service_account":
+        source = info.get("source_credentials")
+        if not isinstance(source, dict):
+            raise _err("the Google impersonation credentials have no source credentials")
+        token, _ = _token_for(source, now)
+        return _impersonate(info, token, now)
     if kind == "external_account":
         return _external_account(info, now)
     raise _err(f"Google credentials of type {kind!r} aren't supported by brindle's native loop; "
@@ -768,6 +997,69 @@ def _token_of(got: dict, field: str, now: float) -> tuple[str, float | None]:
     expires = _epoch(got.get("expireTime")) if "expireTime" in got else \
         (now + float(got["expires_in"]) if got.get("expires_in") else None)
     return str(token), expires
+
+
+def _b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def service_account_assertion(info: dict, now: float) -> str:
+    """The RS256-signed JWT a service account trades for an access token
+    (OAuth's JWT bearer grant), signed with the key file's private key."""
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
+    if not (info.get("client_email") and info.get("private_key")):
+        raise _err("the Google service account key file has no client_email or private_key")
+    try:
+        key = serialization.load_pem_private_key(info["private_key"].encode(), password=None)
+    except (ValueError, TypeError):
+        raise _err("the Google service account's private key can't be read") from None
+    if not isinstance(key, rsa.RSAPrivateKey):
+        raise _err("the Google service account's private key isn't an RSA key")
+    header = {"alg": "RS256", "typ": "JWT"}
+    if info.get("private_key_id"):
+        header["kid"] = info["private_key_id"]
+    claims = {"iss": info["client_email"], "scope": GOOGLE_SCOPE, "aud": GOOGLE_TOKEN_URL,
+              "iat": int(now), "exp": int(now) + 3600}
+    signing_input = _b64url(json.dumps(header).encode()) + "." + _b64url(json.dumps(claims).encode())
+    signature = key.sign(signing_input.encode(), padding.PKCS1v15(), hashes.SHA256())
+    return signing_input + "." + _b64url(signature)
+
+
+def _service_account_token(info: dict, now: float) -> tuple[str, float | None]:
+    # The key file's token_uri is not trusted: the assertion only goes to Google's OAuth host.
+    got = _fetch(GOOGLE_TOKEN_URL, GOOGLE_OAUTH_HOST, what="the Google service account token request",
+                 data=urllib.parse.urlencode({"grant_type": JWT_BEARER,
+                                              "assertion": service_account_assertion(info, now)}).encode(),
+                 headers={"Content-Type": "application/x-www-form-urlencoded"})
+    return _token_of(got, "access_token", now)
+
+
+def _impersonate(info: dict, token: str, now: float) -> tuple[str, float | None]:
+    url = info.get("service_account_impersonation_url")
+    if not url:
+        raise _err("the Google credentials name no service account to impersonate")
+    lifetime = (info.get("service_account_impersonation") or {}).get("token_lifetime_seconds") or 3600
+    body: dict = {"scope": [GOOGLE_SCOPE], "lifetime": f"{int(lifetime)}s"}
+    if info.get("delegates"):
+        body["delegates"] = list(info["delegates"])
+    got = _fetch(url, GOOGLE_IAM_HOST, what="the Google impersonation request", data=json.dumps(body).encode(),
+                 headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
+    return _token_of(got, "accessToken", now)
+
+
+def _metadata_token(now: float) -> tuple[str, float | None]:
+    """The attached service account's token from the metadata server (on
+    Google Cloud: Compute Engine, GKE, Cloud Run, ...)."""
+    try:
+        got = _fetch(METADATA_TOKEN_URL, re.compile(r"metadata\.google\.internal"), scheme="http",
+                     headers={"Metadata-Flavor": "Google"}, what="the Google metadata token request",
+                     wait=METADATA_TIMEOUT)
+    except _client.ClientError as e:
+        raise _err("no Google credentials: run `gcloud auth application-default login` or `brindle login` "
+                   f"(no credentials file, and no metadata server: {e})") from None
+    return _token_of(got, "access_token", now)
 
 
 def _external_account(info: dict, now: float) -> tuple[str, float | None]:
@@ -795,7 +1087,9 @@ def _external_account(info: dict, now: float) -> tuple[str, float | None]:
         raise _err("the Google credentials file has no credential source brindle's native loop can use")
     if not subject:
         raise _err("no Google subject token")
-    sts = _fetch(_google_url(info.get("token_url"), "token_url"), what="the Google token exchange",
+    if not info.get("token_url"):
+        raise _err("the Google credentials file gives no token_url")
+    sts = _fetch(info["token_url"], GOOGLE_STS_HOST, what="the Google token exchange",
                  data=urllib.parse.urlencode({
                      "grant_type": TOKEN_EXCHANGE, "audience": info.get("audience", ""),
                      "scope": GOOGLE_SCOPE, "requested_token_type": ACCESS_TOKEN_TYPE,
@@ -803,14 +1097,9 @@ def _external_account(info: dict, now: float) -> tuple[str, float | None]:
                      "subject_token_type": info.get("subject_token_type", "")}).encode(),
                  headers={"Content-Type": "application/x-www-form-urlencoded"})
     token, expires = _token_of(sts, "access_token", now)
-    impersonate = info.get("service_account_impersonation_url")
-    if not impersonate:
+    if not info.get("service_account_impersonation_url"):
         return token, expires
-    lifetime = (info.get("service_account_impersonation") or {}).get("token_lifetime_seconds") or 3600
-    got = _fetch(_google_url(impersonate, "impersonation URL"), what="the Google impersonation request",
-                 data=json.dumps({"scope": [GOOGLE_SCOPE], "lifetime": f"{int(lifetime)}s"}).encode(),
-                 headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
-    return _token_of(got, "accessToken", now)
+    return _impersonate(info, token, now)
 
 
 # -- per-endpoint auth ----------------------------------------------------------------------------
@@ -847,7 +1136,7 @@ class BedrockAuth:
         self._creds = _Cached(fetch, clock)
 
     def headers(self, method: str, url: str, base: dict[str, str], body: bytes) -> dict[str, str]:
-        check_host("bedrock", url)
+        check_origin(url, bedrock_host(self.region), "AWS credentials")
         return sigv4_headers(method, url, base, body, self.region, "bedrock", self._creds.get(), self.clock())
 
 
@@ -859,7 +1148,7 @@ class VertexAuth:
         self._token = _Cached(token or (lambda: google_access_token(clock())), clock)
 
     def headers(self, method: str, url: str, base: dict[str, str], body: bytes) -> dict[str, str]:
-        check_host("vertex", url)
+        check_origin(url, VERTEX_HOST, "Google credentials")
         return {**base, "Authorization": f"Bearer {self._token.get()}"}
 
 
