@@ -264,7 +264,8 @@ def report(args) -> int:
         for test, result in found["tests"].items():
             if result["outcome"] in ("passed", "skipped"):
                 continue
-            entry = {"test": _clean(test.split("::", 1)[-1]), "outcome": result["outcome"],
+            # A parameter can be megabytes of text, and is in the test's name.
+            entry = {"test": _clean(test.split("::", 1)[-1])[:300], "outcome": result["outcome"],
                      "error": _clean(result.get("error", "")), "where": _clean(result.get("where", ""))}
             for bucket in buckets:
                 if any(_fits(m, file, entry["test"], entry) for m in bucket["match"]):
