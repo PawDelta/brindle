@@ -3,7 +3,9 @@
 After the guard has taken the token (the socket's first frame), the client gets
 every bus event above ``?since=<id>`` (replayed, then tailed every 250 ms),
 plus what no process publishes: a liveness sweep every 2 s, a shared git sweep
-every 5 s, and the Pro status poller's bar text and org notices. When
+every 5 s, and the Pro status poller's bar text and org notices. With
+``?agent=<id>&agent_since=<seq>`` it also follows that native agent's steps
+(``agent_events``: its events after the seq, and the reply being streamed). When
 the client's ``since`` can't be honoured (events pruned, or from another
 database) it is told to ``resnapshot``: fetch the snapshot and inbox afresh."""
 
@@ -151,9 +153,12 @@ class Feed:
     blocking (SQLite, tmux, git): the route runs them on one worker thread."""
 
     def __init__(self, db, since: int = 0, repo_root: str | None = None, poller=None,
-                 panes=None, git_status=None) -> None:
+                 panes=None, git_status=None, follow: tuple[str, int] | None = None) -> None:
         self.db, self.repo_root, self.poller = db, repo_root, poller
         self.last = since
+        # A native agent whose steps the client follows: (agent id, seq it has).
+        self._follow = follow
+        self._follower = None
         self._panes = panes
         self._git_status = git_status
         self._alive: dict[str, bool] | None = None
@@ -176,7 +181,39 @@ class Feed:
         if gap:
             self.last = newest
             return [{"type": "resnapshot", "reason": "events_lost"}]
-        return self.events()
+        return self.events() + self.agent_events()
+
+    def agent_events(self) -> list[dict]:
+        """The followed native agent's new events and streamed text, as one
+        ``agent_events`` message (none when nothing is new). Its owner is
+        checked every time: a session that turns out to belong to another
+        identity ends the following with an ``error``."""
+        if self._follow is None:
+            return []
+        from brindle.daemon.routes_read import native_events_path
+        from brindle.native import events as native_events
+        from brindle.service.errors import ServiceError
+
+        agent_id, since = self._follow
+        try:
+            path = native_events_path(self.db, agent_id)
+        except ServiceError as e:
+            self._follow = self._follower = None
+            return [{"type": "agent_events", "agent_id": agent_id, "error": e.code}]
+        if not path:
+            return []
+        if self._follower is None or str(self._follower.path) != path:
+            self._follower = native_events.Follower(path, since)
+        events: list[dict] = []
+        while page := self._follower.events():
+            events += page
+            if len(page) < native_events.PAGE:
+                break
+        self._follow = (agent_id, self._follower.seq)
+        deltas = self._follower.deltas()
+        if not events and not deltas:
+            return []
+        return [{"type": "agent_events", "agent_id": agent_id, "events": events, "deltas": deltas}]
 
     def events(self) -> list[dict]:
         out: list[dict] = []
@@ -195,7 +232,7 @@ class Feed:
 
     @sweep_timing.timed("event_feed")
     def tick(self, now: float) -> list[dict]:
-        out = self.events()
+        out = self.events() + self.agent_events()
         if now >= self._live_due:
             self._live_due = now + LIVENESS_SECONDS
             out += self._liveness()
@@ -357,6 +394,14 @@ async def events(ws: WebSocket) -> None:
         since = max(0, int(ws.query_params.get("since", "0")))
     except ValueError:
         since = 0
+    # ?agent=<id>&agent_since=<seq>: also follow that native agent's steps.
+    follow = None
+    if ws.query_params.get("agent"):
+        try:
+            agent_since = max(0, int(ws.query_params.get("agent_since", "0")))
+        except ValueError:
+            agent_since = 0
+        follow = (ws.query_params["agent"], agent_since)
     global connected
     await ws.accept()
     connected += 1
@@ -369,7 +414,7 @@ async def events(ws: WebSocket) -> None:
     def open_feed() -> Feed:
         nonlocal db
         db = DB()
-        return Feed(db, since, ws.query_params.get("repo"), getattr(ws.app.state, "poller", None))
+        return Feed(db, since, ws.query_params.get("repo"), getattr(ws.app.state, "poller", None), follow=follow)
 
     def close_db() -> None:
         if db is not None:

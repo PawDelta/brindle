@@ -468,6 +468,37 @@ def agent_transcript(db: DB, request: Request) -> Any:
         raise ServiceError("invalid", "bad cursor", 400) from e
 
 
+def native_events_path(db: DB, agent_id: str) -> str | None:
+    """A native agent's event transcript (brindle.native.events), None while
+    it has none yet; raises not_found or forbidden as the transcript route does."""
+    from brindle import identity_lock
+
+    a = db.get_agent(agent_id)
+    if a is None:
+        raise ServiceError("not_found", "no such agent", 404)
+    if identity_lock.locked_by(a.id):
+        raise ServiceError("forbidden", "session belongs to another identity", 403)
+    return a.transcript_path if a.provider == "native" else None
+
+
+@_json
+def agent_events(db: DB, request: Request) -> Any:
+    """``GET /v1/agents/{id}/events?since=<seq>&limit=<n>``: a native agent's
+    events after ``since``, and once caught up the reply it is streaming.
+    ``WS /v1/events?agent=<id>&agent_since=<seq>`` follows the same live."""
+    from brindle.native import events as native_events
+
+    path = native_events_path(db, request.path_params["id"])
+    try:
+        since = max(0, int(request.query_params.get("since") or 0))
+        limit = min(native_events.PAGE, max(1, int(request.query_params.get("limit") or native_events.PAGE)))
+    except ValueError as e:
+        raise ServiceError("invalid", "since and limit are numbers", 400) from e
+    if not path:
+        return {"v": native_events.VERSION, "events": [], "next": since, "more": False, "deltas": []}
+    return native_events.read(path, since, limit)
+
+
 @_json
 def diff(db: DB, request: Request) -> Any:
     ws = db.get_workspace(request.path_params["id"])
@@ -1903,6 +1934,7 @@ ROUTES = [
     Route("/v1/inbox", _local_read(inbox_, kind=LocalReadLane.RENDER)),    # shares the snapshot's rendering
     Route("/v1/agents/{id}", _local_read(agent)),
     Route("/v1/agents/{id}/transcript", agent_transcript),
+    Route("/v1/agents/{id}/events", agent_events),
     Route("/v1/workspaces/{id:path}/diff", diff),
     # PUT on the same path is the edit (routes_actions); agent callers are refused by the guard.
     Route("/v1/workspaces/{id:path}/file", workspace_file),
