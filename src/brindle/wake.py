@@ -43,6 +43,7 @@ import time
 import uuid
 from pathlib import Path
 
+from brindle import pidctl
 from brindle.config import brindle_home
 from brindle.db import DB, WAITER_CLAIM, Agent
 
@@ -155,13 +156,7 @@ def live(agent: Agent) -> bool:
     pid, _, beat = found
     if pid <= 0 or time.time() - beat > HEARTBEAT:
         return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        pass
-    return True
+    return pidctl.exists(pid)
 
 
 def _register(agent_id: str) -> str:
@@ -312,13 +307,7 @@ def _was_handed(path: Path) -> bool | None:
 def _gone(state: dict) -> bool:
     if time.time() - state["at"] > CLAIM_EXPIRES:
         return True
-    try:
-        os.kill(state["pid"], 0)
-    except ProcessLookupError:
-        return True
-    except PermissionError:
-        pass
-    return False
+    return not pidctl.exists(state["pid"])
 
 
 def reclaim(db: DB, agent_id: str | None = None) -> None:

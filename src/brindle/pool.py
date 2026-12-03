@@ -19,7 +19,6 @@ first sweeps up anything a crashed fill (or a config change) left behind.
 
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import os
 import time
@@ -28,7 +27,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from brindle import disk, git, spawn, workspaces
+from brindle import disk, filelock, git, spawn, workspaces
 from brindle.config import RepoConfig, load_repo_config, worktree_root, worktrees_dir
 from brindle.db import DB, PoolClaim, PoolEntry, Workspace
 
@@ -169,11 +168,11 @@ def _cleanup_lock(repo_root: str, path: str) -> Iterator[None]:
     lock_path = _cleanup_lock_path(repo_root, path)
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with open(lock_path, "a+") as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        filelock.acquire(lock)
         try:
             yield
         finally:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+            filelock.release(lock)
 
 
 @contextmanager
@@ -183,11 +182,11 @@ def claim_lock(repo_root: str) -> Iterator[None]:
     path = _claim_lock_path(repo_root)
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a+") as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        filelock.acquire(lock)
         try:
             yield
         finally:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+            filelock.release(lock)
 
 
 def fill_locked(db: DB, repo_root: str) -> int:
@@ -198,7 +197,7 @@ def fill_locked(db: DB, repo_root: str) -> int:
     lock.parent.mkdir(parents=True, exist_ok=True)
     with open(lock, "a+") as f:
         try:
-            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            filelock.acquire(f, blocking=False)
         except OSError:
             return 0
         try:
@@ -206,7 +205,7 @@ def fill_locked(db: DB, repo_root: str) -> int:
             trim(db, repo_root)
             return fill(db, repo_root)
         finally:
-            fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+            filelock.release(f)
 
 
 def fill_in_background(repo_root: str) -> None:

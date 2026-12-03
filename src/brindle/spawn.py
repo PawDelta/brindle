@@ -67,6 +67,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator, TypeVar
 
+from brindle import pidctl
+
 T = TypeVar("T")
 
 GRACE = 2.0          # seconds a stopped read has between SIGTERM and SIGKILL
@@ -718,7 +720,7 @@ def _wait_read(p: subprocess.Popen, argv: list[str], input: str | bytes | None,
                 first = False
                 continue
             if reap:     # (the group id could in theory be reused once it is empty)
-                _signal_group(p.pid, signal.SIGKILL)
+                _end_group(p.pid, pidctl.kill_tree)
             return subprocess.CompletedProcess(argv, p.returncode, out, err)
     except BaseException:
         _count_stopped()
@@ -745,7 +747,7 @@ def _stop_reads_at_exit() -> None:
     with _reads_lock:
         left = list(_reads)
     for p in left:
-        _signal_group(p.pid, signal.SIGKILL)
+        _end_group(p.pid, pidctl.kill_tree)
     for p in left:
         try:
             p.wait(timeout=GRACE)
@@ -760,13 +762,14 @@ def exit_on_hangup() -> None:
     def _exit(signum: int, frame: Any) -> None:
         raise SystemExit(128 + signum)
 
-    for sig in (signal.SIGHUP, signal.SIGTERM):
-        signal.signal(sig, _exit)
+    signal.signal(signal.SIGTERM, _exit)
+    if not pidctl.WINDOWS:     # which has no SIGHUP
+        signal.signal(signal.SIGHUP, _exit)
 
 
-def _signal_group(pid: int, sig: int) -> None:
+def _end_group(pid: int, end: Callable[[int], None]) -> None:
     try:
-        os.killpg(pid, sig)
+        end(pid)
     except (ProcessLookupError, PermissionError):
         pass
 
@@ -777,12 +780,12 @@ def stop(p: subprocess.Popen, grace: float | None = None) -> tuple[Any, Any]:
     ``grace`` seconds. Returns what it had printed."""
     grace = GRACE if grace is None else grace
     out = err = None
-    _signal_group(p.pid, signal.SIGTERM)
+    _end_group(p.pid, pidctl.terminate_tree)
     try:
         out, err = p.communicate(timeout=grace)
     except subprocess.TimeoutExpired:
         pass
-    _signal_group(p.pid, signal.SIGKILL)   # the leader may be gone and a child of it not
+    _end_group(p.pid, pidctl.kill_tree)   # the leader may be gone and a child of it not
     if p.returncode is None or out is None:
         try:
             out, err = p.communicate(timeout=grace)
@@ -1579,6 +1582,8 @@ def start_job_wrapper(
     """Launch the trusted job wrapper in a dedicated session via :func:`start` and wait for confirmed sandbox startup."""
     import json
 
+    if pidctl.WINDOWS:     # trusted_sandbox_launcher refuses first: the wrapper is macOS's
+        raise RuntimeError("Daemon jobs are not supported on Windows yet")
     cmd_list = [str(a) for a in sandboxed_argv]
     probe_argv: list[str] = []
     if len(cmd_list) >= 3 and cmd_list[0] == TRUSTED_MACOS_SANDBOX_EXEC and cmd_list[1] == "-p":

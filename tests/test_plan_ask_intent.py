@@ -178,18 +178,18 @@ def test_publisher_reopens_a_cache_entry_culled_between_open_and_lock(db, monkey
     assert intent.pick(messages, "plan", turn=turn, ask=model("1")) == 0
     [entry] = list(Path(db.path + ".intent").iterdir())
     now = entry.stat().st_mtime + visual_offers.FOLD + 1
-    flock = intent.fcntl.flock
+    acquire = intent.filelock.acquire
     culled = False
 
-    def cull_before_lock(slot, operation):
+    def cull_before_lock(slot, **how):
         nonlocal culled
         if not culled:
             culled = True
             intent.prune_cache(db.path, now)
             assert not entry.exists()
-        flock(slot, operation)
+        acquire(slot, **how)
 
-    monkeypatch.setattr(intent.fcntl, "flock", cull_before_lock)
+    monkeypatch.setattr(intent.filelock, "acquire", cull_before_lock)
     assert intent.pick(messages, "plan", turn=turn, ask=model("0")) is None
     assert intent.pick(messages, "plan", turn=turn, ask=model("1")) is None
 

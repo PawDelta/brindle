@@ -28,7 +28,6 @@ non-blocking ``flock``), so concurrent brindle processes don't double-send.
 from __future__ import annotations
 
 import atexit
-import fcntl
 import json
 import logging
 import os
@@ -39,6 +38,7 @@ import threading
 import time
 from contextlib import contextmanager
 
+from brindle import filelock
 from brindle.events import ROUTE_HEALTH, Event, EventsPlugin
 
 from brindle.pro.orgkey import OrgKey, OrgKeys, repo_identity
@@ -179,11 +179,11 @@ class Spool:
         finally:
             os.umask(old)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+            filelock.acquire(fd, blocking=blocking)
             try:
                 yield
             finally:
-                fcntl.flock(fd, fcntl.LOCK_UN)
+                filelock.release(fd)
         finally:
             os.close(fd)
 
@@ -259,14 +259,14 @@ class Spool:
             os.umask(old)
         try:
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                filelock.acquire(fd, blocking=False)
             except BlockingIOError:
                 yield False
                 return
             try:
                 yield True
             finally:
-                fcntl.flock(fd, fcntl.LOCK_UN)
+                filelock.release(fd)
         finally:
             os.close(fd)
 
