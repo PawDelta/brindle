@@ -1,3 +1,5 @@
+import base64
+import json
 import os
 import signal
 import subprocess
@@ -6,7 +8,9 @@ import threading
 
 import pytest
 
-from brindle import pidctl, spawn
+from brindle import agents, pidctl, procs, reap, sidebar_follow, spawn, tmux
+from brindle.db import Agent, Workspace
+from brindle.service import errors
 
 # The child says it started, then holds the leader's stdin and stdout until it ends.
 _CHILD = "import os, sys; os.write(1, b'started'); sys.stdin.buffer.read()"
@@ -105,6 +109,101 @@ def test_a_windows_tree_outlives_no_one_whose_parent_went_with_the_leader(monkey
                         lambda k: {pid: row[0] for pid, row in k.rows.items() if row[2] == 259})
     pidctl.kill_tree(10)
     assert kernel.ended == [10, 12]
+
+
+class _Machine:
+    """A Windows machine on which agent ``a1`` runs: what its process list says, and the
+    processes themselves (``kernel``), which may have changed since."""
+
+    def __init__(self, db, monkeypatch):
+        home = os.path.abspath(os.environ["BRINDLE_HOME"])
+        self.code, self.closed = 0, []
+
+        def launcher(agent, home=home):
+            spec = os.path.join(home, "launch", "launch-x.json")
+            return f"python.exe -I -m brindle.tmux @brindle_agent {agent} l1 " \
+                   + base64.urlsafe_b64encode(spec.encode()).decode()
+
+        self.rows = {       # pid: its parent, when it began, its command line
+            os.getpid(): (4, 100, "python.exe -m brindle daemon"),
+            20: (4, 200, r'"C:\bin\psmux.exe" server -s brindle_a'),
+            30: (20, 300, launcher("a1")), 31: (30, 310, "claude.exe"), 32: (31, 320, "python.exe -m brindle mcp"),
+            33: (31, 250, "older than 31: its parent was another process 31"), 34: (33, 330, "its child"),
+            35: (31, 350, "claude.exe daemon run"), 36: (35, 360, "claude.exe --resume another"),
+            37: (31, 370, "psmux.exe server -s persons"), 38: (37, 380, "powershell.exe"),
+            40: (20, 400, launcher("a2")), 41: (40, 410, "claude.exe"),
+            50: (20, 500, launcher("a1", os.path.join(home, "other"))), 51: (50, 510, "claude.exe"),
+            60: (4, 600, "notepad.exe, whose pid a closed pane had"),
+        }
+        self.kernel = _Kernel32(**{f"p{pid}": (parent, began) for pid, (parent, began, _) in self.rows.items()})
+        self.kernel.rows[39] = [31, 390, 259]       # started since the list was read
+        _on_windows(monkeypatch, self.kernel)
+        monkeypatch.setattr(pidctl, "_windows_parents",
+                            lambda k, without=(): {pid: row[0] for pid, row in k.rows.items()})
+        monkeypatch.setattr(spawn, "read", self.read)
+        monkeypatch.setattr(agents, "same_server", lambda *a: True)
+        monkeypatch.setattr(agents, "owns_pane", lambda *a: True)
+        monkeypatch.setattr(agents, "is_alive", lambda *a: True)
+        monkeypatch.setattr(sidebar_follow, "rescue_sidebar_from_window", lambda *a: None)
+        monkeypatch.setattr(tmux, "window_pids", lambda *a: [30, 60])
+        monkeypatch.setattr(tmux, "kill_window", self.closed.append)
+        db.add_workspace(Workspace("w", "/repo", "w", "worktree", "main", "main", "/repo", None, "s", 1.0))
+        db.add_agent(Agent("a1", "w", "developer", "claude", None, "interactive", "idle", "%7", None, 1.0))
+
+    def read(self, argv, **kw):
+        rows = [{"ProcessId": pid, "ParentProcessId": parent, "CommandLine": command, "Began": began}
+                for pid, (parent, began, command) in self.rows.items()]
+        return subprocess.CompletedProcess(argv, self.code, "" if self.code else json.dumps(rows), "")
+
+
+@pytest.fixture
+def machine(db, monkeypatch):
+    return _Machine(db, monkeypatch)
+
+
+def test_closing_an_agent_on_windows_ends_its_panes_tree_and_nothing_else(db, machine):
+    agents.close(db, "a1")
+    assert sorted(machine.kernel.ended) == [30, 31, 32, 39]
+    assert machine.closed == ["%7"]
+
+
+@pytest.mark.variant("a pid reused between the process list and the kill is another's process")
+def test_a_windows_pid_that_came_round_again_since_the_list_is_not_ended(db, machine):
+    machine.kernel.rows[31][1] = 385       # another process has 31 now, and started 39
+    agents.close(db, "a1")
+    assert sorted(machine.kernel.ended) == [30, 32]
+
+
+def test_nothing_is_ended_on_windows_when_the_process_list_fails(db, machine):
+    machine.code = 1
+    with pytest.raises(spawn.Busy) as told:
+        agents.close(db, "a1")
+    assert errors.from_exception(told.value).code == "busy"
+    assert machine.kernel.ended == machine.closed == []
+    assert db.get_agent("a1").dismissed_at is None
+
+
+def test_a_windows_session_being_reaped_loses_only_this_homes_panes(machine):
+    session = tmux.SessionInfo("s", False, 0, 0, None, [
+        tmux.PaneInfo(f"%{pid}", pid, "", "", False, "", 0) for pid in (40, 50, 60)])
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(tmux, "kill_session", machine.closed.append)
+        reap._kill(session, True)()
+    assert sorted(machine.kernel.ended) == [40, 41]
+    assert machine.closed == ["s"]
+
+
+def test_what_a_closed_windows_pane_left_behind_is_ended(machine):
+    procs.hand_off([30])
+    assert procs.handed_orphans() == {}         # its pane still runs
+    for pid in (30, 31):
+        del machine.rows[pid]
+        machine.kernel.rows[pid][2] = 0
+    machine.kernel.rows[39][0] = 1
+    left = procs.handed_orphans()
+    assert set(left) == {32}
+    assert procs.terminate(set(left), owned=left) == 1
+    assert machine.kernel.ended == [32]
 
 
 def test_a_windows_process_that_ends_as_it_is_killed_is_gone_not_refused(monkeypatch):

@@ -12,15 +12,17 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
 import subprocess
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from brindle import pidctl
 from brindle.config import brindle_home
 
 if TYPE_CHECKING:
-    from brindle.db import DB
+    from brindle.db import DB, Workspace
 
 FILES = {
     "README.md": "# brindle demo\n\nA small text toolkit. Run the tests with `python3 -m unittest -q`.\n",
@@ -204,10 +206,27 @@ def discard(db: DB, root: Path) -> bool:
     # The path may have been replaced while the sessions were being stopped.
     if not is_demo_repo(root) or os.path.realpath(root) != repo:
         return False
+    if pidctl.WINDOWS:
+        _let_go(root, spaces)
     shutil.rmtree(root)
     for ws in spaces:
         db.delete_workspace(ws.id)
     return True
+
+
+def _let_go(root: Path, spaces: list[Workspace]) -> None:
+    """What keeps Windows from removing the closed practice repo ``root``: a
+    process in the folder (its sessions' shell windows), and read-only files
+    (git's objects)."""
+    from brindle import tmux
+
+    for session in {ws.tmux_session for ws in spaces if ws.tmux_session}:
+        tmux.kill_session(session)
+    for folder, _, files in os.walk(root):
+        for name in files:
+            path = os.path.join(folder, name)
+            if not os.path.islink(path):
+                os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
 
 
 def create(local: bool = False, provider: str | None = None) -> Path:
