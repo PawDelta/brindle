@@ -143,10 +143,17 @@ class Endpoint:
             return self._azure_url()
         return base + "/chat/completions"
 
+    def azure_model_id(self) -> str:
+        """Return the model ID even when a profile was loaded without the catalog."""
+        from brindle.native.catalog import AZURE_ENV
+
+        provider, _, model_id = self.model.partition("/")
+        return model_id if model_id and provider in AZURE_ENV else self.model
+
     def azure_deployment(self) -> str:
         path = urllib.parse.urlsplit(self.base_url).path
         deployment = path.partition("/openai/deployments/")[2].partition("/")[0]
-        return urllib.parse.unquote(deployment) if deployment else self.model
+        return urllib.parse.unquote(deployment) if deployment else self.azure_model_id()
 
     def _azure_url(self) -> str:
         url = urllib.parse.urlsplit(self.base_url)
@@ -611,10 +618,12 @@ class Client:
                 out.append({"role": "tool", "tool_call_id": m["tool_call_id"], "content": m["content"]})
             else:
                 out.append({"role": role, "content": m["content"]})
-        model = self.endpoint.azure_deployment() if self.endpoint.api == "azure" else self.endpoint.model
+        model = self.endpoint.model
         limit_field = "max_tokens"
-        if self.endpoint.api == "azure" and re.match(r"(?:o[0-9]|gpt-[56])(?:[.-]|$)", self.endpoint.model):
-            limit_field = "max_completion_tokens"
+        if self.endpoint.api == "azure":
+            model = self.endpoint.azure_deployment()
+            if re.match(r"(?:o[0-9]|gpt-[56])(?:[.-]|$)", self.endpoint.azure_model_id()):
+                limit_field = "max_completion_tokens"
         payload: dict = {"model": model, "messages": out,
                          limit_field: self.endpoint.max_tokens, "stream": False}
         if tools:

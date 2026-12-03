@@ -87,12 +87,14 @@ def test_explicit_azure_deployment_works_without_catalog_entry(tmp_path, monkeyp
     assert Client(endpoint)._headers().get("api-key") == "fixture-key"
 
 
-@pytest.mark.parametrize("model,version,limit_field,cold_cache", [
-    ("gpt-4o", "2024-06-01", "max_tokens", False),
-    ("o3", "2025-04-01-preview", "max_completion_tokens", False),
-    ("o3", "2025-04-01-preview", "max_completion_tokens", True),
+@pytest.mark.parametrize("model,version,limit_field,cold_cache,explicit", [
+    ("gpt-4o", "2024-06-01", "max_tokens", False, False),
+    ("o3", "2025-04-01-preview", "max_completion_tokens", False, False),
+    ("o3", "2025-04-01-preview", "max_completion_tokens", True, False),
+    pytest.param("o3", "2025-04-01-preview", "max_completion_tokens", True, True, id="explicit-cold-o3"),
 ])
-def test_azure_deployment_request(tmp_path, monkeypatch, provider_table, model, version, limit_field, cold_cache):
+def test_azure_deployment_request(
+        tmp_path, monkeypatch, provider_table, model, version, limit_field, cold_cache, explicit):
     monkeypatch.setenv("AZURE_RESOURCE_NAME", "fixture-resource")
     monkeypatch.setenv("AZURE_API_KEY", "fixture-key")
     table = provider_table("azure", model, ["AZURE_RESOURCE_NAME", "AZURE_API_KEY"], npm="@ai-sdk/azure")
@@ -107,13 +109,17 @@ def test_azure_deployment_request(tmp_path, monkeypatch, provider_table, model, 
     assert default_url.path == f"/openai/deployments/{model}/chat/completions"
     assert parse_qs(default_url.query).get("api-version")
 
+    api_settings = "api: azure\napi_key_env: AZURE_API_KEY\n" if explicit else ""
     profile_file.write_text(
         f"---\nprovider: native\nmodel: azure/{model}\n"
         f"base_url: https://another-resource.openai.azure.com/openai/deployments/team-gpt?api-version={version}\n"
+        f"{api_settings}"
         "---\nAzure worker\n")
     if cold_cache:
         monkeypatch.setattr(catalog, "_read_cache", lambda: None)
         monkeypatch.setattr(catalog, "load", lambda: table)
+    if explicit:
+        monkeypatch.setattr(catalog, "load", lambda: pytest.fail("explicit Azure profile fetched the catalog"))
     endpoint = endpoint_for(load_profile("azure-test", str(tmp_path)))
     requests = []
 
