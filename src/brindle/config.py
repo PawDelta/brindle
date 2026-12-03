@@ -20,7 +20,7 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from brindle import filelock, spawn
+from brindle import filelock, pidctl, spawn
 from brindle.model_names import canonical
 from brindle.worker_models import TIER_PREFERENCES
 
@@ -447,10 +447,28 @@ CHECK_CONCURRENCY_CAP = 6
 
 
 def _memory_gb() -> float:
+    """Physical RAM in GiB, or 0.0 when it can't be told."""
     try:
+        if pidctl.WINDOWS:     # which has no os.sysconf
+            return _windows_memory_bytes() / 2**30
         return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30
     except (ValueError, OSError):
         return 0.0
+
+
+def _windows_memory_bytes() -> int:
+    import ctypes
+    from ctypes import wintypes
+
+    class Status(ctypes.Structure):     # MEMORYSTATUSEX
+        _fields_ = [("dwLength", wintypes.DWORD), ("load", wintypes.DWORD),
+                    *[(name, ctypes.c_ulonglong) for name in
+                      ("total", "free", "total_page", "free_page", "total_virtual", "free_virtual", "extended")]]
+
+    status = Status(dwLength=ctypes.sizeof(Status))
+    if not ctypes.WinDLL("kernel32", use_last_error=True).GlobalMemoryStatusEx(ctypes.byref(status)):  # type: ignore[attr-defined]
+        raise OSError("cannot read physical memory")
+    return status.total
 
 
 def check_xdist_workers(slots: int) -> int:

@@ -144,18 +144,22 @@ brindle                   # a supervisor chat here, with the live sidebar
 
 The CLI can also be installed without WSL, from PowerShell, with no admin rights. This is a
 preview: brindle 0.6.10 on PyPI does not start on native Windows, so until a release with
-Windows support, install from a checkout (below).
+Windows support, install from a checkout of this repository:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/PawDelta/brindle/main/scripts/install.ps1 | iex"
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -Source .
 ```
 
 [`scripts/install.ps1`](https://github.com/PawDelta/brindle/blob/main/scripts/install.ps1)
 installs uv if it's missing, [psmux](https://github.com/psmux/psmux) with winget if `psmux`
 isn't on PATH, and brindle with `uv tool install` on an x64 CPython 3.12 (on ARM64 Windows
 too). It adds uv's tool folder to your PATH if needed, tells you how to install git or Claude
-Code if they're missing, and ends with `brindle doctor`. To install from a checkout instead
-of PyPI: `powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -Source .`
+Code if they're missing, and ends with `brindle doctor`. Once a release supports Windows,
+this installs it from PyPI with no checkout:
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/PawDelta/brindle/main/scripts/install.ps1 | iex"
+```
 
 The app and the CLI run on the same engine, so you can use both on the same sessions.
 
