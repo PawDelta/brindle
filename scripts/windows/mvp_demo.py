@@ -82,6 +82,10 @@ BLOCKERS = [{"where": where, "problem": problem, "found": found, "test": test} f
      "run", "test_a_limits_reset_time_is_told_without_glibcs_strftime"),
     ("procs.table", "ran ps: no agent could be stopped, no session closed and no practice run ended", "run",
      "tests/test_pidctl.py::test_closing_an_agent_on_windows_ends_its_panes_tree_and_nothing_else"),
+    ("tmux.kill_window", "psmux closed the session's active window, not the stopped agent's", "run",
+     "tests/test_mux_windows.py::test_a_panes_window_is_closed_not_the_sessions_active_one"),
+    ("demo.discard", "the practice repo's read-only files and shell windows kept it from being removed", "read",
+     "test_an_ended_practice_run_leaves_no_session_or_read_only_file_behind"),
 )]
 
 # -- in the VM ------------------------------------------------------------------------------------
@@ -227,7 +231,8 @@ class Demo:
     def state(self) -> str:
         agents = [dict(row) for row in self.rows("SELECT id, profile, mode, status, pipeline, merge_failed, failed_why, "
                                                  "hooks_off FROM agents")]
-        return "agents: " + json.dumps(agents)
+        events = [tuple(row) for row in self.rows("SELECT * FROM events ORDER BY id DESC LIMIT 12")]
+        return f"agents: {json.dumps(agents)}. Last events, newest first: {events}"
 
     def git(self, *args: str) -> str:
         done = subprocess.run(["git", "-C", str(self.repo), *args], capture_output=True, encoding="utf-8",
@@ -473,6 +478,9 @@ class Demo:
         said = self.gone(close)
         if not self.agent(self.root)["dismissed_at"]:
             raise Failed("the session isn't closed in brindle's database")
+        left = self.psmux(self.server, "list-panes", "-a", "-F", "#{session_name} #{pane_id} #{pane_start_command}")
+        if f" {self.root} " in left:
+            raise Failed(f"its window was left: {left}")
         return said
 
     def practice(self) -> str:

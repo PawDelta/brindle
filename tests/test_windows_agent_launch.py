@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import (active_ping, agents, autopilot, check_scope, checkpoint, config, coverage_map, disk, entry, git,
+from brindle import (active_ping, agents, autopilot, check_scope, checkpoint, config, coverage_map, demo, disk, entry, git,
                      history, intent, permissions, pidctl, provider_health, provider_homes, providers,
                      providers_install, quota, signin_pause, spawn, tmux, workspaces)
 from brindle.config import set_local
@@ -311,3 +311,24 @@ def test_repository_hooks_are_forwarded_without_symlinks(repo, tmp_path, monkeyp
     git.run(["commit", "--allow-empty", "-F", str(message)], repo)
     assert (repo / "hook-runs").read_text().strip() == "pre-commit"
     assert git.out(["log", "-1", "--format=%B"], repo).strip() == "A change"
+
+
+def test_an_ended_practice_run_leaves_no_session_or_read_only_file_behind(db, brindle_home, monkeypatch):
+    monkeypatch.setattr(pidctl, "WINDOWS", True)
+    root = brindle_home / "demo" / "textkit-1"
+    (root / ".git").mkdir(parents=True)
+    git_object = root / ".git" / "object"
+    git_object.write_text("as git leaves its objects")
+    git_object.chmod(0o444)
+    db.add_workspace(Workspace("w-1", str(root), "main", "root", "main", None, str(root), None, "brindle_demo", 1.0))
+    holding = ["brindle_demo"]
+    monkeypatch.setattr(tmux, "kill_session", holding.remove)
+
+    def rmtree(path):       # as Windows refuses, on any platform
+        assert not holding and os.access(git_object, os.W_OK)
+        real(path)
+
+    real = demo.shutil.rmtree
+    monkeypatch.setattr(demo.shutil, "rmtree", rmtree)
+    assert demo.discard(db, root)
+    assert not root.exists() and db.get_workspace("w-1") is None
