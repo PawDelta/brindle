@@ -7,7 +7,6 @@ git's own stderr, and a hung git process can't hang the orchestrator.
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import os
 import re
 import shlex
@@ -19,7 +18,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from brindle import spawn
+from brindle import filelock, spawn
 
 TIMEOUT = 120
 BASE_CONFIG_KEY = "brindle-base"
@@ -1073,16 +1072,12 @@ def _add_exclude(root: str | Path, pattern: str) -> None:
     info = Path(out(["rev-parse", "--path-format=absolute", "--git-common-dir"], root)) / "info"
     info.mkdir(parents=True, exist_ok=True)
     # Locked, so two creates at once neither lose nor repeat the line.
-    with open(info / "exclude", "a+", encoding="utf-8") as fh:
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-        try:
-            fh.seek(0)
-            existing = fh.read()
-            if pattern not in existing.splitlines():
-                sep = "" if not existing or existing.endswith("\n") else "\n"
-                fh.write(f"{sep}{pattern}\n")
-        finally:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    with open(info / "exclude", "a+", encoding="utf-8") as fh, filelock.held(fh):
+        fh.seek(0)
+        existing = fh.read()
+        if pattern not in existing.splitlines():
+            sep = "" if not existing or existing.endswith("\n") else "\n"
+            fh.write(f"{sep}{pattern}\n")
 
 
 def remove_worktree(root: str | Path, path: str | Path, force: bool = False) -> None:
@@ -1549,7 +1544,7 @@ def checkout_lock(path: str | Path, timeout: float | None = None):
         deadline = time.monotonic() + timeout
         while True:
             try:
-                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                filelock.acquire(fh, blocking=False)
                 break
             except BlockingIOError:
                 if time.monotonic() >= deadline:
@@ -1561,7 +1556,7 @@ def checkout_lock(path: str | Path, timeout: float | None = None):
         try:
             yield
         finally:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            filelock.release(fh)
 
 
 class PushRefused(GitError):
