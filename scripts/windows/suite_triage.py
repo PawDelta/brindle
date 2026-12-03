@@ -183,7 +183,7 @@ def run_file(file: str, out: Path, ci_like: bool) -> dict:
 
 
 def run(args) -> int:
-    out = Path(args.results)
+    out = Path(args.results).resolve()      # tests change folder while the plugin writes
     out.mkdir(parents=True, exist_ok=True)
     files = args.files or sorted(p.as_posix() for p in Path("tests").rglob("test_*.py"))
     todo = [f for f in files if args.again or not (out / (f.replace("/", "__") + ".json")).exists()]
