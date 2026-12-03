@@ -124,7 +124,8 @@ pub enum SignIn {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Detection {
-    /// "mac", "linux" or "other": what installing tmux takes differs.
+    /// "mac", "linux" (WSL too), "windows" or "other": what installing tmux
+    /// (psmux on native Windows) takes differs.
     pub os: &'static str,
     pub tools: Vec<Tool>,
     /// Homebrew, which installs tmux on macOS.
@@ -306,6 +307,7 @@ fn this_os() -> &'static str {
     match std::env::consts::OS {
         "macos" => "mac",
         "linux" => "linux",
+        "windows" => "windows",
         _ => "other",
     }
 }

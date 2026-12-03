@@ -6,8 +6,8 @@
 //! it does everywhere else (`daemon`); a pane's view comes over its WebSocket
 //! (`pty_bridge`), as it does from WSL.
 //!
-//! Which of the two a Windows app uses is `choose`'s: WSL when
-//! $BRINDLE_WSL_DISTRO names a distribution, else a native brindle when there
+//! Which of the two a Windows app uses is `choose`'s: what $BRINDLE_ENGINE
+//! says ("native" or "wsl"), else WSL when $BRINDLE_WSL_DISTRO names a distribution, else a native brindle when there
 //! is one (the engine the app carries, or `brindle` on PATH), else WSL when it
 //! has a distribution, as before there was a native engine.
 //!
@@ -41,9 +41,20 @@ pub enum Mode {
     Wsl,
 }
 
-/// The mode, given $BRINDLE_WSL_DISTRO, whether a native brindle is here, and
-/// whether WSL has a distribution (asked only when it matters: it runs wsl.exe).
-pub fn choose(wsl_distro: Option<&str>, native: bool, has_distribution: impl FnOnce() -> bool) -> Mode {
+/// The mode, given $BRINDLE_ENGINE (anything but "native" and "wsl" is as if
+/// unset), $BRINDLE_WSL_DISTRO, whether a native brindle is here, and whether
+/// WSL has a distribution (asked only when it matters: it runs wsl.exe).
+pub fn choose(
+    engine: Option<&str>,
+    wsl_distro: Option<&str>,
+    native: bool,
+    has_distribution: impl FnOnce() -> bool,
+) -> Mode {
+    match engine.map(|engine| engine.trim().to_ascii_lowercase()).as_deref() {
+        Some("native") => return Mode::Native,
+        Some("wsl") => return Mode::Wsl,
+        _ => {}
+    }
     if wsl_distro.is_some_and(|name| !name.trim().is_empty()) {
         return Mode::Wsl;
     }
@@ -252,6 +263,7 @@ pub fn hide_console(cmd: &mut Command) {
 
 /// The first run's install without WSL: uv, psmux (which runs the agents'
 /// panes) and brindle, as `setup::INSTALL_SCRIPT` installs them elsewhere.
+/// A psmux already here is kept, whatever its version.
 /// x64 Python on ARM64 too: loro and cryptography have no ARM64 wheels.
 pub const INSTALL_SCRIPT: &str = r#"
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
@@ -271,7 +283,7 @@ if (-not (Have uv)) {
 }
 if (-not (Have psmux)) {
   Run 'installing psmux' {
-    winget install --exact --id marlocarlo.psmux --accept-source-agreements --accept-package-agreements --disable-interactivity
+    winget install --exact --id marlocarlo.psmux --version 3.4.0 --source winget --accept-source-agreements --accept-package-agreements --disable-interactivity
   }
 }
 $spec = 'brindle'
@@ -330,7 +342,9 @@ mod run {
     pub fn mode() -> Mode {
         SETTLED.get().copied().unwrap_or_else(|| {
             let native = crate::setup::tool_path().ok().and_then(|path| found(&path)).is_some();
-            choose(std::env::var("BRINDLE_WSL_DISTRO").ok().as_deref(), native, crate::wsl::has_distribution)
+            let var = |name| std::env::var(name).ok();
+            let (engine, distro) = (var("BRINDLE_ENGINE"), var("BRINDLE_WSL_DISTRO"));
+            choose(engine.as_deref(), distro.as_deref(), native, crate::wsl::has_distribution)
         })
     }
 
@@ -429,14 +443,18 @@ mod tests {
     fn native_engine_mode_on_windows() {
         let unasked = || -> bool { panic!("WSL asked for its distributions") };
         // WSL configured: it wins over a native brindle, as it was before there was one.
-        assert_eq!(choose(Some("Ubuntu"), true, unasked), Mode::Wsl);
-        assert_eq!(choose(Some("Ubuntu"), false, unasked), Mode::Wsl);
+        assert_eq!(choose(None, Some("Ubuntu"), true, unasked), Mode::Wsl);
+        assert_eq!(choose(None, Some("Ubuntu"), false, unasked), Mode::Wsl);
         // Not configured (unset or blank): a native brindle is used, whatever WSL has.
-        assert_eq!(choose(None, true, unasked), Mode::Native);
-        assert_eq!(choose(Some(" "), true, unasked), Mode::Native);
+        assert_eq!(choose(None, None, true, unasked), Mode::Native);
+        assert_eq!(choose(None, Some(" "), true, unasked), Mode::Native);
         // No native brindle: the WSL the app used before, else a native first run.
-        assert_eq!(choose(None, false, || true), Mode::Wsl);
-        assert_eq!(choose(None, false, || false), Mode::Native);
+        assert_eq!(choose(None, None, false, || true), Mode::Wsl);
+        assert_eq!(choose(None, None, false, || false), Mode::Native);
+        // $BRINDLE_ENGINE is over all of that; one it doesn't know is as if unset.
+        assert_eq!(choose(Some("native"), Some("Ubuntu"), false, unasked), Mode::Native);
+        assert_eq!(choose(Some("wsl"), None, true, unasked), Mode::Wsl);
+        assert_eq!(choose(Some("other"), None, false, || true), Mode::Wsl);
     }
 
     #[test]

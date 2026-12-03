@@ -711,8 +711,9 @@ installer is unsigned and kept as a workflow artifact only, nothing is
 published, and it shows a SmartScreen warning.
 
 The Windows app runs its engine natively or inside WSL
-(`src-tauri/src/native_engine.rs`, `choose`): in WSL when
-`$BRINDLE_WSL_DISTRO` is set, else natively when it finds a native brindle,
+(`src-tauri/src/native_engine.rs`, `choose`): where `$BRINDLE_ENGINE` says
+(`native` or `wsl`; `native` is how to choose it on a machine that has WSL and
+no native brindle yet), else in WSL when `$BRINDLE_WSL_DISTRO` is set, else natively when it finds a native brindle,
 else in WSL when WSL has a distribution, else natively (the first run installs
 it). The choice stands once a daemon was found, until the app restarts.
 
@@ -722,7 +723,8 @@ else the first `brindle.exe` on PATH, in uv's tool directory or in
 `%USERPROFILE%\.local\bin`. It reads the port and token from
 `%USERPROFILE%\.brindle\daemon.json`, and uses them only while the process
 named there runs and began when the file says. The first run installs uv,
-psmux (with winget) and brindle through PowerShell.
+psmux 3.4.0 (with winget; one already installed is kept, whatever its version)
+and brindle through PowerShell.
 `scripts/windows/check_app.py` type-checks the Windows code on another OS, with
 the C compiler stubbed; only the workflow's `windows` job builds it and runs
 its tests there.
