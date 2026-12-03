@@ -28,6 +28,7 @@ import asyncio
 import atexit
 import contextvars
 import fcntl
+import gc
 import ipaddress
 import json
 import logging
@@ -73,6 +74,23 @@ def _raise_file_limit() -> None:
             resource.setrlimit(resource.RLIMIT_NOFILE, (target, hard))
     except (OSError, ValueError):
         log.warning("brindle: couldn't raise the daemon's file descriptor limit", exc_info=True)
+
+
+# Collections, by generation: allocations between gen-0 collections (CPython's
+# default 700), then gen-0 runs per gen-1 and gen-1 runs per gen-2.
+GC_THRESHOLD = (20_000, 50, 100)
+
+
+def tune_gc() -> None:
+    """Keep the collector off the daemon's hot paths. Everything alive once
+    the daemon has started (modules, the app, caches) goes to the permanent
+    generation, out of every later collection, and collections come after
+    more allocations. A live sample during the app's reads had the collector
+    in ~17% of the samples that held the GIL, each collection stopping every
+    other thread while it walked the whole heap."""
+    gc.collect()
+    gc.freeze()
+    gc.set_threshold(*GC_THRESHOLD)
 
 
 class DaemonError(Exception):
@@ -251,13 +269,10 @@ def _agents_running() -> bool:
 
     try:
         panes = tmux.list_panes()
-        db = DB()
-        try:
-            return (any(job.source == "owned" for job in db.list_active_jobs())
-                    or any(agents.is_alive(a, panes) for a in db.list_agents()
-                           if a.status not in ("done", "paused")))
-        finally:
-            db.conn.close()
+        db = DB.reader()
+        return (any(job.source == "owned" for job in db.list_active_jobs())
+                or any(agents.is_alive(a, panes) for a in db.list_agents()
+                       if a.status not in ("done", "paused")))
     except Exception:
         return True     # can't tell: stay up rather than strand an app
 
@@ -1557,6 +1572,7 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
 
     # Its requests take the Pro access token from memory: none waits on a sign-in refresh.
     warm = warm_token.start()
+    tune_gc()       # everything the start has built stays: out of later collections
     try:
         _run(run())
     finally:

@@ -4,12 +4,14 @@
 
 from __future__ import annotations
 
+import contextvars
 import dataclasses
 import json
 import logging
 import math
 import os
 import posixpath
+import queue
 import threading
 import time
 from collections.abc import Awaitable, Callable
@@ -111,27 +113,37 @@ class HeavyReadLane:
             self.admission.release()
 
 
-def _json(fn: Callable[[DB, Request], Any]) -> Callable[[Request], JSONResponse]:
+def _json(fn: Callable[[DB, Request], Any], *, reads: bool = False) -> Callable[[Request], JSONResponse]:
     """A sync handler (Starlette runs it on a thread) whose return value is the
     JSON body and whose exceptions become the service's error JSON. Owns the
-    request's DB, including on error responses."""
+    request's DB, including on error responses. ``reads``: the request reads
+    through its thread's DB.reader() (what little it writes goes through
+    ``db.writer``) instead of opening a connection of its own."""
     @wraps(fn)
     def handler(request: Request) -> JSONResponse:
         from brindle.pro import credentials
 
         try:
-            db = DB()
+            db = DB.reader() if reads else DB()
             try:
                 with credentials.reading():
                     return JSONResponse(fn(db, request))
             finally:
-                db.conn.close()
+                if reads:
+                    db.done()
+                else:
+                    db.conn.close()
         except Exception as e:  # noqa: BLE001 - every engine error maps to a ServiceError
             err = from_exception(e)
             if err.code == "internal":
                 log.exception("brindle: daemon route %s failed", request.url.path)
             return JSONResponse(err.to_json(), status_code=err.http_status)
     return handler
+
+
+def _read_json(fn: Callable[[DB, Request], Any]) -> Callable[[Request], JSONResponse]:
+    """``_json`` for the app's frequent reads (snapshot, inbox, sessions)."""
+    return _json(fn, reads=True)
 
 
 def _heavy_json(fn: Callable[[DB, Request], Any]) -> Callable[[Request], Awaitable[JSONResponse]]:
@@ -254,13 +266,17 @@ def _shared_panes(db: DB) -> tuple[Any, dict[str, str]]:
     with view.lock:
         now = time.monotonic()
         if view.owners is None or view.event != newest or now - view.at >= PANE_VIEW_MAX_AGE:
-            panes = tmux.list_panes()
+            if PANE_VIEW_MAX_AGE <= 0 or (view.owners is not None and view.event != newest):
+                panes = tmux.list_panes()
+            else:
+                panes = tmux.shared_panes()
             view.owners = agents.pane_owners(db, panes)
-            view.panes, view.event, view.at = panes, newest, now
+            read_at = getattr(panes, "read_at", None)
+            view.panes, view.event, view.at = panes, newest, now if read_at is None else read_at
         return view.panes, view.owners
 
 
-@_json
+@_read_json
 def list_sessions(db: DB, request: Request) -> Any:
     repo = _need_repo(request)
     panes, owners = _shared_panes(db)
@@ -376,13 +392,13 @@ def _shared_snapshot(db: DB, request: Request) -> list[dict]:
     return rows
 
 
-@_json
+@_read_json
 def snapshot(db: DB, request: Request) -> Any:
     rows = _shared_snapshot(db, request)
     return [WorkspaceDTO.model_validate(ws).to_json() for ws in rows]
 
 
-@_json
+@_read_json
 def session_view(db: DB, request: Request) -> Any:
     """A session's chat in its workspace's row (view.session_entry): what the
     app needs to show its pane the moment the session is back after a restart.
@@ -417,7 +433,7 @@ def goal(db: DB, request: Request) -> Any:
                                   drifting=session_sync.drifting(db, ap.root_id)).to_json()
 
 
-@_json
+@_read_json
 def inbox_(db: DB, request: Request) -> Any:
     return [i.to_json() for i in inbox.items(db, _repo(request), snapshot_rows=_shared_snapshot(db, request))]
 
@@ -428,7 +444,7 @@ def agent(db: DB, request: Request) -> Any:
         a = agents.get(db, request.path_params["id"])
     except agents.AgentError as e:
         raise ServiceError("not_found", str(e), 404) from e
-    return AgentDTO.model_validate(view.agent_entry(db, a, detail=True, panes=tmux.list_panes())).to_json()
+    return AgentDTO.model_validate(view.agent_entry(db, a, detail=True, panes=tmux.shared_panes())).to_json()
 
 
 @_json
@@ -995,26 +1011,51 @@ def _refresh_usable(repo: str) -> None:
     _start_usable_refresh(repo)
 
 
+class _UsableWorker:
+    """Runs the usable-CLI refreshes in turn on one long-lived thread, so its
+    DB.reader connection serves every refresh instead of a thread (and a
+    connection) per refresh. Started at the first refresh, and again if it
+    ever ended. Each refresh runs in a fresh context, so no request's
+    deadline cuts the CLIs' checks short."""
+
+    def __init__(self) -> None:
+        self.jobs: queue.SimpleQueue[str] = queue.SimpleQueue()
+        self.lock = threading.Lock()
+        self.thread: threading.Thread | None = None
+
+    def submit(self, repo: str) -> None:
+        self.jobs.put(repo)
+        with self.lock:
+            if self.thread is None or not self.thread.is_alive():
+                self.thread = threading.Thread(target=self._run, name="brindle-usable-refresh", daemon=True)
+                self.thread.start()
+
+    def _run(self) -> None:
+        while True:
+            contextvars.Context().run(_run_usable_refresh, self.jobs.get())
+
+
+_usable_worker = _UsableWorker()
+
+
 def _start_usable_refresh(repo: str) -> None:
-    # A plain thread: a fresh context, so no request's deadline cuts the CLIs' checks short.
-    threading.Thread(target=_run_usable_refresh, args=(repo,), name="brindle-usable-refresh",
-                     daemon=True).start()
+    _usable_worker.submit(repo)
 
 
 def _run_usable_refresh(repo: str) -> None:
     from brindle import bus
 
     try:
-        db = DB()
+        db = DB.reader()
         try:
             answer = _usable_answer(db, repo)
             with _usable_cache.lock:
                 before = _usable_cache.answers.get(repo)
                 _usable_cache.answers[repo] = answer
             if before != answer:
-                bus.publish(db, "providers.usable", repo_root=repo, **answer)
+                bus.publish(db.writer, "providers.usable", repo_root=repo, **answer)
         finally:
-            db.conn.close()
+            db.done()
     except Exception:  # noqa: BLE001 - the last answer stands; the next read tries again
         log.debug("brindle: refreshing the usable CLIs for %s failed", repo, exc_info=True)
     finally:
@@ -1633,13 +1674,34 @@ def get_usage(db: DB, request: Request) -> Any:
             "codex_usage_scope": codex_scope.identity if codex_scope else None}
 
 
+class LocalReadLane:
+    """The threads the app's local renders run on (the sidebar, session and
+    inbox reads it fires together), at most ``capacity`` at once; the rest
+    wait their turn. They are Python and SQLite work on one GIL (SQLite hands
+    it back on every row): a live sample during an app read burst had 15
+    handler threads each mostly waiting for it, every reply late together.
+    Reads that wait on the network stay on Starlette's own pool, so a slow
+    server never holds these up."""
+
+    def __init__(self, capacity: int = 6):
+        self.workers = anyio.CapacityLimiter(capacity)
+
+
+def _local_read(handler: Callable[[Request], JSONResponse]) -> Callable[[Request], Awaitable[JSONResponse]]:
+    @wraps(handler)
+    async def endpoint(request: Request) -> JSONResponse:
+        lane: LocalReadLane = request.app.state.local_read_lane
+        return await anyio.to_thread.run_sync(handler, request, limiter=lane.workers)
+    return endpoint
+
+
 ROUTES = [
-    Route("/v1/repos", repos),
-    Route("/v1/sessions", list_sessions),
-    Route("/v1/snapshot", snapshot),
-    Route("/v1/goal", goal),
-    Route("/v1/inbox", inbox_),
-    Route("/v1/agents/{id}", agent),
+    Route("/v1/repos", _local_read(repos)),
+    Route("/v1/sessions", _local_read(list_sessions)),
+    Route("/v1/snapshot", _local_read(snapshot)),
+    Route("/v1/goal", _local_read(goal)),
+    Route("/v1/inbox", _local_read(inbox_)),
+    Route("/v1/agents/{id}", _local_read(agent)),
     Route("/v1/agents/{id}/transcript", agent_transcript),
     Route("/v1/workspaces/{id:path}/diff", diff),
     # PUT on the same path is the edit (routes_actions); agent callers are refused by the guard.
@@ -1650,8 +1712,8 @@ ROUTES = [
     # PUT and DELETE on the same path edit (routes_actions).
     Route("/v1/sessions/{root:path}/file", session_file),
     Route("/v1/sessions/{root:path}/tree", session_tree),
-    Route("/v1/sessions/{root:path}/view", session_view),
-    Route("/v1/decisions", decisions),
+    Route("/v1/sessions/{root:path}/view", _local_read(session_view)),
+    Route("/v1/decisions", _local_read(decisions)),
     Route("/v1/kb/sources", kb_sources),
     Route("/v1/kb/search", kb_search),
     Route("/v1/kb/docs/{id}", kb_doc),

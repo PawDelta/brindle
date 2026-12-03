@@ -50,6 +50,24 @@ IDLE_FETCH_SECONDS = 300.0
 # branch: two git runs to learn): as long as it waits between fetches.
 UPSTREAM_SECONDS = IDLE_FETCH_SECONDS
 
+_LIVE_WORKSPACES = (
+    "SELECT DISTINCT w.id FROM workspaces w JOIN agents a ON a.workspace_id = w.id"
+    " WHERE a.parent_id IS NULL AND a.status != 'done' AND a.dismissed_at IS NULL"
+)
+_ATTACHED_WORKSPACES = (
+    "SELECT w.id FROM workspaces w JOIN session_repos r ON r.repo_root = w.repo_root"
+    " JOIN session_repo_branches b ON b.root_id = r.root_id AND b.alias = r.alias AND b.branch = w.branch"
+    " JOIN agents a ON a.id = r.root_id"
+    " WHERE w.base_branch IS NOT NULL AND a.parent_id IS NULL"
+    " AND a.status != 'done' AND a.dismissed_at IS NULL"
+)
+_FETCH_RECIPIENTS = (
+    "SELECT a.id AS root_id, w.repo_root AS repo_root FROM agents a JOIN workspaces w ON w.id = a.workspace_id"
+    " WHERE a.parent_id IS NULL AND a.status != 'done' AND a.dismissed_at IS NULL"
+    " UNION SELECT r.root_id, r.repo_root FROM session_repos r JOIN agents a ON a.id = r.root_id"
+    " WHERE a.status != 'done' AND a.dismissed_at IS NULL"
+)
+
 
 @dataclass
 class Seen:
@@ -196,6 +214,71 @@ def _both(d: Drift) -> str:
     return f"; files both changed: {', '.join(d.overlap)}" if d.overlap else ""
 
 
+def _drift_key(db: DB, ws: Workspace, refs: tuple[str, str | None]) -> tuple:
+    return (refs, tuple(tuple(r) for r in db.conn.execute(
+        "SELECT squash_sha, covers_sha FROM session_squashes WHERE repo_root = ? AND branch = ?"
+        " ORDER BY recorded_at", (ws.repo_root, ws.branch))))
+
+
+def _is_drifting(oldest: int | None, count: int) -> bool:
+    return (oldest is not None and time.time() - oldest > 48 * 3600) or count > 60
+
+
+def sweep_pending(db: DB, fetched_at: dict[str, float], seen: Seen) -> bool:
+    """Whether sync, drift or a fetch notice can do more work on this tick."""
+    live = {row["id"] for row in db.conn.execute(_LIVE_WORKSPACES)}
+    attached = {row["id"] for row in db.conn.execute(_ATTACHED_WORKSPACES)}
+    sync_workspaces = set(attached)
+    now = time.monotonic()
+    for ws_id in live | attached:
+        ws = db.get_workspace(ws_id)
+        if ws is None:
+            continue
+        if ws.base_branch is not None:
+            sync_workspaces.add(ws_id)
+        if not ws.branch or ws.branch == "HEAD":
+            continue
+        upstream = seen.upstreams.get(ws.repo_root)
+        if upstream is None or now - upstream[0] >= UPSTREAM_SECONDS:
+            return True
+        default = upstream[1]
+        if default is None or ws.branch == default:
+            continue
+        if ws.base_branch is not None:
+            fetched = fetched_at.get(ws.repo_root)
+            if fetched is None or now - fetched >= IDLE_FETCH_SECONDS:
+                return True
+        refs = _refs(ws, default)
+        if refs is None:
+            return True
+        if refs[1] is None:
+            continue
+        # A checkout that hasn't settled can become quiet through a local edit
+        # or a worker exiting, without either ref moving.
+        if ws.base_branch is not None and seen.settled.get(ws_id) != refs:
+            return True
+        if ws_id in live:
+            measured = seen.drift.get(ws_id)
+            if measured is None or measured[0] != _drift_key(db, ws, refs):
+                return True
+            oldest, count = measured[1:]
+            row = db.conn.execute("SELECT oldest_at, file_count, drifting FROM session_drift"
+                                  " WHERE repo_root = ? AND branch = ?", (ws.repo_root, ws.branch)).fetchone()
+            if row is None or tuple(row) != (oldest, count, _is_drifting(oldest, count)):
+                return True
+    if seen.drift.keys() - live or seen.settled.keys() - sync_workspaces:
+        return True
+    told = {(r["root_id"], r["repo_root"]) for r in db.conn.execute(
+        "SELECT root_id, repo_root FROM fetch_refused_notices")}
+    refused: dict[str, bool] = {}
+    for root_id, repo_root in db.conn.execute(_FETCH_RECIPIENTS):
+        if repo_root not in refused:
+            refused[repo_root] = git.fetch_refused(repo_root)
+        if refused[repo_root] != ((root_id, repo_root) in told):
+            return True
+    return False
+
+
 def refresh_drift_flags(db: DB, seen: Seen | None = None) -> None:
     """Measure live sessions against origin as last fetched, once per sweep.
 
@@ -206,9 +289,7 @@ def refresh_drift_flags(db: DB, seen: Seen | None = None) -> None:
     HEAD, origin's branch and its recorded landings are as they were.
     """
     seen = Seen() if seen is None else seen
-    rows = db.conn.execute(
-        "SELECT DISTINCT w.id FROM workspaces w JOIN agents a ON a.workspace_id = w.id"
-        " WHERE a.parent_id IS NULL AND a.status != 'done' AND a.dismissed_at IS NULL").fetchall()
+    rows = db.conn.execute(_LIVE_WORKSPACES).fetchall()
     for row in rows:
         ws = db.get_workspace(row["id"])
         try:
@@ -218,9 +299,7 @@ def refresh_drift_flags(db: DB, seen: Seen | None = None) -> None:
             if refs is not None:
                 if refs[1] is None:      # no origin/<default>
                     continue
-                key = (refs, tuple(tuple(r) for r in db.conn.execute(
-                    "SELECT squash_sha, covers_sha FROM session_squashes WHERE repo_root = ? AND branch = ?"
-                    " ORDER BY recorded_at", (ws.repo_root, ws.branch))))
+                key = _drift_key(db, ws, refs)
                 last = seen.drift.get(ws.id)
                 measured = _record_drift(db, ws, default, last[1:] if last and last[0] == key else None)
                 seen.drift[ws.id] = (key, *measured)
@@ -241,15 +320,7 @@ def refresh_idle_sessions(db: DB, fetched_at: dict[str, float], seen: Seen | Non
     neither its HEAD nor ``origin/<default>`` has moved.
     """
     seen = Seen() if seen is None else seen
-    rows = db.conn.execute(
-        "SELECT DISTINCT w.id FROM workspaces w JOIN agents a ON a.workspace_id = w.id"
-        " WHERE w.base_branch IS NOT NULL AND a.parent_id IS NULL"
-        " AND a.status != 'done' AND a.dismissed_at IS NULL"
-        " UNION SELECT w.id FROM workspaces w JOIN session_repos r ON r.repo_root = w.repo_root"
-        " JOIN session_repo_branches b ON b.root_id = r.root_id AND b.alias = r.alias AND b.branch = w.branch"
-        " JOIN agents a ON a.id = r.root_id"
-        " WHERE w.base_branch IS NOT NULL AND a.parent_id IS NULL"
-        " AND a.status != 'done' AND a.dismissed_at IS NULL").fetchall()
+    rows = db.conn.execute(f"{_LIVE_WORKSPACES} AND w.base_branch IS NOT NULL UNION {_ATTACHED_WORKSPACES}").fetchall()
     for row in rows:
         ws = db.get_workspace(row["id"])
         try:
@@ -315,7 +386,7 @@ def _record_drift(db: DB, ws: Workspace, default: str,
         measured = (min(map(int, stamps)) if stamps else None,
                     len(git.paths(["diff", "--name-only", "--no-renames", ref, "HEAD"], ws.path)))
     oldest, count = measured
-    drifting = (oldest is not None and time.time() - oldest > 48 * 3600) or count > 60
+    drifting = _is_drifting(oldest, count)
     row = db.conn.execute("SELECT oldest_at, file_count, drifting FROM session_drift"
                           " WHERE repo_root = ? AND branch = ?", (ws.repo_root, ws.branch)).fetchone()
     if row is None or (row["oldest_at"], row["file_count"], bool(row["drifting"])) != (oldest, count, drifting):
@@ -387,11 +458,7 @@ def tell_refused_fetches(db: DB) -> None:
     """Each live session's supervisor hears once that a repo it works in no
     longer refreshes on its own (git.fetch_refused), and again only if that
     starts over after origin answered: a poll's refusals add nothing."""
-    rows = db.conn.execute(
-        "SELECT a.id AS root_id, w.repo_root AS repo_root FROM agents a JOIN workspaces w ON w.id = a.workspace_id"
-        " WHERE a.parent_id IS NULL AND a.status != 'done' AND a.dismissed_at IS NULL"
-        " UNION SELECT r.root_id, r.repo_root FROM session_repos r JOIN agents a ON a.id = r.root_id"
-        " WHERE a.status != 'done' AND a.dismissed_at IS NULL").fetchall()
+    rows = db.conn.execute(_FETCH_RECIPIENTS).fetchall()
     told = {(r["root_id"], r["repo_root"]) for r in db.conn.execute(
         "SELECT root_id, repo_root FROM fetch_refused_notices")}
     for row in rows:
@@ -656,8 +723,8 @@ def conflict(db: DB, repo_root: str, branch: str) -> tuple[str, list[str]] | Non
     if row is None:
         return None
     if git.ok(["merge-base", "--is-ancestor", row["upstream_sha"], f"refs/heads/{branch}"], repo_root):
-        db.conn.execute("UPDATE session_sync SET state = 'synced', files = NULL WHERE repo_root = ?"
-                        " AND branch = ?", (repo_root, branch))
+        db.writer.conn.execute("UPDATE session_sync SET state = 'synced', files = NULL WHERE repo_root = ?"
+                               " AND branch = ?", (repo_root, branch))
         return None
     return row["upstream_sha"], json.loads(row["files"] or "[]")
 

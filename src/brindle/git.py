@@ -358,7 +358,12 @@ def _note_refusal(root: str | Path, proc: subprocess.CompletedProcess) -> None:
 
 def _refused_marker(root: str | Path) -> Path:
     dot_git = Path(root, ".git")
-    common = dot_git if dot_git.is_dir() else Path(out(["rev-parse", "--path-format=absolute", "--git-common-dir"], root))
+    if dot_git.is_dir():
+        return dot_git / _FETCH_REFUSED
+    try:
+        _, common = _git_dirs(root, require_file_refs=False)
+    except _Unreadable:
+        common = Path(out(["rev-parse", "--path-format=absolute", "--git-common-dir"], root))
     return common / _FETCH_REFUSED
 
 
@@ -412,10 +417,11 @@ _GIT_ENV = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_NAMESPACE")   # g
 _REMEMBERED_MAX = 4096
 
 
-def _git_dirs(path: str | Path) -> tuple[Path, Path]:
+def _git_dirs(path: str | Path, *, require_file_refs: bool = True) -> tuple[Path, Path]:
     """The checkout at ``path``'s own git dir and its repo's common one (the
     same for a main checkout; a linked worktree's ``.git`` file and
-    ``commondir`` name them)."""
+    ``commondir`` name them). Marker files can use the common directory
+    regardless of how Git stores its refs."""
     if any(os.environ.get(name) for name in _GIT_ENV):
         raise _Unreadable(path)
     try:
@@ -428,7 +434,9 @@ def _git_dirs(path: str | Path) -> tuple[Path, Path]:
         common = own
         if (own / "commondir").is_file():
             common = own / (own / "commondir").read_text().strip()
-        if (common / "reftable").exists() or not (common / "refs").is_dir():
+        if require_file_refs and ((common / "reftable").exists() or not (common / "refs").is_dir()):
+            raise _Unreadable(path)
+        if not require_file_refs and not common.is_dir():
             raise _Unreadable(path)
     except (OSError, UnicodeDecodeError) as e:
         raise _Unreadable(path) from e

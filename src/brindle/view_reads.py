@@ -17,6 +17,12 @@ from brindle.db import DB, Agent, AgentWait, Autopilot, Review, SessionRepo, Wor
 class ViewReads(DB):
     def __init__(self, db: DB) -> None:
         self.conn = db.conn
+        self._db = db
+
+    @property
+    def writer(self) -> DB:
+        """The caller's: its own connection, or a reader's writer (DB.reader)."""
+        return self._db.writer
 
     @cached_property
     def _agents(self):
@@ -98,7 +104,7 @@ class ViewReads(DB):
         return super().mark(agent_id, kind)
 
     def set_mark(self, agent_id: str, kind: str, value: str | None) -> None:
-        super().set_mark(agent_id, kind, value)
+        self.writer.set_mark(agent_id, kind, value)
         if kind == chat_queue:
             self.__dict__.pop("_chat_queues", None)
 
@@ -190,7 +196,7 @@ class ViewReads(DB):
                    and (root := self.get_agent(root_id)) and root.parent_id is None
                    and root.mode == "interactive" and root.status not in ("paused", "done")]
         if missing:
-            self.conn.execute(
+            self.writer.conn.execute(
                 "INSERT OR IGNORE INTO autopilot (root_id, enabled, created_at) "
                 "SELECT id, 1, ? FROM agents WHERE id IN (SELECT value FROM json_each(?)) "
                 "AND parent_id IS NULL AND mode='interactive' AND status NOT IN ('paused', 'done')",
