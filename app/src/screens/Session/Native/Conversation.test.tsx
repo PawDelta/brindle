@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Conversation } from "./Conversation";
 import type { NativeEvent } from "./events";
-import { FAILED, LONG, WAITING, WORKING } from "./fixtures";
+import { FAILED, LONG, WAITING, WORKING, log } from "./fixtures";
 import { build } from "./turns";
 
 afterEach(cleanup);
@@ -52,6 +52,22 @@ describe("native conversation", () => {
     fireEvent.click(within(edit).getAllByRole("button")[0]);
     const removed = within(edit).getByTestId("diff").querySelectorAll("[data-line=del]");
     expect([...removed].map((l) => l.firstElementChild?.textContent)).toEqual(["40", "41"]);
+    cleanup();
+
+    // The line comes after the path the call named, never from words inside that path.
+    const path = "notes from line 99.txt";
+    render(
+      <Conversation
+        conversation={build(log([
+          { type: "turn_start", content: "Fix the typo." },
+          { type: "tool_call", id: "n1", name: "Edit", arguments: { path, old_string: "teh\n", new_string: "the\n" } },
+          { type: "tool_result", tool_call_id: "n1", name: "Edit", content: `edited ${path}: 1 replacement from line 2`, is_error: false },
+        ]))}
+        agent="developer"
+      />,
+    );
+    fireEvent.click(within(screen.getByTestId("step")).getAllByRole("button")[0]);
+    expect(screen.getByTestId("diff").querySelector("[data-line=del]")?.firstElementChild?.textContent).toBe("2");
   });
 
   it("answers the permission from its buttons and keys, and holds the call off the steps", async () => {

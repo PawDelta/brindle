@@ -15,9 +15,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, CloseIcon } from "../../../components/icons";
 import { button, main, quiet } from "../../../components/ui";
+import { hunksOf, type FileDiff } from "../../Branch/parseDiff";
+import { HunkLines } from "../SessionDiffEditor";
 import type { PermissionChoice, PermissionPort } from "./permission";
 import { Prose } from "./Prose";
-import { CAP, didOf, diffOf, duration, numbered, type Did, outcomeOf, outputOf, stepTime, targetIsCode, targetOf, verbOf, type Outcome } from "./steps";
+import { CAP, didOf, diffOf, duration, type Did, outcomeOf, outputOf, stepTime, targetIsCode, targetOf, verbOf, type Outcome } from "./steps";
 import { foldOf, isOpen, layout, pendingPermission, stopped, type Conversation as State, type Failure, type Item, type Message, type Step, type Turn } from "./turns";
 
 /* Level 1: a fill a step off the page, no edge, no shadow. */
@@ -408,21 +410,16 @@ function Output({ lines, failed = false }: { lines: string[]; failed?: boolean }
   );
 }
 
-/* An Edit's or a Write's change in a well: the file's line numbers, the sign, the text;
-   added lines on the pass tint, removed ones on the fail tint. */
+/* An Edit's or a Write's change in a well, drawn by the review sheet's hunk renderer
+   as an outcome: the file's line numbers (when known), removed lines on the fail tint. */
 function DiffWell({ lines, start }: { lines: string[]; start: number | null }) {
   const [shown, more] = useCap(lines);
+  const old = shown.filter((l) => l[0] !== "+").length;
+  const neu = shown.filter((l) => l[0] !== "-").length;
+  const file: FileDiff = { path: "", oldPath: null, status: "modified", added: 0, removed: 0, binary: false, lines: [`@@ -${start ?? 1},${old} +${start ?? 1},${neu} @@`, ...shown], blob: null };
   return (
-    <div className={`${well} overflow-x-auto py-1.5 font-mono text-[12.5px] leading-[20px]`} data-testid="diff">
-      <div className="w-max min-w-full">
-        {numbered(shown, start).map((l, i) => (
-          <div key={i} className={`flex ${l.sign === "+" ? "bg-pass-soft" : l.sign === "-" ? "bg-fail-soft" : ""}`} data-line={l.sign === "+" ? "add" : l.sign === "-" ? "del" : "context"}>
-            <span className="w-[42px] shrink-0 select-none pr-2 text-right text-ink-3">{l.n}</span>
-            <span className={`w-4 shrink-0 select-none ${l.sign === "+" ? "text-pass" : "text-fail"}`}>{l.sign === " " ? "" : l.sign}</span>
-            <span className="whitespace-pre pr-3 text-ink">{l.text || " "}</span>
-          </div>
-        ))}
-      </div>
+    <div className={`${well} overflow-x-auto py-1.5`} data-testid="diff">
+      <HunkLines file={file} hunk={hunksOf(file)[0]} split={false} gutter={start !== null} tone="outcome" font="font-mono text-[12.5px]" />
       {more && <div className="px-3">{more}</div>}
     </div>
   );

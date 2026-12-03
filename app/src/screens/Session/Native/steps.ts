@@ -144,22 +144,16 @@ export function diffOf(step: Step): { lines: string[]; add: number; del: number;
   };
 }
 
+/* "edited <path>: <n> replacement(s) from line <N>" (native/tools.py): read after the
+   exact path the call named, so a path holding those words can't stand in for it. */
 const startOf = (step: Step) => {
-  const m = step.result && !step.result.isError ? /\bfrom line (\d+)\b/.exec(step.result.content) : null;
+  if (!step.result || step.result.isError || typeof step.args.path !== "string") return null;
+  const lead = `edited ${step.args.path}: `;
+  const content = step.result.content;
+  if (!content.startsWith(lead)) return null;
+  const m = /^\d+ replacements? from line (\d+)\b/.exec(content.slice(lead.length));
   return m ? Number(m[1]) : null;
 };
-
-/* The diff's lines numbered as the design numbers them: context and added lines by the
-   new file, removed lines by the old one, both from `start`; no numbers without it. */
-export function numbered(lines: string[], start: number | null): { n: number | null; sign: " " | "+" | "-"; text: string }[] {
-  let old = start ?? 0;
-  let neu = start ?? 0;
-  return lines.map((l) => {
-    const sign = l[0] === "+" || l[0] === "-" ? l[0] : " ";
-    const n = sign === "-" ? old++ : sign === "+" ? neu++ : (old++, neu++);
-    return { n: start === null ? null : n, sign, text: l.slice(1) };
-  });
-}
 
 const splitLines = (text: string) => {
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
