@@ -102,12 +102,13 @@ def _read_version(cmd: list[str]) -> str | None:
 
 
 def _tool(name: str, required: bool, why: str, version_args: list[str] | None = None,
-          install: str = "") -> Check:
+          install: str = "", binary: str | None = None) -> Check:
     from brindle.providers import which_cli
 
-    path = which_cli(name)
+    lookup = binary or name     # what brindle runs, when that differs from the label
+    path = which_cli(lookup)
     if not path:
-        windows = shutil.which(name)
+        windows = shutil.which(lookup)
         if windows:
             return Check(FAIL if required else WARN, name,
                          f"only a Windows install was found ({windows}): WSL needs a "
@@ -127,8 +128,25 @@ TMUX_LINUX = (("apt-get", "sudo apt install tmux"), ("dnf", "sudo dnf install tm
               ("apk", "sudo apk add tmux"))
 
 
+def mux_name() -> str:
+    """The multiplexer's name for labels: ``psmux`` on Windows (never a tmux alias), else ``tmux``."""
+    from brindle import tmux
+
+    return tmux.DIALECT.binary
+
+
+def mux_bin() -> str:
+    """The multiplexer binary brindle actually runs: BRINDLE_TMUX_BIN, else mux_name()."""
+    from brindle import tmux
+
+    return tmux._bin()
+
+
 def tmux_install() -> str:
-    """How to install tmux here: Homebrew on macOS, else this distro's package manager."""
+    """How to install the multiplexer here: winget for psmux on Windows, Homebrew on
+    macOS, else this distro's package manager."""
+    if sys.platform == "win32":
+        return "winget install marlocarlo.psmux"
     if sys.platform == "darwin":
         return "brew install tmux"
     for manager, cmd in TMUX_LINUX:
@@ -155,8 +173,8 @@ def preflight(provider: str) -> list[str]:
     from brindle import antigravity, opencode, providers
 
     problems = []
-    if not shutil.which("tmux"):
-        problems.append("tmux isn't installed: brindle runs every agent in a tmux window. "
+    if not shutil.which(mux_bin()):
+        problems.append(f"{mux_name()} isn't installed: brindle runs every agent in a tmux window. "
                         f"Install: {tmux_install()}")
     binary = {"claude": providers.claude_binary, "codex": providers.codex_binary,
               "antigravity": antigravity.binary, "opencode": opencode.binary}.get(provider)
@@ -571,7 +589,8 @@ def _steps(repo_root: str | None, db: DB | None) -> list[tuple[str, object, floa
     tool = lambda *a, **k: (lambda: [_tool(*a, **k)])   # noqa: E731
     steps: list[tuple[str, object, float]] = [
         ("python", _python_check, CHECK_SECONDS),
-        ("tmux", tool("tmux", True, "brindle runs every agent in a tmux window", ["-V"], tmux_install()),
+        (mux_name(), tool(mux_name(), True, "brindle runs every agent in a tmux window", ["-V"], tmux_install(),
+                          binary=mux_bin()),
          CHECK_SECONDS),
         ("claude", tool("claude", True, "the supervisor and the built-in profiles use Claude Code",
                         install=CLI_INSTALL["claude"][1]), CHECK_SECONDS),
@@ -639,10 +658,10 @@ def _tmux_server_check() -> list[Check]:
     from brindle import tmux
 
     out: list[Check] = []
-    if shutil.which("tmux"):
+    if shutil.which(mux_bin()):
         try:
             sock = os.environ.get("BRINDLE_TMUX_SOCKET")
-            cmd = ["tmux", *(["-L", sock] if sock else []), "-V"]
+            cmd = [mux_bin(), *(["-L", sock] if sock else []), "-V"]
             spawn.read(cmd, timeout=TMUX_SECONDS)
             focus = tmux._tmux("show-options", "-gs", "focus-events", check=False).stdout.strip()
             out.append(Check(OK, "tmux focus-events", focus or "not set yet (brindle sets it at launch)"))

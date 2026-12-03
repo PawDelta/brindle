@@ -185,7 +185,9 @@ def installation_paths() -> set[Path]:
             paths.add(Path(located))
         elif candidate != name:
             paths.add(Path(candidate))
-    if tmux_path := shutil.which("tmux"):
+    from brindle import doctor
+
+    if tmux_path := shutil.which(doctor.mux_bin()):
         paths.add(Path(tmux_path))
     return paths
 
