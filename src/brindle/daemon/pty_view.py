@@ -29,25 +29,29 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-import fcntl
 import itertools
 import json
 import logging
 import os
-import pty
 import signal
 import socket
 import struct
 import subprocess
 import sys
-import termios
 import threading
 from pathlib import Path
 
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from brindle import spawn, sweep_timing, tmux
+from brindle import pidctl, spawn, sweep_timing, tmux
 from brindle.daemon import peer
+
+try:
+    import fcntl
+    import pty
+    import termios
+except ImportError:     # Windows: PtyView.open refuses
+    fcntl = pty = termios = None  # type: ignore[assignment]
 
 log = logging.getLogger(__name__)
 
@@ -203,16 +207,6 @@ def view_owner(session: str) -> int | None:
     return int(pid)
 
 
-def _alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
 def _clamp(n: int) -> int:
     return max(1, min(int(n), MAX_SIZE))
 
@@ -352,7 +346,7 @@ def _clear_stale(server: list[str], binary: str) -> None:
     out = _tmux(server, "list-sessions", "-F", "#{session_name}", binary=binary)
     for session in out.stdout.splitlines():
         pid = view_owner(session)
-        if pid is not None and pid != os.getpid() and not _alive(pid):
+        if pid is not None and pid != os.getpid() and not pidctl.exists(pid):
             _tmux(server, "kill-session", "-t", f"={session}", binary=binary)
 
 
@@ -520,6 +514,8 @@ class PtyView:
     def open(cls, server: str | None, target: str, cols: int, rows: int) -> PtyView:
         """Make the view session for ``target`` on ``server`` (one of brindle's
         own) and attach a client to it, ``cols`` x ``rows`` and the crop's columns."""
+        if pty is None:
+            raise ViewError("Terminal views are not supported on Windows yet.")
         args = admit(server)
         if not valid_target(target):
             raise ViewError(f"not a tmux target: {target}")

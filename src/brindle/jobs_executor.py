@@ -28,7 +28,8 @@ import sys
 import threading
 import time
 
-from brindle import autopilot, build_caches, guardrails, permissions, providers, rule_checks, secrets, spawn, workspaces
+from brindle import (autopilot, build_caches, guardrails, permissions, pidctl, providers, rule_checks, secrets, spawn,
+                     workspaces)
 from brindle.config import CONFIG_DIR, CONFIG_FILE, LOCAL_CONFIG_FILE, brindle_home, load_repo_config, user_config_path
 from brindle.jobs import JobLifecycle
 from brindle.profiles import ProfileError, load_profile
@@ -1133,7 +1134,7 @@ def _wrapper_gone(job: Job) -> bool:
     if current_boot != job.boot_id:
         return not any(value.endswith("-boot") for value in (current_boot, job.boot_id))
     try:
-        os.kill(job.pid, 0)
+        pidctl.probe(job.pid)
     except ProcessLookupError:
         return True
     except PermissionError:
