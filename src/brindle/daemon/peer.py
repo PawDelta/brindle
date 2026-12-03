@@ -237,8 +237,12 @@ def desktop_app_caller(pid: int) -> bool:
     if sys.platform == "darwin":
         return path.parts[-3:-1] == ("Contents", "MacOS") and path.parent.parent.parent.suffix == ".app"
     if sys.platform.startswith("linux"):
-        return (path.parent == PurePath("/usr/bin") or
-                (path.parts[-3:-1] == ("usr", "bin") and path.parent.parent.parent.name.startswith(".mount_")))
+        if path.parent == PurePath("/usr/bin"):
+            return True
+        image_root = path.parent.parent.parent.name
+        return path.parts[-3:-1] == ("usr", "bin") and (
+            image_root == "squashfs-root" or image_root.startswith((".mount_", "appimage_extracted_"))
+        )
     return False
 
 

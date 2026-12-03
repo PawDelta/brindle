@@ -1697,7 +1697,7 @@ def daemon_cmd(
     ctx: typer.Context,
     unix: bool = typer.Option(True, "--socket/--no-socket", help="Listen on ~/.brindle/daemon.sock."),
     tcp: bool = typer.Option(False, "--tcp", help="Also listen on 127.0.0.1 (a random port, in daemon.json). "
-                             "Over TCP the agent check can't run; the token is the only gate, so keep TCP for the WSL client."),
+                             "Telemetry turn-ons require a verified desktop app caller over TCP too."),
     idle_exit: bool = typer.Option(False, "--idle-exit", help="Exit after 10 minutes with no client while no agent runs."),
     print_connection: bool = typer.Option(
         False, "--print-connection",

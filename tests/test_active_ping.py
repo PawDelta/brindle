@@ -2857,6 +2857,12 @@ def test_tcp_telemetry_resolves_the_socket_peer(ping, monkeypatch, caller):
                  marks=pytest.mark.variant("the Linux desktop binary can turn telemetry on over the Unix socket")),
     pytest.param("linux", "unix", [_mine("/tmp/.mount_brindlX/usr/bin/brindle-desktop", linux=True)], False, 200,
                  id="appimage", marks=pytest.mark.variant("the Linux AppImage runs from its mounted image")),
+    pytest.param("linux", "tcp", [_mine("/tmp/appimage_extracted_a1b2/usr/bin/brindle-desktop", linux=True)],
+                 False, 200, id="appimage-extract-and-run",
+                 marks=pytest.mark.variant("the AppImage runtime puts the extracted image in a temporary directory")),
+    pytest.param("linux", "unix", [_mine("/home/me/squashfs-root/usr/bin/brindle-desktop", linux=True)],
+                 False, 200, id="appimage-manually-extracted",
+                 marks=pytest.mark.variant("manual extraction puts the image under squashfs-root")),
     pytest.param("darwin", "tcp", [_mine("/usr/bin/curl")], False, 403, id="detached-curl",
                  marks=pytest.mark.variant("a detached curl with no visible agent in its ancestry cannot grant consent")),
     pytest.param("darwin", "unix", [_mine("/usr/bin/curl", argv=[DESKTOP_APP]), _mine("/bin/zsh")], False, 403,
@@ -2913,8 +2919,14 @@ def test_daemon_telemetry_checks_the_named_peer(ping, monkeypatch, platform, tra
     assert config.user_settings()["active_ping"] is False
 
 
-def test_wsl_forwarded_telemetry_turn_on_points_to_the_terminal(ping, monkeypatch):
-    monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu")
+@pytest.mark.parametrize("wsl", [
+    True,
+    pytest.param(False, marks=pytest.mark.variant("the generic refusal also gives the switch's command")),
+])
+def test_forwarded_telemetry_turn_on_points_to_the_terminal(ping, monkeypatch, wsl):
+    from brindle import providers
+
+    monkeypatch.setattr(providers, "is_wsl", lambda: wsl)
     monkeypatch.setattr(peer, "names_tcp_peers", lambda: True)
     monkeypatch.setattr(peer, "tcp_peer_pid", lambda client, server: None)
     inner = build_app("token")
@@ -2926,15 +2938,30 @@ def test_wsl_forwarded_telemetry_turn_on_points_to_the_terminal(ping, monkeypatc
     app = TestClient(forwarded, headers={"Authorization": "Bearer token"})
     route = "/v1/active-ping"
     active_ping.update(enabled=True, usage_stats=True)
-    for setting in ("usage_stats", "active_ping"):
+    for setting, command in (("usage_stats", "brindle usage-stats on"), ("active_ping", "brindle privacy on")):
         assert app.post(route, json={setting: False}).status_code == 200
         refused = app.post(route, json={setting: True})
         assert refused.status_code == 403
-        assert refused.json()["error"] == {
-            "code": "privacy_wsl_terminal_required",
-            "message": "Turn this on with brindle privacy on in your WSL terminal",
-        }
+        error = refused.json()["error"]
+        if wsl:
+            assert error["code"] == "privacy_wsl_terminal_required"
+            assert "WSL terminal" in error["message"]
+            error = error["message"]
+        assert command in error
         assert config.user_settings()[setting] is False
+    refused = app.post(route, json=seen())
+    assert refused.status_code == 403
+    error = refused.json()["error"]
+    assert "brindle privacy on" in (error["message"] if wsl else error)
+    assert not active_ping.status()["notice_seen"]
+
+
+@pytest.mark.variant("the CLI help must describe the TCP telemetry check instead of claiming a token is enough")
+def test_daemon_tcp_help_describes_the_telemetry_caller_check():
+    result = CliRunner().invoke(cli.app, ["daemon", "--help"], env={"COLUMNS": "120", "NO_COLOR": "1"})
+    assert result.exit_code == 0
+    help_text = " ".join(result.output.lower().replace("│", " ").split())
+    assert "telemetry turn-ons require a verified desktop app caller over tcp" in help_text
 
 
 def test_a_name_lookup_that_never_answers_gives_up_by_the_deadline(monkeypatch):

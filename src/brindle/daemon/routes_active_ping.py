@@ -56,13 +56,6 @@ def _apply(data: dict) -> None:
         active_ping.schedule_funnel()
 
 
-def _turns_on(data: dict) -> bool:
-    """Whether ``data`` records the notice or turns something on: what an
-    agent's call may never do (an opt-out always goes through)."""
-    return (data.get("notice_seen") is True or data.get("enabled") is True
-            or data.get("active_ping") is True or data.get("usage_stats") is True)
-
-
 async def _agent_refusal(request: Request, *, identified_only: bool = False) -> str | None:
     """Why the caller may not record the notice or turn anything on. The
     desktop app uses this route, and the CLI changes the settings locally.
@@ -126,7 +119,12 @@ async def update(request: Request) -> JSONResponse:
             or ("policy_version" in data and not isinstance(data["policy_version"], str))):
         return JSONResponse({"error": "Expected notice_seen: true with its policy_version, and/or a boolean "
                                       "enabled (or active_ping) or usage_stats"}, status_code=400)
-    if _turns_on(data):
+    commands = []
+    if any(data.get(key) is True for key in ("notice_seen", "enabled", "active_ping")):
+        commands.append("brindle privacy on")
+    if data.get("usage_stats") is True:
+        commands.append("brindle usage-stats on")
+    if commands:
         refused = await _agent_refusal(request)
         if refused:
             if peer.PEER_TCP in request.scope and peer.PEER_PID not in request.scope:
@@ -135,10 +133,11 @@ async def update(request: Request) -> JSONResponse:
                 if is_wsl():
                     return JSONResponse({"error": {
                         "code": "privacy_wsl_terminal_required",
-                        "message": "Turn this on with brindle privacy on in your WSL terminal",
+                        "message": f"Turn this on with {' and '.join(commands)} in your WSL terminal",
                     }}, status_code=403)
+            terminal_commands = " and ".join(f"`{command}`" for command in commands)
             return JSONResponse({"error": f"Refused because {refused}. Turn it on in brindle's Settings "
-                                          "or run `brindle privacy on` in your own terminal."}, status_code=403)
+                                          f"or run {terminal_commands} in your own terminal."}, status_code=403)
     # The app sends the policy version it was built with (the notice it
     # shows), never one this daemon told it: the notice counts as seen only
     # for that policy; any other, or none, is refused (409) and nothing is

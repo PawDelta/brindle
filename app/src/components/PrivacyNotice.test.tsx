@@ -31,7 +31,7 @@ async function advanceFrames(ms = 3100) {
 /* A daemon as routes_active_ping serves it: notice_seen is recorded only for
    its current policy_version (else 409), and an environment opt-out it keeps
    holds the ping off whatever the switch asks. */
-function daemon(noticeSeen: boolean, more: Partial<ActivePingStatus> = {}) {
+function daemon(noticeSeen: boolean, more: Partial<ActivePingStatus> = {}, wsl = false) {
   const status: ActivePingStatus = { ...activePingStatus, notice_seen: noticeSeen, ...more };
   const noticeSeenAtSend: boolean[] = [];
   const recorded: string[] = [];
@@ -50,6 +50,11 @@ function daemon(noticeSeen: boolean, more: Partial<ActivePingStatus> = {}) {
       if (pathname !== "/v1/active-ping") return new Response(null, { status: 404 });
       if (init?.method === "POST") {
         const update = JSON.parse(String(init.body));
+        if (wsl && (update.notice_seen === true || update.enabled === true)) {
+          return Response.json({ error: {
+            code: "privacy_wsl_terminal_required", message: "Turn this on with brindle privacy on in your WSL terminal",
+          } }, { status: 403 });
+        }
         if (update.notice_seen === true) {
           if (update.policy_version !== status.policy_version) {
             return Response.json({ ...status, error: "The privacy policy changed" }, { status: 409 });
@@ -119,6 +124,25 @@ it("requires explicit consent on a fresh regional install before recording and s
   expect(status.consent).toBe("granted");
   await advanceFrames();
   expect(noticeSeenAtSend).toEqual([true]);
+});
+
+it.each([false, true])("shows WSL instructions when the daemon refuses the banner action (opt-in: %s)", async (optIn) => {
+  const { client, status, noticeSeenAtSend } = daemon(false, {
+    enabled: !optIn, active_ping: !optIn, consent_required: optIn, consent: null,
+  }, true);
+  render(<PrivacyNotice client={client} onOpenPolicy={() => {}} />);
+  const banner = await screen.findByRole("status");
+  if (optIn) {
+    await act(async () => { fireEvent.click(within(banner).getByRole("button", { name: "Turn on" })); });
+  } else {
+    await advanceFrames();
+  }
+
+  const instruction = within(banner).getByRole("alert");
+  expect(instruction.textContent).toMatch(/Run brindle privacy on in your WSL terminal/);
+  expect(status.notice_seen).toBe(false);
+  expect(status.consent).toBeNull();
+  expect(noticeSeenAtSend).toEqual([]);
 });
 
 it("remembers a declined opt_in across launches until the daemon policy changes", async () => {
@@ -262,6 +286,11 @@ it("shows the disclosures for the new policy alongside its notice", async () => 
     const text = section.closest("details")?.textContent;
     for (const fact of expected) expect(text, heading).toMatch(fact);
   }
+  const activeInstall = screen.getByText("Active-install count", { selector: "summary" }).closest("details")!;
+  expect(activeInstall.textContent).toContain(
+    "The background service accepts requests to record the notice, turn on the active-install count or usage counts, or record consent only from the brindle desktop app. It refuses those requests when it detects a coding agent.",
+  );
+  expect(activeInstall.textContent).toMatch(/Windows preview.*notice.*WSL terminal/);
   const changes = screen.getByText("Changes to this page", { selector: "summary" }).closest("details")!;
   expect(within(changes).getByText(/What changed on December 2, 2026.*after a random delay/)).toBeTruthy();
 });
