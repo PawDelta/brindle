@@ -1,6 +1,7 @@
 name: CI
 
-# One Linux job and two macOS shards on every pull request and push to main. A push
+# One Linux job, two macOS shards and a Windows job (an allowlist of test files) on
+# every pull request and push to main. A push
 # that only changes docs or the desktop app (app/, tested by app.yml) runs
 # nothing. On docs-only or app-only pull requests, the test jobs start and
 # skip their steps, so the checks report success under their usual names. The
@@ -98,6 +99,36 @@ jobs:
           az bicep build --file deploy/azure/main.bicep --outfile "$RUNNER_TEMP/azuredeploy.json"
           # the committed azuredeploy.json (the Deploy to Azure button's template) must match the Bicep
           diff <(jq -S 'del(.metadata)' "$RUNNER_TEMP/azuredeploy.json") <(jq -S 'del(.metadata)' deploy/azure/azuredeploy.json)
+
+  # Native Windows runs only the test files listed in tests/windows_allowlist.txt;
+  # add a file there once it passes on Windows.
+  test-windows:
+    needs: changes
+    runs-on: windows-latest
+    env:
+      CODE: ${{ needs.changes.outputs.code }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Docs-only change
+        if: env.CODE != 'true'
+        run: echo "Only docs changed; tests skipped."
+      - name: Check files out as committed (LF)
+        if: env.CODE == 'true'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+        if: env.CODE == 'true'
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.2.0
+        if: env.CODE == 'true'
+        with:
+          python-version: "3.12"
+      - run: uv sync
+        if: env.CODE == 'true'
+      - run: uv run pytest $(grep '^tests/' tests/windows_allowlist.txt) -q -p no:cacheprovider
+        if: env.CODE == 'true'
 
   test:
     needs: changes
