@@ -64,6 +64,10 @@ function Install-Brindle([string]$Source) {
         $extra = @("--reinstall-package", "brindle")
     }
 
+    # The PATH the user's terminal has, before this script adds to it:
+    # the "open a new terminal" note at the end is about this one.
+    $originalPath = $env:Path
+
     if (-not (Have "uv")) {
         Step "installing uv (Python tool installer, https://docs.astral.sh/uv)"
         # In its own process: uv's installer checks the execution policy and may exit.
@@ -118,7 +122,6 @@ function Install-Brindle([string]$Source) {
             # Writing the registry tells nobody; setting any user variable does.
             [Environment]::SetEnvironmentVariable("BRINDLE_PATH_REFRESH", "1", "User")
             [Environment]::SetEnvironmentVariable("BRINDLE_PATH_REFRESH", $null, "User")
-            Say "  Terminals opened from now on find brindle; this one may not."
         }
     } finally {
         $key.Close()
@@ -151,14 +154,22 @@ function Install-Brindle([string]$Source) {
     } finally {
         $env:BRINDLE_PROBE = $probe
     }
+
+    if (-not (Test-InPath $binDir $originalPath)) {
+        Say ""
+        Warn "$binDir wasn't on this terminal's PATH. If ``brindle`` isn't found here, open a new terminal."
+    }
 }
 
 try {
     Install-Brindle $Source
 } catch {
-    Write-Host "install failed: $($_.Exception.Message)" -ForegroundColor Red
-    # Run as a file, say so in the exit status. Piped into iex, `exit` would close the user's window.
-    if ($PSCommandPath) { exit 1 }
-    return
+    $failed = "install failed: $($_.Exception.Message)"
+    # Piped into iex, `exit` would close the user's window; an error thrown there
+    # doesn't, and `powershell -c` then exits 1.
+    if (-not $PSCommandPath) { throw $failed }
+    # Run as a file, say so in the exit status.
+    Write-Host $failed -ForegroundColor Red
+    exit 1
 }
 if ($PSCommandPath) { exit 0 }
