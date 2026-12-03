@@ -582,8 +582,10 @@ def test_scratch_prune_and_pool_sweep_keep_a_folder_a_process_is_in(db, repo, mo
 
 class _Windows:
     """``wincwd.API`` faked: Windows as ``procs.cwds`` and ``disk.live_in``
-    see it. This process (in its folder, with the trailing separator Windows
-    keeps), a system service of another user it may not read, and this
+    see it, with what a real one lists that can't be read (a Windows 11 VM
+    showed them): the kernel's System process (no user), a system service,
+    and Defender's protected helper running as this user. Then this process
+    (in its folder, with the trailing separator Windows keeps) and this
     user's processes in ``folders`` (pid -> folder, or the OSError reading
     it raises). ``then``: listing number -> folders from that listing on.
     ``held``: folders something holds open."""
@@ -605,12 +607,17 @@ class _Windows:
         self.folders.update(self.then.get(self.listings, {}))
         if self.unlisted is not None:
             raise self.unlisted
-        return [(0, "System Idle Process", None), (4, "System", "S-1-5-18"), (os.getpid(), "python.exe", self.ME),
+        return [(0, "?", None), (4, "System", None), (812, "svchost.exe", "S-1-5-18"),
+                (5640, "DefenderSessionHelper.exe", self.ME), (os.getpid(), "python.exe", self.ME),
                 *((pid, "node.exe", self.ME) for pid in self.folders)]
 
     def folder(self, pid: int) -> str:
+        from brindle import wincwd
+
         if pid == os.getpid():
             return os.getcwd() + os.sep
+        if pid == 5640:
+            raise wincwd.Protected(pid)
         found = self.folders.get(pid, PermissionError(errno.EACCES, "Access is denied"))
         if isinstance(found, OSError):
             raise found

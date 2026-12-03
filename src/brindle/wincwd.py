@@ -33,6 +33,13 @@ class Gone(Exception):
     """The process exited while it was looked at: it holds no folder."""
 
 
+class Protected(Exception):
+    """A protected process (PPL): only a binary Windows or an antivirus
+    vendor signed runs as one, and no one may read its memory. Windows'
+    own helpers (DefenderSessionHelper.exe runs as each signed-in user),
+    never anyone's work in a project folder."""
+
+
 class Win32:
     """The Windows calls ``procs.cwds`` and ``disk.live_in`` make."""
 
@@ -91,9 +98,9 @@ class Win32:
 
     def folder(self, pid: int) -> str:
         """The current folder of process ``pid``. Raises Gone when it has
-        exited, OSError when its folder can't be read."""
+        exited, Protected when it is a protected process whose memory is
+        closed to everyone, OSError when its folder can't be read."""
         import ctypes
-        import struct
 
         if ctypes.sizeof(ctypes.c_void_p) != 8:
             raise OSError("a 32-bit Python can't read other processes' folders")
@@ -103,31 +110,20 @@ class Win32:
             err = ctypes.get_last_error()  # type: ignore[attr-defined]
             if err == 87:   # ERROR_INVALID_PARAMETER: no such process (any more)
                 raise Gone(pid)
+            limited = k32.OpenProcess(0x1000, False, pid)
+            if limited:
+                try:
+                    _unless_protected(limited, pid, ctypes.WinError(err))  # type: ignore[attr-defined]
+                finally:
+                    k32.CloseHandle(limited)
             raise ctypes.WinError(err)  # type: ignore[attr-defined]
         try:
-            code = ctypes.c_ulong()
-            if k32.GetExitCodeProcess(handle, ctypes.byref(code)) and code.value != 259:   # STILL_ACTIVE
-                raise Gone(pid)
-
-            def read(address: int, size: int) -> bytes:
-                buf, got = ctypes.create_string_buffer(size), ctypes.c_size_t()
-                if not k32.ReadProcessMemory(handle, ctypes.c_void_p(address), buf, size, ctypes.byref(got)) \
-                        or got.value != size:
-                    raise ctypes.WinError(ctypes.get_last_error())  # type: ignore[attr-defined]
-                return buf.raw
-
-            peb32 = _query(handle, 26, 8)      # ProcessWow64Information: its 32-bit PEB, or 0
-            peb32 = struct.unpack("<Q", peb32)[0]
-            if peb32:
-                params = struct.unpack("<I", read(peb32 + 0x10, 4))[0]
-                length, address = struct.unpack("<H2xI", read(params + 0x24, 8))
-            else:
-                peb = struct.unpack("<8xQ32x", _query(handle, 0, 48))[0]   # PROCESS_BASIC_INFORMATION
-                params = struct.unpack("<Q", read(peb + 0x20, 8))[0]
-                length, address = struct.unpack("<H6xQ", read(params + 0x38, 16))
-            if not length or not address:
-                raise OSError(f"process {pid} has no current folder in its parameters")
-            return read(address, length).decode("utf-16-le")
+            return _read_folder(k32, handle, pid)
+        except Gone:
+            raise
+        except OSError as e:
+            _unless_protected(handle, pid, e)
+            raise
         finally:
             k32.CloseHandle(handle)
 
@@ -148,6 +144,47 @@ class Win32:
             raise ctypes.WinError(err)  # type: ignore[attr-defined]
         k32.CloseHandle(handle)
         return False
+
+
+def _unless_protected(handle, pid: int, error: OSError) -> None:
+    """Raises Protected (from ``error``) when the process behind ``handle``
+    is a protected one, by what Windows says of it
+    (ProcessProtectionInformation); otherwise returns, ``error`` standing."""
+    try:
+        level = _query(handle, 61, 1)[0]
+    except OSError:
+        return     # can't be told: the error stands
+    if level & 0x7:   # PS_PROTECTION.Type: protected or protected light
+        raise Protected(pid) from error
+
+
+def _read_folder(k32, handle, pid: int) -> str:
+    """The current folder in the memory of the process behind ``handle``."""
+    import ctypes
+    import struct
+
+    code = ctypes.c_ulong()
+    if k32.GetExitCodeProcess(handle, ctypes.byref(code)) and code.value != 259:   # STILL_ACTIVE
+        raise Gone(pid)
+
+    def read(address: int, size: int) -> bytes:
+        buf, got = ctypes.create_string_buffer(size), ctypes.c_size_t()
+        if not k32.ReadProcessMemory(handle, ctypes.c_void_p(address), buf, size, ctypes.byref(got)) \
+                or got.value != size:
+            raise ctypes.WinError(ctypes.get_last_error())  # type: ignore[attr-defined]
+        return buf.raw
+
+    peb32 = struct.unpack("<Q", _query(handle, 26, 8))[0]   # ProcessWow64Information: its 32-bit PEB, or 0
+    if peb32:
+        params = struct.unpack("<I", read(peb32 + 0x10, 4))[0]
+        length, address = struct.unpack("<H2xI", read(params + 0x24, 8))
+    else:
+        peb = struct.unpack("<8xQ32x", _query(handle, 0, 48))[0]   # PROCESS_BASIC_INFORMATION
+        params = struct.unpack("<Q", read(peb + 0x20, 8))[0]
+        length, address = struct.unpack("<H6xQ", read(params + 0x38, 16))
+    if not length or not address:
+        raise OSError(f"process {pid} has no current folder in its parameters")
+    return read(address, length).decode("utf-16-le")
 
 
 def _kernel32():
