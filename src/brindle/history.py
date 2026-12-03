@@ -358,7 +358,7 @@ def share_card(db: DB, root_id: str) -> str:
     total = sum(tokens_total(r.tokens) for r in rows)
     if total:
         lines.append(f"{format_tokens(total)} tokens")
-    lines.append("Built with brindle: https://pawdelta.com/brindle/")
+    lines.append("Built with brindle: https://getbrindle.io/")
     return "\n".join(lines)
 
 

@@ -330,7 +330,7 @@ def test_oidc_fetch_parses_the_actions_answer(monkeypatch):
         return Resp(b'{"value": "a.b.c"}')
     monkeypatch.setattr(urllib.request, "urlopen", urlopen)
     assert ci_client._fetch_oidc("https://token.actions.test/x?api-version=2", "req") == "a.b.c"
-    assert seen["url"] == "https://token.actions.test/x?api-version=2&audience=https%3A%2F%2Fpawdelta.com%2Fbrindle"
+    assert seen["url"] == "https://token.actions.test/x?api-version=2&audience=https%3A%2F%2Fgetbrindle.io"
     assert seen["auth"] == "bearer req"
     monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=0: Resp(b'{"nope": 1}'))
     with pytest.raises(CIError, match="held no token") as e:
@@ -1309,7 +1309,7 @@ def test_init_federation_sets_the_variables(init_run):
     assert secrets == ["BRINDLE_PRO_TOKEN"], "no ANTHROPIC_API_KEY secret with federation"
     text = "\n".join(said)
     # Compare the parsed scheme and host of each URL the output names, not a substring of the text.
-    origins = {(urlparse(u).scheme, urlparse(u).hostname) for u in re.findall(r"https?://[^\s/]+", text)}
+    origins = {(urlparse(u).scheme, urlparse(u).hostname) for u in re.findall(r"https?://[^\s/,]+", text)}
     assert ("https", "api.anthropic.com") in origins
     assert f"subject prefix repo:{REPO}:*" in text and "600 s" in text
     assert (f'condition claims.repository == "{REPO}" && '

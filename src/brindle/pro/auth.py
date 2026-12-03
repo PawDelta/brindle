@@ -3,7 +3,7 @@ RFC 8252/7636, :mod:`brindle.pro.loopback`) with device-flow login (RFC 8628)
 as the fallback, refresh-token rotation, entitlements, account info and
 billing links.
 
-Backend contract (``/api/brindle/v1``): OAuth calls are form-encoded POSTs that
+Backend contract (``/api/v1``): OAuth calls are form-encoded POSTs that
 all carry ``client_id=brindle-cli``; ``/cli/token``, ``/device/token`` and
 ``/token/refresh`` return a 15-minute access token (opaque here, sent as
 Bearer) and a refresh token that is rotated on every use. ``GET /entitlement`` (Bearer) returns
@@ -65,7 +65,7 @@ from brindle.pro import license, loopback
 
 log = logging.getLogger(__name__)
 
-DEFAULT_BASE_URL = "https://pawdelta.com/api/brindle/v1"
+DEFAULT_BASE_URL = "https://getbrindle.io/api/v1"
 CLIENT_ID = "brindle-cli"
 DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 CODE_GRANT = "authorization_code"

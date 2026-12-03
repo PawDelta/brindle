@@ -35,9 +35,9 @@ class Clock:
 
 def authorize(interval=5, expires_in=600, **extra):
     return 200, {"device_code": "dev-123", "user_code": "BCDF-GHJK",
-                 "verification_uri": "https://pawdelta.com/api/brindle/v1/device/approve",
+                 "verification_uri": "https://getbrindle.io/api/v1/device/approve",
                  "verification_uri_complete":
-                     "https://pawdelta.com/api/brindle/v1/device/approve?user_code=BCDF-GHJK",
+                     "https://getbrindle.io/api/v1/device/approve?user_code=BCDF-GHJK",
                  "expires_in": expires_in, "interval": interval, **extra}
 
 
