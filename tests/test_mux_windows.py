@@ -167,6 +167,7 @@ def test_a_window_that_sets_no_size_says_so(psmux):
 
 
 @workaround
+@pytest.mark.variant("a shell only Windows has")
 def test_a_powershell_prompt_is_an_idle_session(psmux):
     psmux.panes[0]["pane_current_command"] = "powershell"
     assert tmux.session_idle("brindle_a")
