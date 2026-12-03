@@ -86,14 +86,14 @@ def _asked(name, repo=None):
 
 
 @pytest.mark.parametrize("asked, freed, then", [
-    # A burst of windows asks for every repo's session list at once: they never take the last slot,
-    # so the session on screen, asked for after them, is read at once.
-    ([("list1", "LIST"), ("list2", "LIST"), ("list3", "LIST"), ("view", "ONE")], None, "view"),
-    # With one-row reads in the other slots, a freed slot goes to the session on screen, not to the
-    # list that waited longer.
-    ([("view1", "ONE"), ("goal", "ONE"), ("list1", "LIST"), ("list2", "LIST"), ("view2", "ONE")], "view1", "view2"),
+    # A render and a burst of windows' session lists never take the last slot, so the session on
+    # screen, asked for after them, is read at once.
+    ([("render", "RENDER"), ("list1", "LIST"), ("list2", "LIST"), ("view", "ONE")], None, "view"),
+    # With one-row reads and a list in the other slots, a freed slot goes to the session on screen,
+    # not to the render that waited longer.
+    ([("view1", "ONE"), ("goal", "ONE"), ("list1", "LIST"), ("render", "RENDER"), ("view2", "ONE")], "view1", "view2"),
 ])
-def test_the_open_sessions_read_never_waits_behind_session_lists(asked, freed, then):
+def test_the_open_sessions_read_never_waits_behind_renders_or_session_lists(asked, freed, then):
     lane = routes_read.LocalReadLane(capacity=3)
     gates = {name: threading.Event() for name, _ in asked}
     started, changed = [], threading.Condition()
@@ -103,6 +103,7 @@ def test_the_open_sessions_read_never_waits_behind_session_lists(asked, freed, t
             started.append(request.name)
             changed.notify_all()
         gates[request.name].wait()
+        return JSONResponse({})
 
     def until_started(n):
         with changed:
@@ -121,6 +122,84 @@ def test_the_open_sessions_read_never_waits_behind_session_lists(asked, freed, t
             finally:
                 for gate in gates.values():
                     gate.set()
+
+    anyio.run(main)
+
+
+def test_a_refreshs_session_lists_are_read_on_one_slot_each_with_its_own_answer():
+    """A refresh asks for every repo's list at once: those asked while one is
+    being read are read after it on its slot, not each queued for a slot."""
+    lane = routes_read.LocalReadLane(capacity=3)
+    gates = {name: threading.Event() for name in ("a", "b", "c", "d")}
+    started, answers, changed = [], {}, threading.Condition()
+
+    def handler(request):
+        with changed:
+            started.append(request.name)
+            changed.notify_all()
+        gates[request.name].wait()
+        return JSONResponse({"read": request.name})
+
+    def until_started(n):
+        with changed:
+            changed.wait_for(lambda: len(started) >= n)
+
+    async def ask(name, kind):
+        answers[name] = json.loads((await lane.run(handler, _asked(name), kind=kind)).body)["read"]
+
+    async def main():
+        async with anyio.create_task_group() as tg:
+            try:
+                tg.start_soon(ask, "a", lane.LIST)
+                await anyio.to_thread.run_sync(until_started, 1)
+                for name in ("b", "c", "d"):
+                    tg.start_soon(ask, name, lane.LIST)
+                await anyio.wait_all_tasks_blocked()
+                assert (started, lane.workers.statistics().borrowed_tokens) == (["a"], 1)
+            finally:
+                for gate in gates.values():
+                    gate.set()
+
+    anyio.run(main)
+    assert (started, answers) == (["a", "b", "c", "d"], {name: name for name in "abcd"})
+
+
+def test_lists_waiting_on_a_read_whose_client_goes_away_are_still_read():
+    """The list read others joined gives up (its client went away) before its
+    slot: they are read anyway, not left waiting for an answer that never comes."""
+    lane = routes_read.LocalReadLane(capacity=1)
+    gate = threading.Event()
+    answers, stops = {}, []
+
+    def handler(request):
+        if request.name == "hold":
+            gate.wait()
+        return JSONResponse({"read": request.name})
+
+    async def ask(name, kind, done):
+        with spawn.deadline(30):
+            stops.append(spawn.current())
+            response = await lane.run(handler, _asked(name), kind=kind)
+        answers[name] = json.loads(response.body).get("read", response.status_code)
+        done.set()
+
+    async def main():
+        done = {name: anyio.Event() for name in ("hold", "x", "y")}
+        async with anyio.create_task_group() as tg:
+            try:
+                for name, kind in (("hold", lane.ONE), ("x", lane.LIST), ("y", lane.LIST)):
+                    tg.start_soon(ask, name, kind, done[name])
+                    await anyio.wait_all_tasks_blocked()
+                stops[1].stop()     # x's client goes; y waited on x's read
+                await done["x"].wait()
+                await anyio.wait_all_tasks_blocked()
+                assert (answers, lane.workers.statistics().tasks_waiting) == ({"x": 503}, 1)     # y waits for the slot itself
+                gate.set()
+                await done["y"].wait()
+                assert answers == {"x": 503, "hold": "hold", "y": "y"}
+            finally:
+                gate.set()
+                tg.cancel_scope.cancel()
 
     anyio.run(main)
 
