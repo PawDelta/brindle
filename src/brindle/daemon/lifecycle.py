@@ -27,13 +27,11 @@ from __future__ import annotations
 import asyncio
 import atexit
 import contextvars
-import fcntl
 import gc
 import ipaddress
 import json
 import logging
 import os
-import resource
 import signal
 import socket
 import sys
@@ -41,12 +39,12 @@ import tempfile
 import threading
 import time
 from collections import deque
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
 import brindle
-from brindle import debuglog, procs, spawn, sweep_timing, upgrade
+from brindle import debuglog, filelock, pidctl, procs, spawn, sweep_timing, upgrade
 from brindle.config import brindle_home
 
 HOST = "127.0.0.1"
@@ -65,6 +63,10 @@ log = logging.getLogger(__name__)
 
 def _raise_file_limit() -> None:
     """Finder/launchd can give the daemon a soft limit of just 256 fds."""
+    try:
+        import resource
+    except ImportError:     # Windows: no such limit
+        return
     try:
         soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
         # An unlimited hard limit needn't mean an unlimited daemon; some
@@ -140,12 +142,10 @@ def _lifecycle_lock() -> Iterator[None]:
     _private_dir(home)
     fd = os.open(home / "daemon.lock", os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        os.fchmod(fd, 0o600)
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        try:
+        if not pidctl.WINDOWS:     # its files have no such mode
+            os.fchmod(fd, 0o600)
+        with filelock.held(fd):
             yield
-        finally:
-            fcntl.flock(fd, fcntl.LOCK_UN)
     finally:
         os.close(fd)
 
@@ -1657,9 +1657,9 @@ def _says_pausing(pid: int) -> bool:
         return False
 
 
-def _signal(pid: int, sig: int) -> None:
+def _signal(pid: int, end: Callable[[int], None]) -> None:
     try:
-        os.kill(pid, sig)
+        end(pid)
     except (ProcessLookupError, PermissionError):
         pass
 
@@ -1679,7 +1679,7 @@ def stop(*, clock=time.monotonic, wait=threading.Event().wait) -> dict | None:
     if not _is_daemon(pid):
         cleanup(info)
         return None
-    _signal(pid, signal.SIGTERM)
+    _signal(pid, pidctl.terminate)     # Windows: at once, with no pause on its way out
     stopped = clock()
     deadline, said = stopped + STOP_GRACE, False
     while procs.alive(pid):
@@ -1688,7 +1688,7 @@ def stop(*, clock=time.monotonic, wait=threading.Event().wait) -> dict | None:
         elif said:      # its pause is over: what it still does on its way out gets the short wait
             deadline, said = min(clock() + STOP_GRACE, stopped + PAUSE_GRACE), False
         if clock() >= deadline:
-            _signal(pid, signal.SIGKILL)
+            _signal(pid, pidctl.kill)
             break
         wait(0.1)
     cleanup(info)

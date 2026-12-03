@@ -38,7 +38,6 @@ logged, and server error text is sanitized before it is shown.
 from __future__ import annotations
 
 import errno
-import fcntl
 import http.client
 import io
 import json
@@ -60,7 +59,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Protocol
 
-from brindle import airgap, keystore, library_timing, spawn
+from brindle import airgap, filelock, keystore, library_timing, spawn
 from brindle.pro import license, loopback
 
 log = logging.getLogger(__name__)
@@ -797,8 +796,10 @@ def login(client: Client, store, *, show: Callable[[str], None] = print,
 def _user_home() -> Path:
     """The account's own home directory, from the password database: not
     ``$HOME``, which a sandboxed or test process may have pointed elsewhere."""
-    import pwd
-
+    try:
+        import pwd
+    except ImportError:     # Windows: the profile directory, which is the account's home there
+        return Path.home()
     return Path(pwd.getpwuid(os.getuid()).pw_dir)
 
 
@@ -843,7 +844,7 @@ def refresh_lock(timeout: float = LOCK_TIMEOUT):
             if request is not None and (request.stopped or request.left() <= 0):
                 raise AuthError("the request ended while waiting for the sign-in refresh", code="lock_timeout")
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                filelock.acquire(fd, blocking=False)
                 break
             except BlockingIOError:
                 left = deadline - time.monotonic()
@@ -858,7 +859,7 @@ def refresh_lock(timeout: float = LOCK_TIMEOUT):
             with keystore.uncached_reading(), spawn.starts_at_once():
                 yield
         finally:
-            fcntl.flock(fd, fcntl.LOCK_UN)
+            filelock.release(fd)
     finally:
         os.close(fd)
 

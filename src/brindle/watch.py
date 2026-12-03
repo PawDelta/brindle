@@ -7,7 +7,6 @@ single render without curses.
 
 from __future__ import annotations
 
-import curses
 import os
 import re
 import shutil
@@ -23,6 +22,11 @@ from brindle import (agents, airgap, check_scope, pricing, redact, sidebar_follo
                      view, watch_costs)
 from brindle.db import DB
 from brindle.service.inbox import awaiting_review, needs_you, summary  # noqa: F401 - moved; callers keep using watch.*
+
+try:
+    import curses
+except ImportError:     # Windows: run refuses; --once and the rendering work without it
+    curses = None  # type: ignore[assignment]
 
 RESTART = "restart"      # what _loop returns when brindle was upgraded under it
 REFRESH_SECONDS = 2.0
@@ -579,8 +583,8 @@ def nearest_visible_row(rows: list[int], offset: int, visible: int) -> int:
 # -- navigation ----------------------------------------------------------------
 
 ESC = 27
-ENTER_KEYS = (curses.KEY_ENTER, 10, 13)
-BACKSPACE_KEYS = (curses.KEY_BACKSPACE, 127, 8)
+ENTER_KEYS = (curses.KEY_ENTER, 10, 13) if curses else (10, 13)
+BACKSPACE_KEYS = (curses.KEY_BACKSPACE, 127, 8) if curses else (127, 8)
 
 
 def selectable(lines: list[Line]) -> list[int]:
@@ -1218,6 +1222,8 @@ def run(repo_root: str | None, sidebar: bool = False) -> bool:
     """The dashboard, until it is quit. False, at once, for a sidebar whose
     session root already has one running (sidebar_follow.running_sidebar):
     it didn't start, so it wasn't quit either."""
+    if curses is None:
+        raise SystemExit("The live dashboard is not supported on Windows yet; `brindle watch --once` prints it once.")
     pane = os.environ.get("TMUX_PANE")
     own_root = None
     if sidebar:
