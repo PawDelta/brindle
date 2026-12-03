@@ -56,6 +56,7 @@ import contextlib
 import contextvars
 import ctypes
 import ctypes.util
+import io
 import math
 import os
 import shutil
@@ -572,6 +573,19 @@ def _background(argv: list[str]) -> list[str]:
 # -- starting processes -------------------------------------------------------
 
 
+def _encoding(text: bool, input: str | bytes | None = None) -> dict[str, str]:
+    """The Popen arguments for a text-mode child. git, node and the other tools
+    speak UTF-8, but on Windows text mode defaults to the locale's code page,
+    so say UTF-8 there; elsewhere the locale default stands. Output that isn't
+    UTF-8 decodes with replacement characters. ``input`` stays strict: Popen's
+    ``errors`` covers both directions, so check it here, before anything starts."""
+    if not (text and pidctl.WINDOWS):
+        return {}
+    if isinstance(input, str):
+        input.encode("utf-8")
+    return {"encoding": "utf-8", "errors": "replace"}
+
+
 def _name(argv: list[str] | str) -> str:
     return " ".join(argv.split()[:2] if isinstance(argv, str) else argv[:2])
 
@@ -603,6 +617,8 @@ def start(argv: list[str] | str, *, write: bool = True, until: float | None = No
     priority: it may outlive the request, and whatever it starts (a worker's
     agents, a server's clients) would inherit a background priority."""
     _guard(argv)
+    if "encoding" not in popen:
+        popen.update(_encoding(bool(popen.get("text") or popen.get("universal_newlines"))))
     dl = _live()
     if dl is not None:
         _admit(dl.at if until is None else min(dl.at, until), dl, False, _name(argv))
@@ -612,6 +628,8 @@ def start(argv: list[str] | str, *, write: bool = True, until: float | None = No
         _admit(time.monotonic() + ACTION_WAIT, None, False, _name(argv), start_anyway=True)
     try:
         proc = subprocess.Popen(argv, **popen)
+        if pidctl.WINDOWS and isinstance(proc.stdin, io.TextIOWrapper):
+            proc.stdin.reconfigure(errors="strict")    # see _encoding: only output is replaced
         if write and dl is not None:
             dl.committed = True
         return proc
@@ -669,6 +687,7 @@ def read(argv: list[str], *, cwd: Any = None, env: dict[str, str] | None = None,
     for a read that stopping would only start over (a keychain lookup, and the
     dialog it may be waiting on)."""
     _guard(argv)
+    encoding = _encoding(text, input)
     dl = _live()
     now = time.monotonic()
     own_end = now + timeout if timeout is not None else math.inf
@@ -678,7 +697,7 @@ def read(argv: list[str], *, cwd: Any = None, env: dict[str, str] | None = None,
         dl, end = None, own_end
     began = time.monotonic() if timing is not None else None
     try:
-        return _run_read(argv, cwd, env, input, text, timeout, dl, end, own_end, reap)
+        return _run_read(argv, cwd, env, input, text, encoding, timeout, dl, end, own_end, reap)
     finally:
         if began is not None:
             timing.process_seconds += time.monotonic() - began
@@ -686,15 +705,15 @@ def read(argv: list[str], *, cwd: Any = None, env: dict[str, str] | None = None,
 
 
 def _run_read(argv: list[str], cwd: Any, env: dict[str, str] | None, input: str | bytes | None,
-              text: bool, timeout: float | None, dl: Deadline | None, end: float,
-              own_end: float, reap: bool = False) -> subprocess.CompletedProcess:
+              text: bool, encoding: dict[str, str], timeout: float | None, dl: Deadline | None,
+              end: float, own_end: float, reap: bool = False) -> subprocess.CompletedProcess:
     env = {**(os.environ if env is None else env), "GIT_OPTIONAL_LOCKS": "0"}
     # Its own session, so stopping it reaches everything it started (git's hooks, a pager).
     # Tracked as it starts: an exit in between would miss it and leave it running.
     with _reads_lock:
         p = subprocess.Popen(_background(argv), cwd=cwd, env=env, text=text, start_new_session=True,
                              stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, **encoding)
         _reads.add(p)
     try:
         return _wait_read(p, argv, input, timeout, dl, end, own_end, reap)
@@ -811,6 +830,7 @@ def action(argv: list[str], *, cwd: Any = None, env: dict[str, str] | None = Non
     caller's own hard limit, as with ``subprocess.run``. It runs at normal
     priority: someone waits on it (a setup command, a merge and its hooks)."""
     _guard(argv)
+    encoding = _encoding(text, input)
     dl = _live()
     if dl is not None:
         _admit(dl.at, dl, False, _name(argv))
@@ -820,7 +840,7 @@ def action(argv: list[str], *, cwd: Any = None, env: dict[str, str] | None = Non
                _name(argv), start_anyway=True)
     try:
         return subprocess.run(argv, cwd=cwd, env=env, text=text, input=input,
-                              capture_output=True, timeout=timeout, start_new_session=no_terminal)
+                              capture_output=True, timeout=timeout, start_new_session=no_terminal, **encoding)
     finally:
         _release()
 
