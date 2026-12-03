@@ -148,6 +148,23 @@ class Deadline:
     reason: str | None = None
     committed: bool = False
     _stopped: threading.Event = field(default_factory=threading.Event, repr=False)
+    _wakes: list[Callable[[], None]] = field(default_factory=list, repr=False)
+
+    def on_stop(self, wake: Callable[[], None]) -> Callable[[], None]:
+        """Call ``wake`` once this is stopped (at once if it already is), on
+        the thread that stops it: how a waiter on an event loop hears that
+        its client went away. Returns the call that forgets ``wake``."""
+        with _cond:
+            if not self._stopped.is_set():
+                self._wakes.append(wake)
+                return lambda: self._forget(wake)
+        wake()
+        return lambda: None
+
+    def _forget(self, wake: Callable[[], None]) -> None:
+        with _cond:
+            if wake in self._wakes:
+                self._wakes.remove(wake)
 
     def left(self) -> float:
         return self.at - time.monotonic()
@@ -162,11 +179,14 @@ class Deadline:
 
     def stop(self, reason: str = "the request was abandoned") -> None:
         """Stop this request's reads now, and fail any still waiting for room."""
-        if not self._stopped.is_set():
-            self.reason = reason
-            self._stopped.set()
         with _cond:
+            if not self._stopped.is_set():
+                self.reason = reason
+                self._stopped.set()
+            wakes, self._wakes = self._wakes, []
             _cond.notify_all()
+        for wake in wakes:
+            wake()
 
 
 _deadline: contextvars.ContextVar[Deadline | None] = contextvars.ContextVar("brindle_spawn_deadline",

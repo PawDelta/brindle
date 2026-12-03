@@ -1,9 +1,9 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createAppStore } from "./store";
 import { startSync } from "./sync";
-import { BASE_URL, FakeDaemon, flush } from "../test/fakeDaemon";
+import { BASE_URL, FakeDaemon, flush, gatedConnect } from "../test/fakeDaemon";
 import { question, waiting, REPO, root, worker } from "../test/fixtures";
-import { DaemonClient } from "../api/client";
+import { DaemonClient, DaemonError } from "../api/client";
 
 function setup() {
   const daemon = new FakeDaemon({ workspaces: [root, worker], inbox: [question] });
@@ -73,6 +73,107 @@ describe("startSync", () => {
     expect(workers().some((a) => a.id === "w1")).toBe(true);
     expect(store.getState().inbox).toEqual([waiting]);
     sync.stop();
+  });
+
+  it("shows no error when its first read is answered busy, and reads again once its lane is free, not another's", async () => {
+    const daemon = new FakeDaemon({ workspaces: [root, worker], inbox: [question] });
+    const store = createAppStore();
+    const client = new DaemonClient({ baseUrl: BASE_URL, token: daemon.token, fetch: (input, init) => daemon.fetch(input, init) });
+    const busy = Object.assign(new DaemonError("busy", "The daemon is busy reading", 503), { lane: "render" });
+    const snapshot = vi.spyOn(client, "snapshot").mockRejectedValueOnce(busy);
+    const sync = startSync({ client, store, repo: REPO, connect: daemon.connect, backoff: () => 0 });
+    onTestFinished(() => sync.stop());
+    await flush();
+    await sync.idle();
+    expect(store.getState()).toMatchObject({ error: null, workspaces: [] });
+    daemon.send({ type: "resnapshot", reason: "reads_free", lanes: ["one", "list"] });     // renders still full
+    await flush();
+    await sync.idle();
+    expect(snapshot).toHaveBeenCalledTimes(1);
+    daemon.send({ type: "resnapshot", reason: "reads_free", lanes: ["render"] });     // no activity: only the daemon's word
+    await flush();
+    await sync.idle();
+    expect(store.getState()).toMatchObject({ error: null, workspaces: [root, worker], inbox: [question] });
+  });
+
+  it.each([
+    // The render lane frees before the first read's busy answer is handled, and nothing more is said:
+    // it reads once more.
+    ["first read", ["render"], "busy", 2],
+    // An event while a stale refresh's render is out, which comes back busy: not asked again until the
+    // render lane frees, as it would only be refused again.
+    ["stale refresh", "event", "busy", 1],
+    // Another lane frees while a stale refresh's render is out: that says nothing new about the rows,
+    // so its answer is not followed by a second render.
+    ["stale refresh", ["one"], "answered", 1],
+    // The events connection drops and comes back before the first read's busy answer arrives: the new
+    // one never says the lane freed for a read refused before it opened, so it reads once more.
+    ["first read", "reconnect", "busy", 2],
+  ] as const)("a %s with %j meanwhile, %s, reads the snapshot %i times", async (began, meanwhile, reply, reads) => {
+    const daemon = new FakeDaemon({ workspaces: [root, worker], inbox: [question] });
+    const store = createAppStore();
+    const client = new DaemonClient({ baseUrl: BASE_URL, token: daemon.token, fetch: (input, init) => daemon.fetch(input, init) });
+    let finish!: () => void;
+    const busy = Object.assign(new DaemonError("busy", "The daemon is busy reading", 503), { lane: "render" });
+    const deferred = () => new Promise<typeof daemon.data.workspaces>((resolve, reject) => {
+      finish = () => (reply === "busy" ? reject(busy) : resolve([root, worker]));
+    });
+    const snapshot = vi.spyOn(client, "snapshot");
+    if (began === "first read") snapshot.mockImplementationOnce(deferred);
+    const sync = startSync({ client, store, repo: REPO, connect: daemon.connect, backoff: () => 0 });
+    onTestFinished(() => sync.stop());
+    await flush();
+    if (began === "stale refresh") {
+      await sync.idle();
+      snapshot.mockClear().mockImplementationOnce(deferred);
+      daemon.publish("agent.reported", { repo_root: REPO, agent_id: "w1" });     // the store goes stale and reads
+      await flush();
+    }
+    expect(snapshot).toHaveBeenCalledTimes(1);
+    if (meanwhile === "event") daemon.publish("agent.status", { repo_root: REPO, agent_id: "w1", payload: { status: "processing" } });
+    else if (meanwhile === "reconnect") {
+      daemon.sockets[0].hangUp();
+      await vi.waitFor(() => expect([daemon.sockets.length, store.getState().connection]).toEqual([2, "open"]));     // open again before the busy answer
+    }
+    else daemon.send({ type: "resnapshot", reason: "reads_free", lanes: [...meanwhile] });
+    await flush();
+    finish();
+    await flush();
+    await sync.idle();
+    expect(snapshot).toHaveBeenCalledTimes(reads);
+    expect(store.getState().error).toBeNull();
+  });
+
+  it.each([
+    ["it drops"],
+    // A replacement opens and drops before the busy answer comes: still no connection to read for.
+    ["it drops, a replacement opens and drops too"],
+  ])("a busy answer that arrives while the events connection is down (%s) reads nothing until a new one opens, then reads", async (outage) => {
+    const daemon = new FakeDaemon({ workspaces: [root, worker], inbox: [question] });
+    const store = createAppStore();
+    const client = new DaemonClient({ baseUrl: BASE_URL, token: daemon.token, fetch: (input, init) => daemon.fetch(input, init) });
+    let refuse!: () => void;
+    const busy = Object.assign(new DaemonError("busy", "The daemon is busy reading", 503), { lane: "render" });
+    const snapshot = vi.spyOn(client, "snapshot").mockImplementationOnce(() => new Promise((_, reject) => { refuse = () => reject(busy); }));
+    const gate = gatedConnect(daemon);
+    const sync = startSync({ client, store, repo: REPO, connect: gate.connect, backoff: () => 0 });
+    onTestFinished(() => sync.stop());
+    await flush();
+    expect(snapshot).toHaveBeenCalledTimes(1);
+    if (outage !== "it drops") {
+      daemon.sockets[0].hangUp(1006);
+      await vi.waitFor(() => expect([store.getState().connectionOpens, store.getState().connection]).toEqual([2, "open"]));
+    }
+    gate.down();
+    await vi.waitFor(() => expect(store.getState().connection).toBe("connecting"));
+    refuse();
+    await flush();
+    await sync.idle();
+    expect(snapshot).toHaveBeenCalledTimes(1);     // no connection yet to read for
+    expect(store.getState().error).toBeNull();
+    gate.up();
+    await vi.waitFor(() => expect(store.getState().workspaces).toEqual([root, worker]));
+    expect(snapshot).toHaveBeenCalledTimes(2);
   });
 
   it("loads the snapshot and inbox once the stream opens, for its repo only", async () => {

@@ -18,10 +18,13 @@ export interface BusEvent {
   payload: Record<string, unknown>;
 }
 
-/* The daemon couldn't honour `since`: fetch the snapshot and inbox afresh. */
+/* Fetch the snapshot and inbox afresh: the daemon couldn't honour `since` ("events_lost"). Or
+   ("reads_free") the read lanes in `lanes`, busy earlier, have room again: only reads they answered
+   busy read again (store.ts, BusyReads). */
 export interface Resnapshot {
   type: "resnapshot";
   reason: string;
+  lanes?: string[];
 }
 
 /* The first liveness message after (re)connecting maps every agent; later ones
