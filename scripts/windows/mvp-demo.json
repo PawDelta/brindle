@@ -6,52 +6,52 @@
     {
       "name": "a clean BRINDLE_HOME and a fresh git repo",
       "ok": true,
-      "detail": "<user>\\AppData\\Local\\Temp\\brindle-mvp-awnqns1q\\repo, one commit 1cc854b; BRINDLE_HOME <user>\\AppData\\Local\\Temp\\brindle-mvp-awnqns1q\\home is new"
+      "detail": "<user>\\AppData\\Local\\Temp\\brindle-mvp-b9fq_ced\\repo, one commit 4c88cac; BRINDLE_HOME <user>\\AppData\\Local\\Temp\\brindle-mvp-b9fq_ced\\home is new"
     },
     {
       "name": "the daemon runs natively",
       "ok": true,
-      "detail": "C:\\bw\\a6386c6a\\.venv\\Scripts\\brindle.exe daemon: pid 28892, 127.0.0.1:59300, api 1.0"
+      "detail": "C:\\bw\\a6386c6a\\.venv\\Scripts\\brindle.exe daemon: pid 29136, 127.0.0.1:60923, api 1.0"
     },
     {
       "name": "a supervisor session starts",
       "ok": true,
-      "detail": "session 1cdacc16, Claude Code session 13139ea6-1b6e-4e7f-9ce9-347289e8a3d9, psmux window %95700002"
+      "detail": "session 3e1efa75, Claude Code session 19c5fcb1-0a0e-449c-bf5f-81602f1b7b00, psmux window %96300002"
     },
     {
       "name": "the app's endpoints show the session and its live terminal",
       "ok": true,
-      "detail": "GET /v1/sessions lists 1cdacc16 (processing); GET /v1/snapshot gives window %95700002; WS /v1/pty_view sent 6545 characters of the pane, among them the task's rows: ❯ This is a tiny demo. Make exactly one assign call now, and do nothing else yourself: agent_profile | \"dev.claude-haiku\", weight \"light\", branch \"demo/add-line\", files [\"NOTES.md\"], task \"Append one line to NOTES.md | that says exactly: hello from native Windows. Commit it, then report.\", done_when \"git grep -q native NOTES.md | ●The assign call is queued as task ebff3b65. Its worker (dev.claude-"
+      "detail": "GET /v1/sessions lists 3e1efa75 (processing); GET /v1/snapshot gives window %96300002; WS /v1/pty_view sent 3226 characters of the pane, among them the task's rows: ❯ This is a tiny demo. Make exactly one assign call now, and do nothing else yourself: agent_profile | \"dev.claude-haiku\", weight \"light\", branch \"demo/add-line\", files [\"NOTES.md\"], task \"Append one line to NOTES.md | that says exactly: hello from native Windows. Commit it, then report.\", done_when \"git grep -q native NOTES.md | ●The assign is queued as task 59b97bb0 on branch demo/add-line.Ithas"
     },
     {
       "name": "the supervisor assigns a Claude worker",
       "ok": true,
-      "detail": "worker e27edad4 (dev.claude-haiku), branch demo/add-line from main"
+      "detail": "worker c24e3eaa (dev.claude-haiku), branch demo/add-line from main"
     },
     {
       "name": "the worker reports",
       "ok": true,
-      "detail": "worker e27edad4 reported: Appended \"hello from native Windows\" as a new line to NOTES.md and committed it on demo/add-line (commit f3047d6, 1 insertion). Finish line `git grep -q native NOTES.md` passes. Not pushed or merged. Nothing left undone."
+      "detail": "worker c24e3eaa reported: Appended the line \"hello from native Windows\" to NOTES.md (line 2) and committed it on branch demo/add-line as 9486bfc. Finish line `git grep -n native NOTES.md` matches line 2. Not pushed or merged. Nothing left undone."
     },
     {
       "name": "brindle's reviewer approves the branch",
       "ok": true,
-      "detail": "reviewer 58c82b33 (review.claude-sonnet.low) approved f3047d62495f: No findings. The diff against main (I ran `git diff main...HEAD`) appends exactly one line, \"hello from native Windows\", to NOTES.md, which matches the task text, and no other files change. No tests are needed for a text-only change. I didn't run the finish line (`git grep -q native NOTES.md`) or th"
+      "detail": "reviewer b56a5c6e (review.claude-sonnet.low) approved 9486bfcae042: No findings. `git diff main...HEAD` shows a single added line in NOTES.md, `hello from native Windows`, matching the requested text. Only the declared file changed, and the diff shows no missing-newline warning. This is a docs-only change, so no tests are needed.\n\nChecks: I ran only `git diff main.."
     },
     {
       "name": "brindle merges the branch",
       "ok": true,
-      "detail": "brindle merged demo/add-line at f3047d62495f"
+      "detail": "brindle merged demo/add-line at 9486bfcae042"
     },
     {
       "name": "the merged commit is on the session branch",
       "ok": true,
-      "detail": "f3047d62495f is on main (8e7f32a), NOTES.md has 'hello from native Windows'"
+      "detail": "9486bfcae042 is on main (d445446), NOTES.md has 'hello from native Windows'"
     },
     {
       "name": "the session's terminal is still live after the merge",
       "ok": true,
-      "detail": "GET /v1/sessions lists 1cdacc16 (processing); GET /v1/snapshot gives window %95700002; WS /v1/pty_view sent 4961 characters of the pane, among them the task's rows: ❯ This is a tiny demo. Make exactly one assign call now, and do nothing else yourself: agent_profile | \"dev.claude-haiku\", weight \"light\", branch \"demo/add-line\", files [\"NOTES.md\"], task \"Append one line to NOTES.md | that says exactly: hello from native Windows. Commit it, then report.\", done_when \"git grep -q native NOTES.md | ● The assign call is queued as task ebff3b65. Its worker (dev.claude"
+      "detail": "GET /v1/sessions lists 3e1efa75 (processing); GET /v1/snapshot gives window %96300002; WS /v1/pty_view sent 6555 characters of the pane, among them the task's rows: ❯ This is a tiny demo. Make exactly one assign call now, and do nothing else yourself: agent_profile | \"dev.claude-haiku\", weight \"light\", branch \"demo/add-line\", files [\"NOTES.md\"], task \"Append one line to NOTES.md | that says exactly: hello from native Windows. Commit it, then report.\", done_when \"git grep -q native NOTES.md | ● The assign is queued as task 59b97bb0 on branch demo/add-line. It "
     },
     {
       "name": "the session closes",
@@ -61,17 +61,17 @@
     {
       "name": "a session given a 60000-character task answers it and closes",
       "ok": true,
-      "detail": "a 60000-character task reached the agent through f78c2893-ff6a2faa5c9c.md, which it read; it answered PINEAPPLE-1b102134. Closed: all 11 processes of its panes are gone: claude.exe (1), conhost.exe (2), python.exe (8). Another psmux server, started beside it, still runs: conhost.exe (8), powershell.exe (6), psmux.exe (2). Its task file is removed"
+      "detail": "a 60000-character task reached the agent through 2f6efc68-1caee50706a1.md, which it read; it answered PINEAPPLE-0cdce614. Closed: all 11 processes of its panes are gone: claude.exe (1), conhost.exe (2), python.exe (8). Another psmux server, started beside it, still runs: conhost.exe (8), powershell.exe (6), psmux.exe (2). Its task file is kept while it can be continued, and removed with it"
     },
     {
       "name": "a practice run starts and ends",
       "ok": true,
-      "detail": "all 20 processes of its panes are gone: claude.exe (1), conhost.exe (6), gh.exe (1), git.exe (2), python.exe (8), reg.exe (1), tmux.exe (1). Another psmux server, started beside it, still runs: conhost.exe (8), powershell.exe (6), psmux.exe (2). Its practice repo is removed"
+      "detail": "all 13 processes of its panes are gone: claude.exe (1), conhost.exe (4), gh.exe (1), python.exe (6), reg.exe (1). Another psmux server, started beside it, still runs: conhost.exe (8), powershell.exe (6), psmux.exe (2). Its practice repo is removed"
     },
     {
       "name": "no WSL process was started",
       "ok": true,
-      "detail": "Windows' process trace saw no wsl*, vmmem* or System32\\bash.exe start, and did see, machine-wide with this run's among them, psmux.exe (508), claude.exe (30), git.exe (618)"
+      "detail": "Windows' process trace saw no wsl*, vmmem* or System32\\bash.exe start, and did see, machine-wide with this run's among them, psmux.exe (496), claude.exe (32), git.exe (622)"
     }
   ],
   "versions": {
@@ -82,7 +82,7 @@
     "claude": "2.1.336 (Claude Code)",
     "git": "git version 2.56.1.windows.1",
     "brindle": "0.6.12",
-    "brindle_commit": "5c408fdc2378adb65b33062e68b5b6e05d951c09"
+    "brindle_commit": "545f00f95423817f5b256242dcc1749ffd45f6dc"
   },
   "blockers_fixed": [
     {
