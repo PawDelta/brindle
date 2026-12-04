@@ -103,7 +103,8 @@ LONG_TASK = "".join(f'line {i}: "quoted" %PATH% ^caret^ & | < > naïve 日本語
 
 @pytest.mark.parametrize("task, inline", [
     pytest.param(LONG_TASK, False, id="long"),
-    pytest.param("the task", True, id="short"),
+    pytest.param("the task", True, id="short", marks=pytest.mark.variant(
+        "a short task that went to a file would read its pointer, not its task, on the command line")),
 ])
 def test_a_task_of_any_length_reaches_claude_code_on_windows(db, ws, private_files, monkeypatch, task, inline):
     """Windows starts no command line over 32767 characters, and the task was the
