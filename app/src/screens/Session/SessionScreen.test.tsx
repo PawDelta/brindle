@@ -8,7 +8,7 @@ import { DaemonClient } from "../../api/client";
 import { type PtyStatus, type PtyViewHandlers, type PtyViews, type PtyViewTarget } from "../../api/ptyView";
 import type { AgentDTO, GoalDTO, InboxItemDTO, SessionDTO } from "../../api/schema";
 import type { SheetRef } from "../../routes";
-import { BASE_URL, PANE_DEAD_LINE, TOKEN, flush, FakeDaemon, type DaemonData, type Pane } from "../../test/fakeDaemon";
+import { BASE_URL, PANE_DEAD_LINE, TOKEN, flush, FakeDaemon, FakeSocket, type DaemonData, type Pane } from "../../test/fakeDaemon";
 import { REPO, permission, permissionInTerminal, root, windowOf, windowed, worker } from "../../test/fixtures";
 import { NO_SHELL, NO_WINDOW } from "./ProviderSurface";
 import { SessionScreen } from "./SessionScreen";
@@ -16,6 +16,7 @@ import { agentIds, sessionTree, sessionWork } from "./tree";
 import { clearChatDrafts } from "./Chat/ChatBox";
 import { liveWorkers } from "../../store/overview";
 import { SessionContext, sidebarChanges } from "../../components/SessionContext";
+import type { NativeEvent } from "./Native/events";
 
 describe("sessionWork", () => {
   it.each(["tree", "worker list", "worker count"])("excludes past workers from the %s while keeping their running children", (place) => {
@@ -883,6 +884,54 @@ describe("SessionScreen", () => {
     fireEvent.click(confirm);
     await waitFor(() => expect(opened).toEqual([["new1", REPO]]));
     expect(daemon.requests.filter((r) => r.method === "POST").map((r) => [r.path, r.body])).toEqual([["/sessions/sup1/handover", { to: "dev/next", note: "merge w1 first" }]]);
+  });
+
+  it.each(["accessible", "locked"] as const)("reads a paused native session outside the live snapshot when it is %s", async (access) => {
+    const native: AgentDTO = { ...root.agents![0], provider: "native", surface: "native" };
+    let pausedDetail: AgentDTO | undefined;
+    const events: NativeEvent[] = [
+      { v: 1, seq: 1, ts: 1, type: "turn_start", content: "go" },
+      { v: 1, seq: 2, ts: 2, type: "error", kind: "CredentialError", credential: "aws", message: "Credentials unavailable" },
+      { v: 1, seq: 3, ts: 3, type: "turn_end", reason: "error", steps: 0 },
+    ];
+    const { daemon, sync } = mount({}, { workspaces: [{ ...root, agents: [native] }] }, (daemon) => {
+      vi.stubGlobal("WebSocket", class extends FakeSocket {
+        constructor(url: string) { super(daemon, url); }
+        send(frame: string) {
+          super.send(frame);
+          if (this.authed && this.url.searchParams.get("agent") === native.id) {
+            this.deliver({ type: "agent_events", agent_id: native.id, events });
+          }
+        }
+      });
+      return async (input, init) => {
+        if (pausedDetail && String(input).endsWith(`/agents/${native.id}`)) return Response.json(pausedDetail);
+        return daemon.fetch(input, init);
+      };
+    });
+    expect((await screen.findByTestId("stopped")).dataset.state).toBe("credentials");
+
+    pausedDetail = { ...native, status: "exited", locked: access === "locked" ? "another identity" : undefined };
+    daemon.data.workspaces = [{ ...root, agents: [] }];
+    daemon.data.sessions = [{ ...session, status: "paused" }];
+    await act(async () => {
+      daemon.publish("session.paused", { root_id: native.id });
+      await sync.refresh();
+    });
+    await screen.findByTestId("session-id");
+    await waitFor(() => expect(screen.getByTestId("session-status").dataset.state).toBe("paused"));
+
+    if (access === "locked") {
+      const card = await screen.findByRole("region", { name: /Locked by/ });
+      expect(within(card).queryByRole("button", { name: "Continue" })).toBeNull();
+      expect(screen.queryByTestId("native-conversation")).toBeNull();
+      return;
+    }
+    const card = await screen.findByTestId("stopped");
+    expect(card.dataset.state).toBe("credentials");
+    await act(async () => fireEvent.click(within(card).getByRole("button", { name: "Continue" })));
+    expect(daemon.data.sessions[0].status).toBe("idle");
+    expect(daemon.data.workspaces[0].agents?.some((agent) => agent.id === native.id)).toBe(true);
   });
 
   it("shows a paused session as a card that names it, and continues it from the bar: the engine's preflight first when it asks", async () => {

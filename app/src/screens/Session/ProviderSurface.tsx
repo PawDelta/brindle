@@ -78,11 +78,27 @@ export interface ProviderSurfaceProps {
 /* The drawn view for a native-surface agent, its pane otherwise. A locked session is the pane's card's
    business: its conversation isn't this identity's to show. */
 export function ProviderSurface(props: ProviderSurfaceProps) {
-  const { agent, raw = false } = props;
+  const { agent: listed, raw = false, root, sessionStatus } = props;
+  const client = useContext(DaemonContext);
+  // Paused roots leave the live snapshot. The agent detail still identifies the
+  // native surface and tells us whether this identity can open its transcript.
+  const pausedRoot = !listed && (sessionStatus === "paused" || sessionStatus === "failed") ? root : undefined;
+  const lookup = useMemo(() => client && pausedRoot ? { client, id: pausedRoot } : null, [client, pausedRoot]);
+  const [detail, setDetail] = useState<{ lookup: NonNullable<typeof lookup>; agent: AgentDTO } | null>(null);
+  useEffect(() => {
+    if (!lookup) return;
+    let current = true;
+    void lookup.client.agent(lookup.id).then((agent) => {
+      if (current && agent.id === lookup.id && agent.surface === "native") setDetail({ lookup, agent });
+    }, () => {});
+    return () => { current = false; };
+  }, [lookup]);
+
+  const agent = listed ?? (detail && detail.lookup === lookup ? detail.agent : null);
   if (agent && agent.surface === "native" && !raw && !agent.locked) {
-    return <NativeSurface agent={agent} name={props.name ?? agent.role ?? agent.profile} recovery={props.recovery} inbox={props.inbox} where={props.where} />;
+    return <NativeSurface agent={agent} name={props.name || agent.role || agent.profile} recovery={props.recovery} inbox={props.inbox} where={props.where} />;
   }
-  return <TerminalSurface {...props} />;
+  return <TerminalSurface {...props} agent={agent} />;
 }
 
 const STOPPED = new Set(["paused", "done", "failed", "exited"]);
