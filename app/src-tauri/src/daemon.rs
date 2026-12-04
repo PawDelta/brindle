@@ -281,6 +281,7 @@ struct DiscoveredDaemon {
 
 #[cfg(not(windows))]
 impl DiscoveredDaemon {
+    #[cfg(test)]
     fn capture(info: DaemonInfo) -> Self {
         Self { started: process_start(info.pid), info }
     }
@@ -293,12 +294,14 @@ impl DiscoveredDaemon {
         is_daemon(self.info.pid) && self.same_generation()
     }
 
+    fn matches_record(&self, current: &DaemonInfo) -> bool {
+        current.pid == self.info.pid && current.token == self.info.token
+    }
+
     fn may_signal(&self, home: &Path) -> bool {
         if !is_daemon(self.info.pid) { return false; }
         let same_owner = match std::fs::read_to_string(home.join("daemon.json")) {
-            Ok(text) => parse_info(&text).is_ok_and(|current| {
-                current.pid == self.info.pid && current.token == self.info.token
-            }),
+            Ok(text) => parse_info(&text).is_ok_and(|current| self.matches_record(&current)),
             // An original daemon can unlink its record during shutdown. Its
             // recorded process start still identifies that instance.
             Err(e) if e.kind() == io::ErrorKind::NotFound => self.started.is_some(),
@@ -412,9 +415,19 @@ fn running_in(home: &Path) -> Option<DaemonInfo> {
 
 #[cfg(not(windows))]
 fn discover_in(home: &Path) -> Option<DiscoveredDaemon> {
-    let text = std::fs::read_to_string(home.join("daemon.json")).ok()?;
-    let daemon = DiscoveredDaemon::capture(parse_info(&text).ok()?);
-    daemon.running().then_some(daemon)
+    discover_with(home, process_start)
+}
+
+#[cfg(not(windows))]
+fn discover_with(home: &Path, sample_start: impl FnOnce(u32) -> Option<ProcessStart>) -> Option<DiscoveredDaemon> {
+    let path = home.join("daemon.json");
+    let read_record = || parse_info(&std::fs::read_to_string(&path).ok()?).ok();
+    let info = read_record()?;
+    let daemon = DiscoveredDaemon { started: sample_start(info.pid), info };
+    // The process at this PID might have changed while its start was sampled.
+    // Require the same published owner before trusting the sampled generation.
+    let current = read_record()?;
+    (daemon.matches_record(&current) && daemon.running()).then_some(daemon)
 }
 
 /// The PATH for finding brindle and for the daemon it starts. An app opened
@@ -2795,6 +2808,41 @@ mod tests {
         set_step(&home, None);
         let _ = std::fs::remove_dir_all(&dir);
         assert!(!still_alive.get(), "started a replacement before the original daemon exited");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn outdated_engine_discovery_rejects_ownership_changes_during_capture() {
+        let dir = std::env::current_dir().unwrap().join("target/daemon-capture-owner");
+        let _ = std::fs::remove_dir_all(&dir);
+        let engine = engine_of_build(&dir, Some("00b2"));
+        let home = dir.join("home");
+        std::fs::create_dir(&home).unwrap();
+        let mut outcomes = Vec::new();
+
+        for removed in [true, false] {
+            let pid = publish_test_daemon(&home, &engine, "original");
+            let found = discover_with(&home, |sampled_pid| {
+                let path = home.join("daemon.json");
+                if removed {
+                    std::fs::remove_file(path).unwrap();
+                } else {
+                    let info = serde_json::json!({"socket": "/unused.sock", "token": "other", "pid": pid});
+                    std::fs::write(path, info.to_string()).unwrap();
+                }
+                // Simulate sampling the new process at the original numeric PID.
+                Some(process_start(sampled_pid).unwrap())
+            });
+            if let Some(daemon) = &found {
+                stop_daemon(&home, daemon, Duration::ZERO).unwrap();
+            }
+            outcomes.push((found.is_none(), is_daemon(pid)));
+            TEST_DAEMONS.with_borrow_mut(Vec::clear);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(outcomes, [(true, true), (true, true)],
+            "discovery accepted an obsolete record or signalled its reused PID");
     }
 
     #[cfg(unix)]
