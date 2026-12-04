@@ -14,6 +14,10 @@ The types, and what each adds:
 - ``assistant``: a model reply: ``content``, ``stop_reason``, ``tool_calls``
   and ``message`` (``id``, ``model``, ``usage``: the shape
   :mod:`brindle.usage` reads from Claude Code's own transcripts).
+- ``backoff``: about to resend a model request: ``attempt`` (the upcoming
+  send, counting the initial one), ``of`` (total sends allowed),
+  ``wait_seconds``, ``reason``, and ``id`` (the current wait's resend
+  request ID, or null when it can't be skipped through the daemon).
 - ``tool_call``: a call about to run: ``id``, ``name``, ``arguments``.
 - ``permission_request``: the call needs someone's yes: ``id`` (what the
   app answers, brindle.native.asks), ``tool``, its ``command`` (Bash) or
@@ -59,7 +63,7 @@ from brindle.redact import mask_data
 
 VERSION = 1
 TYPES = frozenset({"turn_start", "assistant", "tool_call", "tool_result", "permission_request",
-                   "usage", "note", "turn_end", "error"})
+                   "backoff", "usage", "note", "turn_end", "error"})
 DELTA_MAX_BYTES = 64 * 1024   # the sidecar is cut to its newest half past this
 HOLD_MAX = 16 * 1024          # streamed text held back for masking past this stops the reply's deltas
 PAGE = 500                    # events per read

@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
+from io import BytesIO
+from types import SimpleNamespace
+from urllib.error import HTTPError
 
 from starlette.testclient import TestClient
 
 from brindle import usage
+from brindle.daemon import holds, peer
 from brindle.daemon.app import build_app
 from brindle.db import Agent, Workspace
-from brindle.native import events
-from brindle.native.client import Reply, ToolCall, Usage
+from brindle.native import client as native_client, events
+from brindle.native.client import Client, Endpoint, Reply, ToolCall, Usage
 from brindle.native.loop import NativeAgent
 from brindle.native.permissions import Permissions
 from brindle.native.tools import Toolbox, core_tools
@@ -51,6 +56,87 @@ def _run_turn(tmp_path):
                     "sys", transcript=path)
     assert a.run("go") == "done"
     return path
+
+
+def _limited_client(monkeypatch, pause, before_reply):
+    responses = iter(["limited", "ready"])
+
+    class Opener:
+        def open(self, request, **kwargs):
+            if next(responses) == "limited":
+                raise HTTPError(request.full_url, 429, "limited", {}, BytesIO(SECRET.encode()))
+            before_reply()
+            reply = {"choices": [{"message": {"content": "done"}, "finish_reason": "stop"}]}
+            return nullcontext(BytesIO(json.dumps(reply).encode()))
+
+    monkeypatch.setattr(native_client, "_opener", Opener)
+    return Client(Endpoint("https://example.test/v1", "m", retries=4), pause)
+
+
+def test_rate_limit_records_backoff_before_the_reply(tmp_path, monkeypatch):
+    path = tmp_path / "n1.jsonl"
+    now = 0.0
+
+    def advance(seconds):
+        nonlocal now
+        now += seconds
+
+    def before_reply():
+        entry = events.read(path)["events"][-1]
+        assert entry["type"] == "backoff"
+        assert (entry["attempt"], entry["of"]) == (2, 5)
+        assert entry["reason"] == "HTTP 429"
+        assert entry["wait_seconds"] == now > 0
+        assert SECRET not in path.read_text()
+
+    client = _limited_client(monkeypatch, advance, before_reply)
+    agent = NativeAgent(client, Toolbox(), Permissions("acceptEdits", []), "sys", transcript=path)
+    assert agent.run("go") == "done"
+    types = [entry["type"] for entry in events.read(path)["events"]]
+    assert types[:3] == ["turn_start", "backoff", "assistant"]
+
+
+def test_resend_action_releases_only_the_current_wait(db, tmp_path, monkeypatch):
+    path = tmp_path / "n1.jsonl"
+    _agent(db, path)
+    now = 0.0
+    resend_store = holds.Holds(clock=lambda: now)
+    monkeypatch.setattr(holds, "RESENDS", resend_store)
+    monkeypatch.setattr(holds, "time", SimpleNamespace(time=lambda: now, monotonic=lambda: now))
+    monkeypatch.setattr("brindle.native.loop.monotonic", lambda: now)
+    monkeypatch.setattr(peer, "caller_agents", lambda pid: {"n1"})
+    app = build_app(TOKEN)
+
+    async def worker_app(scope, receive, send):
+        scope[peer.PEER_PID] = 1
+        await app(scope, receive, send)
+
+    with TestClient(app) as person, TestClient(worker_app) as worker:
+        def call(pathname, body, timeout):
+            nonlocal now
+            if pathname.endswith("/wait"):
+                entry = events.read(path)["events"][-1]
+                assert entry["type"] == "backoff"
+                url = "/v1/agents/n1/resend"
+                now += body["seconds"] / 2
+                stale = person.post(url, headers=AUTH, json={"request": entry["id"] + "-old"})
+                assert not stale.json()["delivered"]
+                current = person.post(url, headers=AUTH, json={"request": entry["id"]})
+                assert current.json()["delivered"]
+            response = worker.post(pathname, json=body)
+            return response.json() if response.is_success else None
+
+        def before_reply():
+            entry = events.read(path)["events"][-1]
+            assert 0 < now < entry["wait_seconds"]
+            repeated = person.post("/v1/agents/n1/resend", headers=AUTH, json={"request": entry["id"]})
+            assert not repeated.json()["delivered"]
+
+        monkeypatch.setattr(holds, "call", call)
+        client = _limited_client(monkeypatch, lambda seconds: None, before_reply)
+        agent = NativeAgent(client, Toolbox(), Permissions("acceptEdits", []), "sys",
+                            transcript=path, agent_id="n1")
+        assert agent.run("go") == "done"
 
 
 def test_replay_from_an_offset_through_the_daemon_route(db, tmp_path):
