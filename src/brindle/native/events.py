@@ -15,7 +15,8 @@ The types, and what each adds:
   and ``message`` (``id``, ``model``, ``usage``: the shape
   :mod:`brindle.usage` reads from Claude Code's own transcripts).
   Stop during streaming records the partial text with ``stop_reason="stopped"``,
-  empty ``tool_calls`` and no usage message.
+  empty ``tool_calls`` and no usage message. A trailing incomplete credential
+  is masked using the same safe cut as the live text.
 - ``backoff``: about to resend a model request: ``attempt`` (the upcoming
   send, counting the initial one), ``of`` (total sends allowed),
   ``wait_seconds``, ``reason``, and ``id`` (the current wait's resend
@@ -304,6 +305,12 @@ def _safe_cut(text: str, cut: int) -> int:
                     cut = min(cut, at)
                     break
     return cut
+
+
+def mask_interrupted_tail(text: str) -> str:
+    """Replace an incomplete credential the delta stream would hold back."""
+    cut = _safe_cut(text, len(text))
+    return text[:cut] + redact.REDACTED if cut < len(text) else text
 
 
 # -- reading ------------------------------------------------------------------

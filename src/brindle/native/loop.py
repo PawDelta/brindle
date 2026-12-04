@@ -27,7 +27,7 @@ from typing import Callable
 
 from brindle.native import asks
 from brindle.native.client import Client, ClientError, CredentialError, Reply, ToolCall, Usage
-from brindle.native.events import EventLog, _last_seq
+from brindle.native.events import EventLog, _last_seq, mask_interrupted_tail
 from brindle.native.permissions import Permissions
 from brindle.native.route import origin
 from brindle.native.tools import Toolbox, ToolResult
@@ -113,6 +113,7 @@ class NativeAgent:
         before = len(self.messages)
         written = self.events.seq if self.events is not None else 0
         streamed: list[str] = []
+        before_assistant: tuple[int, int] | None = None
 
         def stream(delta: str) -> None:
             streamed.append(delta)
@@ -132,8 +133,10 @@ class NativeAgent:
                 self.steps += 1
                 self.usage = self.usage + reply.usage
                 self.model = reply.model or self.model
-                streamed.clear()
+                before_assistant = (self.events.seq if self.events is not None else 0, len(self.messages))
                 self._assistant(reply)
+                streamed.clear()
+                before_assistant = None
                 if reply.tool_calls:
                     for call in reply.tool_calls:
                         self._record("tool_call", id=call.id, name=call.name, arguments=call.arguments)
@@ -159,10 +162,12 @@ class NativeAgent:
             # request or call in flight is abandoned, and every call the model
             # asked for gets an answer, so the conversation goes on from here.
             reason = "stopped"
-            opened = opened or self._started_since(written, before)
+            opened = opened or self._recorded_since(written, before)
             if opened:
+                if before_assistant is not None and self._recorded_since(*before_assistant):
+                    streamed.clear()
                 self._close_calls(STOPPED)
-                partial = "".join(streamed)
+                partial = mask_interrupted_tail("".join(streamed)) if streamed else ""
                 if partial.strip():
                     self.messages.append({"role": "assistant", "content": partial, "tool_calls": []})
                     self._record("assistant", content=partial, stop_reason="stopped", tool_calls=[])
@@ -183,12 +188,13 @@ class NativeAgent:
                 self._record("turn_end", reason=reason, steps=self.steps - start)
             self._on_status("idle")
 
-    def _started_since(self, written: int, before: int) -> bool:
-        """For a Stop that cut the turn's opening short: whether its turn_start
-        reached the log all the same (past ``written``, the seq before it). The
-        log's own end decides, and the writer's count is set to it (a record
-        cut off before its write leaves no gap); a prompt the log never got is
-        taken back out of the conversation. With no log, the conversation decides."""
+    def _recorded_since(self, written: int, before: int) -> bool:
+        """Reconcile a turn start or reply interrupted between history and the log.
+
+        The last complete line decides whether the message was recorded and
+        resets the writer's sequence. Drop a history entry the log never got.
+        With no log, the conversation decides.
+        """
         if self.events is None:
             return len(self.messages) > before
         last = _last_seq(self.events.path)
