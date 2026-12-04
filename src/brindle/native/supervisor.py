@@ -1,0 +1,245 @@
+"""The native loop as a session's supervisor (design: docs/native-supervisor.md).
+
+Stubs only: each part below is filled in by its own worker, against its
+xfail test in tests/test_native_supervisor.py. The parts:
+
+- tools (``SupervisorTools``): brindle's supervisor tools over an MCP client
+  of ``brindle mcp``, so the loop gets the same list, schemas and refusals a
+  CLI supervisor gets.
+- delivery (``queue_person_message``, ``take_turn_input``, ``drain``): the
+  app's chat queues the person's words with their provenance; the runner
+  claims them between turns and the loop mid-turn, and the person's reach
+  autopilot once, as the prompt-submit hook does.
+- turn end (``end_turn``): what the Stop hook does for a CLI supervisor:
+  queued-task sweep, supervisor_state's refresh, autopilot's nudge.
+- prompt (``system_prompt``): the supervisor's system prompt for the loop.
+- permissions (``supervisor_permissions``): every brindle tool allowed, the
+  rest by the profile's mode and allowed_tools, asks held for the app.
+- launch (``record_choice``, ``chosen_profile``, ``route_refusal``,
+  ``launch_credentials``, ``credential_names``, ``supervisor_profile``,
+  ``supervisor_problem``, ``run_supervisor``): the effective route recorded
+  once, run as recorded and judged by current policy as recorded, preflight
+  on the pane's own credentials, why a profile can't lead a session, and the
+  runner that leads one.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from typing import Any
+
+from brindle.db import DB
+from brindle.native.permissions import Permissions
+from brindle.native.tools import Tool
+from brindle.profiles import Profile
+
+# -- tools -------------------------------------------------------------------
+
+
+class SupervisorTools:
+    """brindle's supervisor tools for the native loop, through an MCP client.
+
+    Default: a stdio session with ``brindle mcp``, started with
+    ``providers.mcp_server_spec(agent_id)`` (so BRINDLE_AGENT_ID names this
+    supervisor), on an event loop of its own thread, as the loop is
+    synchronous. ``server``: an in-process MCPServer instead (tests). Used as
+    a context manager; ``tools()`` is valid inside it."""
+
+    def __init__(self, agent_id: str, *, server: Any = None):
+        self.agent_id = agent_id
+        self.server = server
+
+    def __enter__(self) -> "SupervisorTools":
+        raise NotImplementedError("tools: connect to brindle's MCP server")
+
+    def __exit__(self, *exc) -> None:
+        raise NotImplementedError("tools: close the MCP session and its thread")
+
+    def tools(self) -> list[Tool]:
+        """One Tool per tool the server lists for this caller, under the
+        server's own name; ``run`` calls it and returns its text (an MCP
+        error result as ``is_error``)."""
+        raise NotImplementedError("tools: wrap the listed MCP tools")
+
+
+# -- delivery ----------------------------------------------------------------
+
+
+# The sender id of a message the person typed (the app's chat, `brindle send`),
+# so it is told apart from worker mail (an agent id) and brindle's own notices
+# and reminders (no sender): only this sender is the person speaking.
+PERSON_SENDER = "person"
+
+
+@dataclass
+class TurnInput:
+    text: str
+    person: bool    # the person wrote it (PERSON_SENDER), not a worker or brindle
+
+
+def queue_person_message(db: DB, agent_id: str, text: str) -> int:
+    """The chat ingress for a native supervisor (chat.send hands it a
+    headless native agent's message, attachments already turned into file
+    references): queued with PERSON_SENDER, never pasted into a pane.
+    Returns the queued row's id."""
+    raise NotImplementedError("delivery: queue the person's message with its provenance")
+
+
+def take_turn_input(db: DB, agent_id: str) -> TurnInput | None:
+    """Claim the oldest queued message for supervisor ``agent_id``, or None:
+    the runner's next turn. A message from PERSON_SENDER does, once, at its
+    claim, what the prompt-submit hook does for a CLI supervisor
+    (autopilot.user_spoke, visual_offers.person_spoke)."""
+    raise NotImplementedError("delivery: claim a message and tell the person's apart")
+
+
+def drain(db: DB, agent_id: str) -> list[str]:
+    """Every queued message, oldest first: the loop's ``inbox`` callback
+    between model calls. Claims through take_turn_input, so a person's
+    message drained mid-turn reaches the hooks exactly as one between turns."""
+    raise NotImplementedError("delivery: drain mid-turn with provenance")
+
+
+# -- turn end ----------------------------------------------------------------
+
+
+def end_turn(db: DB, agent_id: str) -> str | None:
+    """A native supervisor's turn ended: the interactive half of the Stop
+    hook (agents.handle_hook "stop"). Clears unanswered permission requests,
+    sweeps queued tasks (tasks.sweep), brings the goal state up to date
+    (supervisor_state.refresh; no restart: the loop folds its own context),
+    and asks autopilot.on_stop; a "block" reason is queued as the next turn's
+    message (unless one is still unread) and returned. None when the
+    supervisor may rest."""
+    raise NotImplementedError("turn end: sweep, state refresh, autopilot nudge")
+
+
+# -- system prompt -----------------------------------------------------------
+
+
+# What a supervisor on the loop needs told that a CLI supervisor's harness
+# says itself: the person reads this chat, its tools are brindle's, and ending
+# the turn is how it waits for workers. Written by the prompt part.
+NATIVE_SUPERVISOR_NOTE = ""
+
+
+def system_prompt(profile_prompt: str) -> str:
+    """The loop's system prompt for a supervisor: the profile's prompt as
+    agents._profile_for composed it (supervisor rules, autopilot guide, code
+    map, other sessions), NATIVE_SUPERVISOR_NOTE (in place of the worker's
+    runner.NATIVE_NOTE) and providers.DELIVERY_NOTE."""
+    raise NotImplementedError("prompt: compose the supervisor's system prompt")
+
+
+# -- permissions -------------------------------------------------------------
+
+
+def supervisor_permissions(mode: str | None, allowed: list[str] | None,
+                           brindle_tools: Iterable[str]) -> Permissions:
+    """Permissions for a native supervisor: every tool in ``brindle_tools``
+    (what SupervisorTools listed: the server applies its own refusals)
+    allowed; anything else by ``mode`` (the profile's, else
+    config.claude_permission_mode()) and ``allowed``."""
+    raise NotImplementedError("permissions: allow brindle's tools, the rest by mode")
+
+
+# -- launch ------------------------------------------------------------------
+
+
+# The agent mark holding the routing session start validated for a native
+# supervisor (ROUTING_FIELDS as JSON): every later step reads it, never the
+# profile file or the owner's settings again, so an edit or deletion between
+# preflight and launch changes nothing.
+CHOICE_MARK = "native-supervisor-route"
+# What is recorded: where the model is and the name of its key's variable.
+# Never a credential value: the key is read from the keystore or environment
+# when the pane starts (credential_names).
+ROUTING_FIELDS = ("name", "provider", "model", "effort", "api", "base_url", "region", "project",
+                  "api_key_env", "local", "context_tokens")
+
+
+def record_choice(db: DB, agent_id: str, route: Profile) -> None:
+    """Record ``route``'s ROUTING_FIELDS on supervisor ``agent_id``'s row
+    before its launch, deferred or not. ``route`` is the *effective* route:
+    agents._profile_for's whole composition (the owner's choice, kind
+    overrides, managed models, newest and default model) worked out once at
+    session start, then validated (supervisor_problem)."""
+    raise NotImplementedError("launch: record the validated routing")
+
+
+def chosen_profile(db: DB, agent_id: str, live: Profile) -> Profile:
+    """``live`` (the supervisor profile with its prompt, rules and guide
+    composed now) on the routing recorded for ``agent_id``, or ``live``
+    unchanged when none was recorded (a CLI supervisor). Reads no profile file.
+    agents._profile_for's recorded-route branch: for such an agent it skips
+    every live routing step and its early refusals (_with_supervisor_choice,
+    the routing fields of the kind overrides, managed apply_profile and
+    refusal, the review launch's model, newest and default model), takes this,
+    then route_refusal."""
+    raise NotImplementedError("launch: read the validated routing back")
+
+
+def route_refusal(route: Profile, repo_root: str, m: Any) -> str | None:
+    """Why the org's current policy won't run the recorded ``route``, or None:
+    judged on the route's own provider and model, never on what its profile's
+    name resolves to now (RoutingPolicy.refusal reads that: an edited file
+    could authorize another model, a deleted one refuse a good route). The
+    routing policy's checks (provider, allowed models, allowed profiles), then
+    managed models under ``m`` (managed_models.refusal), and, as apply_profile
+    is skipped, a native model the managed config no longer lists. Refused
+    means the launch fails (AgentError); a route is never swapped."""
+    raise NotImplementedError("launch: the org's policy on the recorded route")
+
+
+def launch_credentials(agent: Any, ws: Any, route: Profile, m: Any) -> dict[str, str]:
+    """The credential values the pane of ``agent`` (unsaved at preflight)
+    on ``route`` will get, from the pane's own calculation
+    (agents._effective_window_env, under workspace ``ws`` and managed models
+    ``m``): inherited tmux environment, stored keys, pane_auth's deny rules
+    and an org's deny_personal_keys, the org's key set after that denial, and
+    the final scrub. Only ``credential_names``' values, held in memory for
+    preflight, never written anywhere."""
+    raise NotImplementedError("launch: the credentials the pane will get")
+
+
+def credential_names(agent: Any, repo_root: str) -> frozenset[str]:
+    """The credential names ``agent``'s pane may get (stored keys included,
+    through keystore.pane_keys): for a native supervisor, its route's
+    ``api_key_env`` (the one preflight holds in memory on the unsaved agent,
+    else the recorded one) through secrets.provider_credentials, where
+    secrets.agent_credentials reads only the base profile's. Everyone else:
+    agent_credentials as today. agents._window_environment calls this in its
+    place, so the deny and scrub rules after it still apply."""
+    raise NotImplementedError("launch: the chosen key's name for the pane")
+
+
+def supervisor_profile(profile: Profile, choice: Profile) -> Profile:
+    """The supervisor profile running on ``choice``, a native profile the
+    owner picked (agents.supervisor_choice): its endpoint whole (base_url,
+    api, api_key_env, region, project, local, context_tokens) as well as
+    provider, model and effort, which is all agents._with_supervisor_choice
+    copies today. Session preflight and the launch both take this one
+    profile, so what was checked is what runs."""
+    raise NotImplementedError("launch: carry the chosen native profile's endpoint")
+
+
+def supervisor_problem(profile: Profile, credentials: Mapping[str, str]) -> str | None:
+    """Why ``profile`` can't lead a session on the native loop, or None: not
+    a native profile, no usable endpoint (runner.endpoint_for's checks: an API
+    key, a keyless local server, or a Bedrock/Vertex route on the machine's
+    cloud sign-in all qualify), or a subscription login
+    (profiles.subscription_token_problem): those stay in their vendors' CLIs.
+    The key is looked for in ``credentials`` (launch_credentials), not this
+    process's environment, so a key that only the store holds passes and a
+    denied one fails."""
+    raise NotImplementedError("launch: check the supervisor profile")
+
+
+def run_supervisor(db: DB, agent_id: str, resume: str | None = None, *,
+                   poll: float = 0.5, exit_when_idle: bool = False) -> int:
+    """The runner for a native supervisor (runner.run_native hands an
+    interactive agent here): the loop with SupervisorTools, system_prompt and
+    supervisor_permissions, one turn per take_turn_input, end_turn after each.
+    Same return codes as run_native."""
+    raise NotImplementedError("launch: run the supervisor loop")
