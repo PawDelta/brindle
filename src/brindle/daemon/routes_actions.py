@@ -584,13 +584,10 @@ def inbox_action(db: DB, params: dict, body: Body) -> Any:
     if action == "pr-not-now":
         # Dismissing is the person's own Inbox marker, not acting as the session's sign-in.
         ws = _workspace(db, a.workspace_id)
-        sha = inbox.dismiss_marker(db, a.id, ws.branch, ws.path)
-        if not sha:
+        marker = inbox.dismiss_marker(db, a.id, ws, _get(body, "request_id", str))
+        if not marker:
             raise ServiceError("conflict", "no longer a PR waiting for attention", 409)
-        # The commit the card is about: a newer one's result still gets its own card.
-        db.conn.execute("INSERT INTO session_pr_declined (root_id, branch, sha) VALUES (?, ?, ?)"
-                        " ON CONFLICT(root_id, branch) DO UPDATE SET sha = excluded.sha",
-                        (a.id, ws.branch, sha))
+        db.conn.execute("INSERT OR IGNORE INTO inbox_dismissed (key) VALUES (?)", (marker,))
         bus.publish_agent(db, "session.pr_declined", a.id)
         return {"dismissed": a.id}
     if action in ("approve", "reject"):

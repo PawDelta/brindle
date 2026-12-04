@@ -32,8 +32,12 @@ each passing full run of the check records one, and a narrowed run selects
 the single tests (node ids) that executed the functions the change edits, plus
 the branch's own and namesake test files. More than ``scoped_checks_max_tests``
 tests run only the most specific to the change (``coverage_map.rank``), the
-branch's own and namesake tests first, after a one-line note. A missing or
-stale map runs the check in full; a change no test executes skips it.
+branch's own and namesake tests first, after a one-line note. With a missing
+or stale map, worker checks use graph and import scoping and other checks
+run in full and record coverage. If inference cannot identify any test
+files, the worker runs plain pytest in full. Filtered worker checks pass
+all inferred files to pytest so the file cap cannot remove the only
+matching tests. A change no test executes skips it when the map is usable.
 Coverage mode also replaces a trailing ``tests`` root with the selected
 targets. Marker and keyword filters discard whole selected files that
 collect no matching tests; filtered checks run in full for conftest changes.
@@ -207,8 +211,8 @@ def _changes_checks(ws: Workspace, base: str, path: str) -> bool:
 
 
 def recording(ws: Workspace, run: str, cfg):
-    """A ``coverage_map.Recording`` when ``run`` is a full run (perhaps after
-    a note) of one of ``cfg``'s coverage-scoped checks, else None."""
+    """Record eligible full runs of ``cfg``'s coverage-scoped checks.
+    The worker's plain pytest safety fallback invokes the check via ``exec``."""
     from brindle import coverage_map
 
     for check in cfg.checks:
@@ -297,7 +301,7 @@ def pr_diff(ws: Workspace) -> tuple[str, list[str]] | None:
 
 
 def command(ws: Workspace, cmd: str, scope: CheckScope | None, diff: tuple[str, list[str]] | None,
-            max_files: int = 0, max_tests: int = 0, *, sha: str | None = None) -> str | None:
+            max_files: int = 0, max_tests: int = 0, *, sha: str | None = None, worker: bool = False) -> str | None:
     """What to run for check ``cmd`` in ``ws`` given its ``changed_files``:
     ``cmd`` itself, a narrower command, or None when nothing changed.
     ``max_files`` (0: no cap): more selected test files than this run only
@@ -305,10 +309,13 @@ def command(ws: Workspace, cmd: str, scope: CheckScope | None, diff: tuple[str, 
     after a one-line note saying so. With a coverage map, ``max_tests`` (0:
     no cap) caps the tests instead (``_by_coverage``). With ``sha`` (for a
     clean checkout at commit ``sha``), the computed command is cached on disk
-    so ``_warm-checks``, ``_review-after-checks`` and the merge gate share it."""
+    so ``_warm-checks``, ``_review-after-checks`` and the merge gate share it.
+    ``worker`` enables nearby coverage maps and the inference fallback for
+    ordinary worker checks."""
     if scope is None or diff is None:
         return cmd
-    cache_path = _scope_cache_path(ws, cmd, scope, diff, max_files, max_tests, sha) if sha else None
+    worker_coverage = worker and scope.coverage
+    cache_path = _scope_cache_path(ws, cmd, scope, diff, max_files, max_tests, sha, worker_coverage) if sha else None
     if cache_path is not None:
         try:
             cached = json.loads(cache_path.read_text(encoding="utf-8"))
@@ -316,7 +323,7 @@ def command(ws: Workspace, cmd: str, scope: CheckScope | None, diff: tuple[str, 
                 return cached["run"]
         except (OSError, ValueError):
             pass
-    run = _compute_command(ws, cmd, scope, diff, max_files, max_tests)
+    run = _compute_command(ws, cmd, scope, diff, max_files, max_tests, worker_coverage)
     if cache_path is not None:
         _write_scope_cache(cache_path, run)
     return run
@@ -326,7 +333,7 @@ SCOPE_CACHE_TTL = 86400   # seconds cached scoped commands stay on disk
 
 
 def _scope_cache_path(ws: Workspace, cmd: str, scope: CheckScope, diff: tuple[str, list[str]],
-                      max_files: int, max_tests: int, sha: str) -> Path | None:
+                      max_files: int, max_tests: int, sha: str, worker_coverage: bool) -> Path | None:
     import hashlib
 
     from brindle import codemap, coverage_map
@@ -335,20 +342,23 @@ def _scope_cache_path(ws: Workspace, cmd: str, scope: CheckScope, diff: tuple[st
     repo_root = getattr(ws, "repo_root", None)
     if not repo_root:
         return None
+    maps_stamp = None
+    graph_stamp = None
     if scope.coverage:
         maps = coverage_map.map_files(repo_root, cmd)
-        if not maps:
+        if not maps and not worker_coverage:
             return None   # no map on disk yet: don't cache the full-run fallback
-        stamp: object = [(path.name, st.st_ino, st.st_mtime_ns, st.st_size) for path, st in maps]
-    else:
+        maps_stamp = [(path.name, st.st_ino, st.st_mtime_ns, st.st_size) for path, st in maps]
+    if not scope.coverage or worker_coverage:
         gp = codemap.graph_path(ws)
         try:
             st = gp.stat() if gp is not None else None
         except OSError:
             st = None
-        stamp = [str(gp), st.st_ino, st.st_mtime_ns, st.st_size] if st is not None else None
+        graph_stamp = [str(gp), st.st_ino, st.st_mtime_ns, st.st_size] if st is not None else None
     payload = json.dumps([str(repo_root), sha, diff[0], diff[1], cmd, scope.coverage,
-                          list(scope.full_when), max_files, max_tests, stamp], separators=(",", ":"))
+                          list(scope.full_when), max_files, max_tests, maps_stamp, graph_stamp, worker_coverage],
+                         separators=(",", ":"))
     repo_key = hashlib.sha256(str(repo_root).encode()).hexdigest()[:16]
     entry_key = hashlib.sha256(payload.encode()).hexdigest()[:24]
     return brindle_home() / "scope-cache" / repo_key / f"{entry_key}.json"
@@ -374,7 +384,7 @@ def _write_scope_cache(path: Path, run: str | None) -> None:
 
 
 def _compute_command(ws: Workspace, cmd: str, scope: CheckScope, diff: tuple[str, list[str]],
-                     max_files: int = 0, max_tests: int = 0) -> str | None:
+                     max_files: int, max_tests: int, worker_coverage: bool) -> str | None:
     base, changed = diff
     if not changed:
         return None
@@ -385,51 +395,72 @@ def _compute_command(ws: Workspace, cmd: str, scope: CheckScope, diff: tuple[str
     if not changed:
         return None
     if scope.coverage:
-        return _by_coverage(ws, cmd, scope, changed, max_tests)
+        from brindle import coverage_map
+
+        try:
+            return _by_coverage(ws, cmd, scope, changed, max_tests, diff if worker_coverage else None)
+        except coverage_map.Stale as why:
+            if not worker_coverage:
+                return f"printf '%s\\n' {shlex.quote(FULL_NOTE.format(why=why))}; {cmd}"
+    return _by_inference(ws, cmd, base, changed, max_files, coverage_fallback=worker_coverage)
+
+
+def _by_inference(ws: Workspace, cmd: str, base: str, changed: list[str], max_files: int, *,
+                  coverage_fallback: bool) -> str | None:
+    pytest = _without_tests_root(cmd) if coverage_fallback else cmd
+    filtered = coverage_fallback and _filters(cmd)
+
+    def unscoped(why: str) -> str:
+        full = f"exec {cmd}" if coverage_fallback else cmd
+        return f"printf '%s\\n' {shlex.quote(FULL_NOTE.format(why=why))}; {full}"
+
     try:
         tests = pytest_targets(ws, base, changed)
     except Unscoped as why:
-        return f"printf '%s\\n' {shlex.quote(FULL_NOTE.format(why=why))}; {cmd}"
+        return unscoped(str(why))
     if not tests:   # nothing reaches the change: its namesake tests, else the full check, never a pass on nothing
         tests = capped_targets(ws, changed)
         if not tests:
-            why = "no test reaches the changed files and none is named after them"
-            return f"printf '%s\\n' {shlex.quote(FULL_NOTE.format(why=why))}; {cmd}"
-    if max_files > 0 and len(tests) > max_files:
-        tests = capped_targets(ws, changed)
-        if not tests:   # a cap that leaves no test to run falls back to the full check
-            why = "the change reaches more tests than scoped_checks_max_files and none is its own or a namesake"
-            return f"printf '%s\\n' {shlex.quote(FULL_NOTE.format(why=why))}; {cmd}"
-        note = shlex.quote(CAP_NOTE.format(max=max_files, tests=" ".join(tests)))
-        return f"printf '%s\\n' {note}; {cmd} {_quoted(tests)}"
-    return f"{cmd} {_quoted(tests)}"   # pytest's exit 5 (no tests collected) fails the check
+            return unscoped("no test reaches the changed files and none is named after them")
+    if not filtered and max_files > 0 and len(tests) > max_files:
+        own = capped_targets(ws, changed)
+        if own:
+            tests = own
+            note = shlex.quote(CAP_NOTE.format(max=max_files, tests=" ".join(tests)))
+        elif coverage_fallback:
+            tests = tests[:max_files]
+            note = shlex.quote(f"brindle: ran {max_files} affected test files (scoped_checks_max_files).")
+        else:
+            return unscoped("the change reaches more tests than scoped_checks_max_files and none is its own or a namesake")
+        pytest = f"printf '%s\\n' {note}; {pytest}"
+    run = f"{pytest} {_quoted(tests)}"
+    return f"{run} || [ $? -eq 5 ]" if filtered else run
 
 
-def _by_coverage(ws: Workspace, cmd: str, scope: CheckScope, changed: list[str], max_tests: int = 0) -> str | None:
+def _by_coverage(ws: Workspace, cmd: str, scope: CheckScope, changed: list[str], max_tests: int,
+                 worker_diff: tuple[str, list[str]] | None) -> str | None:
     """``cmd`` on the tests (node ids) the coverage map says executed what
     changed since the map's commit (``changed``, the branch's own change,
     decides only whether anything runs at all), plus every test file changed
     since then and the changed modules' namesake tests, whole (a test that
     reaches code only through a child process isn't in the map); None when no
     test executes any of it. A missing or stale map, or pytest configuration
-    changed since it, runs ``cmd`` in full, which records a new one. More
+    changed since it, raises ``coverage_map.Stale``. More
     test cases than ``max_tests`` (0: no cap; a whole file or a parametrized
     test counts every case the map has of it) run only the most specific to the change
     (``_most_specific``), after a one-line note saying so: a change to code
     nearly every test passes through would otherwise run nearly every test."""
     from brindle import coverage_map
 
-    data = coverage_map.load(ws.repo_root, cmd, ws.path)
+    data = (coverage_map.load(ws.repo_root, cmd, ws.path, worker_diff=worker_diff)
+            if worker_diff is not None else coverage_map.load(ws.repo_root, cmd, ws.path))
     hits: dict[str, int] = {}
-    try:
-        if data is None:
-            raise coverage_map.Stale("there is no per-test coverage map in this checkout's ancestry (this run records one)")
-        since = coverage_map.changed_since(ws.path, data)
-        if any(matches(f, scope.full_when) for f in since):
-            raise coverage_map.Stale("pytest's configuration changed since the coverage map was recorded")
-        tests = coverage_map.targets(ws.path, data, since, hits)
-    except coverage_map.Stale as why:
-        return f"printf '%s\\n' {shlex.quote(FULL_NOTE.format(why=why))}; {cmd}"
+    if data is None:
+        raise coverage_map.Stale("there is no per-test coverage map in this checkout's ancestry (this run records one)")
+    since = coverage_map.changed_since(ws.path, data)
+    if any(matches(f, scope.full_when) for f in since):
+        raise coverage_map.Stale("pytest's configuration changed since the coverage map was recorded")
+    tests = coverage_map.targets(ws.path, data, since, hits)
     nodes = {t for t in tests if "::" in t}
     tests = {t for t in tests if "::" not in t} | {f for f in since if is_test_file(f)}
     root = Path(ws.path)
@@ -443,7 +474,7 @@ def _by_coverage(ws: Workspace, cmd: str, scope: CheckScope, changed: list[str],
         try:
             imports = Imports(root)
         except Unscoped as why:
-            return f"printf '%s\\n' {shlex.quote(FULL_NOTE.format(why=why))}; {cmd}"
+            raise coverage_map.Stale(str(why)) from why
         for f in scripts:
             scripted |= script_tests(root, f, imports)
     namesakes = capped_targets(ws, changed)
