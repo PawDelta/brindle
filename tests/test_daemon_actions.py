@@ -2430,7 +2430,7 @@ def test_phase_pr_waits_for_refresh_when_stale_origin_matches(db, repo, phase_pr
     git.run(["update-ref", "refs/remotes/origin/main", squash], repo)
 
     with monkeypatch.context() as unavailable:
-        unavailable.setattr(session_sync, "fetch", lambda *args: False)
+        unavailable.setattr(session_sync, "fetch", lambda *args, **kwargs: False)
         forge.land("api")
         assert forge.states() == [("api", "pending")]
         assert not forge.opened and not forge.remote
@@ -2439,6 +2439,31 @@ def test_phase_pr_waits_for_refresh_when_stale_origin_matches(db, repo, phase_pr
     routes_actions.land_phase_prs(db)
     assert forge.states() == [("api", "pushed")]
     assert forge.remote == {"sess": pin}
+
+
+def test_phase_pr_reports_fetch_credential_refusal_and_unblocks_next_phase(db, phase_pr_forge, monkeypatch):
+    from brindle import git
+
+    forge = phase_pr_forge
+    _commit(forge.sess, "api.py", "ready\n")
+    background = git.background
+
+    def refuse_fetch(args, *rest):
+        if args[0] == "fetch":
+            return SimpleNamespace(returncode=128, stderr="fatal: terminal prompts disabled")
+        return background(args, *rest)
+
+    with monkeypatch.context() as unavailable:
+        unavailable.setattr(git, "background", refuse_fetch)
+        next_pin = forge.land("api")
+        assert forge.states() == [("api", "failed")]
+        assert not forge.opened and not forge.remote
+        notices = db.conn.execute("SELECT body FROM inbox WHERE agent_id = 'lead'").fetchall()
+        assert any("credentials" in row["body"] for row in notices)
+
+    forge.land("db")
+    assert forge.states() == [("api", "failed"), ("db", "pushed")]
+    assert forge.remote == {"sess": next_pin}
 
 
 @pytest.mark.variant("work already on local main must still be published when origin/main lacks it")

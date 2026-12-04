@@ -1402,7 +1402,7 @@ def _land_phase_now(db: DB, root_id: str, key: tuple[str, str], phase: str, sha:
             base = ws.base_branch
             assert base is not None  # phase_reasons requires a base
             has_origin = git.has_remote(ws.path)
-            if has_origin and not session_sync.fetch(ws.repo_root, base):
+            if has_origin and not session_sync.fetch(ws.repo_root, base, raise_on_refusal=True):
                 _PHASE_WAITING[key] = (sha, time.monotonic())
                 return {"landed": False, "waiting": f"couldn't refresh origin/{base}"}
             target = git.pr_base_ref(ws.path, base) if has_origin else base
