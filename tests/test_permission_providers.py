@@ -961,9 +961,9 @@ def test_every_brindle_process_names_the_hook_the_same(tmp_path, monkeypatch):
     (shim / "brindle").symlink_to(script)
     py = venv / "python"
     py.write_text("")
-    monkeypatch.setattr("brindle.providers.brindle_invocation", lambda: [str(py), "-P", "-m", "brindle"])
+    monkeypatch.setattr("brindle.providers.engine_invocation", lambda: [str(py), "-P", "-m", "brindle"])
     from_app = codex_hook.hook_command()
-    monkeypatch.setattr("brindle.providers.brindle_invocation", lambda: [str(shim / "brindle")])
+    monkeypatch.setattr("brindle.providers.engine_invocation", lambda: [str(shim / "brindle")])
     assert codex_hook.hook_command() == from_app
     assert str(script.resolve()) in (brindle_home() / "bin" / "codex-hook").read_text()
 
@@ -976,7 +976,7 @@ def test_installs_at_different_paths_share_one_hook_definition(tmp_path, monkeyp
         exe.parent.mkdir(parents=True)
         exe.write_text(f"#!/bin/sh\necho {name}\n")
         exe.chmod(0o755)
-        monkeypatch.setattr("brindle.providers.brindle_invocation", lambda: [str(exe)])
+        monkeypatch.setattr("brindle.providers.engine_invocation", lambda: [str(exe)])
         return codex_hook.definition(), exe
 
     def run_hook():
@@ -1078,10 +1078,10 @@ def test_codex_hook_ignores_a_relocated_console_scripts_missing_interpreter(tmp_
     py = bin_dir / "python"
     py.write_text("")
     (bin_dir / "python3").symlink_to(py)
-    monkeypatch.setattr("brindle.providers.brindle_invocation",
+    monkeypatch.setattr("brindle.providers.engine_invocation",
                         lambda: [str(bin_dir / "python3"), "-P", "-m", "brindle"])
     assert codex_hook._stable_invocation() == [str(py), "-P", "-m", "brindle"]
-    monkeypatch.setattr("brindle.providers.brindle_invocation", lambda: [str(script)])
+    monkeypatch.setattr("brindle.providers.engine_invocation", lambda: [str(script)])
     assert codex_hook._stable_invocation() == [str(py), "-P", "-m", "brindle"]
 
 

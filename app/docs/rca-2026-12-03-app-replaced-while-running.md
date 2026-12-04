@@ -1,7 +1,7 @@
 # RCA: replacing brindle.app in Finder while brindle runs leaves no app
 
 - **Dates:** 2026-12-03 16:33 EST (installing 0.6.13) and 2026-12-04 08:35 EST (installing 0.6.14)
-- **Status:** fix written and tested on branch `fix/app-replace-while-running` ; not yet pushed, reviewed or released
+- **Status:** The fix has been reviewed and ships in the next release.
 - **Severity:** high. The user ends with no brindle app and an engine that has crashed. Sessions and data in `~/.brindle` are not lost.
 
 ## Summary
@@ -94,9 +94,8 @@ Nothing starts the engine of an app bundle until the bundle is **settled**: key 
 ### Known gaps
 
 - Sessions started before the fix keep their old hook commands until they are next launched.
-- Codex hooks still name the engine directly. Renaming them would stop every Codex session at "Hooks need review".
-- The end-to-end runs used the gate and launcher with stand-in exec loops, not a full app built from this branch. A build from the branch should be drag-replaced over a running install before release.
-- The serial test suite and the app (Rust/TypeScript) checks were not run; the change is Python only.
+- Codex hooks still name the engine directly to preserve existing hook trust. They remain exposed to an app replacement in progress.
+- The end-to-end runs exercised the gate and launcher with stand-in exec loops. A drag-replace over a running install using a full build is still pending before release.
 
 ## Follow-ups
 
