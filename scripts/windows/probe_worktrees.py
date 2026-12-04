@@ -25,7 +25,7 @@ os.environ["BRINDLE_HOME"] = str(BASE / "home")
 (BASE / "gitconfig").write_text("[user]\n\tname = probe\n\temail = probe@example.com\n", encoding="utf-8")
 os.environ["GIT_CONFIG_GLOBAL"] = str(BASE / "gitconfig")      # not the VM owner's core.longpaths
 
-from brindle import disk, git, pidctl, procs, trash, workspaces, worktree_cleanup  # noqa: E402
+from brindle import disk, git, history, pidctl, procs, trash, workspaces, worktree_cleanup  # noqa: E402
 from brindle.db import DB, Workspace  # noqa: E402
 
 CASES = []
@@ -183,13 +183,66 @@ def remove_in_place_with_a_file_open():
                                           "still registered": registered}
 
 
+def powershell_in(cwd: Path) -> subprocess.Popen:
+    """A PowerShell whose folder is ``cwd``, until its stdin closes."""
+    p = subprocess.Popen(["powershell", "-NoProfile", "-Command", "Write-Output held; [Console]::In.ReadLine()"],
+                         cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    p.stdout.readline()
+    return p
+
+
+def merged_tree(root: Path, branch: str) -> Path:
+    path = tree(root, branch)
+    (path / f"{branch}.txt").write_text("work\n", encoding="utf-8")
+    g(["add", "-A"], path)
+    g(["commit", "-q", "-m", branch], path)
+    g(["merge", "-q", "--no-ff", "-m", f"merge {branch}", branch], root)
+    return path
+
+
 @case
-def idle_worktree_counts_as_in_use():
+def which_folder_each_process_is_in():
+    root = repo("cwds")
+    path = tree(root, "busy")
+    (path / "a").mkdir()
+    p = powershell_in(path / "a")
+    try:
+        found = procs.cwds()
+        mine = {os.getpid(): found.get(os.getpid()), p.pid: found.get(p.pid)}
+    except OSError as e:
+        found, mine = {}, {"procs.cwds raised": f"{type(e).__name__}: {e}"}
+    finally:
+        let_go(p)
+    return (mine.get(p.pid) or "").rstrip("\\").lower() == str(path / "a").lower(), {
+        "processes read": len(found), "this one and the PowerShell": mine}
+
+
+@case
+def a_worktree_with_a_powershell_in_it_is_kept_and_an_empty_one_removed():
+    db = DB()
     root = repo("inuse")
-    path = tree(root, "idle")
-    cwds = tried(procs.cwds)
-    live = tried(lambda: disk.live_in(DB(), path))
-    return live == "ok: False", {"procs.cwds": cwds[:120], "disk.live_in(an idle worktree)": live}
+    busy, nested, empty = merged_tree(root, "busy"), merged_tree(root, "nested"), merged_tree(root, "empty")
+    (nested / "deep").mkdir()
+    history.record(db, str(root), "merge", branch="empty")    # a repo brindle knows
+    shells = [powershell_in(busy), powershell_in(nested / "deep")]
+    try:
+        live = {name: tried(lambda p=p: disk.live_in(db, p)) for name, p in
+                (("busy", busy), ("nested", nested), ("empty", empty))}
+        held = {name: tried(lambda p=p: wincwd_held(p)) for name, p in (("busy", busy), ("empty", empty))}
+        removed = tried(lambda: sorted(Path(r["path"]).name for r in disk.sweep_merged(db, now=time.time() + 30 * 86400)))
+        left = {name: p.is_dir() for name, p in (("busy", busy), ("nested", nested), ("empty", empty))}
+    finally:
+        for p in shells:
+            let_go(p)
+    works = left == {"busy": True, "nested": True, "empty": False}
+    return works, {"disk.live_in": live, "held open (exclusive open fails)": held, "sweep_merged removed": removed,
+                   "folders left": left}
+
+
+def wincwd_held(path: Path) -> bool:
+    from brindle import wincwd
+
+    return wincwd.API.held(str(path))
 
 
 @case

@@ -1543,8 +1543,8 @@
    },
    {
     "where": "procs.py cwds",
-    "works": "no",
-    "evidence": "probe idle_worktree_counts_as_in_use: OSError by design; bucket worktree-always-in-use"
+    "works": "yes",
+    "evidence": "probes which_folder_each_process_is_in and a_worktree_with_a_powershell_in_it_is_kept_and_an_empty_one_removed: each process's folder read from its PEB (wincwd); bucket worktree-always-in-use fixed"
    },
    {
     "where": "procs.py terminate, kill, alive, probe",

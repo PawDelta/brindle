@@ -373,7 +373,10 @@ def reassign(db: DB, item: OpenItem, now: float | None = None, *, actor: Agent |
         _hold_off(db, item, now, actor)
         return None
     try:
-        workspaces.remove(db, ws, force=True, delete_branch=False)
+        # Forced past its saved changes, not past what is in it: that is read again at each step.
+        workspaces.remove(db, ws, force=True, delete_branch=False, guard=lambda: (
+            "a process of another session is in it now, or someone attached to it"
+            if disk.live_in(db, ws.path, own=ws, stopping=[worker.id]) else None))
     except (workspaces.WorkspaceError, git.GitError, OSError) as e:
         _undo_takeover(db, state)
         return _give_up(db, item, worker, f"removing its worktree failed: {e}", actor)
