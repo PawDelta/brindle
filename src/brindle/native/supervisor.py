@@ -25,6 +25,7 @@ xfail test in tests/test_native_supervisor.py. The parts:
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -33,6 +34,8 @@ from brindle.db import DB
 from brindle.native.permissions import Permissions
 from brindle.native.tools import Tool
 from brindle.profiles import Profile
+
+log = logging.getLogger(__name__)
 
 # -- tools -------------------------------------------------------------------
 
@@ -109,10 +112,34 @@ def end_turn(db: DB, agent_id: str) -> str | None:
     hook (agents.handle_hook "stop"). Clears unanswered permission requests,
     sweeps queued tasks (tasks.sweep), brings the goal state up to date
     (supervisor_state.refresh; no restart: the loop folds its own context),
-    and asks autopilot.on_stop; a "block" reason is queued as the next turn's
-    message (unless one is still unread) and returned. None when the
-    supervisor may rest."""
-    raise NotImplementedError("turn end: sweep, state refresh, autopilot nudge")
+    and gives queued mail priority. If the inbox is empty, a "block" reason
+    from autopilot.on_stop is queued for the next turn and returned."""
+    from brindle import autopilot, supervisor_state, tasks
+
+    agent = db.get_agent(agent_id)
+    if agent is None or agent.mode != "interactive":
+        return None
+
+    db.clear_permission_requests(agent_id, keep_terminal=True)
+    try:
+        tasks.sweep(db)
+    except Exception:  # noqa: BLE001 -- keep the rest of turn end running
+        log.exception("brindle: queued-task sweep failed")
+    try:
+        supervisor_state.refresh(db, agent_id)
+    except Exception:  # noqa: BLE001 -- keep the rest of turn end running
+        log.exception("brindle: supervisor state update failed")
+
+    # The inbox already gives the runner another turn. Waiting until it is
+    # drained also avoids spending a reminder while an earlier nudge is queued.
+    if db.pending_count(agent_id):
+        return None
+    decision = autopilot.on_stop(db, agent, {})
+    if decision and decision.get("decision") == "block":
+        reason = decision["reason"]
+        db.enqueue(agent_id, reason, None)
+        return reason
+    return None
 
 
 # -- system prompt -----------------------------------------------------------
