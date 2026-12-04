@@ -35,6 +35,8 @@ export interface Resending {
   of: number;
   /* Seconds to the next attempt, when known. */
   inSeconds?: number | null;
+  /* What Retry now sends (POST /agents/{id}/resend); null when the wait can't be cut short. */
+  id?: string | null;
 }
 
 export interface ConversationProps {
@@ -533,10 +535,10 @@ function Retrying({ resending, onResendNow }: { resending: Resending; onResendNo
         <span className="text-ink">{resending.route} {limited ? "is rate limiting requests" : "answered with an error"}</span>
         {resending.status != null && <span className="ml-2 font-mono text-[12px] text-ink-3">{resending.status}</span>}
         <span className="ml-2 text-ink-2">
-          {resending.inSeconds != null ? `Retrying in ${Math.ceil(resending.inSeconds)}s, attempt ${resending.attempt} of ${resending.of}.` : `Retrying, attempt ${resending.attempt} of ${resending.of}.`}
+          {resending.inSeconds != null ? `Resending in ${Math.ceil(resending.inSeconds)}s, attempt ${resending.attempt} of ${resending.of}.` : `Resending, attempt ${resending.attempt} of ${resending.of}.`}
         </span>
       </span>
-      {onResendNow && (
+      {onResendNow && resending.id !== null && (
         <button type="button" className={button} onClick={onResendNow}>
           Retry now
         </button>

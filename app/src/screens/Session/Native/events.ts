@@ -39,7 +39,11 @@ export type NativeEvent = Base &
     | { type: "tool_result"; tool_call_id: string; name: string; content: string; is_error: boolean }
     | { type: "usage"; kind: "reply" | "summary"; model?: string | null; input_tokens: number; output_tokens: number; cache_read_tokens: number; total: { input_tokens: number; output_tokens: number; cache_read_tokens: number } }
     | { type: "note"; kind: "message" | "nudge" | "fold" | "max_steps" | string; text: string }
-    | { type: "turn_end"; reason: "done" | "max_steps" | "error" | string; steps: number }
+    /* About to send a model request again: `attempt` (the coming send, the first counted) of `of`,
+       after `wait_seconds`, because of `reason` ("HTTP 429", "connection error"). `id`: what
+       POST /agents/{id}/resend takes to send it now; null when the wait can't be cut short. */
+    | { type: "backoff"; attempt: number; of: number; wait_seconds: number; reason: string; id: string | null }
+    | { type: "turn_end"; reason: "done" | "max_steps" | "error" | "stopped" | string; steps: number }
     | { type: "error"; kind: string; message: string }
   );
 

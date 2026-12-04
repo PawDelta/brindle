@@ -4,6 +4,7 @@ import type { DaemonClient } from "../../api/client";
 import { DaemonContext } from "../../api/context";
 import { PtyViewsProvider, type PtyViewHandlers, type PtyViews } from "../../api/ptyView";
 import type { AgentDTO } from "../../api/schema";
+import { WAITING } from "./Native/fixtures";
 import { ProviderSurface, surfaceCard } from "./ProviderSurface";
 const xterms = vi.hoisted(() => [] as import("@xterm/xterm").Terminal[]);
 vi.mock("@xterm/xterm", async (original) => {
@@ -46,6 +47,40 @@ it("typed_words_reach_the_engine", async () => {
   // The gate is no wider: what's pasted is still not the person's typing (reported as not typed, no words).
   act(() => { term.paste("render it now"); term.input("\r", true); });
   await waitFor(() => expect(vouched).toEqual([["test it now", true], [null, false]]));
+  shown.unmount();
+  vi.unstubAllGlobals();
+});
+
+// A drawn agent opens on its live conversation, followed over the events socket; "Show raw" is its pane.
+it("shows a native agent's live conversation, and its pane when asked for the raw view", async () => {
+  const sockets: { url: string; onmessage: ((ev: { data: unknown }) => void) | null }[] = [];
+  class FakeSocket {
+    onopen: ((ev: unknown) => void) | null = null;
+    onmessage: ((ev: { data: unknown }) => void) | null = null;
+    onclose: ((ev: { code: number }) => void) | null = null;
+    onerror: ((ev: unknown) => void) | null = null;
+    constructor(readonly url: string) {
+      sockets.push(this);
+      queueMicrotask(() => this.onopen?.({}));
+    }
+    send() {
+      this.onmessage?.({ data: JSON.stringify({ type: "agent_events", agent_id: "n1", events: WAITING, deltas: [] }) });
+    }
+    close() {}
+  }
+  vi.stubGlobal("WebSocket", FakeSocket);
+  const agent = { id: "n1", provider: "native", surface: "native", status: "waiting", window: "s:@2", profile: "developer", route: "Ollama", local: true } as AgentDTO;
+  const client = { token: "t", eventsUrl: (since: number, _repo?: string, follow?: { agent: string; since: number }) => `ws://d/v1/events?since=${since}&agent=${follow?.agent}&agent_since=${follow?.since}`,
+    agent: async () => agent, meta: async () => ({ visuals: true }), answerNativePermission: async () => ({}), inboxAction: async () => ({}) } as unknown as DaemonClient;
+  const recovery = { resume: async () => {}, busy: false, notice: null, preflight: null, setPreflight() {}, attempt: 0 };
+  const surface = (raw: boolean) => <DaemonContext.Provider value={client}><ProviderSurface repo="/repo" root="n1" agent={agent} alive sessionStatus="idle" recovery={recovery} raw={raw} /></DaemonContext.Provider>;
+  const shown = render(surface(false));
+  expect(shown.getByTestId("provider-surface").dataset.card).toBe("native");
+  expect(sockets[0].url).toContain("agent=n1");
+  // The followed events are drawn: the call waiting on the person is the permission card.
+  expect((await shown.findByTestId("permission")).dataset.state).toBe("waiting");
+  shown.rerender(surface(true));
+  expect(shown.getByTestId("provider-surface").dataset.card).not.toBe("native");
   shown.unmount();
   vi.unstubAllGlobals();
 });

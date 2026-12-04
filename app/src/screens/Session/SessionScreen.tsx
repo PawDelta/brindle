@@ -28,6 +28,8 @@ import { useAppState } from "../../store/useStore";
 import { AgentMenu, SessionMenu, closeSessionLabel, type CloseSessionItem } from "./AgentMenu";
 import { ChatBox, type ChatBoxTyping } from "./Chat/ChatBox";
 import { ChatDrop } from "./Chat/ChatDrop";
+import { nativeChat } from "./Native/chat";
+import { Header as NativeHeader } from "./Native/Header";
 import { useChatSupport } from "./Chat/support";
 import { TerminalFrame, chatTheme } from "./Chat/ChatPane";
 import { useAppTheme } from "../../components/useAppTheme";
@@ -305,9 +307,17 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
   const shownNode = starting ? null : node;
   const shown = shownNode?.agent ?? null;
   const chatAgent = chatSupported && shown && shown.provider === "claude" && !shown.locked && !paused && sessionStatus !== "resuming" && CHAT_STATES.has(shown.status) && nodeAlive !== false ? shown : null;
+  // A drawn agent (surface "native"): its conversation in the pane's place, unless the person asked for the
+  // pane ("Show raw", in the ⋯ menu), and its own message box, which talks to its runner, with Stop.
+  const [rawFor, setRawFor] = useState<string | null>(null);
+  const drawnAgent = shown && shown.surface === "native" && !shown.locked ? shown : null;
+  const raw = !!drawnAgent && rawFor === drawnAgent.id;
+  const shownName = shown ? (roleOf(shown, root) === "supervisor" ? "brindle" : agentName(workspaces, shown.id)) : "";
+  const nativeAgent = drawnAgent && !raw && !paused && sessionStatus !== "resuming" && CHAT_STATES.has(drawnAgent.status) && nodeAlive !== false ? drawnAgent : null;
+  const nativeClient = useMemo(() => nativeChat(client), [client]);
   const [dropped, setDropped] = useState<{ agent: string; files: File[] }>();
   const [dropping, setDropping] = useState(false);
-  const chatId = chatAgent?.id;
+  const chatId = chatAgent?.id ?? nativeAgent?.id;
   const dropFiles = useCallback((files: File[]) => setDropped(chatId ? { agent: chatId, files } : undefined), [chatId]);
   // Typed in the agent's pane while the box stands in for its hidden prompt: into the box, the keyboard with it.
   const typing = useRef<ChatBoxTyping>(null);
@@ -367,6 +377,8 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
           />
         )}
         hidePause={starting || practice?.done}
+        name={shownName}
+        raw={drawnAgent ? { shown: raw, toggle: () => setRawFor(raw ? null : drawnAgent.id) } : undefined}
       />
       {practice && !showChanges && <PracticeSteps step={practice.step} done={practice.done} />}
       {pausedUnder && (
@@ -393,7 +405,7 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
           <p className="flex-1 text-ink-3">No session {root}.</p>
         ) : (
           // Files dragged over a Claude Code session land in its message box; any other session's drags stay the terminal's.
-          <ChatDrop enabled={!!chatAgent} onFiles={dropFiles} onDragging={setDropping} className="flex min-w-0 flex-1 flex-col gap-3">
+          <ChatDrop enabled={!!chatId} onFiles={dropFiles} onDragging={setDropping} className="flex min-w-0 flex-1 flex-col gap-3">
             <TerminalFrame ground={appTheme === "light" ? chatTheme("light").background : undefined} data-testid="terminal-surface">
               <ProviderSurface
                 // A sidebar Resume also needs a fresh pane when this session was already selected.
@@ -409,8 +421,30 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
                 recovery={recovery}
                 hidePrompt={!!chatAgent && chatAgent.id === node?.agent.id}
                 onComposeText={composeText}
+                raw={raw}
+                name={shownName}
+                where={shownNode ? `${repo.split("/").filter(Boolean).at(-1) ?? repo} · ${shownNode.workspace.branch}` : undefined}
+                inbox={inbox}
               />
             </TerminalFrame>
+            {nativeAgent && (
+              <ChatBox
+                key={nativeAgent.id}
+                client={nativeClient}
+                agentId={nativeAgent.id}
+                busy={nativeAgent.status === "processing" || nativeAgent.status === "waiting"}
+                queue={NO_QUEUE}
+                droppedFiles={dropped?.agent === nativeAgent.id ? dropped.files : undefined}
+                onFilesConsumed={() => setDropped(undefined)}
+                onChanged={refresh}
+                recipient={shownName}
+                agent={shownName}
+                asking={nativeAgent.status === "waiting"}
+                onStop={() => client.stopAgent(nativeAgent.id)}
+                native
+                dropping={dropping}
+              />
+            )}
             {chatAgent && (
               <ChatBox
                 key={chatAgent.id}
@@ -456,8 +490,12 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
 }
 
 /* The selected agent's status and controls. */
-function SessionBar({ client, root, repo, node, alive, sessionStatus, restarting = false, paused, reload, refresh, recovery, onAgent, onOpen, closeSession, onChat, visuals, practice, hidePause = false }: {
+function SessionBar({ client, root, repo, node, alive, sessionStatus, restarting = false, paused, reload, refresh, recovery, onAgent, onOpen, closeSession, onChat, visuals, practice, hidePause = false, name, raw }: {
   client: DaemonClient;
+  /* What the drawn view's header calls the agent shown ("developer"). */
+  name?: string;
+  /* A drawn agent's "Show raw" (its ⋯ menu): with it the bar is the drawn view's header. */
+  raw?: { shown: boolean; toggle(): void };
   /* A practice run's own actions (End practice run; done, Start your own), before Pause. */
   practice?: ReactNode;
   /* A finished practice run has nothing left to pause. */
@@ -509,6 +547,44 @@ function SessionBar({ client, root, repo, node, alive, sessionStatus, restarting
   const model = node?.agent.model_display ?? "";
   const ago = node ? since(node.agent.status_since) : null;
   // The bar's own notice is the pause's; a continue's shows on the surface's card, where it was asked for.
+  const actions = (
+    <>
+      {visuals}
+      {onChat && (
+        <button type="button" className={button} onClick={onChat} data-testid="back-to-chat" title="Back to the chat (esc)">
+          ← Chat
+        </button>
+      )}
+      {practice}
+      {paused ? (
+        <LoadingButton className={main} data-session-start={root} busy={recovery.busy} disabled={recovery.busy} onClick={() => recovery.resume()}>
+          Continue
+        </LoadingButton>
+      ) : !resuming && !hidePause && (
+        <LoadingButton className={button} busy={busy} disabled={busy} onClick={() => pause()}>
+          Pause
+        </LoadingButton>
+      )}
+      {/* Not keyed by the agent, and kept when no agent is left to show (a transfer pauses the scratch
+          session's root, which leaves the snapshot): a card it opened stays while its job runs and says how it ended. */}
+      {!resuming && menuNode && (
+        <AgentMenu client={client} agent={menuNode.agent} workspace={menuNode.workspace} gone={!node} root={root} repo={repo} refresh={refresh} onAgent={onAgent} onSession={onOpen} closeSession={closeSession} raw={raw} />
+      )}
+      {/* No agent shown (a paused session's root is in no snapshot): the session's own ⋯, so it can still be closed. */}
+      {!resuming && !node && closeSession && <SessionMenu closeSession={closeSession} />}
+    </>
+  );
+  // A drawn agent: the drawn view's header (agent, model, state; route, tokens, estimated cost), the same actions.
+  if (node && raw && !resuming) {
+    return (
+      <>
+        <NativeHeader agent={node.agent} name={name || role} model={model || providerName(node.agent.provider)} status={status} since={status.style !== "dim" ? ago : null}>
+          {actions}
+        </NativeHeader>
+        {notice && <p className={`border-b border-line px-s3 py-1 text-xs ${notice.failed ? "text-sap" : "text-ink-2"}`}>{notice.text}</p>}
+      </>
+    );
+  }
   return (
     <header className="flex flex-wrap items-center gap-x-s2 gap-y-1 border-b border-line px-s2 py-1" data-testid="session-bar">
       <div className="flex min-w-0 items-center gap-s1">
@@ -530,29 +606,7 @@ function SessionBar({ client, root, repo, node, alive, sessionStatus, restarting
         </span>
       </div>
       <span className="flex-1" />
-      {visuals}
-      {onChat && (
-        <button type="button" className={button} onClick={onChat} data-testid="back-to-chat" title="Back to the chat (esc)">
-          ← Chat
-        </button>
-      )}
-      {practice}
-      {paused ? (
-        <LoadingButton className={main} data-session-start={root} busy={recovery.busy} disabled={recovery.busy} onClick={() => recovery.resume()}>
-          Continue
-        </LoadingButton>
-      ) : !resuming && !hidePause && (
-        <LoadingButton className={button} busy={busy} disabled={busy} onClick={() => pause()}>
-          Pause
-        </LoadingButton>
-      )}
-      {/* Not keyed by the agent, and kept when no agent is left to show (a transfer pauses the scratch
-          session's root, which leaves the snapshot): a card it opened stays while its job runs and says how it ended. */}
-      {!resuming && menuNode && (
-        <AgentMenu client={client} agent={menuNode.agent} workspace={menuNode.workspace} gone={!node} root={root} repo={repo} refresh={refresh} onAgent={onAgent} onSession={onOpen} closeSession={closeSession} />
-      )}
-      {/* No agent shown (a paused session's root is in no snapshot): the session's own ⋯, so it can still be closed. */}
-      {!resuming && !node && closeSession && <SessionMenu closeSession={closeSession} />}
+      {actions}
       {notice && <p className={`w-full text-xs ${notice.failed ? "text-sap" : "text-ink-2"}`}>{notice.text}</p>}
     </header>
   );

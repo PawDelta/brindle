@@ -83,9 +83,21 @@ export interface Conversation {
   /* The reply being streamed now (deltas after `seq`), and the last delta read. */
   live: string;
   dseq: number;
+  /* The model request brindle is about to send again (the last event was a `backoff`); any later
+     event or streamed text means it went. */
+  backoff?: Backoff | null;
 }
 
-export const EMPTY: Conversation = { turns: [], seq: 0, live: "", dseq: 0 };
+export interface Backoff {
+  id: string | null;
+  attempt: number;
+  of: number;
+  wait: number;
+  reason: string;
+  at: number;
+}
+
+export const EMPTY: Conversation = { turns: [], seq: 0, live: "", dseq: 0, backoff: null };
 
 /* A message as brindle delivers it: plain from the person, or from another
    agent wrapped by agents.format_message ("<details><summary>Message from
@@ -138,7 +150,10 @@ function stepOf(turn: Turn, id: string): Step | null {
 
 export function reduce(state: Conversation, e: NativeEvent): Conversation {
   if (e.seq <= state.seq) return state;    // already read: a replay overlapping a follow
-  const base = { ...state, seq: e.seq, live: "", dseq: 0 };
+  const base = { ...state, seq: e.seq, live: "", dseq: 0, backoff: null };
+  if (e.type === "backoff") {
+    return { ...base, backoff: { id: e.id ?? null, attempt: e.attempt, of: e.of, wait: e.wait_seconds, reason: e.reason, at: e.ts } };
+  }
   if (e.type === "turn_start") return { ...base, turns: [...state.turns, newTurn(e.seq, e.ts, parseMessage(e.content, e.ts))] };
   if (e.type === "usage") return { ...base, live: state.live, dseq: state.dseq };
   const [turns, turn] = lastTurn(state.turns, e);
@@ -194,7 +209,7 @@ export function withDeltas(state: Conversation, deltas: NativeDelta[]): Conversa
     live += d.text;
     dseq = d.dseq;
   }
-  return live === state.live ? state : { ...state, live, dseq };
+  return live === state.live ? state : { ...state, live, dseq, backoff: null };
 }
 
 export const build = (events: NativeEvent[], deltas: NativeDelta[] = []): Conversation => withDeltas(events.reduce(reduce, EMPTY), deltas);
@@ -213,6 +228,23 @@ export function pendingPermission(c: Conversation): Step | null {
     if (step) return step;
   }
   return null;
+}
+
+/* The request the running turn is waiting to send again, as Conversation's `resending` line
+   draws it: `route` is the header's ("Bedrock us-east-1"), `now` (Unix seconds) counts the wait
+   down. `id` is what Retry now sends (null: the wait can't be cut short). */
+export function resendingOf(c: Conversation, route: string, now: number | null) {
+  const b = c.backoff;
+  const turn = c.turns[c.turns.length - 1];
+  if (!b || !turn || !isOpen(turn)) return null;
+  return {
+    id: b.id,
+    route,
+    status: /\bHTTP (\d{3})\b/.exec(b.reason)?.[1] ?? null,
+    attempt: b.attempt,
+    of: b.of,
+    inSeconds: now == null ? null : Math.max(0, b.at + b.wait - now),
+  };
 }
 
 /* The failure that stopped the last turn, if that is how it ended. */
