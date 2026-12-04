@@ -649,12 +649,17 @@ attempt() {{
     fi
   }} 9>>"$LOCK"
 }}
+# Start the engine as the app and its own command line do: isolated (-I: no
+# PYTHONPATH or other PYTHON* settings, no user site-packages, so no
+# sitecustomize from outside the app, nothing from the current folder), and
+# writing no bytecode into the signed app (-B).
+start() {{ exec "$PY" -I -B -m brindle "$@"; }}
 LOCK="$STAMP.lock"
 HELD="$STAMP.held.$$"
 begun=
 tries=0
 while :; do
-  vouched && exec "$PY" -P -m brindle "$@"
+  vouched && start "$@"
   # When this launch began waiting for a check (0, so no failure is ever
   # repeated by it, when the time can't be told).
   [ -n "$begun" ] || begun=$({clock} +%s)
@@ -663,12 +668,12 @@ while :; do
   # it here at once rather than waiting out the polls for the engine to.
   if [ "$tries" -ge {polls} ]; then
     attempt last
-    vouched && exec "$PY" -P -m brindle "$@"
+    vouched && start "$@"
     break
   fi
   if quiet; then
     attempt
-    vouched && exec "$PY" -P -m brindle "$@"
+    vouched && start "$@"
   fi
   tries=$((tries + 1))
   /bin/sleep 0.5

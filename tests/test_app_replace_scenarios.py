@@ -545,7 +545,7 @@ def test_a_real_quarantined_app_starts_only_once_brindle_clears_its_mark(tmp_pat
 
     # Nothing vouched for it: the launcher checks it itself, and clears its mark once the signature passed.
     cleared = e2e.run(script, "_hook", "stop")
-    assert (cleared.returncode, cleared.stdout) == (0, "engine ran: -P -m brindle _hook stop\n")
+    assert (cleared.returncode, cleared.stdout) == (0, "engine ran: -I -B -m brindle _hook stop\n")
     assert not e2e.marked(engine)
 
     e2e.mark_downloaded(engine)     # marked again, as a download is: the engine's own check
@@ -560,4 +560,4 @@ def test_a_real_quarantined_app_starts_only_once_brindle_clears_its_mark(tmp_pat
     monkeypatch.setattr(app_install, "own_bundle", lambda: str(app))
     assert settle() and not e2e.marked(engine)                               # ours, signature passed: cleared
     ran = e2e.run(script, "_hook", "stop")
-    assert (ran.returncode, ran.stdout) == (0, "engine ran: -P -m brindle _hook stop\n")
+    assert (ran.returncode, ran.stdout) == (0, "engine ran: -I -B -m brindle _hook stop\n")

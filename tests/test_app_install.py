@@ -143,7 +143,7 @@ def test_the_launcher_starts_only_the_copy_vouched_for(tmp_path, monkeypatch):
     def run():
         return subprocess.run([str(script), "_hook", "stop"], capture_output=True, text=True, timeout=120)
 
-    assert run().stdout == "engine ran: -P -m brindle _hook stop\n"
+    assert run().stdout == "engine ran: -I -B -m brindle _hook stop\n"
 
     # Marked as a download is, after it was vouched for: its fingerprint is as it was.
     libc, tool = ctypes.CDLL(None), os.fsencode(app / app_install.ENGINE / "bin" / "brindle")
@@ -181,7 +181,7 @@ def test_the_launcher_starts_only_the_copy_vouched_for(tmp_path, monkeypatch):
                 (fakes / name).write_text(text + "\n")
         return run()
 
-    assert checked_run().stdout == "engine ran: -P -m brindle _hook stop\n"
+    assert checked_run().stdout == "engine ran: -I -B -m brindle _hook stop\n"
     assert stamp.read_text().rstrip("\n") == app_install.fingerprint(str(app))
 
     # Marked as a download is, the engine folder itself, a link in it (its
@@ -193,7 +193,7 @@ def test_the_launcher_starts_only_the_copy_vouched_for(tmp_path, monkeypatch):
     for marked, nofollow in ((engine, 0), (os.fsencode(link), 1)):
         assert libc.setxattr(marked, app_install.QUARANTINE.encode(), b"0081;0;Safari;", 14, 0, nofollow) == 0
     cleared = checked_run(during=f"/usr/bin/xattr -w {app_install.QUARANTINE} 0081 {deep}")
-    assert (cleared.stdout, stamp.read_text().rstrip("\n")) == ("engine ran: -P -m brindle _hook stop\n",
+    assert (cleared.stdout, stamp.read_text().rstrip("\n")) == ("engine ran: -I -B -m brindle _hook stop\n",
                                                                  app_install.fingerprint(str(app)))
     assert [libc.getxattr(path, app_install.QUARANTINE.encode(), None, 0, 0, 1)
             for path in (engine, os.fsencode(deep), os.fsencode(link))] == [-1, -1, -1]
@@ -207,6 +207,39 @@ def test_the_launcher_starts_only_the_copy_vouched_for(tmp_path, monkeypatch):
     plist = app / app_install.KEY_FILES[0]
     replaced = checked_run(after=f"rm {plist}; echo newer > {plist}")                       # replaced during the last scan
     assert (replaced.returncode, replaced.stdout, stamp.exists()) == (app_install.UNAVAILABLE, "", False)
+
+
+@pytest.mark.variant("runs the real launcher script and a real interpreter, macOS's stat(1) among them: "
+                     "the Linux coverage run can't measure it")
+@pytest.mark.skipif(sys.platform != "darwin", reason="the launcher script is macOS's")
+def test_a_launcher_start_ignores_the_callers_python_settings(tmp_path):
+    """Helpers that ran the engine with -I -B (the active-ping send) now start
+    through the launcher, which ran it with -P alone: a PYTHONPATH in the
+    caller's environment put its own sitecustomize, and even its own brindle,
+    ahead of the app's. The engine starts as the app starts it."""
+    import venv
+
+    home, app = tmp_path / "home", _bundle(tmp_path)
+    interpreter = tmp_path / "interpreter"
+    venv.create(interpreter, with_pip=False, symlinks=True)
+    (interpreter / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
+     / "brindle.py").write_text('import sys\nprint("the app\'s brindle:", "sitecustomize" in sys.modules,'
+                                ' sys.flags.isolated, sys.dont_write_bytecode)\n')
+    (app / app_install.PYTHON).write_text(f'#!/bin/sh\nexec {interpreter}/bin/python "$@"\n')
+    theirs = tmp_path / "theirs"
+    theirs.mkdir()
+    (theirs / "sitecustomize.py").write_text('print("their sitecustomize")\n')
+    (theirs / "brindle.py").write_text('print("their brindle")\n')
+    script = tmp_path / "launcher"
+    script.write_text(app_install.launcher_text(str(app), home))
+    script.chmod(0o755)
+    stamp = app_install.stamp_path(str(app), home)
+    stamp.parent.mkdir(parents=True)
+    stamp.write_text(app_install.fingerprint(str(app)) + "\n")
+
+    ran = subprocess.run([str(script), "_hook", "stop"], capture_output=True, text=True,
+                         env={**os.environ, "PYTHONPATH": str(theirs)})
+    assert (ran.stdout, ran.stderr, ran.returncode) == ("the app's brindle: False 1 True\n", "", 0)
 
 
 def _launcher_with(tmp_path, monkeypatch, app, home, fakes):
@@ -380,7 +413,7 @@ def test_hooks_after_an_update_verify_once_without_waiting(tmp_path, monkeypatch
                     os.close(mine)
 
     started = time.monotonic()
-    assert two_hooks() == [("engine ran: -P -m brindle _hook stop\n", 0)] * 2
+    assert two_hooks() == [("engine ran: -I -B -m brindle _hook stop\n", 0)] * 2
     assert log.read_text() == "checked\n"
     assert time.monotonic() - started < app_install.LAUNCHER_WAIT
 
