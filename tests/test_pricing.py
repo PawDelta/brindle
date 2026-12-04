@@ -115,7 +115,7 @@ def test_cost_rank_comes_from_real_prices(repo):
     ("openai", "qwen3-coder:30b", None, "http://localhost:11434/v1", "Ollama", None),
     ("azure", "mystery-model", None, "https://acme.openai.azure.com/openai/v1", "Azure OpenAI", None),
     # A custom server serving a known model id bills its own prices: none is guessed from the catalog.
-    ("openai", "claude-sonnet-5-5", None, "https://llm.acme.internal/v1", "llm.acme.internal", None),
+    ("openai", "claude-sonnet-5-5", None, "https://llm.acme.internal/v1/localhost", "llm.acme.internal", None),
 ])
 def test_route_estimate_prices_a_model_on_its_route(api, model, region, base_url, label, factor):
     from brindle.native import route
