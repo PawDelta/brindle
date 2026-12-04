@@ -589,18 +589,21 @@ def test_a_view_is_seeded_again_once_its_scrollback_drifted(control, drift, show
     assert posted.get(True, 5) == 0
 
 
-@pytest.mark.parametrize("redrawn", [
-    pytest.param("f1 f2 f3 f4 f5\nf6 f7 f8 f9 f10", id="after",
+@pytest.mark.parametrize("redrawn, typed", [
+    pytest.param("f1 f2 f3 f4 f5\nf6 f7 f8 f9 f10", b"", id="after",
                  marks=pytest.mark.variant("the redraw right after the copy: no row between, none of it said already")),
     # Its first row written over, after a row of the screen the narrower pane pushed up.
-    pytest.param("f9 f10\nf2 f3 f4 f5\nf6 f7 f8 f9 f10", id="cut-short"),
+    pytest.param("f9 f10\nf2 f3 f4 f5\nf6 f7 f8 f9 f10", b"", id="cut-short"),
+    # The view gaining the focus once the size stood: xterm.js reports it, no one typed.
+    pytest.param("f1 f2 f3 f4 f5\nf6 f7 f8 f9 f10", b"\x1b[I", id="focus",
+                 marks=pytest.mark.variant("a focus report after the size stood is not the person typing")),
 ])
-def test_a_drag_leaves_the_view_each_line_once(control, monkeypatch, redrawn):
+def test_a_drag_leaves_the_view_each_line_once(control, monkeypatch, redrawn, typed):
     """A drag's sizes go to psmux as one, once the last has stood. psmux cuts the rows a narrower pane
     had printed, and Claude Code redraws its frame at the new width, the part already in the history
     again: the view shows each row as first printed, and that part once."""
     again, settled, asked = dragged(control, monkeypatch, ["intro", "f1 f2 f3 f4 f5 f6 f7 f8 f9 f10"],
-                                    ["intro", "f1 f2 f3 f4 f5 f6", *redrawn.split("\n")], ["f11", ">"])
+                                    ["intro", "f1 f2 f3 f4 f5 f6", *redrawn.split("\n")], ["f11", ">"], typed)
     assert Counter(re.findall(rb"f\d+\b", again)) == {f"f{n}".encode(): 1 for n in range(1, 12)}
     assert settled == 1 and asked.count("refresh-client") == 1
 
@@ -614,14 +617,14 @@ def test_a_resize_hides_no_output_its_program_did_not_redraw(control, monkeypatc
         monkeypatch.setattr(pty_view, "REDRAW_WAIT", -2 * pty_view.STILL_MAX)
     before = ["PS> cat notes", run] if why != "between" else [run, "unique-important-line"]
     again, _, _ = dragged(control, monkeypatch, before, [*before, *before[:2 if why != "between" else 1]], ["PS>", ""],
-                          typed=why == "typed")
+                          b"cat notes\r" if why == "typed" else b"")
     rows = again.split(b"\r\n")
     assert sum(run.encode() in row for row in rows) == 2 and any(before[why == "between"].encode() in row for row in rows)
 
 
-def dragged(control, monkeypatch, history, history_after, screen, typed=False):
+def dragged(control, monkeypatch, history, history_after, screen, typed=b""):
     """A view on a pane with ``history`` and ``screen`` dragged narrower, its size sent once it stood
-    (and the person typing, if ``typed``), then psmux's ``history_after``: the seed that follows, how many
+    (and what xterm.js sends then, ``typed``), then psmux's ``history_after``: the seed that follows, how many
     sizes stood, and the commands sent since the drag."""
     waiting = []
 
@@ -652,7 +655,7 @@ def dragged(control, monkeypatch, history, history_after, screen, typed=False):
     for later in settled:
         later.run()
     if typed:
-        view.write(b"cat notes\r")
+        view.write(typed)
     rows = "\n".join(history_after + screen)
     control.replies.update({"display-message": state(width=60, height=len(screen), history=len(history_after)),
                             "capture-pane": f"{rows}\n"})
@@ -676,6 +679,10 @@ HINT = b" " * 90 + b"right-aligned hint"
     # A row whose text starts past the narrower pane's width, cut to blank: kept whole, as the row before it.
     pytest.param([b"x" * 100, HINT], [b"x" * 72, b""], [b"x" * 100, HINT], True, id="cut-blank",
                  marks=pytest.mark.variant("blank against text that starts past the cut is the cut, not a move")),
+    # A coloured blank row and its cut: both blank, kept whole.
+    pytest.param([b"\x1b[41m" + b" " * 90 + b"\x1b[0m"], [b"\x1b[41m" + b" " * 72 + b"\x1b[0m"],
+                 [b"\x1b[41m" + b" " * 90 + b"\x1b[0m"], True, id="blank-cut",
+                 marks=pytest.mark.variant("two blank rows that differ in bytes line up")),
 ])
 def test_kept_history_lines_up_only_where_psmux_cut_it(history, capture, rows, aligned):
     """The history as kept is each row as first captured, the longer of it and psmux's cut, unless the capture's

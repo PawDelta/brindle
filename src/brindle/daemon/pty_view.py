@@ -734,13 +734,14 @@ def kept(history: list[bytes], capture: list[bytes], cut: int) -> tuple[list[byt
         if old != new:
             old_text, new_text = plain(old), plain(new)
             lined_up = old_text.startswith(new_text) or new_text.startswith(old_text)
-            if lined_up and not (old_text and new_text):
+            if lined_up and bool(old_text) != bool(new_text):
                 # Blank against text: only a row whose text starts past the cut is blank where it was cut.
                 text = old_text or new_text
                 lined_up = len(text) - len(text.lstrip(b" ")) >= cut
             if not lined_up:
                 return list(capture), False
-            new = old if len(old_text) > len(new_text) else new
+            # The longer: of two blank rows (a coloured fill and its cut), the longer bytes.
+            new = old if (len(old_text), len(old)) > (len(new_text), len(new)) else new
         rows.append(new)
     return rows + capture[len(history):], True
 
