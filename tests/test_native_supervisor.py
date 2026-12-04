@@ -33,7 +33,6 @@ def root(db, repo):
     return ws
 
 
-@pytest.mark.xfail(reason="tools part", **STUB)
 def test_supervisor_tools_lists_and_calls_brindle_tools(db, root, monkeypatch):
     from brindle import mcp_server
 
@@ -42,8 +41,11 @@ def test_supervisor_tools_lists_and_calls_brindle_tools(db, root, monkeypatch):
     with supervisor.SupervisorTools("boss", server=mcp_server.mcp) as st:
         tools = {t.name: t for t in st.tools()}
         assert {"assign", "set_goal", "merge_workspace", "get_progress"} <= tools.keys()
+        assert {"goal", "milestones"} <= set(tools["set_goal"].spec().parameters["required"])
         result = tools["get_progress"].run({})
+        invalid = tools["set_goal"].run({})
     assert not result.is_error and "Settings API" in result.content    # the server's answer, passed back
+    assert invalid.is_error and invalid.content
 
 
 # Until the delivery part lands, chat.send refuses a headless agent (ServiceError).
