@@ -2,15 +2,15 @@
 
 A start binds its sockets itself (so their permissions are brindle's, not the
 server's defaults), makes a fresh token and writes ``~/.brindle/daemon.json``
-(0600: socket, port, token, version, pid, process birth, install stamp), which
-is how the app and ``daemon status`` / ``daemon stop`` find it. TCP binds 127.0.0.1 only. The
+(0600: socket, port, token, version, pid), which is how the app and
+``daemon status`` / ``daemon stop`` find it. TCP binds 127.0.0.1 only. The
 daemon exits on SIGTERM, after an upgrade of brindle's install (the app
 starts the new one), and with ``--idle-exit`` once nobody has used it for
 IDLE_SECONDS while no agent runs. It removes its files on the way out.
 
 The app's daemon (``--idle-exit``) is a job of the person's launchd that the
 app loaded. It outlives the app (quit, force quit, restarted into an update):
-the sessions it runs carry on, and the next app adopts it when its build and install match.
+the sessions it runs carry on, and the next app adopts it when its build matches.
 Reopening the app onto a surviving daemon neither pauses sessions nor consumes
 a resume record. It stops when an app of a newer build replaces it, at
 ``brindle daemon stop`` (``stop``), at logout, once its install has changed,
@@ -48,7 +48,6 @@ from pathlib import Path
 import brindle
 from brindle import app_install, debuglog, procs, spawn, sweep_timing, upgrade
 from brindle.config import brindle_home
-from brindle.daemon import process_probe
 
 HOST = "127.0.0.1"
 MACOS = sys.platform == "darwin"
@@ -127,21 +126,7 @@ def _is_daemon(pid: int) -> bool:
 def running() -> dict | None:
     """``daemon.json`` of the daemon that runs now, or None."""
     info = read_info()
-    if not info or not _is_daemon(info["pid"]):
-        return None
-    published = info.get("process_birth")
-    if MACOS and isinstance(published, str) and published:
-        actual = _process_birth(info["pid"])
-        if actual is not None and actual != published:
-            return None
-    return info
-
-
-def _process_birth(pid: int) -> str | None:
-    try:
-        return process_probe.birth(pid)
-    except OSError:
-        return None
+    return info if info and _is_daemon(info["pid"]) else None
 
 
 def _private_dir(d: Path) -> None:
@@ -212,9 +197,8 @@ def prepare(token: str, *, unix: bool = True, tcp: bool = False,
         info: dict = {"socket": None, "port": None, "token": token,
                       "version": brindle.__version__, "pid": os.getpid()}
         if MACOS:
-            install_stamp = upgrade.install.start_stamp
-            info["process_birth"] = _process_birth(info["pid"])
-            info["install_stamp"] = list(install_stamp) if install_stamp is not None else None
+            stamp = upgrade.install.start_stamp
+            info["install_stamp"] = list(stamp) if stamp is not None else None
         try:
             if unix:
                 path = sock_path or socket_path()
@@ -1542,8 +1526,7 @@ def make_server(app):
         async def startup(self, sockets=None) -> None:
             await super().startup(sockets)
             if self.started and self.connection_info is not None:
-                # The first publication reserved the daemon's home. Publish again
-                # once the sockets listen so desktop discovery wakes on a real event.
+                # Publish again once the sockets are listening for the app's handover.
                 _write_private(info_path(), json.dumps(self.connection_info, indent=2) + "\n")
 
         async def shutdown(self, sockets=None) -> None:
@@ -1587,6 +1570,11 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
     server = make_server(activity)
     if MACOS:
         server.connection_info = info
+
+        async def restart_for_update() -> None:
+            _restart_on_update(server, time.monotonic())
+
+        activity.state.restart_for_update = restart_for_update
     recovery = Recovery()
     activity.state.recovery = recovery      # /v1/meta reports its progress to the app
     if idle_exit:

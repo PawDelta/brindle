@@ -1,9 +1,9 @@
 //! The engine connection. The app finds the local brindle daemon through
 //! `~/.brindle/daemon.json` (written 0600 by `brindle daemon`: socket, port,
-//! token, version, pid, process birth, install stamp; see brindle/daemon/lifecycle.py), starts
-//! one when none runs (an app that carries its engine uses only that engine's
-//! daemon, see `reuse`), and carries the webview's requests and event stream
-//! over its Unix socket (or 127.0.0.1 when it listens on TCP only). The token stays
+//! token, version, pid, install stamp; see brindle/daemon/lifecycle.py), starts one when none
+//! runs (an app that carries its engine uses only that engine's daemon, see
+//! `reuse`), and carries the webview's requests and event stream to it over its
+//! Unix socket (or 127.0.0.1 when it listens on TCP only). The token stays
 //! here: the webview never reads daemon.json, it asks through the `daemon_*`
 //! commands and gets back status codes and JSON.
 //!
@@ -36,7 +36,7 @@ use tauri::State;
 use tungstenite::{HandshakeError, Message};
 
 #[cfg(target_os = "macos")]
-mod events;
+mod handover;
 
 /// How long one start waits for the daemon to listen before answering that it
 /// is still starting (`ENGINE_STARTING`); the webview asks again, and the next
@@ -101,9 +101,6 @@ const PAUSING_FILE: &str = "daemon-pausing";
 #[cfg(not(windows))]
 const KILL_GRACE: Duration = Duration::from_secs(2);
 
-#[cfg(target_os = "macos")]
-type InstallStamp = [i128; 5];
-
 /// `~/.brindle/daemon.json`, as `brindle daemon` writes it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct DaemonInfo {
@@ -114,9 +111,7 @@ pub struct DaemonInfo {
     pub version: String,
     pub pid: u32,
     #[cfg(target_os = "macos")]
-    pub(crate) install_stamp: Option<InstallStamp>,
-    #[cfg(target_os = "macos")]
-    pub(crate) process_birth: Option<String>,
+    pub(crate) install_stamp: Option<handover::InstallStamp>,
 }
 
 pub fn parse_info(text: &str) -> Result<DaemonInfo, String> {
@@ -152,12 +147,6 @@ fn is_daemon(pid: u32) -> bool {
 /// What `ps -o <field> -p <pid>` says, or None when the process is gone.
 #[cfg(not(windows))]
 fn ps(pid: u32, field: &str) -> Option<String> {
-    #[cfg(all(test, target_os = "macos"))]
-    if field == "command=" {
-        if let Some(command) = tests::test_process_command(pid) {
-            return command;
-        }
-    }
     let out = Command::new("ps").args(["-o", field, "-p", &pid.to_string()]).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
@@ -165,10 +154,12 @@ fn ps(pid: u32, field: &str) -> Option<String> {
 /// What an app that carries its engine does with the running daemon.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Reuse {
-    /// Its own engine's, of this build and install: use it.
+    /// Its own engine's, of this build: use it.
     Use,
-    /// Stop it, then start the engine's own: this engine's from before a
-    /// replacement, or another install's that an app started (`--idle-exit`).
+    /// Stop it, then start the engine's own: one of this engine's from
+    /// another build (from before an update, or an app put in this one's
+    /// place), or another install's that an app started (`--idle-exit`: an
+    /// older app's uv brindle, which would exit once idle anyway).
     Replace,
     /// One that can't be told to be this app's, nor safely stopped: another
     /// install's that a person started (`brindle daemon` in a terminal), or
@@ -210,217 +201,24 @@ pub(crate) fn reuse(engine: &Path, build: Result<&str, &str>, command: &str) -> 
 }
 
 /// `reuse` for the daemon `info` names, from its command line as `ps` shows it now.
-///
-/// A same-build copy can replace the engine under a running daemon. Compare
-/// the bundle on disk with the install that daemon loaded before adopting it.
-/// A daemon without a stamp is replaced if it would otherwise be adopted.
 #[cfg(not(windows))]
 fn reuse_running(engine: &Path, info: &DaemonInfo) -> Reuse {
     let command = ps(info.pid, "command=").unwrap_or_default();
     let build = crate::engine::require_build(engine);
     let decision = reuse(engine, build.as_deref().map_err(String::as_str), &command);
     #[cfg(target_os = "macos")]
-    if decision == Reuse::Use && !info.install_stamp.is_some_and(|stamp| Some(stamp) == install_stamp(engine)) {
-        return Reuse::Replace;
-    }
+    if decision == Reuse::Use && !handover::matches(engine, info) { return Reuse::Replace; }
     decision
 }
 
-/// The bundled package's identity, in the same order and units as upgrade._stamp.
-#[cfg(target_os = "macos")]
-fn install_stamp(engine: &Path) -> Option<InstallStamp> {
-    use std::os::unix::fs::MetadataExt;
-
-    let python_lib = std::fs::read_dir(engine.join("python/lib")).ok()?;
-    python_lib.filter_map(Result::ok).find_map(|entry| {
-        if !entry.file_name().to_str()?.starts_with("python3.") {
-            return None;
-        }
-        let package = entry.path().join("site-packages/brindle");
-        let file = package.join("__init__.py").metadata().ok()?;
-        let dir = package.metadata().ok()?;
-        Some([
-            i128::from(file.ino()),
-            i128::from(file.mtime()) * 1_000_000_000 + i128::from(file.mtime_nsec()),
-            i128::from(file.size()),
-            i128::from(dir.ino()),
-            i128::from(dir.ctime()) * 1_000_000_000 + i128::from(dir.ctime_nsec()),
-        ])
-    })
-}
-
-#[cfg(target_os = "macos")]
-type ProcessStart = String;
-
-#[cfg(target_os = "macos")]
-fn process_start(pid: u32) -> Option<ProcessStart> {
-    let pid = libc::pid_t::try_from(pid).ok()?;
-    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-    let size = std::mem::size_of_val(&info) as libc::c_int;
-    // SAFETY: proc_pidinfo can fill only the supplied kernel metadata buffer.
-    let read = unsafe {
-        libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&mut info as *mut libc::proc_bsdinfo).cast(), size)
-    };
-    (read == size && info.pbi_start_tvsec != 0)
-        .then(|| format!("{}:{}", info.pbi_start_tvsec, info.pbi_start_tvusec))
-}
-
-#[cfg(not(windows))]
-struct DiscoveredDaemon {
-    info: DaemonInfo,
-    #[cfg(target_os = "macos")]
-    started: Option<ProcessStart>,
-    #[cfg(target_os = "macos")]
-    verified: bool,
-}
-
-#[cfg(target_os = "macos")]
-impl DiscoveredDaemon {
-    #[cfg(test)]
-    fn capture(info: DaemonInfo) -> Self {
-        Self { started: process_start(info.pid), info, verified: true }
-    }
-
-    fn same_generation(&self) -> bool {
-        self.started.as_ref().map_or(true, |started| process_start(self.info.pid).as_ref() == Some(started))
-    }
-
-    fn running(&self) -> bool {
-        is_daemon(self.info.pid) && self.same_generation()
-    }
-
-    fn matches_record(&self, current: &DaemonInfo) -> bool {
-        current.pid == self.info.pid && current.token == self.info.token && current.process_birth == self.info.process_birth
-    }
-
-    fn may_signal(&self, home: &Path) -> Result<bool, String> {
-        if !is_daemon(self.info.pid) { return Ok(false); }
-        let same_owner = match std::fs::read_to_string(home.join("daemon.json")) {
-            Ok(text) => parse_info(&text).is_ok_and(|current| self.matches_record(&current)),
-            // An original daemon can unlink its record during shutdown. Its
-            // recorded process start still identifies that instance.
-            Err(e) if e.kind() == io::ErrorKind::NotFound => self.started.is_some(),
-            Err(_) => false,
-        };
-        if !same_owner || !self.same_generation() { return Ok(false); }
-        if !self.verified {
-            return Err(format!("couldn't verify ownership of the previous brindle daemon (pid {})", self.info.pid));
-        }
-        Ok(true)
-    }
-}
-
-/// Daemons without a strong birth stamp need an authenticated Unix peer.
-#[cfg(target_os = "macos")]
-fn probe_endpoint(info: &DaemonInfo) -> EndpointProof {
-    use std::os::unix::fs::FileTypeExt;
-
-    let Some(path) = &info.socket else { return EndpointProof::Rejected };
-    match UnixStream::connect(path) {
-        Ok(stream) => {
-            if legacy_peer_accepts(stream, info) { EndpointProof::Verified } else { EndpointProof::Rejected }
-        }
-        Err(e) if e.kind() == io::ErrorKind::ConnectionRefused
-            && path.symlink_metadata().is_ok_and(|meta| meta.file_type().is_socket()) => EndpointProof::Pending,
-        _ => EndpointProof::Rejected,
-    }
-}
-
-#[cfg(target_os = "macos")]
-enum EndpointProof {
-    Verified,
-    Pending,
-    Rejected,
-}
-
-#[cfg(target_os = "macos")]
-enum ProofResult {
-    Verified,
-    Unverified,
-    Exited,
-}
-
-#[cfg(target_os = "macos")]
-fn confirm_endpoint(
-    home: &Path,
-    daemon: &DiscoveredDaemon,
-    mut probe: impl FnMut(&DaemonInfo) -> EndpointProof,
-    mut observe: impl FnMut(Instant) -> Result<events::Wake, String>,
-) -> Result<ProofResult, String> {
-    let path = home.join("daemon.json");
-    let deadline = Instant::now() + CHECK_TIMEOUT;
-    let mut final_check = false;
-    loop {
-        let current = std::fs::read_to_string(&path).ok().and_then(|text| parse_info(&text).ok());
-        if !current.is_some_and(|info| daemon.matches_record(&info))
-            || !daemon.same_generation() || pausing(home, daemon.info.pid)
-        {
-            return Ok(ProofResult::Unverified);
-        }
-        match probe(&daemon.info) {
-            EndpointProof::Verified if daemon.same_generation() => return Ok(ProofResult::Verified),
-            EndpointProof::Verified | EndpointProof::Rejected => return Ok(ProofResult::Unverified),
-            EndpointProof::Pending if final_check => return Ok(ProofResult::Unverified),
-            EndpointProof::Pending => {}
-        }
-        // A legacy daemon may never rewrite its record after listen. Make
-        // one final observation at the bound if no readiness event arrived.
-        match observe(deadline)? {
-            events::Wake::Directory => final_check = Instant::now() >= deadline,
-            events::Wake::Exit => return Ok(ProofResult::Exited),
-            events::Wake::Deadline => final_check = true,
-        }
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn legacy_peer_accepts(stream: UnixStream, info: &DaemonInfo) -> bool {
-    use std::os::fd::AsRawFd;
-
-    let mut peer: libc::pid_t = 0;
-    let expected = std::mem::size_of_val(&peer) as libc::socklen_t;
-    let mut len = expected;
-    // SAFETY: the stream is live and both output buffers are sized for the selected option.
-    let status = unsafe {
-        libc::getsockopt(stream.as_raw_fd(), libc::SOL_LOCAL, libc::LOCAL_PEERPID, std::ptr::from_mut(&mut peer).cast(), &mut len)
-    };
-    if status != 0 || len != expected || u32::try_from(peer).ok() != Some(info.pid) { return false; }
-
-    let mut conn = Conn::Unix(stream);
-    conn.set_timeout(Some(CHECK_TIMEOUT)).is_ok()
-        && send_request(&mut conn, &info.token, "GET", "/v1/meta", None).is_ok_and(|reply| reply.status == 200)
-}
-
-/// Stop the discovered daemon of brindle's home `home`, sending SIGTERM unless it
+/// Stop the daemon `pid` of brindle's home `home`, sending SIGTERM unless it
 /// is already pausing, and wait until it's gone. Still there after `grace`,
 /// SIGKILL it (the next daemon takes over the files it left). While
 /// it says it is pausing its sessions (`pausing`), the wait goes on, up to
 /// PAUSE_GRACE in all, and ends `grace` after it stops saying so.
-#[cfg(target_os = "macos")]
-fn stop_daemon(home: &Path, daemon: &mut DiscoveredDaemon, grace: Duration) -> Result<(), String> {
-    stop_daemon_with(home, daemon, grace, probe_endpoint, events::Events::wait)
-}
-
-#[cfg(target_os = "macos")]
-fn stop_daemon_with(
-    home: &Path,
-    daemon: &mut DiscoveredDaemon,
-    grace: Duration,
-    probe: impl FnMut(&DaemonInfo) -> EndpointProof,
-    mut observe: impl FnMut(&events::Events, Instant) -> io::Result<events::Wake>,
-) -> Result<(), String> {
-    let pid = daemon.info.pid;
-    // Arm before connecting so a publication during the first probe stays queued.
-    let events = events::Events::new(home).map_err(|e| e.to_string())?;
-    if !events.watch_exit(pid).map_err(|e| e.to_string())? { return Ok(()); }
-    if !daemon.verified && daemon.started.is_some() {
-        let proof = confirm_endpoint(home, daemon, probe, |deadline| observe(&events, deadline).map_err(|e| e.to_string()))?;
-        if matches!(proof, ProofResult::Exited) { return Ok(()); }
-        daemon.verified = matches!(proof, ProofResult::Verified);
-    }
-    stop_daemon_while(pid, grace, || daemon.running(), || pausing(home, pid), || daemon.may_signal(home), Some(&|deadline| {
-        events.wait(deadline).map(|wake| wake == events::Wake::Exit).map_err(|e| e.to_string())
-    }))
+#[cfg(not(windows))]
+fn stop_daemon(home: &Path, pid: u32, grace: Duration) -> Result<(), String> {
+    stop_daemon_while(pid, grace, || is_daemon(pid), || pausing(home, pid))
 }
 
 /// `stop_daemon`, told by `running` whether `pid` is still the daemon and by
@@ -431,14 +229,11 @@ fn stop_daemon_while(
     grace: Duration,
     mut running: impl FnMut() -> bool,
     mut says_pausing: impl FnMut() -> bool,
-    may_signal: impl Fn() -> Result<bool, String>,
-    wait_for_exit_or_change: Option<&dyn Fn(Instant) -> Result<bool, String>>,
 ) -> Result<(), String> {
     let pid_t = libc::pid_t::try_from(pid).map_err(|_| format!("bad daemon pid {pid}"))?;
     let already_pausing = says_pausing();
     if !already_pausing {
-        if !may_signal()? { return Ok(()); }
-        // SAFETY: kill only sends a signal. The daemon identity was just checked.
+        // SAFETY: kill(2) only sends a signal; is_daemon has just said pid is a daemon's.
         unsafe { libc::kill(pid_t, libc::SIGTERM) };
     }
     // A second SIGTERM during the daemon's pause cleanup can interrupt it.
@@ -461,15 +256,10 @@ fn stop_daemon_while(
             if killed {
                 return Err(format!("the previous brindle daemon (pid {pid}) didn't stop, even killed"));
             }
-            if !may_signal()? { return Ok(()); }
-            // SAFETY: kill only sends a signal. The daemon identity was just checked.
+            // SAFETY: as above; is_daemon has just said it's still the daemon.
             unsafe { libc::kill(pid_t, libc::SIGKILL) };
             killed = true;
             deadline = Instant::now() + KILL_GRACE;
-        }
-        if let Some(wait) = wait_for_exit_or_change {
-            if wait(deadline)? { return Ok(()); }
-            continue;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -499,39 +289,8 @@ pub(crate) fn answers_meta(port: u16, token: &str) -> bool {
 /// daemon.json in brindle's home `home` of the daemon that runs now, or None.
 #[cfg(not(windows))]
 fn running_in(home: &Path) -> Option<DaemonInfo> {
-    discover_in(home).map(|daemon| daemon.info)
-}
-
-#[cfg(not(windows))]
-fn discover_in(home: &Path) -> Option<DiscoveredDaemon> {
-    #[cfg(target_os = "macos")]
-    return discover_with(home, process_start);
-    #[cfg(not(target_os = "macos"))]
-    {
-        let text = std::fs::read_to_string(home.join("daemon.json")).ok()?;
-        let info = parse_info(&text).ok()?;
-        is_daemon(info.pid).then_some(DiscoveredDaemon { info })
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn discover_with(home: &Path, mut sample_start: impl FnMut(u32) -> Option<ProcessStart>) -> Option<DiscoveredDaemon> {
-    let path = home.join("daemon.json");
-    let read_record = || parse_info(&std::fs::read_to_string(&path).ok()?).ok();
-    let info = read_record()?;
-    let started = sample_start(info.pid);
-    let verified = match (info.process_birth.as_deref(), started.as_deref()) {
-        (Some(published), Some(observed)) if published == observed => true,
-        (Some(_), _) => return None,
-        (None, _) => false,
-    };
-    let daemon = DiscoveredDaemon { started, info, verified };
-    // The process at this PID might have changed while its start was sampled.
-    // Require the same published owner before trusting the sampled generation.
-    let current = read_record()?;
-    (daemon.matches_record(&current) && is_daemon(daemon.info.pid)
-        && daemon.started.as_ref().map_or(true, |start| sample_start(daemon.info.pid).as_ref() == Some(start)))
-        .then_some(daemon)
+    let text = std::fs::read_to_string(home.join("daemon.json")).ok()?;
+    parse_info(&text).ok().filter(|info| is_daemon(info.pid))
 }
 
 /// The PATH for finding brindle and for the daemon it starts. An app opened
@@ -641,13 +400,10 @@ impl Daemon {
         }
     }
 
-    /// Whether this is another start's job, adopted (see `Launchd`).
+    /// Whether this is another start's launchd job.
+    #[cfg(target_os = "macos")]
     fn adopted(&self) -> bool {
-        match self {
-            Daemon::Child(_) => false,
-            #[cfg(target_os = "macos")]
-            Daemon::Launchd { adopted, .. } => *adopted,
-        }
+        matches!(self, Daemon::Launchd { adopted: true, .. })
     }
 
     /// None while it runs; how it ended once it has (an exit status's words,
@@ -708,7 +464,7 @@ const APP_PID_ENV: &str = "BRINDLE_APP_PID";
 /// its home when it exits (`stop_app_daemon`). A launchd daemon is not owned
 /// by this list and survives the app's exit.
 #[cfg(target_os = "macos")]
-static APP_CHILDREN: Mutex<Vec<(u32, ProcessStart)>> = Mutex::new(Vec::new());
+static APP_CHILDREN: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 
 /// Start the daemon `cmd` as the app's own child, when launchd won't run its
 /// job: told the app's pid (APP_PID_ENV) to watch for a force quit, and
@@ -717,8 +473,8 @@ static APP_CHILDREN: Mutex<Vec<(u32, ProcessStart)>> = Mutex::new(Vec::new());
 fn start_app_child(mut cmd: Command, log: &Path) -> Result<Daemon, String> {
     cmd.env(APP_PID_ENV, std::process::id().to_string());
     let daemon = start_child(cmd, log)?;
-    if let (Ok(mut own), Some(started)) = (APP_CHILDREN.lock(), process_start(daemon.id())) {
-        own.push((daemon.id(), started));
+    if let Ok(mut own) = APP_CHILDREN.lock() {
+        own.push(daemon.id());
     }
     Ok(daemon)
 }
@@ -736,11 +492,8 @@ pub(crate) fn stop_app_daemon() {
 #[cfg(target_os = "macos")]
 fn stop_app_daemon_in(home: &Path) {
     let own = APP_CHILDREN.lock().map(|own| own.clone()).unwrap_or_default();
-    if let Some(mut daemon) = discover_in(home) {
-        if daemon.started.as_ref().is_some_and(|started| own.iter().any(|(pid, birth)| *pid == daemon.info.pid && birth == started)) {
-            daemon.verified = true;
-            let _ = stop_daemon(home, &mut daemon, STOP_GRACE);
-        }
+    if let Some(info) = running_in(home).filter(|info| own.contains(&info.pid)) {
+        let _ = stop_daemon(home, info.pid, STOP_GRACE);
     }
 }
 
@@ -770,7 +523,7 @@ fn start_daemon(cmd: Command, _home: &Path, log: &Path) -> Result<Daemon, String
 /// lock and exit; `start_in` judges the daemon it turns out to be
 /// (`launchd_plan`). An earlier app process's job keeps its own label, so
 /// unloading it never takes this process's job. A relaunch briefly waits
-/// for a predecessor that is already pausing (`wait_for_predecessor`).
+/// on the old engine's connection record during handover.
 ///
 /// Switched off under Login Items → Allow in the Background
 /// (`launchd_disabled`), launchd won't run it: the daemon is then the app's
@@ -817,11 +570,8 @@ fn start_daemon(cmd: Command, home: &Path, log: &Path) -> Result<Daemon, String>
             format!("{}: {e}", plist.display())
         })?;
     launchctl(&["bootstrap", &launchd_domain(), &plist.to_string_lossy()])?;
-    let kicked = launchctl(&["kickstart", "-p", &launchd_service(&label)])?;
-    let pid = match kicked.trim().parse() {
-        Ok(pid) => Some(pid),
-        Err(_) => launchd_job(&label)?.and_then(|job| job.pid),
-    };
+    launchctl(&["kickstart", &launchd_service(&label)])?;
+    let pid = launchd_job(&label)?.and_then(|job| job.pid);
     Ok(Daemon::Launchd { label, pid, adopted: false })
 }
 
@@ -907,30 +657,6 @@ fn launchd_label(home: &Path, app: u32) -> String {
     #[cfg(not(test))]
     let prefix = "com.pawdelta.brindle.daemon";
     format!("{prefix}.{hash:016x}.{app}")
-}
-
-/// Relaunched into an update (instance::relaunch), after the app process
-/// `predecessor` has exited: a healthy daemon survives and is judged by the
-/// normal start path (`reuse_running`). Only one already pausing needs a
-/// brief exit wait here. If still pausing afterwards, `ensure_in` finishes
-/// its shutdown before starting a replacement. Unload an idle job left behind.
-#[cfg(target_os = "macos")]
-pub(crate) fn wait_for_predecessor(predecessor: u32) {
-    let home = brindle_home();
-    let label = launchd_label(&home, predecessor);
-    wait_for_predecessor_job(&home, &label, launchd_job);
-}
-
-#[cfg(target_os = "macos")]
-fn wait_for_predecessor_job(home: &Path, label: &str, job: impl Fn(&str) -> Result<Option<LaunchdJob>, String>) {
-    let Ok(Some(found)) = job(label) else { return };
-    if let Some(pid) = found.pid.filter(|pid| pausing(home, *pid)) {
-        let limit = libc::timespec { tv_sec: STOP_GRACE.as_secs() as _, tv_nsec: 0 };
-        crate::instance::wait_for_exit_with_limit(pid, &limit);
-    }
-    if matches!(job(label), Ok(Some(job)) if job.pid.is_none()) {
-        let _ = launchctl(&["bootout", &launchd_service(label)]);
-    }
 }
 
 /// The person's launchd domain: their GUI session's.
@@ -1116,7 +842,7 @@ fn starting_in(home: &Path) -> bool {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "step", rename_all = "lowercase")]
 pub enum StartStep {
-    /// Stopping daemon `pid`: from before an update or from another install.
+    /// Stopping daemon `pid`: another build's (from before an update), or another install's.
     Stopping { pid: u32 },
     /// The engine's daemon `pid` runs and doesn't answer yet.
     Starting { pid: u32 },
@@ -1162,19 +888,14 @@ fn start_in(
     let usable = |info: &DaemonInfo| engine.map_or(true, |engine| reuse_running(engine, info) == Reuse::Use);
     let log_path = home.join(START_LOG);
     #[cfg(target_os = "macos")]
-    std::fs::create_dir_all(home).map_err(|e| format!("{}: {e}", home.display()))?;
-    // The bundled daemon publishes another directory event once it's listening.
-    // Register before launch so even a daemon that is ready immediately wakes us.
-    #[cfg(target_os = "macos")]
-    let events = engine.filter(|engine| crate::engine::is_launcher(engine, bin))
-        .map(|_| events::Events::new(home)).transpose().map_err(|e| e.to_string())?;
-    #[cfg(target_os = "macos")]
-    let mut watched_pid = 0;
+    let changes = engine.filter(|engine| crate::engine::is_launcher(engine, bin)).map(|_| {
+        std::fs::create_dir_all(home).map_err(|e| format!("{}: {e}", home.display()))?;
+        handover::Changes::open(home)
+    }).transpose()?;
     let pending = STARTING.lock().ok().and_then(|mut s| s.as_mut()?.remove(home));
     let Starting { mut child, since } = match pending {
         Some(starting) => starting,
         None => {
-            #[cfg(not(target_os = "macos"))]
             std::fs::create_dir_all(home).map_err(|e| format!("{}: {e}", home.display()))?;
             // Each start's log begins afresh.
             File::create(&log_path).map_err(|e| format!("{}: {e}", log_path.display()))?;
@@ -1186,26 +907,22 @@ fn start_in(
     let waiting = Instant::now();
     loop {
         // daemon.json is written once the sockets are bound, a moment before they listen.
-        let listening = discover_in(home).filter(|daemon| Conn::open(&daemon.info).is_ok());
-        if let Some(daemon) = listening {
-            let info = &daemon.info;
-            if child.owns(info.pid) || usable(info) {
+        let listening = running_in(home).filter(|info| Conn::open(info).is_ok());
+        if let Some(info) = listening {
+            let own = child.owns(info.pid);
+            #[cfg(target_os = "macos")]
+            let own = own && (changes.is_none() || engine.is_some_and(|engine| handover::matches(engine, &info)));
+            if own || usable(&info) {
                 child.release();
-                return ready_in(home, daemon.info);
+                return ready_in(home, info);
             }
-            if child.adopted() {
-                // An adopted job's daemon, and not one to use: judged as ensure_in judges
-                // one found running. Another build's is stopped, and this start's own
-                // takes its place.
-                match engine.map(|engine| reuse_running(engine, info)) {
-                    Some(Reuse::Conflict(why)) => return Err(why),
-                    _ => {
-                        replace_daemon(home, daemon, engine.is_some())?;
-                        child = start_daemon(start_command(bin, path, engine), home, &log_path)?;
-                        set_step(home, Some((StartStep::Starting { pid: child.id() }, since)));
-                        continue;
-                    }
+            #[cfg(target_os = "macos")]
+            if let Some(bundled) = engine.filter(|_| child.adopted()) {
+                if let Reuse::Conflict(why) = reuse_running(bundled, &info) {
+                    return Err(why);
                 }
+                child.release();
+                return handover::replace(home, bundled, info, || start_in(bin, path, home, engine, patience));
             }
         }
         if let Some(status) = child.try_wait()? {
@@ -1219,6 +936,12 @@ fn start_in(
                         info.pid
                     )),
                 };
+            }
+            #[cfg(target_os = "macos")]
+            if child.adopted() {
+                child = start_daemon(start_command(bin, path, engine), home, &log_path)?;
+                set_step(home, Some((StartStep::Starting { pid: child.id() }, since)));
+                continue;
             }
             let tail = log_tail(&log_path);
             if lacks_daemon(&tail) {
@@ -1237,13 +960,8 @@ fn start_in(
             ));
         }
         #[cfg(target_os = "macos")]
-        if let Some(events) = &events {
-            let pid = child.id();
-            if pid != 0 && pid != watched_pid {
-                watched_pid = pid;
-                if !events.watch_exit(pid).map_err(|e| e.to_string())? { continue; }
-            }
-            events.wait(waiting + patience).map_err(|e| e.to_string())?;
+        if let Some(changes) = &changes {
+            changes.wait(waiting + patience);
             continue;
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -1306,37 +1024,21 @@ fn ensure_in(
     if starting_in(home) {
         return start();
     }
-    let Some(daemon) = discover_in(home) else { return start() };
-    let reuse = engine.map_or(Reuse::Use, |engine| judge(engine, &daemon.info));
+    let Some(info) = running_in(home) else { return start() };
+    let reuse = engine.map_or(Reuse::Use, |engine| judge(engine, &info));
     match reuse {
-        Reuse::Use if !pausing(home, daemon.info.pid) => Ok(daemon.info),
-        // A daemon already pausing cannot serve this instance, even when its
-        // build matches. Preserve its pause budget and wait for it to release
-        // the home before starting another daemon, just as replacement does.
+        Reuse::Use if !pausing(home, info.pid) => Ok(info),
         Reuse::Use | Reuse::Replace => {
-            replace_daemon(home, daemon, engine.is_some())?;
-            start()
+            #[cfg(target_os = "macos")]
+            if let Some(engine) = engine {
+                return handover::replace(home, engine, info, start);
+            }
+            match reuse {
+                Reuse::Use => ready_in(home, info),
+                _ => Err(format!("{ENGINE_CONFLICT}: a different engine is running")),
+            }
         }
         Reuse::Conflict(why) => Err(why),
-    }
-}
-
-#[cfg(not(windows))]
-fn replace_daemon(home: &Path, daemon: DiscoveredDaemon, bundled: bool) -> Result<(), String> {
-    let pid = daemon.info.pid;
-    set_step(home, Some((StartStep::Stopping { pid }, Instant::now())));
-    #[cfg(target_os = "macos")]
-    {
-        let mut daemon = daemon;
-        if bundled { crate::startup::mark("engine_swap_started"); }
-        stop_daemon(home, &mut daemon, STOP_GRACE)?;
-        if bundled { crate::startup::mark("engine_swap"); }
-        Ok(())
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = bundled;
-        stop_daemon_while(pid, STOP_GRACE, || is_daemon(pid), || pausing(home, pid), || Ok(true), None)
     }
 }
 
@@ -2079,8 +1781,6 @@ mod tests {
                 pid: 4242,
                 #[cfg(target_os = "macos")]
                 install_stamp: None,
-                #[cfg(target_os = "macos")]
-                process_birth: None,
             })
         );
         let tcp = parse_info(r#"{"socket": null, "port": 47321, "token": "t", "version": "0.5.0", "pid": 7}"#);
@@ -2386,15 +2086,11 @@ mod tests {
             .unwrap();
         let _ = std::fs::remove_dir_all(home);
         std::fs::create_dir_all(home).unwrap();
-        let pid = child.id();
-        let info = serde_json::json!({"socket": "/nonexistent.sock", "token": "t", "pid": pid});
-        #[cfg(target_os = "macos")]
-        let info = {
-            let mut info = info;
-            info["process_birth"] = serde_json::json!(process_start(pid));
-            info
-        };
-        std::fs::write(home.join("daemon.json"), info.to_string()).unwrap();
+        std::fs::write(
+            home.join("daemon.json"),
+            format!(r#"{{"socket": "/nonexistent.sock", "token": "t", "pid": {}}}"#, child.id()),
+        )
+        .unwrap();
         // ps sees it once it runs.
         let deadline = Instant::now() + Duration::from_secs(5);
         while !is_daemon(child.id()) && Instant::now() < deadline {
@@ -2433,59 +2129,34 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn a_live_predecessor_daemon_does_not_hold_up_relaunch() {
-        // launchd reports a daemon that remains alive until its input closes.
-        // Only the job lookup is faked: the process and kqueue wait are real.
-        let mut cmd = Command::new("/bin/cat");
-        let mut daemon = cmd.stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
-        let pid = daemon.id();
+    fn a_pausing_daemon_is_not_returned_as_ready() {
+        let pid = 7;
         // Concurrent test binaries must not overwrite each other's pause marker.
         let home = std::env::current_dir().unwrap().join(format!("target/predecessor-daemon-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
-        let mut elapsed = Vec::new();
         let mut usable = Vec::new();
         // No marker, a stale marker for another PID, and this daemon pausing.
         for marker in [None, Some(0), Some(pid)] {
             if let Some(marker) = marker {
                 std::fs::write(home.join(PAUSING_FILE), marker.to_string()).unwrap();
             }
-            let began = Instant::now();
-            wait_for_predecessor_job(&home, "predecessor", |_| Ok(Some(LaunchdJob { pid: Some(pid), runs: 1, exit: String::new() })));
-            elapsed.push(began.elapsed());
             usable.push(ready_in(&home, engines_own(pid)).is_ok());
         }
-        let alive = daemon.try_wait().unwrap().is_none();
-        // Once its pause completes, let it exit normally. Another SIGTERM
-        // from stop_daemon_while would kill it during cleanup instead.
-        let found = DiscoveredDaemon::capture(engines_own(pid));
-        stop_daemon_while(pid, STOP_GRACE, || {
-            drop(daemon.stdin.take());
-            daemon.try_wait().unwrap().is_none()
-        }, || pausing(&home, pid), || found.may_signal(&home), None).unwrap();
-        assert!(daemon.wait().unwrap().success(), "interrupted an existing pause");
-        assert!(alive, "the predecessor daemon must remain available for adoption");
         assert_eq!(usable, [true, true, false], "a start handed back a daemon still pausing");
-        assert!(elapsed[..2].iter().all(|elapsed| *elapsed < STOP_GRACE), "live daemon delayed relaunch by {elapsed:?}");
-        assert!(elapsed[2] >= STOP_GRACE && elapsed[2] < STOP_GRACE + STOP_GRACE, "pause wait was not bounded: {elapsed:?}");
-        eprintln!("predecessor waits (healthy, stale marker, pausing): {elapsed:?}");
         std::fs::remove_dir_all(home).unwrap();
     }
 
-    /// A daemon loaded under the home's label by an earlier start (another
-    /// app process's) is adopted and waited on, not started over; once it
-    /// listens it is judged as a daemon found running is, and another
-    /// build's is stopped and replaced by this start's own.
+    /// An earlier launchd job can already be starting while its socket is absent.
     #[cfg(target_os = "macos")]
     #[test]
-    fn an_adopted_jobs_daemon_of_another_build_is_replaced_once_it_listens() {
+    fn an_adopted_jobs_daemon_is_used_once_it_listens() {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::current_dir().unwrap().join("target/adopted-daemon");
         let home = dir.join("home");
         let _job = TestDaemonJob::new(&home);
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&home).unwrap();
-        let engine = engine_of_build(&dir, Some("00b2"));
         // A daemon that, once `gate` (a fifo) is written to, records its pid, writes
         // the home's daemon.json and listens on its socket. It exits on SIGTERM.
         let fake = |name: &str, gate: Option<&Path>| -> PathBuf {
@@ -2493,12 +2164,12 @@ mod tests {
             std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
             let sock = format!("target/adopted-{name}.sock");
             let _ = std::fs::remove_file(&sock);
-            let wait = gate.map_or("birth=null\n".into(), |gate| format!("read -r birth < '{}'\n", gate.display()));
+            let wait = gate.map_or(String::new(), |gate| format!("read < '{}'\n", gate.display()));
             std::fs::write(
                 &bin,
                 format!(
                     "#!/bin/bash\n{wait}echo $$ > '{dir}/{name}.started'\n\
-                     printf '{{\"socket\": \"{sock}\", \"token\": \"t\", \"pid\": %s, \"process_birth\": %s}}' $$ \"$birth\" > '{home}/daemon.json'\n\
+                     printf '{{\"socket\": \"{sock}\", \"token\": \"t\", \"pid\": %s}}' $$ > '{home}/daemon.json'\n\
                      /usr/bin/nc -lkU {sock} & trap 'kill $!; exit 0' TERM; wait\n",
                     dir = dir.display(),
                     home = home.display()
@@ -2519,37 +2190,32 @@ mod tests {
         File::create(&log).unwrap();
         let patience = Duration::from_millis(300);
 
-        // An earlier app process loaded the old build's daemon; it doesn't listen yet.
+        // An earlier start loaded the daemon, which doesn't listen yet.
         let earlier = start_daemon(daemon_command(&old, &path), &home, &log).unwrap();
         assert!(!earlier.adopted());
         // This start finds launchd's job and waits on it: nothing is started over it.
-        let err = start_in(&new, &path, &home, Some(&engine), patience).unwrap_err();
+        let err = start_in(&new, &path, &home, None, patience).unwrap_err();
         assert!(err.starts_with(ENGINE_STARTING), "{err}");
         assert!(!dir.join("new.started").exists(), "started a daemon over the loaded job");
         assert!(STARTING.lock().unwrap().as_ref().unwrap()[&home].child.adopted());
 
-        // The old one publishes its daemon.json and listens. It isn't this engine's build
-        // (no brindle-build on its command line; `--idle-exit`: Replace), so it is stopped
-        // and this start's own daemon takes its place.
-        let birth = process_start(earlier.id()).unwrap();
-        std::fs::write(&gate, format!("\"{birth}\"\n")).unwrap();
+        // The same daemon becomes available once the earlier start lets it listen.
+        std::fs::write(&gate, "go\n").unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         let info = loop {
-            match start_in(&new, &path, &home, Some(&engine), patience) {
+            match start_in(&new, &path, &home, None, patience) {
                 Ok(info) => break info,
                 Err(err) => assert!(err.starts_with(ENGINE_STARTING), "{err}"),
             }
-            assert!(Instant::now() < deadline, "never replaced");
+            assert!(Instant::now() < deadline, "never listened");
         };
-        let started = |name: &str| std::fs::read_to_string(dir.join(format!("{name}.started"))).unwrap().trim().parse::<u32>().unwrap();
-        let (old_pid, new_pid) = (started("old"), started("new"));
-        assert_eq!(info.pid, new_pid);
-        assert_ne!(new_pid, old_pid);
-        assert!(!is_daemon(old_pid), "the other build's daemon still runs");
+        let old_pid = std::fs::read_to_string(dir.join("old.started")).unwrap().trim().parse::<u32>().unwrap();
+        assert_eq!(info.pid, old_pid);
+        assert!(!dir.join("new.started").exists());
         assert!(Conn::open(&info).is_ok());
         assert!(!starting_in(&home));
         // SAFETY: kill(2) only sends a signal, to the fake daemon's own process group (launchd's job leads one).
-        unsafe { libc::kill(-(new_pid as libc::pid_t), libc::SIGKILL) };
+        unsafe { libc::kill(-(old_pid as libc::pid_t), libc::SIGKILL) };
     }
 
     /// The jetsam coalition `pid` is in: what `lsappinfo` lists as an app's
@@ -2675,8 +2341,7 @@ mod tests {
         assert!(matches!(daemon.try_wait(), Ok(None)));
 
         // Stopped as an old build's daemon is (stop_daemon): seen as ended, and unloaded.
-        let mut found = DiscoveredDaemon::capture(engines_own(pid));
-        stop_daemon(&home, &mut found, Duration::from_secs(5)).unwrap();
+        stop_daemon(&home, pid, Duration::from_secs(5)).unwrap();
         let ended = loop {
             if let Some(how) = daemon.try_wait().unwrap() {
                 break how;
@@ -2759,395 +2424,7 @@ mod tests {
             socket: Some("/the/engines.sock".into()), port: None, token: "new".into(), version: String::new(), pid,
             #[cfg(target_os = "macos")]
             install_stamp: None,
-            #[cfg(target_os = "macos")]
-            process_birth: None,
         }
-    }
-
-    #[cfg(target_os = "macos")]
-    fn record_test_install(home: &Path, engine: &Path) {
-        use std::os::unix::fs::MetadataExt;
-
-        let init = test_engine_package(engine);
-        let file = init.metadata().unwrap();
-        let dir = init.parent().unwrap().metadata().unwrap();
-        let file_path = home.join("daemon.json");
-        let mut info: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file_path).unwrap()).unwrap();
-        info["install_stamp"] = serde_json::json!([
-            file.ino(), file.mtime() * 1_000_000_000 + file.mtime_nsec(), file.size(),
-            dir.ino(), dir.ctime() * 1_000_000_000 + dir.ctime_nsec(),
-        ]);
-        let pid = u32::try_from(info["pid"].as_u64().unwrap()).unwrap();
-        info["process_birth"] = serde_json::json!(process_start(pid));
-        std::fs::write(file_path, info.to_string()).unwrap();
-    }
-
-    #[cfg(target_os = "macos")]
-    fn test_engine_package(engine: &Path) -> PathBuf {
-        let package = engine.join("python/lib/python3.13/site-packages/brindle");
-        std::fs::create_dir_all(&package).unwrap();
-        let init = package.join("__init__.py");
-        std::fs::write(&init, "").unwrap();
-        init
-    }
-
-    #[cfg(target_os = "macos")]
-    struct TestDaemonProcess {
-        child: std::process::Child,
-        command: String,
-    }
-
-    #[cfg(target_os = "macos")]
-    impl Drop for TestDaemonProcess {
-        fn drop(&mut self) {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-        }
-    }
-
-    // Process arguments are unavailable in the test sandbox. Report fixture
-    // arguments while the real child is alive, scoped to this test's thread.
-    #[cfg(target_os = "macos")]
-    thread_local! {
-        static TEST_DAEMONS: std::cell::RefCell<Vec<TestDaemonProcess>> = const { std::cell::RefCell::new(Vec::new()) };
-    }
-
-    #[cfg(target_os = "macos")]
-    pub(super) fn test_process_command(pid: u32) -> Option<Option<String>> {
-        TEST_DAEMONS.with_borrow_mut(|daemons| {
-            daemons.iter_mut().find(|daemon| daemon.child.id() == pid).map(|daemon| {
-                daemon.child.try_wait().unwrap().is_none().then(|| daemon.command.clone())
-            })
-        })
-    }
-
-    #[cfg(target_os = "macos")]
-    fn publish_test_daemon(home: &Path, engine: &Path, token: &str) -> u32 {
-        let mut cmd = Command::new("/bin/cat");
-        cmd.stdin(Stdio::piped());
-        cmd.stdout(Stdio::null());
-        let log = home.join(START_LOG);
-        File::create(&log).unwrap();
-        let child = match start_child(cmd, &log).unwrap() {
-            Daemon::Child(child) => child,
-            #[cfg(target_os = "macos")]
-            Daemon::Launchd { .. } => unreachable!(),
-        };
-        let pid = child.id();
-        let command = format!("{}-I -B -X brindle-build=00b2 -m brindle daemon --idle-exit", crate::engine::python_command(engine));
-        TEST_DAEMONS.with_borrow_mut(|daemons| daemons.push(TestDaemonProcess { child, command }));
-        let info = serde_json::json!({"socket": "/unused.sock", "token": token, "pid": pid});
-        std::fs::write(home.join("daemon.json"), info.to_string()).unwrap();
-        record_test_install(home, engine);
-        pid
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn outdated_engine_from_a_replaced_copy_of_the_same_build_is_not_adopted() {
-        let dir = std::env::current_dir().unwrap().join("target/outdated-engine");
-        let _ = std::fs::remove_dir_all(&dir);
-        let engine = engine_of_build(&dir, Some("00b2"));
-        let home = dir.join("home");
-        std::fs::create_dir(&home).unwrap();
-        let old_pid = publish_test_daemon(&home, &engine, "old");
-        let matching = ensure_in(&home, Some(&engine), false, reuse_running, || {
-            panic!("started a daemon over the matching install");
-        }).unwrap();
-        assert_eq!((matching.pid, matching.token.as_str()), (old_pid, "old"));
-
-        // Finder can put another copy of exactly this build at the same path.
-        let app = dir.join("brindle.app");
-        std::fs::rename(&app, dir.join("previous.app")).unwrap();
-        engine_of_build(&dir, Some("00b2"));
-        test_engine_package(&engine);
-        let mut replacement_pid = None;
-        let replaced = ensure_in(&home, Some(&engine), false, reuse_running, || {
-            assert!(!is_daemon(old_pid), "started a replacement while the old daemon was still running");
-            replacement_pid = Some(publish_test_daemon(&home, &engine, "replacement"));
-            running_in(&home).ok_or_else(|| "replacement daemon did not publish its connection".into())
-        }).unwrap();
-
-        TEST_DAEMONS.with_borrow_mut(Vec::clear);
-        set_step(&home, None);
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_ne!((replaced.pid, replaced.token.as_str()), (old_pid, "old"),
-            "launch adopted the stale daemon after a same-build swap");
-        assert_eq!(replaced.token, "replacement");
-        assert_eq!(Some(replaced.pid), replacement_pid);
-        assert_ne!(replaced.pid, old_pid);
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn outdated_engine_is_not_signalled_after_its_identity_changes() {
-        let dir = std::env::current_dir().unwrap().join("target/daemon-signal-owner");
-        let _ = std::fs::remove_dir_all(&dir);
-        let engine = engine_of_build(&dir, Some("00b2"));
-        let home = dir.join("home");
-        std::fs::create_dir(&home).unwrap();
-        let mut survived = Vec::new();
-
-        for already_pausing in [false, true] {
-            let pid = publish_test_daemon(&home, &engine, "original");
-            let found = discover_in(&home).unwrap();
-            let reads = std::cell::Cell::new(0);
-            let pausing = || {
-                let read = reads.get();
-                reads.set(read + 1);
-                if already_pausing && read == 0 { return true; }
-                // Same PID, different owner, published just before the next signal.
-                let info = serde_json::json!({"socket": "/unused.sock", "token": "other", "pid": pid});
-                std::fs::write(home.join("daemon.json"), info.to_string()).unwrap();
-                false
-            };
-            stop_daemon_while(pid, Duration::ZERO, || found.running(), pausing, || found.may_signal(&home), Some(&|_| Ok(!found.running()))).unwrap();
-            survived.push(is_daemon(pid));
-            TEST_DAEMONS.with_borrow_mut(Vec::clear);
-        }
-
-        // A stale record can keep the old token even after the OS reuses the PID.
-        let pid = publish_test_daemon(&home, &engine, "original");
-        let mut found = discover_in(&home).unwrap();
-        found.started = Some("earlier-process".into());
-        stop_daemon(&home, &mut found, Duration::ZERO).unwrap();
-        let reused_pid_survived = is_daemon(pid);
-        TEST_DAEMONS.with_borrow_mut(Vec::clear);
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(survived, [true, true], "signalled a different owner with SIGTERM or SIGKILL");
-        assert!(reused_pid_survived, "signalled a reused PID from a stale record");
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn outdated_engine_still_stops_after_removing_its_info_file() {
-        let dir = std::env::current_dir().unwrap().join("target/daemon-removed-info");
-        let _ = std::fs::remove_dir_all(&dir);
-        let engine = engine_of_build(&dir, Some("00b2"));
-        let home = dir.join("home");
-        std::fs::create_dir(&home).unwrap();
-        let pid = publish_test_daemon(&home, &engine, "original");
-        let judge = |_: &Path, _: &DaemonInfo| {
-            std::fs::remove_file(home.join("daemon.json")).unwrap();
-            Reuse::Replace
-        };
-        let still_alive = std::cell::Cell::new(false);
-        ensure_in(&home, Some(&engine), false, judge, || {
-            still_alive.set(is_daemon(pid));
-            Ok(engines_own(7))
-        }).unwrap();
-
-        TEST_DAEMONS.with_borrow_mut(Vec::clear);
-        set_step(&home, None);
-        let _ = std::fs::remove_dir_all(&dir);
-        assert!(!still_alive.get(), "started a replacement before the original daemon exited");
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn outdated_engine_discovery_rejects_ownership_changes_during_capture() {
-        let dir = std::env::current_dir().unwrap().join("target/daemon-capture-owner");
-        let _ = std::fs::remove_dir_all(&dir);
-        let engine = engine_of_build(&dir, Some("00b2"));
-        let home = dir.join("home");
-        std::fs::create_dir(&home).unwrap();
-        let mut outcomes = Vec::new();
-
-        for removed in [true, false] {
-            let pid = publish_test_daemon(&home, &engine, "original");
-            let mut found = discover_with(&home, |sampled_pid| {
-                let path = home.join("daemon.json");
-                if removed {
-                    std::fs::remove_file(path).unwrap();
-                } else {
-                    let info = serde_json::json!({"socket": "/unused.sock", "token": "other", "pid": pid});
-                    std::fs::write(path, info.to_string()).unwrap();
-                }
-                // Simulate sampling the new process at the original numeric PID.
-                Some(process_start(sampled_pid).unwrap())
-            });
-            if let Some(daemon) = &mut found {
-                stop_daemon(&home, daemon, Duration::ZERO).unwrap();
-            }
-            outcomes.push((found.is_none(), is_daemon(pid)));
-            TEST_DAEMONS.with_borrow_mut(Vec::clear);
-        }
-
-        // A crashed daemon leaves the same record in place after its PID is reused.
-        let pid = publish_test_daemon(&home, &engine, "original");
-        let path = home.join("daemon.json");
-        let mut info: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        info["process_birth"] = serde_json::json!("earlier-process");
-        std::fs::write(path, info.to_string()).unwrap();
-        let mut found = discover_in(&home);
-        if let Some(daemon) = &mut found {
-            let _ = stop_daemon(&home, daemon, Duration::ZERO);
-        }
-        let stale_record_survived = is_daemon(pid);
-        TEST_DAEMONS.with_borrow_mut(Vec::clear);
-
-        // A pre-upgrade record has no birth to compare. An unreachable legacy
-        // endpoint cannot establish that the new process owns the old token.
-        let pid = publish_test_daemon(&home, &engine, "original");
-        let path = home.join("daemon.json");
-        let mut info: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        info.as_object_mut().unwrap().remove("process_birth");
-        std::fs::write(path, info.to_string()).unwrap();
-        let legacy_stop = discover_in(&home).map(|mut daemon| stop_daemon(&home, &mut daemon, Duration::ZERO));
-        let legacy_survived = is_daemon(pid);
-        TEST_DAEMONS.with_borrow_mut(Vec::clear);
-
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(outcomes, [(true, true), (true, true)],
-            "discovery accepted an obsolete record or signalled its reused PID");
-        assert!(found.is_none() && stale_record_survived, "accepted a stale record left after a crash");
-        assert!(legacy_stop.is_some_and(|result| result.is_err()) && legacy_survived,
-            "signalled the PID of an unreachable legacy record");
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn outdated_engine_legacy_endpoint_requires_the_peer_and_token_to_match() {
-        use std::io::BufRead;
-
-        let check = |pid, token| {
-            let (client, mut server) = UnixStream::pair().unwrap();
-            let responder = std::thread::spawn(move || {
-                let mut reader = io::BufReader::new(&mut server);
-                let mut head = String::new();
-                while !head.ends_with("\r\n\r\n") && reader.read_line(&mut head).unwrap() != 0 {}
-                if head.is_empty() { return; }
-                let status = if head.lines().any(|line| line == "Authorization: Bearer original") {
-                    "200 OK"
-                } else {
-                    "401 Unauthorized"
-                };
-                write!(server, "HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n").unwrap();
-            });
-            let mut info = engines_own(pid);
-            info.token = String::from(token);
-            let verified = legacy_peer_accepts(client, &info);
-            responder.join().unwrap();
-            verified
-        };
-        let pid = std::process::id();
-        assert_eq!([check(pid, "original"), check(pid, "stale"), check(pid.wrapping_add(1), "original")], [true, false, false]);
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn outdated_engine_waits_for_a_legacy_daemon_that_published_before_listening() {
-        let dir = std::env::current_dir().unwrap().join("target/daemon-legacy-readiness");
-        let _ = std::fs::remove_dir_all(&dir);
-        let engine = engine_of_build(&dir, Some("00b2"));
-        let home = dir.join("home");
-        std::fs::create_dir(&home).unwrap();
-        let pid = publish_test_daemon(&home, &engine, "legacy");
-        let path = home.join("daemon.json");
-        let info = serde_json::json!({"socket": "/unused.sock", "token": "legacy", "pid": pid});
-        std::fs::write(&path, info.to_string()).unwrap();
-        let mut daemon = discover_in(&home).unwrap();
-        let published = std::cell::Cell::new(false);
-        let observed = std::cell::Cell::new(false);
-        let stopped = stop_daemon_with(&home, &mut daemon, STOP_GRACE, |_| {
-            if !published.replace(true) {
-                // Readiness arrives just as the first refused connect returns.
-                let ready = home.join(".ready");
-                std::fs::write(&ready, info.to_string()).unwrap();
-                std::fs::rename(ready, &path).unwrap();
-            }
-            if observed.get() { EndpointProof::Verified } else { EndpointProof::Pending }
-        }, |events, deadline| {
-            assert!(is_daemon(pid), "signalled before proving endpoint ownership");
-            let wake = events.wait(deadline)?;
-            assert_eq!(wake, events::Wake::Directory, "lost the readiness event during watch registration");
-            observed.set(true);
-            Ok(wake)
-        });
-        let exited = !is_daemon(pid);
-        TEST_DAEMONS.with_borrow_mut(Vec::clear);
-        let _ = std::fs::remove_dir_all(&dir);
-        assert!(observed.get(), "did not observe the original daemon's readiness");
-        assert!(daemon.verified, "did not verify the original daemon after it started listening");
-        stopped.unwrap();
-        assert!(exited, "did not stop the daemon once readiness was observed");
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn outdated_engine_requires_a_live_sample_for_a_published_birth() {
-        let dir = std::env::current_dir().unwrap().join("target/daemon-without-live-sample");
-        let _ = std::fs::remove_dir_all(&dir);
-        let engine = engine_of_build(&dir, Some("00b2"));
-        let home = dir.join("home");
-        std::fs::create_dir(&home).unwrap();
-        let pid = publish_test_daemon(&home, &engine, "current");
-        let available = discover_in(&home).map(|daemon| daemon.info.pid);
-        let unavailable = discover_with(&home, |_| None);
-        TEST_DAEMONS.with_borrow_mut(Vec::clear);
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(available, Some(pid));
-        assert!(unavailable.is_none(), "adopted a published birth without a live process sample");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn an_update_by_renaming_a_staged_bundle_replaces_the_old_builds_daemon() {
-        let dir = std::env::current_dir().unwrap().join("target/daemon-update");
-        let _ = std::fs::remove_dir_all(&dir);
-        // The new build is staged first, before the old one's daemon starts.
-        let staged = engine_of_build(&dir.join("staged"), Some("00b2"));
-        let installed = engine_of_build(&dir.join("Applications"), Some("00b1"));
-        let python = format!("{}/python/bin/python3", installed.display());
-        let home = dir.join("home");
-        let mut old = daemon_process(&home, &python, &["-I", "-B", "-X", "brindle-build=00b1", "-m", "brindle", "daemon", "--idle-exit"]);
-        #[cfg(target_os = "macos")]
-        record_test_install(&home, &installed);
-
-        // While the old build is installed, its daemon is the app's.
-        let got = ensure_in(&home, Some(&installed), true, reuse_running, || panic!("started")).unwrap();
-        assert_eq!(got.pid, old.id());
-
-        // The update swaps the staged bundle in by renames: same path, files as staged.
-        let app = dir.join("Applications/brindle.app");
-        std::fs::rename(&app, dir.join("old.app")).unwrap();
-        std::fs::rename(staged.parent().unwrap().parent().unwrap().parent().unwrap(), &app).unwrap();
-        assert_eq!(crate::engine::require_build(&installed).as_deref(), Ok("00b2"));
-        let old_pid = old.id();
-        let start = || {
-            // Meanwhile "Starting brindle…" says the old daemon was being stopped.
-            assert!(matches!(step_in(&home), Some((StartStep::Stopping { pid }, _)) if pid == old_pid));
-            Ok(engines_own(7))
-        };
-        let got = ensure_in(&home, Some(&installed), false, reuse_running, start).unwrap();
-        assert_eq!(got, engines_own(7));
-        assert!(old.wait().unwrap().success(), "stopped by SIGTERM");
-
-        // This build's daemon is already pausing and completes that pause as
-        // the app judges its build. It must be replaced, not adopted mid-exit.
-        use std::os::unix::process::CommandExt;
-        let mut pausing_daemon = Command::new("/bin/bash")
-            .arg0(&python)
-            .args(["-c", "read", "daemon", "-X", "brindle-build=00b2", "brindle", "daemon"])
-            .stdin(Stdio::piped()).spawn().unwrap();
-        let pid = pausing_daemon.id();
-        std::fs::write(home.join("daemon.json"), format!(r#"{{"socket":"/unused.sock","token":"t","pid":{pid}}}"#)).unwrap();
-        #[cfg(target_os = "macos")]
-        record_test_install(&home, &installed);
-        std::fs::write(home.join(PAUSING_FILE), pid.to_string()).unwrap();
-        let judge = |engine: &Path, info: &DaemonInfo| {
-            let reuse = reuse_running(engine, info);
-            // A completed pause releases the process; no second TERM is needed.
-            drop(pausing_daemon.stdin.take());
-            reuse
-        };
-        let got = ensure_in(&home, Some(&installed), false, judge, || {
-            assert!(!is_daemon(pid), "started a second daemon before the first exited");
-            Ok(engines_own(7))
-        }).unwrap();
-        pausing_daemon.wait().unwrap();
-        assert_eq!(got, engines_own(7));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
@@ -3174,13 +2451,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
         let mut busy = busy_daemon();
-        #[cfg(target_os = "macos")]
-        {
-            let mut found = DiscoveredDaemon::capture(engines_own(busy.id()));
-            stop_daemon(&home, &mut found, Duration::ZERO).unwrap();
-        }
-        #[cfg(not(target_os = "macos"))]
-        stop_daemon_while(busy.id(), Duration::ZERO, || is_daemon(busy.id()), || false, || Ok(true), None).unwrap();
+        stop_daemon(&home, busy.id(), Duration::ZERO).unwrap();
         assert_eq!(busy.wait().unwrap().signal(), Some(libc::SIGKILL));
 
         // The app's daemon pausing its sessions on its way out says so (lifecycle.say_pausing):
@@ -3196,15 +2467,7 @@ mod tests {
             }
             is_daemon(pid)
         };
-        #[cfg(target_os = "macos")]
-        let found = DiscoveredDaemon::capture(engines_own(pid));
-        let may_signal = || {
-            #[cfg(target_os = "macos")]
-            return found.may_signal(&home);
-            #[cfg(not(target_os = "macos"))]
-            Ok(true)
-        };
-        stop_daemon_while(pid, Duration::ZERO, running, || pausing(&home, pid), may_signal, None).unwrap();
+        stop_daemon_while(pid, Duration::ZERO, running, || pausing(&home, pid)).unwrap();
         assert_eq!(busy.wait().unwrap().signal(), Some(libc::SIGKILL));
         assert_eq!(looks.get(), 4, "killed while it said it was pausing, or not once it stopped");
         let _ = std::fs::remove_dir_all(&home);
@@ -3212,18 +2475,11 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn another_installs_daemon_is_replaced_if_an_app_started_it_and_else_left_running() {
+    fn a_persons_daemon_from_another_install_is_left_running() {
         let dir = std::env::current_dir().unwrap().join("target/daemon-reuse");
         let _ = std::fs::remove_dir_all(&dir);
         let engine = engine_of_build(&dir, Some("00b2"));
         let uv = "/opt/uv/tools/brindle/bin/python";
-
-        // An older app's uv daemon (--idle-exit): stopped, then the engine's started.
-        let home = dir.join("home-app");
-        let mut old = daemon_process(&home, uv, &["-P", "-m", "brindle", "daemon", "--idle-exit"]);
-        let got = ensure_in(&home, Some(&engine), false, reuse_running, || Ok(engines_own(7))).unwrap();
-        assert_eq!(got, engines_own(7));
-        assert!(old.wait().unwrap().success(), "stopped by SIGTERM");
 
         // A person's own `brindle daemon`: left running, and no engine started over it.
         let home = dir.join("home-person");
@@ -3749,8 +3005,6 @@ mod tests {
             pid: 1,
             #[cfg(target_os = "macos")]
             install_stamp: None,
-            #[cfg(target_os = "macos")]
-            process_birth: None,
         }
     }
 
@@ -3852,8 +3106,6 @@ mod tests {
             pid: 1,
             #[cfg(target_os = "macos")]
             install_stamp: None,
-            #[cfg(target_os = "macos")]
-            process_birth: None,
         };
         // daemon.json still names the old daemon when the stream opens, the new one after.
         let (old, new, reads) = (info("old"), info("new"), AtomicU32::new(0));
