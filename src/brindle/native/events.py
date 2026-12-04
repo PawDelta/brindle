@@ -14,6 +14,8 @@ The types, and what each adds:
 - ``assistant``: a model reply: ``content``, ``stop_reason``, ``tool_calls``
   and ``message`` (``id``, ``model``, ``usage``: the shape
   :mod:`brindle.usage` reads from Claude Code's own transcripts).
+  Stop during streaming records the partial text with ``stop_reason="stopped"``,
+  empty ``tool_calls`` and no usage message.
 - ``backoff``: about to resend a model request: ``attempt`` (the upcoming
   send, counting the initial one), ``of`` (total sends allowed),
   ``wait_seconds``, ``reason``, and ``id`` (the current wait's resend
@@ -46,7 +48,7 @@ transcript: it goes to a bounded sidecar, ``<transcript>.deltas.jsonl``
 last event before it) and ``dseq`` (its place). It passes through the same
 ``mask_data``, and only up to where nothing that could be a secret runs on
 into text still to come. The sidecar is emptied when the reply's
-``assistant`` event is written: that event holds the whole text.
+``assistant`` event is written: that event holds the text received so far.
 
 :class:`Follower` reads both from a seq on, and keeps its place in the file,
 so the daemon can serve a replay and then follow new events cheaply.

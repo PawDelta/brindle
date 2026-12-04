@@ -112,6 +112,12 @@ class NativeAgent:
         opened = False
         before = len(self.messages)
         written = self.events.seq if self.events is not None else 0
+        streamed: list[str] = []
+
+        def stream(delta: str) -> None:
+            streamed.append(delta)
+            self._stream(delta)
+
         try:
             self._on_status("processing")
             self._user(prompt, "turn_start")
@@ -119,13 +125,14 @@ class NativeAgent:
             for _ in range(self.config.max_steps):
                 self._drain_inbox()
                 self._fit_context()
-                extra = {"on_text": self._stream} if self._on_text else {}
+                extra = {"on_text": stream} if self._on_text else {}
                 if self.events is not None:
                     extra["on_backoff"] = self._backoff
                 reply = self.client.complete(self.system_prompt, self.messages, self.toolbox.specs(), **extra)
                 self.steps += 1
                 self.usage = self.usage + reply.usage
                 self.model = reply.model or self.model
+                streamed.clear()
                 self._assistant(reply)
                 if reply.tool_calls:
                     for call in reply.tool_calls:
@@ -155,7 +162,12 @@ class NativeAgent:
             opened = opened or self._started_since(written, before)
             if opened:
                 self._close_calls(STOPPED)
-                self._record("note", kind="stopped", text="Stopped by the person.")
+                partial = "".join(streamed)
+                if partial.strip():
+                    self.messages.append({"role": "assistant", "content": partial, "tool_calls": []})
+                    self._record("assistant", content=partial, stop_reason="stopped", tool_calls=[])
+                else:
+                    self._record("note", kind="stopped", text="Stopped by the person.")
             raise
         except Exception as e:
             if opened:
