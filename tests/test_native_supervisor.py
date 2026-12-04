@@ -33,7 +33,6 @@ def root(db, repo):
     return ws
 
 
-@pytest.mark.xfail(reason="tools part", **STUB)
 def test_supervisor_tools_lists_and_calls_brindle_tools(db, root, monkeypatch):
     from brindle import mcp_server
 
@@ -42,8 +41,11 @@ def test_supervisor_tools_lists_and_calls_brindle_tools(db, root, monkeypatch):
     with supervisor.SupervisorTools("boss", server=mcp_server.mcp) as st:
         tools = {t.name: t for t in st.tools()}
         assert {"assign", "set_goal", "merge_workspace", "get_progress"} <= tools.keys()
+        assert {"goal", "milestones"} <= set(tools["set_goal"].spec().parameters["required"])
         result = tools["get_progress"].run({})
+        invalid = tools["set_goal"].run({})
     assert not result.is_error and "Settings API" in result.content    # the server's answer, passed back
+    assert invalid.is_error and invalid.content
 
 
 # Until the delivery part lands, chat.send refuses a headless agent (ServiceError).
@@ -94,12 +96,14 @@ def test_system_prompt_is_the_supervisors_not_the_workers():
     assert runner.NATIVE_NOTE not in prompt
 
 
-@pytest.mark.xfail(reason="permissions part", **STUB)
 def test_supervisor_may_call_every_brindle_tool_but_not_everything():
     perms = supervisor.supervisor_permissions(None, ["Bash(git status:*)"], ["assign", "merge_workspace"])
     assert perms.decide("assign", {"task": "x"}) == "allow"
     assert perms.decide("Bash", {"command": "git status"}) == "allow"
     assert perms.decide("Bash", {"command": "rm -rf build"}) == "ask"
+    # A mode that denies keeps denying what isn't brindle's: the tools loosen nothing else.
+    strict = supervisor.supervisor_permissions("dontAsk", [], ["assign"])
+    assert (strict.decide("assign", {}), strict.decide("Write", {"path": "x"})) == ("allow", "deny")
 
 
 @pytest.mark.xfail(reason="launch part", **STUB)

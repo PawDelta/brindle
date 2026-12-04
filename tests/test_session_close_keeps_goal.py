@@ -46,6 +46,7 @@ def _session_with_goal(db, repo, *, on_main: bool = False, commit: bool = True):
     return ws
 
 
+@pytest.mark.slow("real git reflog/sweep work per row; over 10s under heavy load on main too")
 @pytest.mark.parametrize("case", [
     pytest.param("sweep", marks=pytest.mark.variant("the hourly sweep is the close path that lost session 18's goal")),
     pytest.param("kill", marks=pytest.mark.variant("killing a supervisor is a separate close path that must archive too")),

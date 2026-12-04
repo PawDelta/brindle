@@ -304,7 +304,7 @@ def test_idle_sidebar_ticks_do_no_work(brindle_home, monkeypatch):
         "brindle.watch._start_status": lambda: None, "brindle.watch._cull_in_background": hit("x"),
         "brindle.watch.DB": hit("db", lambda: db), "brindle.watch.render": hit("render", list),
         "brindle.watch_costs.local": hit("spend", watch_costs.Local),
-        "brindle.upgrade.InstallWatch": lambda: SimpleNamespace(changed=lambda: False),
+        "brindle.upgrade.InstallWatch": lambda since=None: SimpleNamespace(changed=lambda: False),
         "brindle.tmux.list_panes": hit("panes", dict), "brindle.view.snapshot": hit("snapshot", list),
         "brindle.view.autopilot_entry": hit("x"), "brindle.sidebar_logo.viewer": hit("viewer", str),
         "brindle.watch._paint": hit("paint"),
