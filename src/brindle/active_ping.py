@@ -14,10 +14,10 @@ import platform
 import random
 import re
 import secrets
+import select
 import selectors
 import socket
 import stat
-import subprocess
 import sys
 import threading
 import time
@@ -2561,13 +2561,11 @@ def note_supervisor_prompt(db, agent) -> None:
         if db.mark(agent.id, _SUPERVISOR_PROMPT) != today:
             db.set_mark(agent.id, _SUPERVISOR_PROMPT, today)
         if not _daemon_listening() and (workspace := db.get_workspace(agent.workspace_id)):
-            from brindle import spawn
+            from brindle.cli import _launch_active_ping
 
             with _reserved_pending(count_activity=True) as owned:
                 if owned is not None:
-                    args = [sys.executable, *subprocess._args_from_interpreter_flags(), "-P", "-m",
-                            "brindle.active_ping", str(owned), "--prompt-day", today]
-                    spawn.detach(args, cwd=workspace.path, pass_fds=(owned,))
+                    _launch_active_ping(owned, prompt_day=today, cwd=workspace.path)
     except Exception:  # noqa: BLE001 - telemetry must never fail the hook
         pass
 
@@ -2582,23 +2580,42 @@ def _daemon_listening() -> bool:
                 return True
     except OSError:
         pass
-    # The Unix socket can be disabled explicitly on a TCP daemon.
-    return lifecycle.running() is not None
+    # A TCP-only daemon has no Unix socket. Probe the local port without
+    # waiting for a handshake or running a process to identify its owner.
+    info = lifecycle.read_info()
+    port = info.get("port") if info and not info.get("socket") else None
+    if not isinstance(port, int) or not 0 < port <= 65535:
+        return False
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.setblocking(False)
+            result = sock.connect_ex(("127.0.0.1", port))
+            return result == 0 or (
+                result == errno.EINPROGRESS and bool(select.select((), (sock,), (), 0)[1])
+                and sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR) == 0
+            )
+    except (OSError, ValueError):
+        return False
 
 
 def sweep_supervisor_prompts(db) -> None:
     """Schedule the CLI day's ping on the daemon's existing maintenance pass."""
     try:
-        today = _today()
-        if not _due(config._read_json(_state_path()), today):
+        day = date.today()
+        today, yesterday = day.isoformat(), (day - _dt.timedelta(days=1)).isoformat()
+        state = config._read_json(_state_path())
+        if not _due(state, today):
             return
         repos = set()
+        latest = ""
         for row in db.marks_of_kind(_SUPERVISOR_PROMPT):
-            if row["value"] == today and (agent := db.get_agent(row["agent_id"])):
+            recorded = row["value"]
+            if recorded in (today, yesterday) and _due(state, recorded) and (agent := db.get_agent(row["agent_id"])):
                 if workspace := db.get_workspace(agent.workspace_id):
                     repos.add(workspace.path)
+                    latest = max(latest, recorded)
         if repos:
-            send_in_background(prompt=_PromptActivity(today, tuple(sorted(repos))))
+            send_in_background(prompt=_PromptActivity(latest, tuple(sorted(repos))))
     except Exception:  # noqa: BLE001 - telemetry must never stop maintenance
         pass
 
@@ -2687,7 +2704,7 @@ def _send_claimed(path: Path, *, app: bool, version: str | None = None,
         )
 
     def allowed() -> bool:
-        return (prompt is None or prompt.day == _today()) and _may_send_locked(daemon) and prompt_repo_allows()
+        return _may_send_locked(daemon) and prompt_repo_allows()
 
     # No repo config is read under these locks: what the checks under them
     # use is read now (_snapshot_repos), and again once connected.
@@ -2699,7 +2716,10 @@ def _send_claimed(path: Path, *, app: bool, version: str | None = None,
             return None
         state = config._read_json(path)
         today = _today()
-        if (prompt is not None and prompt.day != today) or not _due(state, today, surface):
+        # A prompt pending at midnight can trigger today's send if its own day
+        # still had no send. The backend dates activity when it receives it.
+        activity_day = prompt.day if prompt is not None else today
+        if activity_day > today or not _due(state, activity_day, surface):
             return None
         if _quiet_locked(state, app):
             return DEFERRED
@@ -2950,7 +2970,7 @@ def _send_prompt_later(prompt: _PromptActivity) -> None:
     try:
         daemon = bool(prompt.workspaces)
         path = _state_path()
-        if prompt.day != _today() or not _due(config._read_json(path), prompt.day) or not _may_send(daemon):
+        if not _due(config._read_json(path), prompt.day) or not _may_send(daemon):
             return
         learn_staff()
         _wait_to_send(False)

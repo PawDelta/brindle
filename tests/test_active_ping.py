@@ -141,11 +141,8 @@ def ping(tmp_path, monkeypatch):
 
     monkeypatch.setattr(active_ping.http.client, "HTTPSConnection", Connection)
 
-    def queue(*owned, prompt=None, **kwargs):    # a command's helper is handed its reservation (owned)
-        if prompt is None:
-            jobs.append(lambda: active_ping.send_if_due(**kwargs))
-        else:
-            jobs.append(lambda: active_ping._send_prompt_later(prompt))
+    def queue(*owned, **kwargs):    # a command's helper is handed its reservation (owned)
+        jobs.append(lambda: active_ping.send_if_due(**kwargs))
 
     def helper(owned, *, count_activity=True):
         def send():
@@ -198,20 +195,27 @@ def ping(tmp_path, monkeypatch):
                            replies=replies, hops=hops, response_headers=response_headers)
 
 
-@pytest.mark.parametrize("profile, parent_id, prompt, daemon, counted", [
-    pytest.param("supervisor", None, "Take a look at the logs", True, True, id="person-daemon"),
-    pytest.param("supervisor", None, "Take a look at the logs", False, True,
+@pytest.mark.parametrize("profile, parent_id, prompt, daemon, counted, boundary", [
+    pytest.param("supervisor", None, "Take a look at the logs", True, True, None, id="person-daemon"),
+    pytest.param("supervisor", None, "Take a look at the logs", False, True, None,
                  marks=pytest.mark.variant("CLI-only use must count even without the app daemon"), id="person-cli-only"),
-    pytest.param("supervisor", None, "brindle delivered this message:\nThe logs are ready.", True, False,
+    pytest.param("supervisor", None, "Take a look at the logs", True, True, "sweep",
+                 marks=pytest.mark.variant("a sweep after midnight still sees the last prompt"), id="midnight-sweep"),
+    pytest.param("supervisor", None, "Take a look at the logs", True, False, "claimed",
+                 marks=pytest.mark.variant("a CLI command that already counted the prompt's day makes it stale"),
+                 id="midnight-after-claim"),
+    pytest.param("supervisor", None, "Take a look at the logs", False, True, "quiet",
+                 marks=pytest.mark.variant("the quiet window can end on the next day"), id="midnight-quiet-window"),
+    pytest.param("supervisor", None, "brindle delivered this message:\nThe logs are ready.", True, False, None,
                  marks=pytest.mark.variant("a delivered prompt must not count even without its delivery record"),
                  id="delivered"),
-    pytest.param("supervisor", None, "[brindle autopilot] You have unread messages.", True, False,
+    pytest.param("supervisor", None, "[brindle autopilot] You have unread messages.", True, False, None,
                  marks=pytest.mark.variant("a stop-hook nudge must not count"), id="nudge"),
-    pytest.param("developer", "boss", "Take a look at the logs", True, False,
+    pytest.param("developer", "boss", "Take a look at the logs", True, False, None,
                  marks=pytest.mark.variant("a person speaking to an interactive worker must not count"), id="worker"),
 ])
 def test_prompt_submit_counts_supervisor_use(ping, db, tmp_path, monkeypatch, profile, parent_id, prompt, daemon,
-                                          counted):
+                                          counted, boundary):
     path = str(tmp_path)
     db.add_workspace(Workspace("ws", path, "main", "main", "main", None, path, None, "brindle", 0))
     db.add_agent(Agent("agent", "ws", profile, "claude", parent_id, "interactive", "idle", "@1", None, 0))
@@ -219,16 +223,58 @@ def test_prompt_submit_counts_supervisor_use(ping, db, tmp_path, monkeypatch, pr
     monkeypatch.setattr(cull, "claim", lambda now: False)
     if daemon:
         monkeypatch.setattr(active_ping, "_daemon_listening", lambda: True)
+    monkeypatch.setattr(cli, "_launch_active_ping", LAUNCH_ACTIVE_PING)
+    monkeypatch.setattr(active_ping, "send_in_background", SEND_IN_BACKGROUND)
+    monkeypatch.setattr(active_ping, "_prompt_scheduled", None)
     pending = []
+    senders = []
+    finished = set()
+    thread_start, thread_alive = threading.Thread.start, threading.Thread.is_alive
+    popen = subprocess.Popen
 
-    def detach(argv, *, cwd, pass_fds):
-        pending.append([str(os.dup(pass_fds[0])), *argv[-2:]])
+    def start_thread(thread):
+        if thread.name == "brindle-active-ping-cli":
+            senders.append(thread)
+        else:
+            thread_start(thread)
 
-    monkeypatch.setattr(spawn, "detach", detach)
+    def is_alive(thread):
+        return thread not in finished if thread in senders else thread_alive(thread)
+
+    def launch(argv, *args, **kwargs):
+        if isinstance(argv, list) and "brindle.active_ping" in argv:
+            pending.append([str(os.dup(kwargs["pass_fds"][0])), *argv[-2:]])
+            return SimpleNamespace()
+        return popen(argv, *args, **kwargs)
+
+    admit = spawn._admit
+
+    def admission_blocked(end, deadline, skip, what, start_anyway=False):
+        if start_anyway:
+            raise spawn.Busy("no capacity for an admitted process")
+        return admit(end, deadline, skip, what, start_anyway=start_anyway)
+
+    monkeypatch.setattr(threading.Thread, "start", start_thread)
+    monkeypatch.setattr(threading.Thread, "is_alive", is_alive)
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    if boundary is not None:
+        ping.clock.seconds = 86399
+    if boundary == "quiet":
+        quiet_end = ping.clock.now() + 300
+        _set_state(quiet_until=quiet_end)
+        monkeypatch.setattr(active_ping, "_delay", lambda app: 0)
+
+        def advance(seconds):
+            days, ping.clock.seconds = divmod(ping.clock.seconds + seconds, 86400)
+            ping.clock.day += timedelta(days=int(days))
+
+        monkeypatch.setattr(active_ping, "_wait", advance)
 
     def submit():
         with monkeypatch.context() as terminal:
             terminal.setenv("CLAUDECODE", "1")
+            if not daemon and boundary is None:
+                terminal.setattr(spawn, "_admit", admission_blocked)
             result = CliRunner().invoke(cli.app, ("_hook", "prompt-submit", "--agent", "agent"),
                                         input=json.dumps({"prompt": prompt}))
             assert result.exit_code == 0, result.exception
@@ -237,16 +283,31 @@ def test_prompt_submit_counts_supervisor_use(ping, db, tmp_path, monkeypatch, pr
     try:
         submit()
         submit()
+        if boundary == "claimed":
+            _set_state(last_sent=ping.clock.day.isoformat())
+        if boundary in ("sweep", "claimed"):
+            ping.clock.day += timedelta(days=1)
+            ping.clock.seconds = 0
         if daemon:
             assert pending == []
             lifecycle._cull_sweep()
             lifecycle._cull_sweep()
+            assert len(senders) == int(counted)
+            for sender in senders:
+                assert active_ping._prompt_scheduled is sender and sender.is_alive()
+                sender.run()
+                finished.add(sender)
         else:
             assert len(pending) == 1
             active_ping._main(pending.pop())
         ping.drain()
-        payloads = [json.loads(body) for _, _, route, body, _ in ping.requests if route.endswith("/active")]
-        assert [body["surface"] for body in payloads] == (["cli"] if counted else [])
+        assert [body["surface"] for body in _bodies(ping)] == (["cli"] if counted else [])
+        if counted:
+            assert _state()["last_sent"] == ping.clock.day.isoformat()
+        if boundary == "quiet":
+            assert ping.clock.now() >= quiet_end
+        lifecycle._cull_sweep()
+        assert len(senders) == int(daemon and counted)
     finally:
         for args in pending:
             os.close(int(args[0]))
