@@ -198,8 +198,17 @@ def _opened_pr(db: DB, root_id: str, branch: str, path: str) -> tuple[str, dict 
     return head, opened
 
 
-def _failure_marker(*parts: str | None) -> str:
-    return json.dumps(["failed", *parts])
+def _pr_generation(db: DB, source: str, state: str) -> int:
+    """Running and unknown checks leave the previous verdict in place."""
+    saved = db.conn.execute("SELECT state, generation FROM inbox_pr_states WHERE source = ?", (source,)).fetchone()
+    if saved and saved["state"] == state:
+        return saved["generation"]
+    changed = db.conn.execute(
+        "INSERT INTO inbox_pr_states (source, state, generation) VALUES (?, ?, 1)"
+        " ON CONFLICT(source) DO UPDATE SET state = excluded.state,"
+        " generation = inbox_pr_states.generation + (inbox_pr_states.state != excluded.state)"
+        " RETURNING generation", (source, state)).fetchone()
+    return changed["generation"]
 
 
 def _pr_problem(db: DB, root_id: str, branch: str, opened: dict | None) -> tuple[str, str, str | None] | None:
@@ -218,31 +227,15 @@ def _pr_problem(db: DB, root_id: str, branch: str, opened: dict | None) -> tuple
     return None
 
 
-def dismiss_marker(db: DB, root_id: str, branch: str, path: str) -> str | None:
-    """Identify the PR card's commit and, for a failure, the current problem.
-
-    Ready/opened markers keep their existing format so saved dismissals stand.
-    """
-    head, opened = _opened_pr(db, root_id, branch, path)
-    if problem := _pr_problem(db, root_id, branch, opened):
-        url, detail, _ = problem
-        return _failure_marker(head, url, detail)
-    if opened:
-        return f"{head}|{opened['url']}"
-    prep = db.conn.execute("SELECT sha, state, check_cmd, output FROM session_pr_prep WHERE root_id = ? AND branch = ?"
-                           " AND state IN ('passed', 'failed')", (root_id, branch)).fetchone()
-    if prep:
-        return prep["sha"] if prep["state"] == "passed" else _failure_marker(prep["sha"], prep["check_cmd"], prep["output"])
+def dismiss_marker(db: DB, root_id: str, home: Workspace, request_id: str | None = None) -> str | None:
+    link = {"agent_id": root_id, "root_id": root_id, "workspace_id": home.id}
+    for item in _pr_items(db, root_id, home.branch, home, link):
+        if request_id is None or item.request_id == request_id:
+            return _dismiss_key(item)
     return None
 
 
-def _pr_facts(db: DB, root_id: str, home: Workspace, sha: str | None, *,
-              state: str | None = None, url: str | None = None) -> dict:
-    from brindle.daemon import session_review
-
-    if url:
-        live = session_review.session_pr_state(db, root_id, url)
-        state = {"ready": "passed", "failed": "failed", "ci": "running"}.get((live or {}).get("state"))
+def _pr_facts(home: Workspace, sha: str | None, state: str | None) -> dict:
     count = None
     if sha and home.base_branch:
         try:
@@ -257,6 +250,26 @@ def _pr_facts(db: DB, root_id: str, home: Workspace, sha: str | None, *,
     return {"file_count": count, "checks_state": state}
 
 
+def _legacy_pr_dismissed(marker: str | None, item: InboxItemDTO, generation: int, prep_sha: str | None,
+                         *, first_pr: bool) -> bool:
+    if not marker:
+        return False
+    if item.kind == "pr_opened":
+        return marker.endswith(f"|{item.url}")
+    if generation != 1:
+        return False  # A conclusive transition supersedes the old dismissal.
+    if item.kind == "pr_ready":
+        # Before any PR opened, a plain commit marker belongs to this preparation.
+        return marker == prep_sha or (first_pr and not marker.startswith("[") and "|" not in marker)
+    try:
+        old = json.loads(marker)
+    except ValueError:
+        return False
+    if not isinstance(old, list) or len(old) != 4 or old[0] != "failed":
+        return False
+    return old[2] == item.url if item.url else not str(old[2]).startswith(("https://", "http://"))
+
+
 def _pr_items(db: DB, root_id: str, branch: str, home: Workspace, link: dict) -> list[InboxItemDTO]:
     """The session's PR as brindle prepared it (routes_actions.prepare_pr),
     until the person opens it: ready for their approval, or its checks failed.
@@ -265,44 +278,55 @@ def _pr_items(db: DB, root_id: str, branch: str, home: Workspace, link: dict) ->
     Nothing while its PR has merged, until the branch has commits for its next."""
     from brindle.daemon import session_review
 
-    path = home.path
-    head, opened = _opened_pr(db, root_id, branch, path)
+    head, opened = _opened_pr(db, root_id, branch, home.path)
     declined = db.conn.execute("SELECT sha FROM session_pr_declined WHERE root_id = ? AND branch = ?",
                                (root_id, branch)).fetchone()
-    if problem := _pr_problem(db, root_id, branch, opened):
-        url, detail, sha = problem
-        if declined and declined["sha"] == _failure_marker(head, url, detail):
+    problem = _pr_problem(db, root_id, branch, opened)
+    url = problem[0] if problem else opened["url"] if opened else None
+    generation = 0
+    prep_sha = None
+    prior = None
+    if url:
+        live = session_review.session_pr_state(db, root_id, url) or {}
+        checks = {"ready": "passed", "failed": "failed", "ci": "running"}.get(live.get("state"))
+        source = json.dumps([root_id, branch, url])
+        verdict = "failed" if problem or live.get("conflicting") else checks
+        if verdict in ("passed", "failed"):
+            generation = _pr_generation(db, source, verdict)
+        if problem:
+            _, detail, sha = problem
+            item = InboxItemDTO(kind="pr_failed", reason="PR needs attention", detail=detail, url=url,
+                                pr_head_sha=sha, request_id=f"{source}:{generation}", **link)
+        else:
+            item = InboxItemDTO(kind="pr_opened", reason="PR opened", url=url, request_id=source, **link,
+                                detail=f"#{opened.get('number')} {opened.get('title') or ''}".strip())
+    else:
+        prep = db.conn.execute(
+            "SELECT sha, state, title, check_cmd, output FROM session_pr_prep WHERE root_id = ? AND branch = ?"
+            " AND state IN ('passed', 'failed')", (root_id, branch)).fetchone()
+        if not prep:
             return []
-        return [InboxItemDTO(kind="pr_failed", reason="PR needs attention", detail=detail,
-                             url=url, pr_head_sha=sha, **_pr_facts(db, root_id, home, head, url=url), **link)]
-    if opened:
-        # Dismissed for this PR at any commit: a push to it doesn't bring the card back.
-        if declined and declined["sha"].endswith(f"|{opened['url']}"):
+        prior = db.conn.execute("SELECT opened_at, pushed_sha, merged_at FROM session_prs"
+                                " WHERE root_id = ? AND branch = ?", (root_id, branch)).fetchone()
+        if prior and prior["merged_at"] is not None and not session_review.new_since_merge(db, home, prior["pushed_sha"]):
             return []
-        return [InboxItemDTO(kind="pr_opened", reason="PR opened", detail=f"#{opened.get('number')} {opened.get('title') or ''}".strip(),
-                             url=opened["url"], **_pr_facts(db, root_id, home, head, url=opened["url"]), **link)]
-    rows = db.conn.execute(
-        "SELECT sha, state, title, check_cmd, output FROM session_pr_prep WHERE root_id = ? AND branch = ?"
-        " AND state IN ('passed', 'failed')", (root_id, branch)).fetchall()
-    merged = db.conn.execute("SELECT pushed_sha FROM session_prs WHERE root_id = ? AND branch = ? AND url IS NOT NULL"
-                             " AND merged_at IS NOT NULL", (root_id, branch)).fetchone()
-    if rows and merged and not session_review.new_since_merge(db, home,merged["pushed_sha"]):
+        prep_sha, checks = prep["sha"], prep["state"]
+        source = json.dumps([root_id, branch, prior["opened_at"] if prior else None, "prep"])
+        generation = _pr_generation(db, source, checks)
+        request_id = f"{source}:{generation}"
+        if checks == "passed":
+            item = InboxItemDTO(kind="pr_ready", reason="PR ready for your approval", detail=prep["title"],
+                                request_id=request_id, **link)
+        else:
+            item = InboxItemDTO(kind="pr_failed", reason=f"PR checks failed: {prep['check_cmd']}",
+                                detail=prep["output"], request_id=request_id, **link)
+    if _legacy_pr_dismissed(declined["sha"] if declined else None, item, generation, prep_sha, first_pr=prior is None):
         return []
-    if declined:
-        rows = [r for r in rows if r["state"] != "failed"
-                or declined["sha"] != _failure_marker(r["sha"], r["check_cmd"], r["output"])]
-    if declined and any(r["state"] == "passed" for r in rows):
-        try:
-            if git.head(path) == declined["sha"]:
-                rows = [r for r in rows if r["state"] != "passed"]
-        except (git.GitError, OSError):
-            pass  # An unavailable checkout must not break the rest of the inbox.
-    return [InboxItemDTO(kind="pr_ready", reason="PR ready for your approval", detail=r["title"],
-                        **_pr_facts(db, root_id, home, r["sha"], state=r["state"]), **link)
-            if r["state"] == "passed" else
-            InboxItemDTO(kind="pr_failed", reason=f"PR checks failed: {r['check_cmd']}", detail=r["output"],
-                         **_pr_facts(db, root_id, home, r["sha"], state=r["state"]), **link)
-            for r in rows]
+    if generation == 1 or item.kind == "pr_opened":
+        old_key = _dismiss_key(item.model_copy(update={"request_id": None}))
+        if db.conn.execute("SELECT 1 FROM inbox_dismissed WHERE key = ?", (old_key,)).fetchone():
+            db.conn.execute("INSERT OR IGNORE INTO inbox_dismissed (key) VALUES (?)", (_dismiss_key(item),))
+    return [item.model_copy(update=_pr_facts(home, prep_sha or head, checks))]
 
 
 def permission_dismiss_key(agent_id: str, request_id: str) -> str:
@@ -314,6 +338,8 @@ def _dismiss_key(item: InboxItemDTO) -> str:
         return permission_dismiss_key(item.agent_id, item.permission.request_id)
     if item.kind == "job_incident" and item.request_id:
         return item.request_id
+    if item.kind in ("pr_opened", "pr_failed", "pr_ready") and item.request_id:
+        return json.dumps([item.kind, item.root_id, item.request_id])
     data = item.to_json()
     for k in ("decision_count", "from_name", "file_count", "checks_state", "access_role", "share_role", "pr_head_sha",
               "visual_kind"):

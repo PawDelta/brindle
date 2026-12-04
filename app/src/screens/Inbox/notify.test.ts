@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import type { InboxItemDTO } from "../../api/schema";
 import { createAppStore } from "../../store/store";
-import { watchInbox } from "./notify";
+import { READY_TITLE, watchInbox } from "./notify";
 
 beforeEach(() => localStorage.clear());
 
@@ -42,7 +42,7 @@ it("announces only a PR's opening and its new failure through CI, dismissal, and
   stopRelaunched();
 });
 
-it("announces each PR once per kind across push gaps and CI reruns", () => {
+it("announces a new failure after passing and ignores changes within a failed run", () => {
   const store = createAppStore();
   const notify = vi.fn();
   const opened: InboxItemDTO = { kind: "pr_opened", reason: "PR opened", agent_id: "sup1", workspace_id: "proj", url: "https://github.com/o/r/pull/408" };
@@ -72,8 +72,10 @@ it("announces each PR once per kind across push gaps and CI reruns", () => {
   snapshot({ ...failed });
   snapshot(next);
   expect(notify).toHaveBeenCalledTimes(2);
-  // A different failure on the same PR is news.
-  snapshot({ ...failed, detail: "lint failed" });
+  snapshot({ ...failed, detail: "lint failed", pr_head_sha: "def" });
+  expect(notify).toHaveBeenCalledTimes(2);
+  snapshot({ ...next, checks_state: "passed" });
+  snapshot(failed);
   expect(notify).toHaveBeenCalledTimes(3);
   stop();
 });
@@ -107,7 +109,7 @@ it("remembers an open PR after hundreds of later openings and a relaunch", () =>
 it("remembers a PR failure across relaunches when a worker hides the card", () => {
   const failed = {
     kind: "pr_failed", reason: "PR needs attention", url: "https://github.com/o/r/pull/549",
-    detail: "conflicts", pr_head_sha: "abc",
+    detail: "conflicts", pr_head_sha: "abc", request_id: "failure-1",
   };
   const notify = vi.fn();
   const launch = () => {
@@ -129,7 +131,26 @@ it("remembers a PR failure across relaunches when a worker hides the card", () =
   expect(notify).toHaveBeenCalledTimes(1);
   relaunched.snapshot({ ...failed, kind: "pr_opened", checks_state: "failed" });
   expect(notify).toHaveBeenCalledTimes(1);
-  relaunched.snapshot({ ...failed, pr_head_sha: "def" });
+  relaunched.snapshot({ ...failed, pr_head_sha: "def", detail: "new log" });
+  expect(notify).toHaveBeenCalledTimes(1);
+  // The daemon observed passing even though the dismissed opening was absent.
+  relaunched.snapshot({ ...failed, request_id: "failure-2" });
   expect(notify).toHaveBeenCalledTimes(2);
   relaunched.stop();
+});
+
+it("announces a prepared PR once per decision across gaps", () => {
+  const store = createAppStore();
+  const notify = vi.fn();
+  const snapshot = (...inbox: InboxItemDTO[]) => store.dispatch({ type: "snapshot", workspaces: [], inbox });
+  const stop = watchInbox(store, { notify, count: () => {} });
+  const ready = { kind: "pr_ready", reason: "Ready for approval", agent_id: "sup1", request_id: "ready-1" };
+  snapshot();
+  snapshot(ready);
+  snapshot();
+  snapshot({ ...ready, detail: "Updated title" });
+  expect(notify.mock.calls.map(([title]) => title)).toEqual([READY_TITLE]);
+  snapshot({ ...ready, request_id: "ready-2" });
+  expect(notify).toHaveBeenCalledTimes(2);
+  stop();
 });

@@ -1,15 +1,6 @@
-/* System notifications and the tray badge for the inbox (plan 1.1: a
-   notification for each new inbox item; the tray shows the "needs you" count),
-   and a calm one when brindle judges a session ready for a PR.
-
-   The inbox reaches the store as snapshots, fetched whenever the event stream
-   says something changed; an item whose key wasn't in the previous one is new.
-   PR openings and failures are remembered across launches. An opening is
-   identified by URL and a failure by URL, head commit and problem.
-   The first snapshot only records what is already waiting: nothing is
-   announced for items that were there before the app opened. A session's
-   readiness is the bus's session.pr_ready row (daemon/session_review.py
-   ReadinessWatch), announced once, as it arrives. */
+/* System notifications and the tray badge for the Inbox. An item whose key
+   wasn't in the previous snapshot is new. PR openings and decisions survive
+   push gaps and relaunches. The first snapshot records what is already waiting. */
 
 import { invoke } from "@tauri-apps/api/core";
 import { isPermissionGranted, onAction, registerActionTypes, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
@@ -17,7 +8,7 @@ import { openExternal, type OpenUrl } from "../../api/open";
 import type { InboxItemDTO } from "../../api/schema";
 import { waitingCount } from "../../store/appUpdates";
 import type { AppStore } from "../../store/store";
-import { describeItem, itemKey, kindLabel } from "./items";
+import { describeItem, itemKey, kindLabel, prDecision } from "./items";
 
 export interface InboxSink {
   /* `link`: the page the notification is about (an opened PR), for a sink that can offer it as an action. */
@@ -29,7 +20,23 @@ export interface InboxSink {
 export const READY_TITLE = "Ready for a pull request";
 const PR_OPENED_HISTORY_KEY = "brindle.inbox.pr-opened-history";
 const PR_FAILURE_HISTORY_KEY = "brindle.inbox.pr-failure-history";
-const PR_FAILURE_HISTORY_LIMIT = 500;
+
+function savedPrDecisions(): Set<string> {
+  const decisions = loadPrHistory(PR_FAILURE_HISTORY_KEY);
+  for (const key of decisions) {
+    if (!key.startsWith("[")) continue;
+    try {
+      const [url, , detail] = JSON.parse(key);
+      if (typeof url === "string" && typeof detail === "string") {
+        decisions.delete(key);
+        decisions.add(`legacy:${url}`);
+      }
+    } catch {
+      // Ignore malformed entries from earlier versions.
+    }
+  }
+  return decisions;
+}
 
 function loadPrHistory(storageKey: string): Set<string> {
   try {
@@ -54,49 +61,50 @@ function savePrHistory(storageKey: string, history: string[]): void {
 export function watchInbox(store: AppStore, sink: InboxSink): () => void {
   let seen: Set<string> | null = null;
   const seenPrs = loadPrHistory(PR_OPENED_HISTORY_KEY);
-  const seenFailures = loadPrHistory(PR_FAILURE_HISTORY_KEY);
+  const seenDecisions = savedPrDecisions();
   let last: InboxItemDTO[] | null = null;
-  let lastEvent = store.getState().lastEventId;
   let counted: number | null = null;
 
   const check = () => {
     const state = store.getState();
-    const { inbox, synced, recent, lastEventId } = state;
-    if (lastEventId !== lastEvent) {
-      // (The engine doesn't publish session.pr_ready for a session whose PR is already open.)
-      for (const e of recent.filter((e) => e.id > lastEvent && e.kind === "session.pr_ready")) {
-        sink.notify(READY_TITLE, `${e.root_id ?? e.agent_id ?? "a session"}: every milestone passed and nothing is running. Review its changes and open the PR.`);
-      }
-      lastEvent = lastEventId;
-    }
+    const { inbox, synced } = state;
     if (!synced) return;
     if (inbox !== last) {
       last = inbox;
       const keys = new Set(inbox.map(itemKey));
       let prsChanged = false;
-      let failuresChanged = false;
+      let decisionsChanged = false;
       for (const item of inbox) {
-        const failure = item.kind === "pr_failed" && item.url
-          ? JSON.stringify([item.url, item.pr_head_sha ?? null, item.detail ?? ""]) : null;
         const opened = item.kind === "pr_opened" ? item.url : null;
-        const isNew = failure ? !seenFailures.has(failure) : opened ? !seenPrs.has(opened) : !seen?.has(itemKey(item));
+        const failed = item.kind === "pr_failed";
+        const ready = item.kind === "pr_ready";
+        const token = prDecision(item);
+        const legacyFailure = `legacy:${item.url ?? itemKey(item)}`;
+        if (opened && item.checks_state === "passed") {
+          decisionsChanged = seenDecisions.delete(legacyFailure) || decisionsChanged;
+        } else if (!token && !item.url && (failed || ready)) {
+          const previous = itemKey({ ...item, kind: failed ? "pr_ready" : "pr_failed" });
+          decisionsChanged = seenDecisions.delete(`legacy:${previous}`) || decisionsChanged;
+        }
+        const decision = failed || ready ? (token ? `decision:${item.kind}:${token}` : legacyFailure) : null;
+        const isNew = decision ? !seenDecisions.has(decision) : opened ? !seenPrs.has(opened) : !seen?.has(itemKey(item));
         if (seen && isNew) {
-          sink.notify(kindLabel(item), describe(item), item.kind === "pr_opened" ? (item.url ?? undefined) : undefined);
+          sink.notify(ready ? READY_TITLE : kindLabel(item), describe(item), opened ?? undefined);
         }
         // A failure card also establishes that the PR is already open.
         // Seed both histories on initial sync without announcing old items.
-        if ((opened || failure) && item.url && !seenPrs.has(item.url)) {
+        if ((opened || failed) && item.url && !seenPrs.has(item.url)) {
           seenPrs.add(item.url);
           prsChanged = true;
         }
-        if (failure && isNew) {
-          seenFailures.add(failure);
-          failuresChanged = true;
+        if (decision && isNew) {
+          seenDecisions.add(decision);
+          decisionsChanged = true;
         }
       }
       // An open PR can be absent from snapshots, so retain its URL even across a long gap.
       if (prsChanged) savePrHistory(PR_OPENED_HISTORY_KEY, [...seenPrs]);
-      if (failuresChanged) savePrHistory(PR_FAILURE_HISTORY_KEY, [...seenFailures].slice(-PR_FAILURE_HISTORY_LIMIT));
+      if (decisionsChanged) savePrHistory(PR_FAILURE_HISTORY_KEY, [...seenDecisions]);
       seen = keys;
     }
     // The badge counts the app's own update item too (store/appUpdates.ts).

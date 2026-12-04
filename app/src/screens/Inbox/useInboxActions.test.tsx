@@ -20,7 +20,7 @@ function Harness({ daemon, inbox, out, refresh = () => Promise.resolve() }: { da
 
 describe("inbox actions", () => {
   it("hides a dismissed PR through pending requests and restores it with an error on failure", async () => {
-    const item: InboxItemDTO = { ...plan, kind: "pr_opened" };
+    const item: InboxItemDTO = { ...plan, kind: "pr_opened", request_id: "opening-1" };
     const key = "pr_opened:sup1:proj";
     const client = new FakeDaemon().client();
     let reject!: (error: Error) => void;
@@ -36,7 +36,7 @@ describe("inbox actions", () => {
     act(() => result.current.run(item, "pr-not-now"));
     expect(result.current.hidden.has(key)).toBe(true);
     // A snapshot received while the POST is pending must not resurrect the card.
-    rerender({ inbox: [{ ...item }] });
+    rerender({ inbox: [{ ...item, detail: "Updated PR title" }] });
     expect(result.current.hidden.has(key)).toBe(true);
     await act(async () => reject(new Error("offline")));
     expect(result.current.hidden.has(key)).toBe(false);
