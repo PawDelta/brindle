@@ -209,11 +209,28 @@ def test_a_downloaded_copy_runs_only_once_its_quarantine_is_cleared(own_app, tmp
     assert at_verify[-1] and not any(marks.marked(p) for p in _tree(own_app))   # cleared after the signature passed
     assert app_install.runnable(python)
 
-    marks.mark(python)              # marked again: the fingerprint, and the copy vouched for, are as they were
+    deep = os.path.join(own_app, app_install.ENGINE, "lib", "brindle.py")
+    marks.mark(deep)        # marked again, only deep in it: the fingerprint, and the copy vouched for, are as they were
     assert not app_install.runnable(python)
 
-    # Finder replaces it just after its signature passed: the mark comes off
-    # only the copy that passed, and the new one isn't vouched for.
+    # One file replaced just after the signature passed, the rest of the copy
+    # as it was: its mark stays, and the copy isn't vouched for.
+    replaced = []
+
+    def a_file_is_replaced():
+        if replaced == ["verified"]:
+            replaced.append("replaced")
+            os.unlink(deep)
+            with open(deep, "w") as new:
+                new.write("not what was signed")
+            marks.mark(deep)
+
+    marks.before_read = a_file_is_replaced
+    assert not app_install.settled(own_app, verify=lambda _: replaced.append("verified") or True)
+    assert replaced == ["verified", "replaced"] and marks.marked(deep)
+
+    # Finder replaces it all just after its signature passed: the mark comes
+    # off only the copy that passed, and the new one isn't vouched for.
     replaced = []
 
     def finder_replaces_it():
