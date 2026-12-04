@@ -243,42 +243,110 @@ fn install_stamp(engine: &Path) -> Option<InstallStamp> {
     })
 }
 
-/// Stop the daemon `pid` of brindle's home `home`, sending SIGTERM unless it
+#[cfg(not(windows))]
+type ProcessStart = (u64, u64);
+
+#[cfg(target_os = "macos")]
+fn process_start(pid: u32) -> Option<ProcessStart> {
+    let pid = libc::pid_t::try_from(pid).ok()?;
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of_val(&info) as libc::c_int;
+    // SAFETY: proc_pidinfo can fill only the supplied kernel metadata buffer.
+    let read = unsafe {
+        libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&mut info as *mut libc::proc_bsdinfo).cast(), size)
+    };
+    (read == size).then_some((info.pbi_start_tvsec, info.pbi_start_tvusec))
+}
+
+#[cfg(target_os = "linux")]
+fn process_start(pid: u32) -> Option<ProcessStart> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // Comm is parenthesized and may contain spaces. Counting from state (field 3),
+    // the process start time (field 22) is at index 19.
+    let (_, fields) = stat.rsplit_once(") ")?;
+    let started = fields.split_whitespace().nth(19)?.parse().ok()?;
+    Some((started, 0))
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+fn process_start(_pid: u32) -> Option<ProcessStart> {
+    None
+}
+
+#[cfg(not(windows))]
+struct DiscoveredDaemon {
+    info: DaemonInfo,
+    started: Option<ProcessStart>,
+}
+
+#[cfg(not(windows))]
+impl DiscoveredDaemon {
+    fn capture(info: DaemonInfo) -> Self {
+        Self { started: process_start(info.pid), info }
+    }
+
+    fn same_generation(&self) -> bool {
+        self.started.map_or(true, |started| process_start(self.info.pid) == Some(started))
+    }
+
+    fn running(&self) -> bool {
+        is_daemon(self.info.pid) && self.same_generation()
+    }
+
+    fn may_signal(&self, home: &Path) -> bool {
+        if !is_daemon(self.info.pid) { return false; }
+        let same_owner = match std::fs::read_to_string(home.join("daemon.json")) {
+            Ok(text) => parse_info(&text).is_ok_and(|current| {
+                current.pid == self.info.pid && current.token == self.info.token
+            }),
+            // An original daemon can unlink its record during shutdown. Its
+            // recorded process start still identifies that instance.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => self.started.is_some(),
+            Err(_) => false,
+        };
+        same_owner && self.same_generation()
+    }
+}
+
+/// Stop the discovered daemon of brindle's home `home`, sending SIGTERM unless it
 /// is already pausing, and wait until it's gone. Still there after `grace`,
 /// SIGKILL it (the next daemon takes over the files it left). While
 /// it says it is pausing its sessions (`pausing`), the wait goes on, up to
 /// PAUSE_GRACE in all, and ends `grace` after it stops saying so.
 #[cfg(not(windows))]
-fn stop_daemon(home: &Path, pid: u32, grace: Duration) -> Result<(), String> {
+fn stop_daemon(home: &Path, daemon: &DiscoveredDaemon, grace: Duration) -> Result<(), String> {
+    let pid = daemon.info.pid;
     #[cfg(target_os = "macos")]
     {
         let events = events::Events::new(home).map_err(|e| e.to_string())?;
         if !events.watch_exit(pid).map_err(|e| e.to_string())? {
             return Ok(());
         }
-        stop_daemon_while(pid, grace, || is_daemon(pid), || pausing(home, pid), Some(&|deadline| {
+        stop_daemon_while(home, daemon, grace, || daemon.running(), || pausing(home, pid), Some(&|deadline| {
             events.wait(deadline).map(|wake| wake == events::Wake::Exit).map_err(|e| e.to_string())
         }))
     }
     #[cfg(not(target_os = "macos"))]
-    stop_daemon_while(pid, grace, || is_daemon(pid), || pausing(home, pid), None)
+    stop_daemon_while(home, daemon, grace, || daemon.running(), || pausing(home, pid), None)
 }
 
 /// `stop_daemon`, told by `running` whether `pid` is still the daemon and by
 /// `says_pausing` whether it still says it is pausing.
 #[cfg(not(windows))]
 fn stop_daemon_while(
-    pid: u32,
+    home: &Path,
+    daemon: &DiscoveredDaemon,
     grace: Duration,
     mut running: impl FnMut() -> bool,
     mut says_pausing: impl FnMut() -> bool,
     wait_for_exit_or_change: Option<&dyn Fn(Instant) -> Result<bool, String>>,
 ) -> Result<(), String> {
+    let pid = daemon.info.pid;
     let pid_t = libc::pid_t::try_from(pid).map_err(|_| format!("bad daemon pid {pid}"))?;
     let already_pausing = says_pausing();
     if !already_pausing {
-        if !running() { return Ok(()); }
-        // SAFETY: kill(2) only sends a signal; is_daemon has just said pid is a daemon's.
+        if !daemon.may_signal(home) { return Ok(()); }
+        // SAFETY: kill only sends a signal. The daemon identity was just checked.
         unsafe { libc::kill(pid_t, libc::SIGTERM) };
     }
     // A second SIGTERM during the daemon's pause cleanup can interrupt it.
@@ -301,7 +369,8 @@ fn stop_daemon_while(
             if killed {
                 return Err(format!("the previous brindle daemon (pid {pid}) didn't stop, even killed"));
             }
-            // SAFETY: as above; is_daemon has just said it's still the daemon.
+            if !daemon.may_signal(home) { return Ok(()); }
+            // SAFETY: kill only sends a signal. The daemon identity was just checked.
             unsafe { libc::kill(pid_t, libc::SIGKILL) };
             killed = true;
             deadline = Instant::now() + KILL_GRACE;
@@ -338,8 +407,14 @@ pub(crate) fn answers_meta(port: u16, token: &str) -> bool {
 /// daemon.json in brindle's home `home` of the daemon that runs now, or None.
 #[cfg(not(windows))]
 fn running_in(home: &Path) -> Option<DaemonInfo> {
+    discover_in(home).map(|daemon| daemon.info)
+}
+
+#[cfg(not(windows))]
+fn discover_in(home: &Path) -> Option<DiscoveredDaemon> {
     let text = std::fs::read_to_string(home.join("daemon.json")).ok()?;
-    parse_info(&text).ok().filter(|info| is_daemon(info.pid))
+    let daemon = DiscoveredDaemon::capture(parse_info(&text).ok()?);
+    daemon.running().then_some(daemon)
 }
 
 /// The PATH for finding brindle and for the daemon it starts. An app opened
@@ -516,7 +591,7 @@ const APP_PID_ENV: &str = "BRINDLE_APP_PID";
 /// its home when it exits (`stop_app_daemon`). A launchd daemon is not owned
 /// by this list and survives the app's exit.
 #[cfg(target_os = "macos")]
-static APP_CHILDREN: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+static APP_CHILDREN: Mutex<Vec<(u32, ProcessStart)>> = Mutex::new(Vec::new());
 
 /// Start the daemon `cmd` as the app's own child, when launchd won't run its
 /// job: told the app's pid (APP_PID_ENV) to watch for a force quit, and
@@ -525,8 +600,8 @@ static APP_CHILDREN: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 fn start_app_child(mut cmd: Command, log: &Path) -> Result<Daemon, String> {
     cmd.env(APP_PID_ENV, std::process::id().to_string());
     let daemon = start_child(cmd, log)?;
-    if let Ok(mut own) = APP_CHILDREN.lock() {
-        own.push(daemon.id());
+    if let (Ok(mut own), Some(started)) = (APP_CHILDREN.lock(), process_start(daemon.id())) {
+        own.push((daemon.id(), started));
     }
     Ok(daemon)
 }
@@ -544,8 +619,10 @@ pub(crate) fn stop_app_daemon() {
 #[cfg(target_os = "macos")]
 fn stop_app_daemon_in(home: &Path) {
     let own = APP_CHILDREN.lock().map(|own| own.clone()).unwrap_or_default();
-    if let Some(info) = running_in(home).filter(|info| own.contains(&info.pid)) {
-        let _ = stop_daemon(home, info.pid, STOP_GRACE);
+    if let Some(daemon) = discover_in(home) {
+        if daemon.started.is_some_and(|started| own.contains(&(daemon.info.pid, started))) {
+            let _ = stop_daemon(home, &daemon, STOP_GRACE);
+        }
     }
 }
 
@@ -988,20 +1065,21 @@ fn start_in(
     let waiting = Instant::now();
     loop {
         // daemon.json is written once the sockets are bound, a moment before they listen.
-        let listening = running_in(home).filter(|info| Conn::open(info).is_ok());
-        if let Some(info) = listening {
-            if child.owns(info.pid) || usable(&info) {
+        let listening = discover_in(home).filter(|daemon| Conn::open(&daemon.info).is_ok());
+        if let Some(daemon) = listening {
+            let info = &daemon.info;
+            if child.owns(info.pid) || usable(info) {
                 child.release();
-                return ready_in(home, info);
+                return ready_in(home, daemon.info);
             }
             if child.adopted() {
                 // An adopted job's daemon, and not one to use: judged as ensure_in judges
                 // one found running. Another build's is stopped, and this start's own
                 // takes its place.
-                match engine.map(|engine| reuse_running(engine, &info)) {
+                match engine.map(|engine| reuse_running(engine, info)) {
                     Some(Reuse::Conflict(why)) => return Err(why),
                     _ => {
-                        replace_daemon(home, &info)?;
+                        replace_daemon(home, &daemon)?;
                         child = start_daemon(start_command(bin, path, engine), home, &log_path)?;
                         set_step(home, Some((StartStep::Starting { pid: child.id() }, since)));
                         continue;
@@ -1107,15 +1185,15 @@ fn ensure_in(
     if starting_in(home) {
         return start();
     }
-    let Some(info) = running_in(home) else { return start() };
-    let reuse = engine.map_or(Reuse::Use, |engine| judge(engine, &info));
+    let Some(daemon) = discover_in(home) else { return start() };
+    let reuse = engine.map_or(Reuse::Use, |engine| judge(engine, &daemon.info));
     match reuse {
-        Reuse::Use if !pausing(home, info.pid) => Ok(info),
+        Reuse::Use if !pausing(home, daemon.info.pid) => Ok(daemon.info),
         // A daemon already pausing cannot serve this instance, even when its
         // build matches. Preserve its pause budget and wait for it to release
         // the home before starting another daemon, just as replacement does.
         Reuse::Use | Reuse::Replace => {
-            replace_daemon(home, &info)?;
+            replace_daemon(home, &daemon)?;
             start()
         }
         Reuse::Conflict(why) => Err(why),
@@ -1123,13 +1201,10 @@ fn ensure_in(
 }
 
 #[cfg(not(windows))]
-fn replace_daemon(home: &Path, info: &DaemonInfo) -> Result<(), String> {
-    set_step(home, Some((StartStep::Stopping { pid: info.pid }, Instant::now())));
+fn replace_daemon(home: &Path, daemon: &DiscoveredDaemon) -> Result<(), String> {
+    set_step(home, Some((StartStep::Stopping { pid: daemon.info.pid }, Instant::now())));
     crate::startup::mark("engine_swap_started");
-    // A concurrent exit or replacement can change the owner since discovery.
-    if running_in(home).is_some_and(|current| current.pid == info.pid && current.token == info.token) {
-        stop_daemon(home, info.pid, STOP_GRACE)?;
-    }
+    stop_daemon(home, daemon, STOP_GRACE)?;
     crate::startup::mark("engine_swap");
     Ok(())
 }
@@ -2245,7 +2320,8 @@ mod tests {
         let alive = daemon.try_wait().unwrap().is_none();
         // Once its pause completes, let it exit normally. Another SIGTERM
         // from stop_daemon_while would kill it during cleanup instead.
-        stop_daemon_while(pid, STOP_GRACE, || {
+        let found = DiscoveredDaemon::capture(engines_own(pid));
+        stop_daemon_while(&home, &found, STOP_GRACE, || {
             drop(daemon.stdin.take());
             daemon.try_wait().unwrap().is_none()
         }, || pausing(&home, pid), None).unwrap();
@@ -2460,7 +2536,8 @@ mod tests {
         assert!(matches!(daemon.try_wait(), Ok(None)));
 
         // Stopped as an old build's daemon is (stop_daemon): seen as ended, and unloaded.
-        stop_daemon(&home, pid, Duration::from_secs(5)).unwrap();
+        let found = DiscoveredDaemon::capture(engines_own(pid));
+        stop_daemon(&home, &found, Duration::from_secs(5)).unwrap();
         let ended = loop {
             if let Some(how) = daemon.try_wait().unwrap() {
                 break how;
@@ -2656,6 +2733,72 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn outdated_engine_is_not_signalled_after_its_identity_changes() {
+        let dir = std::env::current_dir().unwrap().join("target/daemon-signal-owner");
+        let _ = std::fs::remove_dir_all(&dir);
+        let engine = engine_of_build(&dir, Some("00b2"));
+        let home = dir.join("home");
+        std::fs::create_dir(&home).unwrap();
+        let mut survived = Vec::new();
+
+        for already_pausing in [false, true] {
+            let pid = publish_test_daemon(&home, &engine, "original");
+            let found = discover_in(&home).unwrap();
+            let reads = std::cell::Cell::new(0);
+            let pausing = || {
+                let read = reads.get();
+                reads.set(read + 1);
+                if already_pausing && read == 0 { return true; }
+                // Same PID, different owner, published just before the next signal.
+                let info = serde_json::json!({"socket": "/unused.sock", "token": "other", "pid": pid});
+                std::fs::write(home.join("daemon.json"), info.to_string()).unwrap();
+                false
+            };
+            stop_daemon_while(&home, &found, Duration::ZERO, || found.running(), pausing, Some(&|_| Ok(!found.running()))).unwrap();
+            survived.push(is_daemon(pid));
+            TEST_DAEMONS.with_borrow_mut(Vec::clear);
+        }
+
+        // A stale record can keep the old token even after the OS reuses the PID.
+        let pid = publish_test_daemon(&home, &engine, "original");
+        let mut found = discover_in(&home).unwrap();
+        let (started, fraction) = found.started.unwrap();
+        found.started = Some((started - 1, fraction));
+        stop_daemon(&home, &found, Duration::ZERO).unwrap();
+        let reused_pid_survived = is_daemon(pid);
+        TEST_DAEMONS.with_borrow_mut(Vec::clear);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(survived, [true, true], "signalled a different owner with SIGTERM or SIGKILL");
+        assert!(reused_pid_survived, "signalled a reused PID from a stale record");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn outdated_engine_still_stops_after_removing_its_info_file() {
+        let dir = std::env::current_dir().unwrap().join("target/daemon-removed-info");
+        let _ = std::fs::remove_dir_all(&dir);
+        let engine = engine_of_build(&dir, Some("00b2"));
+        let home = dir.join("home");
+        std::fs::create_dir(&home).unwrap();
+        let pid = publish_test_daemon(&home, &engine, "original");
+        let judge = |_: &Path, _: &DaemonInfo| {
+            std::fs::remove_file(home.join("daemon.json")).unwrap();
+            Reuse::Replace
+        };
+        let still_alive = std::cell::Cell::new(false);
+        ensure_in(&home, Some(&engine), false, judge, || {
+            still_alive.set(is_daemon(pid));
+            Ok(engines_own(7))
+        }).unwrap();
+
+        TEST_DAEMONS.with_borrow_mut(Vec::clear);
+        set_step(&home, None);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!still_alive.get(), "started a replacement before the original daemon exited");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn an_update_by_renaming_a_staged_bundle_replaces_the_old_builds_daemon() {
         let dir = std::env::current_dir().unwrap().join("target/daemon-update");
         let _ = std::fs::remove_dir_all(&dir);
@@ -2736,7 +2879,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
         let mut busy = busy_daemon();
-        stop_daemon(&home, busy.id(), Duration::ZERO).unwrap();
+        let found = DiscoveredDaemon::capture(engines_own(busy.id()));
+        stop_daemon(&home, &found, Duration::ZERO).unwrap();
         assert_eq!(busy.wait().unwrap().signal(), Some(libc::SIGKILL));
 
         // The app's daemon pausing its sessions on its way out says so (lifecycle.say_pausing):
@@ -2752,7 +2896,8 @@ mod tests {
             }
             is_daemon(pid)
         };
-        stop_daemon_while(pid, Duration::ZERO, running, || pausing(&home, pid), None).unwrap();
+        let found = DiscoveredDaemon::capture(engines_own(pid));
+        stop_daemon_while(&home, &found, Duration::ZERO, running, || pausing(&home, pid), None).unwrap();
         assert_eq!(busy.wait().unwrap().signal(), Some(libc::SIGKILL));
         assert_eq!(looks.get(), 4, "killed while it said it was pausing, or not once it stopped");
         let _ = std::fs::remove_dir_all(&home);
