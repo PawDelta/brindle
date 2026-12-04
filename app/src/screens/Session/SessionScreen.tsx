@@ -428,6 +428,8 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
               />
             </TerminalFrame>
             {nativeAgent && (
+              // In the conversation's 736px column.
+              <div className="mx-auto w-full max-w-[736px]">
               <ChatBox
                 key={nativeAgent.id}
                 client={nativeClient}
@@ -444,6 +446,7 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
                 native
                 dropping={dropping}
               />
+              </div>
             )}
             {chatAgent && (
               <ChatBox
