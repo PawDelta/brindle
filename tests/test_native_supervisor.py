@@ -11,6 +11,9 @@ import pytest
 from brindle import agents, autopilot, chat, keystore, workspaces
 from brindle.db import Agent
 from brindle.native import runner, supervisor
+from brindle.pro import managed_models
+from brindle.pro.managed_models import Managed
+from brindle.pro.team_policy import Access, ProviderConfig
 from brindle.profiles import SUBSCRIPTION_TOKEN, load_profile
 from brindle.providers import DELIVERY_NOTE
 from brindle.service.dto import ChatMessageDTO
@@ -123,40 +126,61 @@ def test_api_key_local_and_cloud_profiles_can_lead_but_not_a_subscription(db, ro
         assert [getattr(led, f) for f in fields] == [getattr(chosen, f) for f in fields]
 
     # What preflight validated is what runs, through the runner's own lookup
-    # (agents._profile_for): edits to the chosen profile's file, a kind
-    # override and a newer model after the route is recorded change nothing.
+    # (agents._profile_for), under the org's real policy: an edit to the
+    # chosen profile's file, a kind override and a newer model after the route
+    # is recorded change nothing, and the policy judges the recorded route.
     agents_dir = repo / ".brindle" / "agents"
     agents_dir.mkdir(parents=True, exist_ok=True)
     mine = agents_dir / "mine.md"
 
-    def write(url: str, key_env: str) -> None:
+    def write(url: str, key_env: str, model: str) -> None:
         mine.write_text(f"---\nname: mine\ndescription: d\nprovider: native\napi: openai\nbase_url: {url}\n"
-                        f"model: m\napi_key_env: {key_env}\n---\nYou lead.\n")
+                        f"model: {model}\napi_key_env: {key_env}\n---\nYou lead.\n")
 
-    write("https://h/v1", "MY_CUSTOM_KEY")
+    allowed = ["m"]
+    monkeypatch.setattr(RoutingPolicy, "load", lambda repo_root, **kw: RoutingPolicy(
+        Access(org_id="o", allowed_models=tuple(allowed)), None, repo_root))
+    write("https://h/v1", "ORG_LLM_KEY", "m")
     route = replace(supervisor.supervisor_profile(base, load_profile("mine", str(repo))), effort="low")
     supervisor.record_choice(db, "boss", route)
-    write("https://elsewhere/v1", "OTHER_KEY")
+    write("https://elsewhere/v1", "OTHER_KEY", "other")
     monkeypatch.setattr(agents, "_with_kind_overrides", lambda db, p, agent, root: replace(p, effort="max"))
     monkeypatch.setattr(agents, "_with_newest_model", lambda p, ws, **kw: replace(p, model="newer"))
 
-    def runner_profile():
-        return agents._profile_for(db, db.get_agent("boss"), root, m=None)
+    def runner_profile(m=None):
+        return agents._profile_for(db, db.get_agent("boss"), root, m=m)
 
-    led = runner_profile()
+    led = runner_profile()            # allowed: the route runs m, whatever the file now says
     mine.unlink()
-    assert runner_profile() == led
+    assert runner_profile() == led    # nor is it refused for the file being gone
     assert (led.provider, led.model, led.effort, led.base_url, led.api_key_env) == \
-        ("native", "m", "low", "https://h/v1", "MY_CUSTOM_KEY")
-
-    # A key only the store holds: preflight accepts it, and the pane gets it.
-    monkeypatch.delenv("MY_CUSTOM_KEY", raising=False)
-    monkeypatch.setattr(keystore, "get_key", lambda name: "stored" if name == "MY_CUSTOM_KEY" else None)
-    assert supervisor.supervisor_problem(led, supervisor.launch_credentials(led, str(repo))) is None
-    names = supervisor.credential_names(db.get_agent("boss"), str(repo))
-    assert keystore.pane_keys(names) == {"MY_CUSTOM_KEY": "stored"}
-
-    # The policy still decides: a route the routing policy refuses since fails the launch.
-    monkeypatch.setattr(RoutingPolicy, "refusal", lambda self, p: "not allowed by the org")
+        ("native", "m", "low", "https://h/v1", "ORG_LLM_KEY")
+    allowed[:] = ["other"]            # the org now allows only the model the edited file named
     with pytest.raises(agents.AgentError):
         runner_profile()
+    allowed[:] = ["m", "newer"]
+
+    # Managed models judge the recorded route too: a model the org still lists
+    # runs as recorded; one it dropped is refused, never swapped for its first.
+    org = ProviderConfig("openai-compatible", endpoint="https://h/v1", model_ids=("m", "newer"), key_env="ORG_SRC")
+    assert runner_profile(Managed("o", org, True)).model == "m"
+    with pytest.raises(agents.AgentError):
+        runner_profile(Managed("o", replace(org, model_ids=("newer",)), True))
+
+    # Preflight reads the pane's own environment calculation: with personal
+    # keys denied, the org's key (set after the denial) passes and a personal
+    # one exported here doesn't reach the launch.
+    boss = db.get_agent("boss")
+    monkeypatch.delenv("ORG_LLM_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "personal")
+    monkeypatch.setenv("ORG_SRC", "org-key")
+    monkeypatch.setitem(managed_models.ORG_KEY_VARS, ("native", "openai-compatible"), "ORG_LLM_KEY")
+    creds = supervisor.launch_credentials(boss, root, led, Managed("o", org, True))
+    assert creds.get("ORG_LLM_KEY") == "org-key" and "OPENAI_API_KEY" not in creds
+    assert supervisor.supervisor_problem(led, creds) is None
+
+    # A key only the store holds: preflight accepts it, and the pane gets it.
+    monkeypatch.setattr(keystore, "get_key", lambda name: "stored" if name == "ORG_LLM_KEY" else None)
+    creds = supervisor.launch_credentials(boss, root, led, None)
+    assert creds.get("ORG_LLM_KEY") == "stored" and supervisor.supervisor_problem(led, creds) is None
+    assert keystore.pane_keys(supervisor.credential_names(boss, str(repo))) == {"ORG_LLM_KEY": "stored"}

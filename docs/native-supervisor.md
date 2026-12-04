@@ -90,36 +90,53 @@ re-resolves it.
    choice (`supervisor_choice` with `supervisor_profile`), the supervisor
    kind's effort and instruction overrides, managed models (refusal and
    `apply_profile`), and the newest and default model resolution.
-2. **Validate it against the launch's own credentials.** `launch_credentials`
-   gives, in memory and never written, the values the pane will get for the
-   route's credential names: the environment's plus the stored ones
-   (`keystore.pane_keys`), less what `pane_auth`'s deny rules and an org's
-   `deny_personal_keys` keep out. `supervisor_problem(route, credentials)`
-   checks against those in place of the CLI preflight (which looks for a
-   binary). So a key held only in the store passes, and a denied one fails.
-   `runner.endpoint_for` reads `os.environ`, which only the pane has filled.
+2. **Validate it against the launch's own credentials.** Preflight runs
+   before the agent row exists, so it builds the unsaved supervisor `Agent`
+   the launch will insert, holding the route in memory.
+   `launch_credentials(agent, ws, route, m)` runs the pane's own calculation,
+   `agents._effective_window_env`, for that agent, workspace and managed
+   models. That covers the inherited tmux environment, stored keys
+   (`keystore.pane_keys`), `pane_auth`'s deny rules and an org's
+   `deny_personal_keys`, the org's own key set after that denial, and the
+   final scrub. It keeps only the credential names' values, in memory, never
+   written. `supervisor_problem(route, credentials)` checks against those in
+   place of the CLI preflight (which looks for a binary). So whatever the
+   pane will hold passes, and nothing else does. (`runner.endpoint_for` reads
+   `os.environ`, which only the pane has filled.) `managed_models.ORG_KEY_VARS`
+   has no native pair today, so native panes get no org key yet. If the
+   launch part adds one, preflight sees it with no change of its own.
 3. **Record it.** The route goes down through `launch` to `agents.spawn`,
    which calls `record_choice` on the new row before the launch, deferred or
    not. That stores `ROUTING_FIELDS` (provider, model, effort, api, base_url,
    region, project, the *name* of the key's variable, local, context_tokens)
    as JSON in `CHOICE_MARK`. No credential value is stored.
-4. **Run it as recorded, still under policy.** `agents._profile_for` keeps
-   its live steps for everything else (prompt, rules, guide). As its last
-   step it calls `chosen_profile`, which puts the recorded route back over
-   the result. A kind-override edit, a new managed default or a newer model
-   released after preflight doesn't move a running session's route, and no
-   profile file is read. Then the refusal checks run again on that final
-   route: `managed_models.refusal` and the routing policy's refusal. A route
-   the org has refused since then fails the launch; it is never swapped for
-   another. The runner is another process (`brindle _native <agent>`), and
-   `runner._run_native` gets its profile from `_profile_for`, so it runs this.
+4. **Run it as recorded, judged as recorded.** `agents._profile_for` gets a
+   recorded-route branch for an agent with a `CHOICE_MARK`. It still composes
+   the prompt, rules, guide and the kind's instruction overrides live. It
+   skips every live routing step *and the early refusals tied to them*:
+   `_with_supervisor_choice`, the routing fields (effort, model) of the kind
+   overrides, managed `apply_profile` and the `managed_models.refusal` before
+   it, the review launch's model, and the newest and default model. Then
+   `chosen_profile` puts the recorded route on, and `route_refusal` judges
+   that frozen route against *current* policy. It checks the route's own
+   provider and model, not what its profile's name resolves to now:
+   `RoutingPolicy.refusal` looks the name up (`_fields`), so an edited file
+   could authorize a different model and a deleted one refuse a good route.
+   `route_refusal` runs the routing policy's checks (provider, allowed models,
+   allowed profiles) on the frozen fields, then `managed_models.refusal`.
+   Because `apply_profile` was skipped, it also refuses a native model the
+   managed config no longer lists. A refused route fails the launch
+   (`AgentError`) and is never swapped for another. The runner is another
+   process (`brindle _native <agent>`), and `runner._run_native` gets its
+   profile from `_profile_for`, so it runs this.
 5. **Credentials in the pane.** `agents._window_environment` builds the
    pane's credential names from `secrets.agent_credentials`, which reads the
    *base* profile's `api_key_env`. A custom key named only by the route would
    never reach `keystore.pane_keys`. So it calls `credential_names` instead:
-   for a native supervisor, the recorded variable's name through
+   for a native supervisor, the route's variable name (held in memory at
+   preflight, read from the record after) through
    `secrets.provider_credentials`. The deny and scrub rules after it apply
-   unchanged, the same ones step 2 applied. Cloud routes use the machine's
+   unchanged. Step 2 ran this same calculation. Cloud routes use the machine's
    sign-in environment, which `brindle login` sets up. A key or sign-in that
    is gone by launch fails in `runner.endpoint_for`: the runner exits 2 and
    the session shows the error, as for workers.
@@ -142,7 +159,7 @@ re-resolves it.
 | 3. turn end | `end_turn` | none (calls `tasks`, `supervisor_state`, `autopilot`) | `test_turn_end_queues_one_nudge_however_often_it_is_due` |
 | 4. prompt | `NATIVE_SUPERVISOR_NOTE`, `system_prompt` | `native/runner.py` next to `NATIVE_NOTE` | `test_system_prompt_is_the_supervisors_not_the_workers` |
 | 5. permissions | `supervisor_permissions` | `native/permissions.py` `Permissions.decide` | `test_supervisor_may_call_every_brindle_tool_but_not_everything` |
-| 6. launch | `CHOICE_MARK`, `ROUTING_FIELDS`, `record_choice`, `chosen_profile`, `launch_credentials`, `credential_names`, `supervisor_profile`, `supervisor_problem`, `run_supervisor` | `service/sessions.py` `start` (provider and preflight steps), `launch`, `preflight` and `supervisor_provider`; `agents.py` `spawn` (record before launch), `_with_supervisor_choice`, `_profile_for` (its tail: `chosen_profile`, then the refusal checks again), `_window_environment` (its `agent_credentials` call); `native/runner.py` `_run_native` (hand `mode == "interactive"` over), `cli.py` `new`/`start` refusal, `picker.supervisor_rows`, `pro/team_policy.py` `CLI_NAMES`; `providers.py` as above, after its holder merges | `test_api_key_local_and_cloud_profiles_can_lead_but_not_a_subscription` |
+| 6. launch | `CHOICE_MARK`, `ROUTING_FIELDS`, `record_choice`, `chosen_profile`, `route_refusal`, `launch_credentials`, `credential_names`, `supervisor_profile`, `supervisor_problem`, `run_supervisor` | `service/sessions.py` `start` (provider and preflight steps), `launch`, `preflight` and `supervisor_provider`; `agents.py` `spawn` (record before launch), `_with_supervisor_choice`, `_profile_for` (the recorded-route branch), `_window_environment` (its `agent_credentials` call) and `_effective_window_env` (called by preflight); `service/routing.py` `RoutingPolicy.refusal` (its checks shared with `route_refusal` by provider and model); `native/runner.py` `_run_native` (hand `mode == "interactive"` over), `cli.py` `new`/`start` refusal, `picker.supervisor_rows`, `pro/team_policy.py` `CLI_NAMES`; `providers.py` as above, after its holder merges | `test_api_key_local_and_cloud_profiles_can_lead_but_not_a_subscription` |
 
 Parts 1 to 5 are independent. Part 6 depends on all of them and on the
 `providers.py` change; it also adds the one end-to-end test (a scripted

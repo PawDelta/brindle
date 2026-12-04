@@ -15,10 +15,12 @@ xfail test in tests/test_native_supervisor.py. The parts:
 - prompt (``system_prompt``): the supervisor's system prompt for the loop.
 - permissions (``supervisor_permissions``): every brindle tool allowed, the
   rest by the profile's mode and allowed_tools, asks held for the app.
-- launch (``record_choice``, ``chosen_profile``, ``credential_names``,
-  ``supervisor_profile``, ``supervisor_problem``, ``run_supervisor``): the
-  validated routing recorded once and run as recorded, its key's name for the
-  pane, why a profile can't lead a session, and the runner that leads one.
+- launch (``record_choice``, ``chosen_profile``, ``route_refusal``,
+  ``launch_credentials``, ``credential_names``, ``supervisor_profile``,
+  ``supervisor_problem``, ``run_supervisor``): the effective route recorded
+  once, run as recorded and judged by current policy as recorded, preflight
+  on the pane's own credentials, why a profile can't lead a session, and the
+  runner that leads one.
 """
 
 from __future__ import annotations
@@ -167,30 +169,45 @@ def record_choice(db: DB, agent_id: str, route: Profile) -> None:
 
 
 def chosen_profile(db: DB, agent_id: str, live: Profile) -> Profile:
-    """``live`` (agents._profile_for's result as composed now) with the
-    routing recorded for ``agent_id`` put back over it: the last step of
-    _profile_for, so no later override, managed default or newest-model
-    resolution moves a running session's route. ``live`` unchanged when none
-    was recorded (a CLI supervisor). Reads no profile file. The policy checks
-    still run on the result (_profile_for: managed_models.refusal, and the
-    routing policy's refusal): a route the org has since refused fails the
-    launch rather than being swapped for another."""
+    """``live`` (the supervisor profile with its prompt, rules and guide
+    composed now) on the routing recorded for ``agent_id``, or ``live``
+    unchanged when none was recorded (a CLI supervisor). Reads no profile file.
+    agents._profile_for's recorded-route branch: for such an agent it skips
+    every live routing step and its early refusals (_with_supervisor_choice,
+    the routing fields of the kind overrides, managed apply_profile and
+    refusal, the review launch's model, newest and default model), takes this,
+    then route_refusal."""
     raise NotImplementedError("launch: read the validated routing back")
 
 
-def launch_credentials(route: Profile, repo_root: str) -> dict[str, str]:
-    """The credential values the pane for ``route`` will get: the
-    environment's and the stored ones (keystore.pane_keys) for its credential
-    names, less what pane_auth's deny rules (and an org's deny_personal_keys)
-    keep out. The same sources agents._window_environment uses. Held in
-    memory for preflight; never written anywhere."""
+def route_refusal(route: Profile, repo_root: str, m: Any) -> str | None:
+    """Why the org's current policy won't run the recorded ``route``, or None:
+    judged on the route's own provider and model, never on what its profile's
+    name resolves to now (RoutingPolicy.refusal reads that: an edited file
+    could authorize another model, a deleted one refuse a good route). The
+    routing policy's checks (provider, allowed models, allowed profiles), then
+    managed models under ``m`` (managed_models.refusal), and, as apply_profile
+    is skipped, a native model the managed config no longer lists. Refused
+    means the launch fails (AgentError); a route is never swapped."""
+    raise NotImplementedError("launch: the org's policy on the recorded route")
+
+
+def launch_credentials(agent: Any, ws: Any, route: Profile, m: Any) -> dict[str, str]:
+    """The credential values the pane of ``agent`` (unsaved at preflight)
+    on ``route`` will get, from the pane's own calculation
+    (agents._effective_window_env, under workspace ``ws`` and managed models
+    ``m``): inherited tmux environment, stored keys, pane_auth's deny rules
+    and an org's deny_personal_keys, the org's key set after that denial, and
+    the final scrub. Only ``credential_names``' values, held in memory for
+    preflight, never written anywhere."""
     raise NotImplementedError("launch: the credentials the pane will get")
 
 
 def credential_names(agent: Any, repo_root: str) -> frozenset[str]:
     """The credential names ``agent``'s pane may get (stored keys included,
-    through keystore.pane_keys): for a native supervisor, the recorded
-    ``api_key_env`` through secrets.provider_credentials, where
+    through keystore.pane_keys): for a native supervisor, its route's
+    ``api_key_env`` (the one preflight holds in memory on the unsaved agent,
+    else the recorded one) through secrets.provider_credentials, where
     secrets.agent_credentials reads only the base profile's. Everyone else:
     agent_credentials as today. agents._window_environment calls this in its
     place, so the deny and scrub rules after it still apply."""
