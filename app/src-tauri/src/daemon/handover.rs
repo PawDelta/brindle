@@ -98,10 +98,62 @@ fn request_restart(info: &DaemonInfo) -> Result<Restart, String> {
     }
 }
 
+fn process_birth(pid: libc::pid_t) -> Option<(u64, u64)> {
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of_val(&info) as libc::c_int;
+    // SAFETY: proc_pidinfo can fill only the supplied buffer.
+    let read = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&mut info as *mut libc::proc_bsdinfo).cast(), size) };
+    (read == size && info.pbi_start_tvsec != 0).then_some((info.pbi_start_tvsec, info.pbi_start_tvusec))
+}
+
+fn legacy_answers(info: &DaemonInfo, pid: libc::pid_t) -> io::Result<bool> {
+    let mut conn = Conn::open(info)?;
+    let Conn::Unix(stream) = &conn else { return Ok(false) };
+    let mut peer: libc::pid_t = 0;
+    let size = std::mem::size_of_val(&peer) as libc::socklen_t;
+    let mut len = size;
+    // SAFETY: the connected socket and both sized output pointers are valid.
+    let status = unsafe { libc::getsockopt(stream.as_raw_fd(), libc::SOL_LOCAL, libc::LOCAL_PEERPID, (&mut peer as *mut libc::pid_t).cast(), &mut len) };
+    if status != 0 || len != size || peer != pid { return Ok(false); }
+    conn.set_timeout(Some(CHECK_TIMEOUT))?;
+    Ok(send_request(&mut conn, &info.token, "GET", "/v1/meta", None)?.status == 200)
+}
+
+fn stop_legacy(home: &Path, engine: &Path, info: &DaemonInfo) -> Result<(), String> {
+    #[cfg(test)]
+    if tests::stop_legacy(info) { return Ok(()); }
+
+    let pid = libc::pid_t::try_from(info.pid).ok().filter(|&pid| pid > 0).ok_or("invalid previous engine PID")?;
+    let Some(birth) = process_birth(pid) else { return Ok(()) };
+    let verified = legacy_answers(info, pid).unwrap_or(false)
+        && super::reuse_running(engine, info) == super::Reuse::Replace;
+    // Ownership can change during the probe, or the daemon can start its own pause.
+    if super::running_in(home).as_ref() != Some(info) || pausing(home, info.pid) || process_birth(pid) != Some(birth) {
+        return Ok(());
+    }
+    if !verified {
+        return Err("couldn't verify ownership of the previous engine for shutdown".into());
+    }
+    // SAFETY: the authenticated Unix peer, current record and process birth identify this PID.
+    if unsafe { libc::kill(pid, libc::SIGTERM) } != 0 {
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::ESRCH) {
+            return Err(format!("couldn't stop the previous engine: {error}"));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn replace(home: &Path, engine: &Path, previous: DaemonInfo, start: impl FnOnce() -> Result<DaemonInfo, String>) -> Result<DaemonInfo, String> {
     let expected = stamp(engine).ok_or("couldn't identify this app's bundled engine")?;
     let changes = Changes::open(home)?;
-    replace_with(home, expected, previous, start, request_restart, |deadline| changes.wait(deadline))
+    replace_with(home, expected, previous, start, |info| match request_restart(info)? {
+        Restart::Unsupported if info.install_stamp.is_none() => {
+            stop_legacy(home, engine, info)?;
+            Ok(Restart::Accepted)
+        }
+        restart => Ok(restart),
+    }, |deadline| changes.wait(deadline))
 }
 
 fn replace_with(
@@ -136,8 +188,6 @@ fn replace_with(
                     match request(&current)? {
                         Restart::Accepted => asked = true,
                         Restart::Pending => {}
-                        // An unstamped engine being replaced must release the home through its install watcher.
-                        Restart::Unsupported if previous.install_stamp.is_none() => asked = true,
                         Restart::Unsupported => return Ok(current),
                     }
                 }
@@ -160,7 +210,7 @@ mod tests {
     struct LegacyEngine {
         command: String,
         record: std::path::PathBuf,
-        response: Option<(u16, bool)>,
+        status: Option<u16>,
     }
 
     thread_local! {
@@ -181,16 +231,27 @@ mod tests {
             let mut legacy = legacy.borrow_mut();
             let engine = legacy.as_mut()?;
             assert_eq!(info.token, "old");
-            let (status, exits) = engine.response.take().expect("unexpected restart request");
-            if exits {
+            let status = engine.status.take().expect("unexpected restart request");
+            if status == 202 {
                 fs::remove_file(&engine.record).unwrap();
             }
             Some(Ok(Reply { status, body: String::new() }))
         })
     }
 
-    fn restart_response(response: Option<(u16, bool)>) -> Option<(u16, bool)> {
-        LEGACY.with(|legacy| std::mem::replace(&mut legacy.borrow_mut().as_mut().unwrap().response, response))
+    pub(super) fn stop_legacy(info: &DaemonInfo) -> bool {
+        LEGACY.with(|legacy| {
+            let legacy = legacy.borrow();
+            let Some(engine) = legacy.as_ref() else { return false };
+            let published = fs::read_to_string(&engine.record).unwrap();
+            assert_eq!(&parse_info(&published).unwrap(), info);
+            fs::remove_file(&engine.record).unwrap();
+            true
+        })
+    }
+
+    fn restart_status(status: Option<u16>) -> Option<u16> {
+        LEGACY.with(|legacy| std::mem::replace(&mut legacy.borrow_mut().as_mut().unwrap().status, status))
     }
 
     #[test]
@@ -209,7 +270,7 @@ mod tests {
         LEGACY.with(|legacy| legacy.replace(Some(LegacyEngine {
             command: format!("{} -X {} -m brindle daemon", crate::engine::python_command(&home), crate::engine::build_option("00b2")),
             record: path.clone(),
-            response: None,
+            status: None,
         })));
         let adopt = || ensure_in(&home, Some(&home), false, reuse_running, || panic!("started over a running engine")).unwrap();
         assert_eq!(adopt(), previous);
@@ -219,18 +280,18 @@ mod tests {
         fs::write(package.join("__init__.py"), "").unwrap();
         let expected = stamp(&home).unwrap();
         let replacement = DaemonInfo { pid: NEW_PID, token: "new".into(), install_stamp: Some(expected), ..previous.clone() };
-        restart_response(Some((202, true)));
+        restart_status(Some(202));
         let new = ensure_in(&home, Some(&home), false, reuse_running, || {
             assert!(!path.exists(), "started over the previous engine");
             Ok(replacement.clone())
         }).unwrap();
         assert_eq!(new, replacement);
-        assert_eq!(restart_response(None), None);
+        assert_eq!(restart_status(None), None);
 
         fs::write(&path, record.to_string()).unwrap();
-        restart_response(Some((404, false)));
+        restart_status(Some(404));
         assert_eq!(adopt(), previous);
-        assert_eq!(restart_response(None), None);
+        assert_eq!(restart_status(None), None);
         record.as_object_mut().unwrap().remove("install_stamp");
         fs::write(&path, record.to_string()).unwrap();
         assert_eq!(adopt(), DaemonInfo { install_stamp: None, ..previous.clone() });
@@ -241,8 +302,8 @@ mod tests {
                 crate::engine::build_option("00a1"),
             );
         });
-        // The legacy engine has no restart route and exits through its install watcher.
-        restart_response(Some((404, true)));
+        // The legacy engine has no restart route and keeps running until asked to stop.
+        restart_status(Some(404));
         let after_legacy = ensure_in(&home, Some(&home), false, reuse_running, || {
             assert!(!path.exists(), "started over the unstamped engine");
             Ok(replacement.clone())
