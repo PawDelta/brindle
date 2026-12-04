@@ -342,8 +342,12 @@ def test_pr_churn_keeps_dismissals_until_a_new_action(db, tmp_path, monkeypatch)
         restarted.conn.execute("INSERT INTO session_pr_merges (url, state, error) VALUES (?, 'failed', 'new failure log')",
                                (url,))
         assert cards(restarted) == []
-        restarted.conn.execute("DELETE FROM session_pr_merges WHERE url = ?", (url,))
-        live["state"] = "ready"
+        # CI passes while the existing merge error and conflict still need attention.
+        passed = session_review.pr_state_of(url, {
+            "mergeable": "CONFLICTING", "statusCheckRollup": [{"conclusion": "SUCCESS"}],
+        })
+        assert passed is not None
+        live.update(passed)
         assert cards(restarted) == []
         live["state"] = "failed"
         assert cards(restarted) == ["pr_failed"]

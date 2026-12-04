@@ -86,9 +86,13 @@ export function watchInbox(store: AppStore, sink: InboxSink): () => void {
           const previous = itemKey({ ...item, kind: failed ? "pr_ready" : "pr_failed" });
           decisionsChanged = seenDecisions.delete(`legacy:${previous}`) || decisionsChanged;
         }
+        const hadLegacyFailure = failed && !!item.url && !!token && seenDecisions.delete(legacyFailure);
+        if (hadLegacyFailure) decisionsChanged = true;
+        // A legacy announcement covers the daemon's initial failure only.
+        const alreadyAnnounced = hadLegacyFailure && token?.endsWith(":1");
         const decision = failed || ready ? (token ? `decision:${item.kind}:${token}` : legacyFailure) : null;
         const isNew = decision ? !seenDecisions.has(decision) : opened ? !seenPrs.has(opened) : !seen?.has(itemKey(item));
-        if (seen && isNew) {
+        if (seen && isNew && !alreadyAnnounced) {
           sink.notify(ready ? READY_TITLE : kindLabel(item), describe(item), opened ?? undefined);
         }
         // A failure card also establishes that the PR is already open.

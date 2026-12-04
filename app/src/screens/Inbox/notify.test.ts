@@ -106,11 +106,14 @@ it("remembers an open PR after hundreds of later openings and a relaunch", () =>
   stopRelaunched();
 });
 
-it("remembers a PR failure across relaunches when a worker hides the card", () => {
+it.each([false, true])("remembers a PR failure hidden at launch (legacy history: %s)", (legacy) => {
   const failed = {
     kind: "pr_failed", reason: "PR needs attention", url: "https://github.com/o/r/pull/549",
-    detail: "conflicts", pr_head_sha: "abc", request_id: "failure-1",
+    detail: "conflicts", pr_head_sha: "abc",
   };
+  const source = JSON.stringify(["sup1", "feat/branch", failed.url]);
+  const current = { ...failed, request_id: `${source}:1` };
+  const recovered = { ...failed, url: "https://github.com/o/r/pull/550" };
   const notify = vi.fn();
   const launch = () => {
     const store = createAppStore();
@@ -121,21 +124,32 @@ it("remembers a PR failure across relaunches when a worker hides the card", () =
   };
   const first = launch();
   first.snapshot();
-  first.snapshot(failed);
+  first.snapshot(legacy ? failed : current);
   expect(notify).toHaveBeenCalledTimes(1);
   first.stop();
 
+  if (legacy) {
+    // An installed older desktop wrote the URL, HEAD and detail tuple.
+    localStorage.setItem("brindle.inbox.pr-failure-history",
+      JSON.stringify([failed, recovered].map(({ url, pr_head_sha, detail }) => JSON.stringify([url, pr_head_sha, detail]))));
+  }
   const relaunched = launch();
   relaunched.snapshot();
-  relaunched.snapshot(failed);
+  relaunched.snapshot({ ...current, pr_head_sha: "def", detail: "new log" });
   expect(notify).toHaveBeenCalledTimes(1);
-  relaunched.snapshot({ ...failed, kind: "pr_opened", checks_state: "failed" });
+  relaunched.snapshot({ ...current, kind: "pr_opened", checks_state: "failed" });
   expect(notify).toHaveBeenCalledTimes(1);
-  relaunched.snapshot({ ...failed, pr_head_sha: "def", detail: "new log" });
+  relaunched.snapshot(current);
   expect(notify).toHaveBeenCalledTimes(1);
   // The daemon observed passing even though the dismissed opening was absent.
-  relaunched.snapshot({ ...failed, request_id: "failure-2" });
+  relaunched.snapshot({ ...current, request_id: `${source}:2` });
   expect(notify).toHaveBeenCalledTimes(2);
+  if (legacy) {
+    // A PR may recover and fail again before the new desktop ever sees its card.
+    const recoveredSource = JSON.stringify(["sup2", "feat/other", recovered.url]);
+    relaunched.snapshot({ ...recovered, request_id: `${recoveredSource}:2` });
+    expect(notify).toHaveBeenCalledTimes(3);
+  }
   relaunched.stop();
 });
 

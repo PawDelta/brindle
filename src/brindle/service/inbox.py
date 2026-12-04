@@ -198,16 +198,19 @@ def _opened_pr(db: DB, root_id: str, branch: str, path: str) -> tuple[str, dict 
     return head, opened
 
 
-def _pr_generation(db: DB, source: str, state: str) -> int:
-    """Running and unknown checks leave the previous verdict in place."""
+def _pr_generation(db: DB, source: str, state: str | None, *, failure_only: bool = False) -> int:
+    """Keep the last conclusive verdict. For open PRs only a new failure advances the card."""
     saved = db.conn.execute("SELECT state, generation FROM inbox_pr_states WHERE source = ?", (source,)).fetchone()
-    if saved and saved["state"] == state:
+    if saved and (state is None or saved["state"] == state):
         return saved["generation"]
     changed = db.conn.execute(
         "INSERT INTO inbox_pr_states (source, state, generation) VALUES (?, ?, 1)"
-        " ON CONFLICT(source) DO UPDATE SET state = excluded.state,"
-        " generation = inbox_pr_states.generation + (inbox_pr_states.state != excluded.state)"
-        " RETURNING generation", (source, state)).fetchone()
+        " ON CONFLICT(source) DO UPDATE SET"
+        " state = CASE WHEN excluded.state = 'unknown' THEN inbox_pr_states.state ELSE excluded.state END,"
+        " generation = inbox_pr_states.generation + (excluded.state != 'unknown'"
+        " AND inbox_pr_states.state != excluded.state"
+        " AND (NOT ? OR (inbox_pr_states.state = 'passed' AND excluded.state = 'failed')))"
+        " RETURNING generation", (source, state or "unknown", failure_only)).fetchone()
     return changed["generation"]
 
 
@@ -290,11 +293,15 @@ def _pr_items(db: DB, root_id: str, branch: str, home: Workspace, link: dict) ->
         live = session_review.session_pr_state(db, root_id, url) or {}
         checks = {"ready": "passed", "failed": "failed", "ci": "running"}.get(live.get("state"))
         source = json.dumps([root_id, branch, url])
-        verdict = "failed" if problem or live.get("conflicting") else checks
-        if verdict in ("passed", "failed"):
-            generation = _pr_generation(db, source, verdict)
+        verdict = checks if checks in ("passed", "failed") else None
+        # The forge can report every check passing while mergeability is unknown or conflicting.
+        if checks is None and live.get("total") and live.get("done") == live["total"]:
+            verdict = "passed"
+        if verdict or problem:
+            generation = _pr_generation(db, source, verdict, failure_only=True)
         if problem:
             _, detail, sha = problem
+            # The desktop uses generation 1 to carry over notifications saved by URL.
             item = InboxItemDTO(kind="pr_failed", reason="PR needs attention", detail=detail, url=url,
                                 pr_head_sha=sha, request_id=f"{source}:{generation}", **link)
         else:
