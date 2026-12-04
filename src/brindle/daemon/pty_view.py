@@ -748,7 +748,7 @@ def repeated(history: list[bytes], start: int, screen: list[bytes], reach: int) 
     rows after it, and goes on onto the ``screen``. Its first rows may be lost (written
     over), so it may start in the middle of a line; and between it and the earlier copy
     of what it starts with may stand up to ``reach`` rows the terminal pushed up as it
-    narrowed the program's screen: each of those says nothing the earlier copy doesn't.
+    narrowed the program's screen: each of those says nothing either copy doesn't.
     ``(q, s)``: the rows ``q`` to ``s`` to leave out (the earlier copy, what stands
     between, and the redraw's rows that the row kept before them already says), or None
     when no run of at least REPEAT_WORDS words repeats."""
@@ -774,10 +774,12 @@ def repeated(history: list[bytes], start: int, screen: list[bytes], reach: int) 
             seen[words[p]].append(p)
 
     def between(p: int, e: int, s: int) -> bool:
-        """Whether each row from e to s is blank or a piece of the earlier copy, from word p to row e."""
+        """Whether each row from e to s is blank or a piece of the program's frame: of the earlier copy
+        (from word p to row e), or of the redraw (from row s)."""
         copy = b" " + b" ".join(words[p:first[e]]) + b" "
-        return all(b" " + b" ".join(words[first[r]:first[r + 1]]) + b" " in copy for r in range(e, s)
-                   if first[r] < first[r + 1])
+        redraw = b" " + b" ".join(words[first[s]:]) + b" "
+        pieces = (b" " + b" ".join(words[first[r]:first[r + 1]]) + b" " for r in range(e, s) if first[r] < first[r + 1])
+        return all(piece in copy or piece in redraw for piece in pieces)
 
     best = None                     # (words, where the earlier copy starts, its end row, the redraw's row): the longest
     for s in starts:
