@@ -157,12 +157,19 @@ def app(tmp_path, monkeypatch):
     monkeypatch.setattr(app_install, "MACOS", True)
     monkeypatch.setattr(app_install, "own_bundle", lambda: path)
 
-    def unquarantine(file):
-        if file in running.stuck:
-            raise PermissionError(file)
-        running.marks.discard(file)
+    # app_install reads and takes off marks on open files: matched to the
+    # marked paths by identity, so a file replaced since it was marked isn't.
+    def same(fd, paths):
+        st = os.fstat(fd)
+        return {p for p in paths if os.path.lexists(p) and
+                (os.lstat(p).st_dev, os.lstat(p).st_ino) == (st.st_dev, st.st_ino)}
 
-    monkeypatch.setattr(app_install, "_quarantined", running.marks.__contains__)
+    def unquarantine(fd):
+        if same(fd, running.stuck):
+            raise PermissionError("the mark can't be taken off")
+        running.marks -= same(fd, running.marks)
+
+    monkeypatch.setattr(app_install, "_quarantined", lambda fd: bool(same(fd, running.marks)))
     monkeypatch.setattr(app_install, "_unquarantine", unquarantine)
     monkeypatch.setattr(app_install, "vouch_soon", lambda bundle, **_: running.handed.append(bundle))
     # The whole-bundle check takes up to minutes: only the vouching thread
