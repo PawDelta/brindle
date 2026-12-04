@@ -193,6 +193,8 @@ def _replace_with(app: App, files: dict[str, str]) -> None:
     os.rename(app.path + ".dl", app.path)
 
 
+@pytest.mark.variant("the quarantine gate: a complete, signed copy still marked downloaded must not start; "
+                     "off macOS its lines overlap the changed-app launcher test, but that one catches a refused launcher")
 def test_a_downloaded_copy_dropped_in_is_not_started_until_its_mark_is_cleared(app, tmp_path):
     """A copy from the website's disk image, dragged over the running app:
     complete and signed, but quarantined. Starting from it made macOS judge
