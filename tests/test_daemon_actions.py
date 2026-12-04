@@ -1084,9 +1084,15 @@ def test_cloud_profile_login_uses_launch_identity(db, world, tmp_path, monkeypat
                         windows.setdefault(tag[1], (name, argv, env)) and f"%{len(windows)}")
     monkeypatch.setattr(tmux, "tagged_panes", lambda *a: [
         (f"%{i + 1}", name, True, tid) for i, (tid, (name, _, _)) in enumerate(windows.items())])
+    # From the signed app (#605): the terminal starts the app's launcher, never
+    # the bundle's python, which a quarantined or half-replaced copy turns into
+    # a Gatekeeper prompt.
+    from brindle import app_install
+    monkeypatch.setattr(app_install, "launcher", lambda: str(tmp_path / "app-launcher"))
     code, opened = _send("POST", item.action.path, item.action.body)
     assert code == 200, opened
     _, argv, env = windows[opened["terminal"]]
+    assert argv[0] == str(tmp_path / "app-launcher")
     assert all(env.get(k) == v for k, v in cloud.items())
     assert cloud_login.provider_from_env(env) == route
     commands = []
@@ -1100,18 +1106,21 @@ def test_cloud_profile_login_uses_launch_identity(db, world, tmp_path, monkeypat
         commands.append(command)
         return SimpleNamespace(returncode=0)
 
-    # Execute the dispatched module with a fake cloud CLI, without a subprocess.
-    import importlib.util
-    import runpy
+    # Run the dispatched command (what the launcher hands brindle) with a fake
+    # cloud CLI, without a subprocess.
     import subprocess
+    import sys
+
+    from brindle import entry
 
     with monkeypatch.context() as launched:
         launched.setenv("BRINDLE_HOME", str(tmp_path / "old-tmux-home"))
         for name, value in env.items():
             launched.setenv(name, value)
         launched.setattr(subprocess, "run", cloud_command)
+        launched.setattr(sys, "argv", ["brindle", *argv[1:]])
         with pytest.raises(SystemExit) as exited:
-            runpy.run_path(importlib.util.find_spec(argv[2]).origin, run_name="__main__")
+            entry.main()
         assert exited.value.code == 0
     assert commands == ([["aws", "sso", "login", "--profile", "company dev"]] if route == "bedrock"
                         else [["gcloud", "auth", "application-default", "login", "--project", "company-project"]])

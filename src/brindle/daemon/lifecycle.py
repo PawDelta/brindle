@@ -46,7 +46,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import brindle
-from brindle import debuglog, procs, spawn, sweep_timing, upgrade
+from brindle import app_install, debuglog, procs, spawn, sweep_timing, upgrade
 from brindle.config import brindle_home
 
 HOST = "127.0.0.1"
@@ -1130,6 +1130,24 @@ async def _report_sweeps() -> None:
         sweep_timing.report()
 
 
+UPDATE_SETTLE_SECONDS = 300.0   # the longest a replaced daemon waits for its check of the new copy
+
+
+def _restart_on_update(server, now: float) -> None:
+    """The install changed (seen by the watch, or by an agent launch it
+    refused): restart on it once this engine has settled the app's new copy,
+    on its own thread. A downloaded copy keeps its mark until then, and hooks'
+    launchers wait for that, never clearing a mark themselves. Waits at most
+    UPDATE_SETTLE_SECONDS from the first time either saw the change; the
+    watch comes back to it on every pass from then on, whichever saw it
+    first, and finishes the restart."""
+    first = getattr(server, "update_seen", None)
+    if first is None:
+        first = server.update_seen = now
+    if not app_install.settling() or now - first >= UPDATE_SETTLE_SECONDS:
+        server.should_exit = True
+
+
 async def _watch(server, activity: Activity, idle_exit: bool, *,
                  wait=_elapse, clock=time.monotonic, parent: int | None = None) -> None:
     """The daemon's periodic checks. ``parent``: the app whose child this
@@ -1140,9 +1158,11 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
     from brindle.daemon.session_review import ReadinessWatch
     from brindle.jobs import JOB_MONITOR_INTERVAL
     from brindle.provider_updates import DAY as PROVIDER_POLICY_EVERY
-    from brindle.upgrade import InstallWatch
 
-    install = InstallWatch()
+    # Compared with the install this process started on, not as it is now: a
+    # copy dropped in while the daemon was starting would otherwise be this
+    # watch's baseline, and never restart it.
+    install = upgrade.InstallWatch(since=upgrade.install)
     ready = ReadinessWatch()
     monitor = health.Monitor(clock)
     hook_due = clock() + CODEX_HOOK_EVERY
@@ -1199,8 +1219,11 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
                 asyncio.to_thread(sweep_timing.run, "kept_folders", kept_folders.refresh))
         if inviting is None or inviting.done():
             inviting = asyncio.create_task(asyncio.to_thread(_send_share_invites))
-        if sweep_timing.run("install_check", install.changed):
-            server.should_exit = True
+        replaced = sweep_timing.run("install_check", install.changed)
+        # A restart a refused launch asked for is finished here too, whatever
+        # this watch sees now (the install may look as it started again).
+        if replaced or getattr(server, "update_seen", None) is not None:
+            _restart_on_update(server, clock())
         elif (idle_exit and activity.open == 0
               and (updating is None or updating.done())
               and time.monotonic() - activity.last >= IDLE_SECONDS
@@ -1544,7 +1567,9 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
             say_pausing()               # the app's daemon pauses what it runs on its way out: the app gives it time
 
         server.stopping = stopping
-    upgrade.on_stale_launch = lambda: setattr(server, "should_exit", True)
+    # As the watch does: the restart waits for this engine to settle the app's new copy.
+    upgrade.on_stale_launch = lambda: _restart_on_update(server, time.monotonic())
+    app_install.launcher()      # written, and this copy of the app vouched for, before any hook needs it
 
     async def run() -> None:
         resumer = await _recover_after_start(activity, recovery, idle_exit=idle_exit)

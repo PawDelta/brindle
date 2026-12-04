@@ -987,12 +987,16 @@ def _show_privacy_notice(notice: str) -> bool:
 
 def _launch_active_ping(owned: int) -> None:
     # A short CLI command can exit before a thread has a chance to send. The
-    # helper keeps this interpreter's flags (the packaged launcher's -I -B),
-    # and inherits ``owned``, the lock that reserves the pending send for it
+    # helper runs this engine's code (brindle.entry), from the macOS app
+    # through its launcher, never a quarantined or half-replaced copy; with
+    # no app, this interpreter with its flags (the packaged launcher's -I -B).
+    # It inherits ``owned``, the lock that reserves the pending send for it
     # (active_ping._reserved_pending), held until it ends.
-    subprocess.Popen([sys.executable, *subprocess._args_from_interpreter_flags(), "-P", "-m", "brindle.active_ping",
-                      str(owned)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                     stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=(owned,))
+    from brindle import spawn
+    from brindle.providers import own_invocation
+
+    flags = subprocess._args_from_interpreter_flags()
+    spawn.detach([*own_invocation(flags), "_active-ping", str(owned)], pass_fds=(owned,))
 
 
 def _active_ping_command(takes_screen: bool = False) -> None:
