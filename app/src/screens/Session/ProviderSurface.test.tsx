@@ -30,6 +30,8 @@ it("typed_words_reach_the_engine", async () => {
   const recovery = { resume: async () => {}, busy: false, notice: null, preflight: null, setPreflight() {}, attempt: 0 };
   const shown = render(<DaemonContext.Provider value={client}><PtyViewsProvider value={views}><ProviderSurface repo="/repo" root="sup1" agent={agent} alive sessionStatus="idle" recovery={recovery} /></PtyViewsProvider></DaemonContext.Provider>);
   await waitFor(() => expect(handlers).toBeTruthy());
+  // A CLI agent's pane sits in the terminal's card.
+  expect(shown.getByTestId("terminal-surface").contains(shown.getByTestId("provider-surface"))).toBe(true);
   const history = await shown.findByTestId("restart-history");
   expect(within(history).getByText("Keep my earlier request")).toBeTruthy();
   expect(within(history).getByRole("separator")).toBeTruthy();
@@ -76,11 +78,15 @@ it("shows a native agent's live conversation, and its pane when asked for the ra
   const surface = (raw: boolean) => <DaemonContext.Provider value={client}><ProviderSurface repo="/repo" root="n1" agent={agent} alive sessionStatus="idle" recovery={recovery} raw={raw} /></DaemonContext.Provider>;
   const shown = render(surface(false));
   expect(shown.getByTestId("provider-surface").dataset.card).toBe("native");
+  // On the page itself, not in the terminal's card.
+  expect(shown.queryByTestId("terminal-surface")).toBeNull();
   expect(sockets[0].url).toContain("agent=n1");
   // The followed events are drawn: the call waiting on the person is the permission card.
   expect((await shown.findByTestId("permission")).dataset.state).toBe("waiting");
   shown.rerender(surface(true));
   expect(shown.getByTestId("provider-surface").dataset.card).not.toBe("native");
+  // The pane, like a CLI agent's, keeps the terminal's card.
+  expect(shown.getByTestId("terminal-surface").contains(shown.getByTestId("provider-surface"))).toBe(true);
   shown.unmount();
   vi.unstubAllGlobals();
 });
