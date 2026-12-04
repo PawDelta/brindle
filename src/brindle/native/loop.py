@@ -21,6 +21,8 @@ import json
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
+from threading import Event
+from time import monotonic
 from typing import Callable
 
 from brindle.native import asks
@@ -63,7 +65,8 @@ class NativeAgent:
                  log: Callable[[str], None] | None = None,
                  on_text: Callable[[str], None] | None = None,
                  app: Callable[[str, str, dict, bool], asks.Pending | None] | None = None,
-                 allowed: Callable[[], list[str]] | None = None):
+                 allowed: Callable[[], list[str]] | None = None,
+                 agent_id: str | None = None):
         self.client = client
         self.toolbox = toolbox
         self.permissions = permissions
@@ -72,6 +75,7 @@ class NativeAgent:
         self.transcript = Path(transcript) if transcript else None
         # The transcript's events (brindle.native.events): what the app follows live.
         self.events = EventLog(self.transcript) if self.transcript else None
+        self._agent_id = agent_id
         self._on_status = on_status or (lambda s: None)
         self._inbox = inbox or (lambda: [])
         self._ask = ask  # None: nobody to ask, so 'ask' means refuse
@@ -105,6 +109,8 @@ class NativeAgent:
                 self._drain_inbox()
                 self._fit_context()
                 extra = {"on_text": self._stream} if self._on_text else {}
+                if self.events is not None:
+                    extra["on_backoff"] = self._backoff
                 reply = self.client.complete(self.system_prompt, self.messages, self.toolbox.specs(), **extra)
                 self.steps += 1
                 self.usage = self.usage + reply.usage
@@ -136,6 +142,37 @@ class NativeAgent:
         finally:
             self._record("turn_end", reason=reason, steps=self.steps - start)
             self._on_status("idle")
+
+    def _backoff(self, attempt: int, of: int, wait_seconds: int, reason: str) -> bool:
+        channel = None
+        request_id = None
+        deadline = monotonic() + wait_seconds
+        if self._agent_id is not None:
+            from brindle.daemon.holds import RESEND_PREFIX
+
+            candidate = RESEND_PREFIX + uuid.uuid4().hex
+            channel = asks.HoldChannel(self._agent_id, candidate, candidate, keepable=False)
+            if channel.register(wait_seconds):
+                request_id = candidate
+            else:
+                channel = None
+        try:
+            self._record("backoff", attempt=attempt, of=of, wait_seconds=wait_seconds,
+                         reason=reason, id=request_id)
+            if channel is None:
+                return False
+            while (left := deadline - monotonic()) > 0:
+                held, answer = channel.wait(min(left, asks.WAIT_STEP))
+                if answer == "resend":
+                    return True
+                if not held:
+                    # Losing the daemon leaves the original backoff deadline in force.
+                    Event().wait(max(0, deadline - monotonic()))
+                    break
+            return True
+        finally:
+            if channel is not None:
+                channel.end()
 
     def _stream(self, delta: str) -> None:
         """A streamed text delta: to the sidecar the app follows, then to ``on_text``."""
@@ -346,7 +383,8 @@ class NativeAgent:
                                           "of lines: files changed, commands run and their results, what "
                                           "remains. Reply with the summary only."}
         try:
-            reply = self.client.complete(SUMMARY_SYSTEM, head + body + [ask], [])
+            extra = {"on_backoff": self._backoff} if self.events is not None else {}
+            reply = self.client.complete(SUMMARY_SYSTEM, head + body + [ask], [], **extra)
         except (ClientError, OSError):
             return None
         self.usage = self.usage + reply.usage

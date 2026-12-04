@@ -635,6 +635,19 @@ def inbox_action(db: DB, params: dict, body: Body) -> Any:
 # -- agents ----------------------------------------------------------------------
 
 
+def resend_native_request(db: DB, params: dict, body: Body) -> Any:
+    """``POST /agents/{id}/resend {request}``: release that transcript event's wait."""
+    from brindle import identity_lock
+    from brindle.daemon.holds import RESENDS
+
+    a = _agent(db, params["id"])
+    identity_lock.ensure(a)
+    if a.provider != "native":
+        raise ServiceError("conflict", f"{a.id} isn't a native agent", 409)
+    request_id = _get(body, "request", required=True)
+    return {"delivered": RESENDS.deliver(a.id, request_id, request_id, "resend")}
+
+
 def answer_native_permission(db: DB, params: dict, body: Body) -> Any:
     """``POST /agents/{id}/permission {request, answer, pattern?}``: the
     person's answer to native agent ``id``'s ``permission_request`` event
@@ -3905,6 +3918,7 @@ ROUTES = [
     _post("/inbox/{id}/{action}", inbox_action),
     _post("/agents/{id}/message", message_agent),
     _post("/agents/{id}/permission", answer_native_permission),
+    _post("/agents/{id}/resend", resend_native_request),
     _post("/agents/{id}/chat/send", chat_send),
     _post("/agents/{id}/chat/queue", chat_enqueue),
     Route("/v1/agents/{id}/chat/queue/{message_id}", _endpoint(chat_remove), methods=["DELETE"]),
