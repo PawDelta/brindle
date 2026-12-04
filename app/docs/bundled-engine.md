@@ -303,7 +303,8 @@ lookup each, and a clear that stopped partway is redone. Moving tmux and
 Python to where macOS might count them as part of the approved app was not
 chosen: it can't be confirmed without a real quarantined download, and it would
 move the `python3` path that agents' configs already name. The app checks for a
-disk image or App Translocation before clearing quarantine. FirstRun asks you
+disk image or App Translocation before clearing quarantine. For disk images,
+it matches the app's mount device against `hdiutil`'s attached images. FirstRun asks you
 to move brindle to Applications and offers a button to close the window. If
 quarantine cannot be cleared on the installed copy, the app displays the
 failure and leaves the engine stopped.
