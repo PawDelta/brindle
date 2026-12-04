@@ -20,6 +20,7 @@ import contextlib
 import dataclasses
 import os
 import signal
+import sqlite3
 import threading
 import time
 from contextlib import ExitStack
@@ -27,15 +28,16 @@ from pathlib import Path
 
 from brindle import agents, codemap, git, workspaces
 from brindle.config import brindle_home
-from brindle.db import DB, Workspace
+from brindle.db import DB, NATIVE_RECOVERY, Workspace
 from brindle.native import asks
 from brindle.native.client import APIS, CLOUD_APIS, Client, ClientError, CredentialError, Endpoint, LocalMemoryError
-from brindle.native.loop import LoopConfig, NativeAgent
+from brindle.native.loop import InboxInput, LoopConfig, NativeAgent
 from brindle.native.lsp import LSP
 from brindle.native.permissions import Permissions
 from brindle.native.tools import Tool, Toolbox, ToolResult, core_tools
 from brindle.profiles import Profile, load_profile, subscription_token_problem
 from brindle.providers import DELIVERY_NOTE
+from brindle.redact import mask
 
 DEFAULT_CONTEXT_TOKENS = 32_000
 
@@ -501,9 +503,35 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
         allowed=lambda: asks.allowed(ws.repo_root, profile_name),
         agent_id=agent_id,
     )
-    if resume and loop.load(resume):
+    recovery = db.mark(agent_id, NATIVE_RECOVERY)
+    preserve_history = recovery is not None
+    if recovery is not None:
+        def inbox_body(message_id: int) -> str | None:
+            msg = db.get_message(agent_id, message_id)
+            return msg.body if msg else None
+
+        if not loop.restore_checkpoint(recovery, inbox_body):
+            print("brindle: the interrupted turn's checkpoint is unavailable. Its messages are kept in the inbox.", flush=True)
+            return 1
+    elif resume and loop.load(resume):
         print(f"brindle: resumed the conversation ({len(loop.messages)} messages)", flush=True)
     print(f"brindle: native worker {agent_id} on {endpoint.model} at {endpoint.base_url}", flush=True)
+
+    def save_finished_turn() -> None:
+        nonlocal preserve_history
+        if preserve_history:
+            # Retire the resumable request before trying the conversation file.
+            db.set_mark(agent_id, NATIVE_RECOVERY, loop.checkpoint())
+        try:
+            loop.save(saved)
+        except OSError:
+            if not preserve_history:
+                raise
+            print("brindle: the conversation file could not be saved. History is kept in the database.", flush=True)
+        else:
+            if preserve_history:
+                db.set_mark(agent_id, NATIVE_RECOVERY, None)
+                preserve_history = False
 
     stop = Stop()
     stop.install()
@@ -513,26 +541,41 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
         agent = db.get_agent(agent_id)
         if agent is None:
             return 0
-        msg = db.pop_pending(agent_id)
+        if loop.pending_message_id is not None:
+            msg = db.pop_pending(agent_id, message_id=loop.pending_message_id)
+            if msg is None:
+                print("brindle: the interrupted turn's message is unavailable.", flush=True)
+                return 1
+        else:
+            msg = db.pop_pending(agent_id)
         if msg is None:
             if exit_when_idle:
                 return 0
             time.sleep(poll)
             continue
         turn += 1
-        print(f"\n── brindle: turn {turn} ──\n{_preview(msg.body)}\n", flush=True)
+        print(f"\n── brindle: turn {turn} ──\n{_preview(mask(msg.body))}\n", flush=True)
         streamed["text"] = ""
         try:
             from brindle import launch_health
             launch_health.delivered(db, agent, launch_health.before_delivery(db, agent))
             with stop.turn():
-                answer = loop.run(msg.body)
+                answer = loop.run(msg.body, message_id=msg.id)
         except KeyboardInterrupt:
             # The person's Stop: the turn ended `stopped`; nothing is reminded, the next message is theirs.
-            loop.save(saved)
+            save_finished_turn()
             print("\n── brindle: stopped ──\n── brindle: waiting for messages ──", flush=True)
             continue
         except ClientError as e:
+            if isinstance(e, CredentialError) or preserve_history:
+                # Keep all inputs queued until their checkpoint is committed.
+                db.hold_native_recovery(agent_id, loop.input_ids)
+                try:
+                    db.checkpoint_native_recovery(agent_id, loop.checkpoint(msg.id),
+                                                  [mid for mid in loop.input_ids if mid != msg.id])
+                except (sqlite3.Error, TypeError, ValueError):
+                    print("brindle: the interrupted turn could not be saved. Its messages are kept in the inbox.", flush=True)
+                    return 1
             if isinstance(e, CredentialError):
                 action = ("Run `brindle login`." if e.credential in ("aws", "google")
                           else f"Set {e.key_env}." if e.key_env else "Check the provider's API key.")
@@ -546,7 +589,7 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
                 except Exception:  # noqa: BLE001 -- a gone supervisor has nothing to reroute
                     pass
             return 1
-        loop.save(saved)
+        save_finished_turn()
         if streamed["text"].strip():  # the answer is already on screen
             print("\n── brindle: turn finished ──", flush=True)
         else:
@@ -563,14 +606,13 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
         print("── brindle: waiting for messages ──", flush=True)
 
 
-def _drain(db: DB, agent_id: str) -> list[str]:
-    """Every message queued for the agent, oldest first. A native supervisor's
-    go through supervisor.drain, which tells the person's apart."""
+def _drain(db: DB, agent_id: str) -> list[InboxInput]:
+    """Claim queued messages in order, with sender formatting for supervisors."""
     from brindle.native import supervisor
 
     if supervisor.is_native_supervisor(db.get_agent(agent_id)):
-        return supervisor.drain(db, agent_id)
+        return [got.source for got in supervisor.drain_inputs(db, agent_id)]
     out = []
     while (msg := db.pop_pending(agent_id)) is not None:
-        out.append(msg.body)
+        out.append(InboxInput(msg.id, msg.body))
     return out

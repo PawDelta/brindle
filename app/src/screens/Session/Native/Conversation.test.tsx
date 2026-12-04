@@ -8,6 +8,27 @@ import { build } from "./turns";
 afterEach(cleanup);
 
 describe("native conversation", () => {
+  it("marks the credential card resolved when the resent turn completes", () => {
+    const events = log([
+      { type: "turn_start", content: "Inspect the repository." },
+      { type: "error", kind: "CredentialError", credential: "aws", message: "Credentials unavailable." },
+      { type: "turn_end", reason: "error", steps: 0 },
+      { type: "turn_start", content: "Inspect the repository." },
+      { type: "assistant", content: "Done.", stop_reason: "stop" },
+      { type: "turn_end", reason: "done", steps: 1 },
+    ]);
+    const { rerender } = render(<Conversation conversation={build(events.slice(0, 3))} agent="developer" />);
+    expect(screen.getByTestId("stopped").dataset.state).toBe("credentials");
+
+    rerender(<Conversation conversation={build(events)} agent="developer" />);
+    const previous = screen.getByTestId("folded-work");
+    expect(previous.dataset.state).toBe("resolved");
+    fireEvent.click(previous);
+    const card = screen.getByTestId("stopped");
+    expect(card.dataset.state).toBe("resolved");
+    expect(card.querySelector("code, button")).toBeNull();
+  });
+
   it("keeps a streamed reply visible and marked as stopped, including after the next prompt", () => {
     const text = "I found the source of the error";
     const events = log([

@@ -33,7 +33,7 @@ from brindle import model_names
 from brindle import spawn as processes   # this module's own spawn() starts an agent
 from brindle.assembler import DECISIONS, DOCUMENT_CHUNKS, OTHER_SESSIONS, TASK_AND_RULES, Block, assemble
 from brindle.config import RepoConfig
-from brindle.db import ANSWERED_PERMISSION_PANE, DB, Agent, GoalArchiveError, Review, Workspace, request_subagent
+from brindle.db import ANSWERED_PERMISSION_PANE, NATIVE_RECOVERY, DB, Agent, GoalArchiveError, Review, Workspace, request_subagent
 from brindle.model_availability import (
     ModelAvailabilityChecker, PROVISIONING_TIMEOUT, VERSION_DISCOVERY_PROVIDERS, provisioning_context,
 )
@@ -2235,9 +2235,11 @@ def _launch_headless(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
 
     if prompt:
         db.enqueue(agent.id, prompt, None)
-    elif resume and agent.mode in REPORTING_MODES and agent.result is None:
-        # An interactive chat resumes onto its input box; a headless worker
-        # needs a turn to pick its task back up.
+    elif (resume and agent.mode in REPORTING_MODES and agent.result is None
+          and (agent.provider != "native"
+               or (not db.pending_count(agent.id) and db.mark(agent.id, NATIVE_RECOVERY) is None))):
+        # A headless worker needs a turn to pick its task back up.
+        # A queued native turn already supplies its input.
         db.enqueue(agent.id, HEADLESS_CONTINUE, None)
     status = "processing" if db.pending_count(agent.id) else "idle"
     db.set_status(agent.id, status)
@@ -2956,8 +2958,9 @@ def _resume(db: DB, root_id: str, *, watch_pane: bool, only, recovery_env, settl
             if ref and not _can_resume(provider, a, ref):
                 ref = None  # nothing was ever said in it: start that agent fresh
             note = _fix_round_note(db, a)
-            prompt = None if ref else _fresh_start_prompt(db, a, ws, provider, RESUME_NOTE + note)
-            if ref and _needs_a_turn(db, a):
+            recovering_native = provider.name == "native" and db.mark(a.id, NATIVE_RECOVERY) is not None
+            prompt = None if ref or recovering_native else _fresh_start_prompt(db, a, ws, provider, RESUME_NOTE + note)
+            if ref and not recovering_native and _needs_a_turn(db, a):
                 prompt = HEADLESS_CONTINUE + note   # the same words, for any worker resumed at its input box
             if prompts and a.id in prompts:
                 ref, prompt = None, prompts[a.id]   # a fresh session, seeded by the caller

@@ -42,6 +42,13 @@ SUMMARY_SYSTEM = ("You are summarizing your own work so far so you can continue 
                   "what remains to be done. Do not call tools.")
 
 
+@dataclass(frozen=True)
+class InboxInput:
+    id: int
+    text: str
+    prefix: str = ""
+
+
 @dataclass
 class LoopConfig:
     context_tokens: int = 32_000    # the model's window, less headroom for its reply
@@ -62,7 +69,7 @@ class NativeAgent:
                  system_prompt: str, *, config: LoopConfig | None = None,
                  transcript: Path | str | None = None,
                  on_status: Callable[[str], None] | None = None,
-                 inbox: Callable[[], list[str]] | None = None,
+                 inbox: Callable[[], list[InboxInput]] | None = None,
                  ask: Callable[[str, dict], bool] | None = None,
                  policy: Callable[[str, dict], str | None] | None = None,
                  log: Callable[[str], None] | None = None,
@@ -91,6 +98,8 @@ class NativeAgent:
         self._log = log or (lambda s: None)
         self._on_text = on_text  # streamed text deltas of the model's replies
         self.messages: list[dict] = []
+        self.pending_message_id: int | None = None
+        self.input_ids: list[int] = []
         self.usage = Usage()
         self.model: str | None = None
         self.steps = 0
@@ -99,7 +108,7 @@ class NativeAgent:
 
     # -- one turn ------------------------------------------------------------
 
-    def run(self, prompt: str) -> str:
+    def run(self, prompt: str, *, message_id: int | None = None) -> str:
         """Work on ``prompt`` until the model answers without tool calls;
         that answer is returned. Raises ClientError if the endpoint fails
         for good."""
@@ -121,7 +130,14 @@ class NativeAgent:
 
         try:
             self._on_status("processing")
-            self._user(prompt, "turn_start")
+            if message_id is not None and message_id == self.pending_message_id:
+                # The checkpoint already contains the prompt and any tool results.
+                self._record("turn_start", content=prompt)
+                self.pending_message_id = None
+            else:
+                self.input_ids.clear()
+                source = InboxInput(message_id, prompt) if message_id is not None else None
+                self._user(prompt, "turn_start", source=source)
             opened = True
             for _ in range(self.config.max_steps):
                 self._drain_inbox()
@@ -304,10 +320,14 @@ class NativeAgent:
 
     # -- messages ------------------------------------------------------------
 
-    def _user(self, text: str, kind: str) -> None:
+    def _user(self, text: str, kind: str, *, source: InboxInput | None = None) -> None:
         """A user message: the turn's prompt (``turn_start``), or one that
         came mid-turn (a ``note`` of ``kind``: a delivered message, a nudge)."""
-        self.messages.append({"role": "user", "content": text})
+        message: dict = {"role": "user", "content": text}
+        if source is not None:
+            self.input_ids.append(source.id)
+            message["inbox"] = (source.id, source.prefix)
+        self.messages.append(message)
         if kind == "turn_start":
             self._record("turn_start", content=text)
         else:
@@ -358,8 +378,12 @@ class NativeAgent:
                 self._tool(call, ToolResult(text, True))
 
     def _drain_inbox(self) -> None:
-        for text in self._inbox():
-            self._user(text if text.startswith(DELIVERY_PREFIX) else f"{DELIVERY_PREFIX}:\n\n{text}", "message")
+        for source in self._inbox():
+            text = source.prefix + source.text
+            if not text.startswith(DELIVERY_PREFIX):
+                source = InboxInput(source.id, source.text, f"{DELIVERY_PREFIX}:\n\n")
+                text = source.prefix + source.text
+            self._user(text, "message", source=source)
 
     def _record(self, type_: str, **fields) -> None:
         if self.events is not None:
@@ -367,30 +391,76 @@ class NativeAgent:
 
     # -- saving the conversation (so a paused worker resumes where it was) ---
 
-    def save(self, path: Path | str) -> None:
-        path = Path(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        # Saved after a turn, when every call in it has run: the masked copy
-        # is history for the model on resume, never something executed again.
-        data = {
-            "messages": mask_data([_to_json(m) for m in self.messages]),
+    def _saved_state(self, *, in_flight: bool = False) -> dict:
+        messages = [_to_json(m) for m in self.messages]
+        active = set(self.input_ids) if in_flight else set()
+        for message in messages:
+            if "inbox" in message and message["inbox"][0] not in active:
+                message.pop("inbox", None)
+        return {
+            "messages": mask_data(messages),
             "summary_lines": mask_data(self._summary_lines), "folded": self.folded, "steps": self.steps,
             "usage": [self.usage.input_tokens, self.usage.output_tokens, self.usage.cache_read_tokens],
             "model": self.model,
         }
+
+    def checkpoint(self, message_id: int | None = None) -> str:
+        """Keep masked history, with inbox references for an unfinished request."""
+        data = self._saved_state(in_flight=message_id is not None)
+        if message_id is not None:
+            data.update(pending_message_id=message_id, input_ids=self.input_ids)
+        return json.dumps(data)
+
+    def save(self, path: Path | str) -> None:
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data), encoding="utf-8")
+        tmp.write_text(self.checkpoint(), encoding="utf-8")
         tmp.replace(path)
 
     def load(self, path: Path | str) -> bool:
         """Restore a saved conversation; False (and nothing changed) if
         ``path`` is missing or unreadable."""
         try:
-            data = json.loads(Path(path).read_text(encoding="utf-8"))
-            messages = [_from_json(m) for m in data["messages"]]
+            return self._load(json.loads(Path(path).read_text(encoding="utf-8")))
         except (OSError, ValueError, KeyError, TypeError):
             return False
+
+    def restore_checkpoint(self, checkpoint: str, inbox_body: Callable[[int], str | None]) -> bool:
+        try:
+            data = json.loads(checkpoint)
+            if "pending_message_id" not in data and "input_ids" not in data:
+                return self._load(data)
+            message_id = data["pending_message_id"]
+            input_ids = data["input_ids"]
+            if type(message_id) is not int or not input_ids or input_ids[0] != message_id:
+                return False
+            restored = []
+            for message in data["messages"]:
+                if "inbox" in message:
+                    mid, prefix = message["inbox"]
+                    if message["role"] != "user" or mid not in input_ids:
+                        return False
+                    body = inbox_body(mid)
+                    if body is None:
+                        return False
+                    message["content"] = prefix + body
+                    message["inbox"] = (mid, prefix)
+                    restored.append(mid)
+            if restored != input_ids:
+                return False
+            self._load(data)
+        except (ValueError, KeyError, TypeError):
+            return False
+        self.pending_message_id = message_id
+        self.input_ids = input_ids
+        return True
+
+    def _load(self, data: dict) -> bool:
+        messages = [_from_json(m) for m in data["messages"]]
         self.messages = messages
+        self.pending_message_id = None
+        self.input_ids.clear()
         self._summary_lines = list(data.get("summary_lines") or [])
         self.folded = int(data.get("folded") or 0)
         self.steps = int(data.get("steps") or 0)
@@ -419,7 +489,21 @@ class NativeAgent:
         #    and the recent messages stay as they are. A summary already
         #    there (an earlier fold) is extended, not summarized again.
         start = 3 if len(self.messages) > 2 and self.messages[1].get("summary") else 1
-        folded = self.messages[start:keep_from]
+        if keep_from <= start:
+            return
+        # Fold complete exchanges, including the results of calls at the boundary.
+        while keep_from < len(self.messages) and self.messages[keep_from]["role"] == "tool":
+            keep_from += 1
+        # Keep active inbox inputs verbatim and in order while compacting work
+        # around them. The credential checkpoint still needs their references.
+        active_ids = set(self.input_ids)
+        retained = []
+        folded = []
+        for message in self.messages[start:keep_from]:
+            if "inbox" in message and message["inbox"][0] in active_ids:
+                retained.append(message)
+            else:
+                folded.append(message)
         if not folded:
             return
         self.folded += len(folded)
@@ -437,11 +521,8 @@ class NativeAgent:
         self.messages[1:keep_from] = [
             {"role": "user", "content": summary, "summary": True},
             {"role": "assistant", "content": "Understood; continuing from that state.", "tool_calls": []},
+            *retained,
         ]
-        # Recent messages must not start with a tool result whose call was
-        # folded away: drop leading orphans.
-        while len(self.messages) > 3 and self.messages[3]["role"] == "tool":
-            del self.messages[3]
         self._record("note", kind="fold", text=f"context folded: {len(folded)} messages summarized by {by}")
 
     def _model_summary(self, head: list[dict], folded: list[dict]) -> list[str] | None:
