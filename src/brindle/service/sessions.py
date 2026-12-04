@@ -18,13 +18,16 @@ import threading
 import time
 from concurrent.futures import Future
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterator
+from typing import TYPE_CHECKING, Any, Callable, Iterator
 
 from brindle import agents, app_install, codemap, debuglog, git, scratch, session_sync, spawn, tmux, view, workspaces
 from brindle import sessions as sessions_mod
 from brindle.db import DB, Agent, Workspace
 from brindle.service.dto import SessionDTO
 from brindle.service.errors import ServiceError
+
+if TYPE_CHECKING:
+    from brindle.profiles import Profile
 
 RUNNING_CHOICES = {"o": "open", "a": "start another here, alongside it",
                    "n": "new session in its own worktree", "p": "pause it and start fresh"}
@@ -668,6 +671,27 @@ def _finish_start(root_id: str, refreshes: list[tuple[str, str | None]],
     _log_steps("create after-launch detail", steps)
 
 
+def _launch_checks(db: DB, ws: Workspace, provider: str | None, model: str | None,
+                   profile: str | None) -> tuple[str, Profile | None]:
+    """The supervisor's provider for a lead starting in ``ws``, and a native
+    lead's route, resolved against ``ws`` (its pane's credentials are that
+    workspace's), after the launch's preflight. Raises when it can't start."""
+    with create_step("provider_s"):
+        provider = supervisor_provider(ws.repo_root, provider)
+    if provider is None:
+        raise no_usable_provider()
+    route, lead = None, {}
+    if provider == "native":
+        with create_step("route_s"):
+            route, credentials = native_route(db, ws, model=model, profile=profile)
+        lead = {"route": route, "credentials": credentials}
+    with create_step("preflight_s"):
+        problems = preflight(agents.SUPERVISOR, provider, ws.repo_root, **lead)
+    if problems:
+        raise ServiceError("unavailable", "; ".join(problems), 503)
+    return provider, route
+
+
 def start(db: DB, repo_root: str, *, provider: str | None = None, prompt: str | None = None,
           watch: bool = True, autopilot: bool | None = None, branch: str | None = None,
           worktree: str | None = None, choice: str | None = None,
@@ -690,26 +714,18 @@ def start(db: DB, repo_root: str, *, provider: str | None = None, prompt: str | 
     with create_timing() as steps, codemap.refreshes_held() as refreshes:
         notes: list[Note] = []
         finish, fresh = None, False
-        root = workspaces.adopt_root(db, repo_root)
-        with create_step("provider_s"):
-            provider = supervisor_provider(root.repo_root, provider)
-        if provider is None:
-            raise no_usable_provider()
-        route, lead = None, {}
-        if provider == "native":
-            # Resolved and checked before placing: placing may pause a running
-            # session ("p"), which a refused pick must leave running.
-            with create_step("route_s"):
-                route, credentials = native_route(db, root, model=model, profile=profile)
-            lead = {"route": route, "credentials": credentials}
-            if problems := preflight(agents.SUPERVISOR, provider, root.repo_root, **lead):
-                raise ServiceError("unavailable", "; ".join(problems), 503)
         if branch or worktree:
             deferred: list[Callable[[], Any]] = []
             with create_step("place_s"):
                 ws = workspaces.checkout_for(db, repo_root, branch=branch, worktree=worktree, deferred=deferred)
             finish = deferred[0] if deferred else None
         else:
+            root = workspaces.adopt_root(db, repo_root)
+            if choice == "p":
+                # Replacing a running session: the lead that replaces it starts in this
+                # checkout, so check its launch here before placing pauses that session,
+                # which a refused launch must leave running.
+                _launch_checks(db, root, provider, model, profile)
             with create_step("place_s"):
                 got = place(db, root, choice, session_id, fetched=fetched)
             if not isinstance(got, Placed):
@@ -719,10 +735,7 @@ def start(db: DB, repo_root: str, *, provider: str | None = None, prompt: str | 
                 with create_step("tidy_s"):
                     ws, more = tidy_branch(db, ws)
                 notes = notes + more
-        with create_step("preflight_s"):
-            problems = preflight(agents.SUPERVISOR, provider, ws.repo_root, **lead)
-        if problems:
-            raise ServiceError("unavailable", "; ".join(problems), 503)
+        provider, route = _launch_checks(db, ws, provider, model, profile)
         with create_step("pause_transferred_s"):
             notes += pause_transferred(db, ws)
         if not fresh:

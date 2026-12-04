@@ -251,29 +251,31 @@ def test_new_session_starts_a_native_lead_on_the_pick(db, repo, monkeypatch):
     with pytest.raises(ServiceError):
         post(profile="mine", model="m2", choice="p", session_id="other")
     assert db.get_agent("other").status == "idle"
+    # Opening the running session ("o") launches nothing, so the same refused pick doesn't stop it.
+    opened = routes_actions.start_session(db, {}, {"repo": str(repo), "provider": "native", "profile": "mine",
+                                                   "choice": "o", "session_id": "other"})
+    assert opened["opened"]["id"] == "other"
     monkeypatch.setenv("MY_KEY", "k")
     route = post(profile="mine", model="m2")
     assert (route["base_url"], route["model"], route["api_key_env"]) == ("https://h/v1", "m2", "MY_KEY")
     route = post(model="google/gemini-x")
     assert (route["model"], route["api_key_env"]) == ("gemini-x", "GEMINI_API_KEY")
 
-    # `brindle start -s native`: the supervisor profile's route (native here) is
-    # resolved and validated the same way, and handed to the launch to record.
+    # `brindle start` with no -s, on the owner's configured supervisor choice (a native
+    # profile): its route is resolved, checked and recorded on the lead, as from the app.
     from typer.testing import CliRunner
 
     from brindle import cli
 
-    monkeypatch.setenv("BASE_KEY", "b")
-    handed = []
-    monkeypatch.setattr(svc, "launch", lambda *a, route=None, **kw: handed.append(route) or raise_(SystemExit(0)))
-    monkeypatch.setattr(cli, "_check_updates", lambda root: None)
+    (repo / ".brindle" / "config.local.json").write_text(json.dumps({"supervisor_profile": "mine"}))
+    for helper in ("_check_updates", "_cull_detached", "_local_models_detached", "_settings_sync_detached"):
+        monkeypatch.setattr(cli, helper, lambda *a, **kw: None)
+    before = {a.id for a in db.list_agents()}
     monkeypatch.chdir(repo)
-    result = CliRunner().invoke(cli.app, ["start", "--no-attach", "--yes", "-s", "native"])
-    assert [(r.provider, r.api_key_env) for r in handed] == [("native", "BASE_KEY")], result.output
-
-
-def raise_(e: BaseException):
-    raise e
+    result = CliRunner().invoke(cli.app, ["start", "--no-attach", "--yes", "--no-watch"])
+    [lead] = [a for a in db.list_agents() if a.id not in before]
+    recorded = json.loads(db.mark(lead.id, supervisor.CHOICE_MARK))
+    assert (lead.provider, recorded["api_key_env"], recorded["model"]) == ("native", "MY_KEY", "m"), result.output
 
 
 def test_native_supervisor_leads_through_an_assign_and_a_nudge(db, root, monkeypatch):
