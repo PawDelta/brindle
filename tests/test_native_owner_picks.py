@@ -29,6 +29,7 @@ from brindle.service.dto import ChatMessageDTO
     pytest.param("stop-after-signin", marks=pytest.mark.variant("Stop settles a resumed turn even when the history file is still unwritable")),
     pytest.param("endpoint-after-signin", marks=pytest.mark.variant("A second endpoint failure preserves unfinished inputs for a further Continue")),
     pytest.param("context-pressure", marks=pytest.mark.variant("Context folding preserves each active input in its original order")),
+    pytest.param("long-first-turn", marks=pytest.mark.variant("The first turn compacts old tool results before resuming under a provider context limit")),
     pytest.param("checkpoint-rejected", marks=pytest.mark.variant("An uncommitted checkpoint leaves inputs queued and blocks relaunch work")),
     pytest.param("answered", marks=pytest.mark.variant("An already answered prompt stays in context only")),
 ])
@@ -39,8 +40,11 @@ def test_native_continue_resend(db, tmp_path, monkeypatch, scenario):
     prompt = "Inspect the repository."
     db.add_agent(Agent("n1", ws.id, "dev", "native", None, "interactive", "idle", prompt,
                        None, 1.0, headless=1))
+    long_turn = scenario == "long-first-turn"
+    tool_count = 20 if long_turn else 0
+    context_tokens = 1050 if long_turn else 350 if scenario == "context-pressure" else None
     profile = Profile("dev", "", "native", "", base_url="https://example.test/v1", model="m",
-                      context_tokens=350 if scenario == "context-pressure" else None)
+                      context_tokens=context_tokens)
     monkeypatch.setattr(agents, "_profile_for", lambda *args: profile)
     monkeypatch.setattr(runner, "ollama_kind", lambda *args: False)
     monkeypatch.setattr(Stop, "install", lambda self: None)
@@ -55,16 +59,21 @@ def test_native_continue_resend(db, tmp_path, monkeypatch, scenario):
         followup += f" Fixture: {secret}"
     blocked = scenario not in ("answered", "context-pressure")
     unwritable = scenario in ("unwritable-history", "stop-after-signin")
-    uses_tool = unwritable or scenario in ("completed-tool", "checkpoint-rejected")
+    uses_tool = long_turn or unwritable or scenario in ("completed-tool", "checkpoint-rejected")
     endpoint_failure = scenario == "endpoint-after-signin"
     pane_alive = False
     launches = []
     requests = []
     changed_file = tmp_path / "applied.txt"
 
-    def change_file(_args):
+    def change_file(args):
+        index = args.get("index")
         with changed_file.open("a") as file:
-            file.write("changed\n")
+            file.write(f"{index if long_turn else 'changed'}\n")
+        if long_turn:
+            if index == 2:
+                chat.send(db, "n1", ChatMessageDTO(text=followup))
+            return ToolResult(f"Recorded change {index}. " + "Tool details. " * 24)
         return ToolResult("Recorded the change.")
 
     if uses_tool:
@@ -95,9 +104,15 @@ def test_native_continue_resend(db, tmp_path, monkeypatch, scenario):
 
         def complete(self, system, messages, tools, **kwargs):
             nonlocal endpoint_failure
+            if long_turn:
+                assert len(system) + sum(len(m["content"] or "") for m in messages) <= 4400
             if system == SUMMARY_SYSTEM:
                 return Reply("Earlier work.", [], "stop")
             requests.append(list(messages))
+            if long_turn:
+                if len(requests) <= tool_count:
+                    index = len(requests)
+                    return Reply("", [ToolCall(f"c{index}", "ChangeFile", {"index": index})], "tool_calls")
             if uses_tool and not any(m["role"] == "tool" for m in messages):
                 return Reply("", [ToolCall("c1", "ChangeFile", {})], "tool_calls")
             if blocked:
@@ -195,6 +210,18 @@ def test_native_continue_resend(db, tmp_path, monkeypatch, scenario):
     starts = [e["content"] for e in fresh if e["type"] == "turn_start"]
     expected_start = followup if scenario == "answered" else prompt.replace(secret, "[redacted]")
     assert starts == [expected_start]
+    if long_turn:
+        assert len(requests) == tool_count + 2
+        assert changed_file.read_text().splitlines() == [str(i) for i in range(1, tool_count + 1)]
+        before, recovered = requests[-2:]
+        assert recovered == before
+        assert any(m.get("summary") for m in recovered)
+        tool_ids = [m["tool_call_id"] for m in recovered if m["role"] == "tool"]
+        assert f"c{tool_count}" in tool_ids and "c1" not in tool_ids
+        user_inputs = [m["content"].split("\n")[-1] for m in recovered
+                       if m["role"] == "user" and not m.get("summary")]
+        assert user_inputs == [prompt, followup]
+        return
     assert len(requests) == (3 if uses_tool else 2)
     if uses_tool:
         assert changed_file.read_text() == "changed\n"

@@ -488,13 +488,22 @@ class NativeAgent:
         # 2. Fold the middle into a summary: the task (first user message)
         #    and the recent messages stay as they are. A summary already
         #    there (an earlier fold) is extended, not summarized again.
-        # Keep the unfinished request intact so every active inbox input
-        # still has a position if the next model call stops on credentials.
-        active_ids = set(self.input_ids)
-        keep_from = next((i for i, m in enumerate(self.messages[:keep_from])
-                          if "inbox" in m and m["inbox"][0] in active_ids), keep_from)
         start = 3 if len(self.messages) > 2 and self.messages[1].get("summary") else 1
-        folded = self.messages[start:keep_from]
+        if keep_from <= start:
+            return
+        # Fold complete exchanges, including the results of calls at the boundary.
+        while keep_from < len(self.messages) and self.messages[keep_from]["role"] == "tool":
+            keep_from += 1
+        # Keep active inbox inputs verbatim and in order while compacting work
+        # around them. The credential checkpoint still needs their references.
+        active_ids = set(self.input_ids)
+        retained = []
+        folded = []
+        for message in self.messages[start:keep_from]:
+            if "inbox" in message and message["inbox"][0] in active_ids:
+                retained.append(message)
+            else:
+                folded.append(message)
         if not folded:
             return
         self.folded += len(folded)
@@ -512,11 +521,8 @@ class NativeAgent:
         self.messages[1:keep_from] = [
             {"role": "user", "content": summary, "summary": True},
             {"role": "assistant", "content": "Understood; continuing from that state.", "tool_calls": []},
+            *retained,
         ]
-        # Recent messages must not start with a tool result whose call was
-        # folded away: drop leading orphans.
-        while len(self.messages) > 3 and self.messages[3]["role"] == "tool":
-            del self.messages[3]
         self._record("note", kind="fold", text=f"context folded: {len(folded)} messages summarized by {by}")
 
     def _model_summary(self, head: list[dict], folded: list[dict]) -> list[str] | None:
