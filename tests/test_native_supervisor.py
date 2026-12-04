@@ -8,7 +8,7 @@ from dataclasses import replace
 
 import pytest
 
-from brindle import agents, autopilot, chat, keystore, workspaces
+from brindle import agents, autopilot, chat, config, keystore, visual_offers, workspaces
 from brindle.db import Agent
 from brindle.native import runner, supervisor
 from brindle.pro import managed_models
@@ -45,7 +45,10 @@ def test_supervisor_tools_lists_and_calls_brindle_tools(db, root, monkeypatch):
     assert not result.is_error and "Settings API" in result.content    # the server's answer, passed back
 
 
-def test_only_the_persons_message_unblocks_autopilot_once(db, root):
+def test_only_the_persons_message_unblocks_autopilot_once(db, root, monkeypatch):
+    monkeypatch.setenv("BRINDLE_VISUALS", "1")
+    config.set_user("visuals", "on")
+
     def blocked() -> bool:
         return db.get_autopilot("boss").state == "blocked"
 
@@ -56,6 +59,7 @@ def test_only_the_persons_message_unblocks_autopilot_once(db, root):
     db.enqueue("boss", "Started task t1.", None)                 # brindle's own notice
     db.enqueue("boss", "w1 finished: tests pass", "w1")          # a worker's mail
     db.set_status("boss", "processing")
+    visual_offers.offer(db, db.get_agent("boss"), "Which layout?", "layout")   # the running turn's offer
     send_from_app("Use Postgres.")                               # busy: still its inbox, not the outbox
 
     for _ in range(2):   # between turns: neither is the person
@@ -63,12 +67,14 @@ def test_only_the_persons_message_unblocks_autopilot_once(db, root):
         assert got is not None and not got.person and blocked()
     texts = supervisor.drain(db, "boss")                          # mid-turn
     assert len(texts) == 1 and texts[0].endswith("Use Postgres.") and not blocked()
+    assert visual_offers.current(db, "boss") is not None          # sent mid-turn: it answers no offer
 
     autopilot.need_user(db, "boss", "Which port?", ask=True)
     db.set_status("boss", "idle")
     send_from_app("5432.")
     got = supervisor.take_turn_input(db, "boss")                  # between turns
     assert got is not None and got.person and not blocked()
+    assert visual_offers.current(db, "boss") is None
     autopilot.need_user(db, "boss", "Anything else?", ask=True)
     assert supervisor.take_turn_input(db, "boss") is None and blocked()   # claimed once: no second unblock
 
