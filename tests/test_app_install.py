@@ -486,15 +486,69 @@ def test_a_copy_that_arrives_as_its_vouch_ends_is_still_checked(monkeypatch):
     monkeypatch.setattr(app_install, "threading", SimpleNamespace(
         Thread=lambda target, **_: SimpleNamespace(start=lambda: threads.append(target))))
     monkeypatch.setattr(app_install, "_vouching", set())
-    monkeypatch.setattr(app_install, "_again", set(), raising=False)
+    monkeypatch.setattr(app_install, "_again", set())
 
     def settled(bundle):
         looked.append(bundle)
         if len(looked) == 1:
-            app_install.vouch_soon(bundle)      # the new copy, seen just as the old one settled
+            app_install.vouch_soon(bundle, again=True)      # the new copy, seen just as the old one settled
         return True
 
     monkeypatch.setattr(app_install, "settled", settled)
     app_install.vouch_soon("/Applications/brindle.app")
     threads.pop()()
     assert (looked, threads, app_install._vouching) == (["/Applications/brindle.app"] * 2, [], set())
+
+
+class _Clock:
+    """The vouching thread's clock: its pause between looks moves it on."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+    def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return lambda seconds: setattr(self, "now", self.now + seconds)
+
+
+def test_a_copy_that_never_settles_is_given_up_on_however_often_it_is_asked_about(monkeypatch):
+    """Every start held back asks whether the copy is ready, and that asks the
+    vouching thread to look. Counted as a new copy, each ask gave the thread a
+    fresh patience: a copy that never passed kept it, and a daemon waiting
+    for it to end before its restart, running forever."""
+    threads, looked, clock = [], [], _Clock()
+    monkeypatch.setattr(app_install, "threading", SimpleNamespace(
+        Thread=lambda target, **_: SimpleNamespace(start=lambda: threads.append(target))))
+    monkeypatch.setattr(app_install, "_vouching", set())
+    monkeypatch.setattr(app_install, "_again", set())
+    monkeypatch.setattr(app_install, "time", clock)
+
+    def settled(bundle):
+        looked.append(clock.now)
+        assert len(looked) < 100, "never gave up"
+        app_install.vouch_soon(bundle)          # a held-back start asks about it (ready)
+        return False
+
+    monkeypatch.setattr(app_install, "settled", settled)
+    app_install.vouch_soon("/Applications/brindle.app", patience=10)
+    threads.pop()()
+    assert (len(looked), threads, app_install._vouching) == (10, [], set())
+
+
+def test_a_replaced_daemon_restarts_by_its_deadline_though_its_check_never_ends(monkeypatch):
+    """The daemon waits for its check of the new copy before it restarts,
+    from the first time either its watch or a refused launch saw the change,
+    but not for ever: a check that never ends kept it on the old code."""
+    from brindle.daemon import lifecycle
+
+    monkeypatch.setattr(app_install, "settling", lambda: True)
+    daemon = SimpleNamespace(should_exit=False)
+    seen = []
+    for now in (100.0, 100.0 + lifecycle.UPDATE_SETTLE_SECONDS - 1, 100.0 + lifecycle.UPDATE_SETTLE_SECONDS):
+        lifecycle._restart_on_update(daemon, now)
+        seen.append(daemon.should_exit)
+    assert seen == [False, False, True]

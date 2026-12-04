@@ -558,11 +558,12 @@ def test_a_real_quarantined_app_starts_only_once_brindle_clears_its_mark(tmp_pat
 
     monkeypatch.setattr(app_install, "own_bundle", lambda: str(tmp_path / "elsewhere.app"))
     assert [settle(), settle()] == [False, False] and e2e.marked(engine)     # not ours: left marked
-    # Ours, dropped over the copy this engine runs from, while a hook's launcher
-    # waits for its stamp, and the daemon alone is running. Nothing but its
-    # watch noticing the install changed sets the check off; it restarts only
-    # once that check is done: the mark cleared once the signature passed and
-    # the copy stamped. The launcher that was waiting then starts it.
+    # Ours, dropped over the copy this engine runs from while the daemon (alone
+    # running) was still starting, before its watch first looked; a hook's
+    # launcher waits for its stamp. An agent launch then is refused, and only
+    # sets the check off: the daemon restarts once that check is done (the
+    # mark cleared once the signature passed, the copy stamped), with no
+    # second launch to remind it. The launcher that was waiting starts it.
     import asyncio
 
     from brindle.daemon import lifecycle, session_review
@@ -573,28 +574,36 @@ def test_a_real_quarantined_app_starts_only_once_brindle_clears_its_mark(tmp_pat
     monkeypatch.setattr(app_install, "threading", SimpleNamespace(
         Thread=lambda target, **_: SimpleNamespace(start=lambda: pending.append(target))))
     monkeypatch.setattr(app_install, "_vouching", set())
+    monkeypatch.setattr(app_install, "_again", set())
     monkeypatch.setattr(app_install, "time", clock)
     monkeypatch.setitem(app_install.settled.__kwdefaults__, "clock", clock)
     # The watch's other checks are not this test's.
     monkeypatch.setattr(session_review.ReadinessWatch, "sweep_safely", lambda self: None)
     for check in ("_purge_typed_words", "_sync_shared_docs", "_send_share_invites"):
         monkeypatch.setattr(lifecycle, check, lambda: None)
-    ticks, daemon = [], SimpleNamespace(should_exit=False)
-    monkeypatch.setattr(upgrade, "_stamp", lambda: ("the new copy",) if ticks else ("the copy before",))
+    stamps, ticks, daemon = ["the copy before"], [], SimpleNamespace(should_exit=False)
+    monkeypatch.setattr(upgrade, "_stamp", lambda: (stamps[-1],))
+    monkeypatch.setattr(upgrade, "install", upgrade.InstallWatch())     # the daemon, started on the copy before
+    monkeypatch.setattr(upgrade, "on_stale_launch", lambda: lifecycle._restart_on_update(daemon, 0))
 
     async def tick(_seconds):
-        # The new copy is in place from the first tick; the vouching thread
-        # the watch started runs (to the end) between its ticks.
+        # The vouching thread runs (to the end) between the watch's passes.
         ticks.append(len(pending))
         while pending:
             pending.pop(0)()
+        if len(ticks) > 3:
+            daemon.should_exit = "never restarted"
 
     def the_daemon_runs():
+        stamps.append("the new copy")
+        with pytest.raises(upgrade.StaleInstall):
+            upgrade.check_launch()
+        assert (daemon.should_exit, len(pending)) == (False, 1)
         asyncio.run(lifecycle._watch(daemon, None, False, wait=tick, clock=lambda: 0))
 
     monkeypatch.setattr(app_install, "LAUNCHER_WAIT", waiting)
     script.write_text(app_install.launcher_text(str(app), home))
     running = SimpleNamespace(path=str(app), run_pending=the_daemon_runs)
     assert _waits_then_reaches_the_new_engine(running, [str(script), "_hook", "stop"])
-    assert (ticks, daemon.should_exit) == ([0, 1], True)     # stayed until its check of the new copy ran
+    assert (ticks, daemon.should_exit) == ([1], True)       # restarted on its first pass after the check
     assert not e2e.marked(engine)
