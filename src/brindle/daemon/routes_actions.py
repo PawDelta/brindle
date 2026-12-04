@@ -39,6 +39,7 @@ from starlette.routing import Route
 
 from brindle import (agents, autopilot, bus, gates, git, identity_lock, knowledge, pipeline, preflight, safe_dir, scratch,
                      spawn, tmux, workspaces)
+from brindle import session_sync
 from brindle import sessions as sessions_mod
 from brindle.daemon import session_review as review
 from brindle.daemon import terminal
@@ -1351,8 +1352,8 @@ def _settle_phase_pr(db: DB, root_id: str, phase: str, state: str, why: str | No
                    "Open or push the session PR yourself once that's resolved.")
 
 
-# The session branches whose phase landing waits (its PR merging or closing on the forge, or
-# the checkout busy) and since when: looked at again after PREPARE_AGAIN_SECONDS, not every sweep.
+# Session branches waiting on a PR, a checkout lock, or a remote refresh.
+# Looked at again after PREPARE_AGAIN_SECONDS, not every sweep.
 _PHASE_WAITING: dict[tuple[str, str], tuple[str, float]] = {}
 
 
@@ -1407,6 +1408,23 @@ def _land_phase_now(db: DB, root_id: str, key: tuple[str, str], phase: str, sha:
             _settle_phase_pr(db, root.id, phase, "refused", "; ".join(why))
             return {"landed": False, "refused": why}
         try:
+            base = ws.base_branch
+            assert base is not None  # phase_reasons requires a base
+            has_origin = git.has_remote(ws.path)
+            if has_origin and not session_sync.fetch(ws.repo_root, base, raise_on_refusal=True):
+                _PHASE_WAITING[key] = (sha, time.monotonic())
+                return {"landed": False, "waiting": f"couldn't refresh origin/{base}"}
+            target = git.pr_base_ref(ws.path, base) if has_origin else base
+            if target == f"refs/remotes/origin/{base}" and git.changed_files_match_base(ws.path, target, sha):
+                _PHASE_WAITING.pop(key, None)
+                _settle_phase_pr(db, root.id, phase, "skipped")
+                gates.tell(db, root.id, f"[brindle PR] Skipped the session PR for phase {phase!r}. "
+                           f"Its changes are already on origin/{base}.")
+                return {"landed": False, "skipped": True}
+            if not git.has_pr_changes(ws.path, target, sha):
+                reason = f"{sha[:12]} has no commits ahead of {base}"
+                _settle_phase_pr(db, root.id, phase, "refused", reason)
+                return {"landed": False, "refused": [reason]}
             url = _land_phase(db, root, ws, key, phase, sha)
         except BlockingIOError as e:
             return {"landed": False, "waiting": str(e)}
