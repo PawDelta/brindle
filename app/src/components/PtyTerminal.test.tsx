@@ -82,6 +82,36 @@ const dropped = (x: number, y: number, ...paths: string[]) => ({ type: "drop", x
 
 const parsed = (term: import("@xterm/xterm").Terminal) => act(() => new Promise<void>((r) => term.write("", r)));
 
+it("asks for a daily ping on an arrow key but still forwards wheel input and terminal replies", async () => {
+  const requests: string[] = [];
+  const client = new DaemonClient({
+    baseUrl: "http://daemon.test",
+    token: "test",
+    fetch: async (input) => {
+      requests.push(new URL(String(input)).pathname);
+      return Response.json({ ok: true });
+    },
+  });
+  const written: string[] = [];
+  const open: PtyViewOpener = () => ({ write: (data) => void written.push(data), resize() {}, focus() {}, close() {} });
+  const props = { at: { server: null, target: "s:@1" }, open, activityClient: client };
+  render(<PtyTerminal {...props} />);
+  const term = xterms.at(-1)!;
+
+  act(() => term.write("\x1b[?1049h\x1b[6n"));
+  await parsed(term);
+  expect(written).toEqual(["\x1b[1;1R"]);
+  expect(requests).toEqual([]);
+
+  act(() => void term.element!.dispatchEvent(new WheelEvent("wheel", { deltaY: -1, deltaMode: WheelEvent.DOM_DELTA_LINE, bubbles: true, cancelable: true })));
+  expect(written).toEqual(["\x1b[1;1R", "\x1b[A"]);
+  expect(requests).toEqual([]);
+
+  act(() => void term.textarea!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", keyCode: 38, bubbles: true, cancelable: true })));
+  expect(written).toEqual(["\x1b[1;1R", "\x1b[A", "\x1b[A"]);
+  expect(requests).toEqual(["/v1/active-ping/send"]);
+});
+
 it("hears the webview's own file drops at the pointer as they land, their bytes read on asking, and ignores drags of anything else", async () => {
   const { listenForDrops } = await vi.importActual<typeof import("../api/attachments")>("../api/attachments");
   const received: { type: string; x?: number; y?: number; read?(): Promise<unknown[]> }[] = [];
