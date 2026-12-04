@@ -103,6 +103,26 @@ def own_app(tmp_path, monkeypatch):
     return app
 
 
+# ls as on a Mac that adds no provenance attribute (GitHub's runners): the @
+# after a mode in its listing of the trees shows a quarantine mark alone, so
+# it goes when the mark comes off. Here every file has provenance, so the @
+# never changes.
+_RUNNER_LS = r"""
+[ "$1" = -liRAT ] || exec /bin/ls "$@"
+/bin/ls "$@" | while IFS= read -r line; do
+  case $line in
+    /*:) dir=${line%:} ;;
+    [\ 0-9]*)
+      entry=${line% -> *}
+      sign=' '
+      /usr/bin/xattr -s -p com.apple.quarantine "$dir/${entry##* }" >/dev/null 2>&1 && sign=@
+      line=$(printf '%s\n' "$line" | /usr/bin/sed -E "s/^( *[0-9]+ .{10})[@+ ]/\1$sign/") ;;
+  esac
+  printf '%s\n' "$line"
+done
+"""
+
+
 @pytest.mark.variant("runs the real launcher script, whose stat(1) and codesign are macOS's: "
                      "the Linux coverage run can't measure it")
 @pytest.mark.skipif(sys.platform != "darwin", reason="the launcher script is macOS's")
@@ -140,12 +160,12 @@ def test_the_launcher_starts_only_the_copy_vouched_for(tmp_path, monkeypatch):
 
     # Its own check of a copy nothing vouched for, with a signature that
     # passes: `during` runs inside the signature check, `after` at the first
-    # look for marks after it.
+    # look for marks after it. ls lists as GitHub's runners do.
     fakes = tmp_path / "fakes"
     fakes.mkdir()
     (fakes / "codesign").write_text(f'#!/bin/sh\ntouch {fakes}/verified\n[ -f {fakes}/during ] && . {fakes}/during\nexit 0\n')
     (fakes / "ls").write_text(f'#!/bin/sh\nif [ -f {fakes}/verified ] && [ -f {fakes}/after ]; then\n'
-                              f'  . {fakes}/after; rm -f {fakes}/after\nfi\nexec /bin/ls "$@"\n')
+                              f'  . {fakes}/after; rm -f {fakes}/after\nfi\n{_RUNNER_LS}')
     for fake in ("codesign", "ls"):
         (fakes / fake).chmod(0o755)
     monkeypatch.setattr(app_install, "CODESIGN", str(fakes / "codesign"))

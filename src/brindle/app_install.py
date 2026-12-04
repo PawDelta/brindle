@@ -527,8 +527,11 @@ quiet() {{
 # The trees' folders themselves and all under them carry no mark.
 clean() {{ ! marked -ldA@ {trees} && ! marked -lRA@ {trees}; }}
 # Every entry of the trees, as what changes when one is replaced or written
-# (not when its mark comes off).
-entries() {{ {ls} -liRAT {trees} 2>/dev/null; }}
+# (not when its mark comes off). ls -l follows the mode with @ while a file
+# has any extended attribute (+ for an ACL alone): where macOS adds no
+# provenance attribute, as on GitHub's runners, the @ went with the mark and
+# every cleared copy looked changed. That sign is left out.
+entries() {{ {ls} -liRAT {trees} 2>/dev/null | /usr/bin/sed -E 's/^( *[0-9]+ .{{10}})[@+]/\\1 /'; }}
 # Check all of the copy here (it only reads the copy), take the download's
 # mark off it once its signature passes, as the engine does, and vouch for
 # it. The trees are listed before the signature check and must be the same
