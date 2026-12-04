@@ -490,8 +490,8 @@ LOG={log}
 PY="$APP/{python}"
 print() {{ /usr/bin/stat -L -f '%i:%z:%m' "$APP/{plist}" "$APP/{seal}" "$PY" 2>/dev/null; }}
 # Whether anything in the folders given after ls's flags carries a download's
-# quarantine mark, which brindle takes off its own engine once the copy is
-# checked: macOS judges each marked program again when it is started, and
+# quarantine mark, which brindle's engine (never this script) takes off its
+# own copy once it is checked: macOS judges each marked program again when it is started, and
 # offers to move the whole app to the Trash. Yes when that can't be told (a
 # link, a part that can't be read), so nothing marked is passed over.
 marked() {{
@@ -510,10 +510,13 @@ marked() {{
 # download's mark always comes with new files, which change the fingerprint
 # and send the start down the full check below; only a mark put by hand on a
 # file of a copy already vouched for keeps the fingerprint, and then it is
-# the programs macOS judges that matter.
+# the programs macOS judges that matter. The fingerprint is read again after
+# that scan: a copy that arrived during it isn't the one vouched for, and
+# must not be started.
 vouched() {{
   now=$(print) || now=
-  [ -n "$now" ] && [ "$now" = "$(/bin/cat "$STAMP" 2>/dev/null)" ] && ! marked -lA@ {executable_dirs}
+  [ -n "$now" ] && [ "$now" = "$(/bin/cat "$STAMP" 2>/dev/null)" ] && ! marked -lA@ {executable_dirs} \\
+    && [ "$(print)" = "$now" ]
 }}
 # Whether the copy has stopped being written: its key files are all there and
 # none has changed for a while. Sets t, the time now.
@@ -523,32 +526,31 @@ quiet() {{
 }}
 # The trees' folders themselves and all under them carry no mark.
 clean() {{ ! marked -ldA@ {trees} && ! marked -lRA@ {trees}; }}
-# Every entry of the trees, as what changes when one is replaced or written
-# (not when its mark comes off).
+# Every entry of the trees, as what changes when one is replaced or written.
 entries() {{ {ls} -liRAT {trees} 2>/dev/null; }}
-# Check all of the copy here (it only reads the copy), take the download's
-# mark off it once its signature passes, as the engine does, and vouch for
-# it. The trees are listed before the signature check and must be the same
-# after it and after the mark comes off: a copy written meanwhile isn't the
-# one checked, and is neither cleared of the rest of its mark nor stamped.
+# Check all of the copy here (it only reads the copy) and vouch for it, but
+# only a copy that carries no download's mark. The launcher never takes a
+# mark off: a shell can't bind that to the very files whose signature passed
+# (it can't hold them open as the engine does, nor open a link itself), so a
+# marked copy is left to the engine, which clears it through its open files
+# once the signature passes and stamps it, and to the app at its launch. The
+# trees are listed before the signature check and must be the same after it:
+# a copy written meanwhile isn't the one checked, and isn't stamped.
 verify() {{
   # Only the copy just looked at (now), as it was until its trees were
   # listed: one replaced since hasn't been seen quiet, and isn't checked
   # here (status 2). Nor is a check that failed while the copy changed under
-  # it a failure of the copy checked (2 again, not 1).
+  # it, or one of a marked copy (the engine's to release), a failure of the
+  # copy checked (2 again, not 1).
   before=$(print) && [ -n "$before" ] && [ "$before" = "$now" ] || return 2
   listed=$(entries)
-  [ "$(print)" = "$before" ] || return 2
+  [ "$(print)" = "$before" ] && clean || return 2
   check_copy && return 0
-  [ "$(print)" = "$before" ] && return 1
+  clean && [ "$(print)" = "$before" ] && return 1
   return 2
 }}
 check_copy() {{
-  {codesign} --verify --deep --strict "$APP" >/dev/null 2>&1 && [ "$(entries)" = "$listed" ] || return 1
-  if ! clean; then
-    /usr/bin/xattr -d -r -s {quarantine} {trees} >/dev/null 2>&1
-    clean && [ "$(entries)" = "$listed" ] || return 1
-  fi
+  {codesign} --verify --deep --strict "$APP" >/dev/null 2>&1 && [ "$(entries)" = "$listed" ] && clean || return 1
   # The fingerprint is read last, after the scan: a copy replaced during the
   # scan isn't the one checked, and must not be stamped or started.
   after=$(print) && [ "$before" = "$after" ] || return 1
@@ -582,25 +584,31 @@ attempt() {{
     fi
   }} 9>>"$LOCK"
 }}
+# Start the engine as the app and its own command line do: isolated (-I: no
+# PYTHONPATH or other PYTHON* settings, no user site-packages, so no
+# sitecustomize from outside the app, nothing from the current folder), and
+# writing no bytecode into the signed app (-B).
+start() {{ exec "$PY" -I -B -m brindle "$@"; }}
 LOCK="$STAMP.lock"
 begun=
 tries=0
 while :; do
-  vouched && exec "$PY" -P -m brindle "$@"
+  vouched && start "$@"
   # When this launch began waiting for a check (0, so no failure is ever
   # repeated by it, when the time can't be told).
   [ -n "$begun" ] || begun=$({clock} +%s)
   case $begun in ''|*[!0-9]*) begun=0 ;; esac
   # Nothing vouched for this copy: once it has stopped being written, check
-  # it here at once rather than waiting out the polls for the engine to.
+  # it here at once rather than waiting out the polls for the engine to. A
+  # marked copy isn't checked here: the polls wait for the engine's stamp.
   if [ "$tries" -ge {polls} ]; then
     attempt last
-    vouched && exec "$PY" -P -m brindle "$@"
+    vouched && start "$@"
     break
   fi
   if quiet; then
     attempt
-    vouched && exec "$PY" -P -m brindle "$@"
+    vouched && start "$@"
   fi
   tries=$((tries + 1))
   /bin/sleep 0.5
@@ -655,26 +663,73 @@ def launcher() -> str | None:
     return str(path)
 
 
+def replaced() -> None:
+    """The install this engine runs from changed under it (`upgrade.install`
+    saw it). When that install is an app, settle the copy now there on a
+    background thread: a downloaded copy keeps its quarantine mark until this
+    engine takes it off, and the launcher hooks start waits for that, never
+    taking a mark off itself."""
+    bundle = own_bundle()
+    if bundle is not None:
+        vouch_soon(bundle, again=True)
+
+
 _vouching: set[str] = set()
+_again: set[str] = set()     # bundles asked for again while their thread was still running
 
 
-def vouch_soon(bundle: str, *, patience: float = 300.0) -> None:
+def vouch_soon(bundle: str, *, patience: float = 300.0, again: bool = False) -> None:
     """Settle ``bundle`` on a background thread, so its launcher finds it
-    vouched for without checking it itself."""
+    vouched for without checking it itself, giving up after ``patience``.
+    ``again``: the install was seen replaced (`replaced`), not merely asked
+    about (`ready`, which asks on every start it holds back): a thread still
+    running then looks again before it ends, with its own patience for the
+    new copy, as its last look may have found the copy before it settled."""
     with _lock:
         # Not skipped for a bundle vouched for before: that may be the copy
         # an update replaced, and the new one needs vouching for.
         if bundle in _vouching:
+            if again:
+                _again.add(bundle)
             return
         _vouching.add(bundle)
+    deadline = [time.monotonic() + patience]
+    held = [True]     # this thread's registration, let go of exactly once
+
+    def let_go() -> None:
+        # Under _lock. Once let go, the bundle may be another thread's.
+        if held[0]:
+            held[0] = False
+            _vouching.discard(bundle)
+
+    def done() -> bool:
+        if time.monotonic() < deadline[0] and not settled(bundle):
+            return False
+        with _lock:
+            # Seen replaced meanwhile: look again before letting go, under
+            # the same lock the ask takes, so no ask falls in between.
+            if bundle not in _again:
+                let_go()
+                return True
+            _again.discard(bundle)
+        deadline[0] = max(deadline[0], time.monotonic() + patience)
+        return False
 
     def work() -> None:
         try:
-            end = time.monotonic() + patience
-            while time.monotonic() < end and not settled(bundle):
+            while not done():
                 time.sleep(QUIET_SECONDS / 2)
         finally:
             with _lock:
-                _vouching.discard(bundle)
+                let_go()    # only if it failed before letting go itself
 
     threading.Thread(target=work, name="brindle-app-vouch", daemon=True).start()
+
+
+def settling() -> bool:
+    """Whether a thread is still settling the app this engine runs from: a
+    process about to exit for an update waits for it (it ends within its
+    patience), or the copy it would have released keeps its mark."""
+    bundle = own_bundle()
+    with _lock:
+        return bundle is not None and bundle in _vouching

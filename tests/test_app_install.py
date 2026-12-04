@@ -15,6 +15,7 @@ import select
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -123,7 +124,7 @@ def test_the_launcher_starts_only_the_copy_vouched_for(tmp_path, monkeypatch):
     def run():
         return subprocess.run([str(script), "_hook", "stop"], capture_output=True, text=True, timeout=120)
 
-    assert run().stdout == "engine ran: -P -m brindle _hook stop\n"
+    assert run().stdout == "engine ran: -I -B -m brindle _hook stop\n"
 
     # Marked as a download is, after it was vouched for: its fingerprint is as it was.
     libc, tool = ctypes.CDLL(None), os.fsencode(app / app_install.ENGINE / "bin" / "brindle")
@@ -140,7 +141,7 @@ def test_the_launcher_starts_only_the_copy_vouched_for(tmp_path, monkeypatch):
 
     # Its own check of a copy nothing vouched for, with a signature that
     # passes: `during` runs inside the signature check, `after` at the first
-    # look for marks after it.
+    # listing after it.
     fakes = tmp_path / "fakes"
     fakes.mkdir()
     (fakes / "codesign").write_text(f'#!/bin/sh\ntouch {fakes}/verified\n[ -f {fakes}/during ] && . {fakes}/during\nexit 0\n')
@@ -161,28 +162,108 @@ def test_the_launcher_starts_only_the_copy_vouched_for(tmp_path, monkeypatch):
                 (fakes / name).write_text(text + "\n")
         return run()
 
-    assert checked_run().stdout == "engine ran: -P -m brindle _hook stop\n"
+    assert checked_run().stdout == "engine ran: -I -B -m brindle _hook stop\n"
     assert stamp.read_text().rstrip("\n") == app_install.fingerprint(str(app))
 
-    # Marked as a download is, the engine folder itself, and deep in it while
-    # it was checked: the mark comes off once the signature passed, then it runs.
-    engine, deep = os.fsencode(app / app_install.ENGINE), app / app_install.ENGINE / "lib" / "brindle.py"
-    assert libc.setxattr(engine, app_install.QUARANTINE.encode(), b"0081;0;Safari;", 14, 0, 0) == 0
-    cleared = checked_run(during=f"/usr/bin/xattr -w {app_install.QUARANTINE} 0081 {deep}")
-    assert (cleared.stdout, stamp.read_text().rstrip("\n")) == ("engine ran: -P -m brindle _hook stop\n",
-                                                                 app_install.fingerprint(str(app)))
-    assert [libc.getxattr(path, app_install.QUARANTINE.encode(), None, 0, 0, 0)
-            for path in (engine, os.fsencode(deep))] == [-1, -1]
+    # Marked as a download is: the engine folder itself, a link in it (its own
+    # mark), a file deep in it. The launcher neither checks nor starts it, and
+    # never takes a mark off, not even for a moment (that would change each
+    # entry's ctime): the engine releases a marked copy, through its open files.
+    engine, deep = app / app_install.ENGINE, app / app_install.ENGINE / "lib" / "brindle.py"
+    link = app / app_install.ENGINE / "lib" / "link"
+    link.symlink_to("brindle.py")
+    for marked, nofollow in ((engine, 0), (link, 1), (deep, 0)):
+        assert libc.setxattr(os.fsencode(marked), app_install.QUARANTINE.encode(), b"0081;0;Safari;", 14, 0,
+                             nofollow) == 0
+    marks = [os.lstat(path).st_ctime_ns for path in (engine, link, deep)]
+    left = checked_run()
+    assert (left.returncode, left.stdout, stamp.exists(), (fakes / "verified").exists()) == (
+        app_install.UNAVAILABLE, "", False, False)
+    assert [os.lstat(path).st_ctime_ns for path in (engine, link, deep)] == marks
+    for marked, nofollow in ((engine, 0), (link, 1), (deep, 0)):
+        assert libc.removexattr(os.fsencode(marked), app_install.QUARANTINE.encode(), nofollow) == 0
 
-    assert libc.setxattr(os.fsencode(deep), app_install.QUARANTINE.encode(), b"0081", 4, 0, 0) == 0
-    deep.chmod(0o444)                         # a mark that can't come off: nothing starts, nothing is stamped
-    assert (checked_run().returncode, stamp.exists()) == (app_install.UNAVAILABLE, False)
-    deep.chmod(0o644)
+    # Marked while its signature was checked: not stamped, not started, the mark left on.
+    arrived = checked_run(during=f"/usr/bin/xattr -w {app_install.QUARANTINE} 0081 {deep}")
+    assert (arrived.returncode, arrived.stdout, stamp.exists()) == (app_install.UNAVAILABLE, "", False)
+    assert libc.getxattr(os.fsencode(deep), app_install.QUARANTINE.encode(), None, 0, 0, 0) == 4
     assert libc.removexattr(os.fsencode(deep), app_install.QUARANTINE.encode(), 0) == 0
 
     plist = app / app_install.KEY_FILES[0]
     replaced = checked_run(after=f"rm {plist}; echo newer > {plist}")                       # replaced during the last scan
     assert (replaced.returncode, replaced.stdout, stamp.exists()) == (app_install.UNAVAILABLE, "", False)
+
+
+@pytest.mark.variant("runs the real launcher script and a real interpreter, macOS's stat(1) among them: "
+                     "the Linux coverage run can't measure it")
+@pytest.mark.skipif(sys.platform != "darwin", reason="the launcher script is macOS's")
+def test_a_launcher_start_ignores_the_callers_python_settings(tmp_path):
+    """Helpers that ran the engine with -I -B (the active-ping send) now start
+    through the launcher, which ran it with -P alone: a PYTHONPATH in the
+    caller's environment put its own sitecustomize, and even its own brindle,
+    ahead of the app's. The engine starts as the app starts it."""
+    import venv
+
+    home, app = tmp_path / "home", _bundle(tmp_path)
+    interpreter = tmp_path / "interpreter"
+    venv.create(interpreter, with_pip=False, symlinks=True)
+    (interpreter / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
+     / "brindle.py").write_text('import sys\nprint("the app\'s brindle:", "sitecustomize" in sys.modules,'
+                                ' sys.flags.isolated, sys.dont_write_bytecode)\n')
+    (app / app_install.PYTHON).write_text(f'#!/bin/sh\nexec {interpreter}/bin/python "$@"\n')
+    theirs = tmp_path / "theirs"
+    theirs.mkdir()
+    (theirs / "sitecustomize.py").write_text('print("their sitecustomize")\n')
+    (theirs / "brindle.py").write_text('print("their brindle")\n')
+    script = tmp_path / "launcher"
+    script.write_text(app_install.launcher_text(str(app), home))
+    script.chmod(0o755)
+    stamp = app_install.stamp_path(str(app), home)
+    stamp.parent.mkdir(parents=True)
+    stamp.write_text(app_install.fingerprint(str(app)) + "\n")
+
+    ran = subprocess.run([str(script), "_hook", "stop"], capture_output=True, text=True,
+                         env={**os.environ, "PYTHONPATH": str(theirs)})
+    assert (ran.stdout, ran.stderr, ran.returncode) == ("the app's brindle: False 1 True\n", "", 0)
+
+
+def _launcher_with(tmp_path, monkeypatch, app, home, fakes):
+    """The launcher of ``app``, starting at its last try at once, with the
+    ``ls`` and ``codesign`` in ``fakes``."""
+    for fake in ("codesign", "ls"):
+        (fakes / fake).chmod(0o755)
+    monkeypatch.setattr(app_install, "LAUNCHER_WAIT", 0)
+    monkeypatch.setattr(app_install, "CODESIGN", str(fakes / "codesign"))
+    monkeypatch.setattr(app_install, "LS", str(fakes / "ls"))
+    script = tmp_path / "launcher"
+    script.write_text(app_install.launcher_text(str(app), home))
+    script.chmod(0o755)
+    app_install.stamp_path(str(app), home).parent.mkdir(parents=True)
+    return script
+
+
+@pytest.mark.variant("a race in the real launcher script, whose stat(1) and lockf are macOS's: "
+                     "the Linux coverage run can't measure it")
+@pytest.mark.skipif(sys.platform != "darwin", reason="the launcher script is macOS's")
+def test_the_launcher_never_starts_a_copy_that_arrived_during_its_scan(tmp_path, monkeypatch):
+    """A start from the copy vouched for read its fingerprint, then scanned
+    its executables for marks, then started the engine: a copy that arrived
+    during that scan was started, unchecked (#605's audit)."""
+    home, app, fakes = tmp_path / "home", _bundle(tmp_path), tmp_path / "fakes"
+    fakes.mkdir()
+    python = app / app_install.PYTHON
+    (fakes / "newer").write_text('#!/bin/sh\necho "newer engine ran"\n')
+    (fakes / "newer").chmod(0o755)
+    # The scan of the executables, a new engine arriving as it runs (once).
+    (fakes / "ls").write_text(f'#!/bin/sh\nif [ "$1" = -lA@ ] && rm {fakes}/swap 2>/dev/null; then\n'
+                              f'  rm {python}; cp -p {fakes}/newer {python}\nfi\nexec /bin/ls "$@"\n')
+    (fakes / "codesign").write_text("#!/bin/sh\nexit 1\n")         # the newcomer isn't whole yet
+    script = _launcher_with(tmp_path, monkeypatch, app, home, fakes)
+    app_install.stamp_path(str(app), home).write_text(app_install.fingerprint(str(app)) + "\n")
+    (fakes / "swap").touch()
+
+    ran = subprocess.run([str(script), "_hook", "stop"], capture_output=True, text=True)
+    assert ((fakes / "swap").exists(), ran.stdout, ran.returncode) == (False, "", app_install.UNAVAILABLE)
 
 
 @pytest.mark.variant("runs the real launcher script, whose stat(1), lockf and codesign are macOS's: "
@@ -271,7 +352,7 @@ def test_hooks_after_an_update_verify_once_without_waiting(tmp_path, monkeypatch
                     os.close(mine)
 
     started = time.monotonic()
-    assert two_hooks() == [("engine ran: -P -m brindle _hook stop\n", 0)] * 2
+    assert two_hooks() == [("engine ran: -I -B -m brindle _hook stop\n", 0)] * 2
     assert log.read_text() == "checked\n"
     assert time.monotonic() - started < app_install.LAUNCHER_WAIT
 
@@ -394,3 +475,142 @@ def test_a_changed_app_still_starts_through_its_launcher(own_app, monkeypatch):
 
     os.unlink(script)                           # removed since this process wrote it: written again
     assert app_install.launcher() == script and os.access(script, os.X_OK)
+
+
+def test_a_copy_that_arrives_as_its_vouch_ends_is_still_checked(monkeypatch):
+    """The vouching thread's last look found the copy before settled; the
+    next copy arrived before it had let go of the bundle. The engine's ask
+    for that copy was dropped as a duplicate, and no later look asked again:
+    the new copy stayed marked, and every hook waiting on it gave up."""
+    threads, looked = [], []
+    monkeypatch.setattr(app_install, "threading", SimpleNamespace(
+        Thread=lambda target, **_: SimpleNamespace(start=lambda: threads.append(target))))
+    monkeypatch.setattr(app_install, "_vouching", set())
+    monkeypatch.setattr(app_install, "_again", set())
+    monkeypatch.setattr(app_install, "time", _Clock())
+
+    def settled(bundle):
+        looked.append(bundle)
+        if len(looked) == 1:
+            app_install.vouch_soon(bundle, again=True)      # the new copy, seen just as the old one settled
+        return True
+
+    monkeypatch.setattr(app_install, "settled", settled)
+    app_install.vouch_soon("/Applications/brindle.app")
+    threads.pop()()
+    assert (looked, threads, app_install._vouching) == (["/Applications/brindle.app"] * 2, [], set())
+
+    # The copy after that, seen just after a thread let go of the bundle: a
+    # new thread takes it, and keeps it while it checks. The old thread's
+    # cleanup used to take it from the new one too, so the daemon, finding
+    # nothing settling, restarted before the new copy's mark came off.
+    bundle = "/Applications/brindle.app"
+
+    class Handing:
+        """_lock, which hands the bundle on as the old thread lets it go."""
+        handed = False
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            if not Handing.handed and bundle not in app_install._vouching:
+                Handing.handed = True
+                app_install.vouch_soon(bundle, again=True)
+            return False
+
+    app_install.vouch_soon(bundle)
+    monkeypatch.setattr(app_install, "_lock", Handing())
+    threads.pop()()
+    assert (len(threads), app_install._vouching) == (1, {bundle})
+
+
+class _Clock:
+    """The vouching thread's clock: its pause between looks moves it on."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+    def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return lambda seconds: setattr(self, "now", self.now + seconds)
+
+
+def test_a_copy_that_never_settles_is_given_up_on_however_often_it_is_asked_about(monkeypatch):
+    """Every start held back asks whether the copy is ready, and that asks the
+    vouching thread to look. Counted as a new copy, each ask gave the thread a
+    fresh patience: a copy that never passed kept it, and a daemon waiting
+    for it to end before its restart, running forever."""
+    threads, looked, clock = [], [], _Clock()
+    monkeypatch.setattr(app_install, "threading", SimpleNamespace(
+        Thread=lambda target, **_: SimpleNamespace(start=lambda: threads.append(target))))
+    monkeypatch.setattr(app_install, "_vouching", set())
+    monkeypatch.setattr(app_install, "_again", set())
+    monkeypatch.setattr(app_install, "time", clock)
+
+    def settled(bundle):
+        looked.append(clock.now)
+        assert len(looked) < 100, "never gave up"
+        app_install.vouch_soon(bundle)          # a held-back start asks about it (ready)
+        return False
+
+    monkeypatch.setattr(app_install, "settled", settled)
+    app_install.vouch_soon("/Applications/brindle.app", patience=10)
+    threads.pop()()
+    assert (len(looked), threads, app_install._vouching) == (10, [], set())
+
+
+def test_a_replaced_daemon_restarts_by_its_deadline_though_its_check_never_ends(monkeypatch):
+    """The daemon waits for its check of the new copy before it restarts,
+    from the first time either its watch or a refused launch saw the change,
+    but not for ever: a check that never ends kept it on the old code."""
+    from brindle.daemon import lifecycle
+
+    monkeypatch.setattr(app_install, "settling", lambda: True)
+    daemon = SimpleNamespace(should_exit=False)
+    seen = []
+    for now in (100.0, 100.0 + lifecycle.UPDATE_SETTLE_SECONDS - 1, 100.0 + lifecycle.UPDATE_SETTLE_SECONDS):
+        lifecycle._restart_on_update(daemon, now)
+        seen.append(daemon.should_exit)
+    assert seen == [False, False, True]
+
+
+def test_a_restart_a_refused_launch_asked_for_is_finished_by_the_watch(monkeypatch):
+    """An agent launch saw the install replaced while the daemon was starting,
+    and was refused while the new copy was checked. The install then looked
+    as the daemon started on again before its watch first looked: the watch,
+    seeing no change, never finished the restart, and every launch after was
+    refused for good (the process's own watch stays changed)."""
+    import asyncio
+
+    from brindle.daemon import lifecycle, session_review
+
+    stamps, checking, passes = ["the copy started on"], [True], []
+    daemon = SimpleNamespace(should_exit=False)
+    monkeypatch.setattr(upgrade, "_stamp", lambda: (stamps[-1],))
+    monkeypatch.setattr(upgrade, "install", upgrade.InstallWatch())
+    monkeypatch.setattr(upgrade, "on_stale_launch", lambda: lifecycle._restart_on_update(daemon, 0))
+    monkeypatch.setattr(app_install, "replaced", lambda: None)
+    monkeypatch.setattr(app_install, "settling", lambda: checking[0])
+    # The watch's other checks are not this test's.
+    monkeypatch.setattr(session_review.ReadinessWatch, "sweep_safely", lambda self: None)
+    for check in ("_purge_typed_words", "_sync_shared_docs", "_send_share_invites"):
+        monkeypatch.setattr(lifecycle, check, lambda: None)
+
+    stamps.append("a new copy")
+    with pytest.raises(upgrade.StaleInstall):
+        upgrade.check_launch()
+    stamps.append("the copy started on")
+
+    async def tick(_seconds):
+        passes.append(daemon.should_exit)
+        checking[0] = False                     # its check of the new copy ends
+        if len(passes) > 3:
+            daemon.should_exit = "never restarted"
+
+    asyncio.run(lifecycle._watch(daemon, None, False, wait=tick, clock=lambda: 0))
+    assert (passes, daemon.should_exit) == ([False], True)
