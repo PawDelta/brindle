@@ -94,7 +94,7 @@ Nothing starts the engine of an app bundle until the bundle is **settled**: key 
 ### Known gaps
 
 - Sessions started before the fix keep their old hook commands until they are next launched.
-- Codex hooks still name the engine directly to preserve existing hook trust. They remain exposed to an app replacement in progress.
+- Codex hooks keep their command (`~/.brindle/bin/codex-hook`), so existing hook trust holds; from the app, that script now runs the app's launcher instead of the engine (#605).
 - The end-to-end runs exercised the gate and launcher with stand-in exec loops. A drag-replace over a running install using a full build is still pending before release.
 
 ## Follow-ups

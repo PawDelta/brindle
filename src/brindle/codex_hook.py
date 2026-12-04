@@ -121,13 +121,19 @@ def _runnable_script(script: str) -> bool:
 
 
 def _stable_invocation() -> list[str]:
-    """Engine invocation, with the interpreter named the same however brindle
-    was started (a venv's ``python`` and ``python3`` are the same program,
-    but a different name would be a different hook to Codex)."""
-    from brindle.providers import engine_invocation
+    """What the codex-hook script runs: from a signed macOS app, the app's
+    launcher (brindle.app_install), which never starts a quarantined or
+    half-copied engine; otherwise the engine invocation, with the interpreter
+    named the same however brindle was started (a venv's ``python`` and
+    ``python3`` are the same program, but a different name would be a
+    different hook to Codex). Either way Codex's hook command stays the
+    codex-hook script's fixed path, so its trust is kept."""
+    from brindle import app_install
+    from brindle.providers import brindle_invocation
 
-    # Keep the existing engine path so Codex preserves hook trust.
-    argv = engine_invocation()
+    argv = brindle_invocation()
+    if app_install.is_launcher(argv[0]):
+        return argv
     exe = argv[0]
     # Codex keeps one trusted hash for the hook's slot, so the processes brindle
     # runs as (the installed ``brindle`` shim on PATH, the app's ``python -m
@@ -176,13 +182,19 @@ def _write_launcher(argv: list[str], launcher: Path) -> list[str]:
     # The installs it knows, newest first: at run time it execs the first that
     # still exists, so a removed one (an ejected disk image) never breaks the
     # others' running Codex sessions.
+    from brindle import app_install
+
     known = [argv]
+    # This app's engine named directly, as before its launcher: superseded by it.
+    ours = app_install.own_bundle() if app_install.is_launcher(argv[0]) else None
     old = ""
     try:
         old = launcher.read_text()
         for line in old.splitlines():
             if line.startswith("# install: "):
                 other = shlex.split(line[len("# install: "):])
+                if other and ours is not None and app_install.bundle_of(other[0]) == ours:
+                    continue
                 if other and other != argv and os.access(other[0], os.X_OK):
                     known.append(other)
     except (OSError, ValueError):

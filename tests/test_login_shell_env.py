@@ -261,10 +261,16 @@ def test_a_worker_its_supervisors_helper_launched_asks_the_daemon_from_its_own_p
     monkeypatch.setattr(tmux, "inherited_env", lambda session: {})
     # The pane's command is held until the launch lets it go: note what is on record by then.
     monkeypatch.setattr(tmux, "open_gate", lambda channel: opened.update(pane=db.get_agent("wk").tmux_window))
+    # From the signed app (#605): the shim starts through the app's launcher, never
+    # the bundle's own python, which a quarantined or half-replaced copy turns into
+    # a Gatekeeper prompt.
+    from brindle import app_install
+    monkeypatch.setattr(app_install, "launcher", lambda: str(tmp_path / "app-launcher"))
 
     agents._open_window(db, db.get_agent("wk"), pane_rows, "wk", ["claude-cli", "--resume"], watch_pane=False)
 
     command = opened["command"]
+    assert command[command.index(login_shell_env.SHIM) - 1] == str(tmp_path / "app-launcher")
     # The daemon answers only a pane recorded as the worker's: it is, before the shim
     # (behind the gate's wait, which is what the pane starts with) may run.
     assert opened["pane"] == "%7" and command[0] == "/bin/sh"

@@ -967,6 +967,25 @@ def test_every_brindle_process_names_the_hook_the_same(tmp_path, monkeypatch):
     assert codex_hook.hook_command() == from_app
     assert str(script.resolve()) in (brindle_home() / "bin" / "codex-hook").read_text()
 
+    # #605: the signed app's hook ran its bundle's python, which a quarantined
+    # or half-replaced copy turned into a Gatekeeper prompt. It runs the app's
+    # launcher instead, under the same hook command, and drops the direct entry.
+    from brindle import app_install
+    bundle = tmp_path / "brindle.app"
+    engine = bundle / "Contents" / "Resources" / "engine" / "python" / "bin" / "python3"
+    engine.parent.mkdir(parents=True)
+    engine.write_text("")
+    engine.chmod(0o755)
+    monkeypatch.setattr("brindle.providers.engine_invocation", lambda: [str(engine), "-P", "-m", "brindle"])
+    codex_hook.hook_command()
+    app_launcher = str(tmp_path / "app-launcher")
+    monkeypatch.setattr(app_install, "launcher", lambda: app_launcher)
+    monkeypatch.setattr(app_install, "is_launcher", lambda p: p == app_launcher)
+    monkeypatch.setattr(app_install, "own_bundle", lambda: str(bundle))
+    assert codex_hook.hook_command() == from_app
+    script_text = (brindle_home() / "bin" / "codex-hook").read_text()
+    assert app_launcher in script_text and str(engine) not in script_text
+
 
 def test_installs_at_different_paths_share_one_hook_definition(tmp_path, monkeypatch):
     """Live: the /Applications app, one run from a mounted disk image and a uv

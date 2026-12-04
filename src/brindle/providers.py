@@ -70,6 +70,18 @@ def brindle_invocation() -> list[str]:
     return [launcher] if launcher else engine_invocation()
 
 
+def own_invocation() -> list[str]:
+    """argv that starts this very engine again, for a helper that must run
+    its code (never another install found on PATH, as `brindle_invocation`
+    may pick for a worktree's venv): from a signed macOS app the app's
+    launcher, which never starts a quarantined or half-replaced copy of the
+    app (#605); otherwise this interpreter."""
+    from brindle import app_install
+
+    launcher = app_install.launcher()
+    return [launcher] if launcher else [sys.executable, "-P", "-m", "brindle"]
+
+
 def engine_invocation() -> list[str]:
     """`brindle_invocation` naming the engine itself, never the app's
     launcher: for a caller that needs the install's own path."""
