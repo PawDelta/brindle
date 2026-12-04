@@ -598,11 +598,35 @@ def test_a_drag_leaves_the_view_each_line_once(control, monkeypatch, redrawn):
     """A drag's sizes go to psmux as one, once the last has stood. psmux cuts the rows a narrower pane
     had printed, and Claude Code redraws its frame at the new width, the part already in the history
     again: the view shows each row as first printed, and that part once."""
+    again, settled, asked = dragged(control, monkeypatch, ["intro", "f1 f2 f3 f4 f5 f6 f7 f8 f9 f10"],
+                                    ["intro", "f1 f2 f3 f4 f5 f6", *redrawn.split("\n")], ["f11", ">"])
+    assert Counter(re.findall(rb"f\d+\b", again)) == {f"f{n}".encode(): 1 for n in range(1, 12)}
+    assert settled == 1 and asked.count("refresh-client") == 1
+
+
+@pytest.mark.parametrize("why", ["typed", "too late", "between"])
+def test_a_resize_hides_no_output_its_program_did_not_redraw(control, monkeypatch, why):
+    """Output that repeats earlier output after a resize is shown: the person asked for it, it came
+    after the redraw was looked for, or a row that repeats nothing stands between the two."""
+    run = "n1 n2 n3 n4 n5 n6 n7 n8 n9"
+    if why == "too late":
+        monkeypatch.setattr(pty_view, "REDRAW_WAIT", -2 * pty_view.STILL_MAX)
+    before = ["PS> cat notes", run] if why != "between" else [run, "unique-important-line"]
+    again, _, _ = dragged(control, monkeypatch, before, [*before, *before[:2 if why != "between" else 1]], ["PS>", ""],
+                          typed=why == "typed")
+    rows = again.split(b"\r\n")
+    assert sum(run.encode() in row for row in rows) == 2 and any(before[1 - (why == "between")].encode() in row for row in rows)
+
+
+def dragged(control, monkeypatch, history, history_after, screen, typed=False):
+    """A view on a pane with ``history`` and ``screen`` dragged narrower, its size sent once it stood
+    (and the person typing, if ``typed``), then psmux's ``history_after``: the seed that follows, how many
+    sizes stood, and the commands sent since the drag."""
     waiting = []
 
     class Later:
-        def __init__(self, seconds, run):
-            self.run, self.daemon = run, False
+        def __init__(self, seconds, function, args=()):
+            self.run, self.daemon = lambda: function(*args), False
 
         def start(self):
             waiting.append(self)
@@ -611,8 +635,8 @@ def test_a_drag_leaves_the_view_each_line_once(control, monkeypatch, redrawn):
             waiting.remove(self)
 
     monkeypatch.setattr(pty_view, "later", Later, raising=False)
-    frame = "f1 f2 f3 f4 f5 f6 f7 f8 f9 f10"
-    control.replies.update({"display-message": state(height=2, history=2), "capture-pane": f"intro\n{frame}\nf11\n>\n"})
+    rows = "\n".join(history + screen)
+    control.replies.update({"display-message": state(height=len(screen), history=len(history)), "capture-pane": f"{rows}\n"})
     posted = queue.Queue()
     view = control.open()
     view.start_reading(posted.put)
@@ -622,18 +646,26 @@ def test_a_drag_leaves_the_view_each_line_once(control, monkeypatch, redrawn):
     while control.asked.qsize():
         control.asked.get()
     for cols in (80, 70, 60):
-        view.resize(cols, 2)
+        view.resize(cols, len(screen))
     settled = list(waiting)
     for later in settled:
         later.run()
-    control.replies.update({"display-message": state(width=60, height=2, history=2 + redrawn.count("\n") + 1),
-                            "capture-pane": f"intro\nf1 f2 f3 f4 f5 f6\n{redrawn}\nf11\n>\n"})
+    if typed:
+        view.write(b"cat notes\r")
+    rows = "\n".join(history_after + screen)
+    control.replies.update({"display-message": state(width=60, height=len(screen), history=len(history_after)),
+                            "capture-pane": f"{rows}\n"})
     control.lines.put(b"%layout-change @1 b25f,60x2,0,0,1\n")
     again = seeded(posted)[2]
-    assert Counter(re.findall(rb"f\d+\b", again)) == {f"f{n}".encode(): 1 for n in range(1, 12)}
     asked = [control.asked.get(True, 5) for _ in range(control.asked.qsize())]
-    assert len(settled) == 1 and asked.count("refresh-client") == 1
     view.close()
+    return again, len(settled), asked
+
+
+def test_kept_history_is_the_capture_once_it_no_longer_lines_up():
+    """History trimmed at its limit: its rows have moved up, though blank rows still line up with anything."""
+    capture = [b"row1", b"", b"", b"", b"row5"]
+    assert pty_view.kept([b"row0", b"row1", b"", b"row3", b""], capture) == (capture, False)
 
 
 def test_a_full_screen_programs_view_is_seeded_when_it_leaves_the_alternate_screen(control):
