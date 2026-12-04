@@ -1159,9 +1159,10 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
     from brindle.jobs import JOB_MONITOR_INTERVAL
     from brindle.provider_updates import DAY as PROVIDER_POLICY_EVERY
 
-    # The process's own watch, not one made here: a copy dropped in while the
-    # daemon was starting would be this watch's baseline, and never restart it.
-    install = upgrade.install
+    # Compared with the install this process started on, not as it is now: a
+    # copy dropped in while the daemon was starting would otherwise be this
+    # watch's baseline, and never restart it.
+    install = upgrade.InstallWatch(since=upgrade.install)
     ready = ReadinessWatch()
     monitor = health.Monitor(clock)
     hook_due = clock() + CODEX_HOOK_EVERY

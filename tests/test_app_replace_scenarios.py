@@ -605,5 +605,7 @@ def test_a_real_quarantined_app_starts_only_once_brindle_clears_its_mark(tmp_pat
     script.write_text(app_install.launcher_text(str(app), home))
     running = SimpleNamespace(path=str(app), run_pending=the_daemon_runs)
     assert _waits_then_reaches_the_new_engine(running, [str(script), "_hook", "stop"])
-    assert (ticks, daemon.should_exit) == ([1], True)       # restarted on its first pass after the check
+    # Its watch's own first sight of the change asks once more (answered from
+    # the check already done), and it restarts on the pass after.
+    assert (ticks, daemon.should_exit) == ([1, 1], True)
     assert not e2e.marked(engine)

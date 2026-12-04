@@ -79,8 +79,10 @@ class InstallWatch:
     process's start). Once changed it stays changed: a tree that was replaced
     once is never the one this process loaded, whatever it looks like later."""
 
-    def __init__(self) -> None:
-        self._start = _stamp()
+    def __init__(self, since: InstallWatch | None = None) -> None:
+        # since: compare with the install as that watch found it, not as it is
+        # now (a watch made after the process started, which loaded that one).
+        self._start = _stamp() if since is None else since._start
         self._seen = self._start
         self._changed = False
 
