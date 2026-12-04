@@ -13,6 +13,7 @@ import queue
 import re
 import sys
 import threading
+from collections import Counter
 from pathlib import Path
 from subprocess import CompletedProcess
 from types import SimpleNamespace
@@ -586,6 +587,53 @@ def test_a_view_is_seeded_again_once_its_scrollback_drifted(control, drift, show
     assert asked.count("capture-pane") == 1
     view.close()
     assert posted.get(True, 5) == 0
+
+
+@pytest.mark.parametrize("redrawn", [
+    "f1 f2 f3 f4 f5\nf6 f7 f8 f9 f10",
+    # Its first row written over, after a row of the screen the narrower pane pushed up.
+    "f9 f10\nf2 f3 f4 f5\nf6 f7 f8 f9 f10",
+], ids=["after", "cut-short"])
+def test_a_drag_leaves_the_view_each_line_once(control, monkeypatch, redrawn):
+    """A drag's sizes go to psmux as one, once the last has stood. psmux cuts the rows a narrower pane
+    had printed, and Claude Code redraws its frame at the new width, the part already in the history
+    again: the view shows each row as first printed, and that part once."""
+    waiting = []
+
+    class Later:
+        def __init__(self, seconds, run):
+            self.run, self.daemon = run, False
+
+        def start(self):
+            waiting.append(self)
+
+        def cancel(self):
+            waiting.remove(self)
+
+    monkeypatch.setattr(pty_view, "later", Later, raising=False)
+    frame = "f1 f2 f3 f4 f5 f6 f7 f8 f9 f10"
+    control.replies.update({"display-message": state(height=2, history=2), "capture-pane": f"intro\n{frame}\nf11\n>\n"})
+    posted = queue.Queue()
+    view = control.open()
+    view.start_reading(posted.put)
+    seeded(posted)
+    control.lines.put(b"%output %1 old\n")      # what psmux kept: a seed in its place
+    seeded(posted)
+    while control.asked.qsize():
+        control.asked.get()
+    for cols in (80, 70, 60):
+        view.resize(cols, 2)
+    settled = list(waiting)
+    for later in settled:
+        later.run()
+    control.replies.update({"display-message": state(width=60, height=2, history=2 + redrawn.count("\n") + 1),
+                            "capture-pane": f"intro\nf1 f2 f3 f4 f5 f6\n{redrawn}\nf11\n>\n"})
+    control.lines.put(b"%layout-change @1 b25f,60x2,0,0,1\n")
+    again = seeded(posted)[2]
+    assert Counter(re.findall(rb"f\d+\b", again)) == {f"f{n}".encode(): 1 for n in range(1, 12)}
+    asked = [control.asked.get(True, 5) for _ in range(control.asked.qsize())]
+    assert len(settled) == 1 and asked.count("refresh-client") == 1
+    view.close()
 
 
 def test_a_full_screen_programs_view_is_seeded_when_it_leaves_the_alternate_screen(control):
