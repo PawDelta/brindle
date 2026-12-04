@@ -83,9 +83,9 @@ def own_invocation() -> list[str]:
 def app_launcher() -> str | None:
     """The app's launcher (brindle.app_install) when this engine runs from a
     macOS app it didn't start from unsigned; None for any other install.
-    While the app is being replaced its seal is gone and no launcher is
-    written: the one written for it before still guards it, and with none,
-    app_install.BeingReplaced, never the bundle's own interpreter."""
+    When no launcher can be written for that app (its folder unwritable),
+    the one written for it before still guards it, and with none,
+    app_install.BeingReplaced: never the bundle's own interpreter."""
     from brindle import app_install
 
     launcher = app_install.launcher()

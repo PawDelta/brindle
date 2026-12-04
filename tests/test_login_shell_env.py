@@ -263,25 +263,26 @@ def test_a_worker_its_supervisors_helper_launched_asks_the_daemon_from_its_own_p
     monkeypatch.setattr(tmux, "open_gate", lambda channel: opened.update(pane=db.get_agent("wk").tmux_window))
     # From the signed app (#605): the shim starts through the app's launcher, never
     # the bundle's own python, which a quarantined or half-replaced copy turns into
-    # a Gatekeeper prompt. Here the app is mid-replacement, its seal gone, so no new
-    # launcher is written: the one written for it before still guards it.
+    # a Gatekeeper prompt. Here the app is mid-replacement, its seal gone.
     from brindle import app_install
     from brindle.config import brindle_home
     bundle = tmp_path / "brindle.app"
     (bundle / "Contents").mkdir(parents=True)       # no _CodeSignature: being replaced
     monkeypatch.setattr(app_install, "own_bundle", lambda: str(bundle))
     written = brindle_home() / "bin" / app_install._slot(str(bundle))
-    written.parent.mkdir(parents=True, exist_ok=True)
-    written.write_text("#!/bin/sh\n")
-    written.chmod(0o755)
 
     agents._open_window(db, db.get_agent("wk"), pane_rows, "wk", ["claude-cli", "--resume"], watch_pane=False)
 
     command = opened["command"]
     assert command[command.index(login_shell_env.SHIM) - 1] == str(written)
-    written.unlink()        # and none written before: refused, never the bundle's python
-    with pytest.raises(app_install.BeingReplaced):
-        login_shell_env.shim("wk", ["claude-cli"])
+    # With no launcher there and none that can be written: refused, never the bundle's python.
+    written.unlink()
+    written.parent.chmod(0o500)
+    try:
+        with pytest.raises(app_install.BeingReplaced):
+            login_shell_env.shim("wk", ["claude-cli"])
+    finally:
+        written.parent.chmod(0o755)
     # The daemon answers only a pane recorded as the worker's: it is, before the shim
     # (behind the gate's wait, which is what the pane starts with) may run.
     assert opened["pane"] == "%7" and command[0] == "/bin/sh"
