@@ -130,11 +130,15 @@ def test_a_bundle_settles_only_once_quiet_and_whole(tmp_path, monkeypatch):
                      "the Linux coverage run can't measure it")
 @pytest.mark.skipif(sys.platform != "darwin", reason="the launcher script is macOS's")
 def test_the_launcher_starts_only_the_copy_vouched_for(tmp_path, monkeypatch):
-    monkeypatch.setattr(app_install, "LAUNCHER_WAIT", 1)
+    monkeypatch.setattr(app_install, "LAUNCHER_WAIT", 0)       # no stamp: its own check at once
     home, app = tmp_path / "home", _bundle(tmp_path)
     script = tmp_path / "launcher"
-    script.write_text(app_install.launcher_text(str(app), home))
-    script.chmod(0o755)
+
+    def write_launcher():
+        script.write_text(app_install.launcher_text(str(app), home))
+        script.chmod(0o755)
+
+    write_launcher()
     stamp = app_install.stamp_path(str(app), home)
     stamp.parent.mkdir(parents=True)
     stamp.write_text(app_install.fingerprint(str(app)) + "\n")
@@ -156,6 +160,45 @@ def test_the_launcher_starts_only_the_copy_vouched_for(tmp_path, monkeypatch):
     # A failure, not a quiet success: the permission hooks (`... || exit 2`) must still block.
     assert (skipped.returncode, skipped.stdout) == (app_install.UNAVAILABLE, "")
     assert "_hook stop" in (home / "bin" / "launcher.log").read_text()
+
+    # Its own check of a copy nothing vouched for, with a signature that
+    # passes: `during` runs inside the signature check, `after` at the first
+    # look for marks after it.
+    fakes = tmp_path / "fakes"
+    fakes.mkdir()
+    (fakes / "codesign").write_text(f'#!/bin/sh\ntouch {fakes}/verified\n[ -f {fakes}/during ] && . {fakes}/during\nexit 0\n')
+    (fakes / "ls").write_text(f'#!/bin/sh\nif [ -f {fakes}/verified ] && [ -f {fakes}/after ]; then\n'
+                              f'  . {fakes}/after; rm -f {fakes}/after\nfi\nexec /bin/ls "$@"\n')
+    for fake in ("codesign", "ls"):
+        (fakes / fake).chmod(0o755)
+    monkeypatch.setattr(app_install, "CODESIGN", str(fakes / "codesign"))
+    monkeypatch.setattr(app_install, "LS", str(fakes / "ls"))
+    write_launcher()
+
+    def checked_run(during="", after=""):
+        stamp.unlink(missing_ok=True)
+        (fakes / "verified").unlink(missing_ok=True)
+        for name, text in (("during", during), ("after", after)):
+            (fakes / name).unlink(missing_ok=True)
+            if text:
+                (fakes / name).write_text(text + "\n")
+        return run()
+
+    assert checked_run().stdout == "engine ran: -P -m brindle _hook stop\n"
+    assert stamp.read_text().rstrip("\n") == app_install.fingerprint(str(app))
+
+    engine, deep = os.fsencode(app / app_install.ENGINE), app / app_install.ENGINE / "lib" / "brindle.py"
+    assert libc.setxattr(engine, app_install.QUARANTINE.encode(), b"0081;0;Safari;", 14, 0, 0) == 0
+    assert (checked_run().returncode, stamp.exists()) == (app_install.UNAVAILABLE, False)    # the engine folder itself
+    assert libc.removexattr(engine, app_install.QUARANTINE.encode(), 0) == 0
+
+    marked = checked_run(during=f"/usr/bin/xattr -w {app_install.QUARANTINE} 0081 {deep}")
+    assert (marked.returncode, stamp.exists()) == (app_install.UNAVAILABLE, False)          # marked while it was checked
+    assert libc.removexattr(os.fsencode(deep), app_install.QUARANTINE.encode(), 0) == 0
+
+    plist = app / app_install.KEY_FILES[0]
+    replaced = checked_run(after=f"rm {plist}; echo newer > {plist}")                       # replaced during the last scan
+    assert (replaced.returncode, replaced.stdout, stamp.exists()) == (app_install.UNAVAILABLE, "", False)
 
 
 def test_nothing_is_execed_into_a_bundle_being_replaced(tmp_path, monkeypatch):

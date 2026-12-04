@@ -55,6 +55,7 @@ QUIET_SECONDS = 2.0     # how long the key files must have stayed the same befor
 VERIFY_SECONDS = 180.0
 LAUNCHER_WAIT = 20      # seconds a launcher waits for its bundle to be vouched for
 CODESIGN = "/usr/bin/codesign"
+LS = "/bin/ls"          # what the launcher reads marks with (ls -@)
 UNAVAILABLE = 75        # the launcher's exit status when it started nothing (EX_TEMPFAIL)
 MACOS = sys.platform == "darwin"
 
@@ -494,7 +495,7 @@ marked() {{
   for d in "$@"; do
     [ -L "$d" ] && return 0
     [ -e "$d" ] || continue
-    out=$(/bin/ls $flags "$d" 2>/dev/null) || return 0
+    out=$({ls} $flags "$d" 2>/dev/null) || return 0
     case $out in *{quarantine}*) return 0 ;; esac
   done
   return 1
@@ -521,8 +522,9 @@ done
 clean() {{ ! marked -ldA@ {trees} && ! marked -lRA@ {trees}; }}
 before=$(print) || before=
 if [ -n "$before" ] && clean && {codesign} --verify --deep --strict "$APP" >/dev/null 2>&1; then
-  after=$(print) || after=
-  if [ "$before" = "$after" ] && clean; then
+  # The fingerprint is read last, after the scan: a copy replaced during the
+  # scan isn't the one checked, and must not be stamped or started.
+  if clean && after=$(print) && [ "$before" = "$after" ]; then
     printf '%s\\n' "$after" > "$STAMP.$$" 2>/dev/null && /bin/mv -f "$STAMP.$$" "$STAMP" 2>/dev/null
     exec "$PY" -P -m brindle "$@"
   fi
@@ -540,7 +542,7 @@ def launcher_text(bundle: str, home: Path | None = None) -> str:
     return LAUNCHER.format(app=shlex.quote(bundle), stamp=shlex.quote(str(stamp_path(bundle, home))),
                            log=shlex.quote(str(_dir(home) / "launcher.log")), python=PYTHON,
                            plist=KEY_FILES[0], seal=SEAL, polls=LAUNCHER_WAIT * 2, codesign=CODESIGN,
-                           unavailable=UNAVAILABLE, quarantine=QUARANTINE,
+                           unavailable=UNAVAILABLE, quarantine=QUARANTINE, ls=LS,
                            executable_dirs=" ".join(f'"$APP/{rel}"' for rel in EXECUTABLE_DIRS),
                            trees=" ".join(f'"$APP/{rel}"' for rel in TREES))
 
