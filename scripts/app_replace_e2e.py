@@ -3,12 +3,17 @@ build a tiny app bundle signed ad hoc, mark a file as downloaded
 (com.apple.quarantine), and run brindle's launcher script against it.
 
 The repo allows starting processes only from scripts/, so the test calls
-these instead of subprocess itself. Each call is bounded by LIMIT_SECONDS.
+these instead of subprocess itself. The FIFO handshake and launcher exit
+share a single LIMIT_SECONDS budget.
 """
 from __future__ import annotations
 
+import os
 import plistlib
+import signal
 import subprocess
+import time
+from contextlib import suppress
 from pathlib import Path
 
 LIMIT_SECONDS = 9
@@ -67,14 +72,34 @@ def run(script: Path, *args: str) -> subprocess.CompletedProcess:
 def start(argv: list[str]) -> subprocess.Popen:
     """Start ``argv`` (a launcher) and return at once, as a detached helper is."""
     return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, text=True)
+                            stderr=subprocess.PIPE, text=True, start_new_session=True)
 
 
-def finish(proc: subprocess.Popen) -> tuple[int, str]:
-    """``proc``'s exit status and output, once it ends (killed past LIMIT_SECONDS)."""
+def send_stale_stamp(stamp: Path, plain: Path, stale: str, deadline: float) -> None:
+    """Wait for the launcher's reader, swap in the plain stamp, then feed the FIFO."""
+    # Only the launcher's cat opens the FIFO for reading. Keep the writer in a
+    # child so the parent can stop it if the launcher never reaches that open.
+    writer = start(["/bin/sh", "-c",
+                    'exec 3>"$1" && /bin/mv -f "$2" "$1" && printf "%s" "$3" >&3',
+                    "stamp-writer", str(stamp), str(plain), stale])
     try:
-        out, _ = proc.communicate(timeout=LIMIT_SECONDS)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        out, _ = proc.communicate()
+        _, err = writer.communicate(timeout=deadline - time.monotonic())
+        if writer.returncode:
+            raise RuntimeError(f"stamp handshake failed: {err}")
+    finally:
+        reap(writer)
+
+
+def finish(proc: subprocess.Popen, deadline: float) -> tuple[int, str]:
+    """Read the child's exit status and output within the remaining time."""
+    out, _ = proc.communicate(timeout=deadline - time.monotonic())
     return proc.returncode, out
+
+
+def reap(proc: subprocess.Popen) -> None:
+    """Stop an unfinished child and its group, then reap it and close its pipes."""
+    with proc:
+        if proc.returncode is None:
+            # The launcher may still have a cat blocked inside the FIFO open.
+            with suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
