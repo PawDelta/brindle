@@ -17458,6 +17458,10 @@
     },
     {
       "method": "GET",
+      "path": "/v1/providers/native-leads"
+    },
+    {
+      "method": "GET",
       "path": "/v1/providers/usable"
     },
     {
