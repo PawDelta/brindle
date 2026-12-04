@@ -461,11 +461,11 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
     hidden = dismissed_keys(db)
     shown_items = [i for i in all_items if _dismiss_key(i) not in hidden and (not i.agent_id
                    or (a := db.get_agent(i.agent_id)) is None or not view.past_worker(a))]
-    # A session asking through a choice visual answers there: its open question
-    # folds into the visual's row instead of offering a second place to answer.
+    # A choice visual is where the person answers the session. Fold in its
+    # pane or blocked question and the generic card when the agent waits.
     choosing = {i.root_id for i in shown_items if i.kind == "visual" and i.reason == "asks you to choose"}
     return [i.model_copy(update={"inbox_group": inbox_team.group(i.kind, i.share_role)})
-            for i in shown_items if not (i.kind == "question" and i.root_id in choosing)]
+            for i in shown_items if i.kind not in ("question", "waiting") or i.root_id not in choosing]
 
 
 def _job_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:

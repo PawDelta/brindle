@@ -189,6 +189,37 @@ def test_a_user_prompt_clears_the_question_card_but_a_brindle_message_does_not(d
     assert db.get_autopilot("r1").question is None
 
 
+def test_choice_visual_is_the_sessions_only_prompt(db, repo, monkeypatch):
+    from brindle import agents, visual_offers, visuals
+
+    monkeypatch.setenv("BRINDLE_VISUALS", "1")
+    monkeypatch.setattr(visual_offers, "consume", lambda c, root, kind: None)
+    monkeypatch.setattr(agents, "send_message", lambda *args, **kwargs: None)
+    ws = workspaces.create(db, str(repo), "feat/choice").workspace
+    now = time.time()
+    root = Agent("r1", ws.id, "supervisor", "codex", None, "interactive", "processing", "@1", None, now)
+    db.add_agent(root)
+    db.add_agent(Agent("r2", ws.id, "supervisor", "codex", None, "interactive", "waiting", "@2", None, now))
+    db.add_autopilot(root.id)
+    db.update_autopilot(root.id, state="blocked", question="Which release flow?")
+    _login(db, root.id, None, monkeypatch)
+
+    def cards():
+        return inbox.items(db, str(repo), panes={"@1": True, "@2": True})
+
+    visual = visuals.publish(db, root, "Release flow", "<p>Release flow</p>", "Which release flow?",
+                             [{"id": "tag", "label": "Tag first"}, {"id": "gate", "label": "Gate on CI"}])
+    db.update_agent(root.id, status="waiting")
+    visuals.mark_read(db, visual["id"], visual["rev"])
+
+    pending = cards()
+    assert sorted(i.kind for i in pending if i.root_id == root.id) == ["login", "visual"]
+    assert any(i.kind == "waiting" and i.root_id == "r2" for i in pending)
+
+    visuals.dismiss(db, visual["id"], visual["rev"])
+    assert sorted(i.kind for i in cards() if i.root_id == root.id) == ["login", "question", "waiting"]
+
+
 @pytest.mark.variant("the reported bug: other tests reach this card but assert nothing of what it tells the person")
 @pytest.mark.parametrize("count, repos, workers, detail, reasons", [
     (2, 2, 0, "Keep existing behavior", 1),
