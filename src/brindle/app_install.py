@@ -490,8 +490,8 @@ LOG={log}
 PY="$APP/{python}"
 print() {{ /usr/bin/stat -L -f '%i:%z:%m' "$APP/{plist}" "$APP/{seal}" "$PY" 2>/dev/null; }}
 # Whether anything in the folders given after ls's flags carries a download's
-# quarantine mark, which brindle takes off its own engine once the copy is
-# checked: macOS judges each marked program again when it is started, and
+# quarantine mark, which brindle's engine (never this script) takes off its
+# own copy once it is checked: macOS judges each marked program again when it is started, and
 # offers to move the whole app to the Trash. Yes when that can't be told (a
 # link, a part that can't be read), so nothing marked is passed over.
 marked() {{
@@ -526,100 +526,35 @@ quiet() {{
 }}
 # The trees' folders themselves and all under them carry no mark.
 clean() {{ ! marked -ldA@ {trees} && ! marked -lRA@ {trees}; }}
-# Every entry of the trees, as what changes when one is replaced or written
-# (not when its mark comes off). ls -l follows the mode with @ while a file
-# has any extended attribute (+ for an ACL alone): where macOS adds no
-# provenance attribute, as on GitHub's runners, the @ went with the mark and
-# every cleared copy looked changed. That sign is left out.
-entries() {{ {ls} -liRAT {trees} 2>/dev/null | /usr/bin/sed -E 's/^( *[0-9]+ .{{10}})[@+]/\\1 /'; }}
-# Check all of the copy here (it only reads the copy), take the download's
-# mark off it once its signature passes, as the engine does, and vouch for
-# it. The trees are listed before the signature check and must be the same
-# after it and after the mark comes off: a copy written meanwhile isn't the
-# one checked, and is neither cleared of the rest of its mark nor stamped.
+# Every entry of the trees, as what changes when one is replaced or written.
+entries() {{ {ls} -liRAT {trees} 2>/dev/null; }}
+# Check all of the copy here (it only reads the copy) and vouch for it, but
+# only a copy that carries no download's mark. The launcher never takes a
+# mark off: a shell can't bind that to the very files whose signature passed
+# (it can't hold them open as the engine does, nor open a link itself), so a
+# marked copy is left to the engine, which clears it through its open files
+# once the signature passes and stamps it, and to the app at its launch. The
+# trees are listed before the signature check and must be the same after it:
+# a copy written meanwhile isn't the one checked, and isn't stamped.
 verify() {{
   # Only the copy just looked at (now), as it was until its trees were
   # listed: one replaced since hasn't been seen quiet, and isn't checked
   # here (status 2). Nor is a check that failed while the copy changed under
-  # it a failure of the copy checked (2 again, not 1).
+  # it, or one of a marked copy (the engine's to release), a failure of the
+  # copy checked (2 again, not 1).
   before=$(print) && [ -n "$before" ] && [ "$before" = "$now" ] || return 2
   listed=$(entries)
-  [ "$(print)" = "$before" ] || return 2
+  [ "$(print)" = "$before" ] && clean || return 2
   check_copy && return 0
-  [ "$(print)" = "$before" ] && return 1
+  clean && [ "$(print)" = "$before" ] && return 1
   return 2
 }}
 check_copy() {{
-  {codesign} --verify --deep --strict "$APP" >/dev/null 2>&1 && [ "$(entries)" = "$listed" ] || return 1
-  if ! clean; then
-    release || return 1
-    clean && [ "$(entries)" = "$listed" ] || return 1
-  fi
+  {codesign} --verify --deep --strict "$APP" >/dev/null 2>&1 && [ "$(entries)" = "$listed" ] && clean || return 1
   # The fingerprint is read last, after the scan: a copy replaced during the
   # scan isn't the one checked, and must not be stamped or started.
   after=$(print) && [ "$before" = "$after" ] || return 1
   printf '%s\\n' "$after" > "$STAMP.$$" 2>/dev/null && /bin/mv -f "$STAMP.$$" "$STAMP" 2>/dev/null
-}}
-# Take the download's mark off the very entries whose signature passed, and
-# nothing else, as the engine does through its open files. Each marked entry
-# is found with its inode, and the trees must still be as listed
-# before the check, so those are the files checked. The mark then comes off
-# through a descriptor opened on the entry (a link's, through a hard link to
-# it next to the stamp), only once that descriptor is found to be the same
-# file: an entry replaced since keeps its mark untouched, and the copy fails.
-# Six descriptors at a time (3-8; 9 holds the lock).
-release() {{
-  found=
-  for d in {trees}; do
-    [ -e "$d" ] || [ -L "$d" ] || continue
-    more=$(/usr/bin/find "$d" -xattrname {quarantine} -exec /usr/bin/stat -f '%i %Sp %N' {{}} +) || return 1
-    found="$found$more
-"
-  done
-  [ "$(entries)" = "$listed" ] || return 1
-  set --
-  want=
-  while read -r id mode path; do
-    [ -n "$id" ] || continue
-    case $mode in
-      l*) /bin/rm -f "$HELD"
-          /bin/ln -P "$path" "$HELD" 2>/dev/null || return 1
-          same=$(/usr/bin/stat -f %i "$HELD" 2>/dev/null)
-          [ "$same" = "$id" ] && /usr/bin/xattr -d -s {quarantine} "$HELD" >/dev/null 2>&1
-          /bin/rm -f "$HELD"
-          [ "$same" = "$id" ] || return 1
-          continue ;;
-      [-d]*) ;;
-      *) return 1 ;;
-    esac
-    [ $# = 0 ] && first=$id
-    set -- "$@" "$path"
-    want="$want$id "
-    if [ $# = 6 ]; then
-      take_off "$@" || return 1
-      set --
-      want=
-    fi
-  done <<EOF
-$found
-EOF
-  [ $# = 0 ] && return 0
-  while [ $# -lt 6 ]; do
-    set -- "$@" "$1"
-    want="$want$first "
-  done
-  take_off "$@"
-}}
-# The mark off the six entries named, through descriptors on them, when they
-# are the files in want (their inodes: through /dev/fd the device is devfs's);
-# none off any of them otherwise. Whether any mark stayed on is told by the
-# look for marks after.
-take_off() {{
-  {{
-    [ "$(/usr/bin/stat -n -f '%i ' /dev/fd/3 /dev/fd/4 /dev/fd/5 /dev/fd/6 /dev/fd/7 /dev/fd/8)" = "$want" ] || return 1
-    /usr/bin/xattr -d -s {quarantine} /dev/fd/3 /dev/fd/4 /dev/fd/5 /dev/fd/6 /dev/fd/7 /dev/fd/8 >/dev/null 2>&1
-    return 0
-  }} 2>/dev/null 3<"$1" 4<"$2" 5<"$3" 6<"$4" 7<"$5" 8<"$6"
 }}
 # Whether a check of this same copy (its fingerprint, in now) failed since
 # this launch began waiting for one, or moments before: the lock file keeps
@@ -655,7 +590,6 @@ attempt() {{
 # writing no bytecode into the signed app (-B).
 start() {{ exec "$PY" -I -B -m brindle "$@"; }}
 LOCK="$STAMP.lock"
-HELD="$STAMP.held.$$"
 begun=
 tries=0
 while :; do
@@ -665,7 +599,8 @@ while :; do
   [ -n "$begun" ] || begun=$({clock} +%s)
   case $begun in ''|*[!0-9]*) begun=0 ;; esac
   # Nothing vouched for this copy: once it has stopped being written, check
-  # it here at once rather than waiting out the polls for the engine to.
+  # it here at once rather than waiting out the polls for the engine to. A
+  # marked copy isn't checked here: the polls wait for the engine's stamp.
   if [ "$tries" -ge {polls} ]; then
     attempt last
     vouched && start "$@"

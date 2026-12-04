@@ -282,7 +282,7 @@ def _waits_then_reaches_the_new_engine(app: App, argv: list[str]) -> bool:
     try:
         e2e.send_stale_stamp(stamp, plain, stale, deadline)
         app.run_pending()                       # the vouching thread publishes the new copy's stamp
-        return e2e.finish(proc, deadline) == (0, f"engine ran: -P -m brindle {' '.join(argv[1:])}\n")
+        return e2e.finish(proc, deadline) == (0, f"engine ran: -I -B -m brindle {' '.join(argv[1:])}\n")
     finally:
         e2e.reap(proc)
 
@@ -543,12 +543,12 @@ def test_a_real_quarantined_app_starts_only_once_brindle_clears_its_mark(tmp_pat
     script.write_text(app_install.launcher_text(str(app), home))
     script.chmod(0o755)
 
-    # Nothing vouched for it: the launcher checks it itself, and clears its mark once the signature passed.
-    cleared = e2e.run(script, "_hook", "stop")
-    assert (cleared.returncode, cleared.stdout) == (0, "engine ran: -I -B -m brindle _hook stop\n")
-    assert not e2e.marked(engine)
+    # Nothing vouched for it, and it is marked: the launcher neither starts it
+    # nor takes the mark off. That is the engine's own check.
+    left = e2e.run(script, "_hook", "stop")
+    assert (left.returncode, left.stdout) == (app_install.UNAVAILABLE, "")
+    assert e2e.marked(engine) and not app_install.stamp_path(str(app), home).exists()
 
-    e2e.mark_downloaded(engine)     # marked again, as a download is: the engine's own check
     clock = _Clock()
 
     def settle():
