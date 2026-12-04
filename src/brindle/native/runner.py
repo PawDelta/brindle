@@ -490,11 +490,12 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
             if local else f"{endpoint.model} refused, and no local model is served to retry on")
         return local
 
+    claimed: list[int] = []
     loop = NativeAgent(
         Client(endpoint, fallback=on_refusal), toolbox, permissions,
         system, config=config, transcript=transcript,
         on_status=lambda s: db.set_status(agent_id, s),
-        inbox=lambda: _drain(db, agent_id),
+        inbox=lambda: _drain(db, agent_id, claimed),
         log=log, on_text=show, ask=lambda tool, args: ask_person(db, agent_id, ws, tool, args),
         policy=lambda tool, args: permission_decision(db, agent_id, ws, tool, args),
         app=lambda request_id, tool, args, keepable: ask_app(db, agent_id, ws, request_id, tool, args, keepable),
@@ -520,6 +521,7 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
             time.sleep(poll)
             continue
         turn += 1
+        claimed[:] = [msg.id]
         print(f"\n── brindle: turn {turn} ──\n{_preview(msg.body)}\n", flush=True)
         streamed["text"] = ""
         try:
@@ -534,6 +536,7 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
             continue
         except ClientError as e:
             if isinstance(e, CredentialError):
+                db.requeue_native_turn(agent_id, claimed)
                 action = ("Run `brindle login`." if e.credential in ("aws", "google")
                           else f"Set {e.key_env}." if e.key_env else "Check the provider's API key.")
                 print(f"\n── brindle: {e} {action} This worker has stopped ──", flush=True)
@@ -563,14 +566,15 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
         print("── brindle: waiting for messages ──", flush=True)
 
 
-def _drain(db: DB, agent_id: str) -> list[str]:
+def _drain(db: DB, agent_id: str, claimed: list[int]) -> list[str]:
     """Every message queued for the agent, oldest first. A native supervisor's
     go through supervisor.drain, which tells the person's apart."""
     from brindle.native import supervisor
 
     if supervisor.is_native_supervisor(db.get_agent(agent_id)):
-        return supervisor.drain(db, agent_id)
+        return supervisor.drain(db, agent_id, claimed)
     out = []
     while (msg := db.pop_pending(agent_id)) is not None:
+        claimed.append(msg.id)
         out.append(msg.body)
     return out

@@ -140,7 +140,8 @@ def _lead(db: DB, sender_id: str | None) -> str:
     return f"brindle delivered this message from {who}:"
 
 
-def take_turn_input(db: DB, agent_id: str, *, mid_turn: bool = False) -> TurnInput | None:
+def take_turn_input(db: DB, agent_id: str, *, mid_turn: bool = False,
+                    claimed: list[int] | None = None) -> TurnInput | None:
     """Claim the oldest queued message for supervisor ``agent_id``, or None:
     the runner's next turn. A message from PERSON_SENDER does, once, at its
     claim, what the prompt-submit hook does for a CLI supervisor
@@ -150,6 +151,8 @@ def take_turn_input(db: DB, agent_id: str, *, mid_turn: bool = False) -> TurnInp
     msg = db.pop_pending(agent_id)   # atomic: a message is claimed by one caller only
     if msg is None:
         return None
+    if claimed is not None:
+        claimed.append(msg.id)
     person = msg.sender_id == PERSON_SENDER
     if person:
         agent = db.get_agent(agent_id)
@@ -161,12 +164,12 @@ def take_turn_input(db: DB, agent_id: str, *, mid_turn: bool = False) -> TurnInp
     return TurnInput(f"{_lead(db, msg.sender_id)}\n{msg.body}", person)
 
 
-def drain(db: DB, agent_id: str) -> list[str]:
+def drain(db: DB, agent_id: str, claimed: list[int] | None = None) -> list[str]:
     """Every queued message, oldest first: the loop's ``inbox`` callback
     between model calls. Claims through take_turn_input, so a person's
     message drained mid-turn reaches the hooks exactly as one between turns."""
     out = []
-    while (got := take_turn_input(db, agent_id, mid_turn=True)) is not None:
+    while (got := take_turn_input(db, agent_id, mid_turn=True, claimed=claimed)) is not None:
         out.append(got.text)
     return out
 

@@ -2,13 +2,96 @@ import json
 
 import pytest
 
-from brindle.native import events
-from brindle.native.client import Reply
+from brindle import agents, chat
+from brindle.db import Agent, Workspace
+from brindle.native import events, runner
+from brindle.native.client import CredentialError, Reply
 from brindle.native.events import read
 from brindle.native.loop import NativeAgent
 from brindle.native.permissions import Permissions
 from brindle.native.runner import Stop
 from brindle.native.tools import Toolbox
+from brindle.profiles import Profile
+from brindle.service import sessions
+from brindle.service.dto import ChatMessageDTO
+
+
+@pytest.mark.parametrize("scenario", [
+    "stopped",
+    pytest.param("double-continue", marks=pytest.mark.variant("Continue again while the resent prompt is in flight")),
+    pytest.param("new-message", marks=pytest.mark.variant("A new chat message arrives as the pane opens")),
+    pytest.param("drained-message", marks=pytest.mark.variant("A message drained into the failed request also needs delivery")),
+    pytest.param("answered", marks=pytest.mark.variant("An already answered prompt stays in context only")),
+])
+def test_native_continue_resend(db, tmp_path, monkeypatch, scenario):
+    path = str(tmp_path)
+    ws = Workspace("ws", path, "ws", "root", "ws", "main", path, None, "ws", 1)
+    db.add_workspace(ws)
+    prompt = "Inspect the repository."
+    db.add_agent(Agent("n1", ws.id, "dev", "native", None, "interactive", "idle", prompt,
+                       None, 1.0, headless=1))
+    profile = Profile("dev", "", "native", "", base_url="https://example.test/v1", model="m")
+    monkeypatch.setattr(agents, "_profile_for", lambda *args: profile)
+    monkeypatch.setattr(runner, "ollama_kind", lambda *args: False)
+    monkeypatch.setattr(Stop, "install", lambda self: None)
+    monkeypatch.setattr(sessions, "pull_main", lambda *args: [])
+    monkeypatch.setattr(sessions, "pause_transferred", lambda *args: [])
+    monkeypatch.setattr(agents, "launch_blockers", lambda *args, **kwargs: [])
+
+    followup = "Include the test configuration."
+    blocked = scenario != "answered"
+    launches = []
+    requests = []
+
+    class Model:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def complete(self, system, messages, tools, **kwargs):
+            requests.append([m["content"] for m in messages if m["role"] == "user"])
+            if blocked:
+                raise CredentialError("openai", status=401)
+            if scenario == "double-continue":
+                assert sessions.continue_(db, ws, "n1").restarted == 0
+            return Reply("Done.", [], "stop")
+
+    def open_pane(db, agent, ws, name, argv, watch_pane, **kwargs):
+        launches.append(argv)
+        db.update_agent(agent.id, tmux_window="%1")
+        if scenario in ("new-message", "answered"):
+            chat.send(db, agent.id, ChatMessageDTO(text=followup))
+        return "%1"
+
+    monkeypatch.setattr(runner, "Client", Model)
+    monkeypatch.setattr(agents, "_open_window", open_pane)
+    monkeypatch.setattr(agents.tmux, "agent_panes", lambda: [])
+    monkeypatch.setattr(agents.tmux, "list_panes", lambda: {"%1": bool(launches)})
+    monkeypatch.setattr(agents.tmux, "window_alive", lambda *args, **kwargs: bool(launches))
+    monkeypatch.setattr(agents.tmux, "mark_launched", lambda target: None)
+
+    db.enqueue("n1", prompt, None)
+    if scenario == "drained-message":
+        chat.send(db, "n1", ChatMessageDTO(text=followup))
+    assert runner.run_native(db, "n1", exit_when_idle=True) == int(blocked)
+    transcript = db.get_agent("n1").transcript_path
+    last_seq = read(transcript)["next"]
+    db.set_status("n1", "paused")  # the pane has exited
+    blocked = False
+
+    sessions.continue_(db, ws, "n1")
+    [argv] = launches
+    resume = argv[argv.index("--resume") + 1] if "--resume" in argv else None
+    assert runner.run_native(db, "n1", resume, exit_when_idle=True) == 0
+    assert len(launches) == 1
+
+    fresh = read(transcript, since=last_seq)["events"]
+    starts = [e["content"] for e in fresh if e["type"] == "turn_start"]
+    assert starts == ([followup] if scenario == "answered" else [prompt])
+    assert len(requests) == 2
+    assert sum(prompt in content for content in requests[-1]) == 1
+    assert sum(followup in content for content in requests[-1]) == int(
+        scenario in ("new-message", "drained-message", "answered")
+    )
 
 
 @pytest.mark.parametrize("secret_case", [

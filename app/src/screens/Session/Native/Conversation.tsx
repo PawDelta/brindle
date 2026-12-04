@@ -25,6 +25,7 @@ import { foldOf, isOpen, layout, pendingPermission, stopped, type Conversation a
 /* Level 1: a fill a step off the page, no edge, no shadow. */
 const soft = "bg-[color-mix(in_srgb,var(--surface-2)_55%,transparent)]";
 const hair = "border-[color-mix(in_srgb,var(--line)_70%,transparent)]";
+const credentialsResolved = "Sign-in issue resolved";
 
 /* The endpoint answered with an error and brindle is sending the request again. */
 export interface Resending {
@@ -66,6 +67,9 @@ export function Conversation({ conversation, agent, where, now = null, permissio
   const { folded, summary, shown } = useMemo(() => layout(conversation), [conversation]);
   const asked = pendingPermission(conversation);
   const failure = stopped(conversation);
+  const lastCompleted = conversation.turns.reduce(
+    (seq, turn) => turn.reason === "done" || turn.reason === "max_steps" ? turn.seq : seq, 0,
+  );
 
   // Kept at its foot while it is there: new work scrolls into view; scrolled up, it stays put.
   useLayoutEffect(() => {
@@ -83,7 +87,7 @@ export function Conversation({ conversation, agent, where, now = null, permissio
     setAtFoot(true);
   };
 
-  const ctx: Ctx = { agent, where, now, asked, permission, failure, onContinue, continuing };
+  const ctx: Ctx = { agent, where, now, asked, permission, failure, lastCompleted, onContinue, continuing };
   const last = shown[shown.length - 1];
   return (
     <div className="native-view relative flex min-h-0 flex-1 flex-col" data-testid="native-conversation">
@@ -114,6 +118,7 @@ interface Ctx {
   asked: Step | null;
   permission: PermissionPort | null;
   failure: Failure | null;
+  lastCompleted: number;
   onContinue?: () => void;
   continuing?: boolean;
 }
@@ -162,11 +167,14 @@ function TurnView({ turn, latest, live, resending, onResendNow, ctx }: { turn: T
   const fold = !latest && !isOpen(turn);
   const { answer, work, steps } = foldOf(turn);
   const items = fold && !unfolded ? null : turn.items;
+  const resolved = turn.seq < ctx.lastCompleted
+    ? work.find((item) => item.kind === "error" && item.error === "CredentialError")
+    : undefined;
   return (
     <section className="flex flex-col gap-4" data-testid="turn" data-state={isOpen(turn) ? "open" : "done"}>
       {turn.prompt && <Bubble message={turn.prompt} />}
-      {fold && (work.length > 0 || unfolded) && <Folded turn={turn} steps={steps} work={work} open={unfolded} onToggle={() => setUnfolded(!unfolded)} />}
-      {items ? items.map((item, i) => <ItemView key={i} item={item} ctx={ctx} />) : answer && <ReplyText reply={answer} />}
+      {fold && (work.length > 0 || unfolded) && <Folded turn={turn} steps={steps} work={work} resolved={!!resolved} open={unfolded} onToggle={() => setUnfolded(!unfolded)} />}
+      {items ? items.map((item, i) => <ItemView key={i} item={item} resolved={item === resolved} ctx={ctx} />) : answer && <ReplyText reply={answer} />}
       {live && <Prose text={live} tail={<Caret />} />}
       {resending && <Retrying resending={resending} onResendNow={onResendNow} />}
     </section>
@@ -183,7 +191,7 @@ function ReplyText({ reply }: { reply: Said }) {
   );
 }
 
-function ItemView({ item, ctx }: { item: Item; ctx: Ctx }) {
+function ItemView({ item, resolved, ctx }: { item: Item; resolved: boolean; ctx: Ctx }) {
   switch (item.kind) {
     case "said":
       return <ReplyText reply={item} />;
@@ -192,6 +200,14 @@ function ItemView({ item, ctx }: { item: Item; ctx: Ctx }) {
     case "note":
       return <p className="text-[12px] leading-[19px] text-ink-3">{item.text}</p>;
     case "error":
+      if (resolved) {
+        return (
+          <div className="flex items-center gap-2 rounded-card bg-canvas-2 p-3 text-[13px] text-ink" data-testid="stopped" data-state="resolved">
+            <CheckIcon size={13} className="text-pass" />
+            {credentialsResolved}
+          </div>
+        );
+      }
       return item === ctx.failure ? <Stopped failure={item} onContinue={ctx.onContinue} continuing={ctx.continuing} /> : <p className="text-[13px] text-fail">{item.message}</p>;
     case "steps": {
       const held = ctx.asked && item.steps.includes(ctx.asked) ? ctx.asked : null;
@@ -256,15 +272,15 @@ function DidView({ did }: { did: Did }) {
 }
 
 /* A finished turn's work on one line: how many steps, what they did, how long. */
-function Folded({ turn, steps, work, open, onToggle }: { turn: Turn; steps: Step[]; work: Item[]; open: boolean; onToggle(): void }) {
+function Folded({ turn, steps, work, resolved, open, onToggle }: { turn: Turn; steps: Step[]; work: Item[]; resolved: boolean; open: boolean; onToggle(): void }) {
   const did = didOf(steps);
   const n = steps.length;
   const said = work.filter((i) => i.kind !== "steps").length;
   return (
     <div className={`flex flex-col rounded-card ${soft} p-1`}>
-      <button type="button" aria-expanded={open} onClick={onToggle} className="flex h-8 items-center gap-2 rounded-ctl pl-2 pr-2.5 text-left text-[13px]" data-testid="folded-work">
+      <button type="button" aria-expanded={open} onClick={onToggle} className="flex h-8 items-center gap-2 rounded-ctl pl-2 pr-2.5 text-left text-[13px]" data-testid="folded-work" data-state={resolved ? "resolved" : undefined}>
         <span className="text-ink-3">{open ? <ChevronDownIcon size={12} /> : <ChevronRightIcon size={12} />}</span>
-        <span className="font-medium text-ink">{n > 0 ? `${n} ${n === 1 ? "step" : "steps"}` : `${said} ${said === 1 ? "message" : "messages"}`}</span>
+        <span className="font-medium text-ink">{resolved ? credentialsResolved : n > 0 ? `${n} ${n === 1 ? "step" : "steps"}` : `${said} ${said === 1 ? "message" : "messages"}`}</span>
         <span className="min-w-0 flex-1 truncate text-ink-2">
           {did.map((d, i) => (
             <span key={i} data-did={d.kind}>
