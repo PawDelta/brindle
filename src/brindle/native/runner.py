@@ -564,7 +564,12 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
 
 
 def _drain(db: DB, agent_id: str) -> list[str]:
-    """Every message queued for the agent, oldest first."""
+    """Every message queued for the agent, oldest first. A native supervisor's
+    go through supervisor.drain, which tells the person's apart."""
+    from brindle.native import supervisor
+
+    if supervisor.is_native_supervisor(db.get_agent(agent_id)):
+        return supervisor.drain(db, agent_id)
     out = []
     while (msg := db.pop_pending(agent_id)) is not None:
         out.append(msg.body)

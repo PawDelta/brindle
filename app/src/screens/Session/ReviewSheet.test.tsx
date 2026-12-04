@@ -173,9 +173,10 @@ describe("review", () => {
     expect(screen.queryByTestId("goal-review")).toBeNull();
     expect(screen.queryByRole("status")).toBeNull();
 
-    // The engine judges it ready: session.pr_ready on the bus, the goal's phase ready_for_pr. A system
-    // notification and the goal panel's phase, said once; nothing pops up over the session and nothing opens by itself.
+    // Readiness updates the goal panel. The prepared Inbox card announces the PR once.
     daemon.readyForPr("sup1", READY);
+    daemon.data.inbox = [{ kind: "pr_ready", reason: "Ready for approval", agent_id: "sup1", request_id: "ready-1" }];
+    daemon.publish("session.pr_prepared", { root_id: "sup1", payload: { passed: true } });
     await waitFor(() => expect(notes).toEqual([READY_TITLE]));
     await waitFor(() => expect(within(context()).getByTestId("goal-phase").textContent).toBe("Ready for PR"));
     expect(screen.queryByTestId("pr-ready")).toBeNull();

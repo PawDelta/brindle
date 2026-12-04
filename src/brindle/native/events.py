@@ -14,6 +14,9 @@ The types, and what each adds:
 - ``assistant``: a model reply: ``content``, ``stop_reason``, ``tool_calls``
   and ``message`` (``id``, ``model``, ``usage``: the shape
   :mod:`brindle.usage` reads from Claude Code's own transcripts).
+  Stop during streaming records the partial text with ``stop_reason="stopped"``,
+  empty ``tool_calls`` and no usage message. A trailing incomplete credential
+  is masked using the same safe cut as the live text.
 - ``backoff``: about to resend a model request: ``attempt`` (the upcoming
   send, counting the initial one), ``of`` (total sends allowed),
   ``wait_seconds``, ``reason``, and ``id`` (the current wait's resend
@@ -46,7 +49,7 @@ transcript: it goes to a bounded sidecar, ``<transcript>.deltas.jsonl``
 last event before it) and ``dseq`` (its place). It passes through the same
 ``mask_data``, and only up to where nothing that could be a secret runs on
 into text still to come. The sidecar is emptied when the reply's
-``assistant`` event is written: that event holds the whole text.
+``assistant`` event is written: that event holds the text received so far.
 
 :class:`Follower` reads both from a seq on, and keeps its place in the file,
 so the daemon can serve a replay and then follow new events cheaply.
@@ -294,14 +297,20 @@ def _safe_cut(text: str, cut: int) -> int:
     for at in (_open_label(text), _open_key_header(text)):
         if at >= 0:
             cut = min(cut, at)
-    cut = redact._safe_cut(text, cut)
     for value in redact.env_values():
         if _SPACE.search(value):
             for at in range(max(0, len(text) - len(value) + 1), min(cut, len(text))):
                 if value.startswith(text[at:]):
                     cut = min(cut, at)
                     break
-    return cut
+    # A held prefix can start inside a different, complete secret.
+    return redact._safe_cut(text, cut)
+
+
+def mask_interrupted_tail(text: str) -> str:
+    """Replace an incomplete credential the delta stream would hold back."""
+    cut = _safe_cut(text, len(text))
+    return text[:cut] + redact.REDACTED if cut < len(text) else text
 
 
 # -- reading ------------------------------------------------------------------

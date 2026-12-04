@@ -8,6 +8,28 @@ import { build } from "./turns";
 afterEach(cleanup);
 
 describe("native conversation", () => {
+  it("keeps a streamed reply visible and marked as stopped, including after the next prompt", () => {
+    const text = "I found the source of the error";
+    const events = log([
+      { type: "turn_start", content: "Find the error." },
+      { type: "assistant", content: text, stop_reason: "stopped" },
+      { type: "turn_end", reason: "stopped", steps: 0 },
+      { type: "turn_start", content: "What did you find?" },
+    ]);
+    const [{ seq, ts }] = events;
+    const live = build(events.slice(0, 1), [{ v: 1, type: "delta", after: seq, dseq: 1, ts, text }]);
+    const { rerender } = render(<Conversation conversation={live} agent="developer" />);
+    expect(screen.getByText(text)).toBeTruthy();
+
+    for (const count of [3, 4]) {
+      rerender(<Conversation conversation={build(events.slice(0, count))} agent="developer" />);
+      const reply = screen.getByTestId("stopped-reply");
+      expect(within(reply).getByText(text)).toBeTruthy();
+      expect(within(reply).getByText("Stopped by you")).toBeTruthy();
+      expect(screen.getAllByText(text)).toHaveLength(1);
+    }
+  });
+
   it("draws a running call with how long it has run", () => {
     const c = build(WORKING);
     render(<Conversation conversation={c} agent="developer" now={WORKING[WORKING.length - 1].ts + 12} />);
