@@ -16,7 +16,6 @@ import logging
 import os
 import threading
 import time
-import uuid
 from concurrent.futures import Future
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -473,9 +472,11 @@ def no_usable_provider() -> ServiceError:
 
 def launch(db: DB, ws: Workspace, *, provider: str | None = None, prompt: str | None = None,
            watch: bool = True, autopilot: bool | None = None,
-           defer: Callable[[], None] | None = None, route=None) -> Started:
+           defer: Callable[[], None] | None = None, route=None,
+           carried: dict[str, str] | None = None) -> Started:
     """Start the supervisor chat in ``ws`` with the goal driver always on.
-    ``route``: a native lead's route (native_route), recorded and run as is.
+    ``route``: a native lead's route (native_route), recorded and run as is;
+    ``carried``: its key values as checked, for its pane.
     ``defer``: answer once its row exists and start the CLI behind that; the
     callable runs when its window is up (agents.spawn's defer_launch)."""
     ready = _ready_now.get()
@@ -491,7 +492,8 @@ def launch(db: DB, ws: Workspace, *, provider: str | None = None, prompt: str | 
 
     a = agents.spawn(db, ws, agents.SUPERVISOR, prompt=prompt, provider_name=provider,
                      watch_pane=watch, background_setup=True, autopilot=True, person_prompt=True,
-                     route=route, **({"defer_launch": True, "launched": launched} if defer else {}))
+                     **({"route": route, "carried": carried} if route is not None else {}),
+                     **({"defer_launch": True, "launched": launched} if defer else {}))
     if defer is None and ready is not None:
         ready.window = time.time()      # launched before answering
     return Started(a, ws, True)
@@ -682,20 +684,12 @@ def _places_irreversibly(repo_root: str, branch: str | None, worktree: str | Non
     return choice in ("p", "n")
 
 
-def _fresh_session(ws: Workspace) -> Workspace:
-    """``ws`` as a lead starting in a tmux session created anew sees it: the
-    server's global environment only. A new worktree's session doesn't exist
-    yet, and pausing a checkout's only session closes it, taking any key set
-    on that session alone with it; tmux.inherited_env reads a session that
-    doesn't exist as the global environment."""
-    return replace(ws, tmux_session=f"brindle-unstarted-{uuid.uuid4().hex[:12]}")
-
-
 def _launch_checks(db: DB, ws: Workspace, provider: str | None, model: str | None,
-                   profile: str | None) -> tuple[str, Profile | None]:
-    """The supervisor's provider for a lead starting in ``ws``, and a native
-    lead's route, resolved against ``ws`` (its pane's credentials are that
-    workspace's), after the launch's preflight. Raises when it can't start."""
+                   profile: str | None) -> tuple[str, dict[str, Any]]:
+    """The supervisor's provider for a lead starting in ``ws``, and for a
+    native lead its route and that route's key values ({"route", "credentials"}),
+    resolved against ``ws`` as it is now, after the launch's preflight. Raises
+    when it can't start."""
     with create_step("provider_s"):
         provider = supervisor_provider(ws.repo_root, provider)
     if provider is None:
@@ -709,7 +703,7 @@ def _launch_checks(db: DB, ws: Workspace, provider: str | None, model: str | Non
         problems = preflight(agents.SUPERVISOR, provider, ws.repo_root, **lead)
     if problems:
         raise ServiceError("unavailable", "; ".join(problems), 503)
-    return provider, route
+    return provider, lead
 
 
 def start(db: DB, repo_root: str, *, provider: str | None = None, prompt: str | None = None,
@@ -734,10 +728,14 @@ def start(db: DB, repo_root: str, *, provider: str | None = None, prompt: str | 
     with create_timing() as steps, codemap.refreshes_held() as refreshes:
         notes: list[Note] = []
         finish, fresh = None, False
+        checked = None
         if _places_irreversibly(repo_root, branch, worktree, choice):
             # Placing would pause a running session ("p") or create a worktree: check
-            # the launch first, on the environment that outlasts both (see _fresh_session).
-            _launch_checks(db, _fresh_session(workspaces.adopt_root(db, repo_root)), provider, model, profile)
+            # the launch first, against the checkout's environment as it is now, and
+            # launch on what was checked. Pausing can close the tmux session (or the
+            # server) whose environment held the key, and a new worktree's session
+            # never had it, so the key values checked go to the lead's pane as they are.
+            checked = _launch_checks(db, workspaces.adopt_root(db, repo_root), provider, model, profile)
         if branch or worktree:
             deferred: list[Callable[[], Any]] = []
             with create_step("place_s"):
@@ -753,7 +751,8 @@ def start(db: DB, repo_root: str, *, provider: str | None = None, prompt: str | 
                 with create_step("tidy_s"):
                     ws, more = tidy_branch(db, ws)
                 notes = notes + more
-        provider, route = _launch_checks(db, ws, provider, model, profile)
+        provider, lead = checked or _launch_checks(db, ws, provider, model, profile)
+        route = lead.get("route")
         with create_step("pause_transferred_s"):
             notes += pause_transferred(db, ws)
         if not fresh:
@@ -767,7 +766,8 @@ def start(db: DB, repo_root: str, *, provider: str | None = None, prompt: str | 
                 # retention closes dropped sessions' windows by their stored pane ids,
                 # which a freshly started tmux server hands out again from %0.
                 started = launch(db, ws, provider=provider, prompt=prompt, watch=watch, autopilot=autopilot,
-                                 **({"route": route} if route is not None else {}), defer=(lambda: cull_detached(ws.repo_root)) if defer else None)
+                                 **({"route": route, "carried": lead["credentials"]} if route is not None else {}),
+                                 defer=(lambda: cull_detached(ws.repo_root)) if defer else None)
         finally:
             agents._launch_steps.reset(token)
         steps["root"] = started.agent.id

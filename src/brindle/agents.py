@@ -669,11 +669,13 @@ def spawn(
     agent_name: str | None = None,
     review_launch: ReviewLaunch | None = None,
     route=None,
+    carried: dict[str, str] | None = None,
 ) -> Agent:
     """Start an agent in ``ws``. ``route``: a native supervisor's effective
     route, resolved and validated at session start (native.supervisor):
     recorded on its row before the launch, deferred or not, and run as
-    recorded. ``defer_launch``: return once the agent's row
+    recorded. ``carried``: that route's key values as checked then, for its
+    pane (in memory only). ``defer_launch``: return once the agent's row
     exists and start its CLI on a thread of its own (a launch that fails marks
     the agent failed and says why, see _launch_deferred, instead of raising: the
     caller has answered by then). ``milestone``: the title of the goal milestone a
@@ -770,6 +772,7 @@ def spawn(
         agent._review_launch = review_launch
     if route is not None:
         agent._native_route = route
+        agent._carried_keys = dict(carried or {})
     with provider_homes.using(agent.provider, agent.config_home):
         composed = {"profile": _profile_for(db, agent, ws)} if agent_name or route is not None else {}
         why = model_problem(profile_name, ws, agent=agent, **composed)
@@ -1334,7 +1337,12 @@ def _window_environment(agent: Agent, ws: Workspace, m=_UNREAD):
         deny = (*deny, *(n for n in extra if n not in deny))
     # Claude Code's managed settings supply the credential: no stored Claude key.
     no_stored = set(deny) | (set(providers._ENV_AUTH["claude"]) if org_managed else set())
-    env = {**keystore.pane_keys(credentials - no_stored, {**env, **org_env}), **env, **org_env}
+    # A native lead's key as resolved and checked before its session was placed
+    # (service.sessions.start): placing can pause the session whose tmux
+    # environment held it. In memory only, like a stored key; deny still wins.
+    carried = {k: v for k, v in (getattr(agent, "_carried_keys", None) or {}).items()
+               if k in credentials and k not in no_stored}
+    env = {**keystore.pane_keys(credentials - no_stored, {**env, **org_env}), **carried, **env, **org_env}
     # The proxy and certificate settings the daemon read from the person's login
     # shell (it starts without them), only where the pane wouldn't have one anyway.
     # Claude Code's client key is kept past the scrub; `deny` still takes it out.

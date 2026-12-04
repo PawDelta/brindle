@@ -247,15 +247,9 @@ def test_new_session_starts_a_native_lead_on_the_pick(db, repo, monkeypatch):
                        time.time()))
     monkeypatch.setattr(sessions_mod, "live", lambda db_, root_, *a, **kw: [
         sessions_mod.LiveSession(db.get_agent("other"), here, "", 0)])
-    # The key is set on this checkout's tmux session alone: pausing its only lead
-    # closes that session, and a new worktree's session never has it. Both are
-    # refused before anything is paused or created.
-    from brindle import tmux
-
+    # No key anywhere: replacing the running session ("p") or cutting a new
+    # worktree ("n") is refused before anything is paused or created.
     monkeypatch.delenv("MY_KEY")
-    real_inherited = tmux.inherited_env
-    monkeypatch.setattr(tmux, "inherited_env", lambda session: {
-        **real_inherited(session), **({"MY_KEY": "k"} if session == here.tmux_session else {})})
     checkouts = len(db.find_workspaces(here.repo_root))
     for choice in ("p", "n"):
         with pytest.raises(ServiceError):
@@ -286,6 +280,21 @@ def test_new_session_starts_a_native_lead_on_the_pick(db, repo, monkeypatch):
     [lead] = [a for a in db.list_agents() if a.id not in before]
     recorded = json.loads(db.mark(lead.id, supervisor.CHOICE_MARK))
     assert (lead.provider, recorded["api_key_env"], recorded["model"]) == ("native", "MY_KEY", "m"), result.output
+
+    # The key is in this checkout's tmux session alone, and pausing its lead closes
+    # that session: the replacement launches on the key as checked before the pause.
+    from brindle import tmux
+
+    monkeypatch.delenv("MY_KEY")
+    real_inherited = tmux.inherited_env
+    monkeypatch.setattr(tmux, "inherited_env", lambda session: {
+        **real_inherited(session),
+        **({"MY_KEY": "k"} if session == here.tmux_session and db.get_agent("other").status != "paused" else {})})
+    panes = []
+    monkeypatch.setattr(agents, "_launch", lambda db_, agent, ws, **kw: panes.append(
+        agents._effective_window_env(agent, ws).get("MY_KEY")))
+    post(profile="mine", model="m2", choice="p")
+    assert db.get_agent("other").status == "paused" and panes == ["k"]
 
 
 def test_native_supervisor_leads_through_an_assign_and_a_nudge(db, root, monkeypatch):
