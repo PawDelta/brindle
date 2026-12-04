@@ -590,10 +590,11 @@ def test_a_view_is_seeded_again_once_its_scrollback_drifted(control, drift, show
 
 
 @pytest.mark.parametrize("redrawn", [
-    "f1 f2 f3 f4 f5\nf6 f7 f8 f9 f10",
+    pytest.param("f1 f2 f3 f4 f5\nf6 f7 f8 f9 f10", id="after",
+                 marks=pytest.mark.variant("the redraw right after the copy: no row between, none of it said already")),
     # Its first row written over, after a row of the screen the narrower pane pushed up.
-    "f9 f10\nf2 f3 f4 f5\nf6 f7 f8 f9 f10",
-], ids=["after", "cut-short"])
+    pytest.param("f9 f10\nf2 f3 f4 f5\nf6 f7 f8 f9 f10", id="cut-short"),
+])
 def test_a_drag_leaves_the_view_each_line_once(control, monkeypatch, redrawn):
     """A drag's sizes go to psmux as one, once the last has stood. psmux cuts the rows a narrower pane
     had printed, and Claude Code redraws its frame at the new width, the part already in the history
