@@ -58,15 +58,6 @@ function snapshotRoots(workspaces: WorkspaceDTO[]): Map<string, AgentDTO> {
     .map((a) => [a.id, a]));
 }
 
-/* A row as the snapshot says it now. The snapshot follows the event stream while this feed is
-   refetched after it, so a root the snapshot already has paused reads paused here too: the
-   session bar, the sidebar row and the card then agree. A row being brought back (resuming)
-   or already stopped keeps the engine's word. */
-function asSnapshotSays(row: SessionDTO, agent: AgentDTO | undefined): SessionDTO {
-  if (agent?.status !== "paused" || isPaused(row) || row.status === "resuming") return row;
-  return { ...row, status: "paused", status_since: agent.status_since ?? row.status_since };
-}
-
 export const SessionsContext = createContext<SessionsFeed | null>(null);
 
 export function useSessions(): SessionsFeed {
@@ -117,7 +108,7 @@ export function SessionsProvider({ client, children }: { client: DaemonClient | 
   const closedAt = useRef(new Map<string, number>());
   // Each row the lists last had, by root, with its repo. A list read in the moment between a chat
   // exiting and its session pausing has the session in neither its live nor its paused list; while
-  // the snapshot still holds its root, its row stays (as the snapshot says it), not gone from the
+  // the snapshot still holds its root, its last row stays (its dot follows the snapshot), not gone from the
   // sidebar under the person until the next read.
   const known = useRef(new Map<string, { repo: string; row: SessionDTO }>());
 
@@ -239,13 +230,11 @@ export function SessionsProvider({ client, children }: { client: DaemonClient | 
   const shown = useMemo(() => {
     const listed = new Set(Object.values(sessions).flat().map((s) => s.id));
     const kept = [...known.current].filter(([id, { repo }]) => !listed.has(id) && heldRoots.has(id) && sessions[repo]);
-    const differs = (s: SessionDTO) => closing.has(s.id) || asSnapshotSays(s, heldRoots.get(s.id)) !== s;
     // Unchanged lists keep their identity: the snapshot changes with every event.
-    if (kept.length === 0 && !Object.values(sessions).some((list) => list.some(differs))) return sessions;
+    if (kept.length === 0 && closing.size === 0) return sessions;
     const out = Object.fromEntries(Object.entries(sessions).map(([repo, list]) => [repo, [...list]]));
     for (const [, { repo, row }] of kept) out[repo].push(row);
-    return Object.fromEntries(Object.entries(out).map(([repo, list]) =>
-      [repo, list.filter((s) => !closing.has(s.id)).map((s) => asSnapshotSays(s, heldRoots.get(s.id)))]));
+    return Object.fromEntries(Object.entries(out).map(([repo, list]) => [repo, list.filter((s) => !closing.has(s.id))]));
   }, [sessions, closing, heldRoots]);
   const close = useCallback(
     async (root: string) => {
