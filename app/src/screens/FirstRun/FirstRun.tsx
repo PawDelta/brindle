@@ -7,6 +7,7 @@
    on to its sign-ins and providers (App's gate). A failure, of the install
    or the start, says what happened inline with Retry. Nothing to type. */
 
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { connectOnceStarted, tooOldToStart } from "../../api/engine";
 import type { Detection, Setup } from "../../api/setup";
@@ -46,6 +47,38 @@ export function installSteps(d: Detection | null): string {
    upgrade it) what to do without one. */
 export const OUT_OF_DATE = "This brindle engine is out of date: update the app.";
 export const readableReason = (reason: string): string => (tooOldToStart(reason) ? OUT_OF_DATE : reason);
+
+export function EngineRecovery({ reason, onStart }: { reason: string; onStart(): void }) {
+  const [closeError, setCloseError] = useState(false);
+  if (reason.startsWith("move to applications:")) {
+    return (
+      <Frame
+        step="move-to-applications"
+        narrow
+        kicker="Starting"
+        title="Move brindle to Applications"
+        lede="In Finder, drag brindle.app from the disk image or Downloads to Applications. Then open brindle from Applications."
+      >
+        <button type="button" className={`${big} self-start`} onClick={() => void getCurrentWindow().close().catch(() => setCloseError(true))}>
+          Close brindle
+        </button>
+        {closeError && <p className={alert} role="alert">Close the brindle window before opening it from Applications.</p>}
+      </Frame>
+    );
+  }
+  const conflict = reason.startsWith("engine conflict:");
+  return (
+    <Frame
+      step={conflict ? "engine-conflict" : "engine-start-failed"}
+      narrow
+      kicker="Starting"
+      title={conflict ? "Another brindle engine is running" : "brindle's engine couldn't start"}
+      lede={conflict ? <>In Terminal, use the other installation to run <code>brindle daemon stop</code>, then try again.</> : plain(readableReason(reason))}
+    >
+      <button type="button" className={`${big} self-start`} onClick={onStart}>Try starting it again</button>
+    </Frame>
+  );
+}
 
 /* The pane's bytes as lines, the last few kept. */
 const linesOf = (text: string) =>

@@ -56,22 +56,34 @@ pub fn bundled_engine_at(exe: &Path) -> Result<Option<PathBuf>, String> {
 /// The engine's tmux, inside the engine.
 pub const TMUX: &str = "bin/tmux";
 
+fn app_executable() -> Result<PathBuf, String> {
+    std::env::current_exe()
+        .and_then(|exe| exe.canonicalize())
+        .map_err(|e| format!("couldn't find this brindle app's own executable: {e}"))
+}
+
+/// Whether a separate engine install can help this app start.
+pub fn can_install_engine() -> bool {
+    PATH_FALLBACK && matches!(app_executable().and_then(|exe| bundled_engine_at(&exe)), Ok(None))
+}
+
 /// The engine this app carries, or None (a dev build, a Linux build): only an
 /// app that carries none may fall back to a brindle or tmux on PATH. The first
 /// time it is found it is released from quarantine (`released`), and an engine
 /// that couldn't be is an error: nothing may run it.
 pub fn bundled_engine() -> Result<Option<PathBuf>, String> {
-    let exe = std::env::current_exe()
-        .and_then(|exe| exe.canonicalize())
-        .map_err(|e| format!("couldn't find this brindle app's own executable: {e}"))?;
+    let exe = app_executable()?;
     let Some(engine) = bundled_engine_at(&exe)? else { return Ok(None) };
+    if cfg!(target_os = "macos") && runs_from_temporary_place(&exe) {
+        return Err("move to applications: move brindle to Applications and open it from there".into());
+    }
     // Contents/MacOS/<exe>: bundled_engine_at found the engine from there.
     let contents = exe.parent().and_then(Path::parent).ok_or("this brindle app has no Contents folder")?;
-    released(contents, &engine)?;
+    released(contents)?;
     Ok(Some(engine))
 }
 
-/// Whether this app's own engine (`engine`, in the app's `contents`) is fit to
+/// Whether this app's own engine (in the app's `contents`) is fit to
 /// run, as far as quarantine goes: cleared once per run of the app
 /// (`clear_quarantine`), before anything executes it. Only ever this app's
 /// own: `bundled_engine` finds `contents` from the app's executable, and
@@ -86,21 +98,15 @@ pub fn bundled_engine() -> Result<Option<PathBuf>, String> {
 /// whole app to the Trash. An app update carries no quarantine, so only a
 /// fresh download hit this. With the mark cleared, the engine runs as part of
 /// the app the person already approved.
-pub fn released(contents: &Path, engine: &Path) -> Result<(), String> {
+fn released(contents: &Path) -> Result<(), String> {
     static RELEASED: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
     RELEASED
         .get_or_init(|| {
             clear_quarantine(contents).map(drop).map_err(|why| {
-                if runs_from_temporary_place(engine) {
-                    "macOS runs this downloaded brindle from a temporary copy, where it can't open its engine: \
-                     move brindle to Applications and open it from there"
-                        .to_string()
-                } else {
-                    format!(
-                        "macOS still marks brindle's engine as downloaded, and brindle couldn't clear that ({why}): \
-                         move brindle to Applications again and open it from there"
-                    )
-                }
+                format!(
+                    "macOS still marks brindle's engine as downloaded, and brindle couldn't clear that ({why}): \
+                     move brindle to Applications again and open it from there"
+                )
             })
         })
         .clone()
