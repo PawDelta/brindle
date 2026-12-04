@@ -668,8 +668,12 @@ def spawn(
     launched: Callable[[], None] | None = None,
     agent_name: str | None = None,
     review_launch: ReviewLaunch | None = None,
+    route=None,
 ) -> Agent:
-    """Start an agent in ``ws``. ``defer_launch``: return once the agent's row
+    """Start an agent in ``ws``. ``route``: a native supervisor's effective
+    route, resolved and validated at session start (native.supervisor):
+    recorded on its row before the launch, deferred or not, and run as
+    recorded. ``defer_launch``: return once the agent's row
     exists and start its CLI on a thread of its own (a launch that fails marks
     the agent failed and says why, see _launch_deferred, instead of raising: the
     caller has answered by then). ``milestone``: the title of the goal milestone a
@@ -764,12 +768,18 @@ def spawn(
     )
     if review_launch is not None:
         agent._review_launch = review_launch
+    if route is not None:
+        agent._native_route = route
     with provider_homes.using(agent.provider, agent.config_home):
-        composed = {"profile": _profile_for(db, agent, ws)} if agent_name else {}
+        composed = {"profile": _profile_for(db, agent, ws)} if agent_name or route is not None else {}
         why = model_problem(profile_name, ws, agent=agent, **composed)
     if why:
         raise AgentError(why)
     db.add_agent(agent)
+    if route is not None:
+        from brindle.native import supervisor as native_supervisor
+
+        native_supervisor.record_choice(db, agent_id, route)
     _count_usage(agent, mode, ws.repo_root)
     if agent.parent_id is None and agent.profile == SUPERVISOR:
         from brindle.pro import doc_questions
@@ -970,6 +980,10 @@ def _with_supervisor_choice(profile, provider: str, repo_root: str):
     choice = _shared(lambda: ("supervisor_choice", repo_root), lambda: supervisor_choice(repo_root))
     if choice is None or choice.provider != provider:
         return profile
+    if provider == "native":
+        from brindle.native import supervisor as native_supervisor
+
+        return native_supervisor.supervisor_profile(profile, choice)   # its endpoint whole
     return replace(profile, provider=choice.provider, model=choice.model, effort=choice.effort)
 
 
@@ -1031,8 +1045,16 @@ def _profile_for(db: DB, agent: Agent, ws: Workspace, m=_UNREAD):
                        prompt="Answer only the supplied design question using reply_doc_question. "
                        "This session is read-only and scoped to that document. Do not build, "
                        "edit, delegate, or request broader permissions.")
-    if agent.profile == SUPERVISOR and agent.mode == "interactive":
-        profile = _with_supervisor_choice(profile, agent.provider, ws.repo_root)
+    # A native supervisor runs the route its session start resolved and
+    # recorded (or, before its row exists, holds): no live routing step below
+    # applies to it, nor the refusals tied to them; route_refusal judges it.
+    from brindle.native import supervisor as native_supervisor
+
+    recorded = native_supervisor.recorded_route(db, agent, profile) is not None
+    if agent.profile == SUPERVISOR and agent.mode == "interactive" and not recorded:
+        choice = getattr(agent, "_native_choice", None)    # session start's explicit pick
+        profile = (native_supervisor.supervisor_profile(profile, choice) if choice is not None
+                   else _with_supervisor_choice(profile, agent.provider, ws.repo_root))
     profile = _with_kind_overrides(db, profile, agent, ws.repo_root)
     from brindle import visuals
 
@@ -1119,6 +1141,11 @@ def _profile_for(db: DB, agent: Agent, ws: Workspace, m=_UNREAD):
 
     if m is _UNREAD:
         m = managed(ws.repo_root)
+    if recorded:
+        profile = native_supervisor.recorded_route(db, agent, profile)
+        if why := native_supervisor.route_refusal(profile, ws.repo_root, m):
+            raise AgentError(why)
+        return profile
     if m is not None:
         why = managed_models.refusal(m, profile)
         if why:
@@ -1278,7 +1305,10 @@ def _window_environment(agent: Agent, ws: Workspace, m=_UNREAD):
     # reach the pane, kept or not.
     env = (agent_env(ws, agent.id, agent, m, identity=False) if _reading_environment.get() is not None
            else agent_env(ws, agent.id, agent, m))
-    credentials = secrets.agent_credentials(agent.provider, agent.profile, ws.repo_root)
+    from brindle.native import supervisor as native_supervisor
+
+    # A native supervisor's are its route's (its own key's name), not its base profile's.
+    credentials = native_supervisor.credential_names(agent, ws.repo_root)
     # Keys stored with `brindle keys` reach this window's env only (never the
     # tmux server's), unless the environment already has the name or an org's
     # deny_personal_keys keeps it out. deny/allow strip it as they do an exported key.

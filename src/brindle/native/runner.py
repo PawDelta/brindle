@@ -464,14 +464,26 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
     db.update_agent(agent_id, transcript_path=str(transcript), session_ref=str(saved))
 
     # _profile_for already cleared the scopes if guardrails isn't entitled.
+    from brindle.native import supervisor
+
+    # A session's lead (mode "interactive"): brindle's supervisor tools over
+    # MCP, its own prompt and permissions, the person's words told apart, and
+    # the Stop hook's work after each turn (docs/native-supervisor.md).
+    lead = supervisor.is_native_supervisor(agent)
     lsp = resources.enter_context(LSP(ws.path, read_scope=profile.read_scope))
-    toolbox = Toolbox().add(*core_tools(ws.path, write_scope=profile.write_scope,
-                                        read_scope=profile.read_scope, lsp=lsp)).add(*brindle_tools(db, agent_id, ws, agent.mode))
+    core = core_tools(ws.path, write_scope=profile.write_scope, read_scope=profile.read_scope, lsp=lsp)
+    own = (resources.enter_context(supervisor.SupervisorTools(agent_id)).tools() if lead
+           else brindle_tools(db, agent_id, ws, agent.mode))
+    toolbox = Toolbox().add(*core).add(*own)
     # With the patterns the person allowed for this profile in the app since (asks.add_allowed).
     profile_name = agent.profile
-    permissions = Permissions(profile.permission_mode, [*(profile.allowed_tools or []), *codemap.ALLOWED_TOOLS,
-                                                        *asks.allowed(ws.repo_root, profile_name)])
-    system = "\n\n".join(filter(None, [profile.prompt, NATIVE_NOTE, DELIVERY_NOTE]))
+    allowed = [*(profile.allowed_tools or []), *codemap.ALLOWED_TOOLS, *asks.allowed(ws.repo_root, profile_name)]
+    if lead:
+        permissions = supervisor.supervisor_permissions(profile.permission_mode, allowed, [t.name for t in own])
+        system = supervisor.system_prompt(profile.prompt)
+    else:
+        permissions = Permissions(profile.permission_mode, allowed)
+        system = "\n\n".join(filter(None, [profile.prompt, NATIVE_NOTE, DELIVERY_NOTE]))
     config = LoopConfig(context_tokens=profile.context_tokens or DEFAULT_CONTEXT_TOKENS)
     # Text streamed since the last tool call: what the pane already shows.
     streamed = {"text": ""}
@@ -515,7 +527,7 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
             return 1
     elif resume and loop.load(resume):
         print(f"brindle: resumed the conversation ({len(loop.messages)} messages)", flush=True)
-    print(f"brindle: native worker {agent_id} on {endpoint.model} at {endpoint.base_url}", flush=True)
+    print(f"brindle: native {'supervisor' if lead else 'worker'} {agent_id} on {endpoint.model} at {endpoint.base_url}", flush=True)
 
     def save_finished_turn() -> None:
         nonlocal preserve_history
@@ -546,6 +558,10 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
             if msg is None:
                 print("brindle: the interrupted turn's message is unavailable.", flush=True)
                 return 1
+        elif lead:
+            # Claimed with its sender: the person's words reach autopilot once, at their claim.
+            got = supervisor.take_turn_input(db, agent_id)
+            msg = got and _Input(got.source.id, got.text)
         else:
             msg = db.pop_pending(agent_id)
         if msg is None:
@@ -597,6 +613,8 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
         agent = db.get_agent(agent_id)
         if agent is None:
             return 0
+        if lead:
+            supervisor.end_turn(db, agent_id)    # a nudge it queues is the next turn
         if agent.mode in agents.REPORTING_MODES and agent.result is None and not db.pending_count(agent_id):
             if not reminded:
                 reminded = True
@@ -604,6 +622,13 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
                 continue
             agents.tell_parent_unreported(db, agent)
         print("── brindle: waiting for messages ──", flush=True)
+
+
+@dataclasses.dataclass
+class _Input:
+    """A supervisor's claimed turn input, shaped as the queued message it came from."""
+    id: int
+    body: str
 
 
 def _drain(db: DB, agent_id: str) -> list[InboxInput]:

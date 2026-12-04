@@ -5,6 +5,7 @@ One test per part, each xfail until its worker fills the part in
 
 import time
 from dataclasses import replace
+from functools import partial
 
 import pytest
 
@@ -18,8 +19,6 @@ from brindle.profiles import SUBSCRIPTION_TOKEN, load_profile
 from brindle.providers import DELIVERY_NOTE
 from brindle.service.dto import ChatMessageDTO
 from brindle.service.routing import RoutingPolicy
-
-STUB = dict(strict=True, raises=NotImplementedError)
 
 
 @pytest.fixture
@@ -111,7 +110,6 @@ def test_supervisor_may_call_every_brindle_tool_but_not_everything():
     assert (strict.decide("assign", {}), strict.decide("Write", {"path": "x"})) == ("allow", "deny")
 
 
-@pytest.mark.xfail(reason="launch part", **STUB)
 def test_api_key_local_and_cloud_profiles_can_lead_but_not_a_subscription(db, root, repo, monkeypatch):
     key = {"MY_KEY": "k"}
     native = replace(load_profile("supervisor"), provider="native", base_url="https://h/v1", model="m",
@@ -192,3 +190,38 @@ def test_api_key_local_and_cloud_profiles_can_lead_but_not_a_subscription(db, ro
     creds = supervisor.launch_credentials(boss, root, led, None)
     assert creds.get("ORG_LLM_KEY") == "stored" and supervisor.supervisor_problem(led, creds) is None
     assert keystore.pane_keys(supervisor.credential_names(boss, str(repo))) == {"ORG_LLM_KEY": "stored"}
+
+
+def test_native_supervisor_leads_through_an_assign_and_a_nudge(db, root, monkeypatch):
+    """End to end: a scripted endpoint drives run_supervisor. The person's
+    message becomes a turn that calls brindle's assign over MCP; turn end's
+    nudge becomes the next turn."""
+    from brindle import mcp_server
+    from test_native_loop import FakeEndpoint, openai_reply
+
+    monkeypatch.setattr(runner, "ollama_kind", lambda endpoint, *a: False)
+    monkeypatch.setenv("BRINDLE_AGENT_ID", "boss")
+    monkeypatch.setattr(supervisor, "SupervisorTools", partial(supervisor.SupervisorTools, server=mcp_server.mcp))
+    nudges = iter([{"decision": "block", "reason": "Keep going on the goal."}])
+    monkeypatch.setattr(autopilot, "on_stop", lambda db, agent, payload: next(nudges, None))
+    ep = FakeEndpoint()
+    try:
+        supervisor.record_choice(db, "boss", replace(
+            load_profile("supervisor"), provider="native", api="openai", base_url=f"{ep.base_url}/v1",
+            model="tiny", api_key_env=None))
+        ep.replies = [openai_reply(calls=[("c1", "assign", {"task": "Build the settings page", "dry_run": True})]),
+                      openai_reply("Assigned it."),
+                      openai_reply("Still on it.")]
+        supervisor.queue_person_message(db, "boss", "Add a settings page.")
+        assert supervisor.run_supervisor(db, "boss", exit_when_idle=True) == 0
+    finally:
+        ep.close()
+
+    first, after_assign, nudged = ep.requests
+    assert supervisor.NATIVE_SUPERVISOR_NOTE in first["messages"][0]["content"]
+    assert {"assign", "set_goal", "Read"} <= {t["function"]["name"] for t in first["tools"]}
+    assert first["messages"][-1]["content"].endswith("Add a settings page.")
+    tool_reply = after_assign["messages"][-1]
+    assert tool_reply["role"] == "tool" and tool_reply["content"]     # the server's answer to assign
+    assert nudged["messages"][-1]["content"].endswith("Keep going on the goal.")
+    assert db.pending_count("boss") == 0

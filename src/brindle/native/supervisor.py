@@ -272,7 +272,43 @@ def record_choice(db: DB, agent_id: str, route: Profile) -> None:
     agents._profile_for's whole composition (the owner's choice, kind
     overrides, managed models, newest and default model) worked out once at
     session start, then validated (supervisor_problem)."""
-    raise NotImplementedError("launch: record the validated routing")
+    db.set_mark(agent_id, CHOICE_MARK, json.dumps(_route_fields(route)))
+
+
+def _route_fields(route: Any) -> dict[str, Any]:
+    return {f: getattr(route, f) for f in ROUTING_FIELDS}
+
+
+def _on_route(live: Profile, fields: Mapping[str, Any]) -> Profile:
+    from dataclasses import replace
+
+    return replace(live, **{f: fields[f] for f in ROUTING_FIELDS if f in fields})
+
+
+def _recorded(db: DB | None, agent: Any) -> dict[str, Any] | None:
+    """The routing fields ``agent`` runs on: the route held in memory on an
+    unsaved agent (session start, before its row exists), else the one
+    recorded on its row; None for any other agent."""
+    held = getattr(agent, "_native_route", None)
+    if held is not None:
+        return _route_fields(held)
+    if not is_native_supervisor(agent):
+        return None
+    raw = (db or DB()).mark(agent.id, CHOICE_MARK)
+    if not raw:
+        return None
+    try:
+        fields = json.loads(raw)
+    except ValueError:
+        return None
+    return fields if isinstance(fields, dict) else None
+
+
+def recorded_route(db: DB, agent: Any, live: Profile) -> Profile | None:
+    """``live`` on ``agent``'s recorded (or held) route, None when it has none:
+    agents._profile_for's test for its recorded-route branch."""
+    fields = _recorded(db, agent)
+    return _on_route(live, fields) if fields is not None else None
 
 
 def chosen_profile(db: DB, agent_id: str, live: Profile) -> Profile:
@@ -284,7 +320,10 @@ def chosen_profile(db: DB, agent_id: str, live: Profile) -> Profile:
     the routing fields of the kind overrides, managed apply_profile and
     refusal, the review launch's model, newest and default model), takes this,
     then route_refusal."""
-    raise NotImplementedError("launch: read the validated routing back")
+    agent = db.get_agent(agent_id)
+    if agent is None:
+        return live
+    return recorded_route(db, agent, live) or live
 
 
 def route_refusal(route: Profile, repo_root: str, m: Any) -> str | None:
@@ -296,7 +335,21 @@ def route_refusal(route: Profile, repo_root: str, m: Any) -> str | None:
     managed models under ``m`` (managed_models.refusal), and, as apply_profile
     is skipped, a native model the managed config no longer lists. Refused
     means the launch fails (AgentError); a route is never swapped."""
-    raise NotImplementedError("launch: the org's policy on the recorded route")
+    from brindle.pro import managed_models
+    from brindle.service.routing import RoutingPolicy
+
+    if why := RoutingPolicy.load(repo_root).policy_refusal(route, route.provider, route.model):
+        return why
+    if m is None:
+        return None
+    if why := managed_models.refusal(m, route):
+        return f"managed models: {why}"
+    c = getattr(m, "config", None)
+    if (route.provider == "native" and getattr(m, "setup", None) is None and c is not None
+            and c.model_ids and route.model not in c.model_ids):
+        return (f"managed models: org {m.org_id} no longer lists {route.model!r} among its models "
+                f"({', '.join(c.model_ids)}); start a new session on one it lists")
+    return None
 
 
 def launch_credentials(agent: Any, ws: Any, route: Profile, m: Any) -> dict[str, str]:
@@ -307,7 +360,12 @@ def launch_credentials(agent: Any, ws: Any, route: Profile, m: Any) -> dict[str,
     and an org's deny_personal_keys, the org's key set after that denial, and
     the final scrub. Only ``credential_names``' values, held in memory for
     preflight, never written anywhere."""
-    raise NotImplementedError("launch: the credentials the pane will get")
+    from brindle import agents
+
+    agent._native_route = route
+    agent._pane_environment = None      # worked out for this route, not a cached one
+    env = agents._effective_window_env(agent, ws, m)
+    return {n: env[n] for n in credential_names(agent, ws.repo_root) if env.get(n)}
 
 
 def credential_names(agent: Any, repo_root: str) -> frozenset[str]:
@@ -318,7 +376,12 @@ def credential_names(agent: Any, repo_root: str) -> frozenset[str]:
     secrets.agent_credentials reads only the base profile's. Everyone else:
     agent_credentials as today. agents._window_environment calls this in its
     place, so the deny and scrub rules after it still apply."""
-    raise NotImplementedError("launch: the chosen key's name for the pane")
+    from brindle import secrets
+
+    fields = _recorded(None, agent) if agent.provider == "native" else None
+    if fields is not None:
+        return secrets.provider_credentials(agent.provider, fields.get("api_key_env"))
+    return secrets.agent_credentials(agent.provider, agent.profile, repo_root)
 
 
 def supervisor_profile(profile: Profile, choice: Profile) -> Profile:
@@ -328,7 +391,13 @@ def supervisor_profile(profile: Profile, choice: Profile) -> Profile:
     provider, model and effort, which is all agents._with_supervisor_choice
     copies today. Session preflight and the launch both take this one
     profile, so what was checked is what runs."""
-    raise NotImplementedError("launch: carry the chosen native profile's endpoint")
+    from dataclasses import replace
+
+    # The chosen profile's name too: the org's allowed profiles judge the choice.
+    return replace(profile, name=choice.name, provider=choice.provider, model=choice.model,
+                   effort=choice.effort or profile.effort, api=choice.api, base_url=choice.base_url,
+                   api_key_env=choice.api_key_env, region=choice.region, project=choice.project,
+                   local=choice.local, context_tokens=choice.context_tokens)
 
 
 def supervisor_problem(profile: Profile, credentials: Mapping[str, str]) -> str | None:
@@ -340,7 +409,26 @@ def supervisor_problem(profile: Profile, credentials: Mapping[str, str]) -> str 
     The key is looked for in ``credentials`` (launch_credentials), not this
     process's environment, so a key that only the store holds passes and a
     denied one fails."""
-    raise NotImplementedError("launch: check the supervisor profile")
+    from dataclasses import replace
+
+    from brindle.native import runner
+    from brindle.native.client import CLOUD_APIS
+    from brindle.profiles import subscription_token_problem
+
+    if profile.provider != "native":
+        return f"profile {profile.name!r} runs {profile.provider}, not brindle's own loop"
+    if problem := subscription_token_problem(profile):
+        return problem    # a subscription leads in its vendor's CLI
+    api = (profile.api or "openai").lower()
+    try:
+        # The endpoint's own checks; its key is looked for below, among the launch's.
+        runner.endpoint_for(profile if api in CLOUD_APIS else replace(profile, api_key_env=None))
+    except ValueError as e:
+        return str(e)
+    if api not in CLOUD_APIS and profile.api_key_env and not credentials.get(profile.api_key_env):
+        return (f"profile {profile.name!r} needs the {profile.api_key_env} key, which this session's "
+                "launch wouldn't get: store it with `brindle keys` or set it in your environment")
+    return None
 
 
 def run_supervisor(db: DB, agent_id: str, resume: str | None = None, *,
@@ -349,4 +437,8 @@ def run_supervisor(db: DB, agent_id: str, resume: str | None = None, *,
     interactive agent here): the loop with SupervisorTools, system_prompt and
     supervisor_permissions, one turn per take_turn_input, end_turn after each.
     Same return codes as run_native."""
-    raise NotImplementedError("launch: run the supervisor loop")
+    from brindle.native import runner
+
+    if not is_native_supervisor(db.get_agent(agent_id)):
+        raise ValueError(f"agent {agent_id} isn't a native supervisor")
+    return runner.run_native(db, agent_id, resume, poll=poll, exit_when_idle=exit_when_idle)
