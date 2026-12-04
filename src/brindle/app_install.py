@@ -44,6 +44,7 @@ VERIFY_SECONDS = 180.0
 LAUNCHER_WAIT = 20      # seconds a launcher waits for its bundle to be vouched for
 CODESIGN = "/usr/bin/codesign"
 UNAVAILABLE = 75        # the launcher's exit status when it started nothing (EX_TEMPFAIL)
+MACOS = sys.platform == "darwin"
 
 
 def bundle_of(path: str | os.PathLike[str]) -> str | None:
@@ -58,7 +59,7 @@ def bundle_of(path: str | os.PathLike[str]) -> str | None:
 
 def own_bundle() -> str | None:
     """The app this engine runs from, or None (a pip or uv install, a checkout)."""
-    return bundle_of(sys.executable) if sys.platform == "darwin" else None
+    return bundle_of(sys.executable) if MACOS else None
 
 
 def signed(bundle: str) -> bool:
@@ -145,43 +146,67 @@ _watching: dict[str, tuple[str, float]] = {}  # bundle -> (fingerprint, when it 
 _verifying = threading.Lock()     # one whole-bundle check at a time
 
 
-def settled(bundle: str, *, clock: Callable[[], float] = time.monotonic,
-            verify: Callable[[str], bool] | None = None) -> bool:
-    """Whether ``bundle`` is complete and no longer being written, so a
-    program in it can be started. False on the first look at a changed
-    bundle, and while another thread is checking it: ask again after
-    QUIET_SECONDS."""
+def _look(bundle: str, clock: Callable[[], float]) -> tuple[str | None, bool | None]:
+    """``bundle``'s fingerprint, and whether it is settled as far as that can
+    be told without checking the whole bundle: None when it has been quiet
+    long enough and only that check is left."""
     print_ = fingerprint(bundle)
     sealed = signed(bundle)
     with _lock:
         if print_ is None:
             _watching.pop(bundle, None)
-            return False
+            return print_, False
         if _verified.get(bundle) == print_ or (sealed and _vouched(bundle) == print_):
             _verified[bundle] = print_
-            return True
+            return print_, True
         seen = _watching.get(bundle)
         now = clock()
         if seen is None or seen[0] != print_:
             _watching[bundle] = (print_, now)
-            return False
+            return print_, False
         if now - seen[1] < QUIET_SECONDS:
-            return False
-    if sealed:
-        if not _verifying.acquire(blocking=False):
-            return False
-        try:
-            passed = (verify or _codesign)(bundle) and fingerprint(bundle) == print_
-        finally:
-            _verifying.release()
-        if not passed:
-            with _lock:
-                _watching[bundle] = (print_, clock())   # still being written: wait again before the next check
-            return False
-        _vouch(bundle, print_)
+            return print_, False
+        if not sealed:
+            _verified[bundle] = print_      # the unsigned dev build this engine started from
+            return print_, True
+    return print_, None
+
+
+def settled(bundle: str, *, clock: Callable[[], float] = time.monotonic,
+            verify: Callable[[str], bool] | None = None) -> bool:
+    """Whether ``bundle`` is complete and no longer being written, so a
+    program in it can be started. False on the first look at a changed
+    bundle, and while another thread is checking it: ask again after
+    QUIET_SECONDS. Checks the whole bundle when that is due, which can take
+    up to VERIFY_SECONDS: only `vouch_soon`'s thread calls this; anything
+    about to start a program asks `ready`."""
+    print_, answer = _look(bundle, clock)
+    if answer is not None:
+        return answer
+    if not _verifying.acquire(blocking=False):
+        return False
+    try:
+        passed = (verify or _codesign)(bundle) and fingerprint(bundle) == print_
+    finally:
+        _verifying.release()
+    if not passed:
+        with _lock:
+            _watching[bundle] = (print_, clock())   # still being written: wait again before the next check
+        return False
+    _vouch(bundle, print_)
     with _lock:
         _verified[bundle] = print_
     return True
+
+
+def ready(bundle: str) -> bool:
+    """`settled`, answered at once from what is known: the whole-bundle check
+    never runs on the caller's thread, but on `vouch_soon`'s, and a later ask
+    finds its result."""
+    if _look(bundle, time.monotonic)[1]:
+        return True
+    vouch_soon(bundle)
+    return False
 
 
 def _bundle_for(program: str | os.PathLike[str]) -> str | None:
@@ -203,11 +228,11 @@ def is_launcher(program: str | os.PathLike[str]) -> bool:
 
 def runnable(program: str | os.PathLike[str]) -> bool:
     """Whether ``program`` can be started now: always, unless it lives in (or
-    is the launcher of) an app bundle that isn't `settled`."""
-    if sys.platform != "darwin":
+    is the launcher of) an app bundle that isn't `ready`. Never waits."""
+    if not MACOS:
         return True
     bundle = _bundle_for(program)
-    return bundle is None or settled(bundle)
+    return bundle is None or ready(bundle)
 
 
 class BeingReplaced(OSError):
@@ -218,7 +243,10 @@ class BeingReplaced(OSError):
 def check(argv: list[str] | str) -> None:
     """Refuse to start ``argv`` when it is a program in this engine's own
     bundle and that bundle changed under this process and hasn't settled.
-    Costs one stat of the package while the install is unchanged."""
+    Its launcher is never refused: it waits for a settled copy itself, and
+    refusing it on the first look at a new copy only dropped the start (the
+    daemon's exit-time cull, after every update). Costs one stat of the
+    package while the install is unchanged, and never waits."""
     bundle = own_bundle()
     if bundle is None or isinstance(argv, str) or not argv:
         return
@@ -227,7 +255,10 @@ def check(argv: list[str] | str) -> None:
     if not upgrade.install.changed():
         return
     program = os.fspath(argv[0])
-    if _bundle_for(program) == bundle and not settled(bundle):
+    if is_launcher(program):
+        vouch_soon(bundle)      # so the launcher finds the new copy vouched for
+        return
+    if bundle_of(program) == bundle and not ready(bundle):
         raise BeingReplaced(f"{bundle} is being replaced; not starting {os.path.basename(program)} from it")
 
 
@@ -286,8 +317,8 @@ def launcher() -> str | None:
         return None
     with _lock:
         known = _launchers.get(bundle)
-    if known is not None:
-        return known
+    if known is not None and os.access(known, os.X_OK):
+        return known        # still there; written again below if it was removed
     path = _dir() / _slot(bundle)
     text = launcher_text(bundle)
     try:
@@ -312,7 +343,9 @@ def vouch_soon(bundle: str, *, patience: float = 300.0) -> None:
     """Settle ``bundle`` on a background thread, so its launcher finds it
     vouched for without checking it itself."""
     with _lock:
-        if bundle in _vouching or _verified.get(bundle) is not None:
+        # Not skipped for a bundle vouched for before: that may be the copy
+        # an update replaced, and the new one needs vouching for.
+        if bundle in _vouching:
             return
         _vouching.add(bundle)
 
