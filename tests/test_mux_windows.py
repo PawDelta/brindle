@@ -565,7 +565,8 @@ def test_a_seed_leaves_xterms_buffer_holding_the_history_and_the_screen():
 @pytest.mark.parametrize("drift, shown", [
     pytest.param(lambda c: c.lines.put(b"%output %1 " + b"x" * 65536 + b"\n"), [b"x" * 65536], id="a full read"),
     pytest.param(lambda c: (c.replies.update({"display-message": state(width=80)}),
-                            c.lines.put(b"%layout-change @1 b25f,80x25,0,0,1\n")), [], id="resized"),
+                            c.lines.put(b"%layout-change @1 b25f,80x25,0,0,1\n")), [], id="resized",
+                 marks=pytest.mark.variant("the pane changed size without this view asking (%layout-change): the view must seed again")),
     pytest.param(lambda c: (c.replies.update({"display-message": state(history=40)}),
                             c.lines.put(b"%output %1 x\\015\\012\n")), [b"x\r\n"], id="history grew past the line feeds"),
 ])
