@@ -233,6 +233,17 @@ mod tests {
         record.as_object_mut().unwrap().remove("install_stamp");
         fs::write(&path, record.to_string()).unwrap();
         assert_eq!(adopt(), DaemonInfo { install_stamp: None, ..previous.clone() });
+        LEGACY.with(|legacy| {
+            legacy.borrow_mut().as_mut().unwrap().command = format!(
+                "{} -X {} -m brindle daemon",
+                crate::engine::python_command(&home),
+                crate::engine::build_option("00a1"),
+            );
+        });
+        let outdated = ensure_in(&home, Some(&home), false, reuse_running, || {
+            panic!("started over the unstamped engine")
+        });
+        assert!(outdated.is_err());
         fs::remove_file(&path).unwrap();
 
         for invalid in [

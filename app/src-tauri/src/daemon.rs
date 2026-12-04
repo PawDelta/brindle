@@ -212,7 +212,7 @@ fn reuse_running(engine: &Path, info: &DaemonInfo) -> Reuse {
     let decision = reuse(engine, build.as_deref().map_err(String::as_str), &command);
     #[cfg(target_os = "macos")]
     match (&decision, info.install_stamp) {
-        (Reuse::Use | Reuse::Replace, None) => return Reuse::Use,
+        (Reuse::Use, None) => return Reuse::Use,
         (Reuse::Use, Some(_)) if !handover::matches(engine, info) => return Reuse::Replace,
         _ => {}
     }
