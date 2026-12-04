@@ -122,6 +122,57 @@ def test_nothing_is_execed_into_a_bundle_being_replaced(tmp_path, monkeypatch):
     assert execed == [python]
 
 
+def test_a_downloaded_copy_runs_only_once_its_quarantine_is_cleared(own_app, tmp_path, monkeypatch):
+    """A copy fresh from the website's disk image is signed but quarantined:
+    macOS judged each hook's start from it again and offered the app to the
+    Trash (2026-12-04). Its own engine clears the mark once the signature
+    passes; nothing starts from it before that, nor from anyone else's."""
+    other = str(_bundle(tmp_path / "elsewhere"))
+    marked, failing, at_verify = set(), set(), []
+    for app in (own_app, other):
+        for rel in (f"{app_install.ENGINE}/bin/brindle", f"{app_install.ENGINE}/lib/brindle.py",
+                    f"{app_install.HELPER}/Contents/MacOS/brindle", app_install.PYTHON):
+            path = os.path.join(app, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            if not os.path.exists(path):
+                open(path, "w").close()
+            marked.add(path)
+
+    def unquarantine(path):
+        if path in failing:
+            raise PermissionError(path)
+        marked.discard(path)
+
+    monkeypatch.setattr(app_install, "_quarantined", lambda path: path in marked)
+    monkeypatch.setattr(app_install, "_unquarantine", unquarantine)
+    monkeypatch.setattr(app_install, "MACOS", True)
+    monkeypatch.setattr(app_install, "QUIET_SECONDS", 0.0)
+    handed = []
+    monkeypatch.setattr(app_install, "vouch_soon", handed.append)
+
+    def whole(bundle):
+        at_verify.append(any(p.startswith(bundle) for p in marked))
+        return True
+
+    python = os.path.join(own_app, app_install.PYTHON)
+    assert not app_install.runnable(python)                 # first look
+
+    failing.add(python)                                     # a mark that can't be taken off yet
+    for bundle in set(handed):
+        assert not app_install.settled(bundle, verify=whole)
+    assert not app_install.runnable(python) and python in marked
+
+    failing.clear()
+    for bundle in set(handed):                              # the vouching thread's next check
+        assert app_install.settled(bundle, verify=whole)
+    assert at_verify[-1] and not any(p.startswith(own_app) for p in marked)    # cleared after the signature passed
+    assert app_install.runnable(python)
+
+    # Not this engine's app (first look, then its check): left as it is.
+    assert [app_install.settled(other, verify=whole) for _ in range(2)] == [False, False]
+    assert os.path.join(other, app_install.PYTHON) in marked
+
+
 def test_a_changed_app_still_starts_through_its_launcher(own_app, monkeypatch):
     """The launcher waits for a settled copy itself: refusing it on the first
     look dropped the daemon's exit-time cull after every update."""
