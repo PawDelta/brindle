@@ -3447,8 +3447,12 @@ def _send_funnel_steps() -> None:
             floor = _now()
 
 
+def _main(args: list[str]) -> None:
+    owned = int(args[0]) if args and args[0].isdigit() else None
+    send_pending(owned, count_activity="--privacy-only" not in args[1:])
+
+
 if __name__ == "__main__":
     import sys
 
-    send_pending(int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else None,
-                 count_activity="--privacy-only" not in sys.argv[2:])
+    _main(sys.argv[1:])
