@@ -269,6 +269,8 @@ def test_usage_events_name_the_endpoint_a_refusal_moved_the_request_to(fake, tmp
     ("status", []),
     # Just after turn_start is written, before run() knows it: that turn is closed, stopped.
     ("turn_start", [("turn_start", "go"), ("turn_end", "stopped")]),
+    # Part way through writing turn_start: the fragment never counts, and never swallows the next record.
+    ("partial", []),
 ])
 def test_stop_as_the_turn_opens_leaves_the_agent_idle_and_no_turn_half_written(fake, tmp_path, at, first):
     from brindle.native import events
@@ -286,6 +288,11 @@ def test_stop_as_the_turn_opens_leaves_the_agent_idle_and_no_turn_half_written(f
     record = a.events.record
 
     def stop_once_started(type_, **fields):
+        if at == "partial" and type_ == "turn_start" and fields.get("content") == "go":
+            a.events.seq += 1               # as the real write does, before its bytes go out
+            with transcript.open("a", encoding="utf-8") as f:
+                f.write('{"v": 1, "type": "turn_start", "seq": ')
+            raise KeyboardInterrupt
         entry = record(type_, **fields)
         if at == "turn_start" and type_ == "turn_start" and fields.get("content") == "go":
             raise KeyboardInterrupt

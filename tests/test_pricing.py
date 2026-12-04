@@ -141,13 +141,14 @@ def test_native_agent_entry_meters_each_request_on_the_route_it_took(tmp_path, d
     db.add_workspace(Workspace("ws", str(repo), "ws", "worktree", "ws", "main", str(repo), None, "ws", 1))
     transcript = tmp_path / "t.jsonl"
     log = EventLog(transcript)
-    # A million input tokens on the hosted route, then a refusal moved the worker to a local model.
-    for model, where in (("claude-sonnet-5-5", ("anthropic", "https://api.anthropic.com")),
-                         ("qwen3-coder:30b", ("openai", "http://localhost:11434"))):
+    # A million input tokens on the hosted route, then a refusal moved the worker to a local model:
+    # that one recorded in the earlier form, its whole base_url, which reads as its origin.
+    for model, where in (("claude-sonnet-5-5", {"api": "anthropic", "origin": "https://api.anthropic.com"}),
+                         ("qwen3-coder:30b", {"api": "openai", "base_url": "http://localhost:11434/v1"})):
         log.record("assistant", content="", message={"id": model, "model": model,
                                                      "usage": {"input_tokens": 1_000_000, "output_tokens": 0}})
         log.record("usage", kind="reply", model=model, input_tokens=1_000_000, output_tokens=0, cache_read_tokens=0,
-                   route={"api": where[0], "origin": where[1], "region": None})
+                   route={**where, "region": None})
     a = Agent("n1", "ws", "dev", "native", None, "handoff", "processing", "%1", None, 1.0,
               transcript_path=str(transcript))
     entry = view.agent_entry(db, a, alive=True, read_screen=False, repo_root=str(repo))

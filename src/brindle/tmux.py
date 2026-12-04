@@ -1698,14 +1698,17 @@ def owned_by(agent: str) -> str:
     return f"#{{&&:#{{==:#{{{AGENT_TAG}}},{agent}}},#{{==:#{{pane_dead}},0}}}}"
 
 
-def send_keys_to_agent(pane: str, agent: str, *keys: str, server: object = _THIS_SERVER) -> None:
+def send_keys_to_agent(pane: str, agent: str, *keys: str, server: object = _THIS_SERVER) -> bool:
     """Send ``keys`` to ``pane`` only while it is ``agent``'s (owned_by). tmux
     checks and sends in one command, so nothing can take the pane between
-    the two. A pane or agent id that isn't one sends nothing."""
+    the two; the branch that sends says so, and True means it ran. False:
+    nothing was sent (the pane isn't the agent's now, or an id isn't one)."""
     if not re.fullmatch(r"%\d+", pane) or not re.fullmatch(r"[\w.-]+", agent):
-        return
-    _tmux("if-shell", "-F", "-t", pane, owned_by(agent), shlex.join(["send-keys", "-t", pane, *keys]),
-          server=server)
+        return False
+    sent = f"brindle-sent-{agent}"
+    then = f"{shlex.join(['send-keys', '-t', pane, *keys])} ; {shlex.join(['display-message', '-p', sent])}"
+    proc = _tmux("if-shell", "-F", "-t", pane, owned_by(agent), then, server=server)
+    return proc.stdout.strip() == sent
 
 
 # What tmux says when no server listens on the socket (it is missing, or

@@ -819,10 +819,11 @@ def stop_agent_turn(db: DB, params: dict, body: Body) -> Any:
     if tagged != a.id or not panes.get(a.tmux_window, False):
         return {"stopped": False, "status": a.status}
     try:
-        tmux.send_keys_to_agent(a.tmux_window, a.id, "C-c", server=agents.server_of(a))
+        # False: tmux found the pane no longer this agent's as it sent, so nothing was sent.
+        sent = tmux.send_keys_to_agent(a.tmux_window, a.id, "C-c", server=agents.server_of(a))
     except tmux.TmuxError as e:
         raise ServiceError("conflict", f"{a.id}'s pane can't be reached: {e}", 409) from e
-    return {"stopped": True, "status": a.status}
+    return {"stopped": sent, "status": a.status}
 
 
 def peek_agent(db: DB, params: dict, body: Body) -> Any:

@@ -145,7 +145,8 @@ def spend(path: Path | str) -> Spend:
             if not isinstance(e, dict) or e.get("type") != "usage":
                 continue
             r = e.get("route") if isinstance(e.get("route"), dict) else {}
-            where: Where = (r.get("api"), r.get("origin"), r.get("region"))
+            # An earlier record kept the whole base_url: only its origin is read from it.
+            where: Where = (r.get("api"), r.get("origin") or origin(r.get("base_url")), r.get("region"))
             tokens = s.by.setdefault((*where, e.get("model")), [0, 0, 0])
             for i, name in enumerate(("input_tokens", "output_tokens", "cache_read_tokens")):
                 n = e.get(name)

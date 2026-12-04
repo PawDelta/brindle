@@ -93,12 +93,37 @@ class EventLog:
         self.seq += 1
         entry = mask_data({"v": VERSION, "type": type_, "seq": self.seq, "ts": time.time(), **fields})
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(entry) + "\n")
+        with self.path.open("a+b") as f:
+            _drop_cut_off_tail(f)
+            f.write((json.dumps(entry) + "\n").encode("utf-8"))
         if type_ in ("assistant", "turn_end", "error"):
             self.deltas.clear()     # the reply's text is in the event now
         self.deltas.after = self.seq
         return entry
+
+
+def _drop_cut_off_tail(f) -> None:
+    """A record whose write was cut off part way (the person's Stop, a
+    signal, a full disk) leaves the file without its closing newline: drop
+    that fragment, so the next record starts a line of its own instead of
+    joining it, and both being lost to a reader. ``f``: the transcript, open
+    "a+b"."""
+    size = f.seek(0, os.SEEK_END)
+    if not size:
+        return
+    f.seek(size - 1)
+    if f.read(1) == b"\n":
+        return
+    end = size
+    while end > 0:
+        start = max(0, end - 64 * 1024)
+        f.seek(start)
+        cut = f.read(end - start).rfind(b"\n")
+        if cut >= 0:
+            f.truncate(start + cut + 1)
+            return
+        end = start
+    f.truncate(0)
 
 
 def _last_seq(path: Path) -> int:

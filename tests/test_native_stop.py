@@ -34,11 +34,33 @@ def test_stop_route_sends_ctrl_c_only_to_a_running_turn_in_its_own_pane(db, monk
         panes.tags["%3"] = {tmux.AGENT_TAG: tag}
     monkeypatch.setattr(tmux, "list_panes", lambda *a, **kw: panes)
     keys = []
-    monkeypatch.setattr(tmux, "send_keys_to_agent", lambda target, agent, *k, **kw: keys.append((target, *k)))
+    monkeypatch.setattr(tmux, "send_keys_to_agent", lambda target, agent, *k, **kw: keys.append((target, *k)) or True)
     with TestClient(build_app(TOKEN)) as client:
         got = client.post("/v1/agents/n1/stop", headers=AUTH, json={})
     assert got.status_code == 200 and got.json()["stopped"] is sent
     assert keys == ([("%3", "C-c")] if sent else [])
+
+
+@pytest.mark.parametrize("taken, stopped", [(False, True), (True, False)])
+def test_stop_route_on_a_real_pane_reports_what_tmux_sent(db, monkeypatch, tmp_path, taken, stopped):
+    # The pane is n1's when the route looks; with ``taken`` it stops being n1's (another agent's tag)
+    # between that look and the send: tmux's own check then sends nothing, and the route says so.
+    tmux.ensure_session("s", str(tmp_path), {})
+    pane = tmux.new_window("s", "w", str(tmp_path), ["cat"], {}, tag=(tmux.AGENT_TAG, "n1"))
+    db.add_workspace(Workspace("ws", str(tmp_path), "ws", "worktree", "ws", "main", str(tmp_path), None, "ws", 1))
+    db.add_agent(Agent("n1", "ws", "dev", "native", None, "handoff", "processing", str(pane), None, 1.0))
+    look = tmux.list_panes
+
+    def look_then_lose(*a, **kw):
+        snapshot = look(*a, **kw)
+        if taken:
+            tmux.set_pane_tag(pane, tmux.AGENT_TAG, "n2")
+        return snapshot
+
+    monkeypatch.setattr(tmux, "list_panes", look_then_lose)
+    with TestClient(build_app(TOKEN)) as client:
+        got = client.post("/v1/agents/n1/stop", headers=AUTH, json={})
+    assert got.status_code == 200 and got.json()["stopped"] is stopped
 
 
 def test_runner_takes_one_ctrl_c_per_turn_and_none_between_turns():
