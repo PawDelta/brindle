@@ -543,10 +543,12 @@ def test_a_real_quarantined_app_starts_only_once_brindle_clears_its_mark(tmp_pat
     script.write_text(app_install.launcher_text(str(app), home))
     script.chmod(0o755)
 
-    held = e2e.run(script, "_hook", "stop")
-    assert (held.returncode, held.stdout) == (app_install.UNAVAILABLE, "")
-    assert "_hook stop" in (home / "bin" / "launcher.log").read_text()
+    # Nothing vouched for it: the launcher checks it itself, and clears its mark once the signature passed.
+    cleared = e2e.run(script, "_hook", "stop")
+    assert (cleared.returncode, cleared.stdout) == (0, "engine ran: -P -m brindle _hook stop\n")
+    assert not e2e.marked(engine)
 
+    e2e.mark_downloaded(engine)     # marked again, as a download is: the engine's own check
     clock = _Clock()
 
     def settle():
