@@ -347,7 +347,10 @@ def test_a_half_copied_or_marked_app_is_never_started_by_the_engine_left_on_the_
     stale = upgrade.InstallWatch()
     assert not stale.changed()
     monkeypatch.setattr(upgrade, "install", stale)
-    monkeypatch.setattr(upgrade, "InstallWatch", lambda: stale)
+    # A watch made later (the daemon's, since=its process's) has that baseline too.
+    install_watch = upgrade.InstallWatch
+    monkeypatch.setattr(upgrade, "InstallWatch",
+                        lambda since=None: stale if since is None else install_watch(since=since))
 
     # A session it runs, which the daemon pauses on its way out.
     server = _NoClientTmux()
@@ -525,9 +528,9 @@ def test_a_half_copied_or_marked_app_is_never_started_by_the_engine_left_on_the_
     assert watch.run(None, sidebar=True)
     assert app.execed == [[script, "watch", "--sidebar"]]        # the new copy, through its launcher
     if MAC:
-        assert launched(app.execed[0]) == "engine 2 ran: -P -m brindle watch --sidebar\n"
-        assert launched(cull) == "engine 2 ran: -P -m brindle _cull\n"
-        assert sentinel.read_text().splitlines() == ["-P -m brindle watch --sidebar", "-P -m brindle _cull"]
+        assert launched(app.execed[0]) == "engine 2 ran: -I -B -m brindle watch --sidebar\n"
+        assert launched(cull) == "engine 2 ran: -I -B -m brindle _cull\n"
+        assert sentinel.read_text().splitlines() == ["-I -B -m brindle watch --sidebar", "-I -B -m brindle _cull"]
 
 
 def _waits_then_reaches_the_new_engine(app: App, argv: list[str]) -> bool:
