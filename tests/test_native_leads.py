@@ -139,6 +139,10 @@ def test_bedrock_readiness_follows_the_stored_profile_without_minting(repo, tmp_
                          {"accessToken": "token"}, {"accessToken": "token", "expiresAt": "soon"}, None, []):
         cache.write_text(json.dumps(broken_cache))
         assert offered() == []
+    # A number where the timestamp goes: infinite (1e999) or too large to be a time.
+    for stamp in ("1e999", "1" + "0" * 400):
+        cache.write_text('{"accessToken": "token", "expiresAt": ' + stamp + "}")
+        assert offered() == []
     # A live sign-in, but the profile names no role: the runner couldn't sign with it.
     cache.write_text(json.dumps({"accessToken": "token", "expiresAt": "2999-01-01T00:00:00Z"}))
     config.write_text(config.read_text().replace("sso_role_name = dev\n", ""))
