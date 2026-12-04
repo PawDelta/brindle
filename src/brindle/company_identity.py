@@ -607,7 +607,7 @@ def identities(cache: bool = True) -> tuple[list[Identity], bool]:
     org_id, setup = got if got else (None, None)
     installed = doctor.signin_providers()
     out: list[Identity] = []
-    if "claude" in installed or (setup and setup.claude):
+    if "claude" in installed:
         ident = claude_identity(org_id, setup.claude if setup else None, cache)
         if self_serve_setup and setup.claude is not None:
             ident.line += " (self-serve" + (f"; billed to {ident.billed}" if ident.billed else "") + ")"

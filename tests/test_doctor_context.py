@@ -1,13 +1,14 @@
-"""brindle doctor warns when an Ollama server's context is smaller than a
-native profile's context_tokens."""
+"""Diagnostics for local models, the daemon, and first-run setup."""
 
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from brindle import doctor
+from brindle import company_identity, doctor, providers, providers_install, quota
 from brindle.native import runner
 
 
@@ -113,3 +114,115 @@ def test_doctor_daemon_reports_live_and_stale_pid(tmp_path, monkeypatch):
     [stale] = doctor.daemon_checks(tmp_path)
     assert (live.level, stale.level) == (doctor.OK, doctor.WARN)
     assert "127.0.0.1:51234" in live.detail
+
+
+def _clean_mac_checks(monkeypatch, *names, cwd=None):
+    steps = doctor._steps
+    monkeypatch.setattr(doctor, "_steps", lambda root, db: [
+        step for step in steps(root, db) if step[0] == "python" or step[0] in names
+    ])
+    return {c.name: c for group in doctor.stream(None, db=object(), cwd=cwd) for c in group}
+
+
+def test_clean_mac_doctor_guides_missing_tmux(monkeypatch):
+    monkeypatch.setattr(doctor.sys, "platform", "darwin")
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: None)
+    tmux = _clean_mac_checks(monkeypatch, "tmux")["tmux"]
+    assert tmux.level == doctor.FAIL
+    assert all(hint in tmux.detail for hint in ("brew.sh", "brew install tmux", "Mac app"))
+
+
+def test_clean_mac_doctor_checks_git_outside_repo(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    def read(args, **kwargs):
+        if args == ["git", "--version"]:
+            return SimpleNamespace(returncode=0, stdout="git version 2.50.0", stderr="")
+        if args[:2] == ["git", "rev-parse"]:
+            return SimpleNamespace(returncode=128, stdout="", stderr="not a git repository")
+        if args[3:4] == ["var"]:
+            return SimpleNamespace(returncode=1, stdout="", stderr="")
+        pytest.fail(f"unexpected git read: {args}")
+
+    monkeypatch.setattr(doctor.spawn, "read", read)
+    rows = _clean_mac_checks(monkeypatch, "git", cwd=str(tmp_path))
+    assert {name: rows[name].level for name in ("git", "git identity")} == {
+        "git": doctor.OK, "git identity": doctor.FAIL,
+    }
+
+
+@pytest.mark.parametrize(("provider", "label", "location"), [
+    ("codex", "Codex", "ChatGPT.app/Contents/Resources/codex-cli/bin"),
+    pytest.param("opencode", "OpenCode", ".opencode/bin", marks=pytest.mark.variant(
+        "OpenCode also resolves its own standard install directory outside PATH"
+    )),
+])
+def test_clean_mac_doctor_finds_cli_outside_path(monkeypatch, tmp_path, provider, label, location):
+    binary = str(tmp_path / location / provider)
+    monkeypatch.setattr(providers_install, "found", lambda name: binary if name == provider else None)
+    for cli in ("CLAUDE", "CODEX", "OPENCODE", "AGY"):
+        monkeypatch.delenv(f"BRINDLE_{cli}_BIN", raising=False)
+    monkeypatch.setattr(providers, "claude_binary", lambda: "claude")
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: binary if name == binary else None)
+    monkeypatch.setattr(doctor, "_version", lambda args: "v1")
+    monkeypatch.setattr(providers, "signed_out", lambda name: None)
+    monkeypatch.setattr(providers, "seen_signed_in", lambda name: True)
+    monkeypatch.setattr(doctor, "_profile_keys", lambda name, root: {})
+    monkeypatch.setattr(quota, "note", lambda name: None)
+    rows = _clean_mac_checks(monkeypatch, provider, "sign-in")
+    assert rows[f"{label} sign-in"].level == doctor.OK
+    assert rows[provider].level == doctor.OK
+    assert binary in rows[provider].detail
+
+
+def test_clean_mac_doctor_skips_identity_for_missing_cli(monkeypatch):
+    monkeypatch.setattr(doctor, "signin_providers", lambda: [])
+    monkeypatch.setattr(company_identity, "_setup", lambda: ("org", SimpleNamespace(claude=object(), enforce=True)))
+    monkeypatch.setattr(company_identity, "claude_identity", lambda *args: pytest.fail("probed missing Claude CLI"))
+    rows = _clean_mac_checks(monkeypatch, "sign-in", "company identity")
+    assert rows.keys() == {"python"}
+
+
+@pytest.fixture
+def clean_mac_install(tmp_path):
+    def run(*, git_installed=True, doctor_exit=0):
+        tools = {
+            "uname": "echo Darwin",
+            "uv": f'if [ "$2" = dir ]; then echo "{tmp_path}"; fi',
+            "brindle": f'if [ "$1" = doctor ]; then exit {doctor_exit}; fi; echo "brindle 1.0"',
+            "cut": "echo 1.0",
+            "claude": "exit 0",
+        }
+        if git_installed:
+            tools["git"] = "exit 0"
+        for name, body in tools.items():
+            path = tmp_path / name
+            path.write_text(f"#!/bin/sh\n{body}\n")
+            path.chmod(0o755)
+        installer = Path(__file__).resolve().parents[1] / "scripts" / "install.sh"
+        result = doctor.spawn.read(["/bin/sh", str(installer)], env={"PATH": str(tmp_path), "HOME": str(tmp_path)})
+        assert result.returncode == 0, result.stderr
+        return result.stdout
+
+    return run
+
+
+@pytest.mark.variant("the shell installer must give macOS-specific tmux guidance without Homebrew")
+def test_clean_mac_installer_guides_missing_tmux(clean_mac_install):
+    output = clean_mac_install()
+    assert all(hint in output for hint in ("brew.sh", "brew install tmux", "Mac app"))
+    assert "brindle init" in output
+
+
+@pytest.mark.variant("the shell installer must detect missing Git independently of doctor")
+def test_clean_mac_installer_checks_git(clean_mac_install):
+    output = clean_mac_install(git_installed=False)
+    assert "xcode-select --install" in output
+    assert "brindle init" not in output
+
+
+@pytest.mark.variant("the shell installer must honor doctor's blocking exit status")
+def test_clean_mac_installer_withholds_next_steps_when_doctor_fails(clean_mac_install):
+    output = clean_mac_install(doctor_exit=1)
+    assert "brindle init" not in output
+    assert "fix" in output.lower()
