@@ -1108,6 +1108,34 @@ def test_installs_at_different_paths_share_one_hook_definition(tmp_path, monkeyp
     shutil.rmtree(image)
     assert run_hook() == "app"
 
+    # An older script with JSON records between its commands, one of whose app
+    # paths holds a line that reads like a record of an install that exists:
+    # read only at the start of a shell line, it is never taken for one.
+    spurious = tmp_path / "spurious"
+    spurious.write_text("#!/bin/sh\necho spurious\n")
+    spurious.chmod(0o755)
+    volume = tmp_path / "Volumes" / 'four\n# install: ["'
+    image = Path(f'{volume}{spurious}"]\nx') / "brindle.app"
+    dmg4 = launcher_for("dmg4", image)
+    import shlex
+    q = shlex.quote
+    (brindle_home() / "bin" / "codex-hook").write_text(
+        f"#!/bin/sh\n# install: {json.dumps([str(dmg4)])}\n# app: {json.dumps(str(image))}\n"
+        f"[ -x {q(str(dmg4))} ] && [ -d {q(str(image))} ] && exec {q(str(dmg4))} \"$@\"\n"
+        f"# install: {json.dumps([str(first_exe)])}\n"
+        f"[ -x {q(str(first_exe))} ] && exec {q(str(first_exe))} \"$@\"\nexit 127\n")
+    register_and_remove_another()
+    assert run_hook() == "dmg4"
+    hook_text = (brindle_home() / "bin" / "codex-hook").read_text()
+    assert [str(spurious)] not in [argv for argv, _ in codex_hook._installs(hook_text)]
+    shutil.rmtree(volume)
+    assert run_hook() == "app"
+
+    # A hook that isn't text any more is written afresh, not left in place.
+    (brindle_home() / "bin" / "codex-hook").write_bytes(b"\xff\xfe\x00")
+    assert codex_hook._launcher([str(first_exe)]) == [str(brindle_home() / "bin" / "codex-hook")]
+    assert run_hook() == "app"
+
 
 @pytest.mark.parametrize("bundled", [True, False])
 @pytest.mark.variant("nightly 42656843590: shell execution and its outside-engine bypass are invisible to Python coverage")

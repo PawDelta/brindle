@@ -181,6 +181,28 @@ def _launcher(argv: list[str] | None = None) -> list[str]:
 _HEADER = "# brindle codex-hook 2: installs below, newest first, until the first command"
 
 
+def _comment_lines(lines: list[str]) -> list[str]:
+    """The lines of an older codex-hook script that are comments at the start
+    of a shell line: never a line that continues a quoted string (a path with
+    a newline in it). The scripts quote only with shlex (single quotes) and
+    ``"$@"``, so tracking quotes is enough."""
+    found: list[str] = []
+    quote = None
+    for line in lines:
+        if quote is None and line.startswith("#"):
+            found.append(line)
+            continue
+        for i, ch in enumerate(line):
+            if quote is not None:
+                if ch == quote:
+                    quote = None
+            elif ch in "'\"":
+                quote = ch
+            elif ch == "#" and (i == 0 or line[i - 1].isspace()):
+                break       # a comment to the end of the line
+    return found
+
+
 def _installs(script: str) -> list[tuple[list[str], str | None]]:
     """The installs a codex-hook script names, with the app each launcher
     entry needs (None for other entries). Read from its header only, never
@@ -195,7 +217,7 @@ def _installs(script: str) -> list[tuple[list[str], str | None]]:
                 break
             header.append(line)
     else:
-        header = lines
+        header = _comment_lines(lines)
     found: list[tuple[list[str], str | None]] = []
     app_of_last = False         # whether the last record read was an install, which an app line follows
     for line in header:
@@ -235,7 +257,7 @@ def _write_launcher(argv: list[str], launcher: Path) -> list[str]:
     old = ""
     try:
         old = launcher.read_text()
-    except OSError:
+    except (OSError, ValueError):     # missing, or not text: written afresh
         pass
     for other, app in _installs(old):
         # This app's engine named directly, as before its launcher: superseded by it.
