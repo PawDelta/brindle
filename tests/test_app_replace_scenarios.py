@@ -549,14 +549,13 @@ def _waits_then_reaches_the_new_engine(app: App, argv: list[str]) -> bool:
     deadline = time.monotonic() + e2e.LIMIT_SECONDS
     proc = e2e.start(argv)
     try:
-        e2e.send_stale_stamp(stamp, plain, stale, deadline)
-        app.run_pending()                       # the vouching thread publishes the new copy's stamp
+        e2e.send_stale_stamp(stamp, plain, stale, deadline, app.run_pending)
         return e2e.finish(proc, deadline) == (0, f"engine ran: -I -B -m brindle {' '.join(argv[1:])}\n")
     finally:
         e2e.reap(proc)
 
 
-@pytest.mark.variant("exercises child cleanup when vouching fails after the FIFO handshake")
+@pytest.mark.variant("exercises child cleanup when vouching fails while the launcher is reading the FIFO")
 def test_a_failed_update_vouch_reaps_the_launcher(app, tmp_path, monkeypatch):
     e2e = _e2e()
     monkeypatch.setattr(sys.modules[__name__], "_e2e", lambda: e2e)
@@ -568,8 +567,8 @@ def test_a_failed_update_vouch_reaps_the_launcher(app, tmp_path, monkeypatch):
     os.mkfifo(hold)
     argv = ["/bin/cat", str(app_install.stamp_path(app.path)), str(hold)]
 
-    def capture_start(command):
-        proc = start(command)
+    def capture_start(command, **kwargs):
+        proc = start(command, **kwargs)
         if command == argv:
             children.append(proc)
         return proc

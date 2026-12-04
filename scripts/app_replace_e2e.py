@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import os
 import plistlib
+import select
 import signal
 import subprocess
 import time
+from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 
@@ -69,21 +71,25 @@ def run(script: Path, *args: str) -> subprocess.CompletedProcess:
     return _run([str(script), *args])
 
 
-def start(argv: list[str]) -> subprocess.Popen:
+def start(argv: list[str], *, stdin: int = subprocess.DEVNULL) -> subprocess.Popen:
     """Start ``argv`` (a launcher) and return at once, as a detached helper is."""
-    return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    return subprocess.Popen(argv, stdin=stdin, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True, start_new_session=True)
 
 
-def send_stale_stamp(stamp: Path, plain: Path, stale: str, deadline: float) -> None:
-    """Wait for the launcher's reader, swap in the plain stamp, then feed the FIFO."""
+def send_stale_stamp(stamp: Path, plain: Path, stale: str, deadline: float, publish: Callable[[], None]) -> None:
+    """Publish the new stamp after the launcher opens the FIFO and before it reads EOF."""
     # Only the launcher's cat opens the FIFO for reading. Keep the writer in a
     # child so the parent can stop it if the launcher never reaches that open.
     writer = start(["/bin/sh", "-c",
-                    'exec 3>"$1" && /bin/mv -f "$2" "$1" && printf "%s" "$3" >&3',
-                    "stamp-writer", str(stamp), str(plain), stale])
+                    'exec 3>"$1" && /bin/mv -f "$2" "$1" && printf . && read -r go && printf "%s" "$3" >&3',
+                    "stamp-writer", str(stamp), str(plain), stale], stdin=subprocess.PIPE)
     try:
-        _, err = writer.communicate(timeout=deadline - time.monotonic())
+        ready, _, _ = select.select([writer.stdout], [], [], max(0, deadline - time.monotonic()))
+        if not ready or os.read(writer.stdout.fileno(), 1) != b".":
+            raise RuntimeError("launcher did not reach the stamp handshake")
+        publish()
+        _, err = writer.communicate(input="go\n", timeout=deadline - time.monotonic())
         if writer.returncode:
             raise RuntimeError(f"stamp handshake failed: {err}")
     finally:
