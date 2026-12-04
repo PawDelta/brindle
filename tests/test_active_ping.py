@@ -248,7 +248,7 @@ def test_prompt_submit_counts_supervisor_use(ping, db, tmp_path, monkeypatch, pr
         return thread not in finished if thread in senders else thread_alive(thread)
 
     def launch(argv, *args, **kwargs):
-        if isinstance(argv, list) and "brindle.active_ping" in argv:
+        if isinstance(argv, list) and "_active-ping" in argv:
             pending.append([str(os.dup(kwargs["pass_fds"][0])), *argv[-2:]])
             return SimpleNamespace()
         return popen(argv, *args, **kwargs)
@@ -3262,7 +3262,6 @@ def test_an_id_a_forget_made_never_creates_an_install_record(ping):
 
 @pytest.mark.variant("a detached privacy helper must forget at the original backend and leave activity for work")
 def test_a_waiting_forget_goes_to_the_backend_its_id_was_sent_to(ping, monkeypatch):
-    from importlib import import_module
 
     from brindle import usage_events
 
@@ -3281,14 +3280,14 @@ def test_a_waiting_forget_goes_to_the_backend_its_id_was_sent_to(ping, monkeypat
 
     def launch_process(args, *, pass_fds, **kwargs):
         [owned] = pass_fds
-        module, *module_args = args[args.index("-m") + 1:]
+        helper_args = args[args.index("_active-ping") + 1:]
         inherited = os.dup(owned)
-        inherited_args = [str(inherited) if arg == str(owned) else arg for arg in module_args]
-        started.append((inherited, module, inherited_args))
+        inherited_args = [str(inherited) if arg == str(owned) else arg for arg in helper_args]
+        started.append((inherited, inherited_args))
 
     def run_helper():
-        _, module, args = started.pop(0)
-        import_module(module)._main(args)
+        _, args = started.pop(0)
+        active_ping._main(args)   # what brindle.entry runs for `_active-ping`
 
     monkeypatch.setattr(cli, "_launch_active_ping", LAUNCH_ACTIVE_PING)
     monkeypatch.setattr(cli, "subprocess", SimpleNamespace(
@@ -3309,7 +3308,7 @@ def test_a_waiting_forget_goes_to_the_backend_its_id_was_sent_to(ping, monkeypat
         [batch] = _bodies(ping, "/usage")
         assert batch["events"] == [{"event": "worker_started", "count": 1, "day": counted_day}]
     finally:
-        for owned, _, _ in started:
+        for owned, _ in started:
             os.close(owned)
 
 

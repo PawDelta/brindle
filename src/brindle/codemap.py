@@ -34,7 +34,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import threading
 import time
 from pathlib import Path
@@ -432,14 +431,14 @@ def _request_refresh(checkout: str, repo_root: str | None, *, background: bool) 
         try:
             if background:
                 from brindle.config import brindle_home
+                from brindle.providers import own_invocation
 
                 log = brindle_home() / "graphify.log"
                 with log.open("a", encoding="utf-8") as out:
+                    # brindle.entry runs it; from the macOS app through its
+                    # launcher, never a quarantined or half-replaced copy.
                     spawn.start(
-                        [sys.executable, "-P", "-c",
-                         "import sys; from brindle import redact; redact.guard_std(); "
-                         "from brindle.codemap import _run_refresh; "
-                         "_run_refresh(sys.argv[1], sys.argv[2] or None, int(sys.argv[3]))",
+                        [*own_invocation(), "_graphify-refresh",
                          checkout, repo_root or "", str(lock.fileno())],
                         cwd=checkout, start_new_session=True,
                         pass_fds=(lock.fileno(),), stdin=subprocess.DEVNULL,
