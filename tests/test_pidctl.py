@@ -162,12 +162,17 @@ def machine(db, monkeypatch):
 
 
 @pytest.mark.variant("the one close that must reach all of the tree: the others each miss a part of it")
-def test_closing_an_agent_on_windows_ends_its_panes_tree_and_nothing_else(db, machine):
+@pytest.mark.parametrize("result", [
+    None,   # closed unreported, it is paused: continuing it reads the task from its file
+    pytest.param("reported", marks=pytest.mark.variant("a done agent's conversation won't go on: its file goes")),
+])
+def test_closing_an_agent_on_windows_ends_its_panes_tree_and_nothing_else(db, machine, result):
     task = _task_file()
+    db.update_agent("a1", result=result)
     agents.close(db, "a1")
     assert sorted(machine.kernel.ended) == [30, 31, 32, 39]
     assert machine.closed == ["%7"]
-    assert not task.exists()    # its conversation won't go on
+    assert task.exists() is (result is None)
 
 
 def _task_file():
@@ -180,7 +185,7 @@ def _task_file():
     return task
 
 
-@pytest.mark.variant("a pause that removed the task file as a close does would leave a resume with no task")
+@pytest.mark.variant("a pause that removed the task file would leave a resume with no task")
 def test_pausing_an_agent_on_windows_keeps_its_task_file(db, machine):
     """A resume tells the agent only to continue: its task is still the file its first
     message names, though its processes have ended with the pause."""

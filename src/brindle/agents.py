@@ -4960,7 +4960,9 @@ def close(db: DB, agent_id: str, panes: dict[str, bool] | None = None) -> Agent:
         plans.close_with_session(db, agent.id, dismissed_at=time.time())
     else:
         db.update_agent(agent.id, dismissed_at=time.time())
-    providers.forget_tasks(agent.id)    # its processes have ended: a task too long for Windows' command line
+    closed = db.get_agent(agent.id)
+    if closed is not None and closed.status == "done":     # a paused one may still be continued
+        providers.forget_tasks(agent.id)    # a task too long for Windows' command line
     bus.publish_agent(db, "agent.closed", agent.id)
     return agent
 

@@ -509,7 +509,8 @@ class Demo:
 
     def long_task(self) -> str:
         """A session whose first message is far past Windows' command line: it starts, its agent reads the
-        whole task (its last line asks for a word drawn here) and answers, and it closes, its task file gone."""
+        whole task (its last line asks for a word drawn here) and answers, and it closes, its task file kept
+        while it can be continued and gone once it is removed."""
         word = f"PINEAPPLE-{secrets.token_hex(4)}"
         filler = "".join(f'Line {i:05d}: filler for a length test, "quoted", 100% ^caret^ %PATH% naïve 日本語 ☃; '
                          "nothing to do here.\n" for i in range(LONG_TASK // 60))
@@ -534,10 +535,14 @@ class Demo:
         if not self.psmux(self.server + "-beside", "list-sessions"):
             self.psmux(self.server + "-beside", "new-session", "-d", "-s", "beside")
         said = self.gone(lambda: self.call(f"/v1/sessions/{self.root}/close", {}))
+        # Closed unreported, the session is paused: continuing it reads the task from the file again.
+        if gone := [p.name for p in held if not p.exists()]:
+            raise Failed(f"its task file went when it closed, though it can be continued: {gone}")
+        self.call(f"/v1/agents/{self.root}/kill", {})
         if left := [p.name for p in held if p.exists()]:
-            raise Failed(f"its task file was left after it closed: {left}")
+            raise Failed(f"its task file was left after it was removed for good: {left}")
         return (f"a {len(task)}-character task reached the agent through {held[0].name}, which it read; it answered "
-                f"{word}. Closed: {said}. Its task file is removed")
+                f"{word}. Closed: {said}. Its task file is kept while it can be continued, and removed with it")
 
     def said(self, session: str, word: str) -> bool:
         """Whether Claude Code's transcript of ``session`` has an answer of the agent's that starts with

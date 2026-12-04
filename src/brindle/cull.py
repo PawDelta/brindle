@@ -1488,8 +1488,8 @@ def auto_mode_note(a, ws) -> str:
 def clean_task_files(db: DB) -> int:
     """Delete the task files (providers._task_file, Windows) of agents that are gone or
     done, whose conversations won't need them again. A paused or failed one's stays: it
-    resumes with only a word to continue (providers.forget_tasks). A closed one's went as
-    it closed, and its dismissal says nothing here: a reopen launches before it clears it.
+    resumes with only a word to continue (providers.forget_tasks), closed or not: its
+    dismissal says nothing here, and a reopen launches before it clears it.
     Each agent is read just before its file goes: a launch records its status before it
     writes its file, and each launch's file has a name of its own, so a launch under way
     never loses one."""

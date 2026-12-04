@@ -1669,8 +1669,9 @@ def task_files(argv: list[str]) -> list[str]:
 
 def forget_tasks(agent_id: str) -> None:
     """Remove every task file (_task_file) of ``agent_id``'s launches. Only once its
-    conversation won't go on (closed, killed, done): a paused or failed one resumes with
-    no more than a word to continue, and its task is the file its first message names."""
+    conversation won't go on (killed, done): a paused or failed one, closed or not,
+    resumes with no more than a word to continue, and its task is the file its first
+    message names."""
     for path in _task_folder().glob(f"{agent_id}-*.md"):
         with contextlib.suppress(OSError):
             path.unlink()
