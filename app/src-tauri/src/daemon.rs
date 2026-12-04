@@ -985,7 +985,9 @@ fn ready_in(home: &Path, info: DaemonInfo) -> Result<DaemonInfo, String> {
 /// engine uses only that engine's, as it is now (see `reuse`).
 #[cfg(not(windows))]
 fn ensure() -> Result<DaemonInfo, String> {
-    let engine = crate::engine::bundled_engine();
+    // A downloaded engine still under quarantine is never started: macOS would
+    // kill its tmux and offer to move the whole app to the Trash.
+    let engine = crate::engine::bundled_engine()?;
     let home = brindle_home();
     let got = ensure_in(&home, engine.as_deref(), crate::engine::PATH_FALLBACK, reuse_running, || {
         start(engine.as_deref())
