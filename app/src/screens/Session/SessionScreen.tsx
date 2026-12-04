@@ -19,7 +19,7 @@ import { seenKey } from "../Inbox/items";
 import { LoadingButton } from "../../components/LoadingButton";
 import { button, main, mono } from "../../components/ui";
 import type { SheetRef } from "../../routes";
-import { CLI_INK, agentName, cliStatus, isPaused, liveWorkers, needsYou, providerName } from "../../store/overview";
+import { CLI_INK, agentName, cliStatus, isPaused, liveWorkers, needsYou, pausedNow, providerName } from "../../store/overview";
 import { roleOf } from "../../components/Sidebar";
 import { OpenSessionContext, PanesReadyContext, panesReadyFor } from "../../store/panes";
 import { SessionsContext } from "../../store/sessions";
@@ -176,17 +176,21 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
     if (launched && launchResolved) setSettledLaunch(root);
   }, [launched, launchResolved, root]);
   const starting = !!launched && settledLaunch !== root && !launchResolved && !returning;
-  const looksStopped = session?.status === "paused" || (tree === null && synced);
+  // Paused as the sidebar row and the goal panel read it too (pausedNow): the row says so, or the
+  // snapshot's root does. With no row, no root in the snapshot, or a paused one, is paused.
+  const snapshotPaused = tree?.agent.status === "paused" && session?.status !== "resuming";
+  const stopped = session ? pausedNow(session, tree?.agent) : tree === null ? synced : snapshotPaused;
+  const looksStopped = session?.status === "paused" || snapshotPaused || (!session && tree === null && synced);
   const restarting = returning || (!starting && !!unread && looksStopped);
   // A feed read begun before the pane's release can still arrive saying resuming. The gate's
   // barrier keeps that row stale until a read begun after release answers; use the restored root
   // meanwhile, so another session's recovery update cannot cover this one's live pane again.
   const staleResume = session?.status === "resuming" && panes.back?.includes(root) && panes.stale?.includes(root);
   const sessionStatus = starting ? "starting" : restarting ? "resuming" : staleResume ? tree?.agent.status ?? null : session?.status ?? null;
-  const paused = !starting && !restarting && (session ? isPaused(session) : tree === null && synced);
+  const paused = !starting && !restarting && stopped;
   // A session seen live here that pauses under the view (a fresh start in its checkout, a pause from
   // elsewhere) stays on screen and says so, with Reopen; one opened already paused doesn't.
-  const live = !starting && (session ? !isPaused(session) : tree !== null);
+  const live = !starting && (!!session || tree !== null) && !stopped;
   const [seenLive, setSeenLive] = useState<string | null>(null);
   useEffect(() => {
     if (live) setSeenLive(root);
@@ -197,7 +201,7 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
   const view = starting ? "starting" : restarting ? "restarting" : paused ? "paused" : "live";
   const why = starting ? "new launch awaiting its pane" : restarting
     ? returning ? "recovery named it and its pane can't show yet" : `rows can't say paused: ${unread}`
-    : paused ? (session ? `feed row says ${session.status}` : "no feed row and no root in the snapshot") : session ? `feed row says ${session.status}` : tree ? "root in the snapshot" : "nothing read yet";
+    : paused ? (snapshotPaused ? "its root paused in the snapshot" : session ? `feed row says ${session.status}` : "no feed row and no root in the snapshot") : session ? `feed row says ${session.status}` : tree ? "root in the snapshot" : "nothing read yet";
   const logged = useRef<{ root: string; view: string } | null>(null);
   useEffect(() => {
     const before = logged.current?.root === root ? logged.current.view : null;

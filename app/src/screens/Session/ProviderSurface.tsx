@@ -123,7 +123,8 @@ type Card =
    `unshowable`: why a live pane can't be shown here (the pty view's status). */
 export function surfaceCard(agent: AgentDTO | null, alive: boolean | undefined, sessionStatus: string | null | undefined, view: TerminalView | null, credentials: InboxItemDTO | null | undefined, unshowable?: string | null): Card | null {
   if (sessionStatus === "resuming" && !agent?.locked) return { kind: "returning" };
-  const name = agent ? providerName(agent.provider) : "The session";
+  // A CLI's pane is the CLI's ("Claude Code"); a native agent's is its model's, named as its header names it.
+  const name = !agent ? "The session" : agent.provider === "native" && agent.model_display ? agent.model_display : providerName(agent.provider);
   if (!agent) {
     if (sessionStatus === "starting") return { kind: "starting" };
     if (sessionStatus === "failed") return { kind: "failed", title: `${name} failed`, why: "Its supervisor stopped with an error." };

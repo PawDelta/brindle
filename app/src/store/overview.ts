@@ -12,6 +12,14 @@ import type { AgentDTO, InboxItemDTO, SessionDTO, WorkspaceDTO } from "../api/sc
 export const isPaused = (s: SessionDTO) => s.status === "paused" || s.status === "failed";
 export const isFailed = (s: SessionDTO) => s.status === "failed";
 
+/* Whether a listed session is paused now, as the session bar, the sidebar row and the goal panel
+   all read it: its row says so, or its root agent in the snapshot does. The row is refetched after
+   events while the snapshot follows them, so it can trail a pause (a native runner stopped on a
+   sign-in failure); a root whose pane is gone is still paused. A row being brought back (resuming)
+   keeps its word. */
+export const pausedNow = (session: SessionDTO, root: Pick<AgentDTO, "status"> | null | undefined): boolean =>
+  isPaused(session) || (root?.status === "paused" && session.status !== "resuming");
+
 const STOPPED = new Set(["paused", "done", "failed"]);
 
 /* Engine records kept for history must never become stopped worker rows. */

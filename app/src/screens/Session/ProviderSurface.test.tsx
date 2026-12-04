@@ -93,6 +93,11 @@ it("shows a native agent's live conversation, and its pane when asked for the ra
 
 // Fresh palettes, both live switch directions and switching back on the same pane are covered by ThemeMatrix.
 
+it("names a native agent's raw pane card by its model, as its header does", () => {
+  const agent = { id: "sup1", provider: "native", surface: "native", status: "idle", model_display: "GPT‑5.4 Mini" } as AgentDTO;
+  expect(surfaceCard(agent, true, null, null, null, "a browser tab can't show this pane")).toMatchObject({ kind: "failed", title: expect.stringContaining("GPT‑5.4 Mini") });
+});
+
 it("says why a session's CLI couldn't start, not that its credentials need attention", () => {
   const agent = { id: "sup1", provider: "claude", status: "failed", failed_why: "launch: claude isn't installed" } as AgentDTO;
   const card = surfaceCard(agent, undefined, "failed", null, null);
