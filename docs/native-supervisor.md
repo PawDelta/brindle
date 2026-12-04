@@ -37,9 +37,14 @@ duplicate it. Each listed tool becomes a `Tool` under the server's own name
 (no `mcp__brindle__` prefix, like the worker's in-process tools).
 
 **Messages: chat ingress and drain, with provenance.** Today the app's chat
-(`chat.send`/`chat.deliver`) refuses a headless agent (`chat._live_agent`)
-and pastes into a tmux pane. For a native supervisor it instead calls
-`queue_person_message`, which queues the text (attachments already
+refuses a headless agent (`chat._live_agent`). A busy agent's message goes to
+the desktop outbox (`chat.enqueue`, through the `_ready` gate) and is released
+by a pane paste at turn end. A native supervisor needs neither the outbox nor
+the paste, because its runner drains its inbox mid-turn. So `chat.send` and
+`chat.deliver` branch for a headless native supervisor first, before `_ready`
+and the shared `_deliver`. The branch keeps the live-agent (not closed) and
+identity-lock checks, then calls `queue_person_message` whether the agent is
+idle or busy. That queues the text (attachments already
 materialized into file references) with sender `PERSON_SENDER`. Worker mail
 carries the worker's id, and brindle's own notices and reminders carry no
 sender, so only `PERSON_SENDER` is the person. The runner claims one message
@@ -74,11 +79,28 @@ parent, nothing is told to a supervisor: the person answers in the app.
 **Launch: one resolved profile.** `agents._with_supervisor_choice` copies only
 provider, model and effort from the owner's choice, so a native choice's
 endpoint (base_url, api, api_key_env, region, project, local,
-context_tokens) would be lost. `supervisor_profile` carries it whole. Session
-start resolves that profile once: `service.sessions.preflight` checks it
-with `supervisor_problem` (not the CLI preflight, which looks for a binary),
-and the launch (`agents._profile_for`, then `run_supervisor`) uses the same
-profile, so what was checked is what runs.
+context_tokens) would be lost. `supervisor_profile` carries it whole. The
+choice is resolved once and then passed by name, never resolved again:
+
+1. `service.sessions.start` resolves the choice (`agents.supervisor_choice`)
+   where it now resolves only a provider string, and checks it with
+   `supervisor_problem` in place of the CLI preflight (which looks for a
+   binary). It passes the profile's name down through `launch` to
+   `agents.spawn`.
+2. `agents.spawn` calls `record_choice` on the new row before the launch,
+   deferred or not, so the name is in the database before anything reads it.
+3. `agents._with_supervisor_choice`, for a native supervisor, takes
+   `chosen_profile` (the recorded name) and composes it with
+   `supervisor_profile`, instead of calling `supervisor_choice` again.
+4. The runner is another process (`brindle _native <agent>`):
+   `runner._run_native` gets its profile from `agents._profile_for`, which goes
+   through step 3, so it reads the same recorded name.
+5. Credentials: the composed profile's `api_key_env` is among the names the
+   pane's environment is built from (`keystore.pane_keys` in `agents.spawn`),
+   so the stored key reaches the runner as it does for native workers. Cloud
+   routes use the machine's sign-in environment, which `brindle login` sets
+   up. A key or sign-in that is gone by then fails in `runner.endpoint_for`:
+   the runner exits 2 and the session shows the error, as for workers.
 
 ## Change needed in `src/brindle/providers.py` (held by another session)
 
@@ -94,14 +116,16 @@ profile, so what was checked is what runs.
 | Part | Stub | Also touches | Test |
 | --- | --- | --- | --- |
 | 1. tools | `SupervisorTools` | `native/tools.py` (Tool only) | `test_supervisor_tools_lists_and_calls_brindle_tools` |
-| 2. delivery | `PERSON_SENDER`, `queue_person_message`, `take_turn_input`, `drain` | `chat.py` send owner (`send`, `deliver`, `_live_agent`: a headless native supervisor goes to `queue_person_message`), `native/runner.py` `_drain` region | `test_only_the_persons_message_unblocks_autopilot_once` |
+| 2. delivery | `PERSON_SENDER`, `queue_person_message`, `take_turn_input`, `drain` | `chat.py` send owner (`send` and `deliver`: a headless native supervisor branch ahead of `_ready`, `enqueue` and `_deliver`, keeping the live and identity checks), `native/runner.py` `_drain` region | `test_only_the_persons_message_unblocks_autopilot_once` |
 | 3. turn end | `end_turn` | none (calls `tasks`, `supervisor_state`, `autopilot`) | `test_turn_end_queues_one_nudge_however_often_it_is_due` |
 | 4. prompt | `NATIVE_SUPERVISOR_NOTE`, `system_prompt` | `native/runner.py` next to `NATIVE_NOTE` | `test_system_prompt_is_the_supervisors_not_the_workers` |
 | 5. permissions | `supervisor_permissions` | `native/permissions.py` `Permissions.decide` | `test_supervisor_may_call_every_brindle_tool_but_not_everything` |
-| 6. launch | `supervisor_profile`, `supervisor_problem`, `run_supervisor` | `agents.py` `_with_supervisor_choice` and `supervisor_choice`, `service/sessions.py` `preflight` and `supervisor_provider`, `native/runner.py` `_run_native` (hand `mode == "interactive"` over), `cli.py` `new`/`start` refusal, `picker.supervisor_rows`, `pro/team_policy.py` `CLI_NAMES`; `providers.py` as above, after its holder merges | `test_api_key_local_and_cloud_profiles_can_lead_but_not_a_subscription` |
+| 6. launch | `CHOICE_MARK`, `record_choice`, `chosen_profile`, `supervisor_profile`, `supervisor_problem`, `run_supervisor` | `service/sessions.py` `start` (provider and preflight steps), `launch`, `preflight` and `supervisor_provider`; `agents.py` `spawn` (record before launch), `_with_supervisor_choice`; `native/runner.py` `_run_native` (hand `mode == "interactive"` over), `cli.py` `new`/`start` refusal, `picker.supervisor_rows`, `pro/team_policy.py` `CLI_NAMES`; `providers.py` as above, after its holder merges | `test_api_key_local_and_cloud_profiles_can_lead_but_not_a_subscription` |
 
 Parts 1 to 5 are independent. Part 6 depends on all of them and on the
 `providers.py` change; it also adds the one end-to-end test (a scripted
 endpoint drives `run_supervisor` through an `assign` and a nudge). Tests live
 in `tests/test_native_supervisor.py`, each `xfail(strict=True,
-raises=NotImplementedError)`: a part's worker drops its marker with its stub.
+raises=NotImplementedError)`. Delivery's also allows the `ServiceError` that
+`chat.send` raises for a headless agent today. A part's worker drops its
+marker with its stub.

@@ -8,11 +8,13 @@ from dataclasses import replace
 
 import pytest
 
-from brindle import autopilot, workspaces
+from brindle import autopilot, chat, workspaces
 from brindle.db import Agent
 from brindle.native import runner, supervisor
 from brindle.profiles import SUBSCRIPTION_TOKEN, load_profile
 from brindle.providers import DELIVERY_NOTE
+from brindle.service.dto import ChatMessageDTO
+from brindle.service.errors import ServiceError
 
 STUB = dict(strict=True, raises=NotImplementedError)
 
@@ -40,15 +42,20 @@ def test_supervisor_tools_lists_and_calls_brindle_tools(db, root, monkeypatch):
     assert not result.is_error and "Settings API" in result.content    # the server's answer, passed back
 
 
-@pytest.mark.xfail(reason="delivery part", **STUB)
+# Until the delivery part lands, chat.send refuses a headless agent (ServiceError).
+@pytest.mark.xfail(reason="delivery part", strict=True, raises=(NotImplementedError, ServiceError))
 def test_only_the_persons_message_unblocks_autopilot_once(db, root):
     def blocked() -> bool:
         return db.get_autopilot("boss").state == "blocked"
 
+    def send_from_app(text: str) -> None:
+        chat.send(db, "boss", ChatMessageDTO(text=text))
+
     autopilot.need_user(db, "boss", "Which database?", ask=True)
     db.enqueue("boss", "Started task t1.", None)                 # brindle's own notice
     db.enqueue("boss", "w1 finished: tests pass", "w1")          # a worker's mail
-    supervisor.queue_person_message(db, "boss", "Use Postgres.")
+    db.set_status("boss", "processing")
+    send_from_app("Use Postgres.")                               # busy: still its inbox, not the outbox
 
     for _ in range(2):   # between turns: neither is the person
         got = supervisor.take_turn_input(db, "boss")
@@ -57,7 +64,8 @@ def test_only_the_persons_message_unblocks_autopilot_once(db, root):
     assert len(texts) == 1 and texts[0].endswith("Use Postgres.") and not blocked()
 
     autopilot.need_user(db, "boss", "Which port?", ask=True)
-    supervisor.queue_person_message(db, "boss", "5432.")
+    db.set_status("boss", "idle")
+    send_from_app("5432.")
     got = supervisor.take_turn_input(db, "boss")                  # between turns
     assert got is not None and got.person and not blocked()
     autopilot.need_user(db, "boss", "Anything else?", ask=True)
@@ -103,5 +111,10 @@ def test_api_key_local_and_cloud_profiles_can_lead_but_not_a_subscription(monkey
     assert supervisor.supervisor_problem(replace(native, api_key_env=SUBSCRIPTION_TOKEN)) is not None
     assert supervisor.supervisor_problem(replace(native, base_url=None)) is not None
     # The chosen profile's endpoint reaches the launch whole, not just its provider and model.
-    led = supervisor.supervisor_profile(load_profile("supervisor"), cloud)
-    assert (led.provider, led.api, led.region, led.model) == ("native", "bedrock", "us-east-1", "m")
+    base = load_profile("supervisor")
+    vertex = replace(cloud, api="vertex", region="us-east5", project="proj-1")
+    for chosen, fields in ((native, ("base_url", "api", "api_key_env")),
+                           (cloud, ("api", "region")), (vertex, ("api", "region", "project"))):
+        led = supervisor.supervisor_profile(base, chosen)
+        assert led.provider == "native" and led.model == "m"
+        assert [getattr(led, f) for f in fields] == [getattr(chosen, f) for f in fields]

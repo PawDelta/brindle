@@ -144,6 +144,24 @@ def supervisor_permissions(mode: str | None, allowed: list[str] | None,
 # -- launch ------------------------------------------------------------------
 
 
+# The agent mark naming the native profile session start validated for a
+# supervisor: every later step reads it instead of resolving the choice again.
+CHOICE_MARK = "native-supervisor-profile"
+
+
+def record_choice(db: DB, agent_id: str, profile_name: str) -> None:
+    """Record the native profile session start validated (supervisor_problem)
+    on supervisor ``agent_id``'s row, before its launch: a deferred launch and
+    the runner's own process read this, never the owner's settings again."""
+    raise NotImplementedError("launch: record the validated choice")
+
+
+def chosen_profile(db: DB, agent_id: str, repo_root: str) -> Profile | None:
+    """The native profile recorded for supervisor ``agent_id`` (record_choice),
+    loaded by name, or None when none was recorded (a CLI supervisor)."""
+    raise NotImplementedError("launch: read the validated choice back")
+
+
 def supervisor_profile(profile: Profile, choice: Profile) -> Profile:
     """The supervisor profile running on ``choice``, a native profile the
     owner picked (agents.supervisor_choice): its endpoint whole (base_url,
