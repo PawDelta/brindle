@@ -15,14 +15,19 @@ The types, and what each adds:
   and ``message`` (``id``, ``model``, ``usage``: the shape
   :mod:`brindle.usage` reads from Claude Code's own transcripts).
 - ``tool_call``: a call about to run: ``id``, ``name``, ``arguments``.
-- ``permission_request``: the call needs someone's yes: ``tool_call_id``,
-  ``name``, ``arguments``; its ``tool_result`` says how it went.
+- ``permission_request``: the call needs someone's yes: ``id`` (what the
+  app answers, brindle.native.asks), ``tool``, its ``command`` (Bash) or
+  ``pattern`` (a path or glob), ``via`` (``app``: held for the app's
+  answer; ``inbox``: the Inbox card), ``keepable`` (whether allow_pattern
+  may be answered: not where the shared permission policy asked), and
+  ``tool_call_id``, ``name``, ``arguments``; its ``tool_result`` says how
+  it went.
 - ``tool_result``: ``tool_call_id``, ``name``, ``content``, ``is_error``.
 - ``usage``: tokens of one model call (``input_tokens``, ``output_tokens``,
   ``cache_read_tokens``, ``model``, ``kind``: ``reply`` or ``summary``) and
   the agent's running ``total``.
 - ``note``: ``text`` and its ``kind`` (``message`` delivered mid-turn,
-  ``nudge``, ``fold``, ``max_steps``).
+  ``nudge``, ``fold``, ``max_steps``, ``permission_answer``).
 - ``turn_end``: ``reason`` (``done``, ``max_steps`` or ``error``), ``steps``.
 - ``error``: the turn failed: ``kind`` and ``message``.
 

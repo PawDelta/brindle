@@ -16602,6 +16602,10 @@
     },
     {
       "method": "POST",
+      "path": "/v1/agents/{id}/permission"
+    },
+    {
+      "method": "POST",
       "path": "/v1/agents/{id}/rewind"
     },
     {
@@ -16807,6 +16811,10 @@
     {
       "method": "POST",
       "path": "/v1/holds/app"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/holds/{id}/ack"
     },
     {
       "method": "POST",

@@ -25,6 +25,7 @@ from pathlib import Path
 from brindle import agents, codemap, git, workspaces
 from brindle.config import brindle_home
 from brindle.db import DB, Workspace
+from brindle.native import asks
 from brindle.native.client import APIS, CLOUD_APIS, Client, ClientError, Endpoint, LocalMemoryError
 from brindle.native.loop import LoopConfig, NativeAgent
 from brindle.native.lsp import LSP
@@ -380,6 +381,24 @@ def ask_person(db: DB, agent_id: str, ws: Workspace, tool: str, args: dict) -> b
     return answer in ("allow_once", "allow_always")
 
 
+def ask_app(db: DB, agent_id: str, ws: Workspace, request_id: str, tool: str, args: dict,
+            keepable: bool = True) -> asks.Pending | None:
+    """The request held for the app's answer (brindle.native.asks) for the
+    repo's ``native_permission_wait_seconds``; None when nothing can hold it.
+    If the app doesn't answer, the supervisor is told before the Inbox card
+    (ask_person) takes over. ``keepable``: whether the hold may keep a
+    pattern (holds.Hold.keepable)."""
+    from brindle import permission_routing
+    from brindle.config import load_repo_config
+
+    def tell() -> None:
+        permission_routing.tell_waiting_on_person(db, agent_id, asks.default_rule(tool, args))
+
+    seconds = load_repo_config(ws.repo_root).native_permission_wait_seconds
+    return asks.open_request(asks.HoldChannel(agent_id, request_id, asks.digest(tool, args), keepable), seconds,
+                             on_fallback=tell)
+
+
 def run_native(db: DB, agent_id: str, resume: str | None = None, *,
                poll: float = 0.5, exit_when_idle: bool = False) -> int:
     """The runner (see above). Returns non-zero when the endpoint or the
@@ -411,7 +430,10 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
     lsp = resources.enter_context(LSP(ws.path, read_scope=profile.read_scope))
     toolbox = Toolbox().add(*core_tools(ws.path, write_scope=profile.write_scope,
                                         read_scope=profile.read_scope, lsp=lsp)).add(*brindle_tools(db, agent_id, ws, agent.mode))
-    permissions = Permissions(profile.permission_mode, [*(profile.allowed_tools or []), *codemap.ALLOWED_TOOLS])
+    # With the patterns the person allowed for this profile in the app since (asks.add_allowed).
+    profile_name = agent.profile
+    permissions = Permissions(profile.permission_mode, [*(profile.allowed_tools or []), *codemap.ALLOWED_TOOLS,
+                                                        *asks.allowed(ws.repo_root, profile_name)])
     system = "\n\n".join(filter(None, [profile.prompt, NATIVE_NOTE, DELIVERY_NOTE]))
     config = LoopConfig(context_tokens=profile.context_tokens or DEFAULT_CONTEXT_TOKENS)
     # Text streamed since the last tool call: what the pane already shows.
@@ -440,6 +462,8 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
         inbox=lambda: _drain(db, agent_id),
         log=log, on_text=show, ask=lambda tool, args: ask_person(db, agent_id, ws, tool, args),
         policy=lambda tool, args: permission_decision(db, agent_id, ws, tool, args),
+        app=lambda request_id, tool, args, keepable: ask_app(db, agent_id, ws, request_id, tool, args, keepable),
+        allowed=lambda: asks.allowed(ws.repo_root, profile_name),
     )
     if resume and loop.load(resume):
         print(f"brindle: resumed the conversation ({len(loop.messages)} messages)", flush=True)
