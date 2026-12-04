@@ -2243,11 +2243,26 @@ def test_pr_waits_for_approval(db, lead, tmp_path, monkeypatch, passed):
     assert code == 409 and "stress/other" in json.dumps(refused)
 
 
-def test_next_session_pr_opens_from_the_same_branch_after_one_merges(db, repo, lead, tmp_path, monkeypatch):
+@pytest.mark.parametrize("legacy_git", [
+    pytest.param(False, id="installed-git"),
+    pytest.param(True, id="legacy-git", marks=pytest.mark.variant("Git without merge-tree --write-tree")),
+])
+def test_next_session_pr_opens_from_the_same_branch_after_one_merges(db, repo, lead, tmp_path, monkeypatch, legacy_git):
     """A merged session PR stays the session's until its branch has changes of its own beyond it (a
     sync's clean merge from main doesn't count, a merge resolved with new content does); then the next PR opens
     from the same branch, replacing the merged one's row."""
+    from brindle import git
     from brindle.daemon import session_review
+
+    if legacy_git:
+        run_git = git.run
+
+        def run(args, *a, **kw):
+            if args[:2] == ["merge-tree", "--write-tree"]:
+                return SimpleNamespace(returncode=128, stdout="")
+            return run_git(args, *a, **kw)
+
+        monkeypatch.setattr(git, "run", run)
 
     sess, first, second = Path(lead.path), "https://github.com/o/r/pull/7", "https://github.com/o/r/pull/8"
     fake = tmp_path / "bin" / "gh"

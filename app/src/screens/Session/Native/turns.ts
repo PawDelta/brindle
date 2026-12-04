@@ -18,6 +18,7 @@ export interface Said {
   kind: "said";
   text: string;
   at: number;
+  stopped: boolean;
 }
 
 export interface Step {
@@ -161,7 +162,7 @@ export function reduce(state: Conversation, e: NativeEvent): Conversation {
   const [turns, turn] = lastTurn(state.turns, e);
   switch (e.type) {
     case "assistant":
-      if (e.content?.trim()) turn.items.push({ kind: "said", text: e.content, at: e.ts });
+      if (e.content?.trim()) turn.items.push({ kind: "said", text: e.content, at: e.ts, stopped: e.stop_reason === "stopped" });
       break;
     case "tool_call": {
       const step: Step = { id: e.id, name: e.name, args: e.arguments ?? {}, start: e.ts, end: null, result: null, asked: false, request: null };
