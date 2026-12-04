@@ -2399,6 +2399,73 @@ def test_phase_pr_does_not_open_for_squashed_work(db, repo, phase_pr_forge, sync
     assert db.conn.execute("SELECT 1 FROM session_prs").fetchone() is None
 
 
+def test_phase_pr_skips_squash_before_origin_tracking_ref_is_refreshed(db, repo, phase_pr_forge):
+    from brindle import git
+
+    forge = phase_pr_forge
+    pin = _commit(forge.sess, "api.py", "ready\n")
+    stale_base = git.out(["rev-parse", "origin/main"], repo)
+    sh("git merge --squash sess && git commit -qm 'Squash the API'", repo)
+    main = _commit(repo, "other.py", "unrelated\n")
+    sh("git push -q origin main", repo)
+    git.run(["update-ref", "refs/remotes/origin/main", stale_base], repo)
+    assert not git.is_ancestor(repo, pin, main)
+
+    forge.land("api")
+
+    assert not forge.opened and not forge.remote
+    assert forge.states() == [("api", "skipped")]
+    notices = db.conn.execute("SELECT body FROM inbox WHERE agent_id = 'lead'").fetchall()
+    assert any("origin/main" in row["body"] for row in notices)
+
+
+def test_phase_pr_waits_for_refresh_when_stale_origin_matches(db, repo, phase_pr_forge, monkeypatch):
+    from brindle import git, session_sync
+
+    forge = phase_pr_forge
+    pin = _commit(forge.sess, "api.py", "ready\n")
+    sh("git merge --squash sess && git commit -qm 'Squash the API' && git push -q origin main", repo)
+    squash = git.out(["rev-parse", "origin/main"], repo)
+    sh("git revert --no-edit HEAD && git push -q origin main", repo)
+    git.run(["update-ref", "refs/remotes/origin/main", squash], repo)
+
+    with monkeypatch.context() as unavailable:
+        unavailable.setattr(session_sync, "fetch", lambda *args, **kwargs: False)
+        forge.land("api")
+        assert forge.states() == [("api", "pending")]
+        assert not forge.opened and not forge.remote
+
+    monkeypatch.setattr(routes_actions, "PREPARE_AGAIN_SECONDS", 0)
+    routes_actions.land_phase_prs(db)
+    assert forge.states() == [("api", "pushed")]
+    assert forge.remote == {"sess": pin}
+
+
+def test_phase_pr_reports_fetch_credential_refusal_and_unblocks_next_phase(db, phase_pr_forge, monkeypatch):
+    from brindle import git
+
+    forge = phase_pr_forge
+    _commit(forge.sess, "api.py", "ready\n")
+    background = git.background
+
+    def refuse_fetch(args, *rest):
+        if args[0] == "fetch":
+            return SimpleNamespace(returncode=128, stderr="fatal: terminal prompts disabled")
+        return background(args, *rest)
+
+    with monkeypatch.context() as unavailable:
+        unavailable.setattr(git, "background", refuse_fetch)
+        next_pin = forge.land("api")
+        assert forge.states() == [("api", "failed")]
+        assert not forge.opened and not forge.remote
+        notices = db.conn.execute("SELECT body FROM inbox WHERE agent_id = 'lead'").fetchall()
+        assert any("credentials" in row["body"] for row in notices)
+
+    forge.land("db")
+    assert forge.states() == [("api", "failed"), ("db", "pushed")]
+    assert forge.remote == {"sess": next_pin}
+
+
 @pytest.mark.variant("work already on local main must still be published when origin/main lacks it")
 def test_phase_pr_opens_against_origin_when_local_base_is_ahead(repo, phase_pr_forge):
     from brindle import git

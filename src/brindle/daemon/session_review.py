@@ -161,8 +161,6 @@ def phase_reasons(db: DB, root: Agent, ws: Workspace, phase: str, sha: str) -> l
         out.append("the session's checkout has uncommitted changes")
     elif not git.is_ancestor(ws.path, sha, "HEAD"):
         out.append(f"{sha[:12]}, the commit phase {phase!r} passed on, isn't on {ws.branch} any more")
-    elif not git.has_pr_changes(ws.path, git.pr_base_ref(ws.path, ws.base_branch), sha):
-        out.append(f"{sha[:12]} has no commits ahead of {ws.base_branch}")
     return out
 
 
