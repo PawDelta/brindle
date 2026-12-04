@@ -27,13 +27,16 @@ from typing import Callable
 
 from brindle.native import asks
 from brindle.native.client import Client, ClientError, Reply, ToolCall, Usage
-from brindle.native.events import EventLog
+from brindle.native.events import EventLog, _last_seq
 from brindle.native.permissions import Permissions
+from brindle.native.route import origin
 from brindle.native.tools import Toolbox, ToolResult
 from brindle.redact import mask_data
 
 DELIVERY_PREFIX = "brindle delivered this message"
 MAX_SUMMARY_LINES = 150
+# What a call the person's Stop cut short returns to the model.
+STOPPED = "Stopped by the person before it finished. Wait for their next message."
 SUMMARY_SYSTEM = ("You are summarizing your own work so far so you can continue it later with less context. "
                   "Write terse notes for yourself: files changed, commands run and their results, and "
                   "what remains to be done. Do not call tools.")
@@ -100,11 +103,19 @@ class NativeAgent:
         """Work on ``prompt`` until the model answers without tool calls;
         that answer is returned. Raises ClientError if the endpoint fails
         for good."""
-        self._on_status("processing")
-        self._user(prompt, "turn_start")
         cutoffs = 0
         start, reason = self.steps, "error"
+        # Whether this turn's turn_start is written: only an opened turn is closed (a turn_end with
+        # no turn_start of its own would close the turn before it). The setup is inside the try,
+        # so the person's Stop arriving during it still leaves the agent idle; one arriving just
+        # after the start is written, before ``opened`` is, is settled by what the log holds.
+        opened = False
+        before = len(self.messages)
+        written = self.events.seq if self.events is not None else 0
         try:
+            self._on_status("processing")
+            self._user(prompt, "turn_start")
+            opened = True
             for _ in range(self.config.max_steps):
                 self._drain_inbox()
                 self._fit_context()
@@ -136,12 +147,39 @@ class NativeAgent:
             self._record("note", kind="max_steps", text=f"stopped after {self.config.max_steps} model calls")
             last = self.messages[-1]
             return (last.get("content") or "") if last["role"] == "assistant" else ""
+        except KeyboardInterrupt:
+            # The person's Stop (the runner raises it for the pane's Ctrl-C): the
+            # request or call in flight is abandoned, and every call the model
+            # asked for gets an answer, so the conversation goes on from here.
+            reason = "stopped"
+            opened = opened or self._started_since(written, before)
+            if opened:
+                self._close_calls(STOPPED)
+                self._record("note", kind="stopped", text="Stopped by the person.")
+            raise
         except Exception as e:
-            self._record("error", kind=type(e).__name__, message=str(e))
+            if opened:
+                self._record("error", kind=type(e).__name__, message=str(e))
             raise
         finally:
-            self._record("turn_end", reason=reason, steps=self.steps - start)
+            if opened:
+                self._record("turn_end", reason=reason, steps=self.steps - start)
             self._on_status("idle")
+
+    def _started_since(self, written: int, before: int) -> bool:
+        """For a Stop that cut the turn's opening short: whether its turn_start
+        reached the log all the same (past ``written``, the seq before it). The
+        log's own end decides, and the writer's count is set to it (a record
+        cut off before its write leaves no gap); a prompt the log never got is
+        taken back out of the conversation. With no log, the conversation decides."""
+        if self.events is None:
+            return len(self.messages) > before
+        last = _last_seq(self.events.path)
+        self.events.seq = self.events.deltas.after = last
+        if last > written:
+            return True
+        del self.messages[before:]
+        return False
 
     def _backoff(self, attempt: int, of: int, wait_seconds: int, reason: str) -> bool:
         channel = None
@@ -268,16 +306,33 @@ class NativeAgent:
 
     def _record_usage(self, reply: Reply, kind: str) -> None:
         u, total = reply.usage, self.usage
+        # Where the request went: the client's endpoint after the call, which a refusal can have
+        # switched to a local model. The header's route and cost read it (view._native_meter).
+        # Only its origin (scheme, host, port) is kept: a custom endpoint's path or query can hold a key.
+        endpoint = getattr(self.client, "endpoint", None)
+        where = ({"route": {"api": endpoint.api, "origin": origin(endpoint.base_url), "region": endpoint.region}}
+                 if endpoint is not None else {})
         self._record("usage", kind=kind, model=reply.model, input_tokens=u.input_tokens,
                      output_tokens=u.output_tokens, cache_read_tokens=u.cache_read_tokens,
                      total={"input_tokens": total.input_tokens, "output_tokens": total.output_tokens,
-                            "cache_read_tokens": total.cache_read_tokens})
+                            "cache_read_tokens": total.cache_read_tokens}, **where)
 
     def _tool(self, call: ToolCall, result: ToolResult) -> None:
         self.messages.append({"role": "tool", "tool_call_id": call.id, "name": call.name,
                               "content": result.content, "is_error": result.is_error})
         self._record("tool_result", tool_call_id=call.id, name=call.name,
                      content=result.content, is_error=result.is_error)
+
+    def _close_calls(self, text: str) -> None:
+        """Answer, with ``text``, each call of the last reply that has no result
+        yet: a reply's calls must all be answered before the model is asked again."""
+        at = next((i for i in range(len(self.messages) - 1, -1, -1) if self.messages[i]["role"] == "assistant"), None)
+        if at is None:
+            return
+        answered = {m.get("tool_call_id") for m in self.messages[at + 1:] if m["role"] == "tool"}
+        for call in self.messages[at].get("tool_calls") or []:
+            if call.id not in answered:
+                self._tool(call, ToolResult(text, True))
 
     def _drain_inbox(self) -> None:
         for text in self._inbox():

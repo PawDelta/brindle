@@ -343,6 +343,48 @@ def _agent_surface(a: Agent, repo_root: str | None) -> Literal["native", "termin
     return "terminal"
 
 
+def _native_meter(a: Agent, repo_root: str | None, u) -> dict:
+    """What the drawn session view's header says of a native agent: its route
+    (``route``, ``local``): where its last request went, else its profile's;
+    its tokens (``tokens_total``) and, when every billed request's price is
+    known on the route it took, an estimate of what they cost (``cost_usd``)
+    with the date of the rates behind it (``cost_as_of``)."""
+    from brindle import pricing, profiles
+    from brindle.native import route as native_route
+
+    try:
+        profile = profiles.load_profile(a.profile, repo_root)
+    except (KeyError, profiles.ProfileError, OSError, UnicodeError):
+        return {}
+    configured = native_route.of_profile(profile)
+
+    def route_of(where) -> native_route.Route:
+        return native_route.of(*where) if any(where) else configured
+
+    spent = native_route.spend(a.transcript_path) if a.transcript_path else native_route.Spend()
+    r = route_of(spent.last) if spent.last else configured
+    out: dict = {"route": r.label, "local": r.local}
+    if u is None or not u.total:
+        return out
+    out["tokens_total"] = u.total
+    overrides = pricing.repo_overrides(repo_root)
+    cost, as_of = 0.0, None
+    for (*where, model), (input_tokens, output_tokens, cache_read) in spent.by.items():
+        taken = route_of(tuple(where))
+        if taken.local:
+            continue    # nothing billed
+        estimate = pricing.route_estimate(taken.api, model or profile.model, region=taken.region,
+                                          list_price=taken.list_price, extra=overrides)
+        if estimate is None:
+            return out  # one request's price unknown: tokens only, never a partial sum
+        cost += estimate.price.cost(input_tokens, output_tokens, 0, cache_read)
+        as_of = max(as_of, estimate.as_of) if as_of else estimate.as_of
+    if as_of is not None:
+        out["cost_usd"] = cost
+        out["cost_as_of"] = as_of.isoformat()
+    return out
+
+
 def agent_entry(db: DB, a: Agent, *, detail: bool = False,
                 native_subagents: list[NativeSubagent] | None = None,
                 now: float | None = None,
@@ -400,6 +442,8 @@ def agent_entry(db: DB, a: Agent, *, detail: bool = False,
         entry["milestone"] = milestone
     if u and u.total:
         entry["tokens"] = usage_mod.short_summary(u)
+    if surface == "native":
+        entry.update(_native_meter(a, repo_root, u))
     model = (u.model if u else None) or db.agent_launch_model(a.id)
     if model:
         entry["model"] = model

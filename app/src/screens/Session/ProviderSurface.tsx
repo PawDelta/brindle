@@ -34,6 +34,7 @@ import { providerName } from "../../store/overview";
 import { PanesReadyContext, panesReadyFor } from "../../store/panes";
 import type { Recovery } from "./useContinue";
 import { RestartHistory } from "./RestartHistory";
+import { NativeSurface } from "./Native/NativeSurface";
 import { chatContrast, chatTheme } from "./Chat/ChatPane";
 import { claudePromptRegion, promptClipRows, type PromptRegion } from "./Chat/ChatPane";
 import { visualsGate, withTypedWords, withVisualInput } from "./Visuals/terminalInput";
@@ -64,6 +65,24 @@ export interface ProviderSurfaceProps {
   /* Where what's typed or pasted in the pane goes while its prompt is cropped (the message box): a permission
      question or picker has the keyboard back. */
   onComposeText?(text: string): void;
+  /* A drawn agent (surface "native") shows its conversation, not its pane, unless the person asked for
+     the pane itself ("Show raw" in the ⋯ menu). */
+  raw?: boolean;
+  /* What the native view calls the agent ("developer"), and where its commands run. */
+  name?: string;
+  where?: string;
+  /* The Inbox, for a permission request its card holds (Native/permission.ts). */
+  inbox?: InboxItemDTO[];
+}
+
+/* The drawn view for a native-surface agent, its pane otherwise. A locked session is the pane's card's
+   business: its conversation isn't this identity's to show. */
+export function ProviderSurface(props: ProviderSurfaceProps) {
+  const { agent, raw = false } = props;
+  if (agent && agent.surface === "native" && !raw && !agent.locked) {
+    return <NativeSurface agent={agent} name={props.name ?? agent.role ?? agent.profile} recovery={props.recovery} inbox={props.inbox} where={props.where} />;
+  }
+  return <TerminalSurface {...props} />;
 }
 
 const STOPPED = new Set(["paused", "done", "failed", "exited"]);
@@ -116,7 +135,7 @@ interface PaneCheck {
   found: AgentDTO;
 }
 
-export function ProviderSurface({ repo, root, agent: listedAgent, alive, sessionStatus, restarting = false, sessionName, credentials, recovery, hidePrompt = false, onComposeText }: ProviderSurfaceProps) {
+function TerminalSurface({ repo, root, agent: listedAgent, alive, sessionStatus, restarting = false, sessionName, credentials, recovery, hidePrompt = false, onComposeText }: ProviderSurfaceProps) {
   const [view, setView] = useState<TerminalView | null>(null);
   // Light: the light palette and ground; dark keeps the shell block's own colours (PtyTerminal's default). Both
   // lift text (chatContrast): in dark to AA against every cell's ground; in light to AA on the pane's own field and

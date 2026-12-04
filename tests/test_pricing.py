@@ -108,6 +108,70 @@ def test_cost_rank_comes_from_real_prices(repo):
     assert ranks == {"local": 0, "luna": 1, "sonnet": 2, "opus": 3, "pricey-mini": 3}
 
 
+@pytest.mark.parametrize("api, model, region, base_url, label, factor", [
+    ("bedrock", "us.anthropic.claude-sonnet-5-5-20261001-v1:0", "us-east-1", None, "Bedrock us-east-1", 1.1),
+    ("bedrock", "global.anthropic.claude-sonnet-5-5-20261001-v1:0", "us-east-1", None, "Bedrock us-east-1", 1.0),
+    ("vertex", "claude-opus-4-1@20250805", "us-east5", None, "Vertex us-east5", 1.0),
+    ("openai", "qwen3-coder:30b", None, "http://localhost:11434/v1", "Ollama", None),
+    ("azure", "mystery-model", None, "https://acme.openai.azure.com/openai/v1", "Azure OpenAI", None),
+    # A custom server serving a known model id bills its own prices: none is guessed from the catalog.
+    ("openai", "claude-sonnet-5-5", None, "https://llm.acme.internal/v1", "llm.acme.internal", None),
+])
+def test_route_estimate_prices_a_model_on_its_route(api, model, region, base_url, label, factor):
+    from brindle.native import route
+
+    r = route.of(api, base_url, region)
+    estimate = pricing.route_estimate(r.api, model, region=r.region, local=r.local, list_price=r.list_price)
+    assert r.label == label
+    if factor is None:          # this machine bills nothing; an unknown price is never guessed
+        assert estimate is None
+        return
+    listed = pricing.price_for(pricing.route_model(model))
+    assert estimate.price.output == pytest.approx(listed.output * factor)
+
+
+def test_native_agent_entry_meters_each_request_on_the_route_it_took(tmp_path, db, monkeypatch):
+    from brindle import config, view
+    from brindle.db import Workspace
+    from brindle.native.events import EventLog
+
+    repo = tmp_path / "repo"
+    profile(repo, "dev", provider="native", model="claude-sonnet-5-5", base_url="https://api.anthropic.com/v1")
+    monkeypatch.setattr(config, "user_settings", lambda: {"native_view": True})
+    db.add_workspace(Workspace("ws", str(repo), "ws", "worktree", "ws", "main", str(repo), None, "ws", 1))
+    transcript = tmp_path / "t.jsonl"
+    log = EventLog(transcript)
+    # A million input tokens on the hosted route, then a refusal moved the worker to a local model:
+    # that one recorded in the earlier form, its whole base_url, which reads as its origin.
+    for model, where in (("claude-sonnet-5-5", {"api": "anthropic", "origin": "https://api.anthropic.com"}),
+                         ("qwen3-coder:30b", {"api": "openai", "base_url": "http://localhost:11434/v1"})):
+        log.record("assistant", content="", message={"id": model, "model": model,
+                                                     "usage": {"input_tokens": 1_000_000, "output_tokens": 0}})
+        log.record("usage", kind="reply", model=model, input_tokens=1_000_000, output_tokens=0, cache_read_tokens=0,
+                   route={**where, "region": None})
+    a = Agent("n1", "ws", "dev", "native", None, "handoff", "processing", "%1", None, 1.0,
+              transcript_path=str(transcript))
+    entry = view.agent_entry(db, a, alive=True, read_screen=False, repo_root=str(repo))
+    assert (entry["route"], entry["local"], entry["tokens_total"]) == ("Ollama", True, 2_000_000)
+    # The hosted million at its list price; the local million bills nothing.
+    assert entry["cost_usd"] == pytest.approx(pricing.price_for("claude-sonnet-5-5").input)
+
+    # What spend hands out is the caller's own: a later read that finds a new model never changes it.
+    from brindle.native import route
+
+    seen = route.spend(transcript)
+    log.record("usage", kind="reply", model="gpt-6.1-terra", input_tokens=1, output_tokens=0, cache_read_tokens=0,
+               route={"api": "openai", "origin": "https://api.openai.com", "region": None})
+    assert len(route.spend(transcript).by) == 3 and len(seen.by) == 2
+
+    # Earlier records whose endpoint can't be read are an unknown route: the tokens stay, no cost is guessed.
+    for unreadable in ("http://[bad", 42):
+        log.record("usage", kind="reply", model="claude-sonnet-5-5", input_tokens=1, output_tokens=0,
+                   cache_read_tokens=0, route={"api": "openai", "base_url": unreadable, "region": None})
+    entry = view.agent_entry(db, a, alive=True, read_screen=False, repo_root=str(repo))
+    assert entry["tokens_total"] == 2_000_000 and "cost_usd" not in entry
+
+
 # -- usage in dollars --------------------------------------------------------------------------------
 
 

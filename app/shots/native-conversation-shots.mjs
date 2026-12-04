@@ -29,7 +29,7 @@ const base = server.resolvedUrls.local[0].replace(/\/$/, "");
 const browser = await chromium.launch(args.includes("--channel") ? { channel: option("--channel") } : {});
 try {
   for (const theme of ["light", "dark"]) {
-    const ctx = await browser.newContext({ viewport: { width: 1440, height: 1800 }, colorScheme: theme, deviceScaleFactor: 2 });
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 960 }, colorScheme: theme, deviceScaleFactor: 2 });
     const page = await ctx.newPage();
     page.on("pageerror", (e) => console.log("pageerror", e.message));
     for (const scene of SCENES) {

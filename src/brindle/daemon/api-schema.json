@@ -381,6 +381,30 @@
           "title": "Chat Queue",
           "type": "array"
         },
+        "cost_as_of": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cost As Of"
+        },
+        "cost_usd": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cost Usd"
+        },
         "dismissed_at": {
           "anyOf": [
             {
@@ -432,6 +456,18 @@
         "id": {
           "title": "Id",
           "type": "string"
+        },
+        "local": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Local"
         },
         "locked": {
           "anyOf": [
@@ -541,6 +577,18 @@
           "default": null,
           "title": "Role"
         },
+        "route": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Route"
+        },
         "status": {
           "title": "Status",
           "type": "string"
@@ -596,6 +644,18 @@
           ],
           "default": null,
           "title": "Tokens"
+        },
+        "tokens_total": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tokens Total"
         },
         "unread": {
           "anyOf": [
@@ -16067,6 +16127,30 @@
               "title": "Chat Queue",
               "type": "array"
             },
+            "cost_as_of": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Cost As Of"
+            },
+            "cost_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Cost Usd"
+            },
             "dismissed_at": {
               "anyOf": [
                 {
@@ -16118,6 +16202,18 @@
             "id": {
               "title": "Id",
               "type": "string"
+            },
+            "local": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Local"
             },
             "locked": {
               "anyOf": [
@@ -16227,6 +16323,18 @@
               "default": null,
               "title": "Role"
             },
+            "route": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Route"
+            },
             "status": {
               "title": "Status",
               "type": "string"
@@ -16282,6 +16390,18 @@
               ],
               "default": null,
               "title": "Tokens"
+            },
+            "tokens_total": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Tokens Total"
             },
             "unread": {
               "anyOf": [
@@ -16611,6 +16731,10 @@
     {
       "method": "POST",
       "path": "/v1/agents/{id}/rewind"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/agents/{id}/stop"
     },
     {
       "method": "GET",

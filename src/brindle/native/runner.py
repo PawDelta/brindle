@@ -16,8 +16,11 @@ the error in it, which is how brindle notices any agent died.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import os
+import signal
+import threading
 import time
 from contextlib import ExitStack
 from pathlib import Path
@@ -35,6 +38,38 @@ from brindle.profiles import Profile, load_profile, subscription_token_problem
 from brindle.providers import DELIVERY_NOTE
 
 DEFAULT_CONTEXT_TOKENS = 32_000
+
+
+class Stop:
+    """The pane's Ctrl-C as the person's Stop (the app's, through POST
+    /agents/{id}/stop, or typed in the pane). During a turn the first one
+    raises KeyboardInterrupt where the turn is (a request to the model, a
+    tool call, a wait on a permission), which ``NativeAgent.run`` ends as
+    ``stopped``; any more before the turn has ended are ignored, so a second
+    Stop never cuts short the first one's tidying up. Between turns it is
+    ignored too: the runner waits for the next message, and pausing or
+    closing the agent is how it ends."""
+
+    def __init__(self) -> None:
+        self.running = False
+        self.taken = False
+
+    def handle(self, signum, frame) -> None:
+        if self.running and not self.taken:
+            self.taken = True
+            raise KeyboardInterrupt
+
+    @contextlib.contextmanager
+    def turn(self):
+        self.running, self.taken = True, False
+        try:
+            yield
+        finally:
+            self.running = False
+
+    def install(self) -> None:
+        if threading.current_thread() is threading.main_thread():
+            signal.signal(signal.SIGINT, self.handle)
 
 NATIVE_NOTE = (
     "You work in a terminal harness run by brindle. Use the Read, Glob and Grep tools to look "
@@ -470,6 +505,8 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
         print(f"brindle: resumed the conversation ({len(loop.messages)} messages)", flush=True)
     print(f"brindle: native worker {agent_id} on {endpoint.model} at {endpoint.base_url}", flush=True)
 
+    stop = Stop()
+    stop.install()
     reminded = False
     turn = 0
     while True:
@@ -488,7 +525,13 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
         try:
             from brindle import launch_health
             launch_health.delivered(db, agent, launch_health.before_delivery(db, agent))
-            answer = loop.run(msg.body)
+            with stop.turn():
+                answer = loop.run(msg.body)
+        except KeyboardInterrupt:
+            # The person's Stop: the turn ended `stopped`; nothing is reminded, the next message is theirs.
+            loop.save(saved)
+            print("\n── brindle: stopped ──\n── brindle: waiting for messages ──", flush=True)
+            continue
         except ClientError as e:
             print(f"\n── brindle: the model endpoint failed: {e}; this worker has stopped ──", flush=True)
             if isinstance(e, LocalMemoryError) and agent.parent_id:

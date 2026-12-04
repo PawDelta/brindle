@@ -31,8 +31,9 @@ The types, and what each adds:
   ``cache_read_tokens``, ``model``, ``kind``: ``reply`` or ``summary``) and
   the agent's running ``total``.
 - ``note``: ``text`` and its ``kind`` (``message`` delivered mid-turn,
-  ``nudge``, ``fold``, ``max_steps``, ``permission_answer``).
-- ``turn_end``: ``reason`` (``done``, ``max_steps`` or ``error``), ``steps``.
+  ``nudge``, ``fold``, ``max_steps``, ``permission_answer``, ``stopped``).
+- ``turn_end``: ``reason`` (``done``, ``max_steps``, ``error`` or ``stopped``:
+  the person's Stop), ``steps``.
 - ``error``: the turn failed: ``kind`` and ``message``.
 
 Every event is masked (:func:`brindle.redact.mask_data`) before it is written.
@@ -92,16 +93,44 @@ class EventLog:
         self.seq += 1
         entry = mask_data({"v": VERSION, "type": type_, "seq": self.seq, "ts": time.time(), **fields})
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(entry) + "\n")
+        with self.path.open("a+b") as f:
+            _drop_cut_off_tail(f)
+            f.write((json.dumps(entry) + "\n").encode("utf-8"))
         if type_ in ("assistant", "turn_end", "error"):
             self.deltas.clear()     # the reply's text is in the event now
         self.deltas.after = self.seq
         return entry
 
 
+def _drop_cut_off_tail(f) -> None:
+    """A record whose write was cut off part way (the person's Stop, a
+    signal, a full disk) leaves the file without its closing newline: drop
+    that fragment, so the next record starts a line of its own instead of
+    joining it, and both being lost to a reader. ``f``: the transcript, open
+    "a+b"."""
+    size = f.seek(0, os.SEEK_END)
+    if not size:
+        return
+    f.seek(size - 1)
+    if f.read(1) == b"\n":
+        return
+    end = size
+    while end > 0:
+        start = max(0, end - 64 * 1024)
+        f.seek(start)
+        cut = f.read(end - start).rfind(b"\n")
+        if cut >= 0:
+            f.truncate(start + cut + 1)
+            return
+        end = start
+    f.truncate(0)
+
+
 def _last_seq(path: Path) -> int:
-    """The highest ``seq`` in ``path`` (0 if none), read from its end."""
+    """The highest ``seq`` in ``path`` (0 if none), read from its end. Only a
+    record ended by its newline is written: anything after the last newline,
+    whole JSON or not, is a write cut off, which the next record drops
+    (_drop_cut_off_tail), so it never counts here either."""
     try:
         size = path.stat().st_size
     except OSError:
@@ -111,7 +140,7 @@ def _last_seq(path: Path) -> int:
         while True:
             start = max(0, size - window)
             f.seek(start)
-            lines = f.read(size - start).split(b"\n")
+            lines = f.read(size - start).split(b"\n")[:-1]   # the last piece is no written record
             if start > 0:
                 lines = lines[1:]   # the first may be the end of a longer line
             for line in reversed(lines):

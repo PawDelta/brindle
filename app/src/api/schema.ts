@@ -220,11 +220,14 @@ export interface ActivePingStatusDTO {
 export interface AgentDTO {
   accepts_files?: boolean;
   chat_queue?: QueuedChatMessageDTO[];
+  cost_as_of?: string | null;
+  cost_usd?: number | null;
   dismissed_at?: number | null;
   failed_why?: string | null;
   headless?: boolean | null;
   hooks_off?: string | null;
   id: string;
+  local?: boolean | null;
   locked?: string | null;
   milestone?: string | null;
   mode: string;
@@ -236,12 +239,14 @@ export interface AgentDTO {
   provider: string;
   reported?: boolean | null;
   role?: string | null;
+  route?: string | null;
   status: string;
   status_since?: number | null;
   subagents?: NativeSubagentDTO[];
   surface: "native" | "terminal";
   tmux_server?: string | null;
   tokens?: string | null;
+  tokens_total?: number | null;
   unread?: number | null;
   weight?: string | null;
   window?: string | null;

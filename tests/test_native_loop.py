@@ -220,6 +220,100 @@ def test_max_steps_ends_a_runaway_loop(fake, tmp_path):
     assert a.steps == 3 and len(fake.requests) == 3
 
 
+def test_stop_mid_call_ends_the_turn_stopped_and_answers_every_call(fake, tmp_path, monkeypatch):
+    from brindle.native import events
+    from brindle.native.loop import STOPPED
+
+    fake.replies = [openai_reply(calls=[("c1", "Bash", {"command": "echo one"}), ("c2", "Bash", {"command": "echo two"})]),
+                    openai_reply("ok")]
+    transcript = tmp_path / "t.jsonl"
+    a = agent(fake, tmp_path, transcript=transcript)
+
+    def stopped(name, args):    # the runner's Stop arrives while the first call runs
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(a.toolbox, "call", stopped)
+    with pytest.raises(KeyboardInterrupt):
+        a.run("go")
+    written = events.read(transcript)["events"]
+    assert [(e["type"], e.get("reason") or e.get("kind")) for e in written[-2:]] == [("note", "stopped"), ("turn_end", "stopped")]
+    # The next turn's request answers both calls, so the endpoint takes it.
+    assert a.run("go on") == "ok"
+    answered = [(m["tool_call_id"], m["content"]) for m in fake.requests[1]["messages"] if m["role"] == "tool"]
+    assert answered == [("c1", STOPPED), ("c2", STOPPED)]
+
+
+def test_usage_events_name_the_endpoint_a_refusal_moved_the_request_to(fake, tmp_path):
+    from brindle.native import events
+
+    other = FakeEndpoint()
+    try:
+        fake.replies = [openai_reply(finish="content_filter")]
+        other.replies = [openai_reply("ok")]
+        c = client(fake)
+        # A custom endpoint whose path carries an opaque credential: only its origin is kept.
+        c.fallback = lambda: Endpoint(other.base_url + "/opaque-credential-7f3a/v1", "qwen3-coder:30b",
+                                      api="openai", retries=0)
+        transcript = tmp_path / "t.jsonl"
+        a = NativeAgent(c, Toolbox(), Permissions("acceptEdits", []), "sys", transcript=transcript)
+        assert a.run("go") == "ok"
+    finally:
+        other.close()
+    went = [e["route"]["origin"] for e in events.read(transcript)["events"] if e["type"] == "usage"]
+    assert went == [other.base_url]
+    assert "opaque-credential-7f3a" not in transcript.read_text()
+
+
+@pytest.mark.parametrize("at, first", [
+    # Just after "processing" is published: no turn was opened, so none is closed.
+    ("status", []),
+    # Just after turn_start is written, before run() knows it: that turn is closed, stopped.
+    ("turn_start", [("turn_start", "go"), ("turn_end", "stopped")]),
+    # Part way through writing turn_start: the fragment never counts, and never swallows the next record.
+    ("partial", []),
+    # The whole record but its newline: still not written, so the same.
+    ("unterminated", []),
+])
+def test_stop_as_the_turn_opens_leaves_the_agent_idle_and_no_turn_half_written(fake, tmp_path, at, first):
+    from brindle.native import events
+
+    fake.replies = [openai_reply("ok")]
+    seen = []
+
+    def on_status(status):
+        seen.append(status)
+        if at == "status" and seen == ["processing"]:
+            raise KeyboardInterrupt
+
+    transcript = tmp_path / "t.jsonl"
+    a = agent(fake, tmp_path, transcript=transcript, on_status=on_status)
+    record = a.events.record
+
+    def stop_once_started(type_, **fields):
+        if at in ("partial", "unterminated") and type_ == "turn_start" and fields.get("content") == "go":
+            a.events.seq += 1               # as the real write does, before its bytes go out
+            whole = json.dumps({"v": 1, "type": "turn_start", "seq": a.events.seq, "ts": 1.0, "content": "go"})
+            with transcript.open("a", encoding="utf-8") as f:
+                f.write(whole if at == "unterminated" else whole[:30])
+            raise KeyboardInterrupt
+        entry = record(type_, **fields)
+        if at == "turn_start" and type_ == "turn_start" and fields.get("content") == "go":
+            raise KeyboardInterrupt
+        return entry
+
+    a.events.record = stop_once_started
+    with pytest.raises(KeyboardInterrupt):
+        a.run("go")
+    assert seen == ["processing", "idle"]
+    assert a.run("go on") == "ok"
+    written = [(e["type"], e.get("content") or e.get("reason")) for e in events.read(transcript)["events"]
+               if e["type"] in ("turn_start", "turn_end")]
+    assert written == [*first, ("turn_start", "go on"), ("turn_end", "done")]
+    # Only a prompt the log took stays in the conversation.
+    assert [m["content"] for m in fake.requests[0]["messages"] if m["role"] == "user"] == [
+        *(["go"] if first else []), "go on"]
+
+
 # -- context ------------------------------------------------------------------------
 
 

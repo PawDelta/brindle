@@ -2138,6 +2138,18 @@ export class DaemonClient {
     return this.post<NativePermissionResult>(`/agents/${encodeURIComponent(id)}/permission`, body);
   }
 
+  /* POST /agents/{id}/resend (routes_actions.resend_native_request): send native agent `id`'s
+     waiting model request now, cutting short the wait of its `backoff` event `request`. */
+  resendNative(id: string, request: string) {
+    return this.post<{ delivered: boolean }>(`/agents/${encodeURIComponent(id)}/resend`, { request });
+  }
+
+  /* POST /agents/{id}/stop (routes_actions.stop_agent_turn): the person's Stop for
+     native agent `id`'s running turn. `stopped` false: no turn was running. */
+  stopAgent(id: string) {
+    return this.post<{ stopped: boolean; status: string }>(`/agents/${encodeURIComponent(id)}/stop`, {});
+  }
+
   /* Chat stubs (501 until implemented). The queue is AgentDTO.chat_queue in
      snapshots. Byte attachments are part of the message, with no source path. */
   chatSend(id: string, message: ChatMessageDTO) {
@@ -3383,8 +3395,9 @@ export class DaemonClient {
 
   /* The URL of WS /v1/events. The token is never in it: the stream sends it
      as its first frame (see events.ts). */
-  eventsUrl(since: number, repo?: string): string {
-    const url = new URL(this.url("/events", { since, repo }));
+  eventsUrl(since: number, repo?: string, follow?: { agent: string; since: number }): string {
+    /* `follow`: also native agent `agent`'s transcript events after seq `since` (agent_events). */
+    const url = new URL(this.url("/events", { since, repo, agent: follow?.agent, agent_since: follow?.since }));
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     return url.toString();
   }

@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { LONG, STOPPED, WAITING } from "./fixtures";
+import type { NativeEvent } from "./events";
+import { LONG, STOPPED, WAITING, WORKING } from "./fixtures";
 import { outcomeOf } from "./steps";
-import { build, layout, pendingPermission, reduce, stopped, withDeltas, type Steps } from "./turns";
+import { build, layout, pendingPermission, reduce, resendingOf, stopped, withDeltas, type Steps } from "./turns";
 
 describe("native turns", () => {
   it("builds turns from an event log: steps per block, a report as a message, and the fold", () => {
@@ -38,5 +39,16 @@ describe("native turns", () => {
     expect(again).toBe(once);
     const d = (dseq: number, text: string) => ({ v: 1, type: "delta" as const, after: once.seq, dseq, ts: 0, text });
     expect(withDeltas(once, [d(1, "Looking "), d(2, "at it"), d(1, "Looking ")]).live).toBe("Looking at it");
+  });
+
+  it("shows a backoff as a request being resent until the next event or streamed text", () => {
+    const at = WORKING[WORKING.length - 1];
+    const backoff: NativeEvent = { v: 1, seq: at.seq + 1, ts: at.ts + 1, type: "backoff", attempt: 2, of: 4, wait_seconds: 8, reason: "HTTP 429", id: "resend-1" };
+    const c = build([...WORKING, backoff]);
+    expect(resendingOf(c, "Bedrock us-east-1", at.ts + 4)).toEqual({ id: "resend-1", route: "Bedrock us-east-1", status: "429", attempt: 2, of: 4, inSeconds: 5 });
+    const sent = withDeltas(c, [{ v: 1, type: "delta", after: c.seq, dseq: 1, ts: at.ts + 9, text: "Reading" }]);
+    expect(resendingOf(sent, "Bedrock us-east-1", at.ts + 9)).toBeNull();
+    const answered: NativeEvent = { v: 1, seq: c.seq + 1, ts: at.ts + 9, type: "assistant", content: "ok" };
+    expect(resendingOf(reduce(c, answered), "Bedrock us-east-1", at.ts + 9)).toBeNull();
   });
 });

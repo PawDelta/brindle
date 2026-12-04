@@ -62,7 +62,18 @@ export interface OrgStatus {
   notices: OrgNotice[];
 }
 
-export type StreamMessage = BusEvent | Resnapshot | Liveness | GitSweep | OrgStatus;
+/* A followed native agent's new transcript events and the reply being streamed
+   (?agent=<id>&agent_since=<seq>, Feed.agent_events), or `error` when it can't
+   be followed (another identity's, gone). The shapes are Native/events.ts'. */
+export interface AgentEvents {
+  type: "agent_events";
+  agent_id: string;
+  events?: unknown[];
+  deltas?: unknown[];
+  error?: string;
+}
+
+export type StreamMessage = BusEvent | Resnapshot | Liveness | GitSweep | OrgStatus | AgentEvents;
 
 export type StreamState = "connecting" | "open" | "closed" | "unauthorized";
 
