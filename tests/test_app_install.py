@@ -540,6 +540,7 @@ class _Clock:
         return lambda seconds: setattr(self, "now", self.now + seconds)
 
 
+@pytest.mark.variant("repeated requests about the same unsettled copy must not extend the vouching deadline")
 def test_a_copy_that_never_settles_is_given_up_on_however_often_it_is_asked_about(monkeypatch):
     """Every start held back asks whether the copy is ready, and that asks the
     vouching thread to look. Counted as a new copy, each ask gave the thread a
@@ -564,6 +565,7 @@ def test_a_copy_that_never_settles_is_given_up_on_however_often_it_is_asked_abou
     assert (len(looked), threads, app_install._vouching) == (10, [], set())
 
 
+@pytest.mark.variant("the daemon must restart at its deadline even if the install check remains in progress")
 def test_a_replaced_daemon_restarts_by_its_deadline_though_its_check_never_ends(monkeypatch):
     """The daemon waits for its check of the new copy before it restarts,
     from the first time either its watch or a refused launch saw the change,
@@ -579,6 +581,7 @@ def test_a_replaced_daemon_restarts_by_its_deadline_though_its_check_never_ends(
     assert seen == [False, False, True]
 
 
+@pytest.mark.variant("the watch must finish a restart requested by a refused launch even if the original stamp returns")
 def test_a_restart_a_refused_launch_asked_for_is_finished_by_the_watch(monkeypatch):
     """An agent launch saw the install replaced while the daemon was starting,
     and was refused while the new copy was checked. The install then looked
