@@ -2315,7 +2315,8 @@ def run_headless(db: DB, agent_id: str, resume: str | None = None, *,
         except (OSError, providers.ClaudeTooOld, providers.CodexSandboxRefused) as e:
             print(f"brindle: couldn't start {provider.name}: {e}", flush=True)
             code = 127
-        providers.forget_tasks(agent_id)   # this turn's task, if too long for Windows' command line
+        if code == 0:   # this turn's task, if too long for Windows' command line; a failed turn runs again
+            providers.forget_tasks(agent_id)
         session = session or new_session
         agent = db.get_agent(agent_id)
         if agent is None:
@@ -4929,7 +4930,7 @@ def forget_files(agent: Agent) -> None:
 
     with suppress(OSError):      # Claude Code's system prompt on Windows (providers._system_prompt_file)
         (brindle_home() / "system-prompts" / f"{agent.id}.md").unlink()
-    providers.forget_tasks(agent.id)     # a task file whose CLI never exited
+    providers.forget_tasks(agent.id)     # a task too long for Windows' command line
     if agent.provider == "opencode":
         from brindle import opencode
 
@@ -4959,6 +4960,7 @@ def close(db: DB, agent_id: str, panes: dict[str, bool] | None = None) -> Agent:
         plans.close_with_session(db, agent.id, dismissed_at=time.time())
     else:
         db.update_agent(agent.id, dismissed_at=time.time())
+    providers.forget_tasks(agent.id)    # its processes have ended: a task too long for Windows' command line
     bus.publish_agent(db, "agent.closed", agent.id)
     return agent
 

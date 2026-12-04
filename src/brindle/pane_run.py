@@ -24,9 +24,6 @@ def main(agent_id: str, command: list[str]) -> int:
     for name in (inbox.SOCKET_VAR, inbox.TOKEN_VAR):
         os.environ.pop(name, None)
     code = spawn.in_console(command)
-    from brindle.providers import remove_task_files
-
-    remove_task_files(command)   # the session has ended: a task too long for its command line goes
     if agent_id != NO_PAUSE:
         from brindle.config import brindle_home
         from brindle.providers import brindle_invocation

@@ -137,11 +137,21 @@ def test_runner_stops_when_claude_fails(db, ws, claude_turns, monkeypatch, capfd
     monkeypatch.setattr(cloud_login, "status", lambda **kw: LoginStatus(next(login), None, "", ""))
     monkeypatch.setattr(tmux, "last_input", lambda: None)
     monkeypatch.setattr(time, "sleep", lambda s: None)
+    # The failed turn's task was too long for Windows' command line (providers._task_file): its
+    # resumed turn says only to continue, so the file stays until a turn succeeds.
+    from brindle.config import brindle_home
+
+    task = brindle_home() / "tasks" / "h1-0123456789ab.md"
+    task.parent.mkdir()
+    task.write_text("please FAIL", encoding="utf-8")
+    seen, turn = [], agents.subprocess.call
+    monkeypatch.setattr(agents.subprocess, "call", lambda argv, **kw: seen.append(task.exists()) or turn(argv, **kw))
     db.enqueue("h1", "please FAIL", None)
     db.enqueue("h1", "next", None)
     assert agents.run_headless(db, "h1", exit_when_idle=True) == (0 if lapsed else 3)
     calls = claude_turns()
     assert len(calls) == (2 if lapsed else 1)
+    assert all(seen) and task.exists() is not lapsed
     if lapsed:
         assert calls[1][-1] == agents.HEADLESS_CONTINUE    # the failed turn, resumed first
     else:

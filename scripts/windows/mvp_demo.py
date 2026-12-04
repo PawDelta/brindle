@@ -3,7 +3,7 @@
 Usage (on the Mac): python3 scripts/windows/mvp_demo.py [--keep] [--app <the Windows app's setup.exe>] [--long-task]
 
 --long-task runs only the step of a session whose first message is a 60,000-character task (past
-Windows' command line), after the repo and the daemon.
+Windows' command line), after the repo and the daemon, and writes mvp-demo-long-task.json instead.
 
 Copies HEAD to the VM as scripts/winvm_run.py does (the same ssh config and folder),
 installs brindle there from that copy, and runs this file's other half in the VM:
@@ -46,6 +46,7 @@ from pathlib import Path, PureWindowsPath
 
 REPO = Path(__file__).resolve().parents[2]
 REPORT = Path(__file__).resolve().with_name("mvp-demo.json")
+LONG_REPORT = REPORT.with_name("mvp-demo-long-task.json")     # --long-task's: the full record stays whole
 MARK = "MVP-DEMO-REPORT "
 LINE = "hello from native Windows"
 MINUTES = 25        # for the worker's task, its review and its merge together
@@ -734,9 +735,11 @@ def main() -> int:
     sys.path.insert(0, str(REPO / "scripts"))
     import winvm_run
 
-    REPORT.unlink(missing_ok=True)      # whatever happens, no earlier run's report is left as this one's
+    written = LONG_REPORT if "--long-task" in flags else REPORT
+    written.unlink(missing_ok=True)      # whatever happens, no earlier run's report is left as this one's
     dirty = subprocess.run(["git", "-C", str(REPO), "status", "--porcelain", "--", "src", "scripts", "pyproject.toml",
-                            f":!{REPORT.relative_to(REPO)}"], capture_output=True, text=True, check=True).stdout
+                            f":!{REPORT.relative_to(REPO)}", f":!{LONG_REPORT.relative_to(REPO)}"],
+                           capture_output=True, text=True, check=True).stdout
     if dirty:
         sys.exit("commit these first: the VM gets HEAD, and the report names its commit\n" + dirty)
     commit = subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True, text=True,
@@ -760,8 +763,8 @@ def main() -> int:
                 print(line.rstrip(), flush=True)
     if report is None:
         sys.exit(f"the VM sent no report (ssh exited {run.returncode})")
-    REPORT.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    print(f"ok: {report['ok']}. Wrote {REPORT.relative_to(REPO)}")
+    written.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"ok: {report['ok']}. Wrote {written.relative_to(REPO)}")
     return 0 if report["ok"] else 1
 
 

@@ -102,20 +102,29 @@ LONG_TASK = "".join(f'line {i}: "quoted" %PATH% ^caret^ & | < > naïve 日本語
 
 
 @pytest.mark.parametrize("task, inline", [
-    pytest.param(LONG_TASK, False, id="long"),
+    pytest.param(LONG_TASK, False, id="long", marks=pytest.mark.variant(
+        "newlines, quotes, %VAR%, carets and non-ASCII that a file not written byte for byte would change")),
+    # Emoji, sized below to fit the budget in characters: CreateProcessW counts UTF-16 units, two each.
+    pytest.param(None, False, id="non-BMP", marks=pytest.mark.variant(
+        "a task measured in characters, not UTF-16 units, stays inline and fails to launch")),
     pytest.param("the task", True, id="short", marks=pytest.mark.variant(
         "a short task that went to a file would read its pointer, not its task, on the command line")),
 ])
 def test_a_task_of_any_length_reaches_claude_code_on_windows(db, ws, private_files, monkeypatch, task, inline):
-    """Windows starts no command line over 32767 characters, and the task was the
+    """Windows starts no command line over 32767 UTF-16 units, and the task was the
     last argument of Claude Code's: a long one failed to launch (WinError 206). It
-    goes to Claude Code through a private file instead, byte for byte, removed once
-    the CLI exits; a short one stays on the command line."""
-    profile = load_profile("developer")
-    argv = ClaudeCode().command(LaunchContext("w1", profile, task, mode="assign", cwd=ws.path))
+    goes to Claude Code through a private file instead, byte for byte, kept when the
+    CLI exits (the session is paused, and may resume); a short one stays on the
+    command line."""
     from brindle import pane_run
 
-    assert len(spawn.command_line(pane_run.argv("w1", argv))) < 32767
+    profile = load_profile("developer")
+    if task is None:
+        rest = ClaudeCode().command(LaunchContext("w1", profile, "", mode="assign", cwd=ws.path))
+        task = "\U0001F600" * (providers.WINDOWS_COMMAND_LINE - len(spawn.command_line(pane_run.argv("w1", rest))) - 100)
+    argv = ClaudeCode().command(LaunchContext("w1", profile, task, mode="assign", cwd=ws.path))
+    line = spawn.command_line(pane_run.argv("w1", argv))
+    assert len(line.encode("utf-16-le", "surrogatepass")) // 2 < 32767
     files = providers.task_files(argv)
     assert (argv[-1] == task) is inline and bool(files) is not inline
     if inline:
@@ -125,10 +134,10 @@ def test_a_task_of_any_length_reaches_claude_code_on_windows(db, ws, private_fil
         assert f.read() == task
     # Read without a permission prompt nobody would answer.
     assert f"Read({providers._rule_path(path)})" in argv[argv.index("--allowedTools") + 1].split(",")
-    # The session ends: its pane's launcher removes the file once the CLI exits.
+    # The CLI exits (the session pauses): a resume says only to continue, so the file stays.
     monkeypatch.setattr(spawn.signal, "signal", lambda *a: None)
     assert pane_run.main("-", [sys.executable, "-c", "", *argv[1:]]) == 0
-    assert not os.path.exists(path)
+    assert os.path.exists(path)
 
 
 @pytest.mark.parametrize("command, expected", [

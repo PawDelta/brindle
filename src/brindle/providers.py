@@ -1626,7 +1626,7 @@ WINDOWS_COMMAND_LINE = 24_000
 def _fits_windows(agent_id: str, argv: list[str]) -> bool:
     from brindle import pane_run, spawn
 
-    return len(spawn.command_line(pane_run.argv(agent_id, argv))) <= WINDOWS_COMMAND_LINE
+    return spawn.command_line_units(pane_run.argv(agent_id, argv)) <= WINDOWS_COMMAND_LINE
 
 
 def _task_folder() -> Path:
@@ -1667,19 +1667,10 @@ def task_files(argv: list[str]) -> list[str]:
     return [found.group(0)] if found else []
 
 
-def remove_task_files(argv: list[str]) -> None:
-    """Remove the task file ``argv`` handed its CLI, once that CLI has exited."""
-    for path in task_files(argv):
-        try:
-            os.unlink(path)
-        except FileNotFoundError:
-            pass
-        except OSError as e:
-            print(f"brindle: couldn't remove the task file {path}: {e.strerror}", file=sys.stderr)
-
-
 def forget_tasks(agent_id: str) -> None:
-    """Remove every task file (_task_file) of ``agent_id``'s launches."""
+    """Remove every task file (_task_file) of ``agent_id``'s launches. Only once its
+    conversation won't go on (closed, killed, done): a paused or failed one resumes with
+    no more than a word to continue, and its task is the file its first message names."""
     for path in _task_folder().glob(f"{agent_id}-*.md"):
         with contextlib.suppress(OSError):
             path.unlink()
@@ -2191,7 +2182,7 @@ class ClaudeCode(Provider):
             argv += ["--resume", ctx.resume]
         prompt = ctx.initial_prompt
         # A task too long for Windows' command line goes in a private file the agent
-        # reads first (removed when its CLI exits: pane_run, run_headless, forget_files).
+        # reads first (kept while the conversation can resume: forget_tasks).
         # Claude Code there takes no first prompt from stdin or a file in an interactive
         # session, and a message delivered later would reach it through the waiter's
         # hook text, which Claude Code cuts to a 2,000-character preview past 10,000.

@@ -701,6 +701,24 @@ def test_stopped_workers_of_a_paused_session_stay_resumable(db, ws):
     assert db.get_agent("w2").dismissed_at is not None
 
 
+def test_the_sweep_removes_only_task_files_no_conversation_needs(db, ws):
+    """Tasks too long for Windows' command line (providers._task_file). A closed worker
+    reopened with a long message is still dismissed while its launch runs (reopen_worker),
+    and a paused one resumes told only to continue: both still need theirs."""
+    from brindle.config import brindle_home
+
+    add(db, ws, "reopening", status="processing")
+    db.update_agent("reopening", dismissed_at=time.time())
+    add(db, ws, "paused", status="paused")
+    add(db, ws, "done", status="done")
+    folder = brindle_home() / "tasks"
+    folder.mkdir()
+    for agent_id in ("reopening", "paused", "done", "gone"):
+        (folder / f"{agent_id}-0123456789ab.md").write_text("the task", encoding="utf-8")
+    assert cull.clean_task_files(db) == 2
+    assert sorted(p.name.split("-")[0] for p in folder.iterdir()) == ["paused", "reopening"]
+
+
 def test_pane_ownership_is_per_server(db, ws, other_server, monkeypatch):
     # The same pane id on two servers: neither agent is a claim on the
     # other's pane, and stopping one never touches the other's window.
