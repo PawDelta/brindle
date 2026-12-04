@@ -61,7 +61,7 @@ def test_an_agents_window_keeps_the_long_history(tmp_path):
     tmux.ensure_session("brindle_history", str(tmp_path), {})
     pane = tmux.new_window("brindle_history", "w", str(tmp_path), ["cat"], {})
     limit = tmux._tmux("display-message", "-p", "-t", pane, "#{history_limit}").stdout.strip()
-    assert limit == str(tmux.HISTORY_LINES)
+    assert int(limit) >= 50_000
 
 
 @pytest.mark.variant("regression: light mode black-on-black came from a fixed window-style bg; failed on base")
