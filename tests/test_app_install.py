@@ -78,7 +78,8 @@ def test_the_launcher_starts_only_the_copy_vouched_for(tmp_path, monkeypatch):
 
     _replace(app)                               # being replaced: not the copy vouched for, and not whole
     skipped = run()
-    assert (skipped.returncode, skipped.stdout) == (0, "")
+    # A failure, not a quiet success: the permission hooks (`... || exit 2`) must still block.
+    assert (skipped.returncode, skipped.stdout) == (app_install.UNAVAILABLE, "")
     assert "_hook stop" in (home / "bin" / "launcher.log").read_text()
 
 

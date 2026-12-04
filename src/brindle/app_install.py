@@ -16,8 +16,8 @@ The engine's own processes ask `runnable` before they exec or spawn into a
 bundle that changed under them. Commands that outlive this process (hooks, a
 pane's trap, an MCP server's command) go through `launcher`: a small script
 outside the bundle that starts the engine only when the bundle is the copy
-last vouched for, waits a while for one that isn't, and otherwise does
-nothing.
+last vouched for, waits a while for one that isn't, and otherwise fails
+without starting anything.
 """
 
 from __future__ import annotations
@@ -43,6 +43,7 @@ QUIET_SECONDS = 2.0     # how long the key files must have stayed the same befor
 VERIFY_SECONDS = 180.0
 LAUNCHER_WAIT = 20      # seconds a launcher waits for its bundle to be vouched for
 CODESIGN = "/usr/bin/codesign"
+UNAVAILABLE = 75        # the launcher's exit status when it started nothing (EX_TEMPFAIL)
 
 
 def bundle_of(path: str | os.PathLike[str]) -> str | None:
@@ -262,14 +263,18 @@ if [ -n "$before" ] && {codesign} --verify --deep --strict "$APP" >/dev/null 2>&
 fi
 printf '%s brindle: %s is missing or being replaced; did not run: %s\\n' \\
   "$(/bin/date '+%Y-%m-%dT%H:%M:%S')" "$APP" "$*" >> "$LOG" 2>/dev/null
-exit 0
+echo "brindle: $APP is missing or being replaced" >&2
+# A failure, as when the interpreter was missing: a hook that must not be
+# skipped (`... || exit 2`, the permission hooks) still blocks its call.
+exit {unavailable}
 """
 
 
 def launcher_text(bundle: str, home: Path | None = None) -> str:
     return LAUNCHER.format(app=shlex.quote(bundle), stamp=shlex.quote(str(stamp_path(bundle, home))),
                            log=shlex.quote(str(_dir(home) / "launcher.log")), python=PYTHON,
-                           plist=KEY_FILES[0], seal=SEAL, polls=LAUNCHER_WAIT * 2, codesign=CODESIGN)
+                           plist=KEY_FILES[0], seal=SEAL, polls=LAUNCHER_WAIT * 2, codesign=CODESIGN,
+                           unavailable=UNAVAILABLE)
 
 
 def launcher() -> str | None:
