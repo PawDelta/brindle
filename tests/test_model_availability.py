@@ -309,9 +309,13 @@ def test_isolated_helper_passes_exact_env_and_safe_payload(monkeypatch, tmp_path
 
     monkeypatch.setenv("PARENT_KEY", "secret")
     monkeypatch.setattr(ma.subprocess, "Popen", fake_worker)
+    # From the signed app (#605): the app's launcher, never the bundle's python.
+    from brindle import app_install
+    monkeypatch.setattr(app_install, "launcher", lambda: str(tmp_path / "app-launcher"))
     check = ma.ModelAvailabilityChecker()
     assert check.check(profile(), effective_env={"KEY": "secret"}, cwd=str(tmp_path)).status == "available"
     argv, kw = seen[0]
+    assert argv[0] == str(tmp_path / "app-launcher")
     assert "secret" not in repr(argv)
     assert kw["env"] == {"KEY": "secret"}
     assert kw["start_new_session"] is True
