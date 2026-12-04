@@ -147,6 +147,10 @@ fn is_daemon(pid: u32) -> bool {
 /// What `ps -o <field> -p <pid>` says, or None when the process is gone.
 #[cfg(not(windows))]
 fn ps(pid: u32, field: &str) -> Option<String> {
+    #[cfg(all(test, target_os = "macos"))]
+    if let Some(command) = handover::test_command(pid, field) {
+        return Some(command);
+    }
     let out = Command::new("ps").args(["-o", field, "-p", &pid.to_string()]).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
@@ -207,7 +211,11 @@ fn reuse_running(engine: &Path, info: &DaemonInfo) -> Reuse {
     let build = crate::engine::require_build(engine);
     let decision = reuse(engine, build.as_deref().map_err(String::as_str), &command);
     #[cfg(target_os = "macos")]
-    if decision == Reuse::Use && !handover::matches(engine, info) { return Reuse::Replace; }
+    match (&decision, info.install_stamp) {
+        (Reuse::Use | Reuse::Replace, None) => return Reuse::Use,
+        (Reuse::Use, Some(_)) if !handover::matches(engine, info) => return Reuse::Replace,
+        _ => {}
+    }
     decision
 }
 
@@ -1030,7 +1038,7 @@ fn ensure_in(
         Reuse::Use if !pausing(home, info.pid) => Ok(info),
         Reuse::Use | Reuse::Replace => {
             #[cfg(target_os = "macos")]
-            if let Some(engine) = engine {
+            if let Some(engine) = engine.filter(|_| info.install_stamp.is_some()) {
                 return handover::replace(home, engine, info, start);
             }
             match reuse {
