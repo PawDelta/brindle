@@ -178,6 +178,46 @@ def _launcher(argv: list[str] | None = None) -> list[str]:
         return argv
 
 
+_HEADER = "# brindle codex-hook 2: installs below, newest first, until the first command"
+
+
+def _installs(script: str) -> list[tuple[list[str], str | None]]:
+    """The installs a codex-hook script names, with the app each launcher
+    entry needs (None for other entries). Read from its header only, never
+    from its shell; an older script (shlex ``# install:`` lines between its
+    commands) from its install and app comments. A record that can't be read
+    is skipped alone."""
+    lines = script.splitlines()
+    if lines[1:2] == [_HEADER]:
+        header = []
+        for line in lines[2:]:
+            if not line.startswith("#"):
+                break
+            header.append(line)
+    else:
+        header = lines
+    found: list[tuple[list[str], str | None]] = []
+    app_of_last = False         # whether the last record read was an install, which an app line follows
+    for line in header:
+        try:
+            if line.startswith("# install: "):
+                app_of_last = False
+                text = line[len("# install: "):]
+                argv = json.loads(text) if text.startswith("[") else shlex.split(text)
+                if argv and isinstance(argv, list) and all(isinstance(a, str) for a in argv):
+                    found.append((argv, None))
+                    app_of_last = True
+            elif line.startswith("# app: ") and app_of_last:
+                app_of_last = False
+                text = line[len("# app: "):]
+                app = json.loads(text) if text.startswith('"') else text
+                if isinstance(app, str) and app:
+                    found[-1] = (found[-1][0], app)
+        except ValueError:
+            app_of_last = False
+    return found
+
+
 def _write_launcher(argv: list[str], launcher: Path) -> list[str]:
     # The installs it knows, newest first: at run time it execs the first that
     # still exists, so a removed one (an ejected disk image) never breaks the
@@ -195,37 +235,25 @@ def _write_launcher(argv: list[str], launcher: Path) -> list[str]:
     old = ""
     try:
         old = launcher.read_text()
-        candidates: list[tuple[list[str], str | None]] = []
-        for line in old.splitlines():
-            if line.startswith("# install: "):
-                text = line[len("# install: "):]
-                # JSON (one line whatever the path holds); shlex in older files.
-                other = json.loads(text) if text.startswith("[") else shlex.split(text)
-                if not (isinstance(other, list) and all(isinstance(a, str) for a in other)):
-                    continue
-                candidates.append((other, None))
-            elif line.startswith("# app: ") and candidates:
-                app = json.loads(line[len("# app: "):])
-                if isinstance(app, str):
-                    candidates[-1] = (candidates[-1][0], app)
-        for other, app in candidates:
-            # This app's engine named directly, as before its launcher: superseded by it.
-            if other and ours is not None and app_install.bundle_of(other[0]) == ours:
-                continue
-            if (other and other != argv and os.access(other[0], os.X_OK)
-                    and (app is None or os.path.isdir(app))):
-                known.append((other, app))
-    except (OSError, ValueError):
+    except OSError:
         pass
+    for other, app in _installs(old):
+        # This app's engine named directly, as before its launcher: superseded by it.
+        if ours is not None and app_install.bundle_of(other[0]) == ours:
+            continue
+        if other != argv and os.access(other[0], os.X_OK) and (app is None or os.path.isdir(app)):
+            known.append((other, app))
     known = known[:4]
-    lines = ["#!/bin/sh"]
+    # Every install first, in a header of one-line JSON comments (ASCII-escaped:
+    # a newline in a path can't end a comment and leave the rest as shell
+    # source); the shell after it is never read back.
+    lines = ["#!/bin/sh", _HEADER]
+    for a, app in known:
+        lines += [f"# install: {json.dumps(a)}", *([f"# app: {json.dumps(app)}"] if app else [])]
     for a, app in known:
         q = " ".join(shlex.quote(x) for x in a)
         test = f"[ -x {shlex.quote(a[0])} ]" + (f" && [ -d {shlex.quote(app)} ]" if app else "")
-        # Comments as JSON, ASCII-escaped: a newline in a path can't end the
-        # comment and leave the rest of the path as shell source.
-        lines += [f"# install: {json.dumps(a)}", *([f"# app: {json.dumps(app)}"] if app else []),
-                  f"{test} && exec {q} \"$@\""]
+        lines.append(f"{test} && exec {q} \"$@\"")
     body = "\n".join([*lines, 'echo "brindle is not installed any more" >&2', "exit 127"]) + "\n"
     tmp = None
     try:

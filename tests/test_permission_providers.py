@@ -1068,6 +1068,46 @@ def test_installs_at_different_paths_share_one_hook_definition(tmp_path, monkeyp
     shutil.rmtree(image)
     assert run_hook() == "app"
 
+    def launcher_for(name, path):
+        exe = brindle_home() / "bin" / f"engine-{name}"
+        exe.write_text(f"#!/bin/sh\necho {name}\n")
+        exe.chmod(0o755)
+        path.mkdir(parents=True)
+        monkeypatch.setattr(app_install, "own_bundle", lambda: str(path))
+        monkeypatch.setattr(app_install, "is_launcher", lambda p: p == str(exe))
+        return exe
+
+    def register_and_remove_another():
+        monkeypatch.setattr(app_install, "is_launcher", lambda p: False)
+        cli = tmp_path / "cli" / "brindle"
+        cli.parent.mkdir(exist_ok=True)
+        cli.write_text("#!/bin/sh\necho cli\n")
+        cli.chmod(0o755)
+        codex_hook._launcher([str(cli)])
+        assert run_hook() == "cli"
+        cli.unlink()
+
+    # A path whose next line reads like a record lands in the script's shell:
+    # registering again reads the header only, so no saved install is lost.
+    image = tmp_path / "Volumes" / 'two\n# install: ["broken' / "brindle.app"
+    codex_hook._launcher([str(launcher_for("dmg2", image))])
+    register_and_remove_another()
+    assert run_hook() == "dmg2"
+    shutil.rmtree(image)
+    assert run_hook() == "app"
+
+    # An older script (install records between its commands, an app record
+    # unquoted) keeps its installs when another registers.
+    image = tmp_path / "Volumes" / "three" / "brindle.app"
+    dmg3 = launcher_for("dmg3", image)
+    (brindle_home() / "bin" / "codex-hook").write_text(
+        f"#!/bin/sh\n# install: {dmg3}\n# app: {image}\n[ -x {dmg3} ] && [ -d {image} ] && exec {dmg3} \"$@\"\n"
+        f"# install: {first_exe}\n[ -x {first_exe} ] && exec {first_exe} \"$@\"\nexit 127\n")
+    register_and_remove_another()
+    assert run_hook() == "dmg3"
+    shutil.rmtree(image)
+    assert run_hook() == "app"
+
 
 @pytest.mark.parametrize("bundled", [True, False])
 @pytest.mark.variant("nightly 42656843590: shell execution and its outside-engine bypass are invisible to Python coverage")
