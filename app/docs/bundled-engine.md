@@ -291,9 +291,9 @@ tmux ("Gatekeeper rejection") and offered to move the whole app to the Trash.
 In-app updates carry no quarantine, so only fresh downloads hit it. So the
 first time the running app finds its own engine (`bundled_engine`, from its
 own executable), it takes the mark off everything under
-`Contents/Resources/engine` and the helper app, and nothing else. An engine
-or helper that a symlink leads outside the app's `Contents` is refused and left
-as it is. The executables (`bin`, `python/bin`, the helper's `MacOS`) are each
+`Contents/Resources/engine` and the helper app, and nothing else. An engine,
+helper or directory of executables that a symlink leads outside the app's
+`Contents` is refused and left as it is. The executables (`bin`, `python/bin`, the helper's `MacOS`) are each
 checked on every start and cleared last, so a start with none marked costs a
 lookup each, and a clear that stopped partway is redone. Moving tmux and
 Python to where macOS might count them as part of the approved app was not
@@ -302,6 +302,8 @@ move the `python3` path that agents' configs already name. If the mark can't be
 cleared (a translocated copy is read-only), `bundled_engine` is an error:
 neither the daemon, a view's tmux nor the CLI link runs the engine (nor a tmux
 from PATH in its place), and the app says to move brindle to Applications.
+PATH's brindle or tmux stands in only where nothing is where the engine goes:
+an engine that can't be read, or lacks its launcher or its tmux, is an error.
 
 ## Keychain continuity
 

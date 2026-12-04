@@ -116,13 +116,11 @@ const MAX_SIZE: u16 = 1000;
 static NEXT_VIEW: AtomicU32 = AtomicU32::new(1);
 
 /// The tmux to run: the bundled engine's, else (a dev build) the one on PATH.
-/// An engine still under quarantine is an error (`engine::bundled_engine`),
-/// never PATH's tmux in its place.
+/// An engine still under quarantine, or without its tmux, is an error
+/// (`engine::bundled_engine`), never PATH's tmux in its place.
 pub fn tmux_binary() -> Result<PathBuf, String> {
     Ok(crate::engine::bundled_engine()?
-        .map(|engine| engine.join("bin/tmux"))
-        .filter(|tmux| tmux.exists())
-        .unwrap_or_else(|| PathBuf::from("tmux")))
+        .map_or_else(|| PathBuf::from("tmux"), |engine| engine.join(crate::engine::TMUX)))
 }
 
 /// A tmux command. `-u`: UTF-8 whatever the locale, and the app has none
