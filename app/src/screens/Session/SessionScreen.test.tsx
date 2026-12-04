@@ -1,6 +1,11 @@
 import { connectDaemon, inTestContext } from "../../test/harness";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useContext, useState } from "react";
+import { DaemonContext } from "../../api/context";
+import type { AppUpdates } from "../../api/tauri";
+import { AppUpdateProvider } from "../../components/AppUpdateBanner";
+import { Sidebar } from "../../components/Sidebar";
+import { UsageProvider } from "../../store/usage";
 import { PanesReadyContext, type PanesReady } from "../../store/panes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAppStore } from "../../store/store";
@@ -229,6 +234,20 @@ function mount(terminals: Record<string, Pane>, data: Partial<DaemonData> = {}, 
   const term = () => fake.Xterm.all.at(-1)!;
   return { daemon, sync, term, opened };
 }
+
+/* The app's sidebar beside the session, on that session's route. */
+function WithSidebar({ children }: { children: ReactNode }) {
+  const client = useContext(DaemonContext)!;
+  return (
+    <AppUpdateProvider updates={{} as AppUpdates}>
+      <UsageProvider client={client}>
+        <Sidebar route={{ screen: "session", root: "sup1", repo: REPO, agent: "sup1" }} navigate={() => {}} />
+        {children}
+      </UsageProvider>
+    </AppUpdateProvider>
+  );
+}
+const sessionRowOf = (id: string) => document.querySelector(`button[data-tree-session="${id}"]`);
 
 const pick = (id: string) => fireEvent.click(within(screen.getByTestId("tree")).getByText(id));
 const shownAgent = () => screen.getByTestId("agent-id").textContent;
@@ -932,6 +951,33 @@ describe("SessionScreen", () => {
     await act(async () => fireEvent.click(within(card).getByRole("button", { name: "Continue" })));
     expect(daemon.data.sessions[0].status).toBe("idle");
     expect(daemon.data.workspaces[0].agents?.some((agent) => agent.id === native.id)).toBe(true);
+  });
+
+  it("offers Continue in a native session's header and keeps its sidebar row when it pauses before the lists say so", async () => {
+    const native: AgentDTO = { ...root.agents![0], provider: "native", surface: "native", model_display: "Claude Sonnet 4.5" };
+    const withSidebar = (node: ReactNode) => <WithSidebar>{node}</WithSidebar>;
+    const { daemon, sync } = mount({}, { workspaces: [{ ...root, agents: [native] }] }, undefined, "sup1", ["sup1"], REPO, undefined, withSidebar);
+    const header = await screen.findByTestId("native-header");
+    await within(header).findByRole("button", { name: "Pause" });
+    await waitFor(() => expect(sessionRowOf("sup1")).not.toBeNull());
+
+    // Its runner stopped on a sign-in failure: the snapshot has the root paused, and the lists, read
+    // in the moment between the chat exiting and the session pausing, have it in neither list.
+    daemon.data.sessions = [];
+    daemon.data.workspaces = [{ ...root, agents: [{ ...native, status: "paused" }] }];
+    const reads = () => daemon.requests.filter((r) => r.method === "GET" && r.path === "/sessions").length;
+    const before = reads();
+    await act(async () => {
+      daemon.publish("agent.status", { agent_id: native.id, root_id: native.id, payload: { status: "paused" } });
+      await sync.refresh();
+    });
+    // The lists have been read again since (without it).
+    await waitFor(() => expect(reads()).toBeGreaterThan(before));
+    await act(flush);
+
+    await within(screen.getByTestId("native-header")).findByRole("button", { name: "Continue" });
+    expect(within(screen.getByTestId("native-header")).queryByRole("button", { name: "Pause" })).toBeNull();
+    expect(sessionRowOf("sup1")).not.toBeNull();
   });
 
   it("shows a paused session as a card that names it, and continues it from the bar: the engine's preflight first when it asks", async () => {
