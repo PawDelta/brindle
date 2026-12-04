@@ -19,13 +19,16 @@ The engine's own processes ask `runnable` before they exec or spawn into a
 bundle that changed under them. Commands that outlive this process (hooks, a
 pane's trap, an MCP server's command) go through `launcher`: a small script
 outside the bundle that starts the engine only when the bundle is the copy
-last vouched for, waits a while for one that isn't, and otherwise fails
-without starting anything.
+last vouched for. One that isn't it checks itself (and clears of the mark)
+as soon as the copy has stopped being written, one launch at a time while
+the others wait for its stamp; it waits a while for a copy still being
+written, and otherwise fails without starting anything.
 """
 
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import re
 import shlex
@@ -53,9 +56,10 @@ EXECUTABLE_DIRS = tuple(f"{root}/{rel}" for root, dirs in TREES.items() for rel 
 QUARANTINE = "com.apple.quarantine"
 QUIET_SECONDS = 2.0     # how long the key files must have stayed the same before the bundle is checked
 VERIFY_SECONDS = 180.0
-LAUNCHER_WAIT = 20      # seconds a launcher waits for its bundle to be vouched for
+LAUNCHER_WAIT = 20      # seconds a launcher waits for its bundle to stop being written
 CODESIGN = "/usr/bin/codesign"
 LS = "/bin/ls"          # what the launcher reads marks with (ls -@)
+CLOCK = "/bin/date"     # what the launcher tells the time with (date +%s)
 UNAVAILABLE = 75        # the launcher's exit status when it started nothing (EX_TEMPFAIL)
 MACOS = sys.platform == "darwin"
 
@@ -500,35 +504,80 @@ marked() {{
   done
   return 1
 }}
-tries=0
-while :; do
+# Whether this copy is the one vouched for. Only the executables here, as this
+# runs at every hook's start (all of the engine takes 0.2-0.4 s). A
+# download's mark always comes with new files, which change the fingerprint
+# and send the start down the full check below; only a mark put by hand on a
+# file of a copy already vouched for keeps the fingerprint, and then it is
+# the programs macOS judges that matter.
+vouched() {{
   now=$(print) || now=
-  # Only the executables here, as this runs at every hook's start (all of the
-  # engine takes 0.2-0.4 s). A download's mark always comes with new files,
-  # which change the fingerprint and send the start down the full check
-  # below; only a mark put by hand on a file of a copy already vouched for
-  # keeps the fingerprint, and then it is the programs macOS judges that matter.
-  if [ -n "$now" ] && [ "$now" = "$(/bin/cat "$STAMP" 2>/dev/null)" ] && ! marked -lA@ {executable_dirs}; then
-    exec "$PY" -P -m brindle "$@"
-  fi
-  tries=$((tries + 1))
-  [ "$tries" -ge {polls} ] && break
-  /bin/sleep 0.5
-done
-# Nothing vouched for this copy in time: check all of it here (reads only;
-# a marked copy waits for brindle to take the mark off). The trees' folders
-# themselves and all under them, before the signature check and again after
-# it, so a mark that came during it is seen too.
+  [ -n "$now" ] && [ "$now" = "$(/bin/cat "$STAMP" 2>/dev/null)" ] && ! marked -lA@ {executable_dirs}
+}}
+# Whether the copy has stopped being written: its key files are all there and
+# none has changed for a while. Sets t, the time now.
+quiet() {{
+  [ -n "$now" ] && t=$({clock} +%s) && newest=$(/usr/bin/stat -L -f %c "$APP/{plist}" "$APP/{seal}" "$PY" \\
+    | /usr/bin/sort -n | /usr/bin/tail -n 1) && [ -n "$newest" ] && [ $((t - newest)) -ge {quiet} ]
+}}
+# The trees' folders themselves and all under them carry no mark.
 clean() {{ ! marked -ldA@ {trees} && ! marked -lRA@ {trees}; }}
-before=$(print) || before=
-if [ -n "$before" ] && clean && {codesign} --verify --deep --strict "$APP" >/dev/null 2>&1; then
+# Every entry of the trees, as what changes when one is replaced or written
+# (not when its mark comes off).
+entries() {{ {ls} -liRAT {trees} 2>/dev/null; }}
+# Check all of the copy here (it only reads the copy), take the download's
+# mark off it once its signature passes, as the engine does, and vouch for
+# it. The trees are listed before the signature check and must be the same
+# after it and after the mark comes off: a copy written meanwhile isn't the
+# one checked, and is neither cleared of the rest of its mark nor stamped.
+verify() {{
+  before=$(print) && [ -n "$before" ] || return 1
+  listed=$(entries)
+  {codesign} --verify --deep --strict "$APP" >/dev/null 2>&1 && [ "$(entries)" = "$listed" ] || return 1
+  if ! clean; then
+    /usr/bin/xattr -d -r -s {quarantine} {trees} >/dev/null 2>&1
+    clean && [ "$(entries)" = "$listed" ] || return 1
+  fi
   # The fingerprint is read last, after the scan: a copy replaced during the
   # scan isn't the one checked, and must not be stamped or started.
-  if clean && after=$(print) && [ "$before" = "$after" ]; then
-    printf '%s\\n' "$after" > "$STAMP.$$" 2>/dev/null && /bin/mv -f "$STAMP.$$" "$STAMP" 2>/dev/null
-    exec "$PY" -P -m brindle "$@"
+  after=$(print) && [ "$before" = "$after" ] || return 1
+  printf '%s\\n' "$after" > "$STAMP.$$" 2>/dev/null && /bin/mv -f "$STAMP.$$" "$STAMP" 2>/dev/null
+}}
+# One check at a time, under a lock next to the stamp (held while fd 9 is
+# open, and let go however this ends). A launch that waited for it starts
+# from the stamp it left, and doesn't check the copy again; nor, short of its
+# last try, one that failed a check of it moments ago (the lock file keeps
+# when), so the hooks of one update run codesign once between them.
+attempt() {{
+  {{
+    /usr/bin/lockf -s 9 2>/dev/null
+    if ! vouched; then
+      tried=$(/bin/cat "$LOCK" 2>/dev/null)
+      case $tried in *[!0-9]*) tried= ;; esac
+      if [ "$1" = last ] || [ -z "$tried" ] || [ $((t - tried)) -ge {quiet} ]; then
+        verify || {{ [ "$1" = last ] || printf '%s\\n' "$t" > "$LOCK"; }}
+      fi
+    fi
+  }} 9>>"$LOCK"
+}}
+LOCK="$STAMP.lock"
+tries=0
+while :; do
+  vouched && exec "$PY" -P -m brindle "$@"
+  # Nothing vouched for this copy: once it has stopped being written, check
+  # it here at once rather than waiting out the polls for the engine to.
+  if [ "$tries" -ge {polls} ]; then
+    attempt last
+    vouched && exec "$PY" -P -m brindle "$@"
+    break
   fi
-fi
+  if quiet; then
+    attempt
+    vouched && exec "$PY" -P -m brindle "$@"
+  fi
+  tries=$((tries + 1))
+  /bin/sleep 0.5
+done
 printf '%s brindle: %s is missing or being replaced; did not run: %s\\n' \\
   "$(/bin/date '+%Y-%m-%dT%H:%M:%S')" "$APP" "$*" >> "$LOG" 2>/dev/null
 echo "brindle: $APP is missing or being replaced" >&2
@@ -542,7 +591,8 @@ def launcher_text(bundle: str, home: Path | None = None) -> str:
     return LAUNCHER.format(app=shlex.quote(bundle), stamp=shlex.quote(str(stamp_path(bundle, home))),
                            log=shlex.quote(str(_dir(home) / "launcher.log")), python=PYTHON,
                            plist=KEY_FILES[0], seal=SEAL, polls=LAUNCHER_WAIT * 2, codesign=CODESIGN,
-                           unavailable=UNAVAILABLE, quarantine=QUARANTINE, ls=LS,
+                           unavailable=UNAVAILABLE, quarantine=QUARANTINE, ls=LS, clock=CLOCK,
+                           quiet=math.ceil(QUIET_SECONDS),
                            executable_dirs=" ".join(f'"$APP/{rel}"' for rel in EXECUTABLE_DIRS),
                            trees=" ".join(f'"$APP/{rel}"' for rel in TREES))
 

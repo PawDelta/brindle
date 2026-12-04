@@ -12,6 +12,7 @@ import ctypes
 import os
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -161,18 +162,70 @@ def test_the_launcher_starts_only_the_copy_vouched_for(tmp_path, monkeypatch):
     assert checked_run().stdout == "engine ran: -P -m brindle _hook stop\n"
     assert stamp.read_text().rstrip("\n") == app_install.fingerprint(str(app))
 
+    # Marked as a download is, the engine folder itself, and deep in it while
+    # it was checked: the mark comes off once the signature passed, then it runs.
     engine, deep = os.fsencode(app / app_install.ENGINE), app / app_install.ENGINE / "lib" / "brindle.py"
     assert libc.setxattr(engine, app_install.QUARANTINE.encode(), b"0081;0;Safari;", 14, 0, 0) == 0
-    assert (checked_run().returncode, stamp.exists()) == (app_install.UNAVAILABLE, False)    # the engine folder itself
-    assert libc.removexattr(engine, app_install.QUARANTINE.encode(), 0) == 0
+    cleared = checked_run(during=f"/usr/bin/xattr -w {app_install.QUARANTINE} 0081 {deep}")
+    assert (cleared.stdout, stamp.read_text().rstrip("\n")) == ("engine ran: -P -m brindle _hook stop\n",
+                                                                 app_install.fingerprint(str(app)))
+    assert [libc.getxattr(path, app_install.QUARANTINE.encode(), None, 0, 0, 0)
+            for path in (engine, os.fsencode(deep))] == [-1, -1]
 
-    marked = checked_run(during=f"/usr/bin/xattr -w {app_install.QUARANTINE} 0081 {deep}")
-    assert (marked.returncode, stamp.exists()) == (app_install.UNAVAILABLE, False)          # marked while it was checked
+    assert libc.setxattr(os.fsencode(deep), app_install.QUARANTINE.encode(), b"0081", 4, 0, 0) == 0
+    deep.chmod(0o444)                         # a mark that can't come off: nothing starts, nothing is stamped
+    assert (checked_run().returncode, stamp.exists()) == (app_install.UNAVAILABLE, False)
+    deep.chmod(0o644)
     assert libc.removexattr(os.fsencode(deep), app_install.QUARANTINE.encode(), 0) == 0
 
     plist = app / app_install.KEY_FILES[0]
     replaced = checked_run(after=f"rm {plist}; echo newer > {plist}")                       # replaced during the last scan
     assert (replaced.returncode, replaced.stdout, stamp.exists()) == (app_install.UNAVAILABLE, "", False)
+
+
+@pytest.mark.variant("runs the real launcher script, whose stat(1), lockf and codesign are macOS's: "
+                     "the Linux coverage run can't measure it")
+@pytest.mark.skipif(sys.platform != "darwin", reason="the launcher script is macOS's")
+def test_hooks_after_an_update_verify_once_without_waiting(tmp_path, monkeypatch):
+    """After an update nothing has vouched for the new copy until the engine
+    does: every hook polled 20 s for that and then ran its own deep codesign,
+    all at once. The first to find the copy quiet checks it at once, and a
+    second hook arriving meanwhile waits for its stamp instead of its own."""
+    home, app = tmp_path / "home", _bundle(tmp_path)
+    fakes = tmp_path / "fakes"
+    fakes.mkdir()
+    for fifo in ("go", "waiting"):
+        os.mkfifo(fakes / fifo)
+    # The clock, long after the copy was written. Its second reading is the
+    # second hook's, just before it asks for the lock: it says so.
+    written = max(int(os.stat(app / rel).st_ctime) for rel in app_install.KEY_FILES)
+    (fakes / "date").write_text(f'#!/bin/sh\nif ! mkdir {fakes}/read1 2>/dev/null && mkdir {fakes}/read2 2>/dev/null; '
+                                f'then echo > {fakes}/waiting; fi\necho {written + 60}\n')
+    # A signature that passes, the first check of it holding until let go.
+    (fakes / "codesign").write_text(f'#!/bin/sh\necho checked >> {fakes}/codesign.log\n'
+                                    f'mkdir {fakes}/first 2>/dev/null && read line < {fakes}/go\nexit 0\n')
+    for fake in ("date", "codesign"):
+        (fakes / fake).chmod(0o755)
+    monkeypatch.setattr(app_install, "CLOCK", str(fakes / "date"))
+    monkeypatch.setattr(app_install, "CODESIGN", str(fakes / "codesign"))
+    script = tmp_path / "launcher"
+    script.write_text(app_install.launcher_text(str(app), home))
+    script.chmod(0o755)
+    app_install.stamp_path(str(app), home).parent.mkdir(parents=True)
+
+    def launch():
+        return subprocess.Popen([str(script), "_hook", "stop"], stdout=subprocess.PIPE, text=True)
+
+    started = time.monotonic()
+    first = launch()
+    with open(fakes / "go", "w") as go:       # the first hook's check is under way
+        assert time.monotonic() - started < app_install.LAUNCHER_WAIT
+        second = launch()
+        (fakes / "waiting").read_text()
+        go.write("let go\n")
+    assert [hook.communicate()[0] for hook in (first, second)] == ["engine ran: -P -m brindle _hook stop\n"] * 2
+    assert (fakes / "codesign.log").read_text() == "checked\n"
+    assert time.monotonic() - started < app_install.LAUNCHER_WAIT
 
 
 def test_a_downloaded_copy_runs_only_once_its_quarantine_is_cleared(own_app, tmp_path, marks, monkeypatch):
