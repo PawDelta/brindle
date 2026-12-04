@@ -24,6 +24,8 @@ Frames, after the token the guard takes:
   ``{"crop": {"cols", "left", "width"}}`` before the first bytes and on each change;
   ``{"exit": code}`` last; ``{"error": message}`` when the view can't open;
   ``{"input_lost": {"bytes", "reason"}}`` for input the client didn't take;
+  on psmux, ``{"history": {"lines", "scrollback"}}`` at the start and before each seed
+  (ControlView: the bytes after it replace xterm.js's scrollback and screen);
 - up, after: ``{"type": "input", "data"}``, ``{"type": "resize", "cols", "rows"}``,
   ``{"type": "focus"}`` and ``{"type": "look"}`` (the crop looked at now), as
   app/src-tauri/examples/pty_ws.rs takes them."""
@@ -467,12 +469,15 @@ async def _pause(seconds: float) -> None:
         handle.cancel()
 
 
-async def forward(reads: asyncio.Queue, on_data, now) -> int:
+async def forward(reads: asyncio.Queue, on_data, now, on_frame=None) -> int:
     """The client's reads (bytes, then its exit code) to ``on_data`` a redraw
     at a time; returns the exit code. All of a synchronized update goes as
     one (nothing of it is painted before its end anyway), and outside one,
-    what comes within QUIET of the last read (pty_view.rs's forward)."""
+    what comes within QUIET of the last read (pty_view.rs's forward). A JSON
+    frame among them (a dict: history_frame) goes to ``on_frame`` in its place,
+    after the bytes before it."""
     open_, tail = False, b""
+    taken = None                # a frame read while gathering, for the next turn
 
     def read(data: bytes) -> None:
         nonlocal open_, tail
@@ -480,9 +485,12 @@ async def forward(reads: asyncio.Queue, on_data, now) -> int:
         tail = (tail + data)[-(len(SYNC_START) - 1):]
 
     while True:
-        first = await reads.get()
+        first, taken = (await reads.get() if taken is None else taken), None
         if isinstance(first, int):
             return first
+        if isinstance(first, dict):
+            await on_frame(first)
+            continue
         data, code = bytearray(first), None
         read(first)
         began = now()
@@ -495,6 +503,9 @@ async def forward(reads: asyncio.Queue, on_data, now) -> int:
                 break
             if isinstance(more, int):
                 code = more
+                break
+            if isinstance(more, dict):
+                taken = more
                 break
             read(more)
             data += more
@@ -686,10 +697,43 @@ QUERY = re.compile(rb"\x1b\[(?:[>=]?[\d;]*c|\??[\d;]*n|\??[\d;]*\$p|>[\d;]*q)"
 # A sequence that may yet be one: cut off at the end of an output line.
 CUT_OFF = re.compile(rb"\x1b(?:\[[0-?]*\$?|\][\d;?]{0,9}\x1b?)?\Z")
 STATE_FORMAT = ("#{pane_id} #{pane_width} #{cursor_x} #{cursor_y} #{alternate_on} #{mouse_standard_flag} "
-                "#{mouse_button_flag} #{mouse_all_flag} #{mouse_sgr_flag}")
-STATE_MODES = (b"1049", b"1000", b"1002", b"1003", b"1006")     # what its last five fields say
+                "#{mouse_button_flag} #{mouse_all_flag} #{mouse_sgr_flag} #{pane_height} #{history_size}")
+STATE_FIELDS = 11
+STATE_MODES = (b"1049", b"1000", b"1002", b"1003", b"1006")     # what its fields from the fifth on say
 STILL = 0.03                    # a screen asked for is the pane's when nothing came of it this long around it,
 STILL_MAX = 1.0                 # which is waited for this long: a pane that never stops is shown as it was
+# psmux reads a pane's output 64 KiB at a time, and in a flood drops what came between two full reads.
+FULL_READ = 1 << 16
+
+
+def history_frame(lines: int) -> dict:
+    """The frame before a seed: the lines of history it brings, and how many xterm.js keeps."""
+    return {"history": {"lines": lines, "scrollback": tmux.HISTORY_LINES}}
+
+
+def split_capture(capture: list[bytes], history: int, height: int) -> tuple[list[bytes], list[bytes]]:
+    """capture-pane's rows of a pane with ``history`` lines of history and a
+    screen ``height`` rows tall, as its history and its screen (``height`` rows)."""
+    if len(capture) >= history + height:
+        return capture[:len(capture) - height], capture[len(capture) - height:]
+    screen = capture[history:]
+    return capture[:history], screen + [b""] * (height - len(screen))
+
+
+def seed(history: list[bytes], screen: list[bytes], rows_shown: int, cursor: tuple[int, int],
+         modes: dict[bytes, bytes]) -> bytes:
+    """A pane's ``history`` and ``screen`` (capture-pane's rows) as one update
+    that leaves xterm.js's normal buffer holding them: its scrollback the
+    history, its ``rows_shown`` rows the screen's foot, the cursor at ``cursor``
+    (the screen's column and row) and ``modes`` set. Whatever xterm.js had, its
+    scrollback too, goes first. Each row's colours end with it."""
+    rows = history + screen
+    out = [SYNC_START, b"\x1b[?1049l\x1b[m\x1b[H\x1b[2J\x1b[3J", b"\x1b[m\r\n".join(rows), b"\x1b[m"]
+    out += [b"\x1b[?%s%s" % mode for mode in modes.items() if mode[0] != b"1049"]
+    # The screen's top row as xterm.js shows it: the rows fill it from its top, then scroll it.
+    top = min(len(rows), rows_shown) - len(screen)
+    out += [b"\x1b[%d;%dH" % (max(1, top + cursor[1] + 1), cursor[0] + 1), SYNC_END]
+    return b"".join(out)
 
 
 class ControlView:
@@ -703,7 +747,16 @@ class ControlView:
     control client what it kept of the pane's output before (up to 64 KB), only once
     the pane prints again, and its replies and output come on two threads: so what
     comes before the first screen, or first of all after it, isn't shown, and the
-    screen is asked for until the pane is STILL around the answer."""
+    screen is asked for until the pane is STILL around the answer.
+
+    xterm.js keeps the scrollback (a shell sets no mouse mode, so the wheel scrolls
+    it): the screen comes with the pane's history (capture-pane -S -) as a seed that
+    replaces all xterm.js has, after a history_frame. On the alternate screen only
+    the screen is drawn, and the seed comes when the program leaves it. The pane is
+    seeded again, once STILL, when what xterm.js holds has drifted from psmux's
+    history: the pane resized (xterm.js reflows its rows, and ConPTY repaints over
+    them), a full read in a flood (FULL_READ), or the history grown by more lines
+    than line feeds came."""
 
     def __init__(self, dialect: tmux.Psmux, proc: subprocess.Popen, window: str, pane: str,
                  size: tuple[int, int], width: int) -> None:
@@ -762,7 +815,7 @@ class ControlView:
         """Ask for the pane's ``state`` or ``screen``: the reader reads the replies."""
         target = self.dialect.native(self.pane)
         commands = {"state": ("display-message", "-p", "-t", target, f"'{STATE_FORMAT}'"),
-                    "screen": ("capture-pane", "-e", "-p", "-t", target)}
+                    "screen": ("capture-pane", "-e", "-p", "-S", "-", "-t", target)}     # its history too
         try:
             with self._lock:
                 for reply in replies:
@@ -789,23 +842,36 @@ class ControlView:
         # The screen wanted: since when, the last output, the asking under way, and the answer.
         wanted: float | None = now()
         last_output, asking, screen = now(), False, None
+        # While it is wanted, output still goes on to xterm.js (a re-seed: what xterm.js has is the
+        # pane's but for some rows) or doesn't (what it has isn't the pane's at all).
+        showing = False
         stale = False                   # output came since it was asked for
         any_output = False              # psmux has sent what it kept
         modes: dict[bytes, bytes] = {}  # set by output that wasn't shown
         state: list[bytes] = []
+        size: tuple[bytes, bytes] | None = None     # the pane's, as the last state said
+        # The pane's history_size at the last seed, the line feeds shown since, and whether to
+        # compare them once the pane is still: history grown past them is output psmux dropped.
+        seeded: int | None = None
+        feeds, check = 0, False
         block: tuple[bytes, str | None, list[bytes]] | None = None  # a reply's end line, what it's for, its lines
         held = b""
         while True:
             if wanted is not None and not asking:
-                hurry = now() - wanted > STILL_MAX
+                hurry = not showing and now() - wanted > STILL_MAX
                 if screen is not None and (hurry or now() - last_output >= STILL):
-                    post(self._drawn(screen, state, modes))
-                    modes, held, screen, wanted = {}, b"", None, None
+                    for item in self._shown(screen, state, modes):
+                        post(item)
+                    seeded = None if state[4] == b"1" else int(state[10])
+                    modes, held, screen, wanted, feeds, check = {}, b"", None, None, 0, False
                 elif screen is None and (hurry or now() - last_output >= STILL):
                     asking, stale = True, False
                     self._ask("state", "screen")
+            elif check and now() - last_output >= STILL:
+                check = False
+                self._ask("state")
             try:
-                left = None if wanted is None or asking else max(0.0, last_output + STILL - now())
+                left = None if (wanted is None and not check) or asking else max(0.0, last_output + STILL - now())
                 line = lines.get(timeout=left)
             except queue.Empty:
                 continue
@@ -821,13 +887,19 @@ class ControlView:
                 if reply == "state":
                     state = body[0].split() if body else []
                     # psmux answers for the active pane once this one has gone.
-                    if len(state) != 9 or state[0].decode() != self._own:
+                    if len(state) != STATE_FIELDS or state[0].decode() != self._own:
                         post(0)
                         return
                     self._width = int(state[1])
+                    if wanted is None and (
+                            # Resized: xterm.js reflowed its rows, and ConPTY repaints the screen over them.
+                            size not in (None, (state[1], state[9]))
+                            or seeded is not None and state[4] == b"0" and int(state[10]) - seeded > feeds):
+                        wanted, showing = now(), True
+                    size = (state[1], state[9])
                 elif reply == "screen":
                     asking = False
-                    hurry = wanted is not None and now() - wanted > STILL_MAX
+                    hurry = wanted is not None and not showing and now() - wanted > STILL_MAX
                     screen = None if stale and not hurry else body
                     last_output = now()     # still for STILL after the answer too
                 continue
@@ -844,24 +916,40 @@ class ControlView:
             if output is None or output[0] != self._own:
                 continue
             data, last_output = output[1], now()
-            if wanted is None and (not any_output or b"\x1b[?1049l" in data):
+            if not any_output or wanted is None and b"\x1b[?1049l" in data:
                 # What psmux kept comes with the first output; what a full-screen program leaves was never sent.
-                wanted = now()
+                wanted, showing = now() if wanted is None else wanted, False
+            elif wanted is None and len(data) == FULL_READ:
+                # A flood: what came between this read and the next may never come.
+                wanted, showing = now(), True
             any_output = True
             if wanted is not None:
                 screen, stale = None, True
-                for m in MODE_SET.finditer(data):
-                    modes |= {mode: m[2] for mode in m[1].split(b";") if mode in MODES}
-                continue
+                if not showing:
+                    for m in MODE_SET.finditer(data):
+                        modes |= {mode: m[2] for mode in m[1].split(b";") if mode in MODES}
+                    continue
             data = QUERY.sub(b"", held + data)
             cut = CUT_OFF.search(data)
             held = data[cut.start():] if cut else b""
             if data := data[:len(data) - len(held)]:
                 post(data)
+                feeds += data.count(b"\n")
+                check = seeded is not None
+
+    def _shown(self, capture: list[bytes], state: list[bytes], modes: dict[bytes, bytes]) -> list[bytes | dict]:
+        """What to post for capture-pane's rows and the state asked with them: on the
+        alternate screen, its screen drawn (_drawn), xterm.js's scrollback left as it is
+        for the seed when the program leaves it; else the history frame and the seed."""
+        modes = modes | {m: b"h" if on == b"1" else b"l" for m, on in zip(STATE_MODES, state[4:9])}
+        history, screen = split_capture(capture, int(state[10]), int(state[9]))
+        if modes[b"1049"] == b"h":
+            return [self._drawn(screen, state, modes)]
+        return [history_frame(len(history)), seed(history, screen, self.size[1], (int(state[2]), int(state[3])), modes)]
 
     def _drawn(self, screen: list[bytes], state: list[bytes], modes: dict[bytes, bytes]) -> bytes:
-        """The pane's screen, cursor and modes, as one update for xterm.js."""
-        modes = modes | {m: b"h" if on == b"1" else b"l" for m, on in zip(STATE_MODES, state[4:])}
+        """The pane's screen, cursor and ``modes`` (the state's put in), as one update for xterm.js."""
+        modes = dict(modes)
         # The alternate screen first: turning it on or off moves the cursor and clears.
         out = [SYNC_START, b"\x1b[?1049" + modes.pop(b"1049"), b"\x1b[m\x1b[2J"]
         out += [b"\x1b[%d;1H%s\x1b[m" % (row, text) for row, text in enumerate(screen[:self.size[1]], 1)]
@@ -1018,7 +1106,7 @@ async def _down(ws: WebSocket, view: PtyView | ControlView, redrawn: asyncio.Eve
     view.start_reading(post)
     looks = asyncio.ensure_future(_crops(ws, view, redrawn))
     try:
-        code = await forward(reads, send, loop.time)
+        code = await forward(reads, send, loop.time, ws.send_json)
     finally:
         looks.cancel()
     await ws.send_json({"exit": code})
@@ -1059,6 +1147,9 @@ async def pty_view(ws: WebSocket) -> None:
     down = up = None
     try:
         await ws.send_json({"crop": view.crop.json()})
+        if isinstance(view, ControlView):
+            # xterm.js keeps a scrollback from the start, so it fits itself (beside its scroll bar) before the first seed.
+            await ws.send_json(history_frame(0))
         redrawn = asyncio.Event()
         down = asyncio.ensure_future(_down(ws, view, redrawn))
         up = asyncio.ensure_future(_up(ws, view, redrawn))

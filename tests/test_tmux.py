@@ -56,6 +56,14 @@ def test_a_pane_runs_in_its_worktree_on_a_server_whose_directory_was_deleted(tmp
     assert check.level == doctor.WARN
 
 
+def test_an_agents_window_keeps_the_long_history(tmp_path):
+    """The Windows app's view scrolls all of a pane's history: 2,000 lines was tmux's default."""
+    tmux.ensure_session("brindle_history", str(tmp_path), {})
+    pane = tmux.new_window("brindle_history", "w", str(tmp_path), ["cat"], {})
+    limit = tmux._tmux("display-message", "-p", "-t", pane, "#{history_limit}").stdout.strip()
+    assert limit == str(tmux.HISTORY_LINES)
+
+
 @pytest.mark.variant("regression: light mode black-on-black came from a fixed window-style bg; failed on base")
 def test_theme_leaves_the_pane_background_to_the_terminal(tmp_path):
     """A fixed pane bg painted over the app's light palette: black text on black."""
