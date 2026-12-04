@@ -263,13 +263,18 @@ fn process_start(pid: u32) -> Option<ProcessStart> {
 #[cfg(target_os = "linux")]
 fn process_start(pid: u32) -> Option<ProcessStart> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    static BOOT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let boot = BOOT.get_or_init(|| std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok());
+    linux_process_start(&stat, boot.as_deref())
+}
+
+#[cfg(any(target_os = "linux", all(test, unix)))]
+fn linux_process_start(stat: &str, boot: Option<&str>) -> Option<ProcessStart> {
     // Comm is parenthesized and may contain spaces. Counting from state (field 3),
     // the process start time (field 22) is at index 19.
     let (_, fields) = stat.rsplit_once(") ")?;
     let started: u64 = fields.split_whitespace().nth(19)?.parse().ok()?;
-    static BOOT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    let boot = BOOT.get_or_init(|| std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok());
-    Some(format!("{}:{started}", boot.as_ref()?.trim()))
+    Some(format!("{}:{started}", boot.map(str::trim).unwrap_or("?")))
 }
 
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
@@ -320,12 +325,74 @@ impl DiscoveredDaemon {
     }
 }
 
-/// Legacy daemons did not publish their process birth. Verify their token on
-/// a Unix socket whose peer the kernel identifies as the recorded process.
+/// Daemons without a strong birth stamp need an authenticated Unix peer.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn legacy_daemon_owns_endpoint(info: &DaemonInfo) -> bool {
-    let Some(stream) = info.socket.as_ref().and_then(|path| UnixStream::connect(path).ok()) else { return false };
-    legacy_peer_accepts(stream, info)
+fn probe_endpoint(info: &DaemonInfo) -> EndpointProof {
+    use std::os::unix::fs::FileTypeExt;
+
+    let Some(path) = &info.socket else { return EndpointProof::Rejected };
+    match UnixStream::connect(path) {
+        Ok(stream) => {
+            if legacy_peer_accepts(stream, info) { EndpointProof::Verified } else { EndpointProof::Rejected }
+        }
+        Err(e) if e.kind() == io::ErrorKind::ConnectionRefused
+            && path.symlink_metadata().is_ok_and(|meta| meta.file_type().is_socket()) => EndpointProof::Pending,
+        _ => EndpointProof::Rejected,
+    }
+}
+
+#[cfg(not(windows))]
+enum EndpointProof {
+    Verified,
+    Pending,
+    Rejected,
+}
+
+#[cfg(not(windows))]
+enum ProofWake {
+    Changed,
+    Exited,
+    Deadline,
+}
+
+#[cfg(not(windows))]
+enum ProofResult {
+    Verified,
+    Unverified,
+    Exited,
+}
+
+#[cfg(not(windows))]
+fn confirm_endpoint(
+    home: &Path,
+    daemon: &DiscoveredDaemon,
+    mut probe: impl FnMut(&DaemonInfo) -> EndpointProof,
+    mut observe: impl FnMut(Instant) -> Result<ProofWake, String>,
+) -> Result<ProofResult, String> {
+    let path = home.join("daemon.json");
+    let deadline = Instant::now() + CHECK_TIMEOUT;
+    let mut final_check = false;
+    loop {
+        let current = std::fs::read_to_string(&path).ok().and_then(|text| parse_info(&text).ok());
+        if !current.is_some_and(|info| daemon.matches_record(&info))
+            || !daemon.same_generation() || pausing(home, daemon.info.pid)
+        {
+            return Ok(ProofResult::Unverified);
+        }
+        match probe(&daemon.info) {
+            EndpointProof::Verified if daemon.same_generation() => return Ok(ProofResult::Verified),
+            EndpointProof::Verified | EndpointProof::Rejected => return Ok(ProofResult::Unverified),
+            EndpointProof::Pending if final_check => return Ok(ProofResult::Unverified),
+            EndpointProof::Pending => {}
+        }
+        // A legacy daemon may never rewrite its record after listen. Make
+        // one final observation at the bound if no readiness event arrived.
+        match observe(deadline)? {
+            ProofWake::Changed => final_check = Instant::now() >= deadline,
+            ProofWake::Exited => return Ok(ProofResult::Exited),
+            ProofWake::Deadline => final_check = true,
+        }
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -352,8 +419,8 @@ fn legacy_peer_accepts(stream: UnixStream, info: &DaemonInfo) -> bool {
 }
 
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-fn legacy_daemon_owns_endpoint(_info: &DaemonInfo) -> bool {
-    false
+fn probe_endpoint(_info: &DaemonInfo) -> EndpointProof {
+    EndpointProof::Rejected
 }
 
 /// Stop the discovered daemon of brindle's home `home`, sending SIGTERM unless it
@@ -364,21 +431,86 @@ fn legacy_daemon_owns_endpoint(_info: &DaemonInfo) -> bool {
 #[cfg(not(windows))]
 fn stop_daemon(home: &Path, daemon: &mut DiscoveredDaemon, grace: Duration) -> Result<(), String> {
     let pid = daemon.info.pid;
-    if !daemon.verified && daemon.info.process_birth.is_none() && daemon.started.is_some() {
-        daemon.verified = legacy_daemon_owns_endpoint(&daemon.info) && daemon.same_generation();
-    }
     #[cfg(target_os = "macos")]
     {
         let events = events::Events::new(home).map_err(|e| e.to_string())?;
         if !events.watch_exit(pid).map_err(|e| e.to_string())? {
             return Ok(());
         }
+        if !daemon.verified && daemon.started.is_some() {
+            let proof = confirm_endpoint(home, daemon, probe_endpoint, |deadline| {
+                events.wait(deadline).map(|wake| match wake {
+                    events::Wake::Directory => ProofWake::Changed,
+                    events::Wake::Exit => ProofWake::Exited,
+                    events::Wake::Deadline => ProofWake::Deadline,
+                }).map_err(|e| e.to_string())
+            })?;
+            if matches!(proof, ProofResult::Exited) { return Ok(()); }
+            daemon.verified = matches!(proof, ProofResult::Verified);
+        }
         stop_daemon_while(home, daemon, grace, || daemon.running(), || pausing(home, pid), Some(&|deadline| {
             events.wait(deadline).map(|wake| wake == events::Wake::Exit).map_err(|e| e.to_string())
         }))
     }
     #[cfg(not(target_os = "macos"))]
-    stop_daemon_while(home, daemon, grace, || daemon.running(), || pausing(home, pid), None)
+    {
+        if !daemon.verified && daemon.started.is_some() {
+            let proof = confirm_endpoint(home, daemon, probe_endpoint, |deadline| {
+                observe_endpoint(home, pid, deadline).map_err(|e| e.to_string())
+            })?;
+            if matches!(proof, ProofResult::Exited) { return Ok(()); }
+            daemon.verified = matches!(proof, ProofResult::Verified);
+        }
+        stop_daemon_while(home, daemon, grace, || daemon.running(), || pausing(home, pid), None)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn observe_endpoint(home: &Path, pid: u32, deadline: Instant) -> io::Result<ProofWake> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+
+    let path = std::ffi::CString::new(home.as_os_str().as_bytes())?;
+    // SAFETY: both kernel calls return a fresh descriptor on success.
+    let directory = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
+    if directory < 0 { return Err(io::Error::last_os_error()); }
+    let directory = unsafe { OwnedFd::from_raw_fd(directory) };
+    let changes = libc::IN_MOVED_TO | libc::IN_DELETE | libc::IN_CLOSE_WRITE;
+    if unsafe { libc::inotify_add_watch(directory.as_raw_fd(), path.as_ptr(), changes) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let process = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };
+    let process = if process >= 0 {
+        Some(unsafe { OwnedFd::from_raw_fd(process as _) })
+    } else if io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+        return Ok(ProofWake::Exited);
+    } else {
+        // Old kernels or sandboxed pidfd calls still have the directory watch.
+        None
+    };
+    let mut fds = [
+        libc::pollfd { fd: directory.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+        libc::pollfd { fd: process.as_ref().map_or(-1, AsRawFd::as_raw_fd), events: libc::POLLIN, revents: 0 },
+    ];
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let millis = remaining.as_millis().min(i32::MAX as u128) as i32;
+        // SAFETY: fds is a writable array of two valid poll descriptors or -1.
+        match unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, millis) } {
+            0 => return Ok(ProofWake::Deadline),
+            n if n > 0 && fds[1].revents != 0 => return Ok(ProofWake::Exited),
+            n if n > 0 => return Ok(ProofWake::Changed),
+            _ => {
+                let err = io::Error::last_os_error();
+                if err.kind() != io::ErrorKind::Interrupted { return Err(err); }
+            }
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+fn observe_endpoint(_home: &Path, _pid: u32, _deadline: Instant) -> io::Result<ProofWake> {
+    Ok(ProofWake::Deadline)
 }
 
 /// `stop_daemon`, told by `running` whether `pid` is still the daemon and by
@@ -467,21 +599,34 @@ fn discover_in(home: &Path) -> Option<DiscoveredDaemon> {
 }
 
 #[cfg(not(windows))]
-fn discover_with(home: &Path, sample_start: impl FnOnce(u32) -> Option<ProcessStart>) -> Option<DiscoveredDaemon> {
+fn discover_with(home: &Path, mut sample_start: impl FnMut(u32) -> Option<ProcessStart>) -> Option<DiscoveredDaemon> {
     let path = home.join("daemon.json");
     let read_record = || parse_info(&std::fs::read_to_string(&path).ok()?).ok();
     let info = read_record()?;
     let started = sample_start(info.pid);
-    let verified = match &info.process_birth {
-        Some(birth) if started.as_ref() == Some(birth) => true,
-        Some(_) => return None,
-        None => false,
+    let verified = match (info.process_birth.as_deref(), started.as_deref()) {
+        (Some(published), Some(observed)) => verify_birth(published, observed)?,
+        _ => false,
     };
     let daemon = DiscoveredDaemon { started, info, verified };
     // The process at this PID might have changed while its start was sampled.
     // Require the same published owner before trusting the sampled generation.
     let current = read_record()?;
-    (daemon.matches_record(&current) && daemon.running()).then_some(daemon)
+    (daemon.matches_record(&current) && is_daemon(daemon.info.pid)
+        && daemon.started.as_ref().map_or(true, |start| sample_start(daemon.info.pid).as_ref() == Some(start)))
+        .then_some(daemon)
+}
+
+/// None is a different generation. Linux's unknown boot ID retains the start
+/// ticks for discovery, and signals still require the authenticated peer.
+#[cfg(not(windows))]
+fn verify_birth(published: &str, observed: &str) -> Option<bool> {
+    if published.starts_with("?:") || observed.starts_with("?:") {
+        let (_, published_ticks) = published.split_once(':')?;
+        let (_, observed_ticks) = observed.split_once(':')?;
+        return (published_ticks == observed_ticks).then_some(false);
+    }
+    (published == observed).then_some(true)
 }
 
 /// The PATH for finding brindle and for the daemon it starts. An app opened
@@ -2955,6 +3100,65 @@ mod tests {
         };
         let pid = std::process::id();
         assert_eq!([check(pid, "original"), check(pid, "stale"), check(pid.wrapping_add(1), "original")], [true, false, false]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn outdated_engine_waits_for_a_legacy_daemon_that_published_before_listening() {
+        let dir = std::env::current_dir().unwrap().join("target/daemon-legacy-readiness");
+        let _ = std::fs::remove_dir_all(&dir);
+        let engine = engine_of_build(&dir, Some("00b2"));
+        let home = dir.join("home");
+        std::fs::create_dir(&home).unwrap();
+        let pid = publish_test_daemon(&home, &engine, "legacy");
+        let path = home.join("daemon.json");
+        let info = serde_json::json!({"socket": "/unused.sock", "token": "legacy", "pid": pid});
+        std::fs::write(path, info.to_string()).unwrap();
+        let mut daemon = discover_in(&home).unwrap();
+        let listening = std::cell::Cell::new(false);
+        let proof = confirm_endpoint(&home, &daemon, |_| {
+            if listening.get() { EndpointProof::Verified } else { EndpointProof::Pending }
+        }, |_| {
+            assert!(is_daemon(pid), "signalled before proving endpoint ownership");
+            listening.set(true);
+            // Old engines don't republish at listen. The bounded last probe
+            // can find that the original is now serving without a file event.
+            Ok(ProofWake::Deadline)
+        }).unwrap();
+        daemon.verified = matches!(proof, ProofResult::Verified);
+        let stopped = stop_daemon(&home, &mut daemon, STOP_GRACE);
+        let exited = !is_daemon(pid);
+        TEST_DAEMONS.with_borrow_mut(Vec::clear);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(listening.get(), "did not wait for the original daemon to listen");
+        assert!(daemon.verified, "did not verify the original daemon after it started listening");
+        stopped.unwrap();
+        assert!(exited, "did not stop the daemon once readiness was observed");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn outdated_engine_can_discover_a_linux_process_when_boot_id_is_unavailable() {
+        let stat = format!("42 (brindle daemon) S {}123 0", "0 ".repeat(18));
+        let sampled = linux_process_start(&stat, None).unwrap();
+        assert_eq!(sampled, "?:123");
+
+        let dir = std::env::current_dir().unwrap().join("target/daemon-without-boot-id");
+        let _ = std::fs::remove_dir_all(&dir);
+        let engine = engine_of_build(&dir, Some("00b2"));
+        let home = dir.join("home");
+        std::fs::create_dir(&home).unwrap();
+        let pid = publish_test_daemon(&home, &engine, "current");
+        let mut owners = Vec::new();
+        for published in ["?:123", "boot-id:123", "boot-id:456"] {
+            let record = serde_json::json!({"socket": "/unused.sock", "token": "current", "pid": pid, "process_birth": published});
+            std::fs::write(home.join("daemon.json"), record.to_string()).unwrap();
+            let found = discover_with(&home, |_| Some(sampled.clone()));
+            owners.push(found.map(|daemon| daemon.verified));
+        }
+        TEST_DAEMONS.with_borrow_mut(Vec::clear);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(owners, [Some(false), Some(false), None]);
     }
 
     #[cfg(unix)]

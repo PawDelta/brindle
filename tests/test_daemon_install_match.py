@@ -54,6 +54,22 @@ def test_prepare_replaces_a_record_left_at_a_reused_pid(monkeypatch):
             lifecycle.cleanup(current)
 
 
+def test_a_daemon_birth_without_boot_id_matches_the_same_ticks(monkeypatch):
+    monkeypatch.setattr(lifecycle, "bind_unix", Mock())
+    monkeypatch.setattr(lifecycle, "_is_daemon", lambda pid: pid == os.getpid())
+    monkeypatch.setattr(process_probe, "birth", lambda pid: "?:123")
+    sockets, info = lifecycle.prepare("token")
+    try:
+        monkeypatch.setattr(process_probe, "birth", lambda pid: "boot-id:123")
+        assert lifecycle.running() == info
+        monkeypatch.setattr(process_probe, "birth", lambda pid: "boot-id:456")
+        assert lifecycle.running() is None
+    finally:
+        for sock in sockets:
+            sock.close()
+        lifecycle.cleanup(info)
+
+
 def test_daemon_publishes_a_directory_change_once_it_listens(monkeypatch):
     monkeypatch.setattr(lifecycle, "bind_unix", Mock())
     sockets, info = lifecycle.prepare("token")

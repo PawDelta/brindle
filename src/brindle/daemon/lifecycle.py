@@ -131,7 +131,7 @@ def running() -> dict | None:
     published = info.get("process_birth")
     if isinstance(published, str) and published:
         actual = _process_birth(info["pid"])
-        if actual is not None and actual != published:
+        if actual is not None and not _same_process_birth(published, actual):
             return None
     return info
 
@@ -141,6 +141,16 @@ def _process_birth(pid: int) -> str | None:
         return process_probe.birth(pid)
     except OSError:
         return None
+
+
+def _same_process_birth(published: str, actual: str) -> bool:
+    if published.startswith("?:") or actual.startswith("?:"):
+        # An unavailable Linux boot ID leaves the ticks useful for deciding
+        # whether to preserve the current daemon's home.
+        _, published_sep, published_ticks = published.partition(":")
+        _, actual_sep, actual_ticks = actual.partition(":")
+        return bool(published_sep and actual_sep and published_ticks == actual_ticks)
+    return published == actual
 
 
 def _private_dir(d: Path) -> None:
