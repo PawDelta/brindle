@@ -2,6 +2,9 @@
 from a half-copied bundle is killed, and Finder then abandons the copy and
 deletes it, leaving no app (2026-12-03, 0.6.13 and 0.6.14).
 
+The launcher script itself, and quarantine and seal cases, against a stand-in
+app. Settling, no exec into a copy being written, and helpers through the
+launcher are covered scenario by scenario in test_app_replace_scenarios.py.
 Only the launcher script needs macOS (its stat(1) and codesign); the rest runs
 anywhere, with the stand-in app below taken as this engine's own."""
 
@@ -97,35 +100,6 @@ def own_app(tmp_path, monkeypatch):
     return app
 
 
-class _Clock:
-    now = 0.0
-
-    def __call__(self):
-        return self.now
-
-
-def test_a_bundle_settles_only_once_quiet_and_whole(tmp_path, monkeypatch):
-    monkeypatch.setenv("BRINDLE_HOME", str(tmp_path / "home"))
-    app, clock, whole = str(_bundle(tmp_path)), _Clock(), [False]
-
-    def look():
-        return app_install.settled(app, clock=clock, verify=lambda _: whole[0])
-
-    assert not look()                           # first seen: it may still be changing
-    clock.now += app_install.QUIET_SECONDS
-    assert not look()                           # quiet, but files are still missing from it
-    whole[0] = True
-    clock.now += app_install.QUIET_SECONDS
-    assert look()
-    assert app_install.stamp_path(app).read_text().rstrip("\n") == app_install.fingerprint(app)
-
-    _replace(tmp_path / "Applications" / "brindle.app")
-    whole[0] = False
-    assert not look()                           # a new copy: what was vouched for is gone
-    os.unlink(os.path.join(app, app_install.PYTHON))
-    assert not look()
-
-
 @pytest.mark.variant("runs the real launcher script, whose stat(1) and codesign are macOS's: "
                      "the Linux coverage run can't measure it")
 @pytest.mark.skipif(sys.platform != "darwin", reason="the launcher script is macOS's")
@@ -199,29 +173,6 @@ def test_the_launcher_starts_only_the_copy_vouched_for(tmp_path, monkeypatch):
     plist = app / app_install.KEY_FILES[0]
     replaced = checked_run(after=f"rm {plist}; echo newer > {plist}")                       # replaced during the last scan
     assert (replaced.returncode, replaced.stdout, stamp.exists()) == (app_install.UNAVAILABLE, "", False)
-
-
-def test_nothing_is_execed_into_a_bundle_being_replaced(tmp_path, monkeypatch):
-    monkeypatch.setenv("BRINDLE_HOME", str(tmp_path / "home"))
-    monkeypatch.setattr(app_install, "MACOS", True)
-    app = _bundle(tmp_path)
-    python = str(app / app_install.PYTHON)
-    execed, checked, handed = [], [], []
-    monkeypatch.setattr(os, "execv", lambda path, argv: execed.append(path))
-    # The whole-bundle check can take minutes: never on the thread about to exec.
-    monkeypatch.setattr(app_install, "_codesign", lambda bundle: checked.append(bundle) or False)
-    monkeypatch.setattr(app_install, "vouch_soon", handed.append)
-    monkeypatch.setattr(app_install, "QUIET_SECONDS", 0.0)
-
-    argv = [python, "-P", "-m", "brindle", "watch"]
-    for _ in range(2):                          # first look, then quiet and only that check left
-        assert upgrade._exec(argv, None) is False
-    assert (execed, checked) == ([], [])
-
-    for bundle in set(handed):                  # the vouching thread's check passes
-        assert app_install.settled(bundle, verify=lambda _: True)
-    assert upgrade._exec(argv, None) is True
-    assert execed == [python]
 
 
 def test_a_downloaded_copy_runs_only_once_its_quarantine_is_cleared(own_app, tmp_path, marks, monkeypatch):
