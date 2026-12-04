@@ -718,14 +718,15 @@ def plain(row: bytes) -> bytes:
     return PLAIN.sub(b"", row).rstrip()
 
 
-def kept(history: list[bytes], capture: list[bytes]) -> tuple[list[bytes], bool]:
+def kept(history: list[bytes], capture: list[bytes], cut: int) -> tuple[list[bytes], bool]:
     """A pane's history rows as the view keeps them: ``history`` (each row as it was
     first captured) brought up to date with a new ``capture`` of them, and whether
     the two lined up. psmux never reflows: a narrower pane cuts each row at its width
     (capture-pane gives no more of it until the pane is wider again), so each row is
-    the longer of the two. Unless every row lines up (one's text starts the other's, and
-    a blank row only with a blank one), the history was cleared or trimmed at its limit:
-    the rows are the capture's."""
+    the longer of the two. ``cut``: the narrowest width either was captured at. Unless
+    every row lines up (one's text starts the other's, and a blank row only with a
+    blank one, or with one whose text starts past ``cut``), the history was cleared or
+    trimmed at its limit: the rows are the capture's."""
     if len(capture) < len(history):
         return list(capture), False
     rows = []
@@ -733,7 +734,11 @@ def kept(history: list[bytes], capture: list[bytes]) -> tuple[list[bytes], bool]
         if old != new:
             old_text, new_text = plain(old), plain(new)
             lined_up = old_text.startswith(new_text) or new_text.startswith(old_text)
-            if not lined_up or bool(old_text) != bool(new_text):
+            if lined_up and not (old_text and new_text):
+                # Blank against text: only a row whose text starts past the cut is blank where it was cut.
+                text = old_text or new_text
+                lined_up = len(text) - len(text.lstrip(b" ")) >= cut
+            if not lined_up:
                 return list(capture), False
             new = old if len(old_text) > len(new_text) else new
         rows.append(new)
@@ -888,6 +893,7 @@ class ControlView:
         self._settle_count = 0                      # sizes that waited: the latest is the one sent
         self._sizing = False                        # a size of the view's not yet sent to psmux
         self._history: list[bytes] = []             # the pane's history rows, as kept
+        self._narrowest = width                     # the narrowest the pane was when they were captured
         self._hidden: list[tuple[int, int]] = []    # rows of it not shown: earlier copies of a redraw
         # A redraw looked for: the history's length when the resize went, since when, seeds left, and the
         # person's writes by then (what the pane prints after another answers the person: a redraw comes unasked).
@@ -1027,7 +1033,7 @@ class ControlView:
                     size = (state[1], state[9])
                 elif reply == "before":
                     if len(state) == STATE_FIELDS and state[4] == b"0":
-                        self._history, aligned = kept(self._history, split_capture(body, int(state[10]), int(state[9]))[0])
+                        aligned = self._keep(split_capture(body, int(state[10]), int(state[9]))[0], int(state[1]))
                         self._hidden = self._hidden if aligned else []
                         # A program may redraw once for several resizes: from the first not yet redrawn.
                         start = len(self._history)
@@ -1084,13 +1090,20 @@ class ControlView:
         history, screen = split_capture(capture, int(state[10]), int(state[9]))
         if modes[b"1049"] == b"h":
             return [self._drawn(screen, state, modes)]
-        history = self._shown_history(history, screen)
+        history = self._shown_history(history, screen, int(state[1]))
         return [history_frame(len(history)), seed(history, screen, self.size[1], (int(state[2]), int(state[3])), modes)]
 
-    def _shown_history(self, capture: list[bytes], screen: list[bytes]) -> list[bytes]:
-        """The history rows a seed shows: as kept (``capture`` brought into it), with a
-        redraw looked for, and without the earlier copies of what redraws repeated."""
-        self._history, aligned = kept(self._history, capture)
+    def _keep(self, capture: list[bytes], width: int) -> bool:
+        """The history as kept, ``capture`` (taken ``width`` columns wide) brought into it; whether they lined up."""
+        cut = min(self._narrowest, width)
+        self._history, aligned = kept(self._history, capture, cut)
+        self._narrowest = cut if aligned else width
+        return aligned
+
+    def _shown_history(self, capture: list[bytes], screen: list[bytes], width: int) -> list[bytes]:
+        """The history rows a seed shows: as kept (``capture``, ``width`` columns wide, brought into
+        it), with a redraw looked for, and without the earlier copies of what redraws repeated."""
+        aligned = self._keep(capture, width)
         if not aligned:
             self._hidden, self._redraw = [], None
         # A redraw is looked for only in what came within REDRAW_WAIT of the resize (and STILL_MAX for its
@@ -1132,7 +1145,8 @@ class ControlView:
         data = (data.replace(LEAVE_COPY_MODE_KEY + PASTE_START, PASTE_START).replace(COPY_KEY, b"")
                 .replace(COPY_OR_INTERRUPT_KEY, b"\x03"))
         with self._lock:
-            self._writes += bool(data)
+            # Typed, not only xterm.js telling the pane it gained or lost the focus (mode 1004).
+            self._writes += bool(data.replace(b"\x1b[I", b"").replace(b"\x1b[O", b""))
             left = len(data)
             try:
                 # Recorded before the keys are in the pane, for whoever is about to type there (tmux.pane_input).
@@ -1149,8 +1163,8 @@ class ControlView:
         """The view is ``cols`` x ``rows``, and so is the pane's window once that has
         stood SETTLE: then the history is captured as it was (the "before" reply) and the
         size sent (_sized)."""
-        self.size = (_clamp(cols), _clamp(rows))
         with self._lock:
+            self.size = (_clamp(cols), _clamp(rows))
             if self._settle is not None:
                 self._settle.cancel()
             self._sizing = True
@@ -1174,17 +1188,20 @@ class ControlView:
             if self._settle is not None:
                 return
             self._sizing = False
-        try:
-            self.fit()
-        except (OSError, ValueError):       # ValueError: the pipe is closed
-            pass
+            try:
+                self._fit()
+            except (OSError, ValueError):       # ValueError: the pipe is closed
+                pass
 
     def fit(self) -> None:
-        """The pane's window sized to the view. A default-size change (no window named)
-        would size every window of the session."""
-        window = self.dialect.native(self.window).partition(":")[2]
+        """The pane's window sized to the view."""
         with self._lock:
-            self._send(("refresh-client", "-C", f"{window}:{self.size[0]}x{self.size[1]}"))
+            self._fit()
+
+    def _fit(self) -> None:
+        """fit, the lock held. A default-size change (no window named) would size every window of the session."""
+        window = self.dialect.native(self.window).partition(":")[2]
+        self._send(("refresh-client", "-C", f"{window}:{self.size[0]}x{self.size[1]}"))
 
     def take(self) -> None:
         """The person is at the view: the window is sized to it, unless a size of its own is on its way."""

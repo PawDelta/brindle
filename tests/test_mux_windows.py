@@ -616,7 +616,7 @@ def test_a_resize_hides_no_output_its_program_did_not_redraw(control, monkeypatc
     again, _, _ = dragged(control, monkeypatch, before, [*before, *before[:2 if why != "between" else 1]], ["PS>", ""],
                           typed=why == "typed")
     rows = again.split(b"\r\n")
-    assert sum(run.encode() in row for row in rows) == 2 and any(before[1 - (why == "between")].encode() in row for row in rows)
+    assert sum(run.encode() in row for row in rows) == 2 and any(before[why == "between"].encode() in row for row in rows)
 
 
 def dragged(control, monkeypatch, history, history_after, screen, typed=False):
@@ -663,10 +663,24 @@ def dragged(control, monkeypatch, history, history_after, screen, typed=False):
     return again, len(settled), asked
 
 
-def test_kept_history_is_the_capture_once_it_no_longer_lines_up():
-    """History trimmed at its limit: its rows have moved up, though blank rows still line up with anything."""
-    capture = [b"row1", b"", b"", b"", b"row5"]
-    assert pty_view.kept([b"row0", b"row1", b"", b"row3", b""], capture) == (capture, False)
+HINT = b" " * 90 + b"right-aligned hint"
+
+
+@pytest.mark.parametrize("history, capture, rows, aligned", [
+    # Trimmed at its limit: its rows have moved up.
+    pytest.param([b"row0", b"row1", b"", b"row3", b""], [b"row1", b"", b"", b"", b"row5"], None, False, id="moved",
+                 marks=pytest.mark.variant("rows that moved, where sampled rows (blank ones) still seem to line up")),
+    # A blank row where text now is: not a cut.
+    pytest.param([b"row0", b"", b"row2"], [b"row0", b"row1", b"row2"], None, False, id="blank",
+                 marks=pytest.mark.variant("a blank row is a prefix of any text: blank against text is no cut")),
+    # A row whose text starts past the narrower pane's width, cut to blank: kept whole, as the row before it.
+    pytest.param([b"x" * 100, HINT], [b"x" * 72, b""], [b"x" * 100, HINT], True, id="cut-blank",
+                 marks=pytest.mark.variant("blank against text that starts past the cut is the cut, not a move")),
+])
+def test_kept_history_lines_up_only_where_psmux_cut_it(history, capture, rows, aligned):
+    """The history as kept is each row as first captured, the longer of it and psmux's cut, unless the capture's
+    rows no longer line up with it: then they are the capture's."""
+    assert pty_view.kept(history, capture, 72) == (capture if rows is None else rows, aligned)
 
 
 def test_a_full_screen_programs_view_is_seeded_when_it_leaves_the_alternate_screen(control):
