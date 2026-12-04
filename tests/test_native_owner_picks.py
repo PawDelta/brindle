@@ -11,17 +11,28 @@ from brindle.native.runner import Stop
 from brindle.native.tools import Toolbox
 
 
-@pytest.mark.parametrize("incomplete", [False, True], ids=["split-token", "multiline-prefix"])
-def test_stop_keeps_partial_reply_in_transcript_and_next_request(tmp_path, monkeypatch, incomplete):
+@pytest.mark.parametrize("secret_case", [
+    "split-token",
+    "multiline-prefix",
+    pytest.param("overlapping-values", marks=pytest.mark.variant("An incomplete value overlaps a complete secret")),
+])
+def test_stop_keeps_partial_reply_in_transcript_and_next_request(tmp_path, monkeypatch, secret_case):
     transcript = tmp_path / "native.jsonl"
     secret = "sk-ant-api03-" + "Ab1Cd2Ef3Gh4" * 3
     partial = f"I found {secret} in the config"
     masked = "I found [redacted] in the config"
     history = partial
-    if incomplete:
+    if secret_case == "multiline-prefix":
         secret = "sample-credential-first-line"
         monkeypatch.setenv("TEST_SERVICE_SECRET", secret + "\nsample-credential-second-line")
         partial = f"I found {secret}\nsample-credential-sec"
+        masked = history = "I found [redacted]"
+    elif secret_case == "overlapping-values":
+        secret = "alpha-fragment"
+        complete = f"{secret} beta-fragment"
+        monkeypatch.setenv("TEST_FIRST_SECRET", complete)
+        monkeypatch.setenv("TEST_SECOND_SECRET", "beta-fragment gamma-fragment")
+        partial = f"I found {complete}"
         masked = history = "I found [redacted]"
     stop = Stop()
     requests = []

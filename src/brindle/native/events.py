@@ -297,14 +297,14 @@ def _safe_cut(text: str, cut: int) -> int:
     for at in (_open_label(text), _open_key_header(text)):
         if at >= 0:
             cut = min(cut, at)
-    cut = redact._safe_cut(text, cut)
     for value in redact.env_values():
         if _SPACE.search(value):
             for at in range(max(0, len(text) - len(value) + 1), min(cut, len(text))):
                 if value.startswith(text[at:]):
                     cut = min(cut, at)
                     break
-    return cut
+    # A held prefix can start inside a different, complete secret.
+    return redact._safe_cut(text, cut)
 
 
 def mask_interrupted_tail(text: str) -> str:
