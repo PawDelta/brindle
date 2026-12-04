@@ -361,9 +361,7 @@ def _agent_commands(checkout: Path) -> dict[str, object]:
 # Files brindle writes for agents that still start the engine inside the app
 # themselves, past its launcher: each is a bypass to route through the
 # launcher, and this list shrinks as each one is.
-KNOWN_BYPASS_FILES = {
-    "home/bin/codex-hook": "execs the bundle's python to keep Codex's hook trust (the RCA's known gap)",
-}
+KNOWN_BYPASS_FILES: dict[str, str] = {}     # written files that still start a path inside the app
 
 
 @pytest.mark.variant("the incidents' hooks named the bundle's python; this checks every provider's real "
@@ -390,7 +388,10 @@ def test_no_agent_hook_or_server_starts_brindle_from_inside_the_app(app, tmp_pat
 
     written = [p for root in (app.home, checkout) for p in root.rglob("*") if p.is_file() and str(p) != script]
     assert any(script in p.read_text(errors="replace") for p in checkout.rglob("*") if p.is_file())  # agy's hooks
-    naming = {p.relative_to(tmp_path).as_posix() for p in written if app.path in p.read_text(errors="replace")}
+    # A path inside the app, not the app itself: the codex-hook script names
+    # the app only to skip its launcher's entry once the app is gone.
+    inside = app.path + os.sep
+    naming = {p.relative_to(tmp_path).as_posix() for p in written if inside in p.read_text(errors="replace")}
     assert naming == set(KNOWN_BYPASS_FILES)
 
 
@@ -462,19 +463,14 @@ EXEMPT = {
     ("app_install.py", "own_bundle"): "reads which app this engine is in; starts nothing",
     ("cli.py", "_app_bundle"): "finds the app for macOS's `open` to start; never runs the engine inside it",
     ("github_connect.py", "helper_installed"): "reads whether the app has its helper; starts nothing",
+    ("providers.py", "app_launcher"): "the app's launcher, or BeingReplaced; never the bundle's interpreter",
+    ("providers.py", "own_invocation"): "the launcher from an app; this interpreter only for an install with no app",
+    ("codex_hook.py", "_write_launcher"): "writes the codex-hook script, matching old entries to this app to drop them",
 }
 # Commands and helpers still naming the bundle's python past the launcher
 # (reported 2026-12-04); each comes off this list as it is routed through it.
 KNOWN_BYPASSES = {
-    ("codex_hook.py", "_stable_invocation"): "the codex-hook script (the RCA's known gap)",
-    ("login_shell_env.py", "shim"): "a pane's start command when the daemon is asked for its environment",
-    ("git.py", "install_attribution_hook"): "the worktree commit-msg hook every agent commit runs",
-    ("intent.py", "prefetch_from_hook"): "the _prefetch-intent helper a hook starts",
-    ("codemap.py", "_request_refresh"): "the graphify refresh helper",
-    ("model_availability.py", "_isolated_discovery"): "the --discover helper",
     ("cli.py", "_launch_active_ping"): "the active_ping helper: a raw Popen, past spawn._guard too",
-    ("cloud_login.py", "interactive_command"): "the terminal sign-in command",
-    ("cloud_credential.py", "hook_argv"): "the cloud CLIs' credential hook, written into their config",
 }
 
 
