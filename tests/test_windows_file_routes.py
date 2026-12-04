@@ -70,7 +70,8 @@ def test_a_file_in_the_worktree_is_read_written_and_attached(windows, ws, repo, 
 
 @pytest.mark.parametrize("case", [
     pytest.param("link", marks=pytest.mark.variant("a junction on the file routes' read, not the attachment write")),
-    "alias", "swap", "attachments"])
+    "alias", "swap",
+    pytest.param("attachments", marks=pytest.mark.variant("the attachment write's own walk, refused through a link out of the worktree"))])
 def test_a_path_out_of_the_worktree_is_refused(windows, ws, repo, tmp_path, monkeypatch, case):
     outside = tmp_path / "outside"
     with pytest.raises(ServiceError) as refused:

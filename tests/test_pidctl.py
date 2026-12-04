@@ -17,6 +17,7 @@ _CHILD = "import os, sys; os.write(1, b'started'); sys.stdin.buffer.read()"
 _LEADER = f"import subprocess, sys; subprocess.Popen([sys.executable, '-c', {_CHILD!r}]).wait()"
 
 
+@pytest.mark.variant("the one test that ends a real process tree; on Windows it runs the job-object path")
 def test_ending_a_tree_ends_the_leader_and_its_child():
     leader = spawn.start([sys.executable, "-c", _LEADER],
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)

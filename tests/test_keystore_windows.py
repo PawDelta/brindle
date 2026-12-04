@@ -154,6 +154,7 @@ def test_a_store_someone_else_may_read_is_refused(tmp_path, acls, which):
             store.save(CREDS)
 
 
+@pytest.mark.variant("an ACL that cannot be read must refuse the store, not pass as private; its Windows branch is what it checks; on the Linux coverage run it reaches only lines other tests reach")
 def test_a_store_whose_acl_cannot_be_read_is_refused(tmp_path, acls, monkeypatch):
     store = FileStore(tmp_path / "pro")
     store.save(CREDS)

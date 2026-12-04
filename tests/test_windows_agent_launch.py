@@ -304,6 +304,7 @@ def test_a_log_is_rotated_without_uids(brindle_home, no_posix, monkeypatch):
     assert (home / "ollama.log.1").read_bytes() == b"y\n" * disk.MB
 
 
+@pytest.mark.variant("O_NOFOLLOW is absent on Windows and the slot must still be written; its Windows branch is what it checks; on the Linux coverage run it reaches only lines other tests reach")
 def test_an_intent_is_kept_without_nofollow(tmp_path, no_posix):
     with intent._slot(tmp_path / "slot", block=True) as slot:
         slot.write("1")
@@ -319,12 +320,14 @@ def test_a_signin_pause_is_kept_without_fchmod(brindle_home, no_posix):
     assert json.loads(signin_pause._path().read_text()) == {"unowned": ["w1"]}
 
 
+@pytest.mark.variant("the copy without O_NOFOLLOW must keep the bytes (CRLF) as they are; its Windows branch is what it checks; on the Linux coverage run it reaches only lines other tests reach")
 def test_the_persons_instructions_are_copied_without_nofollow(tmp_path, no_posix):
     (tmp_path / "CLAUDE.md").write_bytes(b"Be brief.\r\n")
     provider_homes._copy(tmp_path, tmp_path / "ours", "CLAUDE.md")
     assert (tmp_path / "ours" / "CLAUDE.md").read_bytes() == b"Be brief.\r\n"
 
 
+@pytest.mark.variant("a junction is not a symlink to os.path.islink, so the copy needs its own refusal; its Windows branch is what it checks; on the Linux coverage run it reaches only lines other tests reach")
 def test_nothing_is_copied_through_a_junction(tmp_path, monkeypatch):
     agents_folder = tmp_path / "agents"
     agents_folder.mkdir()

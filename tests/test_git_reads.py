@@ -363,6 +363,7 @@ def test_branch_exists_is_cached(tmp_path, monkeypatch):
     assert len(listings) == 2
 
 
+@pytest.mark.variant("git read as bytes on Windows keeps CRs and LF stdin; its Windows branch is what it checks; on the Linux coverage run it reaches only lines other tests reach")
 def test_git_output_keeps_its_carriage_returns_on_windows(tmp_path, monkeypatch):
     """scripts/windows/suite-triage.json, git-text-input: in text mode the CRs
     of what git prints were dropped (a diff of CRLF content came out wrong),
