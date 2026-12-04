@@ -35,8 +35,8 @@ Date.now = () => (last + 12) * 1000;
 /* What each scene's header says: the route, the meter, the state. */
 const SCENE: Record<string, { agent: Partial<AgentDTO>; model: string; status: CliStatus; since: string; name: string }> = {
   waiting: { name: "developer", model: "Claude Sonnet 5.5", agent: { status: "waiting", route: "Bedrock us-east-1", local: false, tokens_total: 48_200, cost_usd: 0.31 }, status: { glyph: "◆", label: "Waiting on you", style: "alert", needs: true }, since: "38s" },
-  working: { name: "developer", model: "GPT-6.1 Terra", agent: { status: "processing", route: "Azure OpenAI", local: false, tokens_total: 61_400, cost_usd: 0.12 }, status: { glyph: "●", label: "Working", style: "busy", needs: false }, since: "1m 12s" },
-  error: { name: "developer", model: "Gemini 3 Pro", agent: { status: "processing", route: "Vertex europe-west4", local: false, tokens_total: 22_900, cost_usd: 0.09 }, status: { glyph: "●", label: "Resending", style: "busy", needs: false }, since: "attempt 3 of 5" },
+  working: { name: "developer", model: "GPT-6.1 Terra", agent: { status: "processing", route: "OpenAI API", local: false, tokens_total: 61_400, cost_usd: 0.12 }, status: { glyph: "●", label: "Working", style: "busy", needs: false }, since: "1m 12s" },
+  error: { name: "developer", model: "Claude Sonnet 5.5", agent: { status: "processing", route: "Vertex europe-west4", local: false, tokens_total: 22_900, cost_usd: 0.09 }, status: { glyph: "●", label: "Resending", style: "busy", needs: false }, since: "attempt 3 of 5" },
   stopped: { name: "developer", model: "Qwen3 Coder", agent: { status: "failed", route: "Ollama", local: true, tokens_total: 31_800, cost_usd: 0 }, status: { glyph: "◆", label: "Needs you", style: "bad", needs: true }, since: "endpoint error" },
   long: { name: "brindle", model: "Claude Opus 5.5", agent: { status: "processing", route: "Anthropic API", local: false, tokens_total: 1_310_000, cost_usd: 12.4 }, status: { glyph: "●", label: "Working", style: "busy", needs: false }, since: "48s" },
 };

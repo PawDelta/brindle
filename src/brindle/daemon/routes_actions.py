@@ -794,8 +794,14 @@ def stop_agent_turn(db: DB, params: dict, body: Body) -> Any:
     identity_lock.ensure(a)
     if a.provider != "native":
         raise ServiceError("conflict", f"{a.id} isn't a native agent: stop it in its own terminal", 409)
+    # Read again just before the keys go: the row, its identity, and that its pane is still its own
+    # and alive (tmux reuses pane ids after a restart, so a stale row can name another agent's pane).
     a = _agent(db, a.id)
+    identity_lock.ensure(a)
     if a.status not in STOPPABLE or not a.tmux_window:
+        return {"stopped": False, "status": a.status}
+    panes = agents.own_panes(a)
+    if not agents.owns_pane(db, a, agents.pane_owners(db, panes)) or not agents.is_alive(a, panes):
         return {"stopped": False, "status": a.status}
     try:
         tmux.send_keys(a.tmux_window, "C-c", server=agents.server_of(a))

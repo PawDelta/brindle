@@ -169,13 +169,16 @@ def route_model(model: str) -> str:
 
 
 def route_estimate(api: str | None, model: str | None, *, region: str | None = None, local: bool = False,
-                   extra: dict[str, Price] | None = None) -> Estimate | None:
+                   list_price: tuple[str, ...] = (), extra: dict[str, Price] | None = None) -> Estimate | None:
     """What ``model``'s tokens cost on route ``api`` (``region`` for Bedrock and
     Vertex), or None: for a model on this machine (nothing is billed) and for
-    one brindle has no price for. A ``pricing`` override for ``"<api>/<model>"``
-    or ``"<model>"`` wins. On a regional Bedrock or Vertex endpoint a Claude
-    model from Sonnet 4.5 on costs ``ROUTE_RATES``' premium; a global one
-    (a ``global.`` Bedrock id, the Vertex region ``global``) the list price."""
+    one brindle has no price for on this route. A ``pricing`` override for
+    ``"<api>/<model>"`` or ``"<model>"`` wins. Otherwise only a model the route
+    is known to sell at the catalog's price (``list_price``: id prefixes, see
+    native.route) is priced: a reseller or a custom server serving a known
+    model id bills its own prices. On a regional Bedrock or Vertex endpoint a
+    Claude model from Sonnet 4.5 on costs ``ROUTE_RATES``' premium; a global
+    one (a ``global.`` Bedrock id, the Vertex region ``global``) the list price."""
     if local or not model:
         return None
     api = (api or "openai").lower()
@@ -185,7 +188,7 @@ def route_estimate(api: str | None, model: str | None, *, region: str | None = N
         if override is not None:
             return Estimate(override, _dt.date.today())
     price = price_for(key)
-    if price is None:
+    if price is None or not key.startswith(list_price):
         return None
     rate = ROUTE_RATES.get(api)
     globally = model.strip().rsplit("/", 1)[-1].startswith("global.") or (region or "").lower() == "global"

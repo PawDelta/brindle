@@ -37,6 +37,9 @@ export interface Resending {
   inSeconds?: number | null;
   /* What Retry now sends (POST /agents/{id}/resend); null when the wait can't be cut short. */
   id?: string | null;
+  /* Retry now's progress for this wait: on its way, released (the request is going now, so no
+     countdown), or not delivered (Retry now again). */
+  release?: "sending" | "sent" | "failed" | null;
 }
 
 export interface ConversationProps {
@@ -528,18 +531,23 @@ function Key({ children }: { children: ReactNode }) {
 /* brindle is sending it again: nothing for the person to do yet, so no tint, one line, and the way to hurry it. */
 function Retrying({ resending, onResendNow }: { resending: Resending; onResendNow?: () => void }) {
   const limited = String(resending.status ?? "") === "429";
+  const release = resending.release ?? null;
+  const attempt = `attempt ${resending.attempt} of ${resending.of}.`;
+  const when =
+    release === "sent" ? `Resending now, ${attempt}`
+    : resending.inSeconds != null ? `Resending in ${Math.ceil(resending.inSeconds)}s, ${attempt}`
+    : `Resending, ${attempt}`;
   return (
-    <div className={`flex items-center gap-2.5 rounded-card ${soft} py-1.5 pl-3.5 pr-1.5 text-[13px]`} data-testid="resending" data-state="resending">
+    <div className={`flex items-center gap-2.5 rounded-card ${soft} py-1.5 pl-3.5 pr-1.5 text-[13px]`} data-testid="resending" data-state={release ?? "resending"}>
       <span className="size-1.5 shrink-0 rounded-full bg-sap" />
       <span className="min-w-0 flex-1 truncate">
         <span className="text-ink">{resending.route} {limited ? "is rate limiting requests" : "answered with an error"}</span>
         {resending.status != null && <span className="ml-2 font-mono text-[12px] text-ink-3">{resending.status}</span>}
-        <span className="ml-2 text-ink-2">
-          {resending.inSeconds != null ? `Resending in ${Math.ceil(resending.inSeconds)}s, attempt ${resending.attempt} of ${resending.of}.` : `Resending, attempt ${resending.attempt} of ${resending.of}.`}
-        </span>
+        <span className="ml-2 text-ink-2">{when}</span>
+        {release === "failed" && <span className="ml-2 text-fail" role="alert">Retry now didn't reach brindle.</span>}
       </span>
-      {onResendNow && resending.id !== null && (
-        <button type="button" className={button} onClick={onResendNow}>
+      {onResendNow && resending.id !== null && release !== "sent" && (
+        <button type="button" className={button} onClick={onResendNow} disabled={release === "sending"}>
           Retry now
         </button>
       )}

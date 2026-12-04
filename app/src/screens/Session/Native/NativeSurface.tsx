@@ -38,6 +38,13 @@ function useNow(running: boolean): number {
   return now;
 }
 
+/* Retry now's progress, kept for the agent and the wait (the backoff event's id) it was for. */
+interface Release {
+  agent: string;
+  id: string;
+  state: "sending" | "sent" | "failed";
+}
+
 export function NativeSurface({ agent, name, recovery, inbox = [], where }: NativeSurfaceProps) {
   const client = useContext(DaemonContext);
   const { conversation, error } = useNativeConversation(client, agent.id);
@@ -45,8 +52,21 @@ export function NativeSurface({ agent, name, recovery, inbox = [], where }: Nati
   const now = useNow(!!last && isOpen(last));
   const asked = pendingPermission(conversation);
   const permission = client && asked ? permissionPort(client, agent.id, asked, inbox) : null;
-  const resending = resendingOf(conversation, agent.route ?? name, now);
-  const resendId = resending?.id ?? null;
+  const waiting = resendingOf(conversation, agent.route ?? name, now);
+  const resendId = waiting?.id ?? null;
+  const [release, setRelease] = useState<Release | null>(null);
+  // Only for this wait: the next backoff has its own id, so an old answer never speaks for it.
+  const released = release && release.agent === agent.id && release.id === resendId ? release.state : null;
+  const resending = waiting && { ...waiting, release: released };
+  const resendNow = (id: string) => {
+    if (!client || released === "sending" || released === "sent") return;    // one at a time; a released wait is gone
+    const target = agent.id;
+    setRelease({ agent: target, id, state: "sending" });
+    // Either answer means the wait is over: delivered released it, false found it already released.
+    const settle = (state: Release["state"]) =>
+      setRelease((cur) => (cur && cur.agent === target && cur.id === id ? { ...cur, state } : cur));
+    client.resendNative(target, id).then(() => settle("sent"), () => settle("failed"));
+  };
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-testid="provider-surface" data-card="native">
       {error ? (
@@ -61,7 +81,7 @@ export function NativeSurface({ agent, name, recovery, inbox = [], where }: Nati
           now={now}
           permission={permission}
           resending={resending}
-          onResendNow={client && resendId ? () => void client.resendNative(agent.id, resendId).catch(() => {}) : undefined}
+          onResendNow={client && resendId ? () => resendNow(resendId) : undefined}
           onTryAgain={() => void recovery.resume()}
         />
       )}

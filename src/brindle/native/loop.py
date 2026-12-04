@@ -98,11 +98,16 @@ class NativeAgent:
         """Work on ``prompt`` until the model answers without tool calls;
         that answer is returned. Raises ClientError if the endpoint fails
         for good."""
-        self._on_status("processing")
-        self._user(prompt, "turn_start")
         cutoffs = 0
         start, reason = self.steps, "error"
+        # Whether this turn's turn_start is written: only an opened turn is closed (a turn_end with
+        # no turn_start of its own would close the turn before it). The setup is inside the try,
+        # so the person's Stop arriving during it still leaves the agent idle.
+        opened = False
         try:
+            self._on_status("processing")
+            self._user(prompt, "turn_start")
+            opened = True
             for _ in range(self.config.max_steps):
                 self._drain_inbox()
                 self._fit_context()
@@ -137,14 +142,17 @@ class NativeAgent:
             # request or call in flight is abandoned, and every call the model
             # asked for gets an answer, so the conversation goes on from here.
             reason = "stopped"
-            self._close_calls(STOPPED)
-            self._record("note", kind="stopped", text="Stopped by the person.")
+            if opened:
+                self._close_calls(STOPPED)
+                self._record("note", kind="stopped", text="Stopped by the person.")
             raise
         except Exception as e:
-            self._record("error", kind=type(e).__name__, message=str(e))
+            if opened:
+                self._record("error", kind=type(e).__name__, message=str(e))
             raise
         finally:
-            self._record("turn_end", reason=reason, steps=self.steps - start)
+            if opened:
+                self._record("turn_end", reason=reason, steps=self.steps - start)
             self._on_status("idle")
 
     def _stream(self, delta: str) -> None:
@@ -241,10 +249,15 @@ class NativeAgent:
 
     def _record_usage(self, reply: Reply, kind: str) -> None:
         u, total = reply.usage, self.usage
+        # Where the request went: the client's endpoint after the call, which a refusal can have
+        # switched to a local model. The header's route and cost read it (view._native_meter).
+        endpoint = getattr(self.client, "endpoint", None)
+        where = ({"route": {"api": endpoint.api, "base_url": endpoint.base_url, "region": endpoint.region}}
+                 if endpoint is not None else {})
         self._record("usage", kind=kind, model=reply.model, input_tokens=u.input_tokens,
                      output_tokens=u.output_tokens, cache_read_tokens=u.cache_read_tokens,
                      total={"input_tokens": total.input_tokens, "output_tokens": total.output_tokens,
-                            "cache_read_tokens": total.cache_read_tokens})
+                            "cache_read_tokens": total.cache_read_tokens}, **where)
 
     def _tool(self, call: ToolCall, result: ToolResult) -> None:
         self.messages.append({"role": "tool", "tool_call_id": call.id, "name": call.name,

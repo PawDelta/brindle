@@ -243,6 +243,46 @@ def test_stop_mid_call_ends_the_turn_stopped_and_answers_every_call(fake, tmp_pa
     assert answered == [("c1", STOPPED), ("c2", STOPPED)]
 
 
+def test_usage_events_name_the_endpoint_a_refusal_moved_the_request_to(fake, tmp_path):
+    from brindle.native import events
+
+    other = FakeEndpoint()
+    try:
+        fake.replies = [openai_reply(finish="content_filter")]
+        other.replies = [openai_reply("ok")]
+        c = client(fake)
+        c.fallback = lambda: Endpoint(other.base_url + "/v1", "qwen3-coder:30b", api="openai", retries=0)
+        transcript = tmp_path / "t.jsonl"
+        a = NativeAgent(c, Toolbox(), Permissions("acceptEdits", []), "sys", transcript=transcript)
+        assert a.run("go") == "ok"
+    finally:
+        other.close()
+    went = [e["route"]["base_url"] for e in events.read(transcript)["events"] if e["type"] == "usage"]
+    assert went == [other.base_url + "/v1"]
+
+
+def test_stop_as_the_turn_opens_leaves_the_agent_idle_and_no_turn_half_written(fake, tmp_path):
+    from brindle.native import events
+
+    fake.replies = [openai_reply("ok")]
+    seen = []
+
+    def on_status(status):    # the Stop lands just after "processing" is published
+        seen.append(status)
+        if seen == ["processing"]:
+            raise KeyboardInterrupt
+
+    transcript = tmp_path / "t.jsonl"
+    a = agent(fake, tmp_path, transcript=transcript, on_status=on_status)
+    with pytest.raises(KeyboardInterrupt):
+        a.run("go")
+    assert seen == ["processing", "idle"]
+    assert a.run("go on") == "ok"
+    written = [(e["type"], e.get("content") or e.get("reason")) for e in events.read(transcript)["events"]
+               if e["type"] in ("turn_start", "turn_end")]
+    assert written == [("turn_start", "go on"), ("turn_end", "done")]
+
+
 # -- context ------------------------------------------------------------------------
 
 

@@ -114,18 +114,46 @@ def test_cost_rank_comes_from_real_prices(repo):
     ("vertex", "claude-opus-4-1@20250805", "us-east5", None, "Vertex us-east5", 1.0),
     ("openai", "qwen3-coder:30b", None, "http://localhost:11434/v1", "Ollama", None),
     ("azure", "mystery-model", None, "https://acme.openai.azure.com/openai/v1", "Azure OpenAI", None),
+    # A custom server serving a known model id bills its own prices: none is guessed from the catalog.
+    ("openai", "claude-sonnet-5-5", None, "https://llm.acme.internal/v1", "llm.acme.internal", None),
 ])
 def test_route_estimate_prices_a_model_on_its_route(api, model, region, base_url, label, factor):
     from brindle.native import route
 
     r = route.of(api, base_url, region)
-    estimate = pricing.route_estimate(r.api, model, region=r.region, local=r.local)
+    estimate = pricing.route_estimate(r.api, model, region=r.region, local=r.local, list_price=r.list_price)
     assert r.label == label
     if factor is None:          # this machine bills nothing; an unknown price is never guessed
         assert estimate is None
         return
     listed = pricing.price_for(pricing.route_model(model))
     assert estimate.price.output == pytest.approx(listed.output * factor)
+
+
+def test_native_agent_entry_meters_each_request_on_the_route_it_took(tmp_path, db, monkeypatch):
+    from brindle import config, view
+    from brindle.db import Workspace
+    from brindle.native.events import EventLog
+
+    repo = tmp_path / "repo"
+    profile(repo, "dev", provider="native", model="claude-sonnet-5-5", base_url="https://api.anthropic.com/v1")
+    monkeypatch.setattr(config, "user_settings", lambda: {"native_view": True})
+    db.add_workspace(Workspace("ws", str(repo), "ws", "worktree", "ws", "main", str(repo), None, "ws", 1))
+    transcript = tmp_path / "t.jsonl"
+    log = EventLog(transcript)
+    # A million input tokens on the hosted route, then a refusal moved the worker to a local model.
+    for model, where in (("claude-sonnet-5-5", ("anthropic", "https://api.anthropic.com/v1")),
+                         ("qwen3-coder:30b", ("openai", "http://localhost:11434/v1"))):
+        log.record("assistant", content="", message={"id": model, "model": model,
+                                                     "usage": {"input_tokens": 1_000_000, "output_tokens": 0}})
+        log.record("usage", kind="reply", model=model, input_tokens=1_000_000, output_tokens=0, cache_read_tokens=0,
+                   route={"api": where[0], "base_url": where[1], "region": None})
+    a = Agent("n1", "ws", "dev", "native", None, "handoff", "processing", "%1", None, 1.0,
+              transcript_path=str(transcript))
+    entry = view.agent_entry(db, a, alive=True, read_screen=False, repo_root=str(repo))
+    assert (entry["route"], entry["local"], entry["tokens_total"]) == ("Ollama", True, 2_000_000)
+    # The hosted million at its list price; the local million bills nothing.
+    assert entry["cost_usd"] == pytest.approx(pricing.price_for("claude-sonnet-5-5").input)
 
 
 # -- usage in dollars --------------------------------------------------------------------------------
