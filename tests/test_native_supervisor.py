@@ -247,10 +247,20 @@ def test_new_session_starts_a_native_lead_on_the_pick(db, repo, monkeypatch):
                        time.time()))
     monkeypatch.setattr(sessions_mod, "live", lambda db_, root_, *a, **kw: [
         sessions_mod.LiveSession(db.get_agent("other"), here, "", 0)])
+    # The key is set on this checkout's tmux session alone: pausing its only lead
+    # closes that session, and a new worktree's session never has it. Both are
+    # refused before anything is paused or created.
+    from brindle import tmux
+
     monkeypatch.delenv("MY_KEY")
-    with pytest.raises(ServiceError):
-        post(profile="mine", model="m2", choice="p", session_id="other")
-    assert db.get_agent("other").status == "idle"
+    real_inherited = tmux.inherited_env
+    monkeypatch.setattr(tmux, "inherited_env", lambda session: {
+        **real_inherited(session), **({"MY_KEY": "k"} if session == here.tmux_session else {})})
+    checkouts = len(db.find_workspaces(here.repo_root))
+    for choice in ("p", "n"):
+        with pytest.raises(ServiceError):
+            post(profile="mine", model="m2", choice=choice, session_id="other")
+    assert db.get_agent("other").status == "idle" and len(db.find_workspaces(here.repo_root)) == checkouts
     # Opening the running session ("o") launches nothing, so the same refused pick doesn't stop it.
     opened = routes_actions.start_session(db, {}, {"repo": str(repo), "provider": "native", "profile": "mine",
                                                    "choice": "o", "session_id": "other"})

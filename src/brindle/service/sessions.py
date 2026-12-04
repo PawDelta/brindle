@@ -16,8 +16,10 @@ import logging
 import os
 import threading
 import time
+import uuid
 from concurrent.futures import Future
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterator
 
 from brindle import agents, app_install, codemap, debuglog, git, scratch, session_sync, spawn, tmux, view, workspaces
@@ -316,8 +318,6 @@ def native_route(db: DB, ws: Workspace, *, model: str | None = None, profile: st
     with the credentials its pane will get: (route, credentials). The launch
     records this route and runs it as recorded. A ServiceError when the pick
     can't be read or the org's policy refuses it."""
-    from dataclasses import replace
-
     from brindle.native import supervisor as native_supervisor
     from brindle.profiles import ProfileError, _with_catalog_model, load_profile
 
@@ -671,6 +671,26 @@ def _finish_start(root_id: str, refreshes: list[tuple[str, str | None]],
     _log_steps("create after-launch detail", steps)
 
 
+def _places_irreversibly(repo_root: str, branch: str | None, worktree: str | None, choice: str | None) -> bool:
+    """Whether placing this start can't be undone if its launch is then refused:
+    it pauses a running session ("p") or creates a worktree ("n", or a branch
+    or worktree path that has none yet)."""
+    if branch or worktree:
+        if worktree:
+            return not (Path(worktree).expanduser().resolve() / ".git").exists()
+        return not git.worktree_for_branch(git.main_repo_root(repo_root), branch)
+    return choice in ("p", "n")
+
+
+def _fresh_session(ws: Workspace) -> Workspace:
+    """``ws`` as a lead starting in a tmux session created anew sees it: the
+    server's global environment only. A new worktree's session doesn't exist
+    yet, and pausing a checkout's only session closes it, taking any key set
+    on that session alone with it; tmux.inherited_env reads a session that
+    doesn't exist as the global environment."""
+    return replace(ws, tmux_session=f"brindle-unstarted-{uuid.uuid4().hex[:12]}")
+
+
 def _launch_checks(db: DB, ws: Workspace, provider: str | None, model: str | None,
                    profile: str | None) -> tuple[str, Profile | None]:
     """The supervisor's provider for a lead starting in ``ws``, and a native
@@ -714,20 +734,18 @@ def start(db: DB, repo_root: str, *, provider: str | None = None, prompt: str | 
     with create_timing() as steps, codemap.refreshes_held() as refreshes:
         notes: list[Note] = []
         finish, fresh = None, False
+        if _places_irreversibly(repo_root, branch, worktree, choice):
+            # Placing would pause a running session ("p") or create a worktree: check
+            # the launch first, on the environment that outlasts both (see _fresh_session).
+            _launch_checks(db, _fresh_session(workspaces.adopt_root(db, repo_root)), provider, model, profile)
         if branch or worktree:
             deferred: list[Callable[[], Any]] = []
             with create_step("place_s"):
                 ws = workspaces.checkout_for(db, repo_root, branch=branch, worktree=worktree, deferred=deferred)
             finish = deferred[0] if deferred else None
         else:
-            root = workspaces.adopt_root(db, repo_root)
-            if choice == "p":
-                # Replacing a running session: the lead that replaces it starts in this
-                # checkout, so check its launch here before placing pauses that session,
-                # which a refused launch must leave running.
-                _launch_checks(db, root, provider, model, profile)
             with create_step("place_s"):
-                got = place(db, root, choice, session_id, fetched=fetched)
+                got = place(db, workspaces.adopt_root(db, repo_root), choice, session_id, fetched=fetched)
             if not isinstance(got, Placed):
                 return got
             ws, notes, finish, fresh = got.workspace, got.notes, got.finish, got.fresh
