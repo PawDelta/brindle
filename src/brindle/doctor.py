@@ -102,13 +102,13 @@ def _read_version(cmd: list[str]) -> str | None:
 
 
 def _tool(name: str, required: bool, why: str, version_args: list[str] | None = None,
-          install: str = "") -> Check:
-    from brindle.providers import which_cli
+          install: str = "", *, provider: str | None = None) -> Check:
+    from brindle import providers
 
-    path = which_cli(name)
+    path = _provider_path(provider) if provider else providers.which_cli(name)
     if not path:
         windows = shutil.which(name)
-        if windows:
+        if windows and windows.startswith("/mnt/") and providers.is_wsl():
             return Check(FAIL if required else WARN, name,
                          f"only a Windows install was found ({windows}): WSL needs a "
                          f"Linux install. Install: {install or 'the Linux version of ' + name}")
@@ -130,7 +130,9 @@ TMUX_LINUX = (("apt-get", "sudo apt install tmux"), ("dnf", "sudo dnf install tm
 def tmux_install() -> str:
     """How to install tmux here: Homebrew on macOS, else this distro's package manager."""
     if sys.platform == "darwin":
-        return "brew install tmux"
+        if shutil.which("brew"):
+            return "brew install tmux"
+        return "install Homebrew (https://brew.sh), then run `brew install tmux`, or use the Mac app, which bundles tmux."
     for manager, cmd in TMUX_LINUX:
         if shutil.which(manager):
             return cmd
@@ -172,18 +174,18 @@ def preflight(provider: str) -> list[str]:
     return problems
 
 
-def signin_providers() -> list[str]:
-    """The provider CLIs installed here, in CLI_INSTALL order."""
+def _provider_path(provider: str) -> str | None:
+    """The installed CLI brindle would launch for this provider."""
     from brindle import antigravity, opencode, providers
 
     binaries = {"claude": providers.claude_binary, "codex": providers.codex_binary,
                 "antigravity": antigravity.binary, "opencode": opencode.binary}
-    out = []
-    for provider in CLI_INSTALL:
-        exe = binaries[provider]()
-        if providers.which_cli(exe) or os.path.isfile(exe):
-            out.append(provider)
-    return out
+    return providers.which_cli(binaries[provider]())
+
+
+def signin_providers() -> list[str]:
+    """The provider CLIs installed here, in CLI_INSTALL order."""
+    return [provider for provider in CLI_INSTALL if _provider_path(provider)]
 
 
 def signed_in_providers() -> list[str]:
@@ -571,16 +573,18 @@ def _steps(repo_root: str | None, db: DB | None) -> list[tuple[str, object, floa
     tool = lambda *a, **k: (lambda: [_tool(*a, **k)])   # noqa: E731
     steps: list[tuple[str, object, float]] = [
         ("python", _python_check, CHECK_SECONDS),
+        ("git", lambda: _git_checks(repo_root), CHECK_SECONDS),
         ("tmux", tool("tmux", True, "brindle runs every agent in a tmux window", ["-V"], tmux_install()),
          CHECK_SECONDS),
         ("claude", tool("claude", True, "the supervisor and the built-in profiles use Claude Code",
-                        install=CLI_INSTALL["claude"][1]), CHECK_SECONDS),
+                        install=CLI_INSTALL["claude"][1], provider="claude"), CHECK_SECONDS),
         ("codex", tool("codex", False, "only needed for Codex agents (reviewer-codex)",
-                       install=CLI_INSTALL["codex"][1]), CHECK_SECONDS),
-        ("agy", tool("agy", False, "only needed for Google Antigravity agents"), CHECK_SECONDS),
+                       install=CLI_INSTALL["codex"][1], provider="codex"), CHECK_SECONDS),
+        ("agy", tool("agy", False, "only needed for Google Antigravity agents", provider="antigravity"),
+         CHECK_SECONDS),
         ("opencode", tool("opencode", False,
                           "only needed for OpenCode agents (developer-opencode, reviewer-opencode)",
-                          install=CLI_INSTALL["opencode"][1]), CHECK_SECONDS),
+                          install=CLI_INSTALL["opencode"][1], provider="opencode"), CHECK_SECONDS),
         ("sign-in", lambda: signin_checks(repo_root), CHECK_SECONDS),
         ("credentials", credential_checks, CHECK_SECONDS),
         ("cloud", lambda: cloud_checks(repo_root), CHECK_SECONDS),
@@ -616,6 +620,28 @@ def _steps(repo_root: str | None, db: DB | None) -> list[tuple[str, object, floa
         steps.append(("repo", lambda: _repo_checks(repo_root), CHECK_SECONDS))
         steps.append(("working tree", lambda: _working_tree_check(repo_root), CHECK_SECONDS))
     return steps
+
+
+def _git_checks(repo_root: str | None) -> list[Check]:
+    from brindle import git
+
+    cwd = repo_root or os.getcwd()
+    try:
+        version = spawn.read(["git", "--version"], cwd=cwd)
+    except spawn.ToolsMissing as e:
+        return [Check(FAIL, "git", str(e))]
+    except OSError:
+        install = "`xcode-select --install`" if sys.platform == "darwin" else "your package manager"
+        return [Check(FAIL, "git", f"can't run Git. Install it with {install}.")]
+    if version.returncode:
+        return [Check(FAIL, "git", version.stderr.strip() or "`git --version` failed")]
+
+    out = [Check(OK, "git", version.stdout.strip())]
+    if git.missing_identity(cwd):
+        return out + [Check(WARN, "git identity", 'set your commit identity with '
+                            '`git config --global user.name "Your Name"` and '
+                            '`git config --global user.email you@example.com`')]
+    return out + [Check(OK, "git identity", "configured")]
 
 
 def _home_check(db: DB | None) -> list[Check]:
@@ -792,6 +818,7 @@ def stream(repo_root: str | None, db: DB | None = None, disk: bool = False, cwd:
     belongs to the caller's thread, so those run on it, unbounded."""
     bounded = db is None
     skip = 0
+    git_missing = False
     if cwd is not None:
         yield _run_step("python", _python_check, CHECK_SECONDS, bounded)
         skip = 1
@@ -810,12 +837,16 @@ def stream(repo_root: str | None, db: DB | None = None, disk: bool = False, cwd:
                 pass
             return []
 
-        yield _run_step("repository", discover, CHECK_SECONDS, bounded)
+        discovery = _run_step("repository", discover, CHECK_SECONDS, bounded)
+        yield discovery
+        git_missing = any(c.name == "git" and c.level == FAIL for c in discovery)
         repo_root = found[0] if found else None
     steps = _steps(repo_root, db)[skip:]
     if disk:
         steps.append(("disk", lambda: disk_checks(repo_root, db), DISK_SECONDS))
     for name, fn, seconds in steps:
+        if name == "git" and git_missing:
+            continue
         yield _run_step(name, fn, seconds, bounded)
 
 
