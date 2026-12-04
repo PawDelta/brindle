@@ -2247,6 +2247,7 @@ def test_next_session_pr_opens_from_the_same_branch_after_one_merges(db, repo, l
     """A merged session PR stays the session's until its branch has changes of its own beyond it (a
     sync's clean merge from main doesn't count, a merge resolved with new content does); then the next PR opens
     from the same branch, replacing the merged one's row."""
+    from brindle import git
     from brindle.daemon import session_review
 
     sess, first, second = Path(lead.path), "https://github.com/o/r/pull/7", "https://github.com/o/r/pull/8"
@@ -2264,8 +2265,18 @@ def test_next_session_pr_opens_from_the_same_branch_after_one_merges(db, repo, l
         _, reply = _send("GET", "/v1/sessions/lead/pr/readiness")
         return reply["ready"], reply["pr"], session_review.goal_phase(db, "lead")
 
-    _commit(repo, "main.py", "m\n")
+    main = _commit(repo, "main.py", "m\n")
     sh("git merge -q --no-ff main -m sync", sess)       # a sync brings main in: nothing new of its own
+    real_run = git.run
+
+    def unavailable_merge_tree(args, *a, **kw):
+        if args == ["merge-tree", "--write-tree", pushed, main]:
+            return SimpleNamespace(returncode=128, stdout="", stderr="fatal: unable to write tree")
+        return real_run(args, *a, **kw)
+
+    with monkeypatch.context() as unavailable:
+        unavailable.setattr(git, "run", unavailable_merge_tree)
+        assert readiness() == (False, None, ("done", first))
     ready, pr, phase = readiness()
     assert (ready, pr, phase) == (False, None, ("done", first))
     # Main changes the PR's file in a squash brindle recorded (one edited on the forge, so not replayed

@@ -252,6 +252,8 @@ def _merge_content(ws: Workspace, merge: str, parents: list[str], squash: bool) 
     joined = git.run(["merge-tree", "--write-tree", *parents], ws.path, check=False)
     if joined.returncode == 0:
         return joined.stdout.split("\n", 1)[0].strip() != tree
+    if joined.returncode != 1:  # Only exit 1 means Git found a conflict.
+        raise git.GitError(f"couldn't recreate merge {merge[:12]}")
     return tree != git.out(["rev-parse", f"{parents[1]}^{{tree}}"], ws.path)
 
 
