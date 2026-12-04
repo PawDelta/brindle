@@ -1,6 +1,6 @@
 """The native loop as a session's supervisor (design: docs/native-supervisor.md).
 
-Stubs only: each part below is filled in by its own worker, against its
+Each part below is filled in by its own worker, against its
 xfail test in tests/test_native_supervisor.py. The parts:
 
 - tools (``SupervisorTools``): brindle's supervisor tools over an MCP client
@@ -25,14 +25,23 @@ xfail test in tests/test_native_supervisor.py. The parts:
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable, Mapping
+from contextlib import ExitStack
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
+from anyio.from_thread import start_blocking_portal
+from mcp import Client, StdioServerParameters
+from mcp.types import TextContent
+
+from brindle import providers
 from brindle.db import DB
 from brindle.native.permissions import Permissions
-from brindle.native.tools import Tool
+from brindle.native.tools import Tool, ToolResult
 from brindle.profiles import Profile
+from brindle.providers import DELIVERY_NOTE
 
 # -- tools -------------------------------------------------------------------
 
@@ -49,18 +58,42 @@ class SupervisorTools:
     def __init__(self, agent_id: str, *, server: Any = None):
         self.agent_id = agent_id
         self.server = server
+        self._resources: ExitStack | None = None
 
     def __enter__(self) -> "SupervisorTools":
-        raise NotImplementedError("tools: connect to brindle's MCP server")
+        if self._resources is not None:
+            raise RuntimeError("SupervisorTools is already connected")
+        server = self.server
+        if server is None:
+            server = StdioServerParameters(**providers.mcp_server_spec(self.agent_id))
+        with ExitStack() as resources:
+            self._portal = resources.enter_context(start_blocking_portal(name="brindle-supervisor-mcp"))
+            client = Client(server)
+            self._client = resources.enter_context(self._portal.wrap_async_context_manager(client))
+            self._resources = resources.pop_all()
+        return self
 
     def __exit__(self, *exc) -> None:
-        raise NotImplementedError("tools: close the MCP session and its thread")
+        resources, self._resources = self._resources, None
+        if resources is not None:
+            resources.__exit__(*exc)
 
     def tools(self) -> list[Tool]:
         """One Tool per tool the server lists for this caller, under the
         server's own name; ``run`` calls it and returns its text (an MCP
         error result as ``is_error``)."""
-        raise NotImplementedError("tools: wrap the listed MCP tools")
+        if self._resources is None:
+            raise RuntimeError("SupervisorTools must be connected to list tools")
+        listing = self._portal.call(self._client.list_tools)
+        return [Tool(tool.name, tool.description or "", tool.input_schema,
+                     partial(self._call_tool, tool.name)) for tool in listing.tools]
+
+    def _call_tool(self, name: str, arguments: dict) -> ToolResult:
+        result = self._portal.call(self._client.call_tool, name, arguments)
+        text = "\n".join(block.text for block in result.content if isinstance(block, TextContent))
+        if not text and result.structured_content is not None:
+            text = json.dumps(result.structured_content, ensure_ascii=False)
+        return ToolResult(text, bool(result.is_error))
 
 
 # -- delivery ----------------------------------------------------------------
@@ -152,10 +185,12 @@ def end_turn(db: DB, agent_id: str) -> str | None:
 # -- system prompt -----------------------------------------------------------
 
 
-# What a supervisor on the loop needs told that a CLI supervisor's harness
-# says itself: the person reads this chat, its tools are brindle's, and ending
-# the turn is how it waits for workers. Written by the prompt part.
-NATIVE_SUPERVISOR_NOTE = ""
+NATIVE_SUPERVISOR_NOTE = (
+    "You are the brindle supervisor for this session. The person reads your replies directly "
+    "in this chat. Use the brindle supervisor tools to delegate and manage work. When you "
+    "need to wait for a worker, end your turn. Worker results arrive as new messages. "
+    "Give the person your summary in this chat without calling report_result."
+)
 
 
 def system_prompt(profile_prompt: str) -> str:
@@ -163,7 +198,7 @@ def system_prompt(profile_prompt: str) -> str:
     agents._profile_for composed it (supervisor rules, autopilot guide, code
     map, other sessions), NATIVE_SUPERVISOR_NOTE (in place of the worker's
     runner.NATIVE_NOTE) and providers.DELIVERY_NOTE."""
-    raise NotImplementedError("prompt: compose the supervisor's system prompt")
+    return "\n\n".join(filter(None, [profile_prompt, NATIVE_SUPERVISOR_NOTE, DELIVERY_NOTE]))
 
 
 # -- permissions -------------------------------------------------------------
@@ -174,8 +209,12 @@ def supervisor_permissions(mode: str | None, allowed: list[str] | None,
     """Permissions for a native supervisor: every tool in ``brindle_tools``
     (what SupervisorTools listed: the server applies its own refusals)
     allowed; anything else by ``mode`` (the profile's, else
-    config.claude_permission_mode()) and ``allowed``."""
-    raise NotImplementedError("permissions: allow brindle's tools, the rest by mode")
+    config.claude_permission_mode()) and ``allowed``. Only the decision the
+    profile leaves: the loop asks the shared policy first, and its deny or ask
+    stands for brindle's tools too (runner.permission_decision)."""
+    from brindle.config import claude_permission_mode
+
+    return Permissions(mode or claude_permission_mode(), allowed, tools=brindle_tools)
 
 
 # -- launch ------------------------------------------------------------------

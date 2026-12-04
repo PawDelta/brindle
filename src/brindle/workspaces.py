@@ -1323,7 +1323,7 @@ def open_pull_request(ws: Workspace, title: str | None = None, draft: bool = Fal
     head = sha or git.out(["rev-parse", "--verify", f"refs/heads/{ws.branch}"], ws.path)
     if not git.has_pr_changes(ws.path, target, head):
         raise WorkspaceError(f"{ws.branch} has no changes to open a PR against {base}")
-    git.push(ws.path, ws.branch, head)
+    args = []
     if shutil.which("gh"):
         args = ["gh", "pr", "create", "--base", base, "--head", ws.branch]
         if body is None:
@@ -1333,11 +1333,13 @@ def open_pull_request(ws: Workspace, title: str | None = None, draft: bool = Fal
         args += (["--title", title] if title else []) + ["--body", with_footer(body, ws.repo_root, ws, head)]
         if draft:
             args.append("--draft")
-        proc = spawn.action(args, cwd=ws.path)
-        if proc.returncode == 0:
-            return proc.stdout.strip()
-        return existing_pull_request(ws)
-    return None
+    git.push(ws.path, ws.branch, head)
+    if not args:
+        return None
+    proc = spawn.action(args, cwd=ws.path)
+    if proc.returncode == 0:
+        return proc.stdout.strip()
+    return existing_pull_request(ws)
 
 
 def keeps_merged_branches(repo_root: str) -> bool:

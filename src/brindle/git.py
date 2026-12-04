@@ -800,13 +800,13 @@ def _remember(key: tuple[str, ...], verdict: bool | None) -> None:
 
 def _merged_cheap(root: str | Path, b: str, t: str) -> bool | None:
     """Commit ``b`` landed in commit ``t``: True, False, or None when the
-    cheap checks can't tell. Cached; a busy machine's answer isn't."""
+    cheap checks can't tell. A busy machine or a failed merge-tree read leaves no cache entry."""
     key = (b, t)
     if key in _MERGED:
         return _MERGED[key]
     try:
         verdict = _cheap_verdict(root, b, t)
-    except GitBusy:
+    except (GitError, ValueError):
         return None
     _remember(key, verdict)
     return verdict
@@ -826,14 +826,17 @@ def _cheap_verdict(root: str | Path, b: str, t: str) -> bool | None:
                                       root).split()
         if b_tree in (t_tree, mb_tree):
             return True
-        merged = run(["merge-tree", "--write-tree", t, b], root, check=False)
     except GitBusy:
         raise
     except (GitError, ValueError):
         return None
-    if merged.returncode == 0 and merged.stdout.strip():
-        return merged.stdout.split()[0] == t_tree
-    return None    # conflicts (or a git too old for --write-tree)
+    merged = run(["merge-tree", "--write-tree", t, b], root, check=False)
+    if merged.returncode == 1:
+        return None    # A conflict leaves the patch checks to decide.
+    tree = merged.stdout.split()
+    if merged.returncode != 0 or not tree:
+        raise GitError(f"couldn't recreate merge of {b[:12]} into {t[:12]}")
+    return tree[0] == t_tree
 
 
 def _merged_by_patch(root: str | Path, b: str, t: str) -> bool:
@@ -1045,11 +1048,15 @@ def install_attribution_hook(path: str | Path) -> None:
     hook.write_text(
         "#!/bin/sh\n# brindle attribution filter\n"
         + (f'"{chained}" "$1" || exit $?\n' if chained else "")
-        + f'''"{sys.executable}" -c 'import pathlib,re,sys
-p=pathlib.Path(sys.argv[1]); lines=p.read_text().splitlines()
-bad=re.compile(r"(?i)^Co-Authored-By:.*(?:noreply@anthropic\\.com|noreply@openai\\.com|(?:\\d+\\+)?[^ <>]*noreply@google\\.com|google.*noreply)")
-lines=[x for x in lines if not bad.match(x) and not re.match(r"(?i)^\\s*(?:Generated with \\[Claude Code\\]|Generated with Claude Code|🤖 Generated with)",x)]
-p.write_text("\\n".join(lines)+"\\n")' "$1"
+        # Plain shell, no interpreter: the hook outlives this process, and
+        # naming the app's own python would start it from a copy that may be
+        # quarantined or half-replaced by then (brindle.app_install).
+        + '''tmp="$1.brindle.$$"
+LC_ALL=C grep -v -i -E \\
+  -e '^Co-Authored-By:.*(noreply@anthropic\\.com|noreply@openai\\.com|([0-9]+\\+)?[^ <>]*noreply@google\\.com|google.*noreply)' \\
+  -e '^[[:space:]]*(Generated with \\[Claude Code\\]|Generated with Claude Code|🤖 Generated with)' \\
+  "$1" > "$tmp"
+[ $? -le 1 ] && mv -f "$tmp" "$1" || { rm -f "$tmp"; exit 1; }
 ''',
         encoding="utf-8",
     )

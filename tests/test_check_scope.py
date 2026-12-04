@@ -148,6 +148,20 @@ def fake_coverage_run(commands):
     pytest.param("worker-other-session", None, "return LIMIT\n", "return LIMIT + 1\n", "tests/test_a.py::test_a",
                  marks=pytest.mark.variant("A full run on a sibling branch with different pytest configuration "
                                            "must leave the worker's ancestor map available for scoping")),
+    pytest.param("worker-no_map", None, "return LIMIT\n", "return LIMIT + 1\n",
+                 "tests/test_a.py tests/test_b.py tests/test_c.py",
+                 marks=pytest.mark.variant("Without coverage, the worker should run the importing test files")),
+    pytest.param("worker-no_map-capped", None, "return LIMIT\n", "return LIMIT + 1\n",
+                 "tests/test_a.py tests/test_b.py",
+                 marks=pytest.mark.variant("The inference cap should still narrow the run without namesake tests")),
+    pytest.param("worker-no_map-filtered-cap", None, "return LIMIT\n", "return LIMIT + 1\n",
+                 "tests/test_a.py tests/test_b.py tests/test_c.py",
+                 marks=pytest.mark.variant("A keyword filter can match only an affected file beyond the cap")),
+    pytest.param("worker-no_map-no-reached-tests", None, "return LIMIT\n", "return LIMIT + 1\n", None,
+                 marks=pytest.mark.variant("An unscopable worker change still runs full pytest without coverage")),
+    pytest.param("worker-no_map-after-squash", None, "return LIMIT\n", "return LIMIT + 1\n",
+                 "tests/test_a.py::test_a",
+                 marks=pytest.mark.variant("A squash merge should preserve the usefulness of a worker's map")),
     # Every case of a parametrized test, by its node id without parameters.
     pytest.param("merge-main", None, "operation(2.5)", "operation(3.5)", "tests/test_b.py::test_b",
                  marks=pytest.mark.variant("The session checkout's check after a merge of main must scope by the map "
@@ -168,16 +182,26 @@ def fake_coverage_run(commands):
     pytest.param("pre_pr_full", None, "return LIMIT\n", "return LIMIT + 1\n", None,
                  marks=pytest.mark.variant("pre_pr_full: true must keep the full pre-PR run; ignoring the opt-in "
                                            "narrows checks in a repo with no CI")),
-], ids=["worker-node", "other-session-map", "merge-main-node", "import", "outdated-map", "pre_pr", "pre_pr_full"])
+], ids=["worker-node", "other-session-map", "no_map", "no_map_capped", "no_map_filtered_cap", "no_map_no_reached_tests",
+        "no_map_after_squash", "merge-main-node", "import", "outdated-map", "pre_pr", "pre_pr_full"])
 def test_coverage_map_selects_the_tests_that_ran_the_changed_function(db, repo, monkeypatch, where, drift, old, new,
                                                                        ran):
     """A full run records which tests executed each function; a change to one
     function of a module every test imports then runs only the tests that
     executed it, on a worker's branch, after a merge of main and before a PR
     alike."""
-    config = {"checks": [PYTEST], "scoped_checks": "coverage", "pre_pr_full": where == "pre_pr_full"}
-    files = {".brindle/config.json": json.dumps(config), "src/pkg/__init__.py": "", "src/pkg/hub.py": HUB,
-             **{name: "from pkg import hub\n\n\n" + text for name, text in HUB_TESTS.items()}}
+    without_map = where.startswith("worker-no_map") and where != "worker-no_map-after-squash"
+    filtered = where == "worker-no_map-filtered-cap"
+    base_check = f"{PYTEST} -k test_c" if filtered else PYTEST
+    check = f"{base_check} tests" if without_map else base_check
+    config = {"checks": [check], "scoped_checks": "coverage", "pre_pr_full": where == "pre_pr_full"}
+    if where == "worker-no_map-capped" or filtered:
+        config["scoped_checks_max_files"] = 2
+    files = {".brindle/config.json": json.dumps(config), "src/pkg/__init__.py": "", "src/pkg/hub.py": HUB}
+    if where != "worker-no_map-no-reached-tests":
+        files.update({name: "from pkg import hub\n\n\n" + text for name, text in HUB_TESTS.items()})
+    if without_map:
+        files["tests/test_unrelated.py"] = "def test_other(): pass\n"
     for name, text in files.items():
         (repo / name).parent.mkdir(parents=True, exist_ok=True)
         (repo / name).write_text(text)
@@ -186,7 +210,18 @@ def test_coverage_map_selects_the_tests_that_ran_the_changed_function(db, repo, 
     commands = []
     monkeypatch.setattr(autopilot, "run_check", fake_coverage_run(commands))
     root = workspaces.adopt_root(db, str(repo))
-    assert gates.run_checked(db, root, PYTEST, {}, 30)[0]   # the full run records the map
+    if without_map:
+        monkeypatch.setattr(codemap, "graph_path", lambda ws: None)
+    elif where == "worker-no_map-after-squash":
+        recorded = workspaces.create(db, str(repo), "recorded").workspace
+        (Path(recorded.path) / "README.md").write_text("recorded\n")
+        sh("git add README.md && git commit -qm recorded", Path(recorded.path))
+        assert gates.run_checked(db, recorded, PYTEST, {}, 30)[0]
+        sh("git merge --squash recorded", repo)
+        sh("git commit -qm 'squash recorded'", repo)
+        assert not git.is_ancestor(repo, git.head(recorded.path), "HEAD")
+    else:
+        assert gates.run_checked(db, root, PYTEST, {}, 30)[0]   # the full run records the map
     before = sh("git rev-parse HEAD", repo)
     hub = HUB.replace(*drift) if drift else HUB
     if drift:
@@ -205,7 +240,7 @@ def test_coverage_map_selects_the_tests_that_ran_the_changed_function(db, repo, 
         db.add_agent(Agent("w1", ws.id, "developer", "claude", None, "assign", "done", "@0", None, time.time()))
         (Path(ws.path) / "src/pkg/hub.py").write_text(hub.replace(old, new))
         sh("git commit -qam work", Path(ws.path))
-        assert gates.run_checked(db, ws, PYTEST, {}, 30)[0]
+        assert gates.run_checked(db, ws, check, {}, 30)[0]
     elif where.startswith("pre_pr"):   # no worker on the branch: only the PR's own diff narrows it
         ws = workspaces.create(db, str(repo), "sess").workspace
         (Path(ws.path) / "src/pkg/hub.py").write_text(hub.replace(old, new))
@@ -218,6 +253,12 @@ def test_coverage_map_selects_the_tests_that_ran_the_changed_function(db, repo, 
         monkeypatch.setattr(session_sync, "_tell", lambda *a: None)
         session_sync.run_checks(db, root.id, before)
 
+    if without_map:
+        expected = check if ran is None else f"{base_check} {ran}"
+        if filtered:
+            expected += " || [ $? -eq 5 ]"
+        assert [command.rsplit("; ", 1)[-1].removeprefix("exec ") for command in commands] == [expected]
+        return
     assert "--cov-context=test" in commands[0]
     assert commands[2 if where == "worker-other-session" else 1:] == [
         commands[0] if ran is None else f"{PYTEST} {ran}"]
