@@ -376,6 +376,8 @@ def test_a_downloaded_copy_runs_only_once_its_quarantine_is_cleared(own_app, tmp
     assert marks.marked(deep)
 
 
+@pytest.mark.variant("a launcher start on a changed app must not be refused (the dropped cull); "
+                     "off macOS its lines overlap the downloaded-copy scenario, which catches a different gate")
 def test_a_changed_app_still_starts_through_its_launcher(own_app, monkeypatch):
     """The launcher waits for a settled copy itself: refusing it on the first
     look dropped the daemon's exit-time cull after every update."""
