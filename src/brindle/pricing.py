@@ -33,6 +33,7 @@ from __future__ import annotations
 import datetime as _dt
 import re
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 from brindle.model_catalog import ALIASES, CATALOG, FREE, MTOK, Price, normalize
 
@@ -104,7 +105,10 @@ def price_for(model: str | None, extra: dict[str, Price] | None = None) -> Price
 
 
 def is_local(base_url: str | None) -> bool:
-    return bool(base_url) and any(h in base_url for h in ("localhost", "127.0.0.1", "[::1]"))
+    try:
+        return urlsplit(base_url or "").hostname in ("localhost", "127.0.0.1", "::1")
+    except ValueError:
+        return False
 
 
 def profile_price(name: str | None, repo_root: str | None,
@@ -162,7 +166,8 @@ def route_model(model: str) -> str:
     """``model`` as the price table keys it, from a cloud route's own id:
     ``us.anthropic.claude-sonnet-5-5-20261001-v1:0`` (Bedrock) and
     ``publishers/anthropic/models/claude-sonnet-5-5@20261001`` (Vertex) are
-    ``claude-sonnet-5-5``. Any other id is only normalized."""
+    ``claude-sonnet-5-5``. Slash-qualified deployments and vendor/model ids
+    are keyed by their final segment."""
     key = model.strip().rsplit("/", 1)[-1]
     key = _CLOUD_SUFFIX.sub("", _CLOUD_PREFIX.sub("", key))
     return normalize(key or model)

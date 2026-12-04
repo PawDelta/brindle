@@ -11,9 +11,10 @@ import time
 from collections.abc import Callable
 from typing import Literal, NamedTuple
 
-from brindle import agents, bus, config, git, identity_lock, model_names, pipeline, providers, status_cache, tmux
+from brindle import agents, bus, config, git, identity_lock, model_names, pipeline, profiles, providers, status_cache, tmux
 from brindle import usage as usage_mod
 from brindle.db import DB, NATIVE_SUBAGENT_STALE, Agent, NativeSubagent, Workspace
+from brindle.native import route as native_route
 from brindle.view_reads import ViewReads
 
 log = logging.getLogger(__name__)
@@ -312,8 +313,6 @@ def _visible_native_subagents(subs: list[NativeSubagent], now: float) -> list[di
 
 def _agent_role(a: Agent, repo_root: str | None) -> str | None:
     """The role of ``a``'s profile (profiles.base_role); None when it can't be read."""
-    from brindle import profiles
-
     try:
         return profiles.base_role(a.profile, repo_root)
     except Exception:  # noqa: BLE001 - a display extra: a bad profile file never breaks the sidebar
@@ -321,8 +320,18 @@ def _agent_role(a: Agent, repo_root: str | None) -> str | None:
         return None
 
 
-def _agent_surface(a: Agent, repo_root: str | None) -> Literal["native", "terminal"]:
+def _native_profile(a: Agent, repo_root: str | None) -> profiles.Profile | None:
     if a.provider != "native":
+        return None
+    try:
+        profile = profiles.load_profile(a.profile, repo_root)
+    except (KeyError, OSError, ValueError):
+        return None
+    return profile if profile.provider == "native" else None
+
+
+def _agent_surface(profile: profiles.Profile | None) -> Literal["native", "terminal"]:
+    if profile is None:
         return "terminal"
     try:
         enabled = config.user_settings().get("native_view")
@@ -331,31 +340,19 @@ def _agent_surface(a: Agent, repo_root: str | None) -> Literal["native", "termin
     if enabled is not True and enabled != "on":
         return "terminal"
 
-    from brindle import profiles
-
-    try:
-        profile = profiles.load_profile(a.profile, repo_root)
-    except (KeyError, profiles.ProfileError, OSError, UnicodeError):
-        return "terminal"
-    if (profile.provider == "native" and profile.auth != "subscription"
-            and not profiles.subscription_token_problem(profile)):
+    if profile.auth != "subscription" and not profiles.subscription_token_problem(profile):
         return "native"
     return "terminal"
 
 
-def _native_meter(a: Agent, repo_root: str | None, u) -> dict:
+def _native_meter(a: Agent, profile: profiles.Profile, repo_root: str | None, u) -> dict:
     """What the drawn session view's header says of a native agent: its route
     (``route``, ``local``): where its last request went, else its profile's;
     its tokens (``tokens_total``) and, when every billed request's price is
     known on the route it took, an estimate of what they cost (``cost_usd``)
     with the date of the rates behind it (``cost_as_of``)."""
-    from brindle import pricing, profiles
-    from brindle.native import route as native_route
+    from brindle import pricing
 
-    try:
-        profile = profiles.load_profile(a.profile, repo_root)
-    except (KeyError, profiles.ProfileError, OSError, UnicodeError):
-        return {}
     configured = native_route.of_profile(profile)
 
     def route_of(where) -> native_route.Route:
@@ -398,7 +395,8 @@ def agent_entry(db: DB, a: Agent, *, detail: bool = False,
         ws = db.get_workspace(a.workspace_id)
         repo_root = ws.repo_root if ws else None
     role = _agent_role(a, repo_root)
-    surface = _agent_surface(a, repo_root)
+    profile = _native_profile(a, repo_root)
+    surface = _agent_surface(profile)
     who = identity_lock.locked_by(a.id)
     if who:
         # Another identity's session: structure only, nothing read from its
@@ -442,15 +440,21 @@ def agent_entry(db: DB, a: Agent, *, detail: bool = False,
         entry["milestone"] = milestone
     if u and u.total:
         entry["tokens"] = usage_mod.short_summary(u)
-    if surface == "native":
-        entry.update(_native_meter(a, repo_root, u))
     model = (u.model if u else None) or db.agent_launch_model(a.id)
+    local = False
+    if profile is not None:
+        model = model or profile.model
+        if surface == "native":
+            entry.update(_native_meter(a, profile, repo_root, u))
+            local = entry["local"]
+        else:
+            local = native_route.of(profile.api, profile.base_url).local
     if model:
         entry["model"] = model
     # How a person reads the worker: its job size, and its model as brindle.model_names names it.
     if a.weight:
         entry["weight"] = a.weight
-    entry["model_display"] = model_names.model_name(model, a.provider).display
+    entry["model_display"] = model_names.model_name(model, a.provider, local=local).display
     unread = db.unread_count(a.id)
     if unread:
         entry["unread"] = unread

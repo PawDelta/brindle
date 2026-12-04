@@ -151,13 +151,37 @@ def test_unpinned_profile_shows_the_launched_model(db, repo, monkeypatch, codex_
     assert (entry["model"], entry["model_display"]) == (model, display)
 
 
-@pytest.mark.variant("managed and suffixed Claude ids must name the right model, not the raw route id")
-def test_full_claude_ids_resolve_to_their_model():
-    # An env override or managed route gives a full id, not the alias.
-    managed = model_names.model_name("eu.anthropic.claude-opus-x-v1:0", "claude")
-    assert managed.family == "Claude" and "Opus" in managed.display
-    assert "eu.anthropic" not in managed.display
-    assert model_names.model_name("claude-sonnet-5-5[1m]", "claude") == model_names.MODELS["sonnet"]
+@pytest.mark.parametrize("model, provider, display", [
+    pytest.param("claude-sonnet-5-5[1m]", "claude", "Claude Sonnet 5.5", marks=pytest.mark.variant(
+        "a context-window suffix must preserve the Claude model's display name")),
+    pytest.param("eu.anthropic.claude-opus-x-v1:0", "claude", "Claude Opus X", marks=pytest.mark.variant(
+        "an uncatalogued Bedrock model must still lose its serving version")),
+    pytest.param("us.anthropic.claude-sonnet-4-5-20250929-v1:0", "native", "Claude Sonnet 4.5",
+                 marks=pytest.mark.variant("Bedrock inference profile IDs include both a date and a serving version")),
+    pytest.param("publishers/google/models/gemini-3.8-flash-20261101-v1", "native", "Gemini 3.8 Flash",
+                 marks=pytest.mark.variant("Vertex publisher paths can qualify a versioned model")),
+    pytest.param("azure/gpt-5.4-mini-v1", "native", "GPT‑5.4 Mini", marks=pytest.mark.variant(
+        "an Azure deployment with a versioned model name should show the underlying model")),
+    pytest.param("qwen/qwen3-coder-480b-a35b-20250701-v1", "native", "Qwen3 Coder 480B A35B",
+                 marks=pytest.mark.variant("OpenRouter vendor IDs also wrap uncatalogued models")),
+])
+def test_full_model_ids_resolve_to_their_model(model, provider, display):
+    assert model_names.model_name(model, provider).display == display
+
+
+def test_hosted_native_agent_shows_its_profile_model_before_any_reply(db, repo, monkeypatch):
+    from brindle import config, view, workspaces
+    from brindle.db import Agent
+    from test_pricing import profile
+
+    profile(repo, "hosted", provider="native", model="gpt-5.4-mini", base_url="https://api.openai.com/v1")
+    monkeypatch.setattr(config, "user_settings", lambda: {"native_view": True})
+    ws = workspaces.adopt_root(db, str(repo))
+    agent = Agent("n1", ws.id, "hosted", "native", None, "handoff", "processing", "%1", None, 1.0)
+    db.add_agent(agent)
+    entry = view.agent_entry(db, agent, alive=True, read_screen=False)
+    assert (entry["surface"], entry["local"]) == ("native", False)
+    assert entry["model_display"] == "GPT‑5.4 Mini"
 
 
 @pytest.mark.variant("an effort-suffixed id must price as its base model and report the effort")
