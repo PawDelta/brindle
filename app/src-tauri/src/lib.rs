@@ -38,10 +38,29 @@ mod updates;
 pub mod visual_scheme;
 mod wsl;
 
+use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, Runtime};
 
 const TRAY_ID: &str = "inbox";
+const TRAY_OPEN_ID: &str = "tray-open";
+const TRAY_QUIT_ID: &str = "tray-quit";
+
+/// What a tray menu item does (Windows and Linux).
+#[derive(Debug, PartialEq)]
+enum TrayAction {
+    Open,
+    Quit,
+}
+
+/// The action a menu event's id stands for; none for any other menu's item.
+fn tray_action(id: &str) -> Option<TrayAction> {
+    match id {
+        TRAY_OPEN_ID => Some(TrayAction::Open),
+        TRAY_QUIT_ID => Some(TrayAction::Quit),
+        _ => None,
+    }
+}
 
 /// The tray icon's badge: the count beside the icon (macOS menu bar) and in
 /// its tooltip everywhere.
@@ -373,6 +392,22 @@ fn run_app() {
             if let Some(icon) = app.default_window_icon() {
                 tray = tray.icon(icon.clone());
             }
+            // Windows and Linux have no app menu to quit from, so the tray icon carries one.
+            // On macOS the app menu has Quit and the icon stays as it is.
+            if cfg!(not(target_os = "macos")) {
+                let open = MenuItem::with_id(app, TRAY_OPEN_ID, "Open brindle", true, None::<&str>)?;
+                let quit = MenuItem::with_id(app, TRAY_QUIT_ID, "Quit brindle", true, None::<&str>)?;
+                tray = tray
+                    .menu(&Menu::with_items(app, &[&open, &quit])?)
+                    // A left click opens the window (above), not the menu.
+                    .show_menu_on_left_click(false)
+                    .on_menu_event(|app, event| match tray_action(event.id().as_ref()) {
+                        Some(TrayAction::Open) => show_main_window(app),
+                        // RunEvent::Exit runs its cleanup.
+                        Some(TrayAction::Quit) => app.exit(0),
+                        None => {}
+                    });
+            }
             tray.build(app)?;
             updates::check_in_background(app.handle(), &daemon::brindle_home());
             #[cfg(any(target_os = "windows", target_os = "linux"))]
@@ -468,6 +503,14 @@ mod ipc_tests {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tray_menu_ids_map_to_their_actions() {
+        assert_eq!(tray_action(TRAY_OPEN_ID), Some(TrayAction::Open));
+        assert_eq!(tray_action(TRAY_QUIT_ID), Some(TrayAction::Quit));
+        // The handler hears every menu's events: another's item does nothing.
+        assert_eq!(tray_action("copy"), None);
+    }
 
     #[test]
     fn local_open_rejects_urls_and_relative_paths() {
