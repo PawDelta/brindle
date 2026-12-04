@@ -491,13 +491,17 @@ def test_the_apps_view_is_a_control_client(psmux, monkeypatch):
     assert killed
 
 
-def test_a_view_starts_from_the_screen_not_from_what_psmux_kept(psmux, monkeypatch, brindle_home):
-    """psmux sends a pane's old output with its next, and logs what a view types."""
-    lines, posted = queue.Queue(), queue.Queue()
-    log = brindle_home / "psmux" / "cc_debug.log"
-    log.parent.mkdir(parents=True)
-    log.write_text("send-keys -H 70 77")
-    replies = {"display-message": "%1 90 3 0 0 0 0 0 0\n", "capture-pane": "now\n"}
+def state(width=90, alternate=0, height=25, history=0):
+    """A view's state reply (pty_view.STATE_FORMAT) for pane %1, its cursor at column 3, row 1."""
+    return f"%1 {width} 3 1 {alternate} 0 0 0 0 {height} {history}\n"
+
+
+@pytest.fixture
+def control(psmux, monkeypatch):
+    """A psmux control client that is only its answers: each command it is sent goes to
+    ``asked`` and is answered from ``replies`` (by its first word); ``lines`` is its output."""
+    lines, asked = queue.Queue(), queue.Queue()
+    replies = {"display-message": state(), "capture-pane": "now\n"}
 
     class Stdin(io.BytesIO):
         sent = 0
@@ -505,6 +509,7 @@ def test_a_view_starts_from_the_screen_not_from_what_psmux_kept(psmux, monkeypat
         def write(self, data):
             for command in data.decode().splitlines():
                 self.sent += 1
+                asked.put(command.split()[0])
                 reply = f"%begin 5 {self.sent} 1\n{replies.get(command.split()[0], '')}%end 5 {self.sent} 1\n"
                 for line in reply.encode().splitlines(True):
                     lines.put(line)
@@ -512,18 +517,90 @@ def test_a_view_starts_from_the_screen_not_from_what_psmux_kept(psmux, monkeypat
     monkeypatch.setattr(spawn, "start", lambda argv, **kwargs: SimpleNamespace(
         pid=1, stdin=Stdin(), stdout=iter(lines.get, None), wait=lambda: 0, kill=lambda: lines.put(None)))
     monkeypatch.setattr(pty_view, "own_servers", lambda: {tmux.current_server()})
-    view = pty_view.PtyView.open(tmux.current_server(), "%300001", 90, 25)
+    return SimpleNamespace(lines=lines, asked=asked, replies=replies,
+                           open=lambda: pty_view.PtyView.open(tmux.current_server(), "%300001", 90, 25))
+
+
+def seeded(posted):
+    """The next seed posted, and what was posted before its history frame."""
+    before = []
+    while not isinstance(item := posted.get(True, 5), dict):
+        before.append(item)
+    return before, item, posted.get(True, 5)
+
+
+def test_a_view_starts_from_the_screen_not_from_what_psmux_kept(control, brindle_home):
+    """psmux sends a pane's old output with its next, and logs what a view types."""
+    posted = queue.Queue()
+    log = brindle_home / "psmux" / "cc_debug.log"
+    log.parent.mkdir(parents=True)
+    log.write_text("send-keys -H 70 77")
+    view = control.open()
     assert log.is_dir()
     view.start_reading(posted.put)
-    assert b"now" in posted.get(True, 5)
-    lines.put(b"%output %1 old\\015\\012\n")
-    again = posted.get(True, 5)
-    assert b"now" in again and b"old" not in again
-    lines.put(b"%output %2 another pane's\n")
-    lines.put(b"%output %1 new\\033[c\n")       # a question psmux has answered: xterm.js mustn't
+    assert b"now" in seeded(posted)[2]
+    control.lines.put(b"%output %1 old\\015\\012\n")
+    before, _, again = seeded(posted)
+    assert before == [] and b"now" in again and b"old" not in again
+    control.lines.put(b"%output %2 another pane's\n")
+    control.lines.put(b"%output %1 new\\033[c\n")       # a question psmux has answered: xterm.js mustn't
     assert posted.get(True, 5) == b"new"
     view.close()
     assert posted.get(True, 5) == 0
+
+
+@pytest.mark.variant("the re-seed tests run the seed builder; only this one checks its bytes")
+def test_a_seed_leaves_xterms_buffer_holding_the_history_and_the_screen():
+    """capture-pane gives the history, then the screen; xterm.js shows the screen at its foot, from its top row
+    even where the pane is shorter than the view (its output places the cursor from that row)."""
+    history, screen = pty_view.split_capture([b"h1", b"\x1b[31mh2", b"s1"], 2, 2)
+    assert (history, screen) == ([b"h1", b"\x1b[31mh2"], [b"s1", b""])
+    assert pty_view.seed(history, screen, 3, (4, 0), {b"1049": b"l", b"2004": b"h"}) == (
+        b"\x1b[?2026h\x1b[?1049l\x1b[m\x1b[H\x1b[2J\x1b[3J"
+        b"h1\x1b[m\r\n\x1b[31mh2\x1b[m\r\ns1\x1b[m\r\n\x1b[m\r\n\x1b[m"
+        b"\x1b[?2004h\x1b[1;5H\x1b[?2026l")
+
+
+@pytest.mark.parametrize("drift, shown", [
+    pytest.param(lambda c: c.lines.put(b"%output %1 " + b"x" * 65536 + b"\n"), [b"x" * 65536], id="a full read"),
+    pytest.param(lambda c: (c.replies.update({"display-message": state(width=80)}),
+                            c.lines.put(b"%layout-change @1 b25f,80x25,0,0,1\n")), [], id="resized"),
+    pytest.param(lambda c: (c.replies.update({"display-message": state(history=40)}),
+                            c.lines.put(b"%output %1 x\\015\\012\n")), [b"x\r\n"], id="history grew past the line feeds"),
+])
+def test_a_view_is_seeded_again_once_its_scrollback_drifted(control, drift, shown):
+    """xterm.js's scrollback stops being psmux's history: the output goes on, and once the
+    pane is still the view is seeded again, once."""
+    posted = queue.Queue()
+    view = control.open()
+    view.start_reading(posted.put)
+    seeded(posted)
+    control.lines.put(b"%output %1 old\n")      # what psmux kept: a seed in its place
+    seeded(posted)
+    while control.asked.qsize():
+        control.asked.get()
+    drift(control)
+    before, frame, again = seeded(posted)
+    assert before == shown and list(frame) == ["history"] and b"now" in again
+    asked = [control.asked.get(True, 5) for _ in range(control.asked.qsize())]
+    assert asked.count("capture-pane") == 1
+    view.close()
+    assert posted.get(True, 5) == 0
+
+
+def test_a_full_screen_programs_view_is_seeded_when_it_leaves_the_alternate_screen(control):
+    """capture-pane gives only the alternate screen while a program has it."""
+    control.replies.update({"display-message": state(alternate=1, height=2, history=0), "capture-pane": "a1\na2\n"})
+    posted = queue.Queue()
+    view = control.open()
+    view.start_reading(posted.put)
+    drawn = posted.get(True, 5)
+    assert b"\x1b[?1049h" in drawn and b"a2" in drawn and b"\x1b[3J" not in drawn
+    control.replies.update({"display-message": state(height=2, history=1), "capture-pane": "h\ns1\ns2\n"})
+    control.lines.put(b"%output %1 \\033[?1049l\n")
+    before, frame, again = seeded(posted)
+    assert before == [] and frame == pty_view.history_frame(1) and b"h\x1b[m\r\ns1\x1b[m\r\ns2" in again
+    view.close()
 
 
 def test_what_is_typed_in_a_view_is_the_panes_last_input(psmux):

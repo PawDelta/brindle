@@ -271,6 +271,11 @@ def _default_size(session: str, size: tuple[int, int]) -> None:
     _tmux("set-option", "-t", session, "default-size", f"{size[0]}x{size[1]}", check=False)
 
 
+# The lines of history a brindle session's panes keep (tmux's default is 2,000): the
+# Windows app's view shows all of it, scrolled in xterm.js (pty_view.ControlView).
+HISTORY_LINES = 50_000
+
+
 def ensure_session(session: str, cwd: str, env: dict[str, str], size: tuple[int, int] | None = None) -> None:
     """Create a detached session whose first window is a plain shell, sized
     for the terminal that will attach to it (see terminal_size): its new
@@ -303,7 +308,9 @@ def ensure_session(session: str, cwd: str, env: dict[str, str], size: tuple[int,
     terminal = None if size else terminal_size()
     first = size or terminal
     size_args = ["-x", str(first[0]), "-y", str(first[1])] if first else []
-    _tmux("new-session", "-d", "-s", session, "-n", "shell", "-c", cwd, *size_args, *env_args)
+    # With the history its panes keep: those made from now on (an agent's window) take it.
+    _tmux(*_chain([["new-session", "-d", "-s", session, "-n", "shell", "-c", cwd, *size_args, *env_args],
+                   ["set-option", "-t", f"={session}:", "history-limit", str(HISTORY_LINES)]]))
     if terminal:
         # Known only now: the server (and the person's config) may have just started.
         size = (terminal[0], max(terminal[1] - status_lines(session), 1))

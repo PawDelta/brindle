@@ -52,6 +52,11 @@
       "difference": "list-panes -a and list-sessions ask every session: about 50 ms for each (1.2 s for 25). A new session takes about 0.9 s.",
       "call_sites": ["tmux.list_panes", "tmux.agent_panes", "tmux.session_infos"],
       "how": "shared_panes already keeps a listing for a second."
+    },
+    {
+      "difference": "A control client has no scrollback to scroll: a shell sets no mouse mode, so the app's wheel became arrow keys. psmux reads a pane's output 64 KiB at a time and, in a flood, drops what came between two full reads from %output (its own history keeps it). capture-pane -S - gives the history and the screen, or only the alternate screen while a program has it.",
+      "call_sites": ["tmux.ensure_session", "daemon/pty_view.py (ControlView)", "app/src/components/PtyTerminal.tsx"],
+      "how": "set-option -t =<session>: history-limit 50000 (tmux.HISTORY_LINES) as the session is made, as on tmux: the panes made after it take it. xterm.js keeps the scrollback, seeded from capture-pane -e -p -S - after a {\"history\"} frame, and seeded again once the pane is still after a resize, a 65,536-byte %output chunk, or history grown past the line feeds shown."
     }
   ],
   "cases": [

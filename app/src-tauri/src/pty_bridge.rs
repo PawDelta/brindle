@@ -9,7 +9,9 @@
 //! The socket: the token first (as every daemon stream sends it), then
 //! `{"server", "target", "cols", "rows"}`; after that the frames are
 //! examples/pty_ws.rs's. Down: binary, the client's bytes; text
-//! `{"crop": {cols, left, width}}`, `{"exit": code}` or `{"error": message}`.
+//! `{"crop": {cols, left, width}}`, `{"history": {lines, scrollback}}` (psmux's
+//! views: the bytes after it replace xterm.js's scrollback), `{"exit": code}` or
+//! `{"error": message}`.
 //! Up: text `{"type": "input", "data"}`, `{"type": "resize", "cols", "rows"}`
 //! `{"type": "focus"}` or `{"type": "look"}`.
 //!
@@ -177,11 +179,19 @@ struct InputLost {
     reason: String,
 }
 
+/// Before a psmux view's seed: the lines of history it brings, and the scrollback to keep.
+#[derive(Deserialize)]
+struct History {
+    lines: usize,
+    scrollback: usize,
+}
+
 /// A text frame down.
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Down {
     Crop(Crop),
+    History(History),
     Exit(i32),
     Error(String),
     #[serde(rename = "input_lost")]
@@ -194,6 +204,7 @@ pub fn event_of(message: Message) -> Option<PtyViewEvent> {
         Message::Binary(bytes) => Some(PtyViewEvent::Data { data: base64(&bytes) }),
         Message::Text(text) => match serde_json::from_str(&text).ok()? {
             Down::Crop(Crop { cols, left, width }) => Some(PtyViewEvent::Crop { cols, left, width }),
+            Down::History(History { lines, scrollback }) => Some(PtyViewEvent::History { lines, scrollback }),
             Down::Exit(code) => Some(PtyViewEvent::Exit { code }),
             Down::Error(message) => Some(PtyViewEvent::Error { message }),
             Down::InputLost(InputLost { bytes, reason }) => Some(PtyViewEvent::InputLost { bytes, reason }),
@@ -416,6 +427,7 @@ mod tests {
                 4,
                 vec![
                     Message::text(r#"{"crop": {"cols": 31, "left": 0, "width": null}}"#),
+                    Message::text(r#"{"history": {"lines": 7, "scrollback": 50000}}"#),
                     Message::binary(b"hi".to_vec()),
                     Message::text(r#"{"exit": 0}"#),
                 ],
@@ -451,6 +463,7 @@ mod tests {
             events.iter().collect::<Vec<_>>(),
             [
                 PtyViewEvent::Crop { cols: 31, left: 0, width: None },
+                PtyViewEvent::History { lines: 7, scrollback: 50000 },
                 PtyViewEvent::Data { data: base64(b"hi") },
                 PtyViewEvent::Exit { code: 0 },
             ]
