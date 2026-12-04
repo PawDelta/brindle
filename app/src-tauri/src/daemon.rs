@@ -1,6 +1,6 @@
 //! The engine connection. The app finds the local brindle daemon through
 //! `~/.brindle/daemon.json` (written 0600 by `brindle daemon`: socket, port,
-//! token, version, pid, install stamp; see brindle/daemon/lifecycle.py), starts
+//! token, version, pid, process birth, install stamp; see brindle/daemon/lifecycle.py), starts
 //! one when none runs (an app that carries its engine uses only that engine's
 //! daemon, see `reuse`), and carries the webview's requests and event stream
 //! over its Unix socket (or 127.0.0.1 when it listens on TCP only). The token stays
@@ -113,6 +113,7 @@ pub struct DaemonInfo {
     pub version: String,
     pub pid: u32,
     pub(crate) install_stamp: Option<InstallStamp>,
+    pub(crate) process_birth: Option<String>,
 }
 
 pub fn parse_info(text: &str) -> Result<DaemonInfo, String> {
@@ -244,7 +245,7 @@ fn install_stamp(engine: &Path) -> Option<InstallStamp> {
 }
 
 #[cfg(not(windows))]
-type ProcessStart = (u64, u64);
+type ProcessStart = String;
 
 #[cfg(target_os = "macos")]
 fn process_start(pid: u32) -> Option<ProcessStart> {
@@ -255,7 +256,8 @@ fn process_start(pid: u32) -> Option<ProcessStart> {
     let read = unsafe {
         libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&mut info as *mut libc::proc_bsdinfo).cast(), size)
     };
-    (read == size).then_some((info.pbi_start_tvsec, info.pbi_start_tvusec))
+    (read == size && info.pbi_start_tvsec != 0)
+        .then(|| format!("{}:{}", info.pbi_start_tvsec, info.pbi_start_tvusec))
 }
 
 #[cfg(target_os = "linux")]
@@ -264,8 +266,10 @@ fn process_start(pid: u32) -> Option<ProcessStart> {
     // Comm is parenthesized and may contain spaces. Counting from state (field 3),
     // the process start time (field 22) is at index 19.
     let (_, fields) = stat.rsplit_once(") ")?;
-    let started = fields.split_whitespace().nth(19)?.parse().ok()?;
-    Some((started, 0))
+    let started: u64 = fields.split_whitespace().nth(19)?.parse().ok()?;
+    static BOOT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let boot = BOOT.get_or_init(|| std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok());
+    Some(format!("{}:{started}", boot.as_ref()?.trim()))
 }
 
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
@@ -277,17 +281,18 @@ fn process_start(_pid: u32) -> Option<ProcessStart> {
 struct DiscoveredDaemon {
     info: DaemonInfo,
     started: Option<ProcessStart>,
+    verified: bool,
 }
 
 #[cfg(not(windows))]
 impl DiscoveredDaemon {
     #[cfg(test)]
     fn capture(info: DaemonInfo) -> Self {
-        Self { started: process_start(info.pid), info }
+        Self { started: process_start(info.pid), info, verified: true }
     }
 
     fn same_generation(&self) -> bool {
-        self.started.map_or(true, |started| process_start(self.info.pid) == Some(started))
+        self.started.as_ref().map_or(true, |started| process_start(self.info.pid).as_ref() == Some(started))
     }
 
     fn running(&self) -> bool {
@@ -295,11 +300,11 @@ impl DiscoveredDaemon {
     }
 
     fn matches_record(&self, current: &DaemonInfo) -> bool {
-        current.pid == self.info.pid && current.token == self.info.token
+        current.pid == self.info.pid && current.token == self.info.token && current.process_birth == self.info.process_birth
     }
 
-    fn may_signal(&self, home: &Path) -> bool {
-        if !is_daemon(self.info.pid) { return false; }
+    fn may_signal(&self, home: &Path) -> Result<bool, String> {
+        if !is_daemon(self.info.pid) { return Ok(false); }
         let same_owner = match std::fs::read_to_string(home.join("daemon.json")) {
             Ok(text) => parse_info(&text).is_ok_and(|current| self.matches_record(&current)),
             // An original daemon can unlink its record during shutdown. Its
@@ -307,8 +312,48 @@ impl DiscoveredDaemon {
             Err(e) if e.kind() == io::ErrorKind::NotFound => self.started.is_some(),
             Err(_) => false,
         };
-        same_owner && self.same_generation()
+        if !same_owner || !self.same_generation() { return Ok(false); }
+        if !self.verified {
+            return Err(format!("couldn't verify ownership of the previous brindle daemon (pid {})", self.info.pid));
+        }
+        Ok(true)
     }
+}
+
+/// Legacy daemons did not publish their process birth. Verify their token on
+/// a Unix socket whose peer the kernel identifies as the recorded process.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn legacy_daemon_owns_endpoint(info: &DaemonInfo) -> bool {
+    let Some(stream) = info.socket.as_ref().and_then(|path| UnixStream::connect(path).ok()) else { return false };
+    legacy_peer_accepts(stream, info)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn legacy_peer_accepts(stream: UnixStream, info: &DaemonInfo) -> bool {
+    use std::os::fd::AsRawFd;
+
+    #[cfg(target_os = "macos")]
+    let (mut peer, level, option) = (0 as libc::pid_t, libc::SOL_LOCAL, libc::LOCAL_PEERPID);
+    #[cfg(target_os = "linux")]
+    let (mut peer, level, option) = (libc::ucred { pid: 0, uid: 0, gid: 0 }, libc::SOL_SOCKET, libc::SO_PEERCRED);
+    let expected = std::mem::size_of_val(&peer) as libc::socklen_t;
+    let mut len = expected;
+    // SAFETY: the stream is live and both output buffers are sized for the selected option.
+    let status = unsafe { libc::getsockopt(stream.as_raw_fd(), level, option, std::ptr::from_mut(&mut peer).cast(), &mut len) };
+    #[cfg(target_os = "macos")]
+    let pid = peer;
+    #[cfg(target_os = "linux")]
+    let pid = peer.pid;
+    if status != 0 || len != expected || u32::try_from(pid).ok() != Some(info.pid) { return false; }
+
+    let mut conn = Conn::Unix(stream);
+    conn.set_timeout(Some(CHECK_TIMEOUT)).is_ok()
+        && send_request(&mut conn, &info.token, "GET", "/v1/meta", None).is_ok_and(|reply| reply.status == 200)
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+fn legacy_daemon_owns_endpoint(_info: &DaemonInfo) -> bool {
+    false
 }
 
 /// Stop the discovered daemon of brindle's home `home`, sending SIGTERM unless it
@@ -317,8 +362,11 @@ impl DiscoveredDaemon {
 /// it says it is pausing its sessions (`pausing`), the wait goes on, up to
 /// PAUSE_GRACE in all, and ends `grace` after it stops saying so.
 #[cfg(not(windows))]
-fn stop_daemon(home: &Path, daemon: &DiscoveredDaemon, grace: Duration) -> Result<(), String> {
+fn stop_daemon(home: &Path, daemon: &mut DiscoveredDaemon, grace: Duration) -> Result<(), String> {
     let pid = daemon.info.pid;
+    if !daemon.verified && daemon.info.process_birth.is_none() && daemon.started.is_some() {
+        daemon.verified = legacy_daemon_owns_endpoint(&daemon.info) && daemon.same_generation();
+    }
     #[cfg(target_os = "macos")]
     {
         let events = events::Events::new(home).map_err(|e| e.to_string())?;
@@ -348,7 +396,7 @@ fn stop_daemon_while(
     let pid_t = libc::pid_t::try_from(pid).map_err(|_| format!("bad daemon pid {pid}"))?;
     let already_pausing = says_pausing();
     if !already_pausing {
-        if !daemon.may_signal(home) { return Ok(()); }
+        if !daemon.may_signal(home)? { return Ok(()); }
         // SAFETY: kill only sends a signal. The daemon identity was just checked.
         unsafe { libc::kill(pid_t, libc::SIGTERM) };
     }
@@ -372,7 +420,7 @@ fn stop_daemon_while(
             if killed {
                 return Err(format!("the previous brindle daemon (pid {pid}) didn't stop, even killed"));
             }
-            if !daemon.may_signal(home) { return Ok(()); }
+            if !daemon.may_signal(home)? { return Ok(()); }
             // SAFETY: kill only sends a signal. The daemon identity was just checked.
             unsafe { libc::kill(pid_t, libc::SIGKILL) };
             killed = true;
@@ -423,7 +471,13 @@ fn discover_with(home: &Path, sample_start: impl FnOnce(u32) -> Option<ProcessSt
     let path = home.join("daemon.json");
     let read_record = || parse_info(&std::fs::read_to_string(&path).ok()?).ok();
     let info = read_record()?;
-    let daemon = DiscoveredDaemon { started: sample_start(info.pid), info };
+    let started = sample_start(info.pid);
+    let verified = match &info.process_birth {
+        Some(birth) if started.as_ref() == Some(birth) => true,
+        Some(_) => return None,
+        None => false,
+    };
+    let daemon = DiscoveredDaemon { started, info, verified };
     // The process at this PID might have changed while its start was sampled.
     // Require the same published owner before trusting the sampled generation.
     let current = read_record()?;
@@ -632,9 +686,10 @@ pub(crate) fn stop_app_daemon() {
 #[cfg(target_os = "macos")]
 fn stop_app_daemon_in(home: &Path) {
     let own = APP_CHILDREN.lock().map(|own| own.clone()).unwrap_or_default();
-    if let Some(daemon) = discover_in(home) {
-        if daemon.started.is_some_and(|started| own.contains(&(daemon.info.pid, started))) {
-            let _ = stop_daemon(home, &daemon, STOP_GRACE);
+    if let Some(mut daemon) = discover_in(home) {
+        if daemon.started.as_ref().is_some_and(|started| own.iter().any(|(pid, birth)| *pid == daemon.info.pid && birth == started)) {
+            daemon.verified = true;
+            let _ = stop_daemon(home, &mut daemon, STOP_GRACE);
         }
     }
 }
@@ -1092,7 +1147,7 @@ fn start_in(
                 match engine.map(|engine| reuse_running(engine, info)) {
                     Some(Reuse::Conflict(why)) => return Err(why),
                     _ => {
-                        replace_daemon(home, &daemon)?;
+                        replace_daemon(home, daemon)?;
                         child = start_daemon(start_command(bin, path, engine), home, &log_path)?;
                         set_step(home, Some((StartStep::Starting { pid: child.id() }, since)));
                         continue;
@@ -1206,7 +1261,7 @@ fn ensure_in(
         // build matches. Preserve its pause budget and wait for it to release
         // the home before starting another daemon, just as replacement does.
         Reuse::Use | Reuse::Replace => {
-            replace_daemon(home, &daemon)?;
+            replace_daemon(home, daemon)?;
             start()
         }
         Reuse::Conflict(why) => Err(why),
@@ -1214,10 +1269,10 @@ fn ensure_in(
 }
 
 #[cfg(not(windows))]
-fn replace_daemon(home: &Path, daemon: &DiscoveredDaemon) -> Result<(), String> {
+fn replace_daemon(home: &Path, mut daemon: DiscoveredDaemon) -> Result<(), String> {
     set_step(home, Some((StartStep::Stopping { pid: daemon.info.pid }, Instant::now())));
     crate::startup::mark("engine_swap_started");
-    stop_daemon(home, daemon, STOP_GRACE)?;
+    stop_daemon(home, &mut daemon, STOP_GRACE)?;
     crate::startup::mark("engine_swap");
     Ok(())
 }
@@ -1960,6 +2015,7 @@ mod tests {
                 version: "0.5.0".into(),
                 pid: 4242,
                 install_stamp: None,
+                process_birth: None,
             })
         );
         let tcp = parse_info(r#"{"socket": null, "port": 47321, "token": "t", "version": "0.5.0", "pid": 7}"#);
@@ -2265,11 +2321,9 @@ mod tests {
             .unwrap();
         let _ = std::fs::remove_dir_all(home);
         std::fs::create_dir_all(home).unwrap();
-        std::fs::write(
-            home.join("daemon.json"),
-            format!(r#"{{"socket": "/nonexistent.sock", "token": "t", "pid": {}}}"#, child.id()),
-        )
-        .unwrap();
+        let pid = child.id();
+        let info = serde_json::json!({"socket": "/nonexistent.sock", "token": "t", "pid": pid, "process_birth": process_start(pid)});
+        std::fs::write(home.join("daemon.json"), info.to_string()).unwrap();
         // ps sees it once it runs.
         let deadline = Instant::now() + Duration::from_secs(5);
         while !is_daemon(child.id()) && Instant::now() < deadline {
@@ -2368,12 +2422,12 @@ mod tests {
             std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
             let sock = format!("target/adopted-{name}.sock");
             let _ = std::fs::remove_file(&sock);
-            let wait = gate.map_or(String::new(), |gate| format!("read < '{}'\n", gate.display()));
+            let wait = gate.map_or("birth=null\n".into(), |gate| format!("read -r birth < '{}'\n", gate.display()));
             std::fs::write(
                 &bin,
                 format!(
                     "#!/bin/bash\n{wait}echo $$ > '{dir}/{name}.started'\n\
-                     printf '{{\"socket\": \"{sock}\", \"token\": \"t\", \"pid\": %s}}' $$ > '{home}/daemon.json'\n\
+                     printf '{{\"socket\": \"{sock}\", \"token\": \"t\", \"pid\": %s, \"process_birth\": %s}}' $$ \"$birth\" > '{home}/daemon.json'\n\
                      /usr/bin/nc -lkU {sock} & trap 'kill $!; exit 0' TERM; wait\n",
                     dir = dir.display(),
                     home = home.display()
@@ -2406,7 +2460,8 @@ mod tests {
         // The old one publishes its daemon.json and listens. It isn't this engine's build
         // (no brindle-build on its command line; `--idle-exit`: Replace), so it is stopped
         // and this start's own daemon takes its place.
-        std::fs::write(&gate, "go\n").unwrap();
+        let birth = process_start(earlier.id()).unwrap();
+        std::fs::write(&gate, format!("\"{birth}\"\n")).unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         let info = loop {
             match start_in(&new, &path, &home, Some(&engine), patience) {
@@ -2549,8 +2604,8 @@ mod tests {
         assert!(matches!(daemon.try_wait(), Ok(None)));
 
         // Stopped as an old build's daemon is (stop_daemon): seen as ended, and unloaded.
-        let found = DiscoveredDaemon::capture(engines_own(pid));
-        stop_daemon(&home, &found, Duration::from_secs(5)).unwrap();
+        let mut found = DiscoveredDaemon::capture(engines_own(pid));
+        stop_daemon(&home, &mut found, Duration::from_secs(5)).unwrap();
         let ended = loop {
             if let Some(how) = daemon.try_wait().unwrap() {
                 break how;
@@ -2629,7 +2684,7 @@ mod tests {
 
     #[cfg(unix)]
     fn engines_own(pid: u32) -> DaemonInfo {
-        DaemonInfo { socket: Some("/the/engines.sock".into()), port: None, token: "new".into(), version: String::new(), pid, install_stamp: None }
+        DaemonInfo { socket: Some("/the/engines.sock".into()), port: None, token: "new".into(), version: String::new(), pid, install_stamp: None, process_birth: None }
     }
 
     #[cfg(unix)]
@@ -2645,6 +2700,8 @@ mod tests {
             file.ino(), file.mtime() * 1_000_000_000 + file.mtime_nsec(), file.size(),
             dir.ino(), dir.ctime() * 1_000_000_000 + dir.ctime_nsec(),
         ]);
+        let pid = u32::try_from(info["pid"].as_u64().unwrap()).unwrap();
+        info["process_birth"] = serde_json::json!(process_start(pid));
         std::fs::write(file_path, info.to_string()).unwrap();
     }
 
@@ -2775,9 +2832,8 @@ mod tests {
         // A stale record can keep the old token even after the OS reuses the PID.
         let pid = publish_test_daemon(&home, &engine, "original");
         let mut found = discover_in(&home).unwrap();
-        let (started, fraction) = found.started.unwrap();
-        found.started = Some((started - 1, fraction));
-        stop_daemon(&home, &found, Duration::ZERO).unwrap();
+        found.started = Some("earlier-process".into());
+        stop_daemon(&home, &mut found, Duration::ZERO).unwrap();
         let reused_pid_survived = is_daemon(pid);
         TEST_DAEMONS.with_borrow_mut(Vec::clear);
         let _ = std::fs::remove_dir_all(&dir);
@@ -2822,7 +2878,7 @@ mod tests {
 
         for removed in [true, false] {
             let pid = publish_test_daemon(&home, &engine, "original");
-            let found = discover_with(&home, |sampled_pid| {
+            let mut found = discover_with(&home, |sampled_pid| {
                 let path = home.join("daemon.json");
                 if removed {
                     std::fs::remove_file(path).unwrap();
@@ -2833,16 +2889,72 @@ mod tests {
                 // Simulate sampling the new process at the original numeric PID.
                 Some(process_start(sampled_pid).unwrap())
             });
-            if let Some(daemon) = &found {
+            if let Some(daemon) = &mut found {
                 stop_daemon(&home, daemon, Duration::ZERO).unwrap();
             }
             outcomes.push((found.is_none(), is_daemon(pid)));
             TEST_DAEMONS.with_borrow_mut(Vec::clear);
         }
 
+        // A crashed daemon leaves the same record in place after its PID is reused.
+        let pid = publish_test_daemon(&home, &engine, "original");
+        let path = home.join("daemon.json");
+        let mut info: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        info["process_birth"] = serde_json::json!("earlier-process");
+        std::fs::write(path, info.to_string()).unwrap();
+        let mut found = discover_in(&home);
+        if let Some(daemon) = &mut found {
+            let _ = stop_daemon(&home, daemon, Duration::ZERO);
+        }
+        let stale_record_survived = is_daemon(pid);
+        TEST_DAEMONS.with_borrow_mut(Vec::clear);
+
+        // A pre-upgrade record has no birth to compare. An unreachable legacy
+        // endpoint cannot establish that the new process owns the old token.
+        let pid = publish_test_daemon(&home, &engine, "original");
+        let path = home.join("daemon.json");
+        let mut info: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        info.as_object_mut().unwrap().remove("process_birth");
+        std::fs::write(path, info.to_string()).unwrap();
+        let legacy_stop = discover_in(&home).map(|mut daemon| stop_daemon(&home, &mut daemon, Duration::ZERO));
+        let legacy_survived = is_daemon(pid);
+        TEST_DAEMONS.with_borrow_mut(Vec::clear);
+
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(outcomes, [(true, true), (true, true)],
             "discovery accepted an obsolete record or signalled its reused PID");
+        assert!(found.is_none() && stale_record_survived, "accepted a stale record left after a crash");
+        assert!(legacy_stop.is_some_and(|result| result.is_err()) && legacy_survived,
+            "signalled the PID of an unreachable legacy record");
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn outdated_engine_legacy_endpoint_requires_the_peer_and_token_to_match() {
+        use std::io::BufRead;
+
+        let check = |pid, token| {
+            let (client, mut server) = UnixStream::pair().unwrap();
+            let responder = std::thread::spawn(move || {
+                let mut reader = io::BufReader::new(&mut server);
+                let mut head = String::new();
+                while !head.ends_with("\r\n\r\n") && reader.read_line(&mut head).unwrap() != 0 {}
+                if head.is_empty() { return; }
+                let status = if head.lines().any(|line| line == "Authorization: Bearer original") {
+                    "200 OK"
+                } else {
+                    "401 Unauthorized"
+                };
+                write!(server, "HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n").unwrap();
+            });
+            let mut info = engines_own(pid);
+            info.token = String::from(token);
+            let verified = legacy_peer_accepts(client, &info);
+            responder.join().unwrap();
+            verified
+        };
+        let pid = std::process::id();
+        assert_eq!([check(pid, "original"), check(pid, "stale"), check(pid.wrapping_add(1), "original")], [true, false, false]);
     }
 
     #[cfg(unix)]
@@ -2927,8 +3039,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
         let mut busy = busy_daemon();
-        let found = DiscoveredDaemon::capture(engines_own(busy.id()));
-        stop_daemon(&home, &found, Duration::ZERO).unwrap();
+        let mut found = DiscoveredDaemon::capture(engines_own(busy.id()));
+        stop_daemon(&home, &mut found, Duration::ZERO).unwrap();
         assert_eq!(busy.wait().unwrap().signal(), Some(libc::SIGKILL));
 
         // The app's daemon pausing its sessions on its way out says so (lifecycle.say_pausing):
@@ -3489,6 +3601,7 @@ mod tests {
             version: "0.5.0".into(),
             pid: 1,
             install_stamp: None,
+            process_birth: None,
         }
     }
 
@@ -3589,6 +3702,7 @@ mod tests {
             version: "0.5.0".into(),
             pid: 1,
             install_stamp: None,
+            process_birth: None,
         };
         // daemon.json still names the old daemon when the stream opens, the new one after.
         let (old, new, reads) = (info("old"), info("new"), AtomicU32::new(0));

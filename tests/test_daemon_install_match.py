@@ -6,7 +6,7 @@ import uvicorn
 
 import brindle
 from brindle import upgrade
-from brindle.daemon import lifecycle
+from brindle.daemon import lifecycle, process_probe
 
 
 def test_daemon_publishes_the_install_stamp_from_process_start(monkeypatch, tmp_path):
@@ -26,11 +26,32 @@ def test_daemon_publishes_the_install_stamp_from_process_start(monkeypatch, tmp_
     monkeypatch.setattr(lifecycle, "bind_unix", Mock())
     sockets, info = lifecycle.prepare("token")
     try:
-        assert lifecycle.read_info()["install_stamp"] == list(startup_stamp)
+        published = lifecycle.read_info()
+        assert published["install_stamp"] == list(startup_stamp)
+        assert published["process_birth"] == process_probe.birth(os.getpid())
     finally:
         for sock in sockets:
             sock.close()
         lifecycle.cleanup(info)
+
+
+def test_prepare_replaces_a_record_left_at_a_reused_pid(monkeypatch):
+    monkeypatch.setattr(lifecycle, "bind_unix", Mock())
+    monkeypatch.setattr(lifecycle, "_is_daemon", lambda pid: pid == os.getpid())
+    monkeypatch.setattr(process_probe, "birth", lambda pid: "original-birth")
+    original_sockets, original = lifecycle.prepare("original")
+    replacement_sockets = []
+    try:
+        monkeypatch.setattr(process_probe, "birth", lambda pid: "replacement-birth")
+        replacement_sockets, replacement = lifecycle.prepare("replacement")
+        assert replacement["pid"] == original["pid"]
+        assert lifecycle.running() == replacement
+    finally:
+        for sock in original_sockets + replacement_sockets:
+            sock.close()
+        current = lifecycle.read_info()
+        if current:
+            lifecycle.cleanup(current)
 
 
 def test_daemon_publishes_a_directory_change_once_it_listens(monkeypatch):

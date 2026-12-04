@@ -2,8 +2,8 @@
 
 A start binds its sockets itself (so their permissions are brindle's, not the
 server's defaults), makes a fresh token and writes ``~/.brindle/daemon.json``
-(0600: socket, port, token, version, pid, install stamp), which is how the app and
-``daemon status`` / ``daemon stop`` find it. TCP binds 127.0.0.1 only. The
+(0600: socket, port, token, version, pid, process birth, install stamp), which
+is how the app and ``daemon status`` / ``daemon stop`` find it. TCP binds 127.0.0.1 only. The
 daemon exits on SIGTERM, after an upgrade of brindle's install (the app
 starts the new one), and with ``--idle-exit`` once nobody has used it for
 IDLE_SECONDS while no agent runs. It removes its files on the way out.
@@ -48,6 +48,7 @@ from pathlib import Path
 import brindle
 from brindle import app_install, debuglog, procs, spawn, sweep_timing, upgrade
 from brindle.config import brindle_home
+from brindle.daemon import process_probe
 
 HOST = "127.0.0.1"
 IDLE_SECONDS = 600.0
@@ -125,7 +126,21 @@ def _is_daemon(pid: int) -> bool:
 def running() -> dict | None:
     """``daemon.json`` of the daemon that runs now, or None."""
     info = read_info()
-    return info if info and _is_daemon(info["pid"]) else None
+    if not info or not _is_daemon(info["pid"]):
+        return None
+    published = info.get("process_birth")
+    if isinstance(published, str) and published:
+        actual = _process_birth(info["pid"])
+        if actual is not None and actual != published:
+            return None
+    return info
+
+
+def _process_birth(pid: int) -> str | None:
+    try:
+        return process_probe.birth(pid)
+    except OSError:
+        return None
 
 
 def _private_dir(d: Path) -> None:
@@ -196,6 +211,7 @@ def prepare(token: str, *, unix: bool = True, tcp: bool = False,
         install_stamp = upgrade.install.start_stamp
         info: dict = {"socket": None, "port": None, "token": token,
                       "version": brindle.__version__, "pid": os.getpid(),
+                      "process_birth": _process_birth(os.getpid()),
                       "install_stamp": list(install_stamp) if install_stamp is not None else None}
         try:
             if unix:
