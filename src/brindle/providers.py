@@ -70,14 +70,15 @@ def brindle_invocation() -> list[str]:
     return [launcher] if launcher else engine_invocation()
 
 
-def own_invocation() -> list[str]:
+def own_invocation(flags: list[str] | tuple[str, ...] = ()) -> list[str]:
     """argv that starts this very engine again, for a helper that must run
     its code (never another install found on PATH, as `brindle_invocation`
     may pick for a worktree's venv): from a signed macOS app the app's
     launcher, which never starts a quarantined or half-replaced copy of the
-    app (#605); otherwise this interpreter."""
+    app (#605); otherwise this interpreter, given ``flags`` (its own, such as
+    a packaged launcher's -I -B, for a helper that must keep them)."""
     launcher = app_launcher()
-    return [launcher] if launcher else [sys.executable, "-P", "-m", "brindle"]
+    return [launcher] if launcher else [sys.executable, *flags, "-P", "-m", "brindle"]
 
 
 def app_launcher() -> str | None:
