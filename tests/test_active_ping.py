@@ -142,9 +142,14 @@ def ping(tmp_path, monkeypatch):
     def queue(*owned, **kwargs):    # a command's helper is handed its reservation (owned)
         jobs.append(lambda: active_ping.send_if_due(**kwargs))
 
-    def helper(owned):      # as the command's helper (send_pending): learn the staff answer, then send
-        sync = getattr(active_ping, "sync_account", lambda: None)   # and share the notice seen with the account
-        jobs.append(lambda: (sync(), active_ping.learn_staff(), active_ping.send_if_due()))
+    def helper(owned, *, count_activity=True):
+        def send():
+            active_ping.sync_account()
+            if count_activity:
+                active_ping.learn_staff()
+            active_ping.send_if_due(count_activity=count_activity)
+
+        jobs.append(send)
 
     # Each check reads the repos afresh (a test changes a config between two
     # steps), and none is left from another test.
@@ -169,7 +174,14 @@ def ping(tmp_path, monkeypatch):
     app = TestClient(_identified(build_app("token")), headers={"Authorization": "Bearer token"})
 
     def command(*args):
-        result = CliRunner().invoke(cli.app, args or ("--version",))
+        if args:
+            result = CliRunner().invoke(cli.app, args)
+        else:
+            workspace = SimpleNamespace(id="test", branch="test", path=tmp_path, name="test", port_base=0)
+            created = SimpleNamespace(workspace=workspace, how="created", start_point="base", copied=[], setup=None)
+            with monkeypatch.context() as work:
+                work.setattr(cli.workspaces, "create", lambda *args, **kwargs: created)
+                result = CliRunner().invoke(cli.app, ("new", "test", "--no-agent"))
         assert result.exit_code == 0, result.exception
         return result
 
@@ -198,7 +210,7 @@ def test_cli_first_run_and_app_each_ping_once_a_day_with_v2_fields_including_sin
     # has already been saved and the state lock released.
     with monkeypatch.context() as launch:
         launch.setattr(cli, "_launch_active_ping",
-                       lambda owned: (active_ping.learn_staff(), active_ping.send_if_due()))
+                       lambda owned, **kwargs: (active_ping.learn_staff(), active_ping.send_if_due(**kwargs)))
         ping.command()
     assert ping.app.get(route).json()["notice_seen"] is True
     [(host, method, path, body, headers)] = ping.requests
@@ -266,6 +278,66 @@ def test_a_command_that_takes_the_screen_never_uses_up_the_notice(ping, args, sh
     after its trigger.)"""
     assert (active_ping.NOTICE in CliRunner().invoke(cli.app, args).stderr) is shown
     assert ping.app.get("/v1/active-ping").json()["notice_seen"] is shown
+
+
+@pytest.mark.variant("each CLI route independently decides whether to count activity")
+@pytest.mark.parametrize("args, active", [
+    ((), True),
+    (("start",), True),
+    (("new", "branch"), True),
+    (("supervisor",), True),
+    (("continue",), True),
+    (("attach",), True),
+    (("handover", "--to", "branch"), True),
+    (("demo",), True),
+    (("goal", "check"), True),
+    (("autopilot", "check"), True),
+    (("merge",), True),
+    (("ci", "run", "--plan", "plan", "--run-token-file", "token"), True),
+    pytest.param(("--version",), False, id="version"),
+    (("--help",), False),
+    (("start", "--help"), False),
+    (("status",), False),
+    (("sessions",), False),
+    (("stats",), False),
+    (("login",), False),
+    (("account",), False),
+    (("ls",), False),
+    (("doctor",), False),
+    (("usage-stats",), False),
+    (("permissions", "list"), False),
+    (("daemon", "status"), False),
+    (("app",), False),
+    (("web",), False),
+    (("cost", "report"), False),
+    (("audit", "pubkey"), False),
+    (("watch", "--once"), False),
+    (("ci", "doctor"), False),
+    (("ci", "run", "--help"), False),
+])
+def test_only_work_commands_send_cli_activity(ping, monkeypatch, args, active):
+    import typer.testing
+    from typer.main import get_command
+
+    from brindle import account, legacy
+
+    ping.app.post("/v1/active-ping", json=seen())
+    monkeypatch.setattr(legacy, "warn_once", lambda root: None)
+    monkeypatch.setattr(cli, "start", lambda **kwargs: None)
+    monkeypatch.setattr(account, "run", lambda *args, **kwargs: 0)
+    monkeypatch.setattr(cli, "_ci_call", lambda go: None)
+
+    command = get_command(cli.app)
+    monkeypatch.setattr(typer.testing, "_get_command", lambda app: command)
+    if args and args[0] in command.commands and args[0] not in {"account", "login", "ci"}:
+        leaf = command.commands[args[0]]
+        if args[0] in {"permissions", "daemon", "cost", "audit"}:
+            leaf = leaf.commands[args[1]]
+        leaf.callback = lambda **kwargs: None
+    result = CliRunner().invoke(cli.app, args)
+    assert result.exit_code == 0, result.exception
+    ping.drain()
+    assert bool(_bodies(ping)) is active
 
 
 @pytest.mark.variant("a policy bump must hold sends until the new notice is shown")
@@ -1054,8 +1126,9 @@ def test_a_send_waiting_when_the_notice_is_recorded_waits_a_while_from_the_notic
     if case == "cli":
         _set_state(install="a" * 32, install_created=ping.clock.day.isoformat(),
                    forget_pending=[{"install": "b" * 32, "base": BASE}])
-        monkeypatch.setattr(cli, "_launch_active_ping", lambda owned: threading.Thread(
-            target=active_ping.send_pending, args=(os.dup(owned),), name="brindle-helper", daemon=True).start())
+        monkeypatch.setattr(cli, "_launch_active_ping", lambda owned, **kwargs: threading.Thread(
+            target=active_ping.send_pending, args=(os.dup(owned),), kwargs=kwargs, name="brindle-helper",
+            daemon=True).start())
         with monkeypatch.context() as piped:    # a command whose output no one reads
             piped.setattr(cli, "_stderr_is_terminal", lambda: False)
             ping.command()
@@ -1140,7 +1213,7 @@ def test_the_cli_helper_waits_a_while_before_it_sends(ping, monkeypatch):
     monkeypatch.setattr(active_ping, "_wait", wait)
     _set_state(notice_seen=active_ping.POLICY_VERSION)     # seen long ago: its while is past
     with monkeypatch.context() as launch:
-        launch.setattr(cli, "_launch_active_ping", lambda owned: active_ping.send_pending(os.dup(owned)))
+        launch.setattr(cli, "_launch_active_ping", lambda owned, **kwargs: active_ping.send_pending(os.dup(owned), **kwargs))
         ping.command()
     [(delay, sent_before)] = waits
     assert active_ping.CLI_DELAY[0] <= delay <= active_ping.CLI_DELAY[1]
@@ -1586,7 +1659,7 @@ def test_a_send_waits_out_a_sign_in_change_half_made(ping, account, monkeypatch)
     account.sign_in("s1")
     ping.app.get("/v1/debug")       # s1 is staff
     # The command's helper keeps s1's answers as it starts; its send comes a while later.
-    monkeypatch.setattr(cli, "_launch_active_ping", lambda owned: active_ping.learn_staff())
+    monkeypatch.setattr(cli, "_launch_active_ping", lambda owned, **kwargs: active_ping.learn_staff())
     ping.command()
     reached = threading.Event()     # the send asked for the refresh lock, or ran to its end without it
     real_lock = auth.refresh_lock
@@ -1842,7 +1915,7 @@ def test_a_command_leaves_the_pending_send_to_the_helper_already_started(ping, m
     ping.app.post("/v1/active-ping", json=seen())
     started, failing = [], []       # each helper's inherited copy of its reservation, not yet running
 
-    def launch(owned):
+    def launch(owned, **kwargs):
         if failing:
             raise OSError("no room for a process")
         started.append(os.dup(owned))       # as a child inherits it across exec
@@ -2294,7 +2367,7 @@ def test_a_command_leaves_reading_the_credentials_to_its_helper(ping, monkeypatc
     calls, launched = [], []
     monkeypatch.setattr(active_ping, "learn_staff", lambda: calls.append("learn"))
     monkeypatch.setattr(active_ping, "send_later", lambda **kwargs: calls.append("send"))
-    monkeypatch.setattr(cli, "_launch_active_ping", launched.append)
+    monkeypatch.setattr(cli, "_launch_active_ping", lambda owned, **kwargs: launched.append(owned))
     ping.app.post("/v1/active-ping", json=seen())
     ping.command()
     assert launched and calls == []
@@ -2969,7 +3042,10 @@ def test_a_command_that_takes_the_screen_over_never_records_the_notice(ping, mon
     result = CliRunner().invoke(cli.app, [])
     assert result.exit_code == 0 and started, result.exception
     assert ping.app.get("/v1/active-ping").json()["notice_seen"] is False
-    assert ping.command().stderr.strip() == active_ping.NOTICE
+    ping.command("--version")
+    ping.drain()
+    assert ping.app.get("/v1/active-ping").json()["notice_seen"] is True
+    assert not _bodies(ping)
 
 
 def test_nothing_goes_from_ci_but_a_privacy_commands_forget(ping, monkeypatch):
@@ -3029,10 +3105,24 @@ def test_a_waiting_forget_goes_to_the_backend_its_id_was_sent_to(ping, monkeypat
     monkeypatch.setenv("BRINDLE_PRO_BASE_URL", "https://other.example/api/brindle/v1")
     ping.replies["/forget"] = 204
     ping.clock.day += timedelta(days=1)
-    ping.command()
-    ping.drain()
-    assert [host for host, _, path, _, _ in ping.requests if path.endswith("/forget")] == ["pro.example"] * 2
-    assert "forget_pending" not in _state()
+    started = []
+    monkeypatch.setattr(cli, "_launch_active_ping",
+                        lambda owned, **kwargs: started.append((os.dup(owned), kwargs)))
+    try:
+        ping.command("--version")
+        ping.command()
+        # The work command can queue its own send while the privacy helper holds its reservation.
+        owned, options = started.pop(0)
+        active_ping.send_pending(owned, **options)
+        assert [host for host, _, path, _, _ in ping.requests if path.endswith("/forget")] == ["pro.example"] * 2
+        assert len(_bodies(ping)) == 1
+        assert "forget_pending" not in _state()
+        owned, options = started.pop(0)
+        active_ping.send_pending(owned, **options)
+        assert len(_bodies(ping)) == 2
+    finally:
+        for owned, _ in started:
+            os.close(owned)
 
 
 @contextmanager
