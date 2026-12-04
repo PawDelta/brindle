@@ -502,7 +502,11 @@ marked() {{
 tries=0
 while :; do
   now=$(print) || now=
-  # The mark leaves the fingerprint as it was: the executables are read each time.
+  # Only the executables here, as this runs at every hook's start (all of the
+  # engine takes 0.2-0.4 s). A download's mark always comes with new files,
+  # which change the fingerprint and send the start down the full check
+  # below; only a mark put by hand on a file of a copy already vouched for
+  # keeps the fingerprint, and then it is the programs macOS judges that matter.
   if [ -n "$now" ] && [ "$now" = "$(/bin/cat "$STAMP" 2>/dev/null)" ] && ! marked -lA@ {executable_dirs}; then
     exec "$PY" -P -m brindle "$@"
   fi
