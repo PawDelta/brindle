@@ -1343,8 +1343,8 @@ def _settle_phase_pr(db: DB, root_id: str, phase: str, state: str, why: str | No
                    "Open or push the session PR yourself once that's resolved.")
 
 
-# The session branches whose phase landing waits (its PR merging or closing on the forge, or
-# the checkout busy) and since when: looked at again after PREPARE_AGAIN_SECONDS, not every sweep.
+# Session branches waiting on a PR, a checkout lock, or a remote refresh.
+# Looked at again after PREPARE_AGAIN_SECONDS, not every sweep.
 _PHASE_WAITING: dict[tuple[str, str], tuple[str, float]] = {}
 
 
@@ -1401,9 +1401,11 @@ def _land_phase_now(db: DB, root_id: str, key: tuple[str, str], phase: str, sha:
         try:
             base = ws.base_branch
             assert base is not None  # phase_reasons requires a base
-            if git.has_remote(ws.path):
-                session_sync.fetch(ws.repo_root, base)  # leaves the last fetched ref on failure
-            target = git.pr_base_ref(ws.path, base)
+            has_origin = git.has_remote(ws.path)
+            if has_origin and not session_sync.fetch(ws.repo_root, base):
+                _PHASE_WAITING[key] = (sha, time.monotonic())
+                return {"landed": False, "waiting": f"couldn't refresh origin/{base}"}
+            target = git.pr_base_ref(ws.path, base) if has_origin else base
             if target == f"refs/remotes/origin/{base}" and git.changed_files_match_base(ws.path, target, sha):
                 _PHASE_WAITING.pop(key, None)
                 _settle_phase_pr(db, root.id, phase, "skipped")
