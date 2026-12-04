@@ -200,7 +200,7 @@ CREATE TABLE IF NOT EXISTS phase_landings (
 -- (autopilot.phase_landing; routes_actions.land_phase_prs opens the session PR
 -- or pushes to the open one). sha: the commit the phase's milestone checks
 -- passed on, the one pushed (never the branch's tip). state: pending | pushed |
--- refused | failed; why: what refused or failed it.
+-- refused | skipped | failed; why: what refused or failed it.
 CREATE TABLE IF NOT EXISTS phase_prs (
     root_id TEXT NOT NULL REFERENCES autopilot(root_id) ON DELETE CASCADE,
     phase TEXT NOT NULL,

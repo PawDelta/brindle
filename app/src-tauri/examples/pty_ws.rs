@@ -99,7 +99,7 @@ fn serve(stream: TcpStream, guard: &Guard) -> Result<(), String> {
     let down = Arc::new(Mutex::new(WebSocket::from_raw_socket(writer, Role::Server, None)));
     let (data, cropped, exit) = (down.clone(), down.clone(), down.clone());
     let view = PtyView::open(
-        &tmux_binary(),
+        &tmux_binary().unwrap_or_else(|why| panic!("{why}")),
         open.server.as_deref(),
         &open.target,
         open.cols,
