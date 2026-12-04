@@ -145,6 +145,12 @@ fn is_daemon(pid: u32) -> bool {
 /// What `ps -o <field> -p <pid>` says, or None when the process is gone.
 #[cfg(not(windows))]
 fn ps(pid: u32, field: &str) -> Option<String> {
+    #[cfg(test)]
+    if field == "command=" {
+        if let Some(command) = tests::test_process_command(pid) {
+            return command;
+        }
+    }
     let out = Command::new("ps").args(["-o", field, "-p", &pid.to_string()]).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
@@ -197,19 +203,15 @@ pub(crate) fn reuse(engine: &Path, build: Result<&str, &str>, command: &str) -> 
 }
 
 /// `reuse` for the daemon `info` names, from its command line as `ps` shows it now.
-#[cfg(not(windows))]
-fn reuse_running(engine: &Path, info: &DaemonInfo) -> Reuse {
-    let command = ps(info.pid, "command=").unwrap_or_default();
-    reuse_discovered(engine, &command, info)
-}
-
+///
 /// A same-build copy can replace the engine under a running daemon. Compare
 /// the bundle on disk with the install that daemon loaded before adopting it.
 /// A daemon without a stamp is replaced if it would otherwise be adopted.
 #[cfg(not(windows))]
-fn reuse_discovered(engine: &Path, command: &str, info: &DaemonInfo) -> Reuse {
+fn reuse_running(engine: &Path, info: &DaemonInfo) -> Reuse {
+    let command = ps(info.pid, "command=").unwrap_or_default();
     let build = crate::engine::require_build(engine);
-    match reuse(engine, build.as_deref().map_err(String::as_str), command) {
+    match reuse(engine, build.as_deref().map_err(String::as_str), &command) {
         Reuse::Use if !info.install_stamp.is_some_and(|stamp| Some(stamp) == install_stamp(engine)) => Reuse::Replace,
         decision => decision,
     }
@@ -2516,28 +2518,88 @@ mod tests {
     }
 
     #[cfg(unix)]
+    struct TestDaemonProcess {
+        child: std::process::Child,
+        command: String,
+    }
+
+    #[cfg(unix)]
+    impl Drop for TestDaemonProcess {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    // Process arguments are unavailable in the test sandbox. Report fixture
+    // arguments while the real child is alive, scoped to this test's thread.
+    #[cfg(unix)]
+    thread_local! {
+        static TEST_DAEMONS: std::cell::RefCell<Vec<TestDaemonProcess>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    #[cfg(unix)]
+    pub(super) fn test_process_command(pid: u32) -> Option<Option<String>> {
+        TEST_DAEMONS.with_borrow_mut(|daemons| {
+            daemons.iter_mut().find(|daemon| daemon.child.id() == pid).map(|daemon| {
+                daemon.child.try_wait().unwrap().is_none().then(|| daemon.command.clone())
+            })
+        })
+    }
+
+    #[cfg(unix)]
+    fn publish_test_daemon(home: &Path, engine: &Path, token: &str) -> u32 {
+        let mut cmd = Command::new("/bin/cat");
+        cmd.stdin(Stdio::piped());
+        cmd.stdout(Stdio::null());
+        let log = home.join(START_LOG);
+        File::create(&log).unwrap();
+        let child = match start_child(cmd, &log).unwrap() {
+            Daemon::Child(child) => child,
+            #[cfg(target_os = "macos")]
+            Daemon::Launchd { .. } => unreachable!(),
+        };
+        let pid = child.id();
+        let command = format!("{}-I -B -X brindle-build=00b2 -m brindle daemon --idle-exit", crate::engine::python_command(engine));
+        TEST_DAEMONS.with_borrow_mut(|daemons| daemons.push(TestDaemonProcess { child, command }));
+        let info = serde_json::json!({"socket": "/unused.sock", "token": token, "pid": pid});
+        std::fs::write(home.join("daemon.json"), info.to_string()).unwrap();
+        record_test_install(home, engine);
+        pid
+    }
+
+    #[cfg(unix)]
     #[test]
     fn outdated_engine_from_a_replaced_copy_of_the_same_build_is_not_adopted() {
         let dir = std::env::current_dir().unwrap().join("target/outdated-engine");
         let _ = std::fs::remove_dir_all(&dir);
         let engine = engine_of_build(&dir, Some("00b2"));
-        let command = format!("{}/python/bin/python3 -I -B -X brindle-build=00b2 -m brindle daemon --idle-exit", engine.display());
-        let info_path = dir.join("daemon.json");
-        std::fs::write(&info_path, r#"{"socket":"/unused.sock","token":"old","pid":7}"#).unwrap();
-        record_test_install(&dir, &engine);
-        let old = parse_info(&std::fs::read_to_string(&info_path).unwrap()).unwrap();
-        let matching = reuse_discovered(&engine, &command, &old);
+        let home = dir.join("home");
+        std::fs::create_dir(&home).unwrap();
+        let old_pid = publish_test_daemon(&home, &engine, "old");
+        let matching = ensure_in(&home, Some(&engine), false, reuse_running, || {
+            panic!("started a daemon over the matching install");
+        }).unwrap();
+        assert_eq!((matching.pid, matching.token.as_str()), (old_pid, "old"));
 
         // Finder can put another copy of exactly this build at the same path.
         let app = dir.join("brindle.app");
         std::fs::rename(&app, dir.join("previous.app")).unwrap();
         engine_of_build(&dir, Some("00b2"));
         test_engine_package(&engine);
-        let outdated = reuse_discovered(&engine, &command, &old);
+        let mut replacement_pid = None;
+        let replaced = ensure_in(&home, Some(&engine), false, reuse_running, || {
+            assert!(!is_daemon(old_pid), "started a replacement while the old daemon was still running");
+            replacement_pid = Some(publish_test_daemon(&home, &engine, "replacement"));
+            running_in(&home).ok_or_else(|| "replacement daemon did not publish its connection".into())
+        }).unwrap();
 
+        TEST_DAEMONS.with_borrow_mut(Vec::clear);
+        set_step(&home, None);
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(matching, Reuse::Use);
-        assert_eq!(outdated, Reuse::Replace);
+        assert_eq!(replaced.token, "replacement");
+        assert_eq!(Some(replaced.pid), replacement_pid);
+        assert_ne!(replaced.pid, old_pid);
     }
 
     #[cfg(unix)]
