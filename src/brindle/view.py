@@ -343,6 +343,32 @@ def _agent_surface(a: Agent, repo_root: str | None) -> Literal["native", "termin
     return "terminal"
 
 
+def _native_meter(a: Agent, repo_root: str | None, u) -> dict:
+    """What the drawn session view's header says of a native agent: its route
+    (``route``, ``local``), its tokens (``tokens_total``) and, where its price
+    is known and it isn't on this machine, an estimate of what they cost
+    (``cost_usd``) with the date of the rates behind it (``cost_as_of``)."""
+    from brindle import pricing, profiles
+    from brindle.native import route as native_route
+
+    try:
+        profile = profiles.load_profile(a.profile, repo_root)
+    except (KeyError, profiles.ProfileError, OSError, UnicodeError):
+        return {}
+    r = native_route.of_profile(profile)
+    out: dict = {"route": r.label, "local": r.local}
+    if u is None or not u.total:
+        return out
+    out["tokens_total"] = u.total
+    estimate = pricing.route_estimate(r.api, u.model or profile.model, region=r.region, local=r.local,
+                                      extra=pricing.repo_overrides(repo_root))
+    if estimate is not None:
+        out["cost_usd"] = estimate.price.cost(u.input_tokens, u.output_tokens, u.cache_creation_tokens,
+                                              u.cache_read_tokens)
+        out["cost_as_of"] = estimate.as_of.isoformat()
+    return out
+
+
 def agent_entry(db: DB, a: Agent, *, detail: bool = False,
                 native_subagents: list[NativeSubagent] | None = None,
                 now: float | None = None,
@@ -400,6 +426,8 @@ def agent_entry(db: DB, a: Agent, *, detail: bool = False,
         entry["milestone"] = milestone
     if u and u.total:
         entry["tokens"] = usage_mod.short_summary(u)
+    if surface == "native":
+        entry.update(_native_meter(a, repo_root, u))
     model = (u.model if u else None) or db.agent_launch_model(a.id)
     if model:
         entry["model"] = model

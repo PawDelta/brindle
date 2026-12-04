@@ -220,6 +220,29 @@ def test_max_steps_ends_a_runaway_loop(fake, tmp_path):
     assert a.steps == 3 and len(fake.requests) == 3
 
 
+def test_stop_mid_call_ends_the_turn_stopped_and_answers_every_call(fake, tmp_path, monkeypatch):
+    from brindle.native import events
+    from brindle.native.loop import STOPPED
+
+    fake.replies = [openai_reply(calls=[("c1", "Bash", {"command": "echo one"}), ("c2", "Bash", {"command": "echo two"})]),
+                    openai_reply("ok")]
+    transcript = tmp_path / "t.jsonl"
+    a = agent(fake, tmp_path, transcript=transcript)
+
+    def stopped(name, args):    # the runner's Stop arrives while the first call runs
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(a.toolbox, "call", stopped)
+    with pytest.raises(KeyboardInterrupt):
+        a.run("go")
+    written = events.read(transcript)["events"]
+    assert [(e["type"], e.get("reason") or e.get("kind")) for e in written[-2:]] == [("note", "stopped"), ("turn_end", "stopped")]
+    # The next turn's request answers both calls, so the endpoint takes it.
+    assert a.run("go on") == "ok"
+    answered = [(m["tool_call_id"], m["content"]) for m in fake.requests[1]["messages"] if m["role"] == "tool"]
+    assert answered == [("c1", STOPPED), ("c2", STOPPED)]
+
+
 # -- context ------------------------------------------------------------------------
 
 

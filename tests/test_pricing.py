@@ -108,6 +108,26 @@ def test_cost_rank_comes_from_real_prices(repo):
     assert ranks == {"local": 0, "luna": 1, "sonnet": 2, "opus": 3, "pricey-mini": 3}
 
 
+@pytest.mark.parametrize("api, model, region, base_url, label, factor", [
+    ("bedrock", "us.anthropic.claude-sonnet-5-5-20261001-v1:0", "us-east-1", None, "Bedrock us-east-1", 1.1),
+    ("bedrock", "global.anthropic.claude-sonnet-5-5-20261001-v1:0", "us-east-1", None, "Bedrock us-east-1", 1.0),
+    ("vertex", "claude-opus-4-1@20250805", "us-east5", None, "Vertex us-east5", 1.0),
+    ("openai", "qwen3-coder:30b", None, "http://localhost:11434/v1", "Ollama", None),
+    ("azure", "mystery-model", None, "https://acme.openai.azure.com/openai/v1", "Azure OpenAI", None),
+])
+def test_route_estimate_prices_a_model_on_its_route(api, model, region, base_url, label, factor):
+    from brindle.native import route
+
+    r = route.of(api, base_url, region)
+    estimate = pricing.route_estimate(r.api, model, region=r.region, local=r.local)
+    assert r.label == label
+    if factor is None:          # this machine bills nothing; an unknown price is never guessed
+        assert estimate is None
+        return
+    listed = pricing.price_for(pricing.route_model(model))
+    assert estimate.price.output == pytest.approx(listed.output * factor)
+
+
 # -- usage in dollars --------------------------------------------------------------------------------
 
 

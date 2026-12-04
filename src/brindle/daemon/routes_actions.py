@@ -778,6 +778,32 @@ def kill_agent(db: DB, params: dict, body: Body) -> Any:
     return {"killed": a.id}
 
 
+STOPPABLE = ("processing", "waiting")
+
+
+def stop_agent_turn(db: DB, params: dict, body: Body) -> Any:
+    """``POST /agents/{id}/stop``: the person's Stop for native agent ``id``'s
+    running turn. Its runner (brindle.native.runner) takes the pane's Ctrl-C as
+    a stop: the request to the model or the call in flight is abandoned, the
+    turn ends ``stopped`` and the agent waits for its next message. The agent
+    is read again just before the keys go, and only a turn still running is
+    stopped: ``stopped`` false says there was none (an idle agent, or a turn
+    that ended first). A second Stop while the first is being taken is
+    ignored by the runner itself."""
+    a = _agent(db, params["id"])
+    identity_lock.ensure(a)
+    if a.provider != "native":
+        raise ServiceError("conflict", f"{a.id} isn't a native agent: stop it in its own terminal", 409)
+    a = _agent(db, a.id)
+    if a.status not in STOPPABLE or not a.tmux_window:
+        return {"stopped": False, "status": a.status}
+    try:
+        tmux.send_keys(a.tmux_window, "C-c", server=agents.server_of(a))
+    except tmux.TmuxError as e:
+        raise ServiceError("conflict", f"{a.id}'s pane can't be reached: {e}", 409) from e
+    return {"stopped": True, "status": a.status}
+
+
 def peek_agent(db: DB, params: dict, body: Body) -> Any:
     a = _agent(db, params["id"])
     identity_lock.ensure(a)
@@ -3913,6 +3939,7 @@ ROUTES = [
     _post("/agents/{id}/close", close_agent),
     _post("/agents/{id}/kill", kill_agent),
     _post("/agents/{id}/peek", peek_agent),
+    _post("/agents/{id}/stop", stop_agent_turn),
     _post("/agents/{id}/rewind", rewind_agent),
     # Workspace ids are ``slug/name``, so the id spans path segments.
     _post("/workspaces/{id:path}/review", review_workspace),

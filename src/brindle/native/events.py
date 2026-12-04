@@ -27,8 +27,9 @@ The types, and what each adds:
   ``cache_read_tokens``, ``model``, ``kind``: ``reply`` or ``summary``) and
   the agent's running ``total``.
 - ``note``: ``text`` and its ``kind`` (``message`` delivered mid-turn,
-  ``nudge``, ``fold``, ``max_steps``, ``permission_answer``).
-- ``turn_end``: ``reason`` (``done``, ``max_steps`` or ``error``), ``steps``.
+  ``nudge``, ``fold``, ``max_steps``, ``permission_answer``, ``stopped``).
+- ``turn_end``: ``reason`` (``done``, ``max_steps``, ``error`` or ``stopped``:
+  the person's Stop), ``steps``.
 - ``error``: the turn failed: ``kind`` and ``message``.
 
 Every event is masked (:func:`brindle.redact.mask_data`) before it is written.

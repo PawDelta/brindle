@@ -172,7 +172,7 @@ export function reduce(state: Conversation, e: NativeEvent): Conversation {
     case "note":
       if (e.kind === "message") turn.items.push(parseMessage(e.text, e.ts));
       else if (e.kind === "fold") turn.summarised = { at: e.ts, text: e.text };
-      else if (e.kind === "max_steps") turn.items.push({ kind: "note", text: e.text, at: e.ts });
+      else if (e.kind === "max_steps" || e.kind === "stopped") turn.items.push({ kind: "note", text: e.text, at: e.ts });
       // A nudge is the loop talking to its model, not to anyone reading.
       break;
     case "turn_end":

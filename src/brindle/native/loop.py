@@ -32,6 +32,8 @@ from brindle.redact import mask_data
 
 DELIVERY_PREFIX = "brindle delivered this message"
 MAX_SUMMARY_LINES = 150
+# What a call the person's Stop cut short returns to the model.
+STOPPED = "Stopped by the person before it finished. Wait for their next message."
 SUMMARY_SYSTEM = ("You are summarizing your own work so far so you can continue it later with less context. "
                   "Write terse notes for yourself: files changed, commands run and their results, and "
                   "what remains to be done. Do not call tools.")
@@ -130,6 +132,14 @@ class NativeAgent:
             self._record("note", kind="max_steps", text=f"stopped after {self.config.max_steps} model calls")
             last = self.messages[-1]
             return (last.get("content") or "") if last["role"] == "assistant" else ""
+        except KeyboardInterrupt:
+            # The person's Stop (the runner raises it for the pane's Ctrl-C): the
+            # request or call in flight is abandoned, and every call the model
+            # asked for gets an answer, so the conversation goes on from here.
+            reason = "stopped"
+            self._close_calls(STOPPED)
+            self._record("note", kind="stopped", text="Stopped by the person.")
+            raise
         except Exception as e:
             self._record("error", kind=type(e).__name__, message=str(e))
             raise
@@ -241,6 +251,17 @@ class NativeAgent:
                               "content": result.content, "is_error": result.is_error})
         self._record("tool_result", tool_call_id=call.id, name=call.name,
                      content=result.content, is_error=result.is_error)
+
+    def _close_calls(self, text: str) -> None:
+        """Answer, with ``text``, each call of the last reply that has no result
+        yet: a reply's calls must all be answered before the model is asked again."""
+        at = next((i for i in range(len(self.messages) - 1, -1, -1) if self.messages[i]["role"] == "assistant"), None)
+        if at is None:
+            return
+        answered = {m.get("tool_call_id") for m in self.messages[at + 1:] if m["role"] == "tool"}
+        for call in self.messages[at].get("tool_calls") or []:
+            if call.id not in answered:
+                self._tool(call, ToolResult(text, True))
 
     def _drain_inbox(self) -> None:
         for text in self._inbox():
