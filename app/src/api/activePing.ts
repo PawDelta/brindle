@@ -73,8 +73,8 @@ export function reportFunnelStep(client: DaemonClient, step: FunnelStep): Promis
   return report;
 }
 
-// Match the daemon's UTC day. The daemon owns the persisted deduplication.
-const activeDay = () => new Date().toISOString().slice(0, 10);
+// Match the daemon's local day. The daemon owns the persisted deduplication.
+const activeDay = () => new Date().toDateString();
 type DailyUse = { day: string; send?: Promise<void> };
 const uses = new WeakMap<DaemonClient, DailyUse>();
 

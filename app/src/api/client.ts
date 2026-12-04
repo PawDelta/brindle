@@ -3284,10 +3284,8 @@ export class DaemonClient {
 
   /* One line the person typed or pasted (a sign-in's code, a choice), typed
      into a running action terminal, then Enter unless `submit` is false. */
-  async terminalInput(terminal: string, text: string, submit = true) {
-    const result = await this.post<TerminalInputSent>(`/terminals/${encodeURIComponent(terminal)}/input`, submit ? { text } : { text, submit });
-    if (result.sent) void sendActivePingOnUse(this);
-    return result;
+  terminalInput(terminal: string, text: string, submit = true) {
+    return this.post<TerminalInputSent>(`/terminals/${encodeURIComponent(terminal)}/input`, submit ? { text } : { text, submit });
   }
 
   /* The person's own login shell ($SHELL -l) in `cwd`, a repo's root or one
