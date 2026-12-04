@@ -1048,11 +1048,15 @@ def install_attribution_hook(path: str | Path) -> None:
     hook.write_text(
         "#!/bin/sh\n# brindle attribution filter\n"
         + (f'"{chained}" "$1" || exit $?\n' if chained else "")
-        + f'''"{sys.executable}" -c 'import pathlib,re,sys
-p=pathlib.Path(sys.argv[1]); lines=p.read_text().splitlines()
-bad=re.compile(r"(?i)^Co-Authored-By:.*(?:noreply@anthropic\\.com|noreply@openai\\.com|(?:\\d+\\+)?[^ <>]*noreply@google\\.com|google.*noreply)")
-lines=[x for x in lines if not bad.match(x) and not re.match(r"(?i)^\\s*(?:Generated with \\[Claude Code\\]|Generated with Claude Code|🤖 Generated with)",x)]
-p.write_text("\\n".join(lines)+"\\n")' "$1"
+        # Plain shell, no interpreter: the hook outlives this process, and
+        # naming the app's own python would start it from a copy that may be
+        # quarantined or half-replaced by then (brindle.app_install).
+        + '''tmp="$1.brindle.$$"
+LC_ALL=C grep -v -i -E \\
+  -e '^Co-Authored-By:.*(noreply@anthropic\\.com|noreply@openai\\.com|([0-9]+\\+)?[^ <>]*noreply@google\\.com|google.*noreply)' \\
+  -e '^[[:space:]]*(Generated with \\[Claude Code\\]|Generated with Claude Code|🤖 Generated with)' \\
+  "$1" > "$tmp"
+[ $? -le 1 ] && mv -f "$tmp" "$1" || { rm -f "$tmp"; exit 1; }
 ''',
         encoding="utf-8",
     )

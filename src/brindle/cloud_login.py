@@ -211,8 +211,12 @@ def action_key(env: Mapping[str, str]) -> str:
 
 
 def interactive_command() -> list[str]:
-    """Keep the terminal's cloud CLI under the same lock as automatic renewal."""
-    return [sys.executable, "-m", "brindle.cloud_login"]
+    """Keep the terminal's cloud CLI under the same lock as automatic renewal.
+    brindle.entry runs it; from the macOS app through its launcher, never a
+    quarantined or half-replaced copy of the app."""
+    from brindle.providers import own_invocation
+
+    return [*own_invocation(), "_cloud-login"]
 
 
 def interactive_sign_in(*, env: Mapping[str, str] | None = None, run=None, probe=None) -> int:

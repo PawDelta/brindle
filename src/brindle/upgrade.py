@@ -79,13 +79,22 @@ class InstallWatch:
     process's start). Once changed it stays changed: a tree that was replaced
     once is never the one this process loaded, whatever it looks like later."""
 
-    def __init__(self) -> None:
-        self._start = _stamp()
+    def __init__(self, since: InstallWatch | None = None) -> None:
+        # since: compare with the install as that watch found it, not as it is
+        # now (a watch made after the process started, which loaded that one).
+        self._start = _stamp() if since is None else since._start
+        self._seen = self._start
         self._changed = False
 
     def changed(self) -> bool:
-        if not self._changed:
-            self._changed = _stamp() != self._start
+        now = _stamp()
+        if now != self._seen:
+            self._seen = now
+            if now != self._start:
+                self._changed = True
+                from brindle import app_install
+
+                app_install.replaced()
         return self._changed
 
 
@@ -134,6 +143,12 @@ def exec_install(args: list[str], ready: Callable[[list[str]], bool] | None = No
 
 
 def _exec(argv: list[str], ready: Callable[[list[str]], bool] | None) -> bool:
+    from brindle import app_install
+
+    # A macOS app being replaced in Finder is written file by file: an exec
+    # into it would run a half-copied binary and make Finder abandon the copy.
+    if not app_install.runnable(argv[0]):
+        return False
     if ready is not None and not ready(argv):
         return False
     try:
