@@ -62,3 +62,19 @@ def marked(path: Path) -> bool:
 def run(script: Path, *args: str) -> subprocess.CompletedProcess:
     """Run ``script`` (a launcher) with ``args``, as an agent's hook would."""
     return _run([str(script), *args])
+
+
+def start(argv: list[str]) -> subprocess.Popen:
+    """Start ``argv`` (a launcher) and return at once, as a detached helper is."""
+    return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True)
+
+
+def finish(proc: subprocess.Popen) -> tuple[int, str]:
+    """``proc``'s exit status and output, once it ends (killed past LIMIT_SECONDS)."""
+    try:
+        out, _ = proc.communicate(timeout=LIMIT_SECONDS)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        out, _ = proc.communicate()
+    return proc.returncode, out

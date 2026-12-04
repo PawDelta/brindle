@@ -20,6 +20,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -254,6 +255,37 @@ def test_a_half_copied_app_is_never_started(app):
     assert upgrade._exec(argv, None) and app.execed == [argv]
 
 
+def _waits_then_reaches_the_new_engine(app: App, argv: list[str]) -> bool:
+    """Run the launcher ``argv`` from before the new copy's stamp exists:
+    learn that it reached its look at the stamp, let the vouching thread
+    publish the stamp, and see that same run start the new engine. The stamp
+    starts as a FIFO, so the launcher's first read of it is the signal; that
+    read gets the old copy's stamp, and the stamp is a plain file from then on."""
+    e2e = _e2e()
+    stamp = app_install.stamp_path(app.path)
+    stale = stamp.read_text()
+    stamp.unlink()
+    os.mkfifo(stamp)
+    proc = e2e.start(argv)
+    # Should the launcher never read the stamp, this opens it in its place
+    # past the limit, so the test fails instead of hanging.
+    rescue = threading.Timer(e2e.LIMIT_SECONDS, lambda: os.close(os.open(stamp, os.O_RDONLY | os.O_NONBLOCK)))
+    rescue.start()
+    try:
+        fd = os.open(stamp, os.O_WRONLY)        # returns once the launcher opened it to read
+    finally:
+        rescue.cancel()
+    try:
+        plain = stamp.with_name(stamp.name + ".plain")
+        plain.write_text(stale)
+        os.replace(plain, stamp)                # the launcher keeps the FIFO it opened
+        os.write(fd, stale.encode())            # its first look: the old copy's stamp
+    finally:
+        os.close(fd)
+    app.run_pending()                           # the vouching thread publishes the new copy's stamp
+    return e2e.finish(proc) == (0, f"engine ran: -P -m brindle {' '.join(argv[1:])}\n")
+
+
 def test_an_in_app_update_during_a_helper_start_still_starts_the_helper(app, monkeypatch):
     """The in-app updater renames a complete copy in. The daemon's exit-time
     cleanup and other helpers start just then; they used to be refused on the
@@ -280,10 +312,13 @@ def test_an_in_app_update_during_a_helper_start_still_starts_the_helper(app, mon
     # Started through the launcher, which waits for the new copy: a vouching
     # thread for it is started, though the copy before it was vouched for.
     assert len(app.pending) == 1 and not app.launcher_would_start()
-    app.run_pending()
+    if sys.platform == "darwin":
+        # The cull as started, run for real while its copy is still unvouched:
+        # it must wait for the stamp, not give up on its first look.
+        assert _waits_then_reaches_the_new_engine(app, started[0])
+    else:
+        app.run_pending()
     assert app.launcher_would_start()
-    if sys.platform == "darwin":                # the helper as started reaches the new engine
-        assert _e2e().run(Path(script), *started[0][1:]).stdout == "engine ran: -P -m brindle _cull\n"
 
     # With no launcher (an unsigned dev build, or none could be written) the
     # cull names the engine: refused while the next copy settles, without a traceback.
@@ -353,34 +388,49 @@ def test_no_agent_hook_or_server_starts_brindle_from_inside_the_app(app, tmp_pat
 
 
 INTERPRETER = {"executable", "_base_executable"}     # sys's names for this engine's interpreter
+# app_install's names that lead into the bundle: a path built from one (own
+# bundle joined with PYTHON) names the engine as surely as sys.executable.
+IN_BUNDLE = {"PYTHON", "ENGINE", "own_bundle", "bundle_of"}
 
 
 def _engine_starts() -> set[tuple[str, str]]:
     """Each (module, function) in src/brindle that reaches this engine's
-    interpreter (sys.executable, however imported or aliased) or
+    interpreter (sys.executable, however imported or aliased), a path into
+    its app (app_install's IN_BUNDLE, outside app_install itself) or
     engine_invocation at all. Every reference counts, not only a command
     line that starts with one: an interpreter bound to a name first and put
     in argv later (cloud_credential.hook_argv) names the bundle just the same."""
     found = set()
     for path in SRC.rglob("*.py"):
         source = path.read_text(encoding="utf-8")
-        if "executable" not in source and "engine_invocation" not in source:
+        if not any(word in source for word in ("executable", "engine_invocation", "app_install")):
             continue        # parsing every module takes seconds
         tree = ast.parse(source)
         rel = path.relative_to(SRC).as_posix()
-        sys_names, interpreter_names = set(), set()
+        sys_names, interpreter_names, install_names, bundle_names = set(), set(), set(), set()
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 sys_names |= {a.asname or a.name for a in node.names if a.name == "sys"}
+                install_names |= {a.asname or a.name for a in node.names if a.name == "brindle.app_install"}
             elif isinstance(node, ast.ImportFrom) and node.module == "sys":
                 interpreter_names |= {a.asname or a.name for a in node.names if a.name in INTERPRETER}
+            elif isinstance(node, ast.ImportFrom) and node.module == "brindle":
+                install_names |= {a.asname or a.name for a in node.names if a.name == "app_install"}
+            elif isinstance(node, ast.ImportFrom) and node.module == "brindle.app_install":
+                bundle_names |= {a.asname or a.name for a in node.names if a.name in IN_BUNDLE}
+        if rel == "app_install.py":
+            bundle_names = set()
 
         def names_engine(node):
             if isinstance(node, ast.Attribute):
-                if node.attr in INTERPRETER and isinstance(node.value, ast.Name) and node.value.id in sys_names:
+                owner = ast.unparse(node.value)
+                if node.attr in INTERPRETER and owner in sys_names:
+                    return True
+                if node.attr in IN_BUNDLE and owner in install_names | {"brindle.app_install"}:
                     return True
                 return node.attr == "engine_invocation"
-            return isinstance(node, ast.Name) and (node.id in interpreter_names or node.id == "engine_invocation")
+            return isinstance(node, ast.Name) and (
+                node.id in interpreter_names | bundle_names or node.id == "engine_invocation")
 
         def visit(node, where):
             for child in ast.iter_child_nodes(node):
