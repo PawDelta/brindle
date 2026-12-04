@@ -116,11 +116,13 @@ const MAX_SIZE: u16 = 1000;
 static NEXT_VIEW: AtomicU32 = AtomicU32::new(1);
 
 /// The tmux to run: the bundled engine's, else (a dev build) the one on PATH.
-pub fn tmux_binary() -> PathBuf {
-    crate::engine::bundled_engine()
+/// An engine still under quarantine is an error (`engine::bundled_engine`),
+/// never PATH's tmux in its place.
+pub fn tmux_binary() -> Result<PathBuf, String> {
+    Ok(crate::engine::bundled_engine()?
         .map(|engine| engine.join("bin/tmux"))
         .filter(|tmux| tmux.exists())
-        .unwrap_or_else(|| PathBuf::from("tmux"))
+        .unwrap_or_else(|| PathBuf::from("tmux")))
 }
 
 /// A tmux command. `-u`: UTF-8 whatever the locale, and the app has none
@@ -1171,7 +1173,10 @@ pub fn status(tmux_bin: &Path) -> PtyStatus {
 /// `status` of the app's tmux.
 #[cfg(unix)]
 fn status_here(_app: &tauri::AppHandle) -> PtyStatus {
-    status(&tmux_binary())
+    match tmux_binary() {
+        Ok(tmux) => status(&tmux),
+        Err(message) => PtyStatus::Unusable { message },
+    }
 }
 
 /// On Windows: whether the engine serves views (`pty_bridge`).
@@ -1198,7 +1203,7 @@ fn open_view(
 ) -> Result<PtyView, String> {
     let (data, cropped, exit, lost) = (channel.clone(), channel.clone(), channel.clone(), channel);
     let view = PtyView::open(
-        &tmux_binary(),
+        &tmux_binary()?,
         server,
         target,
         cols,
