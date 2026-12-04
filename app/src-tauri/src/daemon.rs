@@ -2597,6 +2597,8 @@ mod tests {
         TEST_DAEMONS.with_borrow_mut(Vec::clear);
         set_step(&home, None);
         let _ = std::fs::remove_dir_all(&dir);
+        assert_ne!((replaced.pid, replaced.token.as_str()), (old_pid, "old"),
+            "launch adopted the stale daemon after a same-build swap");
         assert_eq!(replaced.token, "replacement");
         assert_eq!(Some(replaced.pid), replacement_pid);
         assert_ne!(replaced.pid, old_pid);
