@@ -81,14 +81,16 @@ def test_only_the_persons_message_unblocks_autopilot_once(db, root, monkeypatch)
     assert supervisor.take_turn_input(db, "boss") is None and blocked()   # claimed once: no second unblock
 
 
-@pytest.mark.xfail(reason="turn end part", **STUB)
 def test_turn_end_queues_one_nudge_however_often_it_is_due(db, root, monkeypatch):
     monkeypatch.setattr(autopilot, "on_stop", lambda db, agent, payload: {"decision": "block", "reason": "keep going"})
+    db.add_permission_request("boss", "unfinished", "Bash", "Pending approval")
 
     assert supervisor.end_turn(db, "boss") == "keep going"
-    supervisor.end_turn(db, "boss")                              # due again, the first still unread
+    assert not db.permission_requests_of("boss")
+    assert supervisor.end_turn(db, "boss") is None                # the first nudge is still unread
     assert db.pending_count("boss") == 1
     assert db.pop_pending("boss").body == "keep going"
+    assert supervisor.end_turn(db, "boss") == "keep going"        # a later turn can nudge again
 
 
 def test_system_prompt_is_the_supervisors_not_the_workers():
