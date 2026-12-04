@@ -100,6 +100,11 @@ def test_resend_action_releases_only_the_current_wait(db, tmp_path, monkeypatch)
     path = tmp_path / "n1.jsonl"
     _agent(db, path)
     now = 0.0
+
+    def advance(seconds):
+        nonlocal now
+        now += seconds
+
     resend_store = holds.Holds(clock=lambda: now)
     monkeypatch.setattr(holds, "RESENDS", resend_store)
     monkeypatch.setattr(holds, "time", SimpleNamespace(time=lambda: now, monotonic=lambda: now))
@@ -113,12 +118,11 @@ def test_resend_action_releases_only_the_current_wait(db, tmp_path, monkeypatch)
 
     with TestClient(app) as person, TestClient(worker_app) as worker:
         def call(pathname, body, timeout):
-            nonlocal now
             if pathname.endswith("/wait"):
                 entry = events.read(path)["events"][-1]
                 assert entry["type"] == "backoff"
                 url = "/v1/agents/n1/resend"
-                now += body["seconds"] / 2
+                advance(body["seconds"] / 2)
                 stale = person.post(url, headers=AUTH, json={"request": entry["id"] + "-old"})
                 assert not stale.json()["delivered"]
                 current = person.post(url, headers=AUTH, json={"request": entry["id"]})
@@ -133,7 +137,7 @@ def test_resend_action_releases_only_the_current_wait(db, tmp_path, monkeypatch)
             assert not repeated.json()["delivered"]
 
         monkeypatch.setattr(holds, "call", call)
-        client = _limited_client(monkeypatch, lambda seconds: None, before_reply)
+        client = _limited_client(monkeypatch, advance, before_reply)
         agent = NativeAgent(client, Toolbox(), Permissions("acceptEdits", []), "sys",
                             transcript=path, agent_id="n1")
         assert agent.run("go") == "done"
