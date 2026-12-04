@@ -130,12 +130,10 @@ def test_a_changed_app_still_starts_through_its_launcher(own_app, monkeypatch):
     monkeypatch.setattr(subprocess, "Popen", lambda argv, **popen: started.append(argv))
 
     sessions.cull_detached()
-    assert started == [[app_install.launcher(), "_cull"]]
+    script = app_install.launcher()
+    assert started == [[script, "_cull"]]
     with pytest.raises(app_install.BeingReplaced):      # the engine itself, named directly, still waits
         spawn.start([os.path.join(own_app, app_install.PYTHON), "-P", "-m", "brindle", "_cull"])
 
-
-def test_a_removed_launcher_is_written_again(own_app):
-    script = app_install.launcher()
-    os.unlink(script)
+    os.unlink(script)                           # removed since this process wrote it: written again
     assert app_install.launcher() == script and os.access(script, os.X_OK)
