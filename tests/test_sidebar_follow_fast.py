@@ -102,6 +102,7 @@ def test_sidebar_survives_stopping_the_worker_whose_window_it_sits_in(db, monkey
                         lambda w: [pid for pane, pid in pane_pid.items() if windows[pane] == windows[w]])
     monkeypatch.setattr(agents.tmux, "kill_window", lambda w: windows.update(
         {p: "" for p, win in windows.items() if win == windows[w]}))
+    monkeypatch.setattr(procs.pidctl, "WINDOWS", False)   # the fakes below are the POSIX process table and stop
     monkeypatch.setattr(procs, "table", lambda: {pid: procs.Proc(pid, 1, "sh") for pid in (5001, 5002)})
     monkeypatch.setattr(procs, "terminate", lambda pids, grace=3.0: killed.update(pids) or len(pids))
 
