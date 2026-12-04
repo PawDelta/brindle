@@ -998,8 +998,11 @@ def _sso_role(name: str, conf: dict, cp: configparser.RawConfigParser, now: floa
         token = json.loads(cache.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         token = {}
+    if not isinstance(token, dict):     # valid JSON, but not a sign-in (null, a list)
+        token = {}
+    # The AWS CLI always writes when a sign-in expires: one without a readable expiry is no sign-in.
     expires = _epoch(token.get("expiresAt"))
-    if not token.get("accessToken") or (expires is not None and expires <= now):
+    if not isinstance(token.get("accessToken"), str) or not token["accessToken"] or expires is None or expires <= now:
         raise _err(f"the AWS SSO sign-in for profile {name!r} has expired; run `aws sso login --profile {name}`")
     return sso_region, account, role, token["accessToken"]
 

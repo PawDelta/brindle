@@ -134,8 +134,11 @@ def test_bedrock_readiness_follows_the_stored_profile_without_minting(repo, tmp_
 
     cache.write_text(json.dumps({"accessToken": "token", "expiresAt": "2999-01-01T00:00:00Z"}))
     assert offered() == [("Bedrock", "bed")]
-    cache.write_text(json.dumps({"accessToken": "token", "expiresAt": "2000-01-01T00:00:00Z"}))
-    assert offered() == []
+    # Expired, or a cache entry that isn't a sign-in (no readable expiry, not an object): no row, no error.
+    for broken_cache in ({"accessToken": "token", "expiresAt": "2000-01-01T00:00:00Z"},
+                         {"accessToken": "token"}, {"accessToken": "token", "expiresAt": "soon"}, None, []):
+        cache.write_text(json.dumps(broken_cache))
+        assert offered() == []
     # A live sign-in, but the profile names no role: the runner couldn't sign with it.
     cache.write_text(json.dumps({"accessToken": "token", "expiresAt": "2999-01-01T00:00:00Z"}))
     config.write_text(config.read_text().replace("sso_role_name = dev\n", ""))
