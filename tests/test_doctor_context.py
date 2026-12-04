@@ -132,23 +132,30 @@ def test_clean_mac_doctor_guides_missing_tmux(monkeypatch):
     assert all(hint in tmux.detail for hint in ("brew.sh", "brew install tmux", "Mac app"))
 
 
-def test_clean_mac_doctor_checks_git_outside_repo(tmp_path, monkeypatch):
+@pytest.mark.parametrize("git_usable", [
+    True,
+    pytest.param(False, marks=pytest.mark.variant("an unusable Git binary remains a blocking problem")),
+])
+def test_clean_mac_doctor_checks_git_outside_repo(tmp_path, monkeypatch, git_usable):
     monkeypatch.chdir(tmp_path)
+    for name in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "EMAIL"):
+        monkeypatch.delenv(name, raising=False)
 
     def read(args, **kwargs):
         if args == ["git", "--version"]:
+            if not git_usable:
+                return SimpleNamespace(returncode=1, stdout="", stderr="unusable Git")
             return SimpleNamespace(returncode=0, stdout="git version 2.50.0", stderr="")
         if args[:2] == ["git", "rev-parse"]:
             return SimpleNamespace(returncode=128, stdout="", stderr="not a git repository")
-        if args[3:4] == ["var"]:
+        if args[:3] == ["git", "config", "--get-regexp"]:
             return SimpleNamespace(returncode=1, stdout="", stderr="")
         pytest.fail(f"unexpected git read: {args}")
 
     monkeypatch.setattr(doctor.spawn, "read", read)
     rows = _clean_mac_checks(monkeypatch, "git", cwd=str(tmp_path))
-    assert {name: rows[name].level for name in ("git", "git identity")} == {
-        "git": doctor.OK, "git identity": doctor.FAIL,
-    }
+    git_rows = {name: c.level for name, c in rows.items() if name.startswith("git")}
+    assert git_rows == ({"git": doctor.OK, "git identity": doctor.WARN} if git_usable else {"git": doctor.FAIL})
 
 
 @pytest.mark.parametrize(("provider", "label", "location"), [

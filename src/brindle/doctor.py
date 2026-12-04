@@ -623,6 +623,8 @@ def _steps(repo_root: str | None, db: DB | None) -> list[tuple[str, object, floa
 
 
 def _git_checks(repo_root: str | None) -> list[Check]:
+    from brindle import git
+
     cwd = repo_root or os.getcwd()
     try:
         version = spawn.read(["git", "--version"], cwd=cwd)
@@ -634,14 +636,11 @@ def _git_checks(repo_root: str | None) -> list[Check]:
     if version.returncode:
         return [Check(FAIL, "git", version.stderr.strip() or "`git --version` failed")]
 
-    # Require an explicit identity, while honoring config and Git's environment overrides.
     out = [Check(OK, "git", version.stdout.strip())]
-    for ident in ("GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"):
-        result = spawn.read(["git", "-c", "user.useConfigOnly=true", "var", ident], cwd=cwd)
-        if result.returncode:
-            return out + [Check(FAIL, "git identity", 'set your commit identity with '
-                                '`git config --global user.name "Your Name"` and '
-                                '`git config --global user.email you@example.com`')]
+    if git.missing_identity(cwd):
+        return out + [Check(WARN, "git identity", 'set your commit identity with '
+                            '`git config --global user.name "Your Name"` and '
+                            '`git config --global user.email you@example.com`')]
     return out + [Check(OK, "git identity", "configured")]
 
 
