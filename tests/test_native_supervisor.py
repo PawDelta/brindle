@@ -32,44 +32,53 @@ def test_supervisor_tools_lists_and_calls_brindle_tools(db, root, monkeypatch):
     from brindle import mcp_server
 
     monkeypatch.setenv("BRINDLE_AGENT_ID", "boss")
+    autopilot.set_goal(db, "boss", "Settings page", [("Settings API", "test -f api.txt", None)])
     with supervisor.SupervisorTools("boss", server=mcp_server.mcp) as st:
         tools = {t.name: t for t in st.tools()}
         assert {"assign", "set_goal", "merge_workspace", "get_progress"} <= tools.keys()
         result = tools["get_progress"].run({})
-    assert not result.is_error
+    assert not result.is_error and "Settings API" in result.content    # the server's answer, passed back
 
 
 @pytest.mark.xfail(reason="delivery part", **STUB)
-def test_only_the_persons_message_unblocks_autopilot(db, root):
-    autopilot.need_user(db, "boss", "Which database?", ask=True)
-    db.enqueue("boss", "w1 finished: tests pass", "w1")
-    db.enqueue("boss", "Use Postgres.", None)
+def test_only_the_persons_message_unblocks_autopilot_once(db, root):
+    def blocked() -> bool:
+        return db.get_autopilot("boss").state == "blocked"
 
-    worker = supervisor.take_turn_input(db, "boss")
-    assert worker is not None and not worker.person
-    assert db.get_autopilot("boss").state == "blocked"
-    person = supervisor.take_turn_input(db, "boss")
-    assert person is not None and person.person and person.text.endswith("Use Postgres.")
-    assert db.get_autopilot("boss").state == "running"
-    assert supervisor.take_turn_input(db, "boss") is None
+    autopilot.need_user(db, "boss", "Which database?", ask=True)
+    db.enqueue("boss", "Started task t1.", None)                 # brindle's own notice
+    db.enqueue("boss", "w1 finished: tests pass", "w1")          # a worker's mail
+    supervisor.queue_person_message(db, "boss", "Use Postgres.")
+
+    for _ in range(2):   # between turns: neither is the person
+        got = supervisor.take_turn_input(db, "boss")
+        assert got is not None and not got.person and blocked()
+    texts = supervisor.drain(db, "boss")                          # mid-turn
+    assert len(texts) == 1 and texts[0].endswith("Use Postgres.") and not blocked()
+
+    autopilot.need_user(db, "boss", "Which port?", ask=True)
+    supervisor.queue_person_message(db, "boss", "5432.")
+    got = supervisor.take_turn_input(db, "boss")                  # between turns
+    assert got is not None and got.person and not blocked()
+    autopilot.need_user(db, "boss", "Anything else?", ask=True)
+    assert supervisor.take_turn_input(db, "boss") is None and blocked()   # claimed once: no second unblock
 
 
 @pytest.mark.xfail(reason="turn end part", **STUB)
-def test_turn_end_queues_one_nudge_while_the_goal_is_open(db, root, monkeypatch):
-    autopilot.set_goal(db, "boss", "Settings page", [("API", "test -f api.txt", None)])
-    monkeypatch.setattr(autopilot, "split_workers", lambda db, root_id, **kw: ([], []))
+def test_turn_end_queues_one_nudge_however_often_it_is_due(db, root, monkeypatch):
+    monkeypatch.setattr(autopilot, "on_stop", lambda db, agent, payload: {"decision": "block", "reason": "keep going"})
 
-    reason = supervisor.end_turn(db, "boss")
-    assert reason is not None
-    assert db.pop_pending("boss").body == reason
-    db.enqueue("boss", reason, None)          # still unread: never a second one on top
-    assert supervisor.end_turn(db, "boss") is None
+    assert supervisor.end_turn(db, "boss") == "keep going"
+    supervisor.end_turn(db, "boss")                              # due again, the first still unread
+    assert db.pending_count("boss") == 1
+    assert db.pop_pending("boss").body == "keep going"
 
 
 @pytest.mark.xfail(reason="prompt part", **STUB)
 def test_system_prompt_is_the_supervisors_not_the_workers():
     prompt = supervisor.system_prompt("You lead this session.")
     assert prompt.startswith("You lead this session.")
+    assert supervisor.NATIVE_SUPERVISOR_NOTE and supervisor.NATIVE_SUPERVISOR_NOTE in prompt
     assert DELIVERY_NOTE in prompt
     assert runner.NATIVE_NOTE not in prompt
 
@@ -83,10 +92,16 @@ def test_supervisor_may_call_every_brindle_tool_but_not_everything():
 
 
 @pytest.mark.xfail(reason="launch part", **STUB)
-def test_only_an_api_key_native_profile_can_lead(monkeypatch):
+def test_api_key_local_and_cloud_profiles_can_lead_but_not_a_subscription(monkeypatch):
     monkeypatch.setenv("MY_KEY", "k")
-    native = replace(load_profile("supervisor"), provider="native", base_url="http://h/v1", model="m",
+    native = replace(load_profile("supervisor"), provider="native", base_url="https://h/v1", model="m",
                      api="openai", api_key_env="MY_KEY")
-    assert supervisor.supervisor_problem(native) is None
+    local = replace(native, base_url="http://localhost:11434/v1", api_key_env=None)
+    cloud = replace(native, api="bedrock", base_url=None, api_key_env=None, region="us-east-1")
+    for ok in (native, local, cloud):
+        assert supervisor.supervisor_problem(ok) is None
     assert supervisor.supervisor_problem(replace(native, api_key_env=SUBSCRIPTION_TOKEN)) is not None
     assert supervisor.supervisor_problem(replace(native, base_url=None)) is not None
+    # The chosen profile's endpoint reaches the launch whole, not just its provider and model.
+    led = supervisor.supervisor_profile(load_profile("supervisor"), cloud)
+    assert (led.provider, led.api, led.region, led.model) == ("native", "bedrock", "us-east-1", "m")

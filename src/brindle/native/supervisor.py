@@ -6,15 +6,18 @@ xfail test in tests/test_native_supervisor.py. The parts:
 - tools (``SupervisorTools``): brindle's supervisor tools over an MCP client
   of ``brindle mcp``, so the loop gets the same list, schemas and refusals a
   CLI supervisor gets.
-- delivery (``take_turn_input``): the next queued message, and whether the
-  person wrote it (so autopilot hears them, as the prompt-submit hook does).
+- delivery (``queue_person_message``, ``take_turn_input``, ``drain``): the
+  app's chat queues the person's words with their provenance; the runner
+  claims them between turns and the loop mid-turn, and the person's reach
+  autopilot once, as the prompt-submit hook does.
 - turn end (``end_turn``): what the Stop hook does for a CLI supervisor:
   queued-task sweep, supervisor_state's refresh, autopilot's nudge.
 - prompt (``system_prompt``): the supervisor's system prompt for the loop.
 - permissions (``supervisor_permissions``): every brindle tool allowed, the
   rest by the profile's mode and allowed_tools, asks held for the app.
-- launch (``supervisor_problem``, ``run_supervisor``): why a profile can't
-  lead a session, and the runner that leads one.
+- launch (``supervisor_profile``, ``supervisor_problem``, ``run_supervisor``):
+  the chosen native profile carried whole to preflight and launch, why a
+  profile can't lead a session, and the runner that leads one.
 """
 
 from __future__ import annotations
@@ -60,18 +63,39 @@ class SupervisorTools:
 # -- delivery ----------------------------------------------------------------
 
 
+# The sender id of a message the person typed (the app's chat, `brindle send`),
+# so it is told apart from worker mail (an agent id) and brindle's own notices
+# and reminders (no sender): only this sender is the person speaking.
+PERSON_SENDER = "person"
+
+
 @dataclass
 class TurnInput:
     text: str
-    person: bool    # the person wrote it (not a worker, brindle's reminder or a notice)
+    person: bool    # the person wrote it (PERSON_SENDER), not a worker or brindle
+
+
+def queue_person_message(db: DB, agent_id: str, text: str) -> int:
+    """The chat ingress for a native supervisor (chat.send hands it a
+    headless native agent's message, attachments already turned into file
+    references): queued with PERSON_SENDER, never pasted into a pane.
+    Returns the queued row's id."""
+    raise NotImplementedError("delivery: queue the person's message with its provenance")
 
 
 def take_turn_input(db: DB, agent_id: str) -> TurnInput | None:
-    """Claim the oldest queued message for supervisor ``agent_id``, or None.
-    A message from the person (no sender, no ``[brindle`` tag) does what the
-    prompt-submit hook does for a CLI supervisor: autopilot.user_spoke and
-    visual_offers.person_spoke."""
+    """Claim the oldest queued message for supervisor ``agent_id``, or None:
+    the runner's next turn. A message from PERSON_SENDER does, once, at its
+    claim, what the prompt-submit hook does for a CLI supervisor
+    (autopilot.user_spoke, visual_offers.person_spoke)."""
     raise NotImplementedError("delivery: claim a message and tell the person's apart")
+
+
+def drain(db: DB, agent_id: str) -> list[str]:
+    """Every queued message, oldest first: the loop's ``inbox`` callback
+    between model calls. Claims through take_turn_input, so a person's
+    message drained mid-turn reaches the hooks exactly as one between turns."""
+    raise NotImplementedError("delivery: drain mid-turn with provenance")
 
 
 # -- turn end ----------------------------------------------------------------
@@ -91,10 +115,16 @@ def end_turn(db: DB, agent_id: str) -> str | None:
 # -- system prompt -----------------------------------------------------------
 
 
+# What a supervisor on the loop needs told that a CLI supervisor's harness
+# says itself: the person reads this chat, its tools are brindle's, and ending
+# the turn is how it waits for workers. Written by the prompt part.
+NATIVE_SUPERVISOR_NOTE = ""
+
+
 def system_prompt(profile_prompt: str) -> str:
     """The loop's system prompt for a supervisor: the profile's prompt as
     agents._profile_for composed it (supervisor rules, autopilot guide, code
-    map, other sessions), a native supervisor note (in place of the worker's
+    map, other sessions), NATIVE_SUPERVISOR_NOTE (in place of the worker's
     runner.NATIVE_NOTE) and providers.DELIVERY_NOTE."""
     raise NotImplementedError("prompt: compose the supervisor's system prompt")
 
@@ -114,11 +144,22 @@ def supervisor_permissions(mode: str | None, allowed: list[str] | None,
 # -- launch ------------------------------------------------------------------
 
 
+def supervisor_profile(profile: Profile, choice: Profile) -> Profile:
+    """The supervisor profile running on ``choice``, a native profile the
+    owner picked (agents.supervisor_choice): its endpoint whole (base_url,
+    api, api_key_env, region, project, local, context_tokens) as well as
+    provider, model and effort, which is all agents._with_supervisor_choice
+    copies today. Session preflight and the launch both take this one
+    profile, so what was checked is what runs."""
+    raise NotImplementedError("launch: carry the chosen native profile's endpoint")
+
+
 def supervisor_problem(profile: Profile) -> str | None:
     """Why ``profile`` can't lead a session on the native loop, or None: not
-    a native profile, no usable endpoint (runner.endpoint_for), or a
-    subscription login (profiles.subscription_token_problem): subscription
-    logins stay in their vendors' CLIs."""
+    a native profile, no usable endpoint (runner.endpoint_for: an API key, a
+    keyless local server, or a Bedrock/Vertex route on the machine's cloud
+    sign-in all qualify), or a subscription login
+    (profiles.subscription_token_problem): those stay in their vendors' CLIs."""
     raise NotImplementedError("launch: check the supervisor profile")
 
 

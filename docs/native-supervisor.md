@@ -7,10 +7,12 @@ status brindle can read, and a way to tell autopilot its turn ended. This
 note says how the loop gets each, so New session can start a supervisor on
 any API key, cloud route (Bedrock, Vertex) or local model.
 
-Subscription logins stay in their vendors' CLIs: a profile whose key is a
-subscription token (`subscription_token_problem` in `profiles.py`) can't
-lead a native session, as it can't run a native worker today. This matches
-the chat-mode decision: headless driving only on API keys.
+Any route a native worker can use can lead: an API key, a keyless local
+server (Ollama, LM Studio, llama.cpp) or a Bedrock/Vertex route on the
+machine's cloud sign-in. Excluded alongside them: subscription logins, which
+stay in their vendors' CLIs. A profile whose key is a subscription token
+(`subscription_token_problem` in `profiles.py`) can't lead a native session,
+as it can't run a native worker today.
 
 ## How a CLI supervisor gets them today
 
@@ -34,19 +36,26 @@ server's in-place upgrade. In-process calls would skip all of that or
 duplicate it. Each listed tool becomes a `Tool` under the server's own name
 (no `mcp__brindle__` prefix, like the worker's in-process tools).
 
-**Messages between turns.** The runner takes one queued message per turn
-(`take_turn_input`); mid-turn mail is drained between model calls, framed
-with `DELIVERY_PREFIX` as for workers. A message with no sender and no
-`[brindle` tag is the person's: it runs `autopilot.user_spoke` and
-`visual_offers.person_spoke`, as the prompt-submit hook does. App chat
-messages for a native supervisor are queued to its inbox with no sender.
+**Messages: chat ingress and drain, with provenance.** Today the app's chat
+(`chat.send`/`chat.deliver`) refuses a headless agent (`chat._live_agent`)
+and pastes into a tmux pane. For a native supervisor it instead calls
+`queue_person_message`, which queues the text (attachments already
+materialized into file references) with sender `PERSON_SENDER`. Worker mail
+carries the worker's id, and brindle's own notices and reminders carry no
+sender, so only `PERSON_SENDER` is the person. The runner claims one message
+per turn (`take_turn_input`); the loop's `inbox` callback is `drain`, which
+claims through the same function mid-turn. The claim is atomic
+(`DB.pop_pending`), and a person's message runs `autopilot.user_spoke` and
+`visual_offers.person_spoke` at its claim, so it reaches them exactly once on
+either path. An internal notice can never clear a blocked goal.
 
 **Turn end.** After each turn `end_turn` does the interactive half of the
 Stop hook: clear unanswered permission requests, `tasks.sweep`,
 `supervisor_state.refresh`, then `autopilot.on_stop`. A "block" reason is
-queued as the next turn's message (never a second while one is unread), so
-the runner picks it up next, as the Codex path does. No restart past the
-context threshold: the loop already folds its own context.
+queued as the next turn's message, and never a second time while the first
+is still unread (checked in `end_turn` itself, not left to `on_stop`'s
+cooldown), so the runner picks it up next, as the Codex path does. No restart
+past the context threshold: the loop already folds its own context.
 
 **System prompt.** `agents._profile_for` already composes the supervisor's
 prompt (supervisor rules, autopilot guide, delegation rule, code map, other
@@ -62,6 +71,15 @@ on its own); everything else goes through `Permissions` with the profile's
 the app hold (`runner.ask_app`), exactly as for native workers. With no
 parent, nothing is told to a supervisor: the person answers in the app.
 
+**Launch: one resolved profile.** `agents._with_supervisor_choice` copies only
+provider, model and effort from the owner's choice, so a native choice's
+endpoint (base_url, api, api_key_env, region, project, local,
+context_tokens) would be lost. `supervisor_profile` carries it whole. Session
+start resolves that profile once: `service.sessions.preflight` checks it
+with `supervisor_problem` (not the CLI preflight, which looks for a binary),
+and the launch (`agents._profile_for`, then `run_supervisor`) uses the same
+profile, so what was checked is what runs.
+
 ## Change needed in `src/brindle/providers.py` (held by another session)
 
 - Move `"native"` from `NOT_SUPERVISOR` to `SUPERVISOR_PROVIDERS`, and fix
@@ -76,11 +94,11 @@ parent, nothing is told to a supervisor: the person answers in the app.
 | Part | Stub | Also touches | Test |
 | --- | --- | --- | --- |
 | 1. tools | `SupervisorTools` | `native/tools.py` (Tool only) | `test_supervisor_tools_lists_and_calls_brindle_tools` |
-| 2. delivery | `take_turn_input`, `TurnInput` | `native/runner.py` `_drain` region | `test_only_the_persons_message_unblocks_autopilot` |
-| 3. turn end | `end_turn` | none (calls `tasks`, `supervisor_state`, `autopilot`) | `test_turn_end_queues_one_nudge_while_the_goal_is_open` |
-| 4. prompt | `system_prompt` | `native/runner.py` next to `NATIVE_NOTE` | `test_system_prompt_is_the_supervisors_not_the_workers` |
+| 2. delivery | `PERSON_SENDER`, `queue_person_message`, `take_turn_input`, `drain` | `chat.py` send owner (`send`, `deliver`, `_live_agent`: a headless native supervisor goes to `queue_person_message`), `native/runner.py` `_drain` region | `test_only_the_persons_message_unblocks_autopilot_once` |
+| 3. turn end | `end_turn` | none (calls `tasks`, `supervisor_state`, `autopilot`) | `test_turn_end_queues_one_nudge_however_often_it_is_due` |
+| 4. prompt | `NATIVE_SUPERVISOR_NOTE`, `system_prompt` | `native/runner.py` next to `NATIVE_NOTE` | `test_system_prompt_is_the_supervisors_not_the_workers` |
 | 5. permissions | `supervisor_permissions` | `native/permissions.py` `Permissions.decide` | `test_supervisor_may_call_every_brindle_tool_but_not_everything` |
-| 6. launch | `supervisor_problem`, `run_supervisor` | `native/runner.py` `_run_native` (hand `mode == "interactive"` over), `cli.py` `new`/`start` refusal, `picker.supervisor_rows`, `pro/team_policy.py` `CLI_NAMES`, `service/sessions.py` `supervisor_provider`; `providers.py` as above, after its holder merges | `test_only_an_api_key_native_profile_can_lead` |
+| 6. launch | `supervisor_profile`, `supervisor_problem`, `run_supervisor` | `agents.py` `_with_supervisor_choice` and `supervisor_choice`, `service/sessions.py` `preflight` and `supervisor_provider`, `native/runner.py` `_run_native` (hand `mode == "interactive"` over), `cli.py` `new`/`start` refusal, `picker.supervisor_rows`, `pro/team_policy.py` `CLI_NAMES`; `providers.py` as above, after its holder merges | `test_api_key_local_and_cloud_profiles_can_lead_but_not_a_subscription` |
 
 Parts 1 to 5 are independent. Part 6 depends on all of them and on the
 `providers.py` change; it also adds the one end-to-end test (a scripted
