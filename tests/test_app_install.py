@@ -185,6 +185,73 @@ def test_the_launcher_starts_only_the_copy_vouched_for(tmp_path, monkeypatch):
     assert (replaced.returncode, replaced.stdout, stamp.exists()) == (app_install.UNAVAILABLE, "", False)
 
 
+def _launcher_with(tmp_path, monkeypatch, app, home, fakes):
+    """The launcher of ``app``, starting at its last try at once, with the
+    ``ls`` and ``codesign`` in ``fakes``."""
+    for fake in ("codesign", "ls"):
+        (fakes / fake).chmod(0o755)
+    monkeypatch.setattr(app_install, "LAUNCHER_WAIT", 0)
+    monkeypatch.setattr(app_install, "CODESIGN", str(fakes / "codesign"))
+    monkeypatch.setattr(app_install, "LS", str(fakes / "ls"))
+    script = tmp_path / "launcher"
+    script.write_text(app_install.launcher_text(str(app), home))
+    script.chmod(0o755)
+    app_install.stamp_path(str(app), home).parent.mkdir(parents=True)
+    return script
+
+
+@pytest.mark.variant("a race in the real launcher script, whose stat(1) and lockf are macOS's: "
+                     "the Linux coverage run can't measure it")
+@pytest.mark.skipif(sys.platform != "darwin", reason="the launcher script is macOS's")
+def test_the_launcher_never_starts_a_copy_that_arrived_during_its_scan(tmp_path, monkeypatch):
+    """A start from the copy vouched for read its fingerprint, then scanned
+    its executables for marks, then started the engine: a copy that arrived
+    during that scan was started, unchecked (#605's audit)."""
+    home, app, fakes = tmp_path / "home", _bundle(tmp_path), tmp_path / "fakes"
+    fakes.mkdir()
+    python = app / app_install.PYTHON
+    (fakes / "newer").write_text('#!/bin/sh\necho "newer engine ran"\n')
+    (fakes / "newer").chmod(0o755)
+    # The scan of the executables, a new engine arriving as it runs (once).
+    (fakes / "ls").write_text(f'#!/bin/sh\nif [ "$1" = -lA@ ] && rm {fakes}/swap 2>/dev/null; then\n'
+                              f'  rm {python}; cp -p {fakes}/newer {python}\nfi\nexec /bin/ls "$@"\n')
+    (fakes / "codesign").write_text("#!/bin/sh\nexit 1\n")         # the newcomer isn't whole yet
+    script = _launcher_with(tmp_path, monkeypatch, app, home, fakes)
+    app_install.stamp_path(str(app), home).write_text(app_install.fingerprint(str(app)) + "\n")
+    (fakes / "swap").touch()
+
+    ran = subprocess.run([str(script), "_hook", "stop"], capture_output=True, text=True)
+    assert ((fakes / "swap").exists(), ran.stdout, ran.returncode) == (False, "", app_install.UNAVAILABLE)
+
+
+@pytest.mark.variant("a race in the real launcher script, whose stat(1), lockf and xattr are macOS's: "
+                     "the Linux coverage run can't measure it")
+@pytest.mark.skipif(sys.platform != "darwin", reason="the launcher script is macOS's")
+def test_the_launcher_never_clears_the_mark_off_a_file_it_did_not_check(tmp_path, monkeypatch):
+    """The launcher took the download's mark off the trees by name once their
+    signature passed: a file that arrived between that check and the clearing
+    lost its mark unchecked, and kept it lost after the copy failed (#605's
+    audit). It carries a mark again, and nothing starts or is stamped."""
+    home, app, fakes = tmp_path / "home", _bundle(tmp_path), tmp_path / "fakes"
+    fakes.mkdir()
+    deep = app / app_install.ENGINE / "lib" / "brindle.py"
+    (fakes / "codesign").write_text(f"#!/bin/sh\ntouch {fakes}/verified\nexit 0\n")
+    # The first look for marks after the signature passed, a newcomer arriving
+    # with a download's mark as it runs (once).
+    (fakes / "ls").write_text(
+        f'#!/bin/sh\nif [ "$1" = -ldA@ ] && [ -f {fakes}/verified ] && rm {fakes}/swap 2>/dev/null; then\n'
+        f'  rm {deep}; echo newer > {deep}; /usr/bin/xattr -w {app_install.QUARANTINE} 0081 {deep}\n'
+        f'fi\nexec /bin/ls "$@"\n')
+    script = _launcher_with(tmp_path, monkeypatch, app, home, fakes)
+    (fakes / "swap").touch()
+
+    ran = subprocess.run([str(script), "_hook", "stop"], capture_output=True, text=True)
+    assert ((fakes / "swap").exists(), ran.stdout, ran.returncode) == (False, "", app_install.UNAVAILABLE)
+    assert not app_install.stamp_path(str(app), home).exists()
+    libc = ctypes.CDLL(None)
+    assert libc.getxattr(os.fsencode(deep), app_install.QUARANTINE.encode(), None, 0, 0, 0) > 0
+
+
 @pytest.mark.variant("runs the real launcher script, whose stat(1), lockf and codesign are macOS's: "
                      "the Linux coverage run can't measure it")
 @pytest.mark.skipif(sys.platform != "darwin", reason="the launcher script is macOS's")

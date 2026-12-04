@@ -54,6 +54,7 @@ HELPER = "Contents/Library/LoginItems/brindle.app"
 TREES = {ENGINE: ("bin", "python/bin"), HELPER: ("Contents/MacOS",)}
 EXECUTABLE_DIRS = tuple(f"{root}/{rel}" for root, dirs in TREES.items() for rel in dirs)
 QUARANTINE = "com.apple.quarantine"
+REMARK = "0081;00000000;brindle;"   # the mark the launcher puts back on entries it may have cleared unchecked
 QUIET_SECONDS = 2.0     # how long the key files must have stayed the same before the bundle is checked
 VERIFY_SECONDS = 180.0
 LAUNCHER_WAIT = 20      # seconds a launcher waits for its bundle to stop being written
@@ -510,10 +511,13 @@ marked() {{
 # download's mark always comes with new files, which change the fingerprint
 # and send the start down the full check below; only a mark put by hand on a
 # file of a copy already vouched for keeps the fingerprint, and then it is
-# the programs macOS judges that matter.
+# the programs macOS judges that matter. The fingerprint is read again after
+# that scan: a copy that arrived during it isn't the one vouched for, and
+# must not be started.
 vouched() {{
   now=$(print) || now=
-  [ -n "$now" ] && [ "$now" = "$(/bin/cat "$STAMP" 2>/dev/null)" ] && ! marked -lA@ {executable_dirs}
+  [ -n "$now" ] && [ "$now" = "$(/bin/cat "$STAMP" 2>/dev/null)" ] && ! marked -lA@ {executable_dirs} \\
+    && [ "$(print)" = "$now" ]
 }}
 # Whether the copy has stopped being written: its key files are all there and
 # none has changed for a while. Sets t, the time now.
@@ -546,8 +550,16 @@ verify() {{
 check_copy() {{
   {codesign} --verify --deep --strict "$APP" >/dev/null 2>&1 && [ "$(entries)" = "$listed" ] || return 1
   if ! clean; then
+    # The mark comes off by name, so it lands on whatever is there by then.
+    # Unless every entry is still the one whose signature passed, anything
+    # that arrived since may have lost its mark unchecked: the mark goes back
+    # on all of the trees, and the copy fails.
     /usr/bin/xattr -d -r -s {quarantine} {trees} >/dev/null 2>&1
-    clean && [ "$(entries)" = "$listed" ] || return 1
+    if [ "$(entries)" != "$listed" ]; then
+      /usr/bin/xattr -w -r -s {quarantine} {mark} {trees} >/dev/null 2>&1
+      return 1
+    fi
+    clean || return 1
   fi
   # The fingerprint is read last, after the scan: a copy replaced during the
   # scan isn't the one checked, and must not be stamped or started.
@@ -618,7 +630,8 @@ def launcher_text(bundle: str, home: Path | None = None) -> str:
     return LAUNCHER.format(app=shlex.quote(bundle), stamp=shlex.quote(str(stamp_path(bundle, home))),
                            log=shlex.quote(str(_dir(home) / "launcher.log")), python=PYTHON,
                            plist=KEY_FILES[0], seal=SEAL, polls=LAUNCHER_WAIT * 2, codesign=CODESIGN,
-                           unavailable=UNAVAILABLE, quarantine=QUARANTINE, ls=LS, clock=CLOCK, lockf=LOCKF,
+                           unavailable=UNAVAILABLE, quarantine=QUARANTINE, mark=shlex.quote(REMARK),
+                           ls=LS, clock=CLOCK, lockf=LOCKF,
                            quiet=math.ceil(QUIET_SECONDS),
                            executable_dirs=" ".join(f'"$APP/{rel}"' for rel in EXECUTABLE_DIRS),
                            trees=" ".join(f'"$APP/{rel}"' for rel in TREES))
