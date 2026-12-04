@@ -50,8 +50,9 @@ def main() -> int:
                 records.append({"t": "bytes", "v": base64.b64encode(item).decode()})
 
     def quiet(seconds: float) -> None:
-        """Until the view has posted nothing for ``seconds``."""
-        while time.monotonic() - last[0] < seconds:
+        """Until the view has posted nothing for ``seconds`` (from now, at the earliest)."""
+        start = time.monotonic()
+        while time.monotonic() - max(last[0], start) < seconds:
             ended.wait(0.25)
 
     def mark(name: str, pane: str, view) -> None:

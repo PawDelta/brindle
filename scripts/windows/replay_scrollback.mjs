@@ -32,7 +32,7 @@ for (const r of records) {
     await parsed(term);
     const buffer = term.buffer.active;
     const lines = [];
-    for (let y = 0; y < buffer.length; y++) lines.push(buffer.getLine(y).translateToString(true));
+    for (let y = 0; y < buffer.length; y++) lines.push(buffer.getLine(y).translateToString(true).trimEnd());
     const want = r.capture.map((l) => l.trimEnd());
     let same = 0;
     const differ = [];
