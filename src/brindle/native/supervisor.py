@@ -140,8 +140,12 @@ def supervisor_permissions(mode: str | None, allowed: list[str] | None,
     """Permissions for a native supervisor: every tool in ``brindle_tools``
     (what SupervisorTools listed: the server applies its own refusals)
     allowed; anything else by ``mode`` (the profile's, else
-    config.claude_permission_mode()) and ``allowed``."""
-    raise NotImplementedError("permissions: allow brindle's tools, the rest by mode")
+    config.claude_permission_mode()) and ``allowed``. Only the decision the
+    profile leaves: the loop asks the shared policy first, and its deny or ask
+    stands for brindle's tools too (runner.permission_decision)."""
+    from brindle.config import claude_permission_mode
+
+    return Permissions(mode or claude_permission_mode(), allowed, tools=brindle_tools)
 
 
 # -- launch ------------------------------------------------------------------

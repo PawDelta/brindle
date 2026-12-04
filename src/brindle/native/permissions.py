@@ -22,6 +22,7 @@ import fnmatch
 import hashlib
 import json
 import re
+from collections.abc import Iterable
 
 READ_ONLY = {"Read", "Glob", "Grep", "Diagnostics", "Definition", "References"}
 # brindle's own tools, as the native loop names them (the MCP server's names
@@ -49,10 +50,14 @@ def exact_grant(digest: str) -> str:
 
 
 class Permissions:
-    def __init__(self, mode: str | None, allowed: list[str] | None):
+    def __init__(self, mode: str | None, allowed: list[str] | None, tools: Iterable[str] = ()):
         self.mode = _canonical(mode)
         self.rules: list[tuple[str, str | None]] = []
         self.exact: set[str] = set()     # digests of single calls allowed exactly (exact_grant)
+        # Tools allowed by exact name whatever the mode: a native supervisor's
+        # brindle tools, which the MCP server listed and refuses on its own.
+        # Nothing else is loosened by them: no prefix or pattern reading.
+        self.tools = frozenset(tools)
         self.add(allowed or [])
 
     def add(self, allowed: list[str]) -> None:
@@ -69,7 +74,7 @@ class Permissions:
 
     def decide(self, tool: str, args: dict) -> str:
         """'allow', 'deny' or 'ask'."""
-        if tool.startswith("mcp__brindle") or tool in BRINDLE_TOOLS or tool in READ_ONLY:
+        if tool.startswith("mcp__brindle") or tool in BRINDLE_TOOLS or tool in READ_ONLY or tool in self.tools:
             return "allow"  # a Read(...) rule narrows nothing: reads are always fine
         if self.mode == "bypassPermissions" or self._allowed_by_rule(tool, args):
             return "allow"
