@@ -779,7 +779,7 @@ def repeated(history: list[bytes], start: int, screen: list[bytes], reach: int) 
         return all(b" " + b" ".join(words[first[r]:first[r + 1]]) + b" " in copy for r in range(e, s)
                    if first[r] < first[r + 1])
 
-    best = None                     # (words, where the earlier copy starts, the redraw's row): the longest run
+    best = None                     # (words, where the earlier copy starts, its end row, the redraw's row): the longest
     for s in starts:
         a = first[s]
         for e in range(min(s, start), max(0, s - reach) - 1, -1):
@@ -788,11 +788,17 @@ def repeated(history: list[bytes], start: int, screen: list[bytes], reach: int) 
                 n = end - p
                 if (REPEAT_WORDS <= n <= len(words) - a and (best is None or n > best[0])
                         and words[p:end] == words[a:a + n] and between(p, e, s)):
-                    best = (n, p, s)
+                    best = (n, p, e, s)
                     break
     if best is None:
         return None
-    n, p, s = best
+    n, p, e, s = best
+    # A repeat wholly in the history is what goes, with what stands before it: the rows as first printed stay.
+    repeat = s
+    while repeat < len(history) - base and first[repeat + 1] <= first[s] + n:
+        repeat += 1
+    if first[s] + n <= first[len(history) - base] and repeat > e:
+        return e + base, repeat + base
     q = bisect.bisect_right(first, p) - 1   # the row the earlier copy starts in
     if p != first[q]:
         # It starts inside row q: that row is kept, and the redraw's rows it already says wholly are left out.
