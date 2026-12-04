@@ -70,7 +70,8 @@ glib = "0.18"
 gio = "0.18"
 
 # The hostile-page probe suite (tests/visual_probes.rs) drives a real webview, so
-# it runs on the main thread as its own program, not under libtest.
+# it runs on the main thread as its own program via `cargo test --test visual_probes`.
 [[test]]
 name = "visual_probes"
 harness = false
+test = false

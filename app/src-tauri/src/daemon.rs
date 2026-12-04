@@ -1,9 +1,9 @@
 //! The engine connection. The app finds the local brindle daemon through
 //! `~/.brindle/daemon.json` (written 0600 by `brindle daemon`: socket, port,
-//! token, version, pid; see brindle/daemon/lifecycle.py), starts one when none
-//! runs (an app that carries its engine uses only that engine's daemon, see
-//! `reuse`), and carries the webview's requests and event stream to it over its
-//! Unix socket (or 127.0.0.1 when it listens on TCP only). The token stays
+//! token, version, pid, install stamp; see brindle/daemon/lifecycle.py), starts
+//! one when none runs (an app that carries its engine uses only that engine's
+//! daemon, see `reuse`), and carries the webview's requests and event stream
+//! over its Unix socket (or 127.0.0.1 when it listens on TCP only). The token stays
 //! here: the webview never reads daemon.json, it asks through the `daemon_*`
 //! commands and gets back status codes and JSON.
 //!
@@ -98,6 +98,8 @@ const PAUSING_FILE: &str = "daemon-pausing";
 #[cfg(not(windows))]
 const KILL_GRACE: Duration = Duration::from_secs(2);
 
+type InstallStamp = [i128; 5];
+
 /// `~/.brindle/daemon.json`, as `brindle daemon` writes it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct DaemonInfo {
@@ -107,6 +109,7 @@ pub struct DaemonInfo {
     #[serde(default)]
     pub version: String,
     pub pid: u32,
+    pub(crate) install_stamp: Option<InstallStamp>,
 }
 
 pub fn parse_info(text: &str) -> Result<DaemonInfo, String> {
@@ -149,12 +152,10 @@ fn ps(pid: u32, field: &str) -> Option<String> {
 /// What an app that carries its engine does with the running daemon.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Reuse {
-    /// Its own engine's, of this build: use it.
+    /// Its own engine's, of this build and install: use it.
     Use,
-    /// Stop it, then start the engine's own: one of this engine's from
-    /// another build (from before an update, or an app put in this one's
-    /// place), or another install's that an app started (`--idle-exit`: an
-    /// older app's uv brindle, which would exit once idle anyway).
+    /// Stop it, then start the engine's own: this engine's from before a
+    /// replacement, or another install's that an app started (`--idle-exit`).
     Replace,
     /// One that can't be told to be this app's, nor safely stopped: another
     /// install's that a person started (`brindle daemon` in a terminal), or
@@ -199,8 +200,42 @@ pub(crate) fn reuse(engine: &Path, build: Result<&str, &str>, command: &str) -> 
 #[cfg(not(windows))]
 fn reuse_running(engine: &Path, info: &DaemonInfo) -> Reuse {
     let command = ps(info.pid, "command=").unwrap_or_default();
+    reuse_discovered(engine, &command, info)
+}
+
+/// A same-build copy can replace the engine under a running daemon. Compare
+/// the bundle on disk with the install that daemon loaded before adopting it.
+/// A daemon without a stamp is replaced if it would otherwise be adopted.
+#[cfg(not(windows))]
+fn reuse_discovered(engine: &Path, command: &str, info: &DaemonInfo) -> Reuse {
     let build = crate::engine::require_build(engine);
-    reuse(engine, build.as_deref().map_err(String::as_str), &command)
+    match reuse(engine, build.as_deref().map_err(String::as_str), command) {
+        Reuse::Use if !info.install_stamp.is_some_and(|stamp| Some(stamp) == install_stamp(engine)) => Reuse::Replace,
+        decision => decision,
+    }
+}
+
+/// The bundled package's identity, in the same order and units as upgrade._stamp.
+#[cfg(not(windows))]
+fn install_stamp(engine: &Path) -> Option<InstallStamp> {
+    use std::os::unix::fs::MetadataExt;
+
+    let python_lib = std::fs::read_dir(engine.join("python/lib")).ok()?;
+    python_lib.filter_map(Result::ok).find_map(|entry| {
+        if !entry.file_name().to_str()?.starts_with("python3.") {
+            return None;
+        }
+        let package = entry.path().join("site-packages/brindle");
+        let file = package.join("__init__.py").metadata().ok()?;
+        let dir = package.metadata().ok()?;
+        Some([
+            i128::from(file.ino()),
+            i128::from(file.mtime()) * 1_000_000_000 + i128::from(file.mtime_nsec()),
+            i128::from(file.size()),
+            i128::from(dir.ino()),
+            i128::from(dir.ctime()) * 1_000_000_000 + i128::from(dir.ctime_nsec()),
+        ])
+    })
 }
 
 /// Stop the daemon `pid` of brindle's home `home`, sending SIGTERM unless it
@@ -861,7 +896,7 @@ fn starting_in(home: &Path) -> bool {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "step", rename_all = "lowercase")]
 pub enum StartStep {
-    /// Stopping daemon `pid`: another build's (from before an update), or another install's.
+    /// Stopping daemon `pid`: from before an update or from another install.
     Stopping { pid: u32 },
     /// The engine's daemon `pid` runs and doesn't answer yet.
     Starting { pid: u32 },
@@ -1784,6 +1819,7 @@ mod tests {
                 token: "abc".into(),
                 version: "0.5.0".into(),
                 pid: 4242,
+                install_stamp: None,
             })
         );
         let tcp = parse_info(r#"{"socket": null, "port": 47321, "token": "t", "version": "0.5.0", "pid": 7}"#);
@@ -2451,7 +2487,57 @@ mod tests {
 
     #[cfg(unix)]
     fn engines_own(pid: u32) -> DaemonInfo {
-        DaemonInfo { socket: Some("/the/engines.sock".into()), port: None, token: "new".into(), version: String::new(), pid }
+        DaemonInfo { socket: Some("/the/engines.sock".into()), port: None, token: "new".into(), version: String::new(), pid, install_stamp: None }
+    }
+
+    #[cfg(unix)]
+    fn record_test_install(home: &Path, engine: &Path) {
+        use std::os::unix::fs::MetadataExt;
+
+        let init = test_engine_package(engine);
+        let file = init.metadata().unwrap();
+        let dir = init.parent().unwrap().metadata().unwrap();
+        let file_path = home.join("daemon.json");
+        let mut info: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file_path).unwrap()).unwrap();
+        info["install_stamp"] = serde_json::json!([
+            file.ino(), file.mtime() * 1_000_000_000 + file.mtime_nsec(), file.size(),
+            dir.ino(), dir.ctime() * 1_000_000_000 + dir.ctime_nsec(),
+        ]);
+        std::fs::write(file_path, info.to_string()).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn test_engine_package(engine: &Path) -> PathBuf {
+        let package = engine.join("python/lib/python3.13/site-packages/brindle");
+        std::fs::create_dir_all(&package).unwrap();
+        let init = package.join("__init__.py");
+        std::fs::write(&init, "").unwrap();
+        init
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn outdated_engine_from_a_replaced_copy_of_the_same_build_is_not_adopted() {
+        let dir = std::env::current_dir().unwrap().join("target/outdated-engine");
+        let _ = std::fs::remove_dir_all(&dir);
+        let engine = engine_of_build(&dir, Some("00b2"));
+        let command = format!("{}/python/bin/python3 -I -B -X brindle-build=00b2 -m brindle daemon --idle-exit", engine.display());
+        let info_path = dir.join("daemon.json");
+        std::fs::write(&info_path, r#"{"socket":"/unused.sock","token":"old","pid":7}"#).unwrap();
+        record_test_install(&dir, &engine);
+        let old = parse_info(&std::fs::read_to_string(&info_path).unwrap()).unwrap();
+        let matching = reuse_discovered(&engine, &command, &old);
+
+        // Finder can put another copy of exactly this build at the same path.
+        let app = dir.join("brindle.app");
+        std::fs::rename(&app, dir.join("previous.app")).unwrap();
+        engine_of_build(&dir, Some("00b2"));
+        test_engine_package(&engine);
+        let outdated = reuse_discovered(&engine, &command, &old);
+
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(matching, Reuse::Use);
+        assert_eq!(outdated, Reuse::Replace);
     }
 
     #[cfg(unix)]
@@ -2465,6 +2551,7 @@ mod tests {
         let python = format!("{}/python/bin/python3", installed.display());
         let home = dir.join("home");
         let mut old = daemon_process(&home, &python, &["-I", "-B", "-X", "brindle-build=00b1", "-m", "brindle", "daemon", "--idle-exit"]);
+        record_test_install(&home, &installed);
 
         // While the old build is installed, its daemon is the app's.
         let got = ensure_in(&home, Some(&installed), true, reuse_running, || panic!("started")).unwrap();
@@ -2494,6 +2581,7 @@ mod tests {
             .stdin(Stdio::piped()).spawn().unwrap();
         let pid = pausing_daemon.id();
         std::fs::write(home.join("daemon.json"), format!(r#"{{"socket":"/unused.sock","token":"t","pid":{pid}}}"#)).unwrap();
+        record_test_install(&home, &installed);
         std::fs::write(home.join(PAUSING_FILE), pid.to_string()).unwrap();
         let judge = |engine: &Path, info: &DaemonInfo| {
             let reuse = reuse_running(engine, info);
@@ -3093,6 +3181,7 @@ mod tests {
             token: token.into(),
             version: "0.5.0".into(),
             pid: 1,
+            install_stamp: None,
         }
     }
 
@@ -3192,6 +3281,7 @@ mod tests {
             token: token.into(),
             version: "0.5.0".into(),
             pid: 1,
+            install_stamp: None,
         };
         // daemon.json still names the old daemon when the stream opens, the new one after.
         let (old, new, reads) = (info("old"), info("new"), AtomicU32::new(0));

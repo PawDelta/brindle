@@ -2,7 +2,7 @@
 
 A start binds its sockets itself (so their permissions are brindle's, not the
 server's defaults), makes a fresh token and writes ``~/.brindle/daemon.json``
-(0600: socket, port, token, version, pid), which is how the app and
+(0600: socket, port, token, version, pid, install stamp), which is how the app and
 ``daemon status`` / ``daemon stop`` find it. TCP binds 127.0.0.1 only. The
 daemon exits on SIGTERM, after an upgrade of brindle's install (the app
 starts the new one), and with ``--idle-exit`` once nobody has used it for
@@ -10,7 +10,7 @@ IDLE_SECONDS while no agent runs. It removes its files on the way out.
 
 The app's daemon (``--idle-exit``) is a job of the person's launchd that the
 app loaded. It outlives the app (quit, force quit, restarted into an update):
-the sessions it runs carry on, and the next app adopts it when its build matches.
+the sessions it runs carry on, and the next app adopts it when its build and install match.
 Reopening the app onto a surviving daemon neither pauses sessions nor consumes
 a resume record. It stops when an app of a newer build replaces it, at
 ``brindle daemon stop`` (``stop``), at logout, once its install has changed,
@@ -193,8 +193,10 @@ def prepare(token: str, *, unix: bool = True, tcp: bool = False,
             raise DaemonError(f"a brindle daemon is already running (pid {other['pid']})")
         _pausing_path().unlink(missing_ok=True)     # a daemon killed while it paused said so last
         socks: list[socket.socket] = []
+        install_stamp = upgrade.install.start_stamp
         info: dict = {"socket": None, "port": None, "token": token,
-                      "version": brindle.__version__, "pid": os.getpid()}
+                      "version": brindle.__version__, "pid": os.getpid(),
+                      "install_stamp": list(install_stamp) if install_stamp is not None else None}
         try:
             if unix:
                 path = sock_path or socket_path()
