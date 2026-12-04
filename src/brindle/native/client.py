@@ -206,6 +206,8 @@ class LocalMemoryError(ClientError):
 # A model declining the request: Anthropic's stop_reason, OpenAI's finish_reason.
 REFUSALS = ("refusal", "content_filter")
 
+BackoffCallback = Callable[[int, int, int, str], bool | None]
+
 
 class Client:
     def __init__(self, endpoint: Endpoint, sleep=time.sleep,
@@ -222,7 +224,8 @@ class Client:
     # -- the one public call ------------------------------------------------
 
     def complete(self, system: str | None, messages: list[dict], tools: list[ToolSpec],
-                 on_text: Callable[[str], None] | None = None) -> Reply:
+                 on_text: Callable[[str], None] | None = None, *,
+                 on_backoff: BackoffCallback | None = None) -> Reply:
         """One model call. With an ``on_text`` (here or on the client) the
         reply is streamed and each text delta is handed to it as it arrives;
         the Reply is the same either way. An endpoint that refuses the
@@ -230,9 +233,12 @@ class Client:
         A reply that refuses the request (see REFUSALS) is asked again of
         the endpoint ``fallback`` finds, if it finds one, and every later
         call goes there too: the conversation now holds the request the
-        first model refused. The Reply's ``model`` says which model answered."""
+        first model refused. The Reply's ``model`` says which model answered.
+        ``on_backoff`` receives the upcoming attempt number (including the
+        initial send), total attempts, wait seconds and a safe reason. It may
+        return True after handling the wait itself."""
         try:
-            reply = self._complete(system, messages, tools, on_text)
+            reply = self._complete(system, messages, tools, on_text, on_backoff)
         finally:
             self._release_local()
         if reply.stop_reason in REFUSALS and self.fallback is not None:
@@ -240,7 +246,7 @@ class Client:
             if other is not None:
                 self.endpoint = other
                 try:
-                    reply = self._complete(system, messages, tools, on_text)
+                    reply = self._complete(system, messages, tools, on_text, on_backoff)
                 finally:
                     self._release_local()
         return reply
@@ -284,7 +290,8 @@ class Client:
             pass  # Preserve the completion or its original error.
 
     def _complete(self, system: str | None, messages: list[dict], tools: list[ToolSpec],
-                  on_text: Callable[[str], None] | None = None) -> Reply:
+                  on_text: Callable[[str], None] | None,
+                  on_backoff: BackoffCallback | None) -> Reply:
         on_text = on_text or self.on_text
         api = self.endpoint.api
         wire = self._wire()
@@ -347,18 +354,18 @@ class Client:
             def read(resp) -> dict:
                 return self._read_stream(resp, anthropic, on_text)
         if on_text is None:
-            return parse(self._post(payload))
+            return parse(self._post(payload, on_backoff=on_backoff))
         payload["stream"] = True
         if wire == "openai":
             payload["stream_options"] = {"include_usage": True}
         try:
-            return parse(self._post(payload, read))
+            return parse(self._post(payload, read, on_backoff=on_backoff))
         except ClientError as e:
             if e.status is None:
                 raise
         payload["stream"] = False
         payload.pop("stream_options", None)
-        return parse(self._post(payload))
+        return parse(self._post(payload, on_backoff=on_backoff))
 
     def _wire(self) -> str:
         """The body format: 'openai', 'anthropic', 'converse' (Bedrock, any
@@ -544,7 +551,8 @@ class Client:
             on_text(shown)
         return data
 
-    def _post(self, payload: dict, read: Callable | None = None) -> dict:
+    def _post(self, payload: dict, read: Callable | None = None, *,
+              on_backoff: BackoffCallback | None = None) -> dict:
         """POST ``payload``; ``read`` (given the open response) turns it into
         the result, by default the JSON body. Only a streamed request has a ``read``."""
         stream = read is not None
@@ -585,6 +593,10 @@ class Client:
             except (urllib.error.URLError, TimeoutError, OSError) as e:
                 last = ClientError(f"couldn't reach {url}: {e}")
             if attempt < self.endpoint.retries:
+                if on_backoff is not None:
+                    reason = f"HTTP {last.status}" if last.status is not None else "connection error"
+                    if on_backoff(attempt + 2, self.endpoint.retries + 1, min(2 ** attempt, 20), reason):
+                        continue
                 self._sleep(min(2 ** attempt, 20))
         assert last is not None
         raise last

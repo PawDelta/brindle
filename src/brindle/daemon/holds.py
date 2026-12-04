@@ -362,6 +362,13 @@ class Holds:
 
 
 HOLDS = Holds()
+RESENDS = Holds()
+RESEND_PREFIX = "resend-"
+
+
+def _holds_for(request_id: str) -> Holds:
+    # Resend controls share the worker transport but never enter permission routing.
+    return RESENDS if request_id.startswith(RESEND_PREFIX) else HOLDS
 
 
 # -- the hook-facing routes ---------------------------------------------------------------------
@@ -397,6 +404,11 @@ async def register(request: Request) -> JSONResponse:
     pid = request.scope.get(peer.PEER_PID)
     if pid is None or fields[0] not in await asyncio.to_thread(peer.caller_agents, pid):
         return JSONResponse({"error": {"code": "forbidden", "message": "a hook holds only its own agent's requests"}}, 403)
+    store = _holds_for(fields[1])
+    if store is RESENDS:
+        if not store.register(*fields, float(hold_until), keepable=False):
+            return JSONResponse({"error": {"code": "conflict", "message": "resend wait unavailable"}}, 409)
+        return JSONResponse({"held": True})
     # Checked last: the awaits above are where the app may have just gone. A request
     # the supervisor answers first needs no app until it is the person's (wait).
     if supervise_until is None and not events.connected:
@@ -416,21 +428,25 @@ async def wait(request: Request) -> JSONResponse:
     nonce = _str(body, "nonce") or ""
     seconds = body.get("seconds")
     seconds = min(float(seconds), WAIT_SECONDS) if isinstance(seconds, (int, float)) and seconds > 0 else WAIT_SECONDS
-    hold = HOLDS._holds.get(request.path_params["id"])
-    if hold is not None and not hold.released and not hold.supervised(HOLDS.clock()) and not events.connected:
+    request_id = request.path_params["id"]
+    store = _holds_for(request_id)
+    hold = store._holds.get(request_id)
+    if (store is HOLDS and hold is not None and not hold.released
+            and not hold.supervised(store.clock()) and not events.connected):
         # Past its supervisor and no app to show it in: let go, so the CLI's own prompt asks.
-        HOLDS.end(request.path_params["id"], nonce)
+        store.end(request_id, nonce)
         return JSONResponse({"held": False, "answer": None})
-    held, answer = await HOLDS.wait(request.path_params["id"], nonce, seconds)
+    held, answer = await store.wait(request_id, nonce, seconds)
     reply: dict = {"held": held, "answer": answer}
-    receipt = HOLDS.receipt(request.path_params["id"], nonce) if answer is not None else None
+    receipt = store.receipt(request_id, nonce) if answer is not None else None
     if receipt is not None:
         reply["receipt"] = receipt  # only a reply with the answer carries it: an ack without it keeps nothing
     return JSONResponse(reply)
 
 
 async def end(request: Request) -> JSONResponse:
-    HOLDS.end(request.path_params["id"], _str(await _body(request), "nonce") or "")
+    request_id = request.path_params["id"]
+    _holds_for(request_id).end(request_id, _str(await _body(request), "nonce") or "")
     return JSONResponse({"held": False})
 
 

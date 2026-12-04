@@ -499,6 +499,7 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
         policy=lambda tool, args: permission_decision(db, agent_id, ws, tool, args),
         app=lambda request_id, tool, args, keepable: ask_app(db, agent_id, ws, request_id, tool, args, keepable),
         allowed=lambda: asks.allowed(ws.repo_root, profile_name),
+        agent_id=agent_id,
     )
     if resume and loop.load(resume):
         print(f"brindle: resumed the conversation ({len(loop.messages)} messages)", flush=True)

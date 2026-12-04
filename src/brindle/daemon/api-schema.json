@@ -16726,6 +16726,10 @@
     },
     {
       "method": "POST",
+      "path": "/v1/agents/{id}/resend"
+    },
+    {
+      "method": "POST",
       "path": "/v1/agents/{id}/rewind"
     },
     {
