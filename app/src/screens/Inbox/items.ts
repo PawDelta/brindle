@@ -243,6 +243,10 @@ export const itemKey = (item: InboxItemDTO) => {
   return `${item.kind}:${id}:${item.workspace_id ?? ""}`;
 };
 
+/* The daemon changes this token when the PR needs a new decision. */
+export const prDecision = (item: InboxItemDTO) =>
+  ["pr_opened", "pr_failed", "pr_ready"].includes(item.kind) ? item.request_id : undefined;
+
 /* The groups the inbox can be filtered to, by kind. */
 export const FILTERS: { key: string; label: string; kinds: string[] }[] = [
   { key: "questions", label: "Questions", kinds: ["question", "waiting"] },

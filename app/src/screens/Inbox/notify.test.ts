@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import type { InboxItemDTO } from "../../api/schema";
 import { createAppStore } from "../../store/store";
-import { watchInbox } from "./notify";
+import { READY_TITLE, watchInbox } from "./notify";
 
 beforeEach(() => localStorage.clear());
 
@@ -42,7 +42,7 @@ it("announces only a PR's opening and its new failure through CI, dismissal, and
   stopRelaunched();
 });
 
-it("announces each PR once per kind across push gaps and CI reruns", () => {
+it("announces a new failure after passing and ignores changes within a failed run", () => {
   const store = createAppStore();
   const notify = vi.fn();
   const opened: InboxItemDTO = { kind: "pr_opened", reason: "PR opened", agent_id: "sup1", workspace_id: "proj", url: "https://github.com/o/r/pull/408" };
@@ -72,8 +72,10 @@ it("announces each PR once per kind across push gaps and CI reruns", () => {
   snapshot({ ...failed });
   snapshot(next);
   expect(notify).toHaveBeenCalledTimes(2);
-  // A different failure on the same PR is news.
-  snapshot({ ...failed, detail: "lint failed" });
+  snapshot({ ...failed, detail: "lint failed", pr_head_sha: "def" });
+  expect(notify).toHaveBeenCalledTimes(2);
+  snapshot({ ...next, checks_state: "passed" });
+  snapshot(failed);
   expect(notify).toHaveBeenCalledTimes(3);
   stop();
 });
@@ -104,11 +106,14 @@ it("remembers an open PR after hundreds of later openings and a relaunch", () =>
   stopRelaunched();
 });
 
-it("remembers a PR failure across relaunches when a worker hides the card", () => {
+it.each([false, true])("remembers a PR failure hidden at launch (legacy history: %s)", (legacy) => {
   const failed = {
     kind: "pr_failed", reason: "PR needs attention", url: "https://github.com/o/r/pull/549",
     detail: "conflicts", pr_head_sha: "abc",
   };
+  const source = JSON.stringify(["sup1", "feat/branch", failed.url]);
+  const current = { ...failed, request_id: `${source}:1` };
+  const recovered = { ...failed, url: "https://github.com/o/r/pull/550" };
   const notify = vi.fn();
   const launch = () => {
     const store = createAppStore();
@@ -119,17 +124,47 @@ it("remembers a PR failure across relaunches when a worker hides the card", () =
   };
   const first = launch();
   first.snapshot();
-  first.snapshot(failed);
+  first.snapshot(legacy ? failed : current);
   expect(notify).toHaveBeenCalledTimes(1);
   first.stop();
 
+  if (legacy) {
+    // An installed older desktop wrote the URL, HEAD and detail tuple.
+    localStorage.setItem("brindle.inbox.pr-failure-history",
+      JSON.stringify([failed, recovered].map(({ url, pr_head_sha, detail }) => JSON.stringify([url, pr_head_sha, detail]))));
+  }
   const relaunched = launch();
   relaunched.snapshot();
-  relaunched.snapshot(failed);
+  relaunched.snapshot({ ...current, pr_head_sha: "def", detail: "new log" });
   expect(notify).toHaveBeenCalledTimes(1);
-  relaunched.snapshot({ ...failed, kind: "pr_opened", checks_state: "failed" });
+  relaunched.snapshot({ ...current, kind: "pr_opened", checks_state: "failed" });
   expect(notify).toHaveBeenCalledTimes(1);
-  relaunched.snapshot({ ...failed, pr_head_sha: "def" });
+  relaunched.snapshot(current);
+  expect(notify).toHaveBeenCalledTimes(1);
+  // The daemon observed passing even though the dismissed opening was absent.
+  relaunched.snapshot({ ...current, request_id: `${source}:2` });
   expect(notify).toHaveBeenCalledTimes(2);
+  if (legacy) {
+    // A PR may recover and fail again before the new desktop ever sees its card.
+    const recoveredSource = JSON.stringify(["sup2", "feat/other", recovered.url]);
+    relaunched.snapshot({ ...recovered, request_id: `${recoveredSource}:2` });
+    expect(notify).toHaveBeenCalledTimes(3);
+  }
   relaunched.stop();
+});
+
+it("announces a prepared PR once per decision across gaps", () => {
+  const store = createAppStore();
+  const notify = vi.fn();
+  const snapshot = (...inbox: InboxItemDTO[]) => store.dispatch({ type: "snapshot", workspaces: [], inbox });
+  const stop = watchInbox(store, { notify, count: () => {} });
+  const ready = { kind: "pr_ready", reason: "Ready for approval", agent_id: "sup1", request_id: "ready-1" };
+  snapshot();
+  snapshot(ready);
+  snapshot();
+  snapshot({ ...ready, detail: "Updated title" });
+  expect(notify.mock.calls.map(([title]) => title)).toEqual([READY_TITLE]);
+  snapshot({ ...ready, request_id: "ready-2" });
+  expect(notify).toHaveBeenCalledTimes(2);
+  stop();
 });
