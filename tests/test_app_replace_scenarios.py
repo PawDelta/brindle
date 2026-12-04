@@ -23,6 +23,7 @@ import signal
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -31,8 +32,11 @@ from unittest import mock
 import pytest
 
 import brindle
-from brindle import antigravity, app_install, codex_hook, procs, providers, spawn, tmux, upgrade, watch, workspaces
-from brindle.daemon import lifecycle, session_review
+from brindle import (antigravity, app_install, codex_hook, debuglog, login_shell_env, procs, providers, spawn, tmux,
+                     upgrade, watch, workspaces)
+from brindle.daemon import app as daemon_app
+from brindle.daemon import events, lifecycle, session_review
+from brindle.pro import warm_token
 from brindle.profiles import load_profile
 from brindle.service import sessions
 from git_snapshots import repo  # noqa: F401  (fixture)
@@ -253,6 +257,37 @@ class _Screen:
         raise _DrawnOnStaleCode(name)
 
 
+class _Server:
+    """The app's daemon's server, started at once, serving until its watch
+    tells it to stop (should_exit), as uvicorn's does, and saying it is
+    stopping as it shuts down (serve's ``stopping``)."""
+
+    started = False
+    stopping = None
+
+    def __init__(self):
+        self._exit = False
+        self._stopped = None
+
+    @property
+    def should_exit(self):
+        return self._exit
+
+    @should_exit.setter
+    def should_exit(self, value):
+        self._exit = value
+        if value and self._stopped is not None:
+            self._stopped.set()
+
+    async def serve(self, sockets=None):
+        self._stopped = asyncio.Event()
+        self.started = True
+        if not self._exit:
+            await self._stopped.wait()
+        if self.stopping is not None:
+            self.stopping()
+
+
 class _Pausing:
     """upgrade's time module for a re-exec that waits for an install: each
     pause between its tries runs ``between`` instead."""
@@ -285,11 +320,19 @@ def test_a_half_copied_or_marked_app_is_never_started_by_the_engine_left_on_the_
     link.parent.mkdir()
     link.symlink_to(os.path.join(app.path, ENGINE, "bin", "brindle"))
     e2e = _e2e() if MAC else None
+    sentinel = tmp_path / "engine-ran"      # the new engine, even half written, adds a line to it whenever it runs
 
     def launched(argv: list[str]) -> str:
-        """What the launcher ``argv`` ran, for real (macOS's stat and ls): the engine's line, or nothing."""
+        """What the launcher ``argv`` ran, for real (macOS's stat and ls)."""
         done = e2e.run(Path(argv[0]), *argv[1:])
-        return done.stdout if done.returncode == 0 else ""
+        assert done.returncode == 0, done.stderr
+        return done.stdout
+
+    def refused(argv: list[str], where: str) -> None:
+        """The launcher ``argv``, run for real, said it started nothing, and nothing ran."""
+        done = e2e.run(Path(argv[0]), *argv[1:])
+        assert (done.returncode, done.stdout) == (app_install.UNAVAILABLE, ""), f"the launcher didn't refuse {where}"
+        assert not sentinel.exists(), f"the launcher ran the engine {where}"
 
     # On macOS the marks are real too, and come off with the stand-in's.
     stand_in = app_install._unquarantine
@@ -318,7 +361,11 @@ def test_a_half_copied_or_marked_app_is_never_started_by_the_engine_left_on_the_
     # The new release, each file half then whole. The engine first, before the
     # signature's seal, which a signed copy is never started without; then the
     # seal, so every key file is there long before the rest of the copy is.
-    release = {**_version(2), PYTHON: '#!/bin/sh\necho "engine 2 ran: $*"\n'}
+    # The engine's first half is a working script too: its first lines note
+    # the run in the sentinel, before a comment that pads it past the half.
+    engine = f'#!/bin/sh\necho "$*" >> "{sentinel}"\n#{"-" * 300}\necho "engine 2 ran: $*"\n'
+    assert f'>> "{sentinel}"\n' in engine[: len(engine) // 2]
+    release = {**_version(2), PYTHON: engine}
     order = [PYTHON, PLIST, SEAL, *[rel for rel in release if rel not in app_install.KEY_FILES]]
     copy = iter([(rel, part) for rel in order for part in (release[rel][: len(release[rel]) // 2], release[rel])])
     engine_argv = [app.python, "-P", "-m", "brindle", "sidebar"]
@@ -343,34 +390,88 @@ def test_a_half_copied_or_marked_app_is_never_started_by_the_engine_left_on_the_
         assert [app.vouch(), app.vouch()] == [False, False], f"settled before the copy was whole, at {rel}"
         assert not app.launcher_would_start(), f"the launcher would start a half-copied app, at {rel}"
         if MAC:
-            assert launched(cull) == "", f"the launcher ran a half-copied app, at {rel}"
+            refused(cull, f"with only part of the copy, at {rel}")
 
-    # The daemon's watch: the copy is replaced during its wait, and it stops on its next look.
+    # The app's daemon (serve, idle_exit as the app starts it) on a server that
+    # serves until the daemon's own watch stops it. The copy is replaced during
+    # the watch's wait; the daemon's way out pauses the session and culls.
     monkeypatch.setattr(procs, "table", lambda: {})
     monkeypatch.setattr(session_review.ReadinessWatch, "sweep_safely", lambda self: None)
-    daemon = SimpleNamespace(should_exit=False)
+    monkeypatch.delenv(lifecycle.APP_PID_ENV, raising=False)
     ticks = []
 
     async def tick(_seconds):
         assert not ticks, "the daemon went on running on the old copy's code"
-        ticks.append(write_next.__name__)
+        ticks.append(app.path)
         shutil.rmtree(app.path)
         app.files = release
         write_next()
 
-    asyncio.run(lifecycle._watch(daemon, None, False, wait=tick))
-    assert daemon.should_exit
-    started, popen = [], subprocess.Popen
+    real_watch, watch_ended = lifecycle._watch, []
+
+    async def watching(*args, **kw):
+        """The daemon's own watch, with ``tick`` for its wait. However it ends,
+        the server stops then, so a watch that failed fails the test below."""
+        try:
+            await real_watch(*args, wait=tick, **kw)
+            watch_ended.append(daemon.should_exit)
+        except BaseException as e:
+            watch_ended.append(e)
+            daemon.should_exit = True
+            raise
+    monkeypatch.setattr(lifecycle, "_watch", watching)
+    daemon = _Server()
+    monkeypatch.setattr(lifecycle, "make_server", lambda activity: daemon)
+    # What serve starts beside its watch, and its process-wide settings: not this test's.
+    monkeypatch.setattr(lifecycle, "prepare", lambda token, **_: ([], {"port": None}))
+    monkeypatch.setattr(lifecycle, "cleanup", lambda info: None)
+    monkeypatch.setattr(lifecycle, "_raise_file_limit", lambda: None)
+    monkeypatch.setattr(lifecycle, "tune_gc", lambda: None)
+    monkeypatch.setattr(lifecycle.signal, "signal", lambda *_: None)
+    monkeypatch.setattr(spawn, "enable", lambda: None)
+    monkeypatch.setattr(lifecycle.sweep_timing, "enable", lambda: None)
+    monkeypatch.setattr(upgrade, "on_stale_launch", upgrade.on_stale_launch)
+    monkeypatch.setattr(login_shell_env, "load_in_background", lambda: None)
+    monkeypatch.setattr(events, "start_poller", lambda: None)
+    monkeypatch.setattr(debuglog.Uploader, "start", lambda self: None)
+    monkeypatch.setattr(daemon_app, "build_app", lambda token, **_: SimpleNamespace(state=SimpleNamespace()))
+    monkeypatch.setattr(warm_token, "start", lambda: None)
+    monkeypatch.setattr(warm_token, "stop", lambda holder: None)
+
+    async def nothing(*_args, **_kw):
+        return None
+    for name in ("_recover_after_start", "_report_sweeps", "stop_live_docs"):
+        monkeypatch.setattr(lifecycle, name, nothing)
+    for name in ("start_live_docs", "_reset_window_sizes", "_upgrade_sweep", "_keep_codex_hook", "_retheme_sessions"):
+        monkeypatch.setattr(lifecycle, name, lambda *_args, **_kw: None)
+
+    started, popen, executors, new_loop = [], subprocess.Popen, [], asyncio.new_event_loop
 
     def start(argv, **kw):
-        """Records what starts brindle (the launcher, or anything in the app); the rest (git) runs."""
-        if argv[0] != script and app.path not in json.dumps(argv):
+        """Records what starts brindle (the launcher, or a program in the app); the rest (git, xattr) runs."""
+        if argv[0] != script and not str(argv[0]).startswith(app.path):
             return popen(argv, **kw)
         started.append(argv)
         return None
+
+    def new_event_loop():
+        """serve leaves the threads its watch started to finish by themselves: kept, to drain."""
+        loop = new_loop()
+        executors.append(ThreadPoolExecutor(thread_name_prefix="daemon-to-thread"))
+        loop.set_default_executor(executors[-1])
+        return loop
     with monkeypatch.context() as m:
         m.setattr(subprocess, "Popen", start)
-        assert lifecycle.pause_for_exit() == ["chat"]
+        m.setattr(lifecycle.asyncio, "new_event_loop", new_event_loop)
+        try:
+            lifecycle.serve(unix=False, idle_exit=True)
+        finally:
+            for pool in executors:
+                pool.shutdown(wait=True)
+    if watch_ended and isinstance(watch_ended[0], BaseException):
+        raise watch_ended[0]
+    assert watch_ended == [True] and ticks and daemon.started, "the daemon's watch didn't stop it"
+    assert db.get_agent("chat").status == "paused", "the daemon didn't pause its session on its way out"
     assert started == [cull], "the daemon's exit-time cull didn't go through the launcher"
     still_half_copied(PYTHON)
 
@@ -386,7 +487,7 @@ def test_a_half_copied_or_marked_app_is_never_started_by_the_engine_left_on_the_
             assert not (app.vouch() or app.vouch()) and app.python in app.marks
             assert not app.launcher_would_start()
             if MAC:
-                assert launched(cull) == "", "the launcher ran a copy still marked downloaded"
+                refused(cull, "while the copy is still marked downloaded")
             return None
         assert app.stuck, "whole and unmarked, yet the sidebar didn't re-exec onto it"
         app.stuck.clear()
@@ -394,7 +495,7 @@ def test_a_half_copied_or_marked_app_is_never_started_by_the_engine_left_on_the_
         if MAC:
             # A mark put back by hand on the vouched copy: the launcher still refuses it.
             e2e.mark_downloaded(Path(app.python))
-            assert launched(cull) == "", "the launcher ran a copy still marked downloaded"
+            refused(cull, "while the vouched copy's engine is marked again")
             fd = os.open(app.python, os.O_RDONLY)
             try:
                 REAL_UNQUARANTINE(fd)
@@ -426,6 +527,7 @@ def test_a_half_copied_or_marked_app_is_never_started_by_the_engine_left_on_the_
     if MAC:
         assert launched(app.execed[0]) == "engine 2 ran: -P -m brindle watch --sidebar\n"
         assert launched(cull) == "engine 2 ran: -P -m brindle _cull\n"
+        assert sentinel.read_text().splitlines() == ["-P -m brindle watch --sidebar", "-P -m brindle _cull"]
 
 
 def _waits_then_reaches_the_new_engine(app: App, argv: list[str]) -> bool:
