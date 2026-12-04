@@ -51,6 +51,7 @@ from brindle.config import brindle_home
 from brindle.daemon import process_probe
 
 HOST = "127.0.0.1"
+MACOS = sys.platform == "darwin"
 IDLE_SECONDS = 600.0
 WATCH_INTERVAL = 5.0     # seconds between the idle / upgrade checks
 CODEX_HOOK_EVERY = 60.0  # seconds between looks at the Codex hook's trust (codex_hook.keep_trusted)
@@ -129,9 +130,9 @@ def running() -> dict | None:
     if not info or not _is_daemon(info["pid"]):
         return None
     published = info.get("process_birth")
-    if isinstance(published, str) and published:
+    if MACOS and isinstance(published, str) and published:
         actual = _process_birth(info["pid"])
-        if actual is not None and not _same_process_birth(published, actual):
+        if actual is not None and actual != published:
             return None
     return info
 
@@ -141,16 +142,6 @@ def _process_birth(pid: int) -> str | None:
         return process_probe.birth(pid)
     except OSError:
         return None
-
-
-def _same_process_birth(published: str, actual: str) -> bool:
-    if published.startswith("?:") or actual.startswith("?:"):
-        # An unavailable Linux boot ID leaves the ticks useful for deciding
-        # whether to preserve the current daemon's home.
-        _, published_sep, published_ticks = published.partition(":")
-        _, actual_sep, actual_ticks = actual.partition(":")
-        return bool(published_sep and actual_sep and published_ticks == actual_ticks)
-    return published == actual
 
 
 def _private_dir(d: Path) -> None:
@@ -218,11 +209,12 @@ def prepare(token: str, *, unix: bool = True, tcp: bool = False,
             raise DaemonError(f"a brindle daemon is already running (pid {other['pid']})")
         _pausing_path().unlink(missing_ok=True)     # a daemon killed while it paused said so last
         socks: list[socket.socket] = []
-        install_stamp = upgrade.install.start_stamp
         info: dict = {"socket": None, "port": None, "token": token,
-                      "version": brindle.__version__, "pid": os.getpid(),
-                      "process_birth": _process_birth(os.getpid()),
-                      "install_stamp": list(install_stamp) if install_stamp is not None else None}
+                      "version": brindle.__version__, "pid": os.getpid()}
+        if MACOS:
+            install_stamp = upgrade.install.start_stamp
+            info["process_birth"] = _process_birth(info["pid"])
+            info["install_stamp"] = list(install_stamp) if install_stamp is not None else None
         try:
             if unix:
                 path = sock_path or socket_path()
@@ -1593,7 +1585,8 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
     activity = Activity(build_app(token, port=info["port"], poller=poller))
     activity.state.resuming = idle_exit
     server = make_server(activity)
-    server.connection_info = info
+    if MACOS:
+        server.connection_info = info
     recovery = Recovery()
     activity.state.recovery = recovery      # /v1/meta reports its progress to the app
     if idle_exit:
