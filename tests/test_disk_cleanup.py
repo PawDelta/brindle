@@ -15,8 +15,8 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from brindle import (agents, config, cull, disk, doctor, git, history, pipeline, pool, procs, sessions, spawn,
-                     tasks, tmux,
+from brindle import (agents, config, cull, disk, doctor, git, history, paths, pipeline, pool, procs, sessions,
+                     spawn, tasks, tmux,
                      workspaces)
 from brindle.cli import app
 from brindle.daemon import routes_actions
@@ -549,6 +549,26 @@ def test_automatic_cleanup_keeps_a_worktree_something_else_is_live_in(db, shippe
     assert (db.get_workspace(ws.id) is not None) == (other is not None)
 
 
+def test_a_process_that_enters_the_worktree_during_teardown_keeps_it(db, shipped, process_scan, monkeypatch):
+    """workspaces.remove (rm, remove_workspace, the removal after a merge)
+    asks what is in the worktree before its teardown, which can run long,
+    and again right before the worktree goes: a dev server started meanwhile
+    keeps it, with its record."""
+    ws = shipped
+    configured = workspaces.config_for
+    monkeypatch.setattr(workspaces, "config_for", lambda *a: dataclasses.replace(configured(*a), teardown=["true"]))
+    teardown = workspaces.run_commands
+
+    def started_meanwhile(*args, **kwargs):
+        process_scan[4242] = os.path.realpath(ws.path)
+        return teardown(*args, **kwargs)
+    monkeypatch.setattr(workspaces, "run_commands", started_meanwhile)
+
+    with pytest.raises(workspaces.WorkspaceError):
+        workspaces.remove(db, ws)
+    assert Path(ws.path).is_dir() and db.get_workspace(ws.id) is not None
+
+
 @pytest.mark.parametrize("sweep", ["scratch", "pool"])
 def test_scratch_prune_and_pool_sweep_keep_a_folder_a_process_is_in(db, repo, monkeypatch, sweep):
     """An old scratch session and an orphan pool folder (its row forgotten)
@@ -580,6 +600,37 @@ def test_scratch_prune_and_pool_sweep_keep_a_folder_a_process_is_in(db, repo, mo
     assert Path(path).is_dir()
 
 
+@pytest.mark.parametrize("meanwhile", ["entered", "held-on-windows"])
+def test_scratch_prune_keeps_a_session_something_came_into_while_it_was_archived(db, repo, process_scan, monkeypatch,
+                                                                                meanwhile):
+    """prune_scratch looks at what is in an old scratch session, archives its
+    records, then looks again right before it goes: a shell that came in
+    meanwhile keeps it. On Windows the folder is first renamed aside, which
+    Windows refuses while anything holds it or a file in it; then it stays
+    whole, with its record, instead of half deleted."""
+    ws = dataclasses.replace(workspaces.create(db, str(repo), "scratchy").workspace, created_at=0.0)
+    monkeypatch.setattr(sessions.scratch, "sessions", lambda db: [ws])
+    monkeypatch.setattr(sessions.scratch, "commit_count", lambda ws: 0)
+    monkeypatch.setattr(tmux, "kill_session", lambda name: None)
+    monkeypatch.setattr(tmux, "list_sessions", lambda: [])
+    archive = history.archive
+
+    def archived(*args, **kwargs):
+        if meanwhile == "entered":
+            process_scan[4242] = os.path.realpath(ws.path)
+        return archive(*args, **kwargs)
+    monkeypatch.setattr(history, "archive", archived)
+    if meanwhile == "held-on-windows":
+        monkeypatch.setattr(paths, "windows", lambda: True)
+
+        def refused(src, dst):
+            raise PermissionError(errno.EACCES, "Access is denied", src)
+        monkeypatch.setattr(sessions.os, "rename", refused)
+
+    assert sessions.prune_scratch(db) == 0
+    assert db.get_workspace(ws.id) is not None and (Path(ws.path) / ".git").exists()
+
+
 class _Windows:
     """``wincwd.API`` faked: Windows as ``procs.cwds`` and ``disk.live_in``
     see it, with what a real one lists that can't be read (a Windows 11 VM,
@@ -590,7 +641,7 @@ class _Windows:
     (in its folder, with the trailing separator Windows keeps) and this
     user's processes in ``folders`` (pid -> folder, or the OSError reading
     it raises). ``then``: listing number -> folders from that listing on.
-    ``held``: folders something holds open."""
+    ``held``: folders something holds open; ``probe_fails``: what asking raises."""
 
     ME = "S-1-5-21-1-2-3-1001"
 
@@ -600,6 +651,7 @@ class _Windows:
         self.held: set[str] = set()
         self.listings = 0
         self.unlisted: OSError | None = None
+        self.probe_fails: OSError | None = None
 
     def me(self) -> str:
         return self.ME
@@ -625,6 +677,8 @@ class _Windows:
         return found
 
     def held_open(self, path: str) -> bool:
+        if self.probe_fails is not None:
+            raise self.probe_fails
         return os.path.realpath(path) in {os.path.realpath(p) for p in self.held}
 
 
@@ -650,6 +704,8 @@ def as_windows(monkeypatch, real_process_scan):
         "a process Windows names as this user's that won't even open must not be taken for another user's")),
     pytest.param("unlisted", marks=pytest.mark.variant(
         "the process list itself failing must keep worktrees too, not read as nobody there")),
+    "held",
+    "probe-fails",
 ])
 def test_on_windows_the_merged_sweep_removes_a_free_worktree_and_keeps_one_in_use_or_while_processes_cant_be_read(
         db, repo, as_windows, monkeypatch, blocker):
@@ -657,9 +713,10 @@ def test_on_windows_the_merged_sweep_removes_a_free_worktree_and_keeps_one_in_us
     nothing about which folder a process is in, so every worktree was in use
     and no sweep removed any. Read from the processes themselves, one nothing
     is in (a shell in the main checkout, the system's own processes
-    unreadable as always) is free and goes while a live agent keeps its own;
-    a process of this user whose folder can't be read keeps them all (it
-    could be in either), until it can be told."""
+    unreadable as always) is free and goes while a live agent, or something
+    holding the folder open (the last check), keeps its own; a process of
+    this user whose folder can't be read, or that check failing, keeps them
+    all (it could be in either), until it can be told."""
     held, free = (_worktree(repo, b, merge="merge", days_old=30) for b in ("held", "free"))
     history.record(db, str(repo), "merge", branch="free")   # a repo brindle knows
     if blocker == "agent":
@@ -673,14 +730,18 @@ def test_on_windows_the_merged_sweep_removes_a_free_worktree_and_keeps_one_in_us
         from brindle import wincwd
 
         as_windows.folders[4242] = wincwd.Closed(4242)
+    elif blocker == "held":
+        as_windows.held.add(str(held))
+    elif blocker == "probe-fails":
+        as_windows.probe_fails = OSError("CreateFileW failed")
     else:
         as_windows.unlisted = OSError("WTSEnumerateProcessesExW failed")
 
     first = disk.sweep_merged(db)
-    if blocker != "agent":
+    if blocker not in ("agent", "held"):
         assert first == [] and held.is_dir() and free.is_dir()
         as_windows.folders.pop(4242, None)    # it exited: now it can be told
-        as_windows.unlisted = None
+        as_windows.unlisted = as_windows.probe_fails = None
         first = disk.sweep_merged(db)
         assert sorted(r["path"] for r in first) == sorted([str(held), str(free)])
     else:

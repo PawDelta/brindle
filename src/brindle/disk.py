@@ -515,6 +515,8 @@ def remove_tree(db, path: str, *, states: tuple[str, ...] = (MERGED, ABANDONED),
             except workspaces.WorkspaceError as e:
                 raise CantClean(f"kept {path}: {e}") from e
     if os.path.isdir(path):
+        if live_in(db, path):   # read afresh: ``trees`` walked the whole tree for its size since it looked
+            raise CantClean(f"kept {path}: a process is in it now (or that can't be told)")
         git.remove_worktree(root, path)   # never forced: git refuses a dirty one too
     git.run(["worktree", "prune"], root, check=False)
     kept = None

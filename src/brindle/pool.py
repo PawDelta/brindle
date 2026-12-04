@@ -408,7 +408,7 @@ def sweep(db: DB, repo_root: str, cfg: RepoConfig | None = None) -> None:
                         if current_branch is not None and current_branch not in current_pool_branches:
                             continue
                         # And what is in it, read afresh: the sweep's snapshot is older.
-                        if disk.live_in(db, path):
+                        if disk.live_in(db, path, disk._cwds(disk.live_check_ignore(repo_root))):
                             continue
                         git.remove_worktree(repo_root, path, force=True)
             except git.GitError:

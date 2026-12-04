@@ -202,7 +202,7 @@ def _read_folder(k32, handle, pid: int) -> str:
         length, address = struct.unpack("<H6xQ", read(params + 0x38, 16))
     if not length or not address:
         raise OSError(f"process {pid} has no current folder in its parameters")
-    return read(address, length).decode("utf-16-le")
+    return read(address, length).decode("utf-16-le", "surrogatepass")   # Windows names may hold unpaired surrogates
 
 
 def _kernel32():

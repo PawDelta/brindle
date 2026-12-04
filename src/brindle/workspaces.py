@@ -810,7 +810,9 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
     worktree's, read just before the check (none with ``keep_session``),
     whose own CLI and plumbing in the worktree then don't keep it. A sweep
     that chose the workspace from an earlier look passes ``()``: a worker
-    back at work since then keeps it. ``guard``: called before anything is
+    back at work since then keeps it. Unless ``force``, whether anything is
+    in the worktree (``disk.live_in``) is asked before teardown and again
+    right before the worktree goes. ``guard``: called before anything is
     stopped or torn down, and again after teardown right before the session
     and the worktree go; a reason it returns keeps the worktree
     (``WorkspaceError``): for a sweep that forces past changes it saved, so
@@ -871,7 +873,10 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
                 f"{ws.name} has uncommitted changes ({shown}). "
                 "Commit them, or pass --force to keep them in the trash."
             )
-        # Before teardown, its agents or its session go.
+
+    def in_use() -> None:
+        if not exists or force:
+            return
         why: list = []
         if disk.live_in(db, ws.path, own=ws, keep_session=keep_session, stopping=[a.id for a in stop],
                         why=why):
@@ -884,6 +889,8 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
                 f"{ws.name}'s worktree {ws.path} is in use: {cause}. It is kept "
                 "for a later sweep; pass --force to remove it anyway."
             )
+
+    in_use()   # before teardown, its agents or its session go
 
     def guarded() -> None:
         why_kept = guard() if guard is not None else None
@@ -901,7 +908,8 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
             raise WorkspaceError(f"teardown failed; fix it or pass --force:\n{teardown.log}")
 
     services.down(ws, cfg)
-    guarded()   # and again after teardown, right before the worktree goes
+    in_use()    # and both again after teardown, which can take long, right before the worktree goes
+    guarded()
     if not keep_session:
         _rescue_sidebar(db, ws)
         tmux.kill_session(ws.tmux_session)
