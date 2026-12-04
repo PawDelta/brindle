@@ -1,13 +1,16 @@
-import { act, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { DaemonClient } from "../../../api/client";
 import { DaemonContext } from "../../../api/context";
 import type { AgentDTO } from "../../../api/schema";
 import type { NativeEvent } from "./events";
-import { FAILED } from "./fixtures";
+import { FAILED, STOPPED } from "./fixtures";
 import { NativeSurface } from "./NativeSurface";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 const last = FAILED[FAILED.length - 1];
 // brindle holds the request after a 429: Retry now can release that wait.
@@ -30,6 +33,32 @@ function follow(events: NativeEvent[]) {
   vi.stubGlobal("WebSocket", FakeSocket);
 }
 
+it.each([
+  ["aws", "brindle login"],
+  ["key", "MY_MODEL_KEY"],
+  ["endpoint", null],
+] as const)("offers Continue for a stopped %s turn", async (credential, instruction) => {
+  follow(STOPPED.map((event) => credential !== "endpoint" && event.type === "error"
+    ? { ...event, kind: "CredentialError", credential, key_env: credential === "key" ? instruction ?? undefined : undefined }
+    : event));
+  const client = { token: "t", eventsUrl: () => "ws://d/v1/events" } as unknown as DaemonClient;
+  const agent = { id: "n1", provider: "native", surface: "native",
+    status: credential === "endpoint" ? "exited" : "paused" } as AgentDTO;
+  const resume = vi.fn(async () => {});
+  const shown = render(
+    <DaemonContext.Provider value={client}>
+      <NativeSurface agent={agent} name="developer" recovery={{ resume, busy: false }} />
+    </DaemonContext.Provider>,
+  );
+
+  const card = await shown.findByTestId("stopped");
+  expect(card.dataset.state).toBe(credential === "endpoint" ? "stopped" : "credentials");
+  if (instruction) expect(card.querySelector("code")?.textContent).toBe(instruction);
+  fireEvent.click(within(card).getByRole("button", { name: "Continue" }));
+  expect(resume).toHaveBeenCalledOnce();
+  shown.unmount();
+});
+
 function held() {
   follow(HELD);
   const answers: { resolve: (v: { delivered: boolean }) => void; reject: (e: Error) => void }[] = [];
@@ -38,7 +67,7 @@ function held() {
   const agent = { id: "n1", provider: "native", surface: "native", status: "processing", route: "Bedrock us-east-1" } as AgentDTO;
   const shown = render(
     <DaemonContext.Provider value={client}>
-      <NativeSurface agent={agent} name="developer" recovery={{ resume: async () => {} }} />
+      <NativeSurface agent={agent} name="developer" recovery={{ resume: async () => {}, busy: false }} />
     </DaemonContext.Provider>,
   );
   return { shown, answers, resendNative };

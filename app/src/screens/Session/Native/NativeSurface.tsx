@@ -1,8 +1,7 @@
 /* A native agent's session as brindle draws it (agent.surface "native"): the
    live conversation (useNativeConversation), its permission card answered in
    place (permission.permissionPort), the request brindle is resending with
-   Retry now (POST /agents/{id}/resend), and Try again on a turn the endpoint
-   stopped, which is the session's Continue: the runner has ended by then.
+   Retry now (POST /agents/{id}/resend), and Continue when the runner exits.
    Stop is the message box's (ChatBox onStop). The terminal pane is still
    there behind "Show raw" in the ⋯ menu. */
 
@@ -19,7 +18,7 @@ export interface NativeSurfaceProps {
   agent: AgentDTO;
   /* What the header calls it: "developer". */
   name: string;
-  recovery: Pick<Recovery, "resume">;
+  recovery: Pick<Recovery, "resume" | "busy">;
   /* The Inbox, for a request held by the Inbox card rather than the app (permission.ts). */
   inbox?: InboxItemDTO[];
   /* "ledger · fix/rollup-rounding": where its commands run. */
@@ -52,6 +51,7 @@ export function NativeSurface({ agent, name, recovery, inbox = [], where }: Nati
   const now = useNow(!!last && isOpen(last));
   const asked = pendingPermission(conversation);
   const permission = client && asked ? permissionPort(client, agent.id, asked, inbox) : null;
+  const canContinue = agent.status === "paused" || agent.status === "failed" || agent.status === "exited";
   const waiting = resendingOf(conversation, agent.route ?? name, now);
   const resendId = waiting?.id ?? null;
   const [release, setRelease] = useState<Release | null>(null);
@@ -83,7 +83,8 @@ export function NativeSurface({ agent, name, recovery, inbox = [], where }: Nati
           permission={permission}
           resending={resending}
           onResendNow={client && resendId ? () => resendNow(resendId) : undefined}
-          onTryAgain={() => void recovery.resume()}
+          onContinue={canContinue ? () => void recovery.resume() : undefined}
+          continuing={recovery.busy}
         />
       )}
     </div>

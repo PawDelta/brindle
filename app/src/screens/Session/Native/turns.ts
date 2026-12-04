@@ -58,6 +58,8 @@ export interface Note {
 export interface Failure {
   kind: "error";
   error: string;
+  credential?: "aws" | "google" | "key";
+  keyEnv?: string;
   message: string;
   at: number;
 }
@@ -195,7 +197,8 @@ export function reduce(state: Conversation, e: NativeEvent): Conversation {
       turn.reason = e.reason;
       break;
     case "error":
-      turn.items.push({ kind: "error", error: e.kind, message: e.message, at: e.ts });
+      turn.items.push({ kind: "error", error: e.kind, credential: e.credential, keyEnv: e.key_env,
+        message: e.message, at: e.ts });
       break;
   }
   return { ...base, turns };
@@ -243,7 +246,7 @@ export function resendingOf(c: Conversation, route: string, now: number | null) 
     status: /\bHTTP (\d{3})\b/.exec(b.reason)?.[1] ?? null,
     attempt: b.attempt,
     of: b.of,
-    inSeconds: now == null ? null : Math.max(0, b.at + b.wait - now),
+    inSeconds: now == null ? null : Math.max(0, b.wait - Math.max(0, now - b.at)),
   };
 }
 

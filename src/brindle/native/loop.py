@@ -26,7 +26,7 @@ from time import monotonic
 from typing import Callable
 
 from brindle.native import asks
-from brindle.native.client import Client, ClientError, Reply, ToolCall, Usage
+from brindle.native.client import Client, ClientError, CredentialError, Reply, ToolCall, Usage
 from brindle.native.events import EventLog, _last_seq
 from brindle.native.permissions import Permissions
 from brindle.native.route import origin
@@ -159,7 +159,12 @@ class NativeAgent:
             raise
         except Exception as e:
             if opened:
-                self._record("error", kind=type(e).__name__, message=str(e))
+                details = {}
+                if isinstance(e, CredentialError):
+                    details["credential"] = e.credential
+                    if e.key_env:
+                        details["key_env"] = e.key_env
+                self._record("error", kind=type(e).__name__, message=str(e), **details)
             raise
         finally:
             if opened:

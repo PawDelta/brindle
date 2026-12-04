@@ -29,7 +29,7 @@ from brindle import agents, codemap, git, workspaces
 from brindle.config import brindle_home
 from brindle.db import DB, Workspace
 from brindle.native import asks
-from brindle.native.client import APIS, CLOUD_APIS, Client, ClientError, Endpoint, LocalMemoryError
+from brindle.native.client import APIS, CLOUD_APIS, Client, ClientError, CredentialError, Endpoint, LocalMemoryError
 from brindle.native.loop import LoopConfig, NativeAgent
 from brindle.native.lsp import LSP
 from brindle.native.permissions import Permissions
@@ -105,7 +105,7 @@ def endpoint_for(profile: Profile) -> Endpoint:
     key = os.environ.get(profile.api_key_env) if profile.api_key_env else None
     if profile.api_key_env and not key:
         raise ValueError(f"profile {profile.name!r} needs the {profile.api_key_env} environment variable")
-    return Endpoint(profile.base_url, profile.model, api=api, api_key=key)
+    return Endpoint(profile.base_url, profile.model, api=api, api_key=key, api_key_env=profile.api_key_env)
 
 
 def _cloud_endpoint(profile: Profile, api: str) -> Endpoint:
@@ -533,7 +533,12 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
             print("\n── brindle: stopped ──\n── brindle: waiting for messages ──", flush=True)
             continue
         except ClientError as e:
-            print(f"\n── brindle: the model endpoint failed: {e}; this worker has stopped ──", flush=True)
+            if isinstance(e, CredentialError):
+                action = ("Run `brindle login`." if e.credential in ("aws", "google")
+                          else f"Set {e.key_env}." if e.key_env else "Check the provider's API key.")
+                print(f"\n── brindle: {e} {action} This worker has stopped ──", flush=True)
+            else:
+                print(f"\n── brindle: the model endpoint failed: {e}; this worker has stopped ──", flush=True)
             if isinstance(e, LocalMemoryError) and agent.parent_id:
                 try:   # the supervisor reroutes; nothing else wakes it for this
                     agents.send_message(db, agent.parent_id,
