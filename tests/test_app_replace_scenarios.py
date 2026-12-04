@@ -18,9 +18,9 @@ import importlib.util
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
-import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -271,26 +271,53 @@ def _waits_then_reaches_the_new_engine(app: App, argv: list[str]) -> bool:
     e2e = _e2e()
     stamp = app_install.stamp_path(app.path)
     stale = stamp.read_text()
+    plain = stamp.with_name(stamp.name + ".plain")
+    plain.write_text(stale)
     stamp.unlink()
     os.mkfifo(stamp)
+    deadline = time.monotonic() + e2e.LIMIT_SECONDS
     proc = e2e.start(argv)
-    # Should the launcher never read the stamp, this opens it in its place
-    # past the limit, so the test fails instead of hanging.
-    rescue = threading.Timer(e2e.LIMIT_SECONDS, lambda: os.close(os.open(stamp, os.O_RDONLY | os.O_NONBLOCK)))
-    rescue.start()
     try:
-        fd = os.open(stamp, os.O_WRONLY)        # returns once the launcher opened it to read
+        e2e.send_stale_stamp(stamp, plain, stale, deadline)
+        app.run_pending()                       # the vouching thread publishes the new copy's stamp
+        return e2e.finish(proc, deadline) == (0, f"engine ran: -P -m brindle {' '.join(argv[1:])}\n")
     finally:
-        rescue.cancel()
+        e2e.reap(proc)
+
+
+@pytest.mark.variant("exercises child cleanup when vouching fails after the FIFO handshake")
+def test_a_failed_update_vouch_reaps_the_launcher(app, tmp_path, monkeypatch):
+    e2e = _e2e()
+    monkeypatch.setattr(sys.modules[__name__], "_e2e", lambda: e2e)
+    start = e2e.start
+    children = []
+
+    # Read the stamp like the launcher, then block until the harness kills us.
+    hold = tmp_path / "hold"
+    os.mkfifo(hold)
+    argv = ["/bin/cat", str(app_install.stamp_path(app.path)), str(hold)]
+
+    def capture_start(command):
+        proc = start(command)
+        if command == argv:
+            children.append(proc)
+        return proc
+
+    monkeypatch.setattr(e2e, "start", capture_start)
+    failure = RuntimeError("vouching failed")
+    app.pending.append(mock.Mock(side_effect=failure))
+
     try:
-        plain = stamp.with_name(stamp.name + ".plain")
-        plain.write_text(stale)
-        os.replace(plain, stamp)                # the launcher keeps the FIFO it opened
-        os.write(fd, stale.encode())            # its first look: the old copy's stamp
+        with pytest.raises(RuntimeError) as exc:
+            _waits_then_reaches_the_new_engine(app, argv)
+        assert exc.value is failure
+        child, = children
+        assert child.returncode is not None
     finally:
-        os.close(fd)
-    app.run_pending()                           # the vouching thread publishes the new copy's stamp
-    return e2e.finish(proc) == (0, f"engine ran: -P -m brindle {' '.join(argv[1:])}\n")
+        for child in children:
+            if child.returncode is None:
+                with child:
+                    os.kill(child.pid, signal.SIGKILL)
 
 
 def test_an_in_app_update_during_a_helper_start_still_starts_the_helper(app, monkeypatch):
