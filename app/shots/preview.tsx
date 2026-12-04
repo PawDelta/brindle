@@ -130,6 +130,10 @@ const SCENES: Record<string, Route> = {
   "session-waiting": { screen: "session", root: "sup-42", repo: REPO, agent: "b31c9f02" },
   pty:{ screen: "session", root: "sup-42", repo: REPO, agent: "a7aaa807" },
   "session-paused": { screen: "session", root: "sup-39", repo: REPO },
+  // A native session (the drawn view): paused before the sessions list says so (run-through 2's X1),
+  // and its pane opened with Show raw where it can't be shown (X4).
+  "session-native-paused": { screen: "session", root: "sup-42", repo: REPO, agent: "sup-42" },
+  "session-native-raw": { screen: "session", root: "sup-42", repo: REPO, agent: "sup-42" },
   "session-done": { screen: "session", root: "sup-42", repo: REPO, agent: "sup-42" },
   // The app's own update offered (the strip on every screen), Update now under way, set aside.
   "update-inbox": { screen: "inbox" },
@@ -347,8 +351,15 @@ if (scene === "chat-queued") {
     ],
   });
 }
+// The supervisor on a hosted model through brindle's own runner, drawn rather than in a pane.
+if (scene.startsWith("session-native-")) {
+  const sup = daemon.data.workspaces.flatMap((w) => w.agents ?? []).find((a) => a.id === "sup-42")!;
+  Object.assign(sup, { provider: "native", surface: "native", model_display: "Claude Sonnet 4.5", route: "Bedrock us-west-2", tokens_total: 0 });
+}
 // Every pane through the fake daemon's pty views: its screen, as a tmux client draws it.
-let views: PtyViews = daemon.ptyViews();
+let views: PtyViews | null = daemon.ptyViews();
+// A browser tab: no pty view, so the raw pane can't be shown and its card says so.
+if (scene === "session-native-raw") views = null;
 // The worker's pane through a real tmux client on a pty, as in the app, but
 // over the e2e tests' bridge (src-tauri/examples/pty_ws.rs, the same Rust
 // as the shell's pty_view commands) to a private tmux server they started:
@@ -470,6 +481,7 @@ const OPENS: Record<string, string> = {
   "session-review-diff-split": "Review changes →",
   "update-downloading": 'css:[data-testid="app-update-now"]',
   terminal: 'css:[data-testid="terminal-toggle"]',
+  "session-native-raw": 'css:[data-testid="native-header"] button[aria-label="More actions"]',
 };
 
 const press = (label: string) => {
@@ -506,6 +518,14 @@ const THEN: Record<string, () => void> = {
     daemon.data.terminals[shell.id] = { live: true, screen: SHELL_OUTPUT, cursor: [2, 12] };
     daemon.print(shell.id, `${E}2J${E}H${SHELL_OUTPUT}`);
   },
+  // Its runner stops on a sign-in failure: the snapshot has it paused at once, and the sessions list is
+  // read in the moment between its runner exiting and its session pausing, so it is in neither list.
+  "session-native-paused": () => {
+    daemon.data.workspaces.flatMap((w) => w.agents ?? []).find((a) => a.id === "sup-42")!.status = "paused";
+    daemon.data.sessions = daemon.data.sessions.filter((s) => s.id !== "sup-42");
+    daemon.publish("agent.status", { agent_id: "sup-42", root_id: "sup-42", payload: { status: "paused" } });
+  },
+  "session-native-raw": () => [...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')].find((b) => b.textContent?.trim() === "Show raw")?.click(),
   "chat-empty": () => chatEditor()?.focus(),
   "chat-queued": () => chatEditor()?.focus(),
   "chat-long": () => chatTyped(LONG_MESSAGE),
