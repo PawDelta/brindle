@@ -69,6 +69,9 @@ const SCENES: Record<string, Route> = {
   "new-composer": { screen: "new" },
   "new-conflict": { screen: "new" },
   "new-codex-only": { screen: "new" },
+  "new-runs-on-key": { screen: "new" },
+  "new-runs-on-sub": { screen: "new" },
+  "new-runs-on-none": { screen: "new" },
   inbox: { screen: "inbox" },
   "inbox-news": { screen: "inbox" },
   "inbox-clear": { screen: "inbox" },
@@ -282,6 +285,40 @@ if (scene === "practice" || scene === "practice-done") daemon.data.repos = daemo
 if (scene === "practice-done") daemon.completeGoal("sup-42");
 // Only Codex on this Mac: Claude Code neither installed nor signed in.
 if (scene === "new-codex-only") daemon.data.providers = freshProviders({ codex: { path: "/opt/homebrew/bin/codex", version: "0.48.0" } });
+// Where a session's lead runs: an Anthropic key only (its models In brindle), a Claude subscription plus
+// that key (Claude Code stays picked), or nothing set up yet (Finish setting up). Each picked last time.
+if (scene.startsWith("new-runs-on-")) {
+  const who = scene.slice("new-runs-on-".length);
+  daemon.data.providers = freshProviders(who === "sub" ? { claude: { path: "/opt/homebrew/bin/claude", version: "2.1.47" } } : {});
+  daemon.data.nativeLeads = who === "none" ? [] : [
+    { model: "anthropic/claude-opus-5-5", label: "Claude Opus 5.5", pays: "Anthropic key", profile: null },
+    { model: "anthropic/claude-sonnet-5-5", label: "Claude Sonnet 5.5", pays: "Anthropic key", profile: null },
+    { model: "anthropic/claude-haiku-5-5", label: "Claude Haiku 5.5", pays: "Anthropic key", profile: null },
+  ];
+  daemon.data.nativeLeadDefault = "anthropic/claude-sonnet-5-5";
+  localStorage.setItem("brindle.supervisorCli", who === "sub" ? "claude" : "native::anthropic/claude-sonnet-5-5");
+  // As the approved renders: a person early on, one project ("ledger"), no goal and nothing in the
+  // Inbox; two idle sessions led on Sonnet 5.5 (none: no sessions yet).
+  const ledger = "/home/sam/Projects/ledger";
+  const lead = daemon.data.workspaces.find((w) => w.id === "pawdelta")!.agents![0];
+  const sessions = who === "none" ? [] : [["sup-1", "Fix the failing rollup test in the monthly report"], ["sup-2", "Bump pydantic to 3.1"]];
+  daemon.data.repos = [{ repo_root: ledger, name: "ledger" }];
+  daemon.data.goal = null;
+  daemon.data.inbox = [];
+  daemon.data.sessions = sessions.map(([id, name], i) => ({
+    id, workspace_id: "ledger", profile: "supervisor", status: "idle", mode: "interactive",
+    created_at: Date.now() / 1000 - 3600 * (i + 1), goal: name, name,
+  }));
+  daemon.data.workspaces = [{
+    id: "ledger", name: "ledger", branch: "main", base_branch: null, path: ledger, ahead: 0, behind: 0, dirty: 0,
+    agents: sessions.map(([id]) => ({
+      ...lead, id, window: `brindle:${id}`, tokens: undefined, status_since: Date.now() / 1000 - 600,
+      ...(who === "key" ? { provider: "native", model: "anthropic/claude-sonnet-5-5" } : { provider: "claude", model: "claude-sonnet-5-5" }),
+      model_display: "Claude Sonnet 5.5",
+    })),
+    review: null, review_state: null, autopilot: false, asking: null,
+  }];
+}
 // The first-run walk-through: no project yet, only Codex on this Mac, and the folder the picker returns isn't a git repository.
 if (scene === "flow") {
   daemon.data.repos = [];
@@ -472,7 +509,9 @@ const OPENS: Record<string, string> = {
   "new-composer": "Options ▾",
   "new-first-clone": "Clone a repository…",
   "new-projects": 'css:button[aria-label^="Project:"]',
-  "new-cli": 'css:button[aria-label^="Supervisor CLI:"]',
+  "new-cli": 'css:button[aria-label^="Session runs on:"]',
+  "new-runs-on-key": 'css:button[aria-label^="Session runs on:"]',
+  "new-runs-on-sub": 'css:button[aria-label^="Session runs on:"]',
   "new-conflict": 'css:button[aria-label="Other ways to start"]',
   "new-codex-only": "Options ▾",
   "knowledge-add": "Add folder",
@@ -510,7 +549,19 @@ const SHELL_OUTPUT = [
   `% `,
 ].join("\r\n");
 
+/* A goal typed into New session's box, as the person would; the menu as a mouse opened it: the press
+   above is a scripted click, which the browser shows as keyboard focus (a ring on the picked row). */
+const typeGoal = () => {
+  const box = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="What should brindle work on?"]');
+  if (!box) return;
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(box, "Add CSV export to the invoice list. Keep the column order the PDF uses, and add a test for an empty month.");
+  box.dispatchEvent(new Event("input", { bubbles: true }));
+  (document.activeElement as HTMLElement | null)?.blur();
+};
+
 const THEN: Record<string, () => void> = {
+  "new-runs-on-key": typeGoal,
+  "new-runs-on-sub": typeGoal,
   terminal: () => {
     // The shell's screen, for a view that opens from now on, and printed into one already open.
     const shell = daemon.actions.filter((a) => a.kind === "shell").at(-1);

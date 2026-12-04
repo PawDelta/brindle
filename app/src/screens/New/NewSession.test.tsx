@@ -451,23 +451,23 @@ describe("NewSession", () => {
     await waitFor(() => expect(posts(daemon).at(-1)?.body).toMatchObject({ repo: "~/Projects/site" }));
   });
 
-  it("lists only usable CLIs, makes a first session pick one, remembers it and links to sign in to more", async () => {
+  it("lists only usable CLIs, makes a first session pick one, remembers it and links to adding more", async () => {
     localStorage.clear();
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [], workspaces: [root], providers: freshProviders({ claude: { path: "/bin/claude", version: "2" }, codex: { path: "/bin/codex", version: "1" }, antigravity: { path: "/bin/agy", version: "1", signed_in: false } }) });
     const { onSignIn } = setup(daemon);
-    const cli = await screen.findByRole("button", { name: /^Supervisor CLI:/ });
+    const cli = await screen.findByRole("button", { name: /^Session runs on:/ });
     await waitFor(() => expect(cli).toHaveProperty("disabled", false));
     fireEvent.click(cli);
-    const clis = within(screen.getByRole("menu", { name: "Supervisor CLI" })).getAllByRole("menuitemradio");
+    const clis = within(screen.getByRole("menu", { name: "Session runs on" })).getAllByRole("menuitemradio");
     expect(clis.map((o) => [o.textContent?.startsWith("Claude Code") || o.textContent?.startsWith("Codex"), o.getAttribute("aria-checked")])).toEqual([[true, "false"], [true, "false"]]);
     expect((screen.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(true);
     // ⌘↵ in the prompt doesn't get past the pick either.
     fireEvent.keyDown(screen.getByRole("textbox", { name: "What should brindle work on?" }), { key: "Enter", metaKey: true });
     expect(posts(daemon)).toHaveLength(0);
-    fireEvent.click(screen.getByRole("menuitem", { name: /^Sign in to more…/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Add a model or a CLI…/ }));
     expect(onSignIn).toHaveBeenCalled();
     fireEvent.click(within(screen.getByText("Which CLI should run your sessions?").parentElement!).getByRole("button", { name: "Codex" }));
-    expect(screen.getByRole("button", { name: "Supervisor CLI: Codex" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Session runs on: Codex" })).toBeTruthy();
     expect(screen.queryByText("Which CLI should run your sessions?")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() => expect(posts(daemon).at(-1)?.body).toMatchObject({ provider: "codex" }));
@@ -478,13 +478,13 @@ describe("NewSession", () => {
     localStorage.clear();
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [], workspaces: [root], providers: freshProviders({ claude: { path: "/bin/claude", version: "2" }, codex: { path: "/bin/codex", version: "1", signed_in: false } }) });
     setup(daemon);
-    await screen.findByRole("button", { name: "Supervisor CLI: Claude Code" });
+    await screen.findByRole("button", { name: "Session runs on: Claude Code" });
     // Signed in to Codex meanwhile: the engine's re-check finds it and says so.
     daemon.data.providers.find((p) => p.provider === "codex")!.signed_in = true;
     act(() => void daemon.publish("providers.usable", { repo_root: REPO }));
-    const cli = await screen.findByRole("button", { name: /^Supervisor CLI:/ });
+    const cli = await screen.findByRole("button", { name: /^Session runs on:/ });
     fireEvent.click(cli);
-    await waitFor(() => expect(within(screen.getByRole("menu", { name: "Supervisor CLI" })).getAllByRole("menuitemradio")).toHaveLength(2));
+    await waitFor(() => expect(within(screen.getByRole("menu", { name: "Session runs on" })).getAllByRole("menuitemradio")).toHaveLength(2));
   });
 
   it("won't start on an earlier answer: a repo's usable CLIs are asked again each time it is selected", async () => {
@@ -527,11 +527,44 @@ describe("NewSession", () => {
     await waitFor(() => expect((screen.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(false));
   });
 
-  it("with no usable CLI, shows Finish setting up in place of the composer", async () => {
+  it("with nothing set up (no CLI, no model brindle can run), shows Finish setting up in place of the composer", async () => {
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [], workspaces: [root], providers: freshProviders() });
     const { onSignIn } = setup(daemon);
-    fireEvent.click(await screen.findByRole("button", { name: "Sign in to a CLI" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Set up a model" }));
     expect(onSignIn).toHaveBeenCalled();
     expect(screen.queryByRole("form", { name: "Start a session" })).toBeNull();
   });
+
+  it("with only an API key, offers its models In brindle and starts the lead on the native loop with the one picked", async () => {
+    localStorage.clear();
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [], workspaces: [root], providers: freshProviders(), nativeLeads: LEADS, nativeLeadDefault: "anthropic/claude-sonnet-5-5" });
+    setup(daemon);
+    // Nothing picked yet: the engine's default, said as running in brindle.
+    const chip = await screen.findByRole("button", { name: "Session runs on: Claude Sonnet 5.5" });
+    fireEvent.click(chip);
+    const menu = screen.getByRole("menu", { name: "Session runs on" });
+    expect(within(menu).queryByText("In its own terminal")).toBeNull();
+    expect(within(menu).getByText("In brindle")).toBeTruthy();
+    fireEvent.click(within(menu).getByRole("menuitemradio", { name: /^Claude Opus 5\.5/ }));
+    fireEvent.click(await startButton());
+    await waitFor(() => expect(posts(daemon).at(-1)?.body).toMatchObject({ provider: "native", model: "anthropic/claude-opus-5-5" }));
+  });
+
+  it("with a signed-in CLI and a key, keeps the CLI picked and lists the key's models under it", async () => {
+    localStorage.clear();
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [], workspaces: [root], providers: freshProviders({ claude: { path: "/bin/claude", version: "2" } }), nativeLeads: LEADS });
+    setup(daemon);
+    fireEvent.click(await screen.findByRole("button", { name: "Session runs on: Claude Code" }));
+    const menu = screen.getByRole("menu", { name: "Session runs on" });
+    expect(within(menu).getAllByRole("menuitemradio").map((o) => o.getAttribute("aria-checked"))).toEqual(["true", "false", "false"]);
+    fireEvent.keyDown(menu, { key: "Escape" });
+    fireEvent.click(await startButton());
+    await waitFor(() => expect(posts(daemon)).toHaveLength(1));
+    expect(posts(daemon)[0].body).not.toMatchObject({ provider: "native" });
+  });
 });
+
+const LEADS = [
+  { model: "anthropic/claude-opus-5-5", label: "Claude Opus 5.5", pays: "Anthropic key", profile: null },
+  { model: "anthropic/claude-sonnet-5-5", label: "Claude Sonnet 5.5", pays: "Anthropic key", profile: null },
+];
