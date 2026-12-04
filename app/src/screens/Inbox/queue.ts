@@ -9,7 +9,7 @@
    doesn't yet, by the same kinds and share roles. */
 
 import type { InboxItemDTO } from "../../api/schema";
-import { itemKey } from "./items";
+import { itemKey, prDecision } from "./items";
 
 export type Part = "wait" | "team";
 
@@ -73,7 +73,8 @@ export const teamKeys = (row: Row) => row.items.map((i) => i.item_key).filter((k
 export const unread = (row: Row) => row.items.some((i) => i.read === false);
 
 /* What a row shows, to tell a row the person cleared from the same row changed since (new comments, another sign-off). */
-export const rowSig = (row: Row) => JSON.stringify(row.items.map((i) => [i.item_key, i.reason, i.excerpt, i.signoff?.signed, i.detail, i.request_id]));
+export const rowSig = (row: Row) => JSON.stringify(row.items.map((i) =>
+  prDecision(i) ?? [i.item_key, i.reason, i.excerpt, i.signoff?.signed, i.detail, i.request_id]));
 
 /* The kinds, as tabs once the queue holds more than eight items. */
 export const TABS: { key: string; label: string; kinds: string[] }[] = [

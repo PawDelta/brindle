@@ -13,7 +13,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DaemonError, type DaemonClient, type InboxAction } from "../../api/client";
 import type { InboxItemDTO } from "../../api/schema";
-import { actionId, itemKey } from "./items";
+import { actionId, itemKey, prDecision } from "./items";
 
 /* The engine's 409 wording for "nothing waits on that any more" (service/inbox.answer_permission, agents.approve_plan,
    routes_actions.inbox_action), as against a refusal about the action itself. */
@@ -50,7 +50,7 @@ const without = (set: Set<string>, key: string) => {
 
 /* Stable identity alone does not identify the decision: a worker can ask
    again under the same card key while its previous answer is pending. */
-const decision = (item: InboxItemDTO) => JSON.stringify([
+const decision = (item: InboxItemDTO) => prDecision(item) ?? JSON.stringify([
   item.detail, item.reason, item.request_id, item.permission?.request_id,
   item.permission?.digest, item.plan_offer,
 ]);
@@ -93,8 +93,9 @@ export function useInboxActions(client: DaemonClient, refresh: () => Promise<voi
       if (action === "pr-not-now") {
         setDismissing((s) => new Map(s).set(key, chosen));
       }
+      const requestId = action === "pr-not-now" ? prDecision(item) : null;
       void client
-        .inboxAction(actionId(item) || "item", action, body)
+        .inboxAction(actionId(item) || "item", action, requestId ? { ...body, request_id: requestId } : body)
         .then(() => {
           setSettled((s) => new Map(s).set(key, chosen));
           acked?.(true);
