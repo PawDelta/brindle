@@ -164,6 +164,13 @@ def test_native_agent_entry_meters_each_request_on_the_route_it_took(tmp_path, d
                route={"api": "openai", "origin": "https://api.openai.com", "region": None})
     assert len(route.spend(transcript).by) == 3 and len(seen.by) == 2
 
+    # Earlier records whose endpoint can't be read are an unknown route: the tokens stay, no cost is guessed.
+    for unreadable in ("http://[bad", 42):
+        log.record("usage", kind="reply", model="claude-sonnet-5-5", input_tokens=1, output_tokens=0,
+                   cache_read_tokens=0, route={"api": "openai", "base_url": unreadable, "region": None})
+    entry = view.agent_entry(db, a, alive=True, read_screen=False, repo_root=str(repo))
+    assert entry["tokens_total"] == 2_000_000 and "cost_usd" not in entry
+
 
 # -- usage in dollars --------------------------------------------------------------------------------
 

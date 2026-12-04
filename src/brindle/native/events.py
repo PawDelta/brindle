@@ -127,7 +127,10 @@ def _drop_cut_off_tail(f) -> None:
 
 
 def _last_seq(path: Path) -> int:
-    """The highest ``seq`` in ``path`` (0 if none), read from its end."""
+    """The highest ``seq`` in ``path`` (0 if none), read from its end. Only a
+    record ended by its newline is written: anything after the last newline,
+    whole JSON or not, is a write cut off, which the next record drops
+    (_drop_cut_off_tail), so it never counts here either."""
     try:
         size = path.stat().st_size
     except OSError:
@@ -137,7 +140,7 @@ def _last_seq(path: Path) -> int:
         while True:
             start = max(0, size - window)
             f.seek(start)
-            lines = f.read(size - start).split(b"\n")
+            lines = f.read(size - start).split(b"\n")[:-1]   # the last piece is no written record
             if start > 0:
                 lines = lines[1:]   # the first may be the end of a longer line
             for line in reversed(lines):

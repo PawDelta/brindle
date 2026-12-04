@@ -81,11 +81,17 @@ def of_profile(profile) -> Route:
     return of(api, profile.base_url, region)
 
 
-def origin(base_url: str | None) -> str | None:
+def origin(base_url: object) -> str | None:
     """``base_url``'s scheme, host and port alone: what a route is told by,
-    and safe to keep. A path, query or user part can hold a credential."""
-    parts = urlsplit(base_url or "")
-    host = parts.hostname
+    and safe to keep. A path, query or user part can hold a credential. None
+    for one that can't be read (not a string, not a URL): an unknown route."""
+    if not isinstance(base_url, str):
+        return None
+    try:
+        parts = urlsplit(base_url)
+        host = parts.hostname
+    except ValueError:      # "http://[bad": an unclosed IPv6 bracket
+        return None
     if not host:
         return None
     try:
