@@ -39,6 +39,7 @@ from mcp.types import TextContent
 
 from brindle import providers
 from brindle.db import DB
+from brindle.native.loop import InboxInput
 from brindle.native.permissions import Permissions
 from brindle.native.tools import Tool, ToolResult
 from brindle.profiles import Profile
@@ -110,8 +111,12 @@ PERSON_SENDER = "person"
 
 @dataclass
 class TurnInput:
-    text: str
+    source: InboxInput
     person: bool    # the person wrote it (PERSON_SENDER), not a worker or brindle
+
+    @property
+    def text(self) -> str:
+        return self.source.prefix + self.source.text
 
 
 def is_native_supervisor(agent: Any) -> bool:
@@ -158,17 +163,19 @@ def take_turn_input(db: DB, agent_id: str, *, mid_turn: bool = False) -> TurnInp
 
             autopilot.user_spoke(db, agent)
             visual_offers.person_spoke(db, agent, msg.body, said_at=msg.created_at, mid_turn=mid_turn)
-    return TurnInput(f"{_lead(db, msg.sender_id)}\n{msg.body}", person)
+    return TurnInput(InboxInput(msg.id, msg.body, f"{_lead(db, msg.sender_id)}\n"), person)
 
 
 def drain(db: DB, agent_id: str) -> list[str]:
     """Every queued message, oldest first: the loop's ``inbox`` callback
     between model calls. Claims through take_turn_input, so a person's
     message drained mid-turn reaches the hooks exactly as one between turns."""
-    out = []
+    return [got.text for got in drain_inputs(db, agent_id)]
+
+
+def drain_inputs(db: DB, agent_id: str) -> Iterable[TurnInput]:
     while (got := take_turn_input(db, agent_id, mid_turn=True)) is not None:
-        out.append(got.text)
-    return out
+        yield got
 
 
 # -- turn end ----------------------------------------------------------------

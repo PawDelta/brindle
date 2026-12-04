@@ -42,6 +42,13 @@ SUMMARY_SYSTEM = ("You are summarizing your own work so far so you can continue 
                   "what remains to be done. Do not call tools.")
 
 
+@dataclass(frozen=True)
+class InboxInput:
+    id: int
+    text: str
+    prefix: str = ""
+
+
 @dataclass
 class LoopConfig:
     context_tokens: int = 32_000    # the model's window, less headroom for its reply
@@ -62,7 +69,7 @@ class NativeAgent:
                  system_prompt: str, *, config: LoopConfig | None = None,
                  transcript: Path | str | None = None,
                  on_status: Callable[[str], None] | None = None,
-                 inbox: Callable[[], list[str]] | None = None,
+                 inbox: Callable[[], list[InboxInput]] | None = None,
                  ask: Callable[[str, dict], bool] | None = None,
                  policy: Callable[[str, dict], str | None] | None = None,
                  log: Callable[[str], None] | None = None,
@@ -91,7 +98,8 @@ class NativeAgent:
         self._log = log or (lambda s: None)
         self._on_text = on_text  # streamed text deltas of the model's replies
         self.messages: list[dict] = []
-        self._pending_message_id: int | None = None
+        self.pending_message_id: int | None = None
+        self.input_ids: list[int] = []
         self.usage = Usage()
         self.model: str | None = None
         self.steps = 0
@@ -122,12 +130,14 @@ class NativeAgent:
 
         try:
             self._on_status("processing")
-            if message_id is not None and message_id == self._pending_message_id:
+            if message_id is not None and message_id == self.pending_message_id:
                 # The checkpoint already contains the prompt and any tool results.
                 self._record("turn_start", content=prompt)
-                self._pending_message_id = None
+                self.pending_message_id = None
             else:
-                self._user(prompt, "turn_start")
+                self.input_ids.clear()
+                source = InboxInput(message_id, prompt) if message_id is not None else None
+                self._user(prompt, "turn_start", source=source)
             opened = True
             for _ in range(self.config.max_steps):
                 self._drain_inbox()
@@ -310,10 +320,14 @@ class NativeAgent:
 
     # -- messages ------------------------------------------------------------
 
-    def _user(self, text: str, kind: str) -> None:
+    def _user(self, text: str, kind: str, *, source: InboxInput | None = None) -> None:
         """A user message: the turn's prompt (``turn_start``), or one that
         came mid-turn (a ``note`` of ``kind``: a delivered message, a nudge)."""
-        self.messages.append({"role": "user", "content": text})
+        message: dict = {"role": "user", "content": text}
+        if source is not None:
+            self.input_ids.append(source.id)
+            message["inbox"] = (source.id, source.prefix)
+        self.messages.append(message)
         if kind == "turn_start":
             self._record("turn_start", content=text)
         else:
@@ -364,8 +378,12 @@ class NativeAgent:
                 self._tool(call, ToolResult(text, True))
 
     def _drain_inbox(self) -> None:
-        for text in self._inbox():
-            self._user(text if text.startswith(DELIVERY_PREFIX) else f"{DELIVERY_PREFIX}:\n\n{text}", "message")
+        for source in self._inbox():
+            text = source.prefix + source.text
+            if not text.startswith(DELIVERY_PREFIX):
+                source = InboxInput(source.id, source.text, f"{DELIVERY_PREFIX}:\n\n")
+                text = source.prefix + source.text
+            self._user(text, "message", source=source)
 
     def _record(self, type_: str, **fields) -> None:
         if self.events is not None:
@@ -373,33 +391,67 @@ class NativeAgent:
 
     # -- saving the conversation (so a paused worker resumes where it was) ---
 
-    def save(self, path: Path | str, *, pending_message_id: int | None = None) -> None:
-        path = Path(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        # Tool calls and their results are history for the model on resume.
-        # A pending message identifies the turn to continue after a credential error.
-        data = {
-            "messages": mask_data([_to_json(m) for m in self.messages]),
+    def _saved_state(self, *, in_flight: bool = False) -> dict:
+        messages = [_to_json(m) for m in self.messages]
+        active = set(self.input_ids) if in_flight else set()
+        for message in messages:
+            if "inbox" in message and message["inbox"][0] not in active:
+                message.pop("inbox", None)
+        return {
+            "messages": mask_data(messages),
             "summary_lines": mask_data(self._summary_lines), "folded": self.folded, "steps": self.steps,
             "usage": [self.usage.input_tokens, self.usage.output_tokens, self.usage.cache_read_tokens],
             "model": self.model,
         }
-        if pending_message_id is not None:
-            data["pending_message_id"] = pending_message_id
+    def checkpoint(self, message_id: int) -> str:
+        """Keep the masked request and inbox references together for credential recovery."""
+        return json.dumps({**self._saved_state(in_flight=True), "pending_message_id": message_id,
+                           "input_ids": self.input_ids})
+
+    def save(self, path: Path | str) -> None:
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data), encoding="utf-8")
+        tmp.write_text(json.dumps(self._saved_state()), encoding="utf-8")
         tmp.replace(path)
 
     def load(self, path: Path | str) -> bool:
         """Restore a saved conversation; False (and nothing changed) if
         ``path`` is missing or unreadable."""
         try:
-            data = json.loads(Path(path).read_text(encoding="utf-8"))
-            messages = [_from_json(m) for m in data["messages"]]
+            return self._load(json.loads(Path(path).read_text(encoding="utf-8")))
         except (OSError, ValueError, KeyError, TypeError):
             return False
+
+    def restore_checkpoint(self, checkpoint: str, inbox_body: Callable[[int], str | None]) -> bool:
+        try:
+            data = json.loads(checkpoint)
+            message_id = data["pending_message_id"]
+            input_ids = data["input_ids"]
+            if type(message_id) is not int or message_id not in input_ids:
+                return False
+            for message in data["messages"]:
+                if "inbox" in message:
+                    mid, prefix = message["inbox"]
+                    if mid not in input_ids:
+                        return False
+                    body = inbox_body(mid)
+                    if body is None:
+                        return False
+                    message["content"] = prefix + body
+                    message["inbox"] = (mid, prefix)
+            self._load(data)
+        except (ValueError, KeyError, TypeError):
+            return False
+        self.pending_message_id = message_id
+        self.input_ids = input_ids
+        return True
+
+    def _load(self, data: dict) -> bool:
+        messages = [_from_json(m) for m in data["messages"]]
         self.messages = messages
-        self._pending_message_id = data.get("pending_message_id")
+        self.pending_message_id = None
+        self.input_ids.clear()
         self._summary_lines = list(data.get("summary_lines") or [])
         self.folded = int(data.get("folded") or 0)
         self.steps = int(data.get("steps") or 0)

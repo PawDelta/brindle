@@ -1,9 +1,11 @@
 import json
+import sqlite3
+from pathlib import Path
 
 import pytest
 
 from brindle import agents, chat
-from brindle.db import Agent, Workspace
+from brindle.db import Agent, NATIVE_RECOVERY, Workspace
 from brindle.native import events, runner
 from brindle.native.client import CredentialError, Reply, ToolCall
 from brindle.native.events import read
@@ -22,6 +24,9 @@ from brindle.service.dto import ChatMessageDTO
     pytest.param("new-message", marks=pytest.mark.variant("A new chat message arrives as the pane opens")),
     pytest.param("drained-message", marks=pytest.mark.variant("A message drained into the failed request also needs delivery")),
     pytest.param("completed-tool", marks=pytest.mark.variant("Resume after a tool has already changed a file")),
+    pytest.param("redacted-input", marks=pytest.mark.variant("Restore original user text from rows saved before the worker saw its environment")),
+    pytest.param("unwritable-history", marks=pytest.mark.variant("Credential recovery survives a failed conversation file replacement")),
+    pytest.param("checkpoint-rejected", marks=pytest.mark.variant("An uncommitted checkpoint leaves inputs queued and blocks relaunch work")),
     pytest.param("answered", marks=pytest.mark.variant("An already answered prompt stays in context only")),
 ])
 def test_native_continue_resend(db, tmp_path, monkeypatch, scenario):
@@ -40,7 +45,12 @@ def test_native_continue_resend(db, tmp_path, monkeypatch, scenario):
     monkeypatch.setattr(agents, "launch_blockers", lambda *args, **kwargs: [])
 
     followup = "Include the test configuration."
+    secret = "synthetic-value-from-the-worker-environment"
+    if scenario == "redacted-input":
+        prompt += f" Fixture: {secret}"
+        followup += f" Fixture: {secret}"
     blocked = scenario != "answered"
+    uses_tool = scenario in ("completed-tool", "unwritable-history", "checkpoint-rejected")
     launches = []
     requests = []
     changed_file = tmp_path / "applied.txt"
@@ -50,11 +60,27 @@ def test_native_continue_resend(db, tmp_path, monkeypatch, scenario):
             file.write("changed\n")
         return ToolResult("Recorded the change.")
 
-    if scenario == "completed-tool":
+    if uses_tool:
         monkeypatch.setattr(runner, "core_tools", lambda *args, **kwargs: [
             Tool("ChangeFile", "Make one change", {"type": "object"}, change_file),
         ])
         monkeypatch.setattr(runner, "permission_decision", lambda *args: "allow")
+
+    if scenario == "unwritable-history":
+        replace = Path.replace
+
+        def replace_history(path, destination):
+            if blocked and destination == runner.conversation_path("n1"):
+                raise OSError("conversation file cannot be replaced")
+            return replace(path, destination)
+
+        monkeypatch.setattr(Path, "replace", replace_history)
+
+    if scenario == "checkpoint-rejected":
+        def reject_checkpoint(*args):
+            raise sqlite3.OperationalError("checkpoint write failed")
+
+        monkeypatch.setattr(db.__class__, "checkpoint_native_recovery", reject_checkpoint)
 
     class Model:
         def __init__(self, *args, **kwargs):
@@ -62,7 +88,7 @@ def test_native_continue_resend(db, tmp_path, monkeypatch, scenario):
 
         def complete(self, system, messages, tools, **kwargs):
             requests.append(list(messages))
-            if scenario == "completed-tool" and not any(m["role"] == "tool" for m in messages):
+            if uses_tool and not any(m["role"] == "tool" for m in messages):
                 return Reply("", [ToolCall("c1", "ChangeFile", {})], "tool_calls")
             if blocked:
                 raise CredentialError("openai", status=401)
@@ -85,9 +111,14 @@ def test_native_continue_resend(db, tmp_path, monkeypatch, scenario):
     monkeypatch.setattr(agents.tmux, "mark_launched", lambda target: None)
 
     db.enqueue("n1", prompt, None)
-    if scenario == "drained-message":
+    if scenario in ("drained-message", "redacted-input", "checkpoint-rejected"):
         chat.send(db, "n1", ChatMessageDTO(text=followup))
+    if scenario == "redacted-input":
+        monkeypatch.setenv("TEST_SERVICE_SECRET", secret)
     assert runner.run_native(db, "n1", exit_when_idle=True) == int(blocked)
+    if scenario == "redacted-input":
+        checkpoint = db.mark("n1", NATIVE_RECOVERY)
+        assert checkpoint and secret not in checkpoint
     transcript = db.get_agent("n1").transcript_path
     last_seq = read(transcript)["next"]
     db.set_status("n1", "paused")  # the pane has exited
@@ -96,21 +127,29 @@ def test_native_continue_resend(db, tmp_path, monkeypatch, scenario):
     sessions.continue_(db, ws, "n1")
     [argv] = launches
     resume = argv[argv.index("--resume") + 1] if "--resume" in argv else None
+    if scenario == "checkpoint-rejected":
+        assert runner.run_native(db, "n1", resume, exit_when_idle=True) == 1
+        assert db.pending_count("n1") == 2
+        assert len(requests) == 2
+        assert changed_file.read_text() == "changed\n"
+        return
+
     assert runner.run_native(db, "n1", resume, exit_when_idle=True) == 0
     assert len(launches) == 1
 
     fresh = read(transcript, since=last_seq)["events"]
     starts = [e["content"] for e in fresh if e["type"] == "turn_start"]
-    assert starts == ([followup] if scenario == "answered" else [prompt])
-    assert len(requests) == (3 if scenario == "completed-tool" else 2)
-    if scenario == "completed-tool":
+    expected_start = followup if scenario == "answered" else prompt.replace(secret, "[redacted]")
+    assert starts == [expected_start]
+    assert len(requests) == (3 if uses_tool else 2)
+    if uses_tool:
         assert changed_file.read_text() == "changed\n"
         assert requests[2] == requests[1]
         assert any(m["role"] == "tool" and m["content"] == "Recorded the change." for m in requests[-1])
     user_messages = [m["content"] for m in requests[-1] if m["role"] == "user"]
     assert sum(prompt in content for content in user_messages) == 1
     assert sum(followup in content for content in user_messages) == int(
-        scenario in ("new-message", "drained-message", "answered")
+        scenario in ("new-message", "drained-message", "redacted-input", "answered")
     )
 
 
