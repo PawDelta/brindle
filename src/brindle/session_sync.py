@@ -154,11 +154,13 @@ def keeps_up(db: DB, ws: Workspace) -> bool:
     return ws.base_branch in (None, default_branch(ws.repo_root))
 
 
-def fetch(repo_root: str, default: str) -> bool:
+def fetch(repo_root: str, default: str, *, raise_on_refusal: bool = False) -> bool:
     """Bring ``origin/<default>`` up to date. False when that failed
-    (offline, no credentials a background fetch may use): it stays as it was."""
+    (offline, no credentials a background fetch may use): it stays as it was.
+    Callers can request a GitError for credential refusals."""
     return git.background_fetch(repo_root, ["--quiet", "--no-tags", "origin",
-                                            f"+refs/heads/{default}:refs/remotes/origin/{default}"], FETCH_SECONDS)
+                                            f"+refs/heads/{default}:refs/remotes/origin/{default}"], FETCH_SECONDS,
+                                raise_on_refusal=raise_on_refusal)
 
 
 def fresh_start(repo_root: str) -> str:
