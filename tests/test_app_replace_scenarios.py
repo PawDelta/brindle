@@ -230,10 +230,34 @@ def test_a_downloaded_copy_dropped_in_is_not_started_until_its_mark_is_cleared(a
     assert theirs <= app.marks and not app_install.runnable(os.path.join(other, PYTHON))
 
 
-def test_a_half_copied_app_is_never_started(app):
-    """Finder's drag-and-replace: the old app deleted, the new one written a
-    file at a time. A program started from it then is killed, and Finder
-    deletes the whole copy (3 runs in 5 in the reproduction)."""
+def test_a_half_copied_or_marked_app_is_never_started_by_the_engine_left_on_the_old_one(app, tmp_path, monkeypatch):
+    """Finder's drag-and-replace of a download: the old app deleted, the new
+    one written a file at a time, each file marked downloaded. A program
+    started from it then is killed, and Finder deletes the whole copy (3 runs
+    in 5 in the reproduction). The engine still running the old code sees its
+    install changed (install.changed()): the daemon exits, culling through the
+    launcher on its way out, and each sidebar re-execs onto the install as it
+    is now, through the launcher or the CLI link on PATH into the app. None of
+    them may exec while the copy is half written or still marked; then they
+    reach the new copy."""
+    monkeypatch.setattr(sys, "executable", app.python)          # the old copy's engine, still running
+    script = app_install.launcher()
+    link = tmp_path / "bin" / "brindle"                         # the CLI link in ~/.local/bin, into the app
+    link.parent.mkdir()
+    link.symlink_to(os.path.join(app.path, ENGINE, "bin", "brindle"))
+    monkeypatch.setenv("PATH", str(link.parent))
+
+    def recover() -> list[list[str]]:
+        """The stale engine's way back: the daemon's exit-time cull, then a sidebar's re-exec."""
+        assert upgrade.install.changed()
+        started = []
+        with monkeypatch.context() as m:
+            m.setattr(subprocess, "Popen", lambda argv, **_: started.append(argv))
+            sessions.cull_detached()
+        app.clock.wait(app_install.QUIET_SECONDS)
+        upgrade.exec_install(["sidebar"])
+        return started
+
     release = _version(2)
     app.files = release
     shutil.rmtree(app.path)
@@ -247,6 +271,7 @@ def test_a_half_copied_app_is_never_started(app):
     for rel in order:
         for written in (release[rel][: len(release[rel]) // 2], release[rel]):
             _write(app.path, rel, written)
+            app.marks.add(os.path.join(app.path, rel))         # a download: every file comes marked
             if rel == order[-1] and written == release[rel]:
                 break
             assert app.refuses_to_start(), f"started with only part of the copy, at {rel}"
@@ -257,11 +282,22 @@ def test_a_half_copied_app_is_never_started(app):
             app.handed.clear()
             assert upgrade._exec(argv, None) is False and app.execed == [], f"execed at {rel}"
             assert app.handed == [app.path]
+            assert recover() == [[script, "_cull"]], f"the cull didn't go through the launcher, at {rel}"
+            assert app.execed == [], f"re-execed into a half-copied app, at {rel}"
             assert [app.vouch(), app.vouch()] == [False, False], f"settled before the copy was whole, at {rel}"
-            assert app.refuses_to_start(), f"started with only part of the copy, at {rel}"
+            assert not app.launcher_would_start(), f"the launcher would start a half-copied app, at {rel}"
 
-    assert app.vouch() or app.vouch()           # whole now: settled within two quiet periods
-    assert upgrade._exec(argv, None) and app.execed == [argv]
+    # Whole, but its engine's mark can't be taken off yet: still nothing.
+    app.stuck.add(app.python)
+    assert recover() == [[script, "_cull"]]
+    assert not (app.vouch() or app.vouch())
+    assert app.execed == [] and not app.launcher_would_start() and app.python in app.marks
+
+    app.stuck.clear()
+    assert app.vouch() or app.vouch()
+    assert app.python not in app.marks and app.launcher_would_start()
+    assert recover() == [[script, "_cull"]]
+    assert app.execed == [[script, "sidebar"]]                  # the new copy, through its launcher
 
 
 def _waits_then_reaches_the_new_engine(app: App, argv: list[str]) -> bool:
@@ -498,9 +534,7 @@ EXEMPT = {
 }
 # Commands and helpers still naming the bundle's python past the launcher
 # (reported 2026-12-04); each comes off this list as it is routed through it.
-KNOWN_BYPASSES = {
-    ("cli.py", "_launch_active_ping"): "the active_ping helper: a raw Popen, past spawn._guard too",
-}
+KNOWN_BYPASSES: dict[tuple[str, str], str] = {}
 
 
 @pytest.mark.variant("reads the source, not a run: any new use of sys.executable or engine_invocation, "
