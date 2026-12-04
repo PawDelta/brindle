@@ -532,6 +532,7 @@ def test_a_real_quarantined_app_starts_only_once_brindle_clears_its_mark(tmp_pat
     e2e = _e2e()
     home = tmp_path / "home"
     monkeypatch.setenv("BRINDLE_HOME", str(home))
+    waiting = app_install.LAUNCHER_WAIT
     monkeypatch.setattr(app_install, "LAUNCHER_WAIT", 0)       # don't wait for a vouch that isn't coming
     for state in ("_verified", "_watching"):
         monkeypatch.setattr(app_install, state, {})
@@ -557,7 +558,24 @@ def test_a_real_quarantined_app_starts_only_once_brindle_clears_its_mark(tmp_pat
 
     monkeypatch.setattr(app_install, "own_bundle", lambda: str(tmp_path / "elsewhere.app"))
     assert [settle(), settle()] == [False, False] and e2e.marked(engine)     # not ours: left marked
+    # Ours, dropped over the copy this engine runs from, while a hook's launcher
+    # waits for its stamp. Nothing but the engine noticing its install changed
+    # (as its MCP servers, sidebars and daemon all poll for) sets the check off:
+    # it clears the mark once the signature passes and stamps the copy, and the
+    # launcher that was waiting starts it.
     monkeypatch.setattr(app_install, "own_bundle", lambda: str(app))
-    assert settle() and not e2e.marked(engine)                               # ours, signature passed: cleared
-    ran = e2e.run(script, "_hook", "stop")
-    assert (ran.returncode, ran.stdout) == (0, "engine ran: -I -B -m brindle _hook stop\n")
+    app_install.stamp_path(str(app), home).write_text("the copy before\n")
+    pending = []
+    monkeypatch.setattr(app_install, "threading", SimpleNamespace(
+        Thread=lambda target, **_: SimpleNamespace(start=lambda: pending.append(target))))
+    monkeypatch.setattr(app_install, "_vouching", set())
+    monkeypatch.setattr(app_install, "time", clock)
+    monkeypatch.setitem(app_install.settled.__kwdefaults__, "clock", clock)
+    watch = upgrade.InstallWatch()
+    monkeypatch.setattr(upgrade, "_stamp", lambda: ("the new copy",))
+    assert watch.changed() and len(pending) == 1 and e2e.marked(engine)
+    monkeypatch.setattr(app_install, "LAUNCHER_WAIT", waiting)
+    script.write_text(app_install.launcher_text(str(app), home))
+    running = SimpleNamespace(path=str(app), run_pending=lambda: [thread() for thread in pending])
+    assert _waits_then_reaches_the_new_engine(running, [str(script), "_hook", "stop"])
+    assert not e2e.marked(engine)

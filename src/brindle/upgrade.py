@@ -81,11 +81,18 @@ class InstallWatch:
 
     def __init__(self) -> None:
         self._start = _stamp()
+        self._seen = self._start
         self._changed = False
 
     def changed(self) -> bool:
-        if not self._changed:
-            self._changed = _stamp() != self._start
+        now = _stamp()
+        if now != self._seen:
+            self._seen = now
+            if now != self._start:
+                self._changed = True
+                from brindle import app_install
+
+                app_install.replaced()
         return self._changed
 
 

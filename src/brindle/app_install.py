@@ -663,6 +663,17 @@ def launcher() -> str | None:
     return str(path)
 
 
+def replaced() -> None:
+    """The install this engine runs from changed under it (`upgrade.install`
+    saw it). When that install is an app, settle the copy now there on a
+    background thread: a downloaded copy keeps its quarantine mark until this
+    engine takes it off, and the launcher hooks start waits for that, never
+    taking a mark off itself."""
+    bundle = own_bundle()
+    if bundle is not None:
+        vouch_soon(bundle)
+
+
 _vouching: set[str] = set()
 
 
