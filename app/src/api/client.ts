@@ -7,7 +7,7 @@
 import type { WebSocketFactory, WebSocketLike } from "./events";
 import { startupStep } from "./startup";
 import { libraryReadLabel, libraryTiming } from "./libraryTiming";
-import { activePing, reportFunnelStep } from "./activePing";
+import { activePing, reportFunnelStep, sendActivePingOnUse } from "./activePing";
 import { fromBase64, toBase64 } from "./base64";
 import { DaemonError } from "./errors";
 import { LIVE_RELOAD } from "./liveProtocol";
@@ -1940,6 +1940,7 @@ export class DaemonClient {
     if (!("opened" in started)) {
       this.starting.set(started.id, clicked);
       void reportFunnelStep(this, "first_session");
+      void sendActivePingOnUse(this);
     }
     return started;
   }
@@ -1965,6 +1966,7 @@ export class DaemonClient {
   async startDemo() {
     const result = await this.post<DemoResult>("/demo", {});
     void reportFunnelStep(this, "first_session");
+    void sendActivePingOnUse(this);
     return result;
   }
 
@@ -3282,8 +3284,10 @@ export class DaemonClient {
 
   /* One line the person typed or pasted (a sign-in's code, a choice), typed
      into a running action terminal, then Enter unless `submit` is false. */
-  terminalInput(terminal: string, text: string, submit = true) {
-    return this.post<TerminalInputSent>(`/terminals/${encodeURIComponent(terminal)}/input`, submit ? { text } : { text, submit });
+  async terminalInput(terminal: string, text: string, submit = true) {
+    const result = await this.post<TerminalInputSent>(`/terminals/${encodeURIComponent(terminal)}/input`, submit ? { text } : { text, submit });
+    if (result.sent) void sendActivePingOnUse(this);
+    return result;
   }
 
   /* The person's own login shell ($SHELL -l) in `cwd`, a repo's root or one

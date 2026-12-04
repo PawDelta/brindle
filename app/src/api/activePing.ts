@@ -36,7 +36,7 @@ export async function saveActivePingSettings(client: DaemonClient, update: Activ
   settingsListeners.get(client)?.forEach((listener) => listener(status));
   if ("enabled" in update && update.enabled && status.consent_required && status.consent === "granted"
     && status.notice_seen && status.enabled) {
-    void sendActivePingAfterConsent(client).catch(() => undefined);
+    void sendActivePingAfterConsent(client);
   }
   return status;
 }
@@ -73,39 +73,36 @@ export function reportFunnelStep(client: DaemonClient, step: FunnelStep): Promis
   return report;
 }
 
-// Strict Mode can replay the startup effect. Send only once on open per client.
-const launches = new WeakMap<DaemonClient, Promise<void>>();
+// Match the daemon's UTC day. The daemon owns the persisted deduplication.
+const activeDay = () => new Date().toISOString().slice(0, 10);
+type DailyUse = { day: string; send?: Promise<void> };
+const uses = new WeakMap<DaemonClient, DailyUse>();
 
-export function sendActivePingOnOpen(client: DaemonClient): Promise<void> {
-  const started = launches.get(client);
-  if (started) return started;
-  const sent = client.activePing().send().then(() => undefined, () => {
-    launches.delete(client);
+export function sendActivePingOnUse(client: DaemonClient): Promise<void> {
+  const day = activeDay();
+  const previous = uses.get(client);
+  const use: DailyUse = previous?.day === day ? previous : { day };
+  uses.set(client, use);
+  return use.send ??= client.activePing().send().then(() => undefined, () => {
+    delete use.send;
   });
-  launches.set(client, sent);
-  return sent;
-}
-
-export async function sendActivePingWhenReady(client: DaemonClient): Promise<void> {
-  // The account can answer while the original launch request is still in flight.
-  await launches.get(client);
-  await sendActivePingOnOpen(client);
 }
 
 async function sendActivePingAfterConsent(client: DaemonClient): Promise<void> {
-  // The launch's send may have been blocked before consent was granted.
-  await launches.get(client);
-  await client.activePing().send();
+  const use = uses.get(client);
+  if (!use || use.day !== activeDay()) return;
+  // A send requested before the privacy update may have been blocked.
+  const before = use.send;
+  await before;
+  if (use.day !== activeDay()) return;
+  if (use.send === before) delete use.send;
+  await sendActivePingOnUse(client);
 }
 
-/* Record the notice for `policyVersion`, the policy it showed, then send
-   (`send` false: where the count waits for an opt-in, seeing it is no consent).
+/* Record the notice for `policyVersion`, the policy it showed.
    Rejects with the daemon's 409 when that is no longer the current policy. */
-export async function recordActivePingNotice(client: DaemonClient, policyVersion: string, send = true): Promise<void> {
+export async function recordActivePingNotice(client: DaemonClient, policyVersion: string): Promise<void> {
   await reports.get(client)?.get("opened");
-  // Let the daemon check the prior notice state for this launch's send.
-  await launches.get(client);
-  const ping = client.activePing();
-  await ping.update({ notice_seen: true, policy_version: policyVersion });
-  if (send) await ping.send();
+  const status = await client.activePing().update({ notice_seen: true, policy_version: policyVersion });
+  if (status.notice_seen && status.enabled && !needsCountConsent(status)) await sendActivePingAfterConsent(client);
 }

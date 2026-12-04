@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
-import { sendActivePingOnOpen } from "../../api/activePing";
+import { sendActivePingOnUse } from "../../api/activePing";
 import { DaemonClient } from "../../api/client";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { activePingStatus } from "../../test/fixtures";
@@ -110,7 +110,7 @@ it.each(["privacy_wsl_terminal_required", "privacy_app_unverified"])("shows %s i
   expect(status.active_ping).toBe(false);
 });
 
-it("requests a fresh send after Settings grants consent when the notice was already seen", async () => {
+it("resumes a ping from use before Settings grants consent", async () => {
   const status = {
     ...activePingStatus, enabled: false, active_ping: false, consent_required: true, notice_seen: true,
   };
@@ -127,7 +127,7 @@ it("requests a fresh send after Settings grants consent when the notice was alre
       return fake.fetch(input, init);
     },
   });
-  await sendActivePingOnOpen(client);
+  await sendActivePingOnUse(client);
   expect(allowedAtSend).toEqual([false]);
   render(<Privacy client={client} />);
   fireEvent.click(await screen.findByRole("switch", { name: "Active-install count", checked: false }));

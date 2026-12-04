@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { StrictMode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { version } from "../../package.json";
-import { sendActivePingOnOpen, sendActivePingWhenReady, type ActivePingStatus } from "../api/activePing";
+import { sendActivePingOnUse, type ActivePingStatus } from "../api/activePing";
 import { DaemonClient } from "../api/client";
 import { privacyPolicy } from "../content/privacyPolicy";
 import { Privacy } from "../screens/Settings/Privacy";
@@ -73,9 +73,9 @@ function daemon(noticeSeen: boolean, more: Partial<ActivePingStatus> = {}, refus
   return { client, status, noticeSeenAtSend, recorded, displayedOnRecord: () => displayedOnRecord };
 }
 
-it("sends again after recording a displayed notice, once, and hides it on dismissal", async () => {
+it("resumes the daily ping after a notice held it and hides the notice on dismissal", async () => {
   const { client, status, noticeSeenAtSend, displayedOnRecord } = daemon(false);
-  await Promise.all([sendActivePingOnOpen(client), sendActivePingOnOpen(client)]);
+  await Promise.all([sendActivePingOnUse(client), sendActivePingOnUse(client)]);
   expect(noticeSeenAtSend).toEqual([false]);
 
   // Strict Mode replays the notice's effects, as the app's development build does.
@@ -86,8 +86,7 @@ it("sends again after recording a displayed notice, once, and hides it on dismis
   await waitFor(() => expect(status.notice_seen).toBe(true));
   await waitFor(() => expect(noticeSeenAtSend).toEqual([false, true]));
   expect(displayedOnRecord()).toBe(true);
-  // Settled: the account answering later reuses the launch's send, and nothing sends a third time.
-  await act(async () => { await sendActivePingWhenReady(client); });
+  await sendActivePingOnUse(client);
   expect(noticeSeenAtSend).toEqual([false, true]);
   fireEvent.click(dismiss);
   expect(screen.queryByRole("status")).toBeNull();
@@ -112,7 +111,7 @@ it("shows nothing and records nothing while the ping is off", async () => {
   expect([recorded, noticeSeenAtSend]).toEqual([[], []]);
 });
 
-it("records the notice seen on a fresh regional install but requires explicit consent before sending", async () => {
+it("records the notice and consent on a fresh regional install without pinging before use", async () => {
   const { client, status, recorded, noticeSeenAtSend } = daemon(false, {
     enabled: false, active_ping: false, consent_required: true, consent: null, usage_stats: false,
   });
@@ -125,7 +124,7 @@ it("records the notice seen on a fresh regional install but requires explicit co
   await act(async () => { fireEvent.click(turnOn); });
   expect(status.consent).toBe("granted");
   await advanceFrames();
-  expect(noticeSeenAtSend).toEqual([true]);
+  expect(noticeSeenAtSend).toEqual([]);
 });
 
 it.each([
@@ -199,7 +198,7 @@ it("remembers a declined opt_in across launches until the daemon policy changes"
   expect(await screen.findByRole("button", { name: "Turn on" })).toBeTruthy();
 });
 
-it("records the notice and sends only once nothing covers it", async () => {
+it("records the notice once nothing covers it without pinging before use", async () => {
   const { client, recorded, noticeSeenAtSend } = daemon(false);
   const view = render(<PrivacyNotice client={client} covered onOpenPolicy={() => {}} />);
   await screen.findByRole("status");
@@ -209,8 +208,7 @@ it("records the notice and sends only once nothing covers it", async () => {
 
   view.rerender(<PrivacyNotice client={client} covered={false} onOpenPolicy={() => {}} />);
   await advanceFrames();
-  await waitFor(() => expect(noticeSeenAtSend).toEqual([true]));
-  expect(recorded).toEqual([activePingStatus.policy_version]);
+  expect([recorded, noticeSeenAtSend]).toEqual([[activePingStatus.policy_version], []]);
 });
 
 it.each(["sheet", "menu", "popover"])("restarts notice exposure after an open %s closes", async (overlay) => {
