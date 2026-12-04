@@ -33,8 +33,9 @@ the single tests (node ids) that executed the functions the change edits, plus
 the branch's own and namesake test files. More than ``scoped_checks_max_tests``
 tests run only the most specific to the change (``coverage_map.rank``), the
 branch's own and namesake tests first, after a one-line note. With a missing
-or stale map, worker checks use graph and import scoping and fail if no test
-files can be identified. Other checks run in full. A change no test executes
+or stale map, worker checks use graph and import scoping. If inference
+cannot identify any test files, the worker runs plain pytest in full.
+Other checks run in full and record coverage. A change no test executes
 skips it when the coverage map is usable.
 Coverage mode also replaces a trailing ``tests`` root with the selected
 targets. Marker and keyword filters discard whole selected files that
@@ -209,8 +210,8 @@ def _changes_checks(ws: Workspace, base: str, path: str) -> bool:
 
 
 def recording(ws: Workspace, run: str, cfg):
-    """A ``coverage_map.Recording`` when ``run`` is a full run (perhaps after
-    a note) of one of ``cfg``'s coverage-scoped checks, else None."""
+    """Record eligible full runs of ``cfg``'s coverage-scoped checks.
+    The worker's plain pytest safety fallback invokes the check via ``exec``."""
     from brindle import coverage_map
 
     for check in cfg.checks:
@@ -408,10 +409,8 @@ def _by_inference(ws: Workspace, cmd: str, base: str, changed: list[str], max_fi
     pytest = _without_tests_root(cmd) if coverage_fallback else cmd
 
     def unscoped(why: str) -> str:
-        if coverage_fallback:
-            note = shlex.quote(f"brindle: could not scope this worker check because {why}.")
-            return f"printf '%s\\n' {note} >&2; exit 1"
-        return f"printf '%s\\n' {shlex.quote(FULL_NOTE.format(why=why))}; {cmd}"
+        full = f"exec {cmd}" if coverage_fallback else cmd
+        return f"printf '%s\\n' {shlex.quote(FULL_NOTE.format(why=why))}; {full}"
 
     try:
         tests = pytest_targets(ws, base, changed)
