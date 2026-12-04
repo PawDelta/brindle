@@ -54,7 +54,6 @@ HELPER = "Contents/Library/LoginItems/brindle.app"
 TREES = {ENGINE: ("bin", "python/bin"), HELPER: ("Contents/MacOS",)}
 EXECUTABLE_DIRS = tuple(f"{root}/{rel}" for root, dirs in TREES.items() for rel in dirs)
 QUARANTINE = "com.apple.quarantine"
-REMARK = "0081;00000000;brindle;"   # the mark the launcher puts back on entries it may have cleared unchecked
 QUIET_SECONDS = 2.0     # how long the key files must have stayed the same before the bundle is checked
 VERIFY_SECONDS = 180.0
 LAUNCHER_WAIT = 20      # seconds a launcher waits for its bundle to stop being written
@@ -550,21 +549,74 @@ verify() {{
 check_copy() {{
   {codesign} --verify --deep --strict "$APP" >/dev/null 2>&1 && [ "$(entries)" = "$listed" ] || return 1
   if ! clean; then
-    # The mark comes off by name, so it lands on whatever is there by then.
-    # Unless every entry is still the one whose signature passed, anything
-    # that arrived since may have lost its mark unchecked: the mark goes back
-    # on all of the trees, and the copy fails.
-    /usr/bin/xattr -d -r -s {quarantine} {trees} >/dev/null 2>&1
-    if [ "$(entries)" != "$listed" ]; then
-      /usr/bin/xattr -w -r -s {quarantine} {mark} {trees} >/dev/null 2>&1
-      return 1
-    fi
-    clean || return 1
+    release || return 1
+    clean && [ "$(entries)" = "$listed" ] || return 1
   fi
   # The fingerprint is read last, after the scan: a copy replaced during the
   # scan isn't the one checked, and must not be stamped or started.
   after=$(print) && [ "$before" = "$after" ] || return 1
   printf '%s\\n' "$after" > "$STAMP.$$" 2>/dev/null && /bin/mv -f "$STAMP.$$" "$STAMP" 2>/dev/null
+}}
+# Take the download's mark off the very entries whose signature passed, and
+# nothing else, as the engine does through its open files. Each marked entry
+# is found with its inode, and the trees must still be as listed
+# before the check, so those are the files checked. The mark then comes off
+# through a descriptor opened on the entry (a link's, through a hard link to
+# it next to the stamp), only once that descriptor is found to be the same
+# file: an entry replaced since keeps its mark untouched, and the copy fails.
+# Six descriptors at a time (3-8; 9 holds the lock).
+release() {{
+  found=
+  for d in {trees}; do
+    [ -e "$d" ] || [ -L "$d" ] || continue
+    more=$(/usr/bin/find "$d" -xattrname {quarantine} -exec /usr/bin/stat -f '%i %Sp %N' {{}} +) || return 1
+    found="$found$more
+"
+  done
+  [ "$(entries)" = "$listed" ] || return 1
+  set --
+  want=
+  while read -r id mode path; do
+    [ -n "$id" ] || continue
+    case $mode in
+      l*) /bin/rm -f "$HELD"
+          /bin/ln -P "$path" "$HELD" 2>/dev/null || return 1
+          same=$(/usr/bin/stat -f %i "$HELD" 2>/dev/null)
+          [ "$same" = "$id" ] && /usr/bin/xattr -d -s {quarantine} "$HELD" >/dev/null 2>&1
+          /bin/rm -f "$HELD"
+          [ "$same" = "$id" ] || return 1
+          continue ;;
+      [-d]*) ;;
+      *) return 1 ;;
+    esac
+    [ $# = 0 ] && first=$id
+    set -- "$@" "$path"
+    want="$want$id "
+    if [ $# = 6 ]; then
+      take_off "$@" || return 1
+      set --
+      want=
+    fi
+  done <<EOF
+$found
+EOF
+  [ $# = 0 ] && return 0
+  while [ $# -lt 6 ]; do
+    set -- "$@" "$1"
+    want="$want$first "
+  done
+  take_off "$@"
+}}
+# The mark off the six entries named, through descriptors on them, when they
+# are the files in want (their inodes: through /dev/fd the device is devfs's);
+# none off any of them otherwise. Whether any mark stayed on is told by the
+# look for marks after.
+take_off() {{
+  {{
+    [ "$(/usr/bin/stat -n -f '%i ' /dev/fd/3 /dev/fd/4 /dev/fd/5 /dev/fd/6 /dev/fd/7 /dev/fd/8)" = "$want" ] || return 1
+    /usr/bin/xattr -d -s {quarantine} /dev/fd/3 /dev/fd/4 /dev/fd/5 /dev/fd/6 /dev/fd/7 /dev/fd/8 >/dev/null 2>&1
+    return 0
+  }} 2>/dev/null 3<"$1" 4<"$2" 5<"$3" 6<"$4" 7<"$5" 8<"$6"
 }}
 # Whether a check of this same copy (its fingerprint, in now) failed since
 # this launch began waiting for one, or moments before: the lock file keeps
@@ -595,6 +647,7 @@ attempt() {{
   }} 9>>"$LOCK"
 }}
 LOCK="$STAMP.lock"
+HELD="$STAMP.held.$$"
 begun=
 tries=0
 while :; do
@@ -630,8 +683,7 @@ def launcher_text(bundle: str, home: Path | None = None) -> str:
     return LAUNCHER.format(app=shlex.quote(bundle), stamp=shlex.quote(str(stamp_path(bundle, home))),
                            log=shlex.quote(str(_dir(home) / "launcher.log")), python=PYTHON,
                            plist=KEY_FILES[0], seal=SEAL, polls=LAUNCHER_WAIT * 2, codesign=CODESIGN,
-                           unavailable=UNAVAILABLE, quarantine=QUARANTINE, mark=shlex.quote(REMARK),
-                           ls=LS, clock=CLOCK, lockf=LOCKF,
+                           unavailable=UNAVAILABLE, quarantine=QUARANTINE, ls=LS, clock=CLOCK, lockf=LOCKF,
                            quiet=math.ceil(QUIET_SECONDS),
                            executable_dirs=" ".join(f'"$APP/{rel}"' for rel in EXECUTABLE_DIRS),
                            trees=" ".join(f'"$APP/{rel}"' for rel in TREES))

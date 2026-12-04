@@ -164,15 +164,19 @@ def test_the_launcher_starts_only_the_copy_vouched_for(tmp_path, monkeypatch):
     assert checked_run().stdout == "engine ran: -P -m brindle _hook stop\n"
     assert stamp.read_text().rstrip("\n") == app_install.fingerprint(str(app))
 
-    # Marked as a download is, the engine folder itself, and deep in it while
-    # it was checked: the mark comes off once the signature passed, then it runs.
+    # Marked as a download is, the engine folder itself, a link in it (its
+    # own mark), and deep in it while it was checked: the mark comes off once
+    # the signature passed, then it runs.
     engine, deep = os.fsencode(app / app_install.ENGINE), app / app_install.ENGINE / "lib" / "brindle.py"
-    assert libc.setxattr(engine, app_install.QUARANTINE.encode(), b"0081;0;Safari;", 14, 0, 0) == 0
+    link = app / app_install.ENGINE / "lib" / "link"
+    link.symlink_to("brindle.py")
+    for marked, nofollow in ((engine, 0), (os.fsencode(link), 1)):
+        assert libc.setxattr(marked, app_install.QUARANTINE.encode(), b"0081;0;Safari;", 14, 0, nofollow) == 0
     cleared = checked_run(during=f"/usr/bin/xattr -w {app_install.QUARANTINE} 0081 {deep}")
     assert (cleared.stdout, stamp.read_text().rstrip("\n")) == ("engine ran: -P -m brindle _hook stop\n",
                                                                  app_install.fingerprint(str(app)))
-    assert [libc.getxattr(path, app_install.QUARANTINE.encode(), None, 0, 0, 0)
-            for path in (engine, os.fsencode(deep))] == [-1, -1]
+    assert [libc.getxattr(path, app_install.QUARANTINE.encode(), None, 0, 0, 1)
+            for path in (engine, os.fsencode(deep), os.fsencode(link))] == [-1, -1, -1]
 
     assert libc.setxattr(os.fsencode(deep), app_install.QUARANTINE.encode(), b"0081", 4, 0, 0) == 0
     deep.chmod(0o444)                         # a mark that can't come off: nothing starts, nothing is stamped
@@ -227,29 +231,47 @@ def test_the_launcher_never_starts_a_copy_that_arrived_during_its_scan(tmp_path,
 @pytest.mark.variant("a race in the real launcher script, whose stat(1), lockf and xattr are macOS's: "
                      "the Linux coverage run can't measure it")
 @pytest.mark.skipif(sys.platform != "darwin", reason="the launcher script is macOS's")
-def test_the_launcher_never_clears_the_mark_off_a_file_it_did_not_check(tmp_path, monkeypatch):
+@pytest.mark.parametrize("entry, look, nth", [
+    ("brindle.py", "-ldA@", 1),     # replaced as its marks are first looked for: before they are found
+    ("brindle.py", "-liRAT", 2),    # replaced once the marked entries were found and the trees matched
+    ("link", "-liRAT", 2),          # the same for a link, which no descriptor can be opened on
+])
+def test_the_launcher_never_clears_the_mark_off_a_file_it_did_not_check(tmp_path, monkeypatch, entry, look, nth):
     """The launcher took the download's mark off the trees by name once their
     signature passed: a file that arrived between that check and the clearing
     lost its mark unchecked, and kept it lost after the copy failed (#605's
-    audit). It carries a mark again, and nothing starts or is stamped."""
+    audit). Its mark is never touched now, and nothing starts or is stamped."""
     home, app, fakes = tmp_path / "home", _bundle(tmp_path), tmp_path / "fakes"
     fakes.mkdir()
-    deep = app / app_install.ENGINE / "lib" / "brindle.py"
+    libc, nofollow, quarantine = ctypes.CDLL(None), 1, app_install.QUARANTINE.encode()
+    path = app / app_install.ENGINE / "lib" / entry
+    if entry == "link":
+        path.symlink_to("brindle.py")
+    assert libc.setxattr(os.fsencode(path), quarantine, b"0081;0;Safari;", 14, 0, nofollow) == 0
     (fakes / "codesign").write_text(f"#!/bin/sh\ntouch {fakes}/verified\nexit 0\n")
-    # The first look for marks after the signature passed, a newcomer arriving
-    # with a download's mark as it runs (once).
+    # After the signature passed, at the nth listing of this kind, a newcomer
+    # arrives with a download's mark (once); when it was marked is kept.
+    arrive = (f"ln -s brindle.py {path}" if entry == "link" else f"echo newer > {path}")
     (fakes / "ls").write_text(
-        f'#!/bin/sh\nif [ "$1" = -ldA@ ] && [ -f {fakes}/verified ] && rm {fakes}/swap 2>/dev/null; then\n'
-        f'  rm {deep}; echo newer > {deep}; /usr/bin/xattr -w {app_install.QUARANTINE} 0081 {deep}\n'
-        f'fi\nexec /bin/ls "$@"\n')
+        f'#!/bin/sh\n/bin/ls "$@"\nstatus=$?\nif [ "$1" = {look} ] && [ -f {fakes}/verified ]; then\n'
+        f'  n=1; while [ -e {fakes}/seen$n ]; do n=$((n + 1)); done; touch {fakes}/seen$n\n'
+        f'  if [ $n = {nth} ] && rm {fakes}/swap 2>/dev/null; then\n'
+        f'    rm {path}; {arrive}; /usr/bin/xattr -w -s {app_install.QUARANTINE} 0081 {path}\n'
+        f'    /usr/bin/stat -f %Fc {path} > {fakes}/marked_at\n'
+        f'  fi\nfi\nexit $status\n')
     script = _launcher_with(tmp_path, monkeypatch, app, home, fakes)
     (fakes / "swap").touch()
 
     ran = subprocess.run([str(script), "_hook", "stop"], capture_output=True, text=True)
     assert ((fakes / "swap").exists(), ran.stdout, ran.returncode) == (False, "", app_install.UNAVAILABLE)
     assert not app_install.stamp_path(str(app), home).exists()
-    libc = ctypes.CDLL(None)
-    assert libc.getxattr(os.fsencode(deep), app_install.QUARANTINE.encode(), None, 0, 0, 0) > 0
+    mark = ctypes.create_string_buffer(64)
+    size = libc.getxattr(os.fsencode(path), quarantine, mark, 64, 0, nofollow)
+    # The newcomer's own mark, never taken off: a file's metadata unchanged
+    # since it was marked (a link's changes as it is linked to, to be read).
+    changed = os.lstat(path).st_ctime_ns
+    last = f"{changed // 10**9}.{changed % 10**9:09d}\n" if entry != "link" else (fakes / "marked_at").read_text()
+    assert (mark.raw[:max(size, 0)], last) == (b"0081", (fakes / "marked_at").read_text())
 
 
 @pytest.mark.variant("runs the real launcher script, whose stat(1), lockf and codesign are macOS's: "
