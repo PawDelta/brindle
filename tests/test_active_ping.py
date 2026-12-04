@@ -248,7 +248,7 @@ def test_prompt_submit_counts_supervisor_use(ping, db, tmp_path, monkeypatch, pr
         return thread not in finished if thread in senders else thread_alive(thread)
 
     def launch(argv, *args, **kwargs):
-        if isinstance(argv, list) and "brindle.active_ping" in argv:
+        if isinstance(argv, list) and "_active-ping" in argv:
             pending.append([str(os.dup(kwargs["pass_fds"][0])), *argv[-2:]])
             return SimpleNamespace()
         return popen(argv, *args, **kwargs)
