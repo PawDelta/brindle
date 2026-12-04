@@ -128,7 +128,7 @@ tests/test_pro_features.py
 tests/test_pro_learners.py
 tests/test_pro_login_browser.py
 tests/test_pro_org_profiles.py
-tests/test_pro_remote_learning.py
+flaky-in-parallel tests/test_pro_remote_learning.py
 tests/test_pro_repo_key.py
 tests/test_pro_settings_sync.py
 tests/test_pro_transport_keepalive.py

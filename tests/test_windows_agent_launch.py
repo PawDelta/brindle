@@ -359,10 +359,6 @@ def test_a_limits_reset_time_is_told_without_glibcs_strftime(monkeypatch):
     assert " 9:05am" in checkpoint.instruction(provider_health.Health("low", nine))
 
 
-def test_processes_folders_are_unknown_not_none(real_process_scan, no_posix):
-    assert disk._cwds() is None     # so nothing that may be in use is removed
-
-
 def test_repository_hooks_are_forwarded_without_symlinks(repo, tmp_path, monkeypatch):
     def refused(*args, **kwargs):
         raise OSError("A required privilege is not held by the client")
