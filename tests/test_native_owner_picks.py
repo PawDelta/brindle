@@ -5,12 +5,12 @@ import pytest
 from brindle import agents, chat
 from brindle.db import Agent, Workspace
 from brindle.native import events, runner
-from brindle.native.client import CredentialError, Reply
+from brindle.native.client import CredentialError, Reply, ToolCall
 from brindle.native.events import read
 from brindle.native.loop import NativeAgent
 from brindle.native.permissions import Permissions
 from brindle.native.runner import Stop
-from brindle.native.tools import Toolbox
+from brindle.native.tools import Tool, Toolbox, ToolResult
 from brindle.profiles import Profile
 from brindle.service import sessions
 from brindle.service.dto import ChatMessageDTO
@@ -21,6 +21,7 @@ from brindle.service.dto import ChatMessageDTO
     pytest.param("double-continue", marks=pytest.mark.variant("Continue again while the resent prompt is in flight")),
     pytest.param("new-message", marks=pytest.mark.variant("A new chat message arrives as the pane opens")),
     pytest.param("drained-message", marks=pytest.mark.variant("A message drained into the failed request also needs delivery")),
+    pytest.param("completed-tool", marks=pytest.mark.variant("Resume after a tool has already changed a file")),
     pytest.param("answered", marks=pytest.mark.variant("An already answered prompt stays in context only")),
 ])
 def test_native_continue_resend(db, tmp_path, monkeypatch, scenario):
@@ -42,13 +43,27 @@ def test_native_continue_resend(db, tmp_path, monkeypatch, scenario):
     blocked = scenario != "answered"
     launches = []
     requests = []
+    changed_file = tmp_path / "applied.txt"
+
+    def change_file(_args):
+        with changed_file.open("a") as file:
+            file.write("changed\n")
+        return ToolResult("Recorded the change.")
+
+    if scenario == "completed-tool":
+        monkeypatch.setattr(runner, "core_tools", lambda *args, **kwargs: [
+            Tool("ChangeFile", "Make one change", {"type": "object"}, change_file),
+        ])
+        monkeypatch.setattr(runner, "permission_decision", lambda *args: "allow")
 
     class Model:
         def __init__(self, *args, **kwargs):
             pass
 
         def complete(self, system, messages, tools, **kwargs):
-            requests.append([m["content"] for m in messages if m["role"] == "user"])
+            requests.append(list(messages))
+            if scenario == "completed-tool" and not any(m["role"] == "tool" for m in messages):
+                return Reply("", [ToolCall("c1", "ChangeFile", {})], "tool_calls")
             if blocked:
                 raise CredentialError("openai", status=401)
             if scenario == "double-continue":
@@ -87,9 +102,14 @@ def test_native_continue_resend(db, tmp_path, monkeypatch, scenario):
     fresh = read(transcript, since=last_seq)["events"]
     starts = [e["content"] for e in fresh if e["type"] == "turn_start"]
     assert starts == ([followup] if scenario == "answered" else [prompt])
-    assert len(requests) == 2
-    assert sum(prompt in content for content in requests[-1]) == 1
-    assert sum(followup in content for content in requests[-1]) == int(
+    assert len(requests) == (3 if scenario == "completed-tool" else 2)
+    if scenario == "completed-tool":
+        assert changed_file.read_text() == "changed\n"
+        assert requests[2] == requests[1]
+        assert any(m["role"] == "tool" and m["content"] == "Recorded the change." for m in requests[-1])
+    user_messages = [m["content"] for m in requests[-1] if m["role"] == "user"]
+    assert sum(prompt in content for content in user_messages) == 1
+    assert sum(followup in content for content in user_messages) == int(
         scenario in ("new-message", "drained-message", "answered")
     )
 

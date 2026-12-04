@@ -91,6 +91,7 @@ class NativeAgent:
         self._log = log or (lambda s: None)
         self._on_text = on_text  # streamed text deltas of the model's replies
         self.messages: list[dict] = []
+        self._pending_message_id: int | None = None
         self.usage = Usage()
         self.model: str | None = None
         self.steps = 0
@@ -99,7 +100,7 @@ class NativeAgent:
 
     # -- one turn ------------------------------------------------------------
 
-    def run(self, prompt: str) -> str:
+    def run(self, prompt: str, *, message_id: int | None = None) -> str:
         """Work on ``prompt`` until the model answers without tool calls;
         that answer is returned. Raises ClientError if the endpoint fails
         for good."""
@@ -121,7 +122,12 @@ class NativeAgent:
 
         try:
             self._on_status("processing")
-            self._user(prompt, "turn_start")
+            if message_id is not None and message_id == self._pending_message_id:
+                # The checkpoint already contains the prompt and any tool results.
+                self._record("turn_start", content=prompt)
+                self._pending_message_id = None
+            else:
+                self._user(prompt, "turn_start")
             opened = True
             for _ in range(self.config.max_steps):
                 self._drain_inbox()
@@ -367,17 +373,19 @@ class NativeAgent:
 
     # -- saving the conversation (so a paused worker resumes where it was) ---
 
-    def save(self, path: Path | str) -> None:
+    def save(self, path: Path | str, *, pending_message_id: int | None = None) -> None:
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        # Saved after a turn, when every call in it has run: the masked copy
-        # is history for the model on resume, never something executed again.
+        # Tool calls and their results are history for the model on resume.
+        # A pending message identifies the turn to continue after a credential error.
         data = {
             "messages": mask_data([_to_json(m) for m in self.messages]),
             "summary_lines": mask_data(self._summary_lines), "folded": self.folded, "steps": self.steps,
             "usage": [self.usage.input_tokens, self.usage.output_tokens, self.usage.cache_read_tokens],
             "model": self.model,
         }
+        if pending_message_id is not None:
+            data["pending_message_id"] = pending_message_id
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(data), encoding="utf-8")
         tmp.replace(path)
@@ -391,6 +399,7 @@ class NativeAgent:
         except (OSError, ValueError, KeyError, TypeError):
             return False
         self.messages = messages
+        self._pending_message_id = data.get("pending_message_id")
         self._summary_lines = list(data.get("summary_lines") or [])
         self.folded = int(data.get("folded") or 0)
         self.steps = int(data.get("steps") or 0)

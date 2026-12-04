@@ -4407,12 +4407,6 @@ class DB:
                       (message_id, agent_id))
             self._drop_unwritten_pane_mark(c, agent_id, message_id)
 
-    def requeue_native_turn(self, agent_id: str, message_ids: list[int]) -> None:
-        """Return an interrupted native turn's messages to their original queue positions."""
-        with self.tx() as c:
-            c.executemany("UPDATE inbox SET delivered_at=NULL WHERE agent_id=? AND id=?",
-                          [(agent_id, mid) for mid in message_ids])
-
     PANE_STAGES = (None, "lead", "body", "submitted")
 
     def record_pane_delivery(self, message_id: int, agent_id: str, state: str,

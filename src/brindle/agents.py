@@ -2957,8 +2957,7 @@ def _resume(db: DB, root_id: str, *, watch_pane: bool, only, recovery_env, settl
             if ref and not _can_resume(provider, a, ref):
                 ref = None  # nothing was ever said in it: start that agent fresh
             note = _fix_round_note(db, a)
-            queued_native = provider.name == "native" and db.pending_count(a.id) > 0
-            prompt = None if ref or queued_native else _fresh_start_prompt(db, a, ws, provider, RESUME_NOTE + note)
+            prompt = None if ref else _fresh_start_prompt(db, a, ws, provider, RESUME_NOTE + note)
             if ref and _needs_a_turn(db, a):
                 prompt = HEADLESS_CONTINUE + note   # the same words, for any worker resumed at its input box
             if prompts and a.id in prompts:
