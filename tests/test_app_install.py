@@ -193,31 +193,33 @@ def test_hooks_after_an_update_verify_once_without_waiting(tmp_path, monkeypatch
     does: every hook polled 20 s for that and then ran its own deep codesign,
     all at once. The first to find the copy quiet checks it at once, and a
     second hook arriving meanwhile waits for its stamp instead of its own.
-    A check that failed is not repeated by the next hook for the same copy,
-    even at its last try, but a new copy is checked."""
+    A check that failed is final for the hooks that waited for it, even as
+    their clock runs past its moment and they reach their last try; a new
+    copy is checked again."""
     home, app = tmp_path / "home", _bundle(tmp_path)
     fakes = tmp_path / "fakes"
     fakes.mkdir()
-    # The fakes tell the test what they reach on one pipe, and the first
-    # check of the signature holds until the test writes to the other.
-    said, say = os.pipe()
-    hold, let_go = os.pipe()
-    env = {**os.environ, "FAKE_SAY": str(say), "FAKE_HOLD": str(hold)}
-    # The clock, long after the copy was written.
+    # The clock, long after the copy was written; each reading moves it on by
+    # "step" seconds.
     written = max(int(os.stat(app / rel).st_ctime) for rel in app_install.KEY_FILES)
-    (fakes / "date").write_text(f"#!/bin/sh\necho {written + 60}\n")
-    # A signature that passes (unless told to fail).
-    (fakes / "codesign").write_text(f'#!/bin/sh\necho checked >> {fakes}/codesign.log\n[ -f {fakes}/fail ] && exit 1\n'
-                                    f'mkdir {fakes}/first 2>/dev/null && echo checking >&$FAKE_SAY && '
-                                    f'read line <&$FAKE_HOLD\nexit 0\n')
+    (fakes / "now").write_text(f"{written + 60}\n")
+    (fakes / "step").write_text("0\n")
+    (fakes / "date").write_text(f'#!/bin/sh\nt=$(cat {fakes}/now)\necho $((t + $(cat {fakes}/step))) > {fakes}/now.$$ '
+                                f'&& mv {fakes}/now.$$ {fakes}/now\necho $t\n')
+    # A signature that passes (unless told to fail), the first check of each
+    # round telling the test and holding until it is let go.
+    log = fakes / "codesign.log"
+    (fakes / "codesign").write_text(f'#!/bin/sh\necho checked >> {log}\n'
+                                    f'mkdir {fakes}/held 2>/dev/null && echo checking >&$FAKE_SAY && '
+                                    f'read line <&$FAKE_HOLD\n[ -f {fakes}/fail ] && exit 1\nexit 0\n')
     # The lock, saying when it is taken already: a second check waits on the first's.
     (fakes / "lockf").write_text('#!/bin/sh\n/usr/bin/lockf -s -t 0 9 && exit 0\necho waiting >&$FAKE_SAY\n'
                                  'exec /usr/bin/lockf "$@"\n')
     for fake in ("date", "codesign", "lockf"):
         (fakes / fake).chmod(0o755)
-    monkeypatch.setattr(app_install, "CLOCK", str(fakes / "date"))
+    monkeypatch.setattr(app_install, "CLOCK", str(fakes / "date"), raising=False)     # seams the
+    monkeypatch.setattr(app_install, "LOCKF", str(fakes / "lockf"), raising=False)    # old one lacked
     monkeypatch.setattr(app_install, "CODESIGN", str(fakes / "codesign"))
-    monkeypatch.setattr(app_install, "LOCKF", str(fakes / "lockf"))
     script = tmp_path / "launcher"
 
     def write_launcher():
@@ -228,45 +230,67 @@ def test_hooks_after_an_update_verify_once_without_waiting(tmp_path, monkeypatch
     app_install.stamp_path(str(app), home).parent.mkdir(parents=True)
     limit = app_install.LAUNCHER_WAIT / 2       # well short of the polls a hook used to wait out
 
-    def launch():
-        return subprocess.Popen([str(script), "_hook", "stop"], stdout=subprocess.PIPE, text=True,
-                                env=env, pass_fds=(say, hold))
+    def two_hooks():
+        """Two hooks at once: the first checks the copy, holding the lock, and
+        is let go once the second is seen waiting for that lock. The fakes
+        tell the test what they reach on one pipe and hold on the other."""
+        said, say = os.pipe()
+        hold, let_go = os.pipe()
+        env = {**os.environ, "FAKE_SAY": str(say), "FAKE_HOLD": str(hold)}
+        hooks = []
 
-    def heard():
-        if not select.select([said], [], [], limit)[0]:
-            return "nothing"
-        return os.read(said, 64).decode()
+        def heard():
+            if not select.select([said], [], [], limit)[0]:
+                return "nothing"
+            return os.read(said, 64).decode()
 
-    started, hooks = time.monotonic(), []
-    try:
-        hooks.append(launch())
-        assert heard() == "checking\n"          # the first hook checks the copy at once, holding the lock
-        hooks.append(launch())
-        for mine in (say, hold):                # the hooks alone keep them open now: a hook gone is heard as ""
-            os.close(mine)
-        assert heard() == "waiting\n"           # the second waits for that lock, not checking it itself
-        os.write(let_go, b"go\n")
-        assert [hook.communicate(None, limit)[0] for hook in hooks] == ["engine ran: -P -m brindle _hook stop\n"] * 2
-    finally:
-        for hook in hooks:
-            if hook.poll() is None:
-                hook.kill()
-        for mine in (say, hold, said, let_go):
-            with contextlib.suppress(OSError):
+        def launch():
+            hooks.append(subprocess.Popen([str(script), "_hook", "stop"], stdout=subprocess.PIPE, text=True,
+                                          env=env, pass_fds=(say, hold)))
+
+        try:
+            launch()
+            assert heard() == "checking\n"      # the first hook checks the copy at once
+            launch()
+            for mine in (say, hold):            # the hooks alone keep them open now: a hook gone is heard as ""
                 os.close(mine)
-    assert (fakes / "codesign.log").read_text() == "checked\n"
+            assert heard() == "waiting\n"       # the second waits for that lock, not checking it itself
+            os.write(let_go, b"go\n")
+            return [(hook.communicate(None, limit)[0], hook.returncode) for hook in hooks]
+        finally:
+            for hook in hooks:
+                if hook.poll() is None:
+                    hook.kill()
+            for mine in (say, hold, said, let_go):
+                with contextlib.suppress(OSError):
+                    os.close(mine)
+
+    started = time.monotonic()
+    assert two_hooks() == [("engine ran: -P -m brindle _hook stop\n", 0)] * 2
+    assert log.read_text() == "checked\n"
     assert time.monotonic() - started < app_install.LAUNCHER_WAIT
 
-    # A new copy whose signature fails, each hook at its last try: checked once,
-    # then once more only when the copy changes again.
+    # A new copy whose signature fails, the clock running past each check's
+    # moment while both hooks keep polling to their last try: checked once.
+    _replace(app)
     (fakes / "fail").touch()
+    (fakes / "held").rmdir()
+    (fakes / "step").write_text(f"{app_install.QUIET_SECONDS + 1:.0f}\n")
+    monkeypatch.setattr(app_install, "LAUNCHER_WAIT", 1)
+    write_launcher()
+    assert two_hooks() == [("", app_install.UNAVAILABLE)] * 2
+    assert log.read_text() == "checked\n" * 2
+
+    # One hook at a time, at its last try at once, the clock still: a failed
+    # copy isn't checked again; a new copy is.
+    (fakes / "step").write_text("0\n")
     monkeypatch.setattr(app_install, "LAUNCHER_WAIT", 0)
     write_launcher()
     for change in (True, False, True):
         if change:
             _replace(app)
         assert subprocess.run([str(script), "_hook", "stop"], capture_output=True).returncode == app_install.UNAVAILABLE
-    assert (fakes / "codesign.log").read_text() == "checked\n" * 3
+    assert log.read_text() == "checked\n" * 4
 
 
 def test_a_downloaded_copy_runs_only_once_its_quarantine_is_cleared(own_app, tmp_path, marks, monkeypatch):

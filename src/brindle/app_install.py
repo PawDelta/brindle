@@ -532,7 +532,9 @@ entries() {{ {ls} -liRAT {trees} 2>/dev/null; }}
 # after it and after the mark comes off: a copy written meanwhile isn't the
 # one checked, and is neither cleared of the rest of its mark nor stamped.
 verify() {{
-  before=$(print) && [ -n "$before" ] || return 1
+  # Only the copy just looked at (now): one replaced since hasn't been seen
+  # quiet, and isn't checked here (status 2).
+  before=$(print) && [ -n "$before" ] && [ "$before" = "$now" ] || return 2
   listed=$(entries)
   {codesign} --verify --deep --strict "$APP" >/dev/null 2>&1 && [ "$(entries)" = "$listed" ] || return 1
   if ! clean; then
@@ -544,33 +546,43 @@ verify() {{
   after=$(print) && [ "$before" = "$after" ] || return 1
   printf '%s\\n' "$after" > "$STAMP.$$" 2>/dev/null && /bin/mv -f "$STAMP.$$" "$STAMP" 2>/dev/null
 }}
-# Whether a check of this same copy (its fingerprint, in now) failed moments
-# ago: the lock file keeps when it ended and the fingerprint it checked.
-# Yes when the time can't be told. Sets t, the time now.
+# Whether a check of this same copy (its fingerprint, in now) failed since
+# this launch began waiting for one, or moments before: the lock file keeps
+# when it ended and the fingerprint it checked. Such a failure is final for
+# every launch that waited for it, to its last try; one that came later
+# checks the copy again once it has had a while to be finished. Yes when the
+# time can't be told. Sets t, the time now.
 failed_lately() {{
   t=$({clock} +%s) || return 0
   tried=$(/usr/bin/head -n 1 "$LOCK" 2>/dev/null)
   case $tried in ''|*[!0-9]*) return 1 ;; esac
-  [ "$(/usr/bin/tail -n +2 "$LOCK" 2>/dev/null)" = "$now" ] && [ $((t - tried)) -lt {quiet} ]
+  [ "$(/usr/bin/tail -n +2 "$LOCK" 2>/dev/null)" = "$now" ] && {{ [ "$tried" -ge "$begun" ] || [ $((t - tried)) -lt {quiet} ]; }}
 }}
 # One check at a time, under a lock next to the stamp (held while fd 9 is
 # open, and let go however this ends); none without it. Under the lock the
 # copy is looked at again, as it may have changed while this waited: a
 # launch that waited starts from the stamp the check before it left, and
 # checks the copy only if it is (still, or again) quiet and no check of the
-# same copy failed moments ago, so the hooks of one update run codesign once
-# between them. The last try skips only the quiet wait.
+# same copy failed while it waited, so the hooks of one update run codesign
+# once between them. The last try skips only the quiet wait. A failure is
+# kept against the fingerprint checked, not the one first looked at.
 attempt() {{
   {{
     if {lockf} -s 9 2>/dev/null && ! vouched && {{ [ "$1" = last ] || quiet; }} && ! failed_lately; then
-      verify || {{ t=$({clock} +%s) && printf '%s\\n%s\\n' "$t" "$now" > "$LOCK"; }}
+      verify
+      [ $? = 1 ] && t=$({clock} +%s) && printf '%s\\n%s\\n' "$t" "$before" > "$LOCK"
     fi
   }} 9>>"$LOCK"
 }}
 LOCK="$STAMP.lock"
+begun=
 tries=0
 while :; do
   vouched && exec "$PY" -P -m brindle "$@"
+  # When this launch began waiting for a check (0, so no failure is ever
+  # repeated by it, when the time can't be told).
+  [ -n "$begun" ] || begun=$({clock} +%s)
+  case $begun in ''|*[!0-9]*) begun=0 ;; esac
   # Nothing vouched for this copy: once it has stopped being written, check
   # it here at once rather than waiting out the polls for the engine to.
   if [ "$tries" -ge {polls} ]; then
