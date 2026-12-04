@@ -80,38 +80,49 @@ parent, nothing is told to a supervisor: the person answers in the app.
 provider, model and effort from the owner's choice, so a native choice's
 endpoint (base_url, api, api_key_env, region, project, local,
 context_tokens) would be lost. `supervisor_profile` carries it whole. The
-choice is resolved and validated once, and what was validated is what runs:
-its routing itself is handed on, not its name, so nothing reloads the
-profile file.
+*effective* route is resolved and validated once, and that route is what
+runs: the route itself is handed on, not a profile name, so nothing later
+re-resolves it.
 
-1. `service.sessions.start` resolves the choice (`agents.supervisor_choice`)
-   where it now resolves only a provider string, and checks it with
-   `supervisor_problem` in place of the CLI preflight (which looks for a
-   binary). It passes the validated `Profile` down through `launch` to
-   `agents.spawn`.
-2. `agents.spawn` calls `record_choice` on the new row before the launch,
-   deferred or not. That stores `ROUTING_FIELDS` (provider, model, effort,
-   api, base_url, region, project, the *name* of the key's variable, local,
-   context_tokens) as JSON in `CHOICE_MARK`. No credential value is stored.
-3. `agents._with_supervisor_choice`, for a native supervisor, returns
-   `chosen_profile`: the supervisor profile with the recorded routing. It
-   doesn't call `supervisor_choice` again, and it reads no profile file, so
-   an edit or deletion of the chosen profile after preflight changes
-   nothing for this session. The next session validates the new version.
-4. The runner is another process (`brindle _native <agent>`):
-   `runner._run_native` gets its profile from `agents._profile_for`, which goes
-   through step 3, so it runs the same recorded routing.
-5. Credentials: `agents._window_environment` builds the pane's credential
-   names from `secrets.agent_credentials`, which reads the *base* profile's
-   `api_key_env`. A custom key named only by the chosen profile would never
-   reach the stored-key lookup (`keystore.pane_keys`). So it calls
-   `credential_names` instead: for a native supervisor, the recorded
-   variable's name through `secrets.provider_credentials`. The deny and scrub
-   rules after it (`pane_auth.deny_names`, org keys, env_allow) apply
-   unchanged. Cloud routes use the machine's sign-in environment, which
-   `brindle login` sets up. A key or sign-in that is gone by then fails in
-   `runner.endpoint_for`: the runner exits 2 and the session shows the error,
-   as for workers.
+1. **Resolve the effective route once.** `service.sessions.start` (where it
+   now resolves only a provider string) works out the route the runner would
+   get: `agents._profile_for`'s whole composition. That is the owner's
+   choice (`supervisor_choice` with `supervisor_profile`), the supervisor
+   kind's effort and instruction overrides, managed models (refusal and
+   `apply_profile`), and the newest and default model resolution.
+2. **Validate it against the launch's own credentials.** `launch_credentials`
+   gives, in memory and never written, the values the pane will get for the
+   route's credential names: the environment's plus the stored ones
+   (`keystore.pane_keys`), less what `pane_auth`'s deny rules and an org's
+   `deny_personal_keys` keep out. `supervisor_problem(route, credentials)`
+   checks against those in place of the CLI preflight (which looks for a
+   binary). So a key held only in the store passes, and a denied one fails.
+   `runner.endpoint_for` reads `os.environ`, which only the pane has filled.
+3. **Record it.** The route goes down through `launch` to `agents.spawn`,
+   which calls `record_choice` on the new row before the launch, deferred or
+   not. That stores `ROUTING_FIELDS` (provider, model, effort, api, base_url,
+   region, project, the *name* of the key's variable, local, context_tokens)
+   as JSON in `CHOICE_MARK`. No credential value is stored.
+4. **Run it as recorded, still under policy.** `agents._profile_for` keeps
+   its live steps for everything else (prompt, rules, guide). As its last
+   step it calls `chosen_profile`, which puts the recorded route back over
+   the result. A kind-override edit, a new managed default or a newer model
+   released after preflight doesn't move a running session's route, and no
+   profile file is read. Then the refusal checks run again on that final
+   route: `managed_models.refusal` and the routing policy's refusal. A route
+   the org has refused since then fails the launch; it is never swapped for
+   another. The runner is another process (`brindle _native <agent>`), and
+   `runner._run_native` gets its profile from `_profile_for`, so it runs this.
+5. **Credentials in the pane.** `agents._window_environment` builds the
+   pane's credential names from `secrets.agent_credentials`, which reads the
+   *base* profile's `api_key_env`. A custom key named only by the route would
+   never reach `keystore.pane_keys`. So it calls `credential_names` instead:
+   for a native supervisor, the recorded variable's name through
+   `secrets.provider_credentials`. The deny and scrub rules after it apply
+   unchanged, the same ones step 2 applied. Cloud routes use the machine's
+   sign-in environment, which `brindle login` sets up. A key or sign-in that
+   is gone by launch fails in `runner.endpoint_for`: the runner exits 2 and
+   the session shows the error, as for workers.
 
 ## Change needed in `src/brindle/providers.py` (held by another session)
 
@@ -131,7 +142,7 @@ profile file.
 | 3. turn end | `end_turn` | none (calls `tasks`, `supervisor_state`, `autopilot`) | `test_turn_end_queues_one_nudge_however_often_it_is_due` |
 | 4. prompt | `NATIVE_SUPERVISOR_NOTE`, `system_prompt` | `native/runner.py` next to `NATIVE_NOTE` | `test_system_prompt_is_the_supervisors_not_the_workers` |
 | 5. permissions | `supervisor_permissions` | `native/permissions.py` `Permissions.decide` | `test_supervisor_may_call_every_brindle_tool_but_not_everything` |
-| 6. launch | `CHOICE_MARK`, `ROUTING_FIELDS`, `record_choice`, `chosen_profile`, `credential_names`, `supervisor_profile`, `supervisor_problem`, `run_supervisor` | `service/sessions.py` `start` (provider and preflight steps), `launch`, `preflight` and `supervisor_provider`; `agents.py` `spawn` (record before launch), `_with_supervisor_choice`, `_window_environment` (its `agent_credentials` call); `native/runner.py` `_run_native` (hand `mode == "interactive"` over), `cli.py` `new`/`start` refusal, `picker.supervisor_rows`, `pro/team_policy.py` `CLI_NAMES`; `providers.py` as above, after its holder merges | `test_api_key_local_and_cloud_profiles_can_lead_but_not_a_subscription` |
+| 6. launch | `CHOICE_MARK`, `ROUTING_FIELDS`, `record_choice`, `chosen_profile`, `launch_credentials`, `credential_names`, `supervisor_profile`, `supervisor_problem`, `run_supervisor` | `service/sessions.py` `start` (provider and preflight steps), `launch`, `preflight` and `supervisor_provider`; `agents.py` `spawn` (record before launch), `_with_supervisor_choice`, `_profile_for` (its tail: `chosen_profile`, then the refusal checks again), `_window_environment` (its `agent_credentials` call); `native/runner.py` `_run_native` (hand `mode == "interactive"` over), `cli.py` `new`/`start` refusal, `picker.supervisor_rows`, `pro/team_policy.py` `CLI_NAMES`; `providers.py` as above, after its holder merges | `test_api_key_local_and_cloud_profiles_can_lead_but_not_a_subscription` |
 
 Parts 1 to 5 are independent. Part 6 depends on all of them and on the
 `providers.py` change; it also adds the one end-to-end test (a scripted

@@ -8,13 +8,14 @@ from dataclasses import replace
 
 import pytest
 
-from brindle import autopilot, chat, keystore, workspaces
+from brindle import agents, autopilot, chat, keystore, workspaces
 from brindle.db import Agent
 from brindle.native import runner, supervisor
 from brindle.profiles import SUBSCRIPTION_TOKEN, load_profile
 from brindle.providers import DELIVERY_NOTE
 from brindle.service.dto import ChatMessageDTO
 from brindle.service.errors import ServiceError
+from brindle.service.routing import RoutingPolicy
 
 STUB = dict(strict=True, raises=NotImplementedError)
 
@@ -101,15 +102,17 @@ def test_supervisor_may_call_every_brindle_tool_but_not_everything():
 
 @pytest.mark.xfail(reason="launch part", **STUB)
 def test_api_key_local_and_cloud_profiles_can_lead_but_not_a_subscription(db, root, repo, monkeypatch):
-    monkeypatch.setenv("MY_KEY", "k")
+    key = {"MY_KEY": "k"}
     native = replace(load_profile("supervisor"), provider="native", base_url="https://h/v1", model="m",
                      api="openai", api_key_env="MY_KEY")
     local = replace(native, base_url="http://localhost:11434/v1", api_key_env=None)
     cloud = replace(native, api="bedrock", base_url=None, api_key_env=None, region="us-east-1")
-    for ok in (native, local, cloud):
-        assert supervisor.supervisor_problem(ok) is None
-    assert supervisor.supervisor_problem(replace(native, api_key_env=SUBSCRIPTION_TOKEN)) is not None
-    assert supervisor.supervisor_problem(replace(native, base_url=None)) is not None
+    for ok, credentials in ((native, key), (local, {}), (cloud, {})):
+        assert supervisor.supervisor_problem(ok, credentials) is None
+    assert supervisor.supervisor_problem(native, {}) is not None       # its key isn't among the launch's
+    assert supervisor.supervisor_problem(replace(native, api_key_env=SUBSCRIPTION_TOKEN),
+                                         {SUBSCRIPTION_TOKEN: "t"}) is not None
+    assert supervisor.supervisor_problem(replace(native, base_url=None), key) is not None
     # The chosen profile's endpoint reaches the launch whole, not just its provider and model.
     base = load_profile("supervisor")
     vertex = replace(cloud, api="vertex", region="us-east5", project="proj-1")
@@ -119,8 +122,9 @@ def test_api_key_local_and_cloud_profiles_can_lead_but_not_a_subscription(db, ro
         assert led.provider == "native" and led.model == "m"
         assert [getattr(led, f) for f in fields] == [getattr(chosen, f) for f in fields]
 
-    # What preflight validated is what runs: an edit, then a deletion, of the
-    # chosen profile's file after the choice is recorded changes nothing.
+    # What preflight validated is what runs, through the runner's own lookup
+    # (agents._profile_for): edits to the chosen profile's file, a kind
+    # override and a newer model after the route is recorded change nothing.
     agents_dir = repo / ".brindle" / "agents"
     agents_dir.mkdir(parents=True, exist_ok=True)
     mine = agents_dir / "mine.md"
@@ -130,14 +134,29 @@ def test_api_key_local_and_cloud_profiles_can_lead_but_not_a_subscription(db, ro
                         f"model: m\napi_key_env: {key_env}\n---\nYou lead.\n")
 
     write("https://h/v1", "MY_CUSTOM_KEY")
-    supervisor.record_choice(db, "boss", load_profile("mine", str(repo)))
+    route = replace(supervisor.supervisor_profile(base, load_profile("mine", str(repo))), effort="low")
+    supervisor.record_choice(db, "boss", route)
     write("https://elsewhere/v1", "OTHER_KEY")
-    led = supervisor.chosen_profile(db, "boss", base)
+    monkeypatch.setattr(agents, "_with_kind_overrides", lambda db, p, agent, root: replace(p, effort="max"))
+    monkeypatch.setattr(agents, "_with_newest_model", lambda p, ws, **kw: replace(p, model="newer"))
+
+    def runner_profile():
+        return agents._profile_for(db, db.get_agent("boss"), root, m=None)
+
+    led = runner_profile()
     mine.unlink()
-    assert supervisor.chosen_profile(db, "boss", base) == led
-    assert (led.provider, led.base_url, led.api_key_env) == ("native", "https://h/v1", "MY_CUSTOM_KEY")
-    # The custom key named only by the chosen profile reaches the pane from the store.
+    assert runner_profile() == led
+    assert (led.provider, led.model, led.effort, led.base_url, led.api_key_env) == \
+        ("native", "m", "low", "https://h/v1", "MY_CUSTOM_KEY")
+
+    # A key only the store holds: preflight accepts it, and the pane gets it.
     monkeypatch.delenv("MY_CUSTOM_KEY", raising=False)
     monkeypatch.setattr(keystore, "get_key", lambda name: "stored" if name == "MY_CUSTOM_KEY" else None)
+    assert supervisor.supervisor_problem(led, supervisor.launch_credentials(led, str(repo))) is None
     names = supervisor.credential_names(db.get_agent("boss"), str(repo))
     assert keystore.pane_keys(names) == {"MY_CUSTOM_KEY": "stored"}
+
+    # The policy still decides: a route the routing policy refuses since fails the launch.
+    monkeypatch.setattr(RoutingPolicy, "refusal", lambda self, p: "not allowed by the org")
+    with pytest.raises(agents.AgentError):
+        runner_profile()

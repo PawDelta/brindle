@@ -23,7 +23,7 @@ xfail test in tests/test_native_supervisor.py. The parts:
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -157,18 +157,34 @@ ROUTING_FIELDS = ("name", "provider", "model", "effort", "api", "base_url", "reg
                   "api_key_env", "local", "context_tokens")
 
 
-def record_choice(db: DB, agent_id: str, choice: Profile) -> None:
-    """Record ``choice``'s ROUTING_FIELDS, as session start validated it
-    (supervisor_problem), on supervisor ``agent_id``'s row before its launch,
-    deferred or not."""
+def record_choice(db: DB, agent_id: str, route: Profile) -> None:
+    """Record ``route``'s ROUTING_FIELDS on supervisor ``agent_id``'s row
+    before its launch, deferred or not. ``route`` is the *effective* route:
+    agents._profile_for's whole composition (the owner's choice, kind
+    overrides, managed models, newest and default model) worked out once at
+    session start, then validated (supervisor_problem)."""
     raise NotImplementedError("launch: record the validated routing")
 
 
-def chosen_profile(db: DB, agent_id: str, base: Profile) -> Profile:
-    """``base`` (the supervisor profile) running on the routing recorded for
-    ``agent_id`` (supervisor_profile with it); ``base`` unchanged when none
-    was recorded (a CLI supervisor). Reads no profile file."""
+def chosen_profile(db: DB, agent_id: str, live: Profile) -> Profile:
+    """``live`` (agents._profile_for's result as composed now) with the
+    routing recorded for ``agent_id`` put back over it: the last step of
+    _profile_for, so no later override, managed default or newest-model
+    resolution moves a running session's route. ``live`` unchanged when none
+    was recorded (a CLI supervisor). Reads no profile file. The policy checks
+    still run on the result (_profile_for: managed_models.refusal, and the
+    routing policy's refusal): a route the org has since refused fails the
+    launch rather than being swapped for another."""
     raise NotImplementedError("launch: read the validated routing back")
+
+
+def launch_credentials(route: Profile, repo_root: str) -> dict[str, str]:
+    """The credential values the pane for ``route`` will get: the
+    environment's and the stored ones (keystore.pane_keys) for its credential
+    names, less what pane_auth's deny rules (and an org's deny_personal_keys)
+    keep out. The same sources agents._window_environment uses. Held in
+    memory for preflight; never written anywhere."""
+    raise NotImplementedError("launch: the credentials the pane will get")
 
 
 def credential_names(agent: Any, repo_root: str) -> frozenset[str]:
@@ -191,12 +207,15 @@ def supervisor_profile(profile: Profile, choice: Profile) -> Profile:
     raise NotImplementedError("launch: carry the chosen native profile's endpoint")
 
 
-def supervisor_problem(profile: Profile) -> str | None:
+def supervisor_problem(profile: Profile, credentials: Mapping[str, str]) -> str | None:
     """Why ``profile`` can't lead a session on the native loop, or None: not
-    a native profile, no usable endpoint (runner.endpoint_for: an API key, a
-    keyless local server, or a Bedrock/Vertex route on the machine's cloud
-    sign-in all qualify), or a subscription login
-    (profiles.subscription_token_problem): those stay in their vendors' CLIs."""
+    a native profile, no usable endpoint (runner.endpoint_for's checks: an API
+    key, a keyless local server, or a Bedrock/Vertex route on the machine's
+    cloud sign-in all qualify), or a subscription login
+    (profiles.subscription_token_problem): those stay in their vendors' CLIs.
+    The key is looked for in ``credentials`` (launch_credentials), not this
+    process's environment, so a key that only the store holds passes and a
+    denied one fails."""
     raise NotImplementedError("launch: check the supervisor profile")
 
 
