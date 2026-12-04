@@ -198,9 +198,16 @@ def _write_launcher(argv: list[str], launcher: Path) -> list[str]:
         candidates: list[tuple[list[str], str | None]] = []
         for line in old.splitlines():
             if line.startswith("# install: "):
-                candidates.append((shlex.split(line[len("# install: "):]), None))
+                text = line[len("# install: "):]
+                # JSON (one line whatever the path holds); shlex in older files.
+                other = json.loads(text) if text.startswith("[") else shlex.split(text)
+                if not (isinstance(other, list) and all(isinstance(a, str) for a in other)):
+                    continue
+                candidates.append((other, None))
             elif line.startswith("# app: ") and candidates:
-                candidates[-1] = (candidates[-1][0], line[len("# app: "):])
+                app = json.loads(line[len("# app: "):])
+                if isinstance(app, str):
+                    candidates[-1] = (candidates[-1][0], app)
         for other, app in candidates:
             # This app's engine named directly, as before its launcher: superseded by it.
             if other and ours is not None and app_install.bundle_of(other[0]) == ours:
@@ -215,7 +222,10 @@ def _write_launcher(argv: list[str], launcher: Path) -> list[str]:
     for a, app in known:
         q = " ".join(shlex.quote(x) for x in a)
         test = f"[ -x {shlex.quote(a[0])} ]" + (f" && [ -d {shlex.quote(app)} ]" if app else "")
-        lines += [f"# install: {q}", *([f"# app: {app}"] if app else []), f"{test} && exec {q} \"$@\""]
+        # Comments as JSON, ASCII-escaped: a newline in a path can't end the
+        # comment and leave the rest of the path as shell source.
+        lines += [f"# install: {json.dumps(a)}", *([f"# app: {json.dumps(app)}"] if app else []),
+                  f"{test} && exec {q} \"$@\""]
     body = "\n".join([*lines, 'echo "brindle is not installed any more" >&2', "exit 127"]) + "\n"
     tmp = None
     try:

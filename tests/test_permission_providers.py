@@ -1054,7 +1054,8 @@ def test_installs_at_different_paths_share_one_hook_definition(tmp_path, monkeyp
     # #605: a disk image's app registers through its launcher, which lives in
     # <brindle home>/bin and outlasts the image: ejected, it must not shadow the app.
     from brindle import app_install
-    image = tmp_path / "Volumes" / "brindle" / "brindle.app"
+    # A newline in its path must not end the script's comment and run the rest.
+    image = tmp_path / "Volumes" / "brindle\necho injected #" / "brindle.app"
     image.mkdir(parents=True)
     dmg_launcher = brindle_home() / "bin" / "engine-dmg"
     dmg_launcher.write_text("#!/bin/sh\necho dmg-app\n")
