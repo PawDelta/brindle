@@ -403,16 +403,19 @@ class NativeAgent:
             "usage": [self.usage.input_tokens, self.usage.output_tokens, self.usage.cache_read_tokens],
             "model": self.model,
         }
-    def checkpoint(self, message_id: int) -> str:
-        """Keep the masked request and inbox references together for credential recovery."""
-        return json.dumps({**self._saved_state(in_flight=True), "pending_message_id": message_id,
-                           "input_ids": self.input_ids})
+
+    def checkpoint(self, message_id: int | None = None) -> str:
+        """Keep masked history, with inbox references for an unfinished request."""
+        data = self._saved_state(in_flight=message_id is not None)
+        if message_id is not None:
+            data.update(pending_message_id=message_id, input_ids=self.input_ids)
+        return json.dumps(data)
 
     def save(self, path: Path | str) -> None:
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self._saved_state()), encoding="utf-8")
+        tmp.write_text(self.checkpoint(), encoding="utf-8")
         tmp.replace(path)
 
     def load(self, path: Path | str) -> bool:
@@ -426,20 +429,26 @@ class NativeAgent:
     def restore_checkpoint(self, checkpoint: str, inbox_body: Callable[[int], str | None]) -> bool:
         try:
             data = json.loads(checkpoint)
+            if "pending_message_id" not in data and "input_ids" not in data:
+                return self._load(data)
             message_id = data["pending_message_id"]
             input_ids = data["input_ids"]
-            if type(message_id) is not int or message_id not in input_ids:
+            if type(message_id) is not int or not input_ids or input_ids[0] != message_id:
                 return False
+            restored = []
             for message in data["messages"]:
                 if "inbox" in message:
                     mid, prefix = message["inbox"]
-                    if mid not in input_ids:
+                    if message["role"] != "user" or mid not in input_ids:
                         return False
                     body = inbox_body(mid)
                     if body is None:
                         return False
                     message["content"] = prefix + body
                     message["inbox"] = (mid, prefix)
+                    restored.append(mid)
+            if restored != input_ids:
+                return False
             self._load(data)
         except (ValueError, KeyError, TypeError):
             return False
@@ -479,6 +488,11 @@ class NativeAgent:
         # 2. Fold the middle into a summary: the task (first user message)
         #    and the recent messages stay as they are. A summary already
         #    there (an earlier fold) is extended, not summarized again.
+        # Keep the unfinished request intact so every active inbox input
+        # still has a position if the next model call stops on credentials.
+        active_ids = set(self.input_ids)
+        keep_from = next((i for i, m in enumerate(self.messages[:keep_from])
+                          if "inbox" in m and m["inbox"][0] in active_ids), keep_from)
         start = 3 if len(self.messages) > 2 and self.messages[1].get("summary") else 1
         folded = self.messages[start:keep_from]
         if not folded:

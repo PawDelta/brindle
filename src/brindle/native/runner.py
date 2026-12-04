@@ -504,6 +504,7 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
         agent_id=agent_id,
     )
     recovery = db.mark(agent_id, NATIVE_RECOVERY)
+    preserve_history = recovery is not None
     if recovery is not None:
         def inbox_body(message_id: int) -> str | None:
             msg = db.get_message(agent_id, message_id)
@@ -515,6 +516,22 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
     elif resume and loop.load(resume):
         print(f"brindle: resumed the conversation ({len(loop.messages)} messages)", flush=True)
     print(f"brindle: native worker {agent_id} on {endpoint.model} at {endpoint.base_url}", flush=True)
+
+    def save_finished_turn() -> None:
+        nonlocal preserve_history
+        if preserve_history:
+            # Retire the resumable request before trying the conversation file.
+            db.set_mark(agent_id, NATIVE_RECOVERY, loop.checkpoint())
+        try:
+            loop.save(saved)
+        except OSError:
+            if not preserve_history:
+                raise
+            print("brindle: the conversation file could not be saved. History is kept in the database.", flush=True)
+        else:
+            if preserve_history:
+                db.set_mark(agent_id, NATIVE_RECOVERY, None)
+                preserve_history = False
 
     stop = Stop()
     stop.install()
@@ -546,14 +563,11 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
                 answer = loop.run(msg.body, message_id=msg.id)
         except KeyboardInterrupt:
             # The person's Stop: the turn ended `stopped`; nothing is reminded, the next message is theirs.
-            loop.save(saved)
-            if recovery is not None:
-                db.set_mark(agent_id, NATIVE_RECOVERY, None)
-                recovery = None
+            save_finished_turn()
             print("\n── brindle: stopped ──\n── brindle: waiting for messages ──", flush=True)
             continue
         except ClientError as e:
-            if isinstance(e, CredentialError):
+            if isinstance(e, CredentialError) or preserve_history:
                 # Keep all inputs queued until their checkpoint is committed.
                 db.hold_native_recovery(agent_id, loop.input_ids)
                 try:
@@ -562,6 +576,7 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
                 except (sqlite3.Error, TypeError, ValueError):
                     print("brindle: the interrupted turn could not be saved. Its messages are kept in the inbox.", flush=True)
                     return 1
+            if isinstance(e, CredentialError):
                 action = ("Run `brindle login`." if e.credential in ("aws", "google")
                           else f"Set {e.key_env}." if e.key_env else "Check the provider's API key.")
                 print(f"\n── brindle: {e} {action} This worker has stopped ──", flush=True)
@@ -574,10 +589,7 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
                 except Exception:  # noqa: BLE001 -- a gone supervisor has nothing to reroute
                     pass
             return 1
-        loop.save(saved)
-        if recovery is not None:
-            db.set_mark(agent_id, NATIVE_RECOVERY, None)
-            recovery = None
+        save_finished_turn()
         if streamed["text"].strip():  # the answer is already on screen
             print("\n── brindle: turn finished ──", flush=True)
         else:
