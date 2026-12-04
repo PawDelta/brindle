@@ -549,12 +549,14 @@ const SHELL_OUTPUT = [
   `% `,
 ].join("\r\n");
 
-/* A goal typed into New session's box, as the person would. */
+/* A goal typed into New session's box, as the person would; the menu as a mouse opened it: the press
+   above is a scripted click, which the browser shows as keyboard focus (a ring on the picked row). */
 const typeGoal = () => {
   const box = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="What should brindle work on?"]');
   if (!box) return;
   Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(box, "Add CSV export to the invoice list. Keep the column order the PDF uses, and add a test for an empty month.");
   box.dispatchEvent(new Event("input", { bubbles: true }));
+  (document.activeElement as HTMLElement | null)?.blur();
 };
 
 const THEN: Record<string, () => void> = {

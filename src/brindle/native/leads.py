@@ -4,12 +4,13 @@ session's "In brindle" group (docs/native-supervisor.md).
 Three sources, each read from what brindle already keeps:
 
 - a maker's API key, stored (``brindle keys``) or in the environment: the
-  models brindle knows (model_catalog) that the Models.dev catalog lists for
-  that maker, the newest of each line, each one only where native/catalog.py
-  resolves it to an endpoint, as the launcher will;
+  lead models the Models.dev catalog lists for that maker, each one only
+  where native/catalog.py resolves it to an endpoint, as the launcher will:
+  the models brindle knows (model_catalog, the newest of each line) and
+  brindle's own key-billed picks (worker_models);
 - the person's native profiles (a cloud account, a custom endpoint): where
   the runner accepts the profile, its key is at hand and, for Bedrock or
-  Vertex, the machine's cloud sign-in is good (cloud_login.status);
+  Vertex, a credential the native loop signs with is good;
 - local models: native profiles on this machine whose model the local
   server lists, asked the way that server answers (model_availability's
   discovery: Ollama's /api/tags, /v1/models for LM Studio, llama.cpp and
@@ -73,38 +74,64 @@ def _pays(p: profiles.Profile) -> str:
 
 
 def _maker_models(maker: str, data: dict) -> list[str]:
-    """The models brindle knows that Models.dev lists for ``maker``, the
-    newest of each line, in model_catalog's order, each resolvable."""
+    """The lead models Models.dev lists for ``maker`` that the launcher can
+    resolve: the models brindle knows (model_catalog, newest of each line
+    among those that resolve, in its order), then brindle's own key-billed
+    picks (worker_models, such as OpenRouter's Qwen3 Coder)."""
+    from brindle import worker_models
     from brindle.native import catalog
 
-    listed = (data.get(maker) or {}).get("models") if isinstance(data.get(maker), dict) else None
+    provider = data.get(maker)
+    listed = provider.get("models") if isinstance(provider, dict) else None
+    if not isinstance(listed, dict):
+        return []
+
+    def runs(mid: str) -> bool:
+        try:
+            catalog.resolve(f"{maker}/{mid}", data)
+        except catalog.CatalogError:
+            return False
+        return True
+
     known: dict[str, str] = {}      # model_catalog key -> the id Models.dev lists it under
-    for mid in listed or {}:
+    for mid in listed:
         key = model_catalog.normalize(mid)
         entry = model_catalog.CATALOG.get(key)
-        if entry is None or entry.provider == "opencode":
+        if entry is None or entry.provider == "opencode" or not runs(mid):
             continue
         if key not in known or mid == key:
             known[key] = mid
     newest = [k for k in known if not any(n in known for n in model_catalog.newer_versions(k))]
     order = list(model_catalog.CATALOG)
-    out = []
-    for key in sorted(newest, key=order.index):
-        try:
-            catalog.resolve(f"{maker}/{known[key]}", data)
-        except catalog.CatalogError:
-            continue
-        out.append(known[key])
+    out = [known[k] for k in sorted(newest, key=order.index)]
+    for pick in worker_models.CATALOG:
+        if pick.how == worker_models.KEY and pick.model in listed and pick.model not in out and runs(pick.model):
+            out.append(pick.model)
     return out
+
+
+def _bedrock_ready() -> bool:
+    """Whether a source the native loop signs Bedrock calls with is good: an
+    SSO login (cloud_login.status, from its cache), else what
+    cloud.aws_credentials reads without calling AWS (environment keys, the
+    shared credentials file). An SSO profile whose login lapsed fails there too."""
+    from brindle import cloud_login
+    from brindle.native import client, cloud
+
+    if cloud_login.status("bedrock").ok:
+        return True
+    try:
+        cloud.aws_credentials()
+    except client.ClientError:
+        return False
+    return True
 
 
 def _cloud_ready(api: str) -> bool:
     """Whether the machine's Bedrock or Vertex sign-in is good now."""
     from brindle import cloud_login
 
-    if api == "bedrock" and os.environ.get("AWS_ACCESS_KEY_ID") and os.environ.get("AWS_SECRET_ACCESS_KEY"):
-        return True
-    return cloud_login.status(api).ok
+    return _bedrock_ready() if api == "bedrock" else cloud_login.status(api).ok
 
 
 def _local_has(p: profiles.Profile, base_url: str, model: str) -> bool:
