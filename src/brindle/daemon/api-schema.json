@@ -16732,6 +16732,10 @@
     },
     {
       "method": "POST",
+      "path": "/v1/engine/restart"
+    },
+    {
+      "method": "POST",
       "path": "/v1/engine/upgrade"
     },
     {
