@@ -415,7 +415,7 @@ describe("Onboarding", () => {
       expect(screen.queryByText(/sign in later/)).toBeNull();
     };
     noSkip();
-    expect(screen.getByTestId("signin-free").textContent).toBe("brindle needs a free account to run. No payment details are asked for.");
+    expect(screen.getByTestId("signin-free").textContent).toBe("Free account, no payment details. Your code stays on this Mac.");
 
     // The login fails: Try again starts it afresh.
     fireEvent.click(screen.getByRole("button", { name: "Sign in with your browser" }));

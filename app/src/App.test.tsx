@@ -1856,7 +1856,7 @@ describe("the sign-in gate", () => {
     expect(sidebar()).toBeNull();
     expect(screen.queryByRole("form", { name: "Start a session" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Skip for now" })).toBeNull();
-    expect(screen.getByTestId("signin-free").textContent).toContain("free account");
+    expect(screen.getByTestId("signin-free").textContent).toContain("Free account");
   };
 
   it("signed out: only the sign-in screen, and the providers aren't asked about until it's done", async () => {

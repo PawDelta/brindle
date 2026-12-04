@@ -125,9 +125,9 @@ export function BrindleSignIn({ client, openUrl, onSignedIn, kicker, problem }: 
   };
   const failed = job?.status === "failed";
   return (
-    <Frame step="signin" narrow kicker={kicker} title="Sign in to brindle" lede="Your account keeps your sessions, repos and usage together on every Mac you use.">
+    <Frame step="signin" narrow kicker={kicker} title="Sign in to brindle">
       <p className="text-sm text-ink-2" data-testid="signin-free">
-        brindle needs a free account to run. No payment details are asked for.
+        Free account, no payment details. Your code stays on this Mac.
       </p>
       {problem}
       <div className="mt-s1 flex flex-wrap items-center gap-s2">
