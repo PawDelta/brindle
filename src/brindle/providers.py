@@ -58,7 +58,21 @@ def brindle_invocation() -> list[str]:
     the installed ``brindle`` is used instead when there is one. ``-P``: these
     run from inside worktrees (hooks, a re-exec'd sidebar), and ``-m`` would
     otherwise put the cwd first on sys.path, so a ``brindle/`` there would be
-    imported instead of the install."""
+    imported instead of the install.
+
+    From a signed macOS app it is the app's launcher (brindle.app_install): a
+    script outside the bundle that starts the engine only from a complete
+    copy of the app, so a hook or helper never runs a half-copied binary
+    while the app is being replaced."""
+    from brindle import app_install
+
+    launcher = app_install.launcher()
+    return [launcher] if launcher else engine_invocation()
+
+
+def engine_invocation() -> list[str]:
+    """`brindle_invocation` naming the engine itself, never the app's
+    launcher: for a caller that needs the install's own path."""
     if _in_worktree(sys.executable):
         # Past every worktree's own bin (``uv run`` puts it first on PATH).
         for directory in os.environ.get("PATH", "").split(os.pathsep):

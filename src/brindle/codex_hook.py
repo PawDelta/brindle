@@ -124,9 +124,14 @@ def _stable_invocation() -> list[str]:
     """brindle_invocation, with the interpreter named the same however brindle
     was started (a venv's ``python`` and ``python3`` are the same program,
     but a different name would be a different hook to Codex)."""
-    from brindle.providers import brindle_invocation
+    from brindle import app_install
+    from brindle.providers import brindle_invocation, engine_invocation
 
     argv = brindle_invocation()
+    if app_install.is_launcher(argv[0]):
+        # The engine's own path, not the app's launcher: a new name for the
+        # hook would stop every Codex session at "Hooks need review".
+        argv = engine_invocation()
     exe = argv[0]
     # Codex keeps one trusted hash for the hook's slot, so the processes brindle
     # runs as (the installed ``brindle`` shim on PATH, the app's ``python -m

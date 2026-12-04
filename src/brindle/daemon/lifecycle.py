@@ -46,7 +46,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import brindle
-from brindle import debuglog, procs, spawn, sweep_timing, upgrade
+from brindle import app_install, debuglog, procs, spawn, sweep_timing, upgrade
 from brindle.config import brindle_home
 
 HOST = "127.0.0.1"
@@ -1545,6 +1545,7 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
 
         server.stopping = stopping
     upgrade.on_stale_launch = lambda: setattr(server, "should_exit", True)
+    app_install.launcher()      # written, and this copy of the app vouched for, before any hook needs it
 
     async def run() -> None:
         resumer = await _recover_after_start(activity, recovery, idle_exit=idle_exit)

@@ -134,6 +134,12 @@ def exec_install(args: list[str], ready: Callable[[list[str]], bool] | None = No
 
 
 def _exec(argv: list[str], ready: Callable[[list[str]], bool] | None) -> bool:
+    from brindle import app_install
+
+    # A macOS app being replaced in Finder is written file by file: an exec
+    # into it would run a half-copied binary and make Finder abandon the copy.
+    if not app_install.runnable(argv[0]):
+        return False
     if ready is not None and not ready(argv):
         return False
     try:

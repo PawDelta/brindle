@@ -20,7 +20,7 @@ from concurrent.futures import Future
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator
 
-from brindle import agents, codemap, debuglog, git, scratch, session_sync, spawn, tmux, view, workspaces
+from brindle import agents, app_install, codemap, debuglog, git, scratch, session_sync, spawn, tmux, view, workspaces
 from brindle import sessions as sessions_mod
 from brindle.db import DB, Agent, Workspace
 from brindle.service.dto import SessionDTO
@@ -156,7 +156,10 @@ def cull_detached(repo_root: str | None = None) -> None:
     from brindle.providers import brindle_invocation
 
     repo = ["--repo", repo_root] if repo_root else []
-    spawn.detach([*brindle_invocation(), "_cull", *repo])
+    try:
+        spawn.detach([*brindle_invocation(), "_cull", *repo])
+    except (app_install.BeingReplaced, FileNotFoundError):
+        pass    # the app is gone or being replaced; the next start's cull does it
 
 
 # -- start -------------------------------------------------------------------
