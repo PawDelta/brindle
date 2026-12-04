@@ -46,7 +46,7 @@ import type {
 import { LOGIN_PROVIDERS } from "../api/client";
 import { hunksOf, parseDiff } from "../screens/Branch/parseDiff";
 import type { DocFormat, DocFormatView } from "../api/client";
-import type { AccountInfo, ConnectionReady, Cost, DebugEntry, ProviderConnection, DebugState, Diff, DoctorCheck, KbHit, KbSource, KeyInfo, KindExtras, Meta, PreflightItem, ProfileDetail, ProviderInstalled, Repo, RoutingPut, RoutingScope, RulePackInfo, Usage, UserSettings } from "../api/client";
+import type { AccountInfo, ConnectionReady, Cost, DebugEntry, ProviderConnection, DebugState, Diff, DoctorCheck, KbHit, KbSource, KeyInfo, KindExtras, Meta, NativeLead, PreflightItem, ProfileDetail, ProviderInstalled, Repo, RoutingPut, RoutingScope, RulePackInfo, Usage, UserSettings } from "../api/client";
 
 export const BASE_URL = "http://127.0.0.1:47321";
 export const TOKEN = "test-token";
@@ -159,6 +159,11 @@ export interface DaemonData {
   /* The supervisor CLI the person last picked (config.supervisor_pick, ~/.brindle/config.json
      `supervisor`): a provider-less start prefers it after the routing's supervisor choice. */
   supervisorPick?: string | null;
+  /* GET /providers/native-leads (native.leads): the models a session's lead can run on in brindle's
+     own loop, and the one it leads on with none picked (the first when left out). None: a key, cloud
+     account or local model isn't set up. */
+  nativeLeads?: NativeLead[];
+  nativeLeadDefault?: string | null;
   /* GET and PUT /debug (staff-only debug logging): whether the account is
      staff and whether logging is on. A PUT from someone not staff is
      refused (403). POST /debug/log's entries land in `debugLog`. */
@@ -3216,6 +3221,11 @@ export class FakeDaemon {
       if (!query.repo) return error("invalid", "repo is required", 400);
       const usable = this.usableProviders(query.repo);
       return json({ usable, default: usable[0] ?? null });
+    }
+    if (path === "/providers/native-leads") {
+      if (!query.repo) return error("invalid", "repo is required", 400);
+      const leads = d.nativeLeads ?? [];
+      return json({ leads, default: d.nativeLeadDefault !== undefined ? d.nativeLeadDefault : (leads[0]?.model ?? null) });
     }
     if ((m = path.match(/^\/providers\/([^/]+)\/preflight$/))) return json(this.preflightOf(m[1]));
     if ((m = path.match(/^\/providers\/([^/]+)\/connection$/))) return this.connectionOf(m[1]);

@@ -1148,6 +1148,21 @@ def provider_connection(db: DB, request: Request) -> Any:
 
 
 @_json
+def providers_native_leads(db: DB, request: Request) -> Any:
+    """The models a new session's lead can run on in brindle's own loop, for
+    New session's "In brindle" group: ``leads``, each ``model`` (what POST
+    /sessions takes with provider "native"), ``label``, ``pays`` and the
+    ``profile`` it comes from (null for a key's model); and ``default``, the
+    ``model`` a session leads on when the person has picked none (null with
+    no leads). Never a subscription (native.leads)."""
+    from brindle.native import leads
+
+    rows = leads.lead_models(_need_repo(request))
+    first = leads.default_lead(rows)
+    return {"leads": [lead.to_json() for lead in rows], "default": first.model if first else None}
+
+
+@_json
 def cloud_options(db: DB, request: Request) -> Any:
     """The cloud choices this machine is set up for, from the cloud CLIs' own
     files: AWS profiles (SSO or not), gcloud's application-default login and
@@ -1980,6 +1995,7 @@ ROUTES = [
     # Before the action routes' DELETE /v1/providers/{provider}.
     Route("/v1/providers/installed", providers_installed),
     Route("/v1/providers/usable", providers_usable),
+    Route("/v1/providers/native-leads", providers_native_leads),
     Route("/v1/providers/{provider}/preflight", provider_preflight),
     Route("/v1/providers/{provider}/connection", provider_connection),
     Route("/v1/cloud/options", cloud_options),

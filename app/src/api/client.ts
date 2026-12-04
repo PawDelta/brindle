@@ -1587,6 +1587,19 @@ export interface StartSession {
   /* The answer to a "running" SessionConflict: a choice key and the session it applies to. */
   choice?: string;
   session_id?: string;
+  /* With provider "native": the lead's model and the native profile it comes from (a NativeLead's). */
+  model?: string;
+  profile?: string;
+}
+
+/* A model a session's lead can run on in brindle's own loop (native.leads.Lead). */
+export interface NativeLead {
+  /* What POST /sessions takes with provider "native". */
+  model: string;
+  label: string;
+  /* What pays for it: "Anthropic key", "Bedrock", "This machine"… */
+  pays: string;
+  profile: string | null;
 }
 
 /* What the CLI prints along the way (service.sessions.Note). */
@@ -3253,6 +3266,12 @@ export class DaemonClient {
   /* The CLIs a new supervisor session in `repo` can run on, in preference order (engine: GET /providers/usable). */
   usableProviders(repo: string) {
     return this.get<{ usable: string[]; default: string | null }>("/providers/usable", { repo });
+  }
+
+  /* The models a new session's lead can run on in brindle's own loop, New session's "In brindle"
+     group (engine: GET /providers/native-leads). Started with provider "native" and the row's model. */
+  nativeLeads(repo: string) {
+    return this.get<{ leads: NativeLead[]; default: string | null }>("/providers/native-leads", { repo });
   }
 
   /* Each provider CLI as brindle detects it: where it is, its version, whether it's signed in. */

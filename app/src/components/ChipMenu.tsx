@@ -24,12 +24,20 @@ export interface ChipMenuItem {
 /* A rule between the choices and the actions. */
 export const SEPARATOR = "separator" as const;
 
-export const CHIP = "inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-[var(--r)] border px-2.5 text-[13px] text-ink bg-ink/5 hover:bg-ink/8 focus-visible:outline-2 focus-visible:outline-branch disabled:opacity-50";
+/* A group's name over the choices that follow it (New session's "In its own terminal", "In brindle"). */
+export interface ChipMenuGroup {
+  group: string;
+}
+
+type Entry = ChipMenuItem | ChipMenuGroup | typeof SEPARATOR;
+const isGroup = (item: Entry): item is ChipMenuGroup => item !== SEPARATOR && "group" in item;
+
+export const CHIP = "inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-[6px] border px-2.5 text-[13px] text-ink bg-ink/5 hover:bg-ink/8 focus-visible:outline-2 focus-visible:outline-branch disabled:opacity-50";
 
 /* A choice whose label is text is kept when it holds the query, ignoring case;
    actions, rules and choices with no text label always stay. */
-function matches(item: ChipMenuItem | typeof SEPARATOR, query: string) {
-  if (!query || item === SEPARATOR || item.checked === undefined || typeof item.label !== "string") return true;
+function matches(item: Entry, query: string) {
+  if (!query || item === SEPARATOR || isGroup(item) || item.checked === undefined || typeof item.label !== "string") return true;
   return item.label.toLowerCase().includes(query.toLowerCase());
 }
 
@@ -41,7 +49,7 @@ export function ChipMenu({ label, value, chip, heading, items, footer, width = 3
   chip: ReactNode;
   /* A small heading over the items. */
   heading?: string;
-  items: (ChipMenuItem | typeof SEPARATOR)[];
+  items: Entry[];
   footer?: ReactNode;
   width?: number;
   disabled?: boolean;
@@ -139,12 +147,12 @@ export function ChipMenu({ label, value, chip, heading, items, footer, width = 3
           id={id}
           role="menu"
           aria-label={label}
-          className="absolute left-0 top-[calc(100%+8px)] z-20 flex flex-col rounded-[var(--r)] border border-line-strong bg-surface-2 p-1.5 shadow-xl"
+          className="absolute left-0 top-[calc(100%+8px)] z-20 flex flex-col rounded-[10px] border border-line-strong bg-surface-2 p-1.5 shadow-xl"
           style={{ width }}
           onKeyDown={keys}
         >
           {searchable && (
-            <label className="mb-1 flex items-center gap-2 rounded-[var(--r)] border border-line px-2.5 py-[5px] text-ink-3 focus-within:border-branch">
+            <label className="mb-1 flex items-center gap-2 rounded-[6px] border border-line px-2.5 py-[5px] text-ink-3 focus-within:border-branch">
               <SearchIcon />
               <input
                 ref={search}
@@ -161,13 +169,17 @@ export function ChipMenu({ label, value, chip, heading, items, footer, width = 3
           {items.filter((item) => matches(item, query)).map((item, i) =>
             item === SEPARATOR ? (
               <div key={`sep-${i}`} role="separator" className="mx-1 my-1.5 h-px bg-line" />
+            ) : isGroup(item) ? (
+              <div key={`group-${item.group}`} className="px-2.5 pb-0.5 pt-2 text-[11.5px] font-medium text-ink-2">
+                {item.group}
+              </div>
             ) : (
               <button
                 key={item.key}
                 type="button"
                 role={item.checked === undefined ? "menuitem" : "menuitemradio"}
                 aria-checked={item.checked}
-                className={`flex w-full items-center gap-2.5 whitespace-nowrap rounded-[var(--r)] px-2.5 py-[7px] text-left text-[13px] text-ink outline-none hover:bg-ink/6 focus-visible:bg-ink/6 ${item.checked ? "bg-branch-soft" : ""}`}
+                className={`flex w-full items-center gap-2.5 whitespace-nowrap rounded-[6px] px-2.5 py-[7px] text-left text-[13px] text-ink outline-none hover:bg-ink/6 focus-visible:bg-ink/6 ${item.checked ? "bg-branch-soft" : ""}`}
                 onClick={() => {
                   close();
                   item.onSelect();
@@ -181,7 +193,7 @@ export function ChipMenu({ label, value, chip, heading, items, footer, width = 3
               </button>
             ),
           )}
-          {footer && <div className="px-2.5 pb-1 pt-1.5 text-[11.5px] text-ink-3">{footer}</div>}
+          {footer && <div className="px-2.5 pb-1 pt-1.5 text-[11.5px] leading-[17px] text-ink-3">{footer}</div>}
         </div>
       )}
     </span>
