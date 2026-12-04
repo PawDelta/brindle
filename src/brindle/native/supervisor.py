@@ -33,6 +33,7 @@ from brindle.db import DB
 from brindle.native.permissions import Permissions
 from brindle.native.tools import Tool
 from brindle.profiles import Profile
+from brindle.providers import DELIVERY_NOTE
 
 # -- tools -------------------------------------------------------------------
 
@@ -118,10 +119,12 @@ def end_turn(db: DB, agent_id: str) -> str | None:
 # -- system prompt -----------------------------------------------------------
 
 
-# What a supervisor on the loop needs told that a CLI supervisor's harness
-# says itself: the person reads this chat, its tools are brindle's, and ending
-# the turn is how it waits for workers. Written by the prompt part.
-NATIVE_SUPERVISOR_NOTE = ""
+NATIVE_SUPERVISOR_NOTE = (
+    "You are the brindle supervisor for this session. The person reads your replies directly "
+    "in this chat. Use the brindle supervisor tools to delegate and manage work. When you "
+    "need to wait for a worker, end your turn. Worker results arrive as new messages. "
+    "Give the person your summary in this chat without calling report_result."
+)
 
 
 def system_prompt(profile_prompt: str) -> str:
@@ -129,7 +132,7 @@ def system_prompt(profile_prompt: str) -> str:
     agents._profile_for composed it (supervisor rules, autopilot guide, code
     map, other sessions), NATIVE_SUPERVISOR_NOTE (in place of the worker's
     runner.NATIVE_NOTE) and providers.DELIVERY_NOTE."""
-    raise NotImplementedError("prompt: compose the supervisor's system prompt")
+    return "\n\n".join(filter(None, [profile_prompt, NATIVE_SUPERVISOR_NOTE, DELIVERY_NOTE]))
 
 
 # -- permissions -------------------------------------------------------------

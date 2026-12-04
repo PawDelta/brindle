@@ -86,7 +86,6 @@ def test_turn_end_queues_one_nudge_however_often_it_is_due(db, root, monkeypatch
     assert db.pop_pending("boss").body == "keep going"
 
 
-@pytest.mark.xfail(reason="prompt part", **STUB)
 def test_system_prompt_is_the_supervisors_not_the_workers():
     prompt = supervisor.system_prompt("You lead this session.")
     assert prompt.startswith("You lead this session.")
