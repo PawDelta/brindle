@@ -91,7 +91,13 @@ def main() -> int:
         watch(shell, "flood", lambda view: view.write(FLOOD.encode()))
         if claude:
             pane = tmux.new_window(SESSION, "claude", cwd, ["claude", PROMPT], {})
-            watch(pane, "claude", settle=10.0)
+
+            def trust(view) -> None:
+                """Past Claude Code's folder-trust question, if it asks it."""
+                if "trust this folder" in tmux._tmux("capture-pane", "-p", "-t", pane).stdout:
+                    view.write(b"\x1b[B")
+                    view.write(b"\r")
+            watch(pane, "claude", trust, settle=10.0)
     finally:
         tmux.kill_server()
         out.write_text("".join(json.dumps(r) + "\n" for r in records))
