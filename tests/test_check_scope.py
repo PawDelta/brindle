@@ -154,6 +154,9 @@ def fake_coverage_run(commands):
     pytest.param("worker-no_map-capped", None, "return LIMIT\n", "return LIMIT + 1\n",
                  "tests/test_a.py tests/test_b.py",
                  marks=pytest.mark.variant("The inference cap should still narrow the run without namesake tests")),
+    pytest.param("worker-no_map-filtered-cap", None, "return LIMIT\n", "return LIMIT + 1\n",
+                 "tests/test_a.py tests/test_b.py tests/test_c.py",
+                 marks=pytest.mark.variant("A keyword filter can match only an affected file beyond the cap")),
     pytest.param("worker-no_map-no-reached-tests", None, "return LIMIT\n", "return LIMIT + 1\n", None,
                  marks=pytest.mark.variant("An unscopable worker change still runs full pytest without coverage")),
     pytest.param("worker-no_map-after-squash", None, "return LIMIT\n", "return LIMIT + 1\n",
@@ -179,7 +182,7 @@ def fake_coverage_run(commands):
     pytest.param("pre_pr_full", None, "return LIMIT\n", "return LIMIT + 1\n", None,
                  marks=pytest.mark.variant("pre_pr_full: true must keep the full pre-PR run; ignoring the opt-in "
                                            "narrows checks in a repo with no CI")),
-], ids=["worker-node", "other-session-map", "no_map", "no_map_capped", "no_map_no_reached_tests",
+], ids=["worker-node", "other-session-map", "no_map", "no_map_capped", "no_map_filtered_cap", "no_map_no_reached_tests",
         "no_map_after_squash", "merge-main-node", "import", "outdated-map", "pre_pr", "pre_pr_full"])
 def test_coverage_map_selects_the_tests_that_ran_the_changed_function(db, repo, monkeypatch, where, drift, old, new,
                                                                        ran):
@@ -187,10 +190,12 @@ def test_coverage_map_selects_the_tests_that_ran_the_changed_function(db, repo, 
     function of a module every test imports then runs only the tests that
     executed it, on a worker's branch, after a merge of main and before a PR
     alike."""
-    without_map = where in ("worker-no_map", "worker-no_map-capped", "worker-no_map-no-reached-tests")
-    check = f"{PYTEST} tests" if without_map else PYTEST
+    without_map = where.startswith("worker-no_map") and where != "worker-no_map-after-squash"
+    filtered = where == "worker-no_map-filtered-cap"
+    base_check = f"{PYTEST} -k test_c" if filtered else PYTEST
+    check = f"{base_check} tests" if without_map else base_check
     config = {"checks": [check], "scoped_checks": "coverage", "pre_pr_full": where == "pre_pr_full"}
-    if where == "worker-no_map-capped":
+    if where == "worker-no_map-capped" or filtered:
         config["scoped_checks_max_files"] = 2
     files = {".brindle/config.json": json.dumps(config), "src/pkg/__init__.py": "", "src/pkg/hub.py": HUB}
     if where != "worker-no_map-no-reached-tests":
@@ -249,7 +254,9 @@ def test_coverage_map_selects_the_tests_that_ran_the_changed_function(db, repo, 
         session_sync.run_checks(db, root.id, before)
 
     if without_map:
-        expected = check if ran is None else f"{PYTEST} {ran}"
+        expected = check if ran is None else f"{base_check} {ran}"
+        if filtered:
+            expected += " || [ $? -eq 5 ]"
         assert [command.rsplit("; ", 1)[-1].removeprefix("exec ") for command in commands] == [expected]
         return
     assert "--cov-context=test" in commands[0]

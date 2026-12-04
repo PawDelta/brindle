@@ -33,10 +33,11 @@ the single tests (node ids) that executed the functions the change edits, plus
 the branch's own and namesake test files. More than ``scoped_checks_max_tests``
 tests run only the most specific to the change (``coverage_map.rank``), the
 branch's own and namesake tests first, after a one-line note. With a missing
-or stale map, worker checks use graph and import scoping. If inference
-cannot identify any test files, the worker runs plain pytest in full.
-Other checks run in full and record coverage. A change no test executes
-skips it when the coverage map is usable.
+or stale map, worker checks use graph and import scoping and other checks
+run in full and record coverage. If inference cannot identify any test
+files, the worker runs plain pytest in full. Filtered worker checks pass
+all inferred files to pytest so the file cap cannot remove the only
+matching tests. A change no test executes skips it when the map is usable.
 Coverage mode also replaces a trailing ``tests`` root with the selected
 targets. Marker and keyword filters discard whole selected files that
 collect no matching tests; filtered checks run in full for conftest changes.
@@ -407,6 +408,7 @@ def _compute_command(ws: Workspace, cmd: str, scope: CheckScope, diff: tuple[str
 def _by_inference(ws: Workspace, cmd: str, base: str, changed: list[str], max_files: int, *,
                   coverage_fallback: bool) -> str | None:
     pytest = _without_tests_root(cmd) if coverage_fallback else cmd
+    filtered = coverage_fallback and _filters(cmd)
 
     def unscoped(why: str) -> str:
         full = f"exec {cmd}" if coverage_fallback else cmd
@@ -420,7 +422,7 @@ def _by_inference(ws: Workspace, cmd: str, base: str, changed: list[str], max_fi
         tests = capped_targets(ws, changed)
         if not tests:
             return unscoped("no test reaches the changed files and none is named after them")
-    if max_files > 0 and len(tests) > max_files:
+    if not filtered and max_files > 0 and len(tests) > max_files:
         own = capped_targets(ws, changed)
         if own:
             tests = own
@@ -432,7 +434,7 @@ def _by_inference(ws: Workspace, cmd: str, base: str, changed: list[str], max_fi
             return unscoped("the change reaches more tests than scoped_checks_max_files and none is its own or a namesake")
         pytest = f"printf '%s\\n' {note}; {pytest}"
     run = f"{pytest} {_quoted(tests)}"
-    return f"{run} || [ $? -eq 5 ]" if coverage_fallback and _filters(cmd) else run
+    return f"{run} || [ $? -eq 5 ]" if filtered else run
 
 
 def _by_coverage(ws: Workspace, cmd: str, scope: CheckScope, changed: list[str], max_tests: int,
