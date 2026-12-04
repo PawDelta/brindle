@@ -251,36 +251,57 @@ def test_usage_events_name_the_endpoint_a_refusal_moved_the_request_to(fake, tmp
         fake.replies = [openai_reply(finish="content_filter")]
         other.replies = [openai_reply("ok")]
         c = client(fake)
-        c.fallback = lambda: Endpoint(other.base_url + "/v1", "qwen3-coder:30b", api="openai", retries=0)
+        # A custom endpoint whose path carries an opaque credential: only its origin is kept.
+        c.fallback = lambda: Endpoint(other.base_url + "/opaque-credential-7f3a/v1", "qwen3-coder:30b",
+                                      api="openai", retries=0)
         transcript = tmp_path / "t.jsonl"
         a = NativeAgent(c, Toolbox(), Permissions("acceptEdits", []), "sys", transcript=transcript)
         assert a.run("go") == "ok"
     finally:
         other.close()
-    went = [e["route"]["base_url"] for e in events.read(transcript)["events"] if e["type"] == "usage"]
-    assert went == [other.base_url + "/v1"]
+    went = [e["route"]["origin"] for e in events.read(transcript)["events"] if e["type"] == "usage"]
+    assert went == [other.base_url]
+    assert "opaque-credential-7f3a" not in transcript.read_text()
 
 
-def test_stop_as_the_turn_opens_leaves_the_agent_idle_and_no_turn_half_written(fake, tmp_path):
+@pytest.mark.parametrize("at, first", [
+    # Just after "processing" is published: no turn was opened, so none is closed.
+    ("status", []),
+    # Just after turn_start is written, before run() knows it: that turn is closed, stopped.
+    ("turn_start", [("turn_start", "go"), ("turn_end", "stopped")]),
+])
+def test_stop_as_the_turn_opens_leaves_the_agent_idle_and_no_turn_half_written(fake, tmp_path, at, first):
     from brindle.native import events
 
     fake.replies = [openai_reply("ok")]
     seen = []
 
-    def on_status(status):    # the Stop lands just after "processing" is published
+    def on_status(status):
         seen.append(status)
-        if seen == ["processing"]:
+        if at == "status" and seen == ["processing"]:
             raise KeyboardInterrupt
 
     transcript = tmp_path / "t.jsonl"
     a = agent(fake, tmp_path, transcript=transcript, on_status=on_status)
+    record = a.events.record
+
+    def stop_once_started(type_, **fields):
+        entry = record(type_, **fields)
+        if at == "turn_start" and type_ == "turn_start" and fields.get("content") == "go":
+            raise KeyboardInterrupt
+        return entry
+
+    a.events.record = stop_once_started
     with pytest.raises(KeyboardInterrupt):
         a.run("go")
     assert seen == ["processing", "idle"]
     assert a.run("go on") == "ok"
     written = [(e["type"], e.get("content") or e.get("reason")) for e in events.read(transcript)["events"]
                if e["type"] in ("turn_start", "turn_end")]
-    assert written == [("turn_start", "go on"), ("turn_end", "done")]
+    assert written == [*first, ("turn_start", "go on"), ("turn_end", "done")]
+    # Only a prompt the log took stays in the conversation.
+    assert [m["content"] for m in fake.requests[0]["messages"] if m["role"] == "user"] == [
+        *(["go"] if first else []), "go on"]
 
 
 # -- context ------------------------------------------------------------------------

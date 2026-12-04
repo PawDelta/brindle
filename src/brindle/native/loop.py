@@ -27,8 +27,9 @@ from typing import Callable
 
 from brindle.native import asks
 from brindle.native.client import Client, ClientError, Reply, ToolCall, Usage
-from brindle.native.events import EventLog
+from brindle.native.events import EventLog, _last_seq
 from brindle.native.permissions import Permissions
+from brindle.native.route import origin
 from brindle.native.tools import Toolbox, ToolResult
 from brindle.redact import mask_data
 
@@ -106,8 +107,11 @@ class NativeAgent:
         start, reason = self.steps, "error"
         # Whether this turn's turn_start is written: only an opened turn is closed (a turn_end with
         # no turn_start of its own would close the turn before it). The setup is inside the try,
-        # so the person's Stop arriving during it still leaves the agent idle.
+        # so the person's Stop arriving during it still leaves the agent idle; one arriving just
+        # after the start is written, before ``opened`` is, is settled by what the log holds.
         opened = False
+        before = len(self.messages)
+        written = self.events.seq if self.events is not None else 0
         try:
             self._on_status("processing")
             self._user(prompt, "turn_start")
@@ -148,6 +152,7 @@ class NativeAgent:
             # request or call in flight is abandoned, and every call the model
             # asked for gets an answer, so the conversation goes on from here.
             reason = "stopped"
+            opened = opened or self._started_since(written, before)
             if opened:
                 self._close_calls(STOPPED)
                 self._record("note", kind="stopped", text="Stopped by the person.")
@@ -160,6 +165,21 @@ class NativeAgent:
             if opened:
                 self._record("turn_end", reason=reason, steps=self.steps - start)
             self._on_status("idle")
+
+    def _started_since(self, written: int, before: int) -> bool:
+        """For a Stop that cut the turn's opening short: whether its turn_start
+        reached the log all the same (past ``written``, the seq before it). The
+        log's own end decides, and the writer's count is set to it (a record
+        cut off before its write leaves no gap); a prompt the log never got is
+        taken back out of the conversation. With no log, the conversation decides."""
+        if self.events is None:
+            return len(self.messages) > before
+        last = _last_seq(self.events.path)
+        self.events.seq = self.events.deltas.after = last
+        if last > written:
+            return True
+        del self.messages[before:]
+        return False
 
     def _backoff(self, attempt: int, of: int, wait_seconds: int, reason: str) -> bool:
         channel = None
@@ -288,8 +308,9 @@ class NativeAgent:
         u, total = reply.usage, self.usage
         # Where the request went: the client's endpoint after the call, which a refusal can have
         # switched to a local model. The header's route and cost read it (view._native_meter).
+        # Only its origin (scheme, host, port) is kept: a custom endpoint's path or query can hold a key.
         endpoint = getattr(self.client, "endpoint", None)
-        where = ({"route": {"api": endpoint.api, "base_url": endpoint.base_url, "region": endpoint.region}}
+        where = ({"route": {"api": endpoint.api, "origin": origin(endpoint.base_url), "region": endpoint.region}}
                  if endpoint is not None else {})
         self._record("usage", kind=kind, model=reply.model, input_tokens=u.input_tokens,
                      output_tokens=u.output_tokens, cache_read_tokens=u.cache_read_tokens,

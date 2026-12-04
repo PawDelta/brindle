@@ -38,8 +38,9 @@ export interface Resending {
   /* What Retry now sends (POST /agents/{id}/resend); null when the wait can't be cut short. */
   id?: string | null;
   /* Retry now's progress for this wait: on its way, released (the request is going now, so no
-     countdown), or not delivered (Retry now again). */
-  release?: "sending" | "sent" | "failed" | null;
+     countdown), unconfirmed (brindle held no such wait: it resends when the wait ends), or not
+     delivered (Retry now again). */
+  release?: "sending" | "sent" | "unconfirmed" | "failed" | null;
 }
 
 export interface ConversationProps {
@@ -545,8 +546,9 @@ function Retrying({ resending, onResendNow }: { resending: Resending; onResendNo
         {resending.status != null && <span className="ml-2 font-mono text-[12px] text-ink-3">{resending.status}</span>}
         <span className="ml-2 text-ink-2">{when}</span>
         {release === "failed" && <span className="ml-2 text-fail" role="alert">Retry now didn't reach brindle.</span>}
+        {release === "unconfirmed" && <span className="ml-2 text-ink-3" role="status">Couldn't cut the wait short; it resends when the wait ends.</span>}
       </span>
-      {onResendNow && resending.id !== null && release !== "sent" && (
+      {onResendNow && resending.id !== null && release !== "sent" && release !== "unconfirmed" && (
         <button type="button" className={button} onClick={onResendNow} disabled={release === "sending"}>
           Retry now
         </button>

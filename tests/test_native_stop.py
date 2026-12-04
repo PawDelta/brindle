@@ -16,23 +16,25 @@ TOKEN = "t" * 43
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
 
 
-@pytest.mark.parametrize("status, reused, sent", [
-    ("processing", False, True),
-    ("idle", False, False),
-    # A stale row after a tmux restart: its pane id now belongs to a newer agent, never to be interrupted.
-    ("processing", True, False),
+@pytest.mark.parametrize("status, tag, sent", [
+    ("processing", "n1", True),
+    ("idle", "n1", False),
+    # Stale rows after a tmux restart: the pane id now belongs to another agent, or to an untagged
+    # shell no row names. Only the pane's own tag vouches for it, never the DB's word alone.
+    ("processing", "n2", False),
+    ("processing", None, False),
 ])
-def test_stop_route_sends_ctrl_c_only_to_a_running_turn_in_its_own_pane(db, monkeypatch, status, reused, sent):
+def test_stop_route_sends_ctrl_c_only_to_a_running_turn_in_its_own_pane(db, monkeypatch, status, tag, sent):
     monkeypatch.setattr(tmux, "current_server", lambda: None)    # before the rows: add_agent records it
     db.add_workspace(Workspace("ws", "/repo", "ws", "worktree", "ws", "main", "/repo", None, "ws", 1))
     db.add_agent(Agent("n1", "ws", "dev", "native", None, "handoff", status, "%3", None, 1.0))
-    if reused:
-        db.add_agent(Agent("n2", "ws", "dev", "native", None, "handoff", "processing", "%3", None, 2.0))
     panes = tmux.PaneSnapshot(None)
     panes["%3"] = True
+    if tag:
+        panes.tags["%3"] = {tmux.AGENT_TAG: tag}
     monkeypatch.setattr(tmux, "list_panes", lambda *a, **kw: panes)
     keys = []
-    monkeypatch.setattr(tmux, "send_keys", lambda target, *k, **kw: keys.append((target, *k)))
+    monkeypatch.setattr(tmux, "send_keys_to_agent", lambda target, agent, *k, **kw: keys.append((target, *k)))
     with TestClient(build_app(TOKEN)) as client:
         got = client.post("/v1/agents/n1/stop", headers=AUTH, json={})
     assert got.status_code == 200 and got.json()["stopped"] is sent

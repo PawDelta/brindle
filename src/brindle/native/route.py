@@ -81,7 +81,22 @@ def of_profile(profile) -> Route:
     return of(api, profile.base_url, region)
 
 
-# Where a request went, as a usage event records it: (api, base_url, region); all None for an
+def origin(base_url: str | None) -> str | None:
+    """``base_url``'s scheme, host and port alone: what a route is told by,
+    and safe to keep. A path, query or user part can hold a credential."""
+    parts = urlsplit(base_url or "")
+    host = parts.hostname
+    if not host:
+        return None
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    host = f"[{host}]" if ":" in host else host
+    return f"{parts.scheme or 'https'}://{host}" + (f":{port}" if port else "")
+
+
+# Where a request went, as a usage event records it: (api, origin, region); all None for an
 # event from before brindle recorded it (the profile's route, then).
 Where = tuple[str | None, str | None, str | None]
 
@@ -118,7 +133,7 @@ def spend(path: Path | str) -> Spend:
                 f.seek(offset)
                 data = f.read()
         except OSError:
-            return s
+            data = b""    # unreadable now: what was read before still stands
         end = data.rfind(b"\n") + 1    # a line still being written waits for the next read
         for line in data[:end].splitlines():
             if b'"usage"' not in line:
@@ -130,7 +145,7 @@ def spend(path: Path | str) -> Spend:
             if not isinstance(e, dict) or e.get("type") != "usage":
                 continue
             r = e.get("route") if isinstance(e.get("route"), dict) else {}
-            where: Where = (r.get("api"), r.get("base_url"), r.get("region"))
+            where: Where = (r.get("api"), r.get("origin"), r.get("region"))
             tokens = s.by.setdefault((*where, e.get("model")), [0, 0, 0])
             for i, name in enumerate(("input_tokens", "output_tokens", "cache_read_tokens")):
                 n = e.get(name)
@@ -138,4 +153,5 @@ def spend(path: Path | str) -> Spend:
             if r:
                 s.last = where
         _SPEND[str(p)] = (st.st_ino, offset + end, s)
-        return s
+        # A copy: the cached one goes on growing under the lock while the caller reads this.
+        return Spend({k: list(v) for k, v in s.by.items()}, s.last)

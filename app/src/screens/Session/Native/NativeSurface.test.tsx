@@ -30,9 +30,7 @@ function follow(events: NativeEvent[]) {
   vi.stubGlobal("WebSocket", FakeSocket);
 }
 
-// Retry now waits for brindle's answer: one release at a time, a failed one offered again,
-// and a released wait stops counting down, even before the resent request's reply arrives.
-it("Retry now releases the held request once and says so, or that it failed", async () => {
+function held() {
   follow(HELD);
   const answers: { resolve: (v: { delivered: boolean }) => void; reject: (e: Error) => void }[] = [];
   const resendNative = vi.fn(() => new Promise<{ delivered: boolean }>((resolve, reject) => answers.push({ resolve, reject })));
@@ -43,6 +41,13 @@ it("Retry now releases the held request once and says so, or that it failed", as
       <NativeSurface agent={agent} name="developer" recovery={{ resume: async () => {} }} />
     </DaemonContext.Provider>,
   );
+  return { shown, answers, resendNative };
+}
+
+// Retry now waits for brindle's answer: one release at a time, a failed one offered again,
+// and a released wait stops counting down, even before the resent request's reply arrives.
+it("Retry now releases the held request once and says so, or that it failed", async () => {
+  const { shown, answers, resendNative } = held();
   const line = await shown.findByTestId("resending");
   const hurry = () => shown.getByRole("button", { name: "Retry now" });
   fireEvent.click(hurry());
@@ -55,5 +60,17 @@ it("Retry now releases the held request once and says so, or that it failed", as
   expect(line.dataset.state).toBe("sent");
   expect(shown.queryByRole("button", { name: "Retry now" })).toBeNull();
   expect(resendNative.mock.calls).toEqual([["n1", "r1"], ["n1", "r1"]]);
+  shown.unmount();
+});
+
+// Not delivered: brindle held no such wait (a daemon restart lost it), and the runner keeps its
+// own deadline. The countdown stays, never "resending now".
+it("Retry now that brindle couldn't deliver leaves the wait counting down", async () => {
+  const { shown, answers } = held();
+  const line = await shown.findByTestId("resending");
+  fireEvent.click(shown.getByRole("button", { name: "Retry now" }));
+  await act(async () => answers[0].resolve({ delivered: false }));
+  expect(line.dataset.state).toBe("unconfirmed");
+  expect(shown.queryByRole("button", { name: "Retry now" })).toBeNull();
   shown.unmount();
 });

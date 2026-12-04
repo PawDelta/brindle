@@ -42,7 +42,7 @@ function useNow(running: boolean): number {
 interface Release {
   agent: string;
   id: string;
-  state: "sending" | "sent" | "failed";
+  state: "sending" | "sent" | "unconfirmed" | "failed";
 }
 
 export function NativeSurface({ agent, name, recovery, inbox = [], where }: NativeSurfaceProps) {
@@ -59,13 +59,14 @@ export function NativeSurface({ agent, name, recovery, inbox = [], where }: Nati
   const released = release && release.agent === agent.id && release.id === resendId ? release.state : null;
   const resending = waiting && { ...waiting, release: released };
   const resendNow = (id: string) => {
-    if (!client || released === "sending" || released === "sent") return;    // one at a time; a released wait is gone
+    if (!client || released === "sending" || released === "sent" || released === "unconfirmed") return;    // one at a time
     const target = agent.id;
     setRelease({ agent: target, id, state: "sending" });
-    // Either answer means the wait is over: delivered released it, false found it already released.
     const settle = (state: Release["state"]) =>
       setRelease((cur) => (cur && cur.agent === target && cur.id === id ? { ...cur, state } : cur));
-    client.resendNative(target, id).then(() => settle("sent"), () => settle("failed"));
+    // delivered: the wait is released and the request is going now. Not delivered: brindle holds no
+    // such wait (it lost it, or the wait ended first), so the runner keeps its own deadline.
+    client.resendNative(target, id).then(({ delivered }) => settle(delivered ? "sent" : "unconfirmed"), () => settle("failed"));
   };
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-testid="provider-surface" data-card="native">

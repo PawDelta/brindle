@@ -1691,6 +1691,23 @@ def send_keys(target: str, *keys: str, server: object = _THIS_SERVER,
     _tmux("send-keys", "-t", target, *keys, server=server, **options)
 
 
+def owned_by(agent: str) -> str:
+    """A tmux format true for a live pane tagged as ``agent``'s own (AGENT_TAG,
+    which a pane sets on itself as it starts). A pane id reused after a tmux
+    restart, by another agent or by an untagged shell, is false."""
+    return f"#{{&&:#{{==:#{{{AGENT_TAG}}},{agent}}},#{{==:#{{pane_dead}},0}}}}"
+
+
+def send_keys_to_agent(pane: str, agent: str, *keys: str, server: object = _THIS_SERVER) -> None:
+    """Send ``keys`` to ``pane`` only while it is ``agent``'s (owned_by). tmux
+    checks and sends in one command, so nothing can take the pane between
+    the two. A pane or agent id that isn't one sends nothing."""
+    if not re.fullmatch(r"%\d+", pane) or not re.fullmatch(r"[\w.-]+", agent):
+        return
+    _tmux("if-shell", "-F", "-t", pane, owned_by(agent), shlex.join(["send-keys", "-t", pane, *keys]),
+          server=server)
+
+
 # What tmux says when no server listens on the socket (it is missing, or
 # stale): older tmux names the errno. Any other "error connecting to" (a
 # socket it may not open) says nothing about the server's windows.

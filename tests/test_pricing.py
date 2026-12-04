@@ -142,18 +142,26 @@ def test_native_agent_entry_meters_each_request_on_the_route_it_took(tmp_path, d
     transcript = tmp_path / "t.jsonl"
     log = EventLog(transcript)
     # A million input tokens on the hosted route, then a refusal moved the worker to a local model.
-    for model, where in (("claude-sonnet-5-5", ("anthropic", "https://api.anthropic.com/v1")),
-                         ("qwen3-coder:30b", ("openai", "http://localhost:11434/v1"))):
+    for model, where in (("claude-sonnet-5-5", ("anthropic", "https://api.anthropic.com")),
+                         ("qwen3-coder:30b", ("openai", "http://localhost:11434"))):
         log.record("assistant", content="", message={"id": model, "model": model,
                                                      "usage": {"input_tokens": 1_000_000, "output_tokens": 0}})
         log.record("usage", kind="reply", model=model, input_tokens=1_000_000, output_tokens=0, cache_read_tokens=0,
-                   route={"api": where[0], "base_url": where[1], "region": None})
+                   route={"api": where[0], "origin": where[1], "region": None})
     a = Agent("n1", "ws", "dev", "native", None, "handoff", "processing", "%1", None, 1.0,
               transcript_path=str(transcript))
     entry = view.agent_entry(db, a, alive=True, read_screen=False, repo_root=str(repo))
     assert (entry["route"], entry["local"], entry["tokens_total"]) == ("Ollama", True, 2_000_000)
     # The hosted million at its list price; the local million bills nothing.
     assert entry["cost_usd"] == pytest.approx(pricing.price_for("claude-sonnet-5-5").input)
+
+    # What spend hands out is the caller's own: a later read that finds a new model never changes it.
+    from brindle.native import route
+
+    seen = route.spend(transcript)
+    log.record("usage", kind="reply", model="gpt-6.1-terra", input_tokens=1, output_tokens=0, cache_read_tokens=0,
+               route={"api": "openai", "origin": "https://api.openai.com", "region": None})
+    assert len(route.spend(transcript).by) == 3 and len(seen.by) == 2
 
 
 # -- usage in dollars --------------------------------------------------------------------------------
