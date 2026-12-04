@@ -60,6 +60,7 @@ LAUNCHER_WAIT = 20      # seconds a launcher waits for its bundle to stop being 
 CODESIGN = "/usr/bin/codesign"
 LS = "/bin/ls"          # what the launcher reads marks with (ls -@)
 CLOCK = "/bin/date"     # what the launcher tells the time with (date +%s)
+LOCKF = "/usr/bin/lockf"    # what the launcher takes its check's lock with
 UNAVAILABLE = 75        # the launcher's exit status when it started nothing (EX_TEMPFAIL)
 MACOS = sys.platform == "darwin"
 
@@ -543,20 +544,26 @@ verify() {{
   after=$(print) && [ "$before" = "$after" ] || return 1
   printf '%s\\n' "$after" > "$STAMP.$$" 2>/dev/null && /bin/mv -f "$STAMP.$$" "$STAMP" 2>/dev/null
 }}
+# Whether a check of this same copy (its fingerprint, in now) failed moments
+# ago: the lock file keeps when it ended and the fingerprint it checked.
+# Yes when the time can't be told. Sets t, the time now.
+failed_lately() {{
+  t=$({clock} +%s) || return 0
+  tried=$(/usr/bin/head -n 1 "$LOCK" 2>/dev/null)
+  case $tried in ''|*[!0-9]*) return 1 ;; esac
+  [ "$(/usr/bin/tail -n +2 "$LOCK" 2>/dev/null)" = "$now" ] && [ $((t - tried)) -lt {quiet} ]
+}}
 # One check at a time, under a lock next to the stamp (held while fd 9 is
-# open, and let go however this ends). A launch that waited for it starts
-# from the stamp it left, and doesn't check the copy again; nor, short of its
-# last try, one that failed a check of it moments ago (the lock file keeps
-# when), so the hooks of one update run codesign once between them.
+# open, and let go however this ends); none without it. Under the lock the
+# copy is looked at again, as it may have changed while this waited: a
+# launch that waited starts from the stamp the check before it left, and
+# checks the copy only if it is (still, or again) quiet and no check of the
+# same copy failed moments ago, so the hooks of one update run codesign once
+# between them. The last try skips only the quiet wait.
 attempt() {{
   {{
-    /usr/bin/lockf -s 9 2>/dev/null
-    if ! vouched; then
-      tried=$(/bin/cat "$LOCK" 2>/dev/null)
-      case $tried in *[!0-9]*) tried= ;; esac
-      if [ "$1" = last ] || [ -z "$tried" ] || [ $((t - tried)) -ge {quiet} ]; then
-        verify || {{ [ "$1" = last ] || printf '%s\\n' "$t" > "$LOCK"; }}
-      fi
+    if {lockf} -s 9 2>/dev/null && ! vouched && {{ [ "$1" = last ] || quiet; }} && ! failed_lately; then
+      verify || {{ t=$({clock} +%s) && printf '%s\\n%s\\n' "$t" "$now" > "$LOCK"; }}
     fi
   }} 9>>"$LOCK"
 }}
@@ -591,7 +598,7 @@ def launcher_text(bundle: str, home: Path | None = None) -> str:
     return LAUNCHER.format(app=shlex.quote(bundle), stamp=shlex.quote(str(stamp_path(bundle, home))),
                            log=shlex.quote(str(_dir(home) / "launcher.log")), python=PYTHON,
                            plist=KEY_FILES[0], seal=SEAL, polls=LAUNCHER_WAIT * 2, codesign=CODESIGN,
-                           unavailable=UNAVAILABLE, quarantine=QUARANTINE, ls=LS, clock=CLOCK,
+                           unavailable=UNAVAILABLE, quarantine=QUARANTINE, ls=LS, clock=CLOCK, lockf=LOCKF,
                            quiet=math.ceil(QUIET_SECONDS),
                            executable_dirs=" ".join(f'"$APP/{rel}"' for rel in EXECUTABLE_DIRS),
                            trees=" ".join(f'"$APP/{rel}"' for rel in TREES))
