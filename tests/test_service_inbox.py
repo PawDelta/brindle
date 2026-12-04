@@ -189,6 +189,37 @@ def test_a_user_prompt_clears_the_question_card_but_a_brindle_message_does_not(d
     assert db.get_autopilot("r1").question is None
 
 
+def test_choice_visual_is_the_sessions_only_prompt(db, repo, monkeypatch):
+    from brindle import agents, visual_offers, visuals
+
+    monkeypatch.setenv("BRINDLE_VISUALS", "1")
+    monkeypatch.setattr(visual_offers, "consume", lambda c, root, kind: None)
+    monkeypatch.setattr(agents, "send_message", lambda *args, **kwargs: None)
+    ws = workspaces.create(db, str(repo), "feat/choice").workspace
+    now = time.time()
+    root = Agent("r1", ws.id, "supervisor", "codex", None, "interactive", "processing", "@1", None, now)
+    db.add_agent(root)
+    db.add_agent(Agent("r2", ws.id, "supervisor", "codex", None, "interactive", "waiting", "@2", None, now))
+    db.add_autopilot(root.id)
+    db.update_autopilot(root.id, state="blocked", question="Which release flow?")
+    _login(db, root.id, None, monkeypatch)
+
+    def cards():
+        return inbox.items(db, str(repo), panes={"@1": True, "@2": True})
+
+    visual = visuals.publish(db, root, "Release flow", "<p>Release flow</p>", "Which release flow?",
+                             [{"id": "tag", "label": "Tag first"}, {"id": "gate", "label": "Gate on CI"}])
+    db.update_agent(root.id, status="waiting")
+    visuals.mark_read(db, visual["id"], visual["rev"])
+
+    pending = cards()
+    assert sorted(i.kind for i in pending if i.root_id == root.id) == ["login", "visual"]
+    assert any(i.kind == "waiting" and i.root_id == "r2" for i in pending)
+
+    visuals.dismiss(db, visual["id"], visual["rev"])
+    assert sorted(i.kind for i in cards() if i.root_id == root.id) == ["login", "question", "waiting"]
+
+
 @pytest.mark.variant("the reported bug: other tests reach this card but assert nothing of what it tells the person")
 @pytest.mark.parametrize("count, repos, workers, detail, reasons", [
     (2, 2, 0, "Keep existing behavior", 1),
@@ -233,7 +264,7 @@ def test_plan_offer_explains_current_paused_session(db, tmp_path, monkeypatch,
     assert (current.root_id, current.request_id) == ("r1", first.request_id)
 
 
-def test_pr_not_now(db, tmp_path, monkeypatch):
+def test_pr_churn_keeps_dismissals_until_a_new_action(db, tmp_path, monkeypatch):
     from brindle import git
     from brindle.daemon import session_review
     from brindle.daemon.routes_actions import inbox_action
@@ -262,7 +293,7 @@ def test_pr_not_now(db, tmp_path, monkeypatch):
     db.conn.execute("INSERT INTO session_pr_prep (root_id, branch, sha, state, prepared_at) VALUES (?, ?, ?, ?, ?)",
                     ("r1", ws.branch, "head1", "passed", time.time()))
     head = "head1"
-    monkeypatch.setattr(git, "out", lambda args, path: head)
+    monkeypatch.setattr(git, "out", lambda args, path: "0" if args[0] == "rev-list" else head)
     monkeypatch.setattr(inbox.view, "snapshot", lambda *args, **kwargs: [
         {"id": ws.id, "branch": ws.branch, "agents": [{"id": "r1", "status": "idle"}]}])
 
@@ -270,7 +301,10 @@ def test_pr_not_now(db, tmp_path, monkeypatch):
         return [i.kind for i in inbox.items(database, ws.repo_root, panes={"@1": True}) if i.kind.startswith("pr_")]
 
     assert cards(db) == ["pr_ready"]
-    inbox_action(db, {"id": "r1", "action": "pr-not-now"}, {})
+    db.conn.execute("INSERT INTO session_pr_declined (root_id, branch, sha) VALUES (?, ?, ?)",
+                    ("r1", ws.branch, head))
+    head = "head1-push"
+    db.conn.execute("UPDATE session_pr_prep SET sha = ?", (head,))
     restarted = DB(db.path)
     try:
         assert cards(restarted) == []
@@ -279,22 +313,43 @@ def test_pr_not_now(db, tmp_path, monkeypatch):
         inbox_action(restarted, {"id": "r1", "action": "pr-not-now"}, {})
         assert cards(restarted) == []
         restarted.conn.execute("UPDATE session_pr_prep SET output = 'new failure'")
-        assert cards(restarted) == ["pr_failed"]
-        restarted.conn.execute("UPDATE session_pr_prep SET state = 'passed'")
+        assert cards(restarted) == []
+        restarted.conn.execute("UPDATE session_pr_prep SET state = 'checking', sha = 'head2'")
         head = "head2"
+        assert cards(restarted) == []
+        restarted.conn.execute("UPDATE session_pr_prep SET state = 'passed'")
         assert cards(restarted) == ["pr_ready"]
-        # Not now on a card still showing head1 speaks for head1: head2's own result still appears.
         inbox_action(restarted, {"id": "r1", "action": "pr-not-now"}, {})
-        restarted.conn.execute("UPDATE session_pr_prep SET sha = 'head2'")
-        assert cards(restarted) == ["pr_ready"]
+        head = "head3"
+        restarted.conn.execute("UPDATE session_pr_prep SET sha = 'head3'")
+        assert cards(restarted) == []
         url = "https://github.com/o/r/pull/7"
-        restarted.conn.execute("INSERT INTO session_prs (root_id, branch, url, opened_at) VALUES (?, ?, ?, 1)",
-                               ("r1", ws.branch, url))
-        restarted.conn.execute("INSERT INTO session_pr_merges (url, state, error) VALUES (?, 'failed', 'merge failed')", (url,))
+        live = {"state": "ready", "head_sha": head}
+        monkeypatch.setattr(session_review, "_pr_cache", {url: (time.monotonic(), live)})
+        restarted.conn.execute("INSERT INTO session_prs (root_id, branch, url, opened_at, pushed_sha) VALUES (?, ?, ?, 1, ?)",
+                               ("r1", ws.branch, url, head))
+        assert cards(restarted) == ["pr_opened"]
+        inbox_action(restarted, {"id": "r1", "action": "pr-not-now"}, {})
+        live["state"] = "failed"
         assert cards(restarted) == ["pr_failed"]
         inbox_action(restarted, {"id": "r1", "action": "pr-not-now"}, {})
         assert cards(restarted) == []
-        restarted.conn.execute("UPDATE session_pr_merges SET error = 'different problem'")
+        live.update(state="ci", head_sha="head4")
+        head = "head4"
+        assert cards(restarted) == []
+        live["state"] = "failed"
+        assert cards(restarted) == []
+        restarted.conn.execute("INSERT INTO session_pr_merges (url, state, error) VALUES (?, 'failed', 'new failure log')",
+                               (url,))
+        assert cards(restarted) == []
+        # CI passes while the existing merge error and conflict still need attention.
+        passed = session_review.pr_state_of(url, {
+            "mergeable": "CONFLICTING", "statusCheckRollup": [{"conclusion": "SUCCESS"}],
+        })
+        assert passed is not None
+        live.update(passed)
+        assert cards(restarted) == []
+        live["state"] = "failed"
         assert cards(restarted) == ["pr_failed"]
     finally:
         restarted.conn.close()
