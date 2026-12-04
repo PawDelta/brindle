@@ -1191,6 +1191,17 @@ def pr_base_ref(path: str | Path, base: str) -> str:
     return f"refs/remotes/origin/{base}" if remote_branch_exists(path, base) else base
 
 
+def changed_files_match_base(path: str | Path, base: str, head: str) -> bool:
+    """Whether the head's changed files have identical entries in the base tree."""
+    target = out(["rev-parse", "--verify", f"{base}^{{commit}}"], path)
+    names = ["diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--ignore-submodules=none"]
+    # The merge base identifies which paths the head changed. Compare those
+    # paths with the target's current tree, where a squash may have landed them.
+    changed = run([*names, f"{target}...{head}", "--"], path).stdout.split("\0")[:-1]
+    different = run([*names, target, head, "--"], path).stdout.split("\0")[:-1]
+    return set(changed).isdisjoint(different)
+
+
 def has_pr_changes(path: str | Path, base: str, head: str) -> bool:
     """Whether a PR at the pinned head has a patch that still needs to land."""
     shas = resolve(path, base, head)

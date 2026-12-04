@@ -38,6 +38,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from brindle import agents, autopilot, bus, gates, git, identity_lock, knowledge, pipeline, preflight, scratch, spawn, tmux, workspaces
+from brindle import session_sync
 from brindle import sessions as sessions_mod
 from brindle.daemon import session_review as review
 from brindle.daemon import terminal
@@ -1398,6 +1399,21 @@ def _land_phase_now(db: DB, root_id: str, key: tuple[str, str], phase: str, sha:
             _settle_phase_pr(db, root.id, phase, "refused", "; ".join(why))
             return {"landed": False, "refused": why}
         try:
+            base = ws.base_branch
+            assert base is not None  # phase_reasons requires a base
+            if git.has_remote(ws.path):
+                session_sync.fetch(ws.repo_root, base)  # leaves the last fetched ref on failure
+            target = git.pr_base_ref(ws.path, base)
+            if target == f"refs/remotes/origin/{base}" and git.changed_files_match_base(ws.path, target, sha):
+                _PHASE_WAITING.pop(key, None)
+                _settle_phase_pr(db, root.id, phase, "skipped")
+                gates.tell(db, root.id, f"[brindle PR] Skipped the session PR for phase {phase!r}. "
+                           f"Its changes are already on origin/{base}.")
+                return {"landed": False, "skipped": True}
+            if not git.has_pr_changes(ws.path, target, sha):
+                reason = f"{sha[:12]} has no commits ahead of {base}"
+                _settle_phase_pr(db, root.id, phase, "refused", reason)
+                return {"landed": False, "refused": [reason]}
             url = _land_phase(db, root, ws, key, phase, sha)
         except BlockingIOError as e:
             return {"landed": False, "waiting": str(e)}
