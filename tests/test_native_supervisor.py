@@ -1,7 +1,7 @@
 """The native loop leading a session (docs/native-supervisor.md).
 
-One test per part, each xfail until its worker fills the part in
-(brindle.native.supervisor): the worker drops the marker with the stub."""
+One test per part (brindle.native.supervisor), New session's start of a
+native lead, and one end to end: a scripted endpoint leading a session."""
 
 import time
 from dataclasses import replace
@@ -190,6 +190,34 @@ def test_api_key_local_and_cloud_profiles_can_lead_but_not_a_subscription(db, ro
     creds = supervisor.launch_credentials(boss, root, led, None)
     assert creds.get("ORG_LLM_KEY") == "stored" and supervisor.supervisor_problem(led, creds) is None
     assert keystore.pane_keys(supervisor.credential_names(boss, str(repo))) == {"ORG_LLM_KEY": "stored"}
+
+
+def test_new_session_starts_a_native_lead_on_the_picked_profile(db, repo, monkeypatch):
+    """POST /sessions with provider "native" and a profile: the lead's row
+    runs that profile's endpoint whole; a subscription token is refused
+    before anything launches."""
+    from brindle.service import sessions as svc
+    from brindle.service.errors import ServiceError
+
+    agents_dir = repo / ".brindle" / "agents"
+    agents_dir.mkdir(parents=True, exist_ok=True)
+    for name, key_env in (("mine", "MY_KEY"), ("sub", SUBSCRIPTION_TOKEN)):
+        (agents_dir / f"{name}.md").write_text(
+            f"---\nname: {name}\ndescription: d\nprovider: native\napi: openai\nbase_url: https://h/v1\n"
+            f"model: m\napi_key_env: {key_env}\n---\nYou lead.\n")
+    monkeypatch.setenv("MY_KEY", "k")
+    monkeypatch.setenv(SUBSCRIPTION_TOKEN, "t")
+    launched = []
+    monkeypatch.setattr(agents, "_launch", lambda db, agent, ws, **kw: launched.append(agent.id))
+
+    with pytest.raises(ServiceError):
+        svc.start(db, str(repo), provider="native", profile="sub", watch=False)
+    assert launched == []
+    got = svc.start(db, str(repo), provider="native", profile="mine", watch=False, choice="a")
+    lead = db.get_agent(got.agent.id)
+    assert lead.provider == "native" and launched == [lead.id]
+    led = agents._profile_for(db, lead, got.workspace)
+    assert (led.base_url, led.model, led.api_key_env) == ("https://h/v1", "m", "MY_KEY")
 
 
 def test_native_supervisor_leads_through_an_assign_and_a_nudge(db, root, monkeypatch):

@@ -286,12 +286,67 @@ def tidy_branch(db: DB, ws: Workspace) -> tuple[Workspace, list[Note]]:
     return ws, notes
 
 
-def preflight(agent: str, provider: str | None, repo_root: str) -> list[str]:
-    """Why the chat can't start (no tmux, no CLI), if it can't."""
+def preflight(agent: str, provider: str | None, repo_root: str, *, route=None,
+              credentials: dict[str, str] | None = None) -> list[str]:
+    """Why the chat can't start (no tmux, no CLI), if it can't. A native
+    lead has no CLI: its ``route`` is checked against the ``credentials`` its
+    pane will get (native.supervisor.supervisor_problem)."""
     from brindle import doctor as doctor_mod
     from brindle.profiles import load_profile
 
-    return doctor_mod.preflight(provider or load_profile(agent, repo_root).provider)
+    provider = provider or load_profile(agent, repo_root).provider
+    if provider == "native":
+        from brindle.native import supervisor as native_supervisor
+
+        problems = [p for p in doctor_mod.preflight(provider) if p]
+        why = (native_supervisor.supervisor_problem(route, credentials or {}) if route is not None
+               else "no model was chosen for brindle's own loop to lead this session")
+        return [*problems, why] if why else problems
+    return doctor_mod.preflight(provider)
+
+
+def native_route(db: DB, ws: Workspace, *, model: str | None = None, profile: str | None = None):
+    """The effective route a native lead in ``ws`` runs, resolved once (the
+    supervisor profile's whole composition, agents._profile_for, on the
+    person's pick: ``profile``, a native profile, and/or ``model``, a
+    ``<maker>/<model>`` the catalog resolves; neither: the owner's choice),
+    with the credentials its pane will get: (route, credentials). The launch
+    records this route and runs it as recorded. A ServiceError when the pick
+    can't be read or the org's policy refuses it."""
+    from dataclasses import replace
+
+    from brindle.native import supervisor as native_supervisor
+    from brindle.profiles import ProfileError, _with_catalog_model, load_profile
+
+    choice = None
+    try:
+        if profile:
+            choice = load_profile(profile, ws.repo_root)
+            if model and model != choice.model:
+                choice = _with_catalog_model(replace(choice, model=model))
+        elif model:
+            base = load_profile(agents.SUPERVISOR, ws.repo_root)
+            choice = _with_catalog_model(replace(
+                base, provider="native", model=model, api=None, base_url=None, api_key_env=None,
+                region=None, project=None, local=False, context_tokens=None))
+    except (KeyError, ProfileError) as e:
+        raise ServiceError("invalid", str(e).strip("'\""), 400) from None
+    # The lead the launch will insert, unsaved: its route is worked out as the runner's.
+    agent = Agent(agents.new_id(), ws.id, agents.SUPERVISOR, "native", None, "interactive", "starting", "",
+                  None, time.time(), headless=1)
+    if choice is not None:
+        agent._native_choice = choice
+    try:
+        m = agents.managed(ws.repo_root)
+        route = agents._profile_for(db, agent, ws, m)
+    except agents.AgentError as e:
+        raise ServiceError("forbidden", str(e), 403) from None
+    if choice is None and route.provider != "native":
+        raise ServiceError("invalid", "Pick a model for brindle's own loop to lead on (New session lists "
+                           "them), or make supervisor_profile a native profile", 400)
+    if why := native_supervisor.route_refusal(route, ws.repo_root, m):
+        raise ServiceError("forbidden", why, 403)
+    return route, native_supervisor.launch_credentials(agent, ws, route, m)
 
 
 def pause_transferred(db: DB, ws: Workspace) -> list[Note]:
@@ -335,9 +390,9 @@ def supervisor_problem(provider: str, repo_root: str | None, acc=None) -> tuple[
 
 
 def cli_name(provider: str) -> str:
-    from brindle.pro.team_policy import CLI_NAMES
+    from brindle.pro.team_policy import PROVIDER_NAMES
 
-    return CLI_NAMES.get(provider, provider)
+    return PROVIDER_NAMES.get(provider, provider)
 
 
 def _usable(repo_root: str | None):
@@ -402,8 +457,9 @@ def no_usable_provider() -> ServiceError:
 
 def launch(db: DB, ws: Workspace, *, provider: str | None = None, prompt: str | None = None,
            watch: bool = True, autopilot: bool | None = None,
-           defer: Callable[[], None] | None = None) -> Started:
+           defer: Callable[[], None] | None = None, route=None) -> Started:
     """Start the supervisor chat in ``ws`` with the goal driver always on.
+    ``route``: a native lead's route (native_route), recorded and run as is.
     ``defer``: answer once its row exists and start the CLI behind that; the
     callable runs when its window is up (agents.spawn's defer_launch)."""
     ready = _ready_now.get()
@@ -419,7 +475,7 @@ def launch(db: DB, ws: Workspace, *, provider: str | None = None, prompt: str | 
 
     a = agents.spawn(db, ws, agents.SUPERVISOR, prompt=prompt, provider_name=provider,
                      watch_pane=watch, background_setup=True, autopilot=True, person_prompt=True,
-                     **({"defer_launch": True, "launched": launched} if defer else {}))
+                     route=route, **({"defer_launch": True, "launched": launched} if defer else {}))
     if defer is None and ready is not None:
         ready.window = time.time()      # launched before answering
     return Started(a, ws, True)
@@ -603,7 +659,7 @@ def start(db: DB, repo_root: str, *, provider: str | None = None, prompt: str | 
           watch: bool = True, autopilot: bool | None = None, branch: str | None = None,
           worktree: str | None = None, choice: str | None = None,
           session_id: str | None = None, fetched: Future[str] | None = None,
-          defer: bool = False) -> Started | Opened | Conflict:
+          defer: bool = False, model: str | None = None, profile: str | None = None) -> Started | Opened | Conflict:
     """A fresh supervisor session in ``repo_root``'s checkout, or (with
     ``branch``/``worktree``) in that worktree. With a session already running
     in the repo, a Conflict until ``choice`` and ``session_id`` say what to do
@@ -615,7 +671,9 @@ def start(db: DB, repo_root: str, *, provider: str | None = None, prompt: str | 
     worktree's start point already being fetched (prefetch). ``defer``: the
     answer comes once the session's row exists and its CLI starts behind it
     (a failed launch marks the session failed and says why on the bus, see
-    agents._launch_deferred); a caller that prints errors (the CLI) leaves it off."""
+    agents._launch_deferred); a caller that prints errors (the CLI) leaves it off.
+    ``model`` and ``profile``: the person's pick for a lead on brindle's own
+    loop (provider "native"; see native_route)."""
     with create_timing() as steps, codemap.refreshes_held() as refreshes:
         notes: list[Note] = []
         finish, fresh = None, False
@@ -638,8 +696,13 @@ def start(db: DB, repo_root: str, *, provider: str | None = None, prompt: str | 
             provider = supervisor_provider(ws.repo_root, provider)
         if provider is None:
             raise no_usable_provider()
+        route, lead = None, {}
+        if provider == "native":
+            with create_step("route_s"):
+                route, credentials = native_route(db, ws, model=model, profile=profile)
+            lead = {"route": route, "credentials": credentials}
         with create_step("preflight_s"):
-            problems = preflight(agents.SUPERVISOR, provider, ws.repo_root)
+            problems = preflight(agents.SUPERVISOR, provider, ws.repo_root, **lead)
         if problems:
             raise ServiceError("unavailable", "; ".join(problems), 503)
         with create_step("pause_transferred_s"):
@@ -655,7 +718,7 @@ def start(db: DB, repo_root: str, *, provider: str | None = None, prompt: str | 
                 # retention closes dropped sessions' windows by their stored pane ids,
                 # which a freshly started tmux server hands out again from %0.
                 started = launch(db, ws, provider=provider, prompt=prompt, watch=watch, autopilot=autopilot,
-                                 defer=(lambda: cull_detached(ws.repo_root)) if defer else None)
+                                 **({"route": route} if route is not None else {}), defer=(lambda: cull_detached(ws.repo_root)) if defer else None)
         finally:
             agents._launch_steps.reset(token)
         steps["root"] = started.agent.id

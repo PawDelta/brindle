@@ -561,7 +561,7 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
         elif lead:
             # Claimed with its sender: the person's words reach autopilot once, at their claim.
             got = supervisor.take_turn_input(db, agent_id)
-            msg = got and _Input(got.source.id, got.text)
+            msg = got and _Input(got.source.id, got.source.text, got.source.prefix)
         else:
             msg = db.pop_pending(agent_id)
         if msg is None:
@@ -576,7 +576,7 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
             from brindle import launch_health
             launch_health.delivered(db, agent, launch_health.before_delivery(db, agent))
             with stop.turn():
-                answer = loop.run(msg.body, message_id=msg.id)
+                answer = loop.run(msg.body, message_id=msg.id, prefix=getattr(msg, "prefix", ""))
         except KeyboardInterrupt:
             # The person's Stop: the turn ended `stopped`; nothing is reminded, the next message is theirs.
             save_finished_turn()
@@ -629,6 +629,7 @@ class _Input:
     """A supervisor's claimed turn input, shaped as the queued message it came from."""
     id: int
     body: str
+    prefix: str     # who sent it (supervisor._lead), for the model, kept apart from the text
 
 
 def _drain(db: DB, agent_id: str) -> list[InboxInput]:

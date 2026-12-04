@@ -302,7 +302,9 @@ def start_session(db: DB, params: dict, body: Body) -> Any:
                         prompt=_get(body, "prompt"), watch=_get(body, "watch", bool, True),
                         autopilot=_get(body, "autopilot", bool), branch=branch,
                         worktree=worktree, choice=_get(body, "choice"),
-                        session_id=_get(body, "session_id"), fetched=fetched, defer=True)
+                        session_id=_get(body, "session_id"), fetched=fetched, defer=True,
+                        # New session's "In brindle" pick (native.leads): what the lead runs on.
+                        model=_get(body, "model"), profile=_get(body, "profile"))
     if isinstance(got, svc.Opened):
         return {"opened": SessionDTO.from_agent(got.root).to_json()}
     if isinstance(got, svc.Started):

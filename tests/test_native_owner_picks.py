@@ -1,12 +1,13 @@
 import json
 import sqlite3
+from functools import partial
 from pathlib import Path
 
 import pytest
 
-from brindle import agents, chat
+from brindle import agents, chat, mcp_server
 from brindle.db import Agent, NATIVE_RECOVERY, Workspace
-from brindle.native import events, runner
+from brindle.native import events, runner, supervisor
 from brindle.native.client import ClientError, CredentialError, Reply, ToolCall
 from brindle.native.events import read
 from brindle.native.loop import SUMMARY_SYSTEM, NativeAgent
@@ -51,6 +52,8 @@ def test_native_continue_resend(db, tmp_path, monkeypatch, scenario):
     monkeypatch.setattr(sessions, "pull_main", lambda *args: [])
     monkeypatch.setattr(sessions, "pause_transferred", lambda *args: [])
     monkeypatch.setattr(agents, "launch_blockers", lambda *args, **kwargs: [])
+    # An interactive native agent leads: its brindle tools come from the server in-process.
+    monkeypatch.setattr(supervisor, "SupervisorTools", partial(supervisor.SupervisorTools, server=mcp_server.mcp))
 
     followup = "Include the test configuration."
     secret = "synthetic-value-from-the-worker-environment"
@@ -230,8 +233,8 @@ def test_native_continue_resend(db, tmp_path, monkeypatch, scenario):
     user_messages = [m["content"] for m in requests[-1] if m["role"] == "user"]
     if scenario == "context-pressure":
         active_inputs = user_messages[-(len(extra_inputs) + 1):]
-        assert active_inputs[0] == prompt
-        assert [text.partition("\n")[2] for text in active_inputs[1:]] == extra_inputs
+        # A lead's turn input says who sent it, as the ones drained mid-turn do.
+        assert [text.partition("\n")[2] for text in active_inputs] == [prompt, *extra_inputs]
     assert sum(prompt in content for content in user_messages) == 1
     assert sum(followup in content for content in user_messages) == int(
         scenario in ("new-message", "drained-message", "redacted-input", "answered")
