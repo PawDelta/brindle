@@ -294,7 +294,9 @@ def start_session(db: DB, params: dict, body: Body) -> Any:
                 if git.missing_user_identity(repo_root):
                     raise ServiceError("git_identity_missing", git.IDENTITY_MESSAGE, 409)
                 provider = svc.supervisor_provider(repo_root, provider)
-                blocked = session_blockers(db, repo, provider)
+                # A lead on brindle's own loop has no CLI to install or sign in to: its
+                # preflight is its resolved route's, with the pick's model and profile (svc.start).
+                blocked = session_blockers(db, repo, provider) if provider != "native" else None
                 if blocked:
                     usable = svc.usable_providers(repo_root) if provider else []
                     return SessionBlocked(blocked.items, [p for p in usable if p != provider])

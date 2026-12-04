@@ -346,7 +346,20 @@ def native_route(db: DB, ws: Workspace, *, model: str | None = None, profile: st
                            "them), or make supervisor_profile a native profile", 400)
     if why := native_supervisor.route_refusal(route, ws.repo_root, m):
         raise ServiceError("forbidden", why, 403)
-    return route, native_supervisor.launch_credentials(agent, ws, route, m)
+    credentials = native_supervisor.launch_credentials(agent, ws, route, m)
+    if model and not profile and route.api_key_env and not credentials.get(route.api_key_env):
+        # A maker's key goes by several names (native.leads.KEYS lists the pick for any
+        # of them, stored ones too), and the catalog named the first it saw in this
+        # process's environment: pin the one this launch's pane will actually get.
+        from brindle.native import leads
+
+        for alias in next((names for names, _, _ in leads.KEYS if route.api_key_env in names), ()):
+            other = replace(route, api_key_env=alias)
+            got = native_supervisor.launch_credentials(agent, ws, other, m)
+            if got.get(alias):
+                route, credentials = other, got
+                break
+    return route, credentials
 
 
 def pause_transferred(db: DB, ws: Workspace) -> list[Note]:
