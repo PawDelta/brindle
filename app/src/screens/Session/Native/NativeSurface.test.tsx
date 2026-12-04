@@ -44,13 +44,13 @@ it("Retry now releases the held request once and says so, or that it failed", as
     </DaemonContext.Provider>,
   );
   const line = await shown.findByTestId("resending");
-  const retry = () => shown.getByRole("button", { name: "Retry now" });
-  fireEvent.click(retry());
-  fireEvent.click(retry());                                     // still on its way: not sent twice
+  const hurry = () => shown.getByRole("button", { name: "Retry now" });
+  fireEvent.click(hurry());
+  fireEvent.click(hurry());                                     // still on its way: not sent twice
   expect(line.dataset.state).toBe("sending");
   await act(async () => answers[0].reject(new Error("daemon down")));
   expect(line.dataset.state).toBe("failed");
-  fireEvent.click(retry());
+  fireEvent.click(hurry());
   await act(async () => answers[1].resolve({ delivered: true }));
   expect(line.dataset.state).toBe("sent");
   expect(shown.queryByRole("button", { name: "Retry now" })).toBeNull();
