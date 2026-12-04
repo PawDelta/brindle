@@ -17,11 +17,14 @@ import secrets
 import selectors
 import socket
 import stat
+import subprocess
+import sys
 import threading
 import time
 import urllib.parse
 import urllib.request
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
@@ -2535,6 +2538,71 @@ def _due(state: dict, today: str, surface: str = "cli") -> bool:
     return _notice_current(state) and (not isinstance(last, str) or last < today)
 
 
+_SUPERVISOR_PROMPT = "active-ping-supervisor-prompt"
+
+
+@dataclass(frozen=True)
+class _PromptActivity:
+    day: str
+    # The detached CLI helper has a working directory. The daemon checks the
+    # workspaces that recorded a prompt instead.
+    workspaces: tuple[str, ...] = ()
+
+
+def note_supervisor_prompt(db, agent) -> None:
+    """Leave only the prompt's local day for the daemon or a detached helper."""
+    try:
+        if in_ci() or airgap.enabled() or any(says_off(os.environ.get(name), name) for name in OPT_OUTS):
+            return
+        today = _today()
+        state = config._read_json(_state_path())
+        if not (_due(state, today) and consented(state) and config.active_ping_setting()) or state.get(ENV_OPT_OUT):
+            return
+        if db.mark(agent.id, _SUPERVISOR_PROMPT) != today:
+            db.set_mark(agent.id, _SUPERVISOR_PROMPT, today)
+        if not _daemon_listening() and (workspace := db.get_workspace(agent.workspace_id)):
+            from brindle import spawn
+
+            with _reserved_pending(count_activity=True) as owned:
+                if owned is not None:
+                    args = [sys.executable, *subprocess._args_from_interpreter_flags(), "-P", "-m",
+                            "brindle.active_ping", str(owned), "--prompt-day", today]
+                    spawn.detach(args, cwd=workspace.path, pass_fds=(owned,))
+    except Exception:  # noqa: BLE001 - telemetry must never fail the hook
+        pass
+
+
+def _daemon_listening() -> bool:
+    from brindle.daemon import lifecycle
+
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.setblocking(False)
+            if sock.connect_ex(str(lifecycle.socket_path())) in (0, errno.EAGAIN, errno.EINPROGRESS):
+                return True
+    except OSError:
+        pass
+    # The Unix socket can be disabled explicitly on a TCP daemon.
+    return lifecycle.running() is not None
+
+
+def sweep_supervisor_prompts(db) -> None:
+    """Schedule the CLI day's ping on the daemon's existing maintenance pass."""
+    try:
+        today = _today()
+        if not _due(config._read_json(_state_path()), today):
+            return
+        repos = set()
+        for row in db.marks_of_kind(_SUPERVISOR_PROMPT):
+            if row["value"] == today and (agent := db.get_agent(row["agent_id"])):
+                if workspace := db.get_workspace(agent.workspace_id):
+                    repos.add(workspace.path)
+        if repos:
+            send_in_background(prompt=_PromptActivity(today, tuple(sorted(repos))))
+    except Exception:  # noqa: BLE001 - telemetry must never stop maintenance
+        pass
+
+
 def send_if_due(*, app: bool = False, version: str | None = None, count_activity: bool = True) -> None:
     """Send pending forgets, then activity if requested.
 
@@ -2562,17 +2630,7 @@ def send_if_due(*, app: bool = False, version: str | None = None, count_activity
         if not _may_send(app):
             return
         if _due(config._read_json(path), _today(), "app" if app else "cli"):
-            # One send at a time per install: a trigger that finds one in flight
-            # (another request's thread, another command's helper) leaves it be.
-            with _locked(path.with_name("active-ping-send.json")):
-                # A ping held back at its last check (a forget request went
-                # or is going meanwhile: _send_claimed gave its day back)
-                # goes once that dispatch is done and its quiet while past.
-                for _ in range(DEFERRALS):
-                    if _send_claimed(path, app=app, version=version) != DEFERRED:
-                        break
-                    _wait_for_forget_dispatch()
-                    _wait_out_quiet(app)
+            _dispatch_activity(path, app=app, version=version)
     except Exception:
         pass
     try:
@@ -2587,7 +2645,19 @@ DEFERRED = "deferred"
 DEFERRALS = 3   # how many times one trigger's ping may be held back and claimed again
 
 
-def _send_claimed(path: Path, *, app: bool, version: str | None = None) -> str | None:
+def _dispatch_activity(path: Path, *, app: bool, version: str | None = None,
+                       prompt: _PromptActivity | None = None) -> None:
+    # A trigger leaves another process or thread's in-flight send alone.
+    with _locked(path.with_name("active-ping-send.json")):
+        for _ in range(DEFERRALS):
+            if _send_claimed(path, app=app, version=version, prompt=prompt) != DEFERRED:
+                break
+            _wait_for_forget_dispatch()
+            _wait_out_quiet(app)
+
+
+def _send_claimed(path: Path, *, app: bool, version: str | None = None,
+                  prompt: _PromptActivity | None = None) -> str | None:
     """Claim the day's ping and send it. DEFERRED when a forget request went
     a moment ago or is going (_quiet_locked), at the claim or at the last
     check before the write: the day is given back, for the caller to claim
@@ -2608,17 +2678,28 @@ def _send_claimed(path: Path, *, app: bool, version: str | None = None) -> str |
     # a token refresh or a count. Taken before the state's lock, as a sign-in
     # change does.
     surface = "app" if app else "cli"
+    daemon = app or (prompt is not None and bool(prompt.workspaces))
+
+    def prompt_repo_allows() -> bool:
+        return prompt is None or not prompt.workspaces or any(
+            _repo_verdict("prompt-allows", workspace, _path_allows_ping, closed=False)
+            for workspace in prompt.workspaces
+        )
+
+    def allowed() -> bool:
+        return (prompt is None or prompt.day == _today()) and _may_send_locked(daemon) and prompt_repo_allows()
+
     # No repo config is read under these locks: what the checks under them
     # use is read now (_snapshot_repos), and again once connected.
-    _snapshot_repos(app)
+    _snapshot_repos(daemon, extra=prompt_repo_allows)
     with auth.refresh_lock(), _locked(path):
         # Read again now that this trigger holds the send: the first read may be
         # from before another trigger sent, or before the person opted out.
-        if not _may_send_locked(app):
+        if not allowed():
             return None
         state = config._read_json(path)
         today = _today()
-        if not _due(state, today, surface):
+        if (prompt is not None and prompt.day != today) or not _due(state, today, surface):
             return None
         if _quiet_locked(state, app):
             return DEFERRED
@@ -2635,12 +2716,12 @@ def _send_claimed(path: Path, *, app: bool, version: str | None = None) -> str |
         base = _base()
         _note_sent_to(state, install, base)
         config._replace_json(path, state)
-    if not _may_send(app):
+    if not allowed():
         return None
     client, target = _connect(base=base)
     until = _deadlines.get(id(client))
     try:
-        _snapshot_repos(app, fresh=True)    # an air gap set while it connected is seen
+        _snapshot_repos(daemon, fresh=True, extra=prompt_repo_allows)
         # From the last check to the answer, the dispatch lock: a disable
         # made meanwhile waits for this request (at most its deadline), and
         # one made before the check sends nothing. Its lock waits end at the
@@ -2658,7 +2739,7 @@ def _send_claimed(path: Path, *, app: bool, version: str | None = None) -> str |
                     # are the ones kept for the sign-in in place now; with none,
                     # the ping goes without them (an unknown answer is never
                     # staff, and never holds a send).
-                    if not _may_send_locked(app):
+                    if not allowed():
                         return None
                     state = config._read_json(path)
                     if state.get("install") != install:
@@ -2855,10 +2936,29 @@ def send_later(*, app: bool = False, version: str | None = None, count_activity:
     surface's NOT_BEFORE, which send_if_due waits out and every claim and
     write checks, is the schedule then, sooner or later, never right after
     the notice."""
+    _wait_to_send(app)
+    send_if_due(app=app, version=version, count_activity=count_activity)
+
+
+def _wait_to_send(app: bool) -> None:
     seen = _acknowledged_at()
     scheduled = _first_send_scheduled(app)
     _wait_for(lambda: _acknowledged_at() != seen, scheduled or _now() + _delay(app))
-    send_if_due(app=app, version=version, count_activity=count_activity)
+
+
+def _send_prompt_later(prompt: _PromptActivity) -> None:
+    try:
+        daemon = bool(prompt.workspaces)
+        path = _state_path()
+        if prompt.day != _today() or not _due(config._read_json(path), prompt.day) or not _may_send(daemon):
+            return
+        learn_staff()
+        _wait_to_send(False)
+        _wait_out_quiet(False)
+        _retire_cleared_roots(daemon)
+        _dispatch_activity(path, app=False, prompt=prompt)
+    except Exception:  # noqa: BLE001 - best effort, like other activity sends
+        pass
 
 
 def _first_send_scheduled(app: bool) -> float | None:
@@ -3376,29 +3476,39 @@ def send_pending(owned: int | None = None, *, count_activity: bool = True) -> No
         send_later(count_activity=count_activity)
 
 
-# The one send this process has waiting or in flight (send_in_background).
+# One send per surface can be waiting or in flight in this process.
 _scheduled: threading.Thread | None = None
+_prompt_scheduled: threading.Thread | None = None
 _scheduling = threading.Lock()
 # The app's version, as its last send request gave it (app_trigger): a send a
 # funnel step asks for (routes_active_ping) carries it too.
 _app_version: str | None = None
 
 
-def send_in_background(*, app: bool = False, version: str | None = None) -> None:
+def send_in_background(*, app: bool = False, version: str | None = None,
+                       prompt: _PromptActivity | None = None) -> None:
     """Send a while from now, on a thread. A trigger that finds this process's
     send still waiting or sending leaves it be: it reads everything afresh
     when it goes."""
-    global _scheduled
+    global _scheduled, _prompt_scheduled
     with _scheduling:
-        if _scheduled is not None and _scheduled.is_alive():
+        pending = _scheduled if prompt is None else _prompt_scheduled
+        if pending is not None and pending.is_alive():
             return
-        thread = threading.Thread(target=send_later, kwargs={"app": app, "version": version}, daemon=True,
-                                  name="brindle-active-ping")
+        if prompt is None:
+            thread = threading.Thread(target=send_later, kwargs={"app": app, "version": version}, daemon=True,
+                                      name="brindle-active-ping")
+        else:
+            thread = threading.Thread(target=_send_prompt_later, args=(prompt,), daemon=True,
+                                      name="brindle-active-ping-cli")
         try:
             thread.start()
         except RuntimeError:
             return
-        _scheduled = thread
+        if prompt is None:
+            _scheduled = thread
+        else:
+            _prompt_scheduled = thread
 
 
 # The funnel's sender in this process (schedule_funnel), while it has steps to wait for.
@@ -3449,10 +3559,15 @@ def _send_funnel_steps() -> None:
 
 def _main(args: list[str]) -> None:
     owned = int(args[0]) if args and args[0].isdigit() else None
+    if owned is not None and len(args) == 3 and args[1] == "--prompt-day":
+        try:
+            if not _daemon_listening():
+                _send_prompt_later(_PromptActivity(args[2]))
+        finally:
+            os.close(owned)
+        return
     send_pending(owned, count_activity="--privacy-only" not in args[1:])
 
 
 if __name__ == "__main__":
-    import sys
-
     _main(sys.argv[1:])

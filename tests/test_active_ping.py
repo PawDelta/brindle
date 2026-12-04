@@ -21,9 +21,10 @@ from typer.testing import CliRunner
 import pro_fixtures
 from pro_fixtures import signing_key  # noqa: F401 - fixture
 
-from brindle import active_ping, cli, config, debuglog, login_shell_env, sidebar_follow, telemetry_region
+from brindle import active_ping, cli, config, cull, debuglog, login_shell_env, sidebar_follow, spawn, telemetry_region
 from brindle.daemon import lifecycle, peer
 from brindle.daemon.app import build_app
+from brindle.db import Agent, Workspace
 from brindle.pro import auth
 
 SEND_IN_BACKGROUND = active_ping.send_in_background     # the real dispatcher, before `ping` queues it
@@ -140,8 +141,11 @@ def ping(tmp_path, monkeypatch):
 
     monkeypatch.setattr(active_ping.http.client, "HTTPSConnection", Connection)
 
-    def queue(*owned, **kwargs):    # a command's helper is handed its reservation (owned)
-        jobs.append(lambda: active_ping.send_if_due(**kwargs))
+    def queue(*owned, prompt=None, **kwargs):    # a command's helper is handed its reservation (owned)
+        if prompt is None:
+            jobs.append(lambda: active_ping.send_if_due(**kwargs))
+        else:
+            jobs.append(lambda: active_ping._send_prompt_later(prompt))
 
     def helper(owned, *, count_activity=True):
         def send():
@@ -192,6 +196,60 @@ def ping(tmp_path, monkeypatch):
 
     return SimpleNamespace(app=app, command=command, drain=drain, requests=requests, clock=clock, hooks=hooks,
                            replies=replies, hops=hops, response_headers=response_headers)
+
+
+@pytest.mark.parametrize("profile, parent_id, prompt, daemon, counted", [
+    pytest.param("supervisor", None, "Take a look at the logs", True, True, id="person-daemon"),
+    pytest.param("supervisor", None, "Take a look at the logs", False, True,
+                 marks=pytest.mark.variant("CLI-only use must count even without the app daemon"), id="person-cli-only"),
+    pytest.param("supervisor", None, "brindle delivered this message:\nThe logs are ready.", True, False,
+                 marks=pytest.mark.variant("a delivered prompt must not count even without its delivery record"),
+                 id="delivered"),
+    pytest.param("supervisor", None, "[brindle autopilot] You have unread messages.", True, False,
+                 marks=pytest.mark.variant("a stop-hook nudge must not count"), id="nudge"),
+    pytest.param("developer", "boss", "Take a look at the logs", True, False,
+                 marks=pytest.mark.variant("a person speaking to an interactive worker must not count"), id="worker"),
+])
+def test_prompt_submit_counts_supervisor_use(ping, db, tmp_path, monkeypatch, profile, parent_id, prompt, daemon,
+                                          counted):
+    path = str(tmp_path)
+    db.add_workspace(Workspace("ws", path, "main", "main", "main", None, path, None, "brindle", 0))
+    db.add_agent(Agent("agent", "ws", profile, "claude", parent_id, "interactive", "idle", "@1", None, 0))
+    _set_state(notice_seen=active_ping.POLICY_VERSION)
+    monkeypatch.setattr(cull, "claim", lambda now: False)
+    if daemon:
+        monkeypatch.setattr(active_ping, "_daemon_listening", lambda: True)
+    pending = []
+
+    def detach(argv, *, cwd, pass_fds):
+        pending.append([str(os.dup(pass_fds[0])), *argv[-2:]])
+
+    monkeypatch.setattr(spawn, "detach", detach)
+
+    def submit():
+        with monkeypatch.context() as terminal:
+            terminal.setenv("CLAUDECODE", "1")
+            result = CliRunner().invoke(cli.app, ("_hook", "prompt-submit", "--agent", "agent"),
+                                        input=json.dumps({"prompt": prompt}))
+            assert result.exit_code == 0, result.exception
+            assert ping.requests == []
+
+    try:
+        submit()
+        submit()
+        if daemon:
+            assert pending == []
+            lifecycle._cull_sweep()
+            lifecycle._cull_sweep()
+        else:
+            assert len(pending) == 1
+            active_ping._main(pending.pop())
+        ping.drain()
+        payloads = [json.loads(body) for _, _, route, body, _ in ping.requests if route.endswith("/active")]
+        assert [body["surface"] for body in payloads] == (["cli"] if counted else [])
+    finally:
+        for args in pending:
+            os.close(int(args[0]))
 
 
 @pytest.mark.variant("each surface claims its own day, with ping v2's fields computed at send time")
