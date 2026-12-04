@@ -727,6 +727,9 @@ def seed(history: list[bytes], screen: list[bytes], rows_shown: int, cursor: tup
     history, its ``rows_shown`` rows the screen's foot, the cursor at ``cursor``
     (the screen's column and row) and ``modes`` set. Whatever xterm.js had, its
     scrollback too, goes first. Each row's colours end with it."""
+    # A pane shorter than the view (another, smaller client shares its window) is padded to the view's rows: its
+    # output places the cursor from its own top row, which must be the view's.
+    screen = screen + [b""] * (rows_shown - len(screen))
     rows = history + screen
     out = [SYNC_START, b"\x1b[?1049l\x1b[m\x1b[H\x1b[2J\x1b[3J", b"\x1b[m\r\n".join(rows), b"\x1b[m"]
     out += [b"\x1b[?%s%s" % mode for mode in modes.items() if mode[0] != b"1049"]

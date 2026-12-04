@@ -93,7 +93,7 @@ const fake = vi.hoisted(() => {
     private shown: string[] = [];
     private parsed: Listener<void>[] = [];
     private keys: ((e: KeyboardEvent) => boolean) | undefined;
-    buffer = { active: { type: "normal", viewportY: 0, baseY: 0, getLine: (y: number) => ({ translateToString: () => this.shown[y] ?? "" }) } };
+    buffer = { active: { type: "normal", viewportY: 0, getLine: (y: number) => ({ translateToString: () => this.shown[y] ?? "" }) } };
     onWriteParsed(fn: Listener<void>) {
       this.parsed.push(fn);
       return { dispose: () => (this.parsed = this.parsed.filter((f) => f !== fn)) };

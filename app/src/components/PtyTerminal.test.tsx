@@ -148,6 +148,28 @@ it("holds a seed while the person reads back or has text selected, and writes it
   expect([text(0), term().buffer.active.length]).toEqual(["c1", 30]);
 });
 
+it("takes a paste once a psmux view's seed is drawn, on its normal screen, and tells it no theme switch (no tmux client to take the report)", async () => {
+  const { written, clipboard, opened, term } = mount();
+  clipboard.text = "pasted";
+  commandV(term().textarea!);
+  await settled();
+  expect(written).toEqual([]);
+  act(() => opened.handlers!.onHistory!({ lines: 0, scrollback: 50000 }));
+  act(() => opened.handlers!.onData(new TextEncoder().encode(seedOf(rowsOf("h", 3)))));
+  await parsed(term());
+  await settled();
+  expect([term().buffer.active.type, written]).toEqual(["normal", ["\x1b[200~pasted\x1b[201~"]]);
+  try {
+    act(() => void (document.documentElement.dataset.theme = document.documentElement.dataset.theme === "light" ? "dark" : "light"));
+    await waitFor(() => expect(term().options.theme?.background).toBe(shellTheme().background));
+    await parsed(term());
+    await settled();
+    expect(written).toEqual(["\x1b[200~pasted\x1b[201~"]);
+  } finally {
+    delete document.documentElement.dataset.theme;
+  }
+});
+
 it("attaches drops only under the cursor and keeps typing behind the returned paste, showing the refusal reason", async () => {
   let finish: (value: { text: string }) => void = () => {};
   const attach = vi.fn(() => new Promise<{ text: string }>(ok => { finish = ok; }));

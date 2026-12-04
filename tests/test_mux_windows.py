@@ -551,13 +551,14 @@ def test_a_view_starts_from_the_screen_not_from_what_psmux_kept(control, brindle
 
 @pytest.mark.variant("the re-seed tests run the seed builder; only this one checks its bytes")
 def test_a_seed_leaves_xterms_buffer_holding_the_history_and_the_screen():
-    """capture-pane gives the history, then the screen; xterm.js shows the screen at its foot."""
+    """capture-pane gives the history, then the screen; xterm.js shows the screen at its foot, from its top row
+    even where the pane is shorter than the view (its output places the cursor from that row)."""
     history, screen = pty_view.split_capture([b"h1", b"\x1b[31mh2", b"s1"], 2, 2)
     assert (history, screen) == ([b"h1", b"\x1b[31mh2"], [b"s1", b""])
     assert pty_view.seed(history, screen, 3, (4, 0), {b"1049": b"l", b"2004": b"h"}) == (
         b"\x1b[?2026h\x1b[?1049l\x1b[m\x1b[H\x1b[2J\x1b[3J"
-        b"h1\x1b[m\r\n\x1b[31mh2\x1b[m\r\ns1\x1b[m\r\n\x1b[m"
-        b"\x1b[?2004h\x1b[2;5H\x1b[?2026l")
+        b"h1\x1b[m\r\n\x1b[31mh2\x1b[m\r\ns1\x1b[m\r\n\x1b[m\r\n\x1b[m"
+        b"\x1b[?2004h\x1b[1;5H\x1b[?2026l")
 
 
 @pytest.mark.parametrize("drift, shown", [

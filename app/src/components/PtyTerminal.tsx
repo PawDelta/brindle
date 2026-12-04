@@ -450,10 +450,10 @@ export function PtyTerminal({ at, open, copy, paste, attachments, openUrl, onVie
       const read = rowsRead.current;
       const buffer = term.buffer.active;
       // Only tmux's screen (the alternate one) is the pane's; the client's own lines before it aren't. A psmux view's
-      // screen is the pane's, at the foot of its history.
-      if (gone || !read || (buffer.type !== "alternate" && !historied)) return;
+      // normal screen isn't read either: a crop of its foot would clip the scroll bar's slider there, and history.
+      if (gone || !read || buffer.type !== "alternate") return;
       const rows: string[] = [];
-      for (let y = 0; y < term.rows; y++) rows.push(buffer.getLine(buffer.baseY + y)?.translateToString(true, crop.left, crop.left + shownCols()) ?? "");
+      for (let y = 0; y < term.rows; y++) rows.push(buffer.getLine(buffer.viewportY + y)?.translateToString(true, crop.left, crop.left + shownCols()) ?? "");
       read(rows);
     };
     const parsed = term.onWriteParsed(readRows);
@@ -531,8 +531,9 @@ export function PtyTerminal({ at, open, copy, paste, attachments, openUrl, onVie
       term.write(lift.refresh(), () => {
         if (gone || theme !== told) return;
         recontrastBuffer(term, lifted.current);
-        // Not attached yet: tmux reads the colours as they are then.
-        if (attached) pty.write(`\x1b[?997;${theme === "dark" ? 1 : 2}n`);
+        // Not attached yet: tmux reads the colours as they are then. A psmux view has no tmux client to take the
+        // report: it would reach the pane as typing.
+        if (attached && !historied) pty.write(`\x1b[?997;${theme === "dark" ? 1 : 2}n`);
       });
     };
     // What goes to the pane, in the order the person made it: a ⌘V holds its place while the clipboard is read,
