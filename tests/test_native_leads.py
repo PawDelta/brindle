@@ -97,3 +97,39 @@ def test_cloud_profiles_need_a_credential_the_runner_signs_with(repo, tmp_path, 
     assert offered() == []
     creds.write_text("[dev]\naws_access_key_id = test-id\naws_secret_access_key = test-secret\n")
     assert offered() == [("Bedrock", "bed")]
+
+
+def test_bedrock_readiness_follows_the_stored_profile_without_minting(repo, tmp_path, monkeypatch):
+    import hashlib
+    import json
+
+    from brindle import company_login
+    from brindle.native import cloud
+
+    _no_keys(monkeypatch)
+    _profile(repo, "bed", "api: bedrock\nregion: us-east-1\nmodel: anthropic.claude-sonnet-5-5\n")
+    for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_PROFILE", "AWS_DEFAULT_PROFILE",
+                 "AWS_SHARED_CREDENTIALS_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    # `brindle login` stored the SSO profile; the daemon's environment doesn't name it.
+    monkeypatch.setattr(company_login, "stored_env", lambda: {"AWS_PROFILE": "corp"})
+    monkeypatch.setenv("HOME", str(tmp_path))
+    config = tmp_path / "aws-config"
+    config.write_text("[profile corp]\nsso_session = corp\nsso_account_id = 1\nsso_role_name = dev\n"
+                      "[sso-session corp]\nsso_start_url = https://corp.example/start\nsso_region = us-east-1\n")
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(config))
+    cache = tmp_path / ".aws" / "sso" / "cache" / (hashlib.sha1(b"corp").hexdigest() + ".json")
+    cache.parent.mkdir(parents=True)
+
+    def no_network(*a, **k):
+        raise AssertionError("listing must not mint AWS credentials")
+
+    monkeypatch.setattr(cloud, "_fetch", no_network)
+
+    def offered():
+        return [(r.pays, r.profile) for r in leads.lead_models(str(repo), catalog_data={}, local_has=lambda *a: False)]
+
+    cache.write_text(json.dumps({"accessToken": "token", "expiresAt": "2999-01-01T00:00:00Z"}))
+    assert offered() == [("Bedrock", "bed")]
+    cache.write_text(json.dumps({"accessToken": "token", "expiresAt": "2000-01-01T00:00:00Z"}))
+    assert offered() == []
