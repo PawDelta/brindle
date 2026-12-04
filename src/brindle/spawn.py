@@ -706,6 +706,17 @@ def orphan(argv: list[str], output: Any = subprocess.DEVNULL) -> None:
     detach(orphaned(argv), stdout=output, stderr=output).wait()
 
 
+def command_line(argv: list[str]) -> str:
+    """The command line Windows' CreateProcess is given to start ``argv``, quoted as Popen quotes it."""
+    return subprocess.list2cmdline(argv)
+
+
+def command_line_units(argv: list[str]) -> int:
+    """The length of ``argv``'s command line (command_line) as CreateProcessW counts it:
+    UTF-16 code units, two for each character past U+FFFF (an emoji, say)."""
+    return len(command_line(argv).encode("utf-16-le", "surrogatepass")) // 2
+
+
 def in_console(argv: list[str]) -> int:
     """Run ``argv`` in this terminal to its end, for a process that has nothing
     else to do, and return its exit status (127: it didn't start). Ctrl-C

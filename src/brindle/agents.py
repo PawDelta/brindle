@@ -2134,7 +2134,9 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
     if prompt or db.pending_count(agent.id):
         with _launch_step("launch_health_s"):
             _prepare_launch_health(db, agent, ws, profile, m, argv_task=bool(prompt and provider.name != "shell"),
-                                   submitted_prompt=argv[-1] if prompt and provider.name == "codex" else (prompt or ""))
+                                   submitted_prompt=argv[-1] if prompt and (provider.name == "codex"
+                                                                            or providers.task_files(argv))
+                                   else (prompt or ""))
     else:
         # Resuming a conversation without delivering a new task must not
         # classify the previous turn's error as a current launch failure.
@@ -2313,6 +2315,8 @@ def run_headless(db: DB, agent_id: str, resume: str | None = None, *,
         except (OSError, providers.ClaudeTooOld, providers.CodexSandboxRefused) as e:
             print(f"brindle: couldn't start {provider.name}: {e}", flush=True)
             code = 127
+        if code == 0:   # this turn's task, if too long for Windows' command line; a failed turn runs again
+            providers.forget_tasks(agent_id)
         session = session or new_session
         agent = db.get_agent(agent_id)
         if agent is None:
@@ -4926,6 +4930,7 @@ def forget_files(agent: Agent) -> None:
 
     with suppress(OSError):      # Claude Code's system prompt on Windows (providers._system_prompt_file)
         (brindle_home() / "system-prompts" / f"{agent.id}.md").unlink()
+    providers.forget_tasks(agent.id)     # a task too long for Windows' command line
     if agent.provider == "opencode":
         from brindle import opencode
 
@@ -4955,6 +4960,9 @@ def close(db: DB, agent_id: str, panes: dict[str, bool] | None = None) -> Agent:
         plans.close_with_session(db, agent.id, dismissed_at=time.time())
     else:
         db.update_agent(agent.id, dismissed_at=time.time())
+    closed = db.get_agent(agent.id)
+    if closed is not None and closed.status == "done":     # a paused one may still be continued
+        providers.forget_tasks(agent.id)    # a task too long for Windows' command line
     bus.publish_agent(db, "agent.closed", agent.id)
     return agent
 

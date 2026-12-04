@@ -1,6 +1,9 @@
 """Prove brindle end to end on native Windows, in the VM, and write what happened to mvp-demo.json.
 
-Usage (on the Mac): python3 scripts/windows/mvp_demo.py [--keep] [--app <the Windows app's setup.exe>]
+Usage (on the Mac): python3 scripts/windows/mvp_demo.py [--keep] [--app <the Windows app's setup.exe>] [--long-task]
+
+--long-task runs only the step of a session whose first message is a 60,000-character task (past
+Windows' command line), after the repo and the daemon, and writes mvp-demo-long-task.json instead.
 
 Copies HEAD to the VM as scripts/winvm_run.py does (the same ssh config and folder),
 installs brindle there from that copy, and runs this file's other half in the VM:
@@ -26,6 +29,7 @@ import json
 import os
 import platform
 import re
+import secrets
 import shutil
 import sqlite3
 import subprocess
@@ -42,6 +46,7 @@ from pathlib import Path, PureWindowsPath
 
 REPO = Path(__file__).resolve().parents[2]
 REPORT = Path(__file__).resolve().with_name("mvp-demo.json")
+LONG_REPORT = REPORT.with_name("mvp-demo-long-task.json")     # --long-task's: the full record stays whole
 MARK = "MVP-DEMO-REPORT "
 LINE = "hello from native Windows"
 MINUTES = 25        # for the worker's task, its review and its merge together
@@ -97,7 +102,11 @@ BLOCKERS = [{"where": where, "problem": problem, "found": found, "test": test} f
      "behind", "run", "tests/test_launch_health.py::test_a_folder_is_trusted_on_windows_where_no_directory_opens"),
     ("config._replace_json", "os.replace onto config.json a reader had open: PUT /v1/app/theme failed (WinError 5)",
      "run", "tests/test_config.py::test_a_setting_is_written_on_windows_while_a_reader_has_the_file_open"),
+    ("providers.ClaudeCode.command", "the task was the last argument of Claude Code's command line: a task over about "
+     "32,000 characters failed to launch (WinError 206)", "read",
+     "test_a_task_of_any_length_reaches_claude_code_on_windows"),
 )]
+LONG_TASK = 60_000      # characters in the long task's step
 
 # -- in the VM ------------------------------------------------------------------------------------
 
@@ -133,6 +142,10 @@ def counted(names) -> str:
 
 class Failed(Exception):
     """A step that didn't pass, with why."""
+
+
+class Done(Exception):
+    """Every step asked for has passed (--long-task runs only that one)."""
 
 
 def powershell(command: str) -> str:
@@ -494,6 +507,56 @@ class Demo:
             raise Failed(f"its window was left: {left}")
         return said
 
+    def long_task(self) -> str:
+        """A session whose first message is far past Windows' command line: it starts, its agent reads the
+        whole task (its last line asks for a word drawn here) and answers, and it closes, its task file kept
+        while it can be continued and gone once it is removed."""
+        word = f"PINEAPPLE-{secrets.token_hex(4)}"
+        filler = "".join(f'Line {i:05d}: filler for a length test, "quoted", 100% ^caret^ %PATH% naïve 日本語 ☃; '
+                         "nothing to do here.\n" for i in range(LONG_TASK // 60))
+        tail = f"That was all filler. Now reply with the single word {word}"
+        task = filler[:LONG_TASK - len(tail)] + tail
+        got = self.call("/v1/sessions", {"repo": str(self.repo), "prompt": task, "name": "long task",
+                                         "provider": "claude", "watch": False})
+        if not got.get("id"):
+            raise Failed(f"no session started: {json.dumps(got)[:1500]}")
+        self.root, held = got["id"], []
+
+        def answered():
+            row = self.agent(self.root)
+            if row["status"] == "failed":
+                raise Failed(f"the session failed: {row['failed_why']}")
+            held[:] = held or list((self.home / "tasks").glob(f"{self.root}-*.md"))
+            return row["session_ref"] and self.said(row["session_ref"], word)
+
+        self.until(f"answer {word}", 6, answered)
+        if not held:
+            raise Failed(f"the {len(task)}-character task wasn't handed over in a task file")
+        if not self.psmux(self.server + "-beside", "list-sessions"):
+            self.psmux(self.server + "-beside", "new-session", "-d", "-s", "beside")
+        said = self.gone(lambda: self.call(f"/v1/sessions/{self.root}/close", {}))
+        # Closed unreported, the session is paused: continuing it reads the task from the file again.
+        if gone := [p.name for p in held if not p.exists()]:
+            raise Failed(f"its task file went when it closed, though it can be continued: {gone}")
+        self.call(f"/v1/agents/{self.root}/kill", {})
+        if left := [p.name for p in held if p.exists()]:
+            raise Failed(f"its task file was left after it was removed for good: {left}")
+        return (f"a {len(task)}-character task reached the agent through {held[0].name}, which it read; it answered "
+                f"{word}. Closed: {said}. Its task file is kept while it can be continued, and removed with it")
+
+    def said(self, session: str, word: str) -> bool:
+        """Whether Claude Code's transcript of ``session`` has an answer of the agent's that starts with
+        ``word``, drawn at random and found only at the task's end (a model may add a line saying why)."""
+        for transcript in [*self.home.rglob(f"{session}.jsonl"),
+                           *(Path.home() / ".claude" / "projects").glob(f"*/{session}.jsonl")]:
+            for line in transcript.read_text(encoding="utf-8", errors="replace").splitlines():
+                entry = json.loads(line) if line.startswith("{") else {}
+                content = (entry.get("message") or {}).get("content") if entry.get("type") == "assistant" else None
+                texts = [c.get("text", "") for c in content if isinstance(c, dict)] if isinstance(content, list) else []
+                if any(text.strip().split("\n", 1)[0].strip(".*`") == word for text in texts):
+                    return True
+        return False
+
     def practice(self) -> str:
         got = self.call("/v1/demo", {})
         if not got.get("id"):
@@ -614,13 +677,18 @@ def writable(remove, path: str, error: Exception) -> None:
         print(f"left {path}: {error}")
 
 
-def in_vm(commit: str, keep: bool, installer: Path | None) -> int:
+def in_vm(commit: str, keep: bool, installer: Path | None, long_only: bool = False) -> int:
     demo = Demo(commit)
     starts, gui = None, "not driven"
+    steps = 4 if long_only else 14
     try:
         starts = Starts(demo.base / "starts.log")
         demo.step("a clean BRINDLE_HOME and a fresh git repo", demo.make_repo)
         demo.step("the daemon runs natively", demo.start_daemon)
+        if long_only:
+            demo.step(f"a session given a {LONG_TASK}-character task answers it and closes", demo.long_task)
+            demo.step("no WSL process was started", lambda: no_wsl(starts))
+            raise Done
         if installer:
             try:
                 gui = demo.app(installer)
@@ -636,8 +704,11 @@ def in_vm(commit: str, keep: bool, installer: Path | None) -> int:
         demo.step("the merged commit is on the session branch", demo.on_branch)
         demo.step("the session's terminal is still live after the merge", demo.visible)
         demo.step("the session closes", demo.closed)
+        demo.step(f"a session given a {LONG_TASK}-character task answers it and closes", demo.long_task)
         demo.step("a practice run starts and ends", demo.practice)
         demo.step("no WSL process was started", lambda: no_wsl(starts))
+    except Done:
+        pass
     except Failed as e:
         if not demo.steps or demo.steps[-1]["ok"]:
             demo.steps.append({"name": "setup", "ok": False, "detail": str(e)})
@@ -653,7 +724,7 @@ def in_vm(commit: str, keep: bool, installer: Path | None) -> int:
         else:
             shutil.rmtree(demo.base, onexc=writable)
     print(MARK + json.dumps(redacted({
-        "ok": all(s["ok"] for s in demo.steps) and len(demo.steps) == 13,
+        "ok": all(s["ok"] for s in demo.steps) and len(demo.steps) == steps,
         "wsl": wsl, "app_gui": gui, "steps": demo.steps, "versions": versions(commit), "blockers_fixed": BLOCKERS})))
     return 0
 
@@ -662,15 +733,18 @@ def in_vm(commit: str, keep: bool, installer: Path | None) -> int:
 
 def main() -> int:
     if sys.argv[1:2] == ["--in-vm"]:
-        return in_vm(sys.argv[2], "--keep" in sys.argv, Path("app-setup.exe").resolve() if "--app" in sys.argv else None)
+        return in_vm(sys.argv[2], "--keep" in sys.argv, Path("app-setup.exe").resolve() if "--app" in sys.argv else None,
+                     long_only="--long-task" in sys.argv)
     flags = sys.argv[1:]
     installer = flags.pop(flags.index("--app") + 1) if "--app" in flags else None
     sys.path.insert(0, str(REPO / "scripts"))
     import winvm_run
 
-    REPORT.unlink(missing_ok=True)      # whatever happens, no earlier run's report is left as this one's
+    written = LONG_REPORT if "--long-task" in flags else REPORT
+    written.unlink(missing_ok=True)      # whatever happens, no earlier run's report is left as this one's
     dirty = subprocess.run(["git", "-C", str(REPO), "status", "--porcelain", "--", "src", "scripts", "pyproject.toml",
-                            f":!{REPORT.relative_to(REPO)}"], capture_output=True, text=True, check=True).stdout
+                            f":!{REPORT.relative_to(REPO)}", f":!{LONG_REPORT.relative_to(REPO)}"],
+                           capture_output=True, text=True, check=True).stdout
     if dirty:
         sys.exit("commit these first: the VM gets HEAD, and the report names its commit\n" + dirty)
     commit = subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True, text=True,
@@ -694,8 +768,8 @@ def main() -> int:
                 print(line.rstrip(), flush=True)
     if report is None:
         sys.exit(f"the VM sent no report (ssh exited {run.returncode})")
-    REPORT.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    print(f"ok: {report['ok']}. Wrote {REPORT.relative_to(REPO)}")
+    written.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"ok: {report['ok']}. Wrote {written.relative_to(REPO)}")
     return 0 if report["ok"] else 1
 
 

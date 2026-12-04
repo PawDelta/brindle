@@ -398,6 +398,9 @@ def sweep(db: DB, now: float | None = None) -> list[str]:
     removed = clean_locks(db, now)
     if removed:
         done.append(f"removed {removed} stale sidebar lock(s)")
+    removed = clean_task_files(db)
+    if removed:
+        done.append(f"removed {removed} ended session(s)' task file(s)")
 
     # 5. The Ollama server brindle started, once no running session uses it
     # (a chat whose tmux went away never paused, so nothing else stops it).
@@ -1480,6 +1483,29 @@ def auto_mode_note(a, ws) -> str:
             "If it's an ordinary command, auto mode is probably switched off in that session: run "
             "`claude --permission-mode auto` once yourself to see whether Claude Code has a notice "
             "to acknowledge, and check your Claude Code settings and usage limit.")
+
+
+def clean_task_files(db: DB) -> int:
+    """Delete the task files (providers._task_file, Windows) of agents that are gone or
+    done, whose conversations won't need them again. A paused or failed one's stays: it
+    resumes with only a word to continue (providers.forget_tasks), closed or not: its
+    dismissal says nothing here, and a reopen launches before it clears it.
+    Each agent is read just before its file goes: a launch records its status before it
+    writes its file, and each launch's file has a name of its own, so a launch under way
+    never loses one."""
+    from brindle import providers
+
+    removed = 0
+    for path, agent_id in providers.task_file_agents().items():
+        a = db.get_agent(agent_id)
+        if a is not None and a.status != "done":
+            continue
+        try:
+            path.unlink()
+            removed += 1
+        except OSError:
+            continue
+    return removed
 
 
 def clean_locks(db: DB, now: float | None = None) -> int:

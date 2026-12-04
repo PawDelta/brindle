@@ -1614,6 +1614,74 @@ def _system_prompt_file(agent_id: str, text: str) -> str:
     return path
 
 
+# Windows starts no program whose command line passes 32767 characters. The CLI's
+# line is carried whole by the pane's launcher (pane_run), which may itself sit
+# behind login_shell_env's shim or an installed brindle's .exe (which adds its
+# Python's path when it starts it): a launch is measured as the launcher's line,
+# with room to spare for those. psmux's own new-window line carries only a path
+# (tmux.Psmux.pane_argv), and no cmd.exe runs the CLI (spawn.in_console).
+WINDOWS_COMMAND_LINE = 24_000
+
+
+def _fits_windows(agent_id: str, argv: list[str]) -> bool:
+    from brindle import pane_run, spawn
+
+    return spawn.command_line_units(pane_run.argv(agent_id, argv)) <= WINDOWS_COMMAND_LINE
+
+
+def _task_folder() -> Path:
+    """Tasks too long for Windows' command line, one private file per launch."""
+    return brindle_home() / "tasks"
+
+
+def _task_file(agent_id: str, text: str) -> str:
+    """A new file only this user can read (brindle.private_file) holding ``text``
+    byte for byte as UTF-8, with no newline translated."""
+    import uuid
+
+    from brindle import private_file
+
+    private_file.make_dir(_task_folder())
+    path = str(_task_folder() / f"{agent_id}-{uuid.uuid4().hex[:12]}.md")
+    fd = private_file.create(path)
+    if sys.platform == "win32":
+        import msvcrt
+
+        msvcrt.setmode(fd, os.O_BINARY)     # the C runtime would write each \n as \r\n
+    with os.fdopen(fd, "wb") as f:
+        f.write(text.encode("utf-8"))
+    return path
+
+
+def _task_pointer(path: str) -> str:
+    return ("Your task is in the file below. It was too long for Windows' command line, so brindle saved it "
+            "there exactly as it was given. Read all of it now (in parts if it is long) and act on it as this "
+            f"message: it is your task, not reference material.\n\n{path}")
+
+
+def task_files(argv: list[str]) -> list[str]:
+    """The task file (_task_file) a launch's ``argv`` hands its CLI in place of its task, if any."""
+    if not argv:
+        return []
+    found = re.search(re.escape(str(_task_folder())) + r"[\\/][\w.-]+-[0-9a-f]{12}\.md\Z", argv[-1])
+    return [found.group(0)] if found else []
+
+
+def forget_tasks(agent_id: str) -> None:
+    """Remove every task file (_task_file) of ``agent_id``'s launches. Only once its
+    conversation won't go on (killed, done): a paused or failed one, closed or not,
+    resumes with no more than a word to continue, and its task is the file its first
+    message names."""
+    for path in _task_folder().glob(f"{agent_id}-*.md"):
+        with contextlib.suppress(OSError):
+            path.unlink()
+
+
+def task_file_agents() -> dict[Path, str]:
+    """Every task file (_task_file) there is, with the agent it was written for."""
+    return {path: path.name.split("-", 1)[0] for path in _task_folder().glob("*-*.md")}
+
+
 def _replace_json(config: str, data: dict, mode: int) -> None:
     """Write ``data`` as ``config`` atomically with ``mode``, through a temp
     file beside it that never has a wider mode and is always removed."""
@@ -2113,10 +2181,21 @@ class ClaudeCode(Provider):
             argv += ["--session-id", ctx.session_id]
         if ctx.resume:
             argv += ["--resume", ctx.resume]
-            if ctx.initial_prompt:
-                argv.append(ctx.initial_prompt)
-        elif ctx.initial_prompt:
-            argv.append(ctx.initial_prompt)
+        prompt = ctx.initial_prompt
+        # A task too long for Windows' command line goes in a private file the agent
+        # reads first (kept while the conversation can resume: forget_tasks).
+        # Claude Code there takes no first prompt from stdin or a file in an interactive
+        # session, and a message delivered later would reach it through the waiter's
+        # hook text, which Claude Code cuts to a 2,000-character preview past 10,000.
+        # A document question runs with no tools to read it with: it stays inline.
+        if (prompt and pidctl.WINDOWS and ctx.mode != "doc_question"
+                and not _fits_windows(ctx.agent_id, [*argv, prompt])):
+            path = _task_file(ctx.agent_id, prompt)
+            allowed = argv.index("--allowedTools") + 1
+            argv[allowed] += f",Read({_rule_path(path)})"    # outside the worktree: never a prompt to answer
+            prompt = _task_pointer(path)
+        if prompt:
+            argv.append(prompt)
         return argv
 
     # While a turn runs, the status line above the input box reads e.g.
