@@ -993,16 +993,21 @@ def _show_privacy_notice(notice: str) -> bool:
     return True
 
 
-def _launch_active_ping(owned: int, *, count_activity: bool = True) -> None:
+def _launch_active_ping(owned: int, *, count_activity: bool = True, prompt_day: str | None = None,
+                        cwd: str | None = None) -> None:
     # A short CLI command can exit before a thread has a chance to send. The
     # helper keeps this interpreter's flags (the packaged launcher's -I -B),
     # and inherits ``owned``, the lock that reserves the pending send for it
     # (active_ping._reserved_pending), held until it ends.
     args = [sys.executable, *subprocess._args_from_interpreter_flags(), "-P", "-m", "brindle.active_ping", str(owned)]
-    if not count_activity:
+    if prompt_day is not None:
+        args.extend(("--prompt-day", prompt_day))
+    elif not count_activity:
         args.append("--privacy-only")
+    # This helper waits off-process. The prompt hook can hand off its reservation
+    # even while the regular process admission gate is full.
     subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                     stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=(owned,))
+                     stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=(owned,), cwd=cwd)
 
 
 def _active_ping_command(takes_screen: bool = False, *, count_activity: bool = False) -> None:
