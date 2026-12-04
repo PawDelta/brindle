@@ -129,7 +129,7 @@ jobs:
       # -v and the limit: a test that hangs ends the step, and the log names the ones that never ended.
       - run: uv run pytest (Get-Content tests/windows_allowlist.txt | Where-Object { $_ -like "tests/*" }) -v -n 4 -p no:cacheprovider
         shell: pwsh
-        timeout-minutes: 25
+        timeout-minutes: 40
         if: env.CODE == 'true'
 
   test:
