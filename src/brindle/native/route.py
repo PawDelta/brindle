@@ -55,7 +55,10 @@ def of(api: str | None, base_url: str | None, region: str | None = None) -> Rout
         return Route(f"{name} {region}" if region else name, api, region, False, CLOUD_LIST_PRICE)
     if api == "azure":    # deployment prices vary by region and deployment type: none assumed
         return Route("Azure OpenAI", api, None, False)
-    parts = urlsplit(base_url or "")
+    try:
+        parts = urlsplit(base_url or "")
+    except ValueError:
+        return Route(api, api, None, False)
     try:
         port = parts.port
     except ValueError:

@@ -11,7 +11,7 @@ from typer.testing import CliRunner
 
 from conftest import sh
 import test_cull
-from brindle import cull, tmux, view, workspaces
+from brindle import cull, git, procs, tmux, view, workspaces
 
 # These start servers named after a dead pytest run, which every other
 # xdist worker's teardown would reap first: run them in the serial pass.
@@ -36,13 +36,6 @@ def merged_worker(db, repo, name="feat-done"):
     (Path(ws.path) / f"{name}.py").write_text("x = 1\n")
     sh("git add -A && git commit -qm work", Path(ws.path))
     workspaces.merge_back(db, ws)
-    return ws
-
-
-def unmerged_worker(db, repo, name="feat-open"):
-    ws = workspaces.create(db, str(repo), name).workspace
-    (Path(ws.path) / f"{name}.py").write_text("x = 1\n")
-    sh("git add -A && git commit -qm work", Path(ws.path))
     return ws
 
 
@@ -108,10 +101,16 @@ def test_merged_worktree_with_uncommitted_changes_is_hidden_but_kept(db, repo):
     assert os.path.isdir(ws.path) and db.get_workspace(ws.id)
 
 
-def test_prune_removes_merged_worktrees_and_their_branches(db, repo):
-    done = merged_worker(db, repo)
+def test_prune_removes_merged_worktrees_and_their_branches(db, repo, monkeypatch):
+    monkeypatch.setattr(procs, "table", lambda: {})
+    done_path = repo.parent / "feat-done"
+    open_path = repo.parent / "feat-open"
+    git.run(["worktree", "add", "-qb", "feat-done", str(done_path)], repo)
+    git.run(["worktree", "add", "-qb", "feat-open", str(open_path)], repo)
+    git.run(["commit", "--allow-empty", "-qm", "Work still ahead of main"], open_path)
+    done = test_cull.worktree_row(db, repo, "feat-done", done_path)
     add_agent(db, done, "a1")
-    open_ = unmerged_worker(db, repo)
+    open_ = test_cull.worktree_row(db, repo, "feat-open", open_path)
     add_agent(db, open_, "a2")
     lines = cull.prune_retired(db)
     assert any(done.path in line and "branch deleted" in line for line in lines)

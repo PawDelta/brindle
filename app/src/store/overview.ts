@@ -166,7 +166,7 @@ export const PROVIDER_NAME: Record<string, string> = {
   codex: "Codex",
   antigravity: "Antigravity",
   opencode: "OpenCode",
-  native: "Local model",
+  native: "Native model",
   shell: "Shell",
   subagent: "Subagent",
 };
