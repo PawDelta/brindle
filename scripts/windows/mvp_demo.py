@@ -539,14 +539,15 @@ class Demo:
                 f"{word}. Closed: {said}. Its task file is removed")
 
     def said(self, session: str, word: str) -> bool:
-        """Whether Claude Code's transcript of ``session`` has an answer of the agent's that is ``word``."""
+        """Whether Claude Code's transcript of ``session`` has an answer of the agent's that starts with
+        ``word``, drawn at random and found only at the task's end (a model may add a line saying why)."""
         for transcript in [*self.home.rglob(f"{session}.jsonl"),
                            *(Path.home() / ".claude" / "projects").glob(f"*/{session}.jsonl")]:
             for line in transcript.read_text(encoding="utf-8", errors="replace").splitlines():
                 entry = json.loads(line) if line.startswith("{") else {}
                 content = (entry.get("message") or {}).get("content") if entry.get("type") == "assistant" else None
                 texts = [c.get("text", "") for c in content if isinstance(c, dict)] if isinstance(content, list) else []
-                if any(text.strip().strip(".*`") == word for text in texts):
+                if any(text.strip().split("\n", 1)[0].strip(".*`") == word for text in texts):
                     return True
         return False
 
