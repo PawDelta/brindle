@@ -35,7 +35,7 @@ import { PanesReadyContext, panesReadyFor } from "../../store/panes";
 import type { Recovery } from "./useContinue";
 import { RestartHistory } from "./RestartHistory";
 import { NativeSurface } from "./Native/NativeSurface";
-import { chatContrast, chatTheme } from "./Chat/ChatPane";
+import { TerminalFrame, chatContrast, chatTheme } from "./Chat/ChatPane";
 import { claudePromptRegion, promptClipRows, type PromptRegion } from "./Chat/ChatPane";
 import { visualsGate, withTypedWords, withVisualInput } from "./Visuals/terminalInput";
 
@@ -76,13 +76,20 @@ export interface ProviderSurfaceProps {
 }
 
 /* The drawn view for a native-surface agent, its pane otherwise. A locked session is the pane's card's
-   business: its conversation isn't this identity's to show. */
+   business: its conversation isn't this identity's to show. The pane sits in the terminal's card
+   (TerminalFrame, on the light palette's ground in light); the drawn view has none: its conversation is on
+   the page itself, the message box under it the only raised thing (design native-view-r3). */
 export function ProviderSurface(props: ProviderSurfaceProps) {
   const { agent, raw = false } = props;
+  const appTheme = useAppTheme();
   if (agent && agent.surface === "native" && !raw && !agent.locked) {
     return <NativeSurface agent={agent} name={props.name ?? agent.role ?? agent.profile} recovery={props.recovery} inbox={props.inbox} where={props.where} />;
   }
-  return <TerminalSurface {...props} />;
+  return (
+    <TerminalFrame ground={appTheme === "light" ? chatTheme("light").background : undefined} data-testid="terminal-surface">
+      <TerminalSurface {...props} />
+    </TerminalFrame>
+  );
 }
 
 const STOPPED = new Set(["paused", "done", "failed", "exited"]);
