@@ -23,6 +23,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
@@ -64,11 +65,13 @@ def _install(bundle: str, files: dict[str, str]) -> None:
 
 
 class _Clock:
-    """The monotonic clock, run ahead by hand: `ready` always reads the real
-    one, so the vouching thread's must never fall behind it."""
+    """The monotonic clock, run ahead by hand. The `app` fixture gives
+    app_install the same one, so a thread about to start reads it too. It
+    starts an hour behind: code reading the real clock instead finds every
+    quiet period long over, and goes on to check the whole bundle."""
 
     def __init__(self):
-        self.ahead = 0.0
+        self.ahead = -3600.0
 
     def __call__(self):
         return time.monotonic() + self.ahead
@@ -141,6 +144,10 @@ def app(tmp_path, monkeypatch):
     monkeypatch.setattr(app_install, "_quarantined", running.marks.__contains__)
     monkeypatch.setattr(app_install, "_unquarantine", unquarantine)
     monkeypatch.setattr(app_install, "vouch_soon", lambda bundle, **_: running.handed.append(bundle))
+    # The whole-bundle check takes up to minutes: only the vouching thread
+    # (App.vouch, which passes its own) may run it, never a thread about to start.
+    monkeypatch.setattr(app_install, "_codesign", mock.Mock(side_effect=AssertionError("checked on the caller")))
+    monkeypatch.setattr(app_install, "time", SimpleNamespace(monotonic=running.clock))
     monkeypatch.setattr(os, "execv", lambda program, argv: running.execed.append(argv))
     assert [running.vouch(), running.vouch()] == [False, True]      # first seen, then quiet and whole
     monkeypatch.setattr(upgrade.install, "_changed", True)          # what follows replaces it
@@ -220,7 +227,8 @@ def test_an_in_app_update_during_a_helper_start_still_starts_the_helper(app, mon
     cleanup and other helpers start just then; they used to be refused on the
     first look at the new copy (the cull dropped after every update) or to
     fail with a traceback when the app was gone."""
-    script = app_install.launcher()
+    write_launcher = app_install.launcher
+    script = write_launcher()
     _install(app.path + ".v2", _version(2))
     os.rename(app.path, app.path + ".old")
     os.rename(app.path + ".v2", app.path)
@@ -248,6 +256,10 @@ def test_an_in_app_update_during_a_helper_start_still_starts_the_helper(app, mon
         m.setattr(subprocess, "Popen", lambda argv, **_: started.append(argv))
         sessions.cull_detached()
     assert len(started) == 2
+
+    # A launcher removed since this process wrote it is written again.
+    os.unlink(script)
+    assert write_launcher() == script and os.access(script, os.X_OK)
 
 
 # -- 4: every command handed to an agent names the launcher, never the bundle
