@@ -97,12 +97,14 @@ def test_system_prompt_is_the_supervisors_not_the_workers():
     assert runner.NATIVE_NOTE not in prompt
 
 
-@pytest.mark.xfail(reason="permissions part", **STUB)
 def test_supervisor_may_call_every_brindle_tool_but_not_everything():
     perms = supervisor.supervisor_permissions(None, ["Bash(git status:*)"], ["assign", "merge_workspace"])
     assert perms.decide("assign", {"task": "x"}) == "allow"
     assert perms.decide("Bash", {"command": "git status"}) == "allow"
     assert perms.decide("Bash", {"command": "rm -rf build"}) == "ask"
+    # A mode that denies keeps denying what isn't brindle's: the tools loosen nothing else.
+    strict = supervisor.supervisor_permissions("dontAsk", [], ["assign"])
+    assert (strict.decide("assign", {}), strict.decide("Write", {"path": "x"})) == ("allow", "deny")
 
 
 @pytest.mark.xfail(reason="launch part", **STUB)
