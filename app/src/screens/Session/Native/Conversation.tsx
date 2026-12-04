@@ -20,7 +20,7 @@ import { HunkLines } from "../SessionDiffEditor";
 import type { PermissionChoice, PermissionPort } from "./permission";
 import { Prose } from "./Prose";
 import { CAP, didOf, diffOf, duration, type Did, outcomeOf, outputOf, stepTime, targetIsCode, targetOf, verbOf, type Outcome } from "./steps";
-import { foldOf, isOpen, layout, pendingPermission, stopped, type Conversation as State, type Failure, type Item, type Message, type Step, type Turn } from "./turns";
+import { foldOf, isOpen, layout, pendingPermission, stopped, type Conversation as State, type Failure, type Item, type Message, type Said, type Step, type Turn } from "./turns";
 
 /* Level 1: a fill a step off the page, no edge, no shadow. */
 const soft = "bg-[color-mix(in_srgb,var(--surface-2)_55%,transparent)]";
@@ -166,17 +166,27 @@ function TurnView({ turn, latest, live, resending, onResendNow, ctx }: { turn: T
     <section className="flex flex-col gap-4" data-testid="turn" data-state={isOpen(turn) ? "open" : "done"}>
       {turn.prompt && <Bubble message={turn.prompt} />}
       {fold && (work.length > 0 || unfolded) && <Folded turn={turn} steps={steps} work={work} open={unfolded} onToggle={() => setUnfolded(!unfolded)} />}
-      {items ? items.map((item, i) => <ItemView key={i} item={item} ctx={ctx} />) : answer && <Prose text={answer.text} />}
+      {items ? items.map((item, i) => <ItemView key={i} item={item} ctx={ctx} />) : answer && <ReplyText reply={answer} />}
       {live && <Prose text={live} tail={<Caret />} />}
       {resending && <Retrying resending={resending} onResendNow={onResendNow} />}
     </section>
   );
 }
 
+function ReplyText({ reply }: { reply: Said }) {
+  if (!reply.stopped) return <Prose text={reply.text} />;
+  return (
+    <div className="flex flex-col gap-2" data-testid="stopped-reply">
+      <Prose text={reply.text} />
+      <p className="text-[12px] leading-[19px] text-ink-3">Stopped by you</p>
+    </div>
+  );
+}
+
 function ItemView({ item, ctx }: { item: Item; ctx: Ctx }) {
   switch (item.kind) {
     case "said":
-      return <Prose text={item.text} />;
+      return <ReplyText reply={item} />;
     case "message":
       return <Bubble message={item} />;
     case "note":
