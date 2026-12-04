@@ -38,6 +38,9 @@ use tungstenite::{HandshakeError, Message};
 #[cfg(target_os = "macos")]
 mod events;
 
+#[cfg(target_os = "linux")]
+mod linux_events;
+
 /// How long one start waits for the daemon to listen before answering that it
 /// is still starting (`ENGINE_STARTING`); the webview asks again, and the next
 /// start waits on the same process. However long that takes, it isn't a
@@ -418,11 +421,6 @@ fn legacy_peer_accepts(stream: UnixStream, info: &DaemonInfo) -> bool {
         && send_request(&mut conn, &info.token, "GET", "/v1/meta", None).is_ok_and(|reply| reply.status == 200)
 }
 
-#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-fn probe_endpoint(_info: &DaemonInfo) -> EndpointProof {
-    EndpointProof::Rejected
-}
-
 /// Stop the discovered daemon of brindle's home `home`, sending SIGTERM unless it
 /// is already pausing, and wait until it's gone. Still there after `grace`,
 /// SIGKILL it (the next daemon takes over the files it left). While
@@ -430,87 +428,68 @@ fn probe_endpoint(_info: &DaemonInfo) -> EndpointProof {
 /// PAUSE_GRACE in all, and ends `grace` after it stops saying so.
 #[cfg(not(windows))]
 fn stop_daemon(home: &Path, daemon: &mut DiscoveredDaemon, grace: Duration) -> Result<(), String> {
-    let pid = daemon.info.pid;
-    #[cfg(target_os = "macos")]
-    {
-        let events = events::Events::new(home).map_err(|e| e.to_string())?;
-        if !events.watch_exit(pid).map_err(|e| e.to_string())? {
-            return Ok(());
-        }
-        if !daemon.verified && daemon.started.is_some() {
-            let proof = confirm_endpoint(home, daemon, probe_endpoint, |deadline| {
-                events.wait(deadline).map(|wake| match wake {
-                    events::Wake::Directory => ProofWake::Changed,
-                    events::Wake::Exit => ProofWake::Exited,
-                    events::Wake::Deadline => ProofWake::Deadline,
-                }).map_err(|e| e.to_string())
-            })?;
-            if matches!(proof, ProofResult::Exited) { return Ok(()); }
-            daemon.verified = matches!(proof, ProofResult::Verified);
-        }
-        stop_daemon_while(home, daemon, grace, || daemon.running(), || pausing(home, pid), Some(&|deadline| {
-            events.wait(deadline).map(|wake| wake == events::Wake::Exit).map_err(|e| e.to_string())
-        }))
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        if !daemon.verified && daemon.started.is_some() {
-            let proof = confirm_endpoint(home, daemon, probe_endpoint, |deadline| {
-                observe_endpoint(home, pid, deadline).map_err(|e| e.to_string())
-            })?;
-            if matches!(proof, ProofResult::Exited) { return Ok(()); }
-            daemon.verified = matches!(proof, ProofResult::Verified);
-        }
-        stop_daemon_while(home, daemon, grace, || daemon.running(), || pausing(home, pid), None)
-    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    return stop_daemon_with(home, daemon, grace, probe_endpoint, observe_endpoint);
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    stop_daemon_while(home, daemon, grace, || daemon.running(), || pausing(home, daemon.info.pid), None)
+}
+
+#[cfg(target_os = "macos")]
+type StopObserver = events::Events;
+#[cfg(target_os = "linux")]
+type StopObserver = linux_events::Events;
+
+#[cfg(target_os = "macos")]
+fn arm_stop_observer(home: &Path, pid: u32) -> io::Result<Option<StopObserver>> {
+    let events = StopObserver::new(home)?;
+    Ok(events.watch_exit(pid)?.then_some(events))
 }
 
 #[cfg(target_os = "linux")]
-fn observe_endpoint(home: &Path, pid: u32, deadline: Instant) -> io::Result<ProofWake> {
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    use std::os::unix::ffi::OsStrExt;
-
-    let path = std::ffi::CString::new(home.as_os_str().as_bytes())?;
-    // SAFETY: both kernel calls return a fresh descriptor on success.
-    let directory = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
-    if directory < 0 { return Err(io::Error::last_os_error()); }
-    let directory = unsafe { OwnedFd::from_raw_fd(directory) };
-    let changes = libc::IN_MOVED_TO | libc::IN_DELETE | libc::IN_CLOSE_WRITE;
-    if unsafe { libc::inotify_add_watch(directory.as_raw_fd(), path.as_ptr(), changes) } < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let process = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };
-    let process = if process >= 0 {
-        Some(unsafe { OwnedFd::from_raw_fd(process as _) })
-    } else if io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
-        return Ok(ProofWake::Exited);
-    } else {
-        // Old kernels or sandboxed pidfd calls still have the directory watch.
-        None
-    };
-    let mut fds = [
-        libc::pollfd { fd: directory.as_raw_fd(), events: libc::POLLIN, revents: 0 },
-        libc::pollfd { fd: process.as_ref().map_or(-1, AsRawFd::as_raw_fd), events: libc::POLLIN, revents: 0 },
-    ];
-    loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        let millis = remaining.as_millis().min(i32::MAX as u128) as i32;
-        // SAFETY: fds is a writable array of two valid poll descriptors or -1.
-        match unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, millis) } {
-            0 => return Ok(ProofWake::Deadline),
-            n if n > 0 && fds[1].revents != 0 => return Ok(ProofWake::Exited),
-            n if n > 0 => return Ok(ProofWake::Changed),
-            _ => {
-                let err = io::Error::last_os_error();
-                if err.kind() != io::ErrorKind::Interrupted { return Err(err); }
-            }
-        }
-    }
+fn arm_stop_observer(home: &Path, pid: u32) -> io::Result<Option<StopObserver>> {
+    StopObserver::new(home, pid)
 }
 
-#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-fn observe_endpoint(_home: &Path, _pid: u32, _deadline: Instant) -> io::Result<ProofWake> {
-    Ok(ProofWake::Deadline)
+#[cfg(target_os = "macos")]
+fn observe_endpoint(events: &StopObserver, deadline: Instant) -> io::Result<ProofWake> {
+    events.wait(deadline).map(|wake| match wake {
+        events::Wake::Directory => ProofWake::Changed,
+        events::Wake::Exit => ProofWake::Exited,
+        events::Wake::Deadline => ProofWake::Deadline,
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn observe_endpoint(events: &StopObserver, deadline: Instant) -> io::Result<ProofWake> {
+    events.wait(deadline)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn stop_daemon_with(
+    home: &Path,
+    daemon: &mut DiscoveredDaemon,
+    grace: Duration,
+    probe: impl FnMut(&DaemonInfo) -> EndpointProof,
+    mut observe: impl FnMut(&StopObserver, Instant) -> io::Result<ProofWake>,
+) -> Result<(), String> {
+    let pid = daemon.info.pid;
+    let needs_proof = !daemon.verified && daemon.started.is_some();
+    if !needs_proof && cfg!(target_os = "linux") {
+        return stop_daemon_while(home, daemon, grace, || daemon.running(), || pausing(home, pid), None);
+    }
+    // Arm before connecting so a publication during the first probe stays queued.
+    let Some(events) = arm_stop_observer(home, pid).map_err(|e| e.to_string())? else { return Ok(()) };
+    if needs_proof {
+        let proof = confirm_endpoint(home, daemon, probe, |deadline| observe(&events, deadline).map_err(|e| e.to_string()))?;
+        if matches!(proof, ProofResult::Exited) { return Ok(()); }
+        daemon.verified = matches!(proof, ProofResult::Verified);
+    }
+    #[cfg(target_os = "macos")]
+    return stop_daemon_while(home, daemon, grace, || daemon.running(), || pausing(home, pid), Some(&|deadline| {
+        events.wait(deadline).map(|wake| wake == events::Wake::Exit).map_err(|e| e.to_string())
+    }));
+    #[cfg(target_os = "linux")]
+    stop_daemon_while(home, daemon, grace, || daemon.running(), || pausing(home, pid), None)
 }
 
 /// `stop_daemon`, told by `running` whether `pid` is still the daemon and by
@@ -606,7 +585,8 @@ fn discover_with(home: &Path, mut sample_start: impl FnMut(u32) -> Option<Proces
     let started = sample_start(info.pid);
     let verified = match (info.process_birth.as_deref(), started.as_deref()) {
         (Some(published), Some(observed)) => verify_birth(published, observed)?,
-        _ => false,
+        (Some(_), None) => return None,
+        (None, _) => false,
     };
     let daemon = DiscoveredDaemon { started, info, verified };
     // The process at this PID might have changed while its start was sampled.
@@ -3102,7 +3082,7 @@ mod tests {
         assert_eq!([check(pid, "original"), check(pid, "stale"), check(pid.wrapping_add(1), "original")], [true, false, false]);
     }
 
-    #[cfg(unix)]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn outdated_engine_waits_for_a_legacy_daemon_that_published_before_listening() {
         let dir = std::env::current_dir().unwrap().join("target/daemon-legacy-readiness");
@@ -3113,24 +3093,29 @@ mod tests {
         let pid = publish_test_daemon(&home, &engine, "legacy");
         let path = home.join("daemon.json");
         let info = serde_json::json!({"socket": "/unused.sock", "token": "legacy", "pid": pid});
-        std::fs::write(path, info.to_string()).unwrap();
+        std::fs::write(&path, info.to_string()).unwrap();
         let mut daemon = discover_in(&home).unwrap();
-        let listening = std::cell::Cell::new(false);
-        let proof = confirm_endpoint(&home, &daemon, |_| {
-            if listening.get() { EndpointProof::Verified } else { EndpointProof::Pending }
-        }, |_| {
+        let published = std::cell::Cell::new(false);
+        let observed = std::cell::Cell::new(false);
+        let stopped = stop_daemon_with(&home, &mut daemon, STOP_GRACE, |_| {
+            if !published.replace(true) {
+                // Readiness arrives just as the first refused connect returns.
+                let ready = home.join(".ready");
+                std::fs::write(&ready, info.to_string()).unwrap();
+                std::fs::rename(ready, &path).unwrap();
+            }
+            if observed.get() { EndpointProof::Verified } else { EndpointProof::Pending }
+        }, |events, deadline| {
             assert!(is_daemon(pid), "signalled before proving endpoint ownership");
-            listening.set(true);
-            // Old engines don't republish at listen. The bounded last probe
-            // can find that the original is now serving without a file event.
-            Ok(ProofWake::Deadline)
-        }).unwrap();
-        daemon.verified = matches!(proof, ProofResult::Verified);
-        let stopped = stop_daemon(&home, &mut daemon, STOP_GRACE);
+            let wake = observe_endpoint(events, deadline)?;
+            assert!(matches!(wake, ProofWake::Changed), "lost the readiness event during watch registration");
+            observed.set(true);
+            Ok(wake)
+        });
         let exited = !is_daemon(pid);
         TEST_DAEMONS.with_borrow_mut(Vec::clear);
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(listening.get(), "did not wait for the original daemon to listen");
+        assert!(observed.get(), "did not observe the original daemon's readiness");
         assert!(daemon.verified, "did not verify the original daemon after it started listening");
         stopped.unwrap();
         assert!(exited, "did not stop the daemon once readiness was observed");
@@ -3156,9 +3141,11 @@ mod tests {
             let found = discover_with(&home, |_| Some(sampled.clone()));
             owners.push(found.map(|daemon| daemon.verified));
         }
+        let unavailable = discover_with(&home, |_| None).map(|daemon| daemon.verified);
         TEST_DAEMONS.with_borrow_mut(Vec::clear);
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(owners, [Some(false), Some(false), None]);
+        assert_eq!(unavailable, None, "adopted a published birth without a live process sample");
     }
 
     #[cfg(unix)]
