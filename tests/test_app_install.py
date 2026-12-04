@@ -487,6 +487,7 @@ def test_a_copy_that_arrives_as_its_vouch_ends_is_still_checked(monkeypatch):
         Thread=lambda target, **_: SimpleNamespace(start=lambda: threads.append(target))))
     monkeypatch.setattr(app_install, "_vouching", set())
     monkeypatch.setattr(app_install, "_again", set())
+    monkeypatch.setattr(app_install, "time", _Clock())
 
     def settled(bundle):
         looked.append(bundle)
@@ -498,6 +499,30 @@ def test_a_copy_that_arrives_as_its_vouch_ends_is_still_checked(monkeypatch):
     app_install.vouch_soon("/Applications/brindle.app")
     threads.pop()()
     assert (looked, threads, app_install._vouching) == (["/Applications/brindle.app"] * 2, [], set())
+
+    # The copy after that, seen just after a thread let go of the bundle: a
+    # new thread takes it, and keeps it while it checks. The old thread's
+    # cleanup used to take it from the new one too, so the daemon, finding
+    # nothing settling, restarted before the new copy's mark came off.
+    bundle = "/Applications/brindle.app"
+
+    class Handing:
+        """_lock, which hands the bundle on as the old thread lets it go."""
+        handed = False
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            if not Handing.handed and bundle not in app_install._vouching:
+                Handing.handed = True
+                app_install.vouch_soon(bundle, again=True)
+            return False
+
+    app_install.vouch_soon(bundle)
+    monkeypatch.setattr(app_install, "_lock", Handing())
+    threads.pop()()
+    assert (len(threads), app_install._vouching) == (1, {bundle})
 
 
 class _Clock:
@@ -552,3 +577,40 @@ def test_a_replaced_daemon_restarts_by_its_deadline_though_its_check_never_ends(
         lifecycle._restart_on_update(daemon, now)
         seen.append(daemon.should_exit)
     assert seen == [False, False, True]
+
+
+def test_a_restart_a_refused_launch_asked_for_is_finished_by_the_watch(monkeypatch):
+    """An agent launch saw the install replaced while the daemon was starting,
+    and was refused while the new copy was checked. The install then looked
+    as the daemon started on again before its watch first looked: the watch,
+    seeing no change, never finished the restart, and every launch after was
+    refused for good (the process's own watch stays changed)."""
+    import asyncio
+
+    from brindle.daemon import lifecycle, session_review
+
+    stamps, checking, passes = ["the copy started on"], [True], []
+    daemon = SimpleNamespace(should_exit=False)
+    monkeypatch.setattr(upgrade, "_stamp", lambda: (stamps[-1],))
+    monkeypatch.setattr(upgrade, "install", upgrade.InstallWatch())
+    monkeypatch.setattr(upgrade, "on_stale_launch", lambda: lifecycle._restart_on_update(daemon, 0))
+    monkeypatch.setattr(app_install, "replaced", lambda: None)
+    monkeypatch.setattr(app_install, "settling", lambda: checking[0])
+    # The watch's other checks are not this test's.
+    monkeypatch.setattr(session_review.ReadinessWatch, "sweep_safely", lambda self: None)
+    for check in ("_purge_typed_words", "_sync_shared_docs", "_send_share_invites"):
+        monkeypatch.setattr(lifecycle, check, lambda: None)
+
+    stamps.append("a new copy")
+    with pytest.raises(upgrade.StaleInstall):
+        upgrade.check_launch()
+    stamps.append("the copy started on")
+
+    async def tick(_seconds):
+        passes.append(daemon.should_exit)
+        checking[0] = False                     # its check of the new copy ends
+        if len(passes) > 3:
+            daemon.should_exit = "never restarted"
+
+    asyncio.run(lifecycle._watch(daemon, None, False, wait=tick, clock=lambda: 0))
+    assert (passes, daemon.should_exit) == ([False], True)

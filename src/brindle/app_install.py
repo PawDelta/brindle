@@ -694,6 +694,13 @@ def vouch_soon(bundle: str, *, patience: float = 300.0, again: bool = False) -> 
             return
         _vouching.add(bundle)
     deadline = [time.monotonic() + patience]
+    held = [True]     # this thread's registration, let go of exactly once
+
+    def let_go() -> None:
+        # Under _lock. Once let go, the bundle may be another thread's.
+        if held[0]:
+            held[0] = False
+            _vouching.discard(bundle)
 
     def done() -> bool:
         if time.monotonic() < deadline[0] and not settled(bundle):
@@ -702,7 +709,7 @@ def vouch_soon(bundle: str, *, patience: float = 300.0, again: bool = False) -> 
             # Seen replaced meanwhile: look again before letting go, under
             # the same lock the ask takes, so no ask falls in between.
             if bundle not in _again:
-                _vouching.discard(bundle)
+                let_go()
                 return True
             _again.discard(bundle)
         deadline[0] = max(deadline[0], time.monotonic() + patience)
@@ -714,7 +721,7 @@ def vouch_soon(bundle: str, *, patience: float = 300.0, again: bool = False) -> 
                 time.sleep(QUIET_SECONDS / 2)
         finally:
             with _lock:
-                _vouching.discard(bundle)
+                let_go()    # only if it failed before letting go itself
 
     threading.Thread(target=work, name="brindle-app-vouch", daemon=True).start()
 

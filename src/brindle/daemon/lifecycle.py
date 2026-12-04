@@ -1139,8 +1139,8 @@ def _restart_on_update(server, now: float) -> None:
     on its own thread. A downloaded copy keeps its mark until then, and hooks'
     launchers wait for that, never clearing a mark themselves. Waits at most
     UPDATE_SETTLE_SECONDS from the first time either saw the change; the
-    watch, which sees the change on every pass from then on, finishes the
-    restart, whichever saw it first."""
+    watch comes back to it on every pass from then on, whichever saw it
+    first, and finishes the restart."""
     first = getattr(server, "update_seen", None)
     if first is None:
         first = server.update_seen = now
@@ -1220,7 +1220,9 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
         if inviting is None or inviting.done():
             inviting = asyncio.create_task(asyncio.to_thread(_send_share_invites))
         replaced = sweep_timing.run("install_check", install.changed)
-        if replaced:
+        # A restart a refused launch asked for is finished here too, whatever
+        # this watch sees now (the install may look as it started again).
+        if replaced or getattr(server, "update_seen", None) is not None:
             _restart_on_update(server, clock())
         elif (idle_exit and activity.open == 0
               and (updating is None or updating.done())
