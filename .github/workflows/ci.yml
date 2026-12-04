@@ -107,6 +107,9 @@ jobs:
     runs-on: windows-latest
     env:
       CODE: ${{ needs.changes.outputs.code }}
+      # Seconds a test may take (tests/conftest.py; 10 elsewhere): four at once on this runner, tests that
+      # take 2 s on a Mac took up to 29 s, and the whole list passed.
+      BRINDLE_TEST_DURATION_LIMIT: "60"
     steps:
       - name: Docs-only change
         if: env.CODE != 'true'
