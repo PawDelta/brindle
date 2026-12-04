@@ -328,7 +328,11 @@ def _isolated_discovery(request: Request, timeout: float) -> Catalog:
         raise _DiscoveryError("failed")
     deadline = time.monotonic() + spawn.left(timeout)     # never past the request's own
     try:     # the budget covers any wait for room: no helper starts after it is spent
-        proc = spawn.start([sys.executable, os.path.abspath(__file__), "--discover"], write=False,
+        # brindle.entry runs _worker; from the macOS app through its launcher,
+        # never a quarantined or half-replaced copy of the app.
+        from brindle.providers import own_invocation
+
+        proc = spawn.start([*own_invocation(), "_discover-models"], write=False,
                            until=deadline, env=dict(request.env), cwd=request.cwd, stdin=subprocess.PIPE,
                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
     except spawn.Busy:
@@ -589,7 +593,3 @@ def _worker() -> None:
     except Exception:
         output = {"error": "failed"}
     print(json.dumps(output))
-
-
-if __name__ == "__main__" and sys.argv[1:] == ["--discover"]:
-    _worker()
