@@ -2268,7 +2268,7 @@ def test_next_session_pr_opens_from_the_same_branch_after_one_merges(db, repo, l
 
         def run(args, *a, **kw):
             if args[:2] == ["merge-tree", "--write-tree"]:
-                return SimpleNamespace(returncode=128, stdout="")
+                return SimpleNamespace(returncode=128, stdout="", stderr="fatal: unknown rev --write-tree\n")
             return run_git(args, *a, **kw)
 
         monkeypatch.setattr(git, "run", run)
@@ -2288,8 +2288,18 @@ def test_next_session_pr_opens_from_the_same_branch_after_one_merges(db, repo, l
         _, reply = _send("GET", "/v1/sessions/lead/pr/readiness")
         return reply["ready"], reply["pr"], session_review.goal_phase(db, "lead")
 
-    _commit(repo, "main.py", "m\n")
+    main = _commit(repo, "main.py", "m\n")
     sh("git merge -q --no-ff main -m sync", sess)       # a sync brings main in: nothing new of its own
+    real_run = git.run
+
+    def unavailable_merge_tree(args, *a, **kw):
+        if args == ["merge-tree", "--write-tree", pushed, main]:
+            return SimpleNamespace(returncode=128, stdout="", stderr="fatal: unable to write tree")
+        return real_run(args, *a, **kw)
+
+    with monkeypatch.context() as unavailable:
+        unavailable.setattr(git, "run", unavailable_merge_tree)
+        assert readiness() == (False, None, ("done", first))
     ready, pr, phase = readiness()
     assert (ready, pr, phase) == (False, None, ("done", first))
     # Main changes the PR's file in a squash brindle recorded (one edited on the forge, so not replayed

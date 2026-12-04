@@ -42,6 +42,7 @@ from brindle.db import DB
 from brindle.native.permissions import Permissions
 from brindle.native.tools import Tool, ToolResult
 from brindle.profiles import Profile
+from brindle.providers import DELIVERY_NOTE
 
 log = logging.getLogger(__name__)
 
@@ -113,27 +114,61 @@ class TurnInput:
     person: bool    # the person wrote it (PERSON_SENDER), not a worker or brindle
 
 
+def is_native_supervisor(agent: Any) -> bool:
+    """Whether ``agent`` is a session's supervisor on the native loop: its
+    inbox is drained by its own runner, never pasted into a pane."""
+    return (agent is not None and agent.provider == "native" and agent.mode == "interactive"
+            and bool(agent.headless))
+
+
 def queue_person_message(db: DB, agent_id: str, text: str) -> int:
     """The chat ingress for a native supervisor (chat.send hands it a
     headless native agent's message, attachments already turned into file
     references): queued with PERSON_SENDER, never pasted into a pane.
     Returns the queued row's id."""
-    raise NotImplementedError("delivery: queue the person's message with its provenance")
+    return db.enqueue(agent_id, text, PERSON_SENDER)
 
 
-def take_turn_input(db: DB, agent_id: str) -> TurnInput | None:
+def _lead(db: DB, sender_id: str | None) -> str:
+    # The line DELIVERY_NOTE tells the model to look for, naming the sender.
+    if sender_id == PERSON_SENDER:
+        return "brindle delivered this message from the person running brindle:"
+    if not sender_id:
+        return "brindle delivered this message:"
+    sender = db.get_agent(sender_id)
+    who = f"{sender.profile} agent {sender_id}" if sender else f"agent {sender_id}"
+    return f"brindle delivered this message from {who}:"
+
+
+def take_turn_input(db: DB, agent_id: str, *, mid_turn: bool = False) -> TurnInput | None:
     """Claim the oldest queued message for supervisor ``agent_id``, or None:
     the runner's next turn. A message from PERSON_SENDER does, once, at its
     claim, what the prompt-submit hook does for a CLI supervisor
-    (autopilot.user_spoke, visual_offers.person_spoke)."""
-    raise NotImplementedError("delivery: claim a message and tell the person's apart")
+    (autopilot.user_spoke, visual_offers.person_spoke). ``mid_turn``: claimed
+    while a turn still runs (drain), so, as for a CLI's mid-turn prompt, it
+    answers no visual offer that turn may still be making."""
+    msg = db.pop_pending(agent_id)   # atomic: a message is claimed by one caller only
+    if msg is None:
+        return None
+    person = msg.sender_id == PERSON_SENDER
+    if person:
+        agent = db.get_agent(agent_id)
+        if agent is not None:
+            from brindle import autopilot, visual_offers
+
+            autopilot.user_spoke(db, agent)
+            visual_offers.person_spoke(db, agent, msg.body, said_at=msg.created_at, mid_turn=mid_turn)
+    return TurnInput(f"{_lead(db, msg.sender_id)}\n{msg.body}", person)
 
 
 def drain(db: DB, agent_id: str) -> list[str]:
     """Every queued message, oldest first: the loop's ``inbox`` callback
     between model calls. Claims through take_turn_input, so a person's
     message drained mid-turn reaches the hooks exactly as one between turns."""
-    raise NotImplementedError("delivery: drain mid-turn with provenance")
+    out = []
+    while (got := take_turn_input(db, agent_id, mid_turn=True)) is not None:
+        out.append(got.text)
+    return out
 
 
 # -- turn end ----------------------------------------------------------------
@@ -177,10 +212,12 @@ def end_turn(db: DB, agent_id: str) -> str | None:
 # -- system prompt -----------------------------------------------------------
 
 
-# What a supervisor on the loop needs told that a CLI supervisor's harness
-# says itself: the person reads this chat, its tools are brindle's, and ending
-# the turn is how it waits for workers. Written by the prompt part.
-NATIVE_SUPERVISOR_NOTE = ""
+NATIVE_SUPERVISOR_NOTE = (
+    "You are the brindle supervisor for this session. The person reads your replies directly "
+    "in this chat. Use the brindle supervisor tools to delegate and manage work. When you "
+    "need to wait for a worker, end your turn. Worker results arrive as new messages. "
+    "Give the person your summary in this chat without calling report_result."
+)
 
 
 def system_prompt(profile_prompt: str) -> str:
@@ -188,7 +225,7 @@ def system_prompt(profile_prompt: str) -> str:
     agents._profile_for composed it (supervisor rules, autopilot guide, code
     map, other sessions), NATIVE_SUPERVISOR_NOTE (in place of the worker's
     runner.NATIVE_NOTE) and providers.DELIVERY_NOTE."""
-    raise NotImplementedError("prompt: compose the supervisor's system prompt")
+    return "\n\n".join(filter(None, [profile_prompt, NATIVE_SUPERVISOR_NOTE, DELIVERY_NOTE]))
 
 
 # -- permissions -------------------------------------------------------------

@@ -252,8 +252,12 @@ def _merge_content(ws: Workspace, merge: str, parents: list[str], squash: bool) 
     joined = git.run(["merge-tree", "--write-tree", *parents], ws.path, check=False)
     if joined.returncode == 0:
         return joined.stdout.split("\n", 1)[0].strip() != tree
-    if joined.returncode > 1 and _merge_combines_parent_changes(ws.path, merge, *parents):
-        return False
+    # Older Git parses --write-tree as the base revision and cannot resolve it.
+    if joined.returncode == 128 and joined.stderr.rstrip().endswith(" --write-tree"):
+        if _merge_combines_parent_changes(ws.path, merge, *parents):
+            return False
+    elif joined.returncode != 1:
+        raise git.GitError(f"couldn't recreate merge {merge[:12]}")
     return tree != git.out(["rev-parse", f"{parents[1]}^{{tree}}"], ws.path)
 
 
