@@ -207,13 +207,15 @@ def test_a_launcher_start_ignores_the_callers_python_settings(tmp_path):
     home, app = tmp_path / "home", _bundle(tmp_path)
     interpreter = tmp_path / "interpreter"
     venv.create(interpreter, with_pip=False, symlinks=True)
+    # Some Python distributions ship their own sitecustomize even in isolated mode.
     (interpreter / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
-     / "brindle.py").write_text('import sys\nprint("the app\'s brindle:", "sitecustomize" in sys.modules,'
+     / "brindle.py").write_text('import sys\nprint("the app\'s brindle:",'
+                                ' getattr(sys.modules.get("sitecustomize"), "from_caller", False),'
                                 ' sys.flags.isolated, sys.dont_write_bytecode)\n')
     (app / app_install.PYTHON).write_text(f'#!/bin/sh\nexec {interpreter}/bin/python "$@"\n')
     theirs = tmp_path / "theirs"
     theirs.mkdir()
-    (theirs / "sitecustomize.py").write_text('print("their sitecustomize")\n')
+    (theirs / "sitecustomize.py").write_text('from_caller = True\nprint("their sitecustomize")\n')
     (theirs / "brindle.py").write_text('print("their brindle")\n')
     script = tmp_path / "launcher"
     script.write_text(app_install.launcher_text(str(app), home))
