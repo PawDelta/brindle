@@ -34,7 +34,9 @@ The types, and what each adds:
   ``nudge``, ``fold``, ``max_steps``, ``permission_answer``, ``stopped``).
 - ``turn_end``: ``reason`` (``done``, ``max_steps``, ``error`` or ``stopped``:
   the person's Stop), ``steps``.
-- ``error``: the turn failed: ``kind`` and ``message``.
+- ``error``: the turn failed: ``kind`` and ``message``. A ``CredentialError``
+  also records ``credential`` (aws, google, or key) and, for a configured
+  API key, the environment variable name in ``key_env``.
 
 Every event is masked (:func:`brindle.redact.mask_data`) before it is written.
 

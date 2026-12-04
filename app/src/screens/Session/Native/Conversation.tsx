@@ -56,10 +56,11 @@ export interface ConversationProps {
   permission?: PermissionPort | null;
   resending?: Resending | null;
   onResendNow?: () => void;
-  onTryAgain?: () => void;
+  onContinue?: () => void;
+  continuing?: boolean;
 }
 
-export function Conversation({ conversation, agent, where, now = null, permission = null, resending = null, onResendNow, onTryAgain }: ConversationProps) {
+export function Conversation({ conversation, agent, where, now = null, permission = null, resending = null, onResendNow, onContinue, continuing }: ConversationProps) {
   const scroller = useRef<HTMLDivElement>(null);
   const [atFoot, setAtFoot] = useState(true);
   const { folded, summary, shown } = useMemo(() => layout(conversation), [conversation]);
@@ -82,7 +83,7 @@ export function Conversation({ conversation, agent, where, now = null, permissio
     setAtFoot(true);
   };
 
-  const ctx: Ctx = { agent, where, now, asked, permission, failure, onTryAgain };
+  const ctx: Ctx = { agent, where, now, asked, permission, failure, onContinue, continuing };
   const last = shown[shown.length - 1];
   return (
     <div className="native-view relative flex min-h-0 flex-1 flex-col" data-testid="native-conversation">
@@ -113,7 +114,8 @@ interface Ctx {
   asked: Step | null;
   permission: PermissionPort | null;
   failure: Failure | null;
-  onTryAgain?: () => void;
+  onContinue?: () => void;
+  continuing?: boolean;
 }
 
 /* ---------- earlier turns and the summary rule ---------- */
@@ -180,7 +182,7 @@ function ItemView({ item, ctx }: { item: Item; ctx: Ctx }) {
     case "note":
       return <p className="text-[12px] leading-[19px] text-ink-3">{item.text}</p>;
     case "error":
-      return item === ctx.failure ? <Stopped failure={item} onTryAgain={ctx.onTryAgain} /> : <p className="text-[13px] text-fail">{item.message}</p>;
+      return item === ctx.failure ? <Stopped failure={item} onContinue={ctx.onContinue} continuing={ctx.continuing} /> : <p className="text-[13px] text-fail">{item.message}</p>;
     case "steps": {
       const held = ctx.asked && item.steps.includes(ctx.asked) ? ctx.asked : null;
       const rows = held ? item.steps.filter((s) => s !== held) : item.steps;
@@ -560,23 +562,37 @@ function Retrying({ resending, onResendNow }: { resending: Resending; onResendNo
 const ENDPOINT = /ClientError|LocalMemoryError|HTTPError|URLError|Timeout|Connection/;
 
 /* The retries ran out: now it needs the person, so the fail tint, what happened, what came back, and one action. */
-function Stopped({ failure, onTryAgain }: { failure: Failure; onTryAgain?: () => void }) {
+function Stopped({ failure, onContinue, continuing }: { failure: Failure; onContinue?: () => void; continuing?: boolean }) {
+  const credentials = failure.error === "CredentialError";
+  const signIn = failure.credential === "aws" ? "AWS" : failure.credential === "google" ? "Google" : null;
   const endpoint = ENDPOINT.test(failure.error);
+  const title = credentials ? (signIn ? `Sign in to ${signIn}` : "Check your API key")
+    : endpoint ? "The endpoint stopped answering" : "The turn stopped";
   return (
-    <div className="rounded-card bg-fail-soft p-3" data-testid="stopped" data-state="stopped">
+    <div className="rounded-card bg-fail-soft p-3" data-testid="stopped" data-state={credentials ? "credentials" : "stopped"}>
       <div className="flex items-center gap-2 px-1 text-[13px]">
         <CloseIcon size={12} className="text-fail" />
-        <span className="font-medium text-ink">{endpoint ? "The endpoint stopped answering" : "The turn stopped"}</span>
+        <span className="font-medium text-ink">{title}</span>
       </div>
-      <p className="mt-1.5 px-1 text-[13px] leading-[20px] text-ink-2">The turn is paused where it stopped, and nothing done so far is lost.</p>
-      <div className={`mt-2.5 ${well} overflow-x-auto px-3 py-2 font-mono text-[12px] leading-[19px] text-ink-2`}>
-        <div>{failure.error}</div>
-        <div className="whitespace-pre-wrap text-fail">{failure.message}</div>
-      </div>
-      {onTryAgain && (
+      {credentials ? (
+        <p className="mt-1.5 px-1 text-[13px] leading-[20px] text-ink-2">
+          {signIn ? <>Run <code>brindle login</code>, then continue the session.</>
+            : failure.keyEnv ? <>Set <code>{failure.keyEnv}</code>, then continue the session.</>
+            : "Check the provider’s API key, then continue the session."}
+        </p>
+      ) : (
+        <>
+          <p className="mt-1.5 px-1 text-[13px] leading-[20px] text-ink-2">The turn is paused where it stopped, and nothing done so far is lost.</p>
+          <div className={`mt-2.5 ${well} overflow-x-auto px-3 py-2 font-mono text-[12px] leading-[19px] text-ink-2`}>
+            <div>{failure.error}</div>
+            <div className="whitespace-pre-wrap text-fail">{failure.message}</div>
+          </div>
+        </>
+      )}
+      {onContinue && (
         <div className="mt-3 flex items-center gap-2">
-          <button type="button" className={main} onClick={onTryAgain}>
-            Try again
+          <button type="button" className={main} onClick={onContinue} disabled={continuing}>
+            Continue
           </button>
         </div>
       )}

@@ -29,8 +29,8 @@ HOSTS = {
     "api.together.xyz": ("Together AI", ()),
     "api.fireworks.ai": ("Fireworks AI", ()),
 }
-# Bedrock and Vertex: Claude, at pricing.ROUTE_RATES' rates.
-CLOUD_LIST_PRICE = ("claude-",)
+# Claude uses pricing.ROUTE_RATES. Vertex Gemini uses the catalog's list price.
+CLOUD_LIST_PRICE = {"bedrock": ("claude-",), "vertex": ("claude-", "gemini-")}
 # Model servers on this machine, by their usual port.
 LOCAL_PORTS = {11434: "Ollama", 1234: "LM Studio", 8080: "llama.cpp"}
 
@@ -52,7 +52,7 @@ def of(api: str | None, base_url: str | None, region: str | None = None) -> Rout
     api = (api or "openai").lower()
     if api in ("bedrock", "vertex"):
         name = "Bedrock" if api == "bedrock" else "Vertex"
-        return Route(f"{name} {region}" if region else name, api, region, False, CLOUD_LIST_PRICE)
+        return Route(f"{name} {region}" if region else name, api, region, False, CLOUD_LIST_PRICE[api])
     if api == "azure":    # deployment prices vary by region and deployment type: none assumed
         return Route("Azure OpenAI", api, None, False)
     try:

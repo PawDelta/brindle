@@ -936,7 +936,7 @@ def aws_credentials(profile: str | None = None, now: float | None = None) -> Aws
     if conf.get("sso_start_url") or conf.get("sso_session"):
         return _sso_credentials(name, conf, cp, now)
     keys = _aws_config(creds_path)
-    if keys.has_section(name) and keys.has_option(name, "aws_access_key_id"):
+    if keys.has_option(name, "aws_access_key_id") and keys.has_option(name, "aws_secret_access_key"):
         return AwsCredentials(keys.get(name, "aws_access_key_id"), keys.get(name, "aws_secret_access_key"),
                               keys.get(name, "aws_session_token", fallback=None) or None)
     raise _err(f"no AWS credentials for profile {name!r}: run `brindle login` or `aws sso login --profile {name}`")
@@ -1197,7 +1197,11 @@ class BedrockAuth:
 
     def headers(self, method: str, url: str, base: dict[str, str], body: bytes) -> dict[str, str]:
         check_origin(url, bedrock_host(self.region), "AWS credentials")
-        return sigv4_headers(method, url, base, body, self.region, "bedrock", self._creds.get(), self.clock())
+        try:
+            creds = self._creds.get()
+        except _client.ClientError:
+            raise _client.CredentialError("bedrock") from None
+        return sigv4_headers(method, url, base, body, self.region, "bedrock", creds, self.clock())
 
 
 class VertexAuth:
@@ -1209,7 +1213,11 @@ class VertexAuth:
 
     def headers(self, method: str, url: str, base: dict[str, str], body: bytes) -> dict[str, str]:
         check_origin(url, VERTEX_HOST, "Google credentials")
-        return {**base, "Authorization": f"Bearer {self._token.get()}"}
+        try:
+            token = self._token.get()
+        except _client.ClientError:
+            raise _client.CredentialError("vertex") from None
+        return {**base, "Authorization": f"Bearer {token}"}
 
 
 def auth_for(endpoint) -> BedrockAuth | VertexAuth:

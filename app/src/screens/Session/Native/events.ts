@@ -44,7 +44,7 @@ export type NativeEvent = Base &
        POST /agents/{id}/resend takes to send it now; null when the wait can't be cut short. */
     | { type: "backoff"; attempt: number; of: number; wait_seconds: number; reason: string; id: string | null }
     | { type: "turn_end"; reason: "done" | "max_steps" | "error" | "stopped" | string; steps: number }
-    | { type: "error"; kind: string; message: string }
+    | { type: "error"; kind: string; message: string; credential?: "aws" | "google" | "key"; key_env?: string }
   );
 
 export interface NativeDelta {

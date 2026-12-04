@@ -129,6 +129,7 @@ class Endpoint:
     headers: dict[str, str] = field(default_factory=dict)
     region: str | None = None    # bedrock and vertex
     project: str | None = None   # vertex
+    api_key_env: str | None = None
 
     def url(self, stream: bool = False) -> str:
         """Where requests go. Only the cloud routes have a separate streaming URL."""
@@ -196,6 +197,18 @@ class ClientError(Exception):
         super().__init__(message)
         self.status = status
         self.body = body
+
+
+class CredentialError(ClientError):
+    """A credential could not be obtained or was rejected by the model API."""
+
+    def __init__(self, api: str, *, status: int | None = None, key_env: str | None = None):
+        self.credential = {"bedrock": "aws", "vertex": "google"}.get(api, "key")
+        self.key_env = key_env if key_env and re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9]*", key_env) else None
+        # Neither a credential lookup's details nor an HTTP response body is safe to show.
+        message = (f"The model endpoint rejected the credentials (HTTP {status})." if status is not None
+                   else "The model credentials are unavailable.")
+        super().__init__(message, status=status)
 
 
 class LocalMemoryError(ClientError):
@@ -361,7 +374,7 @@ class Client:
         try:
             return parse(self._post(payload, read, on_backoff=on_backoff))
         except ClientError as e:
-            if e.status is None:
+            if e.status is None or isinstance(e, CredentialError):
                 raise
         payload["stream"] = False
         payload.pop("stream_options", None)
@@ -585,6 +598,10 @@ class Client:
                 except ValueError as e:
                     raise ClientError(f"the endpoint's reply wasn't JSON: {e}", body=body[:2000]) from None
             except urllib.error.HTTPError as e:
+                if e.code in (401, 403):
+                    e.close()
+                    raise CredentialError(self.endpoint.api, status=e.code,
+                                          key_env=self.endpoint.api_key_env) from None
                 body = e.read().decode("utf-8", "replace") if e.fp else ""
                 last = ClientError(f"HTTP {e.code} from {url}: {_error_text(body)}",
                                    status=e.code, body=body[:2000])

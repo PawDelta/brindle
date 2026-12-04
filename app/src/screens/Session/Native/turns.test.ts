@@ -45,6 +45,7 @@ describe("native turns", () => {
     const at = WORKING[WORKING.length - 1];
     const backoff: NativeEvent = { v: 1, seq: at.seq + 1, ts: at.ts + 1, type: "backoff", attempt: 2, of: 4, wait_seconds: 8, reason: "HTTP 429", id: "resend-1" };
     const c = build([...WORKING, backoff]);
+    expect(resendingOf(c, "Bedrock us-east-1", backoff.ts - 0.1)?.inSeconds).toBe(8);
     expect(resendingOf(c, "Bedrock us-east-1", at.ts + 4)).toEqual({ id: "resend-1", route: "Bedrock us-east-1", status: "429", attempt: 2, of: 4, inSeconds: 5 });
     const sent = withDeltas(c, [{ v: 1, type: "delta", after: c.seq, dseq: 1, ts: at.ts + 9, text: "Reading" }]);
     expect(resendingOf(sent, "Bedrock us-east-1", at.ts + 9)).toBeNull();
