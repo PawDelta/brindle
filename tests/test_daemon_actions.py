@@ -2399,6 +2399,7 @@ def test_phase_pr_does_not_open_for_squashed_work(db, repo, phase_pr_forge, sync
     assert db.conn.execute("SELECT 1 FROM session_prs").fetchone() is None
 
 
+@pytest.mark.variant("a stale origin/main tracking ref must be refreshed before the tree comparison")
 def test_phase_pr_skips_squash_before_origin_tracking_ref_is_refreshed(db, repo, phase_pr_forge):
     from brindle import git
 
