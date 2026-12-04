@@ -8,8 +8,9 @@ coverage (pytest-cov's ``--cov-context=test``) and leaves behind a map, under
 parametrized test is one entry) whose setup, call or
 teardown executed each function, class and module-level line of every
 tracked Python file at the commit it ran on. A later, narrowed run of that
-check uses the most recently recorded map from its checkout's ancestry and
-selects the tests that executed what changed since that commit (the
+check prefers the most recently recorded map from its checkout's ancestry.
+A worker can also reuse a nearby map from a squash-merged branch. The check
+selects the tests that executed what changed since the map's commit (the
 branch's change and anything else that moved since the map was recorded, so
 the map's attribution always describes the code being diffed):
 
@@ -33,8 +34,8 @@ the map's attribution always describes the code being diffed):
 - a function the change adds reaches its tests through the changed code that
   calls it.
 
-``targets`` raises ``Stale`` (the check runs in full and records a fresh map)
-when the change reaches code the map doesn't know.
+``targets`` raises ``Stale`` when the change reaches code the map doesn't
+know. Worker checks then use graph and import scoping.
 
 Code a test reaches only through a child process is not attributed to the test;
 ``check_scope`` adds each changed module's namesake tests for that reason.
@@ -59,7 +60,7 @@ from typing import NamedTuple
 
 from brindle import filelock, git
 
-VERSION = 2   # 2: tests are node ids (1 had test files; such a map counts as missing and is recorded again)
+VERSION = 2   # 2: tests are node ids (1 had test files and counts as a missing map)
 COVERAGE_ARGS = ("--cov=.", "--cov-context=test", "--cov-report=")
 PYTEST_CONFIG = ("pyproject.toml", "pytest.ini", "setup.cfg", "tox.ini")
 LEFTOVER_SECONDS = 86400   # a run directory older than this belongs to a run that died
@@ -105,24 +106,60 @@ def map_files(repo_root: str | Path, check: str | None = None) -> list[tuple[Pat
     return sorted(maps, key=lambda entry: (entry[1].st_mtime_ns, entry[0].name), reverse=True)
 
 
-def load(repo_root: str | Path, check: str, root: str | Path) -> dict | None:
-    """The newest valid map of ``check`` recorded at an ancestor of ``root``'s HEAD."""
+def load(repo_root: str | Path, check: str, root: str | Path, *,
+         worker_diff: tuple[str, list[str]] | None = None) -> dict | None:
+    """Prefer the newest ancestor map. For a worker, also consider maps whose
+    commits share history with the checkout and match the worker's base on
+    the files it changed. Pick the map closest to that base by changed paths.
+    This lets a map survive a squash without hiding changes made by the worker."""
+    nearby: list[tuple[Path, str, dict | None]] = []
     for path, _ in map_files(repo_root, check):
         _, _, commit = path.stem.partition("-")
-        if commit and (not _COMMIT.fullmatch(commit) or not git.is_ancestor(root, commit, "HEAD")):
-            continue  # skip unrelated maps without decoding their coverage data
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        if commit and not _COMMIT.fullmatch(commit):
             continue
-        if not isinstance(data, dict) or data.get("version") != VERSION or data.get("check") != check:
-            continue
-        recorded = data.get("commit")
-        if commit:
-            if recorded == commit:
+        data = None
+        if not commit:   # the legacy filename has no commit
+            data = _read_map(path, check)
+            if data is None:
+                continue
+            commit = data["commit"]
+        if git.is_ancestor(root, commit, "HEAD"):
+            data = data or _read_map(path, check, commit)
+            if data is not None:
                 return data
-        elif isinstance(recorded, str) and _COMMIT.fullmatch(recorded) and git.is_ancestor(root, recorded, "HEAD"):
+        elif worker_diff is not None:
+            nearby.append((path, commit, data))
+    if worker_diff is None or not nearby:
+        return None
+
+    base, changed = worker_diff
+    own = set(changed)
+    candidates = []
+    for path, commit, data in nearby:
+        try:
+            git.merge_base(root, commit)
+            different = git.paths(["diff", "--name-only", "--no-renames", base, commit], root)
+        except git.GitError:
+            continue   # e.g. git pruned the recorded commit
+        if own.isdisjoint(different):
+            candidates.append((len(different), path, commit, data))
+    for _, path, commit, data in sorted(candidates, key=lambda candidate: candidate[0]):
+        data = data or _read_map(path, check, commit)
+        if data is not None:
             return data
+    return None
+
+
+def _read_map(path: Path, check: str, commit: str = "") -> dict | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("version") != VERSION or data.get("check") != check:
+        return None
+    recorded = data.get("commit")
+    if isinstance(recorded, str) and _COMMIT.fullmatch(recorded) and (not commit or recorded == commit):
+        return data
     return None
 
 
@@ -332,9 +369,12 @@ def changed_since(root: str | Path, data: dict) -> list[str]:
     ``root``: what a narrowed run must account for, so that code that moved
     since the map was recorded (a new caller, say) is selected too."""
     commit = str(data.get("commit") or "")
-    if not _COMMIT.fullmatch(commit) or not git.is_ancestor(root, commit, "HEAD"):
-        raise Stale("the coverage map's commit is outside the checkout's ancestry")
-    return git.paths(["diff", "--name-only", "--no-renames", commit], root)
+    if not _COMMIT.fullmatch(commit):
+        raise Stale("the coverage map has no valid commit")
+    try:
+        return git.paths(["diff", "--name-only", "--no-renames", commit], root)
+    except git.GitError as error:
+        raise Stale("the coverage map's commit cannot be compared with this checkout") from error
 
 
 def targets(root: str | Path, data: dict, files: list[str], hits: dict[str, int] | None = None) -> set[str]:

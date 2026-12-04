@@ -98,7 +98,7 @@ def _run_checked(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: 
     if diff is not None:   # a script can narrow itself; the gate never trusts that for the cache
         env = {**env, "BRINDLE_CHANGED_FILES": "\n".join(diff[1])}
     dirty = bool(git.dirty_files(ws.path))
-    run = _scoped(ws, cmd, diff, None if dirty else sha)
+    run = _scoped(ws, cmd, diff, None if dirty else sha, worker=diff is not None and against is None)
     if run is None:
         out = f"{check_scope.SKIPPED}{ws.branch} changes nothing this check covers"
         db.set_check(ws.id, sha, cmd, True, out)
@@ -142,13 +142,13 @@ def _repo_config(ws: Workspace):
         return None
 
 
-def _scoped(ws: Workspace, cmd: str, diff, sha: str | None = None) -> str | None:
+def _scoped(ws: Workspace, cmd: str, diff, sha: str | None = None, *, worker: bool = False) -> str | None:
     """The command to run for check ``cmd`` in ``ws`` (None: skip it)."""
     cfg = _repo_config(ws)
     if cfg is None:
         return cmd
     return check_scope.command(ws, cmd, check_scope.inferred(cmd, cfg.scoped_checks), diff,
-                               cfg.scoped_checks_max_files, cfg.scoped_checks_max_tests, sha=sha)
+                               cfg.scoped_checks_max_files, cfg.scoped_checks_max_tests, sha=sha, worker=worker)
 
 
 def _run_recorded(db: DB, ws: Workspace, run: str, env: dict[str, str], timeout: int, cancel,
