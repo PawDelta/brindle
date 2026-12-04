@@ -17,7 +17,6 @@ from brindle.pro.team_policy import Access, ProviderConfig
 from brindle.profiles import SUBSCRIPTION_TOKEN, load_profile
 from brindle.providers import DELIVERY_NOTE
 from brindle.service.dto import ChatMessageDTO
-from brindle.service.errors import ServiceError
 from brindle.service.routing import RoutingPolicy
 
 STUB = dict(strict=True, raises=NotImplementedError)
@@ -46,8 +45,6 @@ def test_supervisor_tools_lists_and_calls_brindle_tools(db, root, monkeypatch):
     assert not result.is_error and "Settings API" in result.content    # the server's answer, passed back
 
 
-# Until the delivery part lands, chat.send refuses a headless agent (ServiceError).
-@pytest.mark.xfail(reason="delivery part", strict=True, raises=(NotImplementedError, ServiceError))
 def test_only_the_persons_message_unblocks_autopilot_once(db, root):
     def blocked() -> bool:
         return db.get_autopilot("boss").state == "blocked"

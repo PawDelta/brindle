@@ -78,12 +78,30 @@ class TurnInput:
     person: bool    # the person wrote it (PERSON_SENDER), not a worker or brindle
 
 
+def is_native_supervisor(agent: Any) -> bool:
+    """Whether ``agent`` is a session's supervisor on the native loop: its
+    inbox is drained by its own runner, never pasted into a pane."""
+    return (agent is not None and agent.provider == "native" and agent.mode == "interactive"
+            and bool(agent.headless))
+
+
 def queue_person_message(db: DB, agent_id: str, text: str) -> int:
     """The chat ingress for a native supervisor (chat.send hands it a
     headless native agent's message, attachments already turned into file
     references): queued with PERSON_SENDER, never pasted into a pane.
     Returns the queued row's id."""
-    raise NotImplementedError("delivery: queue the person's message with its provenance")
+    return db.enqueue(agent_id, text, PERSON_SENDER)
+
+
+def _lead(db: DB, sender_id: str | None) -> str:
+    # The line DELIVERY_NOTE tells the model to look for, naming the sender.
+    if sender_id == PERSON_SENDER:
+        return "brindle delivered this message from the person running brindle:"
+    if not sender_id:
+        return "brindle delivered this message:"
+    sender = db.get_agent(sender_id)
+    who = f"{sender.profile} agent {sender_id}" if sender else f"agent {sender_id}"
+    return f"brindle delivered this message from {who}:"
 
 
 def take_turn_input(db: DB, agent_id: str) -> TurnInput | None:
@@ -91,14 +109,28 @@ def take_turn_input(db: DB, agent_id: str) -> TurnInput | None:
     the runner's next turn. A message from PERSON_SENDER does, once, at its
     claim, what the prompt-submit hook does for a CLI supervisor
     (autopilot.user_spoke, visual_offers.person_spoke)."""
-    raise NotImplementedError("delivery: claim a message and tell the person's apart")
+    msg = db.pop_pending(agent_id)   # atomic: a message is claimed by one caller only
+    if msg is None:
+        return None
+    person = msg.sender_id == PERSON_SENDER
+    if person:
+        agent = db.get_agent(agent_id)
+        if agent is not None:
+            from brindle import autopilot, visual_offers
+
+            autopilot.user_spoke(db, agent)
+            visual_offers.person_spoke(db, agent, msg.body, said_at=msg.created_at)
+    return TurnInput(f"{_lead(db, msg.sender_id)}\n{msg.body}", person)
 
 
 def drain(db: DB, agent_id: str) -> list[str]:
     """Every queued message, oldest first: the loop's ``inbox`` callback
     between model calls. Claims through take_turn_input, so a person's
     message drained mid-turn reaches the hooks exactly as one between turns."""
-    raise NotImplementedError("delivery: drain mid-turn with provenance")
+    out = []
+    while (got := take_turn_input(db, agent_id)) is not None:
+        out.append(got.text)
+    return out
 
 
 # -- turn end ----------------------------------------------------------------
