@@ -2571,6 +2571,7 @@ def note_supervisor_prompt(db, agent) -> None:
 
 
 def _daemon_listening() -> bool:
+    from brindle import procs
     from brindle.daemon import lifecycle
 
     try:
@@ -2583,10 +2584,14 @@ def _daemon_listening() -> bool:
     # A TCP-only daemon has no Unix socket. Probe the local port without
     # waiting for a handshake or running a process to identify its owner.
     info = lifecycle.read_info()
-    port = info.get("port") if info and not info.get("socket") else None
-    if not isinstance(port, int) or not 0 < port <= 65535:
+    if not info or info.get("socket"):
+        return False
+    pid, port = info["pid"], info.get("port")
+    if pid <= 0 or not isinstance(port, int) or not 0 < port <= 65535:
         return False
     try:
+        if not procs.alive(pid):
+            return False
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
             sock.setblocking(False)
             result = sock.connect_ex(("127.0.0.1", port))
@@ -2594,7 +2599,7 @@ def _daemon_listening() -> bool:
                 result == errno.EINPROGRESS and bool(select.select((), (sock,), (), 0)[1])
                 and sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR) == 0
             )
-    except (OSError, ValueError):
+    except (OSError, OverflowError, ValueError):
         return False
 
 
@@ -2695,6 +2700,7 @@ def _send_claimed(path: Path, *, app: bool, version: str | None = None,
     # a token refresh or a count. Taken before the state's lock, as a sign-in
     # change does.
     surface = "app" if app else "cli"
+    last_sent = LAST_SENT[surface]
     daemon = app or (prompt is not None and bool(prompt.workspaces))
 
     def prompt_repo_allows() -> bool:
@@ -2715,22 +2721,20 @@ def _send_claimed(path: Path, *, app: bool, version: str | None = None,
         if not allowed():
             return None
         state = config._read_json(path)
-        today = _today()
+        claimed_day = _today()
         # A prompt pending at midnight can trigger today's send if its own day
         # still had no send. The backend dates activity when it receives it.
-        activity_day = prompt.day if prompt is not None else today
-        if activity_day > today or not _due(state, activity_day, surface):
+        activity_day = prompt.day if prompt is not None else claimed_day
+        if activity_day > claimed_day or not _due(state, activity_day, surface):
             return None
         if _quiet_locked(state, app):
             return DEFERRED
-        _prepare(state, today)
-        install = _ensure_install(state, today)
-        # The install's first day is the day of its first claimed send.
-        state.setdefault("first_day", today)
+        _prepare(state, claimed_day)
+        install = _ensure_install(state, claimed_day)
         # Reserve the date before sending. A transport failure can occur
         # after receipt, so another trigger must leave this day claimed.
-        prior = state.get(LAST_SENT[surface])
-        state[LAST_SENT[surface]] = today
+        prior = state.get(last_sent)
+        state[last_sent] = claimed_day
         state.pop(UNKNOWN_AT, None)
         # The backend this id goes to, kept for a forget, in the same write.
         base = _base()
@@ -2762,17 +2766,21 @@ def _send_claimed(path: Path, *, app: bool, version: str | None = None,
                     if not allowed():
                         return None
                     state = config._read_json(path)
-                    if state.get("install") != install:
+                    if state.get("install") != install or state.get(last_sent) != claimed_day:
                         return None
                     if _quiet_locked(state, app):
-                        if state.get(LAST_SENT[surface]) == today:
-                            if isinstance(prior, str):
-                                state[LAST_SENT[surface]] = prior
-                            else:
-                                state.pop(LAST_SENT[surface], None)
-                            config._replace_json(path, state)
+                        if isinstance(prior, str):
+                            state[last_sent] = prior
+                        else:
+                            state.pop(last_sent, None)
+                        config._replace_json(path, state)
                         return DEFERRED
-                    body = _ping_body(state, install, surface, version, _kept_staff(state) is True, today)
+                    # Connecting can cross midnight. Advance the reservation
+                    # before writing so today's activity cannot send twice.
+                    write_day = max(claimed_day, _today())
+                    state[last_sent] = write_day
+                    state.setdefault("first_day", write_day)
+                    body = _ping_body(state, install, surface, version, _kept_staff(state) is True, write_day)
                     # A forget request (not forced) waits a while after this ping.
                     state[FORGET_AFTER] = max(_now() + _delay(app), _mark(state, FORGET_AFTER) or 0.0)
                     config._replace_json(path, state)

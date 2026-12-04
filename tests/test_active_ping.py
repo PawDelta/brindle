@@ -21,7 +21,7 @@ from typer.testing import CliRunner
 import pro_fixtures
 from pro_fixtures import signing_key  # noqa: F401 - fixture
 
-from brindle import active_ping, cli, config, cull, debuglog, login_shell_env, sidebar_follow, spawn, telemetry_region
+from brindle import active_ping, cli, config, cull, debuglog, login_shell_env, procs, sidebar_follow, spawn, telemetry_region
 from brindle.daemon import lifecycle, peer
 from brindle.daemon.app import build_app
 from brindle.db import Agent, Workspace
@@ -206,6 +206,12 @@ def ping(tmp_path, monkeypatch):
                  id="midnight-after-claim"),
     pytest.param("supervisor", None, "Take a look at the logs", False, True, "quiet",
                  marks=pytest.mark.variant("the quiet window can end on the next day"), id="midnight-quiet-window"),
+    pytest.param("supervisor", None, "Take a look at the logs", True, True, "connect",
+                 marks=pytest.mark.variant("connecting across midnight must claim the day of the write"),
+                 id="midnight-connect"),
+    pytest.param("supervisor", None, "Take a look at the logs", False, True, "stale-tcp",
+                 marks=pytest.mark.variant("a dead daemon's reused port must not suppress the CLI-only helper"),
+                 id="stale-daemon-tcp"),
     pytest.param("supervisor", None, "brindle delivered this message:\nThe logs are ready.", True, False, None,
                  marks=pytest.mark.variant("a delivered prompt must not count even without its delivery record"),
                  id="delivered"),
@@ -257,8 +263,38 @@ def test_prompt_submit_counts_supervisor_use(ping, db, tmp_path, monkeypatch, pr
     monkeypatch.setattr(threading.Thread, "start", start_thread)
     monkeypatch.setattr(threading.Thread, "is_alive", is_alive)
     monkeypatch.setattr(subprocess, "Popen", launch)
-    if boundary is not None:
+    if boundary in ("sweep", "claimed", "quiet", "connect"):
         ping.clock.seconds = 86399
+    if boundary == "stale-tcp":
+        socket = active_ping.socket
+        original_socket = socket.socket
+        daemon_listening = active_ping._daemon_listening
+
+        @contextmanager
+        def local_socket(family, kind):
+            if family == socket.AF_INET:
+                yield SimpleNamespace(setblocking=lambda blocking: None, connect_ex=lambda address: 0)
+            else:
+                with original_socket(family, kind) as sock:
+                    yield sock
+
+        def probe_stale_listener():
+            with monkeypatch.context() as probe:
+                probe.setattr(lifecycle, "read_info", lambda: {"pid": 1234, "port": 54321, "socket": None})
+                probe.setattr(procs, "alive", lambda pid: False)
+                probe.setattr(socket, "socket", local_socket)
+                return daemon_listening()
+
+        monkeypatch.setattr(active_ping, "_daemon_listening", probe_stale_listener)
+    if boundary == "connect":
+        monkeypatch.setattr(active_ping, "_delay", lambda app: 0)
+
+        def cross_midnight():
+            ping.clock.day += timedelta(days=1)
+            ping.clock.seconds = 0
+            del ping.hooks["connect"]
+
+        ping.hooks["connect"] = cross_midnight
     if boundary == "quiet":
         quiet_end = ping.clock.now() + 300
         _set_state(quiet_until=quiet_end)
@@ -271,6 +307,7 @@ def test_prompt_submit_counts_supervisor_use(ping, db, tmp_path, monkeypatch, pr
         monkeypatch.setattr(active_ping, "_wait", advance)
 
     def submit():
+        before = len(ping.requests)
         with monkeypatch.context() as terminal:
             terminal.setenv("CLAUDECODE", "1")
             if not daemon and boundary is None:
@@ -278,7 +315,7 @@ def test_prompt_submit_counts_supervisor_use(ping, db, tmp_path, monkeypatch, pr
             result = CliRunner().invoke(cli.app, ("_hook", "prompt-submit", "--agent", "agent"),
                                         input=json.dumps({"prompt": prompt}))
             assert result.exit_code == 0, result.exception
-            assert ping.requests == []
+            assert len(ping.requests) == before
 
     try:
         submit()
@@ -297,6 +334,12 @@ def test_prompt_submit_counts_supervisor_use(ping, db, tmp_path, monkeypatch, pr
                 assert active_ping._prompt_scheduled is sender and sender.is_alive()
                 sender.run()
                 finished.add(sender)
+            if boundary == "connect":
+                submit()
+                lifecycle._cull_sweep()
+                for sender in senders[1:]:
+                    sender.run()
+                    finished.add(sender)
         else:
             assert len(pending) == 1
             active_ping._main(pending.pop())
@@ -304,6 +347,8 @@ def test_prompt_submit_counts_supervisor_use(ping, db, tmp_path, monkeypatch, pr
         assert [body["surface"] for body in _bodies(ping)] == (["cli"] if counted else [])
         if counted:
             assert _state()["last_sent"] == ping.clock.day.isoformat()
+        if boundary == "connect":
+            assert _bodies(ping)[0]["new"] is True
         if boundary == "quiet":
             assert ping.clock.now() >= quiet_end
         lifecycle._cull_sweep()
