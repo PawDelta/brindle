@@ -1051,6 +1051,22 @@ def test_installs_at_different_paths_share_one_hook_definition(tmp_path, monkeyp
     second_exe.unlink()   # the disk image is ejected: the app's running sessions still work
     assert run_hook() == "app"
 
+    # #605: a disk image's app registers through its launcher, which lives in
+    # <brindle home>/bin and outlasts the image: ejected, it must not shadow the app.
+    from brindle import app_install
+    image = tmp_path / "Volumes" / "brindle" / "brindle.app"
+    image.mkdir(parents=True)
+    dmg_launcher = brindle_home() / "bin" / "engine-dmg"
+    dmg_launcher.write_text("#!/bin/sh\necho dmg-app\n")
+    dmg_launcher.chmod(0o755)
+    monkeypatch.setattr(app_install, "own_bundle", lambda: str(image))
+    monkeypatch.setattr(app_install, "is_launcher", lambda p: p == str(dmg_launcher))
+    codex_hook._launcher([str(dmg_launcher)])
+    assert run_hook() == "dmg-app"
+    import shutil
+    shutil.rmtree(image)
+    assert run_hook() == "app"
+
 
 @pytest.mark.parametrize("bundled", [True, False])
 @pytest.mark.variant("nightly 42656843590: shell execution and its outside-engine bypass are invisible to Python coverage")

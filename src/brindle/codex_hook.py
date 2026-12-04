@@ -128,12 +128,12 @@ def _stable_invocation() -> list[str]:
     ``python3`` are the same program, but a different name would be a
     different hook to Codex). Either way Codex's hook command stays the
     codex-hook script's fixed path, so its trust is kept."""
-    from brindle import app_install
-    from brindle.providers import brindle_invocation
+    from brindle.providers import app_launcher, brindle_invocation
 
+    launcher = app_launcher()
+    if launcher:
+        return [launcher]
     argv = brindle_invocation()
-    if app_install.is_launcher(argv[0]):
-        return argv
     exe = argv[0]
     # Codex keeps one trusted hash for the hook's slot, so the processes brindle
     # runs as (the installed ``brindle`` shim on PATH, the app's ``python -m
@@ -182,28 +182,40 @@ def _write_launcher(argv: list[str], launcher: Path) -> list[str]:
     # The installs it knows, newest first: at run time it execs the first that
     # still exists, so a removed one (an ejected disk image) never breaks the
     # others' running Codex sessions.
+    # An app's launcher lives outside its app (in <brindle home>/bin) and
+    # outlasts it: its entry names the app too, and counts only while the app
+    # is there, so an ejected disk image's launcher never shadows the others.
     from brindle import app_install
 
-    known = [argv]
-    # This app's engine named directly, as before its launcher: superseded by it.
-    ours = app_install.own_bundle() if app_install.is_launcher(argv[0]) else None
+    bundle = app_install.own_bundle()
+    ours = bundle if bundle is not None and (
+        app_install.is_launcher(argv[0])
+        or argv == [str(app_install._dir() / app_install._slot(bundle))]) else None
+    known: list[tuple[list[str], str | None]] = [(argv, ours)]
     old = ""
     try:
         old = launcher.read_text()
+        candidates: list[tuple[list[str], str | None]] = []
         for line in old.splitlines():
             if line.startswith("# install: "):
-                other = shlex.split(line[len("# install: "):])
-                if other and ours is not None and app_install.bundle_of(other[0]) == ours:
-                    continue
-                if other and other != argv and os.access(other[0], os.X_OK):
-                    known.append(other)
+                candidates.append((shlex.split(line[len("# install: "):]), None))
+            elif line.startswith("# app: ") and candidates:
+                candidates[-1] = (candidates[-1][0], line[len("# app: "):])
+        for other, app in candidates:
+            # This app's engine named directly, as before its launcher: superseded by it.
+            if other and ours is not None and app_install.bundle_of(other[0]) == ours:
+                continue
+            if (other and other != argv and os.access(other[0], os.X_OK)
+                    and (app is None or os.path.isdir(app))):
+                known.append((other, app))
     except (OSError, ValueError):
         pass
     known = known[:4]
     lines = ["#!/bin/sh"]
-    for a in known:
+    for a, app in known:
         q = " ".join(shlex.quote(x) for x in a)
-        lines += [f"# install: {q}", f"[ -x {shlex.quote(a[0])} ] && exec {q} \"$@\""]
+        test = f"[ -x {shlex.quote(a[0])} ]" + (f" && [ -d {shlex.quote(app)} ]" if app else "")
+        lines += [f"# install: {q}", *([f"# app: {app}"] if app else []), f"{test} && exec {q} \"$@\""]
     body = "\n".join([*lines, 'echo "brindle is not installed any more" >&2', "exit 127"]) + "\n"
     tmp = None
     try:
