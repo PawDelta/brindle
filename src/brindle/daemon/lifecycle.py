@@ -1519,6 +1519,14 @@ def make_server(app):
 
     class Server(uvicorn.Server):
         stopping = None     # called as it starts to shut down, however it was told to
+        connection_info = None
+
+        async def startup(self, sockets=None) -> None:
+            await super().startup(sockets)
+            if self.started and self.connection_info is not None:
+                # The first publication reserved the daemon's home. Publish again
+                # once the sockets listen so desktop discovery wakes on a real event.
+                _write_private(info_path(), json.dumps(self.connection_info, indent=2) + "\n")
 
         async def shutdown(self, sockets=None) -> None:
             if self.stopping is not None:
@@ -1559,6 +1567,7 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
     activity = Activity(build_app(token, port=info["port"], poller=poller))
     activity.state.resuming = idle_exit
     server = make_server(activity)
+    server.connection_info = info
     recovery = Recovery()
     activity.state.recovery = recovery      # /v1/meta reports its progress to the app
     if idle_exit:

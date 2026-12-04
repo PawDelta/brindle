@@ -35,6 +35,9 @@ use tauri::ipc::Channel;
 use tauri::State;
 use tungstenite::{HandshakeError, Message};
 
+#[cfg(target_os = "macos")]
+mod events;
+
 /// How long one start waits for the daemon to listen before answering that it
 /// is still starting (`ENGINE_STARTING`); the webview asks again, and the next
 /// start waits on the same process. However long that takes, it isn't a
@@ -247,7 +250,18 @@ fn install_stamp(engine: &Path) -> Option<InstallStamp> {
 /// PAUSE_GRACE in all, and ends `grace` after it stops saying so.
 #[cfg(not(windows))]
 fn stop_daemon(home: &Path, pid: u32, grace: Duration) -> Result<(), String> {
-    stop_daemon_while(pid, grace, || is_daemon(pid), || pausing(home, pid))
+    #[cfg(target_os = "macos")]
+    {
+        let events = events::Events::new(home).map_err(|e| e.to_string())?;
+        if !events.watch_exit(pid).map_err(|e| e.to_string())? {
+            return Ok(());
+        }
+        stop_daemon_while(pid, grace, || is_daemon(pid), || pausing(home, pid), Some(&|deadline| {
+            events.wait(deadline).map(|wake| wake == events::Wake::Exit).map_err(|e| e.to_string())
+        }))
+    }
+    #[cfg(not(target_os = "macos"))]
+    stop_daemon_while(pid, grace, || is_daemon(pid), || pausing(home, pid), None)
 }
 
 /// `stop_daemon`, told by `running` whether `pid` is still the daemon and by
@@ -258,10 +272,12 @@ fn stop_daemon_while(
     grace: Duration,
     mut running: impl FnMut() -> bool,
     mut says_pausing: impl FnMut() -> bool,
+    wait_for_exit_or_change: Option<&dyn Fn(Instant) -> Result<bool, String>>,
 ) -> Result<(), String> {
     let pid_t = libc::pid_t::try_from(pid).map_err(|_| format!("bad daemon pid {pid}"))?;
     let already_pausing = says_pausing();
     if !already_pausing {
+        if !running() { return Ok(()); }
         // SAFETY: kill(2) only sends a signal; is_daemon has just said pid is a daemon's.
         unsafe { libc::kill(pid_t, libc::SIGTERM) };
     }
@@ -289,6 +305,10 @@ fn stop_daemon_while(
             unsafe { libc::kill(pid_t, libc::SIGKILL) };
             killed = true;
             deadline = Instant::now() + KILL_GRACE;
+        }
+        if let Some(wait) = wait_for_exit_or_change {
+            if wait(deadline)? { return Ok(()); }
+            continue;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -602,8 +622,11 @@ fn start_daemon(cmd: Command, home: &Path, log: &Path) -> Result<Daemon, String>
             format!("{}: {e}", plist.display())
         })?;
     launchctl(&["bootstrap", &launchd_domain(), &plist.to_string_lossy()])?;
-    launchctl(&["kickstart", &launchd_service(&label)])?;
-    let pid = launchd_job(&label)?.and_then(|job| job.pid);
+    let kicked = launchctl(&["kickstart", "-p", &launchd_service(&label)])?;
+    let pid = match kicked.trim().parse() {
+        Ok(pid) => Some(pid),
+        Err(_) => launchd_job(&label)?.and_then(|job| job.pid),
+    };
     Ok(Daemon::Launchd { label, pid, adopted: false })
 }
 
@@ -943,11 +966,18 @@ fn start_in(
 ) -> Result<DaemonInfo, String> {
     let usable = |info: &DaemonInfo| engine.map_or(true, |engine| reuse_running(engine, info) == Reuse::Use);
     let log_path = home.join(START_LOG);
+    std::fs::create_dir_all(home).map_err(|e| format!("{}: {e}", home.display()))?;
+    // The bundled daemon publishes another directory event once it's listening.
+    // Register before launch so even a daemon that is ready immediately wakes us.
+    #[cfg(target_os = "macos")]
+    let events = engine.filter(|engine| crate::engine::is_launcher(engine, bin))
+        .map(|_| events::Events::new(home)).transpose().map_err(|e| e.to_string())?;
+    #[cfg(target_os = "macos")]
+    let mut watched_pid = 0;
     let pending = STARTING.lock().ok().and_then(|mut s| s.as_mut()?.remove(home));
     let Starting { mut child, since } = match pending {
         Some(starting) => starting,
         None => {
-            std::fs::create_dir_all(home).map_err(|e| format!("{}: {e}", home.display()))?;
             // Each start's log begins afresh.
             File::create(&log_path).map_err(|e| format!("{}: {e}", log_path.display()))?;
             let child = start_daemon(start_command(bin, path, engine), home, &log_path)?;
@@ -971,8 +1001,7 @@ fn start_in(
                 match engine.map(|engine| reuse_running(engine, &info)) {
                     Some(Reuse::Conflict(why)) => return Err(why),
                     _ => {
-                        set_step(home, Some((StartStep::Stopping { pid: info.pid }, since)));
-                        stop_daemon(home, info.pid, STOP_GRACE)?;
+                        replace_daemon(home, &info)?;
                         child = start_daemon(start_command(bin, path, engine), home, &log_path)?;
                         set_step(home, Some((StartStep::Starting { pid: child.id() }, since)));
                         continue;
@@ -1007,6 +1036,16 @@ fn start_in(
                 "{ENGINE_STARTING}: `brindle daemon` (pid {pid}) has been starting for {}s",
                 since.elapsed().as_secs()
             ));
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(events) = &events {
+            let pid = child.id();
+            if pid != 0 && pid != watched_pid {
+                watched_pid = pid;
+                if !events.watch_exit(pid).map_err(|e| e.to_string())? { continue; }
+            }
+            events.wait(waiting + patience).map_err(|e| e.to_string())?;
+            continue;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -1076,12 +1115,23 @@ fn ensure_in(
         // build matches. Preserve its pause budget and wait for it to release
         // the home before starting another daemon, just as replacement does.
         Reuse::Use | Reuse::Replace => {
-            set_step(home, Some((StartStep::Stopping { pid: info.pid }, Instant::now())));
-            stop_daemon(home, info.pid, STOP_GRACE)?;
+            replace_daemon(home, &info)?;
             start()
         }
         Reuse::Conflict(why) => Err(why),
     }
+}
+
+#[cfg(not(windows))]
+fn replace_daemon(home: &Path, info: &DaemonInfo) -> Result<(), String> {
+    set_step(home, Some((StartStep::Stopping { pid: info.pid }, Instant::now())));
+    crate::startup::mark("engine_swap_started");
+    // A concurrent exit or replacement can change the owner since discovery.
+    if running_in(home).is_some_and(|current| current.pid == info.pid && current.token == info.token) {
+        stop_daemon(home, info.pid, STOP_GRACE)?;
+    }
+    crate::startup::mark("engine_swap");
+    Ok(())
 }
 
 /// The daemon running in WSL, started there first if none answers.
@@ -2198,7 +2248,7 @@ mod tests {
         stop_daemon_while(pid, STOP_GRACE, || {
             drop(daemon.stdin.take());
             daemon.try_wait().unwrap().is_none()
-        }, || pausing(&home, pid)).unwrap();
+        }, || pausing(&home, pid), None).unwrap();
         assert!(daemon.wait().unwrap().success(), "interrupted an existing pause");
         assert!(alive, "the predecessor daemon must remain available for adoption");
         assert_eq!(usable, [true, true, false], "a start handed back a daemon still pausing");
@@ -2702,7 +2752,7 @@ mod tests {
             }
             is_daemon(pid)
         };
-        stop_daemon_while(pid, Duration::ZERO, running, || pausing(&home, pid)).unwrap();
+        stop_daemon_while(pid, Duration::ZERO, running, || pausing(&home, pid), None).unwrap();
         assert_eq!(busy.wait().unwrap().signal(), Some(libc::SIGKILL));
         assert_eq!(looks.get(), 4, "killed while it said it was pausing, or not once it stopped");
         let _ = std::fs::remove_dir_all(&home);
