@@ -13,6 +13,7 @@ import queue
 import re
 import sys
 import threading
+from collections import Counter
 from pathlib import Path
 from subprocess import CompletedProcess
 from types import SimpleNamespace
@@ -586,6 +587,107 @@ def test_a_view_is_seeded_again_once_its_scrollback_drifted(control, drift, show
     assert asked.count("capture-pane") == 1
     view.close()
     assert posted.get(True, 5) == 0
+
+
+@pytest.mark.parametrize("redrawn, typed", [
+    pytest.param("f1 f2 f3 f4 f5\nf6 f7 f8 f9 f10", b"", id="after",
+                 marks=pytest.mark.variant("the redraw right after the copy: no row between, none of it said already")),
+    # Its first row written over, after a row of the screen the narrower pane pushed up.
+    pytest.param("f9 f10\nf2 f3 f4 f5\nf6 f7 f8 f9 f10", b"", id="cut-short"),
+    # The view gaining the focus once the size stood: xterm.js reports it, no one typed.
+    pytest.param("f1 f2 f3 f4 f5\nf6 f7 f8 f9 f10", b"\x1b[I", id="focus",
+                 marks=pytest.mark.variant("a focus report after the size stood is not the person typing")),
+])
+def test_a_drag_leaves_the_view_each_line_once(control, monkeypatch, redrawn, typed):
+    """A drag's sizes go to psmux as one, once the last has stood. psmux cuts the rows a narrower pane
+    had printed, and Claude Code redraws its frame at the new width, the part already in the history
+    again: the view shows each row as first printed, and that part once."""
+    again, settled, asked = dragged(control, monkeypatch, ["intro", "f1 f2 f3 f4 f5 f6 f7 f8 f9 f10"],
+                                    ["intro", "f1 f2 f3 f4 f5 f6", *redrawn.split("\n")], ["f11", ">"], typed)
+    assert Counter(re.findall(rb"f\d+\b", again)) == {f"f{n}".encode(): 1 for n in range(1, 12)}
+    assert settled == 1 and asked.count("refresh-client") == 1
+
+
+@pytest.mark.parametrize("why", ["typed", "too late", "between"])
+def test_a_resize_hides_no_output_its_program_did_not_redraw(control, monkeypatch, why):
+    """Output that repeats earlier output after a resize is shown: the person asked for it, it came
+    after the redraw was looked for, or a row that repeats nothing stands between the two."""
+    run = "n1 n2 n3 n4 n5 n6 n7 n8 n9"
+    if why == "too late":
+        monkeypatch.setattr(pty_view, "REDRAW_WAIT", -2 * pty_view.STILL_MAX)
+    before = ["PS> cat notes", run] if why != "between" else [run, "unique-important-line"]
+    again, _, _ = dragged(control, monkeypatch, before, [*before, *before[:2 if why != "between" else 1]], ["PS>", ""],
+                          b"cat notes\r" if why == "typed" else b"")
+    rows = again.split(b"\r\n")
+    assert sum(run.encode() in row for row in rows) == 2 and any(before[why == "between"].encode() in row for row in rows)
+
+
+def dragged(control, monkeypatch, history, history_after, screen, typed=b""):
+    """A view on a pane with ``history`` and ``screen`` dragged narrower, its size sent once it stood
+    (and what xterm.js sends then, ``typed``), then psmux's ``history_after``: the seed that follows, how many
+    sizes stood, and the commands sent since the drag."""
+    waiting = []
+
+    class Later:
+        def __init__(self, seconds, function, args=()):
+            self.run, self.daemon = lambda: function(*args), False
+
+        def start(self):
+            waiting.append(self)
+
+        def cancel(self):
+            waiting.remove(self)
+
+    monkeypatch.setattr(pty_view, "later", Later, raising=False)
+    rows = "\n".join(history + screen)
+    control.replies.update({"display-message": state(height=len(screen), history=len(history)), "capture-pane": f"{rows}\n"})
+    posted = queue.Queue()
+    view = control.open()
+    view.start_reading(posted.put)
+    seeded(posted)
+    control.lines.put(b"%output %1 old\n")      # what psmux kept: a seed in its place
+    seeded(posted)
+    while control.asked.qsize():
+        control.asked.get()
+    for cols in (80, 70, 60):
+        view.resize(cols, len(screen))
+    settled = list(waiting)
+    for later in settled:
+        later.run()
+    if typed:
+        view.write(typed)
+    rows = "\n".join(history_after + screen)
+    control.replies.update({"display-message": state(width=60, height=len(screen), history=len(history_after)),
+                            "capture-pane": f"{rows}\n"})
+    control.lines.put(b"%layout-change @1 b25f,60x2,0,0,1\n")
+    again = seeded(posted)[2]
+    asked = [control.asked.get(True, 5) for _ in range(control.asked.qsize())]
+    view.close()
+    return again, len(settled), asked
+
+
+HINT = b" " * 90 + b"right-aligned hint"
+
+
+@pytest.mark.parametrize("history, capture, rows, aligned", [
+    # Trimmed at its limit: its rows have moved up.
+    pytest.param([b"row0", b"row1", b"", b"row3", b""], [b"row1", b"", b"", b"", b"row5"], None, False, id="moved",
+                 marks=pytest.mark.variant("rows that moved, where sampled rows (blank ones) still seem to line up")),
+    # A blank row where text now is: not a cut.
+    pytest.param([b"row0", b"", b"row2"], [b"row0", b"row1", b"row2"], None, False, id="blank",
+                 marks=pytest.mark.variant("a blank row is a prefix of any text: blank against text is no cut")),
+    # A row whose text starts past the narrower pane's width, cut to blank: kept whole, as the row before it.
+    pytest.param([b"x" * 100, HINT], [b"x" * 72, b""], [b"x" * 100, HINT], True, id="cut-blank",
+                 marks=pytest.mark.variant("blank against text that starts past the cut is the cut, not a move")),
+    # A coloured blank row and its cut: both blank, kept whole.
+    pytest.param([b"\x1b[41m" + b" " * 90 + b"\x1b[0m"], [b"\x1b[41m" + b" " * 72 + b"\x1b[0m"],
+                 [b"\x1b[41m" + b" " * 90 + b"\x1b[0m"], True, id="blank-cut",
+                 marks=pytest.mark.variant("two blank rows that differ in bytes line up")),
+])
+def test_kept_history_lines_up_only_where_psmux_cut_it(history, capture, rows, aligned):
+    """The history as kept is each row as first captured, the longer of it and psmux's cut, unless the capture's
+    rows no longer line up with it: then they are the capture's."""
+    assert pty_view.kept(history, capture, 72) == (capture if rows is None else rows, aligned)
 
 
 def test_a_full_screen_programs_view_is_seeded_when_it_leaves_the_alternate_screen(control):

@@ -33,6 +33,7 @@ Frames, after the token the guard takes:
 from __future__ import annotations
 
 import asyncio
+import bisect
 import dataclasses
 import itertools
 import json
@@ -704,6 +705,116 @@ STILL = 0.03                    # a screen asked for is the pane's when nothing 
 STILL_MAX = 1.0                 # which is waited for this long: a pane that never stops is shown as it was
 # psmux reads a pane's output 64 KiB at a time, and in a flood drops what came between two full reads.
 FULL_READ = 1 << 16
+SETTLE = 0.3                    # a view's size goes to psmux once it has stood this long (a drag's steps don't)
+REDRAW_WAIT = 5.0               # how long after a resize the program's redraw of it is looked for
+REDRAW_SEEDS = 4                # in this many seeds at most
+REPEAT_WORDS = 8                # the fewest words of a redraw that make the history they repeat an earlier copy
+PLAIN = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][0-9A-Za-z]")
+later = threading.Timer         # what waits SETTLE (tests stand in for it)
+
+
+def plain(row: bytes) -> bytes:
+    """A captured row's text: its colours and other sequences taken out, its end trimmed."""
+    return PLAIN.sub(b"", row).rstrip()
+
+
+def kept(history: list[bytes], capture: list[bytes], cut: int) -> tuple[list[bytes], bool]:
+    """A pane's history rows as the view keeps them: ``history`` (each row as it was
+    first captured) brought up to date with a new ``capture`` of them, and whether
+    the two lined up. psmux never reflows: a narrower pane cuts each row at its width
+    (capture-pane gives no more of it until the pane is wider again), so each row is
+    the longer of the two. ``cut``: the narrowest width either was captured at. Unless
+    every row lines up (one's text starts the other's, and a blank row only with a
+    blank one, or with one whose text starts past ``cut``), the history was cleared or
+    trimmed at its limit: the rows are the capture's."""
+    if len(capture) < len(history):
+        return list(capture), False
+    rows = []
+    for old, new in zip(history, capture):
+        if old != new:
+            old_text, new_text = plain(old), plain(new)
+            lined_up = old_text.startswith(new_text) or new_text.startswith(old_text)
+            if lined_up and bool(old_text) != bool(new_text):
+                # Blank against text: only a row whose text starts past the cut is blank where it was cut.
+                text = old_text or new_text
+                lined_up = len(text) - len(text.lstrip(b" ")) >= cut
+            if not lined_up:
+                return list(capture), False
+            # The longer: of two blank rows (a coloured fill and its cut), the longer bytes.
+            new = old if (len(old_text), len(old)) > (len(new_text), len(new)) else new
+        rows.append(new)
+    return rows + capture[len(history):], True
+
+
+def repeated(history: list[bytes], start: int, screen: list[bytes], reach: int) -> tuple[int, int] | None:
+    """Where a program's redraw repeats history it had printed before (Claude Code
+    redraws its whole frame on a resize, from the screen's top: the part of it already
+    in the history is printed again, at the new width). The redraw starts at a row
+    ``s`` from ``start`` (the history's length when the resize was sent) to ``reach``
+    rows after it, and goes on onto the ``screen``. Its first rows may be lost (written
+    over), so it may start in the middle of a line; and between it and the earlier copy
+    of what it starts with may stand up to ``reach`` rows the terminal pushed up as it
+    narrowed the program's screen: each of those says nothing either copy doesn't.
+    ``(q, s)``: the rows ``q`` to ``s`` to leave out (the earlier copy, what stands
+    between, and the redraw's rows that the row kept before them already says), or None
+    when no run of at least REPEAT_WORDS words repeats."""
+    # Only rows an earlier copy can reach: no more words than come after it, and those between.
+    told = sum(len(plain(row).split()) for row in history[start:] + screen)
+    base = max(0, start - reach)
+    while base > 0 and told > 0:
+        base -= 1
+        told -= len(plain(history[base]).split())
+    rows = history[base:] + screen
+    start -= base
+    words: list[bytes] = []
+    first = []                      # each row's first word, in words; and the end
+    for row in rows:
+        first.append(len(words))
+        words += plain(row).split()
+    first.append(len(words))
+    starts = range(start, min(len(history) - base, start + reach) + 1)
+    # Where, before the resize, each word a redraw may start with was printed.
+    seen: dict[bytes, list[int]] = {words[first[s]]: [] for s in starts if first[s] < len(words)}
+    for p in range(first[start]):
+        if words[p] in seen:
+            seen[words[p]].append(p)
+
+    def between(p: int, e: int, s: int) -> bool:
+        """Whether each row from e to s is blank or a piece of the program's frame: of the earlier copy
+        (from word p to row e), or of the redraw (from row s)."""
+        copy = b" " + b" ".join(words[p:first[e]]) + b" "
+        redraw = b" " + b" ".join(words[first[s]:]) + b" "
+        pieces = (b" " + b" ".join(words[first[r]:first[r + 1]]) + b" " for r in range(e, s) if first[r] < first[r + 1])
+        return all(piece in copy or piece in redraw for piece in pieces)
+
+    best = None                     # (words, where the earlier copy starts, its end row, the redraw's row): the longest
+    for s in starts:
+        a = first[s]
+        for e in range(min(s, start), max(0, s - reach) - 1, -1):
+            end = first[e]
+            for p in seen.get(words[a], []) if a < len(words) else ():
+                n = end - p
+                if (REPEAT_WORDS <= n <= len(words) - a and (best is None or n > best[0])
+                        and words[p:end] == words[a:a + n] and between(p, e, s)):
+                    best = (n, p, e, s)
+                    break
+    if best is None:
+        return None
+    n, p, e, s = best
+    # A repeat wholly in the history is what goes, with what stands before it: the rows as first printed stay.
+    repeat = s
+    while repeat < len(history) - base and first[repeat + 1] <= first[s] + n:
+        repeat += 1
+    if first[s] + n <= first[len(history) - base] and repeat > e:
+        return e + base, repeat + base
+    q = bisect.bisect_right(first, p) - 1   # the row the earlier copy starts in
+    if p != first[q]:
+        # It starts inside row q: that row is kept, and the redraw's rows it already says wholly are left out.
+        covered = first[s] + first[q + 1] - p
+        q += 1
+        while s < len(history) - base and first[s + 1] <= covered:
+            s += 1
+    return q + base, s + base
 
 
 def history_frame(lines: int) -> dict:
@@ -759,7 +870,15 @@ class ControlView:
     seeded again, once STILL, when what xterm.js holds has drifted from psmux's
     history: the pane resized (xterm.js reflows its rows, and ConPTY repaints over
     them), a full read in a flood (FULL_READ), or the history grown by more lines
-    than line feeds came."""
+    than line feeds came.
+
+    A resize goes to psmux once the view's size has stood SETTLE (a drag's every step
+    would have ConPTY reflow and the program redraw at each), after a capture of the
+    history as it was. Seeds come from the history as the view keeps it (kept: each row
+    as first captured, which a narrower pane cuts). After a resize the program may redraw
+    the part of its screen already in the history, at the new width (Claude Code does):
+    for REDRAW_WAIT the pane is seeded again whenever it has printed and is still, until
+    the redraw is found (repeated); the earlier copy of what it repeats isn't shown again."""
 
     def __init__(self, dialect: tmux.Psmux, proc: subprocess.Popen, window: str, pane: str,
                  size: tuple[int, int], width: int) -> None:
@@ -768,9 +887,20 @@ class ControlView:
         self.last_input = 0.0
         self._width = width                         # the pane's columns now
         self.crop = self._crop()
-        self._lock = threading.Lock()               # the client's stdin, and what was asked on it
+        self._lock = threading.Lock()               # the client's stdin, what was asked on it, and the settling
         self._sent = 0                              # commands sent: psmux numbers its replies by them
-        self._asked: dict[int, str] = {}            # those whose reply is read: "state" or "screen"
+        self._asked: dict[int, str] = {}            # those whose reply is read: "state", "screen" or "before"
+        self._settle: threading.Timer | None = None     # the view's size waiting to stand SETTLE
+        self._settle_count = 0                      # sizes that waited: the latest is the one sent
+        self._sizing = False                        # a size of the view's not yet sent to psmux
+        self._history: list[bytes] = []             # the pane's history rows, as kept
+        self._narrowest = width                     # the narrowest the pane was when they were captured
+        self._hidden: list[tuple[int, int]] = []    # rows of it not shown: earlier copies of a redraw
+        # A redraw looked for: the history's length when the resize went, since when, seeds left, and the
+        # person's writes by then (what the pane prints after another answers the person: a redraw comes unasked).
+        self._redraw: tuple[int, float, int, int] | None = None
+        self._writes = 0                            # the person's writes to the pane
+        self._settled_writes = 0                    # those by the time the latest size had stood
         self._typed = 0                             # the second last recorded as Psmux.TYPED
         self._reader: threading.Thread | None = None
         number = re.search(r"\d+", pane)
@@ -815,10 +945,11 @@ class ControlView:
         self.proc.stdin.flush()
 
     def _ask(self, *replies: str) -> None:
-        """Ask for the pane's ``state`` or ``screen``: the reader reads the replies."""
+        """Ask for the pane's ``state``, ``screen`` or its screen ``before`` a resize: the reader reads the replies."""
         target = self.dialect.native(self.pane)
+        capture = ("capture-pane", "-e", "-p", "-S", "-", "-t", target)    # its history too
         commands = {"state": ("display-message", "-p", "-t", target, f"'{STATE_FORMAT}'"),
-                    "screen": ("capture-pane", "-e", "-p", "-S", "-", "-t", target)}     # its history too
+                    "screen": capture, "before": capture}
         try:
             with self._lock:
                 for reply in replies:
@@ -897,9 +1028,21 @@ class ControlView:
                     if wanted is None and (
                             # Resized: xterm.js reflowed its rows, and ConPTY repaints the screen over them.
                             size not in (None, (state[1], state[9]))
-                            or seeded is not None and state[4] == b"0" and int(state[10]) - seeded > feeds):
+                            or seeded is not None and state[4] == b"0" and (
+                                int(state[10]) - seeded > feeds or self._redraw_due())):
                         wanted, showing = now(), True
                     size = (state[1], state[9])
+                elif reply == "before":
+                    if len(state) == STATE_FIELDS and state[4] == b"0":
+                        aligned = self._keep(split_capture(body, int(state[10]), int(state[9]))[0], int(state[1]))
+                        self._hidden = self._hidden if aligned else []
+                        # A program may redraw once for several resizes: from the first not yet redrawn.
+                        start = len(self._history)
+                        if aligned and self._redraw_due():
+                            start = min(start, self._redraw[0])
+                        self._redraw = (start, now(), REDRAW_SEEDS, self._settled_writes)
+                    log.debug("brindle: %s resized to %s with %d rows of history", self.view, self.size, len(self._history))
+                    self._sized()
                 elif reply == "screen":
                     asking = False
                     hurry = wanted is not None and not showing and now() - wanted > STILL_MAX
@@ -948,7 +1091,44 @@ class ControlView:
         history, screen = split_capture(capture, int(state[10]), int(state[9]))
         if modes[b"1049"] == b"h":
             return [self._drawn(screen, state, modes)]
+        history = self._shown_history(history, screen, int(state[1]))
         return [history_frame(len(history)), seed(history, screen, self.size[1], (int(state[2]), int(state[3])), modes)]
+
+    def _keep(self, capture: list[bytes], width: int) -> bool:
+        """The history as kept, ``capture`` (taken ``width`` columns wide) brought into it; whether they lined up."""
+        cut = min(self._narrowest, width)
+        self._history, aligned = kept(self._history, capture, cut)
+        self._narrowest = cut if aligned else width
+        return aligned
+
+    def _shown_history(self, capture: list[bytes], screen: list[bytes], width: int) -> list[bytes]:
+        """The history rows a seed shows: as kept (``capture``, ``width`` columns wide, brought into
+        it), with a redraw looked for, and without the earlier copies of what redraws repeated."""
+        aligned = self._keep(capture, width)
+        if not aligned:
+            self._hidden, self._redraw = [], None
+        # A redraw is looked for only in what came within REDRAW_WAIT of the resize (and STILL_MAX for its
+        # seed), and before the person typed.
+        if self._redraw is not None and (time.monotonic() - self._redraw[1] > REDRAW_WAIT + STILL_MAX
+                                         or self._writes != self._redraw[3]):
+            self._redraw = None
+        shown = [i for i in range(len(self._history)) if not any(q <= i < s for q, s in self._hidden)]
+        if self._redraw is not None:
+            # What a redraw repeats is what was shown: matched on those rows, hidden by the history's.
+            start, since, left, writes = self._redraw
+            found = repeated([self._history[i] for i in shown], bisect.bisect_left(shown, start), screen, len(screen))
+            log.debug("brindle: %s looked for a redraw from row %d of %d: %s", self.view, start, len(self._history), found)
+            if found:
+                q, s = (shown[n] if n < len(shown) else len(self._history) for n in found)
+                self._hidden.append((q, s))
+                shown = [i for i in shown if not q <= i < s]
+            self._redraw = None if found or left <= 1 else (start, since, left - 1, writes)
+        return [self._history[i] for i in shown]
+
+    def _redraw_due(self) -> bool:
+        """Whether a redraw of a resize is still looked for."""
+        redraw = self._redraw
+        return redraw is not None and time.monotonic() - redraw[1] <= REDRAW_WAIT and self._writes == redraw[3]
 
     def _drawn(self, screen: list[bytes], state: list[bytes], modes: dict[bytes, bytes]) -> bytes:
         """The pane's screen, cursor and ``modes`` (the state's put in), as one update for xterm.js."""
@@ -966,6 +1146,8 @@ class ControlView:
         data = (data.replace(LEAVE_COPY_MODE_KEY + PASTE_START, PASTE_START).replace(COPY_KEY, b"")
                 .replace(COPY_OR_INTERRUPT_KEY, b"\x03"))
         with self._lock:
+            # Typed, not only xterm.js telling the pane it gained or lost the focus (mode 1004).
+            self._writes += bool(data.replace(b"\x1b[I", b"").replace(b"\x1b[O", b""))
             left = len(data)
             try:
                 # Recorded before the keys are in the pane, for whoever is about to type there (tmux.pane_input).
@@ -979,18 +1161,53 @@ class ControlView:
                 raise InputLost(left, str(e)) from e
 
     def resize(self, cols: int, rows: int) -> None:
-        """The view, and the pane's window, is ``cols`` x ``rows``."""
-        self.size = (_clamp(cols), _clamp(rows))
-        self.fit()
+        """The view is ``cols`` x ``rows``, and so is the pane's window once that has
+        stood SETTLE: then the history is captured as it was (the "before" reply) and the
+        size sent (_sized)."""
+        with self._lock:
+            self.size = (_clamp(cols), _clamp(rows))
+            if self._settle is not None:
+                self._settle.cancel()
+            self._sizing = True
+            self._settle = later(SETTLE, self._settled, (self._settle_count + 1,))
+            self._settle_count += 1
+            self._settle.daemon = True
+            self._settle.start()
+
+    def _settled(self, count: int) -> None:
+        with self._lock:
+            if count != self._settle_count:     # a newer size is waiting its own SETTLE
+                return
+            self._settle, self._settled_writes = None, self._writes
+        self._ask("state", "before")
+
+    def _sized(self) -> None:
+        """The view's size to psmux, now that the history before it is kept: unless a
+        newer size came meanwhile, which waits its own SETTLE. A broken pipe is the
+        reader's to find."""
+        with self._lock:
+            if self._settle is not None:
+                return
+            self._sizing = False
+            try:
+                self._fit()
+            except (OSError, ValueError):       # ValueError: the pipe is closed
+                pass
 
     def fit(self) -> None:
-        """The pane's window sized to the view. A default-size change (no window named)
-        would size every window of the session."""
-        window = self.dialect.native(self.window).partition(":")[2]
+        """The pane's window sized to the view."""
         with self._lock:
-            self._send(("refresh-client", "-C", f"{window}:{self.size[0]}x{self.size[1]}"))
+            self._fit()
 
-    take = fit      # the person is at the view
+    def _fit(self) -> None:
+        """fit, the lock held. A default-size change (no window named) would size every window of the session."""
+        window = self.dialect.native(self.window).partition(":")[2]
+        self._send(("refresh-client", "-C", f"{window}:{self.size[0]}x{self.size[1]}"))
+
+    def take(self) -> None:
+        """The person is at the view: the window is sized to it, unless a size of its own is on its way."""
+        if not self._sizing:
+            self.fit()
 
     def _crop(self) -> Crop:
         """No columns hidden: there is no sidebar. The pane's, when fewer than the view's."""
@@ -1011,6 +1228,8 @@ class ControlView:
         if self._reader is not None:
             self._reader.join()
         with self._lock:
+            if self._settle is not None:
+                self._settle.cancel()
             try:
                 self.proc.stdin.close()
             except OSError:     # what it hadn't taken
