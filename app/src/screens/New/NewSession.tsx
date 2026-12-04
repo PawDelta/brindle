@@ -472,7 +472,7 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
       <div className="flex items-start gap-2 border-t border-line px-3 py-2.5" role="toolbar" aria-label="Session settings">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
         <span data-walkthrough="project-picker" className="inline-flex">
-          <ChipMenu
+          <ChipMenu soft
             label="Project"
             value={here?.name ?? ""}
             chip={<><FolderIcon />{here?.name}</>}
@@ -490,7 +490,7 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
             ]}
           />
         </span>
-        <ChipMenu
+        <ChipMenu soft
           label="Session runs on"
           value={!settled ? "Checking…" : choice || "Pick a CLI"}
           chip={

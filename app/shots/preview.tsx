@@ -297,6 +297,27 @@ if (scene.startsWith("new-runs-on-")) {
   ];
   daemon.data.nativeLeadDefault = "anthropic/claude-sonnet-5-5";
   localStorage.setItem("brindle.supervisorCli", who === "sub" ? "claude" : "native::anthropic/claude-sonnet-5-5");
+  // As the approved renders: a person early on, one project ("ledger"), no goal and nothing in the
+  // Inbox; two idle sessions led on Sonnet 5.5 (none: no sessions yet).
+  const ledger = "/home/sam/Projects/ledger";
+  const lead = daemon.data.workspaces.find((w) => w.id === "pawdelta")!.agents![0];
+  const sessions = who === "none" ? [] : [["sup-1", "Fix the failing rollup test in the monthly report"], ["sup-2", "Bump pydantic to 3.1"]];
+  daemon.data.repos = [{ repo_root: ledger, name: "ledger" }];
+  daemon.data.goal = null;
+  daemon.data.inbox = [];
+  daemon.data.sessions = sessions.map(([id, name], i) => ({
+    id, workspace_id: "ledger", profile: "supervisor", status: "idle", mode: "interactive",
+    created_at: Date.now() / 1000 - 3600 * (i + 1), goal: name, name,
+  }));
+  daemon.data.workspaces = [{
+    id: "ledger", name: "ledger", branch: "main", base_branch: null, path: ledger, ahead: 0, behind: 0, dirty: 0,
+    agents: sessions.map(([id]) => ({
+      ...lead, id, window: `brindle:${id}`, tokens: undefined, status_since: Date.now() / 1000 - 600,
+      ...(who === "key" ? { provider: "native", model: "anthropic/claude-sonnet-5-5" } : { provider: "claude", model: "claude-sonnet-5-5" }),
+      model_display: "Claude Sonnet 5.5",
+    })),
+    review: null, review_state: null, autopilot: false, asking: null,
+  }];
 }
 // The first-run walk-through: no project yet, only Codex on this Mac, and the folder the picker returns isn't a git repository.
 if (scene === "flow") {
