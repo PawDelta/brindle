@@ -159,7 +159,11 @@ def cull_detached(repo_root: str | None = None) -> None:
     try:
         spawn.detach([*brindle_invocation(), "_cull", *repo])
     except (app_install.BeingReplaced, FileNotFoundError):
-        pass    # the app is gone or being replaced; the next start's cull does it
+        # The app is gone, or being replaced and named without its launcher
+        # (an unsigned dev build, or one whose launcher couldn't be written):
+        # the next start's cull does it. Through the launcher, the usual case,
+        # the cull is never refused (app_install.check).
+        pass
 
 
 # -- start -------------------------------------------------------------------
