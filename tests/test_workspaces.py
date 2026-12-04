@@ -307,6 +307,19 @@ def test_session_pr_body_omits_squashed_work_and_merges(repo, session_workspace,
     (repo / "main-only.txt").write_text("unrelated work\n")
     sh("git add main-only.txt && git commit -qm 'Advance main'", repo)
     sh(f"git merge --squash {ws.branch} && git commit -qm 'Land earlier PR' && git push -q", repo)
+    target, shipped = git.head(repo), git.head(path)
+    real_run = git.run
+
+    def unavailable_merge_tree(args, *a, **kw):
+        if args == ["merge-tree", "--write-tree", target, shipped]:
+            return SimpleNamespace(returncode=128, stdout="", stderr="fatal: unable to write tree")
+        return real_run(args, *a, **kw)
+
+    with monkeypatch.context() as unavailable:
+        unavailable.setattr(git, "run", unavailable_merge_tree)
+        assert git.has_pr_changes(path, target, shipped)
+    assert not git.has_pr_changes(path, target, shipped)
+
     (path / "new.txt").write_text("remaining\n")
     sh("git add new.txt && git commit -qm 'Add remaining work'", path)
     sh("git merge --no-ff -m 'Sync main' origin/main", path)
