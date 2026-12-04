@@ -14,6 +14,7 @@ a clock run ahead by hand in place of waiting.
 """
 
 import ast
+import asyncio
 import importlib.util
 import json
 import os
@@ -29,13 +30,19 @@ from unittest import mock
 
 import pytest
 
-from brindle import antigravity, app_install, codex_hook, providers, spawn, upgrade
+import brindle
+from brindle import antigravity, app_install, codex_hook, procs, providers, spawn, tmux, upgrade, watch, workspaces
+from brindle.daemon import lifecycle, session_review
 from brindle.profiles import load_profile
 from brindle.service import sessions
+from git_snapshots import repo  # noqa: F401  (fixture)
+from test_sessions import _NoClientTmux, add
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src" / "brindle"
 ENGINE, HELPER, PYTHON, SEAL = app_install.ENGINE, app_install.HELPER, app_install.PYTHON, app_install.SEAL
+MAC = sys.platform == "darwin"
+REAL_UNQUARANTINE = app_install._unquarantine     # before the app fixture stands in for it
 PLIST = app_install.KEY_FILES[0]
 VOUCH_SOON = app_install.vouch_soon
 
@@ -230,74 +237,195 @@ def test_a_downloaded_copy_dropped_in_is_not_started_until_its_mark_is_cleared(a
     assert theirs <= app.marks and not app_install.runnable(os.path.join(other, PYTHON))
 
 
-def test_a_half_copied_or_marked_app_is_never_started_by_the_engine_left_on_the_old_one(app, tmp_path, monkeypatch):
+class _DrawnOnStaleCode(BaseException):
+    """A sidebar went on to draw on code its install no longer holds. Not an
+    Exception, so the sidebar's own per-pass guard can't swallow it."""
+
+
+class _Screen:
+    """A sidebar's screen it may set up but never draw on: one whose install
+    changed must restart before its first frame."""
+
+    def timeout(self, _ms):
+        pass
+
+    def __getattr__(self, name):
+        raise _DrawnOnStaleCode(name)
+
+
+class _Pausing:
+    """upgrade's time module for a re-exec that waits for an install: each
+    pause between its tries runs ``between`` instead."""
+
+    def __init__(self, between):
+        self.between = between
+
+    def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return self.between
+
+
+def test_a_half_copied_or_marked_app_is_never_started_by_the_engine_left_on_the_old_one(
+        app, db, repo, tmp_path, monkeypatch):
     """Finder's drag-and-replace of a download: the old app deleted, the new
     one written a file at a time, each file marked downloaded. A program
     started from it then is killed, and Finder deletes the whole copy (3 runs
-    in 5 in the reproduction). The engine still running the old code sees its
-    install changed (install.changed()): the daemon exits, culling through the
-    launcher on its way out, and each sidebar re-execs onto the install as it
-    is now, through the launcher or the CLI link on PATH into the app. None of
-    them may exec while the copy is half written or still marked; then they
-    reach the new copy."""
+    in 5 in the reproduction). The engine still running the old code finds
+    its install changed: the daemon's watch stops it, and its pause on the
+    way out culls through the launcher; the sidebar restarts and re-execs
+    onto the install as it is now, through the launcher or the CLI link on
+    PATH into the app, until it can. Nothing may run from the copy while it
+    is half written or still marked; then the new copy is what they reach."""
     monkeypatch.setattr(sys, "executable", app.python)          # the old copy's engine, still running
+    monkeypatch.setattr(app_install, "LAUNCHER_WAIT", 0)        # a refused launch says so at once
     script = app_install.launcher()
+    cull = [script, "_cull"]
     link = tmp_path / "bin" / "brindle"                         # the CLI link in ~/.local/bin, into the app
     link.parent.mkdir()
     link.symlink_to(os.path.join(app.path, ENGINE, "bin", "brindle"))
-    monkeypatch.setenv("PATH", str(link.parent))
+    e2e = _e2e() if MAC else None
 
-    def recover() -> list[list[str]]:
-        """The stale engine's way back: the daemon's exit-time cull, then a sidebar's re-exec."""
-        assert upgrade.install.changed()
-        started = []
-        with monkeypatch.context() as m:
-            m.setattr(subprocess, "Popen", lambda argv, **_: started.append(argv))
-            sessions.cull_detached()
-        app.clock.wait(app_install.QUIET_SECONDS)
-        upgrade.exec_install(["sidebar"])
-        return started
+    def launched(argv: list[str]) -> str:
+        """What the launcher ``argv`` ran, for real (macOS's stat and ls): the engine's line, or nothing."""
+        done = e2e.run(Path(argv[0]), *argv[1:])
+        return done.stdout if done.returncode == 0 else ""
 
-    release = _version(2)
-    app.files = release
-    shutil.rmtree(app.path)
-    assert app.refuses_to_start() and not app.vouch()
+    # On macOS the marks are real too, and come off with the stand-in's.
+    stand_in = app_install._unquarantine
 
-    # Each file half then whole. The engine first, before the signature's seal,
-    # which a signed copy is never started without; then the seal, so every
-    # key file is there long before the rest of the copy is.
+    def unquarantine(fd):
+        stand_in(fd)                    # refused while the mark is stuck
+        REAL_UNQUARANTINE(fd)
+    monkeypatch.setattr(app_install, "_unquarantine", unquarantine)
+
+    # Every process of the engine started on the old copy: one InstallWatch of it.
+    monkeypatch.setattr(brindle, "__file__", os.path.join(app.path, ENGINE, "lib", "brindle", "__init__.py"))
+    stale = upgrade.InstallWatch()
+    assert not stale.changed()
+    monkeypatch.setattr(upgrade, "install", stale)
+    monkeypatch.setattr(upgrade, "InstallWatch", lambda: stale)
+
+    # A session it runs, which the daemon pauses on its way out.
+    server = _NoClientTmux()
+    monkeypatch.setattr(tmux, "_tmux", server)
+    root = workspaces.adopt_root(db, str(repo))
+    add(db, root, "chat", status="idle")
+    server.open(root.tmux_session, "shell", (80, 24))
+    pane = server.open(root.tmux_session, "chat", (171, 54), agent="chat")
+    db.update_agent("chat", tmux_window=pane, tmux_server=tmux.current_server())
+
+    # The new release, each file half then whole. The engine first, before the
+    # signature's seal, which a signed copy is never started without; then the
+    # seal, so every key file is there long before the rest of the copy is.
+    release = {**_version(2), PYTHON: '#!/bin/sh\necho "engine 2 ran: $*"\n'}
     order = [PYTHON, PLIST, SEAL, *[rel for rel in release if rel not in app_install.KEY_FILES]]
-    argv = [app.python, "-P", "-m", "brindle", "sidebar"]
-    for rel in order:
-        for written in (release[rel][: len(release[rel]) // 2], release[rel]):
-            _write(app.path, rel, written)
-            app.marks.add(os.path.join(app.path, rel))         # a download: every file comes marked
-            if rel == order[-1] and written == release[rel]:
-                break
-            assert app.refuses_to_start(), f"started with only part of the copy, at {rel}"
-            # Quiet since a sidebar last looked, so the whole-bundle check is
-            # due: the sidebar about to exec hands it on (the fixture's
-            # _codesign fails if run here) and doesn't exec.
-            app.clock.wait(app_install.QUIET_SECONDS)
-            app.handed.clear()
-            assert upgrade._exec(argv, None) is False and app.execed == [], f"execed at {rel}"
-            assert app.handed == [app.path]
-            assert recover() == [[script, "_cull"]], f"the cull didn't go through the launcher, at {rel}"
-            assert app.execed == [], f"re-execed into a half-copied app, at {rel}"
-            assert [app.vouch(), app.vouch()] == [False, False], f"settled before the copy was whole, at {rel}"
-            assert not app.launcher_would_start(), f"the launcher would start a half-copied app, at {rel}"
+    copy = iter([(rel, part) for rel in order for part in (release[rel][: len(release[rel]) // 2], release[rel])])
+    engine_argv = [app.python, "-P", "-m", "brindle", "sidebar"]
 
-    # Whole, but its engine's mark can't be taken off yet: still nothing.
-    app.stuck.add(app.python)
-    assert recover() == [[script, "_cull"]]
-    assert not (app.vouch() or app.vouch())
-    assert app.execed == [] and not app.launcher_would_start() and app.python in app.marks
+    def write_next() -> str:
+        rel, text = next(copy)
+        _write(app.path, rel, text)
+        app.marks.add(os.path.join(app.path, rel))         # a download: every file comes marked
+        if MAC:
+            e2e.mark_downloaded(Path(app.path, rel))
+        return rel
 
-    app.stuck.clear()
-    assert app.vouch() or app.vouch()
-    assert app.python not in app.marks and app.launcher_would_start()
-    assert recover() == [[script, "_cull"]]
-    assert app.execed == [[script, "sidebar"]]                  # the new copy, through its launcher
+    def still_half_copied(rel: str) -> None:
+        assert app.refuses_to_start(), f"started with only part of the copy, at {rel}"
+        # Quiet since a sidebar last looked, so the whole-bundle check is
+        # due: the sidebar about to exec hands it on (the fixture's
+        # _codesign fails if run here) and doesn't exec.
+        app.clock.wait(app_install.QUIET_SECONDS)
+        app.handed.clear()
+        assert upgrade._exec(engine_argv, None) is False and app.execed == [], f"execed at {rel}"
+        assert app.handed == [app.path]
+        assert [app.vouch(), app.vouch()] == [False, False], f"settled before the copy was whole, at {rel}"
+        assert not app.launcher_would_start(), f"the launcher would start a half-copied app, at {rel}"
+        if MAC:
+            assert launched(cull) == "", f"the launcher ran a half-copied app, at {rel}"
+
+    # The daemon's watch: the copy is replaced during its wait, and it stops on its next look.
+    monkeypatch.setattr(procs, "table", lambda: {})
+    monkeypatch.setattr(session_review.ReadinessWatch, "sweep_safely", lambda self: None)
+    daemon = SimpleNamespace(should_exit=False)
+    ticks = []
+
+    async def tick(_seconds):
+        assert not ticks, "the daemon went on running on the old copy's code"
+        ticks.append(write_next.__name__)
+        shutil.rmtree(app.path)
+        app.files = release
+        write_next()
+
+    asyncio.run(lifecycle._watch(daemon, None, False, wait=tick))
+    assert daemon.should_exit
+    started, popen = [], subprocess.Popen
+
+    def start(argv, **kw):
+        """Records what starts brindle (the launcher, or anything in the app); the rest (git) runs."""
+        if argv[0] != script and app.path not in json.dumps(argv):
+            return popen(argv, **kw)
+        started.append(argv)
+        return None
+    with monkeypatch.context() as m:
+        m.setattr(subprocess, "Popen", start)
+        assert lifecycle.pause_for_exit() == ["chat"]
+    assert started == [cull], "the daemon's exit-time cull didn't go through the launcher"
+    still_half_copied(PYTHON)
+
+    # The sidebar: it restarts, and re-execs once there is a copy it may run.
+    # Between its tries the copy goes on being written, then its engine's mark
+    # can't come off for a while, then it can.
+    def between_tries(_seconds):
+        if not app.whole(app.path):
+            rel = write_next()
+            if not app.whole(app.path):
+                return still_half_copied(rel)
+            app.stuck.add(app.python)
+            assert not (app.vouch() or app.vouch()) and app.python in app.marks
+            assert not app.launcher_would_start()
+            if MAC:
+                assert launched(cull) == "", "the launcher ran a copy still marked downloaded"
+            return None
+        assert app.stuck, "whole and unmarked, yet the sidebar didn't re-exec onto it"
+        app.stuck.clear()
+        assert app.vouch() or app.vouch()
+        if MAC:
+            # A mark put back by hand on the vouched copy: the launcher still refuses it.
+            e2e.mark_downloaded(Path(app.python))
+            assert launched(cull) == "", "the launcher ran a copy still marked downloaded"
+            fd = os.open(app.python, os.O_RDONLY)
+            try:
+                REAL_UNQUARANTINE(fd)
+            finally:
+                os.close(fd)
+        return None
+
+    def exec_(program, argv):
+        assert app.whole(app.path), f"re-execed {argv} into a half-copied app"
+        assert not any(m.startswith((os.path.join(app.path, ENGINE), os.path.join(app.path, HELPER)))
+                       for m in app.marks), f"re-execed {argv} into a copy still marked downloaded"
+        assert app.launcher_would_start()
+        app.execed.append(argv)
+
+    monkeypatch.setattr(os, "execv", exec_)
+    monkeypatch.setattr(upgrade, "time", _Pausing(between_tries))
+    monkeypatch.setattr(sys, "argv", ["brindle", "watch", "--sidebar"])
+    monkeypatch.setenv("PATH", str(link.parent))                # brindle on PATH: only the link into the app
+    monkeypatch.delenv("TMUX_PANE", raising=False)
+    monkeypatch.delenv(watch.sidebar_follow.SIDEBAR_ROOT_ENV, raising=False)
+    monkeypatch.setattr(watch, "_log_to_file", lambda: None)
+    monkeypatch.setattr(spawn, "exit_on_hangup", lambda: None)
+    monkeypatch.setattr(watch, "_styles", lambda *_: None)
+    monkeypatch.setattr(watch.curses, "curs_set", lambda *_: None)
+    monkeypatch.setattr(watch.curses, "mousemask", lambda *_: None)
+    monkeypatch.setattr(watch.curses, "wrapper", lambda loop, *args: loop(_Screen(), *args))
+    assert watch.run(None, sidebar=True)
+    assert app.execed == [[script, "watch", "--sidebar"]]        # the new copy, through its launcher
+    if MAC:
+        assert launched(app.execed[0]) == "engine 2 ran: -P -m brindle watch --sidebar\n"
+        assert launched(cull) == "engine 2 ran: -P -m brindle _cull\n"
 
 
 def _waits_then_reaches_the_new_engine(app: App, argv: list[str]) -> bool:
