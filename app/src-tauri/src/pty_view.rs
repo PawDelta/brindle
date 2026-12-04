@@ -1146,6 +1146,8 @@ impl PtyViews {
 pub enum PtyViewEvent {
     Open,
     Crop { cols: u16, left: u16, width: Option<u16> },
+    /// A psmux view (pty_bridge): the bytes after it replace xterm.js's scrollback and screen.
+    History { lines: usize, scrollback: usize },
     Data { data: String },
     Exit { code: i32 },
     Error { message: String },

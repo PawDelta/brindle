@@ -103,6 +103,51 @@ it("hears the webview's own file drops at the pointer as they land, their bytes 
   stop();
 });
 
+/* A psmux view's seed (pty_view.seed): its rows become xterm.js's scrollback and screen, the cursor on the last row. */
+const seedOf = (rows: string[]) => `\x1b[?2026h\x1b[?1049l\x1b[m\x1b[H\x1b[2J\x1b[3J${rows.join("\x1b[m\r\n")}\x1b[m\x1b[24;1H\x1b[?2026l`;
+const rowsOf = (name: string, n: number) => Array.from({ length: n }, (_, i) => `${name}${i + 1}`);
+/* The view scrolled by `lines` (up when negative), as the wheel or its scroll bar scrolls it (jsdom measures no
+   cells, so xterm.js's viewport can't). */
+const scrollBy = (term: import("@xterm/xterm").Terminal, lines: number) =>
+  act(() => (term as unknown as { _core: { _bufferService: { scrollLines(n: number): void } } })._core._bufferService.scrollLines(lines));
+
+it("keeps a psmux view's history in xterm.js's scrollback, as long as the view says", async () => {
+  const { opened, term } = mount();
+  act(() => opened.handlers!.onHistory!({ lines: 0, scrollback: 50000 }));
+  expect(term().options.scrollback).toBe(50000);
+  act(() => opened.handlers!.onData(new TextEncoder().encode(seedOf(rowsOf("h", 40)))));
+  await parsed(term());
+  const buffer = term().buffer.active;
+  expect([buffer.type, buffer.length, buffer.getLine(0)?.translateToString(true), buffer.getLine(39)?.translateToString(true)]).toEqual(["normal", 40, "h1", "h40"]);
+});
+
+it("holds a seed while the person reads back or has text selected, and writes it, and what came after, once they're back at the foot", async () => {
+  const { opened, term } = mount();
+  const send = (text: string) => act(() => opened.handlers!.onData(new TextEncoder().encode(text)));
+  const text = (y: number) => term().buffer.active.getLine(y)?.translateToString(true);
+  act(() => opened.handlers!.onHistory!({ lines: 0, scrollback: 50000 }));
+  send(seedOf(rowsOf("a", 40)));
+  await parsed(term());
+  scrollBy(term(), -5);
+  act(() => opened.handlers!.onHistory!({ lines: 36, scrollback: 50000 }));
+  send(seedOf(rowsOf("b", 60)));
+  send("\r\nafter");
+  await parsed(term());
+  // What they're reading stays where it is.
+  expect([text(0), term().buffer.active.viewportY]).toEqual(["a1", 11]);
+  scrollBy(term(), 5);  await parsed(term());
+  expect([text(0), text(60), term().buffer.active.length]).toEqual(["b1", "after", 61]);
+  // A selection holds one too, until it's cleared.
+  act(() => term().selectAll());
+  act(() => opened.handlers!.onHistory!({ lines: 6, scrollback: 50000 }));
+  send(seedOf(rowsOf("c", 30)));
+  await parsed(term());
+  expect(text(0)).toBe("b1");
+  act(() => term().clearSelection());
+  await parsed(term());
+  expect([text(0), term().buffer.active.length]).toEqual(["c1", 30]);
+});
+
 it("attaches drops only under the cursor and keeps typing behind the returned paste, showing the refusal reason", async () => {
   let finish: (value: { text: string }) => void = () => {};
   const attach = vi.fn(() => new Promise<{ text: string }>(ok => { finish = ok; }));
