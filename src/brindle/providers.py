@@ -58,7 +58,50 @@ def brindle_invocation() -> list[str]:
     the installed ``brindle`` is used instead when there is one. ``-P``: these
     run from inside worktrees (hooks, a re-exec'd sidebar), and ``-m`` would
     otherwise put the cwd first on sys.path, so a ``brindle/`` there would be
-    imported instead of the install."""
+    imported instead of the install.
+
+    From a signed macOS app it is the app's launcher (brindle.app_install): a
+    script outside the bundle that starts the engine only from a complete
+    copy of the app, so a hook or helper never runs a half-copied binary
+    while the app is being replaced."""
+    from brindle import app_install
+
+    launcher = app_install.launcher()
+    return [launcher] if launcher else engine_invocation()
+
+
+def own_invocation(flags: list[str] | tuple[str, ...] = ()) -> list[str]:
+    """argv that starts this very engine again, for a helper that must run
+    its code (never another install found on PATH, as `brindle_invocation`
+    may pick for a worktree's venv): from a signed macOS app the app's
+    launcher, which never starts a quarantined or half-replaced copy of the
+    app (#605); otherwise this interpreter, given ``flags`` (its own, such as
+    a packaged launcher's -I -B, for a helper that must keep them)."""
+    launcher = app_launcher()
+    return [launcher] if launcher else [sys.executable, *flags, "-P", "-m", "brindle"]
+
+
+def app_launcher() -> str | None:
+    """The app's launcher (brindle.app_install) when this engine runs from a
+    macOS app it didn't start from unsigned; None for any other install.
+    When no launcher can be written for that app (its folder unwritable),
+    the one written for it before still guards it, and with none,
+    app_install.BeingReplaced: never the bundle's own interpreter."""
+    from brindle import app_install
+
+    launcher = app_install.launcher()
+    bundle = app_install.own_bundle()
+    if launcher or bundle is None or bundle == app_install._STARTED_UNSIGNED:
+        return launcher
+    written = app_install._dir() / app_install._slot(bundle)
+    if os.access(written, os.X_OK):
+        return str(written)
+    raise app_install.BeingReplaced(f"{bundle} is being replaced and has no launcher yet")
+
+
+def engine_invocation() -> list[str]:
+    """`brindle_invocation` naming the engine itself, never the app's
+    launcher: for a caller that needs the install's own path."""
     if _in_worktree(sys.executable):
         # Past every worktree's own bin (``uv run`` puts it first on PATH).
         for directory in os.environ.get("PATH", "").split(os.pathsep):

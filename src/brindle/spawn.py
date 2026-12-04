@@ -130,6 +130,9 @@ def ensure_git() -> None:
 def _guard(argv: list[str] | str) -> None:
     if not isinstance(argv, str) and argv and os.path.basename(str(argv[0])) == "git":
         ensure_git()
+    from brindle import app_install
+
+    app_install.check(argv)     # nothing from this engine's app while it is being replaced
 
 
 class Skipped(Busy):

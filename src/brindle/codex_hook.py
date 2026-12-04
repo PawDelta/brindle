@@ -120,11 +120,18 @@ def _runnable_script(script: str) -> bool:
 
 
 def _stable_invocation() -> list[str]:
-    """brindle_invocation, with the interpreter named the same however brindle
-    was started (a venv's ``python`` and ``python3`` are the same program,
-    but a different name would be a different hook to Codex)."""
-    from brindle.providers import brindle_invocation
+    """What the codex-hook script runs: from a signed macOS app, the app's
+    launcher (brindle.app_install), which never starts a quarantined or
+    half-copied engine; otherwise the engine invocation, with the interpreter
+    named the same however brindle was started (a venv's ``python`` and
+    ``python3`` are the same program, but a different name would be a
+    different hook to Codex). Either way Codex's hook command stays the
+    codex-hook script's fixed path, so its trust is kept."""
+    from brindle.providers import app_launcher, brindle_invocation
 
+    launcher = app_launcher()
+    if launcher:
+        return [launcher]
     argv = brindle_invocation()
     exe = argv[0]
     # Codex keeps one trusted hash for the hook's slot, so the processes brindle
@@ -170,26 +177,104 @@ def _launcher(argv: list[str] | None = None) -> list[str]:
         return argv
 
 
+_HEADER = "# brindle codex-hook 2: installs below, newest first, until the first command"
+
+
+def _comment_lines(lines: list[str]) -> list[str]:
+    """The lines of an older codex-hook script that are comments at the start
+    of a shell line: never a line that continues a quoted string (a path with
+    a newline in it). The scripts quote only with shlex (single quotes) and
+    ``"$@"``, so tracking quotes is enough."""
+    found: list[str] = []
+    quote = None
+    for line in lines:
+        if quote is None and line.startswith("#"):
+            found.append(line)
+            continue
+        for i, ch in enumerate(line):
+            if quote is not None:
+                if ch == quote:
+                    quote = None
+            elif ch in "'\"":
+                quote = ch
+            elif ch == "#" and (i == 0 or line[i - 1].isspace()):
+                break       # a comment to the end of the line
+    return found
+
+
+def _installs(script: str) -> list[tuple[list[str], str | None]]:
+    """The installs a codex-hook script names, with the app each launcher
+    entry needs (None for other entries). Read from its header only, never
+    from its shell; an older script (shlex ``# install:`` lines between its
+    commands) from its install and app comments. A record that can't be read
+    is skipped alone."""
+    lines = script.splitlines()
+    if lines[1:2] == [_HEADER]:
+        header = []
+        for line in lines[2:]:
+            if not line.startswith("#"):
+                break
+            header.append(line)
+    else:
+        header = _comment_lines(lines)
+    found: list[tuple[list[str], str | None]] = []
+    app_of_last = False         # whether the last record read was an install, which an app line follows
+    for line in header:
+        try:
+            if line.startswith("# install: "):
+                app_of_last = False
+                text = line[len("# install: "):]
+                argv = json.loads(text) if text.startswith("[") else shlex.split(text)
+                if argv and isinstance(argv, list) and all(isinstance(a, str) for a in argv):
+                    found.append((argv, None))
+                    app_of_last = True
+            elif line.startswith("# app: ") and app_of_last:
+                app_of_last = False
+                text = line[len("# app: "):]
+                app = json.loads(text) if text.startswith('"') else text
+                if isinstance(app, str) and app:
+                    found[-1] = (found[-1][0], app)
+        except ValueError:
+            app_of_last = False
+    return found
+
+
 def _write_launcher(argv: list[str], launcher: Path) -> list[str]:
     # The installs it knows, newest first: at run time it execs the first that
     # still exists, so a removed one (an ejected disk image) never breaks the
     # others' running Codex sessions.
-    known = [argv]
+    # An app's launcher lives outside its app (in <brindle home>/bin) and
+    # outlasts it: its entry names the app too, and counts only while the app
+    # is there, so an ejected disk image's launcher never shadows the others.
+    from brindle import app_install
+
+    bundle = app_install.own_bundle()
+    ours = bundle if bundle is not None and (
+        app_install.is_launcher(argv[0])
+        or argv == [str(app_install._dir() / app_install._slot(bundle))]) else None
+    known: list[tuple[list[str], str | None]] = [(argv, ours)]
     old = ""
     try:
         old = launcher.read_text()
-        for line in old.splitlines():
-            if line.startswith("# install: "):
-                other = shlex.split(line[len("# install: "):])
-                if other and other != argv and os.access(other[0], os.X_OK):
-                    known.append(other)
-    except (OSError, ValueError):
+    except (OSError, ValueError):     # missing, or not text: written afresh
         pass
+    for other, app in _installs(old):
+        # This app's engine named directly, as before its launcher: superseded by it.
+        if ours is not None and app_install.bundle_of(other[0]) == ours:
+            continue
+        if other != argv and os.access(other[0], os.X_OK) and (app is None or os.path.isdir(app)):
+            known.append((other, app))
     known = known[:4]
-    lines = ["#!/bin/sh"]
-    for a in known:
+    # Every install first, in a header of one-line JSON comments (ASCII-escaped:
+    # a newline in a path can't end a comment and leave the rest as shell
+    # source); the shell after it is never read back.
+    lines = ["#!/bin/sh", _HEADER]
+    for a, app in known:
+        lines += [f"# install: {json.dumps(a)}", *([f"# app: {json.dumps(app)}"] if app else [])]
+    for a, app in known:
         q = " ".join(shlex.quote(x) for x in a)
-        lines += [f"# install: {q}", f"[ -x {shlex.quote(a[0])} ] && exec {q} \"$@\""]
+        test = f"[ -x {shlex.quote(a[0])} ]" + (f" && [ -d {shlex.quote(app)} ]" if app else "")
+        lines.append(f"{test} && exec {q} \"$@\"")
     body = "\n".join([*lines, 'echo "brindle is not installed any more" >&2', "exit 127"]) + "\n"
     tmp = None
     try:

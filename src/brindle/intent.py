@@ -24,7 +24,6 @@ import json
 import logging
 import os
 import re
-import sys
 import threading
 import time
 from concurrent.futures import Future
@@ -298,13 +297,16 @@ def prefetch(turn: Turn, messages: list[str], kinds: list[str]) -> list[Future[i
 def prefetch_from_hook(turn: Turn, kinds: list[str]) -> None:
     """A CLI hook exits after delivering input, so its model calls need a detached helper."""
     from brindle import spawn
+    from brindle.providers import own_invocation
 
     if turn.path == ":memory:":
         return
     try:
         with spawn.starts_at_once():
-            # This short-lived helper uses the same engine as its hook.
-            spawn.detach([sys.executable, "-P", "-m", "brindle", "_prefetch-intent",
+            # This short-lived helper uses the same engine as its hook, and
+            # from the macOS app its launcher: never a quarantined or
+            # half-replaced copy of the app.
+            spawn.detach([*own_invocation(), "_prefetch-intent",
                           turn.root, str(turn.number), ",".join(kinds)],
                          write=False)
     except (OSError, spawn.Busy) as exc:

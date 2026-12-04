@@ -215,15 +215,23 @@ def _vet(path: str, what: str) -> None:
 def hook_argv(argv0: str | None = None, python: str | None = None) -> list[str]:
     """The argv a cloud hook runs brindle with: the running ``brindle`` script
     when that is what started us, else the interpreter with ``-m brindle`` (a
-    ``python -m`` run, a test runner or a shim has no script of its own). Never
+    ``python -m`` run, a test runner or a shim has no script of its own). From
+    the signed macOS app, its launcher before either: both live in the bundle,
+    which may be quarantined or half-replaced when the hook runs (#605). Never
     a relative or world-writable path."""
+    from brindle.providers import own_invocation
+
+    # -P: not a brindle/ in the hook's cwd
+    own = [python, "-P", "-m", "brindle"] if python else own_invocation()
+    if len(own) == 1:
+        _vet(own[0], "brindle's launcher")
+        return own
     raw = sys.argv[0] if argv0 is None else argv0
     if raw and Path(raw).name == "brindle":
         _vet(raw, "the brindle command")
         return [raw]
-    interpreter = python or sys.executable
-    _vet(interpreter, "the Python interpreter")
-    return [interpreter, "-P", "-m", "brindle"]    # -P: not a brindle/ in the hook's cwd
+    _vet(own[0], "the Python interpreter")
+    return own
 
 
 def hook_command(cloud: str, org_id: str, argv0: str | None = None, python: str | None = None) -> str:
