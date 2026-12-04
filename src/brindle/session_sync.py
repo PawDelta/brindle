@@ -604,7 +604,9 @@ def verified_squashes(db: DB, ws: Workspace, ref: str, head: str = "HEAD") -> It
                 or not git.ok(["merge-base", "--is-ancestor", covers, head], ws.path)):
             continue
         merged = git.run(["merge-tree", "--write-tree", f"{squash}^1", covers], ws.path, check=False)
-        if merged.returncode != 0 or merged.stdout.split()[:1] != [git.out(["rev-parse", f"{squash}^{{tree}}"], ws.path)]:
+        if merged.returncode not in (0, 1):
+            raise git.GitError(f"couldn't verify squash landing {squash[:12]}")
+        if merged.returncode == 1 or merged.stdout.split()[:1] != [git.out(["rev-parse", f"{squash}^{{tree}}"], ws.path)]:
             continue
         yield squash, covers
 

@@ -800,13 +800,13 @@ def _remember(key: tuple[str, ...], verdict: bool | None) -> None:
 
 def _merged_cheap(root: str | Path, b: str, t: str) -> bool | None:
     """Commit ``b`` landed in commit ``t``: True, False, or None when the
-    cheap checks can't tell. Cached; a busy machine's answer isn't."""
+    cheap checks can't tell. A busy machine or a failed merge-tree read leaves no cache entry."""
     key = (b, t)
     if key in _MERGED:
         return _MERGED[key]
     try:
         verdict = _cheap_verdict(root, b, t)
-    except GitBusy:
+    except (GitError, ValueError):
         return None
     _remember(key, verdict)
     return verdict
@@ -826,14 +826,17 @@ def _cheap_verdict(root: str | Path, b: str, t: str) -> bool | None:
                                       root).split()
         if b_tree in (t_tree, mb_tree):
             return True
-        merged = run(["merge-tree", "--write-tree", t, b], root, check=False)
     except GitBusy:
         raise
     except (GitError, ValueError):
         return None
-    if merged.returncode == 0 and merged.stdout.strip():
-        return merged.stdout.split()[0] == t_tree
-    return None    # conflicts (or a git too old for --write-tree)
+    merged = run(["merge-tree", "--write-tree", t, b], root, check=False)
+    if merged.returncode == 1:
+        return None    # A conflict leaves the patch checks to decide.
+    tree = merged.stdout.split()
+    if merged.returncode != 0 or not tree:
+        raise GitError(f"couldn't recreate merge of {b[:12]} into {t[:12]}")
+    return tree[0] == t_tree
 
 
 def _merged_by_patch(root: str | Path, b: str, t: str) -> bool:

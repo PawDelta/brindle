@@ -7,6 +7,7 @@ import shutil
 import time
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -513,15 +514,16 @@ def test_drift_flag_squash_landing_clears_covered_history_and_rearms(db, drift_f
     db.add_agent(Agent("lead", ws.id, "supervisor", "claude", None, "interactive", "idle", "%9", None, 0))
     clock = [1700000000 + 48 * 3600 + 1]
     monkeypatch.setattr(session_sync.time, "time", lambda: clock[0])
+    seen = session_sync.Seen()
 
-    def landing(covers):
+    def record_landing(covers):
         squash = git.out(["commit-tree", f"{covers}^{{tree}}", "-p", "origin/main", "-m", "squash"], ws.path)
         git.run(["update-ref", "refs/remotes/origin/main", squash], ws.path)
         assert session_sync.record_squash(db, ws, squash, covers)
-        assert session_sync._sync_locked(db, ws, "main").state == "synced"
+        return squash
 
     def oldest():
-        session_sync.refresh_drift_flags(db)
+        session_sync.refresh_drift_flags(db, seen)
         return db.conn.execute("SELECT oldest_at FROM session_drift").fetchone()[0]
 
     assert oldest() == 1700000000 and session_sync.drifting(db, "lead")
@@ -531,7 +533,19 @@ def test_drift_flag_squash_landing_clears_covered_history_and_rearms(db, drift_f
     git.run(["update-ref", "refs/remotes/origin/main", unrelated], ws.path)
     assert session_sync.record_squash(db, ws, unrelated, covers)
     assert oldest() == 1700000000 and session_sync.drifting(db, "lead")
-    landing(covers)
+    squash = record_landing(covers)
+    real_run = git.run
+
+    def unavailable_merge_tree(args, *a, **kw):
+        if args == ["merge-tree", "--write-tree", f"{squash}^1", covers]:
+            return SimpleNamespace(returncode=128, stdout="", stderr="fatal: unable to write tree")
+        return real_run(args, *a, **kw)
+
+    with monkeypatch.context() as unavailable:
+        unavailable.setattr(git, "run", unavailable_merge_tree)
+        assert oldest() == 1700000000
+    assert oldest() is None and not session_sync.drifting(db, "lead")
+    assert session_sync._sync_locked(db, ws, "main").state == "synced"
     assert git.out(["diff", "origin/main", "HEAD"], ws.path) == ""
     assert oldest() is None and not session_sync.drifting(db, "lead")
 
@@ -552,7 +566,8 @@ def test_drift_flag_squash_landing_clears_covered_history_and_rearms(db, drift_f
     with monkeypatch.context() as patch:
         patch.setenv("GIT_COMMITTER_DATE", "1700400000 +0000")
         commit(path, "file-0", "later unlanded work\n")
-    landing(first)
+    record_landing(first)
+    assert session_sync._sync_locked(db, ws, "main").state == "synced"
     clock[0] = 1700400000 + 48 * 3600
     assert oldest() == 1700400000 and not session_sync.drifting(db, "lead")
     notices = len(told)
