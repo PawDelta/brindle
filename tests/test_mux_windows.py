@@ -549,6 +549,7 @@ def test_a_view_starts_from_the_screen_not_from_what_psmux_kept(control, brindle
     assert posted.get(True, 5) == 0
 
 
+@pytest.mark.variant("the re-seed tests run the seed builder; only this one checks its bytes")
 def test_a_seed_leaves_xterms_buffer_holding_the_history_and_the_screen():
     """capture-pane gives the history, then the screen; xterm.js shows the screen at its foot."""
     history, screen = pty_view.split_capture([b"h1", b"\x1b[31mh2", b"s1"], 2, 2)

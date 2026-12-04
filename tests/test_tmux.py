@@ -56,6 +56,7 @@ def test_a_pane_runs_in_its_worktree_on_a_server_whose_directory_was_deleted(tmp
     assert check.level == doctor.WARN
 
 
+@pytest.mark.variant("other tests run this session setup; only this one asks how many lines a pane keeps")
 def test_an_agents_window_keeps_the_long_history(tmp_path):
     """The Windows app's view scrolls all of a pane's history: 2,000 lines was tmux's default."""
     tmux.ensure_session("brindle_history", str(tmp_path), {})
