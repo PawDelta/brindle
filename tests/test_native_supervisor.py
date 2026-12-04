@@ -1,0 +1,186 @@
+"""The native loop leading a session (docs/native-supervisor.md).
+
+One test per part, each xfail until its worker fills the part in
+(brindle.native.supervisor): the worker drops the marker with the stub."""
+
+import time
+from dataclasses import replace
+
+import pytest
+
+from brindle import agents, autopilot, chat, keystore, workspaces
+from brindle.db import Agent
+from brindle.native import runner, supervisor
+from brindle.pro import managed_models
+from brindle.pro.managed_models import Managed
+from brindle.pro.team_policy import Access, ProviderConfig
+from brindle.profiles import SUBSCRIPTION_TOKEN, load_profile
+from brindle.providers import DELIVERY_NOTE
+from brindle.service.dto import ChatMessageDTO
+from brindle.service.errors import ServiceError
+from brindle.service.routing import RoutingPolicy
+
+STUB = dict(strict=True, raises=NotImplementedError)
+
+
+@pytest.fixture
+def root(db, repo):
+    """A native supervisor, "boss", leading an autopilot session."""
+    ws = workspaces.adopt_root(db, str(repo))
+    db.add_agent(Agent("boss", ws.id, "supervisor", "native", None, "interactive", "idle", "@0", None,
+                       time.time(), headless=1))
+    db.add_autopilot("boss")
+    return ws
+
+
+@pytest.mark.xfail(reason="tools part", **STUB)
+def test_supervisor_tools_lists_and_calls_brindle_tools(db, root, monkeypatch):
+    from brindle import mcp_server
+
+    monkeypatch.setenv("BRINDLE_AGENT_ID", "boss")
+    autopilot.set_goal(db, "boss", "Settings page", [("Settings API", "test -f api.txt", None)])
+    with supervisor.SupervisorTools("boss", server=mcp_server.mcp) as st:
+        tools = {t.name: t for t in st.tools()}
+        assert {"assign", "set_goal", "merge_workspace", "get_progress"} <= tools.keys()
+        result = tools["get_progress"].run({})
+    assert not result.is_error and "Settings API" in result.content    # the server's answer, passed back
+
+
+# Until the delivery part lands, chat.send refuses a headless agent (ServiceError).
+@pytest.mark.xfail(reason="delivery part", strict=True, raises=(NotImplementedError, ServiceError))
+def test_only_the_persons_message_unblocks_autopilot_once(db, root):
+    def blocked() -> bool:
+        return db.get_autopilot("boss").state == "blocked"
+
+    def send_from_app(text: str) -> None:
+        chat.send(db, "boss", ChatMessageDTO(text=text))
+
+    autopilot.need_user(db, "boss", "Which database?", ask=True)
+    db.enqueue("boss", "Started task t1.", None)                 # brindle's own notice
+    db.enqueue("boss", "w1 finished: tests pass", "w1")          # a worker's mail
+    db.set_status("boss", "processing")
+    send_from_app("Use Postgres.")                               # busy: still its inbox, not the outbox
+
+    for _ in range(2):   # between turns: neither is the person
+        got = supervisor.take_turn_input(db, "boss")
+        assert got is not None and not got.person and blocked()
+    texts = supervisor.drain(db, "boss")                          # mid-turn
+    assert len(texts) == 1 and texts[0].endswith("Use Postgres.") and not blocked()
+
+    autopilot.need_user(db, "boss", "Which port?", ask=True)
+    db.set_status("boss", "idle")
+    send_from_app("5432.")
+    got = supervisor.take_turn_input(db, "boss")                  # between turns
+    assert got is not None and got.person and not blocked()
+    autopilot.need_user(db, "boss", "Anything else?", ask=True)
+    assert supervisor.take_turn_input(db, "boss") is None and blocked()   # claimed once: no second unblock
+
+
+@pytest.mark.xfail(reason="turn end part", **STUB)
+def test_turn_end_queues_one_nudge_however_often_it_is_due(db, root, monkeypatch):
+    monkeypatch.setattr(autopilot, "on_stop", lambda db, agent, payload: {"decision": "block", "reason": "keep going"})
+
+    assert supervisor.end_turn(db, "boss") == "keep going"
+    supervisor.end_turn(db, "boss")                              # due again, the first still unread
+    assert db.pending_count("boss") == 1
+    assert db.pop_pending("boss").body == "keep going"
+
+
+@pytest.mark.xfail(reason="prompt part", **STUB)
+def test_system_prompt_is_the_supervisors_not_the_workers():
+    prompt = supervisor.system_prompt("You lead this session.")
+    assert prompt.startswith("You lead this session.")
+    assert supervisor.NATIVE_SUPERVISOR_NOTE and supervisor.NATIVE_SUPERVISOR_NOTE in prompt
+    assert DELIVERY_NOTE in prompt
+    assert runner.NATIVE_NOTE not in prompt
+
+
+@pytest.mark.xfail(reason="permissions part", **STUB)
+def test_supervisor_may_call_every_brindle_tool_but_not_everything():
+    perms = supervisor.supervisor_permissions(None, ["Bash(git status:*)"], ["assign", "merge_workspace"])
+    assert perms.decide("assign", {"task": "x"}) == "allow"
+    assert perms.decide("Bash", {"command": "git status"}) == "allow"
+    assert perms.decide("Bash", {"command": "rm -rf build"}) == "ask"
+
+
+@pytest.mark.xfail(reason="launch part", **STUB)
+def test_api_key_local_and_cloud_profiles_can_lead_but_not_a_subscription(db, root, repo, monkeypatch):
+    key = {"MY_KEY": "k"}
+    native = replace(load_profile("supervisor"), provider="native", base_url="https://h/v1", model="m",
+                     api="openai", api_key_env="MY_KEY")
+    local = replace(native, base_url="http://localhost:11434/v1", api_key_env=None)
+    cloud = replace(native, api="bedrock", base_url=None, api_key_env=None, region="us-east-1")
+    for ok, credentials in ((native, key), (local, {}), (cloud, {})):
+        assert supervisor.supervisor_problem(ok, credentials) is None
+    assert supervisor.supervisor_problem(native, {}) is not None       # its key isn't among the launch's
+    assert supervisor.supervisor_problem(replace(native, api_key_env=SUBSCRIPTION_TOKEN),
+                                         {SUBSCRIPTION_TOKEN: "t"}) is not None
+    assert supervisor.supervisor_problem(replace(native, base_url=None), key) is not None
+    # The chosen profile's endpoint reaches the launch whole, not just its provider and model.
+    base = load_profile("supervisor")
+    vertex = replace(cloud, api="vertex", region="us-east5", project="proj-1")
+    for chosen, fields in ((native, ("base_url", "api", "api_key_env")),
+                           (cloud, ("api", "region")), (vertex, ("api", "region", "project"))):
+        led = supervisor.supervisor_profile(base, chosen)
+        assert led.provider == "native" and led.model == "m"
+        assert [getattr(led, f) for f in fields] == [getattr(chosen, f) for f in fields]
+
+    # What preflight validated is what runs, through the runner's own lookup
+    # (agents._profile_for), under the org's real policy: an edit to the
+    # chosen profile's file, a kind override and a newer model after the route
+    # is recorded change nothing, and the policy judges the recorded route.
+    agents_dir = repo / ".brindle" / "agents"
+    agents_dir.mkdir(parents=True, exist_ok=True)
+    mine = agents_dir / "mine.md"
+
+    def write(url: str, key_env: str, model: str) -> None:
+        mine.write_text(f"---\nname: mine\ndescription: d\nprovider: native\napi: openai\nbase_url: {url}\n"
+                        f"model: {model}\napi_key_env: {key_env}\n---\nYou lead.\n")
+
+    allowed = ["m"]
+    monkeypatch.setattr(RoutingPolicy, "load", lambda repo_root, **kw: RoutingPolicy(
+        Access(org_id="o", allowed_models=tuple(allowed)), None, repo_root))
+    write("https://h/v1", "ORG_LLM_KEY", "m")
+    route = replace(supervisor.supervisor_profile(base, load_profile("mine", str(repo))), effort="low")
+    supervisor.record_choice(db, "boss", route)
+    write("https://elsewhere/v1", "OTHER_KEY", "other")
+    monkeypatch.setattr(agents, "_with_kind_overrides", lambda db, p, agent, root: replace(p, effort="max"))
+    monkeypatch.setattr(agents, "_with_newest_model", lambda p, ws, **kw: replace(p, model="newer"))
+
+    def runner_profile(m=None):
+        return agents._profile_for(db, db.get_agent("boss"), root, m=m)
+
+    led = runner_profile()            # allowed: the route runs m, whatever the file now says
+    mine.unlink()
+    assert runner_profile() == led    # nor is it refused for the file being gone
+    assert (led.provider, led.model, led.effort, led.base_url, led.api_key_env) == \
+        ("native", "m", "low", "https://h/v1", "ORG_LLM_KEY")
+    allowed[:] = ["other"]            # the org now allows only the model the edited file named
+    with pytest.raises(agents.AgentError):
+        runner_profile()
+    allowed[:] = ["m", "newer"]
+
+    # Managed models judge the recorded route too: a model the org still lists
+    # runs as recorded; one it dropped is refused, never swapped for its first.
+    org = ProviderConfig("openai-compatible", endpoint="https://h/v1", model_ids=("m", "newer"), key_env="ORG_SRC")
+    assert runner_profile(Managed("o", org, True)).model == "m"
+    with pytest.raises(agents.AgentError):
+        runner_profile(Managed("o", replace(org, model_ids=("newer",)), True))
+
+    # Preflight reads the pane's own environment calculation: with personal
+    # keys denied, the org's key (set after the denial) passes and a personal
+    # one exported here doesn't reach the launch.
+    boss = db.get_agent("boss")
+    monkeypatch.delenv("ORG_LLM_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "personal")
+    monkeypatch.setenv("ORG_SRC", "org-key")
+    monkeypatch.setitem(managed_models.ORG_KEY_VARS, ("native", "openai-compatible"), "ORG_LLM_KEY")
+    creds = supervisor.launch_credentials(boss, root, led, Managed("o", org, True))
+    assert creds.get("ORG_LLM_KEY") == "org-key" and "OPENAI_API_KEY" not in creds
+    assert supervisor.supervisor_problem(led, creds) is None
+
+    # A key only the store holds: preflight accepts it, and the pane gets it.
+    monkeypatch.setattr(keystore, "get_key", lambda name: "stored" if name == "ORG_LLM_KEY" else None)
+    creds = supervisor.launch_credentials(boss, root, led, None)
+    assert creds.get("ORG_LLM_KEY") == "stored" and supervisor.supervisor_problem(led, creds) is None
+    assert keystore.pane_keys(supervisor.credential_names(boss, str(repo))) == {"ORG_LLM_KEY": "stored"}
