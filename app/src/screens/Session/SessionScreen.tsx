@@ -19,7 +19,7 @@ import { seenKey } from "../Inbox/items";
 import { LoadingButton } from "../../components/LoadingButton";
 import { button, main, mono } from "../../components/ui";
 import type { SheetRef } from "../../routes";
-import { CLI_INK, agentName, cliStatus, isPaused, liveWorkers, needsYou, providerName } from "../../store/overview";
+import { CLI_INK, agentName, cliStatus, isPaused, liveWorkers, needsYou, pausedNow, providerName } from "../../store/overview";
 import { roleOf } from "../../components/Sidebar";
 import { OpenSessionContext, PanesReadyContext, panesReadyFor } from "../../store/panes";
 import { SessionsContext } from "../../store/sessions";
@@ -176,11 +176,10 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
     if (launched && launchResolved) setSettledLaunch(root);
   }, [launched, launchResolved, root]);
   const starting = !!launched && settledLaunch !== root && !launchResolved && !returning;
-  // The feed's row, refetched after events, can trail the snapshot, which follows them: a root the
-  // snapshot has paused is paused, whatever an older row says (the sidebar's dot reads it the same
-  // way), unless that row says it is being brought back. With no row, no root in the snapshot is too.
+  // Paused as the sidebar row and the goal panel read it too (pausedNow): the row says so, or the
+  // snapshot's root does. With no row, no root in the snapshot, or a paused one, is paused.
   const snapshotPaused = tree?.agent.status === "paused" && session?.status !== "resuming";
-  const stopped = session ? isPaused(session) || snapshotPaused : tree === null ? synced : snapshotPaused;
+  const stopped = session ? pausedNow(session, tree?.agent) : tree === null ? synced : snapshotPaused;
   const looksStopped = session?.status === "paused" || snapshotPaused || (!session && tree === null && synced);
   const restarting = returning || (!starting && !!unread && looksStopped);
   // A feed read begun before the pane's release can still arrive saying resuming. The gate's

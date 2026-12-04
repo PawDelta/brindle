@@ -123,9 +123,12 @@ export function SessionsProvider({ client, children }: { client: DaemonClient | 
       if (seq !== latest.current) return false;
       busy.current.clear();
       const held = snapshotRoots(storeNow.current.getState().workspaces);
-      const listed = new Map(found.flatMap((r, i) => lists[i].map((row) => [row.id, { repo: r.repo_root, row }] as const)));
+      // A session closed since is never kept: not from a read begun before its close (still listing
+      // it), nor carried on by a later one while the snapshot still has its root.
+      const closed = closedAt.current;
+      const listed = new Map(found.flatMap((r, i) => lists[i].filter((row) => !closed.has(row.id)).map((row) => [row.id, { repo: r.repo_root, row }] as const)));
       for (const [id, was] of known.current) {
-        if (!listed.has(id) && held.has(id) && found.some((r) => r.repo_root === was.repo)) listed.set(id, was);
+        if (!listed.has(id) && !closed.has(id) && held.has(id) && found.some((r) => r.repo_root === was.repo)) listed.set(id, was);
       }
       known.current = listed;
       setRepos(found);

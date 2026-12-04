@@ -969,6 +969,8 @@ describe("SessionScreen", () => {
     const before = reads();
     await act(async () => {
       daemon.publish("agent.status", { agent_id: native.id, root_id: native.id, payload: { status: "paused" } });
+      // Its runner has exited: the liveness sweep says its pane is gone.
+      daemon.send({ type: "liveness", agents: { [native.id]: false } });
       await sync.refresh();
     });
     // The lists have been read again since (without it).
@@ -978,6 +980,8 @@ describe("SessionScreen", () => {
     await within(screen.getByTestId("native-header")).findByRole("button", { name: "Continue" });
     expect(within(screen.getByTestId("native-header")).queryByRole("button", { name: "Pause" })).toBeNull();
     expect(sessionRowOf("sup1")).not.toBeNull();
+    // Its row, still in the live group, says paused as the header does.
+    expect(screen.getByRole("button", { name: /sup1's agents/ }).dataset.state).toBe("paused");
   });
 
   it("shows a paused session as a card that names it, and continues it from the bar: the engine's preflight first when it asks", async () => {
