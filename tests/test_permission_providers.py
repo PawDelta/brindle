@@ -967,6 +967,25 @@ def test_every_brindle_process_names_the_hook_the_same(tmp_path, monkeypatch):
     assert codex_hook.hook_command() == from_app
     assert str(script.resolve()) in (brindle_home() / "bin" / "codex-hook").read_text()
 
+    # #605: the signed app's hook ran its bundle's python, which a quarantined
+    # or half-replaced copy turned into a Gatekeeper prompt. It runs the app's
+    # launcher instead, under the same hook command, and drops the direct entry.
+    from brindle import app_install
+    bundle = tmp_path / "brindle.app"
+    engine = bundle / "Contents" / "Resources" / "engine" / "python" / "bin" / "python3"
+    engine.parent.mkdir(parents=True)
+    engine.write_text("")
+    engine.chmod(0o755)
+    monkeypatch.setattr("brindle.providers.engine_invocation", lambda: [str(engine), "-P", "-m", "brindle"])
+    codex_hook.hook_command()
+    app_launcher = str(tmp_path / "app-launcher")
+    monkeypatch.setattr(app_install, "launcher", lambda: app_launcher)
+    monkeypatch.setattr(app_install, "is_launcher", lambda p: p == app_launcher)
+    monkeypatch.setattr(app_install, "own_bundle", lambda: str(bundle))
+    assert codex_hook.hook_command() == from_app
+    script_text = (brindle_home() / "bin" / "codex-hook").read_text()
+    assert app_launcher in script_text and str(engine) not in script_text
+
 
 def test_installs_at_different_paths_share_one_hook_definition(tmp_path, monkeypatch):
     """Live: the /Applications app, one run from a mounted disk image and a uv
@@ -1030,6 +1049,91 @@ def test_installs_at_different_paths_share_one_hook_definition(tmp_path, monkeyp
         w.join()
     assert advanced == [True]
     second_exe.unlink()   # the disk image is ejected: the app's running sessions still work
+    assert run_hook() == "app"
+
+    # #605: a disk image's app registers through its launcher, which lives in
+    # <brindle home>/bin and outlasts the image: ejected, it must not shadow the app.
+    from brindle import app_install
+    # A newline in its path must not end the script's comment and run the rest.
+    image = tmp_path / "Volumes" / "brindle\necho injected #" / "brindle.app"
+    image.mkdir(parents=True)
+    dmg_launcher = brindle_home() / "bin" / "engine-dmg"
+    dmg_launcher.write_text("#!/bin/sh\necho dmg-app\n")
+    dmg_launcher.chmod(0o755)
+    monkeypatch.setattr(app_install, "own_bundle", lambda: str(image))
+    monkeypatch.setattr(app_install, "is_launcher", lambda p: p == str(dmg_launcher))
+    codex_hook._launcher([str(dmg_launcher)])
+    assert run_hook() == "dmg-app"
+    import shutil
+    shutil.rmtree(image)
+    assert run_hook() == "app"
+
+    def launcher_for(name, path):
+        exe = brindle_home() / "bin" / f"engine-{name}"
+        exe.write_text(f"#!/bin/sh\necho {name}\n")
+        exe.chmod(0o755)
+        path.mkdir(parents=True)
+        monkeypatch.setattr(app_install, "own_bundle", lambda: str(path))
+        monkeypatch.setattr(app_install, "is_launcher", lambda p: p == str(exe))
+        return exe
+
+    def register_and_remove_another():
+        monkeypatch.setattr(app_install, "is_launcher", lambda p: False)
+        cli = tmp_path / "cli" / "brindle"
+        cli.parent.mkdir(exist_ok=True)
+        cli.write_text("#!/bin/sh\necho cli\n")
+        cli.chmod(0o755)
+        codex_hook._launcher([str(cli)])
+        assert run_hook() == "cli"
+        cli.unlink()
+
+    # A path whose next line reads like a record lands in the script's shell:
+    # registering again reads the header only, so no saved install is lost.
+    image = tmp_path / "Volumes" / 'two\n# install: ["broken' / "brindle.app"
+    codex_hook._launcher([str(launcher_for("dmg2", image))])
+    register_and_remove_another()
+    assert run_hook() == "dmg2"
+    shutil.rmtree(image)
+    assert run_hook() == "app"
+
+    # An older script (install records between its commands, an app record
+    # unquoted) keeps its installs when another registers.
+    image = tmp_path / "Volumes" / "three" / "brindle.app"
+    dmg3 = launcher_for("dmg3", image)
+    (brindle_home() / "bin" / "codex-hook").write_text(
+        f"#!/bin/sh\n# install: {dmg3}\n# app: {image}\n[ -x {dmg3} ] && [ -d {image} ] && exec {dmg3} \"$@\"\n"
+        f"# install: {first_exe}\n[ -x {first_exe} ] && exec {first_exe} \"$@\"\nexit 127\n")
+    register_and_remove_another()
+    assert run_hook() == "dmg3"
+    shutil.rmtree(image)
+    assert run_hook() == "app"
+
+    # An older script with JSON records between its commands, one of whose app
+    # paths holds a line that reads like a record of an install that exists:
+    # read only at the start of a shell line, it is never taken for one.
+    spurious = tmp_path / "spurious"
+    spurious.write_text("#!/bin/sh\necho spurious\n")
+    spurious.chmod(0o755)
+    volume = tmp_path / "Volumes" / 'four\n# install: ["'
+    image = Path(f'{volume}{spurious}"]\nx') / "brindle.app"
+    dmg4 = launcher_for("dmg4", image)
+    import shlex
+    q = shlex.quote
+    (brindle_home() / "bin" / "codex-hook").write_text(
+        f"#!/bin/sh\n# install: {json.dumps([str(dmg4)])}\n# app: {json.dumps(str(image))}\n"
+        f"[ -x {q(str(dmg4))} ] && [ -d {q(str(image))} ] && exec {q(str(dmg4))} \"$@\"\n"
+        f"# install: {json.dumps([str(first_exe)])}\n"
+        f"[ -x {q(str(first_exe))} ] && exec {q(str(first_exe))} \"$@\"\nexit 127\n")
+    register_and_remove_another()
+    assert run_hook() == "dmg4"
+    hook_text = (brindle_home() / "bin" / "codex-hook").read_text()
+    assert [str(spurious)] not in [argv for argv, _ in codex_hook._installs(hook_text)]
+    shutil.rmtree(volume)
+    assert run_hook() == "app"
+
+    # A hook that isn't text any more is written afresh, not left in place.
+    (brindle_home() / "bin" / "codex-hook").write_bytes(b"\xff\xfe\x00")
+    assert codex_hook._launcher([str(first_exe)]) == [str(brindle_home() / "bin" / "codex-hook")]
     assert run_hook() == "app"
 
 

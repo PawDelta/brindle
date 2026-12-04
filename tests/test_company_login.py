@@ -443,6 +443,14 @@ def test_federated_routes_set_their_hook_and_run_no_cloud_cli(route, expected, a
         argv = shlex.split(line.removeprefix("credential_process = "))
         assert argv == [str(exe), "cloud-credential", "aws", "--org", ORG]
         assert os.access(argv[0], os.X_OK)                   # names an executable that exists
+        # From the signed app (#605): its launcher, never the bundle's script or python,
+        # which a quarantined or half-replaced copy turns into a Gatekeeper prompt.
+        from brindle import app_install
+        launcher = exe.with_name("app-launcher")
+        launcher.write_text("#!/bin/sh\n")
+        launcher.chmod(0o755)
+        monkeypatch.setattr(app_install, "launcher", lambda: str(launcher))
+        assert shlex.split(cloud_credential.hook_command("aws", ORG))[0] == str(launcher)
     else:
         expected["GOOGLE_APPLICATION_CREDENTIALS" if route == "vertex" else "AZURE_FEDERATED_TOKEN_FILE"] = \
             str(d / ("gcp-credentials.json" if route == "vertex" else "azure-token"))

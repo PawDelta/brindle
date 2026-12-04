@@ -62,7 +62,6 @@ from __future__ import annotations
 
 import os
 import re
-import sys
 import threading
 from typing import Callable, Mapping
 from urllib.parse import urlsplit
@@ -392,9 +391,12 @@ def asks_daemon() -> bool:
 def shim(agent_id: str, argv: list[str]) -> list[str]:
     """``argv`` as ``agent_id``'s pane starts it when it asks the daemon first:
     this same brindle (the one launching, whatever ``brindle`` is on the
-    pane's PATH), which becomes ``argv``. It names the agent and the command
-    only: no value is ever on a command line."""
-    return [sys.executable, "-P", "-m", "brindle", SHIM, agent_id, "--", *argv]
+    pane's PATH; from the macOS app its launcher, so the pane never starts a
+    quarantined or half-replaced copy of the app), which becomes ``argv``.
+    It names the agent and the command only: no value is ever on a command line."""
+    from brindle.providers import own_invocation
+
+    return [*own_invocation(), SHIM, agent_id, "--", *argv]
 
 
 def fetch(agent_id: str) -> dict[str, str]:
