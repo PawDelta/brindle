@@ -2088,9 +2088,11 @@ def _kept_signed_in(state: dict) -> bool | None:
     return kept["value"] if mark is not None and kept.get("signin") == mark else None
 
 
-def cli_trigger(show_notice, launch) -> None:
-    """Show and record any new notice before dispatching the day's send (the
-    ping, a usage batch, a forget request still waiting)."""
+def cli_trigger(show_notice, launch, *, count_activity: bool) -> None:
+    """Handle the privacy notice and pending forgets for a CLI command.
+
+    Work commands can also send the day's ping and usage batch.
+    """
     from brindle import usage_events
 
     try:
@@ -2102,12 +2104,11 @@ def cli_trigger(show_notice, launch) -> None:
         _share_local_seen(state)
         today = _today()
         forget = _forget_due(state, today) or _queued_forget()
-        # Nothing to show or send (most commands, and every one in a region
-        # whose opt-in wasn't given): skip the repo config reads, the
-        # committed one included, which runs git.
-        if (_notice_current(state)
-                and (not consented(state) or (not _due(state, today) and not usage_events.due(state)))
-                and not forget and not _account_due(state)):
+        def activity_due(state: dict) -> bool:
+            return count_activity and consented(state) and (_due(state, today) or usage_events.due(state))
+
+        # With nothing to show or send, skip reading the repo config, which runs git.
+        if _notice_current(state) and not activity_due(state) and not forget and not _account_due(state):
             return
         # The notice is shown where the opt-in is still to give too: seeing
         # it says what would be sent, and gives no consent.
@@ -2130,16 +2131,16 @@ def cli_trigger(show_notice, launch) -> None:
                     # A send waiting elsewhere (the daemon's, another
                     # command's helper) goes by the notice's while now.
                     _wake_waiting_sends()
-        send = send and consented(state) and (_due(state, today) or usage_events.due(state))
+        send = send and activity_due(state)
         # The staff answer is learned by the helper (send_pending), never
         # here: a slow keychain holds up no command. So is the account's
         # record of the notice (sync_account), unless the notice was to show.
         if send or forget or (switched and _account_due(state)):
-            with _reserved_pending() as owned:
+            with _reserved_pending(count_activity=count_activity) as owned:
                 # None: a helper an earlier command started still owns the
                 # pending send (it reads everything afresh when it sends).
                 if owned is not None:
-                    launch(owned)
+                    launch(owned, count_activity=count_activity)
     except Exception:
         pass
 
@@ -2534,10 +2535,11 @@ def _due(state: dict, today: str, surface: str = "cli") -> bool:
     return _notice_current(state) and (not isinstance(last, str) or last < today)
 
 
-def send_if_due(*, app: bool = False, version: str | None = None) -> None:
-    """``app``: the desktop app's send (see :func:`enabled`), with ``version``,
-    the app's. Then, with the same checks again under the state's lock, the
-    app's unsent funnel steps and the day's usage batch."""
+def send_if_due(*, app: bool = False, version: str | None = None, count_activity: bool = True) -> None:
+    """Send pending forgets, then activity if requested.
+
+    The desktop app sends its own version and any unsent funnel steps.
+    """
     from brindle import usage_events
 
     if app and version is None:
@@ -2548,6 +2550,8 @@ def send_if_due(*, app: bool = False, version: str | None = None) -> None:
     # steps: they wait it out (QUIET_UNTIL). Each claim checks again.
     _wait_out_quiet(app)
     send_forgets(app=app)
+    if not count_activity:
+        return
     _wait_out_quiet(app)
     try:
         note_environment_opt_out()
@@ -2841,7 +2845,7 @@ def _wake_waiting_sends() -> None:
             os.close(fd)
 
 
-def send_later(*, app: bool = False, version: str | None = None) -> None:
+def send_later(*, app: bool = False, version: str | None = None, count_activity: bool = True) -> None:
     """Wait, holding nothing, then send if due. Before the surface's first
     send, the schedule is the one kept when the notice was recorded (its
     NOT_BEFORE: a random while of its own from the notice); otherwise, or
@@ -2854,7 +2858,7 @@ def send_later(*, app: bool = False, version: str | None = None) -> None:
     seen = _acknowledged_at()
     scheduled = _first_send_scheduled(app)
     _wait_for(lambda: _acknowledged_at() != seen, scheduled or _now() + _delay(app))
-    send_if_due(app=app, version=version)
+    send_if_due(app=app, version=version, count_activity=count_activity)
 
 
 def _first_send_scheduled(app: bool) -> float | None:
@@ -3333,19 +3337,12 @@ def _send_forget(entry: dict, app: bool, quiet: float, *, force: bool) -> int | 
         _close(client)
 
 
-def _pending_path() -> Path:
-    # Its lock (active-ping-pending.lock) is held by the one helper waiting to send.
-    return _state_path().with_name("active-ping-pending.json")
-
-
 @contextmanager
-def _reserved_pending():
-    """Reserve this install's one pending send for the helper a command is
-    about to start: the open, locked file (an fd for the helper to inherit,
-    send_pending), or None when another helper holds it. On leaving, this
-    process lets go of its own copy: the lock stays with the helper while it
-    lives, and a launch that failed leaves nothing held."""
-    path = _pending_path().with_suffix(".lock")
+def _reserved_pending(*, count_activity: bool):
+    """Reserve a pending helper and give it the open, locked fd to inherit."""
+    # A privacy-only helper must leave a work command free to claim activity.
+    lock_name = "active-ping-pending.lock" if count_activity else "active-ping-privacy-pending.lock"
+    path = _state_path().with_name(lock_name)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
     try:
@@ -3360,26 +3357,23 @@ def _reserved_pending():
         os.close(fd)
 
 
-def send_pending(owned: int | None = None) -> None:
-    """A command's detached helper: wait and send, owning this install's one
-    pending send. ``owned``: the locked fd the command reserved it with
-    (_reserved_pending), held until this helper is done, or ends. Without
-    one, it takes the lock itself, and leaves at once if another helper
-    holds it. It keeps the staff answer for the current sign-in first
-    (learn_staff), off the command's way, then waits and sends."""
-    if owned is None:
-        with _reserved_pending() as reserved:
-            if reserved is not None:    # else another helper owns it
-                sync_account()
-                learn_staff()
-                send_later()
-        return
-    try:
+def send_pending(owned: int | None = None, *, count_activity: bool = True) -> None:
+    """Run a detached helper with the command's reservation, or reserve one here.
+
+    Sync the notice with the account and refresh the staff answer for activity
+    sends before waiting to send.
+    """
+    with ExitStack() as stack:
+        if owned is None:
+            owned = stack.enter_context(_reserved_pending(count_activity=count_activity))
+            if owned is None:
+                return
+        else:
+            stack.callback(os.close, owned)
         sync_account()
-        learn_staff()
-        send_later()
-    finally:
-        os.close(owned)
+        if count_activity:
+            learn_staff()
+        send_later(count_activity=count_activity)
 
 
 # The one send this process has waiting or in flight (send_in_background).
@@ -3453,7 +3447,12 @@ def _send_funnel_steps() -> None:
             floor = _now()
 
 
+def _main(args: list[str]) -> None:
+    owned = int(args[0]) if args and args[0].isdigit() else None
+    send_pending(owned, count_activity="--privacy-only" not in args[1:])
+
+
 if __name__ == "__main__":
     import sys
 
-    send_pending(int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else None)
+    _main(sys.argv[1:])
