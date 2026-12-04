@@ -637,6 +637,30 @@ def test_a_squashed_session_pr_syncs_back_once_its_landing_is_known(db, repo, se
     assert contains(path, main) and (path / "app.py").read_text() == "v2\n"
 
 
+@pytest.mark.variant("a failure after verifying the first squash can leave HEAD partially synced")
+def test_sync_leaves_head_unchanged_if_second_squash_cannot_be_verified(db, sess, monkeypatch):
+    path = Path(sess.path)
+    first = commit(path, "first.txt", "first\n")
+    head = commit(path, "second.txt", "second\n")
+    first_squash = git.out(["commit-tree", f"{first}^{{tree}}", "-p", "origin/main", "-m", "first squash"], path)
+    second_squash = git.out(["commit-tree", f"{head}^{{tree}}", "-p", first_squash, "-m", "second squash"], path)
+    git.run(["update-ref", "refs/remotes/origin/main", second_squash], path)
+    db.conn.executemany("INSERT INTO session_squashes (repo_root, branch, squash_sha, covers_sha, recorded_at)"
+                        " VALUES (?, ?, ?, ?, ?)", [(sess.repo_root, sess.branch, first_squash, first, 1),
+                                                    (sess.repo_root, sess.branch, second_squash, head, 2)])
+    real_run = git.run
+
+    def unavailable_merge_tree(args, *a, **kw):
+        if args == ["merge-tree", "--write-tree", f"{second_squash}^1", head]:
+            return SimpleNamespace(returncode=128, stdout="", stderr="fatal: unable to write tree")
+        return real_run(args, *a, **kw)
+
+    monkeypatch.setattr(git, "run", unavailable_merge_tree)
+    with pytest.raises(git.GitError):
+        session_sync._sync_locked(db, sess, "main")
+    assert git.head(path) == head
+
+
 def test_a_refused_fetch_tells_the_supervisor_once_until_origin_answers_again(db, repo, sess, told, tmp_path):
     origin = sh("git remote get-url origin", repo)
     fake_ssh = tmp_path / "fake-ssh"

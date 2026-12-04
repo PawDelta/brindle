@@ -614,7 +614,9 @@ def verified_squashes(db: DB, ws: Workspace, ref: str, head: str = "HEAD") -> It
 def _replay_squashes(db: DB, ws: Workspace, ref: str) -> list[str]:
     """Merge each verified landing the branch lacks: its parent normally,
     then the squash with ``-s ours``. Return conflicting files, else []."""
-    for squash, covers in verified_squashes(db, ws, ref):
+    # Verification can fail, so finish it before changing the checkout.
+    landings = list(verified_squashes(db, ws, ref))
+    for squash, covers in landings:
         if git.ok(["merge-base", "--is-ancestor", squash, "HEAD"], ws.path):
             continue
         _new, files = git.merge_local_base(ws.path, f"{squash}^1", no_ff=True)
