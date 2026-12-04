@@ -1,22 +1,27 @@
 {
-  "ok": false,
+  "ok": true,
   "wsl": false,
   "app_gui": "not driven",
   "steps": [
     {
       "name": "a clean BRINDLE_HOME and a fresh git repo",
       "ok": true,
-      "detail": "<user>\\AppData\\Local\\Temp\\brindle-mvp-nxrzdvv8\\repo, one commit 4415c52; BRINDLE_HOME <user>\\AppData\\Local\\Temp\\brindle-mvp-nxrzdvv8\\home is new"
+      "detail": "<user>\\AppData\\Local\\Temp\\brindle-mvp-sdvukp15\\repo, one commit bd85812; BRINDLE_HOME <user>\\AppData\\Local\\Temp\\brindle-mvp-sdvukp15\\home is new"
     },
     {
       "name": "the daemon runs natively",
       "ok": true,
-      "detail": "C:\\bw\\a6386c6a\\.venv\\Scripts\\brindle.exe daemon: pid 23756, 127.0.0.1:51098, api 1.0"
+      "detail": "C:\\bw\\a6386c6a\\.venv\\Scripts\\brindle.exe daemon: pid 844, 127.0.0.1:57878, api 1.0"
     },
     {
       "name": "a session given a 60000-character task answers it and closes",
-      "ok": false,
-      "detail": "Failed: its task file was left after it closed: ['f39b008b-a0b1b434661c.md']"
+      "ok": true,
+      "detail": "a 60000-character task reached the agent through 6afaaf4e-6c7b85aa2754.md, which it read; it answered PINEAPPLE-52c1a3a4. Closed: all 11 processes of its panes are gone: claude.exe (1), conhost.exe (2), python.exe (8). Another psmux server, started beside it, still runs: conhost.exe (8), powershell.exe (6), psmux.exe (2). Its task file is removed"
+    },
+    {
+      "name": "no WSL process was started",
+      "ok": true,
+      "detail": "Windows' process trace saw no wsl*, vmmem* or System32\\bash.exe start, and did see, machine-wide with this run's among them, psmux.exe (119), claude.exe (8), git.exe (81)"
     }
   ],
   "versions": {
@@ -27,7 +32,7 @@
     "claude": "2.1.336 (Claude Code)",
     "git": "git version 2.56.1.windows.1",
     "brindle": "0.6.12",
-    "brindle_commit": "c40bd66a905a71a919fcde8ddc32309d48fb5769"
+    "brindle_commit": "71bb4e9ce40e459ba513237ba03698f27a6fbcc4"
   },
   "blockers_fixed": [
     {
