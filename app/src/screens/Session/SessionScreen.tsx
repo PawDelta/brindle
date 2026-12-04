@@ -31,8 +31,6 @@ import { ChatDrop } from "./Chat/ChatDrop";
 import { nativeChat } from "./Native/chat";
 import { Header as NativeHeader } from "./Native/Header";
 import { useChatSupport } from "./Chat/support";
-import { TerminalFrame, chatTheme } from "./Chat/ChatPane";
-import { useAppTheme } from "../../components/useAppTheme";
 import { failure, type Notice } from "./notice";
 import { ProviderSurface } from "./ProviderSurface";
 import { usePrReadiness, useSessionDiff } from "./review";
@@ -96,7 +94,6 @@ export function findNode(node: AgentNode | null, id: string): AgentNode | null {
 }
 
 export function SessionScreen({ client, root, repo, launched, refresh, store, agent, sheet, onSelect, openUrl, onOpen, onCloseSession, onHome, onStartOwn }: SessionScreenProps) {
-  const appTheme = useAppTheme();
   const workspaces = useAppState((s) => s.workspaces);
   const inbox = useAppState((s) => s.inbox);
   const alive = useAppState((s) => s.alive);
@@ -406,27 +403,26 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
         ) : (
           // Files dragged over a Claude Code session land in its message box; any other session's drags stay the terminal's.
           <ChatDrop enabled={!!chatId} onFiles={dropFiles} onDragging={setDropping} className="flex min-w-0 flex-1 flex-col gap-3">
-            <TerminalFrame ground={appTheme === "light" ? chatTheme("light").background : undefined} data-testid="terminal-surface">
-              <ProviderSurface
-                // A sidebar Resume also needs a fresh pane when this session was already selected.
-                key={`${selected}:${paused}`}
-                repo={repo}
-                root={root}
-                agent={shown}
-                alive={nodeAlive}
-                sessionStatus={sessionStatus === "resuming" || !shown || shown.id === root ? sessionStatus : null}
-                restarting={restarting}
-                sessionName={session?.name || session?.goal}
-                credentials={credentials}
-                recovery={recovery}
-                hidePrompt={!!chatAgent && chatAgent.id === node?.agent.id}
-                onComposeText={composeText}
-                raw={raw}
-                name={shownName}
-                where={shownNode ? `${repo.split("/").filter(Boolean).at(-1) ?? repo} · ${shownNode.workspace.branch}` : undefined}
-                inbox={inbox}
-              />
-            </TerminalFrame>
+            {/* In the terminal's card (TerminalFrame) for a pane; the drawn view sits on the page itself. */}
+            <ProviderSurface
+              // A sidebar Resume also needs a fresh pane when this session was already selected.
+              key={`${selected}:${paused}`}
+              repo={repo}
+              root={root}
+              agent={shown}
+              alive={nodeAlive}
+              sessionStatus={sessionStatus === "resuming" || !shown || shown.id === root ? sessionStatus : null}
+              restarting={restarting}
+              sessionName={session?.name || session?.goal}
+              credentials={credentials}
+              recovery={recovery}
+              hidePrompt={!!chatAgent && chatAgent.id === node?.agent.id}
+              onComposeText={composeText}
+              raw={raw}
+              name={shownName}
+              where={shownNode ? `${repo.split("/").filter(Boolean).at(-1) ?? repo} · ${shownNode.workspace.branch}` : undefined}
+              inbox={inbox}
+            />
             {nativeAgent && (
               // In the conversation's 736px column.
               <div className="mx-auto w-full max-w-[736px]">
