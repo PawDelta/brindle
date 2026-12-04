@@ -36,6 +36,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src" / "brindle"
 ENGINE, HELPER, PYTHON, SEAL = app_install.ENGINE, app_install.HELPER, app_install.PYTHON, app_install.SEAL
 PLIST = app_install.KEY_FILES[0]
+VOUCH_SOON = app_install.vouch_soon
 
 
 def _version(n: int) -> dict[str, str]:
@@ -65,16 +66,29 @@ def _install(bundle: str, files: dict[str, str]) -> None:
 
 
 class _Clock:
-    """The monotonic clock, run ahead by hand. The `app` fixture gives
-    app_install the same one, so a thread about to start reads it too. It
-    starts an hour behind: code reading the real clock instead finds every
-    quiet period long over, and goes on to check the whole bundle."""
+    """The monotonic clock, run ahead by hand. The `app` fixture gives it to
+    app_install as its time module, so every look reads it. It starts an hour
+    behind: code reading the real clock instead finds every quiet period long
+    over, and goes on to check the whole bundle."""
 
     def __init__(self):
         self.ahead = -3600.0
 
     def __call__(self):
         return time.monotonic() + self.ahead
+
+    def monotonic(self):
+        return self()
+
+    def wait(self, seconds):
+        self.ahead += seconds
+
+    def __getattr__(self, name):
+        # As app_install's time module: its one other call, the vouching
+        # thread's pause between looks, moves this clock on instead.
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return self.wait
 
 
 @dataclass
@@ -87,6 +101,12 @@ class App:
     stuck: set[str] = field(default_factory=set)   # marks that can't be taken off yet
     handed: list[str] = field(default_factory=list)  # bundles handed to the vouching thread
     execed: list[list[str]] = field(default_factory=list)
+    pending: list = field(default_factory=list)    # threads app_install started, run by run_pending
+
+    def run_pending(self) -> None:
+        """Run the threads app_install started, one after another, now."""
+        while self.pending:
+            self.pending.pop(0)()
 
     @property
     def python(self) -> str:
@@ -147,7 +167,11 @@ def app(tmp_path, monkeypatch):
     # The whole-bundle check takes up to minutes: only the vouching thread
     # (App.vouch, which passes its own) may run it, never a thread about to start.
     monkeypatch.setattr(app_install, "_codesign", mock.Mock(side_effect=AssertionError("checked on the caller")))
-    monkeypatch.setattr(app_install, "time", SimpleNamespace(monotonic=running.clock))
+    monkeypatch.setattr(app_install, "time", running.clock)
+    monkeypatch.setitem(app_install.settled.__kwdefaults__, "clock", running.clock)
+    monkeypatch.setattr(app_install, "threading", SimpleNamespace(
+        Thread=lambda target, **_: SimpleNamespace(start=lambda: running.pending.append(target))))
+    monkeypatch.setattr(app_install, "_vouching", set())
     monkeypatch.setattr(os, "execv", lambda program, argv: running.execed.append(argv))
     assert [running.vouch(), running.vouch()] == [False, True]      # first seen, then quiet and whole
     monkeypatch.setattr(upgrade.install, "_changed", True)          # what follows replaces it
@@ -209,16 +233,24 @@ def test_a_half_copied_app_is_never_started(app):
     # which a signed copy is never started without; then the seal, so every
     # key file is there long before the rest of the copy is.
     order = [PYTHON, PLIST, SEAL, *[rel for rel in release if rel not in app_install.KEY_FILES]]
+    argv = [app.python, "-P", "-m", "brindle", "sidebar"]
     for rel in order:
         for written in (release[rel][: len(release[rel]) // 2], release[rel]):
             _write(app.path, rel, written)
             if rel == order[-1] and written == release[rel]:
                 break
+            assert app.refuses_to_start(), f"started with only part of the copy, at {rel}"
+            # Quiet since a sidebar last looked, so the whole-bundle check is
+            # due: the sidebar about to exec hands it on (the fixture's
+            # _codesign fails if run here) and doesn't exec.
+            app.clock.wait(app_install.QUIET_SECONDS)
+            app.handed.clear()
+            assert upgrade._exec(argv, None) is False and app.execed == [], f"execed at {rel}"
+            assert app.handed == [app.path]
             assert [app.vouch(), app.vouch()] == [False, False], f"settled before the copy was whole, at {rel}"
             assert app.refuses_to_start(), f"started with only part of the copy, at {rel}"
 
     assert app.vouch() or app.vouch()           # whole now: settled within two quiet periods
-    argv = [app.python, "-P", "-m", "brindle", "sidebar"]
     assert upgrade._exec(argv, None) and app.execed == [argv]
 
 
@@ -227,13 +259,17 @@ def test_an_in_app_update_during_a_helper_start_still_starts_the_helper(app, mon
     cleanup and other helpers start just then; they used to be refused on the
     first look at the new copy (the cull dropped after every update) or to
     fail with a traceback when the app was gone."""
+    # The real vouching thread here, started when app_install starts it and
+    # run by hand (run_pending); its pauses move the fake clock on.
+    monkeypatch.setattr(app_install, "vouch_soon", VOUCH_SOON)
+    monkeypatch.setattr(app_install, "_codesign", app.whole)
     write_launcher = app_install.launcher
     script = write_launcher()
+    app.run_pending()                           # the copy running now: vouched for already
     _install(app.path + ".v2", _version(2))
     os.rename(app.path, app.path + ".old")
     os.rename(app.path + ".v2", app.path)
     app.files = _version(2)
-    app.handed.clear()
 
     started = []
     with monkeypatch.context() as m:
@@ -241,11 +277,13 @@ def test_an_in_app_update_during_a_helper_start_still_starts_the_helper(app, mon
         sessions.cull_detached()
         spawn.detach([*providers.brindle_invocation(), "_warm-checks", "w1"])
     assert started == [[script, "_cull"], [script, "_warm-checks", "w1"]]
-    # The launcher waits for the new copy, which brindle was asked to vouch for.
-    assert app.path in app.handed and not app.launcher_would_start()
-    assert [app.vouch(), app.vouch()] == [False, True] and app.launcher_would_start()
-    if sys.platform == "darwin":                # the launcher itself then starts it
-        assert _e2e().run(Path(script), "_cull").stdout == "engine ran: -P -m brindle _cull\n"
+    # Started through the launcher, which waits for the new copy: a vouching
+    # thread for it is started, though the copy before it was vouched for.
+    assert len(app.pending) == 1 and not app.launcher_would_start()
+    app.run_pending()
+    assert app.launcher_would_start()
+    if sys.platform == "darwin":                # the helper as started reaches the new engine
+        assert _e2e().run(Path(script), *started[0][1:]).stdout == "engine ran: -P -m brindle _cull\n"
 
     # With no launcher (an unsigned dev build, or none could be written) the
     # cull names the engine: refused while the next copy settles, without a traceback.
@@ -314,39 +352,46 @@ def test_no_agent_hook_or_server_starts_brindle_from_inside_the_app(app, tmp_pat
     assert naming == set(KNOWN_BYPASS_FILES)
 
 
-def _starts_engine_directly(node: ast.AST) -> bool:
-    """A command line that names this engine's interpreter, not the launcher."""
-    def is_exe(n):
-        return isinstance(n, ast.Attribute) and n.attr == "executable" and \
-            isinstance(n.value, ast.Name) and n.value.id == "sys"
-
-    if isinstance(node, ast.List):
-        return bool(node.elts) and is_exe(node.elts[0])
-    if isinstance(node, ast.JoinedStr):
-        return any(isinstance(v, ast.FormattedValue) and is_exe(v.value) for v in node.values)
-    if isinstance(node, ast.Call):
-        func = node.func
-        return (func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")) == "engine_invocation"
-    return False
+INTERPRETER = {"executable", "_base_executable"}     # sys's names for this engine's interpreter
 
 
 def _engine_starts() -> set[tuple[str, str]]:
-    """Each (module, function) in src/brindle that builds a command line
-    starting the engine itself."""
+    """Each (module, function) in src/brindle that reaches this engine's
+    interpreter (sys.executable, however imported or aliased) or
+    engine_invocation at all. Every reference counts, not only a command
+    line that starts with one: an interpreter bound to a name first and put
+    in argv later (cloud_credential.hook_argv) names the bundle just the same."""
     found = set()
     for path in SRC.rglob("*.py"):
         source = path.read_text(encoding="utf-8")
-        if "sys.executable" not in source and "engine_invocation" not in source:
+        if "executable" not in source and "engine_invocation" not in source:
             continue        # parsing every module takes seconds
         tree = ast.parse(source)
         rel = path.relative_to(SRC).as_posix()
+        sys_names, interpreter_names = set(), set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                sys_names |= {a.asname or a.name for a in node.names if a.name == "sys"}
+            elif isinstance(node, ast.ImportFrom) and node.module == "sys":
+                interpreter_names |= {a.asname or a.name for a in node.names if a.name in INTERPRETER}
+
+        def names_engine(node):
+            if isinstance(node, ast.Attribute):
+                if node.attr in INTERPRETER and isinstance(node.value, ast.Name) and node.value.id in sys_names:
+                    return True
+                return node.attr == "engine_invocation"
+            return isinstance(node, ast.Name) and (node.id in interpreter_names or node.id == "engine_invocation")
 
         def visit(node, where):
             for child in ast.iter_child_nodes(node):
-                inner = child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) else where
-                if _starts_engine_directly(child):
+                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    if child.name == "engine_invocation":
+                        found.add((rel, "engine_invocation"))
+                    visit(child, child.name)
+                    continue
+                if names_engine(child):
                     found.add((rel, where))
-                visit(child, inner)
+                visit(child, where)
 
         visit(tree, "<module>")
     return found
@@ -357,6 +402,9 @@ EXEMPT = {
     ("providers.py", "brindle_invocation"): "the fallback when there is no launcher (not a signed app)",
     ("providers.py", "engine_invocation"): "builds that fallback",
     ("spawn.py", "start_job_wrapper"): "the engine's own job wrapper, started through spawn.start's _guard",
+    ("app_install.py", "own_bundle"): "reads which app this engine is in; starts nothing",
+    ("cli.py", "_app_bundle"): "finds the app for macOS's `open` to start; never runs the engine inside it",
+    ("github_connect.py", "helper_installed"): "reads whether the app has its helper; starts nothing",
 }
 # Commands and helpers still naming the bundle's python past the launcher
 # (reported 2026-12-04); each comes off this list as it is routed through it.
@@ -369,15 +417,18 @@ KNOWN_BYPASSES = {
     ("model_availability.py", "_isolated_discovery"): "the --discover helper",
     ("cli.py", "_launch_active_ping"): "the active_ping helper: a raw Popen, past spawn._guard too",
     ("cloud_login.py", "interactive_command"): "the terminal sign-in command",
+    ("cloud_credential.py", "hook_argv"): "the cloud CLIs' credential hook, written into their config",
 }
 
 
-@pytest.mark.variant("reads the source, not a run: a helper spawn or written command built from "
-                     "sys.executable instead of brindle_invocation() is the bypass it catches")
+@pytest.mark.variant("reads the source, not a run: any new use of sys.executable or engine_invocation, "
+                     "aliased or not, instead of brindle_invocation() is the bypass it catches")
 def test_no_new_helper_or_hook_names_the_engine_past_its_launcher():
     """Helpers outlive the process that starts them, and written commands
     run later still: built from sys.executable they name the bundle's python
-    and start from a half-copied app. They must use brindle_invocation()."""
+    and start from a half-copied app. They must use brindle_invocation().
+    The source is read rather than each helper run: there is no list of every
+    helper to call, and a new one must be caught before anyone adds it to one."""
     found = _engine_starts()
     assert found - set(EXEMPT) - set(KNOWN_BYPASSES) == set(), "names the engine, not brindle_invocation()"
     assert set(KNOWN_BYPASSES) - found == set(), "routed through the launcher now: take it off KNOWN_BYPASSES"
