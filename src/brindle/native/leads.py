@@ -113,35 +113,23 @@ def _maker_models(maker: str, data: dict) -> list[str]:
 
 def _bedrock_ready() -> bool:
     """Whether the credential the native loop would sign Bedrock calls with is
-    good, read from local state only: the profile and source
-    cloud.aws_credentials picks, in its order (environment keys; the profile
-    from the environment or ``brindle login``'s stored setup; its brindle
-    federation hook, SSO login or shared-file keys), but never minting one:
-    no AWS SSO call, no federation exchange."""
-    from brindle import cloud_credential, cloud_login
+    good, read from local state only: the source the runner's
+    cloud.aws_source picks and checks (environment keys; the profile from the
+    environment or ``brindle login``'s stored setup; its brindle federation,
+    SSO role or shared-file keys), never minting one: no AWS SSO call, no
+    federation exchange. brindle's federation counts while the credential it
+    last minted is still valid."""
+    from brindle import cloud_credential
     from brindle.native import client, cloud
 
-    if os.environ.get("AWS_ACCESS_KEY_ID") and os.environ.get("AWS_SECRET_ACCESS_KEY"):
-        return True
-    name = cloud._setting("AWS_PROFILE") or cloud._setting("AWS_DEFAULT_PROFILE") or "default"
-    config_path, creds_path = cloud._aws_paths()
     try:
-        cp = cloud._aws_config(config_path)
-        keys = cloud._aws_config(creds_path)
+        src = cloud.aws_source()
     except client.ClientError:
         return False
-    section = "default" if name == "default" else f"profile {name}"
-    conf = dict(cp.items(section)) if cp.has_section(section) else {}
-    if conf.get("credential_process"):
-        hook = cloud.BRINDLE_HOOK_RE.search(conf["credential_process"])
-        if not hook or hook.group(1) != "aws":
-            return False
-        # brindle's federation: a credential it minted that hasn't expired.
-        _, _, expires = cloud_credential._cached("aws", hook.group(2))
-        return cloud_credential._valid(expires, time.time())
-    if conf.get("sso_start_url") or conf.get("sso_session"):
-        return cloud_login.status("bedrock", env={"AWS_PROFILE": name, "AWS_CONFIG_FILE": str(config_path)}).ok
-    return keys.has_option(name, "aws_access_key_id") and keys.has_option(name, "aws_secret_access_key")
+    if src.brindle_org is None:
+        return True
+    _, _, expires = cloud_credential._cached("aws", src.brindle_org)
+    return cloud_credential._valid(expires, time.time())
 
 
 def _cloud_ready(api: str) -> bool:

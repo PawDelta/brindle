@@ -108,9 +108,12 @@ def test_bedrock_readiness_follows_the_stored_profile_without_minting(repo, tmp_
 
     _no_keys(monkeypatch)
     _profile(repo, "bed", "api: bedrock\nregion: us-east-1\nmodel: anthropic.claude-sonnet-5-5\n")
-    for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_PROFILE", "AWS_DEFAULT_PROFILE",
-                 "AWS_SHARED_CREDENTIALS_FILE"):
+    for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_PROFILE", "AWS_DEFAULT_PROFILE"):
         monkeypatch.delenv(name, raising=False)
+    # A broken shared credentials file: the SSO profile never reads it, so it doesn't hide it.
+    broken = tmp_path / "aws-credentials"
+    broken.write_text("not an ini file\n")
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(broken))
     # `brindle login` stored the SSO profile; the daemon's environment doesn't name it.
     monkeypatch.setattr(company_login, "stored_env", lambda: {"AWS_PROFILE": "corp"})
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -132,4 +135,8 @@ def test_bedrock_readiness_follows_the_stored_profile_without_minting(repo, tmp_
     cache.write_text(json.dumps({"accessToken": "token", "expiresAt": "2999-01-01T00:00:00Z"}))
     assert offered() == [("Bedrock", "bed")]
     cache.write_text(json.dumps({"accessToken": "token", "expiresAt": "2000-01-01T00:00:00Z"}))
+    assert offered() == []
+    # A live sign-in, but the profile names no role: the runner couldn't sign with it.
+    cache.write_text(json.dumps({"accessToken": "token", "expiresAt": "2999-01-01T00:00:00Z"}))
+    config.write_text(config.read_text().replace("sso_role_name = dev\n", ""))
     assert offered() == []

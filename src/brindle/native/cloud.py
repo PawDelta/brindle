@@ -915,13 +915,26 @@ def _aws_paths() -> tuple[Path, Path]:
             Path(os.environ.get("AWS_SHARED_CREDENTIALS_FILE") or home / "credentials"))
 
 
-def aws_credentials(profile: str | None = None, now: float | None = None) -> AwsCredentials:
-    """The machine's AWS credentials for ``profile`` (default: AWS_PROFILE,
-    the profile ``brindle login`` stored, else ``default``)."""
+@dataclass(frozen=True)
+class AwsSource:
+    """Where the native loop's AWS credentials come from, chosen and checked
+    from local state only (aws_source): keys at hand, brindle's federation for
+    an org, or an SSO role whose sign-in is cached and unexpired."""
+    profile: str
+    keys: AwsCredentials | None = None
+    brindle_org: str | None = None
+    sso: tuple[str, str, str, str] | None = None    # (SSO region, account, role, cached token)
+
+
+def aws_source(profile: str | None = None, now: float | None = None) -> AwsSource:
+    """The source aws_credentials signs with for ``profile`` (default:
+    AWS_PROFILE, the profile ``brindle login`` stored, else ``default``),
+    without calling AWS or brindle: raises ClientError when it has none."""
     now = time.time() if now is None else now
     if profile is None and os.environ.get("AWS_ACCESS_KEY_ID") and os.environ.get("AWS_SECRET_ACCESS_KEY"):
-        return AwsCredentials(os.environ["AWS_ACCESS_KEY_ID"], os.environ["AWS_SECRET_ACCESS_KEY"],
-                              os.environ.get("AWS_SESSION_TOKEN") or None)
+        return AwsSource("environment", keys=AwsCredentials(
+            os.environ["AWS_ACCESS_KEY_ID"], os.environ["AWS_SECRET_ACCESS_KEY"],
+            os.environ.get("AWS_SESSION_TOKEN") or None))
     name = profile or _setting("AWS_PROFILE") or _setting("AWS_DEFAULT_PROFILE") or "default"
     config_path, creds_path = _aws_paths()
     cp = _aws_config(config_path)
@@ -932,14 +945,27 @@ def aws_credentials(profile: str | None = None, now: float | None = None) -> Aws
         if not m or m.group(1) != "aws":
             raise _err(f"AWS profile {name!r} gets its credentials from a credential_process, which "
                        "brindle's native loop doesn't run; use an SSO profile or keys")
-        return _brindle_aws(m.group(2))
+        return AwsSource(name, brindle_org=m.group(2))
     if conf.get("sso_start_url") or conf.get("sso_session"):
-        return _sso_credentials(name, conf, cp, now)
+        return AwsSource(name, sso=_sso_role(name, conf, cp, now))
     keys = _aws_config(creds_path)
     if keys.has_option(name, "aws_access_key_id") and keys.has_option(name, "aws_secret_access_key"):
-        return AwsCredentials(keys.get(name, "aws_access_key_id"), keys.get(name, "aws_secret_access_key"),
-                              keys.get(name, "aws_session_token", fallback=None) or None)
+        return AwsSource(name, keys=AwsCredentials(
+            keys.get(name, "aws_access_key_id"), keys.get(name, "aws_secret_access_key"),
+            keys.get(name, "aws_session_token", fallback=None) or None))
     raise _err(f"no AWS credentials for profile {name!r}: run `brindle login` or `aws sso login --profile {name}`")
+
+
+def aws_credentials(profile: str | None = None, now: float | None = None) -> AwsCredentials:
+    """The machine's AWS credentials for ``profile`` (see aws_source),
+    fetched from brindle's federation or AWS SSO where the source needs it."""
+    src = aws_source(profile, now)
+    if src.keys is not None:
+        return src.keys
+    if src.brindle_org is not None:
+        return _brindle_aws(src.brindle_org)
+    assert src.sso is not None
+    return _sso_credentials(*src.sso)
 
 
 def _brindle_aws(org_id: str) -> AwsCredentials:
@@ -954,7 +980,9 @@ def _brindle_aws(org_id: str) -> AwsCredentials:
                           _epoch(doc.get("Expiration")))
 
 
-def _sso_credentials(name: str, conf: dict, cp: configparser.RawConfigParser, now: float) -> AwsCredentials:
+def _sso_role(name: str, conf: dict, cp: configparser.RawConfigParser, now: float) -> tuple[str, str, str, str]:
+    """An SSO profile's (SSO region, account, role, cached token), checked
+    without calling AWS: a complete setup and an unexpired sign-in."""
     session = conf.get("sso_session")
     if session:
         sect = f"sso-session {session}"
@@ -973,10 +1001,14 @@ def _sso_credentials(name: str, conf: dict, cp: configparser.RawConfigParser, no
     expires = _epoch(token.get("expiresAt"))
     if not token.get("accessToken") or (expires is not None and expires <= now):
         raise _err(f"the AWS SSO sign-in for profile {name!r} has expired; run `aws sso login --profile {name}`")
+    return sso_region, account, role, token["accessToken"]
+
+
+def _sso_credentials(sso_region: str, account: str, role: str, token: str) -> AwsCredentials:
     query = urllib.parse.urlencode({"account_id": account, "role_name": role})
     got = _fetch(f"https://portal.sso.{sso_region}.amazonaws.com/federation/credentials?{query}",
                  re.compile(rf"portal\.sso\.{re.escape(sso_region)}\.amazonaws\.com"),
-                 headers={"x-amz-sso_bearer_token": token["accessToken"]}, what="the AWS SSO credential request")
+                 headers={"x-amz-sso_bearer_token": token}, what="the AWS SSO credential request")
     rc = got.get("roleCredentials") or {}
     if not (rc.get("accessKeyId") and rc.get("secretAccessKey")):
         raise _err("AWS SSO sent no role credentials")
