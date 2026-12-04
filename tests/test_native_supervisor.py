@@ -8,7 +8,7 @@ from dataclasses import replace
 
 import pytest
 
-from brindle import autopilot, chat, workspaces
+from brindle import autopilot, chat, keystore, workspaces
 from brindle.db import Agent
 from brindle.native import runner, supervisor
 from brindle.profiles import SUBSCRIPTION_TOKEN, load_profile
@@ -100,7 +100,7 @@ def test_supervisor_may_call_every_brindle_tool_but_not_everything():
 
 
 @pytest.mark.xfail(reason="launch part", **STUB)
-def test_api_key_local_and_cloud_profiles_can_lead_but_not_a_subscription(monkeypatch):
+def test_api_key_local_and_cloud_profiles_can_lead_but_not_a_subscription(db, root, repo, monkeypatch):
     monkeypatch.setenv("MY_KEY", "k")
     native = replace(load_profile("supervisor"), provider="native", base_url="https://h/v1", model="m",
                      api="openai", api_key_env="MY_KEY")
@@ -118,3 +118,26 @@ def test_api_key_local_and_cloud_profiles_can_lead_but_not_a_subscription(monkey
         led = supervisor.supervisor_profile(base, chosen)
         assert led.provider == "native" and led.model == "m"
         assert [getattr(led, f) for f in fields] == [getattr(chosen, f) for f in fields]
+
+    # What preflight validated is what runs: an edit, then a deletion, of the
+    # chosen profile's file after the choice is recorded changes nothing.
+    agents_dir = repo / ".brindle" / "agents"
+    agents_dir.mkdir(parents=True, exist_ok=True)
+    mine = agents_dir / "mine.md"
+
+    def write(url: str, key_env: str) -> None:
+        mine.write_text(f"---\nname: mine\ndescription: d\nprovider: native\napi: openai\nbase_url: {url}\n"
+                        f"model: m\napi_key_env: {key_env}\n---\nYou lead.\n")
+
+    write("https://h/v1", "MY_CUSTOM_KEY")
+    supervisor.record_choice(db, "boss", load_profile("mine", str(repo)))
+    write("https://elsewhere/v1", "OTHER_KEY")
+    led = supervisor.chosen_profile(db, "boss", base)
+    mine.unlink()
+    assert supervisor.chosen_profile(db, "boss", base) == led
+    assert (led.provider, led.base_url, led.api_key_env) == ("native", "https://h/v1", "MY_CUSTOM_KEY")
+    # The custom key named only by the chosen profile reaches the pane from the store.
+    monkeypatch.delenv("MY_CUSTOM_KEY", raising=False)
+    monkeypatch.setattr(keystore, "get_key", lambda name: "stored" if name == "MY_CUSTOM_KEY" else None)
+    names = supervisor.credential_names(db.get_agent("boss"), str(repo))
+    assert keystore.pane_keys(names) == {"MY_CUSTOM_KEY": "stored"}

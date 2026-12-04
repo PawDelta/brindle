@@ -15,9 +15,10 @@ xfail test in tests/test_native_supervisor.py. The parts:
 - prompt (``system_prompt``): the supervisor's system prompt for the loop.
 - permissions (``supervisor_permissions``): every brindle tool allowed, the
   rest by the profile's mode and allowed_tools, asks held for the app.
-- launch (``supervisor_profile``, ``supervisor_problem``, ``run_supervisor``):
-  the chosen native profile carried whole to preflight and launch, why a
-  profile can't lead a session, and the runner that leads one.
+- launch (``record_choice``, ``chosen_profile``, ``credential_names``,
+  ``supervisor_profile``, ``supervisor_problem``, ``run_supervisor``): the
+  validated routing recorded once and run as recorded, its key's name for the
+  pane, why a profile can't lead a session, and the runner that leads one.
 """
 
 from __future__ import annotations
@@ -144,22 +145,40 @@ def supervisor_permissions(mode: str | None, allowed: list[str] | None,
 # -- launch ------------------------------------------------------------------
 
 
-# The agent mark naming the native profile session start validated for a
-# supervisor: every later step reads it instead of resolving the choice again.
-CHOICE_MARK = "native-supervisor-profile"
+# The agent mark holding the routing session start validated for a native
+# supervisor (ROUTING_FIELDS as JSON): every later step reads it, never the
+# profile file or the owner's settings again, so an edit or deletion between
+# preflight and launch changes nothing.
+CHOICE_MARK = "native-supervisor-route"
+# What is recorded: where the model is and the name of its key's variable.
+# Never a credential value: the key is read from the keystore or environment
+# when the pane starts (credential_names).
+ROUTING_FIELDS = ("name", "provider", "model", "effort", "api", "base_url", "region", "project",
+                  "api_key_env", "local", "context_tokens")
 
 
-def record_choice(db: DB, agent_id: str, profile_name: str) -> None:
-    """Record the native profile session start validated (supervisor_problem)
-    on supervisor ``agent_id``'s row, before its launch: a deferred launch and
-    the runner's own process read this, never the owner's settings again."""
-    raise NotImplementedError("launch: record the validated choice")
+def record_choice(db: DB, agent_id: str, choice: Profile) -> None:
+    """Record ``choice``'s ROUTING_FIELDS, as session start validated it
+    (supervisor_problem), on supervisor ``agent_id``'s row before its launch,
+    deferred or not."""
+    raise NotImplementedError("launch: record the validated routing")
 
 
-def chosen_profile(db: DB, agent_id: str, repo_root: str) -> Profile | None:
-    """The native profile recorded for supervisor ``agent_id`` (record_choice),
-    loaded by name, or None when none was recorded (a CLI supervisor)."""
-    raise NotImplementedError("launch: read the validated choice back")
+def chosen_profile(db: DB, agent_id: str, base: Profile) -> Profile:
+    """``base`` (the supervisor profile) running on the routing recorded for
+    ``agent_id`` (supervisor_profile with it); ``base`` unchanged when none
+    was recorded (a CLI supervisor). Reads no profile file."""
+    raise NotImplementedError("launch: read the validated routing back")
+
+
+def credential_names(agent: Any, repo_root: str) -> frozenset[str]:
+    """The credential names ``agent``'s pane may get (stored keys included,
+    through keystore.pane_keys): for a native supervisor, the recorded
+    ``api_key_env`` through secrets.provider_credentials, where
+    secrets.agent_credentials reads only the base profile's. Everyone else:
+    agent_credentials as today. agents._window_environment calls this in its
+    place, so the deny and scrub rules after it still apply."""
+    raise NotImplementedError("launch: the chosen key's name for the pane")
 
 
 def supervisor_profile(profile: Profile, choice: Profile) -> Profile:
