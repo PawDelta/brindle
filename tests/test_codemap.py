@@ -119,13 +119,14 @@ def test_graphify_single_flight(mapped, monkeypatch):
 
     def launch(argv, **kw):
         if "graphify" not in argv:
-            # Exercise the child bootstrap, replacing only its graph update work.
-            probe = argv.copy()
-            code = probe.index("-c") + 1
-            probe[code] = (
-                "import brindle.codemap as c; "
-                "c._run_refresh = lambda *a: print('runner reached'); " + probe[code]
-            )
+            # Exercise the child bootstrap (brindle.entry, with the real
+            # interpreter flags), replacing only its graph update work.
+            module = argv.index("-m")
+            probe = [*argv[:module], "-c",
+                     "import brindle.codemap as c; "
+                     "c._run_refresh = lambda *a: print('runner reached'); "
+                     "from brindle.entry import main; main()",
+                     *argv[module + 2:]]
             child = real_popen(probe, cwd=kw["cwd"], stdout=codemap.subprocess.PIPE,
                                stderr=codemap.subprocess.PIPE, text=True)
             stdout, stderr = child.communicate()
@@ -207,7 +208,7 @@ def test_session_graph_resolution_and_seeding(db, mapped, monkeypatch):
     real_popen = codemap.subprocess.Popen
 
     def fake_popen(argv, **kw):
-        if "-c" in argv and "pass_fds" in kw:      # the refresh runner, not a `git -c`
+        if "_graphify-refresh" in argv:      # the refresh runner
             runners.append((argv[-3], argv[-2] or None, os.dup(kw["pass_fds"][0])))
             return None
         if "graphify" in argv:
