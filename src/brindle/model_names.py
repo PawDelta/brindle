@@ -34,7 +34,8 @@ PROVIDERS: dict[str, tuple[ModelName, str]] = {
 _LOCAL_MODEL = ModelName("Local", "Local model", "Local")
 
 
-def model_name(model: str | None, provider: str | None = None, *, local: bool = False) -> ModelName:
+def model_name(model: str | None, provider: str | None = None, *, local: bool = False,
+               api: str | None = None) -> ModelName:
     """The display name of ``model`` run by ``provider``; with no model, the
     provider's family. New IDs retain their family and version."""
     fallback, _ = PROVIDERS.get(provider or "claude", PROVIDERS["claude"])
@@ -45,7 +46,7 @@ def model_name(model: str | None, provider: str | None = None, *, local: bool = 
     found = model_catalog.lookup(model)
     if found:
         return found.name
-    routed = pricing.route_model(model)
+    routed = pricing.route_model(model, api=api)
     found = model_catalog.lookup(routed)
     return found.name if found else model_catalog.inferred_name(routed, fallback)
 
@@ -134,7 +135,7 @@ def describe(profile: Profile, model: str | None = None) -> dict[str, str | None
         from brindle.native import route
 
         local = route.of(profile.api, profile.base_url).local
-    name = model_name(selected, profile.provider, local=local)
+    name = model_name(selected, profile.provider, local=local, api=profile.api)
     _, effort = model_catalog.split_effort(selected) if selected else (None, None)
     return {"display": name.display, "maker": name.maker,
             "tool": tool_name(profile), "effort": effort or profile.effort or None}

@@ -150,8 +150,15 @@ ROUTE_RATES: dict[str, RouteRate] = {
 }
 # Claude models older than Sonnet 4.5: the routes charge them the list price everywhere.
 _LIST_PRICE_EVERYWHERE = frozenset({"claude-opus-4-1", "claude-opus-4", "claude-sonnet-4", "claude-3-5-haiku"})
-_CLOUD_PREFIX = re.compile(r"^(?:(?:global|us|eu|apac|jp|au|ca|us-gov)\.)?(?:anthropic\.)?")
-_CLOUD_SUFFIX = re.compile(r"(?:@\d{8}|-\d{8})?(?:-v\d+(?::\d+)?)?$")
+_BEDROCK_REGION = r"(?:(?:global|us|eu|apac|jp|au|ca|us-gov)\.)?"
+_BEDROCK_PREFIX = re.compile(
+    rf"^{_BEDROCK_REGION}(?:ai21|amazon|anthropic|cohere|deepseek|meta|mistral)\."
+)
+_BEDROCK_VERSIONED_PREFIX = re.compile(rf"^{_BEDROCK_REGION}[a-z][a-z0-9]*\.")
+_BEDROCK_REVISION = re.compile(r"-v\d+:\d+$")
+_VERTEX_PUBLISHER = re.compile(r"(?:^|/)publishers/[^/]+/models/")
+_VERTEX_REVISION = re.compile(r"-\d{3}$")
+_SNAPSHOT_DATE = re.compile(r"(?:[-@]\d{8}|-\d{4}-\d{2}-\d{2})$")
 
 
 @dataclass(frozen=True)
@@ -162,14 +169,23 @@ class Estimate:
     as_of: _dt.date
 
 
-def route_model(model: str) -> str:
+def route_model(model: str, *, api: str | None = None) -> str:
     """``model`` as the price table keys it, from a cloud route's own id:
     ``us.anthropic.claude-sonnet-5-5-20261001-v1:0`` (Bedrock) and
     ``publishers/anthropic/models/claude-sonnet-5-5@20261001`` (Vertex) are
     ``claude-sonnet-5-5``. Slash-qualified deployments and vendor/model ids
-    are keyed by their final segment."""
-    key = model.strip().rsplit("/", 1)[-1]
-    key = _CLOUD_SUFFIX.sub("", _CLOUD_PREFIX.sub("", key))
+    are keyed by their final segment. Version suffixes such as ``-v3`` are
+    part of the model ID unless the route identifies a serving revision."""
+    route_id = model.strip().lower()
+    key = route_id.rsplit("/", 1)[-1]
+    api = (api or "").lower()
+    if _BEDROCK_REVISION.search(key):
+        key = _BEDROCK_REVISION.sub("", _BEDROCK_VERSIONED_PREFIX.sub("", key))
+    else:
+        key = _BEDROCK_PREFIX.sub("", key)
+    key = _SNAPSHOT_DATE.sub("", key)
+    if api == "vertex" or _VERTEX_PUBLISHER.search(route_id):
+        key = _VERTEX_REVISION.sub("", key)
     return normalize(key or model)
 
 
@@ -187,7 +203,7 @@ def route_estimate(api: str | None, model: str | None, *, region: str | None = N
     if local or not model:
         return None
     api = (api or "openai").lower()
-    key = route_model(model)
+    key = route_model(model, api=api)
     if extra:
         override = extra.get(f"{api}/{key}") or extra.get(key)
         if override is not None:

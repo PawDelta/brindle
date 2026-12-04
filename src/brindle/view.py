@@ -454,7 +454,8 @@ def agent_entry(db: DB, a: Agent, *, detail: bool = False,
     # How a person reads the worker: its job size, and its model as brindle.model_names names it.
     if a.weight:
         entry["weight"] = a.weight
-    entry["model_display"] = model_names.model_name(model, a.provider, local=local).display
+    entry["model_display"] = model_names.model_name(model, a.provider, local=local,
+                                                   api=profile.api if profile else None).display
     unread = db.unread_count(a.id)
     if unread:
         entry["unread"] = unread

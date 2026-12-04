@@ -158,12 +158,24 @@ def test_unpinned_profile_shows_the_launched_model(db, repo, monkeypatch, codex_
         "an uncatalogued Bedrock model must still lose its serving version")),
     pytest.param("us.anthropic.claude-sonnet-4-5-20250929-v1:0", "native", "Claude Sonnet 4.5",
                  marks=pytest.mark.variant("Bedrock inference profile IDs include both a date and a serving version")),
-    pytest.param("publishers/google/models/gemini-3.8-flash-20261101-v1", "native", "Gemini 3.8 Flash",
+    pytest.param("us.amazon.nova-pro-v1:0", "native", "Nova Pro",
+                 marks=pytest.mark.variant("Bedrock strips the region and a non-Anthropic publisher")),
+    pytest.param("meta.llama3-3-70b-instruct-v1:0", "native", "Llama3 3 70B Instruct",
+                 marks=pytest.mark.variant("Bedrock publisher prefixes do not require a region")),
+    pytest.param("publishers/google/models/gemini-3.8-flash-001", "native", "Gemini 3.8 Flash",
                  marks=pytest.mark.variant("Vertex publisher paths can qualify a versioned model")),
-    pytest.param("azure/gpt-5.4-mini-v1", "native", "GPT‑5.4 Mini", marks=pytest.mark.variant(
-        "an Azure deployment with a versioned model name should show the underlying model")),
-    pytest.param("qwen/qwen3-coder-480b-a35b-20250701-v1", "native", "Qwen3 Coder 480B A35B",
-                 marks=pytest.mark.variant("OpenRouter vendor IDs also wrap uncatalogued models")),
+    pytest.param("publishers/anthropic/models/claude-sonnet-4-5@20250929", "native", "Claude Sonnet 4.5",
+                 marks=pytest.mark.variant("Vertex supports publisher snapshots separated by an at sign")),
+    pytest.param("azure/gpt-5.4-mini-2026-04-01", "native", "GPT‑5.4 Mini", marks=pytest.mark.variant(
+        "an ISO-dated deployment should show the underlying model")),
+    pytest.param("deepseek/deepseek-v3", "native", "DeepSeek V3", marks=pytest.mark.variant(
+        "an OpenRouter vendor ID must retain the model's v3 version")),
+    pytest.param("mistral-large-v2", "native", "Mistral Large V2", marks=pytest.mark.variant(
+        "a plain model's version is part of its name")),
+    pytest.param("mistral.mistral-large-2411", "native", "Mistral Large 2411", marks=pytest.mark.variant(
+        "strip a Bedrock publisher without a serving suffix and retain the four-digit release")),
+    pytest.param("llama-3.3-70b", "native", "Llama 3.3 70B", marks=pytest.mark.variant(
+        "a dotted model version and size are part of its name")),
 ])
 def test_full_model_ids_resolve_to_their_model(model, provider, display):
     assert model_names.model_name(model, provider).display == display
