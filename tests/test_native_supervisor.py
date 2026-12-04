@@ -228,7 +228,8 @@ def test_new_session_starts_a_native_lead_on_the_pick(db, repo, monkeypatch):
     monkeypatch.setattr(agents, "_launch", lambda db, agent, ws, **kw: None)
 
     def post(**pick) -> dict:
-        got = routes_actions.start_session(db, {}, {"repo": str(repo), "provider": "native", "choice": "a", **pick})
+        got = routes_actions.start_session(db, {}, {"repo": str(repo), "provider": "native", "choice": "a",
+                                                  "session_id": "other", **pick})
         for t in threading.enumerate():
             if t.name.startswith("brindle-launch-"):
                 t.join()
@@ -237,18 +238,42 @@ def test_new_session_starts_a_native_lead_on_the_pick(db, repo, monkeypatch):
     with pytest.raises(ServiceError):
         post(profile="sub", model="m")
     assert not db.list_agents()
+    # Replacing a running session ("p") with a pick its launch would refuse
+    # (its key is gone since the picker loaded): the running one keeps running.
+    from brindle import sessions as sessions_mod
+
+    here = workspaces.adopt_root(db, str(repo))
+    db.add_agent(Agent("other", here.id, "supervisor", "claude", None, "interactive", "idle", "@1", None,
+                       time.time()))
+    monkeypatch.setattr(sessions_mod, "live", lambda db_, root_, *a, **kw: [
+        sessions_mod.LiveSession(db.get_agent("other"), here, "", 0)])
+    monkeypatch.delenv("MY_KEY")
+    with pytest.raises(ServiceError):
+        post(profile="mine", model="m2", choice="p", session_id="other")
+    assert db.get_agent("other").status == "idle"
+    monkeypatch.setenv("MY_KEY", "k")
     route = post(profile="mine", model="m2")
     assert (route["base_url"], route["model"], route["api_key_env"]) == ("https://h/v1", "m2", "MY_KEY")
     route = post(model="google/gemini-x")
     assert (route["model"], route["api_key_env"]) == ("gemini-x", "GEMINI_API_KEY")
 
-    # `brindle start`/`new` with no provider asked for: the supervisor profile's own
-    # (native here) is resolved and validated the same way, for the launch to record.
+    # `brindle start -s native`: the supervisor profile's route (native here) is
+    # resolved and validated the same way, and handed to the launch to record.
+    from typer.testing import CliRunner
+
     from brindle import cli
 
     monkeypatch.setenv("BASE_KEY", "b")
-    led = cli._preflight(agents.SUPERVISOR, None, str(repo), db, workspaces.adopt_root(db, str(repo)))
-    assert (led.provider, led.api_key_env) == ("native", "BASE_KEY")
+    handed = []
+    monkeypatch.setattr(svc, "launch", lambda *a, route=None, **kw: handed.append(route) or raise_(SystemExit(0)))
+    monkeypatch.setattr(cli, "_check_updates", lambda root: None)
+    monkeypatch.chdir(repo)
+    result = CliRunner().invoke(cli.app, ["start", "--no-attach", "--yes", "-s", "native"])
+    assert [(r.provider, r.api_key_env) for r in handed] == [("native", "BASE_KEY")], result.output
+
+
+def raise_(e: BaseException):
+    raise e
 
 
 def test_native_supervisor_leads_through_an_assign_and_a_nudge(db, root, monkeypatch):

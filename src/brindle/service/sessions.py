@@ -690,6 +690,20 @@ def start(db: DB, repo_root: str, *, provider: str | None = None, prompt: str | 
     with create_timing() as steps, codemap.refreshes_held() as refreshes:
         notes: list[Note] = []
         finish, fresh = None, False
+        root = workspaces.adopt_root(db, repo_root)
+        with create_step("provider_s"):
+            provider = supervisor_provider(root.repo_root, provider)
+        if provider is None:
+            raise no_usable_provider()
+        route, lead = None, {}
+        if provider == "native":
+            # Resolved and checked before placing: placing may pause a running
+            # session ("p"), which a refused pick must leave running.
+            with create_step("route_s"):
+                route, credentials = native_route(db, root, model=model, profile=profile)
+            lead = {"route": route, "credentials": credentials}
+            if problems := preflight(agents.SUPERVISOR, provider, root.repo_root, **lead):
+                raise ServiceError("unavailable", "; ".join(problems), 503)
         if branch or worktree:
             deferred: list[Callable[[], Any]] = []
             with create_step("place_s"):
@@ -697,7 +711,7 @@ def start(db: DB, repo_root: str, *, provider: str | None = None, prompt: str | 
             finish = deferred[0] if deferred else None
         else:
             with create_step("place_s"):
-                got = place(db, workspaces.adopt_root(db, repo_root), choice, session_id, fetched=fetched)
+                got = place(db, root, choice, session_id, fetched=fetched)
             if not isinstance(got, Placed):
                 return got
             ws, notes, finish, fresh = got.workspace, got.notes, got.finish, got.fresh
@@ -705,15 +719,6 @@ def start(db: DB, repo_root: str, *, provider: str | None = None, prompt: str | 
                 with create_step("tidy_s"):
                     ws, more = tidy_branch(db, ws)
                 notes = notes + more
-        with create_step("provider_s"):
-            provider = supervisor_provider(ws.repo_root, provider)
-        if provider is None:
-            raise no_usable_provider()
-        route, lead = None, {}
-        if provider == "native":
-            with create_step("route_s"):
-                route, credentials = native_route(db, ws, model=model, profile=profile)
-            lead = {"route": route, "credentials": credentials}
         with create_step("preflight_s"):
             problems = preflight(agents.SUPERVISOR, provider, ws.repo_root, **lead)
         if problems:
