@@ -100,7 +100,7 @@ describe("FirstRun", () => {
 });
 
 describe("Launch", () => {
-  it("asks to move a bundled app opened from the DMG without offering an engine install", async () => {
+  it("dmg_launch asks to move a bundled app without offering an engine install", async () => {
     const { setup } = fakeSetup([detection([])], ["move to applications: brindle is running from a mounted disk image"]);
     const bundled = { ...setup, canInstall: async () => false };
     render(<Launch setup={bundled}>{() => <p>the app</p>}</Launch>);
