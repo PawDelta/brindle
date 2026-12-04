@@ -1038,7 +1038,7 @@ fn ensure_in(
         Reuse::Use if !pausing(home, info.pid) => Ok(info),
         Reuse::Use | Reuse::Replace => {
             #[cfg(target_os = "macos")]
-            if let Some(engine) = engine.filter(|_| info.install_stamp.is_some()) {
+            if let Some(engine) = engine.filter(|_| info.install_stamp.is_some() || reuse == Reuse::Replace) {
                 return handover::replace(home, engine, info, start);
             }
             match reuse {

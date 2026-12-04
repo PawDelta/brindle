@@ -136,7 +136,8 @@ fn replace_with(
                     match request(&current)? {
                         Restart::Accepted => asked = true,
                         Restart::Pending => {}
-                        // Older engines still restart through their install watcher.
+                        // An unstamped engine being replaced must release the home through its install watcher.
+                        Restart::Unsupported if previous.install_stamp.is_none() => asked = true,
                         Restart::Unsupported => return Ok(current),
                     }
                 }
@@ -159,7 +160,7 @@ mod tests {
     struct LegacyEngine {
         command: String,
         record: std::path::PathBuf,
-        status: Option<u16>,
+        response: Option<(u16, bool)>,
     }
 
     thread_local! {
@@ -180,16 +181,16 @@ mod tests {
             let mut legacy = legacy.borrow_mut();
             let engine = legacy.as_mut()?;
             assert_eq!(info.token, "old");
-            let status = engine.status.take().expect("unexpected restart request");
-            if status == 202 {
+            let (status, exits) = engine.response.take().expect("unexpected restart request");
+            if exits {
                 fs::remove_file(&engine.record).unwrap();
             }
             Some(Ok(Reply { status, body: String::new() }))
         })
     }
 
-    fn restart_status(status: Option<u16>) -> Option<u16> {
-        LEGACY.with(|legacy| std::mem::replace(&mut legacy.borrow_mut().as_mut().unwrap().status, status))
+    fn restart_response(response: Option<(u16, bool)>) -> Option<(u16, bool)> {
+        LEGACY.with(|legacy| std::mem::replace(&mut legacy.borrow_mut().as_mut().unwrap().response, response))
     }
 
     #[test]
@@ -208,7 +209,7 @@ mod tests {
         LEGACY.with(|legacy| legacy.replace(Some(LegacyEngine {
             command: format!("{} -X {} -m brindle daemon", crate::engine::python_command(&home), crate::engine::build_option("00b2")),
             record: path.clone(),
-            status: None,
+            response: None,
         })));
         let adopt = || ensure_in(&home, Some(&home), false, reuse_running, || panic!("started over a running engine")).unwrap();
         assert_eq!(adopt(), previous);
@@ -218,18 +219,18 @@ mod tests {
         fs::write(package.join("__init__.py"), "").unwrap();
         let expected = stamp(&home).unwrap();
         let replacement = DaemonInfo { pid: NEW_PID, token: "new".into(), install_stamp: Some(expected), ..previous.clone() };
-        restart_status(Some(202));
+        restart_response(Some((202, true)));
         let new = ensure_in(&home, Some(&home), false, reuse_running, || {
             assert!(!path.exists(), "started over the previous engine");
             Ok(replacement.clone())
         }).unwrap();
         assert_eq!(new, replacement);
-        assert_eq!(restart_status(None), None);
+        assert_eq!(restart_response(None), None);
 
         fs::write(&path, record.to_string()).unwrap();
-        restart_status(Some(404));
+        restart_response(Some((404, false)));
         assert_eq!(adopt(), previous);
-        assert_eq!(restart_status(None), None);
+        assert_eq!(restart_response(None), None);
         record.as_object_mut().unwrap().remove("install_stamp");
         fs::write(&path, record.to_string()).unwrap();
         assert_eq!(adopt(), DaemonInfo { install_stamp: None, ..previous.clone() });
@@ -240,11 +241,13 @@ mod tests {
                 crate::engine::build_option("00a1"),
             );
         });
-        let outdated = ensure_in(&home, Some(&home), false, reuse_running, || {
-            panic!("started over the unstamped engine")
-        });
-        assert!(outdated.is_err());
-        fs::remove_file(&path).unwrap();
+        // The legacy engine has no restart route and exits through its install watcher.
+        restart_response(Some((404, true)));
+        let after_legacy = ensure_in(&home, Some(&home), false, reuse_running, || {
+            assert!(!path.exists(), "started over the unstamped engine");
+            Ok(replacement.clone())
+        }).unwrap();
+        assert_eq!(after_legacy, replacement);
 
         for invalid in [
             DaemonInfo { token: previous.token.clone(), ..new.clone() },
