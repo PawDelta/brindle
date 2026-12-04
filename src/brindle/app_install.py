@@ -675,25 +675,47 @@ def replaced() -> None:
 
 
 _vouching: set[str] = set()
+_again: set[str] = set()     # bundles asked for again while their thread was still running
 
 
 def vouch_soon(bundle: str, *, patience: float = 300.0) -> None:
     """Settle ``bundle`` on a background thread, so its launcher finds it
-    vouched for without checking it itself."""
+    vouched for without checking it itself. Asked while that thread still
+    runs, the thread looks again before it ends: the copy may have been
+    replaced just after its last look found the one before settled."""
     with _lock:
         # Not skipped for a bundle vouched for before: that may be the copy
         # an update replaced, and the new one needs vouching for.
         if bundle in _vouching:
+            _again.add(bundle)
             return
         _vouching.add(bundle)
 
     def work() -> None:
+        ended = False
         try:
             end = time.monotonic() + patience
             while time.monotonic() < end and not settled(bundle):
                 time.sleep(QUIET_SECONDS / 2)
+            ended = True
         finally:
             with _lock:
-                _vouching.discard(bundle)
+                # Asked again meanwhile: look again before letting go, under
+                # the same lock the ask takes, so no ask falls in between.
+                again = ended and bundle in _again
+                _again.discard(bundle)
+                if not again:
+                    _vouching.discard(bundle)
+        if again:
+            work()
 
     threading.Thread(target=work, name="brindle-app-vouch", daemon=True).start()
+
+
+def settling() -> bool:
+    """Whether a thread is still settling the app this engine runs from: a
+    process about to exit for an update waits for it (it ends within its
+    patience), or the copy it would have released keeps its mark."""
+    bundle = own_bundle()
+    with _lock:
+        return bundle is not None and bundle in _vouching

@@ -1199,8 +1199,14 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
                 asyncio.to_thread(sweep_timing.run, "kept_folders", kept_folders.refresh))
         if inviting is None or inviting.done():
             inviting = asyncio.create_task(asyncio.to_thread(_send_share_invites))
-        if sweep_timing.run("install_check", install.changed):
-            server.should_exit = True
+        replaced = sweep_timing.run("install_check", install.changed)
+        if replaced:
+            # Restart on the new install, but only once this engine has
+            # settled the app's new copy (its own thread, bounded by its
+            # patience): a downloaded copy keeps its mark until then, and
+            # hooks' launchers wait for that, never clearing a mark themselves.
+            if not app_install.settling():
+                server.should_exit = True
         elif (idle_exit and activity.open == 0
               and (updating is None or updating.done())
               and time.monotonic() - activity.last >= IDLE_SECONDS
@@ -1544,7 +1550,8 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
             say_pausing()               # the app's daemon pauses what it runs on its way out: the app gives it time
 
         server.stopping = stopping
-    upgrade.on_stale_launch = lambda: setattr(server, "should_exit", True)
+    # As the watch does: the restart waits for this engine to settle the app's new copy.
+    upgrade.on_stale_launch = lambda: app_install.settling() or setattr(server, "should_exit", True)
     app_install.launcher()      # written, and this copy of the app vouched for, before any hook needs it
 
     async def run() -> None:

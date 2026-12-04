@@ -15,6 +15,7 @@ import select
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -474,3 +475,26 @@ def test_a_changed_app_still_starts_through_its_launcher(own_app, monkeypatch):
 
     os.unlink(script)                           # removed since this process wrote it: written again
     assert app_install.launcher() == script and os.access(script, os.X_OK)
+
+
+def test_a_copy_that_arrives_as_its_vouch_ends_is_still_checked(monkeypatch):
+    """The vouching thread's last look found the copy before settled; the
+    next copy arrived before it had let go of the bundle. The engine's ask
+    for that copy was dropped as a duplicate, and no later look asked again:
+    the new copy stayed marked, and every hook waiting on it gave up."""
+    threads, looked = [], []
+    monkeypatch.setattr(app_install, "threading", SimpleNamespace(
+        Thread=lambda target, **_: SimpleNamespace(start=lambda: threads.append(target))))
+    monkeypatch.setattr(app_install, "_vouching", set())
+    monkeypatch.setattr(app_install, "_again", set(), raising=False)
+
+    def settled(bundle):
+        looked.append(bundle)
+        if len(looked) == 1:
+            app_install.vouch_soon(bundle)      # the new copy, seen just as the old one settled
+        return True
+
+    monkeypatch.setattr(app_install, "settled", settled)
+    app_install.vouch_soon("/Applications/brindle.app")
+    threads.pop()()
+    assert (looked, threads, app_install._vouching) == (["/Applications/brindle.app"] * 2, [], set())

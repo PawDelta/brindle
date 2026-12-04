@@ -559,10 +559,14 @@ def test_a_real_quarantined_app_starts_only_once_brindle_clears_its_mark(tmp_pat
     monkeypatch.setattr(app_install, "own_bundle", lambda: str(tmp_path / "elsewhere.app"))
     assert [settle(), settle()] == [False, False] and e2e.marked(engine)     # not ours: left marked
     # Ours, dropped over the copy this engine runs from, while a hook's launcher
-    # waits for its stamp. Nothing but the engine noticing its install changed
-    # (as its MCP servers, sidebars and daemon all poll for) sets the check off:
-    # it clears the mark once the signature passes and stamps the copy, and the
-    # launcher that was waiting starts it.
+    # waits for its stamp, and the daemon alone is running. Nothing but its
+    # watch noticing the install changed sets the check off; it restarts only
+    # once that check is done: the mark cleared once the signature passed and
+    # the copy stamped. The launcher that was waiting then starts it.
+    import asyncio
+
+    from brindle.daemon import lifecycle, session_review
+
     monkeypatch.setattr(app_install, "own_bundle", lambda: str(app))
     app_install.stamp_path(str(app), home).write_text("the copy before\n")
     pending = []
@@ -571,11 +575,26 @@ def test_a_real_quarantined_app_starts_only_once_brindle_clears_its_mark(tmp_pat
     monkeypatch.setattr(app_install, "_vouching", set())
     monkeypatch.setattr(app_install, "time", clock)
     monkeypatch.setitem(app_install.settled.__kwdefaults__, "clock", clock)
-    watch = upgrade.InstallWatch()
-    monkeypatch.setattr(upgrade, "_stamp", lambda: ("the new copy",))
-    assert watch.changed() and len(pending) == 1 and e2e.marked(engine)
+    # The watch's other checks are not this test's.
+    monkeypatch.setattr(session_review.ReadinessWatch, "sweep_safely", lambda self: None)
+    for check in ("_purge_typed_words", "_sync_shared_docs", "_send_share_invites"):
+        monkeypatch.setattr(lifecycle, check, lambda: None)
+    ticks, daemon = [], SimpleNamespace(should_exit=False)
+    monkeypatch.setattr(upgrade, "_stamp", lambda: ("the new copy",) if ticks else ("the copy before",))
+
+    async def tick(_seconds):
+        # The new copy is in place from the first tick; the vouching thread
+        # the watch started runs (to the end) between its ticks.
+        ticks.append(len(pending))
+        while pending:
+            pending.pop(0)()
+
+    def the_daemon_runs():
+        asyncio.run(lifecycle._watch(daemon, None, False, wait=tick, clock=lambda: 0))
+
     monkeypatch.setattr(app_install, "LAUNCHER_WAIT", waiting)
     script.write_text(app_install.launcher_text(str(app), home))
-    running = SimpleNamespace(path=str(app), run_pending=lambda: [thread() for thread in pending])
+    running = SimpleNamespace(path=str(app), run_pending=the_daemon_runs)
     assert _waits_then_reaches_the_new_engine(running, [str(script), "_hook", "stop"])
+    assert (ticks, daemon.should_exit) == ([0, 1], True)     # stayed until its check of the new copy ran
     assert not e2e.marked(engine)
