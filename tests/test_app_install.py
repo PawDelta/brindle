@@ -215,11 +215,16 @@ def test_hooks_after_an_update_verify_once_without_waiting(tmp_path, monkeypatch
     # The lock, saying when it is taken already: a second check waits on the first's.
     (fakes / "lockf").write_text('#!/bin/sh\n/usr/bin/lockf -s -t 0 9 && exit 0\necho waiting >&$FAKE_SAY\n'
                                  'exec /usr/bin/lockf "$@"\n')
-    for fake in ("date", "codesign", "lockf"):
+    # The trees' listing, replacing the copy as it lists them when told to (once).
+    plist = app / app_install.KEY_FILES[0]
+    (fakes / "ls").write_text(f'#!/bin/sh\nif [ "$1" = -liRAT ] && rm {fakes}/swap 2>/dev/null; then\n'
+                              f'  rm {plist}; echo newer > {plist}\nfi\nexec /bin/ls "$@"\n')
+    for fake in ("date", "codesign", "lockf", "ls"):
         (fakes / fake).chmod(0o755)
     monkeypatch.setattr(app_install, "CLOCK", str(fakes / "date"), raising=False)     # seams the
     monkeypatch.setattr(app_install, "LOCKF", str(fakes / "lockf"), raising=False)    # old one lacked
     monkeypatch.setattr(app_install, "CODESIGN", str(fakes / "codesign"))
+    monkeypatch.setattr(app_install, "LS", str(fakes / "ls"))
     script = tmp_path / "launcher"
 
     def write_launcher():
@@ -291,6 +296,15 @@ def test_hooks_after_an_update_verify_once_without_waiting(tmp_path, monkeypatch
             _replace(app)
         assert subprocess.run([str(script), "_hook", "stop"], capture_output=True).returncode == app_install.UNAVAILABLE
     assert log.read_text() == "checked\n" * 4
+
+    # Replaced while its trees were listed, before the signature check: the
+    # new copy, not yet seen quiet, isn't checked then, and the copy looked at
+    # isn't held to have failed. The next hook checks the new one.
+    _replace(app)
+    (fakes / "swap").touch()
+    for checks in (4, 5):
+        assert subprocess.run([str(script), "_hook", "stop"], capture_output=True).returncode == app_install.UNAVAILABLE
+        assert (log.read_text(), (fakes / "swap").exists()) == ("checked\n" * checks, False)
 
 
 def test_a_downloaded_copy_runs_only_once_its_quarantine_is_cleared(own_app, tmp_path, marks, monkeypatch):

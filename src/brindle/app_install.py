@@ -532,10 +532,18 @@ entries() {{ {ls} -liRAT {trees} 2>/dev/null; }}
 # after it and after the mark comes off: a copy written meanwhile isn't the
 # one checked, and is neither cleared of the rest of its mark nor stamped.
 verify() {{
-  # Only the copy just looked at (now): one replaced since hasn't been seen
-  # quiet, and isn't checked here (status 2).
+  # Only the copy just looked at (now), as it was until its trees were
+  # listed: one replaced since hasn't been seen quiet, and isn't checked
+  # here (status 2). Nor is a check that failed while the copy changed under
+  # it a failure of the copy checked (2 again, not 1).
   before=$(print) && [ -n "$before" ] && [ "$before" = "$now" ] || return 2
   listed=$(entries)
+  [ "$(print)" = "$before" ] || return 2
+  check_copy && return 0
+  [ "$(print)" = "$before" ] && return 1
+  return 2
+}}
+check_copy() {{
   {codesign} --verify --deep --strict "$APP" >/dev/null 2>&1 && [ "$(entries)" = "$listed" ] || return 1
   if ! clean; then
     /usr/bin/xattr -d -r -s {quarantine} {trees} >/dev/null 2>&1
