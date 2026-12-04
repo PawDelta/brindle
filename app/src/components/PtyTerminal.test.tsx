@@ -82,7 +82,7 @@ const dropped = (x: number, y: number, ...paths: string[]) => ({ type: "drop", x
 
 const parsed = (term: import("@xterm/xterm").Terminal) => act(() => new Promise<void>((r) => term.write("", r)));
 
-it("asks for a daily ping on typed input while still forwarding terminal replies", async () => {
+it("asks for a daily ping on an arrow key but still forwards wheel input and terminal replies", async () => {
   const requests: string[] = [];
   const client = new DaemonClient({
     baseUrl: "http://daemon.test",
@@ -98,13 +98,17 @@ it("asks for a daily ping on typed input while still forwarding terminal replies
   render(<PtyTerminal {...props} />);
   const term = xterms.at(-1)!;
 
-  act(() => term.write("\x1b[6n"));
+  act(() => term.write("\x1b[?1049h\x1b[6n"));
   await parsed(term);
   expect(written).toEqual(["\x1b[1;1R"]);
   expect(requests).toEqual([]);
 
-  act(() => void term.textarea!.dispatchEvent(new KeyboardEvent("keydown", { key: "x", keyCode: 88, bubbles: true, cancelable: true })));
-  expect(written.at(-1)).toBe("x");
+  act(() => void term.element!.dispatchEvent(new WheelEvent("wheel", { deltaY: -1, deltaMode: WheelEvent.DOM_DELTA_LINE, bubbles: true, cancelable: true })));
+  expect(written).toEqual(["\x1b[1;1R", "\x1b[A"]);
+  expect(requests).toEqual([]);
+
+  act(() => void term.textarea!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", keyCode: 38, bubbles: true, cancelable: true })));
+  expect(written).toEqual(["\x1b[1;1R", "\x1b[A", "\x1b[A"]);
   expect(requests).toEqual(["/v1/active-ping/send"]);
 });
 

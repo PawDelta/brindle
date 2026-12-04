@@ -135,6 +135,7 @@ const fake = vi.hoisted(() => {
     attachCustomKeyEventHandler(fn: (e: KeyboardEvent) => boolean) {
       this.keys = fn;
     }
+    attachCustomWheelEventHandler() {}
     /* What xterm.js says the person typed: a key, a paste, a mouse report. */
     type(data: string) {
       for (const fn of this.typed) fn(data);

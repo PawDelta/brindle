@@ -521,9 +521,16 @@ export function PtyTerminal({ at, open, activityClient, copy, paste, attachments
     const { coreService } = (term as unknown as { _core: { coreService: { onUserInput(listener: () => void): IDisposable } } })._core;
     let userInput = false;
     const inputSource = coreService.onUserInput(() => { userInput = true; });
+    let wheelEvent: WheelEvent | undefined;
+    term.attachCustomWheelEventHandler((event) => {
+      wheelEvent = event;
+      return true;
+    });
     const typed = term.onData((data) => {
-      // xterm also marks SGR mouse reports as user input. Legacy mouse reports use onBinary.
-      const typing = userInput && !data.startsWith("\x1b[<");
+      // In the alternate buffer, xterm can emit arrow sequences during wheel dispatch.
+      // SGR mouse reports also carry the user-input marker. Legacy reports use onBinary.
+      const fromWheel = wheelEvent !== undefined && wheelEvent.eventPhase !== Event.NONE;
+      const typing = userInput && !fromWheel && !data.startsWith("\x1b[<");
       userInput = false;
       send(data, typing);
     });
