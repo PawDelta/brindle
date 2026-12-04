@@ -95,13 +95,13 @@ function Escape({ onRetry, onSkip }: { onRetry(): void; onSkip?(): void }) {
   );
 }
 
-/* ---- Step 1: sign in to brindle, in the browser. ---- */
+/* ---- Sign in to brindle, in the browser. ---- */
 
 /* The app needs a brindle account: App's sign-in gate shows this before
    anything else, and the flow's own step 1 is the same screen. No way past
    it but signing in; `problem` (the account couldn't be read) sits above
    the button with its own Retry. */
-export function BrindleSignIn({ client, openUrl, onSignedIn, kicker = "Step 1 of 3", problem }: { client: DaemonClient; openUrl: OpenUrl; onSignedIn(): void; kicker?: string; problem?: ReactNode }) {
+export function BrindleSignIn({ client, openUrl, onSignedIn, kicker, problem }: { client: DaemonClient; openUrl: OpenUrl; onSignedIn(): void; kicker?: string; problem?: ReactNode }) {
   const { job, busy, start } = useJob();
   const opened = useRef<string | null>(null);
   const url = job?.status === "running" ? (job.progress.find((line) => /^https?:\/\//.test(line)) ?? null) : null;
@@ -164,7 +164,7 @@ export function BrindleSignIn({ client, openUrl, onSignedIn, kicker = "Step 1 of
   );
 }
 
-/* ---- Step 2: connect your providers. ---- */
+/* ---- Connect your providers. ---- */
 
 /* A provider, as a section: where its CLI is (or that its maker's installer
    will run), then how it connects (components/ProviderConnect): Sign in
@@ -358,15 +358,13 @@ function InstallCard({ row, install, openUrl, onRetry, onSkip }: { row: Provider
   );
 }
 
-/* ---- Step 3: each provider's own sign-in, in the browser. ---- */
+/* ---- Each provider's own sign-in, in the browser. ---- */
 
 /* Signed in, `check` has read the providers again and the flow moves on by itself. */
-function ProviderSignInStep({ row, index, of, rest, already, check, openUrl, onLater, problem }: {
+function ProviderSignInStep({ row, rest, already, check, openUrl, onLater, problem }: {
   /* The providers couldn't be read again (the check's own read): said in place of "still isn't signed in". */
   problem?: ReactNode;
   row: ProviderInstalled;
-  index: number;
-  of: number;
   /* Who comes next, and who is signed in already. */
   rest: string[];
   already: string[];
@@ -385,7 +383,6 @@ function ProviderSignInStep({ row, index, of, rest, already, check, openUrl, onL
     <Frame
       step="provider-signin"
       narrow
-      kicker={`Step 3 of 3${of > 1 ? ` · ${index + 1} of ${of}` : ""}`}
       title={`Sign in to ${f.signin}`}
       lede={`${f.name}${row.version ? ` ${row.version}` : ""} is ready. It signs you in itself, with ${f.maker}, in your browser, using ${f.account}.`}
     >
@@ -926,13 +923,9 @@ export function Onboarding({ client, providers, openUrl, pickFolder, onDone }: O
   };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const pending = useMemo(() => rows.filter((r) => unsigned(r) && !later.includes(r.provider) && signInFirst(r)), [rows, later, methods, connections, keys]);
-  /* The sign-ins this round began with ("1 of 2"), kept as each one finishes. */
-  const [round, setRound] = useState<string[]>([]);
   useEffect(() => {
-    if (step !== "provider-signin") return;
-    if (pending.length === 0) setStep("ready");
-    else setRound((r) => (pending.every((p) => r.includes(p.provider)) ? r : pending.map((p) => p.provider)));
-  }, [step, pending]);
+    if (step === "provider-signin" && pending.length === 0) setStep("ready");
+  }, [step, pending.length]);
 
   const checkSignedIn = useCallback(
     (provider: string) => async () => {
@@ -962,7 +955,6 @@ export function Onboarding({ client, providers, openUrl, pickFolder, onDone }: O
       return (
         <Frame
           step="connect"
-          kicker="Step 2 of 3"
           title="Connect your AI providers"
           lede="Pick how brindle reaches each model. You can use more than one, and change it later in Settings."
         >
@@ -1018,7 +1010,6 @@ export function Onboarding({ client, providers, openUrl, pickFolder, onDone }: O
       return (
         <Frame
           step="install"
-          kicker="Step 2 of 3"
           title={done ? `${list} ${shown.length > 1 ? "are" : "is"} connected` : `Connecting ${list}`}
           lede={done ? "Each sits where its installer put it, or stays yours where it is. Next, each one's own sign-in." : "This runs on its own: each maker's installer, as it is."}
         >
@@ -1067,13 +1058,10 @@ export function Onboarding({ client, providers, openUrl, pickFolder, onDone }: O
       const row = pending[0];
       if (!row) return null;
       const already = rows.filter(signedIn).map((r) => factsOf(r).name);
-      const at = round.indexOf(row.provider);
       return (
         <ProviderSignInStep
           key={row.provider}
           row={row}
-          index={Math.max(at, 0)}
-          of={Math.max(round.length, 1)}
           rest={pending.slice(1).map((r) => factsOf(r).name)}
           already={already}
           check={checkSignedIn(row.provider)}

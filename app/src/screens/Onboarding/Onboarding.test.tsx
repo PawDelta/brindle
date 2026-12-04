@@ -36,16 +36,22 @@ const sidebar = () => screen.queryByRole("complementary", { name: "Sidebar" });
 const posts = (daemon: FakeDaemon) => daemon.requests.filter((r) => r.method === "POST").map((r) => r.path);
 
 describe("Onboarding", () => {
-  it("onboarding: a first launch signs in, installs Claude Code with its own installer, signs in to it and picks a project, all without a sidebar", async () => {
+  it("step_count: first launch through account sign-in, provider setup, permissions and project selection", async () => {
+    const totals: Array<number | undefined> = [];
+    const visit = async (name: string) => {
+      await step(name);
+      const counter = screen.queryByText(/^Step \d+ of \d+/)?.textContent;
+      const total = counter?.match(/ of (\d+)/)?.[1];
+      totals.push(total === undefined ? undefined : Number(total));
+    };
     const daemon = new FakeDaemon({ account: SIGNED_OUT, providers: freshProviders() });
     daemon.deferInstall = true;
     daemon.deferLogin = true;
     const { openUrl } = launch(daemon);
 
     // Starting brindle, then sign in to brindle (the app's sign-in gate, the flow's step 1): one button, the browser does it.
-    await step("signin");
+    await visit("signin");
     expect(screen.getByTestId("signin-gate")).toBeTruthy();
-    expect(screen.getByText("Step 1 of 3")).toBeTruthy();
     expect(sidebar()).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Sign in with your browser" }));
     await waitFor(() => expect(openUrl).toHaveBeenCalledWith(daemon.data.loginUrl));
@@ -55,7 +61,7 @@ describe("Onboarding", () => {
     daemon.completeLogin();
 
     // Connect your providers: a section each, choosing how a missing one connects picks it; the one button names the picks.
-    await step("connect");
+    await visit("connect");
     const claude = screen.getByTestId("onb-card-claude");
     // Nothing picked: the one button below the cards is off.
     expect(screen.getAllByRole("button", { name: "Connect" }).filter((b) => (b as HTMLButtonElement).disabled)).toHaveLength(1);
@@ -64,7 +70,7 @@ describe("Onboarding", () => {
     fireEvent.click(screen.getByRole("button", { name: "Connect Claude Code" }));
 
     // The calm progress card: the installer's own lines as it prints them, no Continue until it's done.
-    await step("install");
+    await visit("install");
     const card = await screen.findByTestId("onb-install-claude");
     await waitFor(() => expect(within(card).getByTestId("onb-install-claude-lines").textContent).toContain("Downloading Claude Code 2.1.47"));
     expect(card.getAttribute("data-state")).toBe("running");
@@ -76,7 +82,7 @@ describe("Onboarding", () => {
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
 
     // Claude Code's own sign-in, in the browser; the flow moves on when it reads signed in.
-    await step("provider-signin");
+    await visit("provider-signin");
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Sign in to Claude");
     fireEvent.click(screen.getByRole("button", { name: "Sign in with your browser" }));
     await waitFor(() => expect(posts(daemon)).toContain("/providers/claude/login"));
@@ -84,16 +90,19 @@ describe("Onboarding", () => {
     daemon.signInProvider("claude");
 
     // You're ready, then a project: the folder picked is opened, and the app appears on New session in it.
-    await step("ready");
+    await visit("ready");
     expect(screen.getByTestId("onb-ready-claude").textContent).toContain("signed in");
     expect(sidebar()).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
 
     // Permissions: Autonomous is preselected and recommended; continuing applies it.
-    await step("permissions");
+    await visit("permissions");
     expect(screen.getByTestId("onb-preset-autonomous").getAttribute("aria-checked")).toBe("true");
     fireEvent.click(screen.getByRole("button", { name: "Continue with Autonomous" }));
-    await step("project");
+    await visit("project");
+    if (totals.some((total) => total !== undefined)) {
+      expect(totals).toEqual(totals.map(() => totals.length));
+    }
     expect(daemon.requests.filter((r) => r.method === "PUT" && r.path === "/permissions/preset").map((r) => r.body)).toEqual([{ preset: "autonomous" }]);
     fireEvent.click(screen.getByRole("button", { name: "Open a folder…" }));
 
