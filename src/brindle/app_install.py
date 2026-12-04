@@ -12,7 +12,7 @@ trying it out, the daemon's helpers and the agents' hooks.
 So nothing starts the engine of a bundle until that bundle is `settled`: its
 key files are all there, have stopped changing, and the whole bundle passes
 its signature (which seals every file, so a copy still being written fails),
-and its engine carries no download's quarantine mark (`released`: a copy
+and its engine carries no download's quarantine mark (`_check`: a copy
 fresh from the website's disk image has one, which made macOS judge every
 hook's start again and offer the app to the Trash, 2026-12-04).
 The engine's own processes ask `runnable` before they exec or spawn into a
@@ -47,7 +47,9 @@ KEY_FILES = ("Contents/Info.plist", SEAL, PYTHON)
 # (app/src-tauri/src/engine.rs).
 ENGINE = "Contents/Resources/engine"
 HELPER = "Contents/Library/LoginItems/brindle.app"
-EXECUTABLE_DIRS = (f"{ENGINE}/bin", f"{ENGINE}/python/bin", f"{HELPER}/Contents/MacOS")
+# Each tree, with its folders of executables: the files macOS judges at exec.
+TREES = {ENGINE: ("bin", "python/bin"), HELPER: ("Contents/MacOS",)}
+EXECUTABLE_DIRS = tuple(f"{root}/{rel}" for root, dirs in TREES.items() for rel in dirs)
 QUARANTINE = "com.apple.quarantine"
 QUIET_SECONDS = 2.0     # how long the key files must have stayed the same before the bundle is checked
 VERIFY_SECONDS = 180.0
@@ -111,47 +113,51 @@ def _codesign(bundle: str) -> bool:
     return done.returncode == 0
 
 
-_XATTR_NOFOLLOW = 0x0001
 _ENOATTR = 93   # macOS's
+# How every file and folder is opened to read or take off its mark: the entry
+# itself, never what a link leads to (O_SYMLINK opens the link; without it, a
+# link fails to open, so it is never passed over).
+_ENTRY = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_SYMLINK", os.O_NOFOLLOW)
+_FOLDER = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | getattr(os, "O_DIRECTORY", 0)
 
 
 def _xattr_calls():
-    """libc's getxattr and removexattr (macOS's signatures): Python's os has
-    no xattr calls on macOS."""
+    """libc's fgetxattr and fremovexattr (macOS's signatures): Python's os
+    has no xattr calls on macOS."""
     import ctypes
 
     libc = ctypes.CDLL(None, use_errno=True)
-    get, remove = libc.getxattr, libc.removexattr
-    get.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_int]
+    get, remove = libc.fgetxattr, libc.fremovexattr
+    get.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_int]
     get.restype = ctypes.c_ssize_t
-    remove.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]
+    remove.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
     remove.restype = ctypes.c_int
     return get, remove, ctypes.get_errno
 
 
-def _quarantined(path: str) -> bool:
-    """Whether ``path`` itself (not a link's target) carries the quarantine mark."""
-    if not MACOS:
+def _quarantined(fd: int) -> bool:
+    """Whether the open file ``fd`` carries the quarantine mark."""
+    if sys.platform != "darwin":    # these are macOS's calls (MACOS may be set by a test)
         return False
     get, _, errno = _xattr_calls()
-    if get(os.fsencode(path), QUARANTINE.encode(), None, 0, 0, _XATTR_NOFOLLOW) >= 0:
+    if get(fd, QUARANTINE.encode(), None, 0, 0, 0) >= 0:
         return True
     err = errno()
     if err == _ENOATTR:
         return False
-    raise OSError(err, os.strerror(err), path)
+    raise OSError(err, os.strerror(err))
 
 
-def _unquarantine(path: str) -> None:
-    """Take the quarantine mark off ``path`` itself; none there is fine."""
-    if not MACOS:
+def _unquarantine(fd: int) -> None:
+    """Take the quarantine mark off the open file ``fd``; none there is fine."""
+    if sys.platform != "darwin":
         return
     _, remove, errno = _xattr_calls()
-    if remove(os.fsencode(path), QUARANTINE.encode(), _XATTR_NOFOLLOW) == 0:
+    if remove(fd, QUARANTINE.encode(), 0) == 0:
         return
     err = errno()
     if err != _ENOATTR:
-        raise OSError(err, os.strerror(err), path)
+        raise OSError(err, os.strerror(err))
 
 
 def _inside(bundle: str, rel: str) -> str | None:
@@ -165,47 +171,98 @@ def _inside(bundle: str, rel: str) -> str | None:
     return path
 
 
-def _executables(bundle: str) -> list[str]:
-    found = []
-    for rel in EXECUTABLE_DIRS:
-        folder = _inside(bundle, rel)
-        if folder is not None:
-            found += [os.path.join(folder, name) for name in sorted(os.listdir(folder))]
-    return found
-
-
-def _tree(root: str):
-    """``root`` and everything under it, never through a link."""
-    yield root
-    for folder, dirs, files in os.walk(root):     # doesn't descend into linked folders
-        for name in dirs + files:
-            yield os.path.join(folder, name)
-
-
-def released(bundle: str) -> bool:
-    """Whether no engine executable of ``bundle`` carries a download's
-    quarantine mark, which makes macOS judge it again at each exec (and,
-    while the app is being replaced, offer to move the app to the Trash).
-    A marked bundle that is this engine's own, and whose signature already
-    passed, has the mark taken off its engine and helper, executables last,
-    as the app does at its launch; anyone else's is left marked."""
+def _executables_marked(bundle: str) -> bool:
+    """Whether any of ``bundle``'s engine executables carries the mark: what
+    every start checks, even of a copy vouched for, as the mark leaves the
+    fingerprint as it was. True when that can't be told."""
     try:
-        executables = _executables(bundle)
-        if not any(_quarantined(exe) for exe in executables):
-            return True
-        if bundle != own_bundle():
-            return False
-        last = set(executables)
-        for rel in (ENGINE, HELPER):
-            root = _inside(bundle, rel)
-            for path in _tree(root) if root is not None else ():
-                if path not in last:
-                    _unquarantine(path)
-        for exe in executables:
-            _unquarantine(exe)
+        for rel in EXECUTABLE_DIRS:
+            folder = _inside(bundle, rel)
+            for name in os.listdir(folder) if folder is not None else ():
+                fd = os.open(os.path.join(folder, name), _ENTRY)
+                try:
+                    if _quarantined(fd):
+                        return True
+                finally:
+                    os.close(fd)
     except OSError:
-        return False    # still marked: nothing may start from it
-    return True
+        return True
+    return False
+
+
+def _raise(error: OSError) -> None:
+    raise error
+
+
+def _entries(roots: dict[str, int]):
+    """An open fd for each tree's folder (``roots``: open folders) and for
+    every file and folder under it, never through a link, with whether it is
+    one of the engine's executables. Raises OSError when any part can't be
+    read, rather than passing over it."""
+    for rel, root in roots.items():
+        yield root, False
+        for folder, dirs, files, folder_fd in os.fwalk(".", dir_fd=root, onerror=_raise):
+            executable = os.path.normpath(folder) in TREES[rel]
+            for name in dirs + files:       # a linked folder is listed, never entered
+                fd = os.open(name, _ENTRY, dir_fd=folder_fd)
+                try:
+                    yield fd, executable
+                finally:
+                    os.close(fd)
+
+
+def _marked(roots: dict[str, int]) -> bool:
+    return any(_quarantined(fd) for fd, _ in _entries(roots))
+
+
+def _release(roots: dict[str, int]) -> None:
+    """Take the mark off everything in ``roots``, the executables last (as
+    the app's own clear_quarantine does): one that couldn't be cleared
+    leaves them marked."""
+    for executables in (False, True):
+        for fd, executable in _entries(roots):
+            if executable == executables:
+                _unquarantine(fd)
+
+
+def _check(bundle: str, print_: str, verify: Callable[[str], bool]) -> bool:
+    """Whether ``bundle`` passes its signature (``verify``) and carries no
+    download's quarantine mark, which makes macOS judge each program again
+    when it is started (and, while the app was being replaced, offer to move
+    it to the Trash, 2026-12-04). The mark is taken off a copy that is this
+    engine's own and whose signature passed, as the app does at its launch;
+    anyone else's is left marked. All of it is the one copy: its trees are
+    held open from before the signature check, the mark is read and taken
+    off through them, and a copy replaced meanwhile (fingerprint or trees no
+    longer the ones held) fails. Every part of the trees is read; any that
+    can't be fails."""
+    roots: dict[str, int] = {}
+    try:
+        for rel in TREES:
+            path = _inside(bundle, rel)
+            if path is not None:
+                roots[rel] = os.open(path, _FOLDER)
+        if ENGINE not in roots:
+            return False
+
+        def same() -> bool:
+            return fingerprint(bundle) == print_ and all(
+                os.path.samestat(os.fstat(fd), os.lstat(os.path.join(bundle, rel))) for rel, fd in roots.items())
+
+        if not (verify(bundle) and same()):
+            return False
+        if _marked(roots):
+            if bundle != own_bundle():
+                return False
+            _release(roots)
+            if _marked(roots):
+                return False
+        return same()       # still the copy that passed: not replaced while it was cleared
+    except OSError:
+        return False        # still marked, or replaced: nothing may start from it
+    finally:
+        for fd in roots.values():
+            os.close(fd)
 
 
 def _dir(home: Path | None = None) -> Path:
@@ -222,8 +279,10 @@ def _slot(bundle: str) -> str:
 
 def stamp_path(bundle: str, home: Path | None = None) -> Path:
     """Where the fingerprint last vouched for is kept, for the launcher and
-    for other processes of this install."""
-    return _dir(home) / (_slot(bundle) + ".ok")
+    for other processes of this install. Only a check that also took off (or
+    found no) quarantine mark writes it: a stamp under an earlier name may
+    vouch for a marked copy, so it is never read."""
+    return _dir(home) / (_slot(bundle) + ".released")
 
 
 def _vouched(bundle: str) -> str | None:
@@ -256,14 +315,17 @@ _verifying = threading.Lock()     # one whole-bundle check at a time
 def _look(bundle: str, clock: Callable[[], float]) -> tuple[str | None, bool | None]:
     """``bundle``'s fingerprint, and whether it is settled as far as that can
     be told without checking the whole bundle: None when it has been quiet
-    long enough and only that check is left."""
+    long enough and only that check is left. A copy vouched for whose
+    executables carry the quarantine mark (which leaves the fingerprint as
+    it was) is checked again."""
     print_ = fingerprint(bundle)
     sealed = signed(bundle)
+    clean = print_ is not None and not _executables_marked(bundle)
     with _lock:
         if print_ is None:
             _watching.pop(bundle, None)
             return print_, False
-        if _verified.get(bundle) == print_ or (sealed and _vouched(bundle) == print_):
+        if clean and (_verified.get(bundle) == print_ or (sealed and _vouched(bundle) == print_)):
             _verified[bundle] = print_
             return print_, True
         seen = _watching.get(bundle)
@@ -273,7 +335,7 @@ def _look(bundle: str, clock: Callable[[], float]) -> tuple[str | None, bool | N
             return print_, False
         if now - seen[1] < QUIET_SECONDS:
             return print_, False
-        if not sealed:
+        if not sealed and clean:
             _verified[bundle] = print_      # the unsigned dev build this engine started from
             return print_, True
     return print_, None
@@ -293,10 +355,10 @@ def settled(bundle: str, *, clock: Callable[[], float] = time.monotonic,
     if not _verifying.acquire(blocking=False):
         return False
     try:
-        passed = (verify or _codesign)(bundle) and fingerprint(bundle) == print_
+        passed = print_ is not None and _check(bundle, print_, verify or _codesign)
     finally:
         _verifying.release()
-    if not (passed and released(bundle)):
+    if not passed:
         with _lock:
             # Still being written, or still quarantined: wait again before the next check.
             _watching[bundle] = (print_, clock())
@@ -381,30 +443,37 @@ STAMP={stamp}
 LOG={log}
 PY="$APP/{python}"
 print() {{ /usr/bin/stat -L -f '%i:%z:%m' "$APP/{plist}" "$APP/{seal}" "$PY" 2>/dev/null; }}
+# Whether anything in the folders given after ls's flags carries a download's
+# quarantine mark, which brindle takes off its own engine once the copy is
+# checked: macOS judges each marked program again when it is started, and
+# offers to move the whole app to the Trash. Yes when that can't be told (a
+# link, a part that can't be read), so nothing marked is passed over.
+marked() {{
+  flags=$1
+  shift
+  for d in "$@"; do
+    [ -L "$d" ] && return 0
+    [ -e "$d" ] || continue
+    out=$(/bin/ls $flags "$d" 2>/dev/null) || return 0
+    case $out in *{quarantine}*) return 0 ;; esac
+  done
+  return 1
+}}
 tries=0
 while :; do
   now=$(print) || now=
-  if [ -n "$now" ] && [ "$now" = "$(/bin/cat "$STAMP" 2>/dev/null)" ]; then
+  # The mark leaves the fingerprint as it was: the executables are read each time.
+  if [ -n "$now" ] && [ "$now" = "$(/bin/cat "$STAMP" 2>/dev/null)" ] && ! marked -lA@ {executable_dirs}; then
     exec "$PY" -P -m brindle "$@"
   fi
   tries=$((tries + 1))
   [ "$tries" -ge {polls} ] && break
   /bin/sleep 0.5
 done
-# A fresh download's engine still carries quarantine until brindle clears it:
-# macOS judges each marked program again when it is started, and offers to
-# move the whole app to the Trash.
-marked() {{
-  for f in {executables}; do
-    if [ -e "$f" ] || [ -L "$f" ]; then
-      /usr/bin/xattr -s -p {quarantine} "$f" >/dev/null 2>&1 && return 0
-    fi
-  done
-  return 1
-}}
-# Nothing vouched for this copy in time: check all of it here (reads only).
+# Nothing vouched for this copy in time: check all of it here (reads only;
+# a marked copy waits for brindle to take the mark off).
 before=$(print) || before=
-if [ -n "$before" ] && ! marked && {codesign} --verify --deep --strict "$APP" >/dev/null 2>&1; then
+if [ -n "$before" ] && ! marked -lRA@ {trees} && {codesign} --verify --deep --strict "$APP" >/dev/null 2>&1; then
   after=$(print) || after=
   if [ "$before" = "$after" ]; then
     printf '%s\\n' "$after" > "$STAMP.$$" 2>/dev/null && /bin/mv -f "$STAMP.$$" "$STAMP" 2>/dev/null
@@ -425,15 +494,19 @@ def launcher_text(bundle: str, home: Path | None = None) -> str:
                            log=shlex.quote(str(_dir(home) / "launcher.log")), python=PYTHON,
                            plist=KEY_FILES[0], seal=SEAL, polls=LAUNCHER_WAIT * 2, codesign=CODESIGN,
                            unavailable=UNAVAILABLE, quarantine=QUARANTINE,
-                           executables=" ".join(f'"$APP"/{rel}/*' for rel in EXECUTABLE_DIRS))
+                           executable_dirs=" ".join(f'"$APP/{rel}"' for rel in EXECUTABLE_DIRS),
+                           trees=" ".join(f'"$APP/{rel}"' for rel in TREES))
 
 
 def launcher() -> str | None:
     """The script that starts this engine from outside its bundle, written if
     it isn't there; None when this engine isn't a signed app's (then commands
-    name the interpreter, as before), or the script can't be written."""
+    name the interpreter, as before), or the script can't be written. An app
+    that was signed when this engine started gets its launcher also while
+    the seal is gone, as it is for a while when the app is being replaced:
+    that is just when nothing may name the engine in the bundle instead."""
     bundle = own_bundle()
-    if bundle is None or not signed(bundle):
+    if bundle is None or bundle == _STARTED_UNSIGNED:
         return None
     with _lock:
         known = _launchers.get(bundle)

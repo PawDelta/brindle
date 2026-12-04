@@ -5,6 +5,7 @@ deletes it, leaving no app (2026-12-03, 0.6.13 and 0.6.14).
 Only the launcher script needs macOS (its stat(1) and codesign); the rest runs
 anywhere, with the stand-in app below taken as this engine's own."""
 
+import ctypes
 import os
 import subprocess
 import sys
@@ -24,7 +25,58 @@ def _bundle(tmp_path):
     python = app / app_install.PYTHON
     python.write_text('#!/bin/sh\necho "engine ran: $*"\n')
     python.chmod(0o755)
+    for rel in (f"{app_install.ENGINE}/bin/brindle", f"{app_install.ENGINE}/lib/brindle.py",
+                f"{app_install.HELPER}/Contents/MacOS/brindle"):
+        (app / rel).parent.mkdir(parents=True, exist_ok=True)
+        (app / rel).write_text("x")
     return app
+
+
+def _tree(app):
+    """Every file and folder of ``app``'s engine and helper, as a download marks them."""
+    found = []
+    for rel in (app_install.ENGINE, app_install.HELPER):
+        for folder, dirs, files in os.walk(os.path.join(app, rel)):
+            found += [folder] + [os.path.join(folder, name) for name in files]
+    return found
+
+
+def _key(entry):
+    st = os.fstat(entry) if isinstance(entry, int) else os.lstat(entry)
+    return st.st_dev, st.st_ino
+
+
+class _Marks:
+    """A fake of the quarantine mark: which files (by identity) carry it."""
+
+    def __init__(self):
+        self.on, self.stuck = set(), set()      # marked; can't be taken off
+        self.before_read = lambda: None
+
+    def mark(self, *paths):
+        self.on |= {_key(p) for p in paths}
+
+    def marked(self, path):
+        return _key(path) in self.on
+
+    def read(self, entry):
+        self.before_read()
+        return _key(entry) in self.on
+
+    def take_off(self, entry):
+        if _key(entry) in self.stuck:
+            raise PermissionError("the mark can't be taken off")
+        self.on.discard(_key(entry))
+
+
+@pytest.fixture
+def marks(monkeypatch):
+    fake = _Marks()
+    monkeypatch.setattr(app_install, "_quarantined", fake.read)
+    monkeypatch.setattr(app_install, "_unquarantine", fake.take_off)
+    monkeypatch.setattr(app_install, "MACOS", True)
+    monkeypatch.setattr(app_install, "QUIET_SECONDS", 0.0)
+    return fake
 
 
 def _replace(app):
@@ -92,7 +144,14 @@ def test_the_launcher_starts_only_the_copy_vouched_for(tmp_path, monkeypatch):
 
     assert run().stdout == "engine ran: -P -m brindle _hook stop\n"
 
-    _replace(app)                               # being replaced: not the copy vouched for, and not whole
+    # Marked as a download is, after it was vouched for: its fingerprint is as it was.
+    libc, tool = ctypes.CDLL(None), os.fsencode(app / app_install.ENGINE / "bin" / "brindle")
+    assert libc.setxattr(tool, app_install.QUARANTINE.encode(), b"0081;0;Safari;", 14, 0, 0) == 0
+    assert run().returncode == app_install.UNAVAILABLE
+    assert libc.removexattr(tool, app_install.QUARANTINE.encode(), 0) == 0
+    assert run().returncode == 0
+
+    _replace(app)                             # being replaced: not the copy vouched for, and not whole
     skipped = run()
     # A failure, not a quiet success: the permission hooks (`... || exit 2`) must still block.
     assert (skipped.returncode, skipped.stdout) == (app_install.UNAVAILABLE, "")
@@ -122,55 +181,56 @@ def test_nothing_is_execed_into_a_bundle_being_replaced(tmp_path, monkeypatch):
     assert execed == [python]
 
 
-def test_a_downloaded_copy_runs_only_once_its_quarantine_is_cleared(own_app, tmp_path, monkeypatch):
+def test_a_downloaded_copy_runs_only_once_its_quarantine_is_cleared(own_app, tmp_path, marks, monkeypatch):
     """A copy fresh from the website's disk image is signed but quarantined:
     macOS judged each hook's start from it again and offered the app to the
-    Trash (2026-12-04). Its own engine clears the mark once the signature
+    Trash (2026-12-04). Its own engine clears all of it once the signature
     passes; nothing starts from it before that, nor from anyone else's."""
     other = str(_bundle(tmp_path / "elsewhere"))
-    marked, failing, at_verify = set(), set(), []
-    for app in (own_app, other):
-        for rel in (f"{app_install.ENGINE}/bin/brindle", f"{app_install.ENGINE}/lib/brindle.py",
-                    f"{app_install.HELPER}/Contents/MacOS/brindle", app_install.PYTHON):
-            path = os.path.join(app, rel)
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            if not os.path.exists(path):
-                open(path, "w").close()
-            marked.add(path)
-
-    def unquarantine(path):
-        if path in failing:
-            raise PermissionError(path)
-        marked.discard(path)
-
-    monkeypatch.setattr(app_install, "_quarantined", lambda path: path in marked)
-    monkeypatch.setattr(app_install, "_unquarantine", unquarantine)
-    monkeypatch.setattr(app_install, "MACOS", True)
-    monkeypatch.setattr(app_install, "QUIET_SECONDS", 0.0)
-    handed = []
+    python, nested = os.path.join(own_app, app_install.PYTHON), os.path.join(own_app, app_install.ENGINE, "lib")
+    marks.mark(*_tree(own_app))
+    handed, at_verify = [], []
     monkeypatch.setattr(app_install, "vouch_soon", handed.append)
 
     def whole(bundle):
-        at_verify.append(any(p.startswith(bundle) for p in marked))
+        at_verify.append(marks.marked(python))
         return True
 
-    python = os.path.join(own_app, app_install.PYTHON)
     assert not app_install.runnable(python)                 # first look
 
-    failing.add(python)                                     # a mark that can't be taken off yet
+    marks.stuck.add(_key(nested))                           # a mark deep in the engine that can't come off yet
     for bundle in set(handed):
         assert not app_install.settled(bundle, verify=whole)
-    assert not app_install.runnable(python) and python in marked
+    assert not app_install.runnable(python) and marks.marked(python)
 
-    failing.clear()
+    marks.stuck.clear()
     for bundle in set(handed):                              # the vouching thread's next check
         assert app_install.settled(bundle, verify=whole)
-    assert at_verify[-1] and not any(p.startswith(own_app) for p in marked)    # cleared after the signature passed
+    assert at_verify[-1] and not any(marks.marked(p) for p in _tree(own_app))   # cleared after the signature passed
     assert app_install.runnable(python)
 
-    # Not this engine's app (first look, then its check): left as it is.
+    marks.mark(python)              # marked again: the fingerprint, and the copy vouched for, are as they were
+    assert not app_install.runnable(python)
+
+    # Finder replaces it just after its signature passed: the mark comes off
+    # only the copy that passed, and the new one isn't vouched for.
+    replaced = []
+
+    def finder_replaces_it():
+        if replaced == ["verified"]:
+            replaced.append("replaced")
+            os.rename(os.path.dirname(own_app), tmp_path / "Trash")
+            marks.mark(*_tree(str(_bundle(tmp_path))))
+
+    marks.before_read = finder_replaces_it
+    assert not app_install.settled(own_app, verify=lambda _: replaced.append("verified") or True)
+    assert replaced == ["verified", "replaced"] and marks.marked(python)
+
+    # Not this engine's app, with a mark only deep in it (first look, then its check): left as it is.
+    deep = os.path.join(other, app_install.ENGINE, "lib", "brindle.py")
+    marks.mark(deep)
     assert [app_install.settled(other, verify=whole) for _ in range(2)] == [False, False]
-    assert os.path.join(other, app_install.PYTHON) in marked
+    assert marks.marked(deep)
 
 
 def test_a_changed_app_still_starts_through_its_launcher(own_app, monkeypatch):
@@ -180,8 +240,9 @@ def test_a_changed_app_still_starts_through_its_launcher(own_app, monkeypatch):
     started = []
     monkeypatch.setattr(subprocess, "Popen", lambda argv, **popen: started.append(argv))
 
-    sessions.cull_detached()
     script = app_install.launcher()
+    os.unlink(os.path.join(own_app, app_install.SEAL))      # Finder has deleted the old copy's seal
+    sessions.cull_detached()
     assert started == [[script, "_cull"]]
     with pytest.raises(app_install.BeingReplaced):      # the engine itself, named directly, still waits
         spawn.start([os.path.join(own_app, app_install.PYTHON), "-P", "-m", "brindle", "_cull"])
