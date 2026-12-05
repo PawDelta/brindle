@@ -21,6 +21,18 @@ export const message = (e: unknown) => plain(e instanceof Error ? e.message : St
 
 export const fileName = (path: string) => path.split(/[\\/]/).pop() || path;
 
+export function useMarkVisualRead(client: Pick<VisualsClient, "markVisualRead">, visual: VisualDTO | null, onRead?: (id: string, rev: number) => void) {
+  const id = visual?.id;
+  const rev = visual?.rev ?? 0;
+  const unread = !!visual?.unread;
+  const readRef = useRef(onRead);
+  readRef.current = onRead;
+  useEffect(() => {
+    // The read event clears the Inbox notice for the revision on screen.
+    if (id && unread) client.markVisualRead(id, rev).then(() => readRef.current?.(id, rev), () => undefined);
+  }, [client, id, rev, unread]);
+}
+
 /* A browser File (picker, paste) as the upload body: its bytes, base64. */
 export function fileAttachment(file: File): Promise<Attachment> {
   return new Promise((done, fail) => {

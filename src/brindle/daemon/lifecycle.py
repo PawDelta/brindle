@@ -560,6 +560,8 @@ class Recovery:
         self.expected: set[str] | None = None
         self.released: set[str] = set()   # those whose chat runs: shown back while their workers come
         self.members: set[str] = set()    # all this start brings back, released or finished too (brought)
+        self.outcomes: dict[str, str] = {}   # per expected root: released, failed, skipped or finished
+        self.root_ids: set[str] = set()      # roots tracked in progress()["roots"] for this start
         self.head = threading.Event()   # the first session is back (or its turn ended): the rest may start
         self.lanes: deque[list[dict]] = deque()     # those whose turn hasn't begun, under lock
         self.total = 0                  # how many entries the record had
@@ -593,11 +595,16 @@ class Recovery:
             self.record.remove(entry)
             self._save()
 
-    def finished(self, entry: dict) -> None:
+    def finished(self, entry: dict, outcome: str | None = None) -> None:
         """``entry``'s turn in this start is over, back or not."""
         with self.lock:
             self.pending.remove(entry)
             self.returning.discard(entry["id"])
+            if entry["id"] not in self.released:
+                if outcome in ("failed", "skipped"):
+                    self.outcomes[entry["id"]] = outcome
+                else:
+                    self.outcomes.setdefault(entry["id"], outcome or "finished")
 
     def expect(self, ids: Iterable[str]) -> None:
         """The sessions this start will bring back, read as the daemon starts, before it serves
@@ -606,6 +613,7 @@ class Recovery:
         with self.lock:
             self.expected = set(ids)
             self.members = set(self.expected)
+            self.root_ids = set(self.expected)
 
     def brought(self) -> list[str]:
         """Every session this start brings back (or brought: released, finished and after it has
@@ -622,6 +630,7 @@ class Recovery:
                 return False
             self.released.add(root_id)
             self.returning.discard(root_id)
+            self.outcomes[root_id] = "released"
             return True
 
     def resuming(self) -> set[str]:
@@ -669,11 +678,17 @@ class Recovery:
         confirmed back. None when none is under way."""
         with self.lock:
             if self.expected and self.idle.is_set():
-                return {"done": 0, "total": len(self.expected), "pending": sorted(self.expected)}
+                return {"done": 0, "total": len(self.expected), "pending": sorted(self.expected),
+                        "roots": {rid: self.outcomes.get(rid, "pending") for rid in sorted(self.expected)},
+                        "finished": []}
             if self.idle.is_set() or not self.total:
                 return None
+            pending_ids = {e["id"] for e in self.pending}
+            tracked = self.root_ids | set(self.outcomes) | pending_ids
             return {"done": self.total - len(self.pending), "total": self.total,
-                    "pending": [e["id"] for e in self.record if e["id"] not in self.released]}
+                    "pending": [e["id"] for e in self.record if e["id"] not in self.released],
+                    "roots": {rid: self.outcomes.get(rid, "pending") for rid in sorted(tracked)},
+                    "finished": sorted(tracked - pending_ids)}
 
     @contextmanager
     def launching(self):
@@ -784,13 +799,25 @@ def _resume_session(db, entry: dict, server: str | None, recovery: Recovery, env
             return False
         steps: list[str] = [f"room {waited:.2f}s"]     # how long it waited for the machine to have room
         size = _read_window_size()
+        chat_up = False
+
+        def chat_released() -> None:
+            nonlocal chat_up
+            chat_up = True
+            if on_chat_up is not None:
+                on_chat_up()
+
         try:
             with _timed(steps, "resume"):
-                agents.resume(db, root.id, only={a.id for a in tree} - held, settle=True, on_chat_up=on_chat_up,
+                agents.resume(db, root.id, only={a.id for a in tree} - held, settle=True, on_chat_up=chat_released,
                               gate=recovery.launching, recovery_env=env, **({"window_size": size} if size else {}))
         finally:
             # A warning, so it's seen: the daemon's log is its stderr (app-daemon.log), warnings only.
             debuglog.recovery_timing(log, "brindle: session %s recovery: %s", root.id, ", ".join(steps))
+        if not chat_up and root.id not in held:
+            latest = db.get_agent(root.id)
+            if latest is not None and latest.tmux_window and latest.status not in ("paused", "done", "failed", "exited"):
+                chat_released()
         if agents.panes_match(db, root.id, held):
             recovery.settled(entry)
         return True
@@ -958,6 +985,8 @@ def _resume_after_start(recovery: Recovery | None = None) -> list[str]:
             return []
         recovery.record, recovery.pending = list(entries), list(entries)
         recovery.total = len(entries)
+        recovery.outcomes = {}
+        recovery.root_ids = (set(recovery.expected) if recovery.expected is not None else set()) | {e["id"] for e in entries}
         recovery.idle.clear()
     began = time.monotonic()
     resumed: list[str] = []
@@ -978,6 +1007,12 @@ def _resume_after_start(recovery: Recovery | None = None) -> list[str]:
                 recovery.members = set(returning)
                 # Sorted out: those it won't bring back read as paused again, and are told so too.
                 told, recovery.expected = recovery.expected or set(), None
+                recovery.root_ids = set(returning) | told | {e["id"] for e in entries}
+                by_id = {e["id"]: e for e in entries}
+                for root_id in recovery.root_ids - returning:
+                    entry = by_id.get(root_id)
+                    recovery.outcomes.setdefault(
+                        root_id, "failed" if entry and entry.get("tries", 0) >= RESUME_TRIES else "skipped")
             lanes = _lanes(db, _most_recent_first(db, entries))
             for root_id in sorted(told | recovery.resuming()):
                 bus.publish_agent(db, "session.changed", root_id)
@@ -1046,20 +1081,25 @@ def _resume_after_start(recovery: Recovery | None = None) -> list[str]:
             waited = time.monotonic() - waiting
             if recovery.stopping.is_set():
                 return False
+            outcome = "skipped"
             try:
                 if not recovery.trying(entry):
                     log.warning("brindle: session %s couldn't be noted as tried; left to the next start", entry["id"])
+                    outcome = "failed"
                 elif _resume_session(db, entry, server, recovery, env, waited=waited,
                                      on_chat_up=lambda: back(db, entry["id"])):
-                    back(db, entry["id"])     # if its chat wasn't the one launched
                     resumed.append(entry["id"])
+                    outcome = "released" if entry["id"] in recovery.released else "finished"
+                elif entry.get("tries", 0) > RESUME_TRIES:
+                    outcome = "failed"
             except agents.Cancelled:
                 entry["tries"] -= 1     # stopped, it didn't fail
                 return False    # launched now, it would run on past the way out's pause: left pending
             except Exception:  # noqa: BLE001 - the others still come back
                 log.warning("brindle: couldn't resume session %s", entry["id"], exc_info=True)
+                outcome = "failed"
             stamps[entry["id"]]["end"] = recovery.at()
-            recovery.finished(entry)
+            recovery.finished(entry, outcome=outcome)
             bus.publish_agent(db, "session.changed", entry["id"])
             return True
 

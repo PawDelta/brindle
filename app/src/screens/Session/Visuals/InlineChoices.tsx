@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import type { VisualDTO } from "../../../api/client";
-import { inertSource } from "./frame";
+import { currentAppTheme } from "../../../components/useAppTheme";
+import { forceScheme, inertSource, type ColorScheme } from "./frame";
 
 function choiceButtons(field: Element) {
   return Array.from(field.querySelectorAll<HTMLButtonElement>("button[data-option]"))
@@ -48,6 +49,7 @@ export function InlineChoices({ visual, picks, onPick, zoom, snapshotRequest, on
   onBack(): void;
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
+  const appliedScheme = useRef<{ doc: Document; scheme: ColorScheme; undo: () => void } | null>(null);
   const current = useRef({ visual, picks, onPick, zoom });
   current.current = { visual, picks, onPick, zoom };
   const source = useMemo(() => {
@@ -135,12 +137,19 @@ export function InlineChoices({ visual, picks, onPick, zoom, snapshotRequest, on
     for (const button of doc.querySelectorAll<HTMLButtonElement>("fieldset[data-choice] button[data-option]")) {
       resetOptionAppearance(button);
     }
+    doc.documentElement.style.setProperty("color-scheme", currentAppTheme(), "important");
     return `<!doctype html>${doc.documentElement.outerHTML}`;
   }, [visual.inline_html, visual.choices]);
   const refresh = (loaded = false) => {
     const doc = frame.current?.contentDocument;
     const view = doc?.defaultView;
     if (!doc?.body || !view) return;
+    // Follow the app's light/dark scheme, not the OS's, before reading page colors.
+    const scheme = currentAppTheme();
+    if (loaded || appliedScheme.current?.doc !== doc || appliedScheme.current.scheme !== scheme) {
+      if (appliedScheme.current?.doc === doc) appliedScheme.current.undo();
+      appliedScheme.current = { doc, scheme, undo: forceScheme(doc, scheme) };
+    }
     doc.documentElement.style.setProperty("zoom", String(current.current.zoom));
     const theme = getComputedStyle(document.documentElement);
     const token = (name: string, fallback: string) => theme.getPropertyValue(name).trim() || fallback;
@@ -216,11 +225,15 @@ export function InlineChoices({ visual, picks, onPick, zoom, snapshotRequest, on
     const sync = () => refresh();
     const observer = new MutationObserver(sync);
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "style", "class"] });
-    const system = window.matchMedia?.("(prefers-color-scheme: dark)");
-    system?.addEventListener("change", sync);
+    const light = window.matchMedia?.("(prefers-color-scheme: light)");
+    const dark = window.matchMedia?.("(prefers-color-scheme: dark)");
+    light?.addEventListener?.("change", sync);
+    dark?.addEventListener?.("change", sync);
     return () => {
       observer.disconnect();
-      system?.removeEventListener("change", sync);
+      light?.removeEventListener?.("change", sync);
+      dark?.removeEventListener?.("change", sync);
+      appliedScheme.current = null;
     };
   }, []);
   useEffect(() => {

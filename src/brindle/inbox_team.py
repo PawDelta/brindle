@@ -17,8 +17,10 @@ Every change publishes ``inbox.changed``, so the app re-reads its Inbox."""
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
+from sqlite3 import Connection
 
 from brindle import bus
 from brindle.db import DB
@@ -135,11 +137,45 @@ def poll(db: DB, *, client=None, store=None) -> bool:
         # A feed captured before a successful read must not undo its acknowledgement.
         if version != _read_versions.get(sub, 0):
             return False
-        changed = _seen.get(sub) != rows
+        previous = _seen.get(sub)
+        threads = _change_threads(rows)
+        if threads and (previous is None or threads != _change_threads(previous)):
+            with db.tx() as c:
+                # A recovered share can be linked after its objections have reached the feed.
+                c.executemany("INSERT OR IGNORE INTO inbox_team_changes (owner, doc_id, thread_id)"
+                              " SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM inbox_dismissed WHERE key=?)",
+                              ((sub, doc, thread, _handled_change_key(sub, doc, thread)) for doc, thread in threads))
+        changed = previous != rows
         _seen[sub] = rows
     if changed:
         bus.publish(db, CHANGED)
     return changed
+
+
+def _change_threads(rows: list[dict]) -> set[tuple[str, int]]:
+    return {(r["doc_id"], r["thread_id"]) for r in rows if r["kind"] == CHANGES}
+
+
+def _handled_change_key(owner: str, doc_id: int | str | None, thread_id: int) -> str:
+    return json.dumps(["handled_plan_change", owner, doc_id, thread_id])
+
+
+def remember_handled_changes(c: Connection, plan_id: str) -> None:
+    """Retire the objections seen before the plan was sent back or revised."""
+    share = c.execute("SELECT owner, doc_id FROM plan_shares WHERE plan_id=? AND doc_id IS NOT NULL", (plan_id,)).fetchone()
+    if share is None:
+        return
+    owner, doc = share["owner"], share["doc_id"]
+    rows = c.execute("SELECT thread_id FROM inbox_team_changes WHERE owner=? AND doc_id=?", (owner, doc))
+    c.executemany("INSERT OR IGNORE INTO inbox_dismissed (key) VALUES (?)",
+                  ((_handled_change_key(owner, doc, r["thread_id"]),) for r in rows))
+    c.execute("DELETE FROM inbox_team_changes WHERE owner=? AND doc_id=?", (owner, doc))
+
+
+def change_was_handled(db: DB, owner: str, doc_id: int | str | None, thread_id: int | None) -> bool:
+    return thread_id is not None and db.conn.execute(
+        "SELECT 1 FROM inbox_dismissed WHERE key=?", (_handled_change_key(owner, doc_id, thread_id),)
+    ).fetchone() is not None
 
 
 def _signoffs(rows: list[dict]) -> dict[str, list[dict]]:
