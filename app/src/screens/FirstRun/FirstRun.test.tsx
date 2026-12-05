@@ -29,6 +29,7 @@ function fakeSetup(detections: Detection[], connects: Array<Error | string | nul
   const panes: InstallPane[] = [];
   const setup: Setup = {
     detect: vi.fn(async () => (detections.length > 1 ? detections.shift()! : detections[0])),
+    canInstall: async () => true,
     connect: vi.fn(async () => {
       const outcome = connects.length > 1 ? connects.shift() : connects[0];
       if (outcome) throw outcome;
@@ -99,6 +100,17 @@ describe("FirstRun", () => {
 });
 
 describe("Launch", () => {
+  it("dmg_launch asks to move a bundled app without offering an engine install", async () => {
+    const { setup } = fakeSetup([detection([])], ["move to applications: brindle is running from a mounted disk image"]);
+    const bundled = { ...setup, canInstall: async () => false };
+    render(<Launch setup={bundled}>{() => <p>the app</p>}</Launch>);
+
+    const firstRun = await screen.findByTestId("onboarding");
+    expect(within(firstRun).queryByRole("button", { name: /install/i })).toBeNull();
+    expect(firstRun.getAttribute("data-step")).toBe("move-to-applications");
+    expect(within(firstRun).getAllByRole("button")).toHaveLength(1);
+  });
+
   it("onboarding starts through Launch: the app when the engine is found, else the engine step, which goes on into the app once installed", async () => {
     const found = fakeSetup([detection([...REQUIRED])], [null]);
     render(<Launch setup={found.setup}>{() => <p>the app</p>}</Launch>);
