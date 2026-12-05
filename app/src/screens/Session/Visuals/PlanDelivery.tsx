@@ -55,7 +55,8 @@ export function DeliveryStatus({ item }: { item: PlanChange }) {
   return <span data-state={item.state} onAnimationEnd={item.state === "sent" ? () => dismiss(item.client_id) : undefined}
     className={`inline-flex items-center gap-1 text-xs text-ink-3 ${item.state === "sent" ? "plan-delivery-sent" : ""}`}>
     <span aria-hidden className="size-2 rounded-full border border-current" />
-    {item.state === "sent" ? "Sent" : "Waiting to send"}
+    {item.state === "sent" ? "Sent" : item.state === "waiting_on_text"
+      ? "Waiting for the Library to take this revision's text" : "Waiting to send"}
   </span>;
 }
 

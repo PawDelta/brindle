@@ -1856,19 +1856,24 @@ def test_decision_section_round_trips_to_reader_and_falls_back_for_older_servers
     assert len(sent(backend, f"POST {DESIGN}/revisions")[revs_before:]) == 3
 
 
-@pytest.mark.xfail(strict=True, reason="reproduces the stuck shared plan: a revision the Library's firewall refuses "
-                                       "for good is retried silently and the person is never told or offered a way out")
-def test_a_revision_the_firewall_refuses_for_good_is_told_to_the_person(db, parts, backend, monkeypatch):
+@pytest.mark.parametrize("answer", [
+    {},                         # as pawdelta.com's firewall did: the 403 names no error
+    {"error": "forbidden"},     # the Library's own: this account may not write here, not a refusal of the text
+])
+def test_a_revision_the_firewall_refuses_for_good_is_told_to_the_person(db, parts, backend, monkeypatch, answer):
     pid, lib, net = parts
     monkeypatch.setattr(ad, "_session", lambda client=None, store=None: (net["client"], net["store"]))
     sd.share(db, pid, TEAM, **net)
     revise = lib.revise
-    # As pawdelta.com's firewall did: a body holding a drawing never reaches the Library, and the 403 names no error.
-    backend.routes[f"POST {DESIGN}/revisions"] = lambda f, h: (403, {}) if "<svg" in json.dumps(f) else revise(f, h)
+    # A body holding a drawing never reaches the Library.
+    backend.routes[f"POST {DESIGN}/revisions"] = lambda f, h: (403, answer) if "<svg" in json.dumps(f) else revise(f, h)
     plan_docs.edit(db, pid, 1, "summary", 0, "", "<svg><rect/></svg> ")
     plan_docs.comment(db, pid, 2, {"kind": "section", "section": "summary"}, "Looks right.")
     sd.sync_open(db, **net)
     sd.sync_open(db, **net)
+    if answer:
+        assert sd.link(db, pid)["text_refused"] is None
+        return
 
     # Nobody clicked Approve, and the background pass alone must say the revision was refused: today the gate
     # only says it "hasn't reached the Library yet", the comment waits behind it, and each pass posts it again.
@@ -1876,3 +1881,24 @@ def test_a_revision_the_firewall_refuses_for_good_is_told_to_the_person(db, part
     assert sd.link(db, pid)["local_rev"] == 1 and gate["state"] in plans.GATE_SHUT
     assert gate["unconfirmed"] is not None
     assert [item["state"] for item in sd.author_delivery(db, pid)] != ["waiting"]
+
+
+def test_the_background_pass_posts_a_refused_text_again_only_when_its_turn_comes(db, parts, backend, monkeypatch):
+    pid, lib, net = parts
+    monkeypatch.setattr(ad, "_session", lambda client=None, store=None: (net["client"], net["store"]))
+    sd.share(db, pid, TEAM, **net)
+    revise = lib.revise
+    backend.routes[f"POST {DESIGN}/revisions"] = lambda f, h: (403, {}) if "<svg" in json.dumps(f) else revise(f, h)
+    plan_docs.edit(db, pid, 1, "summary", 0, "", "<svg><rect/></svg> ")
+    # On the refused words: the Library's text doesn't have them, so the comment waits for it.
+    plan_docs.comment(db, pid, 2, {"kind": "text", "section": "summary", "start": 0, "quote": "<svg>"}, "Drawn?")
+    refused = lambda: [f for f in sent(backend, f"POST {DESIGN}/revisions") if "<svg" in json.dumps(f)]  # noqa: E731
+    now = time.time()
+
+    sd.sync_open(db, **net, now=now)
+    sd.sync_open(db, **net, now=now + 60)
+    assert len(refused()) == 1
+    assert [item["state"] for item in sd.author_delivery(db, pid)] == [sd.WAITING_ON_TEXT]
+
+    sd.sync_open(db, **net, now=now + sd.REFUSED_WAIT)      # its turn: posted once more
+    assert len(refused()) == 2

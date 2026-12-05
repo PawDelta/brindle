@@ -106,6 +106,13 @@ REVIEW = ("rev", "reviewers", "sign_offs", "pending_reviewers", "ready", "policy
 STATUSES = ("open", "resolved", "accepted", "rejected")
 REVIEWER_GRANT = {"can_suggest": True, "can_comment": True}   # a reviewer must be able to answer
 SENDING = "sending"          # plan_share_threads.status of a write sent, its answer not yet back (remote_id: -local)
+# A revision's text the Library refused for good (plan_shares.text_refused): the background pass posts
+# the same text again only this long after, never every pass. A refusal of the text: the firewall's codeless
+# 403 (analysis_docs.why_refused), or a 400, 413 or 422 that isn't an org rule's. Anything else (a stale head,
+# the sign-in, an account's access, a timeout) keeps its own path.
+REFUSED_WAIT = 3600.0
+TEXT_REFUSALS = (400, 413, 422)
+WAITING_ON_TEXT = "waiting_on_text"   # author_delivery: a thread whose text the Library refused, so it can't be placed
 # What the person's change to a thread is called in the Library. Not an accept:
 # that is sent only on the text it was made on (_send_revisions), or, on a
 # live draft, as DRAFT_ACCEPT, whose text went with the draft's updates.
@@ -1124,11 +1131,16 @@ def _import(db: DB, p: dict, share_: dict, view: dict) -> dict:
 class _Head:
     """The Library's head as this send knows it: every write is made on it,
     and answers with the whole view after it. A refusal by an org review
-    rule is kept on the plan, whichever write it was."""
+    rule is kept on the plan, whichever write it was. ``background``: the
+    daemon's pass, which posts a text the Library refused for good only on
+    its schedule (plan_shares.text_next_attempt, read against ``now``)."""
 
-    def __init__(self, db: DB, p: dict, doc_id: str, view: dict, client, store):
+    def __init__(self, db: DB, p: dict, doc_id: str, view: dict, client, store, *, now: float | None = None,
+                 background: bool = False):
         self.db, self.p, self.doc_id, self.view, self.client, self.store = db, p, doc_id, view, client, store
+        self.now, self.background = time.time() if now is None else now, background
         self.refused = False            # the Library's latest verdict on a write here was an org rule's refusal
+        self.text_refusal: ad.Refused | None = None     # its refusal of the text, told after the rest went
 
     @property
     def rev(self) -> Any:
@@ -1192,16 +1204,43 @@ def _unsent(db: DB, plan_id: str) -> list:
         (plan_id, plan_docs.PERSON, plan_docs.SUPERVISOR, plan_id, plan_docs.PERSON, plan_id, SENDING)).fetchall()
 
 
+def _held(db: DB, plan_id: str, head: _Head) -> dict | None:
+    """The plan's own revision the Library's head holds, when the head is the
+    one the share last recorded (it may be older than the plan's newest, its
+    text refused or not yet sent); None if the head moved without this plan."""
+    share_ = link(db, plan_id)
+    if share_["local_rev"] > 0 and head.rev == share_["remote_rev"]:
+        return plan_docs.revision(db, plan_id, share_["local_rev"])
+    return None
+
+
+def _waits_on_text(row: Any, held: dict, on_text: set[int]) -> bool:
+    """Whether unsent thread ``row`` can't go until the Library takes the
+    plan's text: its words aren't in the revision the Library holds
+    (``held``), it is an accepted suggestion (it goes with its revision), or
+    it answers a thread that waits so (``on_text``)."""
+    if row["parent_id"] is not None:
+        return row["parent_id"] in on_text
+    if row["kind"] == "suggestion" and row["status"] == "accepted":
+        return True
+    return row["anchor"] is not None and plan_docs._where(held, json.loads(row["anchor"]))["state"] == "detached"
+
+
 def author_delivery(db: DB, plan_id: str) -> list[dict]:
     share = link(db, plan_id)
     if not share or not share["doc_id"]:
         return []
     now = time.time()
     sending = (share["claimed_at"] or 0) > now - CLAIM_FOR
-    items = {}
+    # While the Library refuses the plan's text, what can't be placed on the text it holds says so.
+    held = (plan_docs.revision(db, plan_id, share["local_rev"])
+            if share["text_refused"] is not None and share["local_rev"] > 0 else None)
+    items, on_text = {}, set()
     for row in _unsent(db, plan_id):
+        if held is not None and _waits_on_text(row, held, on_text):
+            on_text.add(row["id"])
         if row["author"] == plan_docs.PERSON:
-            items[row["id"]] = (row, "waiting", None)
+            items[row["id"]] = (row, WAITING_ON_TEXT if row["id"] in on_text else "waiting", None)
     for row in db.conn.execute(
             "SELECT t.id,t.kind,t.parent_id,s.status,s.remote_id FROM plan_share_threads s "
             "JOIN plan_threads t ON t.id=s.local_id WHERE s.plan_id=? AND t.author=? AND "
@@ -1318,17 +1357,56 @@ def record_restore(db: DB, c, plan_id: str, share: dict, view: dict, rev: int) -
     _remember(db, plan_id, view, connection=c)
 
 
+def clear_refusal(c, plan_id: str) -> None:
+    """Forget, in ``c``'s transaction, that the Library refused this plan's text."""
+    c.execute("UPDATE plan_shares SET text_refused=NULL, text_refused_code=NULL, text_refused_rev=NULL,"
+              " text_refused_size=NULL, text_next_attempt=NULL WHERE plan_id=? AND text_refused IS NOT NULL", (plan_id,))
+
+
+def _refused_for_good(status: int, resp: dict) -> bool:
+    """Whether the Library's answer to a revision refuses its text itself, so
+    posting the same text again would only be refused again."""
+    code = resp.get("error")
+    if status == 403:
+        return not code
+    return status in TEXT_REFUSALS and code not in review_policies.REFUSALS
+
+
+def _note_refused(db: DB, plan_id: str, head: _Head, rev: int, status: int, resp: dict, sent: dict) -> None:
+    """Keep the Library's refusal of revision ``rev``'s text on the share, for
+    the gate (plans._gate) and the background pass's schedule."""
+    code = resp.get("error") if isinstance(resp.get("error"), str) else None
+    size = len(json.dumps({"rev": head.rev, **sent}).encode())
+    log.warning("shared doc %s: the Library refused r%s's text (%s%s, %d bytes); the background pass tries "
+                "again in %ds", head.doc_id, rev, status, f" {code}" if code else "", size, REFUSED_WAIT)
+    with db.tx() as c:
+        was = c.execute("SELECT text_refused, text_refused_code, text_refused_rev FROM plan_shares WHERE plan_id=?",
+                        (plan_id,)).fetchone()
+        c.execute("UPDATE plan_shares SET text_refused=?, text_refused_code=?, text_refused_rev=?,"
+                  " text_refused_size=?, text_next_attempt=? WHERE plan_id=?",
+                  (status, code, rev, size, head.now + REFUSED_WAIT, plan_id))
+    if was is None or tuple(was) != (status, code, rev):
+        plan_docs._changed(db, head.p, head.p["rev"])
+
+
 def _send_revision(db: DB, plan_id: str, head: _Head, rev: int) -> bool:
-    """Put local revision ``rev`` on the Library's head. False if it moved since the read."""
+    """Put local revision ``rev`` on the Library's head. False if it moved
+    since the read, or if the Library refused the text for good (kept on the
+    share: _note_refused), so what the person wrote still goes on the head."""
     content = plan_docs.revision(db, plan_id, rev)
     status, resp, sent = _write_revision(head.write, content, head.client)
     if status == 409 and resp.get("error") == "stale":
         head.view = {**head.view, "rev": resp.get("rev")}
         return False
+    if _refused_for_good(status, resp):
+        _note_refused(db, plan_id, head, rev, status, resp, sent)
+        head.text_refusal = ad.Refused.from_response(status, resp, {"rev": head.rev, **sent})
+        return False
     if status != 200:
         raise ad.Refused.from_response(status, resp, {"rev": head.rev, **sent})
     with db.tx() as c:
         _set_head(c, plan_id, head.rev, rev)
+        clear_refusal(c, plan_id)
     return True
 
 
@@ -1403,9 +1481,13 @@ def _send_text(db: DB, plan_id: str, head: _Head) -> bool:
             return False
         with db.tx() as c:        # an earlier send landed and only its answer was lost
             _set_head(c, plan_id, head.rev, held)
+            if held == cur["rev"]:
+                clear_refusal(c, plan_id)
         share_, moved = link(db, plan_id), True
     if share_["local_rev"] == cur["rev"]:
         return moved
+    if head.background and share_["text_next_attempt"] is not None and share_["text_next_attempt"] > head.now:
+        return moved        # the Library refused this text for good: the background pass waits its turn
     return _send_revisions(db, plan_id, share_["owner"], head, cur["rev"]) or moved
 
 
@@ -1425,9 +1507,10 @@ def _send_threads(db: DB, plan_id: str, owner: str, head: _Head, replica=None, a
     on a live draft (``replica``) it goes up here too, and is then marked
     accepted (_send_actions), its text having gone with the draft. A thread
     on the draft's text (it has a cursor) goes only once the relay has that
-    text (_relayed)."""
+    text (_relayed). Without a draft each is placed on the text the
+    Library's head holds (_held): one whose words aren't there waits for it."""
     if replica is None:
-        cur = plan_docs.revision(db, plan_id)
+        cur = _held(db, plan_id, head) or plan_docs.revision(db, plan_id)
     else:
         cur = plan_docs.current(db, plans._row(db, plan_id), replica)
     for t in _unsent(db, plan_id):
@@ -1469,20 +1552,25 @@ def _send_votes(db: DB, plan_id: str, head: _Head) -> bool:
     return sent
 
 
-def _send(db: DB, p: dict, view: dict, client, store, now: float, acked: dict | None = None) -> tuple[bool, bool]:
+def _send(db: DB, p: dict, view: dict, client, store, now: float, acked: dict | None = None,
+          background: bool = False) -> tuple[bool, bool]:
     """Send what was done here: the text first, so what the person wrote on it
     can be placed (on a live draft, threads on its text wait for ``acked``,
-    the threads as they stood when the relay last took the draft). One send
-    at a time: while another holds the plan this one leaves it alone.
+    the threads as they stood when the relay last took the draft). Text the
+    Library refuses for good doesn't stop the rest. One send at a time: while
+    another holds the plan this one leaves it alone. Outside the background
+    pass the text goes whatever the Library said of it before.
     Returns whether the Library took a new revision and whether it took any votes."""
     with db.tx() as c:
         held = c.execute("UPDATE plan_shares SET claimed_at=? WHERE plan_id=? AND (claimed_at IS NULL OR claimed_at<?)",
                          (now, p["id"], now - CLAIM_FOR)).rowcount
+        if held and not background:     # posted now; the mark stays until the Library takes a revision
+            c.execute("UPDATE plan_shares SET text_next_attempt=NULL WHERE plan_id=?", (p["id"],))
     if not held:
         return False, False
     try:
         share_ = link(db, p["id"])
-        head = _Head(db, p, share_["doc_id"], view, client, store)
+        head = _Head(db, p, share_["doc_id"], view, client, store, now=now, background=background)
         # With a live draft the text changes only there: the Library refuses revisions.
         drafting = bool(view.get("draft"))
         pushed = not drafting and _send_text(db, p["id"], head)
@@ -1499,6 +1587,8 @@ def _send(db: DB, p: dict, view: dict, client, store, now: float, acked: dict | 
                             head.view.get("rev"))
         if head.view is not view and not head.refused:      # an answer older than a refusal can't clear it
             _remember(db, p["id"], head.view)
+        if head.text_refusal is not None and not background:     # Sync or Approve answers with it
+            raise head.text_refusal
         return pushed, votes_sent
     finally:
         with db.tx() as c:
@@ -1693,19 +1783,23 @@ def _trade(replica: DraftReplica, live: DraftLink) -> bool:
 
 
 def sync(db: DB, plan_id: str, *, client=None, store=None, now: float | None = None,
-         include_access: bool = False) -> dict:
+         include_access: bool = False, background: bool = False) -> dict:
     """Take a teammate's new text if the plan hasn't changed here, bring back
     what teammates wrote, then send what was done here; with a live draft,
     trade its updates on the document's relay (``relays``) last. Pulled first, so a refused send still
     leaves their comments here. Returns the link, plus ``pulled`` (how many
     things changed here) and ``pushed``. Refused for want of a Team plan the
     server confirms has ended, it syncs nothing and the plan becomes a
-    personal doc; any other failure is raised."""
+    personal doc; any other failure is raised. ``background``: the daemon's
+    pass (sync_open), which posts text the Library refused for good only on
+    its schedule; any other sync posts it again."""
     with plan_docs.revision_guard(db, plan_id):
-        return _sync(db, plan_id, client=client, store=store, now=now, include_access=include_access)
+        return _sync(db, plan_id, client=client, store=store, now=now, include_access=include_access,
+                     background=background)
 
 
-def _sync(db: DB, plan_id: str, *, client, store, now: float | None, include_access: bool) -> dict:
+def _sync(db: DB, plan_id: str, *, client, store, now: float | None, include_access: bool,
+          background: bool = False) -> dict:
     p = plan_docs._plan(db, plan_id)
     client, store = ad._session(client, store)
     access, names = None, None
@@ -1761,7 +1855,7 @@ def _sync(db: DB, plan_id: str, *, client, store, now: float | None, include_acc
     changes += bool(names_changed)
     if changes:
         plan_docs._changed(db, p, p["rev"])
-    pushed, votes_sent = _send(db, p, view, client, store, time.time() if now is None else now, acked)
+    pushed, votes_sent = _send(db, p, view, client, store, time.time() if now is None else now, acked, background)
     delivery_changed = pending_threads and pending_threads.difference(row["id"] for row in _unsent(db, p["id"]))
     if pushed or votes_sent or imported or typed or delivery_changed:
         plan_docs._changed(db, p, p["rev"])
@@ -1909,7 +2003,8 @@ def may_stop(row, who: str | None) -> bool:
         # Reading its design found no document (review_policies.refused keeps this for nothing
         # else), so no review is left to bypass.
         return who == row["owner"]
-    return (row["unconfirmed"] is not None and who == row["owner"] and not row["review_asked"]
+    unconfirmed = row["unconfirmed"] is not None or row["text_refused"] is not None   # its text refused too
+    return (unconfirmed and who == row["owner"] and not row["review_asked"]
             and row["access_refused"] is None and not review.get(review_policies.REFUSED)
             and not plans.demands_review(review))
 
@@ -2034,7 +2129,7 @@ def _note_lapses(db: DB, client, store) -> None:
         _note_ended(db, plans.get(db, due["plan_id"]), _issued(client, store))
 
 
-def sync_open(db: DB, *, client=None, store=None) -> int:
+def sync_open(db: DB, *, client=None, store=None, now: float | None = None) -> int:
     """Sync every shared plan still in review, for the daemon's background
     pass (a building plan's review is closed). One plan's failure doesn't
     stop the rest. Library members can send their review changes. With Team, a plan whose Team
@@ -2063,7 +2158,7 @@ def sync_open(db: DB, *, client=None, store=None) -> int:
     for row in db.conn.execute("SELECT s.plan_id FROM plan_shares s JOIN plans p ON p.id=s.plan_id"
                                " WHERE s.doc_id IS NOT NULL AND p.state IN ('open','redirected')").fetchall():
         try:
-            sync(db, row["plan_id"], client=client, store=store)
+            sync(db, row["plan_id"], client=client, store=store, now=now, background=True)
             done += 1
         except Exception as e:  # noqa: BLE001 - offline, another account's plan: the next pass tries again
             if isinstance(e, ServiceError) and e.code == "restore_in_progress":

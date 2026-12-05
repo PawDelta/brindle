@@ -7198,6 +7198,7 @@
             "state": {
               "enum": [
                 "waiting",
+                "waiting_on_text",
                 "sending",
                 "refused",
                 "unconfirmed",
@@ -8158,7 +8159,8 @@
                 "library_error",
                 "other_account",
                 "other_org",
-                "access_refused"
+                "access_refused",
+                "text_refused"
               ],
               "title": "Reason",
               "type": "string"
@@ -8718,6 +8720,7 @@
         "state": {
           "enum": [
             "waiting",
+            "waiting_on_text",
             "sending",
             "refused",
             "unconfirmed",
@@ -9190,7 +9193,8 @@
                 "library_error",
                 "other_account",
                 "other_org",
-                "access_refused"
+                "access_refused",
+                "text_refused"
               ],
               "title": "Reason",
               "type": "string"
@@ -10935,7 +10939,8 @@
             "library_error",
             "other_account",
             "other_org",
-            "access_refused"
+            "access_refused",
+            "text_refused"
           ],
           "title": "Reason",
           "type": "string"
@@ -14160,6 +14165,7 @@
             "state": {
               "enum": [
                 "waiting",
+                "waiting_on_text",
                 "sending",
                 "refused",
                 "unconfirmed",
@@ -15120,7 +15126,8 @@
                 "library_error",
                 "other_account",
                 "other_org",
-                "access_refused"
+                "access_refused",
+                "text_refused"
               ],
               "title": "Reason",
               "type": "string"

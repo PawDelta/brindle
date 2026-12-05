@@ -317,6 +317,9 @@ def insert_revision(c, plan_id: str, rev: int, author: str, source: str, lede: s
               (plan_id, rev, author, source, lede, json.dumps(sections), markdown, json.dumps(decisions),
                json.dumps(split), ask, json.dumps(changed), at, title))
     from brindle import plans
+    from brindle.pro import shared_docs
+
+    shared_docs.clear_refusal(c, plan_id)       # a new revision is a new text for the Library to judge
 
     plans.withdraw_signoffs(c, plan_id, f"Your held approval was withdrawn. Read revision {rev} before approving.")
 

@@ -92,7 +92,10 @@ GATE_SHUT = (WAITING, CHANGES, CONFLICT)
 # Why the Library couldn't confirm a shared plan's review (plan_shares.unconfirmed), in the person's words.
 OFFLINE, SIGN_IN, KEY_UNAVAILABLE, LIBRARY_ERROR, OTHER_ACCOUNT, OTHER_ORG, ACCESS_REFUSED = (
     "offline", "sign_in", "key_unavailable", "library_error", "other_account", "other_org", "access_refused")
+TEXT_REFUSED = "text_refused"       # the Library refused the plan's newest text for good (plan_shares.text_refused)
 UNCONFIRMED = {
+    TEXT_REFUSED: "The Library refused this revision of the plan, so its review can't be confirmed. Edit the "
+                  "plan to send a new revision, or stop sharing.",
     ACCESS_REFUSED: "The Library refused this account access to the shared plan, so its review can't be "
                     "confirmed. Stop sharing, or edit the reviewers.",
     OFFLINE: "brindle can't reach the Library right now, so it can't confirm this plan's review.",
@@ -487,8 +490,10 @@ def _gate(c, p: dict) -> dict | None:
         state, reason = "ready", None
     is_open = p["state"] == "open"
     unconfirmed = None
-    # A refusal of access is a way out too: the owner can stop sharing or edit the reviewers.
-    held = row["unconfirmed"] or (ACCESS_REFUSED if row["access_refused"] is not None else None)
+    # A refusal of access is a way out too: the owner can stop sharing or edit the reviewers. So is
+    # the Library refusing the plan's text: until a new revision, its review can't be confirmed.
+    held = (row["unconfirmed"] or (ACCESS_REFUSED if row["access_refused"] is not None else None)
+            or (TEXT_REFUSED if row["text_refused"] is not None else None))
     if is_open and held is not None:
         unconfirmed = {"reason": held,
                        "message": UNCONFIRMED.get(held, UNCONFIRMED[LIBRARY_ERROR]),

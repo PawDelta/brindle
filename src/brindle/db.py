@@ -1433,7 +1433,16 @@ CREATE TABLE IF NOT EXISTS plan_shares (
     approve_refused TEXT,          -- why a held Approve wasn't applied, for the person
     access_refused TEXT,           -- the Library refused this account access; NULL once it next gives a whole answer
     review_asked INTEGER NOT NULL DEFAULT 0,  -- 1 once any review state seen here had required reviewers or org rules
-    names_pending TEXT              -- set when an unavailable directory left names to resolve
+    names_pending TEXT,             -- set when an unavailable directory left names to resolve
+    -- The Library refused a revision's text for good (a 4xx that is no stale head, org rule or sign-in):
+    -- its HTTP status, its error code if it gave one, the local revision refused and the body's size in
+    -- bytes. The background pass posts it again only from text_next_attempt. A new revision (plan_docs.
+    -- insert_revision), an explicit sync or the Library taking the text clears them (shared_docs).
+    text_refused INTEGER,
+    text_refused_code TEXT,
+    text_refused_rev INTEGER,
+    text_refused_size INTEGER,
+    text_next_attempt REAL
 );
 -- Which Library revision holds each local revision of a shared plan, as the share's
 -- (local_rev, remote_rev) link had it whenever publish, import or restore set it: the two
@@ -2814,7 +2823,9 @@ class DB:
         share_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_shares)")}
         for col, kind in (("org_id", "TEXT"), ("lapsed_at", "REAL"), ("unconfirmed", "TEXT"),
                           ("approve_wanted", "TEXT"), ("approve_refused", "TEXT"), ("access_refused", "TEXT"),
-                          ("names_pending", "TEXT")):
+                          ("names_pending", "TEXT"), ("text_refused", "INTEGER"), ("text_refused_code", "TEXT"),
+                          ("text_refused_rev", "INTEGER"), ("text_refused_size", "INTEGER"),
+                          ("text_next_attempt", "REAL")):
             if col not in share_cols:
                 self.conn.execute(f"ALTER TABLE plan_shares ADD COLUMN {col} {kind}")
         if "review_asked" not in share_cols:

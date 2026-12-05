@@ -633,7 +633,7 @@ class PlanUnconfirmedDTO(_DTO):
     the share, ``access_refused``, or the review can't be confirmed)."""
 
     reason: Literal["offline", "sign_in", "key_unavailable", "library_error", "other_account", "other_org",
-                    "access_refused"]
+                    "access_refused", "text_refused"]
     message: str
     approval_held: bool = False
     can_stop_sharing: bool = False
@@ -693,7 +693,7 @@ class DesignTaskDTO(_DTO):
 class PlanDeliveryItemDTO(_DTO):
     client_id: str
     tail: str
-    state: Literal["waiting", "sending", "refused", "unconfirmed", "sent"]
+    state: Literal["waiting", "waiting_on_text", "sending", "refused", "unconfirmed", "sent"]
     body: dict[str, Any]
     code: str | None = None
 

@@ -1369,7 +1369,14 @@ export interface PlanUnconfirmedDTO {
   can_stop_sharing?: boolean;
   message: string;
   reason:
-    "offline" | "sign_in" | "key_unavailable" | "library_error" | "other_account" | "other_org" | "access_refused";
+    | "offline"
+    | "sign_in"
+    | "key_unavailable"
+    | "library_error"
+    | "other_account"
+    | "other_org"
+    | "access_refused"
+    | "text_refused";
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
@@ -1381,7 +1388,7 @@ export interface PlanDeliveryItemDTO {
   };
   client_id: string;
   code?: string | null;
-  state: "waiting" | "sending" | "refused" | "unconfirmed" | "sent";
+  state: "waiting" | "waiting_on_text" | "sending" | "refused" | "unconfirmed" | "sent";
   tail: string;
 }
 /**
