@@ -249,6 +249,7 @@ def test_bedrock_llama_takes_a_failed_tool_in_its_text(opener):
     assert (reply.usage.input_tokens, reply.usage.output_tokens) == (120, 33)
 
 
+@pytest.mark.variant("Vertex Claude must stream through the regional publisher endpoint with a Google bearer token")
 def test_vertex_claude_streams_with_a_google_token(opener):
     events = [
         {"type": "message_start", "message": {"model": "claude-x", "usage": {"input_tokens": 12, "output_tokens": 1}}},

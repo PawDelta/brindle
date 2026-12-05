@@ -34,6 +34,7 @@ def root(db, repo):
     return ws
 
 
+@pytest.mark.variant("a malformed supervisor tool call must return a tool error through MCP")
 def test_supervisor_tools_lists_and_calls_brindle_tools(db, root, monkeypatch):
     from brindle import mcp_server
 

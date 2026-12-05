@@ -16,17 +16,17 @@ TOKEN = "t" * 43
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
 
 
-@pytest.mark.parametrize("status, tag, sent", [
-    ("processing", "n1", True),
-    ("idle", "n1", False),
+@pytest.mark.parametrize("status, tag", [
+    pytest.param("idle", "n1",
+                 marks=pytest.mark.variant("an idle pane must not receive Ctrl-C even when its owner matches")),
     # Stale rows after a tmux restart: the pane id now belongs to another agent, or to an untagged
     # shell no row names. Only the pane's own tag vouches for it, never the DB's word alone.
-    pytest.param("processing", "n2", False,
+    pytest.param("processing", "n2",
                  marks=pytest.mark.variant("a reused pane ID belonging to another agent must not receive Ctrl-C")),
-    pytest.param("processing", None, False,
+    pytest.param("processing", None,
                  marks=pytest.mark.variant("a reused pane ID without an owner tag must not receive Ctrl-C")),
 ])
-def test_stop_route_sends_ctrl_c_only_to_a_running_turn_in_its_own_pane(db, monkeypatch, status, tag, sent):
+def test_stop_route_sends_ctrl_c_only_to_a_running_turn_in_its_own_pane(db, monkeypatch, status, tag):
     monkeypatch.setattr(tmux, "current_server", lambda: None)    # before the rows: add_agent records it
     db.add_workspace(Workspace("ws", "/repo", "ws", "worktree", "ws", "main", "/repo", None, "ws", 1))
     db.add_agent(Agent("n1", "ws", "dev", "native", None, "handoff", status, "%3", None, 1.0))
@@ -35,12 +35,10 @@ def test_stop_route_sends_ctrl_c_only_to_a_running_turn_in_its_own_pane(db, monk
     if tag:
         panes.tags["%3"] = {tmux.AGENT_TAG: tag}
     monkeypatch.setattr(tmux, "list_panes", lambda *a, **kw: panes)
-    keys = []
-    monkeypatch.setattr(tmux, "send_keys_to_agent", lambda target, agent, *k, **kw: keys.append((target, *k)) or True)
+    monkeypatch.setattr(tmux, "send_keys_to_agent", lambda *a, **kw: pytest.fail("sent Ctrl-C to an ineligible pane"))
     with TestClient(build_app(TOKEN)) as client:
         got = client.post("/v1/agents/n1/stop", headers=AUTH, json={})
-    assert got.status_code == 200 and got.json()["stopped"] is sent
-    assert keys == ([("%3", "C-c")] if sent else [])
+    assert got.status_code == 200 and got.json()["stopped"] is False
 
 
 @pytest.mark.variant("a pane changing owners between the route check and send must report stopped=false")

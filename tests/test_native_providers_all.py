@@ -93,7 +93,8 @@ def test_explicit_azure_deployment_works_without_catalog_entry(tmp_path, monkeyp
 
 
 @pytest.mark.parametrize("model,version,limit_field,cold_cache,explicit", [
-    ("gpt-4o", "2024-06-01", "max_tokens", False, False),
+    pytest.param("gpt-4o", "2024-06-01", "max_tokens", False, False,
+                 marks=pytest.mark.variant("a standard Azure deployment must keep max_tokens on its older API version")),
     pytest.param("o3", "2025-04-01-preview", "max_completion_tokens", True, False,
                  marks=pytest.mark.variant("a cold catalog must still resolve an inferred Azure reasoning route")),
     pytest.param("o3", "2025-04-01-preview", "max_completion_tokens", True, True, id="explicit-cold-o3",
