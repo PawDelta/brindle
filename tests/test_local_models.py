@@ -52,7 +52,7 @@ def fake_ollama(monkeypatch):
     monkeypatch.setattr("brindle.knowledge.repo_key", lambda root: str(root))
     monkeypatch.setattr(serve, "warm", lambda server, model, timeout=0: state["warmed"].append((server.host, model)) or True)
     monkeypatch.setattr(serve.time, "sleep", lambda s: None)
-    monkeypatch.setattr("brindle.procs.birth_of", lambda pid: "born" if pid == FakePopen.pid else None)
+    monkeypatch.setattr("brindle.procs.birth_of", lambda pid, **kw: "born" if pid == FakePopen.pid else None)
     return state
 
 
@@ -156,12 +156,23 @@ def test_stop_unused_keeps_a_server_a_running_session_uses(db, monkeypatch, fake
 def test_stop_unused_leaves_a_process_that_reused_the_recorded_pid(db, monkeypatch, fake_serve):
     p = fake_serve()
     with monkeypatch.context() as earlier:
-        earlier.setattr("brindle.procs.birth_of", lambda pid: "the server brindle started")
+        earlier.setattr("brindle.procs.birth_of", lambda pid, **kw: "the server brindle started")
         serve.record_started("http://localhost:11434", p.pid)
     monkeypatch.setattr(serve, "hosts_in_use", lambda db: set())
     assert serve.stop_unused(db) == []
     assert p.poll() is None
     assert serve.started_servers() == {}
+
+
+@pytest.mark.variant("the recorder (a terminal) and the stopper (the daemon) differ in TZ, which ps formats a birth by")
+def test_stop_unused_knows_its_server_from_another_timezone(db, monkeypatch, fake_serve):
+    p = fake_serve()
+    monkeypatch.setenv("TZ", "Asia/Tokyo")
+    serve.record_started("http://localhost:11434", p.pid)
+    monkeypatch.setenv("TZ", "America/New_York")
+    monkeypatch.setattr(serve, "hosts_in_use", lambda db: set())
+    assert len(serve.stop_unused(db, grace=2.0)) == 1
+    p.wait(timeout=5)
 
 
 def _root_ws(db, repo):

@@ -106,7 +106,7 @@ def record_started(host: str, pid: int) -> None:
     from brindle import procs
 
     try:
-        birth = procs.birth_of(pid)
+        birth = procs.birth_of(pid, steady=True)
     except (OSError, subprocess.SubprocessError, spawn.Busy):
         birth = None     # it runs on, and brindle will never stop it
     records = _records()
@@ -283,7 +283,7 @@ def _stop_group(pid: int, birth: str, grace: float) -> bool:
         if pid not in listed or listed[pid].birth != birth:
             return False
         return procs.end(procs.descendants([pid], listed), listed) > 0
-    if procs.birth_of(pid) != birth:
+    if procs.birth_of(pid, steady=True) != birth:
         return False
     try:
         pidctl.terminate_tree(pid)
@@ -294,7 +294,7 @@ def _stop_group(pid: int, birth: str, grace: float) -> bool:
         time.sleep(0.1)
     # With the server gone its group still holds the runners, and the pid isn't
     # given out while it does; another birth at the pid means the group emptied.
-    if procs.birth_of(pid) in (birth, None):
+    if procs.birth_of(pid, steady=True) in (birth, None):
         try:
             pidctl.kill_tree(pid)
         except (ProcessLookupError, PermissionError):
@@ -342,7 +342,7 @@ def stop_unused(db, grace: float = 5.0) -> list[str]:
         if host in in_use:
             continue
         try:
-            ours = birth is not None and procs.birth_of(pid) == birth and _is_ollama_serve(pid)
+            ours = birth is not None and procs.birth_of(pid, steady=True) == birth and _is_ollama_serve(pid)
         except unknown:
             continue     # can't be told: keep the record for the next sweep
         # Refused (spawn.Busy) past the request's deadline with nothing stopped
