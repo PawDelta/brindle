@@ -1,9 +1,14 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { VisualDTO } from "../../../api/client";
+import { forceScheme } from "./frame";
 import { VisualReader } from "./VisualReader";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  delete document.documentElement.dataset.theme;
+  vi.unstubAllGlobals();
+});
 
 const visual: VisualDTO = {
   id: "v_inline", session: "supervisor", by: "supervisor", kind: "visual", rev: 1,
@@ -151,4 +156,278 @@ it("clears each legend's needs-answer state as the remaining count drops", () =>
   expect(second.hasAttribute("data-needs-answer")).toBe(false);
   expect(screen.queryByTestId("visual-unpicked")).toBeNull();
   expect(send.disabled).toBe(false);
+});
+
+type Scheme = "light" | "dark";
+
+const APP_TOKENS: Record<Scheme, string> = {
+  light: "--canvas: #f4f6f6; --ink: #0e1716;",
+  dark: "--canvas: #080d0b; --ink: #e8f0eb;",
+};
+
+const themedPageHtml = `
+  <style>
+    :root { --bg: #fbfbfa; --panel: #ffffff; --ink: #1d1d1f; --line: #e7e7e4; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #18181a; --panel: #202023; --ink: #ececee; --line: #2e2e32; }
+    }
+    body { margin: 0; background: var(--bg); color: var(--ink); }
+    fieldset { background: var(--panel); border: 1px solid var(--line); }
+    button { background: var(--bg); color: var(--ink); border: 1px solid var(--line); }
+  </style>
+  <fieldset data-choice="first">
+    <legend>First question</legend>
+    <button data-option="A">Option A</button>
+    <button data-option="B">Option B</button>
+  </fieldset>
+`;
+
+/* Minimal browser-faithful CSS cascade for jsdom, which neither evaluates prefers-color-scheme
+   @media rules nor resolves var() inside getComputedStyle. Evaluates prefers-color-scheme against
+   the simulated OS `system` scheme unless the page rewrote the media query. */
+function installBrowserStyles(doc: Document, system: () => Scheme, width = 800) {
+  const view = doc.defaultView!;
+  const realComputed = view.getComputedStyle.bind(view);
+  const matchesMedia = (text: string): boolean => {
+    const trimmed = text.trim();
+    if (!trimmed) return true;
+    return trimmed.split(",").some((raw) => {
+      const part = raw.trim().toLowerCase();
+      if (!part || part === "all" || part === "screen") return true;
+      if (part === "not all") return false;
+      const negated = part.startsWith("not ");
+      const body = negated ? part.slice(4) : part;
+      const schemeOk = Array.from(body.matchAll(/\(\s*prefers-color-scheme\s*:\s*(light|dark)\s*\)/g))
+        .every((m) => m[1] === system());
+      const minOk = Array.from(body.matchAll(/\(\s*min-width\s*:\s*(-?\d+)px\s*\)/g))
+        .every((m) => width >= Number(m[1]));
+      const maxOk = Array.from(body.matchAll(/\(\s*max-width\s*:\s*(-?\d+)px\s*\)/g))
+        .every((m) => width <= Number(m[1]));
+      const matched = schemeOk && minOk && maxOk;
+      return negated ? !matched : matched;
+    });
+  };
+  const collectRules = (rules: CSSRuleList, out: CSSStyleRule[]) => {
+    for (const rule of Array.from(rules)) {
+      if ("media" in rule && "cssRules" in rule) {
+        if (matchesMedia((rule as CSSMediaRule).media.mediaText)) collectRules((rule as CSSMediaRule).cssRules, out);
+      } else if ("selectorText" in rule && "style" in rule) {
+        out.push(rule as CSSStyleRule);
+      }
+    }
+  };
+  const activeRules = (): CSSStyleRule[] => {
+    const out: CSSStyleRule[] = [];
+    for (const sheet of Array.from(doc.styleSheets)) {
+      if (!matchesMedia(sheet.media?.mediaText ?? "")) continue;
+      try { collectRules(sheet.cssRules, out); } catch { /* ignore */ }
+    }
+    return out;
+  };
+  const readColorScheme = (rules: CSSStyleRule[]): string => {
+    const root = doc.documentElement;
+    let normal = "";
+    let important = "";
+    const check = (style: CSSStyleDeclaration | undefined) => {
+      if (!style) return;
+      const value = style.getPropertyValue("color-scheme").trim();
+      if (!value) return;
+      if (style.getPropertyPriority("color-scheme") === "important") important = value;
+      else normal = value;
+    };
+    for (const rule of rules) if (root.matches(rule.selectorText)) check(rule.style);
+    check(root.style);
+    return important || normal || "normal";
+  };
+  const toRgb = (raw: string, scheme: string): string => {
+    const value = raw.trim();
+    const hex3 = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/i.exec(value);
+    if (hex3) return `rgb(${parseInt(hex3[1] + hex3[1], 16)}, ${parseInt(hex3[2] + hex3[2], 16)}, ${parseInt(hex3[3] + hex3[3], 16)})`;
+    const hex6 = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(value);
+    if (hex6) return `rgb(${parseInt(hex6[1], 16)}, ${parseInt(hex6[2], 16)}, ${parseInt(hex6[3], 16)})`;
+    const dark = /\bdark\b/i.test(scheme) && !/\blight\b/i.test(scheme);
+    if (/^canvas$/i.test(value)) return dark ? "rgb(18, 18, 18)" : "rgb(255, 255, 255)";
+    if (/^canvastext$/i.test(value)) return dark ? "rgb(255, 255, 255)" : "rgb(0, 0, 0)";
+    return value;
+  };
+  const varsFor = (element: Element, rules: CSSStyleRule[]): Record<string, string> => {
+    const chain: Element[] = [];
+    for (let el: Element | null = element; el; el = el.parentElement) chain.unshift(el);
+    const vars: Record<string, string> = {};
+    for (const el of chain) {
+      for (const rule of rules) {
+        if (!el.matches(rule.selectorText)) continue;
+        for (let i = 0; i < rule.style.length; i++) {
+          const name = rule.style.item(i);
+          if (name.startsWith("--")) vars[name] = rule.style.getPropertyValue(name).trim();
+        }
+      }
+      const inline = (el as HTMLElement).style;
+      if (inline) {
+        for (let i = 0; i < inline.length; i++) {
+          const name = inline.item(i);
+          if (name.startsWith("--")) vars[name] = inline.getPropertyValue(name).trim();
+        }
+      }
+    }
+    return vars;
+  };
+  const resolveVars = (value: string, vars: Record<string, string>): string =>
+    value.replace(/var\(\s*(--[\w-]+)\s*(?:,\s*([^)]+))?\)/g, (_, name: string, fallback?: string) =>
+      vars[name] ? resolveVars(vars[name], vars) : (fallback?.trim() ?? ""));
+  const readColorProp = (element: Element, prop: "background-color" | "color", rules: CSSStyleRule[], scheme: string): string => {
+    const vars = varsFor(element, rules);
+    let normal = "";
+    let important = "";
+    const check = (style: CSSStyleDeclaration | undefined) => {
+      if (!style) return;
+      const direct = style.getPropertyValue(prop).trim();
+      const short = prop === "background-color" ? style.getPropertyValue("background").trim() : "";
+      const raw = direct || short;
+      if (!raw) return;
+      const prio = direct ? style.getPropertyPriority(prop) : style.getPropertyPriority("background");
+      const resolved = resolveVars(raw, vars).trim();
+      if (!resolved) return;
+      if (prio === "important") important = resolved;
+      else normal = resolved;
+    };
+    for (const rule of rules) if (element.matches(rule.selectorText)) check(rule.style);
+    check((element as HTMLElement).style);
+    const winner = important || normal;
+    if (winner) return toRgb(winner, scheme);
+    if (prop === "color") {
+      return element.parentElement ? readColorProp(element.parentElement, "color", rules, scheme) : toRgb("CanvasText", scheme);
+    }
+    return "rgba(0, 0, 0, 0)";
+  };
+  view.getComputedStyle = ((element: Element, pseudo?: string | null) => {
+    const base = realComputed(element, pseudo);
+    if (pseudo) return base;
+    const rules = activeRules();
+    const colorScheme = readColorScheme(rules);
+    const bg = readColorProp(element, "background-color", rules, colorScheme);
+    const ink = readColorProp(element, "color", rules, colorScheme);
+    return new Proxy(base, {
+      get(target, prop, receiver) {
+        if (prop === "backgroundColor") return bg;
+        if (prop === "color") return ink;
+        if (prop === "colorScheme") return colorScheme;
+        if (prop === "getPropertyValue") {
+          return (name: string) => name === "background-color" ? bg : name === "color" ? ink : name === "color-scheme" ? colorScheme : target.getPropertyValue(name);
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+  }) as typeof view.getComputedStyle;
+}
+
+function stubSystemScheme(system: () => Scheme) {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    media: query,
+    get matches() {
+      const m = /\(\s*prefers-color-scheme\s*:\s*(light|dark)\s*\)/i.exec(query);
+      return m ? m[1].toLowerCase() === system() : false;
+    },
+    addEventListener() {},
+    removeEventListener() {},
+  }));
+}
+
+it.each([
+  { label: "app forced light while system is dark", forced: "light" as const, system: "dark" as const, expected: "light" as const },
+  { label: "app forced dark while system is light", forced: "dark" as const, system: "light" as const, expected: "dark" as const },
+  { label: "app matching light system", forced: undefined, system: "light" as const, expected: "light" as const },
+  { label: "app matching dark system", forced: undefined, system: "dark" as const, expected: "dark" as const },
+])("follows the app theme for page background, text and choice buttons ($label)", async ({ forced, system, expected }) => {
+  let systemNow: Scheme = system;
+  stubSystemScheme(() => systemNow);
+  if (forced) document.documentElement.dataset.theme = forced;
+  else delete document.documentElement.dataset.theme;
+
+  const client = {
+    visuals: vi.fn(), answerVisual: vi.fn(), dismissVisual: vi.fn(),
+    keepVisual: vi.fn(), unkeepVisual: vi.fn(), markVisualRead: vi.fn(),
+  };
+  const row: VisualDTO = { ...visual, inline_html: themedPageHtml, choices: [visual.choices![0]] };
+  render(<>
+    <style>{`:root { ${APP_TOKENS.dark} } :root[data-theme="light"] { ${APP_TOKENS.light} }`}</style>
+    <VisualReader client={client} visual={row} onBack={() => {}} onAnswered={() => {}} />
+  </>);
+  const frame = screen.getByTitle<HTMLIFrameElement>(row.title);
+  const doc = frame.contentDocument!;
+  doc.documentElement.innerHTML = new DOMParser().parseFromString(frame.srcdoc, "text/html").documentElement.innerHTML;
+  installBrowserStyles(doc, () => systemNow);
+  fireEvent.load(frame);
+
+  const expectedColors = {
+    light: { pageBg: "rgb(251, 251, 250)", text: "rgb(29, 29, 31)", buttonBg: "rgb(255, 255, 255)" },
+    dark: { pageBg: "rgb(24, 24, 26)", text: "rgb(236, 236, 238)", buttonBg: "rgb(32, 32, 35)" },
+  };
+  const check = (scheme: Scheme) => {
+    const view = doc.defaultView!;
+    const body = view.getComputedStyle(doc.body);
+    const button = view.getComputedStyle(doc.querySelector<HTMLButtonElement>('[data-option="A"]')!);
+    expect(body.backgroundColor).toBe(expectedColors[scheme].pageBg);
+    expect(body.color).toBe(expectedColors[scheme].text);
+    expect(button.backgroundColor).toBe(expectedColors[scheme].buttonBg);
+    expect(button.color).toBe(expectedColors[scheme].text);
+  };
+
+  check(expected);
+
+  // Switching the app theme live updates the already-loaded inline visual in place.
+  const next: Scheme = expected === "light" ? "dark" : "light";
+  await act(async () => {
+    document.documentElement.dataset.theme = next;
+    await Promise.resolve();
+  });
+  check(next);
+});
+
+it("overrides :root color-scheme !important with the app theme in a dark app and restores priority on undo", () => {
+  stubSystemScheme(() => "light");
+  document.documentElement.dataset.theme = "dark";
+  const html = `
+    <style>
+      :root { color-scheme: only light !important; }
+      body { background: Canvas; color: CanvasText; }
+    </style>
+    <fieldset data-choice="first">
+      <legend>First question</legend>
+      <button data-option="A">Option A</button>
+    </fieldset>
+  `;
+  const client = {
+    visuals: vi.fn(), answerVisual: vi.fn(), dismissVisual: vi.fn(),
+    keepVisual: vi.fn(), unkeepVisual: vi.fn(), markVisualRead: vi.fn(),
+  };
+  const row: VisualDTO = { ...visual, inline_html: html, choices: [visual.choices![0]] };
+  render(<>
+    <style>{`:root { ${APP_TOKENS.dark} } :root[data-theme="light"] { ${APP_TOKENS.light} }`}</style>
+    <VisualReader client={client} visual={row} onBack={() => {}} onAnswered={() => {}} />
+  </>);
+  const frame = screen.getByTitle<HTMLIFrameElement>(row.title);
+  const doc = frame.contentDocument!;
+  doc.documentElement.innerHTML = new DOMParser().parseFromString(frame.srcdoc, "text/html").documentElement.innerHTML;
+  installBrowserStyles(doc, () => "light");
+  fireEvent.load(frame);
+
+  const view = doc.defaultView!;
+  expect(view.getComputedStyle(doc.documentElement).colorScheme).toBe("dark");
+  expect(doc.documentElement.style.getPropertyPriority("color-scheme")).toBe("important");
+  expect(view.getComputedStyle(doc.body).backgroundColor).toBe("rgb(18, 18, 18)");
+  expect(view.getComputedStyle(doc.body).color).toBe("rgb(255, 255, 255)");
+  const button = view.getComputedStyle(doc.querySelector<HTMLButtonElement>('[data-option="A"]')!);
+  expect(button.backgroundColor).toBe("rgb(18, 18, 18)");
+  expect(button.color).toBe("rgb(255, 255, 255)");
+
+  // forceScheme restores both a prior color-scheme value and its !important priority on undo.
+  doc.documentElement.style.setProperty("color-scheme", "only light", "important");
+  const undo = forceScheme(doc, "dark");
+  expect(doc.documentElement.style.getPropertyValue("color-scheme")).toBe("dark");
+  expect(doc.documentElement.style.getPropertyPriority("color-scheme")).toBe("important");
+  undo();
+  expect(doc.documentElement.style.getPropertyValue("color-scheme")).toBe("only light");
+  expect(doc.documentElement.style.getPropertyPriority("color-scheme")).toBe("important");
 });

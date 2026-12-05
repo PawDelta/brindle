@@ -606,3 +606,50 @@ def test_cache_expires_is_bounded_and_can_be_cleared():
     assert len(check._cache) == 128
     assert all(isinstance(k, bytes) and len(k) == 32 for k in check._cache)
     assert "secret" not in repr(check._cache)
+
+
+def test_in_flight_follower_honors_shorter_discovery_budget():
+    import threading
+
+    started, release = threading.Event(), threading.Event()
+    calls = []
+
+    def discover(request, budget):
+        calls.append(budget)
+        started.set()
+        assert release.wait(5)
+        return ma.Catalog(frozenset({"wanted"}), "openai", complete=True, authoritative=True)
+
+    check = ma.ModelAvailabilityChecker(discover=discover)
+    leader_out = []
+    follower_out = []
+    short_budget = 0.02
+
+    leader = threading.Thread(
+        target=lambda: leader_out.append(check.check(profile(), effective_env={"KEY": "k"})),
+        daemon=True,
+    )
+    follower = threading.Thread(
+        target=lambda: follower_out.append(check.check(profile(), effective_env={"KEY": "k"}, timeout=short_budget)),
+        daemon=True,
+    )
+    leader.start()
+    try:
+        assert started.wait(5)
+        follower.start()
+        follower.join(2)
+        assert not follower.is_alive()
+        assert len(follower_out) == 1
+        assert follower_out[0].status == "unverified" and "timed out" in follower_out[0].explanation
+        assert leader.is_alive()
+        release.set()
+        leader.join(5)
+    finally:
+        release.set()
+        leader.join(5)
+        follower.join(5)
+
+    assert len(calls) == 1
+    assert len(leader_out) == 1 and leader_out[0].status == "available"
+    assert check.check(profile(), effective_env={"KEY": "k"}).status == "available"
+    assert len(calls) == 1

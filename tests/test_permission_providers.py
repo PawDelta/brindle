@@ -1217,6 +1217,374 @@ def test_codex_hook_trust_is_per_codex_home(ws, monkeypatch, tmp_path):
     assert codex_hook.ensure("codex") == codex_hook.REMOVED and FakeAppServer.calls == []
 
 
+def test_codex_hook_launch_flags_shares_confirmation_and_rechecks_revisions(ws, monkeypatch, tmp_path):
+    """Concurrent Codex launches share one hook inspection and reuse the confirmed
+    result per Codex home, binary, hook definition and config revision, rechecking
+    cheaply on every change and falling back when a revision can't be established."""
+    import threading
+    from concurrent.futures import Future
+
+    binary = tmp_path / "codex-bin"
+    binary.write_text("#!/bin/sh\n", encoding="utf-8")
+    binary.chmod(0o755)
+    monkeypatch.setattr("brindle.providers.codex_binary", lambda: str(binary))
+    monkeypatch.setattr(codex_hook, "_AppServer", FakeAppServer)
+    turn_on(ws)
+    codex_hook.trust(str(binary), codex_hook.inspect(str(binary)))
+
+    cond = threading.Condition()
+    release = threading.Event()
+    inspections: list[str] = []
+    joined: list[int] = []
+    block_first = [True]
+
+    class GatedAppServer(FakeAppServer):
+        def call(self, method, params):
+            if method == "hooks/list":
+                with cond:
+                    inspections.append(str(codex_hook.codex_home()))
+                    cond.notify_all()
+                if block_first[0]:
+                    assert release.wait(5)
+            return super().call(method, params)
+
+    monkeypatch.setattr(codex_hook, "_AppServer", GatedAppServer)
+    real_result = Future.result
+
+    def traced_result(self, *a, **kw):
+        in_flight = getattr(codex_hook, "_in_flight", None)
+        lock = getattr(codex_hook, "_hook_lock", None)
+        if isinstance(in_flight, dict) and lock is not None:
+            with lock:
+                matched = self in in_flight.values()
+            if matched:
+                with cond:
+                    joined.append(1)
+                    cond.notify_all()
+        return real_result(self, *a, **kw)
+
+    monkeypatch.setattr(Future, "result", traced_result)
+
+    results: list[list[str]] = []
+    threads = [threading.Thread(target=lambda: results.append(codex_hook.launch_flags(ws.path))) for _ in range(2)]
+    for t in threads:
+        t.start()
+    try:
+        with cond:
+            assert cond.wait_for(lambda: len(inspections) + len(joined) >= 2, 5)
+        release.set()
+        for t in threads:
+            t.join(5)
+    finally:
+        release.set()
+        for t in threads:
+            t.join(5)
+
+    want = codex_hook.config_flags()
+    assert results == [want, want]
+    assert len(inspections) == 1
+
+    # Subsequent call with unchanged revisions reuses the confirmation without inspecting Codex.
+    block_first[0] = False
+    assert codex_hook.launch_flags(ws.path) == want
+    assert len(inspections) == 1
+
+    # Config revision change forces a fresh inspection, then caches the new revision.
+    cfg = codex_hook.codex_home() / "config.toml"
+    cfg.write_text('model = "gpt-6.2-sol"\n' + cfg.read_text(encoding="utf-8"), encoding="utf-8")
+    assert codex_hook.launch_flags(ws.path) == want
+    assert len(inspections) == 2
+    assert codex_hook.launch_flags(ws.path) == want
+    assert len(inspections) == 2
+
+    # Binary revision change forces a fresh inspection.
+    binary.write_text("#!/bin/sh\n# upgraded-codex\n", encoding="utf-8")
+    assert codex_hook.launch_flags(ws.path) == want
+    assert len(inspections) == 3
+
+    # Hook definition change forces re-trust and caches the new confirmed definition.
+    monkeypatch.setattr(codex_hook, "TIMEOUT", codex_hook.TIMEOUT + 1)
+    updated = codex_hook.config_flags()
+    before_def = len(inspections)
+    assert codex_hook.launch_flags(ws.path) == updated
+    assert len(inspections) > before_def
+    after_def = len(inspections)
+    assert codex_hook.launch_flags(ws.path) == updated
+    assert len(inspections) == after_def
+
+    # A different Codex home cannot reuse the first home's confirmation.
+    from brindle import provider_homes
+
+    other_home = tmp_path / "other-codex-home"
+    other_home.mkdir()
+    (other_home / provider_homes.SIGNED_IN).write_text("1\n", encoding="utf-8")
+    monkeypatch.setenv("BRINDLE_CODEX_CONFIG_HOME", str(other_home))
+    assert codex_hook.codex_home() == other_home
+    before_home = len(inspections)
+    assert codex_hook.launch_flags(ws.path) == updated
+    assert len(inspections) > before_home
+
+    # When binary revision cannot be established, every call falls back to inspecting Codex.
+    monkeypatch.setattr("brindle.providers.codex_binary", lambda: str(tmp_path / "missing-codex"))
+    before_missing = len(inspections)
+    assert codex_hook.launch_flags(ws.path) == updated
+    assert codex_hook.launch_flags(ws.path) == updated
+    assert len(inspections) == before_missing + 2
+
+    # Atomic binary replacement between trust()'s verification and cache publication must not cache the new binary.
+    monkeypatch.setattr("brindle.providers.codex_binary", lambda: str(binary))
+    monkeypatch.setattr(codex_hook, "TIMEOUT", codex_hook.TIMEOUT + 1)
+    replaced_flags = codex_hook.config_flags()
+    replacement = tmp_path / "codex-replacement"
+    replacement.write_text("#!/bin/sh\n# replacement-binary\n", encoding="utf-8")
+    replacement.chmod(0o755)
+    verified_in_trust, binary_replaced = threading.Event(), threading.Event()
+    hook_callback = [None]
+    on_follower_return = [None]
+
+    class HookedAppServer(FakeAppServer):
+        def call(self, method, params):
+            out = super().call(method, params)
+            if method == "hooks/list":
+                with cond:
+                    inspections.append(str(codex_hook.codex_home()))
+                    cond.notify_all()
+                cb = hook_callback[0]
+                if cb is not None:
+                    cb(out)
+            return out
+
+    monkeypatch.setattr(codex_hook, "_AppServer", HookedAppServer)
+
+    def traced_result_v2(self, *a, **kw):
+        in_flight = getattr(codex_hook, "_in_flight", None)
+        lock = getattr(codex_hook, "_hook_lock", None)
+        matched = False
+        if isinstance(in_flight, dict) and lock is not None:
+            with lock:
+                matched = self in in_flight.values()
+            if matched:
+                with cond:
+                    joined.append(1)
+                    cond.notify_all()
+        res = real_result(self, *a, **kw)
+        if matched and on_follower_return[0] is not None:
+            cb = on_follower_return[0]
+            on_follower_return[0] = None
+            cb(res)
+        return res
+
+    monkeypatch.setattr(Future, "result", traced_result_v2)
+
+    def replace_after_trust_verify(out):
+        hooks = out["data"][0]["hooks"]
+        if all(h["trustStatus"] == "trusted" for h in hooks):
+            hook_callback[0] = None
+            verified_in_trust.set()
+            assert binary_replaced.wait(5)
+
+    hook_callback[0] = replace_after_trust_verify
+
+    def do_replace():
+        if verified_in_trust.wait(5):
+            os.replace(replacement, binary)
+            binary_replaced.set()
+
+    replacer = threading.Thread(target=do_replace, daemon=True)
+    replacer.start()
+    try:
+        assert codex_hook.launch_flags(ws.path) == replaced_flags
+        replacer.join(5)
+    finally:
+        binary_replaced.set()
+        replacer.join(5)
+    assert verified_in_trust.is_set() and binary_replaced.is_set()
+    after_replace = len(inspections)
+    assert codex_hook.launch_flags(ws.path) == replaced_flags
+    assert len(inspections) == after_replace + 1
+    assert codex_hook.launch_flags(ws.path) == replaced_flags
+    assert len(inspections) == after_replace + 1
+
+    # Config revision change while a probe is in flight: a new launch does not join the stale flight,
+    # and a follower that already joined revalidates instead of inheriting a stale REMOVED result.
+    other_cfg = codex_hook.codex_home() / "config.toml"
+    trusted_text = other_cfg.read_text(encoding="utf-8")
+    other_cfg.write_text("# flight-one\n" + trusted_text, encoding="utf-8")
+    leader_entered, leader_release = threading.Event(), threading.Event()
+
+    def hold_leader(_out):
+        hook_callback[0] = None
+        leader_entered.set()
+        assert leader_release.wait(5)
+
+    hook_callback[0] = hold_leader
+    leader_out: list[list[str]] = []
+    leader = threading.Thread(target=lambda: leader_out.append(codex_hook.launch_flags(ws.path)), daemon=True)
+    leader.start()
+    try:
+        assert leader_entered.wait(5)
+        other_cfg.write_text("# flight-changed\n" + trusted_text, encoding="utf-8")
+        # Different config revision: must verify immediately rather than wait on leader's stale flight.
+        assert codex_hook.launch_flags(ws.path) == replaced_flags
+        leader_release.set()
+        leader.join(5)
+    finally:
+        leader_release.set()
+        leader.join(5)
+
+    other_cfg.write_text("# flight-two\n" + trusted_text, encoding="utf-8")
+    leader2_entered, leader2_release = threading.Event(), threading.Event()
+    joined_before = len(joined)
+
+    def hold_leader2(_out):
+        hook_callback[0] = None
+        leader2_entered.set()
+        assert leader2_release.wait(5)
+
+    hook_callback[0] = hold_leader2
+    on_follower_return[0] = lambda _res: other_cfg.write_text("# restored\n" + trusted_text, encoding="utf-8")
+    leader2_out: list[list[str]] = []
+    follower2_out: list[list[str]] = []
+    leader2 = threading.Thread(target=lambda: leader2_out.append(codex_hook.launch_flags(ws.path)), daemon=True)
+    follower2 = threading.Thread(target=lambda: follower2_out.append(codex_hook.launch_flags(ws.path)), daemon=True)
+    leader2.start()
+    try:
+        assert leader2_entered.wait(5)
+        follower2.start()
+        with cond:
+            assert cond.wait_for(lambda: len(joined) > joined_before, 5)
+        turn_off_in_codex()
+        leader2_release.set()
+        leader2.join(5)
+        follower2.join(5)
+    finally:
+        leader2_release.set()
+        leader2.join(5)
+        follower2.join(5)
+    assert leader2_out == [[]]
+    assert follower2_out == [replaced_flags]
+
+    # A stale TRUSTED probe failing after a newer revision already confirmed must not forget the newer confirmation.
+    other_cfg.write_text("# stale-rev-a\n" + trusted_text, encoding="utf-8")
+    stale_entered, stale_release = threading.Event(), threading.Event()
+
+    def fail_stale(_out):
+        hook_callback[0] = None
+        stale_entered.set()
+        assert stale_release.wait(5)
+        raise codex_hook.CodexHookError("stale revision probe failed")
+
+    hook_callback[0] = fail_stale
+    stale_out: list[list[str]] = []
+    stale_thread = threading.Thread(target=lambda: stale_out.append(codex_hook.launch_flags(ws.path)), daemon=True)
+    stale_thread.start()
+    try:
+        assert stale_entered.wait(5)
+        other_cfg.write_text("# newer-rev-b\n" + trusted_text, encoding="utf-8")
+        assert codex_hook.launch_flags(ws.path) == replaced_flags
+        after_newer = len(inspections)
+        stale_release.set()
+        stale_thread.join(5)
+    finally:
+        stale_release.set()
+        stale_thread.join(5)
+    assert stale_out == [replaced_flags]
+    assert codex_hook.status() == codex_hook.TRUSTED
+    assert codex_hook.launch_flags(ws.path) == replaced_flags
+    assert len(inspections) == after_newer
+
+    # A failed TRUSTED probe with no starting revision key (e.g. oversized config) must not invalidate
+    # a newer smaller revision confirmed while it was in flight.
+    limit = max(len(trusted_text), permissions.store_path().stat().st_size) + 64
+    monkeypatch.setattr(codex_hook, "_MAX_REVISION_BYTES", limit)
+    other_cfg.write_text("# " + ("x" * (limit + 16)) + "\n" + trusted_text, encoding="utf-8")
+    assert codex_hook._confirmed_key(other_home, str(binary), codex_hook.hook_command()) is None
+    oversized_entered, oversized_release = threading.Event(), threading.Event()
+
+    def fail_oversized(_out):
+        hook_callback[0] = None
+        oversized_entered.set()
+        assert oversized_release.wait(5)
+        raise codex_hook.CodexHookError("oversized config probe failed")
+
+    hook_callback[0] = fail_oversized
+    oversized_out: list[list[str]] = []
+    oversized_thread = threading.Thread(
+        target=lambda: oversized_out.append(codex_hook.launch_flags(ws.path)), daemon=True,
+    )
+    oversized_thread.start()
+    try:
+        assert oversized_entered.wait(5)
+        other_cfg.write_text("# small\n" + trusted_text, encoding="utf-8")
+        assert codex_hook.launch_flags(ws.path) == replaced_flags
+        store_rev_after_small = codex_hook._file_revision(permissions.store_path())
+        after_small = len(inspections)
+        oversized_release.set()
+        oversized_thread.join(5)
+    finally:
+        oversized_release.set()
+        oversized_thread.join(5)
+    assert oversized_out == [replaced_flags]
+    assert codex_hook.status() == codex_hook.TRUSTED
+    assert codex_hook._file_revision(permissions.store_path()) == store_rev_after_small
+    assert codex_hook.launch_flags(ws.path) == replaced_flags
+    assert len(inspections) == after_small
+
+    # Revision changing between the outer comparison and acquiring permissions.editing() must abort
+    # without rewriting permissions.json, keeping the store inode and newer confirmation intact.
+    monkeypatch.setattr(codex_hook, "_MAX_REVISION_BYTES", 1024 * 1024)
+    other_cfg.write_text("# lock-race-a\n" + trusted_text, encoding="utf-8")
+    before_edit_lock, newer_confirmed = threading.Event(), threading.Event()
+    real_editing = permissions.editing
+    gate_next_edit = [True]
+
+    from contextlib import contextmanager
+
+    @contextmanager
+    def gated_editing():
+        if gate_next_edit[0]:
+            gate_next_edit[0] = False
+            before_edit_lock.set()
+            assert newer_confirmed.wait(5)
+        with real_editing() as store:
+            yield store
+
+    monkeypatch.setattr(permissions, "editing", gated_editing)
+
+    def fail_before_lock(_out):
+        hook_callback[0] = None
+        raise codex_hook.CodexHookError("probe a failed before edit lock")
+
+    hook_callback[0] = fail_before_lock
+    race_out: list[list[str]] = []
+    race_thread = threading.Thread(target=lambda: race_out.append(codex_hook.launch_flags(ws.path)), daemon=True)
+    race_thread.start()
+    try:
+        assert before_edit_lock.wait(5)
+        other_cfg.write_text("# lock-race-b\n" + trusted_text, encoding="utf-8")
+        assert codex_hook.launch_flags(ws.path) == replaced_flags
+        store_ino_before = os.stat(permissions.store_path()).st_ino
+        store_rev_before = codex_hook._file_revision(permissions.store_path())
+        after_race_b = len(inspections)
+        newer_confirmed.set()
+        race_thread.join(5)
+    finally:
+        newer_confirmed.set()
+        race_thread.join(5)
+    assert race_out == [replaced_flags]
+    assert os.stat(permissions.store_path()).st_ino == store_ino_before
+    assert codex_hook._file_revision(permissions.store_path()) == store_rev_before
+    assert codex_hook.status() == codex_hook.TRUSTED
+    assert codex_hook.launch_flags(ws.path) == replaced_flags
+    assert len(inspections) == after_race_b
+
+    # Turning the hook off in Codex is caught cheaply with no inspection.
+    turn_off_in_codex()
+    before_off = len(inspections)
+    assert codex_hook.launch_flags(ws.path) == []
+    assert len(inspections) == before_off
+
+
 @pytest.mark.parametrize("fallback", [False, True])
 def test_supervisor_is_told_once_when_brindle_cant_trust_its_hook(db, ws, monkeypatch, fallback):
     if not fallback:

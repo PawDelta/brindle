@@ -1,7 +1,7 @@
 import { connectDaemon, inTestContext, inTestStore } from "../../test/harness";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DaemonClient } from "../../api/client";
+import { DaemonClient, type Plan, type VisualDTO } from "../../api/client";
 import { scopesFor } from "../../api/permissions";
 import { providerLabel } from "../../api/providers";
 import type { AskDTO, AskDecisionDTO, AskGroupDTO, GoalDTO, InboxItemDTO, SessionDTO } from "../../api/schema";
@@ -10,6 +10,7 @@ import { AppUpdateBanner, AppUpdateProvider } from "../../components/AppUpdateBa
 import { BASE_URL, FakeDaemon, TOKEN } from "../../test/fakeDaemon";
 import { REPO, paneEscalation, permission, permissionInTerminal, question, root, waiting, worker } from "../../test/fixtures";
 import { Permissions } from "../Settings/Permissions";
+import { LibraryDesign } from "../Session/Visuals/LibraryDesign";
 import { forgetReclaimable } from "../../store/storage";
 import { InboxScreen, type InboxScreenProps } from "./InboxScreen";
 import { tauriSink, watchInbox } from "./notify";
@@ -442,6 +443,41 @@ describe("inbox", () => {
     await waitFor(() => expect((within(article).getByRole("button", { name: "Open plan" }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(within(article).getByRole("button", { name: "Open plan" }));
     expect(onOpen).toHaveBeenLastCalledWith("sup1", REPO, "sup1", { kind: "visual", id: "plan_1" });
+  });
+
+  it("clears the Inbox notice when its owner reads the plan in the Library", async () => {
+    const visual: VisualDTO = {
+      id: "v_local", session: "sup1", kind: "plan", title: "Rollout", rev: 2, unread: true,
+      by: "sup1", created_at: now, kept: false,
+    };
+    const plan: Plan = {
+      ...visual, rev: 1, state: "open", markdown: "", lede: "", queued: 0, decisions: [], split: [], sections: [],
+    };
+    const item: InboxItemDTO = {
+      kind: "visual", visual_kind: "plan", visual_id: visual.id, request_id: "2", reason: "plan is ready",
+      agent_id: "sup1", workspace_id: "proj",
+    };
+    const daemon = new FakeDaemon({ inbox: [item] });
+    daemon.visualRows.push(visual);
+    daemon.libraryPlans.set("doc_local", visual.id);
+    const client = daemon.client();
+    vi.spyOn(client, "plan").mockResolvedValue(plan);
+    vi.spyOn(client, "markVisualRead").mockImplementation(async (id, rev) => {
+      if (id === visual.id && rev === visual.rev) {
+        daemon.data.inbox = [];
+        daemon.publish("visual.read", { root_id: "sup1", payload: { visual: id, pending: false } });
+      }
+      return { ...visual, unread: false };
+    });
+    const { store, sync } = mount(daemon, client);
+    await waitFor(() => expect(card("visual")).toBeTruthy());
+    await act(async () => {
+      render(inTestContext(<LibraryDesign client={client} docId="doc_local" onBack={() => {}} />, { client, store }));
+      await sync.idle();
+    });
+    await screen.findByTestId("plan-doc");
+    expect(store.getState().inbox).toEqual([]);
+    expect(card("visual")).toBeNull();
   });
 
   it("opens an updated plan from its visual notice with the plan action", async () => {
