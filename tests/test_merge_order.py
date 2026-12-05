@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import sh
+from conftest import rewrite_git_paths, sh
 from brindle import agents, config, conflicts, disk, gates, git, mcp_server, pipeline, services, tmux, workspaces
 from brindle.db import Agent, Workspace
 
@@ -40,8 +40,7 @@ def repo(tmp_path, _repo_template):
     copied from the template instead of rebuilt with nine git runs."""
     for name in ("origin.git", "proj"):
         shutil.copytree(_repo_template / name, tmp_path / name, symlinks=True)
-    cfg = tmp_path / "proj" / ".git" / "config"
-    cfg.write_text(cfg.read_text().replace(str(_repo_template), str(tmp_path)))
+    rewrite_git_paths([tmp_path / "proj" / ".git" / "config"], str(_repo_template), str(tmp_path))
     return tmp_path / "proj"
 
 

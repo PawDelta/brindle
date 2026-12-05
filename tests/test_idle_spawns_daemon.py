@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import sh
+from conftest import rewrite_git_paths, sh
 from brindle import agents, autopilot, cull, git, session_sync, tmux, workspaces
 from brindle.daemon import events, session_review
 from brindle.db import Agent, Workspace
@@ -55,11 +55,8 @@ def _session_repo(tmp_path, template):
     for name in ("origin.git", "proj"):
         shutil.copytree(template / name, tmp_path / name, symlinks=True)
     proj = tmp_path / "proj"
-    old = str(template)
-    files = [proj / ".git" / "config", *(proj / ".git" / "worktrees").glob("*/gitdir"),
-             *(proj / ".brindle" / "worktrees").glob("*/.git")]
-    for f in files:
-        f.write_text(f.read_text().replace(old, str(tmp_path)))
+    rewrite_git_paths([proj / ".git" / "config", *(proj / ".git" / "worktrees").glob("*/gitdir"),
+                       *(proj / ".brindle" / "worktrees").glob("*/.git")], str(template), str(tmp_path))
     return proj
 
 
