@@ -216,7 +216,14 @@ fn replace_with(
                             return Ok(current);
                         }
                     }
-                } else if !asked && !pausing(home, current.pid) {
+                } else if pausing(home, current.pid) {
+                    if final_check {
+                        // The desktop's next discovery continues waiting on this record.
+                        // The old engine can still be verifying the replacement after pausing.
+                        return Err(format!("{}: the previous daemon (pid {}) is pausing",
+                            super::ENGINE_STARTING, current.pid));
+                    }
+                } else if !asked {
                     match request(&current)? {
                         Restart::Accepted => asked = true,
                         Restart::Pending => {}
@@ -398,6 +405,10 @@ mod tests {
         record["install_stamp"] = serde_json::json!(old_stamp);
         fs::write(&path, record.to_string()).unwrap();
         fs::write(home.join(super::super::PAUSING_FILE), previous.pid.to_string()).unwrap();
+        let pending = replace_with(&home, expected, previous.clone(),
+            || panic!("started before the previous engine released its record"),
+            |_| panic!("the previous engine is already shutting down"), |_| false);
+        assert!(pending.unwrap_err().starts_with(super::super::ENGINE_STARTING));
         let watch = Changes::open(&home).unwrap();
         let after_pause = replace_with(&home, expected, previous, || Ok(new.clone()),
             |_| panic!("the previous engine is already shutting down"), |deadline| {
