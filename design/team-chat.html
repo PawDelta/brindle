@@ -1,11 +1,21 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="dark">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>brindle · team chat mock-up</title>
+<script>
+/* Theme: the remembered choice if there is one, otherwise the OS colour scheme. */
+(function () {
+  var t = null;
+  try { t = localStorage.getItem('brindle-mock-theme'); } catch (e) {}
+  if (t !== 'light' && t !== 'dark') t = window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+  document.documentElement.dataset.theme = t;
+})();
+</script>
 <style>
-/* Tokens copied from app/src/styles.css: dark is the default, light under data-theme="light". */
+/* Tokens copied from app/src/styles.css: dark is the default, light under data-theme="light".
+   Type sizes: 11, 12, 14, 16 and 22 px only. Corner radii: 2 and 4 px only. */
 :root {
   --canvas: #080d0b; --canvas-2: #0a100d; --surface: #080d0b; --surface-2: #121a16; --field: #070b09;
   --line: rgba(120, 150, 135, 0.16); --line-strong: rgba(130, 160, 145, 0.28);
@@ -14,12 +24,12 @@
   --pass: #34d399; --pass-soft: rgba(52, 211, 153, 0.12);
   --branch: #a99be0; --branch-soft: rgba(169, 155, 224, 0.12);
   --fail: #f08c88; --fail-soft: rgba(240, 140, 136, 0.12);
-  --on-sap: #1a0f08;
+  --on-sap: #1a0f08; --scrim: rgba(0, 0, 0, 0.28);
   --thread-in: #d7af87; --thread-top: #e8875a; --thread-mid: #a99be0; --thread-out: #34d399;
   --sans: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
-  --r: 4px;
+  --r-sm: 2px; --r: 4px;
   color-scheme: dark;
 }
 :root[data-theme="light"] {
@@ -27,10 +37,10 @@
   --line: rgba(20, 40, 36, 0.11); --line-strong: rgba(20, 40, 36, 0.22);
   --ink: #0e1716; --ink-2: #3a4d4a; --ink-3: #4c615e;
   --sap: #9b4724; --sap-soft: rgba(155, 71, 36, 0.1);
-  --pass: #066f4c; --pass-soft: rgba(6, 111, 76, 0.1);
+  --pass: #066f4c; --pass-soft: rgba(6, 111, 76, 0.12);
   --branch: #6350b3; --branch-soft: rgba(99, 80, 179, 0.1);
   --fail: #a63e3a; --fail-soft: rgba(166, 62, 58, 0.1);
-  --on-sap: #ffffff;
+  --on-sap: #ffffff; --scrim: rgba(14, 23, 22, 0.18);
   --thread-in: #86572a; --thread-top: #9b4724; --thread-mid: #6350b3; --thread-out: #06744f;
   color-scheme: light;
 }
@@ -44,11 +54,11 @@ button { background: none; border: 0; padding: 0; cursor: pointer; text-align: l
 p, h1, h2, h3, dl, dd { margin: 0; }
 :focus-visible { outline: 2px solid var(--branch); outline-offset: 2px; }
 input[type="checkbox"], input[type="radio"] { accent-color: var(--branch); margin: 0; }
-.mono { font-family: var(--mono); font-size: 0.92em; }
+.mono { font-family: var(--mono); }
 .dim { color: var(--ink-3); }
 
 /* Buttons: the app's Tinted scheme. */
-.btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 28px; padding: 0 12px; border-radius: var(--r); border: 1px solid transparent; color: var(--ink); font: 500 13px/1.25 var(--sans); letter-spacing: -0.005em; white-space: nowrap; transition: background-color 120ms var(--ease), border-color 120ms var(--ease); }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 28px; padding: 0 12px; border-radius: var(--r); border: 1px solid transparent; color: var(--ink); font: 500 14px/1.25 var(--sans); letter-spacing: -0.005em; white-space: nowrap; transition: background-color 120ms var(--ease), border-color 120ms var(--ease); }
 .btn.sm { min-height: 24px; padding: 0 9px; font-size: 12px; }
 .btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .btn-primary { background: color-mix(in srgb, var(--pass) 12%, transparent); border-color: color-mix(in srgb, var(--pass) 40%, transparent); color: var(--pass); }
@@ -58,24 +68,31 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--branch); margi
 .btn-quiet { padding: 2px 8px; color: var(--ink-2); }
 .btn-quiet:hover:not(:disabled) { background: var(--surface-2); color: var(--ink); }
 .btn-destructive { background: color-mix(in srgb, var(--fail) 12%, transparent); border-color: color-mix(in srgb, var(--fail) 40%, transparent); color: var(--fail); }
-.link { color: var(--ink-2); font-size: 12.5px; }
+.link { color: var(--ink-2); font-size: 12px; white-space: nowrap; }
 .link:hover { color: var(--ink); text-decoration: underline; }
+.link.u { text-decoration: underline; text-underline-offset: 3px; }
+.link svg { width: 14px; height: 14px; vertical-align: -3px; margin-right: 3px; }
 
 /* Who is who: people are circles, supervisors squares in branch, you in pass, outside agents hollow and dashed. */
 .av { flex: none; display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--line); color: var(--ink-2); font: 600 11px/1 var(--sans); }
 .av.you { background: var(--pass-soft); box-shadow: none; color: var(--pass); }
-.av.sv { border-radius: 6px; background: var(--branch-soft); box-shadow: none; color: var(--branch); font: 500 10.5px/1 var(--mono); }
-.av.ext { border-radius: 6px; background: transparent; box-shadow: none; border: 1px dashed var(--ink-3); color: var(--ink-3); font: 500 10.5px/1 var(--mono); }
-.av.xs { width: 18px; height: 18px; font-size: 8.5px; }
+.av.sv { border-radius: var(--r); background: var(--branch-soft); box-shadow: none; color: var(--branch); font: 500 11px/1 var(--mono); }
+.av.ext { border-radius: var(--r); background: transparent; box-shadow: none; border: 1px dashed var(--ink-3); color: var(--ink-3); font: 500 11px/1 var(--mono); }
+.av.brand { border-radius: var(--r); background: transparent; box-shadow: inset 0 0 0 1px var(--line-strong); }
+.av.brand svg { width: 18px; height: 12px; fill: none; stroke-width: 2; stroke-linecap: round; }
+.av.xs { width: 20px; height: 20px; letter-spacing: -0.05em; }
 .av.xs + .av.xs { margin-left: -5px; box-shadow: 0 0 0 1.5px var(--canvas-2), inset 0 0 0 1px var(--line); }
 .svn { color: var(--ink); font-weight: 500; min-width: 0; }
 .svn .g { font-weight: 400; color: var(--ink-2); }
-button.svn:hover .mono { text-decoration: underline; }
-.tagw { font: 500 10.5px/1.6 var(--mono); color: var(--ink-3); letter-spacing: 0.02em; }
-.chip { display: inline-flex; align-items: baseline; gap: 5px; max-width: 100%; margin: 2px 6px 3px 0; padding: 1px 8px; border-radius: 2px; background: var(--branch-soft); color: var(--ink-2); font-size: 12px; }
+button.svn .mono { text-decoration: underline dotted var(--ink-3); text-underline-offset: 3px; }
+button.svn:hover .mono { text-decoration: underline solid; color: var(--branch); }
+.pn { font-weight: 600; }
+.pn:hover { text-decoration: underline; }
+.tagw { font: 500 11px/1.6 var(--mono); color: var(--ink-3); letter-spacing: 0.02em; }
+.chip { display: inline-flex; align-items: baseline; gap: 5px; max-width: 100%; margin: 2px 6px 3px 0; padding: 1px 8px; border-radius: var(--r-sm); background: var(--branch-soft); color: var(--ink-2); font-size: 12px; }
 .chip .mono { color: var(--branch); }
 .at { color: var(--branch); font-weight: 500; }
-.at.me { color: var(--sap); background: var(--sap-soft); border-radius: 2px; padding: 0 3px; }
+.at.me { color: var(--sap); background: var(--sap-soft); border-radius: var(--r-sm); padding: 0 3px; font-weight: 600; }
 
 /* State: a dot and a word, never a box. */
 .st { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; color: var(--ink-2); white-space: nowrap; }
@@ -90,92 +107,125 @@ button.svn:hover .mono { text-decoration: underline; }
 .app { display: flex; height: 100%; }
 
 /* Sidebar */
-.side { display: flex; flex-direction: column; gap: 14px; width: 264px; flex: none; min-height: 0; padding: 14px 12px 12px; background: var(--canvas-2); border-right: 1px solid var(--line); font-size: 13px; }
+.side { display: flex; flex-direction: column; gap: 14px; width: 288px; flex: none; min-height: 0; padding: 14px 12px 12px; background: var(--canvas-2); border-right: 1px solid var(--line); }
 .side-scroll { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; }
-.logo { display: flex; align-items: center; gap: 8px; padding: 0 6px 2px; font-weight: 600; font-size: 17px; letter-spacing: -0.02em; }
+.logo { display: flex; align-items: center; gap: 8px; padding: 0 6px 2px; font-weight: 600; font-size: 16px; letter-spacing: -0.02em; }
 .logo svg { width: 28px; height: 18px; fill: none; stroke-width: 1.8; stroke-linecap: round; }
-.side-h { padding: 0 8px 4px; font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: var(--ink-3); }
-.side-h small { font: 400 10.5px var(--mono); letter-spacing: 0; text-transform: none; margin-left: 6px; }
+.side-h { display: flex; align-items: center; min-height: 24px; padding: 0 4px 2px 8px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: var(--ink-3); }
+.side-h small { font: 400 11px var(--mono); letter-spacing: 0; text-transform: none; margin-left: 6px; }
+.side-h .ibtn { width: 22px; height: 22px; margin-left: auto; font-size: 16px; font-weight: 400; }
+.side-off { margin: 0 8px; padding: 8px 10px; border-radius: var(--r); background: var(--surface-2); font-size: 12px; color: var(--ink-2); }
 .nrow { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 30px; padding: 4px 8px; border-radius: var(--r); color: var(--ink-2); }
 .nrow:hover { background: color-mix(in srgb, var(--surface-2) 62%, transparent); color: var(--ink); }
 .nrow[aria-current="true"] { background: var(--surface-2); color: var(--ink); font-weight: 500; }
-.nrow .hash { width: 18px; text-align: center; color: var(--ink-3); font-family: var(--mono); }
+.nrow .hash { width: 20px; text-align: center; color: var(--ink-3); font-family: var(--mono); }
 .nrow svg { width: 16px; height: 16px; flex: none; }
 .nrow .grow, .grow { flex: 1; min-width: 0; }
+.nrow .mut { color: var(--ink-3); width: 14px; height: 14px; }
+.nrow.is-muted { color: var(--ink-3); }
 .side-nb { color: var(--on-sap); background: var(--sap); border-radius: 999px; min-width: 20px; padding: 0 6px; text-align: center; font: 700 11px/20px var(--mono); }
 .srow { cursor: pointer; }
-.side-dot { width: 8px; height: 8px; margin: 0 5px; border-radius: 50%; flex: none; background: var(--ink-3); }
+.side-dot { width: 8px; height: 8px; margin: 0 6px; border-radius: 50%; flex: none; background: var(--ink-3); }
 .side-dot.work { background: var(--branch); }
-.stag { flex: none; padding: 1px 5px; margin-left: -5px; border-radius: 2px; color: var(--ink); font: 500 12px/1.5 var(--mono); }
-.stag:hover { background: var(--branch-soft); color: var(--branch); }
+.side-dot.need { background: var(--sap); box-shadow: 0 0 0 3px var(--sap-soft); }
+.stag { flex: none; display: inline-flex; align-items: center; gap: 3px; padding: 1px 5px; margin-left: -5px; border-radius: var(--r-sm); color: var(--ink); font: 500 12px/1.5 var(--mono); }
+.stag::after { content: "✎"; font-family: var(--sans); color: var(--branch); opacity: 0; }
+.stag:hover, .stag:focus-visible { background: var(--branch-soft); color: var(--branch); }
+.srow:hover .stag::after, .stag:hover::after, .stag:focus-visible::after, .vh .stag::after { opacity: 1; }
 .sgoal { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.priv { flex: none; font: 400 10.5px var(--mono); color: var(--ink-3); }
+.priv { flex: none; font: 400 11px var(--mono); color: var(--ink-3); }
 .side-foot { display: flex; align-items: center; gap: 6px; }
-.pill-btn { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 2px 12px 2px 2px; border: 1px solid var(--line); border-radius: 999px; font: 400 11.5px var(--mono); color: var(--ink-2); }
-.pill-btn:hover { background: var(--surface-2); }
-.pill-btn .av { width: 24px; height: 24px; font-size: 10px; }
-.ibtn { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: var(--r); color: var(--ink-3); flex: none; }
+.pill { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 2px 12px 2px 2px; border: 1px solid var(--line); border-radius: 999px; font: 400 12px var(--mono); color: var(--ink-2); }
+.pill .av { width: 24px; height: 24px; }
+.paused { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: var(--r-sm); background: var(--sap-soft); color: var(--sap); font-size: 11px; font-weight: 600; }
+.paused svg { width: 12px; height: 12px; }
+.ibtn { position: relative; display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: var(--r); color: var(--ink-3); flex: none; }
 .ibtn:hover { background: var(--surface-2); color: var(--ink); }
 .ibtn svg { width: 16px; height: 16px; }
+.rail { display: none; }
+.navscrim { display: none; }
 
 /* Main views */
-.main { flex: 1; min-width: 0; display: flex; }
+.main { flex: 1; min-width: 0; display: flex; position: relative; }
 .view { display: none; flex: 1; min-width: 0; min-height: 0; flex-direction: column; }
 .view.on { display: flex; }
-.vh { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; min-height: 52px; padding: 10px 28px; border-bottom: 1px solid var(--line); flex: none; }
-.vh h1 { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; display: flex; align-items: center; gap: 8px; min-width: 0; }
-.vh .sub { font-size: 12.5px; color: var(--ink-3); }
-.vh nav { display: flex; flex-wrap: wrap; gap: 2px 14px; margin-left: auto; }
+.vh { display: flex; align-items: center; gap: 4px 16px; min-height: 52px; padding: 10px 28px; border-bottom: 1px solid var(--line); flex: none; }
+.vh h1 { font-size: 16px; font-weight: 600; letter-spacing: -0.01em; display: flex; align-items: center; gap: 8px; min-width: 0; white-space: nowrap; flex: none; }
+.vh h1.shrink { flex: 0 1 auto; overflow: hidden; }
+.vh h1.shrink > span:last-child { overflow: hidden; text-overflow: ellipsis; }
+.vh .sub { flex: 1 1 0; min-width: 0; font-size: 12px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vh .sub .st { margin-left: 12px; vertical-align: baseline; }
+.pcard b { font-weight: 600; }
+.vh nav { display: flex; flex: none; align-items: center; gap: 2px 14px; margin-left: auto; white-space: nowrap; }
 .vb { flex: 1; min-height: 0; overflow-y: auto; padding: 24px 28px 40px; }
 .vb > * { max-width: 860px; }
+.vb > .wide { max-width: 1040px; }
 .page-t { font-size: 22px; font-weight: 600; letter-spacing: -0.015em; }
-.lede { margin-top: 2px; font-size: 14px; color: var(--ink-2); max-width: 68ch; }
-.sec-h { margin: 32px 0 8px; font: 600 10.5px/1.4 var(--sans); letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-3); }
-.note { margin-top: 16px; padding: 8px 14px; border-radius: var(--r); background: var(--branch-soft); font-size: 13px; color: var(--ink); max-width: 76ch; }
-.hint { font-size: 12.5px; color: var(--ink-3); max-width: 70ch; }
+.lede { margin-top: 2px; font-size: 14px; color: var(--ink-2); max-width: 72ch; }
+.sec-h { margin: 32px 0 8px; font: 600 11px/1.4 var(--sans); letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-3); }
+.note { margin-top: 16px; padding: 10px 14px; border-radius: var(--r); background: var(--branch-soft); font-size: 14px; color: var(--ink); max-width: 76ch; }
+.note.three { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 12px; }
+.note.three b { font: 600 11px/1.9 var(--sans); letter-spacing: 0.08em; text-transform: uppercase; color: var(--branch); }
+.hint { font-size: 12px; color: var(--ink-3); max-width: 70ch; }
+.ferr { margin-top: 6px; font-size: 12px; font-weight: 500; color: var(--sap); }
+.ferr::before { content: "! "; font-weight: 700; }
 
 /* Channel and conversations */
 .chan { flex-direction: row; }
 .chan-main { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; }
 .log { flex: 1; min-height: 0; overflow-y: auto; padding: 20px 28px 12px; display: flex; flex-direction: column; gap: 20px; }
 .log > * { max-width: 760px; width: 100%; }
-.day { display: flex; align-items: center; gap: 12px; font: 600 10.5px/1 var(--sans); letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-3); }
+.turns { display: flex; flex-direction: column; gap: 20px; }
+.day { display: flex; align-items: center; gap: 12px; font: 600 11px/1 var(--sans); letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-3); }
 .day::after { content: ""; flex: 1; height: 1px; background: var(--line); }
-.msg { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 12px; align-items: start; }
-.msg.hl { background: var(--surface-2); box-shadow: 0 0 0 8px var(--surface-2); border-radius: 2px; }
-.mh { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; font-size: 13px; }
+.day.newd { color: var(--sap); }
+.day.newd::after { background: var(--sap); opacity: 0.6; }
+.msg { position: relative; display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 12px; align-items: start; }
+.msg.hl { background: var(--surface-2); box-shadow: 0 0 0 8px var(--surface-2); border-radius: var(--r-sm); }
+.hov { position: absolute; top: -14px; right: 0; display: none; gap: 4px; padding: 3px; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--surface); box-shadow: 0 8px 20px -12px rgba(0, 0, 0, 0.5); }
+.msg:hover > .hov, .msg:focus-within > .hov { display: flex; }
+.mh { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; font-size: 14px; }
 .mh b { font-weight: 600; }
-.mh time { font: 400 11px var(--mono); color: var(--ink-3); }
+.mh time, time { font: 400 11px var(--mono); color: var(--ink-3); }
 .mb p { overflow-wrap: anywhere; }
 .mb p + p { margin-top: 6px; }
-.mnote { margin-top: 3px; font-size: 12px; color: var(--ink-3); }
-.tsum { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 6px; margin-top: 6px; padding: 3px 8px; margin-left: -8px; border-radius: var(--r); font-size: 12.5px; color: var(--ink-2); }
+.mnote { margin-top: 3px; font-size: 12px; color: var(--ink-2); }
+.mnote::before { content: "↳ "; color: var(--ink-3); }
+.tsum { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 6px; margin-top: 6px; padding: 3px 8px; margin-left: -8px; border-radius: var(--r); font-size: 12px; color: var(--ink-2); }
 .tsum:hover { background: var(--surface-2); }
 .tsum b { font-weight: 500; color: var(--branch); }
-.tsum .new { color: var(--sap); font-weight: 500; }
-.sys { margin-left: 40px; width: auto; padding: 2px 0 2px 14px; border-left: 2px solid var(--line-strong); font-size: 13px; }
+.tsum .new { color: var(--on-sap); background: var(--sap); border-radius: 999px; padding: 0 7px; font-weight: 600; }
+.sys { margin-top: 4px; padding: 2px 0 2px 14px; border-left: 2px solid var(--line-strong); font-size: 14px; }
+.turns > .sys { margin-left: 40px; }
 .sys.need { border-left-color: var(--sap); }
-.sys .k { font: 600 10.5px/1.6 var(--sans); letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-3); }
+.sys .k { font: 600 11px/1.6 var(--sans); letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-3); }
 .sys.need .k { color: var(--sap); }
-.sys .d { font-size: 12.5px; color: var(--ink-2); margin-top: 2px; }
+.sys .d { font-size: 12px; color: var(--ink-2); margin-top: 2px; }
 .sys .acts, .acts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; }
-.via { padding: 0 6px; border-radius: 2px; background: var(--surface-2); font: 500 10.5px/1.7 var(--mono); color: var(--ink-2); }
+.acts .lbl { font-size: 12px; font-weight: 600; color: var(--ink-2); }
+.acts .hint { flex-basis: 100%; }
+.acts .sep { width: 1px; height: 18px; background: var(--line-strong); margin: 0 4px; }
+.via { padding: 0 6px; border-radius: var(--r-sm); background: var(--surface-2); font: 500 11px/1.7 var(--mono); color: var(--ink-2); }
 .via:hover { color: var(--ink); }
-.pop { position: absolute; z-index: 3; top: 58px; right: 20px; width: min(340px, calc(100% - 40px)); padding: 14px 16px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface); box-shadow: 0 14px 32px -14px rgba(0, 0, 0, 0.5); font-size: 13px; }
-.pop h3 { font-size: 13px; font-weight: 600; margin-bottom: 4px; }
+.pop { position: absolute; z-index: 3; top: 58px; right: 20px; width: min(340px, calc(100% - 40px)); padding: 14px 16px; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--surface); box-shadow: 0 14px 32px -14px rgba(0, 0, 0, 0.5); font-size: 14px; }
+.pop h3 { font-size: 14px; font-weight: 600; margin-bottom: 4px; }
 .pop p { color: var(--ink-2); }
 .composer { position: relative; flex: none; padding: 8px 28px 20px; }
-.composer form, .box { display: flex; align-items: center; gap: 8px; max-width: 760px; padding: 5px 5px 5px 12px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--field); }
+.composer form, .box { display: flex; align-items: center; gap: 8px; max-width: 760px; padding: 5px 5px 5px 12px; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--field); }
 .composer form:focus-within, .box:focus-within { border-color: var(--branch); }
 .composer input, .box input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; padding: 5px 0; }
 input::placeholder, textarea::placeholder { color: var(--ink-3); }
+.tellline { max-width: 760px; margin-bottom: 6px; padding: 4px 10px; border-radius: var(--r-sm); background: var(--branch-soft); font-size: 12px; color: var(--ink); }
+.tellline .mono { color: var(--branch); font-weight: 500; }
 
 /* The @ picker */
-.picker { position: absolute; z-index: 4; left: 28px; right: 28px; bottom: calc(100% - 4px); max-width: 560px; padding: 4px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface); box-shadow: 0 14px 32px -14px rgba(0, 0, 0, 0.5); }
-.picker .ph { padding: 6px 8px 2px; font: 600 10px/1.4 var(--sans); letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-3); }
-.pk { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; column-gap: 10px; align-items: center; width: 100%; padding: 5px 8px; border-radius: var(--r); font-size: 13px; }
+.picker { position: absolute; z-index: 4; left: 28px; right: 28px; bottom: calc(100% - 4px); max-width: 560px; max-height: min(430px, 70vh); overflow-y: auto; padding: 4px; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--surface); box-shadow: 0 14px 32px -14px rgba(0, 0, 0, 0.5); }
+.picker .ph { padding: 6px 8px 2px; font: 600 11px/1.4 var(--sans); letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-3); }
+.picker .none { padding: 8px; font-size: 12px; color: var(--ink-2); }
+.pk { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; column-gap: 10px; align-items: center; width: 100%; padding: 4px 8px; border-radius: var(--r); font-size: 14px; }
 .pk[aria-selected="true"], .pk:hover { background: var(--surface-2); }
-.pk .av { width: 22px; height: 22px; font-size: 9px; }
+.pk[aria-selected="true"] { box-shadow: inset 2px 0 0 var(--branch); }
+.pk .av { width: 22px; height: 22px; letter-spacing: -0.05em; }
 .pk .n { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pk .n .mono { color: var(--ink); font-weight: 500; }
 .pk .n span + span { color: var(--ink-2); }
@@ -186,6 +236,8 @@ input::placeholder, textarea::placeholder { color: var(--ink-3); }
 .thread .vh { padding: 10px 16px 10px 20px; }
 .thread .log { padding: 16px 20px 12px; gap: 16px; }
 .thread .composer { padding: 8px 20px 20px; }
+.thread .picker { left: 20px; right: 20px; }
+.thread .pk .m .br { display: none; }
 .thread .back { display: none; }
 .tlink { font-size: 12px; color: var(--ink-3); }
 .troot { padding-bottom: 16px; border-bottom: 1px solid var(--line); }
@@ -198,113 +250,135 @@ input::placeholder, textarea::placeholder { color: var(--ink-3); }
 .iq-item.need .iq-u { background: var(--sap); }
 .iq-item.new .iq-u { background: var(--ink-2); }
 .iq-item.done .iq-u { background: transparent; }
-.iq-t { display: block; max-width: 100%; font: 500 13.5px/1.4 var(--sans); color: var(--ink); overflow-wrap: anywhere; }
+.iq-t { display: block; max-width: 100%; font: 500 14px/1.4 var(--sans); color: var(--ink); overflow-wrap: anywhere; }
 button.iq-t:hover { text-decoration: underline; }
 .iq-item.done .iq-t { font-weight: 400; color: var(--ink-2); }
+.iq-item.done .iq-open, .iq-item.done .code { display: none; }
 .iq-m { margin-top: 1px; font-size: 12px; color: var(--ink-3); }
 .iq-end { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
-.iq-age { font: 400 11.5px var(--mono); color: var(--ink-3); }
-.iq-body { padding: 8px 0 0 62px; font-size: 13px; color: var(--ink-2); }
+.iq-age { font: 400 11px var(--mono); color: var(--ink-3); }
+.iq-body { padding: 8px 0 0 62px; font-size: 14px; color: var(--ink-2); }
 .iq-body .acts { margin-top: 8px; }
 .quote { padding-left: 10px; border-left: 2px solid var(--line-strong); color: var(--ink-2); max-width: 70ch; }
-.res { font-size: 12.5px; color: var(--pass); }
+.res { display: inline-flex; align-items: baseline; gap: 6px; padding: 3px 10px; border-left: 2px solid var(--pass); border-radius: 0 var(--r-sm) var(--r-sm) 0; background: var(--pass-soft); font-size: 12px; font-weight: 600; color: var(--ink); }
+.res.aside { border-left-color: var(--sap); background: var(--sap-soft); }
+.res.no { border-left-color: var(--ink-3); background: var(--surface-2); }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 10px 0; }
 .row + .row { border-top: 1px solid var(--line); }
 .row .who { flex: 1; min-width: 160px; }
 .row .who small { display: block; font-size: 12px; color: var(--ink-3); }
-.row.former { opacity: 0.6; }
+.row.former .av, .row.former .who > :not(small) { opacity: 0.6; }
 .inline-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
-.fld { min-height: 30px; padding: 4px 10px; border: 1px solid transparent; border-radius: 6px; background: var(--surface-2); outline: 0; min-width: 0; }
+.fld { min-height: 30px; padding: 4px 10px; border: 1px solid transparent; border-radius: var(--r); background: var(--surface-2); outline: 0; min-width: 0; }
+.fld.sm { min-height: 24px; padding: 1px 6px; font-size: 12px; }
 .fld:focus { border-color: color-mix(in srgb, var(--branch) 55%, transparent); box-shadow: 0 0 0 3px var(--branch-soft); }
-label.opt { display: flex; align-items: baseline; gap: 8px; padding: 3px 0; font-size: 13.5px; cursor: pointer; }
+label.opt { display: flex; align-items: baseline; gap: 8px; padding: 3px 0; font-size: 14px; cursor: pointer; }
 label.opt input { position: relative; top: 2px; }
-label.ck { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink-2); cursor: pointer; }
+label.ck { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-2); cursor: pointer; }
 
-/* Active work */
-.aw-p { display: flex; align-items: center; gap: 10px; margin: 28px 0 4px; font-weight: 600; font-size: 13.5px; }
-.aw-p small { font-weight: 400; font-size: 12px; color: var(--ink-3); }
-.aw-r { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; gap: 4px 12px; align-items: start; padding: 12px 0; }
-.aw-r + .aw-r { border-top: 1px solid var(--line); }
-.aw-t { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; font-size: 13.5px; }
-.aw-d { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) minmax(0, 1.2fr); gap: 2px 20px; margin-top: 6px; font-size: 12.5px; color: var(--ink-2); }
-.aw-d dt { font: 600 10px/1.5 var(--sans); letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-3); }
-.aw-d dd { overflow-wrap: anywhere; }
-.aw-d dd.need { color: var(--sap); }
-.aw-a { display: flex; gap: 6px; }
-details.fold > summary { display: inline-flex; align-items: center; gap: 8px; padding: 4px 8px; margin-left: -8px; border-radius: var(--r); list-style: none; cursor: pointer; font-size: 12.5px; color: var(--ink-2); }
+/* Active work: one table, one header row */
+.awt { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 12px; color: var(--ink-2); }
+.awt th { text-align: left; padding: 6px 16px 6px 0; border-bottom: 1px solid var(--line-strong); font: 600 11px/1.5 var(--sans); letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-3); }
+.awt td { padding: 10px 16px 10px 0; vertical-align: top; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.awt td.need { color: var(--sap); font-weight: 500; }
+.awt tr.aw-p th { padding: 20px 0 6px; border-bottom: 1px solid var(--line); font: 600 14px/1.5 var(--sans); letter-spacing: 0; text-transform: none; color: var(--ink); }
+.awt tr.aw-p th > span { display: flex; align-items: center; gap: 10px; }
+.awt tr.aw-p small { font-weight: 400; font-size: 12px; color: var(--ink-3); }
+.aw-n { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.aw-s { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 6px 0 0 36px; }
+.aw-s .st { margin-right: 6px; }
+details.fold > summary { display: inline-flex; align-items: center; gap: 8px; padding: 4px 8px; margin-left: -8px; border-radius: var(--r); list-style: none; cursor: pointer; font-size: 12px; color: var(--ink-2); }
 details.fold > summary::-webkit-details-marker { display: none; }
 details.fold > summary::before { content: "›"; display: inline-block; color: var(--ink-3); transition: transform 160ms var(--ease); }
 details.fold[open] > summary::before { transform: rotate(90deg); }
 details.fold > summary:hover { background: var(--surface-2); color: var(--ink); }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 28px; }
 .legend .st { font-weight: 400; color: var(--ink-3); }
+.legend .st.me { color: var(--sap); }
 
 /* Session and transcript */
-.card { margin-left: 40px; width: auto; padding: 14px 16px; border-radius: 6px; background: var(--sap-soft); }
-.card .k { font: 600 10.5px/1.6 var(--sans); letter-spacing: 0.08em; text-transform: uppercase; color: var(--sap); }
-.card .what { margin-top: 2px; font-weight: 500; }
-.card .why { margin-top: 4px; font-size: 12.5px; color: var(--ink-2); }
-.code { display: block; margin-top: 6px; padding: 8px 12px; border-radius: var(--r); background: var(--field); border: 1px solid var(--line); font: 400 12px/1.6 var(--mono); color: var(--ink-2); overflow-x: auto; white-space: pre; }
+.card { margin-left: 40px; width: auto; padding: 14px 16px; border: 1px solid var(--line-strong); border-left: 3px solid var(--sap); border-radius: var(--r); background: var(--field); }
+.card .k { font: 600 11px/1.6 var(--sans); letter-spacing: 0.08em; text-transform: uppercase; color: var(--sap); }
+.card .what { margin-top: 2px; font-size: 16px; font-weight: 600; color: var(--ink); }
+.card .why { margin-top: 6px; font-size: 12px; color: var(--ink-2); }
+.card.ro { border-left-color: var(--ink-3); }
+.card.ro .k { color: var(--ink-2); }
+.card.ro .what { font-size: 14px; font-weight: 500; }
+.code { display: block; margin-top: 6px; padding: 8px 12px; border-radius: var(--r); background: var(--surface-2); border: 1px solid var(--line); font: 400 12px/1.6 var(--mono); color: var(--ink); overflow-x: auto; white-space: pre; }
 .mask { color: var(--ink-3); letter-spacing: 1px; }
 .relay { margin-left: 40px; width: auto; }
-.relay > summary { font-family: var(--mono); font-size: 12px !important; }
-.relay ol { margin: 6px 0 0; padding: 0 0 0 22px; font-size: 12.5px; color: var(--ink-2); display: grid; gap: 4px; }
+.relay ol { margin: 6px 0 0; padding: 0 0 0 22px; font-size: 12px; color: var(--ink-2); display: grid; gap: 4px; }
 .relay ol b { font: 500 11px var(--mono); color: var(--ink-3); margin-right: 6px; }
 
 /* Settings */
-.tabs { display: flex; gap: 20px; margin-top: 20px; border-bottom: 1px solid var(--line); font-size: 13px; color: var(--ink-3); }
+.tabs { display: flex; gap: 20px; margin-top: 20px; border-bottom: 1px solid var(--line); font-size: 14px; color: var(--ink-3); }
 .tabs button { padding: 4px 0 8px; margin-bottom: -1px; border-bottom: 2px solid transparent; }
 .tabs button[aria-selected="true"] { border-bottom-color: var(--branch); color: var(--ink); font-weight: 500; }
 .set { padding: 20px 0; }
 .set + .set { border-top: 1px solid var(--line); }
 .set-h { display: flex; align-items: center; gap: 12px; }
 .set-h h3 { font-size: 14px; font-weight: 600; }
-.set-h p { font-size: 12.5px; color: var(--ink-3); }
+.set-h p { font-size: 12px; color: var(--ink-3); }
 .set-b { margin-top: 10px; padding-left: 42px; }
 .set.off .set-b { opacity: 0.45; pointer-events: none; }
+.set.dep { opacity: 0.45; pointer-events: none; }
 .sw { position: relative; flex: none; width: 30px; height: 18px; border-radius: 999px; background: var(--line-strong); transition: background-color 160ms var(--ease); }
 .sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--ink-2); transition: left 160ms var(--ease); }
 .sw[aria-checked="true"] { background: color-mix(in srgb, var(--pass) 40%, transparent); }
 .sw[aria-checked="true"]::after { left: 14px; background: var(--pass); }
 
 /* A2A request */
-.facts { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 14px 16px; margin-top: 24px; font-size: 13.5px; }
-.facts dt { font-size: 12.5px; color: var(--ink-3); }
+.facts { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 14px 16px; margin-top: 24px; font-size: 14px; }
+.facts dt { font-size: 12px; color: var(--ink-3); }
 .facts ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 3px; }
 .facts li { display: flex; gap: 8px; }
 .facts li i { width: 12px; flex: none; font-style: normal; text-align: center; color: var(--pass); }
 .facts li.no { color: var(--ink-2); }
-.facts li.no i { color: var(--ink-3); }
+.facts li.no i { color: var(--fail); }
+.facts.mini { grid-template-columns: 96px minmax(0, 1fr); gap: 2px 12px; margin-top: 0; padding: 8px 12px; border-radius: var(--r); background: var(--surface-2); font-size: 12px; color: var(--ink-2); }
 .who-line { display: flex; align-items: center; gap: 10px; }
-.steps { margin: 8px 0 0; padding: 0; list-style: none; display: grid; gap: 4px; font-size: 12.5px; color: var(--ink-3); }
+.steps { margin: 8px 0 0; padding: 0; list-style: none; display: grid; gap: 4px; font-size: 12px; color: var(--ink-3); }
 .steps li { display: flex; gap: 10px; }
 .steps li.did { color: var(--ink-2); }
 .steps li.now { color: var(--ink); font-weight: 500; }
-.steps time { font: 400 11px/1.7 var(--mono); width: 44px; }
+.steps time { width: 44px; line-height: 1.7; }
 
-/* Overlays: the two sheets and the tag dialog */
-.layer { position: fixed; inset: 0; z-index: 10; display: flex; justify-content: flex-end; background: rgba(0, 0, 0, 0.4); }
+/* Overlays: the two sheets, the tag dialog, the confirm dialog, the small card and the confirmation line */
+.layer { position: fixed; inset: 0; z-index: 10; display: flex; justify-content: flex-end; background: var(--scrim); }
 .sheet { display: flex; flex-direction: column; gap: 14px; width: min(440px, 100%); height: 100%; padding: 20px 24px; background: var(--surface); border-left: 1px solid var(--line-strong); overflow-y: auto; }
 .sheet header { display: flex; align-items: center; justify-content: space-between; }
 .sheet h2 { font-size: 16px; font-weight: 600; }
-.sheet textarea { display: block; width: 100%; min-height: 84px; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--field); outline: 0; resize: none; }
+.sheet .lead { font-size: 14px; font-weight: 500; color: var(--ink); padding: 8px 12px; border-left: 2px solid var(--branch); background: var(--branch-soft); border-radius: 0 var(--r-sm) var(--r-sm) 0; }
+.sheet textarea { display: block; width: 100%; min-height: 84px; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--field); outline: 0; resize: none; }
 .sheet textarea:focus { border-color: var(--branch); }
-.qa { display: grid; gap: 6px; padding: 12px 0; border-top: 1px solid var(--line); font-size: 13.5px; }
+.qa { display: grid; gap: 6px; padding: 12px 0; border-top: 1px solid var(--line); font-size: 14px; }
 .qa .q { font-weight: 500; }
-.qa .src { font-size: 11.5px; color: var(--ink-3); }
-.dialog { align-self: center; margin: auto; width: min(380px, calc(100% - 32px)); padding: 20px 24px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface); display: grid; gap: 12px; }
-.dialog h2 { font-size: 15px; font-weight: 600; }
+.qa .src { font-size: 12px; color: var(--ink-3); }
+.dialog { align-self: center; margin: auto; width: min(400px, calc(100% - 32px)); padding: 20px 24px; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--surface); display: grid; gap: 12px; }
+.dialog h2 { font-size: 16px; font-weight: 600; }
 .dialog .fld { width: 100%; font-family: var(--mono); }
 .dialog .err { min-height: 18px; font-size: 12px; color: var(--sap); }
 .dialog .ok { color: var(--ink-3); }
+.dialog .warn { font-size: 12px; color: var(--ink); padding: 6px 10px; border-left: 2px solid var(--sap); background: var(--sap-soft); }
+.pcard { position: fixed; z-index: 12; width: 240px; padding: 12px; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--surface); box-shadow: 0 14px 32px -14px rgba(0, 0, 0, 0.5); display: grid; gap: 8px; }
+.pcard small { display: block; font-size: 12px; color: var(--ink-3); }
+.pcard .nrow { padding: 4px 6px; }
+.toast { position: fixed; z-index: 13; left: 50%; top: 60px; transform: translateX(-50%); display: flex; align-items: baseline; gap: 12px; max-width: calc(100% - 32px); padding: 8px 14px; border: 1px solid var(--line-strong); border-left: 3px solid var(--pass); border-radius: var(--r); background: var(--surface-2); box-shadow: 0 14px 32px -14px rgba(0, 0, 0, 0.6); font-size: 12px; font-weight: 500; }
 
-@media (max-width: 1020px) {
-  .aw-r { grid-template-columns: 28px minmax(0, 1fr); }
-  .aw-a { grid-column: 2; }
+@media (max-width: 1400px) {
+  .chan.has-thread .chan-main .topic { display: none; }
 }
 @media (max-width: 860px) {
-  .side { width: 212px; padding: 12px 8px; }
-  .vh { padding: 10px 20px; }
+  /* The sidebar becomes a rail with a toggle; opened, it lies over the page at full width so goals stay readable. */
+  .rail { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 44px; flex: none; padding: 12px 0; background: var(--canvas-2); border-right: 1px solid var(--line); }
+  .rail .nb { position: absolute; top: -3px; right: -5px; min-width: 16px; padding: 0 4px; border-radius: 999px; background: var(--sap); color: var(--on-sap); font: 700 11px/16px var(--mono); text-align: center; }
+  .rail .rdot { width: 8px; height: 8px; border-radius: 50%; background: var(--sap); box-shadow: 0 0 0 3px var(--sap-soft); }
+  .rail .paused { padding: 3px; }
+  .side { position: fixed; z-index: 9; top: 0; bottom: 0; left: 0; transform: translateX(-100%); transition: transform 160ms var(--ease); }
+  .app.nav-open .side { transform: none; box-shadow: 14px 0 32px -14px rgba(0, 0, 0, 0.5); }
+  .app.nav-open .navscrim { display: block; position: fixed; inset: 0; z-index: 8; background: var(--scrim); }
+  .vh { padding: 10px 20px; gap: 4px 12px; }
+  .vh nav { gap: 2px 12px; }
   .vb { padding: 20px 20px 32px; }
   .log { padding: 16px 20px 12px; }
   .composer { padding: 8px 20px 16px; }
@@ -314,17 +388,37 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
   .thread { width: auto; flex: 1; border-left: 0; background: var(--canvas); }
   .thread .back { display: inline-flex; }
   .thread .x { display: none; }
-  .aw-d { grid-template-columns: 1fr; }
-  .facts { grid-template-columns: 1fr; gap: 2px; }
-  .facts dd { margin-bottom: 12px; }
+  .awt thead { display: none; }
+  .awt, .awt tbody, .awt tr, .awt td, .awt th { display: block; }
+  .awt tr:not(.aw-p) { padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .awt td { padding: 2px 0 2px 36px; border: 0; }
+  .awt td:first-child { padding: 0 0 4px; }
+  .awt td[data-l]::before { content: attr(data-l); display: inline-block; width: 112px; font: 600 11px/1.5 var(--sans); letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-3); }
+  .facts:not(.mini) { grid-template-columns: 1fr; gap: 2px; }
+  .facts:not(.mini) dd { margin-bottom: 12px; }
   .set-b, .iq-body { padding-left: 0; }
-  .vh .topic { display: none; }
+  .inline-form input[type="text"] { flex: 1 1 200px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
 </head>
 <body>
-<div class="app">
+<div class="app" id="app">
+
+<!-- Narrow windows: the sidebar collapses to this rail; the toggle opens it over the page. -->
+<nav class="rail" aria-label="Collapsed sidebar">
+  <button class="ibtn" data-act="nav" title="Show channels and sessions" aria-label="Show channels and sessions">
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M2.5 4h11M2.5 8h11M2.5 12h11"/></svg>
+  </button>
+  <button class="ibtn" data-go="inbox" title="Inbox" aria-label="Inbox">
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true"><path d="M2 9.5l2-6h8l2 6v3.5H2zM2 9.5h3.5l1 1.5h3l1-1.5H14"/></svg>
+    <span class="nb" data-count>4</span>
+  </button>
+  <button class="ibtn" data-go="session" data-arg="migrate" data-needdot title="A session is waiting on you" aria-label="A session is waiting on you"><span class="rdot"></span></button>
+  <span class="grow"></span>
+  <span class="paused" data-paused hidden title="Notifications are paused" aria-label="Notifications are paused"></span>
+</nav>
+<div class="navscrim" data-act="nav"></div>
 
 <!-- 1. Sidebar -->
 <aside class="side" data-screen="sidebar" aria-label="Sidebar">
@@ -336,28 +430,33 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
     <button class="nrow" data-go="inbox">
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true"><path d="M2 9.5l2-6h8l2 6v3.5H2zM2 9.5h3.5l1 1.5h3l1-1.5H14"/></svg>
       <span class="grow">Inbox</span>
-      <span class="side-nb" id="inbox-count" aria-label="4 needing you">4</span>
+      <span class="side-nb" data-count aria-label="4 needing you">4</span>
     </button>
-    <div>
-      <div class="side-h">Channels</div>
-      <button class="nrow" data-go="channel"><span class="hash">#</span>search</button>
-      <button class="nrow" data-go="billing"><span class="hash">#</span>billing</button>
+    <div id="side-chat" style="display:flex;flex-direction:column;gap:14px">
+      <div>
+        <div class="side-h">Channels</div>
+        <button class="nrow" data-go="channel" data-ch="search"><span class="hash">#</span><span class="grow">search</span></button>
+        <button class="nrow" data-go="billing" data-ch="billing"><span class="hash">#</span><span class="grow">billing</span></button>
+      </div>
+      <div>
+        <div class="side-h">Direct<button class="ibtn" data-act="dm-new" title="New direct message" aria-label="New direct message">+</button></div>
+        <div id="dm-list">
+          <button class="nrow" data-go="dm" data-arg="maya"><span class="av xs">MR</span>Maya Reyes</button>
+          <button class="nrow" data-go="dm" data-arg="group"><span><span class="av xs">MR</span><span class="av xs">JP</span></span>Maya, Jon</button>
+        </div>
+      </div>
     </div>
-    <div>
-      <div class="side-h">Direct</div>
-      <button class="nrow" data-go="dm" data-arg="maya"><span class="av xs">MR</span>Maya Reyes</button>
-      <button class="nrow" data-go="dm" data-arg="group"><span><span class="av xs">MR</span><span class="av xs">JP</span></span>Maya, Jon</button>
-    </div>
+    <p class="side-off" id="side-off" hidden>Team chat is off. Channels and direct messages are hidden for everyone. <button class="link u" data-go="settings" data-arg="org">Settings</button></p>
     <div>
       <div class="side-h">Sessions <small>search</small></div>
       <div class="nrow srow" data-go="session" data-arg="index">
-        <span class="side-dot work" title="working"></span>
-        <button class="stag" data-act="rename" data-arg="index" title="Rename tag"><span data-sv="index" data-f="tag"></span></button>
+        <span class="side-dot" data-dot="index"></span>
+        <button class="stag" data-act="rename" data-arg="index" title="Rename this tag"><span data-sv="index" data-f="tag"></span></button>
         <button class="sgoal" title="Search index rewrite">Search index rewrite</button>
       </div>
       <div class="nrow srow" data-go="session" data-arg="migrate">
-        <span class="side-dot work" title="working"></span>
-        <button class="stag" data-act="rename" data-arg="migrate" title="Rename tag"><span data-sv="migrate" data-f="tag"></span></button>
+        <span class="side-dot" data-dot="migrate"></span>
+        <button class="stag" data-act="rename" data-arg="migrate" title="Rename this tag"><span data-sv="migrate" data-f="tag"></span></button>
         <button class="sgoal" title="Index migration script">Index migration script</button>
       </div>
       <div class="nrow srow" data-go="session" data-arg="scratch">
@@ -365,15 +464,22 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
         <button class="sgoal" title="Tokenizer scratch notes">Tokenizer scratch notes</button>
         <span class="priv">private</span>
       </div>
+      <div class="nrow srow" data-go="a2a" id="side-a2a" hidden>
+        <span class="side-dot work" id="side-a2a-dot" title="working"></span>
+        <button class="sgoal" title="Add a dry-run flag · work request from planner-bot">Dry-run flag</button>
+        <span class="priv" id="side-a2a-tag">restricted</span>
+        <button class="btn btn-quiet sm" id="side-a2a-stop" data-act="a2a" data-arg="stop" title="Stop this restricted session">Stop</button>
+      </div>
     </div>
   </div>
   <div class="side-foot">
-    <button class="pill-btn" data-go="settings" data-arg="notifications" title="Your notification settings"><span class="av you">DL</span>david</button>
+    <div class="pill" title="Your account"><span class="av you">DL</span>david</div>
+    <span class="paused" data-paused data-label hidden title="Notifications are paused. Turn this off in Settings."></span>
     <span class="grow"></span>
     <button class="ibtn" data-act="theme" title="Switch between dark and light" aria-label="Switch theme">
       <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M8 2.5a5.5 5.5 0 0 1 0 11z" fill="currentColor"/></svg>
     </button>
-    <button class="ibtn" data-go="settings" data-arg="org" title="Settings" aria-label="Settings">
+    <button class="ibtn" data-go="settings" data-arg="notifications" title="Settings" aria-label="Settings">
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><circle cx="8" cy="8" r="5.6" stroke-width="2.2" stroke-dasharray="2.2 2.2"/><circle cx="8" cy="8" r="4.2" stroke-width="1.3"/><circle cx="8" cy="8" r="1.6" stroke-width="1.3"/></svg>
     </button>
   </div>
@@ -385,18 +491,20 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
 <section class="view chan on" data-view="channel" data-screen="channel">
   <div class="chan-main">
     <header class="vh">
-      <h1><span class="dim mono">#</span>search</h1>
-      <span class="sub topic">Everyone here can read everything in this channel</span>
+      <h1 title="Everyone here can read everything in this channel"><span class="dim mono">#</span>search</h1>
+      <span class="sub topic" title="Everyone here can read everything in this channel">Everyone here can read everything in this channel</span>
       <nav>
         <button class="link" data-go="active-work">Active work</button>
+        <button class="link" data-go="rules">Rules</button>
         <button class="link" data-go="threads">Threads</button>
         <button class="link" data-go="members">Members</button>
-        <button class="link" data-act="slack" title="Linked to Slack">⇄ Slack</button>
+        <button class="link" data-act="mute" data-arg="search"></button>
+        <button class="link" data-act="slack" data-slack-mark="search" title="Linked to Slack">⇄ Slack</button>
       </nav>
     </header>
 
     <div class="pop" data-screen="slack" id="slack-pop" hidden>
-      <h3><span class="mono"># search ⇄ Slack #eng-search</span></h3>
+      <h3><span class="mono"># search ⇄ Slack #<span id="slack-name">eng-search</span></span></h3>
       <p>Slack gets channel messages only; no transcripts, direct messages or approvals.</p>
       <p class="hint" style="margin-top:6px">Messages written in Slack appear here tagged “via Slack”.</p>
       <div class="acts"><button class="btn btn-secondary sm" data-go="settings" data-arg="org">Manage in settings</button><button class="btn btn-quiet sm" data-act="slack">Close</button></div>
@@ -404,7 +512,7 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
 
     <div class="log" id="log-channel">
       <div class="day">Yesterday</div>
-      <div class="msg">
+      <div class="msg" data-who="david">
         <span class="av you">DL</span>
         <div class="mb">
           <div class="mh"><b>David Lerner</b><time>16:20</time></div>
@@ -414,37 +522,40 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
       </div>
 
       <div class="day">Today</div>
-      <div class="msg" id="m-mention">
+      <div class="msg" id="m-mention" data-who="maya" data-route-key="mention">
         <span class="av">MR</span>
         <div class="mb">
           <div class="mh"><b>Maya Reyes</b><time>09:12</time></div>
           <p>Lock work starts today: the rewrite needs a writer lock before segments can merge. <span class="at me">@david</span> is the tokenizer change landing before the lock?</p>
+          <div class="acts" data-route="mention" data-host hidden></div>
+          <div class="mnote" data-rnote="mention" hidden></div>
         </div>
       </div>
-      <div class="msg">
+      <div class="msg" data-who="sv:lock">
         <span class="av sv" data-sv="lock" data-f="av"></span>
         <div class="mb">
-          <div class="mh"><button class="svn" data-sv="lock"></button><span class="tagw">milestone</span><time>09:40</time></div>
+          <div class="mh"><button class="svn" data-sv="lock" title="Open this supervisor's transcript"></button><span class="tagw">milestone</span><time>09:40</time></div>
           <p>Milestone reached: lock acquisition passes under 8 concurrent writers. Checks are green on <span class="mono">brindle/index-lock</span>.</p>
         </div>
       </div>
-      <div class="msg">
+      <div class="msg" data-who="david">
         <span class="av you">DL</span>
         <div class="mb">
           <div class="mh"><b>David Lerner</b><time>09:44</time></div>
           <p>Tokenizer lands first, later today. I'll keep the writer path in index.py stable until then.</p>
         </div>
       </div>
-      <div class="msg">
+      <div class="msg" data-who="maya">
         <span class="av">MR</span>
         <div class="mb">
           <div class="mh"><b>Maya Reyes</b><time>09:51</time></div>
-          <span class="chip">to <span data-sv="index"></span></span>
+          <span class="chip">to <button class="svn" data-sv="index" title="Open this session"></button></span>
           <p>Segment files now carry a version byte. Readers on the cache branch expect v2.</p>
           <div class="mnote">Taken as information by <span class="mono" data-sv="index" data-f="h"></span></div>
+          <div class="mnote"><span class="mono" data-sv="index" data-f="h"></span> chose to update the reader fixture after Maya's note · its own decision, not an instruction</div>
         </div>
       </div>
-      <div class="msg">
+      <div class="msg" data-who="maya">
         <span class="av">MR</span>
         <div class="mb">
           <div class="mh"><b>Maya Reyes</b><time>10:05</time></div>
@@ -452,20 +563,26 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
           <button class="tsum" data-act="thread" data-arg="cache"><b>Cache ownership</b>· <span data-tc="cache">6 replies</span><span class="new" id="thread-new">2 new</span></button>
         </div>
       </div>
-      <div class="msg" id="m-jon">
+      <div class="msg" id="m-jon" data-who="jon" data-route-key="jon">
         <span class="av">JP</span>
         <div class="mb">
           <div class="mh"><b>Jon Park</b><time>10:22</time></div>
           <p><span class="at me">@david</span> can the rewrite keep the old doc ids? The billing export joins on them.</p>
-          <div class="mnote" id="jon-note" hidden></div>
+          <div class="acts" data-route="jon" data-host hidden></div>
+          <div class="mnote" data-rnote="jon" hidden></div>
         </div>
       </div>
-      <div class="sys need" id="m-overlap">
-        <div class="k">Overlap</div>
-        <p><span class="mono" data-sv="lock" data-f="h"></span> and <span class="mono" data-sv="index" data-f="h"></span> both change <span class="mono">index.py</span></p>
-        <p class="d">Search index lock and Search index rewrite each edit <span class="mono">write_segment()</span>. Neither is blocked yet. <button class="link" data-go="active-work">See Active work</button></p>
+      <div class="msg" id="m-overlap">
+        <span class="av brand"><svg viewBox="0 0 28 18" aria-hidden="true"><path d="M2 9h5" stroke="var(--thread-in)"/><path d="M7 9c5 0 5-6 10-6h9" stroke="var(--thread-top)"/><path d="M7 9h19" stroke="var(--thread-mid)"/><path d="M7 9c5 0 5 6 10 6h9" stroke="var(--thread-out)"/></svg></span>
+        <div class="mb">
+          <div class="mh"><b>brindle</b><span class="tagw">overlap · for information</span><time>10:30</time></div>
+          <div class="sys">
+            <p><span class="mono" data-sv="lock" data-f="h"></span> and <span class="mono" data-sv="index" data-f="h"></span> both change <span class="mono">index.py</span></p>
+            <p class="d">Search index lock and Search index rewrite each edit <span class="mono">write_segment()</span>. Neither is blocked yet. <button class="link u" data-go="active-work">See Active work</button></p>
+          </div>
+        </div>
       </div>
-      <div class="msg">
+      <div class="msg" data-who="priya">
         <span class="av">PS</span>
         <div class="mb">
           <div class="mh"><b>Priya Shah</b><button class="via" data-act="slack">via Slack</button><time>10:48</time></div>
@@ -479,18 +596,24 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
           <p>main is green after the tokenizer merge: 1,284 tests, 0 failed.</p>
         </div>
       </div>
-      <div class="sys need" id="m-rule">
-        <div class="k">Suggested rule · seen on 3 branches</div>
-        <p>Run <span class="mono">pytest tests/index -k segment</span> before changing <span class="mono">index.py</span></p>
-        <p class="d"><span class="mono" data-sv="lock" data-f="h"></span>, <span class="mono" data-sv="cache" data-f="h"></span> and <span class="mono" data-sv="index" data-f="h"></span> each did this by hand. As a rule, every supervisor in # search would do it.</p>
-        <div class="acts" data-rule><button class="btn btn-primary sm" data-act="rule" data-arg="accept">Accept</button><button class="btn btn-quiet sm" data-act="rule" data-arg="reject">Reject</button></div>
+      <div class="msg" id="m-rule">
+        <span class="av brand"><svg viewBox="0 0 28 18" aria-hidden="true"><path d="M2 9h5" stroke="var(--thread-in)"/><path d="M7 9c5 0 5-6 10-6h9" stroke="var(--thread-top)"/><path d="M7 9h19" stroke="var(--thread-mid)"/><path d="M7 9c5 0 5 6 10 6h9" stroke="var(--thread-out)"/></svg></span>
+        <div class="mb">
+          <div class="mh"><b>brindle</b><span class="tagw">suggested rule · seen on 3 branches</span><time>10:57</time></div>
+          <div class="sys need">
+            <p>Run <span class="mono">pytest tests/index -k segment</span> before changing <span class="mono">index.py</span></p>
+            <p class="d"><span class="mono" data-sv="lock" data-f="h"></span>, <span class="mono" data-sv="cache" data-f="h"></span> and <span class="mono" data-sv="index" data-f="h"></span> each did this by hand. Each owner decides for their own supervisors; nobody's choice changes anyone else's. <button class="link u" data-go="rules">All rules</button></p>
+            <div class="acts" data-rule></div>
+          </div>
+        </div>
       </div>
     </div>
 
     <div class="composer">
       <div class="picker" data-screen="picker" id="picker" role="listbox" aria-label="Mention" hidden></div>
+      <div class="tellline" id="chan-line" hidden></div>
       <form data-form="channel" autocomplete="off">
-        <input id="chan-input" type="text" placeholder="Message # search · type @ for a person or a supervisor" aria-label="Message # search">
+        <input id="chan-input" type="text" placeholder="Message # search · type @ for a person or a session's supervisor" aria-label="Message # search">
         <button class="btn btn-secondary sm">Send</button>
       </form>
     </div>
@@ -499,13 +622,15 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
   <aside class="thread" data-screen="thread" id="thread" hidden>
     <header class="vh">
       <button class="btn btn-quiet sm back" data-act="thread-close">← # search</button>
-      <h1 id="thread-title">Thread</h1>
+      <h1 class="shrink"><span id="thread-title">Thread</span></h1>
       <nav><button class="ibtn x" data-act="thread-close" aria-label="Close thread">✕</button></nav>
     </header>
     <div class="log" id="log-thread"></div>
     <div class="composer">
+      <div class="picker" id="thread-picker" role="listbox" aria-label="Mention" hidden></div>
+      <div class="tellline" id="thread-line" hidden></div>
       <form data-form="thread" autocomplete="off">
-        <input type="text" placeholder="Reply in thread" aria-label="Reply in thread">
+        <input type="text" id="thread-input" placeholder="Reply in thread · @ works here too" aria-label="Reply in thread">
         <button class="btn btn-secondary sm">Reply</button>
       </form>
     </div>
@@ -515,19 +640,23 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
 <!-- # billing: a channel David has no sessions in -->
 <section class="view" data-view="billing">
   <header class="vh">
-    <h1><span class="dim mono">#</span>billing</h1>
-    <span class="sub topic">You have no sessions in this repository</span>
+    <h1 title="You have no sessions in this repository"><span class="dim mono">#</span>billing</h1>
+    <span class="sub topic" title="You have no sessions in this repository">You have no sessions in this repository</span>
+    <nav>
+      <button class="link" data-act="mute" data-arg="billing"></button>
+      <button class="link" data-go="settings" data-arg="org" data-slack-mark="billing" hidden>⇄ Slack</button>
+    </nav>
   </header>
   <div class="log" id="log-billing">
     <div class="day">Today</div>
-    <div class="msg">
+    <div class="msg" data-who="jon">
       <span class="av">JP</span>
       <div class="mb">
         <div class="mh"><b>Jon Park</b><time>08:50</time></div>
         <p>Export job ran clean overnight. The doc id join is the only thing tying us to the old search index.</p>
       </div>
     </div>
-    <div class="msg">
+    <div class="msg" data-who="maya">
       <span class="av">MR</span>
       <div class="mb">
         <div class="mh"><b>Maya Reyes</b><time>08:58</time></div>
@@ -551,6 +680,7 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
   </header>
   <div class="log" id="log-dm"></div>
   <div class="composer">
+    <div class="picker" id="dm-picker" hidden></div>
     <form data-form="dm" autocomplete="off">
       <input type="text" id="dm-input" placeholder="Message" aria-label="Message">
       <button class="btn btn-secondary sm">Send</button>
@@ -565,14 +695,45 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
     <h1>Active work</h1>
   </header>
   <div class="vb">
-    <p class="lede">Every supervisor working in the <span class="mono">search</span> repository, by person. One row each.</p>
-    <div id="aw"></div>
-    <details class="fold" style="margin-top:24px">
+    <p class="lede">Every supervisor working in <span class="mono"># search</span> (the channel of the <span class="mono">search</span> repository), by owner.</p>
+    <p class="hint" style="margin-top:6px"><b>Tell</b> posts in # search and is delivered to the supervisor as information. <b>Ask about its status</b> is answered from its records; nothing reaches the supervisor or its owner.</p>
+    <table class="awt wide" id="aw"></table>
+    <p class="hint" style="margin-top:12px">Jon Park and Priya Shah are members with no sessions in this repository.</p>
+    <details class="fold" style="margin-top:20px">
       <summary>Finished · 1</summary>
-      <div id="aw-done"></div>
+      <table class="awt" id="aw-done"></table>
     </details>
     <div class="legend" aria-label="States">
-      <span class="st working">working</span><span class="st waiting">waiting on its owner</span><span class="st idle">idle</span><span class="st offline">offline</span><span class="st finished">finished</span>
+      <span class="st working">working</span><span class="st waiting me">waiting on you</span><span class="st waiting">waiting on a teammate, named</span><span class="st idle">idle</span><span class="st offline">offline</span><span class="st finished">finished</span>
+    </div>
+  </div>
+</section>
+
+<!-- Rules in # search: each owner applies a rule to their own supervisors -->
+<section class="view" data-view="rules">
+  <header class="vh">
+    <button class="btn btn-quiet sm" data-go="channel">← # search</button>
+    <h1>Rules</h1>
+  </header>
+  <div class="vb">
+    <p class="lede">Rules suggested in # search. Each owner applies a rule to their own supervisors. Nobody, in any role, can apply one to someone else's.</p>
+    <div class="sec-h">Suggested today</div>
+    <div class="row">
+      <div class="who">Run <span class="mono">pytest tests/index -k segment</span> before changing <span class="mono">index.py</span>
+        <small>Suggested by brindle at 10:57 · seen on 3 branches</small>
+        <small>Maya Reyes: applied to <span class="mono">maya.lock</span>, <span class="mono">maya.cache</span>, <span class="mono">maya.bench</span></small>
+        <small id="rule-mine"></small>
+        <small>Jon Park, Priya Shah: no supervisors here</small>
+        <div class="acts" data-rule></div>
+      </div>
+    </div>
+    <div class="sec-h">In use</div>
+    <div class="row">
+      <div class="who">Keep doc ids stable when the index format changes
+        <small>Suggested 28 Nov</small>
+        <small>Maya Reyes: applied to her supervisors</small>
+        <small>You: applied to <span class="mono" data-sv="index" data-f="h"></span>, <span class="mono" data-sv="migrate" data-f="h"></span></small>
+      </div>
     </div>
   </div>
 </section>
@@ -584,16 +745,8 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
     <h1>Threads</h1>
   </header>
   <div class="vb">
-    <div class="row">
-      <span class="av">MR</span>
-      <div class="who"><button class="iq-t" data-act="thread" data-arg="cache">Cache ownership</button><small><span data-tc="cache">6 replies</span> · started by Maya · last reply 10:31</small></div>
-      <button class="btn btn-quiet sm" data-act="thread" data-arg="cache">Open</button>
-    </div>
-    <div class="row">
-      <span class="av you">DL</span>
-      <div class="who"><button class="iq-t" data-act="thread" data-arg="tok">Tokenizer rollout</button><small><span data-tc="tok">3 replies</span> · started by you · yesterday</small></div>
-      <button class="btn btn-quiet sm" data-act="thread" data-arg="tok">Open</button>
-    </div>
+    <p class="hint">To start a thread, point at a message in # search and choose “Reply in thread”.</p>
+    <div id="thread-list" style="margin-top:8px"></div>
   </div>
 </section>
 
@@ -602,28 +755,19 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
   <header class="vh">
     <button class="btn btn-quiet sm" data-go="channel">← # search</button>
     <h1>Members</h1>
-    <nav>
-      <button class="btn btn-secondary sm" data-act="reveal" data-arg="add-people">Add people</button>
-      <button class="btn btn-secondary sm" data-act="reveal" data-arg="link-group">Link a group</button>
-    </nav>
   </header>
   <div class="vb">
     <p class="lede">People join by opening a session in this repository, by being added by a manager, or through a linked directory group.</p>
-    <form class="inline-form" id="add-people" data-form="add-member" hidden>
-      <input class="fld" type="text" placeholder="Name or @handle" aria-label="Person to add">
-      <button class="btn btn-primary sm">Add</button>
-    </form>
-    <form class="inline-form" id="link-group" data-form="add-group" hidden>
-      <input class="fld" type="text" placeholder="Directory group, e.g. platform-eng" aria-label="Group to link">
-      <button class="btn btn-primary sm">Link</button>
-    </form>
-    <div id="member-list" style="margin-top:20px">
-      <div class="row"><span class="av">MR</span><div class="who">Maya Reyes <span class="dim mono">@maya</span><small>manager · has sessions here</small></div></div>
-      <div class="row"><span class="av you">DL</span><div class="who">David Lerner <span class="dim mono">@david</span><small>has sessions here · you</small></div></div>
-      <div class="row"><span class="av">JP</span><div class="who">Jon Park <span class="dim mono">@jon</span><small>added by Maya</small></div></div>
-      <div class="row"><span class="av">PS</span><div class="who">Priya Shah <span class="dim mono">@priya</span><small>group search-team</small></div></div>
-      <div class="row former"><span class="av">SO</span><div class="who">Sam Okafor <span class="dim mono">@sam</span><small>former member</small></div></div>
+    <p class="note">Only a manager can add people or link a group, and you are not one here. Ask Maya, the channel manager. <button class="link u" data-act="dm-start" data-arg="maya">Message Maya</button></p>
+    <div class="sec-h">4 members</div>
+    <div id="member-list">
+      <div class="row"><span class="av">MR</span><div class="who"><button class="pn" data-act="person" data-arg="maya">Maya Reyes</button> <span class="dim mono">@maya</span><small>manager: adds people and links groups, and has no say over anyone else's supervisor · has sessions here</small></div><button class="btn btn-secondary sm" data-act="dm-start" data-arg="maya">Message</button></div>
+      <div class="row"><span class="av you">DL</span><div class="who">David Lerner <span class="dim mono">@david</span><small>you · have sessions here</small></div></div>
+      <div class="row"><span class="av">JP</span><div class="who"><button class="pn" data-act="person" data-arg="jon">Jon Park</button> <span class="dim mono">@jon</span><small>added by Maya</small></div><button class="btn btn-secondary sm" data-act="dm-start" data-arg="jon">Message</button></div>
+      <div class="row"><span class="av">PS</span><div class="who"><button class="pn" data-act="person" data-arg="priya">Priya Shah</button> <span class="dim mono">@priya</span><small>through group search-team · usually writes from Slack</small></div><button class="btn btn-secondary sm" data-act="dm-start" data-arg="priya">Message</button></div>
     </div>
+    <div class="sec-h">Former</div>
+    <div class="row former"><span class="av">SO</span><div class="who"><span>Sam Okafor</span> <span class="dim mono">@sam</span><small>Left on 28 Nov. Can no longer read # search or its transcripts; the messages Sam wrote stay.</small></div></div>
     <div class="sec-h">Linked groups</div>
     <div id="group-list"><div class="row"><div class="who"><span class="mono">search-team</span><small>1 person here through this group</small></div></div></div>
   </div>
@@ -633,99 +777,99 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
 <section class="view" data-view="inbox" data-screen="inbox">
   <div class="vb">
     <h1 class="page-t">Inbox</h1>
-    <p class="lede">What is waiting on you, then what is new from the team.</p>
+    <p class="lede">What is waiting on you, then what is new from the team. Newest first.</p>
 
     <div class="sec-h">Waiting on you</div>
-    <div class="iq-item need" data-ib="perm">
-      <div class="iq-r">
-        <span class="iq-u"></span><span class="av sv" data-sv="migrate" data-f="av"></span>
-        <div><button class="iq-t" data-go="session" data-arg="migrate">Run the migration against the staging index?</button>
-          <div class="iq-m">Permission request · <span class="mono" data-sv="migrate" data-f="h"></span> · your supervisor</div></div>
-        <div class="iq-end"><span class="iq-age">4m</span></div>
-      </div>
-      <div class="iq-body">
-        <code class="code">python scripts/migrate_index.py --apply --target staging</code>
-        <div class="acts" data-perm><button class="btn btn-primary sm" data-act="perm" data-arg="approve">Approve</button><button class="btn btn-secondary sm" data-act="perm" data-arg="later">Ask later</button><button class="btn btn-quiet sm" data-act="perm" data-arg="deny">Deny</button></div>
-      </div>
-    </div>
-    <div class="iq-item need" data-ib="jon">
-      <div class="iq-r">
-        <span class="iq-u"></span><span class="av">JP</span>
-        <div><button class="iq-t" data-act="focus" data-arg="m-jon">Jon sent a message to @david</button>
-          <div class="iq-m"># search · pass it to a supervisor, or keep it</div></div>
-        <div class="iq-end"><span class="iq-age">38m</span></div>
-      </div>
-      <div class="iq-body">
-        <p class="quote">@david can the rewrite keep the old doc ids? The billing export joins on them.</p>
-        <div class="acts" data-route>
-          <button class="btn btn-secondary sm mono" data-act="route" data-arg="index"><span data-sv="index" data-f="tag"></span></button>
-          <button class="btn btn-secondary sm mono" data-act="route" data-arg="migrate"><span data-sv="migrate" data-f="tag"></span></button>
-          <button class="btn btn-secondary sm" data-act="route" data-arg="both">Both</button>
-          <button class="btn btn-quiet sm" data-act="route" data-arg="me">Keep to me</button>
+    <div id="ib-wait">
+      <div class="iq-item need" data-ib="perm">
+        <div class="iq-r">
+          <span class="iq-u"></span><span class="av sv" data-sv="migrate" data-f="av"></span>
+          <div><button class="iq-t" data-go="session" data-arg="migrate">Allow running the migration on staging?</button>
+            <div class="iq-m">Permission request · <span class="mono" data-sv="migrate" data-f="h"></span> · your supervisor</div></div>
+          <div class="iq-end"><span class="iq-age">4m</span></div>
+        </div>
+        <div class="iq-body">
+          <code class="code">python scripts/migrate_index.py --apply --target staging</code>
+          <div class="acts" data-perm="sm"></div>
         </div>
       </div>
-    </div>
-    <div class="iq-item need" data-ib="rule">
-      <div class="iq-r">
-        <span class="iq-u"></span><span class="av sv" data-sv="lock" data-f="av"></span>
-        <div><button class="iq-t" data-act="focus" data-arg="m-rule">Rule suggestion: run the segment tests before changing index.py</button>
-          <div class="iq-m"># search · seen on 3 branches</div></div>
-        <div class="iq-end"><span class="iq-age">1h</span><button class="btn btn-quiet sm" data-act="focus" data-arg="m-rule">Open</button></div>
+      <div class="iq-item need" data-ib="rule">
+        <div class="iq-r">
+          <span class="iq-u"></span><span class="av brand"><svg viewBox="0 0 28 18" aria-hidden="true"><path d="M2 9h5" stroke="var(--thread-in)"/><path d="M7 9c5 0 5-6 10-6h9" stroke="var(--thread-top)"/><path d="M7 9h19" stroke="var(--thread-mid)"/><path d="M7 9c5 0 5 6 10 6h9" stroke="var(--thread-out)"/></svg></span>
+          <div><button class="iq-t" data-act="focus" data-arg="m-rule">Rule suggestion: run the segment tests before changing index.py</button>
+            <div class="iq-m">brindle · # search · seen on 3 branches · for your supervisors only</div></div>
+          <div class="iq-end"><span class="iq-age">8m</span></div>
+        </div>
+        <div class="iq-body"><div class="acts" data-rule></div></div>
       </div>
-    </div>
-    <div class="iq-item need" data-ib="a2a">
-      <div class="iq-r">
-        <span class="iq-u"></span><span class="av ext">pl</span>
-        <div><button class="iq-t" data-go="a2a">Work request: add a dry-run flag to the migration script</button>
-          <div class="iq-m"><span class="mono">planner-bot</span> · external · search · expires 5 Dec</div></div>
-        <div class="iq-end"><span class="iq-age">40m</span><button class="btn btn-quiet sm" data-go="a2a">Open</button></div>
+      <div class="iq-item need" data-ib="a2a">
+        <div class="iq-r">
+          <span class="iq-u"></span><span class="av ext">pl</span>
+          <div><button class="iq-t" data-go="a2a">Work request: add a dry-run flag to the migration script</button>
+            <div class="iq-m"><span class="mono">planner-bot</span> · external · # search · expires 5 Dec</div></div>
+          <div class="iq-end"><span class="iq-age">40m</span><button class="btn btn-quiet sm iq-open" data-go="a2a">Open</button></div>
+        </div>
+        <div class="iq-body" id="ib-a2a-res" hidden></div>
+      </div>
+      <div class="iq-item need" data-ib="jon">
+        <div class="iq-r">
+          <span class="iq-u"></span><span class="av">JP</span>
+          <div><button class="iq-t" data-act="focus" data-arg="m-jon">Jon sent a message to @david</button>
+            <div class="iq-m"># search · pass it to one of your supervisors, or answer it yourself</div></div>
+          <div class="iq-end"><span class="iq-age">43m</span></div>
+        </div>
+        <div class="iq-body">
+          <p class="quote">@david can the rewrite keep the old doc ids? The billing export joins on them.</p>
+          <div class="acts" data-route="jon"></div>
+        </div>
       </div>
     </div>
 
     <div class="sec-h">From the team</div>
-    <div class="iq-item new" data-ib="mention">
-      <div class="iq-r">
-        <span class="iq-u"></span><span class="av">MR</span>
-        <div><button class="iq-t" data-act="focus" data-arg="m-mention">Maya mentioned you</button>
-          <div class="iq-m"># search · “is the tokenizer change landing before the lock?”</div></div>
-        <div class="iq-end"><span class="iq-age">2h</span><button class="btn btn-quiet sm" data-act="focus" data-arg="m-mention">Open</button></div>
+    <div id="ib-team">
+      <div class="iq-item new" data-ib="thread">
+        <div class="iq-r">
+          <span class="iq-u"></span><span class="av">MR</span>
+          <div><button class="iq-t" data-act="thread" data-arg="cache">Cache ownership · 2 new replies</button>
+            <div class="iq-m"># search · a thread you follow</div></div>
+          <div class="iq-end"><span class="iq-age">34m</span><button class="btn btn-quiet sm iq-open" data-act="thread" data-arg="cache">Open</button></div>
+        </div>
+      </div>
+      <div class="iq-item new" data-ib="mention">
+        <div class="iq-r">
+          <span class="iq-u"></span><span class="av">MR</span>
+          <div><button class="iq-t" data-act="focus" data-arg="m-mention">Maya mentioned you</button>
+            <div class="iq-m"># search · “is the tokenizer change landing before the lock?”</div></div>
+          <div class="iq-end"><span class="iq-age">2h</span><button class="btn btn-quiet sm iq-open" data-act="focus" data-arg="m-mention">Open</button></div>
+        </div>
       </div>
     </div>
-    <div class="iq-item new" data-ib="thread">
-      <div class="iq-r">
-        <span class="iq-u"></span><span class="av">MR</span>
-        <div><button class="iq-t" data-act="thread" data-arg="cache">Cache ownership · 2 new replies</button>
-          <div class="iq-m"># search · a thread you follow</div></div>
-        <div class="iq-end"><span class="iq-age">58m</span><button class="btn btn-quiet sm" data-act="thread" data-arg="cache">Open</button></div>
-      </div>
-    </div>
+
+    <div class="sec-h" id="ib-done-h" hidden>Done today</div>
+    <div id="ib-done"></div>
   </div>
 </section>
 
 <!-- David's own session view, with 10. the permission card -->
 <section class="view" data-view="session">
   <header class="vh">
-    <h1 id="sess-title"></h1>
+    <h1 id="sess-title" class="shrink"></h1>
     <span class="sub" id="sess-sub"></span>
   </header>
   <div class="log" id="log-session-wrap">
-    <p class="hint" id="sess-note"></p>
-    <div id="log-session" style="display:flex;flex-direction:column;gap:20px"></div>
+    <div class="note" style="margin-top:0" id="sess-note"></div>
+    <div class="turns" id="log-session"></div>
     <div class="card" data-screen="permission" id="perm-card" hidden>
-      <div class="k">Permission request</div>
-      <p class="what"><span class="mono" data-sv="migrate" data-f="h"></span> wants to run the migration against the staging index</p>
+      <div class="k">Permission request · <span class="mono" data-sv="migrate" data-f="h"></span> · <time>11:01</time></div>
+      <p class="what">Allow running the migration on staging?</p>
       <code class="code">python scripts/migrate_index.py --apply --target staging</code>
-      <p class="why">It writes outside its worktree, so it asks. Only you see this request and only you can answer it.</p>
-      <div class="acts" data-perm><button class="btn btn-primary" data-act="perm" data-arg="approve">Approve</button><button class="btn btn-secondary" data-act="perm" data-arg="later">Ask later</button><button class="btn btn-quiet" data-act="perm" data-arg="deny">Deny</button></div>
+      <p class="why">It writes outside its worktree, so it asks. Members of # search can read this request in the transcript; only you, the owner, get the buttons.</p>
+      <div class="acts" data-perm></div>
     </div>
     <details class="fold relay" id="relay">
-      <summary>relay · supervisor ⇄ reviewer · 4 turns</summary>
-      <ol>
-        <li><b>supervisor</b>Branch ready for review: 14 files, checks green.</li>
-        <li><b>reviewer</b>The merge path drops tombstones when two segments share a doc id.</li>
-        <li><b>supervisor</b>Fixed, with a test for the shared-id case.</li>
-        <li><b>reviewer</b>Approved.</li>
-      </ol>
+      <summary id="relay-sum"></summary>
+      <p class="hint" style="margin-top:4px">The supervisor's exchange with its reviewer agent before this branch was offered to you.</p>
+      <ol id="relay-turns"></ol>
     </details>
   </div>
   <div class="composer">
@@ -739,14 +883,15 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
 <!-- 11. A teammate's supervisor transcript -->
 <section class="view" data-view="transcript" data-screen="transcript">
   <header class="vh">
-    <button class="btn btn-quiet sm" data-go="active-work">← Active work</button>
-    <h1 id="tr-title"></h1>
+    <button class="btn btn-quiet sm" data-act="back" id="tr-back">← # search</button>
+    <h1 id="tr-title" class="shrink"></h1>
     <span class="sub" id="tr-sub"></span>
     <nav id="tr-acts"></nav>
   </header>
   <div class="log">
-    <p class="note" style="margin-top:0" id="tr-note"></p>
-    <div id="log-transcript" style="display:flex;flex-direction:column;gap:20px"></div>
+    <div class="note three" style="margin-top:0" id="tr-note"></div>
+    <div class="turns" id="log-transcript"></div>
+    <p class="hint" id="tr-foot"></p>
   </div>
 </section>
 
@@ -760,7 +905,7 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
     <h2 class="page-t">Add a dry-run flag to the migration script</h2>
     <dl class="facts">
       <dt>Who is asking</dt>
-      <dd><div class="who-line"><span class="av ext">pl</span><span><span class="mono">planner-bot</span> · <span class="tagw">external</span></span></div><p class="hint" style="margin-top:4px">An outside agent registered by an admin for work requests.</p></dd>
+      <dd><div class="who-line"><span class="av ext">pl</span><span><span class="mono">planner-bot</span> · <span class="tagw">external</span></span></div><p class="hint" style="margin-top:4px">An outside agent registered by a chat admin for work requests in # search. It came to you because the script it names belongs to your session <span class="mono" data-sv="migrate" data-f="h"></span>.</p></dd>
       <dt>Repository</dt>
       <dd><span class="mono">search</span></dd>
       <dt>The request</dt>
@@ -770,26 +915,24 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
         <p class="hint" style="margin-bottom:6px">Restricted permissions. The work runs as a session of yours with these limits.</p>
         <ul>
           <li><i>✓</i>Start one session in <span class="mono">search</span>, on its own branch</li>
-          <li><i>✓</i>Read files and run tests in that worktree</li>
-          <li class="no"><i>–</i>No push to main and no merge</li>
-          <li class="no"><i>–</i>No network and no secrets</li>
-          <li class="no"><i>–</i>Any permission request comes to you; planner-bot sees status only</li>
+          <li><i>✓</i>Read and write files in its own worktree</li>
+          <li><i>✓</i>Run tests in that worktree</li>
+          <li class="no"><i>✕</i>No writing outside its worktree</li>
+          <li class="no"><i>✕</i>No push to main and no merge</li>
+          <li class="no"><i>✕</i>No network and no secrets</li>
         </ul>
+        <p class="hint" style="margin-top:6px">If it needs anything more, the permission request comes to you. planner-bot sees status only.</p>
       </dd>
       <dt>Expires</dt>
-      <dd>5 Dec, 14:00 · in 23 hours</dd>
+      <dd>5 Dec, 14:00 · in 27 hours</dd>
     </dl>
     <div class="acts" id="a2a-acts" style="margin-top:28px"><button class="btn btn-primary" data-act="a2a" data-arg="accept">Accept</button><button class="btn btn-quiet" data-act="a2a" data-arg="reject">Reject</button></div>
-    <p class="res" id="a2a-res" style="margin-top:28px" hidden></p>
-    <details class="fold" id="a2a-log" style="margin-top:12px" hidden>
-      <summary>Status log · <span id="a2a-now">working</span></summary>
-      <ol class="steps">
-        <li class="did"><time>11:20</time>submitted</li>
-        <li class="now" id="a2a-step"><time>11:21</time>working</li>
-        <li><time>–</time>completed</li>
-      </ol>
-      <div class="acts"><button class="btn btn-destructive sm" id="a2a-stop" data-act="a2a" data-arg="stop">Stop</button></div>
-    </details>
+    <p id="a2a-res" style="margin-top:28px" hidden></p>
+    <div id="a2a-log" style="margin-top:16px" hidden>
+      <div class="sec-h" style="margin-top:0">Status · <span id="a2a-now">working</span></div>
+      <ol class="steps" id="a2a-steps"></ol>
+      <div class="acts"><button class="btn btn-destructive sm" id="a2a-stop" data-act="a2a" data-arg="stop">Stop this session</button></div>
+    </div>
   </div>
 </section>
 
@@ -803,6 +946,10 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
     </div>
 
     <div data-screen="notifications" data-pane="notifications">
+      <p class="hint" style="margin-top:12px">Changes apply as you make them.</p>
+      <div class="set">
+        <div class="set-h"><button class="sw" role="switch" aria-checked="false" data-act="switch" data-arg="pause" aria-label="Pause notifications"></button><div><h3>Pause notifications</h3><p>Nothing notifies you until you turn this off. The Inbox still fills. A “Paused” marker shows beside your name.</p></div></div>
+      </div>
       <div class="set">
         <div class="set-h"><h3>Notify me about</h3></div>
         <div style="margin-top:8px">
@@ -812,64 +959,64 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
         </div>
       </div>
       <div class="set">
-        <div class="set-h"><h3>Channels</h3></div>
-        <div class="row"><div class="who"><span class="mono"># search</span></div><label class="ck"><input type="checkbox">Mute</label></div>
-        <div class="row"><div class="who"><span class="mono"># billing</span></div><label class="ck"><input type="checkbox" checked>Mute</label></div>
+        <div class="set-h"><h3>Muted channels</h3><p>Also in each channel's header.</p></div>
+        <div class="row"><div class="who"><span class="mono"># search</span></div><label class="ck"><input type="checkbox" data-mute="search">Muted</label></div>
+        <div class="row"><div class="who"><span class="mono"># billing</span></div><label class="ck"><input type="checkbox" data-mute="billing">Muted</label></div>
       </div>
       <div class="set">
         <div class="set-h"><h3>Followed threads</h3></div>
-        <div class="row"><div class="who">Cache ownership<small># search</small></div><button class="btn btn-quiet sm" data-act="unfollow">Unfollow</button></div>
-        <div class="row"><div class="who">Tokenizer rollout<small># search</small></div><button class="btn btn-quiet sm" data-act="unfollow">Unfollow</button></div>
+        <div class="row"><div class="who">Cache ownership<small># search</small></div><label class="ck"><input type="checkbox" checked>Following</label></div>
+        <div class="row"><div class="who">Tokenizer rollout<small># search</small></div><label class="ck"><input type="checkbox" checked>Following</label></div>
       </div>
       <div class="set">
         <div class="set-h"><h3>Messages told to my supervisors</h3></div>
-        <p class="hint" style="margin-top:2px">When a teammate tells one of your supervisors something.</p>
+        <p class="hint" style="margin-top:2px">When a teammate tells one of your supervisors something. It is always information for the supervisor, never an instruction.</p>
         <div style="margin-top:8px">
-          <label class="opt"><input type="radio" name="nt">Always</label>
-          <label class="opt"><input type="radio" name="nt" checked>Only when it needs my decision</label>
+          <label class="opt"><input type="radio" name="nt">Every time</label>
+          <label class="opt"><input type="radio" name="nt" checked>Only if my supervisor then asks me something</label>
         </div>
-      </div>
-      <div class="set">
-        <div class="set-h"><button class="sw" role="switch" aria-checked="false" data-act="switch" aria-label="Pause notifications"></button><div><h3>Pause notifications</h3><p>Nothing notifies you until you turn this off. The Inbox still fills.</p></div></div>
       </div>
     </div>
 
     <div data-screen="org-settings" data-pane="org" hidden>
-      <p class="note">Changed by people whose role has chat_admin. No role can direct or approve for someone else's supervisor.</p>
+      <p class="note"><b>You are a chat admin</b>, so you can change these settings. No role, chat admin and channel manager included, can direct or approve for someone else's supervisor, or apply a rule to it.</p>
       <div class="set">
-        <div class="set-h"><button class="sw" role="switch" aria-checked="true" data-act="switch" aria-label="Team chat"></button><div><h3>Team chat</h3><p>Channels per repository, direct messages and threads.</p></div></div>
+        <div class="set-h"><button class="sw" role="switch" aria-checked="true" data-act="switch" data-arg="chat" id="sw-chat" aria-label="Team chat"></button><div><h3>Team chat</h3><p>Channels per repository, direct messages and threads.</p></div></div>
+        <p class="ferr" id="chat-off-note" hidden>Team chat is off for everyone. The three settings below depend on it and are unavailable until it is on again.</p>
       </div>
-      <div class="set">
+      <div class="set" data-dep>
         <div class="set-h"><button class="sw" role="switch" aria-checked="true" data-act="switch" aria-label="Agent transcripts"></button><div><h3>Agent transcripts</h3><p>Channel members can read the transcripts of supervisors in that channel. Secrets are masked.</p></div></div>
       </div>
-      <div class="set">
+      <div class="set" data-dep>
         <div class="set-h"><button class="sw" role="switch" aria-checked="true" data-act="switch" aria-label="Slack"></button><div><h3>Slack</h3><p>Slack gets channel messages only; no transcripts, direct messages or approvals.</p></div></div>
         <div class="set-b">
-          <div id="slack-links"><div class="row"><div class="who mono"># search ⇄ Slack #eng-search</div><button class="btn btn-quiet sm" data-act="remove">Unlink</button></div></div>
-          <div class="acts"><button class="btn btn-secondary sm" data-act="reveal" data-arg="slack-form">Link a channel…</button></div>
+          <div id="slack-links"></div>
+          <div class="acts" id="slack-more"><button class="btn btn-secondary sm" data-act="reveal" data-arg="slack-form">Link a channel…</button></div>
+          <p class="hint" id="slack-all" style="margin-top:10px" hidden>Every channel is linked.</p>
           <form class="inline-form" id="slack-form" data-form="slack-link" hidden>
-            <select class="fld" aria-label="Channel"><option># billing</option><option># search</option></select>
+            <select class="fld" id="slack-ch" aria-label="Channel"></select>
             <span class="dim">⇄</span>
             <input class="fld" type="text" placeholder="Slack channel, e.g. #eng-billing" aria-label="Slack channel">
             <button class="btn btn-primary sm">Link</button>
           </form>
         </div>
       </div>
-      <div class="set">
+      <div class="set" data-dep>
         <div class="set-h"><button class="sw" role="switch" aria-checked="true" data-act="switch" aria-label="Outside agents"></button><div><h3>Outside agents</h3><p>Agents that are not brindle supervisors. Each is limited to the channels named for it.</p></div></div>
         <div class="set-b">
           <div id="agent-list">
-            <div class="row"><span class="av ext">ci</span><div class="who mono">ci-bot · posts in #search</div><button class="btn btn-quiet sm" data-act="remove">Revoke</button></div>
-            <div class="row"><span class="av ext">pl</span><div class="who mono">planner-bot · work requests</div><button class="btn btn-quiet sm" data-act="remove">Revoke</button></div>
+            <div class="row"><span class="av ext">ci</span><div class="who mono">ci-bot · posts in # search</div><button class="btn btn-quiet sm" data-act="revoke" data-arg="ci-bot">Revoke</button></div>
+            <div class="row"><span class="av ext">pl</span><div class="who mono">planner-bot · work requests in # search</div><button class="btn btn-quiet sm" data-act="revoke" data-arg="planner-bot">Revoke</button></div>
           </div>
+          <p class="note" id="agent-cred" hidden></p>
           <form class="inline-form" data-form="agent" autocomplete="off">
-            <input class="fld" type="text" placeholder="Agent name" aria-label="Agent name" style="width:140px">
+            <input class="fld" type="text" placeholder="Agent name" aria-label="Agent name" style="max-width:160px">
             <select class="fld" aria-label="What it may do"><option value="posts in">posts</option><option value="work requests in">work requests</option></select>
-            <label class="ck"><input type="checkbox" value="#search" checked># search</label>
-            <label class="ck"><input type="checkbox" value="#billing"># billing</label>
+            <label class="ck"><input type="checkbox" value="# search" checked># search</label>
+            <label class="ck"><input type="checkbox" value="# billing"># billing</label>
             <button class="btn btn-secondary sm">Register</button>
           </form>
-          <p class="hint" id="agent-err" style="margin-top:6px">An outside agent works only in the channels ticked here.</p>
+          <p class="hint" style="margin-top:6px">An outside agent works only in the channels ticked here.</p>
         </div>
       </div>
     </div>
@@ -879,14 +1026,15 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
 </main>
 </div>
 
-<!-- Overlays: 7. Ask about this, 8. Tell, 17. the tag rename -->
+<!-- Overlays: 7. Ask about its status, 8. Tell, 17. the tag rename, and the confirm dialog -->
 <div class="layer" id="layer" hidden>
   <aside class="sheet" data-screen="ask" id="ask" hidden>
-    <header><h2>Ask about this</h2><button class="ibtn" data-act="close" aria-label="Close">✕</button></header>
+    <header><h2>Ask about its status</h2><button class="ibtn" data-act="close" aria-label="Close">✕</button></header>
     <div class="who-line"><span class="av sv" id="ask-av"></span><span class="svn" id="ask-who"></span></div>
-    <p class="hint">Answered from what it has already recorded. The supervisor is not interrupted and its work does not change.</p>
+    <p class="lead">Answered from its records. Nothing is sent to the supervisor or to its owner.</p>
+    <dl class="facts mini" id="ask-facts"></dl>
     <form class="box" data-form="ask" autocomplete="off">
-      <input type="text" id="ask-input" placeholder="What is it waiting on?" aria-label="Your question">
+      <input type="text" id="ask-input" placeholder="Type a question, e.g. is it finished?" aria-label="Your question">
       <button class="btn btn-primary sm">Ask</button>
     </form>
     <div id="ask-log"></div>
@@ -894,12 +1042,13 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
 
   <aside class="sheet" data-screen="tell" id="tell" hidden>
     <header><h2>Tell</h2><button class="ibtn" data-act="close" aria-label="Close">✕</button></header>
+    <p class="lead">Posted in # search, where everyone in the channel can see it.</p>
     <div class="who-line"><span class="dim">To</span><span class="av sv" id="tell-av"></span><span class="svn" id="tell-who"></span></div>
-    <form data-form="tell" style="display:grid;gap:12px">
-      <textarea id="tell-input" maxlength="280" placeholder="One short message" aria-label="Message"></textarea>
-      <p class="hint" id="tell-note"></p>
-      <p class="hint">It is posted in # search with this supervisor's chip, so the channel sees what it was told.</p>
-      <div class="acts" style="margin-top:0"><button class="btn btn-primary">Send</button><button type="button" class="btn btn-quiet" data-act="close">Cancel</button></div>
+    <dl class="facts mini" id="tell-facts"></dl>
+    <form data-form="tell" style="display:grid;gap:10px">
+      <textarea id="tell-input" maxlength="280" placeholder="One short message, up to 280 characters" aria-label="Message"></textarea>
+      <p class="hint" style="color:var(--ink-2)" id="tell-note"></p>
+      <div class="acts" style="margin-top:0"><button class="btn btn-primary">Send</button><button type="button" class="btn btn-quiet" data-act="close">Cancel</button><span class="grow"></span><span class="hint mono" id="tell-count">0 / 280</span></div>
     </form>
   </aside>
 
@@ -909,10 +1058,19 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
     <input class="fld" type="text" id="tag-input" aria-label="Tag" spellcheck="false">
     <p class="hint">Teammates address this supervisor as <b class="mono" id="tag-preview" style="color:var(--ink)"></b></p>
     <p class="err" id="tag-err"></p>
+    <p class="warn" id="tag-warn" hidden></p>
     <div class="acts" style="margin-top:0"><button class="btn btn-primary" id="tag-save">Save</button><button type="button" class="btn btn-quiet" data-act="close">Cancel</button></div>
   </form>
+
+  <div class="dialog" id="confirm" role="alertdialog" aria-labelledby="cf-t" hidden>
+    <h2 id="cf-t"></h2>
+    <p id="cf-b" style="color:var(--ink-2)"></p>
+    <div class="acts" style="margin-top:0"><button class="btn btn-destructive" id="cf-ok" data-act="cf-ok"></button><button type="button" class="btn btn-quiet" data-act="close">Cancel</button></div>
+  </div>
 </div>
 
+<div class="pcard" id="pcard" hidden></div>
+<div class="toast" id="toast" role="status" hidden></div>
 <script>
 (function () {
   'use strict';
@@ -922,13 +1080,16 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
 
   /* People and supervisors. A supervisor's handle is owner.tag; its goal travels with it. */
   const P = {
-    david: { name: 'David Lerner', first: 'David', ini: 'DL', you: true },
-    maya: { name: 'Maya Reyes', first: 'Maya', ini: 'MR' },
-    jon: { name: 'Jon Park', first: 'Jon', ini: 'JP' }
+    david: { name: 'David Lerner', first: 'David', ini: 'DL', you: true, role: 'you' },
+    maya: { name: 'Maya Reyes', first: 'Maya', ini: 'MR', role: 'channel manager in # search' },
+    jon: { name: 'Jon Park', first: 'Jon', ini: 'JP', role: 'member of # search' },
+    priya: { name: 'Priya Shah', first: 'Priya', ini: 'PS', role: 'member of # search, through search-team' }
   };
+  const MEMBERS = 4; /* Maya, David, Jon, Priya: the same four the Members screen lists. */
+  const BL = 'your answer: may it run on staging?';
   const S = {
     index: { o: 'david', tag: 'index', goal: 'Search index rewrite', br: 'brindle/index-rewrite', st: 'working', ms: 'Segment writer passes 212 tests' },
-    migrate: { o: 'david', tag: 'migrate', goal: 'Index migration script', br: 'brindle/index-migrate', st: 'working', ms: 'Dry run matches staging counts', bl: 'your approval to run on staging', me: true },
+    migrate: { o: 'david', tag: 'migrate', goal: 'Index migration script', br: 'brindle/index-migrate', st: 'waiting', ms: 'Dry run matches staging counts', bl: BL, me: true },
     lock: { o: 'maya', tag: 'lock', goal: 'Search index lock', br: 'brindle/index-lock', st: 'working', ms: 'Lock acquisition passes under 8 writers' },
     cache: { o: 'maya', tag: 'cache', goal: 'Cache layer reader', br: 'brindle/cache-reader', st: 'waiting', ms: 'Reader passes on a cold cache', bl: 'Maya: expire by TTL or by generation?' },
     bench: { o: 'maya', tag: 'bench', goal: 'Reader benchmarks', br: 'brindle/reader-bench', st: 'idle', ms: 'Baseline recorded: p95 41 ms', bl: 'the cache reader, to measure against' },
@@ -936,20 +1097,36 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
   };
   const SCRATCH = { goal: 'Tokenizer scratch notes' };
   const handle = (id) => S[id].o + '.' + S[id].tag;
-  const stWord = (s) => s.st === 'waiting' ? 'waiting on ' + P[s.o].first : s.st;
+  const own = (s) => s.o === 'david';
+  const stWord = (s) => s.st === 'waiting' ? 'waiting on ' + (own(s) ? 'you' : P[s.o].first) : s.st;
+  const stHTML = (s) => '<span class="st ' + s.st + (s.st === 'waiting' && own(s) ? ' me' : '') + '">' + stWord(s) + '</span>';
   const esc = (t) => t.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const fmt = (t) => esc(t).replace(/@(here|[a-z]+(?:\.[a-z0-9-]+)?)/g, (m, h) => '<span class="at' + (h === 'david' || h === 'here' ? ' me' : '') + '">' + m + '</span>');
-  const now = () => { const d = new Date(); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
+  const mono = (t) => '<span class="mono">' + t + '</span>';
+  /* The mock clock: it is 11:05 on the day shown, and each thing you do takes a minute. */
+  let clock = 11 * 60 + 5, seq = 0;
+  const now = () => { const t = clock++; return String(Math.floor(t / 60)).padStart(2, '0') + ':' + String(t % 60).padStart(2, '0'); };
+  const bell = (off) => '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11V7.5a4 4 0 0 1 8 0V11l1 1.5H3zM6.6 14a1.5 1.5 0 0 0 2.8 0"/>' + (off ? '<path d="M2.5 2.5l11 11"/>' : '') + '</svg>';
 
-  /* Every place a supervisor is named is a [data-sv] element, written from S, so a rename shows everywhere. */
+  /* Current names are [data-sv] elements written from S. Inside a channel's history they are written once and then
+     kept, so renaming a tag does not rewrite what was said before. */
+  const svStatic = (id) => mono(handle(id)) + '<span class="g"> · ' + S[id].goal + '</span>';
   function paint() {
     $$('[data-sv]').forEach((el) => {
-      const s = S[el.dataset.sv], f = el.dataset.f;
+      if (el.dataset.fz) return;
+      const id = el.dataset.sv, s = S[id], f = el.dataset.f;
       if (f === 'tag') el.textContent = s.tag;
-      else if (f === 'h') el.textContent = handle(el.dataset.sv);
+      else if (f === 'h') el.textContent = handle(id);
       else if (f === 'av') el.textContent = s.tag.slice(0, 2);
-      else el.innerHTML = '<span class="mono">' + handle(el.dataset.sv) + '</span><span class="g"> · ' + s.goal + '</span>';
+      else el.innerHTML = svStatic(id);
+      if (el.closest('#log-channel, #log-billing')) el.dataset.fz = '1';
     });
+    $$('[data-dot]').forEach((el) => {
+      const s = S[el.dataset.dot];
+      el.className = 'side-dot ' + (s.st === 'waiting' ? 'need' : s.st === 'working' ? 'work' : '');
+      el.title = stWord(s);
+    });
+    $$('[data-needdot]').forEach((el) => { el.hidden = S.migrate.st !== 'waiting'; });
   }
 
   function av(who) {
@@ -957,13 +1134,19 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
     const p = P[who];
     return '<span class="av' + (p.you ? ' you' : '') + '">' + p.ini + '</span>';
   }
+  const person = (id) => '<button class="pn" data-act="person" data-arg="' + id + '">' + P[id].name + '</button>';
+  const chipStatic = (id) => '<span class="chip">to <button class="svn" data-sv="' + id + '" data-fz="1" title="Open this session">' + svStatic(id) + '</button></span>';
+  const hovHTML = (pass) => '<div class="hov"><button class="btn btn-quiet sm" data-act="reply">Reply in thread</button>' +
+    (pass ? '<button class="btn btn-quiet sm" data-act="pass" title="Pass this message to one of your supervisors">Pass to a session</button>' : '') + '</div>';
   function msgHTML(who, html, o) {
     o = o || {};
-    const name = who.indexOf('sv:') === 0 ? '<button class="svn" data-sv="' + who.slice(3) + '"></button>' : '<b>' + P[who].name + '</b>';
-    const chips = (o.chips || []).map((id) => '<span class="chip">to <span data-sv="' + id + '"></span></span>').join('');
-    return '<div class="msg">' + av(who) + '<div class="mb"><div class="mh">' + name + '<time>' + (o.t || now()) + '</time></div>' + chips +
-      (html ? '<p>' + html + '</p>' : '') + (o.note ? '<div class="mnote">' + o.note + '</div>' : '') + '</div></div>';
+    const name = who.indexOf('sv:') === 0 ? '<button class="svn" data-sv="' + who.slice(3) + '" title="Open this session"></button>' : person(who);
+    const chips = (o.chips || []).map(chipStatic).join('') + (o.chipHTML || '');
+    return '<div class="msg"' + (o.id ? ' id="' + o.id + '"' : '') + (o.tools ? ' data-who="' + who + '"' : '') + '>' + av(who) +
+      '<div class="mb"><div class="mh">' + name + '<time>' + (o.t || now()) + '</time></div>' + chips + (html ? '<p>' + html + '</p>' : '') +
+      (o.notes || []).map((n) => '<div class="mnote">' + n + '</div>').join('') + '</div>' + (o.tools ? hovHTML(false) : '') + '</div>';
   }
+  const turn = (avatar, label, time, html) => '<div class="msg">' + avatar + '<div class="mb"><div class="mh">' + label + '<time>' + time + '</time></div><p>' + html + '</p></div></div>';
   function post(log, html) {
     log.insertAdjacentHTML('beforeend', html);
     paint();
@@ -971,20 +1154,62 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
     sc.scrollTop = sc.scrollHeight;
   }
 
+  /* Small helpers: a line under a form, a confirmation at the foot of the window, a card by a name, a yes/no dialog. */
+  function warn(f, text) {
+    let e = f._err;
+    if (!e) {
+      e = f._err = document.createElement('p'); e.className = 'ferr'; e.setAttribute('role', 'alert');
+      f.insertAdjacentElement('afterend', e);
+      f.addEventListener('input', () => { e.hidden = true; });
+    }
+    e.textContent = text; e.hidden = false;
+    const i = $('input[type=text], textarea', f); if (i) i.focus();
+  }
+  let toastTimer = 0;
+  function toast(html, mid) {
+    const el = $('#toast');
+    el.innerHTML = '<span>' + html + '</span>' + (mid ? '<button class="link u" data-act="focus" data-arg="' + mid + '">View the message</button>' : '') + '<button class="link" data-act="toast-close" aria-label="Dismiss">✕</button>';
+    el.hidden = false;
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.hidden = true; }, 12000);
+  }
+  function showPop(el, html) {
+    const c = $('#pcard'), r = el.getBoundingClientRect();
+    c.innerHTML = html; c.hidden = false;
+    c.style.left = Math.max(8, Math.min(r.left, window.innerWidth - 248)) + 'px';
+    const top = r.bottom + 6;
+    c.style.top = (top + c.offsetHeight > window.innerHeight ? Math.max(8, r.top - c.offsetHeight - 6) : top) + 'px';
+  }
+  function hidePop() { $('#pcard').hidden = true; }
+  let cfFn = null;
+  function confirmDlg(title, body, ok, fn) {
+    $('#cf-t').textContent = title; $('#cf-b').textContent = body; $('#cf-ok').textContent = ok;
+    cfFn = fn; openLayer('#confirm'); $('#cf-ok').focus();
+  }
+
   /* Navigation: one view at a time in the main area. */
-  const layer = $('#layer');
-  let view = 'channel', viewArg = '';
+  const layer = $('#layer'), app = $('#app');
+  const CHAT = ['channel', 'billing', 'dm', 'threads', 'members', 'active-work', 'rules', 'transcript'];
+  let view = 'channel', viewArg = '', back = { v: 'channel', arg: '' }, chatOn = true, a2a = null, stick = true;
+  const chanLog = $('#log-channel');
+  const scrollEnd = () => { chanLog.scrollTop = chanLog.scrollHeight; stick = true; };
+  chanLog.addEventListener('scroll', () => { stick = chanLog.scrollHeight - chanLog.scrollTop - chanLog.clientHeight < 48; });
+  window.addEventListener('resize', () => { if (view === 'channel' && stick) scrollEnd(); });
   function go(v, arg) {
+    if (!chatOn && CHAT.indexOf(v) >= 0) { v = 'settings'; arg = 'org'; }
+    if (v === 'transcript' && view !== 'transcript') back = { v: view, arg: viewArg };
     view = v; viewArg = arg || '';
+    app.classList.remove('nav-open');
+    hidePop();
     $$('.view').forEach((el) => el.classList.toggle('on', el.dataset.view === v));
-    const navView = ['active-work', 'threads', 'members', 'transcript'].indexOf(v) >= 0 ? 'channel' : v;
-    $$('.side [data-go]').forEach((n) => {
-      if (n.classList.contains('nrow')) n.setAttribute('aria-current', String(n.dataset.go === navView && (n.dataset.arg || '') === (navView === v ? viewArg : '')));
+    const navView = ['active-work', 'threads', 'members', 'transcript', 'rules'].indexOf(v) >= 0 ? 'channel' : v === 'a2a' && !a2a ? 'inbox' : v;
+    $$('.side .nrow[data-go]').forEach((n) => {
+      n.setAttribute('aria-current', String(n.dataset.go === navView && (n.dataset.arg || '') === (navView === v ? viewArg : '')));
     });
     $$('.msg.hl').forEach((m) => m.classList.remove('hl'));
     $('#slack-pop').hidden = true;
     closeLayer();
     if (v !== 'channel') closeThread();
+    if (v === 'channel') scrollEnd();
     if (v === 'dm') renderDM(arg);
     if (v === 'session') renderSession(arg);
     if (v === 'transcript') renderTranscript(arg);
@@ -994,24 +1219,101 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
     }
   }
   function closeLayer() { layer.hidden = true; $$('#layer > *').forEach((el) => { el.hidden = true; }); }
-  function openLayer(id) { closeLayer(); layer.hidden = false; $(id).hidden = false; }
-  const openSv = (id) => go(S[id].o === 'david' ? 'session' : 'transcript', id);
+  function openLayer(id) { closeLayer(); hidePop(); app.classList.remove('nav-open'); layer.hidden = false; $(id).hidden = false; }
+  const openSv = (id) => go(own(S[id]) ? 'session' : 'transcript', id);
+  function backLabel() {
+    const names = { channel: '# search', billing: '# billing', 'active-work': 'Active work', inbox: 'Inbox', threads: 'Threads', members: 'Members', rules: 'Rules', settings: 'Settings', a2a: 'Work request', dm: 'Direct message' };
+    return names[back.v] || (back.v === 'session' && S[back.arg] ? handle(back.arg) : 'Back');
+  }
 
-  /* Inbox: the badge counts what waits on David. */
-  const need = { perm: 1, jon: 1, rule: 1, a2a: 1 };
-  function settle(key) {
+  /* Inbox: the badge counts what waits on David. Handled rows move to "Done today"; undoing puts them back. */
+  const need = { perm: 1, rule: 1, a2a: 1, jon: 1 };
+  function settle(key, done) {
+    done = done !== false;
     const item = $('[data-ib="' + key + '"]');
-    item.classList.remove('need', 'new');
-    item.classList.add('done');
-    if (key in need) need[key] = 0;
-    const n = Object.keys(need).reduce((a, k) => a + need[k], 0), badge = $('#inbox-count');
-    badge.textContent = n; badge.hidden = n === 0;
-    badge.setAttribute('aria-label', n + ' needing you');
+    if (done && !item.classList.contains('done')) {
+      item._home = item.parentNode; item._next = item.nextElementSibling;
+      item._cls = item.classList.contains('need') ? 'need' : 'new';
+      item.classList.remove('need', 'new'); item.classList.add('done');
+      $('#ib-done').prepend(item);
+    } else if (!done && item.classList.contains('done')) {
+      item.classList.remove('done'); item.classList.add(item._cls);
+      item._home.insertBefore(item, item._next && item._next.parentNode === item._home ? item._next : null);
+    }
+    if (key in need) need[key] = done ? 0 : 1;
+    $('#ib-done-h').hidden = !$('#ib-done').children.length;
+    const n = Object.keys(need).reduce((a, k) => a + need[k], 0);
+    $$('[data-count]').forEach((b) => { b.textContent = n; b.hidden = n === 0; if (b.hasAttribute('aria-label')) b.setAttribute('aria-label', n + ' needing you'); });
+  }
+
+  /* Permission request: the app's words and order. "Later" sets it aside; it stays answerable and counted. */
+  let perm = 'pending';
+  function renderPerm() {
+    const h = handle('migrate');
+    $$('[data-perm]').forEach((el) => {
+      const sm = el.dataset.perm === 'sm' ? ' sm' : '';
+      const b = (cls, arg, label, title) => '<button class="btn ' + cls + sm + '" data-act="perm" data-arg="' + arg + '"' + (title ? ' title="' + title + '"' : '') + '>' + label + '</button>';
+      el.innerHTML = perm === 'pending'
+        ? b('btn-secondary', 'denied', 'Deny') + b('btn-primary', 'once', 'Allow once', 'Allow this one run') + b('btn-secondary', 'always', 'Allow', 'Allow this command on staging from now on') +
+          '<span class="sep"></span>' + b('btn-quiet', 'later', 'Later', 'Set it aside. It stays here and in your Inbox, still waiting on you.')
+        : perm === 'later'
+          ? '<span class="res aside">Set aside · still waiting on you</span>' + b('btn-secondary', 'pending', 'Answer now') +
+            '<span class="hint">' + h + ' carries on with what it can. The request stays in your Inbox and stays counted.</span>'
+          : '<span class="res' + (perm === 'denied' ? ' no' : '') + '">' + (perm === 'once' ? 'Allowed once · ' + h + ' is running the migration on staging'
+            : perm === 'always' ? 'Allowed · ' + h + ' may run this on staging without asking again' : 'Denied · ' + h + ' was told no') + '</span>';
+    });
+    const open = perm === 'pending' || perm === 'later';
+    S.migrate.st = open ? 'waiting' : 'working'; S.migrate.bl = open ? BL : ''; S.migrate.me = open;
+    settle('perm', !open);
+    renderAW(); sessHead(); paint();
+  }
+
+  /* Passing a message addressed to you on to one of your own supervisors. The owner chooses information or instruction. */
+  const RT = {
+    jon: { from: 'jon', el: 'm-jon', text: '@david can the rewrite keep the old doc ids? The billing export joins on them.' },
+    mention: { from: 'maya', el: 'm-mention', text: '@david is the tokenizer change landing before the lock?' }
+  };
+  const route = { jon: null, mention: null }, routeHow = { jon: 'information', mention: 'information' }, passOpen = {};
+  const asHow = (r) => 'as ' + (r.how === 'instruction' ? 'an instruction' : 'information');
+  function renderRoute() {
+    $$('[data-route]').forEach((el) => {
+      const k = el.dataset.route, r = route[k];
+      if (el.hasAttribute('data-host')) el.hidden = !(passOpen[k] && !r);
+      el.innerHTML = !r
+        ? '<span class="lbl">Pass to:</span>' + ['index', 'migrate'].map((id) => '<button class="btn btn-secondary sm mono" data-act="route" data-arg="' + k + ':' + id + '" title="Pass to ' + handle(id) + ' · ' + S[id].goal + '">' + S[id].tag + '</button>').join('') +
+          '<button class="btn btn-secondary sm" data-act="route" data-arg="' + k + ':both">Both</button>' +
+          '<select class="fld sm" data-how="' + k + '" aria-label="Pass it as"><option value="information">as information</option><option value="instruction"' + (routeHow[k] === 'instruction' ? ' selected' : '') + '>as an instruction</option></select>' +
+          '<span class="sep"></span><button class="btn btn-quiet sm" data-act="route" data-arg="' + k + ':me">I\'ll answer it myself</button>' +
+          '<span class="hint">The channel sees where it went and how. Only you, the owner, can pass something to your supervisors as an instruction.</span>'
+        : '<span class="res' + (r.to === 'me' ? ' no' : '') + '">' + (r.to === 'me' ? 'You will answer this yourself · no supervisor was told' : 'Passed to ' + r.h + ' ' + asHow(r)) + '</span>' +
+          '<button class="link u" data-act="focus" data-arg="' + RT[k].el + '">see it in # search</button><button class="link u" data-act="route-undo" data-arg="' + k + '">Undo</button>';
+    });
+    $$('[data-rnote]').forEach((el) => {
+      const k = el.dataset.rnote, r = route[k];
+      el.hidden = !r;
+      if (r) el.innerHTML = (r.to === 'me' ? 'David will answer this himself' : 'Passed to ' + mono(r.h) + ' by David ' + asHow(r)) + ' <button class="link u" data-act="route-undo" data-arg="' + k + '">Undo</button>';
+    });
+  }
+
+  /* A suggested rule: each owner applies it to their own supervisors, or not. */
+  let rule = null;
+  function renderRule() {
+    const mine = handle('index') + ', ' + handle('migrate');
+    const others = 'Maya has applied it to hers; Jon and Priya have no supervisors here.';
+    $$('[data-rule]').forEach((el) => {
+      el.innerHTML = !rule
+        ? '<button class="btn btn-primary sm" data-act="rule" data-arg="applied">Apply to my supervisors</button><button class="btn btn-quiet sm" data-act="rule" data-arg="declined">Not for mine</button>' +
+          '<span class="hint">Your choice covers ' + mine + ' and nobody else\'s. ' + others + '</span>'
+        : '<span class="res' + (rule === 'declined' ? ' no' : '') + '">' + (rule === 'applied' ? 'Applied to your supervisors (' + mine + ')' : 'Not applied to your supervisors') + '</span>' +
+          '<button class="link u" data-act="rule" data-arg="">Change</button><span class="hint">' + others + ' Nobody else\'s supervisors changed.</span>';
+    });
+    $('#rule-mine').innerHTML = 'You: ' + (!rule ? 'not decided yet' : rule === 'applied' ? 'applied to ' + mono(handle('index')) + ', ' + mono(handle('migrate')) : 'not applied');
+    settle('rule', !!rule);
   }
 
   /* Threads */
   const TH = {
-    cache: { title: 'Cache ownership', link: 'index', root: ['maya', '10:05', 'Who owns cache invalidation after the rewrite: the reader or the index?'], r: [
+    cache: { title: 'Cache ownership', link: 'index', unread: 2, root: ['maya', '10:05', 'Who owns cache invalidation after the rewrite: the reader or the index?'], r: [
       ['david', '10:08', 'The index should. It knows when a segment is replaced.'],
       ['maya', '10:11', 'Then the reader only needs a generation number to compare.'],
       ['sv:cache', '10:14', 'Noted: the reader compares generation numbers and the index publishes them. I am still waiting on Maya for the expiry rule.'],
@@ -1024,29 +1326,44 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
       ['david', 'Yesterday 16:44', 'Main it is. Landing it before the lock work.']] }
   };
   let thread = null;
+  const cnt = (t) => t.r.length + (t.r.length === 1 ? ' reply' : ' replies');
   function openThread(id) {
     if (view !== 'channel') go('channel');
     thread = id;
-    const t = TH[id], log = $('#log-thread');
+    const t = TH[id], log = $('#log-thread'), n = t.unread || 0, cut = t.r.length - n;
     $('#thread-title').textContent = t.title;
     log.innerHTML = '<div class="troot">' + msgHTML(t.root[0], fmt(t.root[2]), { t: t.root[1] }) +
-      '<p class="tlink" style="margin:10px 0 0 40px">linked to <span data-sv="' + t.link + '"></span></p></div>' +
-      t.r.map((r) => msgHTML(r[0], fmt(r[2]), { t: r[1] })).join('');
+      (t.link ? '<p class="tlink" style="margin:10px 0 0 40px">linked to <button class="svn" data-sv="' + t.link + '" title="Open this session. Its supervisor can read this thread."></button></p>' : '') + '</div>' +
+      (t.r.length ? '' : '<p class="hint" id="thread-empty">No replies yet. Your reply starts the thread; it is titled from the first words of the message.</p>') +
+      t.r.map((r, i) => (n && i === cut ? '<div class="day newd">' + n + ' new</div>' : '') + msgHTML(r[0], fmt(r[2]), { t: r[1], chipHTML: r[3], notes: r[4] })).join('');
     paint();
+    t.unread = 0;
     $('#thread').hidden = false;
     $('.chan').classList.add('has-thread');
+    log.scrollTop = log.scrollHeight;
+    if (stick) scrollEnd();
+    pickers.thread.reset();
     if (id === 'cache') { $('#thread-new').hidden = true; settle('thread'); }
   }
   function closeThread() { thread = null; $('#thread').hidden = true; $('.chan').classList.remove('has-thread'); }
-  function countThread(id) { $$('[data-tc="' + id + '"]').forEach((el) => { el.textContent = TH[id].r.length + ' replies'; }); }
+  function countThread(id) { $$('[data-tc="' + id + '"]').forEach((el) => { el.textContent = cnt(TH[id]); }); }
+  function renderThreads() {
+    $('#thread-list').innerHTML = Object.keys(TH).filter((k) => TH[k].r.length).map((k) => {
+      const t = TH[k], who = t.root[0], last = t.r[t.r.length - 1][1].replace('Yesterday', 'yesterday');
+      const by = who === 'david' ? 'you' : who.indexOf('sv:') === 0 ? handle(who.slice(3)) : P[who].first;
+      return '<div class="row">' + av(who) + '<div class="who"><button class="iq-t" data-act="thread" data-arg="' + k + '">' + esc(t.title) + '</button><small><span data-tc="' + k + '">' + cnt(t) +
+        '</span> · started by ' + by + ' · last reply ' + last + '</small></div><button class="btn btn-quiet sm" data-act="thread" data-arg="' + k + '">Open</button></div>';
+    }).join('');
+    paint();
+  }
 
   /* Direct conversations */
   const DM = {
     maya: { who: ['maya'], sub: '@maya · direct message, private to the two of you', log: [
       ['maya', '09:02', 'Are you around this afternoon? I want to go through the merge policy before the lock lands.'],
       ['david', '09:05', 'Yes, after 2. The segment writer will be merged by then.'],
-      ['maya', '09:52', 'I told your index supervisor about the version byte. It took it as information, nothing for you to do.'],
-      ['david', '09:55', 'Saw it. It updated the reader fixture on its own.']] },
+      ['maya', '09:52', 'I told your index supervisor about the version byte. It is information for it, nothing for you to do.'],
+      ['david', '09:55', 'Saw it. It chose to update the reader fixture itself.']] },
     group: { who: ['maya', 'jon'], sub: 'Group conversation, private to the three of you', log: [
       ['jon', 'Yesterday 17:10', 'Can we pick a cut-over date for the new index? Billing closes the month on the 15th.'],
       ['maya', 'Yesterday 17:14', 'After the 15th then. The lock and the cache reader should both be in by the 12th.'],
@@ -1055,111 +1372,159 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
   };
   let dm = 'maya';
   function renderDM(id) {
-    dm = id || 'maya';
+    dm = DM[id] ? id : 'maya';
     const d = DM[dm];
     $('#dm-title').innerHTML = d.who.map((w) => av(w)).join('') + '<span>' + d.who.map((w) => d.who.length > 1 ? P[w].first : P[w].name).join(', ') + '</span>';
     $('#dm-sub').textContent = d.sub;
     $('#dm-input').placeholder = 'Message ' + d.who.map((w) => P[w].first).join(', ');
-    $('#log-dm').innerHTML = d.log.map((m) => msgHTML(m[0], fmt(m[2]), { t: m[1] })).join('');
+    $('#log-dm').innerHTML = d.log.map((m) => msgHTML(m[0], fmt(m[2]), { t: m[1] })).join('') ||
+      '<p class="hint">No messages yet. This conversation is private to the two of you; supervisors cannot be addressed here.</p>';
     paint();
+    if (pickers.dm) pickers.dm.reset();
+  }
+  function startDM(id) {
+    if (!DM[id]) {
+      DM[id] = { who: [id], sub: '@' + id + ' · direct message, private to the two of you', log: [] };
+      $('#dm-list').insertAdjacentHTML('beforeend', '<button class="nrow" data-go="dm" data-arg="' + id + '"><span class="av xs">' + P[id].ini + '</span>' + P[id].name + '</button>');
+    }
+    go('dm', id);
+    $('#dm-input').focus();
   }
 
-  /* Active work */
+  /* Active work: one table, one header row, Tell and Ask beside the name. */
+  const tellBtn = (id) => '<button class="btn btn-secondary sm" data-act="tell" data-arg="' + id + '" title="Posts your message in # search and delivers it to this supervisor as information. It cannot change what the supervisor works on.">Tell</button>';
+  const askBtn = (id) => '<button class="btn btn-secondary sm" data-act="ask" data-arg="' + id + '" title="Answered from its records. Nothing reaches the supervisor or its owner.">Ask about its status</button>';
+  const AWHEAD = '<thead><tr><th style="width:42%">Supervisor</th><th>Branch</th><th>Last milestone</th><th>Blocked on</th></tr></thead>';
   function awRow(id) {
-    const s = S[id], own = s.o === 'david';
-    const acts = own ? '<button class="btn btn-secondary sm" data-go="session" data-arg="' + id + '">open session</button>'
-      : (s.st === 'finished' ? '' : '<button class="btn btn-secondary sm" data-act="tell" data-arg="' + id + '">Tell</button>') +
-        '<button class="btn btn-secondary sm" data-act="ask" data-arg="' + id + '">Ask about this</button>';
-    return '<div class="aw-r"><span class="av sv" data-sv="' + id + '" data-f="av"></span><div><div class="aw-t"><button class="svn" data-sv="' + id + '"></button>' +
-      '<span class="st ' + s.st + '">' + stWord(s) + '</span></div><dl class="aw-d"><div><dt>Branch</dt><dd class="mono">' + s.br + '</dd></div>' +
-      '<div><dt>Last milestone</dt><dd>' + s.ms + '</dd></div><div><dt>Blocked on</dt><dd class="' + (s.me ? 'need' : s.bl ? '' : 'dim') + '">' + (s.bl || 'nothing') + '</dd></div></dl></div>' +
-      '<div class="aw-a">' + acts + '</div></div>';
+    const s = S[id];
+    const acts = own(s) ? '<button class="btn btn-secondary sm" data-go="session" data-arg="' + id + '">Open session</button>' : (s.st === 'finished' ? '' : tellBtn(id)) + askBtn(id);
+    return '<tr><td><div class="aw-n"><span class="av sv" data-sv="' + id + '" data-f="av"></span><button class="svn" data-sv="' + id + '" title="Open this session"></button></div>' +
+      '<div class="aw-s">' + stHTML(s) + acts + '</div></td><td data-l="Branch" class="mono">' + s.br + '</td><td data-l="Last milestone">' + s.ms + '</td>' +
+      '<td data-l="Blocked on" class="' + (s.me ? 'need' : s.bl ? '' : 'dim') + '">' + (s.bl || 'nothing') + '</td></tr>';
   }
   function renderAW() {
-    $('#aw').innerHTML =
-      '<div class="aw-p">' + av('maya') + 'Maya Reyes</div>' + ['lock', 'cache', 'bench'].map(awRow).join('') +
-      '<div class="aw-p">' + av('david') + 'David Lerner <small>you</small></div>' + ['index', 'migrate'].map(awRow).join('') +
-      '<div class="aw-p">' + av('jon') + 'Jon Park <small>no sessions in this repository</small></div>';
-    $('#aw-done').innerHTML = awRow('flaky');
+    const grp = (p, note) => '<tr class="aw-p"><th colspan="4"><span>' + av(p) + (P[p].you ? P[p].name : person(p)) + (note ? '<small>' + note + '</small>' : '') + '</span></th></tr>';
+    $('#aw').innerHTML = AWHEAD + '<tbody>' + grp('maya', '') + ['lock', 'cache', 'bench'].map(awRow).join('') + grp('david', 'you') + ['index', 'migrate'].map(awRow).join('') + '</tbody>';
+    $('#aw-done').innerHTML = AWHEAD + '<tbody>' + awRow('flaky') + '</tbody>';
   }
+  const factsHTML = (id) => { const s = S[id]; return '<dt>Status</dt><dd>' + stHTML(s) + '</dd><dt>Branch</dt><dd class="mono">' + s.br + '</dd><dt>Last milestone</dt><dd>' + s.ms + '</dd><dt>Blocked on</dt><dd>' + (s.bl || 'nothing') + '</dd>'; };
 
-  /* David's own sessions */
+  /* David's own sessions. Turns carry only an avatar and a time: the header already names the session. */
   const SESS = {
-    index: [['david', 'Rewrite the search index around immutable segments. Doc ids must stay stable.'],
-      ['sv:index', 'Plan approved. Three milestones: segment writer, merge policy, reader switch-over.'],
-      ['sv:index', 'Milestone 1 of 3 reached: the segment writer passes 212 tests.'],
-      ['told', 'Maya told this supervisor: “Segment files now carry a version byte. Readers on the cache branch expect v2.” Taken as information.'],
-      ['sv:index', 'Working on the merge policy. I updated the reader fixture to version 2 segments.']],
-    migrate: [['david', 'Write a script that migrates the live index to the segment format. It must be safe to run twice.'],
-      ['sv:migrate', 'The script is on brindle/index-migrate. A dry run against a staging copy matches document counts: 4,812,094 in, 4,812,094 out.'],
-      ['sv:migrate', 'Next I need to run it for real against the staging index. That writes outside my worktree, so I am asking.']],
-    scratch: [['david', 'Notes while I try tokenizer ideas. Nothing to build yet.'],
-      ['scratch', 'Understood. I will keep notes only and start no branches.']]
+    index: [['david', '08:30', 'Rewrite the search index around immutable segments. Doc ids must stay stable.'],
+      ['sv', '08:34', 'Plan approved. Three milestones: segment writer, merge policy, reader switch-over.'],
+      ['sv', '09:20', 'Milestone 1 of 3 reached: the segment writer passes 212 tests.'],
+      ['told', '09:51', 'Told by a teammate', 'Maya told this supervisor: “Segment files now carry a version byte. Readers on the cache branch expect v2.”', 'Taken as information. Maya cannot direct this supervisor.'],
+      ['chose', '09:53', 'chose to update the reader fixture after Maya\'s note', 'Its own decision, inside the goal you gave it. If you disagree, tell it so below: only your word is an instruction.'],
+      ['sv', '09:58', 'Working on the merge policy. The reader fixture now writes version 2 segments.']],
+    migrate: [['david', '09:10', 'Write a script that migrates the live index to the segment format. It must be safe to run twice.'],
+      ['sv', '10:40', 'The script is on brindle/index-migrate. A dry run against a staging copy matches document counts: 4,812,094 in, 4,812,094 out.'],
+      ['sv', '11:01', 'Next I need to run it for real against the staging index. That writes outside my worktree, so I am asking.']],
+    scratch: [['david', '08:15', 'Notes while I try tokenizer ideas. Nothing to build yet.'],
+      ['sv', '08:15', 'Understood. I will keep notes only and start no branches.']]
   };
-  let sess = 'index', permSaid = '';
-  function renderSession(id) {
-    sess = id || 'index';
+  const RELAY = {
+    index: [['supervisor', 'Segment writer ready for review: 14 files, checks green.'], ['reviewer', 'The merge path drops tombstones when two segments share a doc id.'],
+      ['supervisor', 'Fixed, with a test for the shared-id case.'], ['reviewer', 'Approved.']],
+    migrate: [['supervisor', 'Migration script ready for review: 2 files, dry run matches staging counts.'], ['reviewer', 'Approved for the dry run. A real run on staging needs the owner\'s permission.']]
+  };
+  let sess = 'index';
+  function sessHead() {
     const priv = sess === 'scratch', s = S[sess];
-    $('#sess-title').innerHTML = priv ? '<span>' + SCRATCH.goal + '</span><span class="priv">private</span>'
-      : '<button class="stag" data-act="rename" data-arg="' + sess + '" title="Rename tag"><span data-sv="' + sess + '" data-f="h"></span></button><span>' + s.goal + '</span>';
-    $('#sess-sub').innerHTML = priv ? 'not in any channel' : '<span class="mono">' + s.br + '</span> · <span class="st ' + s.st + '">' + s.st + '</span>';
-    $('#sess-note').textContent = priv ? 'Private session. It has no tag, appears in no channel, and nobody else can read it or its transcript.'
-      : 'Listed in # search. Members can read this transcript and tell it things; only you can direct it or approve for it.';
-    $('#log-session').innerHTML = SESS[sess].map((m) =>
-      m[0] === 'told' ? '<div class="sys"><div class="k">Told by a teammate</div><p class="d">' + esc(m[1]) + '</p></div>'
-      : m[0] === 'scratch' ? '<div class="msg"><span class="av sv">··</span><div class="mb"><div class="mh"><b>supervisor</b></div><p>' + esc(m[1]) + '</p></div></div>'
-      : msgHTML(m[0], esc(m[1]), { t: ' ' })).join('');
+    $('#sess-title').innerHTML = priv ? '<span class="priv">private</span><span>' + SCRATCH.goal + '</span>'
+      : '<button class="stag" data-act="rename" data-arg="' + sess + '" title="Rename this tag"><span data-sv="' + sess + '" data-f="h"></span></button><span>' + s.goal + '</span>';
+    $('#sess-sub').innerHTML = priv ? 'not in any channel' : mono(s.br) + stHTML(s);
+  }
+  function renderSession(id) {
+    sess = SESS[id] ? id : 'index';
+    const priv = sess === 'scratch';
+    sessHead();
+    const note = $('#sess-note');
+    note.classList.toggle('three', !priv);
+    note.innerHTML = priv ? 'Private session. It has no tag, appears in no channel, and nobody else can read it or its transcript.'
+      : '<b>Read</b><span>Every member of # search can read this transcript, its permission requests included.</span>' +
+        '<b>Tell</b><span>Members can tell it things. It takes them as information and decides for itself what to do with them.</span>' +
+        '<b>Direct</b><span>Only you can give it instructions, change its goal or answer its permission requests.</span>';
+    const svAv = priv ? '<span class="av sv">··</span>' : '<span class="av sv" data-sv="' + sess + '" data-f="av"></span>';
+    const rows = SESS[sess].slice();
+    Object.keys(route).forEach((k) => {
+      const r = route[k];
+      if (r && (r.to === sess || (r.to === 'both' && !priv))) rows.push(['told', r.t, 'Passed on by you · ' + asHow(r), P[RT[k].from].first + ' wrote in # search: “' + esc(RT[k].text) + '”',
+        r.how === 'instruction' ? 'Given as an instruction by you, its owner. It will act on it.' : 'Taken as information. It decides for itself what to do with it.']);
+    });
+    $('#log-session').innerHTML = rows.map((m) =>
+      m[0] === 'told' ? '<div class="sys"><div class="k">' + m[2] + ' · <time>' + m[1] + '</time></div><p>' + m[3] + '</p><p class="d">' + m[4] + '</p></div>'
+      : m[0] === 'chose' ? '<div class="sys"><div class="k">Its own decision · <time>' + m[1] + '</time></div><p>' + mono(handle(sess)) + ' ' + m[2] + '</p><p class="d">' + m[3] + '</p></div>'
+      : m[0] === 'sv' ? turn(svAv, '<span class="dim">supervisor</span>', m[1], esc(m[2]))
+      : turn(av('david'), '<b>You</b>', m[1], esc(m[2]))).join('');
     $('#perm-card').hidden = sess !== 'migrate';
-    $('#relay').hidden = priv;
-    $('#sess-input').placeholder = priv ? 'Message this session' : 'Message ' + handle(sess);
+    const rl = RELAY[sess];
+    $('#relay').hidden = !rl; $('#relay').open = false;
+    if (rl) {
+      $('#relay-sum').textContent = 'Review relay · supervisor ⇄ reviewer · ' + rl.length + ' turns';
+      $('#relay-turns').innerHTML = rl.map((t) => '<li><b>' + t[0] + '</b>' + t[1] + '</li>').join('');
+    }
+    $('#sess-input').placeholder = priv ? 'Message this session' : 'Message ' + handle(sess) + ' · what you write here is an instruction';
     paint();
   }
 
-  /* Transcripts of teammates' supervisors */
+  /* Transcripts of teammates' supervisors: readable, never answerable. */
   const TR = {
-    lock: ['Add a writer lock so two processes cannot merge segments at once.', 'Plan: a lock file with a fencing token, taken in write_segment(). Started on brindle/index-lock.', 'Milestone reached: lock acquisition passes under 8 concurrent writers.'],
-    cache: ['Build the reader for the new segment cache. Keep the public API as it is.', 'Plan: generation check, cold-cache path, then expiry. Started on brindle/cache-reader.', 'Milestone reached: the reader passes on a cold cache. Waiting on Maya: should entries expire by TTL, or by generation only?'],
-    bench: ['Benchmark the reader before and after the cache change.', 'Baseline recorded on main: p95 41 ms over 10,000 queries.', 'Idle until the cache reader is ready to measure against.'],
-    flaky: ['Find and fix the tests in tests/index that fail only in some orders.', 'Three tests shared a temp directory. Each now gets its own.', 'Finished: merged, 3 order-dependent tests removed, 40 consecutive green runs.']
+    lock: { t: ['08:45', '08:52', '09:40'], m: ['Add a writer lock so two processes cannot merge segments at once.', 'Plan: a lock file with a fencing token, taken in write_segment(). Started on brindle/index-lock.', 'Milestone reached: lock acquisition passes under 8 concurrent writers.'] },
+    cache: { t: ['09:00', '09:06', '10:02'], m: ['Build the reader for the new segment cache. Keep the public API as it is.', 'Plan: generation check, cold-cache path, then expiry. Started on brindle/cache-reader.', 'Milestone reached: the reader passes on a cold cache. I have asked Maya how entries should expire.'],
+      ask: 'Should cache entries expire by TTL, or by generation only?' },
+    bench: { t: ['09:30', '09:48', '09:50'], m: ['Benchmark the reader before and after the cache change.', 'Baseline recorded on main: p95 41 ms over 10,000 queries.', 'Idle until the cache reader is ready to measure against.'] },
+    flaky: { t: ['Yesterday 14:10', 'Yesterday 15:02', 'Yesterday 16:55'], m: ['Find and fix the tests in tests/index that fail only in some orders.', 'Three tests shared a temp directory. Each now gets its own.', 'Finished: merged, 3 order-dependent tests removed, 40 consecutive green runs.'] }
   };
   function renderTranscript(id) {
-    const s = S[id], who = P[s.o].first;
+    if (!TR[id]) id = 'cache';
+    const s = S[id], who = P[s.o].first, t = TR[id];
+    $('#tr-back').textContent = '← ' + backLabel();
     $('#tr-title').innerHTML = '<span class="av sv" data-sv="' + id + '" data-f="av"></span><span class="svn" data-sv="' + id + '"></span>';
-    $('#tr-sub').innerHTML = '<span class="mono">' + s.br + '</span> · <span class="st ' + s.st + '">' + stWord(s) + '</span>';
-    $('#tr-acts').innerHTML = (s.st === 'finished' ? '' : '<button class="btn btn-secondary sm" data-act="tell" data-arg="' + id + '">Tell</button>') +
-      '<button class="btn btn-secondary sm" data-act="ask" data-arg="' + id + '">Ask about this</button>';
-    $('#tr-note').textContent = 'Every member of # search can read this transcript. Only ' + who + ' can direct this supervisor or approve for it.';
-    const t = TR[id];
-    $('#log-transcript').innerHTML = msgHTML(s.o, esc(t[0]), { t: ' ' }) + msgHTML('sv:' + id, esc(t[1]), { t: ' ' }) +
+    $('#tr-sub').innerHTML = mono(s.br) + stHTML(s);
+    $('#tr-acts').innerHTML = (s.st === 'finished' ? '' : tellBtn(id)) + askBtn(id);
+    $('#tr-note').innerHTML = '<b>Read</b><span>Every member of # search can read this transcript, its requests to ' + who + ' included.</span>' +
+      '<b>Tell</b><span>You can tell it things. It takes them as information and decides for itself what to do with them.</span>' +
+      '<b>Direct</b><span>Only ' + who + ' can give it instructions, change its goal or answer its requests.</span>';
+    const svAv = '<span class="av sv" data-sv="' + id + '" data-f="av"></span>', sup = '<span class="dim">supervisor</span>';
+    $('#log-transcript').innerHTML = turn(av(s.o), person(s.o), t.t[0], esc(t.m[0])) + turn(svAv, sup, t.t[1], esc(t.m[1])) +
       '<div class="sys"><div class="k">Command</div><code class="code">export SEARCH_API_KEY=<span class="mask">••••••••••••</span>   <span class="tagw">masked</span>\npytest tests/' + (id === 'cache' || id === 'bench' ? 'cache' : 'index') + ' -q</code>' +
-      '<p class="d">Secrets are masked before a transcript is shown to anyone.</p></div>' + msgHTML('sv:' + id, esc(t[2]), { t: ' ' });
+      '<p class="d">Secrets are masked before a transcript is shown to anyone.</p></div>' + turn(svAv, sup, t.t[2], esc(t.m[2])) +
+      (t.ask ? '<div class="card ro"><div class="k">Waiting on ' + who + ' · <time>' + t.t[2] + '</time></div><p class="what">' + mono(handle(id)) + ' asked ' + who + ': ' + esc(t.ask) + '</p>' +
+        '<p class="why">You can read this request. Only ' + who + ', its owner, can answer it; there is nothing for you to press.</p></div>' : '');
+    $('#tr-foot').textContent = 'Read-only. To reach this supervisor use Tell; to learn about it without reaching it, use Ask about its status.';
     paint();
   }
 
-  /* Ask about this, and Tell */
+  /* Ask about its status, and Tell */
   const ANS = {
-    lock: 'It is working. The lock passes under 8 concurrent writers; it is now wiring the lock into write_segment(), which the index rewrite also changes.',
-    cache: 'It is waiting on Maya. The reader passes on a cold cache; the open question is whether entries expire by TTL or by generation only. Nothing else is in progress on brindle/cache-reader.',
-    bench: 'It is idle. It recorded a baseline on main (p95 41 ms) and will measure again once the cache reader is ready.',
-    flaky: 'It finished. Three tests in tests/index shared a temp directory; each now gets its own. The branch is merged and ran green 40 times in a row.'
+    lock: ['it is still working', 'The lock passes under 8 concurrent writers; it is now wiring the lock into write_segment(), which the index rewrite also changes.'],
+    cache: ['it is waiting on Maya', 'The reader passes on a cold cache; the open question is whether entries expire by TTL or by generation only. Nothing else is in progress on brindle/cache-reader.'],
+    bench: ['it is idle until the cache reader is ready', 'It recorded a baseline on main (p95 41 ms) and will measure again then.'],
+    flaky: ['', 'Three tests in tests/index shared a temp directory; each now gets its own. The branch is merged and ran green 40 times in a row.']
   };
+  function answer(id, qn) {
+    const a = ANS[id], fin = id === 'flaky';
+    if (/finish|done|complete|ready|merged/i.test(qn)) return (fin ? 'Yes, it is finished. ' : 'Not finished: ' + a[0] + '. ') + a[1];
+    return (fin ? 'It finished. ' : a[0].charAt(0).toUpperCase() + a[0].slice(1) + '. ') + a[1];
+  }
   let target = 'cache';
-  function openAsk(id) {
+  function openSheet(kind, id) {
     target = id;
-    $('#ask-av').textContent = S[id].tag.slice(0, 2);
-    $('#ask-who').dataset.sv = id;
-    $('#ask-log').innerHTML = '';
-    $('#ask-input').value = '';
-    paint(); openLayer('#ask'); $('#ask-input').focus();
+    $('#' + kind + '-av').textContent = S[id].tag.slice(0, 2);
+    $('#' + kind + '-who').dataset.sv = id;
+    $('#' + kind + '-facts').innerHTML = factsHTML(id);
+    $('#' + kind + '-input').value = '';
+    $$('#layer .ferr').forEach((e) => { e.hidden = true; });
+    paint(); openLayer('#' + kind); $('#' + kind + '-input').focus();
   }
+  function openAsk(id) { $('#ask-log').innerHTML = ''; openSheet('ask', id); }
   function openTell(id) {
-    target = id;
-    $('#tell-av').textContent = S[id].tag.slice(0, 2);
-    $('#tell-who').dataset.sv = id;
-    $('#tell-note').textContent = 'Taken as information. Only ' + P[S[id].o].first + ' can change what it works on.';
-    $('#tell-input').value = '';
-    paint(); openLayer('#tell'); $('#tell-input').focus();
+    $('#tell-note').textContent = 'Delivered as information: it reads it at its next pause and decides for itself. Only ' + P[S[id].o].first + ' can change what it works on.';
+    $('#tell-count').textContent = '0 / 280';
+    openSheet('tell', id);
   }
+  $('#tell-input').addEventListener('input', (e) => { $('#tell-count').textContent = e.target.value.length + ' / 280'; });
 
   /* The tag rename */
   let renaming = 'index';
@@ -1168,14 +1533,16 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
     if (!v) return 'Enter a tag.';
     if (!/^[a-z0-9-]+$/.test(v)) return 'Lower-case letters, digits and hyphens only.';
     if (v.length > 16) return 'Up to 16 characters (' + v.length + ' now).';
-    if (Object.keys(S).some((k) => k !== renaming && S[k].o === 'david' && S[k].tag === v)) return 'Another of your sessions in # search already uses “' + v + '”.';
+    if (Object.keys(S).some((k) => k !== renaming && own(S[k]) && S[k].tag === v)) return 'Another of your sessions in # search already uses “' + v + '”.';
     return '';
   }
   function checkTag() {
-    const v = tagInput.value, err = tagError(v);
+    const v = tagInput.value, err = tagError(v), changed = !err && v !== S[renaming].tag;
     $('#tag-preview').textContent = '@david.' + (v || '…');
     $('#tag-err').textContent = err || 'Lower-case letters, digits and hyphens, up to 16 characters.';
     $('#tag-err').classList.toggle('ok', !err);
+    $('#tag-warn').hidden = !changed;
+    $('#tag-warn').textContent = 'After you save, @' + handle(renaming) + ' stops working: a teammate who types it gets no match. Earlier messages keep the old handle.';
     $('#tag-save').disabled = !!err;
   }
   function openTag(id) {
@@ -1186,141 +1553,294 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
   }
   tagInput.addEventListener('input', checkTag);
 
-  /* The @ picker in the channel composer */
-  const input = $('#chan-input'), picker = $('#picker');
-  let items = [], sel = 0, q = null, settled = 0;
-  function readQuery() {
-    const before = input.value.slice(0, input.selectionStart);
-    const m = /(^|\s)@([a-z]*)(\.[a-z0-9-]*)?((?: +[a-z0-9-]*)*)$/i.exec(before);
-    if (!m) return null;
-    const start = m.index + m[1].length;
-    if (start < settled) return null;
-    return { start: start, end: before.length, h: m[2].toLowerCase(), t: (m[3] || '').slice(1).toLowerCase(), dot: !!m[3], words: m[4].toLowerCase().split(/\s+/).filter(Boolean) };
-  }
-  function updatePicker() {
-    if (input.value.length < settled) settled = 0;
-    q = readQuery();
-    items = [];
-    if (q) {
-      if (!q.dot && !q.words.length) {
-        if ('here'.indexOf(q.h) === 0) items.push({ kind: 'here' });
-        Object.keys(P).forEach((k) => { if (k.indexOf(q.h) === 0) items.push({ kind: 'person', id: k }); });
-        items.sort((a, b) => (a.kind === 'here') - (b.kind === 'here'));
-      }
-      if (q.h) Object.keys(S).forEach((k) => {
-        const s = S[k];
-        if (s.st !== 'finished' && s.o.indexOf(q.h) === 0 && s.tag.indexOf(q.t) === 0 && q.words.every((w) => (s.tag + ' ' + s.goal).toLowerCase().indexOf(w) >= 0)) items.push({ kind: 'sv', id: k });
-      });
-    }
-    sel = Math.min(sel, Math.max(items.length - 1, 0));
-    drawPicker();
-  }
-  function drawPicker() {
-    picker.hidden = !items.length;
-    let last = '';
-    picker.innerHTML = items.map((it, i) => {
-      const head = it.kind === 'sv' ? 'Sessions in # search' : 'People';
-      const h = head !== last ? '<div class="ph">' + head + '</div>' : '';
-      last = head;
-      let row;
-      if (it.kind === 'here') row = '<span class="av">@</span><span class="n"><span class="mono">@here</span><span> · notifies all 4 channel members</span></span><span class="m"></span>';
-      else if (it.kind === 'person') row = av(it.id).replace('class="av', 'class="av') + '<span class="n">' + P[it.id].name + '<span> · <span class="mono">@' + it.id + '</span></span></span><span class="m">' + (P[it.id].you ? 'you' : 'person') + '</span>';
-      else { const s = S[it.id]; row = '<span class="av sv">' + s.tag.slice(0, 2) + '</span><span class="n"><span class="mono">' + handle(it.id) + '</span><span> · ' + s.goal + '</span></span><span class="m"><span class="st ' + s.st + '">' + stWord(s) + '</span><span class="br">' + s.br + '</span></span>'; }
-      return h + '<button type="button" class="pk" role="option" data-act="pick" data-arg="' + i + '" aria-selected="' + (i === sel) + '">' + row + '</button>';
-    }).join('');
-  }
-  function pick(i) {
-    const it = items[i];
-    if (!it || !q) return;
-    const text = '@' + (it.kind === 'here' ? 'here' : it.kind === 'person' ? it.id : handle(it.id)) + ' ';
-    input.value = input.value.slice(0, q.start) + text + input.value.slice(q.end);
-    settled = q.start + text.length;
-    input.focus(); input.setSelectionRange(settled, settled);
-    items = []; drawPicker();
-  }
-  input.addEventListener('input', () => { sel = 0; updatePicker(); });
-  input.addEventListener('keydown', (e) => {
-    if (picker.hidden) return;
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); sel = (sel + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length; drawPicker(); }
-    else if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); pick(sel); }
-    else if (e.key === 'Escape') { e.stopPropagation(); settled = input.selectionStart; items = []; drawPicker(); }
-  });
-  function sendChannel(text, extraChips) {
-    const chips = (extraChips || []).slice();
-    text = text.replace(/@([a-z]+)\.([a-z0-9-]+)\s?/g, (m, o, t) => {
-      const id = Object.keys(S).find((k) => S[k].o === o && S[k].tag === t);
+  /* The @ picker: people, the sessions in # search and @here, matched on owner, tag and goal words in any order. */
+  const findSv = (o, t) => Object.keys(S).find((k) => S[k].o === o && S[k].tag === t);
+  function extract(text) {
+    const ids = [];
+    text = text.replace(/(^|\s)@([a-z]+)\.([a-z0-9-]+)/g, (m, sp, o, t) => {
+      const id = findSv(o, t);
       if (!id) return m;
-      if (chips.indexOf(id) < 0) chips.push(id);
-      return '';
-    }).trim();
-    post($('#log-channel'), msgHTML('david', fmt(text), { chips: chips, note: /@here\b/.test(text) ? '@here · notified all 4 channel members' : '' }));
+      if (ids.indexOf(id) < 0) ids.push(id);
+      return sp;
+    }).replace(/\s+/g, ' ').trim();
+    return { text: text, ids: ids };
   }
+  const receipt = (ids) => 'Delivered to ' + ids.map((i) => mono(handle(i))).join(', ') + ' · read at its next pause';
+  const words = (s) => s.toLowerCase().split(/[\s.]+/).filter(Boolean);
+  const hit = (toks, hay) => toks.every((t) => hay.some((w) => w.indexOf(t) === 0));
+  function makePicker(input, box, line, mode) {
+    let items = [], sel = -1, q = null, settled = 0;
+    function read() {
+      const before = input.value.slice(0, input.selectionStart), i = before.lastIndexOf('@');
+      if (i < 0 || i < settled || (i > 0 && !/\s/.test(before.charAt(i - 1)))) return null;
+      const text = before.slice(i + 1);
+      if (text.length > 40 || !/^[a-z0-9. -]*$/i.test(text)) return null;
+      return { start: i, end: before.length, text: text, toks: words(text) };
+    }
+    function draw() {
+      if (!q) { box.hidden = true; return; }
+      if (mode === 'dm') { box.hidden = false; box.innerHTML = '<div class="none">Supervisors can\'t be addressed in direct messages. To reach one, write in # search or use Tell in Active work.</div>'; return; }
+      if (!items.length) {
+        box.hidden = !q.text.trim() || /\s/.test(q.text.trim());
+        box.innerHTML = '<div class="none">No person or session matches “@' + esc(q.text.trim()) + '”. Try a name, a tag, or a word from the session\'s goal.</div>';
+        return;
+      }
+      box.hidden = false;
+      let last = '';
+      box.innerHTML = items.map((it, i) => {
+        const head = it.kind === 'sv' ? 'Sessions in # search' : it.kind === 'here' ? 'Everyone' : 'People';
+        const h = head !== last ? '<div class="ph">' + head + '</div>' : '';
+        last = head;
+        let row;
+        if (it.kind === 'here') row = '<span class="av">@</span><span class="n"><span class="mono">@here</span><span> · notifies all ' + MEMBERS + ' members of # search</span></span><span class="m">not supervisors</span>';
+        else if (it.kind === 'person') row = av(it.id) + '<span class="n">' + P[it.id].name + '<span> · <span class="mono">@' + it.id + '</span></span></span><span class="m">' + (P[it.id].you ? 'you' : 'person') + '</span>';
+        else { const s = S[it.id]; row = '<span class="av sv">' + s.tag.slice(0, 2) + '</span><span class="n"><span class="mono">' + handle(it.id) + '</span><span> · ' + s.goal + '</span></span><span class="m">' + stHTML(s) + '<span class="br">' + s.br + '</span></span>'; }
+        return h + '<button type="button" class="pk" role="option" data-act="pick" data-arg="' + i + '" aria-selected="' + (i === sel) + '">' + row + '</button>';
+      }).join('');
+      const cur = $('[aria-selected="true"]', box); if (cur && cur.scrollIntoView) cur.scrollIntoView({ block: 'nearest' });
+    }
+    function showLine() {
+      if (!line) return;
+      const ids = extract(input.value).ids;
+      line.hidden = !ids.length;
+      line.innerHTML = 'Told to ' + ids.map((i) => mono(handle(i))).join(', ') + ' as information · visible to # search';
+      if (line.id === 'chan-line' && stick) scrollEnd();
+    }
+    function update() {
+      if (input.value.length < settled) settled = 0;
+      q = read(); items = [];
+      if (q && mode !== 'dm') {
+        Object.keys(P).filter((k) => hit(q.toks, [k].concat(words(P[k].name)))).sort((a, b) => (P[a].you ? 1 : 0) - (P[b].you ? 1 : 0)).forEach((k) => items.push({ kind: 'person', id: k }));
+        Object.keys(S).forEach((k) => { const s = S[k]; if (s.st !== 'finished' && hit(q.toks, [s.o, s.tag].concat(words(P[s.o].first), words(s.goal)))) items.push({ kind: 'sv', id: k }); });
+        if (q.toks.length <= 1 && ['here', 'channel', 'everyone', 'all'].some((w) => w.indexOf(q.toks[0] || '') === 0)) items.push({ kind: 'here' });
+      }
+      /* Never start on yourself. */
+      sel = items.findIndex((it) => !(it.kind === 'person' && P[it.id].you));
+      draw(); showLine();
+    }
+    function pick(i) {
+      const it = items[i];
+      if (!it || !q) return;
+      const text = '@' + (it.kind === 'here' ? 'here' : it.kind === 'person' ? it.id : handle(it.id)) + ' ';
+      input.value = input.value.slice(0, q.start) + text + input.value.slice(q.end);
+      settled = q.start + text.length;
+      input.focus(); input.setSelectionRange(settled, settled);
+      q = null; items = []; draw(); showLine();
+    }
+    function reset() { settled = 0; q = null; items = []; draw(); showLine(); }
+    input.addEventListener('input', update);
+    input.addEventListener('keydown', (e) => {
+      if (box.hidden) return;
+      if (e.key === 'Escape') { e.stopPropagation(); settled = input.selectionStart; q = null; items = []; draw(); return; }
+      if (!items.length) return;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); sel = (sel + (e.key === 'ArrowDown' ? 1 : items.length - 1) + (sel < 0 && e.key === 'ArrowUp' ? 1 : 0)) % items.length; draw(); }
+      else if ((e.key === 'Enter' || e.key === 'Tab') && sel >= 0) { e.preventDefault(); pick(sel); }
+    });
+    box._pick = pick;
+    return { update: update, reset: reset };
+  }
+  const input = $('#chan-input');
+  const pickers = {};
+  pickers.channel = makePicker(input, $('#picker'), $('#chan-line'), 'full');
+  pickers.thread = makePicker($('#thread-input'), $('#thread-picker'), $('#thread-line'), 'full');
+  pickers.dm = makePicker($('#dm-input'), $('#dm-picker'), null, 'dm');
+
+  function sendChannel(text, extra) {
+    const x = extract(text), ids = (extra || []).concat(x.ids.filter((i) => (extra || []).indexOf(i) < 0)), id = 'm-s' + (++seq), notes = [];
+    if (ids.length) notes.push(receipt(ids));
+    if (/@here\b/.test(x.text)) notes.push('@here · notified all ' + MEMBERS + ' members of # search · supervisors are not notified');
+    post(chanLog, msgHTML('david', fmt(x.text), { chips: ids, notes: notes, id: id, tools: true }));
+    stick = true;
+    return id;
+  }
+  function ensureTsum(id) {
+    const t = TH[id];
+    if (t.el && !$('.tsum', t.el)) $('.mb', t.el).insertAdjacentHTML('beforeend', '<button class="tsum" data-act="thread" data-arg="' + id + '"><b>' + esc(t.title) + '</b>· <span data-tc="' + id + '"></span></button>');
+  }
+
+  /* Organization and notification state */
+  const muted = { search: false, billing: true };
+  function renderMute() {
+    $$('[data-act="mute"]').forEach((b) => {
+      const m = muted[b.dataset.arg];
+      b.innerHTML = bell(m) + (m ? 'Muted' : 'Mute');
+      b.setAttribute('aria-pressed', String(m));
+      b.title = m ? 'This channel is muted for you. Click to unmute.' : 'Mute this channel for yourself';
+    });
+    $$('.nrow[data-ch]').forEach((r) => {
+      const m = muted[r.dataset.ch], g = $('.mut', r);
+      if (g) g.remove();
+      r.classList.toggle('is-muted', m);
+      if (m) r.insertAdjacentHTML('beforeend', bell(true).replace('<svg', '<svg class="mut"'));
+      r.title = m ? 'Muted' : '';
+    });
+    $$('[data-mute]').forEach((c) => { c.checked = muted[c.dataset.mute]; });
+  }
+  const CH = ['search', 'billing'], slack = { search: 'eng-search' };
+  function renderSlack() {
+    $('#slack-links').innerHTML = CH.filter((c) => slack[c]).map((c) => '<div class="row"><div class="who mono"># ' + c + ' ⇄ Slack #' + esc(slack[c]) + '</div><button class="btn btn-quiet sm" data-act="unlink" data-arg="' + c + '">Unlink</button></div>').join('') || '<p class="hint">No channel is linked.</p>';
+    const free = CH.filter((c) => !slack[c]);
+    $('#slack-ch').innerHTML = free.map((c) => '<option value="' + c + '"># ' + c + '</option>').join('');
+    $('#slack-more').hidden = !free.length; $('#slack-all').hidden = !!free.length;
+    if (!free.length) $('#slack-form').hidden = true;
+    $$('[data-slack-mark]').forEach((b) => { const c = b.dataset.slackMark; b.hidden = !slack[c]; b.title = 'Linked to Slack #' + (slack[c] || ''); });
+    $('#slack-name').textContent = slack.search || '';
+  }
+  function setChat(on) {
+    chatOn = on;
+    $('#sw-chat').setAttribute('aria-checked', String(on));
+    $$('[data-dep]').forEach((s) => { s.classList.toggle('dep', !on); $$('button, input, select', s).forEach((c) => { c.disabled = !on; }); });
+    $('#chat-off-note').hidden = on;
+    $('#side-chat').hidden = !on; $('#side-off').hidden = on;
+  }
+  let a2aT = '', a2aStop = '';
+  function renderA2A() {
+    const live = a2a === 'accepted' || a2a === 'stopped';
+    const text = { accepted: 'Accepted · running as a restricted session of yours, listed under Sessions', rejected: 'Rejected · planner-bot was told', stopped: 'Stopped by you · planner-bot was told' }[a2a] || '';
+    const res = '<span class="res' + (a2a === 'accepted' ? '' : ' no') + '">' + text + '</span>';
+    $('#a2a-acts').hidden = !!a2a;
+    $('#a2a-res').hidden = !a2a; $('#a2a-res').innerHTML = res;
+    $('#ib-a2a-res').hidden = !a2a; $('#ib-a2a-res').innerHTML = res;
+    $('#a2a-log').hidden = !live;
+    $('#a2a-now').textContent = a2a === 'stopped' ? 'stopped' : 'working';
+    $('#a2a-steps').innerHTML = '<li class="did"><time>10:25</time>submitted by planner-bot</li><li class="did"><time>' + a2aT + '</time>accepted by you</li>' +
+      (a2a === 'stopped' ? '<li class="now"><time>' + a2aStop + '</time>stopped by you</li>' : '<li class="now"><time>' + a2aT + '</time>working</li><li><time>–</time>completed</li>');
+    $('#a2a-stop').hidden = a2a !== 'accepted';
+    $('#side-a2a').hidden = !live;
+    $('#side-a2a-dot').className = 'side-dot' + (a2a === 'accepted' ? ' work' : '');
+    $('#side-a2a-tag').textContent = a2a === 'stopped' ? 'stopped' : 'restricted';
+    $('#side-a2a-stop').hidden = a2a !== 'accepted';
+  }
+  function refresh() { renderRoute(); renderRule(); renderPerm(); if (view === 'session') renderSession(sess); paint(); }
 
   /* Forms */
   const F = {
-    channel: (f) => { const v = input.value.trim(); if (!v) return; sendChannel(v); input.value = ''; settled = 0; items = []; drawPicker(); },
+    channel: (f) => { const v = input.value.trim(); if (!v) return; sendChannel(v); input.value = ''; pickers.channel.reset(); },
     conv: (f) => { const i = $('input', f), v = i.value.trim(); if (!v) return; post($('#' + f.dataset.log), msgHTML('david', fmt(v))); i.value = ''; },
-    dm: (f) => { const i = $('input', f), v = i.value.trim(); if (!v) return; DM[dm].log.push(['david', now(), v]); renderDM(dm); const l = $('#log-dm'); l.scrollTop = l.scrollHeight; i.value = ''; },
-    thread: (f) => { const i = $('input', f), v = i.value.trim(); if (!v || !thread) return; TH[thread].r.push(['david', now(), v]); post($('#log-thread'), msgHTML('david', fmt(v))); countThread(thread); i.value = ''; },
-    session: (f) => { const i = $('input', f), v = i.value.trim(); if (!v) return; SESS[sess].push(['david', v]); post($('#log-session'), msgHTML('david', esc(v))); i.value = ''; },
+    dm: (f) => { const i = $('input', f), v = i.value.trim(); if (!v) return; DM[dm].log.push(['david', now(), v]); i.value = ''; renderDM(dm); const l = $('#log-dm'); l.scrollTop = l.scrollHeight; },
+    thread: (f) => {
+      const i = $('#thread-input'), v = i.value.trim(); if (!v || !thread) return;
+      const x = extract(v), t = TH[thread], time = now(), ch = x.ids.map(chipStatic).join(''), notes = x.ids.length ? [receipt(x.ids)] : [];
+      t.r.push(['david', time, x.text, ch, notes]);
+      const e = $('#thread-empty'); if (e) e.remove();
+      post($('#log-thread'), msgHTML('david', fmt(x.text), { t: time, chipHTML: ch, notes: notes }));
+      ensureTsum(thread); renderThreads(); countThread(thread);
+      i.value = ''; pickers.thread.reset();
+    },
+    session: (f) => { const i = $('input', f), v = i.value.trim(); if (!v) return; SESS[sess].push(['david', now(), v]); i.value = ''; renderSession(sess); const l = $('#log-session-wrap'); l.scrollTop = l.scrollHeight; },
     ask: (f) => {
-      const i = $('#ask-input'), v = i.value.trim(); if (!v) return;
-      $('#ask-log').insertAdjacentHTML('afterbegin', '<div class="qa"><p class="q">' + esc(v) + '</p><p>' + ANS[target] + '</p><p class="src">read from its status record and transcript · nothing was sent to <span class="mono" data-sv="' + target + '" data-f="h"></span></p></div>');
+      const i = $('#ask-input'), v = i.value.trim(); if (!v) return warn(f, 'Type a question first. Nothing was asked.');
+      $('#ask-log').insertAdjacentHTML('afterbegin', '<div class="qa"><p class="q">' + esc(v) + '</p><p>' + answer(target, v) + '</p><p class="src">read from its status record and transcript · nothing was sent to <span class="mono" data-sv="' + target + '" data-f="h"></span></p></div>');
       paint(); i.value = '';
     },
-    tell: (f) => { const v = $('#tell-input').value.trim(); if (!v) return; const id = target; go('channel'); sendChannel(v, [id]); },
-    tag: (f) => { const v = tagInput.value; if (tagError(v)) return; S[renaming].tag = v; closeLayer(); paint(); renderAW(); paint(); },
-    'add-member': (f) => { const i = $('input', f), v = i.value.trim().replace(/^@/, ''); if (!v) return; $('#member-list').insertAdjacentHTML('beforeend', '<div class="row"><span class="av">' + esc(v.slice(0, 2).toUpperCase()) + '</span><div class="who">' + esc(v) + '<small>added by David</small></div></div>'); i.value = ''; f.hidden = true; },
-    'add-group': (f) => { const i = $('input', f), v = i.value.trim(); if (!v) return; $('#group-list').insertAdjacentHTML('beforeend', '<div class="row"><div class="who"><span class="mono">' + esc(v) + '</span><small>linked just now</small></div></div>'); i.value = ''; f.hidden = true; },
-    'slack-link': (f) => { const i = $('input', f), v = i.value.trim().replace(/^#/, ''); if (!v) return; $('#slack-links').insertAdjacentHTML('beforeend', '<div class="row"><div class="who mono">' + $('select', f).value + ' ⇄ Slack #' + esc(v) + '</div><button class="btn btn-quiet sm" data-act="remove">Unlink</button></div>'); i.value = ''; f.hidden = true; },
+    tell: (f) => {
+      const v = $('#tell-input').value.trim(); if (!v) return warn(f, 'Write the message first. Nothing was sent.');
+      const id = target, mid = sendChannel(v, [id]);
+      closeLayer();
+      toast('Told ' + mono(handle(id)) + ' · posted in # search · delivered as information', mid);
+    },
+    tag: (f) => {
+      const v = tagInput.value, old = handle(renaming); if (tagError(v)) return;
+      closeLayer();
+      if (v === S[renaming].tag) return;
+      S[renaming].tag = v; refresh();
+      toast('Tag changed to ' + mono('@' + handle(renaming)) + '. ' + mono('@' + old) + ' no longer reaches this session; earlier messages keep the old handle.');
+    },
+    'slack-link': (f) => {
+      const i = $('input', f), v = i.value.trim().replace(/^#/, ''), c = $('#slack-ch').value;
+      if (!v) return warn(f, 'Enter the Slack channel to link to. Nothing was linked.');
+      slack[c] = v; i.value = ''; f.hidden = true; renderSlack();
+      toast('# ' + c + ' is now linked to Slack #' + esc(v) + '. Its header shows the ⇄ Slack marker.');
+    },
     agent: (f) => {
       const i = $('input[type=text]', f), v = i.value.trim(), ch = $$('input[type=checkbox]:checked', f).map((c) => c.value);
-      const err = !v ? 'Give the agent a name.' : !ch.length ? 'Name at least one channel. An outside agent cannot be registered for all of them.' : '';
-      $('#agent-err').textContent = err || 'An outside agent works only in the channels ticked here.';
-      if (err) return;
-      $('#agent-list').insertAdjacentHTML('beforeend', '<div class="row"><span class="av ext">' + esc(v.slice(0, 2).toLowerCase()) + '</span><div class="who mono">' + esc(v) + ' · ' + $('select', f).value + ' ' + ch.join(', ') + '</div><button class="btn btn-quiet sm" data-act="remove">Revoke</button></div>');
+      if (!v) return warn(f, 'Give the agent a name. Nothing was registered.');
+      if (!ch.length) return warn(f, 'Tick at least one channel. An outside agent cannot be registered for all of them.');
+      $('#agent-list').insertAdjacentHTML('beforeend', '<div class="row"><span class="av ext">' + esc(v.slice(0, 2).toLowerCase()) + '</span><div class="who mono">' + esc(v) + ' · ' + $('select', f).value + ' ' + ch.join(', ') + '</div><button class="btn btn-quiet sm" data-act="revoke" data-arg="' + esc(v) + '">Revoke</button></div>');
+      const cred = $('#agent-cred'); cred.hidden = false;
+      cred.innerHTML = '<b>' + esc(v) + ' is registered.</b> Its credential is shown here once, to copy into the agent\'s configuration: <span class="mono dim">[ credential · shown once · left out of this mock-up ]</span> <button class="link u" data-act="cred-done">I have copied it</button>';
       i.value = '';
     }
   };
   document.addEventListener('submit', (e) => { e.preventDefault(); const fn = F[e.target.dataset.form]; if (fn) fn(e.target); });
+  document.addEventListener('change', (e) => {
+    const t = e.target;
+    if (t.dataset.mute) { muted[t.dataset.mute] = t.checked; renderMute(); }
+    if (t.dataset.how) { routeHow[t.dataset.how] = t.value; renderRoute(); }
+  });
 
   /* Clicks */
-  const said = (sel, text) => $$(sel).forEach((el) => { el.innerHTML = '<span class="res">' + text + '</span>'; });
+  const root = document.documentElement;
   const A = {
-    theme: () => { const r = document.documentElement; r.dataset.theme = r.dataset.theme === 'light' ? 'dark' : 'light'; },
+    theme: () => { root.dataset.theme = root.dataset.theme === 'light' ? 'dark' : 'light'; try { localStorage.setItem('brindle-mock-theme', root.dataset.theme); } catch (e) {} },
+    nav: () => app.classList.toggle('nav-open'),
+    back: () => go(back.v, back.arg),
     thread: (id) => openThread(id),
     'thread-close': closeThread,
     ask: openAsk, tell: openTell, rename: openTag, close: closeLayer,
-    pick: (i) => pick(Number(i)),
+    'cf-ok': () => { const fn = cfFn; cfFn = null; closeLayer(); if (fn) fn(); },
+    'toast-close': () => { $('#toast').hidden = true; },
+    'cred-done': () => { $('#agent-cred').hidden = true; },
+    pick: (i, el) => el.closest('.picker')._pick(Number(i)),
     slack: () => { if (view !== 'channel') go('channel'); const p = $('#slack-pop'); p.hidden = !p.hidden; },
-    focus: (id) => { go('channel'); const m = $('#' + id); m.classList.add('hl'); m.scrollIntoView({ block: 'center' }); if (id === 'm-mention') settle('mention'); },
+    focus: (id) => {
+      $('#toast').hidden = true;
+      go('channel');
+      const m = $('#' + id); m.classList.add('hl'); m.scrollIntoView({ block: 'center' });
+      stick = false;
+      if (id === 'm-mention') settle('mention');
+    },
     reveal: (id) => { const el = $('#' + id); el.hidden = !el.hidden; if (!el.hidden) { const i = $('input', el); if (i) i.focus(); } },
-    remove: (a, el) => el.closest('.row').remove(),
-    unfollow: (a, el) => { const on = el.textContent === 'Unfollow'; el.textContent = on ? 'Follow' : 'Unfollow'; el.closest('.row').classList.toggle('former', on); },
-    switch: (a, el) => { const on = el.getAttribute('aria-checked') !== 'true'; el.setAttribute('aria-checked', String(on)); el.closest('.set').classList.toggle('off', !on); },
-    rule: (how) => { said('[data-rule]', how === 'accept' ? 'Accepted · now a rule for every supervisor in # search' : 'Rejected · it will not be suggested again'); settle('rule'); },
-    perm: (how) => {
-      const h = handle('migrate');
-      said('[data-perm]', how === 'approve' ? 'Approved · ' + h + ' is running the migration on staging' : how === 'later' ? 'Set aside · ' + h + ' carries on with what it can and will ask again' : 'Denied · ' + h + ' was told no');
-      S.migrate.bl = how === 'approve' ? '' : S.migrate.bl; S.migrate.me = how !== 'approve' && how !== 'deny';
-      renderAW(); paint(); settle('perm');
+    mute: (ch) => { muted[ch] = !muted[ch]; renderMute(); },
+    person: (id, el) => showPop(el, '<div class="who-line">' + av(id) + '<div><b>' + P[id].name + '</b><small>' + mono('@' + id) + ' · ' + P[id].role + '</small></div></div>' +
+      (P[id].you ? '' : '<button class="btn btn-secondary sm" data-act="dm-start" data-arg="' + id + '">Message</button>')),
+    'dm-new': (a, el) => showPop(el, '<b>New direct message</b>' + ['maya', 'jon', 'priya'].map((id) => '<button class="nrow" data-act="dm-start" data-arg="' + id + '"><span class="av xs">' + P[id].ini + '</span>' + P[id].name + '</button>').join('')),
+    'dm-start': (id) => { hidePop(); startDM(id); },
+    reply: (a, el) => {
+      const m = el.closest('.msg'), ts = $('.tsum', m);
+      if (ts) return openThread(ts.dataset.arg);
+      let id = m.dataset.th;
+      if (!id) {
+        id = m.dataset.th = 'n' + (++seq);
+        const text = $('.mb > p', m).textContent.trim();
+        TH[id] = { title: text.split(/\s+/).slice(0, 5).join(' ').replace(/[.,:;?!]+$/, '') + '…', root: [m.dataset.who, $('time', m).textContent, text], r: [], el: m };
+      }
+      openThread(id); $('#thread-input').focus();
     },
-    route: (to) => {
-      const text = to === 'me' ? 'Kept to you · no supervisor was told' : to === 'both' ? 'Passed to ' + handle('index') + ' and ' + handle('migrate') : 'Passed to ' + handle(to);
-      said('[data-route]', text + ' · <button class="link" data-act="focus" data-arg="m-jon">see it in # search</button>');
-      const note = $('#jon-note'); note.hidden = false; note.textContent = to === 'me' ? 'David kept this to himself' : text + ' by David · taken as information';
-      settle('jon');
+    pass: (a, el) => {
+      const k = el.closest('.msg').dataset.routeKey;
+      if (route[k]) return toast('This message was already passed on. Undo that under the message first.');
+      passOpen[k] = !passOpen[k]; renderRoute();
     },
+    unlink: (c) => confirmDlg('Unlink # ' + c + ' from Slack?', 'Messages stop flowing between # ' + c + ' and Slack #' + slack[c] + '. Nothing already posted is removed.', 'Unlink', () => { delete slack[c]; renderSlack(); }),
+    revoke: (name, el) => confirmDlg('Revoke ' + name + '?', name + ' can no longer post or send work requests here, and its credential stops working at once.', 'Revoke', () => el.closest('.row').remove()),
+    switch: (arg, el) => {
+      const on = el.getAttribute('aria-checked') !== 'true';
+      if (arg === 'chat') {
+        if (on) return setChat(true);
+        return confirmDlg('Turn team chat off for everyone?', 'Channels, direct messages and threads are hidden for the whole organization until a chat admin turns this back on. Agent transcripts, Slack and outside agents stop with it. Sessions keep running.', 'Turn team chat off', () => setChat(false));
+      }
+      el.setAttribute('aria-checked', String(on)); el.closest('.set').classList.toggle('off', !on);
+      if (arg === 'pause') $$('[data-paused]').forEach((p) => { p.hidden = !on; });
+    },
+    rule: (how) => { rule = how || null; renderRule(); },
+    perm: (how) => { perm = how; renderPerm(); },
+    route: (arg) => {
+      const k = arg.split(':')[0], to = arg.split(':')[1];
+      route[k] = { to: to, how: routeHow[k], t: now(), h: to === 'both' ? handle('index') + ' and ' + handle('migrate') : to === 'me' ? '' : handle(to) };
+      settle(k); renderRoute();
+      if (view === 'session') renderSession(sess);
+    },
+    'route-undo': (k) => { route[k] = null; settle(k, false); renderRoute(); if (view === 'session') renderSession(sess); },
     a2a: (how) => {
-      if (how === 'stop') { $('#a2a-step').innerHTML = '<time>' + now() + '</time>stopped by David'; $('#a2a-now').textContent = 'stopped'; $('#a2a-stop').hidden = true; return; }
-      $('#a2a-acts').hidden = true;
-      const res = $('#a2a-res'); res.hidden = false;
-      res.textContent = how === 'accept' ? 'Accepted · running as a restricted session of yours' : 'Rejected · planner-bot was told';
-      $('#a2a-log').hidden = how !== 'accept';
-      settle('a2a');
+      if (how === 'stop') return confirmDlg('Stop this restricted session?', 'The work stops where it is and its branch is kept. planner-bot is told it was stopped.', 'Stop the session', () => { a2a = 'stopped'; a2aStop = now(); renderA2A(); });
+      a2a = how === 'accept' ? 'accepted' : 'rejected'; a2aT = now();
+      renderA2A(); settle('a2a');
+      if (view === 'a2a') go('a2a');
     }
   };
   document.addEventListener('click', (e) => {
+    if (!e.target.closest('#pcard, [data-act="person"], [data-act="dm-new"]')) hidePop();
     if (e.target === layer) return closeLayer();
     const t = e.target.closest('[data-go], [data-act], button.svn');
     if (!t) return;
@@ -1328,19 +1848,36 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
     if (t.dataset.act) { const fn = A[t.dataset.act]; return fn && fn(t.dataset.arg, t); }
     go(t.dataset.go, t.dataset.arg);
   });
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { if (!layer.hidden) closeLayer(); else if (thread) closeThread(); } });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (!$('#pcard').hidden) hidePop();
+    else if (!layer.hidden) closeLayer();
+    else if (app.classList.contains('nav-open')) app.classList.remove('nav-open');
+    else if (thread) closeThread();
+  });
+  if (window.matchMedia) matchMedia('(prefers-color-scheme: light)').addEventListener('change', (e) => {
+    let saved = null; try { saved = localStorage.getItem('brindle-mock-theme'); } catch (x) {}
+    if (!saved) root.dataset.theme = e.matches ? 'light' : 'dark';
+  });
 
-  /* Start. A hash such as #light,thread opens a state directly, for review screenshots. */
-  renderAW(); renderDM('maya'); renderSession('index'); renderTranscript('cache'); paint();
+  /* Start. Names in the channel become buttons; each message gets its hover actions. */
+  $$('#log-channel .msg[data-who], #log-billing .msg[data-who]').forEach((m) => {
+    const b = $('.mh > b', m), who = m.dataset.who;
+    if (b && P[who]) b.outerHTML = person(who);
+    if (m.closest('#log-channel')) m.insertAdjacentHTML('beforeend', hovHTML(!!m.dataset.routeKey));
+  });
+  $$('[data-paused]').forEach((p) => { p.innerHTML = bell(true) + (p.hasAttribute('data-label') ? 'Paused' : ''); });
+  renderAW(); renderThreads(); renderDM('maya'); renderSession('index'); renderTranscript('cache');
+  renderPerm(); renderRoute(); renderRule(); renderMute(); renderSlack(); renderA2A(); paint();
   go('channel');
+  /* A hash such as #light,thread opens a state directly, for review screenshots. */
   const DEMO = {
-    light: () => { document.documentElement.dataset.theme = 'light'; }, dark: () => {},
+    light: () => { root.dataset.theme = 'light'; }, dark: () => { root.dataset.theme = 'dark'; },
     thread: () => openThread('cache'), ask: () => openAsk('cache'), tell: () => openTell('cache'), tag: () => openTag('index'),
-    picker: () => { input.value = '@maya'; input.focus(); updatePicker(); }, slack: () => A.slack(),
+    picker: () => { input.value = '@'; input.focus(); pickers.channel.update(); }, slack: () => A.slack(),
     session: () => go('session', 'migrate'), transcript: () => go('transcript', 'cache'), dm: () => go('dm', 'maya'), group: () => go('dm', 'group'),
-    org: () => go('settings', 'org'), notifications: () => go('settings', 'notifications'), top: () => { $('#log-channel').scrollTop = 0; }
+    org: () => go('settings', 'org'), notifications: () => go('settings', 'notifications'), top: () => { chanLog.scrollTop = 0; }
   };
-  $('#log-channel').scrollTop = $('#log-channel').scrollHeight;
   location.hash.slice(1).split(',').filter(Boolean).forEach((k) => { if (DEMO[k]) DEMO[k](); else if ($('[data-view="' + k + '"]')) go(k); });
 })();
 </script>
