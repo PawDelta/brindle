@@ -1856,7 +1856,7 @@ describe("the sign-in gate", () => {
     expect(sidebar()).toBeNull();
     expect(screen.queryByRole("form", { name: "Start a session" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Skip for now" })).toBeNull();
-    expect(screen.getByTestId("signin-free").textContent).toContain("free account");
+    expect(screen.getByTestId("signin-free").textContent).toContain("Free account");
   };
 
   it("signed out: only the sign-in screen, and the providers aren't asked about until it's done", async () => {
@@ -1899,7 +1899,7 @@ describe("the sign-in gate", () => {
     await gate();
     onlySignIn();
     // Not the first launch: no step count.
-    expect(screen.queryByText("Step 1 of 3")).toBeNull();
+    expect(screen.queryByText(/^Step \d+ of \d+/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Sign in with your browser" }));
     await waitFor(() => expect(openUrl).toHaveBeenCalledWith(daemon.data.loginUrl));
     onlySignIn();
@@ -1972,7 +1972,7 @@ describe("the sign-in gate", () => {
     });
     await gate();
     expect(steps).toEqual(["opened", "sign_in_shown"]);
-    expect(screen.getByText("Step 1 of 3")).toBeTruthy();
+    expect(screen.queryByText(/^Step \d+ of \d+/)).toBeNull();
     expect(screen.queryByRole("region", { name: "Practice run" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Sign in with your browser" }));
     expect(await screen.findByRole("radiogroup", { name: "Permission preset" })).toBeTruthy();

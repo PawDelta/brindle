@@ -1348,9 +1348,9 @@ def summarize_untracked(files: list[str]) -> str:
 FALLBACK_NAME = "brindle"
 FALLBACK_EMAIL = "brindle@localhost"
 
-IDENTITY_MESSAGE = ('Git needs your name and email for commits in this repo. Set them with '
-                    '`git config user.name "Your Name"` and `git config user.email you@example.com` '
-                    'in this repository, then try again.')
+IDENTITY_MESSAGE = ('Git needs your name and email for commits. Set them once with '
+                    '`git config --global user.name "Your Name"` and '
+                    '`git config --global user.email you@example.com`, then try again.')
 
 
 def missing_user_identity(path: str | Path) -> list[str]:

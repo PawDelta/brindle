@@ -45,6 +45,8 @@ export interface InstallPane {
 
 export interface Setup {
   detect(): Promise<Detection>;
+  /* Whether this build can use a separately installed engine. */
+  canInstall(): Promise<boolean>;
   /* Find the daemon, starting it: rejects with why it can't. */
   connect(): Promise<unknown>;
   /* What the start a connect waits on is doing now; null when none is under way. */
@@ -58,6 +60,7 @@ export interface Setup {
 export function tauriSetup(): Setup {
   return {
     detect: () => invoke<Detection>("setup_detect"),
+    canInstall: () => invoke<boolean>("setup_can_install"),
     connect: connectDaemon,
     startStep: () => invoke<StartStep | null>("daemon_start_step"),
     install: () => invoke<void>("setup_install_start"),

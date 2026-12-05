@@ -56,22 +56,36 @@ pub fn bundled_engine_at(exe: &Path) -> Result<Option<PathBuf>, String> {
 /// The engine's tmux, inside the engine.
 pub const TMUX: &str = "bin/tmux";
 
+fn app_executable() -> Result<PathBuf, String> {
+    std::env::current_exe()
+        .and_then(|exe| exe.canonicalize())
+        .map_err(|e| format!("couldn't find this brindle app's own executable: {e}"))
+}
+
+/// Whether a separate engine install can help this app start.
+pub fn can_install_engine() -> bool {
+    PATH_FALLBACK && matches!(app_executable().and_then(|exe| bundled_engine_at(&exe)), Ok(None))
+}
+
 /// The engine this app carries, or None (a dev build, a Linux build): only an
 /// app that carries none may fall back to a brindle or tmux on PATH. The first
 /// time it is found it is released from quarantine (`released`), and an engine
 /// that couldn't be is an error: nothing may run it.
 pub fn bundled_engine() -> Result<Option<PathBuf>, String> {
-    let exe = std::env::current_exe()
-        .and_then(|exe| exe.canonicalize())
-        .map_err(|e| format!("couldn't find this brindle app's own executable: {e}"))?;
+    let exe = app_executable()?;
     let Some(engine) = bundled_engine_at(&exe)? else { return Ok(None) };
+    #[cfg(target_os = "macos")]
+    {
+        static DISK_IMAGE_MOUNT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        check_launch_location(&exe, || *DISK_IMAGE_MOUNT.get_or_init(|| disk_image_mount(&exe)))?;
+    }
     // Contents/MacOS/<exe>: bundled_engine_at found the engine from there.
     let contents = exe.parent().and_then(Path::parent).ok_or("this brindle app has no Contents folder")?;
-    released(contents, &engine)?;
+    released(contents)?;
     Ok(Some(engine))
 }
 
-/// Whether this app's own engine (`engine`, in the app's `contents`) is fit to
+/// Whether this app's own engine (in the app's `contents`) is fit to
 /// run, as far as quarantine goes: cleared once per run of the app
 /// (`clear_quarantine`), before anything executes it. Only ever this app's
 /// own: `bundled_engine` finds `contents` from the app's executable, and
@@ -86,21 +100,15 @@ pub fn bundled_engine() -> Result<Option<PathBuf>, String> {
 /// whole app to the Trash. An app update carries no quarantine, so only a
 /// fresh download hit this. With the mark cleared, the engine runs as part of
 /// the app the person already approved.
-pub fn released(contents: &Path, engine: &Path) -> Result<(), String> {
+fn released(contents: &Path) -> Result<(), String> {
     static RELEASED: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
     RELEASED
         .get_or_init(|| {
             clear_quarantine(contents).map(drop).map_err(|why| {
-                if runs_from_temporary_place(engine) {
-                    "macOS runs this downloaded brindle from a temporary copy, where it can't open its engine: \
-                     move brindle to Applications and open it from there"
-                        .to_string()
-                } else {
-                    format!(
-                        "macOS still marks brindle's engine as downloaded, and brindle couldn't clear that ({why}): \
-                         move brindle to Applications again and open it from there"
-                    )
-                }
+                format!(
+                    "macOS still marks brindle's engine as downloaded, and brindle couldn't clear that ({why}): \
+                     move brindle to Applications again and open it from there"
+                )
             })
         })
         .clone()
@@ -364,11 +372,68 @@ pub struct CliLink {
     pub target: PathBuf,
 }
 
-/// Whether the app runs from somewhere a link into it wouldn't outlive: the
-/// mounted .dmg, or the random copy macOS runs a quarantined download from
-/// (App Translocation) until it's moved to Applications.
+#[cfg(target_os = "macos")]
+fn check_launch_location(exe: &Path, disk_image_mount: impl FnOnce() -> bool) -> Result<(), String> {
+    if is_app_translocated(exe) || disk_image_mount() {
+        return Err("move to applications: move brindle to Applications and open it from there".into());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn disk_image_mount(exe: &Path) -> bool {
+    let Ok(path) = c_path(exe) else { return false };
+    let mut fs = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: path is NUL-terminated and a successful statfs initializes fs.
+    let fs = unsafe {
+        if libc::statfs(path.as_ptr(), fs.as_mut_ptr()) != 0 {
+            return false;
+        }
+        fs.assume_init()
+    };
+    let device: Vec<u8> = fs.f_mntfromname.iter().map(|&byte| byte as u8).take_while(|&byte| byte != 0).collect();
+    if !device.starts_with(b"/dev/") {
+        return false;
+    }
+    let Ok(info) = crate::daemon::macos_command_output("/usr/bin/hdiutil", &["info", "-plist"]) else {
+        return false;
+    };
+    info.status.success() && disk_images_contain_device(&info.stdout, &device)
+}
+
+#[cfg(target_os = "macos")]
+fn disk_images_contain_device(info: &[u8], device: &[u8]) -> bool {
+    #[derive(serde::Deserialize)]
+    struct DiskImages {
+        images: Vec<DiskImage>,
+    }
+    #[derive(serde::Deserialize)]
+    struct DiskImage {
+        #[serde(rename = "system-entities", default)]
+        entities: Vec<DiskEntity>,
+    }
+    #[derive(serde::Deserialize)]
+    struct DiskEntity {
+        #[serde(rename = "dev-entry")]
+        device: Option<String>,
+    }
+
+    // Match the backing device, including synthesized APFS volumes. Mount
+    // points are user-selectable and external drives can also use /Volumes.
+    let Ok(info) = plist::from_bytes::<DiskImages>(info) else { return false };
+    info.images
+        .into_iter()
+        .flat_map(|image| image.entities)
+        .any(|entry| entry.device.is_some_and(|name| name.as_bytes() == device))
+}
+
+fn is_app_translocated(path: &Path) -> bool {
+    path.components().any(|c| c.as_os_str() == OsStr::new("AppTranslocation"))
+}
+
+/// Whether the app runs from somewhere a CLI link into it may not outlive.
 pub fn runs_from_temporary_place(engine: &Path) -> bool {
-    engine.starts_with("/Volumes") || engine.components().any(|c| c.as_os_str() == OsStr::new("AppTranslocation"))
+    engine.starts_with("/Volumes") || is_app_translocated(engine)
 }
 
 /// Link `target` as `dir/brindle`. Already linked there: nothing to do.
@@ -593,6 +658,21 @@ mod tests {
             "/private/var/folders/x/T/AppTranslocation/1234/d/brindle.app/Contents/Resources/engine"
         )));
         assert!(!runs_from_temporary_place(Path::new("/Applications/brindle.app/Contents/Resources/engine")));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_bundle_on_a_regular_mounted_volume_can_start() {
+        let info = br#"<?xml version="1.0" encoding="UTF-8"?>
+            <plist version="1.0"><dict><key>images</key><array><dict>
+                <key>system-entities</key><array><dict>
+                    <key>dev-entry</key><string>/dev/disk9s1</string>
+                </dict></array>
+            </dict></array></dict></plist>"#;
+        let exe = Path::new("/Volumes/External SSD/Applications/brindle.app/Contents/MacOS/brindle");
+        assert!(check_launch_location(exe, || disk_images_contain_device(info, b"/dev/disk10s1")).is_ok());
+        let dmg = Path::new("/private/mount/brindle.app/Contents/MacOS/brindle");
+        assert!(check_launch_location(dmg, || disk_images_contain_device(info, b"/dev/disk9s1")).is_err());
     }
 
     /// The launcher build_engine.sh puts in the engine, run through `link` (a

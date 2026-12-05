@@ -727,9 +727,20 @@ fn install_here() -> Result<Command, String> {
 #[tauri::command]
 pub async fn setup_install_start(installer: State<'_, Installer>) -> Result<(), String> {
     let installer = installer.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || installer.start(install_here()?))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        if !setup_can_install() {
+            return Err("This build of brindle uses its bundled engine.".into());
+        }
+        installer.start(install_here()?)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Whether FirstRun can install the engine separately.
+#[tauri::command]
+pub fn setup_can_install() -> bool {
+    crate::engine::can_install_engine()
 }
 
 /// The install's output so far and from now on, on `channel`, ending with its exit.
