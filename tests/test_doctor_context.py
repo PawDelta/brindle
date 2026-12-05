@@ -159,7 +159,9 @@ def test_clean_mac_doctor_checks_git_outside_repo(tmp_path, monkeypatch, git_usa
 
 
 @pytest.mark.parametrize(("provider", "label", "location"), [
-    ("codex", "Codex", "ChatGPT.app/Contents/Resources/codex-cli/bin"),
+    pytest.param("codex", "Codex", "ChatGPT.app/Contents/Resources/codex-cli/bin", marks=pytest.mark.variant(
+        "the reported bug: Codex bundled in ChatGPT.app read as missing in the tool row but signed in"
+    )),
 ])
 def test_clean_mac_doctor_finds_cli_outside_path(monkeypatch, tmp_path, provider, label, location):
     binary = str(tmp_path / location / provider)
