@@ -68,6 +68,7 @@ tests/test_kb.py
 tests/test_keys_cli.py
 tests/test_keystore_windows.py
 tests/test_learning_share.py
+tests/test_legacy.py
 tests/test_library_bulk.py
 tests/test_library_delete_shared.py
 tests/test_library_error_mapping.py
@@ -159,6 +160,7 @@ tests/test_reviewer_dedupe.py
 tests/test_rewind.py
 tests/test_role_policy.py
 tests/test_route_health.py
+tests/test_scratch_identity.py
 tests/test_self_serve_setup.py
 tests/test_service_sessions.py
 tests/test_session_and_worktree_safety.py
