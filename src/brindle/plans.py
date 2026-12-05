@@ -862,7 +862,7 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
     Any other revision replaces the doc: it is written from ``base`` (the
     ``r<N>`` :func:`read_draft` gave), or else from the supervisor's own last
     revision, and is refused (``stale``) if the person edited it since."""
-    from brindle import plan_docs
+    from brindle import inbox_team, plan_docs
 
     visuals.require_enabled()
     root, _ws = visuals._session(db, caller)
@@ -986,6 +986,7 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
         if not c.execute("UPDATE plans SET state='open', decision=NULL, updated_at=? WHERE id=? AND rev=?"
                          " AND state IN ('open','redirected')", (time.time(), vid, current["rev"])).rowcount:
             raise ServiceError("stale", "the plan changed meanwhile; read it again with read_plan", 409)
+        inbox_team.remember_handled_changes(c, vid)
         drafted.update(draft_change(c))
 
     settled: list[int] = []
@@ -1025,6 +1026,7 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
                                 " decision=NULL WHERE id=? AND state IN ('open','redirected')", (*args, vid)).rowcount
             if not changed:
                 raise ServiceError("approved", "that plan is approved; propose a new plan instead", 409)
+            inbox_team.remember_handled_changes(c, vid)
             plan_docs.keep(c, replaced)
         plan_docs.insert_revision(c, vid, rev, plan_docs.SUPERVISOR, "proposal", lede, parts, markdown, decisions,
                                   split, ask, [s["id"] for s in parts if previous.get(s["id"]) != s], now,
@@ -1509,7 +1511,7 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
     transaction. Once the Library has answered, the verdict is on the plan as
     that answer left it (:func:`caught_up`): on a live doc, ``version`` (the
     frozen version on screen) approves the revision it came in as."""
-    from brindle import agents, approval_sources, plan_docs
+    from brindle import agents, approval_sources, inbox_team, plan_docs
 
     visuals.require_enabled()
     if not isinstance(approval, approval_sources.Approval):
@@ -1612,6 +1614,7 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
                       " WHERE plan_id=?", (p["id"],))
             c.execute("UPDATE visuals SET answer=?, read_rev=MAX(read_rev, rev) WHERE id=?", (answer, p["id"]))
             if not approved:
+                inbox_team.remember_handled_changes(c, p["id"])
                 visual_offers._grant(c, p["root_id"], "plan")   # the one revision the redirect asks for
             queued = _queue_message(c, p["root_id"], text)
     if held_for_signoffs:

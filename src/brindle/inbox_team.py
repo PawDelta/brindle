@@ -17,10 +17,10 @@ Every change publishes ``inbox.changed``, so the app re-reads its Inbox."""
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
-import time
-from collections.abc import Callable
+from sqlite3 import Connection
 
 from brindle import bus
 from brindle.db import DB
@@ -138,18 +138,39 @@ def poll(db: DB, *, client=None, store=None) -> bool:
         if version != _read_versions.get(sub, 0):
             return False
         previous = _seen.get(sub)
-        # Keep local ordering through refreshes, including several events in one Library second.
-        first_seen = {(r["key"], r["created_at"]): r["observed_at"]
-                      for r in previous or [] if r["kind"] == CHANGES and "observed_at" in r}
-        observed_at = time.time()
-        for row in rows:
-            if row["kind"] == CHANGES:
-                row["observed_at"] = first_seen.get((row["key"], row["created_at"]), observed_at)
+        threads = _change_threads(rows)
+        if previous is None or threads != _change_threads(previous):
+            with db.tx() as c:
+                c.execute("DELETE FROM inbox_team_changes WHERE owner=?", (sub,))
+                c.executemany("INSERT INTO inbox_team_changes (owner, doc_id, thread_id) VALUES (?,?,?)",
+                              ((sub, doc, thread) for doc, thread in threads))
         changed = previous != rows
         _seen[sub] = rows
     if changed:
         bus.publish(db, CHANGED)
     return changed
+
+
+def _change_threads(rows: list[dict]) -> set[tuple[str, int]]:
+    return {(r["doc_id"], r["thread_id"]) for r in rows if r["kind"] == CHANGES}
+
+
+def _handled_change_key(owner: str, doc_id: int | str | None, thread_id: int) -> str:
+    return json.dumps(["handled_plan_change", owner, doc_id, thread_id])
+
+
+def remember_handled_changes(c: Connection, plan_id: str) -> None:
+    """Retire the objections already in the feed when the plan is sent back or revised."""
+    rows = c.execute("SELECT f.owner, f.doc_id, f.thread_id FROM inbox_team_changes f"
+                     " JOIN plan_shares s ON s.owner=f.owner AND s.doc_id=f.doc_id WHERE s.plan_id=?", (plan_id,))
+    c.executemany("INSERT OR IGNORE INTO inbox_dismissed (key) VALUES (?)",
+                  ((_handled_change_key(r["owner"], r["doc_id"], r["thread_id"]),) for r in rows))
+
+
+def change_was_handled(db: DB, owner: str, doc_id: int | str | None, thread_id: int | None) -> bool:
+    return thread_id is not None and db.conn.execute(
+        "SELECT 1 FROM inbox_dismissed WHERE key=?", (_handled_change_key(owner, doc_id, thread_id),)
+    ).fetchone() is not None
 
 
 def _signoffs(rows: list[dict]) -> dict[str, list[dict]]:
@@ -215,11 +236,9 @@ def review_row(sub: str | None, doc_id: str) -> dict | None:
                      if r["kind"] == REVIEW and r["doc_id"] == doc_id), None)
 
 
-def items(sub: str | None, *,
-          include_change: Callable[[InboxItemDTO, int, float | None], bool] | None = None) -> list[InboxItemDTO]:
+def items(sub: str | None) -> list[InboxItemDTO]:
     """Sign-off progress, change requests and comments for ``sub``'s Inbox, from the
-    last feed read, newest first. Nothing for no account, or one never read.
-    A change filter gets both the Library's creation time and our first observation."""
+    last feed read, newest first. Nothing for no account, or one never read."""
     if not sub:
         return []
     with _lock:
@@ -246,13 +265,11 @@ def items(sub: str | None, *,
         if r["kind"] not in (COMMENT, CHANGES):
             continue
         what = "Changes requested" if r["kind"] == CHANGES else "Suggested" if r["suggestion"] else "Commented"
-        item = InboxItemDTO(
+        out.append((r["created_at"], InboxItemDTO(
             kind=r["kind"], reason=what if r["kind"] == CHANGES or r["count"] == 1 else f"{r['count']} comments",
             inbox_group=FROM_TEAM,
             doc=r["doc_id"], detail=r["title"], from_person=r["author"], item_key=r["key"], read=r["read"],
-            thread_id=r["thread_id"], excerpt=r["excerpt"])
-        if r["kind"] != CHANGES or include_change is None or include_change(item, r["created_at"], r.get("observed_at")):
-            out.append((r["created_at"], item))
+            thread_id=r["thread_id"], excerpt=r["excerpt"])))
     out.sort(key=lambda t: -t[0])
     return [i for _, i in out]
 

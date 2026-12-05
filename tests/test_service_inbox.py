@@ -388,6 +388,7 @@ def test_team_plan_notification_clears_for_the_handled_objection(db, monkeypatch
     clock += 0.1
     plans.decide(db, plan_id, 1, False, note="Add a rollback step.", approval=PERSON_IN_APP)
     assert cards() == {unrelated}
+    feed(unrelated)  # A refresh can omit a previously seen objection before it reappears.
     clock += 0.1
     feed(old, unlinked, during_revision, unrelated)
     assert cards() == {during_revision, unrelated}
@@ -397,7 +398,11 @@ def test_team_plan_notification_clears_for_the_handled_objection(db, monkeypatch
     with monkeypatch.context() as supervisor:
         # The supervisor's MCP process does not have the daemon's cached feed.
         supervisor.setattr(inbox_team, "_seen", {})
-        plans.propose(db, root, markdown + "\n\nRestore the previous release.", plan_id=plan_id)
+        writer = DB(db.path)
+        try:
+            plans.propose(writer, root, markdown + "\n\nRestore the previous release.", plan_id=plan_id)
+        finally:
+            writer.conn.close()
     clock += 0.1
     objection(12, 2)  # The old Library thread is first pulled against the new local revision.
     with db.tx() as c:
@@ -406,6 +411,7 @@ def test_team_plan_notification_clears_for_the_handled_objection(db, monkeypatch
         c.execute("UPDATE plan_shares SET local_rev=2, remote_rev=2, review=? WHERE plan_id=?",
                   (json.dumps(review), plan_id))
     assert cards() == {unrelated}
+    feed(unrelated)
     clock += 0.1
     feed(old, unlinked, during_revision, fresh, unrelated)
     assert cards() == {fresh, unrelated}
