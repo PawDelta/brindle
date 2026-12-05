@@ -16,6 +16,8 @@ export interface PanesReady {
   chatsReady?: boolean;
   /* Session roots whose full recovery turn (workers included) finished and was confirmed by a fresh snapshot. */
   workersReady?: string[];
+  /* Individual worker ids whose own current-daemon row was verified fresh and usable while their turn is still open. */
+  freshWorkers?: string[];
   epoch: number;
   /* How far the engine's recovery has come, while it is under way. */
   recovery?: { done: number; total: number } | null;
@@ -47,9 +49,12 @@ export interface PanesReady {
 export const panesReadyFor = (panes: PanesReady, root: string | undefined) =>
   panes.ready || !!panes.chatsReady || (!!root && !!panes.back?.includes(root));
 
-/* Whether this session's workers have finished recovery and been confirmed by a fresh snapshot. */
-export const workersReadyFor = (panes: PanesReady, root: string | undefined) =>
-  panes.ready || (!!root && !!panes.workersReady?.includes(root));
+/* Whether this worker pane may leave the returning card: full recovery is done, its session's turn finished
+   and was confirmed fresh, or this worker's own current-daemon row is verified fresh and usable (not paused). */
+export const workersReadyFor = (panes: PanesReady, root: string | undefined, agentId?: string, status?: string) =>
+  panes.ready
+  || (!!root && !!panes.workersReady?.includes(root))
+  || (!!agentId && status !== "paused" && !!panes.freshWorkers?.includes(agentId));
 
 export const PanesReadyContext = createContext<PanesReady>({ ready: true, epoch: 0 });
 

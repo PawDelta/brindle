@@ -203,7 +203,7 @@ export function ProviderSurface({ repo, root, agent: listedAgent, alive, session
   // closed view would bring. What it finished or failed with still shows.
   // A session released once its chat runs has its workers still to come while the recovery goes on:
   // one not launched yet is on its way back, not paused (a launching one shows starting).
-  const workerComing = !workersReadyFor(panes, root) && !!agent && !!root && agent.id !== root;
+  const workerComing = !workersReadyFor(panes, root, agent?.id, agent?.status) && !!agent && !!root && agent.id !== root;
   const returning = (!panesReadyFor(panes, root) || workerComing) && !!agent && !agent.locked && agent.status !== "done" && agent.status !== "failed";
   const card: Card | null = returning ? { kind: "returning" } : surfaceCard(agent, alive, sessionStatus, view, credentials, unshowable);
   const name = agent ? providerName(agent.provider) : "the session";

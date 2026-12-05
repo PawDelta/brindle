@@ -670,6 +670,10 @@ function usePanesReady(client: DaemonClient | null, refresh?: () => Promise<void
   // and those confirmed fresh on the current daemon.
   const workersFinishedSince = useRef<Map<string, { ticket: number; generation: number; lifecycle: number }>>(new Map());
   const workersReadyNow = useRef<Set<string>>(new Set());
+  // Individual workers verified fresh and usable in a current-daemon snapshot while their session's turn is still open.
+  const freshWorkersNow = useRef<Set<string>>(new Set());
+  const recoveryAt = useRef<{ pid: number; ticket: number; generation: number; lifecycle: number } | null>(null);
+  const scannedWorkersVersion = useRef(0);
   // Daemon pid for which `recovery_complete` was recorded from validated meta.
   const recoveryCompletePid = useRef<number | null>(null);
   // Sticky across probes and stream drops: a later calm meta response alone
@@ -712,10 +716,11 @@ function usePanesReady(client: DaemonClient | null, refresh?: () => Promise<void
       const stale = [...staleNow.current];
       const recovered = recoveredNow.current;
       const workersReady = [...workersReadyNow.current];
+      const freshWorkers = [...freshWorkersNow.current];
       // `back` stays: a session released ahead of the rest already has its fresh view. So does `stale`: those
       // rows can't say paused until a feed read begun after their return answers (readStale). The epoch moves
       // only when the panes weren't shown yet (the deadline or chat readiness may have shown them).
-      setPanes((p) => ({ ready: true, chatsReady: true, workersReady, epoch: p.ready || p.chatsReady ? p.epoch : p.epoch + 1, recovery: null, back: p.back, stale, recovered }));
+      setPanes((p) => ({ ready: true, chatsReady: true, workersReady, freshWorkers, epoch: p.ready || p.chatsReady ? p.epoch : p.epoch + 1, recovery: null, back: p.back, stale, recovered }));
       void readStale().catch(() => {});
     };
     // The startup deadline while the engine is (or may be) still bringing sessions back: the panes show, but
@@ -799,6 +804,45 @@ function usePanesReady(client: DaemonClient | null, refresh?: () => Promise<void
         setPanes((p) => ({ ...p, workersReady: [...workersReadyNow.current] }));
       }).catch(() => {}).finally(() => { verifyingWorkers = false; });
     };
+    // Individual worker freshness: while a session's turn is still open (sibling workers or tasks reconciling),
+    // a worker whose own row is non-paused with a valid window in a fresh current-daemon snapshot may attach.
+    let verifyingFreshWorkers = false;
+    const maybeFreshWorkers = () => {
+      const at = recoveryAt.current;
+      if (!current || !at || verifyingFreshWorkers) return;
+      const state = store.getState();
+      if (state.error || state.snapshotVersion === scannedWorkersVersion.current
+        || state.snapshotBegan <= at.ticket
+        || state.connectionGeneration !== at.generation
+        || state.lifecycleVersion !== at.lifecycle) return;
+      const snapVer = state.snapshotVersion;
+      const usable = (rows: WorkspaceDTO[]) => rows.flatMap((w) => w.agents ?? [])
+        .filter((a) => !!a.parent_id && !a.locked && !NOT_RUNNING.includes(a.status) && !!a.window)
+        .map((a) => a.id);
+      const candidates = usable(state.workspaces).filter((id) => !freshWorkersNow.current.has(id));
+      if (!candidates.length) {
+        scannedWorkersVersion.current = snapVer;
+        return;
+      }
+      verifyingFreshWorkers = true;
+      void client.meta().then((latestRaw) => {
+        const latest = latestRaw as RecoveryMeta;
+        const now = store.getState();
+        if (!current || recoveryAt.current !== at || latest.pid !== at.pid || now.error
+          || now.connectionGeneration !== at.generation
+          || now.lifecycleVersion !== at.lifecycle
+          || now.snapshotBegan <= at.ticket) return;
+        scannedWorkersVersion.current = Math.max(scannedWorkersVersion.current, snapVer);
+        const liveNow = new Set(usable(now.workspaces));
+        const added = candidates.filter((id) => liveNow.has(id) && !freshWorkersNow.current.has(id));
+        if (!added.length) return;
+        for (const id of added) freshWorkersNow.current.add(id);
+        setPanes((p) => ({ ...p, freshWorkers: [...freshWorkersNow.current] }));
+      }).catch(() => {}).finally(() => {
+        verifyingFreshWorkers = false;
+        if (current && store.getState().snapshotVersion !== scannedWorkersVersion.current) maybeFreshWorkers();
+      });
+    };
     // Per session (an engine that names the sessions still to come back): each one whose chat has its
     // window in rows read after it came back is released at once, whatever the others are doing. Its
     // workers relaunch after it (a worker's launch took 8 s of a 15.7 s return): each pane shows them
@@ -832,6 +876,7 @@ function usePanesReady(client: DaemonClient | null, refresh?: () => Promise<void
       if (ready.length) knownBack(ready);
       maybeReadyChats();
       maybeReadyWorkers();
+      maybeFreshWorkers();
       void Promise.all([readStale(), refresh?.()]).catch(() => {});
     };
     // The sessions feed's rows for released sessions are read again: until a read begun after their release
@@ -882,6 +927,7 @@ function usePanesReady(client: DaemonClient | null, refresh?: () => Promise<void
       }
       maybeReadyChats();
       maybeReadyWorkers();
+      maybeFreshWorkers();
     };
     // The session on screen, once back: its chat read alone (GET /sessions/{root}/view, which never
     // queues behind the snapshot's rendering) and its pane shown from that row, rather than from the
@@ -917,9 +963,17 @@ function usePanesReady(client: DaemonClient | null, refresh?: () => Promise<void
       const outcomes = meta.resuming ? meta.recovery?.roots : undefined;
       let marked = false;
       for (const id of returningNow.current) {
-        if (!pending?.includes(id) && !backNow.current.has(id) && !backSince.current.has(id)) {
+        if (pending?.includes(id) || backNow.current.has(id)) continue;
+        const prev = backSince.current.get(id);
+        if (!prev || prev.generation !== generation || prev.lifecycle !== lifecycle) {
           backSince.current.set(id, { ticket: snapshotTicket(), generation, lifecycle, outcome: outcomes?.[id] });
           marked = true;
+        }
+      }
+      if (meta.resuming) {
+        const prevRecovery = recoveryAt.current;
+        if (!prevRecovery || prevRecovery.pid !== meta.pid || prevRecovery.generation !== generation || prevRecovery.lifecycle !== lifecycle) {
+          recoveryAt.current = { pid: meta.pid, ticket: snapshotTicket(), generation, lifecycle };
         }
       }
       const resolved = resolvedRoots(meta);
@@ -938,7 +992,9 @@ function usePanesReady(client: DaemonClient | null, refresh?: () => Promise<void
       const finished = meta.resuming ? meta.recovery?.finished : undefined;
       if (finished) {
         for (const id of finished) {
-          if (!workersReadyNow.current.has(id) && !workersFinishedSince.current.has(id)) {
+          if (workersReadyNow.current.has(id)) continue;
+          const prev = workersFinishedSince.current.get(id);
+          if (!prev || prev.generation !== generation || prev.lifecycle !== lifecycle) {
             workersFinishedSince.current.set(id, { ticket: snapshotTicket(), generation, lifecycle });
             finishedChanged = true;
           }
@@ -960,10 +1016,11 @@ function usePanesReady(client: DaemonClient | null, refresh?: () => Promise<void
     let looking = false;
     let looked = store.getState().lastEventId;
     const lookOnEvent = () => {
-      const { lastEventId } = store.getState();
+      const { lastEventId, connectionGeneration: generation, lifecycleVersion: lifecycle } = store.getState();
       if (!current || looking || lastEventId === looked || backPid.current === null) return;
-      const needsRoot = [...returningNow.current].some((id) => !backNow.current.has(id) && !backSince.current.has(id));
-      const needsWorker = [...returningNow.current].some((id) => !workersReadyNow.current.has(id) && !workersFinishedSince.current.has(id));
+      const needsTicket = (at?: { generation: number; lifecycle: number }) => !at || at.generation !== generation || at.lifecycle !== lifecycle;
+      const needsRoot = [...returningNow.current].some((id) => !backNow.current.has(id) && needsTicket(backSince.current.get(id)));
+      const needsWorker = [...returningNow.current].some((id) => !workersReadyNow.current.has(id) && needsTicket(workersFinishedSince.current.get(id)));
       if (!needsRoot && !needsWorker) return;
       looked = lastEventId;
       looking = true;
@@ -1066,6 +1123,9 @@ function usePanesReady(client: DaemonClient | null, refresh?: () => Promise<void
           chatsReadyPid.current = null;
           workersFinishedSince.current = new Map();
           workersReadyNow.current = new Set();
+          freshWorkersNow.current = new Set();
+          recoveryAt.current = null;
+          scannedWorkersVersion.current = 0;
           recoveryCompletePid.current = null;
         }
         // Record recovery_complete as soon as validated current-daemon meta reports full reconciliation ended;
@@ -1085,8 +1145,9 @@ function usePanesReady(client: DaemonClient | null, refresh?: () => Promise<void
         const returning = [...returningNow.current];
         const recovered = recoveredNow.current;
         const workersReady = [...workersReadyNow.current];
-        setPanes((p) => (!daemonChanged && !p.unsure && p.recovery?.done === recovery?.done && p.recovery?.total === recovery?.total && p.pending?.join() === pending?.join() && p.back?.join() === back.join() && (p.stale ?? []).join() === stale.join() && (p.returning ?? []).join() === returning.join() && p.recovered === recovered && (p.workersReady ?? []).join() === workersReady.join()
-          ? p : { ...p, recovery, pending: pending ?? null, back, stale, returning, unsure: false, recovered, workersReady, chatsReady: daemonChanged ? false : p.chatsReady }));
+        const freshWorkers = [...freshWorkersNow.current];
+        setPanes((p) => (!daemonChanged && !p.unsure && p.recovery?.done === recovery?.done && p.recovery?.total === recovery?.total && p.pending?.join() === pending?.join() && p.back?.join() === back.join() && (p.stale ?? []).join() === stale.join() && (p.returning ?? []).join() === returning.join() && p.recovered === recovered && (p.workersReady ?? []).join() === workersReady.join() && (p.freshWorkers ?? []).join() === freshWorkers.join()
+          ? p : { ...p, recovery, pending: pending ?? null, back, stale, returning, unsure: false, recovered, workersReady, freshWorkers, chatsReady: daemonChanged ? false : p.chatsReady }));
         if (pending) {
           // A released session whose feed row a failed read left stale: ask again.
           void readStale();
