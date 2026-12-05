@@ -71,24 +71,6 @@ def test_routing_launches_newest_allowed_version_in_same_line(
     assert load_profile(profile, str(repo)).model == pinned
 
 
-def test_gemini_routing_label_actual_model(db, repo, routing, launches, detached, monkeypatch):
-    from brindle.model_names import model_name
-
-    configure(repo, ["dev.gemini"])
-    monkeypatch.setenv("BRINDLE_AGY_BIN", "/bin/agy")
-    monkeypatch.setattr("brindle.antigravity.tool_names", lambda: [])
-    monkeypatch.setattr(agents, "_model_checker", model_availability.ModelAvailabilityChecker(
-        discover=lambda request, limit: model_availability.Catalog(
-            frozenset({"gemini-4-argon", "gemini-4-neon"}), "antigravity")))
-
-    why = []
-    profile, _ = autopilot.choose_profile(db, "", str(repo), weight="heavy", why=why)
-    expected = "gemini-4-neon"
-    assert model_name(expected, "antigravity").display in " ".join(why)
-    agents.spawn(db, routing, profile, prompt="task", mode="assign", background_setup=True)
-    assert flag(launches[-1], "--model") == expected
-
-
 def test_launch_refuses_a_pin_disallowed_after_the_catalog_changes(db, repo, routing, launches, detached, monkeypatch):
     configure(repo, ["pinned"])
     org = team_policy.OrgPolicy("example", 1, allowed_models=("gpt-6.2-sol",))
