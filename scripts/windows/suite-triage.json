@@ -2143,6 +2143,7 @@
   },
   {
    "order": 7,
+   "status": "done",
    "task": "Daemon stop, restart and upgrade with sessions running: a stop request the daemon answers by pausing, and a way for running MCP servers onto the new install",
    "buckets": [
     "mcp-never-reloads"
