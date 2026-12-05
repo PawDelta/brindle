@@ -152,8 +152,8 @@ def test_stop_unused_keeps_a_server_a_running_session_uses(db, monkeypatch, fake
     assert serve.started_servers() == {"http://localhost:11434": p.pid}
 
 
+@pytest.mark.variant("pid reuse: another `ollama serve` has the recorded pid, so only the birth keeps it from being stopped")
 def test_stop_unused_leaves_a_process_that_reused_the_recorded_pid(db, monkeypatch, fake_serve):
-    # Someone else's `ollama serve` has the pid now: only the birth tells it apart.
     p = fake_serve()
     with monkeypatch.context() as earlier:
         earlier.setattr("brindle.procs.birth_of", lambda pid: "the server brindle started")
