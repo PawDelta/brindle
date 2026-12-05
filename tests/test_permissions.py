@@ -1,6 +1,4 @@
 
-import os
-
 import pytest
 from typer.testing import CliRunner
 
@@ -117,7 +115,8 @@ def test_shell_forms(tmp_path, command, expected):
     permissions.add_rule("bash", "git commit", "allow", "prefix")
     permissions.add_rule("bash", "blocked", "deny", "prefix")
     permissions.add_rule("bash", "test secret", "deny", "prefix")
-    if os.name != "nt":     # a file name Windows can't hold (the quotes)
+    import sys
+    if sys.platform != "win32":     # a file name Windows can't hold (the quotes)
         (tmp_path / 'BEGIN{system("id")}').write_text("")
     here = str(tmp_path)
     req = permissions.Request("claude", "bash", "Bash", here, here, here, command=command)
