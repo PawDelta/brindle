@@ -9,7 +9,7 @@ import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 from starlette.testclient import TestClient
 
-from brindle import agents, bus, git, mcp_server, visual_offers, visuals
+from brindle import agents, bus, git, mcp_server, providers, visual_offers, visuals
 from brindle.daemon.app import build_app
 from brindle.db import Agent, Workspace
 from brindle.service import inbox
@@ -412,7 +412,8 @@ def test_answer_attachments_reach_receiver_and_kept_visual(db, session, client, 
     client.post(f"/v1/visuals/{v['id']}/keep")
     assert client.get("/v1/kept-visuals").json()[0]["answer"]["attachments"] == names
     [body] = [r["body"] for r in db.conn.execute("SELECT body FROM inbox WHERE agent_id=?", (boss.id,))]
-    assert all('@"' + path + '"' in body for path in paths)
+    # As the receiver's CLI pastes them: quoted, a Windows path's backslashes escaped.
+    assert all(providers.PROVIDERS[boss.provider].format_attachment(path) in body for path in paths)
 
 
 def test_answer_attachments_refused_before_claim(db, session, client, tmp_path):
