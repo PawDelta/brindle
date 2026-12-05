@@ -62,7 +62,7 @@ export const workersReadyFor = (
   agent?: { id: string; status: string; window?: string | null; tmux_server?: string | null } | null,
 ) => {
   if (panes.ready || (!!root && !!panes.workersReady?.includes(root))) return true;
-  if (!agent || agent.status === "paused" || !agent.window) return false;
+  if (panes.unsure || !agent || agent.status === "paused" || !agent.window) return false;
   const verified = panes.freshWorkers?.[agent.id];
   return !!verified && verified.window === agent.window && verified.server === (agent.tmux_server ?? null);
 };

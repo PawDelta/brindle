@@ -828,17 +828,27 @@ function usePanesReady(client: DaemonClient | null, refresh?: () => Promise<void
     };
     // Capture the unmutated snapshot's usable worker targets synchronously when a snapshot lands,
     // before any subsequent agent.status event can patch a paused row in place without updating its window.
+    // Immediately revoke any previously certified worker that a newer snapshot removed, paused, or retargeted.
     const captureWorkerSnapshot = () => {
       const state = store.getState();
       if (state.error || state.snapshotVersion === seenSnapshotVersion.current) return;
       seenSnapshotVersion.current = state.snapshotVersion;
+      const workers = usableWorkerTargets(state.workspaces);
       latestWorkerSnapshot.current = {
         version: state.snapshotVersion,
         began: state.snapshotBegan,
         generation: state.connectionGeneration,
         lifecycle: state.lifecycleVersion,
-        workers: usableWorkerTargets(state.workspaces),
+        workers,
       };
+      const prev = freshWorkersNow.current;
+      const pruned = Object.fromEntries(
+        Object.entries(prev).filter(([id, target]) => sameWorkerTarget(workers[id], target)),
+      );
+      if (!sameWorkerMap(prev, pruned)) {
+        freshWorkersNow.current = pruned;
+        setPanes((p) => (sameWorkerMap(p.freshWorkers, pruned) ? p : { ...p, freshWorkers: pruned }));
+      }
     };
     const certifyWorkerSnapshot = (
       snap: NonNullable<typeof latestWorkerSnapshot.current>,
@@ -846,16 +856,16 @@ function usePanesReady(client: DaemonClient | null, refresh?: () => Promise<void
       meta: RecoveryMeta,
     ) => {
       const now = store.getState();
+      const latest = latestWorkerSnapshot.current;
       if (!current || recoveryAt.current !== at || meta.pid !== at.pid || now.error
+        || !latest || latest.version !== snap.version
         || snap.began <= at.ticket
         || snap.generation !== at.generation || now.connectionGeneration !== at.generation
         || snap.lifecycle !== at.lifecycle || now.lifecycleVersion !== at.lifecycle) return;
-      const updates = Object.entries(snap.workers).filter(([id, target]) => !sameWorkerTarget(freshWorkersNow.current[id], target));
-      if (!updates.length) return;
-      const next = { ...freshWorkersNow.current };
-      for (const [id, target] of updates) next[id] = target;
+      const next = { ...snap.workers };
+      if (sameWorkerMap(freshWorkersNow.current, next)) return;
       freshWorkersNow.current = next;
-      setPanes((p) => ({ ...p, freshWorkers: next }));
+      setPanes((p) => (sameWorkerMap(p.freshWorkers, next) ? p : { ...p, freshWorkers: next }));
     };
     // Individual worker freshness: while a session's turn is still open (sibling workers or tasks reconciling),
     // verify the unmutated snapshot's usable worker targets against the current daemon at most once per snapshot.
@@ -953,8 +963,15 @@ function usePanesReady(client: DaemonClient | null, refresh?: () => Promise<void
     // Each back session whose chat has its window in the store's rows, read after it was back, is released.
     const fromRows = () => {
       if (!current) return;
-      captureWorkerSnapshot();
       const state = store.getState();
+      const active = recoveryAt.current;
+      if (active && (state.connectionGeneration !== active.generation || state.lifecycleVersion !== active.lifecycle)) {
+        if (Object.keys(freshWorkersNow.current).length > 0) {
+          freshWorkersNow.current = {};
+          setPanes((p) => (sameWorkerMap(p.freshWorkers, {}) ? p : { ...p, freshWorkers: {} }));
+        }
+      }
+      captureWorkerSnapshot();
       if (state.error) return;
       if (backSince.current.size > 0) {
         const roots = new Set(state.workspaces.flatMap((w) => w.agents ?? []).filter((a) => !a.parent_id).map((a) => a.id));
@@ -1015,7 +1032,7 @@ function usePanesReady(client: DaemonClient | null, refresh?: () => Promise<void
       if (meta.resuming) {
         const prevRecovery = recoveryAt.current;
         if (!prevRecovery || prevRecovery.pid !== meta.pid || prevRecovery.generation !== generation || prevRecovery.lifecycle !== lifecycle) {
-          if (prevRecovery && prevRecovery.lifecycle !== lifecycle) freshWorkersNow.current = {};
+          if (prevRecovery) freshWorkersNow.current = {};
           recoveryAt.current = { pid: meta.pid, ticket: snapshotTicket(), generation, lifecycle };
           attemptedWorkersVersion.current = 0;
         }

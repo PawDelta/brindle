@@ -976,12 +976,21 @@ describe("App", () => {
       expect(screen.getByTestId("state-card").dataset.kind).toBe("returning");
       rejectMeta = false;
 
-      // Interleave a held meta verification response, a newer snapshot (w2b still paused on oldW2bTarget),
-      // and a status-only event mutating w2b to idle: w2 certifies on newW2Target, while w2b's old target must never certify.
+      // Interleave a held meta response for snapshot A (where w2b was previously usable at oldW2bTarget),
+      // a newer contradictory snapshot B (where w2b is paused at oldW2bTarget), and a status-only idle event
+      // for w2b preserving oldW2bTarget: A's delayed meta must not certify w2b, while B certifies w2 on newW2Target.
       const heldMetaReads: (() => void)[] = [];
       holdMeta = heldMetaReads;
+      daemon.data.workspaces = [
+        sup1Row("idle", newSup1Target), w1Row("paused", oldW1Target),
+        sup2Row("idle", newSup2Target), w2Row("idle", newW2Target), w2bRow("idle", oldW2bTarget),
+      ];
       await act(async () => { await sync.refresh(); });
       expect(heldMetaReads.length).toBeGreaterThan(0);
+      daemon.data.workspaces = [
+        sup1Row("idle", newSup1Target), w1Row("paused", oldW1Target),
+        sup2Row("idle", newSup2Target), w2Row("idle", newW2Target), w2bRow("paused", oldW2bTarget),
+      ];
       await act(async () => { await sync.refresh(); });
       const holdPreW2b: (() => void)[] = [];
       holdSnapshot = holdPreW2b;
@@ -992,7 +1001,8 @@ describe("App", () => {
       expect(screen.getByTestId("terminal").getAttribute("data-target")).toBe(newW2Target);
       expect(attachedTargets.filter((t) => t === newW2Target)).toHaveLength(1);
 
-      // Sibling w2b stayed paused in the unmutated snapshot and must remain returning despite the interleaved status-only event.
+      // Sibling w2b's previously usable target was invalidated by newer snapshot B before the status-only event;
+      // it must stay returning and oldW2bTarget must never attach.
       fireEvent.click(treeAgent("w2b"));
       await act(async () => { await vi.advanceTimersByTimeAsync(100); });
       expect(screen.getByTestId("state-card").dataset.kind).toBe("returning");
