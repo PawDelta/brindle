@@ -1,0 +1,203 @@
+{
+  "ok": true,
+  "wsl": false,
+  "app_gui": "not driven",
+  "steps": [
+    {
+      "name": "a clean BRINDLE_HOME and a fresh git repo",
+      "ok": true,
+      "detail": "<user>\\AppData\\Local\\Temp\\brindle-mvp-b9fq_ced\\repo, one commit 4c88cac; BRINDLE_HOME <user>\\AppData\\Local\\Temp\\brindle-mvp-b9fq_ced\\home is new"
+    },
+    {
+      "name": "the daemon runs natively",
+      "ok": true,
+      "detail": "C:\\bw\\a6386c6a\\.venv\\Scripts\\brindle.exe daemon: pid 29136, 127.0.0.1:60923, api 1.0"
+    },
+    {
+      "name": "a supervisor session starts",
+      "ok": true,
+      "detail": "session 3e1efa75, Claude Code session 19c5fcb1-0a0e-449c-bf5f-81602f1b7b00, psmux window %96300002"
+    },
+    {
+      "name": "the app's endpoints show the session and its live terminal",
+      "ok": true,
+      "detail": "GET /v1/sessions lists 3e1efa75 (processing); GET /v1/snapshot gives window %96300002; WS /v1/pty_view sent 3226 characters of the pane, among them the task's rows: ❯ This is a tiny demo. Make exactly one assign call now, and do nothing else yourself: agent_profile | \"dev.claude-haiku\", weight \"light\", branch \"demo/add-line\", files [\"NOTES.md\"], task \"Append one line to NOTES.md | that says exactly: hello from native Windows. Commit it, then report.\", done_when \"git grep -q native NOTES.md | ●The assign is queued as task 59b97bb0 on branch demo/add-line.Ithas"
+    },
+    {
+      "name": "the supervisor assigns a Claude worker",
+      "ok": true,
+      "detail": "worker c24e3eaa (dev.claude-haiku), branch demo/add-line from main"
+    },
+    {
+      "name": "the worker reports",
+      "ok": true,
+      "detail": "worker c24e3eaa reported: Appended the line \"hello from native Windows\" to NOTES.md (line 2) and committed it on branch demo/add-line as 9486bfc. Finish line `git grep -n native NOTES.md` matches line 2. Not pushed or merged. Nothing left undone."
+    },
+    {
+      "name": "brindle's reviewer approves the branch",
+      "ok": true,
+      "detail": "reviewer b56a5c6e (review.claude-sonnet.low) approved 9486bfcae042: No findings. `git diff main...HEAD` shows a single added line in NOTES.md, `hello from native Windows`, matching the requested text. Only the declared file changed, and the diff shows no missing-newline warning. This is a docs-only change, so no tests are needed.\n\nChecks: I ran only `git diff main.."
+    },
+    {
+      "name": "brindle merges the branch",
+      "ok": true,
+      "detail": "brindle merged demo/add-line at 9486bfcae042"
+    },
+    {
+      "name": "the merged commit is on the session branch",
+      "ok": true,
+      "detail": "9486bfcae042 is on main (d445446), NOTES.md has 'hello from native Windows'"
+    },
+    {
+      "name": "the session's terminal is still live after the merge",
+      "ok": true,
+      "detail": "GET /v1/sessions lists 3e1efa75 (processing); GET /v1/snapshot gives window %96300002; WS /v1/pty_view sent 6555 characters of the pane, among them the task's rows: ❯ This is a tiny demo. Make exactly one assign call now, and do nothing else yourself: agent_profile | \"dev.claude-haiku\", weight \"light\", branch \"demo/add-line\", files [\"NOTES.md\"], task \"Append one line to NOTES.md | that says exactly: hello from native Windows. Commit it, then report.\", done_when \"git grep -q native NOTES.md | ● The assign is queued as task 59b97bb0 on branch demo/add-line. It "
+    },
+    {
+      "name": "the session closes",
+      "ok": true,
+      "detail": "all 22 processes of its panes are gone: claude.exe (2), conhost.exe (4), python.exe (16). Another psmux server, started beside it, still runs: conhost.exe (8), powershell.exe (6), psmux.exe (2)"
+    },
+    {
+      "name": "a session given a 60000-character task answers it and closes",
+      "ok": true,
+      "detail": "a 60000-character task reached the agent through 2f6efc68-1caee50706a1.md, which it read; it answered PINEAPPLE-0cdce614. Closed: all 11 processes of its panes are gone: claude.exe (1), conhost.exe (2), python.exe (8). Another psmux server, started beside it, still runs: conhost.exe (8), powershell.exe (6), psmux.exe (2). Its task file is kept while it can be continued, and removed with it"
+    },
+    {
+      "name": "a practice run starts and ends",
+      "ok": true,
+      "detail": "all 13 processes of its panes are gone: claude.exe (1), conhost.exe (4), gh.exe (1), python.exe (6), reg.exe (1). Another psmux server, started beside it, still runs: conhost.exe (8), powershell.exe (6), psmux.exe (2). Its practice repo is removed"
+    },
+    {
+      "name": "no WSL process was started",
+      "ok": true,
+      "detail": "Windows' process trace saw no wsl*, vmmem* or System32\\bash.exe start, and did see, machine-wide with this run's among them, psmux.exe (496), claude.exe (32), git.exe (622)"
+    }
+  ],
+  "versions": {
+    "windows": "Windows-11-10.0.26100-SP0",
+    "machine": "ARM64",
+    "python": "3.12.16 (win-amd64)",
+    "psmux": "psmux 3.4.0 (20aa1d7 2026-10-13)",
+    "claude": "2.1.336 (Claude Code)",
+    "git": "git version 2.56.1.windows.1",
+    "brindle": "0.6.12",
+    "brindle_commit": "545f00f95423817f5b256242dcc1749ffd45f6dc"
+  },
+  "blockers_fixed": [
+    {
+      "where": "active_ping._Waiter",
+      "problem": "os.mkfifo: the delayed send's thread crashed",
+      "found": "run",
+      "test": "test_a_send_waits_without_fifos"
+    },
+    {
+      "where": "git.install_attribution_hook",
+      "problem": "forwarded a repo's hooks by symlink, which takes a privilege",
+      "found": "read",
+      "test": "test_repository_hooks_are_forwarded_without_symlinks"
+    },
+    {
+      "where": "disk.retain",
+      "problem": "os.getuid, os.fchmod, O_NOFOLLOW: no retention or log rotation",
+      "found": "read",
+      "test": "test_a_log_is_rotated_without_uids"
+    },
+    {
+      "where": "intent._slot",
+      "problem": "O_NOFOLLOW: no intent check",
+      "found": "read",
+      "test": "test_an_intent_is_kept_without_nofollow"
+    },
+    {
+      "where": "procs.cwds",
+      "problem": "os.getuid: raised AttributeError, now says it can't tell",
+      "found": "read",
+      "test": "test_processes_folders_are_unknown_not_none"
+    },
+    {
+      "where": "history.archive",
+      "problem": "os.fchmod: nothing could be archived",
+      "found": "read",
+      "test": "test_a_finished_workspace_is_archived_without_fchmod"
+    },
+    {
+      "where": "signin_pause._save",
+      "problem": "os.fchmod: a sign-in pause wasn't kept",
+      "found": "read",
+      "test": "test_a_signin_pause_is_kept_without_fchmod"
+    },
+    {
+      "where": "provider_homes._read",
+      "problem": "O_NOFOLLOW: the person's instructions weren't copied",
+      "found": "read",
+      "test": "test_the_persons_instructions_are_copied_without_nofollow"
+    },
+    {
+      "where": "provider_homes._no_links",
+      "problem": "a junction wasn't taken for a link",
+      "found": "read",
+      "test": "test_nothing_is_copied_through_a_junction"
+    },
+    {
+      "where": "agents._launch_deferred",
+      "problem": "kept the answered request's stopped deadline, so a session in a repo with no remote never launched (on any platform)",
+      "found": "run",
+      "test": "tests/test_load_speed_new_session.py::test_start_answers_once_the_session_row_exists_and_launches_behind_it"
+    },
+    {
+      "where": "quota._when",
+      "problem": "strftime's %-I, which Windows refuses: every assign failed once a limit's reset was known",
+      "found": "run",
+      "test": "test_a_limits_reset_time_is_told_without_glibcs_strftime"
+    },
+    {
+      "where": "procs.table",
+      "problem": "ran ps: no agent could be stopped, no session closed and no practice run ended",
+      "found": "run",
+      "test": "tests/test_pidctl.py::test_closing_an_agent_on_windows_ends_its_panes_tree_and_nothing_else"
+    },
+    {
+      "where": "tmux.kill_window",
+      "problem": "psmux closed the session's active window, not the stopped agent's",
+      "found": "run",
+      "test": "tests/test_mux_windows.py::test_a_panes_window_is_closed_not_the_sessions_active_one"
+    },
+    {
+      "where": "demo.discard",
+      "problem": "read-only files, shell windows and psmux's spare server, which is in the folder, kept the practice repo from being removed",
+      "found": "run",
+      "test": "test_an_ended_practice_run_leaves_at_most_a_folder_psmux_is_in"
+    },
+    {
+      "where": "providers.ClaudeCode.command",
+      "problem": "a repo's rule packs made the system prompt 37,596 characters, past Windows' 32767-character command line: the pane's launcher couldn't start (WinError 206) and the session died",
+      "found": "run",
+      "test": "test_a_session_with_a_long_system_prompt_fits_windows_command_line"
+    },
+    {
+      "where": "agents.ended_at_launch",
+      "problem": "a session whose CLI never started was paused 110 s later by the sweep, its pane closed: the app said only that it ended",
+      "found": "run",
+      "test": "tests/test_cull.py::test_a_session_whose_cli_ended_at_launch_is_failed_with_what_its_pane_said"
+    },
+    {
+      "where": "providers._ClaudeLock",
+      "problem": "os.open on a directory: no folder was ever trusted and Claude Code's lock was left behind",
+      "found": "run",
+      "test": "tests/test_launch_health.py::test_a_folder_is_trusted_on_windows_where_no_directory_opens"
+    },
+    {
+      "where": "config._replace_json",
+      "problem": "os.replace onto config.json a reader had open: PUT /v1/app/theme failed (WinError 5)",
+      "found": "run",
+      "test": "tests/test_config.py::test_a_setting_is_written_on_windows_while_a_reader_has_the_file_open"
+    },
+    {
+      "where": "providers.ClaudeCode.command",
+      "problem": "the task was the last argument of Claude Code's command line: a task over about 32,000 characters failed to launch (WinError 206)",
+      "found": "read",
+      "test": "test_a_task_of_any_length_reaches_claude_code_on_windows"
+    }
+  ]
+}

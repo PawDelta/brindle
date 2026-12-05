@@ -129,6 +129,16 @@ const fake = vi.hoisted(() => {
     onResize(_fn: Listener<{ cols: number; rows: number }>) {
       return { dispose() {} };
     }
+    /* The recorder never scrolls and nothing in it is selected. */
+    onScroll(_fn: Listener<number>) {
+      return { dispose() {} };
+    }
+    onSelectionChange(_fn: () => void) {
+      return { dispose() {} };
+    }
+    hasSelection() {
+      return false;
+    }
     attachCustomKeyEventHandler(fn: (e: KeyboardEvent) => boolean) {
       this.keys = fn;
     }

@@ -27,7 +27,6 @@ only. Every function takes ``now`` so tests run on a fake clock.
 
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import re
@@ -37,7 +36,7 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-from brindle import quota, subscription_usage
+from brindle import filelock, quota, subscription_usage
 from brindle.config import brindle_home
 
 OK = "ok"
@@ -120,14 +119,10 @@ def _locked():
     """The whole store, read under an exclusive lock and written back on exit."""
     p = path()
     p.parent.mkdir(parents=True, exist_ok=True)
-    with open(p.with_name(p.name + ".lock"), "a") as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        try:
-            data = _load()
-            yield data
-            _save(data)
-        finally:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+    with open(p.with_name(p.name + ".lock"), "a") as lock, filelock.held(lock):
+        data = _load()
+        yield data
+        _save(data)
 
 
 def _entry(data: dict, key: str) -> dict:

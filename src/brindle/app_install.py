@@ -123,8 +123,11 @@ _ENOATTR = 93   # macOS's
 # How every file and folder is opened to read or take off its mark: the entry
 # itself, never what a link leads to (O_SYMLINK opens the link; without it, a
 # link fails to open, so it is never passed over).
-_ENTRY = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_SYMLINK", os.O_NOFOLLOW)
-_FOLDER = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | getattr(os, "O_DIRECTORY", 0)
+# Windows has neither O_NONBLOCK nor O_NOFOLLOW. Nothing here opens anything there (only a macOS app has a
+# bundle), but the engine imports this module on every platform, so the names must not fail to load.
+_NONBLOCK, _NOFOLLOW = getattr(os, "O_NONBLOCK", 0), getattr(os, "O_NOFOLLOW", 0)
+_ENTRY = os.O_RDONLY | _NONBLOCK | getattr(os, "O_SYMLINK", _NOFOLLOW)
+_FOLDER = os.O_RDONLY | _NONBLOCK | _NOFOLLOW | getattr(os, "O_DIRECTORY", 0)
 
 
 def _xattr_calls():

@@ -388,14 +388,13 @@ def _disk_cache_path(create: bool = True):
 def _disk_cache_lock():
     """The cross-process lock that orders cache writes against
     invalidations; yields the private directory."""
-    import fcntl
-
+    from brindle import filelock
     from brindle.pro._files import private_dir
 
     d = private_dir()
     fd = os.open(d / f"{DISK_CACHE_FILE}.lock", os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        filelock.acquire(fd)
         yield d
     finally:
         os.close(fd)   # releases the lock
@@ -443,8 +442,7 @@ def _disk_cache_write(now: float, gen: int | None, *, token: str | None = None,
     temp file in the same directory. Dropped when the cache was invalidated
     since ``gen`` was read (before the credentials were): a logout or account
     switch meanwhile must not be undone by old credentials."""
-    import tempfile
-
+    from brindle import private_file
     from brindle.config import brindle_home
 
     try:
@@ -455,7 +453,7 @@ def _disk_cache_write(now: float, gen: int | None, *, token: str | None = None,
                 return   # invalidated while this process read the credentials
             body = {"until": now + DISK_CACHE_SECONDS}
             body.update({"error": error} if error is not None else {"token": token, "issuer": issuer})
-            fd, tmp = tempfile.mkstemp(dir=d, prefix=f".{DISK_CACHE_FILE}.", suffix=".tmp")
+            fd, tmp = private_file.create_temp(d, f".{DISK_CACHE_FILE}.")
             try:
                 with os.fdopen(fd, "w") as fh:
                     json.dump(body, fh)

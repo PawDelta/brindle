@@ -1,6 +1,7 @@
-//! The Windows app as a WSL thin client (plan 3.3). brindle runs every agent
-//! in tmux, so on Windows the engine and its daemon run inside a WSL
-//! distribution and the app talks to them from outside: `brindle daemon --tcp`
+//! The Windows app as a WSL thin client (plan 3.3), where it doesn't run its
+//! engine natively (`native_engine::choose`). The engine and its daemon run
+//! inside a WSL distribution, agents in its tmux,
+//! and the app talks to them from outside: `brindle daemon --tcp`
 //! in the distribution listens on 127.0.0.1 too (WSL2 forwards localhost to
 //! Windows) and writes the port and token to its daemon.json, which the app
 //! reads through the distribution's share, `\\wsl$\<distro>\home\<user>\.brindle\daemon.json`.
@@ -241,16 +242,25 @@ mod run {
             .map_err(|e| format!("couldn't run wsl.exe for {what} ({e}): {NO_DISTRO}"))
     }
 
+    fn distros() -> Result<Vec<String>, String> {
+        let mut list = wsl_exe();
+        list.args(["--list", "--quiet"]);
+        let listed = output(list, "its distributions")?;
+        // No distribution yet: wsl.exe says so and fails.
+        Ok(if listed.status.success() { parse_distros(&listed.stdout) } else { Vec::new() })
+    }
+
+    /// Whether WSL is here with a distribution brindle could run in.
+    pub fn has_distribution() -> bool {
+        distros().is_ok_and(|distros| !distros.is_empty())
+    }
+
     pub fn target() -> Result<Target, String> {
         let mut known = TARGET.lock().map_err(|e| e.to_string())?;
         if let Some(target) = known.as_ref() {
             return Ok(target.clone());
         }
-        let mut list = wsl_exe();
-        list.args(["--list", "--quiet"]);
-        let listed = output(list, "its distributions")?;
-        // No distribution yet: wsl.exe says so and fails.
-        let distros = if listed.status.success() { parse_distros(&listed.stdout) } else { Vec::new() };
+        let distros = distros()?;
         let distro = pick_distro(&distros, std::env::var("BRINDLE_WSL_DISTRO").ok().as_deref())?;
         let home = output(command(&distro, HOME_SCRIPT), "$HOME")?;
         if !home.status.success() {
@@ -347,7 +357,7 @@ mod run {
 }
 
 #[cfg(windows)]
-pub use run::{attachment_path, detect_output, ensure, install_command, still_named};
+pub use run::{attachment_path, detect_output, ensure, has_distribution, install_command, still_named};
 
 #[cfg(test)]
 mod tests {

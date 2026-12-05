@@ -56,6 +56,7 @@ import contextlib
 import contextvars
 import ctypes
 import ctypes.util
+import io
 import math
 import os
 import shutil
@@ -66,6 +67,8 @@ import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator, TypeVar
+
+from brindle import pidctl
 
 T = TypeVar("T")
 
@@ -362,7 +365,8 @@ def _load() -> float:
     over the last second or so (at most :func:`_cores`). Not the load
     average: on macOS that counts throttled runnable threads too, and read 96
     on a machine whose CPUs were 63% idle. Where the CPU time can't be read,
-    the one-minute load average, capped at the core count."""
+    the one-minute load average, capped at the core count; where there is
+    neither (Windows), 0.0: unknown."""
     global _sample
     with _sample_lock:
         now = time.monotonic()
@@ -390,7 +394,7 @@ def _load() -> float:
 def _loadavg() -> float:
     try:
         return min(os.getloadavg()[0], float(_cores()))
-    except OSError:
+    except (OSError, AttributeError):      # Windows has no os.getloadavg
         return 0.0
 
 
@@ -593,6 +597,19 @@ def _background(argv: list[str]) -> list[str]:
 # -- starting processes -------------------------------------------------------
 
 
+def _encoding(text: bool, input: str | bytes | None = None) -> dict[str, str]:
+    """The Popen arguments for a text-mode child. git, node and the other tools
+    speak UTF-8, but on Windows text mode defaults to the locale's code page,
+    so say UTF-8 there; elsewhere the locale default stands. Output that isn't
+    UTF-8 decodes with replacement characters. ``input`` stays strict: Popen's
+    ``errors`` covers both directions, so check it here, before anything starts."""
+    if not (text and pidctl.WINDOWS):
+        return {}
+    if isinstance(input, str):
+        input.encode("utf-8")
+    return {"encoding": "utf-8", "errors": "replace"}
+
+
 def _name(argv: list[str] | str) -> str:
     return " ".join(argv.split()[:2] if isinstance(argv, str) else argv[:2])
 
@@ -603,6 +620,26 @@ def left(seconds: float) -> float:
     caller started with :func:`start` as a read and stops itself."""
     dl = _live()
     return seconds if dl is None else max(0.0, min(seconds, dl.left()))
+
+
+def shell_line(command: str) -> list[str] | str:
+    """What to start to run ``command``, a repo's own command line (a check,
+    setup, teardown), in the platform's shell: /bin/sh, or cmd.exe on native
+    Windows. There it is one string: cmd reads the line itself, taking off the
+    outer quotes (/s) and leaving the rest as written, where a list would have
+    the command's own quotes escaped in a way cmd doesn't read.
+
+    cmd stops at a line break and exits as the first line did, so a command of
+    several lines would pass with the rest never run: what is started for one
+    says so and fails."""
+    if pidctl.WINDOWS:
+        cmd = os.environ.get("COMSPEC") or r"C:\Windows\System32\cmd.exe"     # never a bare name: see CreateProcess
+        command = command.strip("\r\n")
+        if "\n" in command or "\r" in command:
+            command = ("echo brindle: cmd.exe runs only the first line of a command, so one of several lines is not "
+                       "run on Windows. Put it on one line, or call a script. 1>&2 & exit /b 1")
+        return f'{subprocess.list2cmdline([cmd])} /d /s /c "{command}"'
+    return ["/bin/sh", "-c", command]
 
 
 def start(argv: list[str] | str, *, write: bool = True, until: float | None = None,
@@ -624,6 +661,8 @@ def start(argv: list[str] | str, *, write: bool = True, until: float | None = No
     priority: it may outlive the request, and whatever it starts (a worker's
     agents, a server's clients) would inherit a background priority."""
     _guard(argv)
+    if "encoding" not in popen:
+        popen.update(_encoding(bool(popen.get("text") or popen.get("universal_newlines"))))
     dl = _live()
     if dl is not None:
         _admit(dl.at if until is None else min(dl.at, until), dl, False, _name(argv))
@@ -633,6 +672,8 @@ def start(argv: list[str] | str, *, write: bool = True, until: float | None = No
         _admit(time.monotonic() + ACTION_WAIT, None, False, _name(argv), start_anyway=True)
     try:
         proc = subprocess.Popen(argv, **popen)
+        if pidctl.WINDOWS and isinstance(proc.stdin, io.TextIOWrapper):
+            proc.stdin.reconfigure(errors="strict")    # see _encoding: only output is replaced
         if write and dl is not None:
             dl.committed = True
         return proc
@@ -645,13 +686,66 @@ def detach(argv: list[str], **popen: Any) -> subprocess.Popen:
     terminal (stdin and output to /dev/null unless given)."""
     for name in ("stdin", "stdout", "stderr"):
         popen.setdefault(name, subprocess.DEVNULL)
+    if pidctl.WINDOWS:     # no sessions there: a console of its own (no window), so closing this one leaves it
+        popen.setdefault("creationflags", _OWN_CONSOLE)
     return start(argv, start_new_session=True, **popen)
+
+
+_OWN_CONSOLE = 0x08000200     # Windows: CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+# Starts the command after it in the background and exits, so the command is nobody's child.
+_ORPHANING = ["/bin/sh", "-c", '"$@" </dev/null >/dev/null 2>&1 &', "sh"]
+_ORPHANING_WINDOWS = ["-I", "-c", "import subprocess, sys; subprocess.Popen(sys.argv[1:], "
+                      f"stdin=subprocess.DEVNULL, stdout=sys.stdout, stderr=sys.stderr, creationflags={_OWN_CONSOLE})"]
+
+
+def orphaned(argv: list[str]) -> list[str]:
+    """The command that starts ``argv`` as nobody's child and exits."""
+    return [*([sys.executable, *_ORPHANING_WINDOWS] if pidctl.WINDOWS else _ORPHANING), *argv]
+
+
+def orphan(argv: list[str], output: Any = subprocess.DEVNULL) -> None:
+    """:func:`detach` a helper that outlives this process and whatever stops
+    its descendants. ``output``: a file for what it prints (Windows only)."""
+    detach(orphaned(argv), stdout=output, stderr=output).wait()
+
+
+def command_line(argv: list[str]) -> str:
+    """The command line Windows' CreateProcess is given to start ``argv``, quoted as Popen quotes it."""
+    return subprocess.list2cmdline(argv)
+
+
+def command_line_units(argv: list[str]) -> int:
+    """The length of ``argv``'s command line (command_line) as CreateProcessW counts it:
+    UTF-16 code units, two for each character past U+FFFF (an emoji, say)."""
+    return len(command_line(argv).encode("utf-16-le", "surrogatepass")) // 2
+
+
+def in_console(argv: list[str]) -> int:
+    """Run ``argv`` in this terminal to its end, for a process that has nothing
+    else to do, and return its exit status (127: it didn't start). Ctrl-C
+    reaches it by itself, and leaves this process waiting."""
+    signal.signal(signal.SIGINT, lambda *_: None)
+    program = shutil.which(argv[0]) or argv[0]
+    if program.lower().endswith((".cmd", ".bat")):
+        # cmd.exe would run it, and act on characters in a prompt or settings (&, |, %).
+        print(f"brindle: {program} is a batch file, which can't be handed a prompt safely: install the "
+              "program's own .exe", file=sys.stderr)
+        return 127
+    try:
+        return start([program, *argv[1:]]).wait()
+    except OSError as e:
+        print(f"brindle: could not start {argv[0]}: {e.strerror}", file=sys.stderr)
+        return 127
 
 
 def become(argv: list[str]) -> None:
     """Replace this process with ``argv`` (found on PATH), in this process's
     environment: the last step of a pane's shim (brindle.login_shell_env).
-    No process is started, so there is nothing to gate or to look after."""
+    No process is started, so there is nothing to gate or to look after.
+    Except on Windows, where an exec ends this process, and the pane with it,
+    while the program goes on: there this process waits for it."""
+    if pidctl.WINDOWS:
+        raise SystemExit(in_console(argv))
     try:
         os.execvp(argv[0], argv)
     except OSError as e:
@@ -690,6 +784,7 @@ def read(argv: list[str], *, cwd: Any = None, env: dict[str, str] | None = None,
     for a read that stopping would only start over (a keychain lookup, and the
     dialog it may be waiting on)."""
     _guard(argv)
+    encoding = _encoding(text, input)
     dl = _live()
     now = time.monotonic()
     own_end = now + timeout if timeout is not None else math.inf
@@ -699,7 +794,7 @@ def read(argv: list[str], *, cwd: Any = None, env: dict[str, str] | None = None,
         dl, end = None, own_end
     began = time.monotonic() if timing is not None else None
     try:
-        return _run_read(argv, cwd, env, input, text, timeout, dl, end, own_end, reap)
+        return _run_read(argv, cwd, env, input, text, encoding, timeout, dl, end, own_end, reap)
     finally:
         if began is not None:
             timing.process_seconds += time.monotonic() - began
@@ -707,15 +802,15 @@ def read(argv: list[str], *, cwd: Any = None, env: dict[str, str] | None = None,
 
 
 def _run_read(argv: list[str], cwd: Any, env: dict[str, str] | None, input: str | bytes | None,
-              text: bool, timeout: float | None, dl: Deadline | None, end: float,
-              own_end: float, reap: bool = False) -> subprocess.CompletedProcess:
+              text: bool, encoding: dict[str, str], timeout: float | None, dl: Deadline | None,
+              end: float, own_end: float, reap: bool = False) -> subprocess.CompletedProcess:
     env = {**(os.environ if env is None else env), "GIT_OPTIONAL_LOCKS": "0"}
     # Its own session, so stopping it reaches everything it started (git's hooks, a pager).
     # Tracked as it starts: an exit in between would miss it and leave it running.
     with _reads_lock:
         p = subprocess.Popen(_background(argv), cwd=cwd, env=env, text=text, start_new_session=True,
                              stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, **encoding)
         _reads.add(p)
     try:
         return _wait_read(p, argv, input, timeout, dl, end, own_end, reap)
@@ -741,7 +836,7 @@ def _wait_read(p: subprocess.Popen, argv: list[str], input: str | bytes | None,
                 first = False
                 continue
             if reap:     # (the group id could in theory be reused once it is empty)
-                _signal_group(p.pid, signal.SIGKILL)
+                _end_group(p.pid, pidctl.kill_tree)
             return subprocess.CompletedProcess(argv, p.returncode, out, err)
     except BaseException:
         _count_stopped()
@@ -768,7 +863,7 @@ def _stop_reads_at_exit() -> None:
     with _reads_lock:
         left = list(_reads)
     for p in left:
-        _signal_group(p.pid, signal.SIGKILL)
+        _end_group(p.pid, pidctl.kill_tree)
     for p in left:
         try:
             p.wait(timeout=GRACE)
@@ -783,13 +878,14 @@ def exit_on_hangup() -> None:
     def _exit(signum: int, frame: Any) -> None:
         raise SystemExit(128 + signum)
 
-    for sig in (signal.SIGHUP, signal.SIGTERM):
-        signal.signal(sig, _exit)
+    signal.signal(signal.SIGTERM, _exit)
+    if not pidctl.WINDOWS:     # which has no SIGHUP
+        signal.signal(signal.SIGHUP, _exit)
 
 
-def _signal_group(pid: int, sig: int) -> None:
+def _end_group(pid: int, end: Callable[[int], None]) -> None:
     try:
-        os.killpg(pid, sig)
+        end(pid)
     except (ProcessLookupError, PermissionError):
         pass
 
@@ -800,12 +896,12 @@ def stop(p: subprocess.Popen, grace: float | None = None) -> tuple[Any, Any]:
     ``grace`` seconds. Returns what it had printed."""
     grace = GRACE if grace is None else grace
     out = err = None
-    _signal_group(p.pid, signal.SIGTERM)
+    _end_group(p.pid, pidctl.terminate_tree)
     try:
         out, err = p.communicate(timeout=grace)
     except subprocess.TimeoutExpired:
         pass
-    _signal_group(p.pid, signal.SIGKILL)   # the leader may be gone and a child of it not
+    _end_group(p.pid, pidctl.kill_tree)   # the leader may be gone and a child of it not
     if p.returncode is None or out is None:
         try:
             out, err = p.communicate(timeout=grace)
@@ -818,7 +914,7 @@ def stop(p: subprocess.Popen, grace: float | None = None) -> tuple[Any, Any]:
     return out, err
 
 
-def action(argv: list[str], *, cwd: Any = None, env: dict[str, str] | None = None,
+def action(argv: list[str] | str, *, cwd: Any = None, env: dict[str, str] | None = None,
            input: str | bytes | None = None, text: bool = True, timeout: float | None = None,
            wait: float | None = None, no_terminal: bool = False) -> subprocess.CompletedProcess:
     """Run a command that changes something, like
@@ -831,6 +927,7 @@ def action(argv: list[str], *, cwd: Any = None, env: dict[str, str] | None = Non
     caller's own hard limit, as with ``subprocess.run``. It runs at normal
     priority: someone waits on it (a setup command, a merge and its hooks)."""
     _guard(argv)
+    encoding = _encoding(text, input)
     dl = _live()
     if dl is not None:
         _admit(dl.at, dl, False, _name(argv))
@@ -840,7 +937,7 @@ def action(argv: list[str], *, cwd: Any = None, env: dict[str, str] | None = Non
                _name(argv), start_anyway=True)
     try:
         return subprocess.run(argv, cwd=cwd, env=env, text=text, input=input,
-                              capture_output=True, timeout=timeout, start_new_session=no_terminal)
+                              capture_output=True, timeout=timeout, start_new_session=no_terminal, **encoding)
     finally:
         _release()
 
@@ -1602,6 +1699,8 @@ def start_job_wrapper(
     """Launch the trusted job wrapper in a dedicated session via :func:`start` and wait for confirmed sandbox startup."""
     import json
 
+    if pidctl.WINDOWS:     # trusted_sandbox_launcher refuses first: the wrapper is macOS's
+        raise RuntimeError("Daemon jobs are not supported on Windows yet")
     cmd_list = [str(a) for a in sandboxed_argv]
     probe_argv: list[str] = []
     if len(cmd_list) >= 3 and cmd_list[0] == TRUSTED_MACOS_SANDBOX_EXEC and cmd_list[1] == "-p":

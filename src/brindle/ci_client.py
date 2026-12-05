@@ -42,7 +42,6 @@ import math
 import os
 import re
 import secrets
-import signal
 import subprocess
 import tempfile
 import time
@@ -50,7 +49,7 @@ import urllib.parse
 from pathlib import Path
 from typing import Callable, Mapping, MutableMapping
 
-from brindle import airgap, ci_adapters, ci_federation, git, model_access
+from brindle import airgap, ci_adapters, ci_federation, git, model_access, pidctl
 from brindle.pro import auth, license
 from brindle.redact import mask, mask_data
 from brindle.secrets import SECRET_ENV, SECRET_PREFIXES, is_job_secret, scrub_secrets  # noqa: F401
@@ -1334,7 +1333,7 @@ def run_check(check: dict, cwd: str, env: Mapping[str, str], *, popen=subprocess
             code = proc.returncode
         except subprocess.TimeoutExpired:
             try:
-                os.killpg(proc.pid, signal.SIGKILL)
+                pidctl.kill_tree(proc.pid)
             except (ProcessLookupError, PermissionError, OSError):
                 proc.kill()
             try:

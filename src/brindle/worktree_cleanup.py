@@ -27,7 +27,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from brindle import config, disk, git
+from brindle import config, disk, git, paths
 
 log = logging.getLogger(__name__)
 
@@ -367,9 +367,9 @@ def _loose_done(db, root: str, wt: dict, base: str | None, now: float) -> _Loose
 
 
 def _worktree_at(root: str, path: str) -> dict | None:
-    real = os.path.realpath(path)
+    real = paths.key(os.path.realpath(path))
     return next((wt for wt in git.list_worktrees(root)[1:]
-                 if os.path.realpath(wt.get("worktree", "")) == real), None)
+                 if paths.key(os.path.realpath(wt.get("worktree", ""))) == real), None)
 
 
 def _loose_changed(db, judged: _Loose, base: str | None, now: float, saved: str | None = None) -> str | None:

@@ -286,7 +286,9 @@ def local_repos(roots: list[str], org_id: str, *, key_of: Callable[[str], str | 
         except Exception:  # noqa: BLE001 - no org key right now: the repo just can't be mapped yet
             return None
 
-    named = [(root, root.rstrip("/").rsplit("/", 1)[-1]) for root in roots]
+    from brindle import paths
+
+    named = [(root, paths.slashed(root).rstrip("/").rsplit("/", 1)[-1]) for root in roots]
     named = [(root, name) for root, name in named if _REPO_NAME.match(name)]
     # Each repo's identity is a git read: all at once, not one after another.
     with ThreadPoolExecutor(max_workers=min(8, max(1, len(named)))) as pool:

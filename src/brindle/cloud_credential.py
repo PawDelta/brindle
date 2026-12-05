@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import base64
 import contextlib
-import fcntl
 import hashlib
 import io
 import json
@@ -38,7 +37,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, TextIO
 
-from brindle import airgap, config
+from brindle import airgap, config, filelock, private_file
 
 log = logging.getLogger(__name__)
 
@@ -89,11 +88,8 @@ def org_dir(org_id: str, create: bool = False) -> Path:
         raise CredentialError("invalid org id")
     d = federation_root() / org_id
     if create:
-        old = os.umask(0o077)
-        try:
-            d.mkdir(mode=0o700, parents=True, exist_ok=True)
-        finally:
-            os.umask(old)
+        private_file.make_dir(d.parent)
+        private_file.make_dir(d)
         os.chmod(d, 0o700)
         os.chmod(d.parent, 0o700)
     return d
@@ -130,11 +126,7 @@ def note_reauth(org_id: str) -> None:
     try:
         org_dir(org_id)
         root = federation_root()
-        old = os.umask(0o077)
-        try:
-            root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        finally:
-            os.umask(old)
+        private_file.make_dir(root)
         _write(root / REAUTH_FILE, org_id)
     except (OSError, CredentialError):
         log.debug("couldn't note the org that needs reauth", exc_info=True)
@@ -402,7 +394,7 @@ def mint_lock(d: Path, timeout: float = LOCK_TIMEOUT):
         deadline = time.monotonic() + timeout
         while True:
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                filelock.acquire(fd, blocking=False)
                 break
             except BlockingIOError:
                 if time.monotonic() > deadline:
@@ -411,7 +403,7 @@ def mint_lock(d: Path, timeout: float = LOCK_TIMEOUT):
         try:
             yield
         finally:
-            fcntl.flock(fd, fcntl.LOCK_UN)
+            filelock.release(fd)
     finally:
         os.close(fd)
 

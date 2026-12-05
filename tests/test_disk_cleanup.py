@@ -15,8 +15,8 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from brindle import (agents, config, cull, disk, doctor, git, history, pipeline, pool, procs, sessions, spawn,
-                     tasks, tmux,
+from brindle import (agents, config, cull, disk, doctor, git, history, paths, pipeline, pool, procs, sessions,
+                     spawn, tasks, tmux,
                      workspaces)
 from brindle.cli import app
 from brindle.daemon import routes_actions
@@ -46,6 +46,154 @@ def test_corrupt_trash_does_not_block_retention(brindle_home, monkeypatch, metad
     monkeypatch.setattr(trash, "_unpin", lambda *a: None)
     assert trash.retain(now=1, cap=9) == ["old"]
     assert (trash.directory() / "broken" / "tree").is_dir()
+
+
+@pytest.mark.variant("Windows: ctypes.CDLL(None) raises TypeError, so _move must not load libc there "
+                     "and removal must still succeed")
+def test_a_worktree_is_removed_where_the_trash_has_no_exclusive_rename(db, repo, monkeypatch):
+    """Windows, where ctypes.CDLL(None) raises TypeError: removal still works
+    (scripts/windows/action-sweep.json: POST /v1/workspaces/{id}/remove answered 500)."""
+    import sys
+    import types
+
+    from brindle import trash
+
+    ws = workspaces.create(db, str(repo), "no-trash-here").workspace
+    def no_default_library(name, *a, **k):
+        if name is None:
+            raise TypeError("argument of type 'NoneType' is not iterable")
+        return cdll(name, *a, **k)
+    cdll = trash.ctypes.CDLL
+    monkeypatch.setattr(trash.ctypes, "CDLL", no_default_library)
+    monkeypatch.setattr(trash, "sys", types.SimpleNamespace(platform="win32", float_info=sys.float_info))
+    workspaces.remove(db, ws, force=True)
+    assert not Path(ws.path).exists()
+    assert git.worktree_for_branch(repo, ws.branch) is None
+
+
+def _as_on_windows(monkeypatch, held: Path | None = None):
+    """The trash as on Windows (trash.sys says win32), with Windows' file
+    system faked where this one differs: a read-only file can't be deleted,
+    and a file a process holds open can't be deleted, nor any folder above it
+    moved."""
+    import stat
+    import sys
+
+    from brindle import trash
+
+    monkeypatch.setattr(trash, "sys", types.SimpleNamespace(platform="win32", float_info=sys.float_info))
+    unlink, rename = os.unlink, os.rename
+    held_id = (held.stat().st_dev, held.stat().st_ino) if held is not None else None
+
+    def windows_unlink(name, *, dir_fd=None):
+        info = os.lstat(name, dir_fd=dir_fd)
+        if (info.st_dev, info.st_ino) == held_id or not (stat.S_ISLNK(info.st_mode) or info.st_mode & stat.S_IWRITE):
+            raise PermissionError(errno.EACCES, "Access is denied", name)
+        unlink(name, dir_fd=dir_fd)
+
+    def windows_rename(source, dest, **kwargs):
+        if held is not None and held.resolve().is_relative_to(Path(source).resolve()):
+            raise PermissionError(errno.EACCES, "The process cannot access the file because it is being used "
+                                  "by another process", str(source))
+        rename(source, dest, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", windows_unlink)
+    monkeypatch.setattr(os, "rename", windows_rename)
+
+
+def test_a_worktree_with_read_only_files_goes_to_the_trash_and_back_on_windows(db, repo, monkeypatch):
+    """scripts/windows/suite-triage.json, worktree-removal-trash: the move to the
+    trash raised TypeError on Windows; and git keeps files read-only there,
+    which a plain rmtree can't delete once the entry is restored."""
+    from brindle import trash
+
+    ws = workspaces.create(db, str(repo), "read-only").workspace
+    path = Path(ws.path)
+    (path / "pinned.txt").write_text("kept as is")
+    git.run(["add", "pinned.txt"], path)
+    git.run(["commit", "-m", "a read-only file"], path)
+    (path / "pinned.txt").chmod(0o444)
+    _as_on_windows(monkeypatch)
+    git.remove_worktree(repo, path)
+    assert not path.exists()
+    [entry] = trash.entries()
+    assert trash.restore(entry["id"]) == str(path.absolute())
+    assert (path / "pinned.txt").read_text() == "kept as is"
+    assert git.worktree_for_branch(repo, ws.branch) == str(path)
+    assert not trash.entries() and not list(trash.directory().glob("*/tree"))
+
+
+def test_an_unforced_removal_on_windows_keeps_a_folder_git_does_not_know(repo, monkeypatch):
+    """The trash on another volume, unforced: a folder that is no worktree of git's
+    (it lost its .git) is kept, as git worktree remove refuses it, never deleted."""
+    from brindle import trash
+
+    folder = repo / ".brindle" / "worktrees" / "stray"
+    folder.mkdir(parents=True)
+    (folder / "work.txt").write_text("not committed anywhere")
+    with open(repo / ".git" / "info" / "exclude", "a") as exclude:
+        exclude.write("/.brindle/\n")      # ignored, as brindle's worktrees folder is: the checkout reads clean
+    _as_on_windows(monkeypatch)
+
+    def on_another_volume(*a, **k):
+        raise trash.TrashUnavailable("trash is on another volume")
+
+    monkeypatch.setattr(trash, "put", on_another_volume)
+    with pytest.raises(git.GitError):
+        git.remove_worktree(repo, folder)
+    assert (folder / "work.txt").read_text() == "not committed anywhere"
+
+
+def test_a_pinned_checks_checkout_held_open_on_windows_is_kept_whole_and_the_check_stands(db, repo, monkeypatch):
+    """scripts/windows/suite-triage.json, rewind-and-pinned-checks-with-a-file-open: a
+    process the check started still holds a file of the temporary checkout. Its
+    removal raised out of the with block (failing a check that ran) and left the
+    folder half deleted."""
+    import shutil
+
+    from brindle.config import RepoConfig
+
+    ws = workspaces.create(db, str(repo), "pinned").workspace
+    sha = git.out(["rev-parse", "HEAD"], ws.path)
+    git.run(["commit", "--allow-empty", "-m", "later"], ws.path)
+    with monkeypatch.context() as windows:
+        _as_on_windows(windows)
+        with workspaces.checkout_for_check(ws, sha, RepoConfig()) as pinned:
+            checkout = Path(pinned.path)
+            before = sorted(p.name for p in checkout.iterdir())
+            _as_on_windows(windows, held=checkout / ".git")
+        assert sorted(p.name for p in checkout.iterdir()) == before
+        assert any(Path(w["worktree"]).resolve() == checkout.resolve() for w in git.list_worktrees(repo))
+    shutil.rmtree(checkout.parent)
+    git.run(["worktree", "prune"], repo)
+
+
+@pytest.mark.parametrize("volume", ["same", "other"])
+def test_a_worktree_held_open_on_windows_is_kept_whole_with_its_row(db, repo, monkeypatch, volume):
+    """A process holding a file of the worktree open: Windows refuses to move
+    the folder (same volume: the trash) or to delete that file (another
+    volume, where it was deleted in place file by file). Either way the
+    folder stays whole, the reason says it is in use, and the workspace row
+    and git's registration stay for a later removal."""
+    from brindle import trash
+
+    ws = workspaces.create(db, str(repo), "held-open").workspace
+    path = Path(ws.path)
+    (path / "server.log").write_text("open in another process")
+    (path / "notes.txt").write_text("work")
+    before = sorted(p.name for p in path.iterdir())
+    _as_on_windows(monkeypatch, held=path / "server.log")
+    if volume == "other":
+        def on_another_volume(*a, **k):
+            raise trash.TrashUnavailable("trash is on another volume")
+        monkeypatch.setattr(trash, "put", on_another_volume)
+    with pytest.raises(workspaces.WorkspaceError) as kept:
+        workspaces.remove(db, ws, force=True)
+    assert sorted(p.name for p in path.iterdir()) == before
+    assert db.get_workspace(ws.id) is not None
+    assert git.worktree_for_branch(repo, ws.branch) == str(path)
+    assert not trash.entries()
+    assert isinstance(kept.value.__cause__.__cause__, trash.TrashInUse)
 
 
 @pytest.mark.parametrize("action", ["restore",
@@ -401,6 +549,26 @@ def test_automatic_cleanup_keeps_a_worktree_something_else_is_live_in(db, shippe
     assert (db.get_workspace(ws.id) is not None) == (other is not None)
 
 
+def test_a_process_that_enters_the_worktree_during_teardown_keeps_it(db, shipped, process_scan, monkeypatch):
+    """workspaces.remove (rm, remove_workspace, the removal after a merge)
+    asks what is in the worktree before its teardown, which can run long,
+    and again right before the worktree goes: a dev server started meanwhile
+    keeps it, with its record."""
+    ws = shipped
+    configured = workspaces.config_for
+    monkeypatch.setattr(workspaces, "config_for", lambda *a: dataclasses.replace(configured(*a), teardown=["true"]))
+    teardown = workspaces.run_commands
+
+    def started_meanwhile(*args, **kwargs):
+        process_scan[4242] = os.path.realpath(ws.path)
+        return teardown(*args, **kwargs)
+    monkeypatch.setattr(workspaces, "run_commands", started_meanwhile)
+
+    with pytest.raises(workspaces.WorkspaceError):
+        workspaces.remove(db, ws)
+    assert Path(ws.path).is_dir() and db.get_workspace(ws.id) is not None
+
+
 @pytest.mark.parametrize("sweep", ["scratch", "pool"])
 def test_scratch_prune_and_pool_sweep_keep_a_folder_a_process_is_in(db, repo, monkeypatch, sweep):
     """An old scratch session and an orphan pool folder (its row forgotten)
@@ -430,6 +598,173 @@ def test_scratch_prune_and_pool_sweep_keep_a_folder_a_process_is_in(db, repo, mo
     else:
         pool.sweep(db, str(repo))
     assert Path(path).is_dir()
+
+
+@pytest.mark.parametrize("meanwhile", ["entered", "held-on-windows"])
+def test_scratch_prune_keeps_a_session_something_came_into_while_it_was_archived(db, repo, process_scan, monkeypatch,
+                                                                                meanwhile):
+    """prune_scratch looks at what is in an old scratch session, archives its
+    records, then looks again right before it goes: a shell that came in
+    meanwhile keeps it. On Windows the folder is first renamed aside, which
+    Windows refuses while anything holds it or a file in it; then it stays
+    whole, with its record, instead of half deleted."""
+    ws = dataclasses.replace(workspaces.create(db, str(repo), "scratchy").workspace, created_at=0.0)
+    monkeypatch.setattr(sessions.scratch, "sessions", lambda db: [ws])
+    monkeypatch.setattr(sessions.scratch, "commit_count", lambda ws: 0)
+    monkeypatch.setattr(tmux, "kill_session", lambda name: None)
+    monkeypatch.setattr(tmux, "list_sessions", lambda: [])
+    archive = history.archive
+
+    def archived(*args, **kwargs):
+        if meanwhile == "entered":
+            process_scan[4242] = os.path.realpath(ws.path)
+        return archive(*args, **kwargs)
+    monkeypatch.setattr(history, "archive", archived)
+    if meanwhile == "held-on-windows":
+        monkeypatch.setattr(paths, "windows", lambda: True)
+
+        def refused(src, dst):
+            raise PermissionError(errno.EACCES, "Access is denied", src)
+        monkeypatch.setattr(sessions.os, "rename", refused)
+
+    assert sessions.prune_scratch(db) == 0
+    assert db.get_workspace(ws.id) is not None and (Path(ws.path) / ".git").exists()
+
+
+class _Windows:
+    """``wincwd.API`` faked: Windows as ``procs.cwds`` and ``disk.live_in``
+    see it, with what a real one lists that can't be read (a Windows 11 VM,
+    not as an administrator, showed them): the kernel's protected System
+    process and a csrss.exe this user may not open, both with no user named,
+    a system service, and Defender's protected helper running as this user.
+    Then this process
+    (in its folder, with the trailing separator Windows keeps) and this
+    user's processes in ``folders`` (pid -> folder, or the OSError reading
+    it raises). ``then``: listing number -> folders from that listing on.
+    ``held``: folders something holds open; ``probe_fails``: what asking raises."""
+
+    ME = "S-1-5-21-1-2-3-1001"
+
+    def __init__(self):
+        self.folders: dict[int, str | Exception] = {}
+        self.then: dict[int, dict[int, str | Exception]] = {}
+        self.held: set[str] = set()
+        self.listings = 0
+        self.unlisted: OSError | None = None
+        self.probe_fails: OSError | None = None
+
+    def me(self) -> str:
+        return self.ME
+
+    def processes(self):
+        self.listings += 1
+        self.folders.update(self.then.get(self.listings, {}))
+        if self.unlisted is not None:
+            raise self.unlisted
+        return [(4, "System", None), (616, "csrss.exe", None), (812, "svchost.exe", "S-1-5-18"),
+                (5640, "DefenderSessionHelper.exe", self.ME), (os.getpid(), "python.exe", self.ME),
+                *((pid, "node.exe", self.ME) for pid in self.folders)]
+
+    def folder(self, pid: int) -> str:
+        from brindle import wincwd
+
+        if pid == os.getpid():
+            return os.getcwd() + os.sep
+        unreadable = {4: wincwd.Protected(4), 616: wincwd.Closed(616), 5640: wincwd.Protected(5640)}
+        found = self.folders.get(pid, unreadable.get(pid, PermissionError(errno.EACCES, "Access is denied")))
+        if isinstance(found, Exception):
+            raise found
+        return found
+
+    def held_open(self, path: str) -> bool:
+        if self.probe_fails is not None:
+            raise self.probe_fails
+        return os.path.realpath(path) in {os.path.realpath(p) for p in self.held}
+
+
+@pytest.fixture
+def as_windows(monkeypatch, real_process_scan):
+    """Windows as the process folders go (``wincwd.API`` set, which only
+    Windows sets), its process and file-system calls faked (``_Windows``)."""
+    from brindle import wincwd
+
+    fake = _Windows()
+    monkeypatch.setattr(wincwd, "API", types.SimpleNamespace(
+        me=fake.me, processes=fake.processes, folder=fake.folder, held=fake.held_open))
+    monkeypatch.setattr(procs, "table", lambda: {})
+    monkeypatch.setattr(tmux, "list_sessions", lambda: [])
+    return fake
+
+
+@pytest.mark.parametrize("blocker", [
+    "agent",
+    pytest.param("unreadable", marks=pytest.mark.variant(
+        "a plain unreadable folder must keep worktrees: excusing every unreadable process passes the closed row")),
+    pytest.param("closed", marks=pytest.mark.variant(
+        "a process Windows names as this user's that won't even open must not be taken for another user's")),
+    pytest.param("unlisted", marks=pytest.mark.variant(
+        "the process list itself failing must keep worktrees too, not read as nobody there")),
+    "held",
+    "probe-fails",
+])
+def test_on_windows_the_merged_sweep_removes_a_free_worktree_and_keeps_one_in_use_or_while_processes_cant_be_read(
+        db, repo, as_windows, monkeypatch, blocker):
+    """scripts/windows/suite-triage.json, worktree-always-in-use: Windows said
+    nothing about which folder a process is in, so every worktree was in use
+    and no sweep removed any. Read from the processes themselves, one nothing
+    is in (a shell in the main checkout, the system's own processes
+    unreadable as always) is free and goes while a live agent, or something
+    holding the folder open (the last check), keeps its own; a process of
+    this user whose folder can't be read, or that check failing, keeps them
+    all (it could be in either), until it can be told."""
+    held, free = (_worktree(repo, b, merge="merge", days_old=30) for b in ("held", "free"))
+    history.record(db, str(repo), "merge", branch="free")   # a repo brindle knows
+    if blocker == "agent":
+        as_windows.folders[4243] = str(repo)      # a shell in the main checkout, in neither worktree
+        ws = workspaces.adopt_root(db, str(held))
+        db.add_agent(Agent("w1", ws.id, "developer", "claude", None, "assign", "processing", "%1", None, time.time()))
+        monkeypatch.setattr(agents, "is_alive", lambda a, *rest, **kw: True)
+    elif blocker == "unreadable":
+        as_windows.folders[4242] = PermissionError(errno.EACCES, "Access is denied")
+    elif blocker == "closed":
+        from brindle import wincwd
+
+        as_windows.folders[4242] = wincwd.Closed(4242)
+    elif blocker == "held":
+        as_windows.held.add(str(held))
+    elif blocker == "probe-fails":
+        as_windows.probe_fails = OSError("CreateFileW failed")
+    else:
+        as_windows.unlisted = OSError("WTSEnumerateProcessesExW failed")
+
+    first = disk.sweep_merged(db)
+    if blocker not in ("agent", "held"):
+        assert first == [] and held.is_dir() and free.is_dir()
+        as_windows.folders.pop(4242, None)    # it exited: now it can be told
+        as_windows.unlisted = as_windows.probe_fails = None
+        first = disk.sweep_merged(db)
+        assert sorted(r["path"] for r in first) == sorted([str(held), str(free)])
+    else:
+        assert [r["path"] for r in first] == [str(free)] and held.is_dir() and not free.exists()
+
+
+def test_on_windows_the_pool_sweep_keeps_a_folder_a_process_entered_after_it_looked(db, repo, as_windows):
+    """The pool sweep plans from one look at the processes; one that moves
+    into an orphan folder before its turn comes keeps it (read afresh right
+    before it goes), while the other orphan goes."""
+    (repo / ".brindle").mkdir(exist_ok=True)
+    (repo / ".brindle" / "config.json").write_text(json.dumps({"setup": ["true"], "pool_size": 2}))
+    pool.fill(db, str(repo))
+    orphans = [Path(e.path) for e in db.pool_entries(str(repo), ready_only=False)]
+    assert len(orphans) == 2
+    for path in orphans:
+        db.delete_pool_entry(str(path))
+    entered = orphans[1]
+    as_windows.then[2] = {4242: str(entered / "src")}   # after the sweep's first look
+
+    pool.sweep(db, str(repo))
+
+    assert not orphans[0].exists() and entered.is_dir()
 
 
 @pytest.mark.parametrize("cleanup,child,onlooker", [

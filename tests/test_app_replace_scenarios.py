@@ -763,6 +763,8 @@ EXEMPT = {
     ("providers.py", "app_launcher"): "the app's launcher, or BeingReplaced; never the bundle's interpreter",
     ("providers.py", "own_invocation"): "the launcher from an app; this interpreter only for an install with no app",
     ("codex_hook.py", "_write_launcher"): "writes the codex-hook script, matching old entries to this app to drop them",
+    ("spawn.py", "orphaned"): "names this interpreter on Windows only, where there is no app bundle or launcher",
+    ("tmux.py", "pane_argv"): "the psmux dialect's pane command, Windows only: no app bundle or launcher there",
 }
 # Commands and helpers still naming the bundle's python past the launcher
 # (reported 2026-12-04); each comes off this list as it is routed through it.

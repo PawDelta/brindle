@@ -25,10 +25,17 @@ same stdin and stdout. The client never sees a restart:
 
 The SDK's own stdio transport can't do this: it reads ahead into buffers that
 an exec would lose, and its duplicates of fds 0 and 1 are close-on-exec.
+
+Windows can't wait on a pipe (select there takes only sockets), so there each
+read and write is a thread's (``_in_thread``), and the event loop waits on
+that. Nor can it exec in place: its execv starts another process and ends this
+one, which the client takes for a server that died. So a server there isn't
+replaced: it goes on serving, and its results say to reconnect (upgrade.py).
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import math
@@ -326,6 +333,33 @@ def _write_handover(handover: Handover) -> int:
     return fd
 
 
+def _in_thread(fn: Callable, *args) -> asyncio.Future:
+    """``fn(*args)``'s outcome, from a thread of its own. Giving up the wait for
+    it doesn't end the call: a thread blocked on a pipe can't be stopped. It's
+    a daemon, so it can't keep this process from exiting either."""
+    loop = asyncio.get_running_loop()
+    outcome = loop.create_future()
+
+    def call() -> None:
+        try:
+            settle, value = outcome.set_result, fn(*args)
+        except Exception as e:  # noqa: BLE001 - raised where it's awaited
+            settle, value = outcome.set_exception, e
+        try:
+            loop.call_soon_threadsafe(settle, value)
+        except RuntimeError:    # the loop closed: nobody waits for it any more
+            pass
+
+    threading.Thread(target=call, name="brindle-mcp-pipe", daemon=True).start()
+    return outcome
+
+
+def _write_fully(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    while view:
+        view = view[os.write(fd, view):]
+
+
 class Connection:
     """One client on ``in_fd``/``out_fd``. ``wants_reload(reloaded)`` is asked
     before each request is served (``reloaded``: this process was exec'd by a
@@ -360,6 +394,8 @@ class Connection:
         self.replaced = False
         self._pending: dict = {}        # tools/call request id -> (tool name, first seen)
         self._clock: Callable[[], float] = time.monotonic
+        self._threaded = not hasattr(select, "PIPE_BUF")    # Windows: pipes can't be waited on
+        self._reading: asyncio.Future | None = None     # threaded: the read under way, or done and not taken
 
     def state(self) -> dict:
         """A read-only snapshot of the connection, for the stall watchdog."""
@@ -489,7 +525,11 @@ class Connection:
     def _should_reload(self) -> bool:
         """After an exec failed, only once the install changed again (it was
         mid-update, say): each request would otherwise wait for every other
-        to finish, only for the exec to fail again."""
+        to finish, only for the exec to fail again. Never on Windows: there is
+        no exec in place, and putting in_fd back on fd 0 would wait for the
+        thread reading it."""
+        if self._threaded:
+            return False
         if self._failed_on is not _NEVER and upgrade.stamp() == self._failed_on:
             return False
         return self._wants_reload(self.reloaded)
@@ -503,8 +543,15 @@ class Connection:
 
             async def read(scope):
                 nonlocal chunk
-                await anyio.wait_readable(self.in_fd)
-                chunk = os.read(self.in_fd, _CHUNK)     # no await after the wait: nothing read is lost
+                if self._threaded:
+                    if self._reading is None:
+                        self._reading = _in_thread(os.read, self.in_fd, _CHUNK)
+                    await asyncio.wait({self._reading})     # interrupted, the read goes on: the next wait takes it
+                    done, self._reading = self._reading, None
+                    chunk = done.result()
+                else:
+                    await anyio.wait_readable(self.in_fd)
+                    chunk = os.read(self.in_fd, _CHUNK)     # no await after the wait: nothing read is lost
                 scope.cancel()
 
             async def interrupt(event, scope):
@@ -589,7 +636,12 @@ class Connection:
         end never stalls the event loop, so a cancel or EOF it sends
         meanwhile is still read, and settles the request before its response
         is through. A pipe only reports writable with PIPE_BUF bytes free,
-        so a write of at most that never blocks."""
+        so a write of at most that never blocks. On Windows a thread blocks
+        on the whole of it instead."""
+        if self._threaded:
+            writing = _in_thread(_write_fully, self.out_fd, data)
+            await asyncio.wait({writing})   # cancelled, this leaves the future for the thread to settle
+            return writing.result()
         view = memoryview(data)
         while view:
             await anyio.wait_writable(self.out_fd)
@@ -679,10 +731,13 @@ def _divert() -> None:
 def claim_stdio() -> tuple[int, int]:
     """Private, close-on-exec duplicates of stdin and stdout; fds 0 and 1 are
     diverted while this process serves on them."""
-    import fcntl
-
-    in_fd = fcntl.fcntl(0, fcntl.F_DUPFD_CLOEXEC, 3)
-    out_fd = fcntl.fcntl(1, fcntl.F_DUPFD_CLOEXEC, 3)
+    try:
+        import fcntl
+    except ImportError:     # Windows: os.dup's aren't inherited either
+        in_fd, out_fd = os.dup(0), os.dup(1)
+    else:
+        in_fd = fcntl.fcntl(0, fcntl.F_DUPFD_CLOEXEC, 3)
+        out_fd = fcntl.fcntl(1, fcntl.F_DUPFD_CLOEXEC, 3)
     _divert()
     return in_fd, out_fd
 

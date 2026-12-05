@@ -28,7 +28,6 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
-import fcntl
 import fnmatch
 import hashlib
 import json
@@ -40,7 +39,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from functools import lru_cache
 
-from brindle import agents, bus, conflicts, git, savings, spawn
+from brindle import agents, bus, conflicts, filelock, git, savings, spawn
 from brindle.db import DB, Agent, Task, Workspace
 
 
@@ -1677,13 +1676,15 @@ def start_when_room(db: DB, task_id: str, poll: float = ROOM_POLL) -> bool:
 
 def session_paused(db: DB, t: Task) -> bool:
     """Whether ``t``'s session (its caller, or the caller's root) is paused:
-    a paused session starts nothing, whatever wakes its queued tasks."""
+    a paused session starts nothing, whatever wakes its queued tasks. Nor
+    does one whose chat failed at launch (agents.failed_at_launch)."""
     if not t.caller_id:
         return False
-    from brindle import autopilot
+    from brindle import agents, autopilot
 
     caller, root = db.get_agent(t.caller_id), db.get_agent(autopilot.root_of(db, t.caller_id))
-    return any(a is not None and a.status == "paused" for a in (caller, root))
+    return (any(a is not None and a.status == "paused" for a in (caller, root))
+            or agents.failed_at_launch(db, root))
 
 
 def plan_holds(db: DB, t: Task) -> bool:
@@ -2023,12 +2024,8 @@ def _launch_lock(repo_root: str) -> Iterator[None]:
     locks = brindle_home() / "locks"
     locks.mkdir(parents=True, exist_ok=True)
     name = hashlib.sha256(repo_root.encode()).hexdigest()[:16]
-    with open(locks / f"launch-{name}.lock", "w") as f:
-        fcntl.flock(f.fileno(), fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+    with open(locks / f"launch-{name}.lock", "w") as f, filelock.held(f):
+        yield
 
 
 def _launch_refusal(db: DB, t: Task) -> str | None:

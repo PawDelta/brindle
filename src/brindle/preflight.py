@@ -148,8 +148,8 @@ def check(provider: str, repo_root: str | None = None, *, env: dict[str, str] | 
     if off:
         return [off]
     items = []
-    if not shutil.which("tmux"):
-        items.append(Item("setup", "tmux", provider, "Install tmux",
+    if not shutil.which(doctor.mux_bin()):
+        items.append(Item("setup", doctor.mux_name(), provider, f"Install {doctor.mux_name()}",
                           f"brindle runs every agent in a tmux window. Install: {doctor.tmux_install()}"))
     exe = _binary(provider)
     if not (providers.which_cli(exe) or os.path.isfile(exe)):

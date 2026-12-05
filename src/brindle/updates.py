@@ -1,6 +1,5 @@
 """Best-effort daily PyPI checks, shared by session launches and doctor."""
 
-import fcntl
 import json
 import os
 import time
@@ -9,7 +8,7 @@ from urllib.request import urlopen
 
 from packaging.version import Version
 
-from brindle import __version__, airgap
+from brindle import __version__, airgap, filelock
 from brindle.config import brindle_home
 
 
@@ -32,7 +31,7 @@ def newer_version(*, refresh: bool = True) -> str | None:
             home.mkdir(parents=True, exist_ok=True)
             with (home / "update-check.lock").open("a") as lock:
                 try:
-                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    filelock.acquire(lock, blocking=False)
                 except OSError:
                     return newer_version(refresh=False)
                 cached = _read(path)

@@ -363,6 +363,18 @@ def test_branch_exists_is_cached(tmp_path, monkeypatch):
     assert len(listings) == 2
 
 
+@pytest.mark.variant("git read as bytes on Windows keeps CRs and LF stdin; its Windows branch is what it checks; on the Linux coverage run it reaches only lines other tests reach")
+def test_git_output_keeps_its_carriage_returns_on_windows(tmp_path, monkeypatch):
+    """scripts/windows/suite-triage.json, git-text-input: in text mode the CRs
+    of what git prints were dropped (a diff of CRLF content came out wrong),
+    and each line given on its stdin was written ending CRLF."""
+    sh("git init -q -b main", tmp_path)
+    stored = spawn.action(["git", "hash-object", "-w", "--stdin", "--no-filters"], cwd=tmp_path,
+                          input=b"one\r\ntwo\r\n", text=False)
+    monkeypatch.setattr(git, "pidctl", SimpleNamespace(WINDOWS=True))
+    assert git.run(["cat-file", "-p", stored.stdout.decode().strip()], tmp_path).stdout == "one\r\ntwo\r\n"
+
+
 def test_missing_developer_tools_is_explained_before_git_runs(tmp_path, monkeypatch):
     from typer.testing import CliRunner
 
@@ -403,3 +415,11 @@ def test_missing_developer_tools_is_explained_before_git_runs(tmp_path, monkeypa
     (fake / "xcode-select").write_text("#!/bin/sh\necho /Library/Developer\n")
     spawn.ensure_git()
     assert spawn._tools_checked
+
+
+@pytest.mark.variant("the tests' own git must find its helpers and repo templates: one started through a "
+                     "symlink looks in Xcode.app, which a machine with only the Command Line Tools lacks")
+def test_the_tests_git_finds_its_helpers_and_templates(tmp_path):
+    git.run(["init", "-q", str(tmp_path / "repo")], tmp_path)
+    assert (tmp_path / "repo" / ".git" / "info" / "exclude").is_file()
+    assert git.run(["submodule", "status"], tmp_path / "repo").returncode == 0

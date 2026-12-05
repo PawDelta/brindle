@@ -10,6 +10,15 @@
    it on screen, counts as used, as typing in it does). No
    scrollback of xterm's own: the history is tmux's, or the provider's.
 
+   But on Windows (psmux, the engine's ControlView: no tmux client, no copy mode)
+   xterm.js keeps the pane's history: the view says so (api/ptyView.ts History),
+   and its seeds replace xterm.js's scrollback and screen with psmux's history and
+   screen. A pane with no mouse mode leaves the wheel to xterm.js (terminalScroll.ts),
+   which scrolls that, with its scroll bar beside the rows. A seed arriving while the
+   person reads back (the view not at its foot) or has text selected would throw
+   both away: it waits, and all after it, until the view is back at its foot with
+   nothing selected (heldSeed).
+
    Drawn with the WebGL renderer, or xterm.js's own DOM renderer where WebGL
    is missing or its context is lost.
 
@@ -77,7 +86,7 @@ import { logDebug } from "../api/debug";
 import { clipboardAttachments, listenForDrops, type Attachment } from "../api/attachments";
 import { startupStep } from "../api/startup";
 import { openExternal, type OpenUrl } from "../api/open";
-import type { Crop, PtyViewOpener, PtyViewTarget } from "../api/ptyView";
+import type { Crop, History, PtyViewOpener, PtyViewTarget } from "../api/ptyView";
 import { escapeOwned } from "../escape";
 import { visualLink } from "../screens/Session/Visuals/client";
 import { VISUAL_LINK, VisualLinkContext } from "../screens/Session/Visuals/link";
@@ -424,12 +433,14 @@ export function PtyTerminal({ at, open, copy, paste, attachments, openUrl, onVie
     // Whether tmux has taken the client's terminal (a paste waits for it, toPane): it switches to the alternate screen
     // first thing, its pty raw by then, however the bytes were split. Also woken by the view ending, whose paste waits
     // no more.
+    // A psmux view's (History): no tmux client, so no alternate screen of its own; its first bytes draw the pane.
+    let historied = false;
     let attached = false;
     let ended: string | null = null;
     let wake = () => {};
     const woken = new Promise<void>((ok) => (wake = ok));
     const lookAttached = () => {
-      if (gone || attached || term.buffer.active.type !== "alternate") return;
+      if (gone || attached || (term.buffer.active.type !== "alternate" && !historied)) return;
       attached = true;
       startupStep("terminal_attached");
       attachedNow.current?.();
@@ -438,7 +449,8 @@ export function PtyTerminal({ at, open, copy, paste, attachments, openUrl, onVie
     const readRows = () => {
       const read = rowsRead.current;
       const buffer = term.buffer.active;
-      // Only tmux's screen (the alternate one) is the pane's; the client's own lines before it aren't.
+      // Only tmux's screen (the alternate one) is the pane's; the client's own lines before it aren't. A psmux view's
+      // normal screen isn't read either: a crop of its foot would clip the scroll bar's slider there, and history.
       if (gone || !read || buffer.type !== "alternate") return;
       const rows: string[] = [];
       for (let y = 0; y < term.rows; y++) rows.push(buffer.getLine(buffer.viewportY + y)?.translateToString(true, crop.left, crop.left + shownCols()) ?? "");
@@ -447,17 +459,49 @@ export function PtyTerminal({ at, open, copy, paste, attachments, openUrl, onVie
     const parsed = term.onWriteParsed(readRows);
     // Every cell's text lifted to textContrastRatio against its ground, in xterm's current colours.
     const lift = new TextContrast(() => ({ theme: term.options.theme ?? {}, ratio: lifted.current }));
+    const writeOut = (bytes: Uint8Array) => {
+      if (attached) term.write(bytes);
+      else term.write(bytes, lookAttached);
+    };
+    // The scrollback a psmux view's history asks for (none on tmux), beside xterm.js's scroll bar: refitted.
+    const keepHistory = (history: History) => {
+      const scrollback = Math.max(history.scrollback, history.lines);
+      if (term.options.scrollback === scrollback) return;
+      term.options.scrollback = scrollback;
+      layout();
+    };
+    // A seed held (the module's comment): its history, then the bytes from the seed on, as they came.
+    let heldSeed: (History | Uint8Array)[] | null = null;
+    const reading = () => term.buffer.active.viewportY < term.buffer.active.baseY || term.hasSelection();
+    const letSeedIn = () => {
+      if (gone || !heldSeed || reading()) return;
+      const held = heldSeed;
+      heldSeed = null;
+      for (const item of held) {
+        if ("scrollback" in item) keepHistory(item);
+        else writeOut(item);
+      }
+    };
+    const backAtFoot = term.onScroll(letSeedIn);
+    const unselected = term.onSelectionChange(letSeedIn);
     const pty = open({ server, target }, { cols: term.cols, rows: term.rows }, {
       onData: (sent) => {
         if (gone) return;
         const bytes = lift.feed(sent);
-        if (attached) term.write(bytes);
-        else term.write(bytes, lookAttached);
+        if (heldSeed) heldSeed.push(bytes);
+        else writeOut(bytes);
       },
       onCrop: (c) => {
         if (gone) return;
         crop = c;
         layout();
+      },
+      onHistory: (history) => {
+        if (gone) return;
+        historied = true;
+        // A later seed replaces all an earlier one would have shown: only it waits.
+        if (heldSeed || reading()) heldSeed = [history];
+        else keepHistory(history);
       },
       onExit: () => {
         if (gone) return;
@@ -487,8 +531,9 @@ export function PtyTerminal({ at, open, copy, paste, attachments, openUrl, onVie
       term.write(lift.refresh(), () => {
         if (gone || theme !== told) return;
         recontrastBuffer(term, lifted.current);
-        // Not attached yet: tmux reads the colours as they are then.
-        if (attached) pty.write(`\x1b[?997;${theme === "dark" ? 1 : 2}n`);
+        // Not attached yet: tmux reads the colours as they are then. A psmux view has no tmux client to take the
+        // report: it would reach the pane as typing.
+        if (attached && !historied) pty.write(`\x1b[?997;${theme === "dark" ? 1 : 2}n`);
       });
     };
     // What goes to the pane, in the order the person made it: a ⌘V holds its place while the clipboard is read,
@@ -913,6 +958,8 @@ export function PtyTerminal({ at, open, copy, paste, attachments, openUrl, onVie
       window.removeEventListener("mouseup", letGo);
       observer?.disconnect();
       parsed.dispose();
+      backAtFoot.dispose();
+      unselected.dispose();
       typed.dispose();
       completedKey.dispose();
       binary.dispose();

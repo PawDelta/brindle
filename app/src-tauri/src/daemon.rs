@@ -11,8 +11,9 @@
 //! a brindle agent's process (brindle/daemon/peer.py): an app started from an
 //! agent's terminal gets a 403 `agent_caller` for every request.
 //!
-//! On Windows the daemon runs inside WSL and is found, checked and started
-//! through `wsl` instead; everything after finding it is the same, over TCP.
+//! On Windows the daemon runs natively (`native_engine`) or inside WSL
+//! (`wsl`), and is found, checked and started through those instead;
+//! everything after finding it is the same, over TCP.
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
@@ -26,9 +27,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-#[cfg(not(windows))]
-use std::time::Instant;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
@@ -72,7 +71,7 @@ const LAUNCHD_PLIST: &str = "app-daemon.plist";
 #[cfg(target_os = "macos")]
 const BUNDLE_ID: &str = "com.pawdelta.brindle";
 /// How long a liveness check's connect and answer may take.
-const CHECK_TIMEOUT: Duration = Duration::from_secs(3);
+pub(crate) const CHECK_TIMEOUT: Duration = Duration::from_secs(3);
 /// How a start's failure begins when the installed brindle predates `brindle
 /// daemon` (0.4.x): the webview reads it (api/engine.ts) and shows the engine
 /// banner's upgrade instead of the bare reason.
@@ -95,7 +94,6 @@ const STOP_GRACE: Duration = Duration::from_secs(2);
 const PAUSE_GRACE: Duration = Duration::from_secs(20);
 /// The file in brindle's home that names the daemon (its pid) while it
 /// pauses on its way out (lifecycle.PAUSING_FILE).
-#[cfg(not(windows))]
 const PAUSING_FILE: &str = "daemon-pausing";
 /// How long a killed daemon has to be gone.
 #[cfg(not(windows))]
@@ -126,8 +124,10 @@ pub fn parse_info(text: &str) -> Result<DaemonInfo, String> {
     Ok(info)
 }
 
+/// The person's home, as the engine's Path.home() finds it.
 pub fn home_dir() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
+    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(var).map(PathBuf::from).unwrap_or_default()
 }
 
 /// brindle's home, as the engine's config.brindle_home finds it.
@@ -276,8 +276,7 @@ fn stop_daemon_while(
 
 /// Whether the daemon `pid` says it is pausing the sessions it runs on its
 /// way out: PAUSING_FILE in brindle's home `home` names it.
-#[cfg(not(windows))]
-fn pausing(home: &Path, pid: u32) -> bool {
+pub(crate) fn pausing(home: &Path, pid: u32) -> bool {
     std::fs::read_to_string(home.join(PAUSING_FILE)).is_ok_and(|text| text.trim() == pid.to_string())
 }
 
@@ -305,15 +304,14 @@ fn running_in(home: &Path) -> Option<DaemonInfo> {
 /// from the Finder inherits a bare PATH (/usr/bin:/bin:/usr/sbin:/sbin), so
 /// where `uv tool install` and Homebrew put brindle, tmux and the agents'
 /// CLIs are added after the inherited entries, which keep their precedence.
+/// On Windows only the first: it has no Homebrew, and anyone may make a
+/// directory at its drive's root.
 pub fn child_path(inherited: Option<&OsStr>, home: &Path) -> Result<OsString, String> {
     let mut dirs: Vec<PathBuf> = inherited
         .map(|p| std::env::split_paths(p).collect())
         .unwrap_or_default();
-    for dir in [
-        home.join(".local/bin"),
-        "/opt/homebrew/bin".into(),
-        "/usr/local/bin".into(),
-    ] {
+    let homebrew: &[&str] = if cfg!(windows) { &[] } else { &["/opt/homebrew/bin", "/usr/local/bin"] };
+    for dir in std::iter::once(home.join(".local").join("bin")).chain(homebrew.iter().map(PathBuf::from)) {
         if !dirs.contains(&dir) {
             dirs.push(dir);
         }
@@ -357,8 +355,7 @@ pub(crate) fn start_command(bin: &Path, path: &OsStr, engine: Option<&Path>) -> 
 }
 
 /// `program`, given `before` ahead of `daemon --idle-exit`: see `daemon_command`.
-#[cfg_attr(windows, allow(dead_code))]
-fn daemon_process(program: &Path, before: &[String], path: &OsStr) -> Command {
+pub(crate) fn daemon_process(program: &Path, before: &[String], path: &OsStr) -> Command {
     let mut cmd = Command::new(program);
     cmd.args(before)
         .args(["daemon", "--idle-exit"])
@@ -862,12 +859,10 @@ pub enum StartStep {
 }
 
 /// Each brindle home's start under way: its step, and since when.
-#[cfg(not(windows))]
 static STEPS: Mutex<Option<HashMap<PathBuf, (StartStep, Instant)>>> = Mutex::new(None);
 
 /// Record `home`'s start as at `step` since `since`; None: no start is under way.
-#[cfg(not(windows))]
-fn set_step(home: &Path, step: Option<(StartStep, Instant)>) {
+pub(crate) fn set_step(home: &Path, step: Option<(StartStep, Instant)>) {
     if let Ok(mut steps) = STEPS.lock() {
         let steps = steps.get_or_insert_with(HashMap::new);
         match step {
@@ -878,7 +873,6 @@ fn set_step(home: &Path, step: Option<(StartStep, Instant)>) {
 }
 
 /// `home`'s start under way: its step, and how long it has been at it.
-#[cfg(not(windows))]
 fn step_in(home: &Path) -> Option<(StartStep, Duration)> {
     let steps = STEPS.lock().ok()?;
     let (step, since) = steps.as_ref()?.get(home)?;
@@ -1055,10 +1049,11 @@ fn ensure_in(
     }
 }
 
-/// The daemon running in WSL, started there first if none answers.
+/// The daemon running natively or in WSL (`native_engine::choose`), started
+/// there first if none runs.
 #[cfg(windows)]
 fn ensure() -> Result<DaemonInfo, String> {
-    crate::wsl::ensure()
+    crate::native_engine::ensure()
 }
 
 /// Whether the TCP-only daemon `info` names still runs: its pid, still a daemon's.
@@ -1067,13 +1062,14 @@ fn still_running(info: &DaemonInfo) -> bool {
     is_daemon(info.pid)
 }
 
-/// On Windows the pid is a Linux one inside WSL, which nothing here can
-/// check: the daemon found last (`wsl::running_at` checked it answered) is
-/// used while its daemon.json still names its port and token. One that exits
-/// removes the file, so the port it gave up isn't connected to again.
+/// On Windows a native daemon is checked by its pid and when it began. One in
+/// WSL has a Linux pid, which nothing here can check: the daemon found last
+/// (`wsl::running_at` checked it answered) is used while its daemon.json still
+/// names its port and token. One that exits removes the file, so the port it
+/// gave up isn't connected to again.
 #[cfg(windows)]
 fn still_running(info: &DaemonInfo) -> bool {
-    crate::wsl::still_named(info)
+    crate::native_engine::still_running(info)
 }
 
 /// A connection to the daemon, on whichever transport daemon.json names.
@@ -1729,10 +1725,7 @@ pub struct StartNow {
 /// doing, for "Starting brindle…" to say; none when none is.
 #[tauri::command]
 pub fn daemon_start_step() -> Option<StartNow> {
-    #[cfg(not(windows))]
-    return step_in(&brindle_home()).map(|(step, took)| StartNow { step, secs: took.as_secs() });
-    #[cfg(windows)]
-    None
+    step_in(&brindle_home()).map(|(step, took)| StartNow { step, secs: took.as_secs() })
 }
 
 /// One HTTP request to the daemon, the token added here. Rejects only when no

@@ -975,12 +975,13 @@ pub fn check_in_background<R: Runtime>(app: &AppHandle<R>, brindle_home: &Path) 
             let looked = check(&app, &brindle_home).await;
             next = Some(now_secs() + wait_after(&looked, &mut failed_wait).as_secs());
             app.state::<Seen>().notify_available(&looked, || window_shown(&app), |found| {
-                let _ = app
-                    .notification()
-                    .builder()
-                    .title("brindle update available")
-                    .body(format!("brindle {} is available. Open brindle to update.", found.version))
-                    .show();
+                let title = "brindle update available";
+                let body = format!("brindle {} is available. Open brindle to update.", found.version);
+                // Windows: the app's own toast, a click on which shows the Inbox's update
+                // (notifications); elsewhere, or if it can't be shown, the plugin's.
+                if crate::notifications::show(&app, title, &body, Default::default()).is_err() {
+                    let _ = app.notification().builder().title(title).body(body).show();
+                }
             });
             if let Err(e) = looked {
                 eprintln!("brindle: update check: {e}");

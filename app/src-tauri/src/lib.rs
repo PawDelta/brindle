@@ -4,15 +4,19 @@
 //!
 //! The shell's own parts: the engine connection (finding or starting the
 //! daemon and carrying the front end's requests to it, see `daemon`), system
-//! notifications (the notification plugin, sent from the front end) and a
+//! notifications (the notification plugin, sent from the front end; on Windows
+//! the app's own toasts, which a click brings it forward from, see
+//! `notifications`) and a
 //! tray / menu-bar icon showing the "needs you" count, which the front end
-//! sets with `set_inbox_count`. The macOS app carries its own engine, brindle
+//! sets with `set_inbox_count`. Windows has no tray icon: the taskbar button
+//! is the app's one icon, its menu carrying Quit (see `taskbar`). The macOS app carries its own engine, brindle
 //! with its Python and tmux, and starts only that (see `engine`; its
 //! `install_cli` links that brindle onto PATH). App updates come from the
 //! updater plugin (see `updates`). When there is no daemon to find or start, the first run's
 //! setup checks what brindle needs and installs it (see `setup`). On Windows
-//! the engine runs inside WSL and the app is its thin client (see `wsl`; its
-//! panes come over the daemon's WebSocket, see `pty_bridge`).
+//! the engine runs natively (see `native_engine`) or inside WSL, the app its
+//! thin client (see `wsl`); either way its panes come over the daemon's
+//! WebSocket (see `pty_bridge`).
 //!
 //! `brindle --version` prints the app's version and exits without a window;
 //! `brindle --headless-check` connects to the daemon (starting one) and exits
@@ -24,25 +28,55 @@ mod daemon;
 mod deep_links;
 mod engine;
 mod instance;
+mod native_engine;
+/// Notifications a click on brings the app forward (Windows); public for
+/// tests/notification_click.rs.
+pub mod notifications;
 mod oauth;
 mod pty_bridge;
 /// Every pane the webview shows, through a real tmux client on a pty.
 pub mod pty_view;
 mod setup;
 mod startup;
+mod taskbar;
 mod updates;
 /// The sandbox each agent-written visual renders in: a child webview on the
 /// `brindle-visual://` scheme that can reach nothing but the shell.
 pub mod visual_scheme;
 mod wsl;
 
+#[cfg(not(target_os = "windows"))]
+use tauri::menu::{Menu, MenuItem};
+#[cfg(not(target_os = "windows"))]
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, Runtime};
 
 const TRAY_ID: &str = "inbox";
+#[cfg(not(target_os = "windows"))]
+const TRAY_OPEN_ID: &str = "tray-open";
+#[cfg(not(target_os = "windows"))]
+const TRAY_QUIT_ID: &str = "tray-quit";
+
+/// What a tray menu item does (Linux).
+#[cfg(not(target_os = "windows"))]
+#[derive(Debug, PartialEq)]
+enum TrayAction {
+    Open,
+    Quit,
+}
+
+/// The action a menu event's id stands for; none for any other menu's item.
+#[cfg(not(target_os = "windows"))]
+fn tray_action(id: &str) -> Option<TrayAction> {
+    match id {
+        TRAY_OPEN_ID => Some(TrayAction::Open),
+        TRAY_QUIT_ID => Some(TrayAction::Quit),
+        _ => None,
+    }
+}
 
 /// The tray icon's badge: the count beside the icon (macOS menu bar) and in
-/// its tooltip everywhere.
+/// its tooltip. Windows has no tray icon, and so no count.
 #[tauri::command]
 fn set_inbox_count(app: AppHandle, count: u32) -> Result<(), String> {
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
@@ -206,6 +240,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
     only_main(tauri::generate_handler![
         set_inbox_count,
         open_url,
+        notifications::notification_show,
         oauth::oauth_listen,
         oauth::oauth_wait,
         oauth::oauth_cancel,
@@ -296,6 +331,12 @@ fn run_app() {
         }
         _ => {}
     }
+    // The installer's Start Menu shortcut's AppUserModelID, before any window exists: the
+    // window, a pinned button and the taskbar jump list (taskbar) are then one app.
+    #[cfg(target_os = "windows")]
+    if let Err(e) = taskbar::set_app_id(&context.config().identifier) {
+        eprintln!("brindle: couldn't set the app's AppUserModelID: {e}");
+    }
     // One brindle at a time: a second launch brings the running one to the front and ends here.
     let exe = std::env::current_exe().ok();
     let _place = match instance::take_place(&daemon::brindle_home(), exe.as_deref()) {
@@ -311,6 +352,17 @@ fn run_app() {
     // while the app runs) hands its link to this one and exits. First, as the plugin requires.
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+        // The taskbar button's "Quit brindle" task (taskbar): quit as the app menu would, so
+        // RunEvent::Exit runs its cleanup.
+        #[cfg(target_os = "windows")]
+        if taskbar::wants_quit(&argv) {
+            app.exit(0);
+            return;
+        }
+        // A click on one of the app's toasts (notifications), from the screen or the notification centre.
+        if notifications::from_args(app, &argv) {
+            return;
+        }
         if !deep_links::from_args(app, argv) {
             show_main_window(app);
         }
@@ -331,6 +383,7 @@ fn run_app() {
         .manage(updates::Installs::default())
         .manage(updates::Seen::default())
         .manage(deep_links::DeepLinks::default())
+        .manage(notifications::Notifications::default())
         // The app's one webview starts a page (a reload, a web content process
         // that died and came back): the streams the last page opened go with it.
         .on_page_load(|webview, payload| {
@@ -358,32 +411,75 @@ fn run_app() {
                 }
                 window.show()?;
             }
-            let mut tray = TrayIconBuilder::with_id(TRAY_ID)
-                .tooltip("brindle")
-                .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        button_state: MouseButtonState::Up,
-                        ..
-                    } = event
-                    {
-                        show_main_window(tray.app_handle());
-                    }
-                });
-            if let Some(icon) = app.default_window_icon() {
-                tray = tray.icon(icon.clone());
+            // No tray icon on Windows: the taskbar button is the app's one icon, and its menu
+            // carries Quit (the jump list, below).
+            #[cfg(not(target_os = "windows"))]
+            {
+                let mut tray = TrayIconBuilder::with_id(TRAY_ID)
+                    .tooltip("brindle")
+                    .on_tray_icon_event(|tray, event| {
+                        if let TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        } = event
+                        {
+                            show_main_window(tray.app_handle());
+                        }
+                    });
+                if let Some(icon) = app.default_window_icon() {
+                    tray = tray.icon(icon.clone());
+                }
+                // Linux has no app menu to quit from, so the tray icon carries one.
+                // On macOS the app menu has Quit and the icon stays as it is.
+                if cfg!(not(target_os = "macos")) {
+                    let open = MenuItem::with_id(app, TRAY_OPEN_ID, "Open brindle", true, None::<&str>)?;
+                    let quit = MenuItem::with_id(app, TRAY_QUIT_ID, "Quit brindle", true, None::<&str>)?;
+                    tray = tray
+                        .menu(&Menu::with_items(app, &[&open, &quit])?)
+                        // A left click opens the window (above), not the menu.
+                        .show_menu_on_left_click(false)
+                        .on_menu_event(|app, event| match tray_action(event.id().as_ref()) {
+                            Some(TrayAction::Open) => show_main_window(app),
+                            // RunEvent::Exit runs its cleanup.
+                            Some(TrayAction::Quit) => app.exit(0),
+                            None => {}
+                        });
+                }
+                tray.build(app)?;
             }
-            tray.build(app)?;
             updates::check_in_background(app.handle(), &daemon::brindle_home());
             #[cfg(any(target_os = "windows", target_os = "linux"))]
             {
                 deep_links::register(app);
-                deep_links::from_args(app.handle(), std::env::args());
+                // Started by a click on a toast of an earlier run: the window opens as at any start.
+                if !notifications::from_args(app.handle(), std::env::args()) {
+                    deep_links::from_args(app.handle(), std::env::args());
+                }
+            }
+            // The taskbar button's "Quit brindle" task. Never in the way of starting: a list
+            // that can't be written leaves the button's own menu as it is.
+            #[cfg(target_os = "windows")]
+            match std::env::current_exe() {
+                Ok(exe) => {
+                    if let Err(e) = taskbar::add_quit_task(&app.config().identifier, &exe) {
+                        eprintln!("brindle: couldn't add Quit to the taskbar button's menu: {e}");
+                    }
+                }
+                Err(e) => eprintln!("brindle: couldn't add Quit to the taskbar button's menu: no executable path: {e}"),
             }
             Ok(())
         })
         .build(context)
         .expect("error while building the brindle app");
+    // Started by the taskbar's "Quit brindle" task with no brindle running (one that runs got
+    // the arguments from the single-instance plugin, and this launch ended there): nothing to
+    // quit, so no window either. Tauri makes the window only once the app runs.
+    #[cfg(target_os = "windows")]
+    if taskbar::wants_quit(std::env::args()) {
+        app.cleanup_before_exit();
+        return;
+    }
     #[cfg(target_os = "macos")]
     let deep_link_listener = deep_links::macos::listen(app.handle());
     app.run(move |app, event| {
@@ -468,6 +564,14 @@ mod ipc_tests {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tray_menu_ids_map_to_their_actions() {
+        assert_eq!(tray_action(TRAY_OPEN_ID), Some(TrayAction::Open));
+        assert_eq!(tray_action(TRAY_QUIT_ID), Some(TrayAction::Quit));
+        // The handler hears every menu's events: another's item does nothing.
+        assert_eq!(tray_action("copy"), None);
+    }
 
     #[test]
     fn local_open_rejects_urls_and_relative_paths() {

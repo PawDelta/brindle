@@ -7,7 +7,6 @@ git's own stderr, and a hung git process can't hang the orchestrator.
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import os
 import re
 import shlex
@@ -19,7 +18,9 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from brindle import spawn
+from brindle import filelock, pidctl, spawn
+from brindle import paths as _paths
+from brindle.paths import native as _native
 
 TIMEOUT = 120
 BASE_CONFIG_KEY = "brindle-base"
@@ -85,15 +86,29 @@ def run_env(args: list[str], cwd: str | Path, env: dict[str, str] | None,
             input: str | None = None, no_terminal: bool = False) -> subprocess.CompletedProcess:
     """``run`` with its own environment (e.g. ``GIT_INDEX_FILE`` for a scratch
     index that leaves the checkout's real index alone; see brindle.rewind).
-    ``no_terminal``: nothing it starts can ask at the terminal (a read can't anyway)."""
+    ``no_terminal``: nothing it starts can ask at the terminal (a read can't anyway).
+
+    On Windows git speaks bytes: text mode there would write each line of
+    ``input`` ending CRLF (``update-ref --stdin`` refuses that, ``mktree``
+    keeps the CR in a name) and drop the CRs of what git prints (a diff of
+    CRLF content). So it is UTF-8 both ways, line ends as they are."""
     to = TIMEOUT if timeout is None else timeout
     reading = is_read(args)
     start = spawn.read if reading else spawn.action
     detached = {"no_terminal": True} if no_terminal and not reading else {}
+    as_bytes = pidctl.WINDOWS
+    data: str | bytes | None = input
+    if as_bytes:
+        detached["text"] = False
+        data = input.encode("utf-8") if input is not None else None
     if not reading:
         invalidate_branches()
     try:
-        proc = start(["git", *args], cwd=cwd, env=env, input=input, timeout=to, **detached)
+        proc = start(["git", *args], cwd=cwd, env=env, input=data, timeout=to, **detached)
+        if as_bytes:
+            proc = subprocess.CompletedProcess(proc.args, proc.returncode,
+                                               (proc.stdout or b"").decode("utf-8", "replace"),
+                                               (proc.stderr or b"").decode("utf-8", "replace"))
         if not reading:
             invalidate_branches()    # and after, so a lookup during the action can't re-cache old refs
     except spawn.Busy as e:
@@ -390,13 +405,14 @@ def main_repo_root(path: str | Path) -> str:
     common = out(["rev-parse", "--path-format=absolute", "--git-common-dir"], path)
     common_path = Path(common)
     if common_path.name == ".git":
-        return str(common_path.parent)
+        return _native(str(common_path.parent))
     # Bare repo or unusual layout: fall back to the current toplevel.
-    return out(["rev-parse", "--show-toplevel"], path)
+    return toplevel(path)
 
 
 def toplevel(path: str | Path) -> str:
-    return out(["rev-parse", "--show-toplevel"], path)
+    """The checkout's root, in brindle's spelling (``paths.native``)."""
+    return _native(out(["rev-parse", "--show-toplevel"], path))
 
 
 # -- what the git files say, with no git process ---------------------------
@@ -1013,7 +1029,8 @@ def install_attribution_hook(path: str | Path) -> None:
         if not current_dir.is_absolute():
             current_dir = Path(path) / current_dir
         existing_filter = current_dir / "commit-msg"
-        if existing_filter.exists() and "brindle attribution filter" in existing_filter.read_text():
+        if existing_filter.exists() and "brindle attribution filter" in existing_filter.read_text(
+                encoding="utf-8", errors="replace"):
             return
     if current_hooks.returncode == 0:
         original_path = Path(current_hooks.stdout.strip()) / "commit-msg"
@@ -1025,7 +1042,7 @@ def install_attribution_hook(path: str | Path) -> None:
         if not original_path.is_absolute():
             original_path = path / original_path
     if original_path.exists():
-        chained = str(original_path.resolve())
+        chained = original_path.resolve().as_posix()
     else:
         chained = ""
     git_dir = Path(out(["rev-parse", "--git-dir"], path))
@@ -1039,7 +1056,13 @@ def install_attribution_hook(path: str | Path) -> None:
             if existing_hook.name == "commit-msg":
                 continue
             forwarded = hook_dir / existing_hook.name
-            if not os.path.lexists(forwarded):
+            if os.path.lexists(forwarded):
+                continue
+            if pidctl.WINDOWS:      # a symlink there takes a privilege most people don't have
+                target = shlex.quote(existing_hook.resolve().as_posix())
+                forwarded.write_text(f'#!/bin/sh\nexec {target} "$@"\n', encoding="utf-8", newline="\n")
+                forwarded.chmod(0o755)
+            else:
                 forwarded.symlink_to(existing_hook.resolve())
     hook = hook_dir / "commit-msg"
     hook.write_text(
@@ -1055,7 +1078,7 @@ LC_ALL=C grep -v -i -E \\
   "$1" > "$tmp"
 [ $? -le 1 ] && mv -f "$tmp" "$1" || { rm -f "$tmp"; exit 1; }
 ''',
-        encoding="utf-8",
+        encoding="utf-8", newline="\n",     # sh takes a CR for part of the last word
     )
     hook.chmod(0o755)
     # Git stores this in the per-worktree config, leaving sibling worktrees alone.
@@ -1083,16 +1106,12 @@ def _add_exclude(root: str | Path, pattern: str) -> None:
     info = Path(out(["rev-parse", "--path-format=absolute", "--git-common-dir"], root)) / "info"
     info.mkdir(parents=True, exist_ok=True)
     # Locked, so two creates at once neither lose nor repeat the line.
-    with open(info / "exclude", "a+", encoding="utf-8") as fh:
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-        try:
-            fh.seek(0)
-            existing = fh.read()
-            if pattern not in existing.splitlines():
-                sep = "" if not existing or existing.endswith("\n") else "\n"
-                fh.write(f"{sep}{pattern}\n")
-        finally:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    with open(info / "exclude", "a+", encoding="utf-8") as fh, filelock.held(fh):
+        fh.seek(0)
+        existing = fh.read()
+        if pattern not in existing.splitlines():
+            sep = "" if not existing or existing.endswith("\n") else "\n"
+            fh.write(f"{sep}{pattern}\n")
 
 
 def remove_worktree(root: str | Path, path: str | Path, force: bool = False) -> None:
@@ -1117,7 +1136,29 @@ def remove_worktree(root: str | Path, path: str | Path, force: bool = False) -> 
 def _remove_in_place(root: str | Path, path: str | Path, force: bool) -> None:
     """0.6.2's removal, for a checkout the trash can't take (another volume,
     or no exclusive rename there): not recoverable. Unforced, git refuses a
-    checkout with changes or a lock."""
+    checkout with changes or a lock.
+
+    On Windows git (and rmtree) would delete file by file, leaving a folder
+    half deleted when a process holds one of its files: there trash.delete_whole
+    keeps a folder in use whole, after the checks git's unforced removal makes."""
+    from brindle import trash
+
+    if trash._windows():
+        if not force:
+            registered = next((w for w in list_worktrees(root) if _paths.same(w["worktree"], path)), None)
+            if registered is None:     # git worktree remove: "not a working tree"
+                raise GitError(f"worktree kept: git doesn't know it as a worktree: {path}")
+            if "locked" in registered:
+                raise GitError(f"worktree kept: it is locked: {path}")
+            if dirty_files(path):
+                raise GitError(f"worktree kept: it has changes or untracked files: {path}")
+        try:
+            trash.delete_whole(path)
+        except OSError as e:
+            kept = "worktree kept" if os.path.lexists(path) else "worktree removal stopped part way"
+            raise GitError(f"{kept}: {e}") from e
+        run(["worktree", "prune"], root, check=False)
+        return
     if force:
         shutil.rmtree(path, ignore_errors=True)
         if os.path.lexists(path):
@@ -1128,6 +1169,8 @@ def _remove_in_place(root: str | Path, path: str | Path, force: bool) -> None:
 
 
 def list_worktrees(root: str | Path) -> list[dict[str, str]]:
+    """``git worktree list --porcelain``, one dict per worktree; its
+    ``worktree`` path in brindle's spelling (``paths.native``)."""
     result: list[dict[str, str]] = []
     cur: dict[str, str] = {}
     for line in out(["worktree", "list", "--porcelain"], root).splitlines():
@@ -1137,7 +1180,7 @@ def list_worktrees(root: str | Path) -> list[dict[str, str]]:
             cur = {}
             continue
         key, _, value = line.partition(" ")
-        cur[key] = value or "true"
+        cur[key] = _native(value) if key == "worktree" else value or "true"
     if cur:
         result.append(cur)
     return result
@@ -1570,7 +1613,7 @@ def checkout_lock(path: str | Path, timeout: float | None = None):
         deadline = time.monotonic() + timeout
         while True:
             try:
-                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                filelock.acquire(fh, blocking=False)
                 break
             except BlockingIOError:
                 if time.monotonic() >= deadline:
@@ -1582,7 +1625,7 @@ def checkout_lock(path: str | Path, timeout: float | None = None):
         try:
             yield
         finally:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            filelock.release(fh)
 
 
 class PushRefused(GitError):

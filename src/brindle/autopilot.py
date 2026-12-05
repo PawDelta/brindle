@@ -51,7 +51,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from brindle.config import CONFIG_DIR, WEIGHTS, RepoConfig, config_root, load_repo_config, workspace_config
-from brindle import bus, escapes, knowledge, spawn
+from brindle import bus, escapes, knowledge, pidctl, spawn
 from brindle.db import SMALL_FIX, DB, Agent, Autopilot, GoalArchive, Milestone, Workspace, check_state
 from brindle.profiles import load_profile
 
@@ -1771,7 +1771,9 @@ def run_check(cmd: str, cwd: str, env: dict[str, str], timeout: int,
     output). ``cancel``, if given, is polled while the command runs; when it
     turns true the command is killed and ``CheckCancelled`` is raised."""
     proc = spawn.start(
-        cmd, shell=True, cwd=cwd, env={**os.environ, **env}, stdout=subprocess.PIPE,
+        # shell=True is /bin/sh -c; on Windows it would be cmd without /d /s.
+        spawn.shell_line(cmd) if pidctl.WINDOWS else cmd, shell=not pidctl.WINDOWS,
+        cwd=cwd, env={**os.environ, **env}, stdout=subprocess.PIPE,
         stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL, start_new_session=True,
     )
     if cancel is None:
@@ -1810,10 +1812,8 @@ def run_check(cmd: str, cwd: str, env: dict[str, str], timeout: int,
 
 
 def _kill_group(proc: subprocess.Popen) -> None:
-    import signal
-
     try:
-        os.killpg(proc.pid, signal.SIGKILL)
+        pidctl.kill_tree(proc.pid)
     except (ProcessLookupError, PermissionError):
         proc.kill()
 
@@ -3134,7 +3134,9 @@ def usage_note(u: dict) -> str:
         u["window"], u["window"])
     resets = ""
     if isinstance(u.get("resets_at"), (int, float)):
-        resets = f", resets {time.strftime('%-I:%M%p', time.localtime(u['resets_at'])).lower()}"
+        from brindle import quota
+
+        resets = f", resets {quota.clock(u['resets_at'])}"
     return f"Claude usage at {u['used']:.0f}% of the {window} limit{resets}"
 
 

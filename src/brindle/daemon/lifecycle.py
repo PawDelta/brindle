@@ -2,11 +2,13 @@
 
 A start binds its sockets itself (so their permissions are brindle's, not the
 server's defaults), makes a fresh token and writes ``~/.brindle/daemon.json``
-(0600: socket, port, token, version, pid), which is how the app and
-``daemon status`` / ``daemon stop`` find it. TCP binds 127.0.0.1 only. The
-daemon exits on SIGTERM, after an upgrade of brindle's install (the app
-starts the new one), and with ``--idle-exit`` once nobody has used it for
-IDLE_SECONDS while no agent runs. It removes its files on the way out.
+(0600, or an ACL for this user alone on Windows: socket, port, token, version,
+pid), which is how the app and ``daemon status`` / ``daemon stop`` find it. TCP
+binds 127.0.0.1 only. Windows has only TCP, and ``daemon stop`` ends the daemon
+there at once, with no pause on its way out. The daemon exits on SIGTERM, after
+an upgrade of brindle's install (the app starts the new one), and with
+``--idle-exit`` once nobody has used it for IDLE_SECONDS while no agent runs.
+It removes its files on the way out.
 
 The app's daemon (``--idle-exit``) is a job of the person's launchd that the
 app loaded. It outlives the app (quit, force quit, restarted into an update):
@@ -27,13 +29,11 @@ from __future__ import annotations
 import asyncio
 import atexit
 import contextvars
-import fcntl
 import gc
 import ipaddress
 import json
 import logging
 import os
-import resource
 import signal
 import socket
 import sys
@@ -41,13 +41,15 @@ import tempfile
 import threading
 import time
 from collections import deque
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
 import brindle
-from brindle import app_install, debuglog, procs, spawn, sweep_timing, upgrade
+from brindle import (app_install, debuglog, filelock, pidctl, private_file, procs, spawn, sweep_timing,
+                     upgrade)
 from brindle.config import brindle_home
+from brindle.daemon import peer
 
 HOST = "127.0.0.1"
 MACOS = sys.platform == "darwin"
@@ -66,6 +68,10 @@ log = logging.getLogger(__name__)
 
 def _raise_file_limit() -> None:
     """Finder/launchd can give the daemon a soft limit of just 256 fds."""
+    try:
+        import resource
+    except ImportError:     # Windows: no such limit
+        return
     try:
         soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
         # An unlimited hard limit needn't mean an unlimited daemon; some
@@ -119,6 +125,12 @@ def _is_daemon(pid: int) -> bool:
     that got the pid of one that died without cleaning up)."""
     if not procs.alive(pid):
         return False
+    if pidctl.WINDOWS:      # no ps: the process that wrote daemon.json, by when it began
+        info = read_info()
+        try:
+            return info is not None and info["pid"] == pid and info.get("began") == pidctl.windows_began(pid)
+        except OSError:
+            return False
     cmd = spawn.read(["ps", "-o", "command=", "-p", str(pid)], timeout=procs.PS_LIMIT).stdout
     return "brindle" in cmd and "daemon" in cmd
 
@@ -141,12 +153,10 @@ def _lifecycle_lock() -> Iterator[None]:
     _private_dir(home)
     fd = os.open(home / "daemon.lock", os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        os.fchmod(fd, 0o600)
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        try:
+        if not pidctl.WINDOWS:     # its files have no such mode
+            os.fchmod(fd, 0o600)
+        with filelock.held(fd):
             yield
-        finally:
-            fcntl.flock(fd, fcntl.LOCK_UN)
     finally:
         os.close(fd)
 
@@ -169,24 +179,32 @@ def bind_tcp(port: int = 0) -> socket.socket:
     if not ipaddress.ip_address(HOST).is_loopback:
         raise DaemonError(f"refusing to listen on {HOST}: the daemon binds loopback only")
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    # Windows: SO_REUSEADDR there lets any process bind the same port too and take
+    # the daemon's connections, tokens and all; SO_EXCLUSIVEADDRUSE forbids it.
+    sock.setsockopt(socket.SOL_SOCKET, getattr(socket, "SO_EXCLUSIVEADDRUSE", socket.SO_REUSEADDR), 1)
     sock.bind((HOST, port))
     return sock
 
 
 def _write_private(path: Path, text: str) -> None:
     tmp = path.with_name(f".{path.name}.{os.getpid()}")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write(text)
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, path)
+    tmp.unlink(missing_ok=True)     # a dead process's that had this pid
+    try:
+        with os.fdopen(private_file.create(tmp), "w") as f:
+            f.write(text)
+        os.replace(tmp, path)       # it keeps its mode or its ACL
+    except BaseException:
+        tmp.unlink(missing_ok=True)     # it may hold the token
+        raise
 
 
 def prepare(token: str, *, unix: bool = True, tcp: bool = False,
             sock_path: Path | None = None) -> tuple[list[socket.socket], dict]:
     """Bind the listening sockets and write ``daemon.json``. Refuses when a
-    daemon already runs."""
+    daemon already runs. Where the daemon has no Unix socket (peer.TCP_ONLY)
+    it listens on TCP alone, whatever is asked for."""
+    if peer.TCP_ONLY:
+        unix, tcp = False, True
     if not (unix or tcp):
         raise DaemonError("nothing to listen on: drop --no-socket or add --tcp")
     with _lifecycle_lock():
@@ -196,6 +214,8 @@ def prepare(token: str, *, unix: bool = True, tcp: bool = False,
         socks: list[socket.socket] = []
         info: dict = {"socket": None, "port": None, "token": token,
                       "version": brindle.__version__, "pid": os.getpid()}
+        if pidctl.WINDOWS:
+            info["began"] = pidctl.windows_began(os.getpid())     # for _is_daemon
         if MACOS:
             stamp = upgrade.install.start_stamp
             info["install_stamp"] = list(stamp) if stamp is not None else None
@@ -1703,9 +1723,9 @@ def _says_pausing(pid: int) -> bool:
         return False
 
 
-def _signal(pid: int, sig: int) -> None:
+def _signal(pid: int, end: Callable[[int], None]) -> None:
     try:
-        os.kill(pid, sig)
+        end(pid)
     except (ProcessLookupError, PermissionError):
         pass
 
@@ -1725,7 +1745,7 @@ def stop(*, clock=time.monotonic, wait=threading.Event().wait) -> dict | None:
     if not _is_daemon(pid):
         cleanup(info)
         return None
-    _signal(pid, signal.SIGTERM)
+    _signal(pid, pidctl.terminate)     # Windows: at once, with no pause on its way out
     stopped = clock()
     deadline, said = stopped + STOP_GRACE, False
     while procs.alive(pid):
@@ -1734,7 +1754,7 @@ def stop(*, clock=time.monotonic, wait=threading.Event().wait) -> dict | None:
         elif said:      # its pause is over: what it still does on its way out gets the short wait
             deadline, said = min(clock() + STOP_GRACE, stopped + PAUSE_GRACE), False
         if clock() >= deadline:
-            _signal(pid, signal.SIGKILL)
+            _signal(pid, pidctl.kill)
             break
         wait(0.1)
     cleanup(info)
