@@ -49,7 +49,8 @@ def asks(tmp_path, monkeypatch):
     seen = tmp_path / "asked"
     asker = _script(tmp_path / "asker", f'echo "$*" >> "{seen}"')
     home_config = tmp_path / "gitconfig"
-    home_config.write_text(f'[credential]\n\thelper = !{asker}\n[core]\n\taskPass = {asker}\n'
+    # Forward slashes: git reads a backslash in a config value as an escape (Windows paths).
+    home_config.write_text(f'[credential]\n\thelper = !{asker.as_posix()}\n[core]\n\taskPass = {asker.as_posix()}\n'
                            f'[user]\n\tname = n\n\temail = a@b.c\n')
     for name, value in (("GIT_CONFIG_GLOBAL", str(home_config)), ("GIT_CONFIG_NOSYSTEM", "1"),
                         ("GIT_ASKPASS", str(asker)), ("SSH_ASKPASS", str(asker)),
