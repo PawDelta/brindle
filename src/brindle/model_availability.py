@@ -51,7 +51,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from concurrent.futures import Future
+from concurrent.futures import Future, TimeoutError as FutureTimeout
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Literal, Mapping, TYPE_CHECKING
@@ -176,7 +176,10 @@ class ModelAvailabilityChecker:
     def _catalog(self, profile: Profile, effective_env: Mapping[str, str], cwd: str | None,
                  account_identity: str | None, catalog_context: str | None,
                  timeout: float | None) -> Catalog | Availability:
+        from brindle import spawn
+
         discovery_timeout = self._timeout if timeout is None else min(self._timeout, timeout)
+        wait_budget = spawn.left(discovery_timeout)
         request = Request(profile.provider, profile.base_url, profile.api,
                           profile.api_key_env, dict(effective_env), os.path.abspath(cwd or os.getcwd()))
         # Hash the WHOLE effective environment: provider plugins may choose
@@ -206,7 +209,11 @@ class ModelAvailabilityChecker:
                     future = self._in_flight[key] = Future()
                     mine = True
         if future is not None and not mine:
-            return future.result()
+            remaining = max(0.0, wait_budget - max(0.0, self._clock() - now))
+            try:
+                return future.result(remaining)
+            except FutureTimeout:
+                return Availability("unverified", _FAILURES["timeout"])
         try:
             try:
                 result = self._discover(request, discovery_timeout)

@@ -395,7 +395,7 @@ def trusted(command: str | None = None) -> bool:
 
 _hook_lock = threading.Lock()
 _confirmed: dict[tuple, None] = {}
-_in_flight: dict[tuple, Future[str]] = {}
+_in_flight: dict[tuple, Future[tuple[str, tuple | None]]] = {}
 _MAX_CONFIRMED = 64
 _MAX_REVISION_BYTES = 1024 * 1024
 
@@ -503,9 +503,6 @@ def _verify_and_trust(binary: str, command: str, now: str, home: Path) -> str:
     if post_now != TRUSTED:
         _drop_confirmed(_home_key(home))
         return post_now
-    post_key = _confirmed_key(home, binary, command)
-    if post_key is not None:
-        _record_confirmed(post_key)
     return TRUSTED
 
 
@@ -523,45 +520,49 @@ def ensure(binary: str | None = None, command: str | None = None) -> str:
         return now
     binary = binary or codex_binary()
     home = codex_home()
-    bin_rev = _binary_revision(binary)
-    if bin_rev is None:
+    key = _confirmed_key(home, binary, command)
+    if key is None:
         return _verify_and_trust(binary, command, now, home)
-    key = _confirmed_key(home, binary, command) if now == TRUSTED else None
-    if now == TRUSTED and key is None:
-        return _verify_and_trust(binary, command, now, home)
-    flight_key = (_home_key(home), bin_rev, definition(command), inspect, trust, _AppServer)
     with _hook_lock:
-        if key is not None and key in _confirmed:
+        if now == TRUSTED and key in _confirmed:
             return TRUSTED
-        future = _in_flight.get(flight_key)
+        future = _in_flight.get(key)
         mine = future is None
         if mine:
-            future = _in_flight[flight_key] = Future()
+            future = _in_flight[key] = Future()
     if not mine:
-        result = future.result()
+        result, end_key = future.result()
+        post_now = status(command)
+        if post_now not in (NEW, MOVED, TRUSTED):
+            return post_now
+        post_key = _confirmed_key(home, binary, command)
         if result == TRUSTED:
-            now = status(command)
-            if now not in (NEW, MOVED, TRUSTED):
-                return now
-            rechecked = _confirmed_key(home, binary, command) if now == TRUSTED else None
+            if post_now == TRUSTED and post_key is not None:
+                with _hook_lock:
+                    if post_key in _confirmed:
+                        return TRUSTED
+            return _verify_and_trust(binary, command, post_now, home)
+        if post_key is not None and end_key is not None and post_key == end_key and post_now == result:
+            return result
+        if post_now == TRUSTED and post_key is not None:
             with _hook_lock:
-                if rechecked is not None and rechecked in _confirmed:
+                if post_key in _confirmed:
                     return TRUSTED
-            return _verify_and_trust(binary, command, now, home)
-        return result
+        return _verify_and_trust(binary, command, post_now, home)
     try:
         result = _verify_and_trust(binary, command, now, home)
+        end_key = _confirmed_key(home, binary, command)
     except BaseException as exc:
         with _hook_lock:
-            if _in_flight.get(flight_key) is future:
-                del _in_flight[flight_key]
+            if _in_flight.get(key) is future:
+                del _in_flight[key]
         if not future.done():
             future.set_exception(exc)
         raise
     with _hook_lock:
-        if _in_flight.get(flight_key) is future:
-            del _in_flight[flight_key]
-    future.set_result(result)
+        if _in_flight.get(key) is future:
+            del _in_flight[key]
+    future.set_result((result, end_key))
     return result
 
 
@@ -935,12 +936,21 @@ def trust(binary: str, state: HookState, *, turn_on: bool = False) -> HookState:
         server.close()
     # Written but not yet verified: on record without its definition, which
     # status() reads as MOVED (verify again, and tell), never as a removal.
-    home = _home_key(codex_home())
+    home_path = codex_home()
+    home = _home_key(home_path)
     with permissions.editing() as store:
         store.codex_hook[home] = state.record()
+    pre_bin_rev = _binary_revision(binary)
+    pre_cfg_rev = _file_revision(home_path / "config.toml")
     after = inspect(binary, state.command)
     if after.status != "trusted":
         raise CodexHookError(f"Codex still reports the hooks as {after.status}")
     with permissions.editing() as store:
         store.codex_hook[_home_key(after.config.parent)] = {**after.record(), "definition": definition(after.command)}
+    if pre_bin_rev is not None and pre_cfg_rev is not None:
+        post_key = _confirmed_key(after.config.parent, binary, after.command)
+        if (post_key is not None and post_key[1] == pre_bin_rev and post_key[3] == pre_cfg_rev
+                and status(after.command) == TRUSTED
+                and _confirmed_key(after.config.parent, binary, after.command) == post_key):
+            _record_confirmed(post_key)
     return after

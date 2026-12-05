@@ -1331,8 +1331,140 @@ def test_codex_hook_launch_flags_shares_confirmation_and_rechecks_revisions(ws, 
     assert codex_hook.launch_flags(ws.path) == updated
     assert len(inspections) == before_missing + 2
 
-    # Turning the hook off in Codex is caught cheaply with no inspection.
+    # Atomic binary replacement between trust()'s verification and cache publication must not cache the new binary.
     monkeypatch.setattr("brindle.providers.codex_binary", lambda: str(binary))
+    monkeypatch.setattr(codex_hook, "TIMEOUT", codex_hook.TIMEOUT + 1)
+    replaced_flags = codex_hook.config_flags()
+    replacement = tmp_path / "codex-replacement"
+    replacement.write_text("#!/bin/sh\n# replacement-binary\n", encoding="utf-8")
+    replacement.chmod(0o755)
+    verified_in_trust, binary_replaced = threading.Event(), threading.Event()
+    hook_callback = [None]
+    on_follower_return = [None]
+
+    class HookedAppServer(FakeAppServer):
+        def call(self, method, params):
+            out = super().call(method, params)
+            if method == "hooks/list":
+                with cond:
+                    inspections.append(str(codex_hook.codex_home()))
+                    cond.notify_all()
+                cb = hook_callback[0]
+                if cb is not None:
+                    cb(out)
+            return out
+
+    monkeypatch.setattr(codex_hook, "_AppServer", HookedAppServer)
+
+    def traced_result_v2(self, *a, **kw):
+        in_flight = getattr(codex_hook, "_in_flight", None)
+        lock = getattr(codex_hook, "_hook_lock", None)
+        matched = False
+        if isinstance(in_flight, dict) and lock is not None:
+            with lock:
+                matched = self in in_flight.values()
+            if matched:
+                with cond:
+                    joined.append(1)
+                    cond.notify_all()
+        res = real_result(self, *a, **kw)
+        if matched and on_follower_return[0] is not None:
+            cb = on_follower_return[0]
+            on_follower_return[0] = None
+            cb(res)
+        return res
+
+    monkeypatch.setattr(Future, "result", traced_result_v2)
+
+    def replace_after_trust_verify(out):
+        hooks = out["data"][0]["hooks"]
+        if all(h["trustStatus"] == "trusted" for h in hooks):
+            hook_callback[0] = None
+            verified_in_trust.set()
+            assert binary_replaced.wait(5)
+
+    hook_callback[0] = replace_after_trust_verify
+
+    def do_replace():
+        if verified_in_trust.wait(5):
+            os.replace(replacement, binary)
+            binary_replaced.set()
+
+    replacer = threading.Thread(target=do_replace, daemon=True)
+    replacer.start()
+    try:
+        assert codex_hook.launch_flags(ws.path) == replaced_flags
+        replacer.join(5)
+    finally:
+        binary_replaced.set()
+        replacer.join(5)
+    assert verified_in_trust.is_set() and binary_replaced.is_set()
+    after_replace = len(inspections)
+    assert codex_hook.launch_flags(ws.path) == replaced_flags
+    assert len(inspections) == after_replace + 1
+    assert codex_hook.launch_flags(ws.path) == replaced_flags
+    assert len(inspections) == after_replace + 1
+
+    # Config revision change while a probe is in flight: a new launch does not join the stale flight,
+    # and a follower that already joined revalidates instead of inheriting a stale REMOVED result.
+    other_cfg = codex_hook.codex_home() / "config.toml"
+    trusted_text = other_cfg.read_text(encoding="utf-8")
+    other_cfg.write_text("# flight-one\n" + trusted_text, encoding="utf-8")
+    leader_entered, leader_release = threading.Event(), threading.Event()
+
+    def hold_leader(_out):
+        hook_callback[0] = None
+        leader_entered.set()
+        assert leader_release.wait(5)
+
+    hook_callback[0] = hold_leader
+    leader_out: list[list[str]] = []
+    leader = threading.Thread(target=lambda: leader_out.append(codex_hook.launch_flags(ws.path)), daemon=True)
+    leader.start()
+    try:
+        assert leader_entered.wait(5)
+        other_cfg.write_text("# flight-changed\n" + trusted_text, encoding="utf-8")
+        # Different config revision: must verify immediately rather than wait on leader's stale flight.
+        assert codex_hook.launch_flags(ws.path) == replaced_flags
+        leader_release.set()
+        leader.join(5)
+    finally:
+        leader_release.set()
+        leader.join(5)
+
+    other_cfg.write_text("# flight-two\n" + trusted_text, encoding="utf-8")
+    leader2_entered, leader2_release = threading.Event(), threading.Event()
+    joined_before = len(joined)
+
+    def hold_leader2(_out):
+        hook_callback[0] = None
+        leader2_entered.set()
+        assert leader2_release.wait(5)
+
+    hook_callback[0] = hold_leader2
+    on_follower_return[0] = lambda _res: other_cfg.write_text("# restored\n" + trusted_text, encoding="utf-8")
+    leader2_out: list[list[str]] = []
+    follower2_out: list[list[str]] = []
+    leader2 = threading.Thread(target=lambda: leader2_out.append(codex_hook.launch_flags(ws.path)), daemon=True)
+    follower2 = threading.Thread(target=lambda: follower2_out.append(codex_hook.launch_flags(ws.path)), daemon=True)
+    leader2.start()
+    try:
+        assert leader2_entered.wait(5)
+        follower2.start()
+        with cond:
+            assert cond.wait_for(lambda: len(joined) > joined_before, 5)
+        turn_off_in_codex()
+        leader2_release.set()
+        leader2.join(5)
+        follower2.join(5)
+    finally:
+        leader2_release.set()
+        leader2.join(5)
+        follower2.join(5)
+    assert leader2_out == [[]]
+    assert follower2_out == [replaced_flags]
+
+    # Turning the hook off in Codex is caught cheaply with no inspection.
     turn_off_in_codex()
     before_off = len(inspections)
     assert codex_hook.launch_flags(ws.path) == []
