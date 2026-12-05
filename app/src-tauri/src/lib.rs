@@ -261,20 +261,13 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // The relaunch helper (instance::relaunch) is handled before anything else, so it never
-    // sets up the app or gets a Dock tile: it waits for the old instance (and a pausing
-    // daemon of its) to exit, opens the bundle as the one instance, and ends.
+    // sets up the app or gets a Dock tile. It waits for the old app instance to exit,
+    // opens the bundle, and ends. Engine handover happens during startup.
     #[cfg(target_os = "macos")]
     {
         let args: Vec<String> = std::env::args().collect();
-        let wait = |pid| {
-            let exited = instance::wait_for_exit(pid);
-            if exited {
-                daemon::wait_for_predecessor(pid);
-            }
-            exited
-        };
         let open = |mut open: std::process::Command| i32::from(!open.status().is_ok_and(|status| status.success()));
-        if let Some(code) = instance::start(&args, wait, open, run_app) {
+        if let Some(code) = instance::start(&args, instance::wait_for_exit, open, run_app) {
             std::process::exit(code);
         }
     }
@@ -299,7 +292,6 @@ fn run_app() {
         Some(instance::AFTER_EXIT_FLAG) => {
             if let Some(pid) = std::env::args().nth(2).and_then(|pid| pid.parse().ok()) {
                 instance::wait_for_exit(pid);
-                daemon::wait_for_predecessor(pid);
             }
         }
         _ => {}
