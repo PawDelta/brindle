@@ -822,7 +822,11 @@ def spawn(
         from brindle import codemap
         codemap.seed_session(ws.path, ws.repo_root)
     if defer_launch and db.path != ":memory:":
-        threading.Thread(target=copy_context().run, name=f"brindle-launch-{agent_id[:4]}", daemon=True, args=(
+        # The deferred launch runs after the request has answered and Deadlines
+        # has stopped its spawn deadline, so never bind the launch thread to it.
+        with processes.after_response():
+            ctx = copy_context()
+        threading.Thread(target=ctx.run, name=f"brindle-launch-{agent_id[:4]}", daemon=True, args=(
             _launch_deferred, db.path, agent, ws, prompt, watch_pane, background_setup, launched)).start()
         return agent
     try:
