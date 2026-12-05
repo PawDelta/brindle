@@ -162,7 +162,7 @@ def test_opaque_code_redirections_preserve_rewrites_and_path_denies(tmp_path, co
     uncertain = decide("protected", prefix="cd ..; ", cwd=str(origin))
     assert uncertain.decision == "deny"
     assert uncertain.reason == p.SHELL_SYNTAX_GUIDANCE
-    # Spelled as bash takes it on Windows too (C:/x): an unquoted C:\x is two paths (test_windows_paths).
+    # Spelled as bash takes it on Windows too (C:/x): an unquoted C:\x is two paths (test_permissions_windows_paths).
     assert decide((tmp_path / "out").as_posix(), prefix="cd ..; ", cwd=str(origin)).decision == "ask"
 
 
