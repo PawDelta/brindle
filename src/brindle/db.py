@@ -607,6 +607,12 @@ CREATE TABLE IF NOT EXISTS tasks (
     started_at REAL
 );
 CREATE INDEX IF NOT EXISTS tasks_repo_root ON tasks(repo_root);
+-- The next preflight consent presented for a queued worker. The payload
+-- contains the action's launch context and fingerprint, never its key.
+CREATE TABLE IF NOT EXISTS task_worker_consents (
+    task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    item TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS plan_tasks (
     plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
     worker_id TEXT NOT NULL,
@@ -2258,6 +2264,7 @@ WAITER_CLAIM = "waiter-claim:"   # agent_marks kind prefix, then the waiter's pi
 # {token, ref, until}. Until ``until`` it holds the supervisor's queue (DB.pop_pending):
 # mail waits for the fresh session instead of waking the one about to stop.
 RESTART_HOLD = "supervisor-restart"
+NATIVE_RECOVERY = "native-credential-recovery"
 RESULT_EVENT_CHARS = 2000   # of a result carried in its "agent.result" event
 
 
@@ -4301,21 +4308,22 @@ class DB:
                               (agent_id, row["tool_use_id"]))
 
     def pop_pending(self, agent_id: str, pane_mark: Callable[[Message], str] | None = None,
-                    waiter_pid: int | None = None) -> Message | None:
+                    waiter_pid: int | None = None, *, message_id: int | None = None) -> Message | None:
         """Atomically claim the oldest undelivered message, if any. None while
         a pane delivery holds the queue (agents._resume_pane_delivery goes first).
         ``pane_mark``: the claim is a pane delivery's, whose mark (what this
         returns for the message) owns the undelivered row from here on, so a
         process that dies before its first write loses nothing. ``waiter_pid``:
         the claim is that waiter's, recorded with it (see ``waiter_claims``).
+        ``message_id`` restricts the claim to a checkpoint's original inbox row.
         None too while a supervisor restart holds the queue (RESTART_HOLD)."""
         with self.tx() as c:
             if _pane_delivery_message(c, agent_id) is not None or _restart_holds(c, agent_id):
                 return None
             row = c.execute(
                 "SELECT * FROM inbox WHERE agent_id=? AND delivered_at IS NULL "
-                "AND COALESCE(held,0)=0 ORDER BY id LIMIT 1",
-                (agent_id,),
+                "AND COALESCE(held,0)=0" + (" AND id=?" if message_id is not None else "") + " ORDER BY id LIMIT 1",
+                (agent_id, message_id) if message_id is not None else (agent_id,),
             ).fetchone()
             if not row:
                 return None
@@ -4406,6 +4414,23 @@ class DB:
             c.execute("UPDATE inbox SET delivered_at=NULL WHERE id=? AND agent_id=?",
                       (message_id, agent_id))
             self._drop_unwritten_pane_mark(c, agent_id, message_id)
+
+    def hold_native_recovery(self, agent_id: str, message_ids: list[int]) -> None:
+        """Preserve the inputs and block fresh execution until the checkpoint commits."""
+        with self.tx() as c:
+            c.execute("INSERT OR REPLACE INTO agent_marks (agent_id, kind, value) VALUES (?,?,?)",
+                      (agent_id, NATIVE_RECOVERY, ""))
+            c.executemany("UPDATE inbox SET delivered_at=NULL WHERE agent_id=? AND id=?",
+                          [(agent_id, mid) for mid in message_ids])
+
+    def checkpoint_native_recovery(self, agent_id: str, checkpoint: str, drained_ids: list[int]) -> None:
+        """Commit the masked checkpoint together with the inputs already in it."""
+        with self.tx() as c:
+            c.execute("UPDATE agent_marks SET value=? WHERE agent_id=? AND kind=?",
+                      (checkpoint, agent_id, NATIVE_RECOVERY))
+            now = time.time()
+            c.executemany("UPDATE inbox SET delivered_at=? WHERE agent_id=? AND id=?",
+                          [(now, agent_id, mid) for mid in drained_ids])
 
     PANE_STAGES = (None, "lead", "body", "submitted")
 
@@ -6561,12 +6586,12 @@ class DB:
     def set_task_waiting(self, task_id: str, why: str, since: float) -> bool:
         """Record why pending task ``task_id`` waits for room (and when it
         began, kept once set), only while it is still pending: False when it
-        was claimed, cancelled or started meanwhile, so a stale writer changes
-        nothing."""
+        was claimed, cancelled, started or held for consent meanwhile."""
         with self.tx() as c:
             return c.execute(
                 "UPDATE tasks SET waiting=?, waiting_since=COALESCE(waiting_since, ?) "
-                "WHERE id=? AND state='pending'", (why, since, task_id),
+                "WHERE id=? AND state='pending' AND NOT EXISTS "
+                "(SELECT 1 FROM task_worker_consents WHERE task_id=tasks.id)", (why, since, task_id),
             ).rowcount == 1
 
     def claim_wait_note(self, task_id: str, at: float) -> bool:

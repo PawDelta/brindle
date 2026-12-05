@@ -1,14 +1,19 @@
 import { connectDaemon, inTestContext } from "../../test/harness";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useContext, useState } from "react";
+import { DaemonContext } from "../../api/context";
+import type { AppUpdates } from "../../api/tauri";
+import { AppUpdateProvider } from "../../components/AppUpdateBanner";
+import { Sidebar } from "../../components/Sidebar";
+import { UsageProvider } from "../../store/usage";
 import { PanesReadyContext, type PanesReady } from "../../store/panes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAppStore } from "../../store/store";
 import { DaemonClient } from "../../api/client";
 import { type PtyStatus, type PtyViewHandlers, type PtyViews, type PtyViewTarget } from "../../api/ptyView";
-import type { GoalDTO, InboxItemDTO, SessionDTO } from "../../api/schema";
+import type { AgentDTO, GoalDTO, InboxItemDTO, SessionDTO } from "../../api/schema";
 import type { SheetRef } from "../../routes";
-import { BASE_URL, PANE_DEAD_LINE, TOKEN, flush, FakeDaemon, type DaemonData, type Pane } from "../../test/fakeDaemon";
+import { BASE_URL, PANE_DEAD_LINE, TOKEN, flush, FakeDaemon, FakeSocket, type DaemonData, type Pane } from "../../test/fakeDaemon";
 import { REPO, permission, permissionInTerminal, root, windowOf, windowed, worker } from "../../test/fixtures";
 import { NO_SHELL, NO_WINDOW } from "./ProviderSurface";
 import { SessionScreen } from "./SessionScreen";
@@ -16,6 +21,7 @@ import { agentIds, sessionTree, sessionWork } from "./tree";
 import { clearChatDrafts } from "./Chat/ChatBox";
 import { liveWorkers } from "../../store/overview";
 import { SessionContext, sidebarChanges } from "../../components/SessionContext";
+import type { NativeEvent } from "./Native/events";
 
 describe("sessionWork", () => {
   it.each(["tree", "worker list", "worker count"])("excludes past workers from the %s while keeping their running children", (place) => {
@@ -28,7 +34,7 @@ describe("sessionWork", () => {
     if (place === "worker count") expect(liveWorkers([past, dismissed, child], {})).toBe(1);
   });
 
-  const agent = (id: string, parent_id: string | null = null) => ({ id, profile: "claude", provider: "claude", status: "processing", mode: "worker", parent_id, subagents: [] });
+  const agent = (id: string, parent_id: string | null = null): AgentDTO => ({ id, profile: "claude", provider: "claude", surface: "terminal", status: "processing", mode: "worker", parent_id, subagents: [] });
   const ws = (id: string, ...agents: ReturnType<typeof agent>[]) => ({ id, name: id, branch: id, path: `/r/${id}`, agents });
 
   it("finds a session's agents and workspaces with its root out of the snapshot, across left-out ancestors, each workspace once", () => {
@@ -228,6 +234,20 @@ function mount(terminals: Record<string, Pane>, data: Partial<DaemonData> = {}, 
   const term = () => fake.Xterm.all.at(-1)!;
   return { daemon, sync, term, opened };
 }
+
+/* The app's sidebar beside the session, on that session's route. */
+function WithSidebar({ children }: { children: ReactNode }) {
+  const client = useContext(DaemonContext)!;
+  return (
+    <AppUpdateProvider updates={{} as AppUpdates}>
+      <UsageProvider client={client}>
+        <Sidebar route={{ screen: "session", root: "sup1", repo: REPO, agent: "sup1" }} navigate={() => {}} />
+        {children}
+      </UsageProvider>
+    </AppUpdateProvider>
+  );
+}
+const sessionRowOf = (id: string) => document.querySelector(`button[data-tree-session="${id}"]`);
 
 const pick = (id: string) => fireEvent.click(within(screen.getByTestId("tree")).getByText(id));
 const shownAgent = () => screen.getByTestId("agent-id").textContent;
@@ -883,6 +903,85 @@ describe("SessionScreen", () => {
     fireEvent.click(confirm);
     await waitFor(() => expect(opened).toEqual([["new1", REPO]]));
     expect(daemon.requests.filter((r) => r.method === "POST").map((r) => [r.path, r.body])).toEqual([["/sessions/sup1/handover", { to: "dev/next", note: "merge w1 first" }]]);
+  });
+
+  it.each(["accessible", "locked"] as const)("reads a paused native session outside the live snapshot when it is %s", async (access) => {
+    const native: AgentDTO = { ...root.agents![0], provider: "native", surface: "native" };
+    let pausedDetail: AgentDTO | undefined;
+    const events: NativeEvent[] = [
+      { v: 1, seq: 1, ts: 1, type: "turn_start", content: "go" },
+      { v: 1, seq: 2, ts: 2, type: "error", kind: "CredentialError", credential: "aws", message: "Credentials unavailable" },
+      { v: 1, seq: 3, ts: 3, type: "turn_end", reason: "error", steps: 0 },
+    ];
+    const { daemon, sync } = mount({}, { workspaces: [{ ...root, agents: [native] }] }, (daemon) => {
+      vi.stubGlobal("WebSocket", class extends FakeSocket {
+        constructor(url: string) { super(daemon, url); }
+        send(frame: string) {
+          super.send(frame);
+          if (this.authed && this.url.searchParams.get("agent") === native.id) {
+            this.deliver({ type: "agent_events", agent_id: native.id, events });
+          }
+        }
+      });
+      return async (input, init) => {
+        if (pausedDetail && String(input).endsWith(`/agents/${native.id}`)) return Response.json(pausedDetail);
+        return daemon.fetch(input, init);
+      };
+    });
+    expect((await screen.findByTestId("stopped")).dataset.state).toBe("credentials");
+
+    pausedDetail = { ...native, status: "exited", locked: access === "locked" ? "another identity" : undefined };
+    daemon.data.workspaces = [{ ...root, agents: [] }];
+    daemon.data.sessions = [{ ...session, status: "paused" }];
+    await act(async () => {
+      daemon.publish("session.paused", { root_id: native.id });
+      await sync.refresh();
+    });
+    await screen.findByTestId("session-id");
+    await waitFor(() => expect(screen.getByTestId("session-status").dataset.state).toBe("paused"));
+
+    if (access === "locked") {
+      const card = await screen.findByRole("region", { name: /Locked by/ });
+      expect(within(card).queryByRole("button", { name: "Continue" })).toBeNull();
+      expect(screen.queryByTestId("native-conversation")).toBeNull();
+      return;
+    }
+    const card = await screen.findByTestId("stopped");
+    expect(card.dataset.state).toBe("credentials");
+    await act(async () => fireEvent.click(within(card).getByRole("button", { name: "Continue" })));
+    expect(daemon.data.sessions[0].status).toBe("idle");
+    expect(daemon.data.workspaces[0].agents?.some((agent) => agent.id === native.id)).toBe(true);
+  });
+
+  it("offers Continue in a native session's header and keeps its sidebar row when it pauses before the lists say so", async () => {
+    const native: AgentDTO = { ...root.agents![0], provider: "native", surface: "native", model_display: "Claude Sonnet 4.5" };
+    const withSidebar = (node: ReactNode) => <WithSidebar>{node}</WithSidebar>;
+    const { daemon, sync } = mount({}, { workspaces: [{ ...root, agents: [native] }] }, undefined, "sup1", ["sup1"], REPO, undefined, withSidebar);
+    const header = await screen.findByTestId("native-header");
+    await within(header).findByRole("button", { name: "Pause" });
+    await waitFor(() => expect(sessionRowOf("sup1")).not.toBeNull());
+
+    // Its runner stopped on a sign-in failure: the snapshot has the root paused, and the lists, read
+    // in the moment between the chat exiting and the session pausing, have it in neither list.
+    daemon.data.sessions = [];
+    daemon.data.workspaces = [{ ...root, agents: [{ ...native, status: "paused" }] }];
+    const reads = () => daemon.requests.filter((r) => r.method === "GET" && r.path === "/sessions").length;
+    const before = reads();
+    await act(async () => {
+      daemon.publish("agent.status", { agent_id: native.id, root_id: native.id, payload: { status: "paused" } });
+      // Its runner has exited: the liveness sweep says its pane is gone.
+      daemon.send({ type: "liveness", agents: { [native.id]: false } });
+      await sync.refresh();
+    });
+    // The lists have been read again since (without it).
+    await waitFor(() => expect(reads()).toBeGreaterThan(before));
+    await act(flush);
+
+    await within(screen.getByTestId("native-header")).findByRole("button", { name: "Continue" });
+    expect(within(screen.getByTestId("native-header")).queryByRole("button", { name: "Pause" })).toBeNull();
+    expect(sessionRowOf("sup1")).not.toBeNull();
+    // Its row, still in the live group, says paused as the header does.
+    expect(screen.getByRole("button", { name: /sup1's agents/ }).dataset.state).toBe("paused");
   });
 
   it("shows a paused session as a card that names it, and continues it from the bar: the engine's preflight first when it asks", async () => {

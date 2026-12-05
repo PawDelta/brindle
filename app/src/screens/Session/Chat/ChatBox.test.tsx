@@ -124,6 +124,27 @@ describe("ChatBox send owner", () => {
   });
 });
 
+describe("ChatBox Stop", () => {
+  it("Stop cancels the running turn once, however often it is clicked while that is on its way", async () => {
+    let stops = 0;
+    let finish!: () => void;
+    const onStop = () => {
+      stops += 1;
+      return new Promise<void>((resolve) => { finish = resolve; });
+    };
+    const server = new ChatServer();
+    const { view } = mount(server);
+    expect(screen.queryByTestId("chat-stop")).toBeNull();    // nothing is running
+    view.rerender(<ChatBox client={server} agentId="a" busy queue={[]} agent="developer" onStop={onStop} />);
+    fireEvent.click(screen.getByTestId("chat-stop"));
+    fireEvent.click(screen.getByTestId("chat-stop"));
+    expect(stops).toBe(1);
+    await act(async () => finish());
+    fireEvent.click(screen.getByTestId("chat-stop"));
+    expect(stops).toBe(2);
+  });
+});
+
 describe("ChatBox queue owner", () => {
   it("queue busy Send holds the full draft and shows a compact chip inside the box", async () => {
     const server = new ChatServer();

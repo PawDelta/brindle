@@ -34,7 +34,8 @@ import { providerName } from "../../store/overview";
 import { PanesReadyContext, panesReadyFor } from "../../store/panes";
 import type { Recovery } from "./useContinue";
 import { RestartHistory } from "./RestartHistory";
-import { chatContrast, chatTheme } from "./Chat/ChatPane";
+import { NativeSurface } from "./Native/NativeSurface";
+import { TerminalFrame, chatContrast, chatTheme } from "./Chat/ChatPane";
 import { claudePromptRegion, promptClipRows, type PromptRegion } from "./Chat/ChatPane";
 import { visualsGate, withTypedWords, withVisualInput } from "./Visuals/terminalInput";
 
@@ -64,6 +65,47 @@ export interface ProviderSurfaceProps {
   /* Where what's typed or pasted in the pane goes while its prompt is cropped (the message box): a permission
      question or picker has the keyboard back. */
   onComposeText?(text: string): void;
+  /* A drawn agent (surface "native") shows its conversation, not its pane, unless the person asked for
+     the pane itself ("Show raw" in the ⋯ menu). */
+  raw?: boolean;
+  /* What the native view calls the agent ("developer"), and where its commands run. */
+  name?: string;
+  where?: string;
+  /* The Inbox, for a permission request its card holds (Native/permission.ts). */
+  inbox?: InboxItemDTO[];
+}
+
+/* The drawn view for a native-surface agent, its pane otherwise. A locked session is the pane's card's
+   business: its conversation isn't this identity's to show. The pane sits in the terminal's card
+   (TerminalFrame, on the light palette's ground in light); the drawn view has none: its conversation is on
+   the page itself, the message box under it the only raised thing (design native-view-r3). */
+export function ProviderSurface(props: ProviderSurfaceProps) {
+  const { agent: listed, raw = false, root, sessionStatus } = props;
+  const client = useContext(DaemonContext);
+  const appTheme = useAppTheme();
+  // Paused roots leave the live snapshot. The agent detail still identifies the
+  // native surface and tells us whether this identity can open its transcript.
+  const pausedRoot = !listed && (sessionStatus === "paused" || sessionStatus === "failed") ? root : undefined;
+  const lookup = useMemo(() => client && pausedRoot ? { client, id: pausedRoot } : null, [client, pausedRoot]);
+  const [detail, setDetail] = useState<{ lookup: NonNullable<typeof lookup>; agent: AgentDTO } | null>(null);
+  useEffect(() => {
+    if (!lookup) return;
+    let current = true;
+    void lookup.client.agent(lookup.id).then((agent) => {
+      if (current && agent.id === lookup.id && agent.surface === "native") setDetail({ lookup, agent });
+    }, () => {});
+    return () => { current = false; };
+  }, [lookup]);
+
+  const agent = listed ?? (detail && detail.lookup === lookup ? detail.agent : null);
+  if (agent && agent.surface === "native" && !raw && !agent.locked) {
+    return <NativeSurface agent={agent} name={props.name || agent.role || agent.profile} recovery={props.recovery} inbox={props.inbox} where={props.where} />;
+  }
+  return (
+    <TerminalFrame ground={appTheme === "light" ? chatTheme("light").background : undefined} data-testid="terminal-surface">
+      <TerminalSurface {...props} agent={agent} />
+    </TerminalFrame>
+  );
 }
 
 const STOPPED = new Set(["paused", "done", "failed", "exited"]);
@@ -81,7 +123,8 @@ type Card =
    `unshowable`: why a live pane can't be shown here (the pty view's status). */
 export function surfaceCard(agent: AgentDTO | null, alive: boolean | undefined, sessionStatus: string | null | undefined, view: TerminalView | null, credentials: InboxItemDTO | null | undefined, unshowable?: string | null): Card | null {
   if (sessionStatus === "resuming" && !agent?.locked) return { kind: "returning" };
-  const name = agent ? providerName(agent.provider) : "The session";
+  // A CLI's pane is the CLI's ("Claude Code"); a native agent's is its model's, named as its header names it.
+  const name = !agent ? "The session" : agent.provider === "native" && agent.model_display ? agent.model_display : providerName(agent.provider);
   if (!agent) {
     if (sessionStatus === "starting") return { kind: "starting" };
     if (sessionStatus === "failed") return { kind: "failed", title: `${name} failed`, why: "Its supervisor stopped with an error." };
@@ -116,7 +159,7 @@ interface PaneCheck {
   found: AgentDTO;
 }
 
-export function ProviderSurface({ repo, root, agent: listedAgent, alive, sessionStatus, restarting = false, sessionName, credentials, recovery, hidePrompt = false, onComposeText }: ProviderSurfaceProps) {
+function TerminalSurface({ repo, root, agent: listedAgent, alive, sessionStatus, restarting = false, sessionName, credentials, recovery, hidePrompt = false, onComposeText }: ProviderSurfaceProps) {
   const [view, setView] = useState<TerminalView | null>(null);
   // Light: the light palette and ground; dark keeps the shell block's own colours (PtyTerminal's default). Both
   // lift text (chatContrast): in dark to AA against every cell's ground; in light to AA on the pane's own field and

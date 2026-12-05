@@ -33,6 +33,14 @@ export interface ChatBoxProps {
   dropping?: boolean;
   /** What's typed or pasted in the agent's pane while the box stands in for its hidden prompt comes here. */
   typing?: Ref<ChatBoxTyping>;
+  /** The agent's name ("developer"), for the status line: it names the agent, as the header does. */
+  agent?: string;
+  /** Its turn waits on the person's answer to a permission card above the box. */
+  asking?: boolean;
+  /** The person's Stop for the running turn: shown beside Send while `busy`. */
+  onStop?(): Promise<unknown>;
+  /** In the drawn session view: prose-size text, the softer edge and its one shadow. */
+  native?: boolean;
 }
 
 /** Text typed elsewhere (the agent's pane) put in the box at its caret, the keyboard moved to the box with it:
@@ -103,7 +111,8 @@ export const clearChatDrafts = () => {
 type Next<T> = T | ((now: T) => T);
 const resolve = <T,>(next: Next<T>, now: T): T => (typeof next === "function" ? (next as (now: T) => T)(now) : next);
 
-export function ChatBox({ client, agentId, busy, queue, droppedFiles, onFilesConsumed, onChanged, recipient = "Claude Code", provider = "Claude", dropping = false, typing }: ChatBoxProps) {
+export function ChatBox({ client, agentId, busy, queue, droppedFiles, onFilesConsumed, onChanged, recipient = "Claude Code", provider = "Claude", dropping = false, typing, agent, asking = false, onStop, native = false }: ChatBoxProps) {
+  const [stopping, setStopping] = useState(false);
   // -- send owner -------------------------------------------------------------
   // One-line composer grows to 40vh, then scrolls; controls remain visible.
   // Enter submits, Shift+Enter inserts a newline; IME composition never submits.
@@ -361,7 +370,8 @@ export function ChatBox({ client, agentId, busy, queue, droppedFiles, onFilesCon
       <div
         data-testid="chat-composer"
         style={{ maxHeight: "40vh" }}
-        className="flex min-h-0 flex-col rounded-[10px] border border-line-strong bg-field transition-[border-color,box-shadow] duration-150 focus-within:border-pass focus-within:shadow-[0_0_0_3px_var(--pass-soft)]"
+        className={`flex min-h-0 flex-col rounded-[10px] border bg-field transition-[border-color,box-shadow] duration-150 focus-within:border-pass focus-within:shadow-[0_0_0_3px_var(--pass-soft)] ${native ? "border-line shadow-[0_1px_2px_rgba(0,0,0,.04),0_8px_24px_-12px_rgba(0,0,0,.16)]" : "border-line-strong"}`}
+        data-native={native || undefined}
       >
         {(waiting.length > 0 || files.length > 0 || pastes.length > 0) && (
           <div className="flex min-h-0 shrink flex-col gap-2 overflow-y-auto px-3 pt-3">
@@ -432,11 +442,11 @@ export function ChatBox({ client, agentId, busy, queue, droppedFiles, onFilesCon
           style={{
             overflowY: "auto",
             resize: "none",
-            minHeight: 22,
+            minHeight: native ? 24 : 22,
             // The top line fades while there is more above it.
             ...(scrolled ? { maskImage: "linear-gradient(to bottom, transparent, #000 26px)", WebkitMaskImage: "linear-gradient(to bottom, transparent, #000 26px)" } : {}),
           }}
-          className="mt-3 block w-full shrink bg-transparent px-4 text-sm leading-[22px] text-ink outline-none placeholder:text-ink-3"
+          className={`mt-3 block w-full shrink bg-transparent px-4 text-ink outline-none placeholder:text-ink-3 ${native ? "text-[15px] leading-[24px]" : "text-sm leading-[22px]"}`}
         />
         <div className="flex shrink-0 items-center gap-2 px-3 pb-2.5 pt-1.5">
           <button
@@ -462,13 +472,35 @@ export function ChatBox({ client, agentId, busy, queue, droppedFiles, onFilesCon
           <div className="min-w-0 flex-1 text-[13px]">
             {error ? (
               <p role="alert" className="truncate text-sap" title={error}>{error}</p>
+            ) : asking ? (
+              <p className="flex items-center gap-2 truncate text-ink-3" data-testid="chat-waiting">
+                <span className="size-1.5 shrink-0 rounded-full bg-sap" aria-hidden />
+                Waiting on your answer above. Send adds your message to the queue.
+              </p>
             ) : busy ? (
               <p className="flex items-center gap-2 truncate text-ink-3" data-testid="chat-busy">
                 <span className="size-1.5 shrink-0 rounded-full bg-branch" aria-hidden />
-                {provider} is working. Send adds your message to the queue.
+                {agent ?? provider} is working. Send adds your message to the queue.
               </p>
             ) : null}
           </div>
+          {busy && onStop && (
+            <button
+              type="button"
+              className={button}
+              data-testid="chat-stop"
+              disabled={stopping}
+              onClick={() => {
+                // One Stop at a time: a second click while the first is on its way is not sent again.
+                if (stopping) return;
+                setStopping(true);
+                setError(null);
+                onStop().catch((e: unknown) => setError(said(e))).finally(() => setStopping(false));
+              }}
+            >
+              Stop
+            </button>
+          )}
           <button type="button" className={main} disabled={!canSend || pending !== null} onClick={() => void submit().then(() => editor.current?.focus())}>
             Send
           </button>

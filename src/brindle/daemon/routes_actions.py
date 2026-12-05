@@ -294,7 +294,9 @@ def start_session(db: DB, params: dict, body: Body) -> Any:
                 if git.missing_user_identity(repo_root):
                     raise ServiceError("git_identity_missing", git.IDENTITY_MESSAGE, 409)
                 provider = svc.supervisor_provider(repo_root, provider)
-                blocked = session_blockers(db, repo, provider)
+                # A lead on brindle's own loop has no CLI to install or sign in to: its
+                # preflight is its resolved route's, with the pick's model and profile (svc.start).
+                blocked = session_blockers(db, repo, provider) if provider != "native" else None
                 if blocked:
                     usable = svc.usable_providers(repo_root) if provider else []
                     return SessionBlocked(blocked.items, [p for p in usable if p != provider])
@@ -302,7 +304,9 @@ def start_session(db: DB, params: dict, body: Body) -> Any:
                         prompt=_get(body, "prompt"), watch=_get(body, "watch", bool, True),
                         autopilot=_get(body, "autopilot", bool), branch=branch,
                         worktree=worktree, choice=_get(body, "choice"),
-                        session_id=_get(body, "session_id"), fetched=fetched, defer=True)
+                        session_id=_get(body, "session_id"), fetched=fetched, defer=True,
+                        # New session's "In brindle" pick (native.leads): what the lead runs on.
+                        model=_get(body, "model"), profile=_get(body, "profile"))
     if isinstance(got, svc.Opened):
         return {"opened": SessionDTO.from_agent(got.root).to_json()}
     if isinstance(got, svc.Started):
@@ -633,6 +637,104 @@ def inbox_action(db: DB, params: dict, body: Body) -> Any:
 # -- agents ----------------------------------------------------------------------
 
 
+def resend_native_request(db: DB, params: dict, body: Body) -> Any:
+    """``POST /agents/{id}/resend {request}``: release that transcript event's wait."""
+    from brindle import identity_lock
+    from brindle.daemon.holds import RESENDS
+
+    a = _agent(db, params["id"])
+    identity_lock.ensure(a)
+    if a.provider != "native":
+        raise ServiceError("conflict", f"{a.id} isn't a native agent", 409)
+    request_id = _get(body, "request", required=True)
+    return {"delivered": RESENDS.deliver(a.id, request_id, request_id, "resend")}
+
+
+def answer_native_permission(db: DB, params: dict, body: Body) -> Any:
+    """``POST /agents/{id}/permission {request, answer, pattern?}``: the
+    person's answer to native agent ``id``'s ``permission_request`` event
+    (brindle.native.asks): allow_once, allow_pattern (``pattern``, an
+    allowed_tools entry covering the call; the exact call when left out, kept
+    for the agent's profile in this repo) or deny. Handed to the loop through
+    the daemon's hold only. The first answer wins: one to a request already
+    answered, or no longer held, is ignored (``ignored``), and changes nothing."""
+    from brindle import identity_lock
+    from brindle.daemon.holds import HOLDS
+    from brindle.native import asks
+
+    a = _agent(db, params["id"])
+    identity_lock.ensure(a)
+    request_id = _get(body, "request", required=True)
+    answer = _get(body, "answer", required=True)
+    if answer not in asks.ANSWERS:
+        raise ServiceError("invalid", f"answer must be one of {', '.join(asks.ANSWERS)}")
+    if a.provider != "native":
+        raise ServiceError("conflict", f"{a.id} isn't a native agent: answer it in the Inbox", 409)
+    hold = HOLDS.held(a.id, request_id)
+    if hold is None or hold.answer is not None:
+        outcome = "answered" if hold is not None else HOLDS.outcome(request_id)
+        if outcome is None:
+            raise ServiceError("not_found", f"{a.id} has no permission request {request_id}", 404)
+        return {"ignored": True, "request": request_id, "outcome": outcome}
+    if any(row["tool_use_id"] == request_id for row in db.permission_requests_of(a.id)):
+        # The Inbox card's own hold (the fallback): answered there, by its digest.
+        raise ServiceError("conflict", f"{a.id}'s request {request_id} is in the Inbox: answer it there", 409)
+    rule, keep = None, None
+    if answer == "allow_pattern":
+        if not hold.keepable:
+            raise ServiceError("conflict", f"{a.id}'s request {request_id} is asked by the shared permission "
+                                           "policy, which a kept pattern can't change: allow it once", 409)
+        rule = _native_rule(db, a, request_id, hold.digest, _get(body, "pattern"))
+        keep = functools.partial(asks.add_allowed, _workspace(db, a.workspace_id).repo_root, a.profile, rule)
+    # Claimed and settled in one step, and the grant kept only once the loop has
+    # taken this answer and confirmed it (holds.Holds.ack, before it reads the grants
+    # again): a stale, expired or already-answered hold, one that ends first, or an
+    # answer lost on its way to the loop keeps nothing.
+    if not HOLDS.deliver(a.id, request_id, hold.digest, answer, on_consume=keep):
+        return {"ignored": True, "request": request_id, "outcome": HOLDS.outcome(request_id) or "answered"}
+    bus.publish_agent(db, "permission.answered", a.id, request_id=request_id, choice=answer, via="app")
+    return {"request": request_id, "answer": answer, "rule": rule, "delivered": True}
+
+
+def _native_rule(db: DB, a: Agent, request_id: str, digest: str, pattern: str | None) -> str:
+    """What allow_pattern keeps for the call held under ``digest``: with no
+    ``pattern``, an exact grant of that call (permissions.exact_grant), which
+    nothing reads wider (a compound command, a path with glob characters);
+    else ``pattern``, an allowed_tools entry for the call's tool that covers
+    it. The call it is checked against is the one held: the request's event
+    counts only where its tool and arguments are what the hold's digest
+    names, and an id that any other event reuses is refused."""
+    import hmac
+
+    from brindle.daemon.routes_read import native_events_path
+    from brindle.native import events as native_events
+    from brindle.native.permissions import Permissions, call_digest, exact_grant
+
+    pattern = " ".join((pattern or "").split())
+    if not pattern:
+        return exact_grant(digest)
+    path = native_events_path(db, a.id)
+    found: list[dict] = []
+    if path:
+        follower = native_events.Follower(path, 0)
+        while page := follower.events(native_events.PAGE):
+            found += [e for e in page if e.get("type") == "permission_request" and e.get("id") == request_id]
+    if not found:
+        raise ServiceError("conflict", f"{a.id}'s request {request_id} isn't in its events", 409)
+    calls = [(e.get("tool"), e.get("arguments")) for e in found]
+    if any(not isinstance(tool, str) or not isinstance(args, dict)
+           or not hmac.compare_digest(call_digest(tool, args), digest) for tool, args in calls):
+        raise ServiceError("conflict", f"{a.id}'s request {request_id} isn't the call it holds, as its events "
+                                       "show it: allow it once, or allow exactly this call", 409)
+    tool, args = calls[0]
+    rules = Permissions("default", [pattern]).rules
+    if len(rules) != 1 or rules[0][0] != tool:
+        raise ServiceError("invalid", f"pattern must be an allowed_tools entry for {tool}, such as {tool}(...)")
+    if not Permissions("default", [pattern])._allowed_by_rule(tool, args):
+        raise ServiceError("invalid", f"{pattern} doesn't cover the request it answers")
+    return pattern
+
+
 def message_agent(db: DB, params: dict, body: Body) -> Any:
     return {"status": svc.send(db, _agent(db, params["id"]).id, _get(body, "text", required=True))}
 
@@ -689,6 +791,41 @@ def kill_agent(db: DB, params: dict, body: Body) -> Any:
     identity_lock.ensure(a)
     agents.kill(db, a.id)
     return {"killed": a.id}
+
+
+STOPPABLE = ("processing", "waiting")
+
+
+def stop_agent_turn(db: DB, params: dict, body: Body) -> Any:
+    """``POST /agents/{id}/stop``: the person's Stop for native agent ``id``'s
+    running turn. Its runner (brindle.native.runner) takes the pane's Ctrl-C as
+    a stop: the request to the model or the call in flight is abandoned, the
+    turn ends ``stopped`` and the agent waits for its next message. The agent
+    is read again just before the keys go, and only a turn still running is
+    stopped: ``stopped`` false says there was none (an idle agent, or a turn
+    that ended first). A second Stop while the first is being taken is
+    ignored by the runner itself."""
+    a = _agent(db, params["id"])
+    identity_lock.ensure(a)
+    if a.provider != "native":
+        raise ServiceError("conflict", f"{a.id} isn't a native agent: stop it in its own terminal", 409)
+    # Read again just before the keys go: the row, its identity, and that its pane is live and says
+    # it is this agent's (its own tag, never the DB's word alone: tmux reuses pane ids after a
+    # restart, for another agent or an untagged shell). tmux checks the tag again as it sends.
+    a = _agent(db, a.id)
+    identity_lock.ensure(a)
+    if a.status not in STOPPABLE or not a.tmux_window:
+        return {"stopped": False, "status": a.status}
+    panes = agents.own_panes(a)
+    tagged = panes.tags.get(a.tmux_window, {}).get(tmux.AGENT_TAG) if isinstance(panes, tmux.PaneSnapshot) else None
+    if tagged != a.id or not panes.get(a.tmux_window, False):
+        return {"stopped": False, "status": a.status}
+    try:
+        # False: tmux found the pane no longer this agent's as it sent, so nothing was sent.
+        sent = tmux.send_keys_to_agent(a.tmux_window, a.id, "C-c", server=agents.server_of(a))
+    except tmux.TmuxError as e:
+        raise ServiceError("conflict", f"{a.id}'s pane can't be reached: {e}", 409) from e
+    return {"stopped": sent, "status": a.status}
 
 
 def peek_agent(db: DB, params: dict, body: Body) -> Any:
@@ -3289,20 +3426,62 @@ def provider_trust(db: DB, params: dict, body: Body) -> Any:
     return {"provider": params["provider"], "repo": repo, "trusted": True}
 
 
+def _resume_worker_consents(db: DB, item: str, key: str | None,
+                            *, task_id: str | None = None, stale_launch: dict[str, str | None] | None = None) -> None:
+    from brindle import tasks
+
+    task_ids = tasks.release_worker_consents(db, item, key, task_id=task_id, stale_launch=stale_launch)
+    if not task_ids:
+        return
+    bus.publish(db, "inbox.changed")
+
+    def start_workers() -> None:
+        own = DB(db.path)
+        try:
+            for task_id in task_ids:
+                task = own.get_task(task_id)
+                if task is not None and task.state == "pending":
+                    tasks.start_with_room_now(own, task)
+        finally:
+            own.conn.close()
+
+    _spawn(start_workers)
+
+
 def provider_consent(db: DB, params: dict, body: Body) -> Any:
     """The person accepted a preflight ``consent`` item (``id``) in the app:
     brindle records it as the CLI does. Only this route, on the person's own
     confirmation, ever records one."""
+    from brindle import provider_homes, tasks
+
     if _get(body, "accept", bool) is not True:
         raise ServiceError("invalid", "accept must be true: only the person's confirmation records a consent")
     item, repo, profile = _get(body, "id", required=True), _get(body, "repo"), _get(body, "profile")
-    env = None
-    if repo and profile:    # the launch it was asked for (the item's action names it): the same identity
-        env = agents.consent_identity(db, repo, profile, params["provider"], _get(body, "session"))
+    key, session = _get(body, "key"), _get(body, "session")
+    provider, task_id = params["provider"], _get(body, "task_id")
     try:
-        preflight.record_consent(params["provider"], item, env, _get(body, "key"))
+        if task_id is not None:
+            rows = tasks.worker_consents(db, task_id=task_id)
+            consent = json.loads(rows[0]["item"]) if rows else None
+            task = db.get_task(task_id) if consent else None
+            ws = db.get_workspace(task.caller_ws_id) if task else None
+            if (ws is None or consent["provider"] != provider or consent["id"] != item
+                    or consent["action"]["body"].get("key") != key):
+                raise ServiceError("conflict", "This worker consent has changed. Check the Inbox again.", 409)
+            if item == preflight.CLAUDE_ONBOARDING:
+                with provider_homes.using(provider, provider_homes.decide(provider)):
+                    preflight.record_consent(provider, item, None, key)
+            else:
+                with tasks.worker_consent_environment(db, task, ws, consent) as env:
+                    preflight.record_consent(provider, item, env, key)
+        else:
+            env = agents.consent_identity(db, repo, profile, provider, session) if repo and profile else None
+            preflight.record_consent(provider, item, env, key)
     except preflight.StaleConsent as e:
+        stale_launch = None if task_id is not None else {"repo": repo, "profile": profile, "session": session}
+        _resume_worker_consents(db, item, key, task_id=task_id, stale_launch=stale_launch)
         raise ServiceError("conflict", str(e), 409) from None
+    _resume_worker_consents(db, item, key if item == preflight.CLAUDE_API_KEY else None)
     return {"provider": params["provider"], "id": item, "recorded": True}
 
 
@@ -3834,6 +4013,8 @@ ROUTES = [
     _post("/inbox/read", inbox_read),
     _post("/inbox/{id}/{action}", inbox_action),
     _post("/agents/{id}/message", message_agent),
+    _post("/agents/{id}/permission", answer_native_permission),
+    _post("/agents/{id}/resend", resend_native_request),
     _post("/agents/{id}/chat/send", chat_send),
     _post("/agents/{id}/chat/queue", chat_enqueue),
     Route("/v1/agents/{id}/chat/queue/{message_id}", _endpoint(chat_remove), methods=["DELETE"]),
@@ -3842,6 +4023,7 @@ ROUTES = [
     _post("/agents/{id}/close", close_agent),
     _post("/agents/{id}/kill", kill_agent),
     _post("/agents/{id}/peek", peek_agent),
+    _post("/agents/{id}/stop", stop_agent_turn),
     _post("/agents/{id}/rewind", rewind_agent),
     # Workspace ids are ``slug/name``, so the id spans path segments.
     _post("/workspaces/{id:path}/review", review_workspace),

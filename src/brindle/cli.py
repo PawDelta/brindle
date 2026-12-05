@@ -361,8 +361,11 @@ def new(
 
     window = None
     if not no_agent:
+        # A native lead's route, resolved and validated as `brindle start` and the app do.
+        route = (_preflight(agents.SUPERVISOR, provider, ws.repo_root, db, ws)
+                 if _leads_natively(provider, ws.repo_root) else None)
         a = _run(agents.spawn, db, ws, agents.SUPERVISOR, prompt=prompt, provider_name=provider,
-                 autopilot=True)
+                 autopilot=True, **({"route": route} if route is not None else {}))
         window = a.tmux_window
         typer.echo(f"  agent   {a.id} ({a.profile}/{a.provider})")
         _say_autopilot(db, a.id)
@@ -439,7 +442,7 @@ def start(
         _say(notes)
 
     provider = _resolve_supervisor(ws.repo_root, provider, yes=yes, demo=demo)
-    _preflight(agents.SUPERVISOR, provider, ws.repo_root)
+    route = _preflight(agents.SUPERVISOR, provider, ws.repo_root, db, ws)
     _trust_codex_hook(ws.repo_root)
     # Nothing slow before the chat starts: a paused session's leftover
     # processes, old paused sessions' worktrees and the pool refill are all
@@ -447,7 +450,8 @@ def start(
     _pause_transferred(db, ws)
     _check_updates(ws.repo_root)
     _say(svc.pull_main(db, ws))
-    started = _run(svc.launch, db, ws, provider=provider, prompt=prompt, watch=watch, autopilot=autopilot)
+    started = _run(svc.launch, db, ws, provider=provider, prompt=prompt, watch=watch, autopilot=autopilot,
+                   **({"route": route} if route is not None else {}))
     a = started.agent
     # After the chat's window exists and is recorded: the cull's session
     # retention closes dropped sessions' windows by their stored pane ids,
@@ -479,15 +483,32 @@ def _check_updates(repo_root: str) -> None:
     typer.echo(f"  updating brindle to {latest} in the background; the new version takes effect after a restart")
 
 
-def _preflight(agent: str, provider: Optional[str], repo_root: str) -> None:
-    """Stop before launching when the chat can't start (no tmux, no CLI)."""
+def _leads_natively(provider: Optional[str], repo_root: str) -> bool:
+    """Whether a new supervisor here runs on brindle's own loop: asked for,
+    or, with none asked for, the supervisor profile's own provider."""
+    from brindle.profiles import load_profile
+
+    return (provider or _run(load_profile, agents.SUPERVISOR, repo_root).provider) == "native"
+
+
+def _preflight(agent: str, provider: Optional[str], repo_root: str, db: DB | None = None, ws=None):
+    """Stop before launching when the chat can't start (no tmux, no CLI).
+    A lead on brindle's own loop (native: asked for, the owner's choice, or
+    the supervisor profile's own) has its route resolved and validated here,
+    as the app's start does (svc.native_route): returned, for the launch to
+    record and run. None for a CLI."""
     from brindle.service import sessions as svc
 
-    problems = _run(svc.preflight, agent, provider, repo_root)
+    route, lead = None, {}
+    if db is not None and ws is not None and _leads_natively(provider, repo_root):
+        route, credentials = _run(svc.native_route, db, ws)
+        lead = {"route": route, "credentials": credentials}
+    problems = _run(svc.preflight, agent, provider, repo_root, **lead)
     if problems:
         for p in problems:
             typer.secho(f"✗ {p}", fg="red", err=True)
         _fail("brindle can't start yet. `brindle doctor` checks everything else.")
+    return route
 
 
 def _is_ci_env() -> bool:
