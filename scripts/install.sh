@@ -32,9 +32,13 @@ if ! have uv; then
 fi
 
 if ! have tmux; then
-  if [ "$os" = mac ] && have brew; then
-    step "installing tmux"
-    brew install tmux
+  if [ "$os" = mac ]; then
+    if have brew; then
+      step "installing tmux"
+      brew install tmux
+    else
+      warn 'tmux is missing. Install Homebrew (https://brew.sh), then run `brew install tmux`, or use the Mac app, which bundles tmux.'
+    fi
   elif have apt-get; then
     warn "tmux is missing. Install it with: sudo apt install tmux"
   elif have dnf; then
@@ -42,6 +46,19 @@ if ! have tmux; then
   else
     warn "tmux is missing: brindle runs every agent in a tmux window. Install it with your package manager."
   fi
+fi
+
+git_ready=yes
+git_path="$(command -v git || true)"
+if [ "$os" = mac ]; then
+  # The macOS system Git shim opens an install dialog if the tools are absent.
+  if [ -z "$git_path" ] || { [ "$git_path" = /usr/bin/git ] && ! xcode-select -p >/dev/null 2>&1; }; then
+    warn "Git needs Apple's Command Line Developer Tools. Run: xcode-select --install"
+    git_ready=no
+  fi
+elif [ -z "$git_path" ]; then
+  warn "Git is missing. Install it with your package manager."
+  git_ready=no
 fi
 
 spec="brindle"
@@ -71,12 +88,20 @@ if ! have claude; then
 fi
 
 say ""
-BRINDLE_PROBE=1 brindle doctor || true
+doctor_ready=no
+if BRINDLE_PROBE=1 brindle doctor; then
+  doctor_ready=yes
+fi
 say ""
-step "brindle $(BRINDLE_PROBE=1 brindle --version 2>/dev/null | cut -d' ' -f2) is installed. Next:"
-say "    cd your/repo"
-say "    brindle init     # detects your setup and test commands"
-say "    brindle          # opens the supervisor; tell it what to build"
+step "brindle $(BRINDLE_PROBE=1 brindle --version 2>/dev/null | cut -d' ' -f2) is installed."
+if [ "$doctor_ready" = yes ] && [ "$git_ready" = yes ]; then
+  say "Next:"
+  say "    cd your/repo"
+  say "    brindle init     # detects your setup and test commands"
+  say "    brindle          # opens the supervisor; tell it what to build"
+else
+  warn 'Fix the blocking problems above, then run `brindle doctor` again.'
+fi
 
 if [ "$on_user_path" = no ]; then
   say ""

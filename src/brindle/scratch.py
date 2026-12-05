@@ -58,6 +58,13 @@ def _slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:30] or "session"
 
 
+def _ensure_identity(root: str | Path) -> None:
+    missing = {field for _, field in git.missing_identity(root)}
+    for field, value in (("name", git.FALLBACK_NAME), ("email", git.FALLBACK_EMAIL)):
+        if field in missing:
+            git.run(["config", "--local", "--replace-all", f"user.{field}", value], root)
+
+
 def create(db: DB, origin: str) -> Workspace:
     """A new scratch repo, with one empty commit so workers can branch from it."""
     stamp = time.strftime("%Y%m%d-%H%M%S")
@@ -67,12 +74,8 @@ def create(db: DB, origin: str) -> Workspace:
         root, n = base.with_name(f"{base.name}-{n}"), n + 1
     root.mkdir(parents=True)
     git.run(["init", "-q", "-b", BRANCH], root)
-    # Use the person's own git identity when they have one; otherwise a local
-    # placeholder, so the first commit never fails on a fresh machine.
-    ident: list[str] = []
-    if not git.ok(["config", "user.email"], root):
-        ident = ["-c", "user.name=brindle", "-c", "user.email=brindle@localhost"]
-    git.run([*ident, "commit", "-q", "--allow-empty", "-m", "Start brindle scratch session"], root)
+    _ensure_identity(root)
+    git.run(["commit", "-q", "--allow-empty", "-m", "Start brindle scratch session"], root)
     (_git_dir(root) / ORIGIN_FILE).write_text(str(Path(origin).resolve()) + "\n")
     return workspaces.adopt_root(db, str(root))
 
@@ -89,6 +92,7 @@ def for_origin(db: DB, origin: str) -> Workspace | None:
     origin = str(Path(origin).resolve())
     for ws in sessions(db):
         if origin_of(ws.path) == origin and not transferred_to(ws.path):
+            _ensure_identity(ws.repo_root)
             return ws
     return None
 

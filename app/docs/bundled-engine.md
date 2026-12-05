@@ -112,6 +112,8 @@ already be running when the app opens: an older app's, a uv install's, or the
 one this engine ran before an update.
 
 Before any daemon is looked for:
+- a bundled app running from a mounted disk image or an App Translocation copy
+  asks you to move brindle to Applications and reopen it there;
 - a macOS release that finds no engine in its bundle fails with "missing its
   engine";
 - one whose engine has no build id fails with "engine is incomplete".
@@ -142,8 +144,10 @@ own (one the app's own start spawned, by pid, is accepted). brindle's own
 daemon also exits within 5 s once its install's files change, but requests
 could reach it until then, so the app doesn't rely on that. Since all of them
 use the same `~/.brindle`, the sign-in and its refresh lock stay shared
-whichever daemon runs. The webview shows an `engine conflict` as a plain start
-failure for now (api/engine.ts knows only `engine too old`).
+whichever daemon runs. FirstRun gives an engine conflict its own screen with
+instructions to stop the other engine before trying again. The separate engine
+installer is available only on builds that can start a separately installed
+engine.
 
 **Minimum macOS: 11.0**, for the app as for its engine.
 - `tauri.macos.conf.json` sets `minimumSystemVersion`, so macOS refuses to
@@ -298,10 +302,12 @@ checked on every start and cleared last, so a start with none marked costs a
 lookup each, and a clear that stopped partway is redone. Moving tmux and
 Python to where macOS might count them as part of the approved app was not
 chosen: it can't be confirmed without a real quarantined download, and it would
-move the `python3` path that agents' configs already name. If the mark can't be
-cleared (a translocated copy is read-only), `bundled_engine` is an error:
-neither the daemon, a view's tmux nor the CLI link runs the engine (nor a tmux
-from PATH in its place), and the app says to move brindle to Applications.
+move the `python3` path that agents' configs already name. The app checks for a
+disk image or App Translocation before clearing quarantine. For disk images,
+it matches the app's mount device against `hdiutil`'s attached images. FirstRun asks you
+to move brindle to Applications and offers a button to close the window. If
+quarantine cannot be cleared on the installed copy, the app displays the
+failure and leaves the engine stopped.
 PATH's brindle or tmux stands in only where nothing is where the engine goes:
 an engine that can't be read, or lacks its launcher or its tmux, is an error.
 
