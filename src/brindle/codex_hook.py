@@ -470,15 +470,36 @@ def _drop_confirmed(home_key: str) -> None:
             _confirmed.pop(key, None)
 
 
-def _verify_and_trust(binary: str, command: str, now: str, home: Path) -> str:
+def _drop_confirmed_key(key: tuple | None) -> None:
+    if key is None:
+        return
+    with _hook_lock:
+        _confirmed.pop(key, None)
+
+
+def _recheck_current(binary: str, command: str, home: Path, *, allow_recheck: bool) -> str | None:
+    cur_now = status(command)
+    if cur_now not in (NEW, MOVED, TRUSTED):
+        return cur_now
+    cur_key = _confirmed_key(home, binary, command)
+    if cur_now == TRUSTED and cur_key is not None:
+        with _hook_lock:
+            if cur_key in _confirmed:
+                return TRUSTED
+    if allow_recheck:
+        return _verify_and_trust(binary, command, cur_now, home, allow_recheck=False)
+    return None
+
+
+def _verify_and_trust(binary: str, command: str, now: str, home: Path, *, allow_recheck: bool = True) -> str:
     was_trusted = now == TRUSTED
-    pre_key = _confirmed_key(home, binary, command) if was_trusted else None
+    pre_key = _confirmed_key(home, binary, command)
     try:
         state = inspect(binary, command)
         if was_trusted and state.status == "trusted":
             post_now = status(command)
             if post_now != TRUSTED:
-                _drop_confirmed(_home_key(home))
+                _drop_confirmed_key(pre_key)
                 return post_now
             post_key = _confirmed_key(home, binary, command)
             if pre_key is not None and post_key == pre_key:
@@ -489,19 +510,34 @@ def _verify_and_trust(binary: str, command: str, now: str, home: Path) -> str:
         # hook differently, which is "Hooks need review" at its startup: ask it.
         trust(binary, state)
     except HookTurnedOff:
-        _drop_confirmed(_home_key(home))
+        _drop_confirmed_key(pre_key)
+        cur_now = status(command)
+        if cur_now != REMOVED:
+            rechecked = _recheck_current(binary, command, home, allow_recheck=allow_recheck)
+            if rechecked is not None:
+                return rechecked
         return REMOVED
     except Exception:  # noqa: BLE001 - Codex missing, too old, or not answering
+        if pre_key is not None:
+            _drop_confirmed_key(pre_key)
+            post_key = _confirmed_key(home, binary, command)
+            if post_key != pre_key:
+                rechecked = _recheck_current(binary, command, home, allow_recheck=allow_recheck)
+                if rechecked is not None:
+                    return rechecked
         if not was_trusted:
             return now
         # Can't verify a trust brindle has on record: don't pass the hook on it,
         # and don't keep calling it trusted (the warning, the supervisor's
         # notice and the inbox read the record); the next launch asks again.
-        _forget_definition()
+        if not _forget_definition(home=home, binary=binary, command=command, expected_key=pre_key):
+            rechecked = _recheck_current(binary, command, home, allow_recheck=allow_recheck)
+            if rechecked is not None:
+                return rechecked
         return MOVED
     post_now = status(command)
     if post_now != TRUSTED:
-        _drop_confirmed(_home_key(home))
+        _drop_confirmed_key(pre_key)
         return post_now
     return TRUSTED
 
@@ -566,15 +602,27 @@ def ensure(binary: str | None = None, command: str | None = None) -> str:
     return result
 
 
-def _forget_definition() -> None:
+def _forget_definition(*, home: Path | None = None, binary: str | None = None,
+                       command: str | None = None, expected_key: tuple | None = None) -> bool:
     from brindle import permissions
 
-    home_key = _home_key(codex_home())
-    _drop_confirmed(home_key)
+    target_home = home or codex_home()
+    home_key = _home_key(target_home)
+    if expected_key is None:
+        _drop_confirmed(home_key)
+        with permissions.editing() as store:
+            rec = store.codex_hook.get(home_key)
+            if rec:
+                rec.pop("definition", None)
+        return True
     with permissions.editing() as store:
+        if binary is None or command is None or _confirmed_key(target_home, binary, command) != expected_key:
+            return False
+        _drop_confirmed_key(expected_key)
         rec = store.codex_hook.get(home_key)
         if rec:
             rec.pop("definition", None)
+        return True
 
 
 # How long a hook Codex wouldn't take is left before keep_trusted asks again:

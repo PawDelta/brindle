@@ -1464,6 +1464,35 @@ def test_codex_hook_launch_flags_shares_confirmation_and_rechecks_revisions(ws, 
     assert leader2_out == [[]]
     assert follower2_out == [replaced_flags]
 
+    # A stale TRUSTED probe failing after a newer revision already confirmed must not forget the newer confirmation.
+    other_cfg.write_text("# stale-rev-a\n" + trusted_text, encoding="utf-8")
+    stale_entered, stale_release = threading.Event(), threading.Event()
+
+    def fail_stale(_out):
+        hook_callback[0] = None
+        stale_entered.set()
+        assert stale_release.wait(5)
+        raise codex_hook.CodexHookError("stale revision probe failed")
+
+    hook_callback[0] = fail_stale
+    stale_out: list[list[str]] = []
+    stale_thread = threading.Thread(target=lambda: stale_out.append(codex_hook.launch_flags(ws.path)), daemon=True)
+    stale_thread.start()
+    try:
+        assert stale_entered.wait(5)
+        other_cfg.write_text("# newer-rev-b\n" + trusted_text, encoding="utf-8")
+        assert codex_hook.launch_flags(ws.path) == replaced_flags
+        after_newer = len(inspections)
+        stale_release.set()
+        stale_thread.join(5)
+    finally:
+        stale_release.set()
+        stale_thread.join(5)
+    assert stale_out == [replaced_flags]
+    assert codex_hook.status() == codex_hook.TRUSTED
+    assert codex_hook.launch_flags(ws.path) == replaced_flags
+    assert len(inspections) == after_newer
+
     # Turning the hook off in Codex is caught cheaply with no inspection.
     turn_off_in_codex()
     before_off = len(inspections)
