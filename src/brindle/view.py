@@ -15,6 +15,7 @@ from brindle import agents, bus, config, git, identity_lock, model_names, pipeli
 from brindle import usage as usage_mod
 from brindle.db import DB, NATIVE_SUBAGENT_STALE, Agent, NativeSubagent, Workspace
 from brindle.native import route as native_route
+from brindle.native import supervisor as native_supervisor
 from brindle.view_reads import ViewReads
 
 log = logging.getLogger(__name__)
@@ -320,14 +321,13 @@ def _agent_role(a: Agent, repo_root: str | None) -> str | None:
         return None
 
 
-def _native_profile(a: Agent, repo_root: str | None) -> profiles.Profile | None:
+def _native_base_profile(a: Agent, repo_root: str | None) -> profiles.Profile | None:
     if a.provider != "native":
         return None
     try:
-        profile = profiles.load_profile(a.profile, repo_root)
+        return profiles.load_profile(a.profile, repo_root)
     except (KeyError, OSError, ValueError):
         return None
-    return profile if profile.provider == "native" else None
 
 
 def _agent_surface(profile: profiles.Profile | None) -> Literal["native", "terminal"]:
@@ -395,7 +395,11 @@ def agent_entry(db: DB, a: Agent, *, detail: bool = False,
         ws = db.get_workspace(a.workspace_id)
         repo_root = ws.repo_root if ws else None
     role = _agent_role(a, repo_root)
-    profile = _native_profile(a, repo_root)
+    base_profile = _native_base_profile(a, repo_root)
+    recorded = native_supervisor.recorded_route(db, a, base_profile) if base_profile is not None else None
+    profile = recorded or base_profile
+    if profile is not None and profile.provider != "native":
+        profile = None
     surface = _agent_surface(profile)
     who = identity_lock.locked_by(a.id)
     if who:
@@ -440,7 +444,7 @@ def agent_entry(db: DB, a: Agent, *, detail: bool = False,
         entry["milestone"] = milestone
     if u and u.total:
         entry["tokens"] = usage_mod.short_summary(u)
-    model = (u.model if u else None) or db.agent_launch_model(a.id)
+    model = (recorded.model if recorded else None) or (u.model if u else None) or db.agent_launch_model(a.id)
     local = False
     if profile is not None:
         model = model or profile.model

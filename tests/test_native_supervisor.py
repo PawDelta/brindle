@@ -323,6 +323,32 @@ def test_new_session_starts_a_native_lead_on_the_pick(db, repo, monkeypatch):
     assert db.get_agent("other").status == "paused" and panes == ["k"]
 
 
+def test_new_session_lead_is_drawn(db, repo, monkeypatch):
+    from brindle import git, model_names, view
+    from brindle.daemon import routes_actions
+
+    model = "gpt-5.4-mini"
+    agents_dir = repo / ".brindle" / "agents"
+    agents_dir.mkdir(parents=True, exist_ok=True)
+    (agents_dir / "picked.md").write_text(
+        f"---\nprovider: native\napi: openai\nbase_url: https://api.openai.com/v1\n"
+        f"api_key_env: OPENAI_API_KEY\nmodel: {model}\n---\n")
+    config.user_config_path().write_text('{"native_view": "on"}')
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setattr(git, "missing_user_identity", lambda path: [])
+    monkeypatch.setattr(agents, "_launch_deferred", lambda *args: None)
+
+    started = routes_actions.start_session(db, {}, {"repo": str(repo), "provider": "native",
+                                                   "profile": "picked", "model": model})
+    lead = db.get_agent(started["id"])
+    db.record_agent_launch_model(lead.id, "claude-sonnet-4-5")
+
+    entry = view.agent_entry(db, lead, alive=False, read_screen=False)
+
+    assert (entry["surface"], entry["model"]) == ("native", model)
+    assert entry["model_display"] == model_names.model_name(model, "native", api="openai").display
+
+
 def test_native_supervisor_leads_through_an_assign_and_a_nudge(db, root, monkeypatch):
     """End to end: a scripted endpoint drives run_supervisor. The person's
     message becomes a turn that calls brindle's assign over MCP; turn end's
