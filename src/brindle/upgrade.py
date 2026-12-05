@@ -17,7 +17,8 @@ install works with the database. It looks at its install while idle too. When
 no reload works, the server refuses every tool once a newer version has
 migrated the database, and tells its client to reconnect. The sidebar checks between
 refreshes whether the install changed and, if it did, execs itself again in
-its pane."""
+its pane (on Windows, which has no exec in place, it runs the new install
+there and waits for it)."""
 
 from __future__ import annotations
 
@@ -147,6 +148,9 @@ def exec_install(args: list[str], ready: Callable[[list[str]], bool] | None = No
     return False
 
 
+IN_PLACE = os.name != "nt"     # an exec keeps this process (its pid, its pane, its client)
+
+
 def _exec(argv: list[str], ready: Callable[[list[str]], bool] | None) -> bool:
     from brindle import app_install
 
@@ -156,6 +160,12 @@ def _exec(argv: list[str], ready: Callable[[list[str]], bool] | None) -> bool:
         return False
     if ready is not None and not ready(argv):
         return False
+    if not IN_PLACE:
+        # Windows' execv starts the new install under another pid and ends this
+        # process, and its pane with it: wait for it here instead (spawn.become).
+        from brindle import spawn
+
+        raise SystemExit(spawn.in_console(argv))
     try:
         os.execv(argv[0], argv)
         return True     # only a fake returns

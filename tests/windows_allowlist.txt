@@ -35,6 +35,7 @@ tests/test_cost_centers.py
 tests/test_cost_estimate.py
 tests/test_cost_visibility.py
 tests/test_crdt.py
+tests/test_daemon_stop_request.py
 tests/test_daemon_sweep_timing.py
 tests/test_daemon_threads.py
 tests/test_db_schema_compat.py
