@@ -355,7 +355,8 @@ Mac's own architecture, and copies the two bundles to
   installs it (see "The first run").
 - `src-tauri/`: the Rust shell: the engine connection (`src/daemon.rs`), the
   first run's checks and install pty (`src/setup.rs`), the notification plugin and the tray / menu-bar icon (its count set by the
-  `set_inbox_count` command). `app-icon.svg` is the source of `icons/`
+  `set_inbox_count` command). Windows has no tray icon and shows no count: its one icon is the taskbar button,
+  whose right-click menu carries "Quit brindle" (`src/taskbar.rs`). `app-icon.svg` is the source of `icons/`
   (`npm run tauri icon src-tauri/app-icon.svg`).
 
 ## The engine connection
