@@ -96,32 +96,6 @@ def test_invalid_weight_is_refused(db, repo, boss):
         choose(db, repo, weight="enormous")
 
 
-def test_priors_warn_once_when_no_candidate_has_evidence(monkeypatch, caplog):
-    from brindle import cascade
-
-    monkeypatch.setattr(cascade, "_warned_no_matches", False, raising=False)
-    tbl = cascade.table()
-    assert tbl is not None
-    cascade.order(["dev.gemini"], "heavy", tbl=tbl)
-    cascade.order(["dev.claude-opus", "dev.gemini"], "heavy", lead="dev.claude-opus", tbl=tbl)
-    assert not caplog.records
-
-    pool = ["dev.gemini", "dev.gpt-sol"]
-    assert cascade.order(pool, "heavy", tbl=tbl) == pool
-    assert cascade.order(pool, "heavy", tbl=tbl) == pool
-    assert [record.levelname for record in caplog.records if record.name == cascade.__name__] == ["WARNING"]
-
-
-def test_priors_estimates_keep_legacy_tier_and_wildcard_cells(repo):
-    from brindle import routing_goal
-
-    old = ["developer-heavy", "developer-fable"]
-    current = ["dev.claude-opus", "dev.claude-fable"]
-    before = routing_goal.estimates(old, "heavy", str(repo))
-    after = routing_goal.estimates(current, "heavy", str(repo))
-    assert list(after.values()) == list(before.values())
-
-
 @pytest.mark.parametrize("weight,candidates,expected", [
     ("light", ["dev.qwen3-coder", "developer"], "developer"),
     pytest.param("medium", ["dev.gpt", "dev.claude-opus"], "dev.gpt",

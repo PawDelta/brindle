@@ -30,7 +30,6 @@ import logging
 import math
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from threading import Lock
 
 from brindle.model_names import canonical
 
@@ -140,10 +139,10 @@ def parse(raw) -> Table:
             and isinstance(c.get("runs"), int) for k, c in handover.items()):
         raise TableError("handover must map from>to pairs to {p, runs}")
     # The table's rows predate the renames: an old id's cells count for its renamed profile.
-    return Table(min_runs, tiers, profiles_by_identity(profiles), _handover_by_identity(handover))
+    return Table(min_runs, tiers, _by_identity(profiles), _handover_by_identity(handover))
 
 
-def profiles_by_identity(profiles: dict) -> dict:
+def _by_identity(profiles: dict) -> dict:
     """``profiles`` keyed by current ids. An identity named twice (an old and a
     new id) keeps the evidence of both, whichever comes first."""
     out: dict = {}
@@ -186,8 +185,6 @@ def _merge_cells(a: dict, b: dict) -> dict:
 
 
 _warned = False
-_warned_no_matches = False
-_no_matches_warning_lock = Lock()
 
 
 def table() -> Table | None:
@@ -215,7 +212,6 @@ def order(candidates: list[str], role: str, *, kind: str | None = None, after: I
     owner's or learner's own pick: the table orders what replaces it)."""
     from brindle import routing_goal
 
-    global _warned_no_matches
     tbl = tbl if tbl is not None else table()
     rest = [c for c in candidates if c != lead]
     head = [lead] if lead in candidates else []
@@ -231,13 +227,6 @@ def order(candidates: list[str], role: str, *, kind: str | None = None, after: I
         est[c] = {"usd": max(float(cell["usd"]), routing_goal.MIN_USD),
                   "minutes": max(float(cell["minutes"]), MIN_MINUTES),
                   "first_try": float(cell["first_try"]), "p": max(p if p is not None else float(cell["p"]), MIN_P)}
-    if (not _warned_no_matches and len(candidates) >= 2 and not est
-            and not any(tbl.cell(c, role, kind) for c in head)):
-        with _no_matches_warning_lock:
-            if not _warned_no_matches:
-                _warned_no_matches = True
-                log.warning("brindle: routing_priors.json has no measured cells for %s candidates %s",
-                            role, ", ".join(candidates))
     if len(est) >= 2:
         s = routing_goal.scores(est, weights or balanced())
         ranked = iter(sorted(est, key=lambda c: (s[c], rest.index(c))))
